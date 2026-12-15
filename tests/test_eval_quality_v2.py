@@ -1,0 +1,733 @@
+"""Behavioural tests for the quality-v2 three-arm evaluation harness.
+
+These tests pin the decisions that would silently invalidate a run if they
+regressed: the worst-case request bound (and the refusal before any request),
+the Dev/Holdout split, blind-export reversibility and sign handling, the
+pre-registered judge accounting, source isolation, and credential hygiene.
+They do not call a model and do not need the native segmentation kernel.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from scripts import eval_quality_v2 as ev
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _write_corpus(corpus_dir: Path, docs: list[dict[str, object]]) -> tuple[Path, Path]:
+    corpus_dir.mkdir(parents=True, exist_ok=True)
+    samples = []
+    for index, doc in enumerate(docs, 1):
+        doc.setdefault("id", f"doc-{index:04d}")
+        doc.setdefault("sha256", ev.sha256_text(str(doc["source"])))
+        samples.append(
+            {
+                "id": doc["id"],
+                "sha256": doc["sha256"],
+                "input_sha256": ev.sample_input_digest(doc),
+                "layer": doc.get("layer", "unseen_real"),
+                "split": doc.get("split", "dev"),
+                "direction": doc.get("direction", "zh->en"),
+                "family": doc.get("family", f"family-{index}"),
+                "text_class": doc.get("text_class", "test"),
+                "chars": len(str(doc["source"])),
+                "is_long_document": False,
+                "overlap_band": "none",
+            }
+        )
+    corpus_path = corpus_dir / "corpus.jsonl"
+    ev.write_jsonl(corpus_path, docs)
+    manifest = {
+        "samples": samples,
+        "manifest_sha256": ev.sha256_text(ev.canonical_json(samples)),
+    }
+    manifest_path = corpus_dir / "corpus_manifest.json"
+    ev.write_json(manifest_path, manifest)
+    return corpus_path, manifest_path
+
+
+def _run_args(corpus: Path, manifest: Path, out_dir: Path, *extra: str) -> object:
+    return ev.build_parser().parse_args(
+        ["run", "--corpus", str(corpus), "--manifest", str(manifest), "--out-dir", str(out_dir), *extra]
+    )
+
+
+def _record(doc_id: str, arm: str, *, failed: bool = False, output: str = "out") -> dict[str, object]:
+    return {
+        "doc_id": doc_id,
+        "arm": arm,
+        "layer": "unseen_real",
+        "direction": "zh->en",
+        "split": "dev",
+        "source": "今汐",
+        "final_output": output,
+        "first_pass_output": output,
+        "failed": failed,
+        "llm_calls": 1,
+        "total_tokens": 1,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 1. Worst-case budget: Core and Direct are bounded separately, and an
+#    over-budget run refuses before building a transport.
+# ---------------------------------------------------------------------------
+
+
+def test_worst_case_bound_separates_core_and_direct_and_refuses_before_request(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(ev, "segment_texts", lambda text: ["a", "b", "c"])
+    policy = ev.RequestPolicyConfig(max_retries=2, max_corrective_calls_per_segment=1)
+    doc = {"id": "doc-1", "layer": "unseen_real", "source": "fits in one Direct request", "direction": "zh->en"}
+
+    bound = ev.worst_case_for_document(doc, policy=policy)
+    assert bound["segments"] == 3
+    # Core-like arms pay one base call plus one corrective call per segment,
+    # each retried up to (1 + retries) times.
+    assert bound["core_arm_calls"] == 3 * (1 + 1) * (1 + 2) == 18
+    # Direct has no corrective call: one call for a text that fits, times retries.
+    assert bound["direct_arm_calls"] == 1 * (1 + 2) == 3
+    assert bound["total"] == 2 * 18 + 3
+
+    # The whole-corpus sum is checked before anything runs.
+    with pytest.raises(ev.BudgetExceededError):
+        ev.precheck_budget([doc], policy=policy, max_requests=bound["total"] - 1)
+    relaxed = ev.precheck_budget([doc], policy=policy, max_requests=bound["total"], raise_on_exceed=False)
+    assert relaxed["within_budget"] is True
+    assert relaxed["per_arm"] == {"direct": 3, "prod": 18, "candidate": 18}
+
+    corpus, manifest = _write_corpus(tmp_path / "corpus", [dict(doc)])
+    out_dir = tmp_path / "out"
+
+    def forbidden_transport() -> object:
+        raise AssertionError("a transport was built before the budget check")
+
+    monkeypatch.setattr(ev, "_echo_transport", forbidden_transport)
+    args = _run_args(
+        corpus,
+        manifest,
+        out_dir,
+        "--dry-run",
+        "--max-retries",
+        "2",
+        "--max-requests",
+        str(bound["total"] - 1),
+    )
+    with pytest.raises(ev.BudgetExceededError):
+        ev.run_command(args)
+    # The precheck report is written, the run is not.
+    assert (out_dir / "budget_precheck.json").is_file()
+    assert not (out_dir / "runs.jsonl").exists()
+
+
+# ---------------------------------------------------------------------------
+# 2. Corpus build: family-based Dev/Holdout split with zero leakage, old
+#    fixture exclusion, de-identification, determinism, full-input pinning.
+# ---------------------------------------------------------------------------
+
+
+def _textmap(path: Path, rows: list[tuple[str, str]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps([{"Id": key, "Content": content} for key, content in rows], ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+
+def _build_test_sources(tmp_path: Path) -> ev.CorpusSources:
+    posts = [
+        "鸣潮 4.0 版本公告：今汐与长离将在今州议事厅会面。联系 https://example.invalid/x @someone",
+        "本周活动开启，完成挑战可领取星声奖励，详情见频道置顶。",
+        "The event runs until 12:00 UTC+8; bring your best Echo setup.",
+    ]
+    posts_path = tmp_path / "posts.jsonl"
+    ev.write_jsonl(
+        posts_path,
+        [{"post_id": str(index), "post_date": "2026-01-01", "text": text} for index, text in enumerate(posts, 1)],
+    )
+    old_fixture = tmp_path / "old-fixture.json"
+    old_fixture.write_text(json.dumps({"samples": [{"source": posts[0]}]}), encoding="utf-8")
+
+    textmaps = tmp_path / "Textmaps"
+    _textmap(
+        textmaps / "en" / "activity" / "Activity.json",
+        [("Quest_1_a", "Jinhsi cast Resonance Liberation for 120 damage."), ("Quest_2_a", "The Echo is not ready.")],
+    )
+    _textmap(
+        textmaps / "zh-Hans" / "activity" / "Activity.json",
+        [("Quest_1_a", "今汐施放共鸣解放，造成120点伤害。"), ("Quest_2_a", "声骸尚未准备好。")],
+    )
+    _textmap(
+        textmaps / "en" / "multi_text_1sthalf" / "MultiText.json",
+        [("Talk_1_a", "Rover: the Black Shores are quiet tonight."), ("Talk_2_a", "Changli waits at the gate.")],
+    )
+    _textmap(
+        textmaps / "zh-Hans" / "multi_text_1sthalf" / "MultiText.json",
+        [("Talk_1_a", "漂泊者：黑海岸今晚很安静。"), ("Talk_2_a", "长离在门口等候。")],
+    )
+    db_dir = tmp_path / "db"
+    db_dir.mkdir()
+    connection = sqlite3.connect(db_dir / "terms.db")
+    try:
+        connection.execute("CREATE TABLE terms (zh TEXT, en TEXT, category TEXT)")
+        connection.executemany(
+            "INSERT INTO terms VALUES (?, ?, ?)",
+            [
+                ("今汐", "Jinhsi", "resonator"),
+                ("长离", "Changli", "resonator"),
+                ("共鸣解放", "Resonance Liberation", "core_term"),
+                ("声骸", "Echo", "core_term"),
+                ("漂泊者", "Rover", "core_term"),
+                ("黑海岸", "The Black Shores", "location"),
+                ("星声", "Astrite", "item"),
+            ],
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    return ev.CorpusSources(
+        channel_posts=posts_path,
+        channel_db_dir=db_dir,
+        textmaps=textmaps,
+        old_fixture=old_fixture,
+        seed=7,
+        max_official=12,
+        max_long=0,
+    )
+
+
+def test_build_corpus_splits_without_leakage_and_is_deterministic(tmp_path: Path) -> None:
+    sources = _build_test_sources(tmp_path)
+    first = ev.build_corpus(sources, tmp_path / "out-a")
+    second = ev.build_corpus(sources, tmp_path / "out-b")
+    assert first == second, "same sources and seed must give the same manifest"
+
+    integrity = first["integrity"]
+    assert integrity["dev_holdout_shingle_leaks"] == 0
+    assert integrity["dev_holdout_family_overlap"] == 0
+    assert integrity["old_fixture_overlap"] == 0
+    assert integrity["duplicate_source_hashes_within_split"] == 0
+    assert integrity["private_identifiers_remaining"] == 0
+    for layer in ev.LAYERS:
+        stats = first["layers"][layer]
+        assert stats["total"] > 0
+        assert stats["split_dev"] + stats["split_holdout"] == stats["total"]
+    assert first["layers"]["unseen_real"]["split_dev"] > 0
+    assert first["layers"]["unseen_real"]["split_holdout"] > 0
+
+    docs = ev.read_jsonl(tmp_path / "out-a" / "corpus.jsonl")
+    for layer in ev.LAYERS:
+        layer_docs = [doc for doc in docs if doc["layer"] == layer]
+        assert len({doc["sha256"] for doc in layer_docs}) == len(layer_docs)
+    for digest in {doc["sha256"] for doc in docs}:
+        assert len({doc["split"] for doc in docs if doc["sha256"] == digest}) == 1
+    # The post that is already in the old fixture is excluded.
+    assert not any("今汐与长离将在今州议事厅会面" in doc["source"] for doc in docs)
+    # Channel posts are de-identified before they are frozen.
+    for doc in docs:
+        if doc["family"].startswith("channel-post:"):
+            assert "http" not in doc["source"]
+            assert "@someone" not in doc["source"]
+
+    # Every family lives in exactly one split.
+    family_splits: dict[str, set[str]] = {}
+    for doc in docs:
+        family_splits.setdefault(doc["family"], set()).add(doc["split"])
+    assert all(len(splits) == 1 for splits in family_splits.values())
+
+    # Manifest hashes are verifiable from the files.
+    manifest_path = tmp_path / "out-a" / "corpus_manifest.json"
+    manifest = ev.read_json(manifest_path)
+    assert manifest["manifest_sha256"] == ev.sha256_text(ev.canonical_json(manifest["samples"]))
+    ev._verify_corpus(tmp_path / "out-a" / "corpus.jsonl", manifest_path)
+
+    # Changing a non-source input (direction) is caught even though the source
+    # text and its SHA-256 are untouched.
+    tampered = [dict(doc) for doc in docs]
+    tampered[0]["direction"] = "en->zh" if tampered[0]["direction"] == "zh->en" else "zh->en"
+    ev.write_jsonl(tmp_path / "out-a" / "corpus.jsonl", tampered)
+    with pytest.raises(ev.EvalError, match="input SHA-256"):
+        ev._verify_corpus(tmp_path / "out-a" / "corpus.jsonl", manifest_path)
+
+    # The split is part of the pinned input too: moving a document from Dev to
+    # Holdout changes what the corpus means.
+    tampered = [dict(doc) for doc in docs]
+    tampered[0]["split"] = "holdout" if tampered[0]["split"] == "dev" else "dev"
+    ev.write_jsonl(tmp_path / "out-a" / "corpus.jsonl", tampered)
+    with pytest.raises(ev.EvalError, match="input SHA-256"):
+        ev._verify_corpus(tmp_path / "out-a" / "corpus.jsonl", manifest_path)
+
+    # Duplicate and missing ids are rejected, not silently collapsed.
+    ev.write_jsonl(tmp_path / "out-a" / "corpus.jsonl", [*docs, docs[0]])
+    with pytest.raises(ev.EvalError, match="duplicate sample ids"):
+        ev._verify_corpus(tmp_path / "out-a" / "corpus.jsonl", manifest_path)
+    ev.write_jsonl(tmp_path / "out-a" / "corpus.jsonl", docs)
+    extra_manifest = dict(manifest)
+    extra_manifest["samples"] = [*manifest["samples"], {**manifest["samples"][0], "id": "not-in-corpus"}]
+    extra_manifest["manifest_sha256"] = ev.sha256_text(ev.canonical_json(extra_manifest["samples"]))
+    extra_path = tmp_path / "out-a" / "extra_manifest.json"
+    ev.write_json(extra_path, extra_manifest)
+    with pytest.raises(ev.EvalError, match="disagree on sample ids"):
+        ev._verify_corpus(tmp_path / "out-a" / "corpus.jsonl", extra_path)
+
+
+# ---------------------------------------------------------------------------
+# 3. Blind export: seeded shuffle, reversible key, no arm names in packets.
+# ---------------------------------------------------------------------------
+
+
+def test_blind_export_is_reversible_and_does_not_name_arms() -> None:
+    runs = [_record("doc-1", arm, output=f"output-of-{arm}") for arm in ev.ARMS]
+    packets, key = ev.export_blind(runs, seed=11)
+    assert len(packets) == 1
+    packet = packets[0]
+    entry = key["documents"][packet["blind_id"]]
+    assert sorted(entry["mapping"].values()) == sorted(ev.ARMS)
+    assert entry["layer"] == "unseen_real"
+    assert entry["direction"] == "zh->en"
+    for letter, arm in entry["mapping"].items():
+        assert ev.unblind(key, packet["blind_id"], letter) == arm
+        assert packet["candidates"][letter]["output"] == f"output-of-{arm}"
+    packed = json.dumps(packets, ensure_ascii=False)
+    for arm in ev.ARMS:
+        assert f'"{arm}"' not in packed
+    # Same seed, same shuffle.
+    assert ev.export_blind(runs, seed=11) == (packets, key)
+
+
+# ---------------------------------------------------------------------------
+# 4. Judge accounting: sign follows the real arm, not the letter slot.
+# ---------------------------------------------------------------------------
+
+
+def test_aggregate_sign_follows_real_arm_mapping() -> None:
+    key = {
+        "documents": {
+            "blind-0001": {
+                "doc_id": "doc-1",
+                "layer": "unseen_real",
+                "direction": "zh->en",
+                "split": "dev",
+                "mapping": {"A": "candidate", "B": "prod", "C": "direct"},
+                "failed": {arm: False for arm in ev.ARMS},
+            },
+            "blind-0002": {
+                "doc_id": "doc-2",
+                "layer": "official_bilingual",
+                "direction": "en->zh",
+                "split": "holdout",
+                "mapping": {"A": "candidate", "B": "prod", "C": "direct"},
+                "failed": {arm: False for arm in ev.ARMS},
+            },
+        }
+    }
+    judges = [
+        # doc-1: candidate (A) beats prod (B) and direct (C); prod beats direct.
+        {"blind_id": "blind-0001", "judge_id": "j1", "verdicts": {"A:B": "A", "A:C": "A", "B:C": "B"}},
+        {"blind_id": "blind-0001", "judge_id": "j2", "verdicts": {"A:B": "A", "A:C": "A", "B:C": "B"}},
+        # doc-2: A:B disagrees (win/loss) -> human arbiter says B (prod wins);
+        # the other pairs are ties.
+        {"blind_id": "blind-0002", "judge_id": "j1", "verdicts": {"A:B": "A", "A:C": "tie", "B:C": "tie"}},
+        {"blind_id": "blind-0002", "judge_id": "j2", "verdicts": {"A:B": "B", "A:C": "tie", "B:C": "tie"}},
+    ]
+    arbitrations = [
+        {"blind_id": "blind-0002", "pair": "A:B", "arbiter_kind": "human", "arbiter_id": "owner", "verdict": "B"},
+        {"blind_id": "blind-0002", "pair": "A:B", "arbiter_kind": "model", "arbiter_id": "main", "verdict": "A"},
+    ]
+    report = ev.aggregate_judgments(
+        key=key, judge_records=judges, arbitration_records=arbitrations, bootstrap=20
+    )
+    documents = {row["doc_id"]: row for row in report["documents"]}
+    # The old letter-order bug would flip candidate to negative here.
+    assert documents["doc-1"]["candidate"] == pytest.approx(1.0)
+    assert documents["doc-1"]["prod"] == pytest.approx(0.0)
+    assert documents["doc-1"]["direct"] == pytest.approx(-1.0)
+    # Human arbitration wins over the model one and is booked by itself.
+    assert documents["doc-2"]["candidate"] == pytest.approx(-0.5)
+    assert documents["doc-2"]["prod"] == pytest.approx(0.5)
+    assert documents["doc-2"]["direct"] == pytest.approx(0.0)
+    assert report["arbitration_tally"] == {"human": 1}
+    overall = report["tables"]["overall"]
+    assert overall["arms"]["candidate"]["mean"] == pytest.approx(0.25)
+    assert overall["arms"]["prod"]["mean"] == pytest.approx(0.25)
+    assert overall["arms"]["direct"]["mean"] == pytest.approx(-0.5)
+
+    # A verdict for a letter outside the judged pair is invalid, not a loss.
+    with pytest.raises(ev.EvalError, match="not in the pair"):
+        ev.aggregate_judgments(
+            key=key,
+            judge_records=[{"blind_id": "blind-0001", "judge_id": "j1", "verdicts": {"A:B": "C"}}],
+            bootstrap=5,
+        )
+
+
+# ---------------------------------------------------------------------------
+# 5. Failures and strata come from the key when runs are omitted.
+# ---------------------------------------------------------------------------
+
+
+def test_aggregate_uses_key_failures_and_metadata_without_runs() -> None:
+    key = {
+        "documents": {
+            "blind-0001": {
+                "doc_id": "doc-1",
+                "layer": "official_bilingual",
+                "direction": "en->zh",
+                "split": "holdout",
+                "mapping": {"A": "direct", "B": "prod", "C": "candidate"},
+                "failed": {"direct": False, "prod": True, "candidate": True},
+            }
+        }
+    }
+    report = ev.aggregate_judgments(key=key, judge_records=[], bootstrap=10)
+    document = report["documents"][0]
+    assert document["layer"] == "official_bilingual"
+    assert document["direction"] == "en->zh"
+    # direct won both pairs, prod and candidate each lost one and tied the other.
+    assert document["direct"] == pytest.approx(1.0)
+    assert document["prod"] == pytest.approx(-0.5)
+    assert document["candidate"] == pytest.approx(-0.5)
+    assert report["pair_status_counts"]["both_failed"] == 1
+    assert report["pair_status_counts"]["single_fail"] == 2
+    assert report["failure_pair_tally"] == {"candidate": 1, "prod": 1}
+    overall = report["tables"]["overall"]
+    assert overall["failure_rate"] == {"direct": 0.0, "prod": 1.0, "candidate": 1.0}
+    assert report["tables"]["official_bilingual"]["documents"] == 1
+    assert report["tables"]["en_to_zh"]["documents"] == 1
+
+    # Supplied runs must agree with the key, never silently override it.
+    bad_runs = [_record("doc-1", arm, failed=False) for arm in ev.ARMS]
+    with pytest.raises(ev.EvalError, match="disagree on failure"):
+        ev.aggregate_judgments(key=key, judge_records=[], runs=bad_runs, bootstrap=10)
+    # A corpus with different metadata is a contradiction too.
+    bad_corpus = [{"id": "doc-1", "layer": "unseen_real", "direction": "zh->en"}]
+    with pytest.raises(ev.EvalError, match="disagree on layer"):
+        ev.aggregate_judgments(key=key, judge_records=[], corpus=bad_corpus, bootstrap=10)
+
+
+def test_half_point_when_one_judge_wins_and_one_ties() -> None:
+    assert ev.merge_judge_verdicts(1, 0) == (0.5, "half")
+    assert ev.merge_judge_verdicts(-1, 0) == (-0.5, "half")
+    assert ev.merge_judge_verdicts(1, -1) == (None, "needs_arbitration")
+    assert ev.merge_judge_verdicts(1, 1) == (1.0, "agreed")
+    assert ev.merge_judge_verdicts(None, 1) == (None, "missing_judge")
+
+
+# ---------------------------------------------------------------------------
+# 6. Credentials: memory only, redacted in repr/public config, refused by every
+#    write entry point.
+# ---------------------------------------------------------------------------
+
+
+def test_write_entry_points_refuse_key_material(tmp_path: Path) -> None:
+    # The registry guard is what is under test; the value is a marker, not a
+    # credential, so no scanner has to guess whether it is real.
+    marker = "-".join(["local", "test", "marker", "value"])
+    ev.register_secret(ev.Secret(marker))
+
+    json_path = tmp_path / "leak.json"
+    with pytest.raises(ev.SecretLeakError):
+        ev.write_json(json_path, {"output": marker})
+    assert not json_path.exists()
+
+    jsonl_path = tmp_path / "leak.jsonl"
+    with pytest.raises(ev.SecretLeakError):
+        ev.write_jsonl(jsonl_path, [{"ok": 1}, {"output": "prefix sk-abcdefgh12345 suffix"}])
+    assert not jsonl_path.exists()
+
+    clean_path = tmp_path / "clean.json"
+    ev.write_json(clean_path, {"translation": "今汐 = Jinhsi"})
+    assert clean_path.is_file()
+
+
+def test_api_key_never_reaches_repr_or_written_json(tmp_path: Path) -> None:
+    api_key = "sk-test-SECRET-1234567890"
+    models_json = tmp_path / "models.json"
+    auth_json = tmp_path / "auth.json"
+    models_json.write_text(
+        json.dumps({"providers": {"opencode-go-2": {"baseUrl": "https://example.invalid/v1", "models": [{"id": "test-model"}]}}}),
+        encoding="utf-8",
+    )
+    auth_json.write_text(json.dumps({"opencode-go-2": {"type": "api_key", "key": api_key}}), encoding="utf-8")
+    config = ev.resolve_model_config(models_json=models_json, auth_json=auth_json, environ={})
+    assert config.api_key.reveal() == api_key
+    assert api_key not in repr(config)
+    assert api_key not in str(config.api_key)
+    assert api_key not in json.dumps(config.public())
+
+    ev.assert_no_secret({"clean": "translation"})
+    with pytest.raises(ev.SecretLeakError):
+        ev.assert_no_secret({"leaked": api_key}, [config.api_key])
+    with pytest.raises(ev.SecretLeakError):
+        ev.assert_no_secret({"leaked": "prefix sk-abcdefgh1234 suffix"})
+
+
+def test_direct_arm_reports_no_memory_use(tmp_path: Path) -> None:
+    doc = {
+        "id": "doc-1",
+        "layer": "user_memory_closed_loop",
+        "split": "dev",
+        "direction": "zh->en",
+        "source": "今汐",
+        "user_glossary_references": [{"source": "今汐", "target": "Jinxi"}],
+        "entity_profiles": [{"name": "Jinhsi", "rendering": "Jinxi", "pronoun": "they"}],
+    }
+    result = {
+        "final_output": "Jinxi",
+        "first_pass_output": "Jinxi",
+        "failed": False,
+        "timeout": False,
+        "error_code": None,
+        "llm_calls": 1,
+        "prompt_tokens": 1,
+        "completion_tokens": 1,
+        "total_tokens": 2,
+        "e2e_latency_ms": 1.0,
+        "response_models": ["m"],
+    }
+    config = ev.ModelConfig(base_url="https://dry.invalid/v1", model="m", api_key=ev.Secret(""))
+    direct = ev._record_from_result(doc, "direct", config, ev.RequestPolicyConfig(), result, [])
+    candidate = ev._record_from_result(doc, "candidate", config, ev.RequestPolicyConfig(), result, [])
+    assert direct["memory_context_available"] is True
+    assert direct["memory_context_used"] is False
+    assert candidate["memory_context_used"] is True
+
+
+# ---------------------------------------------------------------------------
+# 7. Source isolation and dry-run dispatch.
+# ---------------------------------------------------------------------------
+
+
+def test_arm_worker_entry_verifies_its_src_and_runs_dry(tmp_path: Path) -> None:
+    # The real worker entry (argument -> sys.path -> import check -> arm) with a
+    # dry-run job and the fixture databases. No network is touched.
+    terms_db, knowledge_db = ev._dry_run_databases(tmp_path)
+    doc = {"id": "doc-1", "layer": "unseen_real", "direction": "zh->en", "source": "今汐", "split": "dev"}
+    job = {
+        "doc": doc,
+        "terms_db": str(terms_db),
+        "knowledge_db": str(knowledge_db),
+        "model": "dry-model",
+        "base_url": "https://dry.invalid/v1",
+        "policy": ev.RequestPolicyConfig().public(),
+        "timeout_seconds": 5.0,
+        "max_requests": 2,
+        "dry_run": True,
+        "arm": "prod",
+    }
+    job_path, out_path = tmp_path / "job.json", tmp_path / "out.json"
+    ev.write_json(job_path, job)
+    rc = ev.arm_worker_main(SimpleNamespace(prod_src=str(ev.ROOT), job=str(job_path), out=str(out_path)))
+    assert rc == 0
+    record = ev.read_json(out_path)
+    assert record["arm"] == "prod"
+    assert record["failed"] is False
+    assert record["final_output"] == "Jinhsi"
+
+    # A checkout that is not a source tree fails before any request.
+    with pytest.raises(ev.EvalError):
+        ev.arm_worker_main(SimpleNamespace(prod_src=str(tmp_path / "nope"), job=str(job_path), out=str(out_path)))
+
+
+def test_import_origin_rejects_a_foreign_tree(tmp_path: Path) -> None:
+    assert ev.verify_import_origin("candidate", ev.ROOT / "src") == (ev.ROOT / "src" / "wuwaterm").resolve()
+    with pytest.raises(ev.EvalError, match="imported wuwaterm from"):
+        ev.verify_import_origin("candidate", tmp_path / "wrong")
+    assert ev.prod_checkout_root(ev.ROOT) == ev.ROOT.resolve()
+    assert ev.prod_checkout_root(ev.ROOT / "src") == ev.ROOT.resolve()
+    with pytest.raises(ev.EvalError):
+        ev.prod_checkout_root(tmp_path / "not-a-checkout")
+
+
+def test_dry_run_dispatch_shuffles_all_arms_and_never_uses_live_transport(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    docs = [
+        {"id": f"doc-{index}", "layer": "unseen_real", "direction": "zh->en", "source": "今汐", "split": "dev"}
+        for index in range(4)
+    ]
+    policy = ev.RequestPolicyConfig()
+    budget = ev.precheck_budget(docs, policy=policy, max_requests=1000)
+    order_seen: list[str] = []
+    prod_dry_run: list[bool] = []
+
+    async def fake_run_one_arm(doc, arm, **kwargs):
+        order_seen.append(arm)
+        assert isinstance(kwargs["inner_transport"], httpx.MockTransport)
+        return _record(doc["id"], arm)
+
+    def fake_run_prod(doc, **kwargs):
+        order_seen.append("prod")
+        prod_dry_run.append(bool(kwargs["dry_run"]))
+        assert kwargs["model_config"].api_key.reveal() == "dry-run-key"
+        return _record(doc["id"], "prod")
+
+    monkeypatch.setattr(ev, "_run_one_arm", fake_run_one_arm)
+    monkeypatch.setattr(ev, "_run_prod_document", fake_run_prod)
+    monkeypatch.setattr(ev, "_live_transport", lambda: (_ for _ in ()).throw(AssertionError("live transport in dry run")))
+
+    inner = ev._echo_transport()
+    asyncio.run(
+        ev._run_all_documents(
+            docs,
+            budget=budget,
+            model_config=ev.ModelConfig(base_url="https://dry.invalid/v1", model="m", api_key=ev.Secret("dry-run-key")),
+            policy=policy,
+            terms_db=tmp_path / "terms.db",
+            knowledge_db=tmp_path / "knowledge.db",
+            inner=inner,
+            timeout_seconds=1.0,
+            prod_root=tmp_path / "fake-prod",
+            prod_python=sys.executable,
+            tmp_dir=tmp_path,
+            seed=3,
+            dry_run=True,
+        )
+    )
+    assert prod_dry_run == [True] * len(docs)
+    expected = [arm for doc in docs for arm in ev._arm_order(str(doc["id"]), 3)]
+    assert order_seen == expected
+    # The common shuffle is not "prod always first".
+    assert any(order[0] != "prod" for order in (ev._arm_order(str(doc["id"]), 3) for doc in docs))
+
+
+def test_prod_worker_job_forwards_dry_run_without_credentials(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run(command, **kwargs):
+        job_path = Path(command[command.index("--job") + 1])
+        out_path = Path(command[command.index("--out") + 1])
+        captured["job"] = json.loads(job_path.read_text(encoding="utf-8"))
+        captured["env"] = dict(kwargs["env"])
+        out_path.write_text(json.dumps({"doc_id": "doc-1", "arm": "prod"}), encoding="utf-8")
+        return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+    monkeypatch.setattr(ev.subprocess, "run", fake_run)
+    doc = {"id": "doc-1", "layer": "unseen_real", "direction": "zh->en", "source": "今汐", "split": "dev"}
+    record = ev._run_prod_document(
+        doc,
+        model_config=ev.ModelConfig(base_url="https://dry.invalid/v1", model="m", api_key=ev.Secret("")),
+        policy=ev.RequestPolicyConfig(),
+        terms_db=tmp_path / "terms.db",
+        knowledge_db=tmp_path / "knowledge.db",
+        prod_python=sys.executable,
+        prod_root=tmp_path / "prod",
+        timeout_seconds=1.0,
+        max_requests=2,
+        tmp_dir=tmp_path,
+        dry_run=True,
+    )
+    assert record == {"doc_id": "doc-1", "arm": "prod"}
+    assert captured["job"]["dry_run"] is True
+    assert "WUWATERM_OPENAI_API_KEY" not in captured["env"]
+    assert str((tmp_path / "prod" / "src").resolve()) in str(captured["env"]["PYTHONPATH"])
+
+
+# ---------------------------------------------------------------------------
+# 8. De-identification next to CJK, and hashed families.
+# ---------------------------------------------------------------------------
+
+
+def test_deidentify_chinese_adjacent_ids_and_family_hash(tmp_path: Path) -> None:
+    assert ev.deidentify("编号12345678结束") == "编号[ID]结束"
+    assert ev.deidentify("id9876543x") == "id[ID]x"
+    assert ev.deidentify("伤害11266保持不变") == "伤害11266保持不变"  # 5 digits: game number, kept
+    posts = tmp_path / "posts.jsonl"
+    post_id = "987654321"
+    ev.write_jsonl(
+        posts,
+        [{"post_id": post_id, "post_date": "2026-01-01", "text": "这是一条足够长的真实频道帖子，用于测试去标识化与家族名匿名化处理，内容覆盖多处细节与说明文字。"}],
+    )
+    samples, _skipped = ev._channel_samples(
+        ev.CorpusSources(channel_posts=posts), [], set(), []
+    )
+    assert len(samples) == 1
+    assert samples[0]["family"] == f"channel-post:{ev.sha256_text(post_id)[:12]}"
+    assert post_id not in json.dumps(samples[0], ensure_ascii=False)
+
+
+# ---------------------------------------------------------------------------
+# 9. Direct arm: the before window is clearly read-only, and reassembly keeps
+#    the original boundaries.
+# ---------------------------------------------------------------------------
+
+
+def test_direct_before_block_is_separate_and_reassembly_keeps_boundaries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pieces = [
+        ev.DirectPiece("PRE0", "CORE0", "POST0"),
+        ev.DirectPiece("PRE1", "CORE1", "POST1"),
+    ]
+    assert ev.reassemble_direct(pieces, ["T0", "T1"]) == "PRE0T0POST0PRE1T1POST1"
+
+    message = ev.build_direct_user_message("PREVIOUS", "CURRENT")
+    assert message.index("[Read-only preceding context") < message.index("PREVIOUS")
+    assert message.index("PREVIOUS") < message.index("[Current paragraph")
+    assert message.index("[Current paragraph") < message.index("CURRENT")
+    assert message.count("CURRENT") == 1
+
+    monkeypatch.setattr(ev, "segmentation_pieces", lambda text: pieces)
+    monkeypatch.setattr(ev, "segment_texts", lambda text: [piece.core for piece in pieces])
+    doc = {"id": "doc-1", "source": "x" * 2500, "direction": "zh->en"}
+    inputs = ev.direct_request_inputs(doc, ev.RequestPolicyConfig())
+    assert len(inputs) == 2
+    assert "[Read-only preceding context" not in inputs[0]
+    assert "[Read-only preceding context" in inputs[1]
+    assert "CORE0" in inputs[1] and "CORE1" in inputs[1]
+    assert inputs[1].count("CORE1") == 1
+
+
+# ---------------------------------------------------------------------------
+# 10. Memory context actually carries entity profiles into the document anchor.
+# ---------------------------------------------------------------------------
+
+
+def test_generated_profile_survives_official_filter_and_enters_prompt() -> None:
+    from wuwaterm.translation_plan import non_official_entity_profiles, render_context_instruction
+
+    official_pool = [
+        {
+            "direction": "zh->en",
+            "source": "今汐施放共鸣解放，造成120点伤害。",
+            "reference": "Jinhsi cast Resonance Liberation for 120 damage.",
+            "family": "textmap:Activity:1",
+            "split_group": "textmap:Activity",
+            "source_overlap": {"terms_db": 2, "knowledge_db": 0, "band": "low"},
+            "expected_terms": [{"source": "今汐", "target": "Jinhsi", "category": "resonator"}],
+        }
+    ]
+    probes = ev._memory_samples(official_pool, seed=1)
+    probe = next(item for item in probes if item["entity_profiles"])
+    assert probe["direction"] == "zh->en"  # inherited from the base sample
+
+    context = ev._memory_context(probe)
+    assert context is not None and context.document_anchor is not None
+    official_surfaces = [probe["official_reference"]["target"], probe["official_reference"]["source"]]
+    kept = non_official_entity_profiles(context.document_anchor.entity_profiles, official_surfaces)
+    assert kept, "the generated profile must survive Core's official-surface filter"
+    assert kept[0].pronoun or kept[0].address
+
+    prompt = render_context_instruction(
+        context,
+        to_chinese=False,
+        official_surfaces=official_surfaces,
+    )
+    assert kept[0].name in prompt
+    assert (kept[0].pronoun or kept[0].address) in prompt

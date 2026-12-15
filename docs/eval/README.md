@@ -4,6 +4,7 @@ Dated evaluation and research records for Core. The active same-model harness li
 
 ## Active same-model paired evaluation
 
+- [Quality-v2 three-arm protocol](quality-v2-protocol.md): `scripts/eval_quality_v2.py` builds a layered frozen corpus (real channel posts, official bilingual textmaps, memory probes), splits Dev/Holdout by family without leakage, precomputes the worst-case request bound before any request, and scores `direct` / `prod` / `candidate` through objective checks plus a blind, pre-registered bootstrap aggregation.
 - [Same-model `deepseek-v4.1-flash` paired run (`2026-12-13`)](same-model-deepseek-v4.1-flash-20261213.md): live 48-sample comparison (`tests/fixtures/eval-vs-direct-v1.json`, Core `v0.22.0` + `3.8.0` `terms.db`/`knowledge.db`) between direct `deepseek-v4.1-flash` and WuwaTerm default under matched `temperature=0` and matched reasoning settings.
 - [Same-model ablation `G1`–`G4` (`2026-12-13`)](same-model-ablation-deepseek-v4.1-flash-20261213.md): the same 48-sample dataset and model, measuring prompt compression plus exact-only knowledge injection, all-soft `en->zh` guidance, post-verify repair, and `en->zh` thinking `omit`/`low`/`disabled` against the `G0` baseline above.
 - [Same-model `G4` on real channel posts and long manuscripts (`2026-12-14`)](same-model-g4-channel-and-long-20261214.md): 16 de-identified channel posts plus 14 multi-paragraph manuscripts, five arms paired by thinking setting; it adopts `G4` as the production default and withdraws the single prompt-ratio veto of the previous ablation.
