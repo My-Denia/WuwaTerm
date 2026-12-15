@@ -2341,3 +2341,41 @@ def test_protected_en_zh_hard_lock_repair_is_validated_without_term_placeholders
     )
     assert result.visible_segments == ("", "锚锁遇见了测试核心。", "")
     assert len(calls) == 2
+
+
+def test_protected_en_zh_soft_reference_keeps_each_original_inflection(
+    monkeypatch, plural_db
+):
+    # Soft-reference demotion puts a locked term back into the text. Every
+    # occurrence must return as it was written (singular or plural), while the
+    # reference keeps the canonical dictionary pair.
+    enable_llm_env(monkeypatch)
+    seen = {}
+
+    async def fake_call(
+        locked_text,
+        locks,
+        html_mode=False,
+        to_chinese=False,
+        references=(),
+        **_kwargs,
+    ):
+        seen["locked_text"] = locked_text
+        seen["locks"] = locks
+        seen["references"] = references
+        tokens = re.findall(r"__WUWA_HTML_[0-9a-f]+_[0-9]{4}__", locked_text)
+        return f"{tokens[0]}一个声骸和两个声骸。{tokens[1]}"
+
+    monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fake_call)
+    translator = SentenceTranslator(plural_db, en_zh_soft_all=True)
+    result = _translate_protected_opt(
+        translator,
+        _protected_from_markup("<b>One Echo and two Echoes.</b>"),
+        to_chinese=True,
+    )
+    assert seen["locks"] == ()
+    assert "One Echo and two Echoes." in seen["locked_text"]
+    assert ("Echo", "声骸", "Echo") in {
+        (ref.source, ref.zh, ref.en) for ref in seen["references"]
+    }
+    assert result.visible_segments == ("", "一个声骸和两个声骸。", "")

@@ -190,6 +190,12 @@ class PreparedTerms:
     locks: tuple[Lock, ...]
     references: tuple[TermReference, ...]
     ambiguous: tuple[AmbiguousMention, ...] = ()
+    # Original source slice per lock, positionally aligned with ``locks``.
+    # The en->zh preparation path fills it so soft-reference demotion can put
+    # back what a lock consumed (``Echoes``, not ``Echo``) while its reference
+    # keeps the canonical dictionary pair. A path that cannot demote a lock
+    # leaves it empty.
+    lock_sources: tuple[str, ...] = ()
 
 
 def new_placeholder_prefix(source_text: str) -> str:
@@ -1740,6 +1746,7 @@ def prepare_term_segment(
 
     parts: list[str] = []
     locks: list[Lock] = []
+    lock_sources: list[str] = []
     references: list[TermReference] = []
     index_by_key: dict[tuple[str, str, str, str], int] = {}
     # Source end offsets and length deltas of spans turned into placeholders so
@@ -1764,6 +1771,7 @@ def prepare_term_segment(
             placeholder = f"{placeholder_prefix}{placeholder_offset + len(locks):04d}__"
             parts.append(placeholder)
             locks.append((placeholder, zh, en))
+            lock_sources.append(text[span.start : span.end])
             replacements.append(
                 (span.end, len(placeholder) - (span.end - span.start))
             )
@@ -1921,7 +1929,11 @@ def prepare_term_segment(
             _shift_ambiguous_after_locks(ambiguous_mentions, deltas),
         )
     return PreparedTerms(
-        assembled_text, tuple(locks), tuple(references), ambiguous_mentions
+        assembled_text,
+        tuple(locks),
+        tuple(references),
+        ambiguous_mentions,
+        lock_sources=tuple(lock_sources),
     )
 
 
@@ -2088,6 +2100,7 @@ def prepare_protected_terms(
 
     locked_segments: list[str] = []
     locks: list[Lock] = []
+    lock_sources: list[str] = []
     references: list[TermReference] = []
     ambiguous: list[AmbiguousMention] = []
     index_by_key: dict[tuple[str, str, str, str], int] = {}
@@ -2125,6 +2138,7 @@ def prepare_protected_terms(
         )
         locked_segments.append(prepared.locked_text)
         locks.extend(prepared.locks)
+        lock_sources.extend(prepared.lock_sources)
         ambiguous.extend(
             mention.shifted_model(model_offset) for mention in prepared.ambiguous
         )
@@ -2177,4 +2191,10 @@ def prepare_protected_terms(
             final_refs,
             _shift_ambiguous_after_locks(ambiguous, deltas),
         )
-    return PreparedTerms(assembled, tuple(locks), tuple(references), tuple(ambiguous))
+    return PreparedTerms(
+        assembled,
+        tuple(locks),
+        tuple(references),
+        tuple(ambiguous),
+        lock_sources=tuple(lock_sources),
+    )

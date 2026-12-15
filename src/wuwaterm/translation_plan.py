@@ -903,6 +903,7 @@ def _demote_locks_matching(
     *,
     ambiguous: Sequence[AmbiguousMention] = (),
     select_demotion: Callable[[str, str, str], TermReference | None],
+    original_surfaces: Mapping[str, str] | None = None,
 ) -> tuple[
     str,
     tuple[tuple[str, str, str], ...],
@@ -922,8 +923,13 @@ def _demote_locks_matching(
             kept_locks.append(lock)
             continue
         pos = locked_text.find(placeholder)
+        surface = (
+            original_surfaces.get(placeholder, demoted.source)
+            if original_surfaces is not None
+            else demoted.source
+        )
         while pos != -1:
-            replacements.append((pos, pos + len(placeholder), demoted.source))
+            replacements.append((pos, pos + len(placeholder), surface))
             pos = locked_text.find(placeholder, pos + len(placeholder))
         if demoted.dedupe_key() not in existing_keys:
             existing_keys.add(demoted.dedupe_key())
@@ -1024,6 +1030,7 @@ def demote_soft_reference_locks(
     soft_reference_categories: Sequence[str],
     soft_all: bool = False,
     ambiguous: Sequence[AmbiguousMention] = (),
+    original_surfaces: Mapping[str, str] | None = None,
 ) -> tuple[
     str,
     tuple[tuple[str, str, str], ...],
@@ -1036,6 +1043,11 @@ def demote_soft_reference_locks(
     all-soft guidance mode: official terms reach the model as compact
     references instead of opaque placeholders, exactly as they already do for
     ``zh->en``.
+
+    ``original_surfaces`` maps each demoted placeholder to the source slice the
+    lock consumed. The text keeps that slice (``Echoes``, ``Echo's``) so
+    number and possession survive; the reference still carries the canonical
+    dictionary pair.
     """
     target = frozenset(soft_reference_categories)
 
@@ -1058,6 +1070,7 @@ def demote_soft_reference_locks(
         references,
         ambiguous=ambiguous,
         select_demotion=select_demotion,
+        original_surfaces=original_surfaces,
     )
 
 
