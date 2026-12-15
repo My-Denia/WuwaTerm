@@ -85,7 +85,7 @@ add any combination of client surfaces.
                         and HTTPS reverse-proxy pairing instructions from
                         contracts/products.json.
   --with-telegram       Also orchestrate standalone WuwaTerm-Telegram in HTTP
-                        mode against Core (requires >= v0.7.0, default v0.13.0,
+                        mode against Core (requires >= v0.7.0, default v0.14.0,
                         or an explicit compatible --telegram-package; older
                         releases such as v0.6.1 have no HTTP backend and fail
                         closed): issues a dedicated telegram
@@ -132,7 +132,7 @@ single-database behaviour an existing .env may already have chosen. Missing or
 revision-mismatched knowledge.db at API runtime degrades safely to
 dictionary-only mode without blocking wuwaterm-api startup.
 WUWATERM_TELEGRAM_VERSION selects the WuwaTerm-Telegram release tag to install
-(default: the tag contracts/products.json of this checkout records, v0.13.0 here;
+(default: the tag contracts/products.json of this checkout records, v0.14.0 here;
 the script's own constant when that file is absent).
 WUWATERM_WEB_VERSION picks the WuwaTerm-Web release the Web install downloads:
 v0.16.0, the current published release, or latest (default: the tag
@@ -993,7 +993,7 @@ windows_product_repo=https://github.com/My-Denia/WuwaTerm-Windows
 # snapshot and docs/products.md points readers at it, so when that file can be
 # read its release tags ARE the default: a release bump then lands in one place
 # instead of three. The constants stay for a checkout or a host without python3.
-DEFAULT_TELEGRAM_VERSION=v0.13.0
+DEFAULT_TELEGRAM_VERSION=v0.14.0
 DEFAULT_WEB_VERSION=v0.16.0
 DEFAULT_WINDOWS_VERSION=v0.19.0
 
@@ -1484,6 +1484,32 @@ check_web_variant() {
         || fail "the Web bundle was built for base path ${recorded:-<root>}, but this install uses ${web_prefix:-<root>}; fetch the $variant package that matches"
 }
 
+# Read the identity an installed Web package records for itself. BUILD-INFO.json
+# is shipped inside the bundle, so it still names the variant and release after
+# state-web/manifest-*.json from an earlier download was replaced or removed.
+installed_web_base_path() {
+    if recorded=$(manifest_string "$1/BUILD-INFO.json" base_path); then
+        printf '%s' "$recorded"
+        return 0
+    fi
+    return 1
+}
+
+installed_web_release_tag() {
+    if recorded=$(manifest_string "$1/BUILD-INFO.json" tag); then
+        printf '%s' "$recorded"
+        return 0
+    fi
+    if recorded=$(manifest_string "$1/BUILD-INFO.json" version); then
+        case "$recorded" in
+            v*) printf '%s' "$recorded" ;;
+            *) printf 'v%s' "$recorded" ;;
+        esac
+        return 0
+    fi
+    return 1
+}
+
 # Extract an archive beside the installed package instead of over it. The
 # caller validates the candidate through the same bundle_root/
 # check_web_variant path as any other package, and commit_web_package swaps it
@@ -1562,9 +1588,47 @@ resolve_web_package() {
     package_root="$state/package"
     manifest="$state/manifest-$variant.json"
     staged_package=
+    case "$web_product_release" in
+        latest|v[0-9]*) ;;
+        *) fail "WUWATERM_WEB_VERSION must be latest or a tag like $DEFAULT_WEB_VERSION, not: $web_product_release" ;;
+    esac
+    reuse_installed=0
     if [ -z "$web_package" ] && [ -n "$(bundle_root "$package_root")" ]; then
-        # A package installed by an earlier run stays usable without network.
-        # Remove state-web/package to install the current release instead.
+        reuse_installed=1
+        installed_bundle=$(bundle_root "$package_root")
+        # A package installed by an earlier run stays usable without network
+        # only when it matches this install's prefix variant. Switching
+        # variants without --web-package fetches the release package that
+        # matches instead of refusing to start the wrong bundle.
+        if installed_base=$(installed_web_base_path "$installed_bundle"); then
+            if [ "$installed_base" != "$web_prefix" ]; then
+                reuse_installed=0
+                printf 'setup: the installed Web package was built for base path %s, but this install uses %s; fetching the %s package for %s.\n' \
+                    "${installed_base:-<root>}" "${web_prefix:-<root>}" "$variant" "$web_product_release"
+            fi
+        fi
+        # Without WUWATERM_WEB_VERSION a re-run keeps the installed package
+        # offline even when the checkout's recorded default is newer. Naming a
+        # release explicitly asks for that release: a different tag or
+        # `latest` fetches it instead of silently keeping the old package.
+        if [ "$reuse_installed" = 1 ] && [ -n "${WUWATERM_WEB_VERSION:-}" ]; then
+            case "$web_product_release" in
+                latest)
+                    reuse_installed=0
+                    printf 'setup: WUWATERM_WEB_VERSION=latest selects the newest Web release; fetching it instead of reusing %s.\n' "$package_root"
+                    ;;
+                *)
+                    installed_tag=$(installed_web_release_tag "$installed_bundle" || true)
+                    if [ "$installed_tag" != "$web_product_release" ]; then
+                        reuse_installed=0
+                        printf 'setup: WUWATERM_WEB_VERSION=%s differs from the installed Web package (%s); fetching the requested release.\n' \
+                            "$web_product_release" "${installed_tag:-unknown version}"
+                    fi
+                    ;;
+            esac
+        fi
+    fi
+    if [ "$reuse_installed" = 1 ]; then
         printf 'setup: reusing the installed Web package at %s.\n' "$package_root"
     elif [ -n "$web_package" ]; then
         [ -e "$web_package" ] || fail "--web-package path does not exist: $web_package"

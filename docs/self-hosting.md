@@ -89,7 +89,7 @@ install describable later.
 A clone of the v0.9.0 tag prints the install steps of Telegram v0.2.10, and a
 clone of the v0.9.1 tag those of Telegram v0.3.0, which pins Core v0.9.0,
 because each Core release records its Telegram tag in `contracts/products.json`
-and `deploy/setup.sh` takes the recorded tag. `main` records Telegram `v0.13.0` (which pins Core `v0.24.0` with pure HTTP Core mode); the `v0.24.0` tag records Telegram `v0.12.0` (which pins Core `v0.23.1` with pure HTTP Core mode); the `v0.23.1` and `v0.23.0` tags record Telegram `v0.11.0` (which pins Core `v0.22.0` with pure HTTP Core mode); the `v0.21.0` and `v0.22.0` tags record Telegram `v0.10.0`
+and `deploy/setup.sh` takes the recorded tag. `main` records Telegram `v0.14.0` (which pins Core `v0.28.0` with pure HTTP Core mode); the `v0.25.0`–`v0.28.0` tags record Telegram `v0.13.0` (which pins Core `v0.24.0` with pure HTTP Core mode); the `v0.24.0` tag records Telegram `v0.12.0` (which pins Core `v0.23.1` with pure HTTP Core mode); the `v0.23.1` and `v0.23.0` tags record Telegram `v0.11.0` (which pins Core `v0.22.0` with pure HTTP Core mode); the `v0.21.0` and `v0.22.0` tags record Telegram `v0.10.0`
 (which pins Core `v0.20.0` with pure HTTP Core mode), the `v0.20.0`, `v0.19.0`
 and `v0.18.0` tags record Telegram `v0.8.0` (which pins Core `v0.16.0` with pure
 HTTP Core mode),
@@ -105,7 +105,7 @@ published, so they record `v0.4.1` (which pins Core `v0.10.1`), and the
 explicitly:
 
 ```bash
-WUWATERM_TELEGRAM_VERSION=v0.13.0 ./deploy/setup.sh --with-telegram
+WUWATERM_TELEGRAM_VERSION=v0.14.0 ./deploy/setup.sh --with-telegram
 ```
 
 The v0.10.0 tag was frozen even earlier and still names v0.3.1, the release the
@@ -115,7 +115,7 @@ The variable names a published tag; there is no `latest`.
 
 The Web release also defaults to the one the checkout records: a clone of the
 v0.9.0 tag installs Web v0.2.0, which rejects manuscript v3 files, and the
-v0.9.1, v0.9.2 and v0.10.0 tags record Web v0.3.1. `main` records Web v0.13.0, the `v0.24.0` tag records Web v0.11.0, the `v0.23.1` tag and the `v0.23.0` tag record Web v0.11.0, the `v0.21.0` and `v0.22.0` tags record Web v0.10.0, the `v0.20.0` tag records Web v0.9.2, the `v0.19.0` and
+v0.9.1, v0.9.2 and v0.10.0 tags record Web v0.3.1. `main` records Web v0.16.0, the `v0.28.0` tag records Web v0.15.0, the `v0.25.0`–`v0.27.0` tags record Web v0.13.0, the `v0.24.0` tag records Web v0.11.0, the `v0.23.1` tag and the `v0.23.0` tag record Web v0.11.0, the `v0.21.0` and `v0.22.0` tags record Web v0.10.0, the `v0.20.0` tag records Web v0.9.2, the `v0.19.0` and
 `v0.18.0` tags record Web v0.9.1, the `v0.17.0` tag records Web v0.8.0,
 the v0.16.0 tag records Web v0.6.0, the v0.15.0 tag records Web v0.5.1, the v0.14.1 tag records Web v0.5.0, the
 v0.14.0 tag records Web v0.4.5, the v0.13.0 tag records Web v0.4.4, the
@@ -125,7 +125,7 @@ v0.10.2 tags record Web v0.4.1, which reads and writes manuscript v4, so a
 checkout of any earlier tag passes the release it lacks explicitly:
 
 ```bash
-WUWATERM_WEB_VERSION=v0.13.0 ./deploy/setup.sh --with-web --web-origin https://wuwaterm.example
+WUWATERM_WEB_VERSION=v0.16.0 ./deploy/setup.sh --with-web --web-origin https://wuwaterm.example
 ```
 
 For the source path, create the environment with the API and builder
@@ -233,8 +233,8 @@ What it does, in this order:
    `translate,meta` device token into `state-api/first-device.token` (mode
    `0600`) when the credential store is empty. No token is printed.
 5. `--with-telegram` orchestrates standalone `WuwaTerm-Telegram` in HTTP mode
-   against the shared Core API (**requires `>= v0.7.0`**, default `v0.13.0` in
-   `contracts/products.json` on `main`, `v0.12.0` on the `v0.24.0` tag, `v0.11.0` on the `v0.23.1` and `v0.23.0` tags, `v0.10.0` on the `v0.21.0` and `v0.22.0` tags, `v0.8.0` on the `v0.20.0`, `v0.19.0` and
+   against the shared Core API (**requires `>= v0.7.0`**, default `v0.14.0` in
+   `contracts/products.json` on `main`, `v0.13.0` on the `v0.25.0`–`v0.28.0` tags, `v0.12.0` on the `v0.24.0` tag, `v0.11.0` on the `v0.23.1` and `v0.23.0` tags, `v0.10.0` on the `v0.21.0` and `v0.22.0` tags, `v0.8.0` on the `v0.20.0`, `v0.19.0` and
    `v0.18.0` tags, and `v0.7.0` on the `v0.17.0` tag; older releases such as
    `v0.6.1` have no HTTP backend and fail closed unless you pass a compatible
    `--telegram-package` or deploy them with `WuwaTerm-Telegram`'s own
@@ -253,8 +253,8 @@ What it does, in this order:
    and a private tmpfs, and runs
    `python -B -m wuwaterm_telegram.operations health`.
    `WUWATERM_TELEGRAM_VERSION` names another release tag. The default is the
-   tag this checkout's `contracts/products.json` records (`v0.13.0` on `main`,
-   `v0.12.0` on the `v0.24.0` tag, `v0.11.0` on the `v0.23.1` and `v0.23.0` tags, `v0.10.0` on the `v0.21.0` and `v0.22.0` tags, `v0.8.0` on the `v0.20.0`, `v0.19.0` and `v0.18.0` tags, `v0.7.0` on the `v0.17.0` tag,
+   tag this checkout's `contracts/products.json` records (`v0.14.0` on `main`,
+   `v0.13.0` on the `v0.25.0`–`v0.28.0` tags, `v0.12.0` on the `v0.24.0` tag, `v0.11.0` on the `v0.23.1` and `v0.23.0` tags, `v0.10.0` on the `v0.21.0` and `v0.22.0` tags, `v0.8.0` on the `v0.20.0`, `v0.19.0` and `v0.18.0` tags, `v0.7.0` on the `v0.17.0` tag,
    `v0.6.1` on the `v0.16.0` tag,
    `v0.6.0` on the `v0.15.0`, `v0.14.1` and `v0.14.0` tags,
    `v0.5.0` on the `v0.13.0` tag, `v0.4.1` on the `v0.10.2`, `v0.10.3`, `v0.11.0` and `v0.12.0` tags,
@@ -316,7 +316,16 @@ the new Web container passes its readiness probe and is then deleted; if the
 new container fails to start or become ready, the previous package stays on
 disk under `state-web/.package-prev.*/package`, but the old container has
 already been stopped or replaced — this is a kept package copy, not an
-automatic rollback of the Web service.
+automatic rollback of the Web service. The recovery steps are in
+[Upgrade WuwaTerm-Web](#upgrade-wuwaterm-web).
+
+When `state-web/package` already holds the package for the requested prefix, a
+re-run without `WUWATERM_WEB_VERSION` reuses it offline even if the checkout's
+recorded default is newer. Naming a release explicitly with
+`WUWATERM_WEB_VERSION=vX.Y.Z` (or `latest`) that differs from the installed
+package's `BUILD-INFO.json` tag downloads, verifies and swaps that release in
+through the same atomic path; a download, checksum or bundle failure exits
+before the swap and leaves the installed package intact.
 
 `--web-origin https://wuwaterm.example` is the external HTTPS origin the
 reverse proxy serves, without the prefix. The Web process issues a `Secure`
@@ -332,9 +341,13 @@ different `--web-origin` or prefix atomically updates
 `WUWATERM_WEB_ORIGIN`/`WUWATERM_WEB_BASE_PATH` in the existing
 `state-web/web.env` (preserving its file mode and every other line, including
 the edge secret, device token and Web auth credentials) after the package is
-verified against the new prefix. Switching variants without `--web-package`
-still requires the matching package already installed under
-`state-web/package`.
+verified against the new prefix. Switching variants without
+`--web-package` no longer needs the matching package to be installed already:
+when the installed `state-web/package` records another `base_path`, setup
+downloads the target variant's release package (the recorded tag, or
+`WUWATERM_WEB_VERSION` when set) through the same manifest, checksum and staging
+path and swaps it in only after the variant check passes. A fetch or checksum
+failure leaves the installed package and `state-web/web.env` unchanged.
 Readiness is a real authenticated request: the probe sends `X-WuwaTerm-Edge`
 to `GET /` (or `/<prefix>`), expects the session cookie, then sends
 `GET /api/pool`. The edge secret has to be 32–128 letters, digits,
@@ -930,6 +943,94 @@ and the exact block, the validation command and the rollback for it are in
 [Deployment](deployment.md). Treat that as one worked example rather than as the
 supported configuration.
 
+### Reverse proxy for the Web workbench
+
+`--with-web` serves the workbench on loopback port `3000` by default (the port
+in `state-web/web.port`) and expects the reverse proxy to do two jobs:
+authenticate every visitor at the proxy boundary, and replace any
+client-supplied `X-WuwaTerm-Edge` header with the secret in
+`state-web/web.env` (`WUWATERM_WEB_EDGE_SECRET`). The edge header is the gate
+between the proxy and the Web process, not visitor authentication; use the
+proxy's own authentication (basic auth, SSO or mTLS) for every path under the
+prefix, and never expose port `3000` directly to the network. A request that
+reaches the Web listener without the matching header answers `403`.
+
+The routes depend on the package variant: the root package serves `/` and a
+`--web-prefix /private` package serves `/private`, and the proxy must forward
+that prefix unchanged (pages, API routes and static assets alike). The examples
+below use a placeholder name and your own certificate; keep the edge secret in a
+file readable only by the proxy administrator.
+
+Nginx, root package:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name wuwaterm.example;
+    # ssl_certificate / ssl_certificate_key ...
+
+    location / {
+        auth_basic "WuwaTerm Web";
+        auth_basic_user_file /etc/nginx/wuwaterm-web-users;
+        # Copy the edge secret from state-web/web.env; this also replaces any
+        # client-supplied X-WuwaTerm-Edge header.
+        proxy_set_header X-WuwaTerm-Edge "REPLACE_WITH_EDGE_SECRET_FROM_STATE_WEB_ENV";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_pass http://127.0.0.1:3000;
+    }
+}
+```
+
+Nginx, `/private` package (use this `location` block instead of `location /`):
+
+```nginx
+    location ~ ^/private(?:/|$) {
+        auth_basic "WuwaTerm Web";
+        auth_basic_user_file /etc/nginx/wuwaterm-web-users;
+        proxy_set_header X-WuwaTerm-Edge "REPLACE_WITH_EDGE_SECRET_FROM_STATE_WEB_ENV";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_pass http://127.0.0.1:3000;
+    }
+```
+
+Caddy, root package (generate the `basic_auth` hash with
+`caddy hash-password`):
+
+```caddy
+wuwaterm.example {
+    basic_auth {
+        admin $2a$14$REPLACE_WITH_A_BCRYPT_HASH
+    }
+    reverse_proxy 127.0.0.1:3000 {
+        header_up X-WuwaTerm-Edge "REPLACE_WITH_EDGE_SECRET_FROM_STATE_WEB_ENV"
+    }
+}
+```
+
+Caddy, `/private` package:
+
+```caddy
+wuwaterm.example {
+    @web path /private /private/*
+    handle @web {
+        basic_auth {
+            admin $2a$14$REPLACE_WITH_A_BCRYPT_HASH
+        }
+        reverse_proxy 127.0.0.1:3000 {
+            header_up X-WuwaTerm-Edge "REPLACE_WITH_EDGE_SECRET_FROM_STATE_WEB_ENV"
+        }
+    }
+    respond 404
+}
+```
+
+In Caddy `header_up X-WuwaTerm-Edge "..."` replaces the incoming header too;
+do not forward the header without authentication. The workbench's own
+environment, admission limits, sessions and manuscript storage are documented
+in the [WuwaTerm-Web self-hosting guide](https://github.com/My-Denia/WuwaTerm-Web/blob/main/docs/self-hosting.md#reverse-proxy-example).
+
 ## Optional: Container Images From GHCR
 
 From v0.4.0 onward there are two published images:
@@ -1071,14 +1172,65 @@ directories (from historical `v0.16.0` and earlier inline-bot deployments)
 needs a one-time state migration; see the historical state-migration section of
 [Deployment](deployment.md).
 
+### Upgrade WuwaTerm-Web
+
+`./deploy/setup.sh --with-web` also upgrades the installed Web workbench. Check
+out the new Core tag as above, then re-run the command with the origin and
+prefix the installation already uses:
+
+```bash
+WUWATERM_WEB_VERSION=vX.Y.Z ./deploy/setup.sh --with-web \
+  --web-origin https://wuwaterm.example --web-prefix /private
+```
+
+`WUWATERM_WEB_VERSION` is optional: without it, a matching installed
+`state-web/package` is reused offline; with a release tag (or `latest`) that
+differs from the installed package's `BUILD-INFO.json` tag, setup downloads and
+verifies that release, unpacks it beside the installed package, checks the
+bundle, manifest and prefix there, and only then swaps it in. Changing the
+prefix variant without `--web-package` downloads the matching variant package
+automatically. `state-web/web.env` keeps its edge secret, device token, any Web
+auth settings and other lines; only `WUWATERM_WEB_ORIGIN` and
+`WUWATERM_WEB_BASE_PATH` are updated when they change.
+
+The previous package is moved to `state-web/.package-prev.XXXXXX/package`
+during the swap and deleted only after the Web container passes its readiness
+probe. A failed download, checksum or bundle check exits before the swap, so
+the installed package and `web.env` stay as they were. If the swap succeeds but
+the new container does not become ready, setup exits non-zero, prints the kept
+backup path, leaves the new package at `state-web/package` and may already
+have updated `state-web/web.env`. Restore the previous package and
+configuration explicitly:
+
+```bash
+backup=$(ls -dt state-web/.package-prev.* | head -n 1)
+docker rm -f wuwaterm-web
+mv state-web/package "state-web/package.failed.$(date +%s)"
+mv "$backup/package" state-web/package
+# Pass the origin and prefix the previous package was built for. Without
+# WUWATERM_WEB_VERSION setup.sh reuses the restored package offline and
+# rewrites state-web/web.env back to these values; use --web-prefix / (or "")
+# for a root build and /private for a prefixed one.
+./deploy/setup.sh --with-web \
+  --web-origin https://wuwaterm.example --web-prefix /
+```
+
+Then confirm `./deploy/setup.sh --status` reports web health ready, and remove
+the `state-web/package.failed.*` directory (and the consumed
+`state-web/.package-prev.*` copy) once the restored workbench is healthy. If no
+`.package-prev.*` directory exists, the swap did not happen and the previous
+`state-web/package` is still in place: fix the error and retry the upgrade
+instead of swapping by hand.
+
 ## Backup And Restore
 
-Five things are worth backing up, and one is not.
+Six things are worth backing up, and one is not.
 
 | what | how |
 | --- | --- |
 | `.env` | Copy it. It holds every credential the service is given. |
-| `state/` | Historical inline-bot (`v0.16.0`) or standalone `WuwaTerm-Telegram` settings and channel reply index (`chat_settings.json`, `channel_replies.json`). Plain JSON; copy it while the bot is stopped. Core API itself does not read or write `state/`. When standalone `WuwaTerm-Telegram` is deployed, back up its own `state/` directory (with `sudo` if created by a root container user). |
+| `state/` | Historical inline-bot (`v0.16.0`) state only. Core API itself does not read or write `state/`; standalone `WuwaTerm-Telegram` installed by `--with-telegram` keeps its JSON state in `state-telegram/state/` below. |
+| `state-telegram/` | The standalone `WuwaTerm-Telegram` install created by `--with-telegram`. `telegram.env` holds the Core mode/URL/token, `TELEGRAM_BOT_TOKEN` and optional bot settings; `device.token` is its Core API device credential; `state/` holds `chat_settings.json` and `channel_replies.json`. Plain files; copy them while the bot is stopped (with `sudo` if the container created them as root). |
 | `state-api/` | The device credential store. **A SQLite database in write-ahead-log mode.** Stop the API first, or take an online backup through SQLite's own backup API. Copying the file while the process holds it open can silently lose the most recent commits. |
 | `state-web/` | The self-hosted Web workbench, installed by `--with-web`. `web.env` holds the runtime mode, the external origin, the URL prefix and the `X-WuwaTerm-Edge` secret; `device.token` is the Core API device credential the Web process presents; `web.port` is the port it was started on. Two `0600` files in a `0700` directory, so the copy needs the privileges they were written with. Carry them over or the new host loses its edge gate and has to recreate the Web device. |
 | `state-web/data/pool.sqlite3` | The Web workbench's shared quota pool — the only database under `state-web/`, also in write-ahead-log mode and written by the Web process. Same choice as the credential store: stop the Web container, or take an online backup. |
@@ -1212,24 +1364,36 @@ if [ -f state-web/web.env ]; then
     cp -p state-web/web.env state-web/device.token state-web/web.port "$stage/state-web/"
     cp -p backup/pool.sqlite3 "$stage/state-web/data/pool.sqlite3"
 fi
+if [ -d state-telegram ]; then
+    mkdir -p "$stage/state-telegram/state"
+    chmod 700 "$stage/state-telegram" "$stage/state-telegram/state"
+    [ -f state-telegram/telegram.env ] && cp -p state-telegram/telegram.env "$stage/state-telegram/"
+    [ -f state-telegram/device.token ] && cp -p state-telegram/device.token "$stage/state-telegram/"
+    if [ -d state-telegram/state ]; then
+        cp -a state-telegram/state/. "$stage/state-telegram/state/"
+    fi
+fi
 ( umask 077 && tar -czf "backup/wuwaterm-state-$(date +%Y%m%d).tar.gz" -C "$stage" . ) \
   && rm -rf "$stage"
 ```
 
-The archive holds `.env`, `state/`, `state-api/devices.db` and, when the Web
-workbench is installed, `state-web/web.env`, `state-web/device.token`,
-`state-web/web.port` and `state-web/data/pool.sqlite3` — both databases as the
-consistent online backups taken above, not as live copies.
+The archive holds `.env`, `state/`, `state-api/devices.db`, and, when they are
+installed, `state-web/web.env`, `state-web/device.token`, `state-web/web.port`,
+`state-web/data/pool.sqlite3` (both databases as the consistent online backups
+taken above, not as live copies), and `state-telegram/telegram.env`,
+`state-telegram/device.token` and `state-telegram/state/`.
 
 To restore, including on a different machine or VPS, stop the services and put
 the state back where it was:
 
 1. Extract the archive at the top of the new checkout, so `./.env`,
-   `./state`, `./state-api` and `./state-web` land in the paths the services
-   read. Keep `.env` at `600`.
+   `./state`, `./state-api`, `./state-web` and `./state-telegram` land in the
+   paths the services read. Keep `.env` at `600`.
 2. Restore the directory and file modes: `chmod 700 state-api` (and `state`
    when it exists), `chmod 700 state-web state-web/data`, and
-   `chmod 600 state-web/web.env state-web/device.token`.
+   `chmod 600 state-web/web.env state-web/device.token`. When the Telegram
+   state was backed up, also `chmod 700 state-telegram state-telegram/state`
+   and `chmod 600 state-telegram/telegram.env state-telegram/device.token`.
 3. Both databases are already in place from step 1: the archive stores each
    online backup under the path its service reads, so
    `state-api/devices.db` and `state-web/data/pool.sqlite3` need no renaming.
@@ -1244,7 +1408,12 @@ the state back where it was:
    value: it comes from the installed package's manifest (`port`, default
    `3000`), and the installer rewrites `state-web/web.port` with the port it
    started on. Point the reverse proxy at the port `./deploy/setup.sh --status`
-   reports, and re-check it when the Web package changes.
+   reports, and re-check it when the Web package changes. On a host restored
+   with `state-telegram/`, re-run `./deploy/setup.sh --with-telegram`: it finds
+   `state-telegram/telegram.env` and `state-telegram/device.token`, keeps the bot
+   token and Core device credential, and starts the container again; pass
+   `--telegram-package <path>` when the release image cannot be downloaded
+   online.
 
 On a Core API-only install there is nothing in `state/` to restore: that
 directory belonged to the retired inline bot (or lives in standalone
@@ -1278,11 +1447,38 @@ The first block is the container path, the second the source path. The builder
 is named here for the same reason as in the upgrade above: it is behind a
 profile, a bare build skips it, and the database you are about to rebuild at
 the previous tag's pin has to be built by that tag's builder code.
-Restore `state-api/` (plus `state/` if restoring legacy/standalone Telegram and
-`state-web/` when the Web workbench is installed) from the backup taken before
-the upgrade, rebuild and verify the database at that tag's pin, then start and
-re-check `/readyz`. Rolling the source back without rolling the database back
-is the mistake to avoid: the schema version travels with the source.
+
+`deploy/setup.sh` uses the published GHCR images by default instead of building
+locally. To roll back on that channel, pass the previous tag through the GHCR
+overlay for every Compose command (or set `WUWATERM_IMAGE_TAG=vPREVIOUS` in
+`.env` as described in [Optional: Container Images From GHCR](#optional-container-images-from-ghcr)):
+
+```bash
+WUWATERM_IMAGE_TAG=vPREVIOUS docker compose \
+  -f deploy/docker-compose.yml -f deploy/docker-compose.ghcr.yml \
+  up -d --no-build wuwaterm-api
+```
+
+The equivalent one-command form after checking out `vPREVIOUS` is
+`./deploy/setup.sh --image-tag vPREVIOUS`, which pulls that release's images and
+restarts the API. The builder commands in that channel also need the overlay,
+for example:
+
+```bash
+WUWATERM_IMAGE_TAG=vPREVIOUS docker compose \
+  -f deploy/docker-compose.yml -f deploy/docker-compose.ghcr.yml \
+  --profile builder run --rm wuwaterm-builder refresh-data
+```
+
+Restore `state-api/` (plus `state/` if restoring legacy/standalone Telegram,
+`state-telegram/` when `--with-telegram` is installed, and `state-web/` when the
+Web workbench is installed) from the backup taken before the upgrade, rebuild
+and verify the database at that tag's pin, then start and re-check `/readyz`.
+When rolling back the Web package, a kept
+`state-web/.package-prev.XXXXXX/package` can be restored with the steps in
+[Upgrade WuwaTerm-Web](#upgrade-wuwaterm-web). Rolling the source back without
+rolling the database back is the mistake to avoid: the schema version travels
+with the source.
 
 ## Troubleshooting
 
