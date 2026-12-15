@@ -240,12 +240,9 @@ def test_free_text_exclusion_scan_aborts_mid_scan(tmp_path: Path, measure):
     db_path = _records_only_db(tmp_path)
     en = _CountingMap({f"line_{index}": "Wren" for index in range(1000)})
     zh = _CountingMap({f"line_{index}": "雷恩" for index in range(1000)})
-    checks = 0
 
     def check_cancelled() -> None:
-        nonlocal checks
-        checks += 1
-        if checks == 2:
+        if en.yielded + zh.yielded > 0:
             raise RuntimeError("stop")
 
     with pytest.raises(RuntimeError, match="stop"):

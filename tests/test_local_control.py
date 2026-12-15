@@ -776,8 +776,9 @@ def _publish_complete_revision(
     )
 
 
-def test_update_cancellation_reaches_both_builds_and_keeps_the_active_revision(
-    tmp_path: Path, dictionary_db: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("cancel_during", ["terms", "knowledge"])
+def test_update_cancellation_inside_build_keeps_the_active_revision(
+    tmp_path: Path, dictionary_db: Path, monkeypatch: pytest.MonkeyPatch, cancel_during: str
 ):
     layout = LocalDataLayout(tmp_path / "data")
     revision = "old-revision"
@@ -796,18 +797,22 @@ def test_update_cancellation_reaches_both_builds_and_keeps_the_active_revision(
         "wuwaterm.data_source.fetch_pinned_source_http", lambda *args, **kwargs: None
     )
     cancel = threading.Event()
-    checkers: list = []
+
+    def cancel_inside_build(check_cancelled):
+        cancel.set()
+        check_cancelled()
+        pytest.fail("cancellation must interrupt the active build")
 
     def fake_terms_build(source, db_path, *, profile_name, check_cancelled=None):
-        checkers.append(("terms", check_cancelled))
+        if cancel_during == "terms":
+            cancel_inside_build(check_cancelled)
         return 0
 
     def fake_knowledge_build(
         source, db_path, *, terms_db_path, profile_name, check_cancelled=None
     ):
-        checkers.append(("knowledge", check_cancelled))
-        cancel.set()
-        check_cancelled()
+        assert cancel_during == "knowledge"
+        cancel_inside_build(check_cancelled)
 
     monkeypatch.setattr("wuwaterm.builder.build_database_atomic", fake_terms_build)
     monkeypatch.setattr(
@@ -818,8 +823,7 @@ def test_update_cancellation_reaches_both_builds_and_keeps_the_active_revision(
     with pytest.raises(UpdateCancelled):
         update_revision(layout, cancel_event=cancel, force=True)
 
-    assert [name for name, _check in checkers] == ["terms", "knowledge"]
-    assert all(check is not None for _name, check in checkers)
+    assert cancel.is_set()
     active = layout.read_active()
     assert active is not None and active.revision == revision
     assert [entry.name for entry in layout.revisions_dir.iterdir()] == [revision]
