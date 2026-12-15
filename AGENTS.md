@@ -128,14 +128,16 @@ Full validation runs on CI.
   `My-Denia/WuwaTerm-Telegram` (Telegram bot) are maintained separately and
   consume Core. The legacy inline Telegram bot and in-process Python Web UI are
   retired (last available in historical `v0.16.0`).
-- Since 2026-11-01 the public Web has been delivered from
+- On 2026-11-01, the public Web was first delivered from
   `My-Denia/WuwaTerm-Web`; this repository no longer tracks `site/`. The Web
   source is now `web/` here, and the old repository keeps the 0.17.0-era links
-  and emergency releases. `contracts/web-ref.txt` still pins the released
-  external consumer for metadata and label contract CI, and the installer,
-  Sites and the D1 binding are not switched. Windows packaging lives in
-  WuwaTerm-Windows, independent of backend `release.yml`. This is source
-  organization, not evidence of a new release or production deployment.
+  and emergency releases. `contracts/web-ref.txt` now pins
+  released Web in this repository for metadata and label contract CI, and the
+  installer is switched. The public Sites delivery now uses this repository's
+  released `web/` source and the Web CI public build on the original Sites
+  project and D1 binding; the version and deployment adoption are recorded in
+  [docs/products.md](docs/products.md). Windows packaging lives in
+  WuwaTerm-Windows, independent of backend `release.yml`.
 - The long-running Core service is `wuwaterm-api` (`wuwaterm-bot` is retired and
   replaced by standalone `My-Denia/WuwaTerm-Telegram`); the builder is
   on-demand. Production can run either the prebuilt GHCR runtime image or a

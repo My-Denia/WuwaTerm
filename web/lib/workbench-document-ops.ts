@@ -22,7 +22,7 @@ import { emptySemantic, freshSemantic, longHoldsWork, mapSemanticEdit } from './
 import { reconfigureCsvColumns } from './structured-formats.ts';
 import { formatEnvelopeOf, paragraphProtectionNeeded, remapParagraphProtection } from './workbench-protection.ts';
 import { spliceOccurrence } from './target-revision.js';
-import { inferDirection } from './termbase.ts';
+import { inferAutoTranslationDirection } from './termbase.ts';
 import { applySegmentSuggestionResult, segmentParagraphs, type TmApplySegmentResult } from './tm-segment.ts';
 import { remapUntouchedMachineTargetParagraphs } from './workbench-segment-filter.ts';
 import { buildUserMemoryContext } from './workbench-tm-translate.ts';
@@ -917,7 +917,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
     if (host.rt.disposed || abort.signal.aborted || host.rt.docGeneration !== mine) return;
     const beforePost = host.getState();
     const { contextOn, retrievalOn, userMemoryContextOn, longDocLedgerOn, promptRefsOn } = translationRequestFlags(known, beforePost.includePromptReferences);
-    const effectiveDirection = auto ? inferDirection(source) : direction;
+    const effectiveDirection = auto ? inferAutoTranslationDirection(source) : direction;
     const userMemory = userMemoryContextOn
       ? await buildUserMemoryContext(host, {
           coreText: source,

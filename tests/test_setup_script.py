@@ -1853,11 +1853,11 @@ def test_release_defaults_match_the_recorded_snapshot_and_the_guide():
     assert constants["DEFAULT_TELEGRAM_VERSION"] == recorded["telegram"]
     assert re.search(r"当前\s*`([0-9]+\.[0-9]+\.[0-9]+)`\s*已正式发布", top).group(1) == recorded["telegram"].lstrip("v")
     assert constants["DEFAULT_WEB_VERSION"] == recorded["web"]
-    assert re.search(r"Web\s*(v[0-9]+\.[0-9]+\.[0-9]+)\s*发布页", top).group(1) == recorded["web"]
+    assert re.search(r"Web\s*((?:web-)?v[0-9]+\.[0-9]+\.[0-9]+)\s*发布页", top).group(1) == recorded["web"]
     assert constants["DEFAULT_WINDOWS_VERSION"] == recorded["windows"]
     guide = (ROOT / "docs" / "self-hosting.md").read_text(encoding="utf-8")
     assert re.search(r"`main` records Telegram `(v[0-9]+\.[0-9]+\.[0-9]+)`", guide).group(1) == recorded["telegram"]
-    assert re.search(r"`main` records Web (v[0-9]+\.[0-9]+\.[0-9]+)", guide).group(1) == recorded["web"]
+    assert re.search(r"`main` records Web ((?:web-)?v[0-9]+\.[0-9]+\.[0-9]+)", guide).group(1) == recorded["web"]
 
 
 @pytest.mark.parametrize("with_snapshot", [True, False])
@@ -1891,7 +1891,7 @@ def test_the_web_release_is_an_addressable_version_or_latest(install_root, versi
     result = run_setup(install_root, "--with-web", "--web-origin", "https://wuwaterm.example", env=env)
     assert result.returncode == 1
     expected_path = expected or (
-        "https://github.com/My-Denia/WuwaTerm-Web/releases/download/"
+        "https://github.com/My-Denia/WuwaTerm/releases/download/"
         f"{_constants()['DEFAULT_WEB_VERSION']}/manifest-root.json"
     )
     assert expected_path in (install_root / "curl.log").read_text(encoding="utf-8")

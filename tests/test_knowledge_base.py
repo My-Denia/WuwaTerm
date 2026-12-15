@@ -3114,3 +3114,307 @@ def test_prompt_injection_keeps_exact_evidence_only_while_query_path_keeps_all_t
     assert [
         c.entity_id for c in prepare_prompt_domain_knowledge_candidates("", [exact])
     ] == ["resonator:1311"]
+
+
+def _exploration_tool_kb(tmp_path: Path) -> tuple[Path, Path, str, Path]:
+    """Synthetic KB whose TextMaps also carry ExploreTools_<n>_Name keys.
+
+    Admitted: clean pairs, an exact duplicate pair under a second key, and
+    nested long/short pairs (Freeze Frame Camera/Camera, the Motorbike
+    parking pair). Skipped at build: missing-side keys, dirty values, a pair
+    whose surfaces are already occupied in the bilingual terms set (9005
+    Memo on the English side, 9006 Waypoint on the Chinese side), pairs
+    repeating an
+    existing KB canonical surface, a pair colliding with a derived stem, a
+    pair colliding with an existing nickname alias, and every pair in a
+    tool-internal bidirectional mismatch group.
+    """
+    data_dir = _build_synthetic_wutheringdata(tmp_path / "wd-exploration")
+    zh_extra = {
+        "ExploreTools_9001_Name": "先约随心频道",
+        "ExploreTools_9002_Name": "先约随心频道",
+        "ExploreTools_9003_Name": "缺侧工具甲",
+        "ExploreTools_9004_Name": "TBA",
+        "ExploreTools_9005_Name": "溯言",
+        "ExploreTools_9006_Name": "借位信标",
+        "ExploreTools_9007_Name": "万向锚",
+        "ExploreTools_9008_Name": "感知",
+        "ExploreTools_9009_Name": "冲突工具名",
+        "ExploreTools_9010_Name": "椿",
+        "ExploreTools_9011_Name": "敬请期待",
+        "ExploreTools_9013_Name": "时停相机",
+        "ExploreTools_9014_Name": "快照",
+        "ExploreTools_9015_Name": "冲突甲工具",
+        "ExploreTools_9016_Name": "冲突甲工具",
+        "ExploreTools_9017_Name": "冲突乙工具",
+        "ExploreTools_9018_Name": "凝夜",
+        "ExploreTools_9019_Name": "风声羽息",
+        "ExploreTools_9020_Name": "摩托唤醒",
+        "ExploreTools_9021_Name": "摩托唤醒（自律停靠）",
+    }
+    en_extra = {
+        "ExploreTools_9001_Name": "Heart Radio Channel",
+        "ExploreTools_9002_Name": "Heart Radio Channel",
+        "ExploreTools_9004_Name": "Dirty Tool",
+        "ExploreTools_9005_Name": "Memo",
+        "ExploreTools_9006_Name": "Waypoint",
+        "ExploreTools_9007_Name": "Adaptive Hook",
+        "ExploreTools_9008_Name": "Sensor",
+        "ExploreTools_9009_Name": "Camellya",
+        "ExploreTools_9010_Name": "Camellya",
+        "ExploreTools_9011_Name": "Coming Soon Tool",
+        "ExploreTools_9012_Name": "English Only Tool",
+        "ExploreTools_9013_Name": "Freeze Frame Camera",
+        "ExploreTools_9014_Name": "Camera",
+        "ExploreTools_9015_Name": "Alpha Tool One",
+        "ExploreTools_9016_Name": "Beta Tool Two",
+        "ExploreTools_9017_Name": "Alpha Tool One",
+        "ExploreTools_9018_Name": "Editorial Tool",
+        "ExploreTools_9019_Name": "Nickname Tool Name",
+        "ExploreTools_9020_Name": "Motorbike",
+        "ExploreTools_9021_Name": "Motorbike (Auto Parking)",
+    }
+    for lang, extra in (("zh-Hans", zh_extra), ("en", en_extra)):
+        path = data_dir / "Textmaps" / lang / "multi_text" / "MultiText.json"
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        rows.extend({"Id": key, "Content": value} for key, value in extra.items())
+        _write_json(path, rows)
+
+    terms_db = tmp_path / "terms-exploration.db"
+    _build_synthetic_terms_db(terms_db)
+    with closing(connect(terms_db)) as conn:
+        conn.executemany(
+            "INSERT INTO terms(category, source_file, source_id, text_key, zh, en, "
+            "zh_norm, en_norm, pinyin, pinyin_abbrev, priority) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                ("item", "BinData/item/iteminfo.json", "10802",
+                 "ItemInfo_10802_Name", "借位信标", "Waypoint", "借位信标",
+                 "waypoint", "jie", "j", 10),
+                ("item", "BinData/item/iteminfo.json", "10999",
+                 "ItemInfo_10999_Name", "备忘明细", "Memo", "备忘明细",
+                 "memo", "bei", "b", 10),
+            ],
+        )
+        conn.commit()
+    revision = compute_terms_db_revision(terms_db)
+    kb_path = tmp_path / "knowledge-exploration.db"
+    build_knowledge_database(
+        data_dir, kb_path, terms_db_path=terms_db, source_provenance=_provenance()
+    )
+    return kb_path, terms_db, revision, data_dir
+
+
+def test_exploration_tool_extraction_filters_conflicts_and_dedupes(tmp_path: Path):
+    kb_path, terms_db, revision, data_dir = _exploration_tool_kb(tmp_path)
+
+    with closing(sqlite3.connect(kb_path)) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT entity_id, source_file, source_id, zh, en FROM kb_entities "
+            "WHERE entity_type = 'exploration_tool' ORDER BY CAST(source_id AS INTEGER)"
+        ).fetchall()
+        assert [(row["entity_id"], row["zh"], row["en"]) for row in rows] == [
+            ("exploration_tool:9001", "先约随心频道", "Heart Radio Channel"),
+            ("exploration_tool:9007", "万向锚", "Adaptive Hook"),
+            ("exploration_tool:9008", "感知", "Sensor"),
+            ("exploration_tool:9013", "时停相机", "Freeze Frame Camera"),
+            ("exploration_tool:9014", "快照", "Camera"),
+            ("exploration_tool:9020", "摩托唤醒", "Motorbike"),
+            ("exploration_tool:9021", "摩托唤醒（自律停靠）", "Motorbike (Auto Parking)"),
+        ]
+        assert {row["source_file"] for row in rows} == {
+            "Textmaps/multi_text/MultiText.json"
+        }
+        # Soft evidence only: no aliases, relations, graph edges, partial
+        # recall indexes, or derived stems come from tool names.
+        assert conn.execute(
+            "SELECT COUNT(*) FROM kb_aliases WHERE entity_id LIKE 'exploration_tool:%'"
+        ).fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT COUNT(*) FROM kb_relations "
+            "WHERE src_entity_id LIKE 'exploration_tool:%' "
+            "OR dst_entity_id LIKE 'exploration_tool:%'"
+        ).fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT COUNT(*) FROM kb_fts_trigram WHERE entity_id LIKE 'exploration_tool:%'"
+        ).fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT COUNT(*) FROM kb_short_ngrams WHERE entity_id LIKE 'exploration_tool:%'"
+        ).fetchone()[0] == 0
+        # Tools never displace original evidence: the sonata stem and the
+        # resonator nickname that tools collided with are still present.
+        assert conn.execute(
+            "SELECT COUNT(*) FROM kb_short_ngrams "
+            "WHERE ngram = '凝夜' AND entity_id = 'sonata_fetter:1'"
+        ).fetchone()[0] == 1
+        assert conn.execute(
+            "SELECT COUNT(*) FROM kb_aliases "
+            "WHERE entity_id = 'resonator:1402' AND alias_surface = '风声羽息' "
+            "AND alias_kind = 'nickname'"
+        ).fetchone()[0] == 1
+
+    counts, metadata = verify_knowledge_database(kb_path, terms_db_path=terms_db)
+    assert counts["exploration_tool"] == 7
+    assert metadata["kb_builder_version"] == KB_BUILDER_VERSION
+    # Building the KB must not touch the dictionary it is bound to.
+    assert compute_terms_db_revision(terms_db) == revision
+
+    # A revision-only build has no terms surfaces to defer to: no tools.
+    entities, aliases, contexts, relations = extract_knowledge_records(data_dir)
+    no_terms_kb = tmp_path / "knowledge-exploration-no-terms.db"
+    create_knowledge_database(
+        no_terms_kb,
+        entities=entities,
+        aliases=aliases,
+        contexts=contexts,
+        relations=relations,
+        terms_db_revision="b" * 64,
+        source_provenance=_provenance(),
+    )
+    with closing(sqlite3.connect(no_terms_kb)) as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM kb_entities WHERE entity_type = 'exploration_tool'"
+        ).fetchone()[0] == 0
+
+
+def test_exploration_tool_exact_soft_path_and_generic_surface_gate(tmp_path: Path):
+    kb_path, _terms_db, revision, _data_dir = _exploration_tool_kb(tmp_path)
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=revision) as reader:
+        heart = reader.query_with_evidence("鸣潮里先约随心频道 Heart Radio Channel 怎么开启？")
+        heart_hits = [h for h in heart if h.entity_id == "exploration_tool:9001"]
+        # Public query: one item per tool entity, provenance retained.
+        assert len(heart_hits) == 1
+        assert heart_hits[0].lock_eligible is False
+        assert heart_hits[0].source_file == "Textmaps/multi_text/MultiText.json"
+        assert heart_hits[0].source_id == "9001"
+
+        hook = reader.query_with_evidence("鸣潮探索工具 Adaptive Hook 怎么获得？")
+        assert "exploration_tool:9007" in {hit.entity_id for hit in hook}
+
+        # No independent game evidence: neither tool surface admits, and two
+        # tool mentions in an ordinary sentence cannot activate each other.
+        bare_en = reader.query_with_evidence("Sensor")
+        assert "exploration_tool:9008" not in {hit.entity_id for hit in bare_en}
+        bare_zh = reader.query_with_evidence("感知")
+        assert "exploration_tool:9008" not in {hit.entity_id for hit in bare_zh}
+        ordinary = reader.query_with_evidence(
+            "Heart Radio Channel and Sensor are mentioned in this sentence."
+        )
+        assert "exploration_tool:9001" not in {hit.entity_id for hit in ordinary}
+        assert "exploration_tool:9008" not in {hit.entity_id for hit in ordinary}
+        in_game = reader.query_with_evidence("鸣潮里 Sensor 有什么用？")
+        assert "exploration_tool:9008" in {hit.entity_id for hit in in_game}
+        # Existing non-tool locks/references keep supplying domain context.
+        locked_ctx = reader.query(
+            "Heart Radio Channel", locked_surfaces=("秧秧",), source_to_chinese=True
+        )
+        assert "exploration_tool:9001" in {cand.entity_id for cand in locked_ctx}
+
+        # A short name occurring only inside a longer tool name abstains; an
+        # independent standalone mention still admits. Parenthesized full
+        # names match in prose in both languages.
+        nested_en = reader.query_with_evidence("鸣潮里 Freeze Frame Camera 怎么用？")
+        assert "exploration_tool:9013" in {hit.entity_id for hit in nested_en}
+        assert "exploration_tool:9014" not in {hit.entity_id for hit in nested_en}
+        nested_both = reader.query_with_evidence(
+            "鸣潮里 Freeze Frame Camera 和 Camera 怎么用？"
+        )
+        assert "exploration_tool:9013" in {hit.entity_id for hit in nested_both}
+        assert "exploration_tool:9014" in {hit.entity_id for hit in nested_both}
+        paren_zh = reader.query_with_evidence("鸣潮里摩托唤醒（自律停靠）怎么用？")
+        assert "exploration_tool:9021" in {hit.entity_id for hit in paren_zh}
+        assert "exploration_tool:9020" not in {hit.entity_id for hit in paren_zh}
+        paren_en = reader.query_with_evidence("鸣潮里 Motorbike (Auto Parking) 怎么用？")
+        assert "exploration_tool:9021" in {hit.entity_id for hit in paren_en}
+        assert "exploration_tool:9020" not in {hit.entity_id for hit in paren_en}
+        standalone = reader.query_with_evidence("鸣潮里摩托唤醒怎么用？")
+        assert "exploration_tool:9020" in {hit.entity_id for hit in standalone}
+
+        # Direction is chosen at first selection in the reader: mixed text
+        # hitting both names yields exactly the source side per direction.
+        mixed = "鸣潮先约随心频道 Heart Radio Channel"
+        to_zh = reader.query(mixed, source_to_chinese=True)
+        assert [c.source_surface for c in to_zh if c.entity_id == "exploration_tool:9001"] == [
+            "Heart Radio Channel"
+        ]
+        to_en = reader.query(mixed, source_to_chinese=False)
+        assert [c.source_surface for c in to_en if c.entity_id == "exploration_tool:9001"] == [
+            "先约随心频道"
+        ]
+
+        # Tight scalar budget: the long name does not fit, and its nested
+        # short name is not substituted; an independent short mention fits.
+        long_only = reader.query(
+            "鸣潮摩托唤醒（自律停靠）来了。",
+            max_candidates=8,
+            max_scalars=32,
+            source_to_chinese=False,
+        )
+        assert "exploration_tool:9021" not in {c.entity_id for c in long_only}
+        assert "exploration_tool:9020" not in {c.entity_id for c in long_only}
+        with_short = reader.query(
+            "鸣潮摩托唤醒（自律停靠）来了，摩托唤醒也行。",
+            max_candidates=8,
+            max_scalars=32,
+            source_to_chinese=False,
+        )
+        assert "exploration_tool:9021" not in {c.entity_id for c in with_short}
+        assert "exploration_tool:9020" in {c.entity_id for c in with_short}
+
+        # Shared admission rejects the lowercase single-word tool before the
+        # first budget spend, so the capitalized tool keeps the only slot.
+        one_slot = reader.query("鸣潮 sensor Motorbike", max_candidates=1)
+        assert [c.entity_id for c in one_slot] == ["exploration_tool:9020"]
+        # Public query: the lowercase English surface must not crowd out the
+        # admitted Chinese surface of the same tool before admission runs.
+        mixed_case = reader.query_with_evidence("鸣潮『感知』 sensor")
+        mixed_hits = [h for h in mixed_case if h.entity_id == "exploration_tool:9008"]
+        assert len(mixed_hits) == 1
+        assert mixed_hits[0].source_surface == "感知"
+        # Category-restricted tool queries still judge context from the
+        # pre-category original candidates in the same text.
+        tools_only = reader.query(
+            "秧秧 Sensor", categories=("exploration_tool",)
+        )
+        assert "exploration_tool:9008" in {c.entity_id for c in tools_only}
+        # An ordinary Chinese verb embedded in a continuous Han run is not
+        # the tool; quoted/bounded mentions still are.
+        verb_use = reader.query_with_evidence("鸣潮里我感知到了危险")
+        assert "exploration_tool:9008" not in {hit.entity_id for hit in verb_use}
+        quoted_use = reader.query_with_evidence("鸣潮里使用『感知』")
+        assert "exploration_tool:9008" in {hit.entity_id for hit in quoted_use}
+
+    # Same sentence against a tools-free rebuild: established evidence keeps
+    # identical scores, surfaces, and order in both databases.
+    entities, aliases, contexts, relations = extract_knowledge_records(_data_dir)
+    no_tools_kb = tmp_path / "knowledge-exploration-no-tools.db"
+    create_knowledge_database(
+        no_tools_kb,
+        entities=entities,
+        aliases=aliases,
+        contexts=contexts,
+        relations=relations,
+        terms_db_revision="b" * 64,
+        source_provenance=_provenance(),
+    )
+    same_sentence = "鸣潮秧秧来到今州。Heart Radio Channel 开启。"
+    with KnowledgeBaseReader(
+        kb_path, expected_terms_db_revision=revision
+    ) as tools_reader, KnowledgeBaseReader(
+        no_tools_kb, expected_terms_db_revision="b" * 64
+    ) as plain_reader:
+        with_tools = tools_reader.query(same_sentence, source_to_chinese=True)
+        without_tools = plain_reader.query(same_sentence, source_to_chinese=True)
+        assert [c.entity_id for c in with_tools if c.entity_type == "exploration_tool"] == [
+            "exploration_tool:9001"
+        ]
+        base_pairs = [
+            (c.entity_id, c.source_surface, c.score) for c in without_tools
+        ]
+        assert base_pairs
+        assert [
+            (c.entity_id, c.source_surface, c.score)
+            for c in with_tools
+            if c.entity_type != "exploration_tool"
+        ] == base_pairs

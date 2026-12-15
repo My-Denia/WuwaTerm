@@ -3,6 +3,47 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
+## Unreleased
+
+- The companion knowledge builder now also imports official same-key
+  `ExploreTools_<n>_Name` bilingual names from the already-loaded TextMaps as
+  soft `exploration_tool` evidence in `knowledge.db` only (never `terms.db`,
+  never hard locks). Tool pairs are a late supplement: original entities,
+  aliases, and derived stems are fixed first, and a pair is admitted only
+  into surfaces none of them (or the bilingual terms.db surfaces, read in
+  one pass) occupy, only from the real Arikatsu source with a terms.db
+  supplied, and only as a complete clean pair with no tool-internal
+  bidirectional mismatch. At query time tools stay outside the mixed
+  recall/RRF/graph pipeline entirely: whole canonical names are matched at
+  real word boundaries (including parenthesized names) into raw
+  candidates — spans nested inside a longer tool name dropped before any
+  budget is spent, ordinary short Chinese words embedded in continuous Han
+  text abstained from — and the shared admission gate then evaluates
+  established evidence first and tools last under one budget, one
+  domain-context computation (tools never supply context), correct
+  lowercase rejection before spending, one candidate per tool in public
+  queries, and only the source-side surface on translation prompt paths.
+  `KB_BUILDER_VERSION` moves to `3`, so an existing
+  `knowledge.db` must be rebuilt (full update) before deployment; `terms.db`
+  is unchanged.
+- Records the published Core `v0.30.0` release and moves the Core product
+  snapshot, documentation and installer instructions to it.
+- Records Web `web-v0.18.2` from this repository. `web-v0.18.1` and
+  `web-v0.18.0` here and `v0.17.0` in `My-Denia/WuwaTerm-Web` stay as history,
+  and 0.17.x and earlier still install from the legacy repository. The recorded
+  installer default and `contracts/web-ref.txt` now name `web-v0.18.2`; its
+  release source carries `web/contracts/backend-ref.txt` at Core `v0.30.0` and
+  `web/contracts/windows-ref.txt` at Windows `v0.22.0`. The public Site was
+  switched on 2026-12-15 to Sites version 47 (Web `0.18.2`, hosted source
+  `72a1bb24`, whose root tree equals `eb7a9a43:web`); version 46 remains
+  available for rollback, and the D1 binding and migrations are unchanged.
+- Records Windows `v0.22.0`, moves `contracts/windows-ref.txt`, the CI pin and
+  the installer default to it, and keeps the earlier Windows releases as
+  history.
+- The Web contract checks the released Web out of its recorded repository at
+  the resolved root. When that consumer is this repository, the checkout uses
+  only that root as sparse-checkout instead of a second full clone.
+
 ## 0.30.0 - 2026-12-15
 
 - `wuwaterm-core workbench`, also what a bare `wuwaterm-core` starts, serves

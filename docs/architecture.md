@@ -58,7 +58,7 @@ application layer, and three external presentation products:
 | HTTP API | Presentation adapter: versioned routes, device authentication, one error envelope, plain text | `src/wuwaterm_api/` |
 | Telegram bot (standalone) | Independent presentation product consuming Core's protocol-neutral pipeline and `ProtectedText` (legacy inline `bot.py`/`channel.py` retired from Core after `v0.16.0`) | [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) |
 | Desktop client | **Not** an adapter — a consumer of the API's published contract, holding no translation logic | [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows) |
-| Web workbench & Public beta Site | **Not** an in-process sub-app — standalone Web workbench and Hosted / Cloudflare Worker BFF consuming `/v1` with a device token (legacy in-process `src/wuwaterm_api/web/` retired from Core after `v0.16.0`) | [`web/`](../web) (released through [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web)) |
+| Web workbench & Public beta Site | **Not** an in-process sub-app — standalone Web workbench and Hosted / Cloudflare Worker BFF consuming `/v1` with a device token (legacy in-process `src/wuwaterm_api/web/` retired from Core after `v0.16.0`) | [`web/`](../web) (0.18.0 and later released through this repository's `web-v*` line; [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) for 0.17.x and earlier) |
 
 Desktop source moved to the independent Windows product after its v0.3.0
 release. The original desktop design made dictionary versus model cost and
@@ -343,7 +343,18 @@ when callers opt into `include_prompt_references: true` (`prompt-references-v1`,
 never logged or written to disk; see
 [ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md));
 `knowledge_builder` sits in `BUILDER` for offline extraction and atomic database
-generation.
+generation. Its official same-key `ExploreTools_<n>_Name` import adds
+`exploration_tool` soft evidence to `knowledge.db` only, as a late
+supplement over surfaces already occupied by original entities, aliases,
+derived stems, and the bilingual terms.db surfaces. At query time tools
+stay outside the mixed recall/RRF/graph pipeline: whole canonical names
+are matched at real word boundaries into raw candidates (nested spans and
+boundary-less ordinary short Chinese words dropped before budget), then
+the shared admission gate evaluates established evidence first and tools
+last under one budget and one domain-context computation that tools never
+supply; public queries keep one candidate per tool and prompt paths only
+the source-side surface.
+`KB_BUILDER_VERSION` `3` requires a `knowledge.db` rebuild.
 
 Strict parsers for the builder's versioned free-text lock exclusion
 metadata live in `exclusion_metadata` — standard-library modules plus

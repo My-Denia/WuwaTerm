@@ -147,8 +147,9 @@ rebuilding. An Actions artifact is not a release, and the version in
 See the Core repository's [Web product releases](../docs/web-release.md) for
 the candidate and publish inputs, the release assets and their verification,
 and the [self-hosting guide](docs/self-hosting.md) for bundle contents and
-startup. The installer, `contracts/web-ref.txt` and the Sites/D1 delivery still
-point at released Web until they are switched separately.
+startup. The installer and `contracts/web-ref.txt` now point at this repository's
+`web-v0.18.2`; the Sites delivery was switched separately to version 47 on
+2026-12-15, and the D1 binding is unchanged.
 
 `My-Denia/WuwaTerm-Web` keeps its history, the 0.17.0-era release links and its
 two-workflow emergency release process documented in that repository.

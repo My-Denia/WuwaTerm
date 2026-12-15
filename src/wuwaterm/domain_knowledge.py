@@ -21,6 +21,7 @@ from .cjk_span import (
     classify_single_character_mention,
     has_single_char_name_honorific,
     is_ordinary_cjk_word,
+    span_inside_known_word,
 )
 from .knowledge_probes import iter_latin_token_spans
 from .normalize import SPACE_RE, has_cjk, normalize_text
@@ -682,9 +683,10 @@ def has_query_domain_context(
     for cand in candidates:
         if cand.evidence_tier not in ("exact_surface", "exact_alias"):
             continue
-        if cand.requires_domain_context:
-            continue
-        if is_homograph_risk_surface(cand.source_surface):
+        # A candidate that itself needs domain context never supplies it: for
+        # existing types this is the same field-or-homograph check as before,
+        # and exploration-tool generic surfaces join it through the predicate.
+        if candidate_needs_domain_context(cand):
             continue
         if is_rejected_lowercase_single_latin_candidate(
             text, cand, uncovered_spans=cand.matched_source_spans
@@ -1029,8 +1031,14 @@ def _is_isolated_single_token_partial_mismatch(
 
 
 def candidate_needs_domain_context(candidate: DomainKnowledgeCandidate) -> bool:
-    return candidate.requires_domain_context or is_homograph_risk_surface(
-        candidate.source_surface
+    # Exploration-tool evidence is a late, soft supplement: in either language
+    # it needs independent game evidence (a domain marker, a locked/reference
+    # surface, or a non-tool exact hit) and never supplies that evidence for
+    # itself or for other candidates.
+    return (
+        candidate.requires_domain_context
+        or is_homograph_risk_surface(candidate.source_surface)
+        or candidate.entity_type == "exploration_tool"
     )
 
 
@@ -1366,7 +1374,13 @@ def evaluate_knowledge_admission(
     rejected_non_homograph_exact = False
     wordform_index: dict[str, tuple[bool, bool]] | None = None
 
-    for candidate in sorted(category_candidates, key=_candidate_sort_key):
+    # Existing score order within each group; exploration tools always
+    # evaluate after established evidence so they only spend leftover
+    # budget and can never displace or re-order original candidates.
+    for candidate in sorted(
+        category_candidates,
+        key=lambda item: (item.entity_type == "exploration_tool", _candidate_sort_key(item)),
+    ):
         if len(selected) >= max_candidates or used_scalars >= max_scalars:
             break
         if candidate.entity_id in seen_entities:
@@ -1462,6 +1476,194 @@ def evaluate_knowledge_admission(
     return KnowledgeAdmissionResult(candidates=(), abstained=True, decision_reason=reason)
 
 
+def _exploration_tool_span_is_full_match(
+    text: str,
+    surface: str,
+    surface_index: NormalizedTextIndex,
+    text_index: NormalizedTextIndex,
+    norm_pos: int,
+    span: tuple[int, int],
+) -> bool:
+    """Validate one normalized full-name hit against the original text.
+
+    Normalization removes whitespace, so a raw normalized find could invent
+    matches inside a longer word, across a line break, or between words the
+    text never separated. Gaps between matched characters must mirror the
+    canonical surface exactly (separator present iff the surface has one,
+    never a newline), and both edges must sit on a real word boundary.
+    """
+    start, end = span
+    piece = text[start:end]
+    if "\n" in piece or "\r" in piece:
+        return False
+    orig_spans = text_index.orig_spans[norm_pos : norm_pos + len(surface_index.norm_text)]
+    for idx in range(len(orig_spans) - 1):
+        text_gap = text[orig_spans[idx][1] : orig_spans[idx + 1][0]]
+        surface_gap = surface[
+            surface_index.orig_spans[idx][1] : surface_index.orig_spans[idx + 1][0]
+        ]
+        if "\n" in text_gap or "\r" in text_gap:
+            return False
+        if surface_gap:
+            if not text_gap or text_gap.strip():
+                return False
+        elif text_gap:
+            return False
+    first = surface_index.norm_text[0]
+    last = surface_index.norm_text[-1]
+    if start > 0:
+        prev = text[start - 1]
+        if first.isascii() and first.isalnum() and prev.isascii() and prev.isalnum():
+            return False
+        if (
+            is_single_cjk_char(first)
+            and is_single_cjk_char(prev)
+            and span_inside_known_word(text, start, end)
+        ):
+            return False
+    if end < len(text):
+        nxt = text[end]
+        if last.isascii() and last.isalnum() and nxt.isascii() and nxt.isalnum():
+            return False
+        if (
+            is_single_cjk_char(last)
+            and is_single_cjk_char(nxt)
+            and span_inside_known_word(text, start, end)
+        ):
+            return False
+    return True
+
+
+def _exploration_tool_full_name_spans(
+    text: str, index: NormalizedTextIndex, surface: str
+) -> tuple[tuple[int, int], ...]:
+    surface_index = build_normalized_index(surface)
+    surf_norm = surface_index.norm_text
+    if not surf_norm or not index.norm_text:
+        return ()
+    spans: list[tuple[int, int]] = []
+    pos = index.norm_text.find(surf_norm)
+    while pos >= 0:
+        orig = index.orig_spans[pos : pos + len(surf_norm)]
+        span = (orig[0][0], orig[-1][1])
+        if _exploration_tool_span_is_full_match(
+            text, surface, surface_index, index, pos, span
+        ):
+            spans.append(span)
+        pos = index.norm_text.find(surf_norm, pos + 1)
+    return tuple(dict.fromkeys(spans))
+
+
+def match_exploration_tool_candidates(
+    text: str,
+    tools: Iterable[tuple[str, str, str, TrustTier]],
+    *,
+    locked_surfaces: Collection[str] = (),
+    reference_surfaces: Collection[str] = (),
+    source_to_chinese: bool | None = None,
+) -> tuple[DomainKnowledgeCandidate, ...]:
+    """Produce raw exploration-tool candidates from whole-name matches.
+
+    This is matching only: no domain-context, budget, or admission decisions
+    happen here. ``evaluate_knowledge_admission`` remains the single gate
+    for original and tool candidates alike (tools sorted last there). Spans
+    nested inside a longer tool name are dropped here, before any budget is
+    spent, so a long name that later fails the budget never falls back to
+    its nested short name, while an independent short mention survives.
+    Locked/reference-covered spans are dropped here as span coverage, not
+    as a second admission gate.
+    """
+    if not text:
+        return ()
+    index = build_normalized_index(text)
+    blocked = tuple(s for s in (*locked_surfaces, *reference_surfaces) if s)
+    occupied = _occupied_spans(text, index, blocked)
+
+    raw: list[DomainKnowledgeCandidate] = []
+    for entity_id, zh, en, trust_tier in tools:
+        for surface, is_zh_surface in ((zh, True), (en, False)):
+            if source_to_chinese is not None and is_zh_surface == source_to_chinese:
+                continue
+            spans = _exploration_tool_full_name_spans(text, index, surface)
+            spans = tuple(
+                span for span in spans if not (occupied and _is_span_covered(span, occupied))
+            )
+            if is_zh_surface and is_homograph_risk_surface(surface):
+                # An ordinary short Chinese word (感知 as a verb) embedded in a
+                # continuous Han run has no boundary evidence of naming the
+                # tool; abstain there. Quotes, punctuation, Latin neighbors,
+                # or text edges are independent boundary evidence and keep it.
+                # This intentionally misses some true mentions without bounds.
+                spans = tuple(
+                    span
+                    for span in spans
+                    if (
+                        span[0] == 0
+                        or not is_single_cjk_char(text[span[0] - 1])
+                    )
+                    and (
+                        span[1] >= len(text)
+                        or not is_single_cjk_char(text[span[1]])
+                    )
+                )
+            if not spans:
+                continue
+            raw.append(
+                DomainKnowledgeCandidate(
+                    entity_id=entity_id,
+                    source_surface=surface,
+                    zh=zh,
+                    en=en,
+                    entity_type="exploration_tool",
+                    trust_tier=trust_tier,
+                    retrieval_channel="lexical_alias",
+                    score=0.0,
+                    context_gloss="",
+                    matched_source_spans=spans,
+                    evidence_tier="exact_surface",
+                    surface_coverage=1.0,
+                    matched_char_len=len(normalize_text(surface)),
+                    matched_probe_count=1,
+                    graph_anchor_count=0,
+                    requires_domain_context=True,
+                )
+            )
+    if not raw:
+        return ()
+
+    # Linear nested-span sweep: spans sorted by start (longer first at the
+    # same start); a span is nested only when an already-kept longer span
+    # fully contains it. Kept containers stay active while they can contain.
+    span_rows: list[tuple[int, int, int]] = []
+    for cand_idx, cand in enumerate(raw):
+        for span in cand.matched_source_spans:
+            span_rows.append((span[0], span[1], cand_idx))
+    span_rows.sort(key=lambda row: (row[0], -(row[1] - row[0])))
+    kept: set[tuple[int, tuple[int, int]]] = set()
+    active: list[tuple[int, int]] = []
+    for start, end, cand_idx in span_rows:
+        active = [(a_start, a_end) for a_start, a_end in active if a_end >= start]
+        if any(
+            a_start <= start and end <= a_end and (a_end - a_start) > (end - start)
+            for a_start, a_end in active
+        ):
+            continue
+        kept.add((cand_idx, (start, end)))
+        active.append((start, end))
+
+    survivors: list[DomainKnowledgeCandidate] = []
+    for cand_idx, cand in enumerate(raw):
+        kept_spans = tuple(
+            span for span in cand.matched_source_spans if (cand_idx, span) in kept
+        )
+        if kept_spans:
+            survivors.append(replace(cand, matched_source_spans=kept_spans))
+    # No per-entity dedup here: a longest-span pick now would discard the
+    # Chinese surface before shared admission can reject a lowercase
+    # English one. Admission dedups by entity only after a candidate passes.
+    return tuple(survivors)
+
+
 def prepare_prompt_domain_knowledge_candidates(
     text: str,
     candidates: Iterable[object],
@@ -1509,7 +1711,10 @@ def prepare_prompt_domain_knowledge_candidates(
     seen_entities: set[str] = set()
     seen_pairs: set[tuple[str, str]] = set()
     used_scalars = 0
-    for candidate in sorted(valid, key=_candidate_sort_key):
+    for candidate in sorted(
+        valid,
+        key=lambda item: (item.entity_type == "exploration_tool", _candidate_sort_key(item)),
+    ):
         if len(selected) >= max_candidates or used_scalars >= max_scalars:
             break
         if candidate.entity_id in seen_entities:
