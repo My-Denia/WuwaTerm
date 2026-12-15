@@ -115,7 +115,7 @@ The variable names a published tag; there is no `latest`.
 
 The Web release also defaults to the one the checkout records: a clone of the
 v0.9.0 tag installs Web v0.2.0, which rejects manuscript v3 files, and the
-v0.9.1, v0.9.2 and v0.10.0 tags record Web v0.3.1. `main` records Web v0.16.0, the `v0.28.0` tag records Web v0.15.0, the `v0.25.0`–`v0.27.0` tags record Web v0.13.0, the `v0.24.0` tag records Web v0.11.0, the `v0.23.1` tag and the `v0.23.0` tag record Web v0.11.0, the `v0.21.0` and `v0.22.0` tags record Web v0.10.0, the `v0.20.0` tag records Web v0.9.2, the `v0.19.0` and
+v0.9.1, v0.9.2 and v0.10.0 tags record Web v0.3.1. `main` records Web v0.17.0, the `v0.28.0` tag records Web v0.15.0, the `v0.25.0`–`v0.27.0` tags record Web v0.13.0, the `v0.24.0` tag records Web v0.11.0, the `v0.23.1` tag and the `v0.23.0` tag record Web v0.11.0, the `v0.21.0` and `v0.22.0` tags record Web v0.10.0, the `v0.20.0` tag records Web v0.9.2, the `v0.19.0` and
 `v0.18.0` tags record Web v0.9.1, the `v0.17.0` tag records Web v0.8.0,
 the v0.16.0 tag records Web v0.6.0, the v0.15.0 tag records Web v0.5.1, the v0.14.1 tag records Web v0.5.0, the
 v0.14.0 tag records Web v0.4.5, the v0.13.0 tag records Web v0.4.4, the
@@ -125,7 +125,7 @@ v0.10.2 tags record Web v0.4.1, which reads and writes manuscript v4, so a
 checkout of any earlier tag passes the release it lacks explicitly:
 
 ```bash
-WUWATERM_WEB_VERSION=v0.16.0 ./deploy/setup.sh --with-web --web-origin https://wuwaterm.example
+WUWATERM_WEB_VERSION=v0.17.0 ./deploy/setup.sh --with-web --web-origin https://wuwaterm.example
 ```
 
 For the source path, create the environment with the API and builder
@@ -1200,19 +1200,73 @@ the installed package and `web.env` stay as they were. If the swap succeeds but
 the new container does not become ready, setup exits non-zero, prints the kept
 backup path, leaves the new package at `state-web/package` and may already
 have updated `state-web/web.env`. Restore the previous package and
-configuration explicitly:
+configuration explicitly, using the exact path printed after
+`the previous Web package is kept at` rather than the newest directory (a
+move keeps the original package directory's timestamp, so an older copy can
+look newer):
 
 ```bash
-backup=$(ls -dt state-web/.package-prev.*/package | head -n 1)
-docker rm -f wuwaterm-web
-mv state-web/package "state-web/package.failed.$(date +%s)"
-mv "$backup" state-web/package
-# Pass the origin and prefix the previous package was built for. Without
-# WUWATERM_WEB_VERSION setup.sh reuses the restored package offline and
-# rewrites state-web/web.env back to these values; use --web-prefix / (or "")
-# for a root build and /private for a prefixed one.
-./deploy/setup.sh --with-web \
-  --web-origin https://wuwaterm.example --web-prefix /
+# List the kept backups with the release and path prefix each one records.
+for p in state-web/.package-prev.*/package; do
+    [ -d "$p" ] || continue
+    printf '%s: ' "$p"
+    grep -hE '"(tag|version|base_path)"' "$p"/bundle/BUILD-INFO.json "$p"/BUILD-INFO.json 2>/dev/null | tr '\n' ' '
+    echo
+done
+
+# Fill in the exact path printed after "the previous Web package is kept at"
+# (or the one identified above). Single quotes keep a path with spaces intact.
+backup='state-web/.package-prev.XXXXXX/package'
+# The path prefix the restored package was built for: empty for root, /private
+# for the prefixed build.
+expected_base_path=''
+
+(
+    set -euo pipefail
+    # Do not let a WUWATERM_WEB_VERSION exported by the failed upgrade force a
+    # fresh download over the restored package.
+    unset WUWATERM_WEB_VERSION
+    if [ ! -d "$backup" ] || [ -z "$(ls -A "$backup")" ]; then
+        echo "backup path is missing or empty: $backup" >&2
+        exit 1
+    fi
+    if [ ! -f "$backup/bundle/start.mjs" ] && [ ! -f "$backup/start.mjs" ]; then
+        echo "backup is not a Web package (no start.mjs): $backup" >&2
+        exit 1
+    fi
+    info=$backup/bundle/BUILD-INFO.json
+    [ -f "$info" ] || info=$backup/BUILD-INFO.json
+    if [ ! -f "$info" ]; then
+        echo "backup has no BUILD-INFO.json; cannot verify its path prefix: $backup" >&2
+        exit 1
+    fi
+    if ! recorded=$(python3 -c 'import json,sys; b=json.load(open(sys.argv[1])).get("base_path"); assert isinstance(b,str); print(b)' "$info"); then
+        echo "cannot read base_path from $info" >&2
+        exit 1
+    fi
+    if [ "$recorded" != "$expected_base_path" ]; then
+        echo "backup was built for base path '${recorded}', expected '${expected_base_path}'" >&2
+        exit 1
+    fi
+    docker rm -f wuwaterm-web >/dev/null 2>&1 || true
+    remaining=$(docker ps -aq --filter name=^/wuwaterm-web$)
+    if [ -n "$remaining" ]; then
+        echo "the wuwaterm-web container still exists; not moving packages" >&2
+        exit 1
+    fi
+    failed="state-web/package.failed.$(date +%s)"
+    mv state-web/package "$failed"
+    if ! mv "$backup" state-web/package; then
+        echo "could not move $backup into place; the previous package is kept at $failed" >&2
+        exit 1
+    fi
+    # Pass the origin and prefix the previous package was built for. Without
+    # WUWATERM_WEB_VERSION setup.sh reuses the restored package offline and
+    # rewrites state-web/web.env back to these values; use --web-prefix / (or "")
+    # for a root build and /private for a prefixed one.
+    ./deploy/setup.sh --with-web \
+      --web-origin https://wuwaterm.example --web-prefix "${expected_base_path:-/}"
+)
 ```
 
 Then confirm `./deploy/setup.sh --status` reports web health ready, and remove
@@ -1353,29 +1407,65 @@ lost backup.
 paths below are the paths a restore needs — no untangling of a flat archive:
 
 ```bash
-stage=backup/stage
-rm -rf "$stage"
-mkdir -p "$stage/state-api" "$stage/state-web/data"
-chmod 700 "$stage" "$stage/state-api" "$stage/state-web" "$stage/state-web/data"
-cp -p .env "$stage/.env"
-[ -e state ] && cp -a state "$stage/state"
-cp -p backup/devices.db "$stage/state-api/devices.db"
-if [ -f state-web/web.env ]; then
-    cp -p state-web/web.env state-web/device.token state-web/web.port "$stage/state-web/"
-    cp -p backup/pool.sqlite3 "$stage/state-web/data/pool.sqlite3"
-fi
-if [ -d state-telegram ]; then
-    mkdir -p "$stage/state-telegram/state"
-    chmod 700 "$stage/state-telegram" "$stage/state-telegram/state"
-    [ -f state-telegram/telegram.env ] && cp -p state-telegram/telegram.env "$stage/state-telegram/"
-    [ -f state-telegram/device.token ] && cp -p state-telegram/device.token "$stage/state-telegram/"
-    if [ -d state-telegram/state ]; then
-        cp -a state-telegram/state/. "$stage/state-telegram/state/"
+archive=backup/wuwaterm-state-$(date +%Y%m%d).tar.gz
+(
+    set -euo pipefail
+    stage=
+    tmp_archive=
+    trap '[ -z "$stage" ] || rm -rf "$stage"; [ -z "$tmp_archive" ] || rm -f "$tmp_archive"' EXIT
+    stage=$(mktemp -d backup/stage.XXXXXX)
+    tmp_archive=$(mktemp backup/.wuwaterm-state.XXXXXX)
+    chmod 700 "$stage"
+    mkdir -p "$stage/state-api"
+    chmod 700 "$stage/state-api"
+    cp -p .env "$stage/.env"
+    if [ -e state ]; then cp -a state "$stage/state"; fi
+    [ -f backup/devices.db ]
+    cp -p backup/devices.db "$stage/state-api/devices.db"
+    # state-web/ existing means Web was installed: require its whole state set.
+    if [ -d state-web ]; then
+        mkdir -p "$stage/state-web/data"
+        chmod 700 "$stage/state-web" "$stage/state-web/data"
+        [ -f state-web/web.env ]
+        [ -f state-web/device.token ]
+        [ -f state-web/web.port ]
+        [ -f backup/pool.sqlite3 ]
+        cp -p state-web/web.env state-web/device.token state-web/web.port "$stage/state-web/"
+        cp -p backup/pool.sqlite3 "$stage/state-web/data/pool.sqlite3"
     fi
+    if [ -d state-telegram ]; then
+        mkdir -p "$stage/state-telegram/state"
+        chmod 700 "$stage/state-telegram" "$stage/state-telegram/state"
+        [ -f state-telegram/telegram.env ]
+        cp -p state-telegram/telegram.env "$stage/state-telegram/"
+        [ -f state-telegram/device.token ]
+        cp -p state-telegram/device.token "$stage/state-telegram/"
+        if [ -d state-telegram/state ]; then
+            cp -a state-telegram/state/. "$stage/state-telegram/state/"
+        fi
+    fi
+    ( umask 077 && tar -czf "$tmp_archive" -C "$stage" . )
+    tar -tzf "$tmp_archive" >/dev/null
+    if [ -e "$archive" ]; then
+        echo "refusing to replace existing $archive; move it aside first" >&2
+        exit 1
+    fi
+    mv -n "$tmp_archive" "$archive"
+    [ ! -e "$tmp_archive" ]
+    echo "wrote $archive"
+)
+status=$?
+if [ "$status" -ne 0 ]; then
+    echo "backup failed; existing archives were left untouched" >&2
+    false
 fi
-( umask 077 && tar -czf "backup/wuwaterm-state-$(date +%Y%m%d).tar.gz" -C "$stage" . ) \
-  && rm -rf "$stage"
 ```
+
+The archive is written to a unique temporary file and published as
+`backup/wuwaterm-state-<date>.tar.gz` only after every component copy and the
+tar integrity check succeed. It refuses to replace an archive that already
+exists for the day, and a failed run exits non-zero without touching existing
+archives.
 
 The archive holds `.env`, `state/`, `state-api/devices.db`, and, when they are
 installed, `state-web/web.env`, `state-web/device.token`, `state-web/web.port`,
@@ -1390,14 +1480,15 @@ the state back where it was:
    `./state`, `./state-api`, `./state-web` and `./state-telegram` land in the
    paths the services read. Keep `.env` at `600`.
 2. Restore the directory and file modes: `chmod 700 state-api` (and `state`
-   when it exists), `chmod 700 state-web state-web/data`, and
+   when it exists). When the Web state was backed up, also
+   `chmod 700 state-web state-web/data` and
    `chmod 600 state-web/web.env state-web/device.token`. When the Telegram
    state was backed up, also `chmod 700 state-telegram state-telegram/state`
    and `chmod 600 state-telegram/telegram.env state-telegram/device.token`.
-3. Both databases are already in place from step 1: the archive stores each
-   online backup under the path its service reads, so
-   `state-api/devices.db` and `state-web/data/pool.sqlite3` need no renaming.
-   If you copied `backup/pool.sqlite3` by hand instead, move it to
+3. The databases are already in place from step 1: the archive stores each
+   online backup under the path its service reads, so `state-api/devices.db`
+   and, when the Web state was backed up, `state-web/data/pool.sqlite3` need no
+   renaming. If you copied `backup/pool.sqlite3` by hand instead, move it to
    `state-web/data/pool.sqlite3` and `chmod 600` it.
 4. Rebuild `data/terms.db` from the pinned source if it is missing.
 5. Start again. On the Web host, re-run `./deploy/setup.sh --with-web` with the

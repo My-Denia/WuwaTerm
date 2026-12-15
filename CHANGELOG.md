@@ -5,6 +5,18 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Records the published Web `v0.17.0` and Windows `v0.20.0` releases with
+  their assets, SHA-256 values and CI runs in `contracts/products.json` and the
+  product docs, archives the displaced records, moves the Web and Windows
+  consumer pins to Web `v0.17.0` (`b8761ce9`) and Windows `v0.20.0`
+  (`da9d3d57`) with `contracts/ci-source-epochs.json` in step, and aligns the
+  `deploy/setup.sh` installer defaults and the supported-release metadata. It
+  also records the Web `v0.17.0` public Site deployment as Sites `version 45`
+  (`appgdep_6b20a9a2…`), superseding the `v0.16.0` deployment of `version 44`,
+  and makes the documented Web rollback and state-backup steps fail safe: the
+  rollback uses the exact backup path the installer printed after validating
+  it, and the backup archives into a unique temporary file that replaces the
+  dated archive only after every copy and the tar integrity check succeed.
 - Records the published Core `v0.28.0`, Web `v0.16.0` and Windows `v0.19.0`
   releases with their assets, SHA-256 values, container image digests and CI
   runs in `contracts/products.json` and the product docs, archives the
