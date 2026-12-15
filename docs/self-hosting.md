@@ -3,9 +3,11 @@
 This is the generic path: how a stranger runs this service on their own machine.
 It makes no assumption about the operating system beyond Linux with a container
 runtime, and it names no host, path or reverse proxy that belongs to anyone in
-particular. The owner's own production runbook — a specific host, a specific
-directory, a transactional updater — is [Deployment](deployment.md), and it is
-not a prerequisite for anything below.
+particular. If you only want the single `wuwaterm-core` program instead of a
+server, read [Standalone Core](standalone-core.md) first. The owner's own
+production runbook — a specific host, a specific directory, a transactional
+updater — is [Deployment](deployment.md), and it is not a prerequisite for
+anything below.
 
 ## What You Get, And What You Still Have To Do
 
