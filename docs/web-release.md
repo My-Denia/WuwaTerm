@@ -38,7 +38,7 @@ publish while they exist.
 
 | Asset | Source |
 | --- | --- |
-| `wuwaterm-web-workbench-v<version>.tar.gz` | The Web CI `local-workbench` static build. |
+| `wuwaterm-web-workbench-v<version>.tar.gz` | The Web CI `local-workbench` static build, packed as regular files only. |
 | `wuwaterm-web-v<version>-linux-x64-root.tar.gz`, `manifest-root.json`, `SHA256SUMS-root` | Self-host bundle for the origin root. |
 | `wuwaterm-web-v<version>-linux-x64-prefix-<hash>.tar.gz`, `manifest-prefix.json`, `SHA256SUMS-prefix` | Self-host bundle for the prefix. |
 | `web-release-manifest.json` | Source, CI receipt, variants, base paths and checksums in one document. |
@@ -46,6 +46,46 @@ publish while they exist.
 
 The Sites build is not published: the existing Sites delivery and its D1
 binding are unchanged.
+
+## The workbench manifest
+
+The static workbench is built by `npm run build:local`
+(`web/vite.local.config.ts`), which emits `workbench.json` beside
+`index.html`:
+
+```json
+{
+  "format": "wuwaterm-workbench-v1",
+  "version": "<web/package.json version>",
+  "api_version": "v1",
+  "local_control_version": "local-v1"
+}
+```
+
+Only the local build emits it, so the Sites and Next outputs never carry it.
+`version` is read from `web/package.json` at build time, never typed, and the
+Web CI local build step fails when the file is missing
+(`verify-no-client-secret.mjs --local`).
+
+The workbench archive contains regular, non-sparse files only: no directory
+entries, links, duplicates (also not after Windows case folding), negative
+sizes, absolute, drive-qualified or traversing paths, and no member that is a
+directory prefix of another in either order. A leading `./` is normalized
+away, and every segment must be writable on Windows (no control or reserved
+characters, device names, or trailing dots or spaces). `web-release.mjs`
+packs it with a fixed member order and metadata, then re-reads the real tar
+forward once with Python's `tarfile` (the reader the Core release already uses;
+stdin is not seekable) and requires `index.html`, `workbench.json` and
+`wasm/wuwaterm_text_kernel_wasm.wasm`. The archive is bounded to 4096 members
+and 256 MiB unpacked, and `workbench.json` itself to 64 KiB. The stamp must
+match the release:
+`format` is `wuwaterm-workbench-v1`, `version` equals the release version, and
+`api_version` / `local_control_version` are the single published Core
+local-control protocol (`v1` / `local-v1`). `web-release-manifest.json`
+records the same four fields in its `workbench` section, plus the archive's
+`sha256` and `size`; `verify` re-reads the archive and requires all of them to
+agree. A second protocol would widen this check in `web-release.mjs` and in
+`src/wuwaterm/core_cli.py` together, never in one artifact alone.
 
 ## Installer compatibility
 
