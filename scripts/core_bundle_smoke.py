@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
 """Exercise one unpacked Core bundle the way a user runs it.
 
-Build a dictionary from an offline fixture, look its one term up, import it
-into a managed runtime through the control surface a desktop client uses,
-then build the companion knowledge database from the same fixture and query
-its one character back over the same managed process configuration. Only the
-fixture generator imports the installed wheel. Run with the release build
+The default mode builds a dictionary from an offline fixture, looks its one
+term up, imports it into a managed runtime through the control surface a
+desktop client uses, then builds the companion knowledge database from the
+same fixture and queries its one character back over the same managed process
+configuration. Only the fixture generator imports the installed wheel.
+
+``--workbench`` exercises the bundled Web workbench instead: the unpacked
+archive, with no source tree beside it, starts the default workbench command
+(no ``--web-dir``), serves its page and WASM kernel from the ``web/`` directory
+beside the executable, answers ``/v1/local/data/status`` for a browser session,
+and stops with exit code 0. No browser is opened. Run with the release build
 environment:
     python scripts/core_bundle_smoke.py --bundle dist/wuwaterm-core
+    python scripts/core_bundle_smoke.py --bundle dist/wuwaterm-core --workbench
 """
 
 from __future__ import annotations
@@ -15,11 +22,15 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import http.cookiejar
 import json
 import os
+import re
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
@@ -420,6 +431,229 @@ def smoke(bundle: Path) -> None:
     )
 
 
+# --------------------------------------------------------------------------
+# The bundled Web workbench
+# --------------------------------------------------------------------------
+
+WORKBENCH_WASM = "wasm/wuwaterm_text_kernel_wasm.wasm"
+WORKBENCH_START_TIMEOUT = 180
+WORKBENCH_STOP_TIMEOUT = 120
+
+
+def _read_workbench_address(
+    log_path: Path, process: subprocess.Popen[bytes]
+) -> dict[str, str]:
+    """Wait for the three address lines the workbench prints once listening."""
+    deadline = time.monotonic() + WORKBENCH_START_TIMEOUT
+    found: dict[str, str] = {}
+    while time.monotonic() < deadline:
+        if log_path.is_file():
+            text = log_path.read_text(encoding="utf-8", errors="replace")
+            if text and not text.endswith("\n"):
+                # Drop a line still being written: a half-flushed address must
+                # not be read as the real port.
+                text = text[: text.rfind("\n") + 1]
+            for line in text.splitlines():
+                for label, key in (
+                    ("Workbench: ", "launch"),
+                    ("Root: ", "root"),
+                    ("Port: ", "port"),
+                ):
+                    if line.startswith(label):
+                        found[key] = line[len(label) :].strip()
+        if {"launch", "root", "port"} <= set(found):
+            return found
+        if process.poll() is not None:
+            break
+        time.sleep(0.2)
+    raise SystemExit(
+        "core bundle smoke: the workbench did not print its address"
+        f"\n{_tail(log_path)}"
+    )
+
+
+def _workbench_opener() -> urllib.request.OpenerDirector:
+    """An opener that keeps the session cookie and ignores proxies."""
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+    )
+
+
+def _fetch(
+    opener: urllib.request.OpenerDirector, url: str
+) -> tuple[str, str, bytes]:
+    """GET one URL, following redirects; return final URL, type and body."""
+    try:
+        with opener.open(url, timeout=120) as response:
+            return (
+                response.geturl(),
+                response.headers.get_content_type(),
+                response.read(),
+            )
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")
+        raise SystemExit(f"core bundle smoke: GET {url} answered {exc.code}: {detail}") from None
+    except urllib.error.URLError as exc:
+        raise SystemExit(f"core bundle smoke: GET {url} failed: {exc.reason}") from None
+
+
+def _stop_workbench(process: subprocess.Popen[bytes]) -> str | None:
+    """Ask one workbench to stop and return a problem, or ``None``.
+
+    POSIX delivers SIGINT. Windows delivers Ctrl+Break to the new process
+    group; the workbench turns that into the same KeyboardInterrupt path and
+    exits 0, so both platforms are held to a clean exit.
+    """
+    if process.poll() is not None:
+        return f"the workbench exited before it was stopped ({process.returncode})"
+    try:
+        if os.name == "nt":
+            process.send_signal(signal.CTRL_BREAK_EVENT)
+        else:
+            process.send_signal(signal.SIGINT)
+    except OSError as exc:
+        process.kill()
+        process.wait(timeout=WORKBENCH_STOP_TIMEOUT)
+        return f"could not ask the workbench to stop ({exc}); it was killed"
+    try:
+        returncode = process.wait(timeout=WORKBENCH_STOP_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=WORKBENCH_STOP_TIMEOUT)
+        return "the workbench did not stop and was killed"
+    if returncode != 0:
+        return f"the workbench exited {returncode}"
+    return None
+
+
+def smoke_workbench(bundle: Path) -> None:
+    """Run the bundled Web workbench with no source tree."""
+    manifest = json.loads((bundle / "core-manifest.json").read_text(encoding="utf-8"))
+    exe = bundle / manifest["entrypoint"]
+    if not exe.is_file():
+        raise SystemExit(f"core bundle smoke: no entrypoint {exe}")
+    web_dir = bundle / "web"
+    if not (web_dir / "index.html").is_file():
+        raise SystemExit(
+            f"core bundle smoke: the Core bundle has no web/index.html: {web_dir}"
+        )
+    # Same isolation as the managed smoke: no checkout on the path, no
+    # PYTHON* variables, and a working directory outside the source tree.
+    # --web-dir is deliberately absent: the frozen executable must find the
+    # web/ directory beside itself, not a path the caller supplies.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
+    with tempfile.TemporaryDirectory(prefix="wuwaterm-workbench-ops-") as temporary:
+        root = Path(temporary)
+        run_dir = root / "run"
+        run_dir.mkdir()
+        log_path = root / "workbench.log"
+        creationflags = (
+            subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+        )
+        with log_path.open("wb") as log:
+            process = subprocess.Popen(
+                [
+                    str(exe),
+                    "--data-dir",
+                    str(run_dir / "data"),
+                    "--port",
+                    "0",
+                ],
+                cwd=run_dir,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                creationflags=creationflags,
+            )
+            try:
+                address = _read_workbench_address(log_path, process)
+                port = int(address["port"])
+                root_url = address["root"]
+                if root_url != f"http://127.0.0.1:{port}/":
+                    raise SystemExit(
+                        f"core bundle smoke: the workbench reported {root_url!r} "
+                        f"for port {port}"
+                    )
+                opener = _workbench_opener()
+                final_url, content_type, page = _fetch(opener, address["launch"])
+                if final_url != root_url:
+                    raise SystemExit(
+                        f"core bundle smoke: the launch link ended at {final_url!r}, "
+                        f"not {root_url!r}"
+                    )
+                if content_type != "text/html" or page != (
+                    web_dir / "index.html"
+                ).read_bytes():
+                    raise SystemExit(
+                        f"core bundle smoke: the served page is not the packaged "
+                        f"index.html ({content_type}, {len(page)} bytes)"
+                    )
+                assets = re.findall(
+                    r'(?:src|href)="(/assets/[^"]+)"', page.decode("utf-8")
+                )
+                if not assets:
+                    raise SystemExit(
+                        "core bundle smoke: the workbench page references no built assets"
+                    )
+                for asset in assets:
+                    _, _, body = _fetch(
+                        opener, root_url.rstrip("/") + asset
+                    )
+                    if not body:
+                        raise SystemExit(
+                            f"core bundle smoke: the workbench served an empty {asset}"
+                        )
+
+                # The WASM the page loads must be the packaged kernel and the
+                # one the packaged JS interface manifest describes.
+                wasm_manifest = json.loads(
+                    (web_dir / "wasm" / "manifest.json").read_text(encoding="utf-8")
+                )
+                wasm_entry = next(
+                    item
+                    for item in wasm_manifest["files"]
+                    if item["name"] == "wuwaterm_text_kernel_wasm.wasm"
+                )
+                local_wasm = web_dir / WORKBENCH_WASM
+                if hashlib.sha256(local_wasm.read_bytes()).hexdigest() != wasm_entry["sha256"]:
+                    raise SystemExit(
+                        "core bundle smoke: the packaged WASM does not match the "
+                        "packaged JS interface manifest"
+                    )
+                _, wasm_type, wasm_body = _fetch(
+                    opener, root_url.rstrip("/") + "/" + WORKBENCH_WASM
+                )
+                if wasm_type != "application/wasm" or wasm_body != local_wasm.read_bytes():
+                    raise SystemExit(
+                        f"core bundle smoke: the served WASM is not the packaged "
+                        f"kernel ({wasm_type}, {len(wasm_body)} bytes)"
+                    )
+
+                _, _, status_body = _fetch(
+                    opener, root_url.rstrip("/") + "/v1/local/data/status"
+                )
+                status = json.loads(status_body)
+                if status.get("terms_ready") is not False or "knowledge_ready" not in status:
+                    raise SystemExit(
+                        f"core bundle smoke: an empty data directory must be "
+                        f"unready: {status}"
+                    )
+            finally:
+                problem = _stop_workbench(process)
+            if problem is not None:
+                raise SystemExit(f"core bundle smoke: {problem}\n{_tail(log_path)}")
+    print(
+        "Core Web workbench smoke ok:",
+        manifest["version"],
+        manifest["platform"],
+        f"wasm={wasm_entry['sha256'][:12]}",
+        f"terms_ready={status['terms_ready']}",
+        f"knowledge_ready={status['knowledge_ready']}",
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -428,8 +662,16 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="extracted Core bundle directory (holds core-manifest.json)",
     )
+    parser.add_argument(
+        "--workbench",
+        action="store_true",
+        help="smoke the bundled Web workbench instead of the managed runtime",
+    )
     args = parser.parse_args(argv)
-    smoke(args.bundle)
+    if args.workbench:
+        smoke_workbench(args.bundle)
+    else:
+        smoke(args.bundle)
     return 0
 
 

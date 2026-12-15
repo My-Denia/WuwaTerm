@@ -65,6 +65,123 @@ def _pack(tmp_path: Path, platform: str = "linux-x64") -> Path:
     return output / f"wuwaterm-core-{VERSION}-{platform}{suffix}"
 
 
+def _web(tmp_path: Path, *, index: bool = True) -> Path:
+    root = tmp_path / "web"
+    (root / "assets").mkdir(parents=True, exist_ok=True)
+    (root / "wasm").mkdir(exist_ok=True)
+    if index:
+        (root / "index.html").write_text("<!doctype html><div id=\"root\"></div>\n")
+    (root / "assets" / "app.js").write_text("console.log('workbench')\n")
+    (root / "wasm" / "wuwaterm_text_kernel_wasm.wasm").write_bytes(b"wasm")
+    return root
+
+
+def _pack_web(tmp_path: Path, platform: str = "linux-x64") -> Path:
+    root = _bundle(tmp_path, platform)
+    output = tmp_path / "out"
+    assert (
+        bundler.main(
+            [
+                "--bundle-dir",
+                str(root),
+                "--output-dir",
+                str(output),
+                "--platform",
+                platform,
+                "--version",
+                VERSION,
+                "--source-commit",
+                SOURCE,
+                "--web-dir",
+                str(_web(tmp_path)),
+            ]
+        )
+        == 0
+    )
+    return output / bundler.archive_name(VERSION, platform)
+
+
+def _archive_names(archive: Path) -> set[str]:
+    if archive.name.endswith(".zip"):
+        with zipfile.ZipFile(archive) as handle:
+            return set(handle.namelist())
+    with tarfile.open(archive, "r:gz") as handle:
+        return set(handle.getnames())
+
+
+@pytest.mark.parametrize("platform", ["linux-x64", "windows-x64"])
+def test_web_assets_join_the_single_archive_and_keep_the_freeze_clean(
+    tmp_path: Path, platform: str
+) -> None:
+    archive = _pack_web(tmp_path, platform)
+    assert archive.name == f"wuwaterm-core-{VERSION}-{platform}{bundler.PLATFORMS[platform]['suffix']}"
+    assert bundler.verify_archive(archive) == []
+    names = _archive_names(archive)
+    assert "wuwaterm-core/web/index.html" in names
+    assert "wuwaterm-core/web/wasm/wuwaterm_text_kernel_wasm.wasm" in names
+    # The Web tree was read where it lives, never copied into the frozen one.
+    assert not (tmp_path / "bundle" / "web").exists()
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    assert hashlib.sha256(_pack_web(tmp_path, platform).read_bytes()).hexdigest() == digest
+
+
+def test_packing_refuses_a_web_dir_without_index(tmp_path: Path) -> None:
+    root = _bundle(tmp_path)
+    with pytest.raises(SystemExit):
+        bundler.main(
+            [
+                "--bundle-dir",
+                str(root),
+                "--output-dir",
+                str(tmp_path / "out"),
+                "--platform",
+                "linux-x64",
+                "--version",
+                VERSION,
+                "--source-commit",
+                SOURCE,
+                "--web-dir",
+                str(_web(tmp_path, index=False)),
+            ]
+        )
+
+
+def test_packing_refuses_two_web_trees(tmp_path: Path) -> None:
+    root = _bundle(tmp_path)
+    (root / "web").mkdir()
+    (root / "web" / "index.html").write_text("already here")
+    with pytest.raises(SystemExit):
+        bundler.main(
+            [
+                "--bundle-dir",
+                str(root),
+                "--output-dir",
+                str(tmp_path / "out"),
+                "--platform",
+                "linux-x64",
+                "--version",
+                VERSION,
+                "--source-commit",
+                SOURCE,
+                "--web-dir",
+                str(_web(tmp_path)),
+            ]
+        )
+
+
+def test_verify_rejects_web_assets_without_the_page(tmp_path: Path) -> None:
+    archive = tmp_path / f"wuwaterm-core-{VERSION}-linux-x64.tar.gz"
+    _tar(
+        archive,
+        {
+            "wuwaterm-core/core-manifest.json": _manifest(),
+            "wuwaterm-core/wuwaterm-core": b"entry",
+            "wuwaterm-core/web/assets/app.js": b"asset",
+        },
+    )
+    assert any("no index.html" in p for p in bundler.verify_archive(archive))
+
+
 def _tar(
     path: Path, entries: dict[str, bytes], modes: dict[str, int] | None = None
 ) -> None:

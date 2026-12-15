@@ -558,6 +558,123 @@ jobs:
             dist-wasm/*.sha256
           if-no-files-found: error
 
+  # One Web build serves both Core bundles: the static workbench is
+  # platform-neutral, and two builds of it could disagree. It consumes this
+  # run's WASM bundle, not the checked-in snapshot, so the page and the kernel
+  # it loads cannot drift apart. No cache is used, for the same reason the
+  # Core jobs enable none - a release build executes only the checked-out
+  # source, never a warmed cache from another ref - and the install is the
+  # committed npm lock, not a fresh resolution.
+  web-local-workbench:
+    name: Web local workbench
+    if: github.event_name != 'release'
+    needs: [preflight, wasm-bundle]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Install the pinned npm
+        run: npm install --global --no-audit npm@11.6.2
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+      - name: Checkout verified release source
+        env:
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+          CONTROL_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$CONTROL_REF" = refs/heads/main ]; then
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            git merge-base --is-ancestor "$SOURCE_COMMIT" origin/main
+          fi
+          if ! git cat-file -e "$SOURCE_COMMIT^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$SOURCE_COMMIT"
+          fi
+          git checkout --detach "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+      - uses: actions/download-artifact@v8
+        with:
+          name: wasm-bundle
+          path: staging-wasm
+      - name: Check this run's WASM kernel against the Web snapshot
+        run: |
+          set -euo pipefail
+          (cd staging-wasm && sha256sum -c *.sha256)
+          tar -xzf staging-wasm/*.tar.gz -C staging-wasm
+          bundles=(staging-wasm/wuwaterm-text-kernel-wasm-*/)
+          test "${#bundles[@]}" -eq 1
+          bundle="${bundles[0]%/}"
+          # The Web workspace carries a copy of the kernel's JS interface and
+          # its types. A difference means they were not updated together, so
+          # stop rather than build one version against another.
+          cmp "$bundle/index.mjs" web/lib/wasm/index.mjs
+          cmp "$bundle/index.d.mts" web/lib/wasm/index.d.mts
+          # The Web page pins its WASM by sha256 and refuses any other bytes at
+          # runtime. A different kernel means the snapshot is stale: sync the
+          # Web workspace instead of shipping a page that cannot load it.
+          if ! cmp -s "$bundle/wuwaterm_text_kernel_wasm.wasm" \
+              web/public/wasm/wuwaterm_text_kernel_wasm.wasm; then
+            echo "the Web WASM snapshot is stale; sync web/ with this kernel" >&2
+            exit 1
+          fi
+          # The bytes are the same; carry this run's files and manifest so
+          # the page and its metadata come from the kernel just built.
+          cp "$bundle/wuwaterm_text_kernel_wasm.wasm" web/public/wasm/
+          cp "$bundle/manifest.json" web/public/wasm/
+          cp "$bundle/index.mjs" "$bundle/index.d.mts" web/lib/wasm/
+      - name: Verify the WASM bytes agree with their manifest
+        working-directory: web
+        run: |
+          node --input-type=module <<'JS'
+          import { createHash } from 'node:crypto';
+          import { readFileSync } from 'node:fs';
+          import { loadKernel } from './lib/wasm/index.mjs';
+
+          const manifest = JSON.parse(readFileSync('public/wasm/manifest.json', 'utf8'));
+          const files = new Map([
+            ['wuwaterm_text_kernel_wasm.wasm', 'public/wasm/wuwaterm_text_kernel_wasm.wasm'],
+            ['index.mjs', 'lib/wasm/index.mjs'],
+            ['index.d.mts', 'lib/wasm/index.d.mts'],
+          ]);
+          for (const [name, path] of files) {
+            const entry = manifest.files.find(item => item.name === name);
+            const bytes = readFileSync(path);
+            const digest = createHash('sha256').update(bytes).digest('hex');
+            if (!entry || entry.sha256 !== digest || entry.size !== bytes.length) {
+              throw new Error(`${name} does not match the delivered manifest`);
+            }
+          }
+          const wasm = readFileSync('public/wasm/wuwaterm_text_kernel_wasm.wasm');
+          const info = (await loadKernel(wasm)).version();
+          if (info.version !== manifest.kernel_version) {
+            throw new Error(
+              `the WASM reports ${info.version}, the manifest says ${manifest.kernel_version}`,
+            );
+          }
+          console.log(`WASM ${manifest.kernel_version} ok`);
+          JS
+      - name: Install the locked Web dependencies
+        working-directory: web
+        run: npm ci --no-audit
+      - name: Build the local workbench
+        working-directory: web
+        run: npm run build:local
+      - name: Verify the client artifact carries no secret
+        working-directory: web
+        run: node scripts/verify-no-client-secret.mjs --local
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-local-workbench
+          path: web/dist-local
+          if-no-files-found: error
+          retention-days: 7
+
   # A standalone Core is a program, not a dictionary: these jobs freeze the CLI
   # plus the HTTP service around the wheels built above (Rust is never rebuilt
   # here) and prove the frozen result in an environment without the source
@@ -566,7 +683,7 @@ jobs:
   core-bundle-windows-x64:
     name: Core bundle (windows-x64)
     if: github.event_name != 'release'
-    needs: [preflight, python-package, native-wheels]
+    needs: [preflight, python-package, native-wheels, web-local-workbench]
     runs-on: windows-latest
     permissions:
       contents: read
@@ -606,6 +723,10 @@ jobs:
         with:
           name: native-wheel-windows-abi3
           path: staging-native
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-local-workbench
+          path: staging-web
       - name: Verify the native wheel and install the freeze environment
         shell: bash
         run: |
@@ -641,15 +762,18 @@ jobs:
             --output-dir dist-core \
             --platform windows-x64 \
             --version "$VERSION" \
-            --source-commit "$SOURCE_COMMIT"
+            --source-commit "$SOURCE_COMMIT" \
+            --web-dir staging-web
       - name: Smoke the packed windows-x64 archive with no source tree on the path
         shell: bash
         run: |
           set -euo pipefail
-          # The real release ZIP is unpacked into a clean directory first: the
-          # smoke must exercise the bytes a user downloads, not the directory
-          # PyInstaller left behind, and it must run with no src/ and no
-          # installed wheel beside it.
+          # The real release ZIP is unpacked into a clean directory first:
+          # the smoke must exercise the bytes a user downloads, not the
+          # directory PyInstaller left behind, and it must run with no src/ and
+          # no installed wheel beside it. The same package is smoked twice:
+          # the managed runtime without a browser, and the default workbench
+          # with the Web build beside the executable.
           .core-build/Scripts/python.exe - <<'PY'
           import json
           import os
@@ -706,6 +830,19 @@ jobs:
                   [sys.executable, "scripts/core_bundle_smoke.py", "--bundle", str(bundle)],
                   env=env, check=True,
               )
+              # The same package serves the Web workbench: no --web-dir, so
+              # the page must come from web/ beside the executable, and it
+              # must stop with exit code 0 on Windows too.
+              subprocess.run(
+                  [
+                      sys.executable,
+                      "scripts/core_bundle_smoke.py",
+                      "--bundle",
+                      str(bundle),
+                      "--workbench",
+                  ],
+                  env=env, check=True,
+              )
           PY
       - uses: actions/upload-artifact@v7
         with:
@@ -719,7 +856,7 @@ jobs:
   core-bundle-linux-x64:
     name: Core bundle (linux-x64)
     if: github.event_name != 'release'
-    needs: [preflight, python-package, native-wheels]
+    needs: [preflight, python-package, native-wheels, web-local-workbench]
     # The native wheel is tagged manylinux_2_34 and the bundle has to run on
     # glibc 2.35, so the build host is the oldest runner GitHub still offers:
     # Ubuntu 22.04, whose setup-python CPython is a shared libpython3.12.so
@@ -762,6 +899,10 @@ jobs:
         with:
           name: native-wheel-linux-abi3
           path: staging-native
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-local-workbench
+          path: staging-web
       - name: Verify the native wheel
         run: |
           set -euo pipefail
@@ -813,7 +954,8 @@ jobs:
             --output-dir dist-core \
             --platform linux-x64 \
             --version "$VERSION" \
-            --source-commit "$SOURCE_COMMIT"
+            --source-commit "$SOURCE_COMMIT" \
+            --web-dir staging-web
       - name: Smoke the packed linux-x64 archive with no source tree
         env:
           VERSION: ${{ needs.preflight.outputs.version }}
@@ -875,6 +1017,16 @@ jobs:
           # starts the managed runtime; see scripts/core_bundle_smoke.py.
           .core-build/bin/python scripts/core_bundle_smoke.py \
             --bundle "$RUNNER_TEMP/core-smoke/wuwaterm-core"
+      - name: Exercise the unpacked linux-x64 Web workbench as a user
+        run: |
+          set -euo pipefail
+          # The same extracted archive as the managed smoke above: the Web
+          # build travels inside it, so the default workbench command must
+          # find it beside the executable without --web-dir, serve it, and
+          # exit 0 on SIGINT.
+          test -f "$RUNNER_TEMP/core-smoke/wuwaterm-core/web/index.html"
+          .core-build/bin/python scripts/core_bundle_smoke.py \
+            --bundle "$RUNNER_TEMP/core-smoke/wuwaterm-core" --workbench
       - uses: actions/upload-artifact@v7
         with:
           name: core-bundle-linux-x64
@@ -1621,7 +1773,7 @@ jobs:
               "- clean-venv install, import and CLI smoke for both the wheel and the sdist",
               "- maturin-built abi3 native wheels for Linux and Windows (cp311-abi3, covering Python 3.11-3.14), each import-checked with its embedded SOURCE_COMMIT",
               "- wasm bundle contracts verified in Node.js (`test_contracts.mjs`)",
-              "- PyInstaller-frozen Core bundles for Windows x64 and Linux x64, each smoke-run from a copy with no source tree beside it: `self-check`, `version --json`, an offline dictionary build, an exact lookup and a managed-runtime startup",
+              "- PyInstaller-frozen Core bundles for Windows x64 and Linux x64, each smoke-run from a copy with no source tree beside it: `self-check`, `version --json`, an offline dictionary build, an exact lookup and a managed-runtime startup; the same package then starts the Web workbench from `web/` beside the executable (no `--web-dir`), checks its page, WASM kernel and local data status, and stops with exit code 0",
               "- selfhost installer package built by `scripts/package_selfhost.py` and re-verified from the written archive (`--verify`)",
               "- `sha256sum -c SHA256SUMS` over the downloadable build outputs",
               "",
@@ -1649,7 +1801,9 @@ jobs:
               "(`wuwaterm-core` / `wuwaterm-core.exe`): the CLI and the HTTP service",
               "frozen with PyInstaller, with a `core-manifest.json` recording its",
               "version, source commit, platform, entrypoint and API/data contract.",
-              "The Windows bundle is a ZIP and the Linux one a tar.gz.",
+              "They also carry the official Web workbench under `wuwaterm-core/web/`:",
+              "unpack one and run the executable with no arguments to get the local",
+              "browser page. The Windows bundle is a ZIP and the Linux one a tar.gz.",
               "`wuwaterm-selfhost-<version>.tar.gz` is the self-contained installer",
               "package (`deploy/setup.sh`, both Compose files, the env template, the",
               "version file, the product pins and the license) with a",
