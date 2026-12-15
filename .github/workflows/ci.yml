@@ -83,28 +83,53 @@ jobs:
           for key in web_revision windows_revision; do
             printf '%s=%s\n' "$key" "$(jq -r --arg key "$key" '.[$key] | tostring' "$RUNNER_TEMP/contract.json")" >> "$GITHUB_OUTPUT"
           done
-      # pull_request only: classify the changed paths into the jobs they need.
-      # push and workflow_dispatch always select the full set, which is what
-      # the release receipt binds. scripts/ci_change_routing.py is the one
-      # table, and its fallback is the full set: an unrecognised path, an
-      # unreadable diff or an empty diff never narrows the run.
+      # pull_request and pure-Web push: classify the changed paths into the
+      # jobs they need. workflow_dispatch and any push that reaches outside
+      # web/ keep the full set, which is what the release receipt binds.
+      # scripts/ci_change_routing.py is the one table, and its fallback is the
+      # full set: an unrecognised path, an unreadable diff or an empty diff
+      # never narrows the run.
       - name: Classify changed paths
         id: route
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
           SOURCE: ${{ steps.resolve.outputs.source_commit }}
         run: |
           set -euo pipefail
           routed=''
-          if [ "$EVENT" != pull_request ]; then
-            routed=$(python3 scripts/ci_change_routing.py --full) || routed=''
-          elif [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] && [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]; then
-            if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-              git fetch --no-tags --depth=1 origin "$BASE" || true
+          changed="$RUNNER_TEMP/changed-paths.txt"
+          diff_ok=0
+          if [ "$EVENT" = pull_request ]; then
+            if [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] && [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]; then
+              if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+                git fetch --no-tags --depth=1 origin "$BASE" || true
+              fi
+              if git diff --no-renames --name-only "$BASE" "$SOURCE" > "$changed"; then
+                diff_ok=1
+              fi
             fi
-            if git diff --no-renames --name-only "$BASE" "$SOURCE" > "$RUNNER_TEMP/changed-paths.txt"; then
-              routed=$(python3 scripts/ci_change_routing.py < "$RUNNER_TEMP/changed-paths.txt") || routed=''
+          elif [ "$EVENT" = push ]; then
+            # A new branch, a force push or a missing object leaves the diff
+            # unknown; the full set is the answer in every one of those cases.
+            if [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] \
+              && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] \
+              && [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]]; then
+              if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+                git fetch --no-tags --depth=1 origin "$BEFORE" || true
+              fi
+              if git cat-file -e "$BEFORE^{commit}" 2>/dev/null \
+                && git diff --no-renames --name-only "$BEFORE" "$SOURCE" > "$changed"; then
+                diff_ok=1
+              fi
+            fi
+          fi
+          if [ "$diff_ok" -eq 1 ]; then
+            if [ "$EVENT" = push ]; then
+              routed=$(python3 scripts/ci_change_routing.py --push < "$changed") || routed=''
+            else
+              routed=$(python3 scripts/ci_change_routing.py < "$changed") || routed=''
             fi
           fi
           if [ -z "$routed" ]; then
@@ -384,14 +409,14 @@ jobs:
         with:
           repository: My-Denia/WuwaTerm-Web
           ref: ${{ steps.web.outputs.revision }}
-          path: web
+          path: .contract-sources/web
       - name: Verify Web source
-        run: test "$(git -C web rev-parse HEAD)" = "${{ steps.web.outputs.revision }}"
+        run: test "$(git -C .contract-sources/web rev-parse HEAD)" = "${{ steps.web.outputs.revision }}"
       - name: Read Web's immutable Windows revision
         id: web-windows
         run: |
           set -euo pipefail
-          revision=$(cat web/contracts/windows-ref.txt)
+          revision=$(cat .contract-sources/web/contracts/windows-ref.txt)
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
@@ -482,15 +507,31 @@ jobs:
           assert native_kernel.require_native_module() is kernel
           PY
           echo "python=$venv_dir/bin/python" >> "$GITHUB_OUTPUT"
+      # The released Web pin keeps the compatibility direction above. The
+      # same-commit direction below runs the Web workspace carried in this
+      # repository against the Core source under test: the repository root is
+      # the backend and web/ is the Web root. Neither run is allowed to stand
+      # in for the other.
       - run: python -m pytest -m cross_component tests/test_meta_site_contract.py
         env:
-          WUWATERM_WEB_ROOT: ${{ github.workspace }}/web
+          WUWATERM_WEB_ROOT: ${{ github.workspace }}/.contract-sources/web
       - run: npm run test:contract
+        working-directory: .contract-sources/web
+        env:
+          WUWATERM_BACKEND_ROOT: ${{ github.workspace }}
+          WUWATERM_WINDOWS_ROOT: ${{ github.workspace }}/windows
+          WUWATERM_WINDOWS_PYTHON: ${{ steps.windows-python.outputs.python }}
+      - name: Run the same-commit Web metadata contract
+        env:
+          WUWATERM_WEB_ROOT: ${{ github.workspace }}/web
+        run: python -m pytest -m cross_component tests/test_meta_site_contract.py
+      - name: Run the same-commit Web contract
         working-directory: web
         env:
           WUWATERM_BACKEND_ROOT: ${{ github.workspace }}
           WUWATERM_WINDOWS_ROOT: ${{ github.workspace }}/windows
           WUWATERM_WINDOWS_PYTHON: ${{ steps.windows-python.outputs.python }}
+        run: npm run test:contract
 
   windows-contract:
     if: needs.source.outputs.route_windows == 'true'

@@ -13,6 +13,9 @@ deliberately fail-wide:
 * a consumer pin selects its own contract plus the product-metadata gate, so a
   pin that drifts from ``contracts/products.json`` or
   ``contracts/ci-source-epochs.json`` is caught on the pull request;
+* a path in the Web workspace (``web/``) selects the Web contract job; a push
+  to the default branch keeps the full set unless every changed path is in
+  that workspace, because a Core change is what the release receipt binds;
 * an empty path list selects every job.
 
 The table lives here, in one place, and ``tests/test_ci_change_routing.py``
@@ -55,6 +58,7 @@ CONTRACT_PINS = {
     "contracts/windows-ref.txt": "windows",
     "contracts/telegram-ref.txt": "telegram",
 }
+WEB_PREFIX = "web/"
 CONTRACT_TESTS = {
     "tests/test_meta_site_contract.py": "web",
     "tests/test_windows_contract.py": "windows",
@@ -108,6 +112,12 @@ def _classify(path: str) -> tuple[str, frozenset[str]]:
         return "docs", frozenset()
     if path in METADATA_FILES:
         return "metadata", frozenset()
+    if path.startswith(WEB_PREFIX):
+        # The merged Web workspace. Its own workflow runs the frontend, build
+        # and browser suites; Core still runs the Web contract, because that
+        # is the API surface the workbench consumes. A normal Web change must
+        # never select the Core suite, the lock job or the package build.
+        return "jobs", frozenset(("web",))
     if path in CONTRACT_PINS:
         return "jobs", frozenset((CONTRACT_PINS[path], "metadata"))
     if path in CONTRACT_TESTS:
@@ -192,19 +202,36 @@ def route(paths: list[str]) -> dict[str, object]:
     return {"mode": "changes", **{flag: flag in selected for flag in JOB_FLAGS}}
 
 
+def route_push(paths: list[str]) -> dict[str, object]:
+    """Resolve a push to the default branch to its job flags.
+
+    Only a push whose every changed path is in the Web workspace is routed
+    like a pull request. Anything else is a Core change, and the full set is
+    what the release receipt binds; an empty or unreadable diff keeps it too.
+    """
+    if not paths or any(not path.startswith(WEB_PREFIX) for path in paths):
+        return _full()
+    return route(paths)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--full",
         action="store_true",
-        help="select every job (push, workflow_dispatch, or an unreadable diff)",
+        help="select every job (workflow_dispatch, or an unreadable diff)",
+    )
+    parser.add_argument(
+        "--push",
+        action="store_true",
+        help="route a push to the default branch (full unless it is Web-only)",
     )
     args = parser.parse_args(argv)
     if args.full:
         result = _full()
     else:
         paths = [line.strip() for line in sys.stdin if line.strip()]
-        result = route(paths)
+        result = route_push(paths) if args.push else route(paths)
     print(json.dumps(result, sort_keys=True))
     return 0
 

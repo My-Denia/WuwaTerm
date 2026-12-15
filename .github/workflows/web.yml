@@ -1,4 +1,7 @@
 name: Web CI
+# The Web workspace is web/ in this repository. Paths in this workflow are
+# repository-root relative; the classifier in
+# .github/scripts/web-classify-ci-changes.mjs owns which Web job a change runs.
 on:
   push:
     branches: [main]
@@ -13,11 +16,13 @@ concurrency:
   cancel-in-progress: true
 jobs:
   changes:
-    # Route pull requests by path; pushes to main and manual runs always
-    # take the full set. The classifier is fail-wide: unknown paths and an
-    # empty diff enable every job, docs-only changes enable none. On pull
-    # requests the classifier is read from the base commit, so a pull
-    # request cannot weaken its own routing.
+    # Route by path on pull requests and pushes to main; manual runs always
+    # take the full set. The classifier is fail-wide for the Web workspace:
+    # unknown web/ paths and an empty or unreadable diff enable every job,
+    # docs-only changes enable none, and a path outside web/ is another
+    # component's change and enables none. On pull requests the classifier is
+    # read from the base commit, so a pull request cannot weaken its own
+    # routing.
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -40,27 +45,48 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
         run: |
           set -euo pipefail
-          classifier=.github/scripts/classify-ci-changes.mjs
+          classifier=.github/scripts/web-classify-ci-changes.mjs
+          changed="$RUNNER_TEMP/changed-paths.txt"
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/changed-paths.txt"
-            if git show "$BASE_SHA:.github/scripts/classify-ci-changes.mjs" > "$RUNNER_TEMP/classify-ci-changes.mjs" 2>/dev/null; then
-              classifier="$RUNNER_TEMP/classify-ci-changes.mjs"
+            git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA" > "$changed"
+            if git show "$BASE_SHA:.github/scripts/web-classify-ci-changes.mjs" > "$RUNNER_TEMP/web-classify-ci-changes.mjs" 2>/dev/null; then
+              classifier="$RUNNER_TEMP/web-classify-ci-changes.mjs"
             fi
-            node "$classifier" --files "$RUNNER_TEMP/changed-paths.txt" >> "$GITHUB_OUTPUT"
+            node "$classifier" --files "$changed" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "push" ] \
+            && [[ "$PUSH_BEFORE" =~ ^[0-9a-f]{40}$ ]] \
+            && [ "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ]; then
+            # A force push or a shallow clone can lack the old commit. Fetch it
+            # by SHA; if that fails the diff is unknown and the full set runs.
+            if ! git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$PUSH_BEFORE" || true
+            fi
+            if git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null \
+              && git diff --no-renames --name-only "$PUSH_BEFORE" "$PUSH_AFTER" > "$changed"; then
+              node "$classifier" --files "$changed" >> "$GITHUB_OUTPUT"
+            else
+              node "$classifier" --all >> "$GITHUB_OUTPUT"
+            fi
           else
             node "$classifier" --all >> "$GITHUB_OUTPUT"
           fi
           cat "$GITHUB_OUTPUT"
   build-public:
-    # The one public build. `checks` and every `browser` shard download
-    # this artifact instead of rebuilding, and the self-host build runs
-    # in its own job so its output can never reach dist/ here.
+    # The one public and local build. `checks`, `browser` and the local
+    # workbench smoke download these artifacts instead of rebuilding, and the
+    # self-host build runs in its own job so its output can never reach dist/
+    # here.
     if: github.event_name != 'schedule' && needs.changes.outputs.public == 'true'
     needs: [changes]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-node-env
@@ -70,7 +96,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: public-build-dist
-          path: dist
+          path: web/dist
           if-no-files-found: error
           retention-days: 7
       - run: npm run build:local
@@ -78,7 +104,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: local-workbench
-          path: dist-local
+          path: web/dist-local
           if-no-files-found: error
           retention-days: 7
   checks:
@@ -86,13 +112,16 @@ jobs:
     needs: [changes, build-public]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-node-env
       - uses: actions/download-artifact@v7
         with:
           name: public-build-dist
-          path: dist
+          path: web/dist
       - run: npm test
       - run: npm run typecheck
       - run: npm run lint
@@ -110,6 +139,9 @@ jobs:
     needs: [changes]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-node-env
@@ -135,13 +167,16 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3]
+    defaults:
+      run:
+        working-directory: web
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-node-env
       - uses: actions/download-artifact@v7
         with:
           name: public-build-dist
-          path: dist
+          path: web/dist
       # 2026-11-11, run 43033222869: all four attempts of this job died in
       # `npx playwright install --with-deps chromium` while every earlier step
       # passed, and the same step took 19s on the same commit twenty minutes
@@ -179,12 +214,12 @@ jobs:
       - name: Install Playwright chromium
         env:
           PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
-        run: bash .github/scripts/install-playwright-chromium.sh
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/install-playwright-chromium.sh"
       - uses: actions/download-artifact@v7
         if: matrix.shard == 1
         with:
           name: local-workbench
-          path: dist-local
+          path: web/dist-local
       - run: node tests/helpers/local-workbench-smoke.mjs
         if: matrix.shard == 1
       - name: Run browser tests (shard ${{ matrix.shard }}/3)
@@ -198,10 +233,13 @@ jobs:
         if: always()
         with:
           name: browser-results-shard-${{ matrix.shard }}
-          path: .wrangler/browser-results
+          path: web/.wrangler/browser-results
           if-no-files-found: ignore
           retention-days: 7
   contract:
+    # The compatibility direction: this Web workspace against the released
+    # Core pin and the Windows pin. The same-commit direction runs in Core CI's
+    # "API to Web contract" job, where the repository root is the backend.
     if: github.event_name != 'schedule' && needs.changes.outputs.contract == 'true'
     needs: [changes]
     runs-on: ubuntu-latest
@@ -211,7 +249,7 @@ jobs:
         id: backend
         run: |
           set -euo pipefail
-          revision=$(cat contracts/backend-ref.txt)
+          revision=$(cat web/contracts/backend-ref.txt)
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
           echo "Web source: $(git rev-parse HEAD)"
@@ -220,30 +258,30 @@ jobs:
         with:
           repository: My-Denia/WuwaTerm
           ref: ${{ steps.backend.outputs.revision }}
-          path: backend
+          path: .contract-sources/core
       - name: Read immutable Windows revision
         id: windows
         run: |
           set -euo pipefail
-          revision=$(cat contracts/windows-ref.txt)
+          revision=$(cat web/contracts/windows-ref.txt)
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
           repository: My-Denia/WuwaTerm-Windows
           ref: ${{ steps.windows.outputs.revision }}
-          path: windows
+          path: .contract-sources/windows
       - name: Verify Windows source revision
         run: |
           set -euo pipefail
-          actual=$(git -C windows rev-parse HEAD)
+          actual=$(git -C .contract-sources/windows rev-parse HEAD)
           echo "Windows source: $actual"
           test "$actual" = '${{ steps.windows.outputs.revision }}'
       - name: Read Windows pinned Core revision
         id: windows-core
         run: |
           set -euo pipefail
-          core_sha=$(node -e "const fs = require('fs'); const p = 'windows/contracts/sources.json'; if (!fs.existsSync(p)) process.exit(0); const s = JSON.parse(fs.readFileSync(p, 'utf8')); console.log(s?.core?.commit || '');")
+          core_sha=$(node -e "const fs = require('fs'); const p = '.contract-sources/windows/contracts/sources.json'; if (!fs.existsSync(p)) process.exit(0); const s = JSON.parse(fs.readFileSync(p, 'utf8')); console.log(s?.core?.commit || '');")
           if [ -n "$core_sha" ] && [[ "$core_sha" =~ ^[0-9a-f]{40}$ ]] && [ "$core_sha" != "${{ steps.backend.outputs.revision }}" ]; then
             echo "revision=$core_sha" >> "$GITHUB_OUTPUT"
             echo "separate=true" >> "$GITHUB_OUTPUT"
@@ -256,7 +294,7 @@ jobs:
         with:
           repository: My-Denia/WuwaTerm
           ref: ${{ steps.windows-core.outputs.revision }}
-          path: windows-core
+          path: .contract-sources/windows-core
       - name: Log contract revision bindings
         run: |
           set -euo pipefail
@@ -276,12 +314,12 @@ jobs:
         id: kernel-check
         run: |
           set -euo pipefail
-          if [ -f backend/crates/wuwaterm-text-kernel-py/Cargo.toml ] && grep -q 'abi3-py311' backend/crates/wuwaterm-text-kernel-py/Cargo.toml; then
+          if [ -f .contract-sources/core/crates/wuwaterm-text-kernel-py/Cargo.toml ] && grep -q 'abi3-py311' .contract-sources/core/crates/wuwaterm-text-kernel-py/Cargo.toml; then
             echo "present=true" >> "$GITHUB_OUTPUT"
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "${{ steps.windows-core.outputs.separate }}" = "true" ] && [ -f windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml ] && grep -q 'abi3-py311' windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml; then
+          if [ "${{ steps.windows-core.outputs.separate }}" = "true" ] && [ -f .contract-sources/windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml ] && grep -q 'abi3-py311' .contract-sources/windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml; then
             echo "windows_present=true" >> "$GITHUB_OUTPUT"
           else
             echo "windows_present=false" >> "$GITHUB_OUTPUT"
@@ -299,7 +337,7 @@ jobs:
         run: |
           set -euo pipefail
           maturin build --locked --release \
-            --manifest-path backend/crates/wuwaterm-text-kernel-py/Cargo.toml \
+            --manifest-path .contract-sources/core/crates/wuwaterm-text-kernel-py/Cargo.toml \
             --interpreter python --out dist-native-wheel
           wheels=(dist-native-wheel/*.whl)
           test "${#wheels[@]}" -eq 1
@@ -314,12 +352,12 @@ jobs:
           venv_dir="$RUNNER_TEMP/windows-contract-venv"
           python -m venv "$venv_dir"
           maturin build --locked --release \
-            --manifest-path windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml \
+            --manifest-path .contract-sources/windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml \
             --interpreter "$venv_dir/bin/python" --out "$RUNNER_TEMP/dist-windows-native-wheel"
           wheels=("$RUNNER_TEMP"/dist-windows-native-wheel/*.whl)
           test "${#wheels[@]}" -eq 1
           "$venv_dir/bin/python" -m pip install --force-reinstall "${wheels[0]}"
-          "$venv_dir/bin/python" -m pip install --no-deps -e ./windows-core
+          "$venv_dir/bin/python" -m pip install --no-deps -e ./.contract-sources/windows-core
           "$venv_dir/bin/python" -I -B - <<'PY'
           import os
           import _wuwaterm_text_kernel as kernel
@@ -328,7 +366,7 @@ jobs:
           assert native_kernel.require_native_module() is kernel
           PY
           echo "python=$venv_dir/bin/python" >> "$GITHUB_OUTPUT"
-      - run: python -m pip install -e './backend[dev]'
+      - run: python -m pip install -e './.contract-sources/core[dev]'
       - name: Verify the native text kernel loads
         if: steps.kernel-check.outputs.present == 'true'
         env:
@@ -342,14 +380,15 @@ jobs:
           assert kernel.SOURCE_COMMIT == os.environ["SOURCE_COMMIT"], kernel.SOURCE_COMMIT
           PY
       - run: npm run test:contract
+        working-directory: web
         env:
-          WUWATERM_BACKEND_ROOT: ${{ github.workspace }}/backend
-          WUWATERM_WINDOWS_ROOT: ${{ github.workspace }}/windows
+          WUWATERM_BACKEND_ROOT: ${{ github.workspace }}/.contract-sources/core
+          WUWATERM_WINDOWS_ROOT: ${{ github.workspace }}/.contract-sources/windows
           WUWATERM_WINDOWS_PYTHON: ${{ steps.windows-python.outputs.python }}
       - run: python -m pytest -m cross_component tests/test_meta_site_contract.py
-        working-directory: backend
+        working-directory: .contract-sources/core
         env:
-          WUWATERM_WEB_ROOT: ${{ github.workspace }}
+          WUWATERM_WEB_ROOT: ${{ github.workspace }}/web
   web:
     if: ${{ !cancelled() && github.event_name != 'schedule' }}
     needs: [changes, build-public, checks, selfhost, browser, contract]
@@ -401,6 +440,9 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'dependabot/'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-node-env

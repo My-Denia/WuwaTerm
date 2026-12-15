@@ -45,6 +45,18 @@ COMMON_FILES = (
     "deploy/Dockerfile",
     "deploy/docker-compose.yml",
 )
+# The Web workspace lives in this repository since the merge. A SOURCE that
+# carries it must carry the files the same-commit Web contract job reads; a
+# historical SOURCE without web/ keeps the original contract, and the formal
+# Web pin above is unchanged.
+WEB_SAME_COMMIT_FILES = (
+    "web/package.json",
+    "web/package-lock.json",
+    "web/contracts/backend-ref.txt",
+    "web/contracts/windows-ref.txt",
+    "web/tests/contracts/backend-source.mjs",
+    "web/tests/helpers/project-live-meta.mjs",
+)
 
 
 def _require(condition: bool, message: str) -> None:
@@ -121,6 +133,9 @@ def resolve(source: str, config: dict[str, Any]) -> dict[str, Any]:
     _require(_git("cat-file", "-t", source).strip() == "commit", "source is not a commit")
     for path in COMMON_FILES:
         _blob(source, path)
+    if _has_blob(source, "web/package.json"):
+        for path in WEB_SAME_COMMIT_FILES:
+            _require(_has_blob(source, path), f"source Web workspace is missing {path}")
 
     try:
         project = tomllib.loads(_blob(source, "pyproject.toml"))["project"]

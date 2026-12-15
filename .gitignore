@@ -45,8 +45,8 @@ $RECYCLE.BIN/
 .vscode/
 .zcodeignore
 
-# Immutable Web checkout used by cross-repository contract CI.
-/web/
+# Immutable consumer checkouts used by cross-repository contract CI.
+/.contract-sources/
 
 # Native wheel build output.
 /dist/

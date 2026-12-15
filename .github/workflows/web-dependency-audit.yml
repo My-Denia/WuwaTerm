@@ -1,11 +1,11 @@
-name: Dependency audit
+name: Web dependency audit
 
-# Advisory gate for the locked dependency tree: on every pull request that can
-# change it, and every week, whether or not anybody commits.
+# Advisory gate for the Web workspace's locked dependency tree: on every pull
+# request that can change it, and every week, whether or not anybody commits.
 #
 # Why this is a separate workflow, and what it does not replace
 # ------------------------------------------------------------
-# `ci.yml` already has an `audit` job. Its trigger is `schedule`,
+# `web.yml` already has an `audit` job. Its trigger is `schedule`,
 # `workflow_dispatch`, and `dependabot/*` pull requests; that is a recorded
 # owner workflow decision, so this change leaves the job, its `if:` and its
 # steps exactly as they are and adds the two cases it does not cover:
@@ -25,12 +25,12 @@ name: Dependency audit
 # this one answers "does the production tree have a blocking advisory for this
 # change, and did the week that produced no commits produce one".
 #
-# Why not put `paths:` on ci.yml: `paths` is a workflow-level filter. Hanging it
-# off ci.yml would skip the test matrix, the contract job and the built-artifact
-# checks on every pull request that does not touch a dependency file, which is
-# most of them. The filter is wanted for this check only. The same reasoning
-# keeps the weekly pass out of ci.yml: a weekly advisory check should not rebuild
-# and re-test the product.
+# Why not put `paths:` on web.yml: `paths` is a workflow-level filter. Hanging
+# it off web.yml would skip the test matrix, the contract job and the
+# built-artifact checks on every pull request that does not touch a dependency
+# file, which is most of them. The filter is wanted for this check only. The
+# same reasoning keeps the weekly pass out of web.yml: a weekly advisory check
+# should not rebuild and re-test the product.
 #
 # What this gate is, and is not, looking at
 # -----------------------------------------
@@ -49,30 +49,37 @@ name: Dependency audit
 # either direction — see `vendor/braces/README.md`. Their evidence is
 # behavioural and lives in `npm test` (`tests/braces-security.test.mjs`,
 # `tests/braces-glob-compat.test.mjs`, `tests/minimatch-compat.test.mjs`), which
-# runs in ci.yml. A green run here is not a statement about those two packages.
+# runs in web.yml. A green run here is not a statement about those two
+# packages.
 
 on:
   push:
     branches: [main]
+    paths:
+      - web/package.json
+      - web/package-lock.json
+      - web/scripts/check-dependency-advisories.mjs
+      - web/tests/dependency-advisories.test.mjs
+      - .github/workflows/web-dependency-audit.yml
   pull_request:
     # Only a dependency change can change this answer. A pull request that
     # touches none of these does not run this workflow at all, and the checks it
-    # would otherwise have to repeat are the ones ci.yml already runs.
+    # would otherwise have to repeat are the ones web.yml already runs.
     paths:
-      - package.json
-      - package-lock.json
-      - scripts/check-dependency-advisories.mjs
-      - tests/dependency-advisories.test.mjs
-      - .github/workflows/dependency-audit.yml
+      - web/package.json
+      - web/package-lock.json
+      - web/scripts/check-dependency-advisories.mjs
+      - web/tests/dependency-advisories.test.mjs
+      - .github/workflows/web-dependency-audit.yml
   schedule:
     # Advisories are published against versions that never change, so a week
-    # with no commit can still turn this red. Monday 05:23 UTC: a minute ci.yml's
+    # with no commit can still turn this red. Monday 05:23 UTC: a minute web.yml's
     # 06:00 pass does not use, so the two scheduled runs do not start together.
     - cron: '23 5 * * 1'
   workflow_dispatch:
 
 concurrency:
-  group: dependency-audit-${{ github.ref }}
+  group: web-dependency-audit-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -96,10 +103,11 @@ jobs:
       - run: npm install --global --no-audit npm@11.6.2
       - name: Audit the locked tree
         id: audit
+        working-directory: web
         # No `npm ci` first: `npm audit` reads package.json and package-lock.json
         # and needs no node_modules (verified on this lock: the report covers the
         # same 20 production packages either way). Whether the lock installs is
-        # ci.yml's question, and this job should not take long enough to compete
+        # web.yml's question, and this job should not take long enough to compete
         # with it.
         #
         # The statuses are recorded rather than trusted: npm 11.6.2 exits 1 for
@@ -119,6 +127,7 @@ jobs:
         # The verdict. High or critical in the production tree is red; an
         # unreadable or self-contradicting report is red; everything else is
         # reported and allowed.
+        working-directory: web
         run: |
           node scripts/check-dependency-advisories.mjs production-tree-audit.json \
             --audit-exit "${{ steps.audit.outputs.production }}" \
@@ -128,6 +137,7 @@ jobs:
         # context for it. This step does not fail on severity, only on a report
         # nobody can read.
         if: always()
+        working-directory: web
         run: |
           node scripts/check-dependency-advisories.mjs full-tree-audit.json \
             --audit-exit "${{ steps.audit.outputs.full }}" \
@@ -144,6 +154,6 @@ jobs:
         with:
           name: dependency-audit-report-${{ github.run_attempt }}
           path: |
-            production-tree-audit.json
-            full-tree-audit.json
+            web/production-tree-audit.json
+            web/full-tree-audit.json
           if-no-files-found: warn

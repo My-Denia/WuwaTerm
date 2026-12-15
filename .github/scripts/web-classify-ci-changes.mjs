@@ -1,13 +1,20 @@
-// Classify a pull request's changed paths into CI jobs.
+// Classify a pull request's changed paths into Web CI jobs.
 //
-// Prints `name=true|false` lines for $GITHUB_OUTPUT. Routing is fail-wide:
-// a path that matches no known category enables every job, and an empty
-// file list does too. Docs-only changes enable nothing.
+// The Web workspace is web/ inside the Core repository, so this classifier
+// reads repository-root relative paths. A path under web/ is classified by
+// the Web rules below; a path outside it belongs to Core or the root tooling
+// and enables no Web job; a change to the Web workflow itself enables every
+// Web job.
+//
+// Prints `name=true|false` lines for $GITHUB_OUTPUT. Routing is fail-wide for
+// the Web workspace: a web/ path that matches no known category enables every
+// job, and an empty or unreadable file list does too. Docs-only changes enable
+// nothing.
 //
 // Usage:
-//   node classify-ci-changes.mjs --all
-//   node classify-ci-changes.mjs --files <path-with-one-path-per-line>
-//   node classify-ci-changes.mjs < paths.txt
+//   node web-classify-ci-changes.mjs --all
+//   node web-classify-ci-changes.mjs --files <path-with-one-path-per-line>
+//   node web-classify-ci-changes.mjs < paths.txt
 import { readFileSync } from 'node:fs';
 
 const ALL = { public: true, checks: true, browser: true, selfhost: true, contract: true };
@@ -77,9 +84,33 @@ function classify(path) {
     // cover this surface.
     enable(['public', 'checks', 'browser', 'selfhost']);
   } else {
-    // Unknown path: run everything rather than guessing it is inert.
+    // Unknown path inside the Web workspace: run everything rather than
+    // guessing it is inert.
     enable(Object.keys(ALL));
   }
+}
+
+const WEB_PREFIX = 'web/';
+// Root files that belong to Web CI rather than to Core. A change to any of
+// them can change every Web job, so it routes like an unknown web/ path.
+const WEB_CI_FILES = new Set([
+  '.github/actions/setup-node-env/action.yml',
+  '.github/scripts/install-playwright-chromium.sh',
+  '.github/scripts/web-classify-ci-changes.mjs',
+  '.github/workflows/web.yml',
+  '.github/workflows/web-codeql.yml',
+  '.github/workflows/web-dependency-audit.yml',
+]);
+
+function classifyRepositoryPath(path) {
+  const p = path.replace(/^\.\//, '');
+  if (p.startsWith(WEB_PREFIX)) {
+    classify(p.slice(WEB_PREFIX.length));
+  } else if (WEB_CI_FILES.has(p)) {
+    enable(Object.keys(ALL));
+  }
+  // Anything else is a Core or root-tooling change. It neither enables a Web
+  // job nor counts as an unknown Web path.
 }
 
 const args = process.argv.slice(2);
@@ -91,7 +122,7 @@ if (args[0] === '--all') {
   const text = args[0] === '--files' ? readFileSync(args[1], 'utf8') : readFileSync(0, 'utf8');
   files = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (files.length === 0) enable(Object.keys(ALL));
-  for (const file of files) classify(file);
+  for (const file of files) classifyRepositoryPath(file);
 }
 
 // Invariants the workflow relies on: contract changes also run the
@@ -103,6 +134,6 @@ for (const name of ['public', 'checks', 'browser', 'selfhost', 'contract']) {
   console.log(`${name}=${flags[name]}`);
 }
 console.error(
-  `classify-ci-changes: files=${files.length} public=${flags.public} checks=${flags.checks} ` +
+  `web-classify-ci-changes: files=${files.length} public=${flags.public} checks=${flags.checks} ` +
   `browser=${flags.browser} selfhost=${flags.selfhost} contract=${flags.contract}`,
 );

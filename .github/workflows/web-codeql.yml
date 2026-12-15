@@ -1,8 +1,17 @@
-name: CodeQL
+name: Web CodeQL
+# CodeQL for the Web workspace (JavaScript/TypeScript) and the Actions files.
+# Core is Python and has no CodeQL job; the path filter keeps a Core change from
+# starting this one.
 on:
   push:
     branches: [main]
+    paths:
+      - 'web/**'
+      - '.github/**'
   pull_request:
+    paths:
+      - 'web/**'
+      - '.github/**'
 permissions:
   contents: read
 jobs:

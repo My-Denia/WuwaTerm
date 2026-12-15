@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const ciPath = fileURLToPath(new URL('../.github/workflows/ci.yml', import.meta.url));
+const ciPath = fileURLToPath(new URL('../../.github/workflows/web.yml', import.meta.url));
 const ciSource = readFileSync(ciPath, 'utf8');
 
 function parseJobs(source) {
@@ -91,7 +91,7 @@ test('Web CI builds the public artifact once and shares it with checks and brows
 });
 
 test('Web CI path classifier routes docs, app, contract, self-host and unknown changes fail-wide', () => {
-  const classifierPath = fileURLToPath(new URL('../.github/scripts/classify-ci-changes.mjs', import.meta.url));
+  const classifierPath = fileURLToPath(new URL('../../.github/scripts/web-classify-ci-changes.mjs', import.meta.url));
   const classify = (paths) => {
     const result = spawnSync(process.execPath, [classifierPath], { input: paths.join('\n') + '\n', encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
@@ -100,25 +100,34 @@ test('Web CI path classifier routes docs, app, contract, self-host and unknown c
       return [name, value === 'true'];
     }));
   };
-  assert.deepEqual(classify(['README.md', 'docs/self-hosting.md']), {
+  assert.deepEqual(classify(['web/README.md', 'web/docs/self-hosting.md']), {
     public: false, checks: false, browser: false, selfhost: false, contract: false,
   });
-  assert.deepEqual(classify(['app/page.tsx']), {
+  assert.deepEqual(classify(['web/app/page.tsx']), {
     public: true, checks: true, browser: true, selfhost: true, contract: false,
   });
-  assert.deepEqual(classify(['lib/wuwaterm-proxy.js']), {
+  assert.deepEqual(classify(['web/lib/wuwaterm-proxy.js']), {
     public: true, checks: true, browser: true, selfhost: true, contract: true,
   });
   assert.deepEqual(classify([]), {
     public: true, checks: true, browser: true, selfhost: true, contract: true,
   });
-  assert.deepEqual(classify(['contracts/backend-ref.txt']), {
+  assert.deepEqual(classify(['web/contracts/backend-ref.txt']), {
     public: true, checks: true, browser: false, selfhost: false, contract: true,
   });
-  assert.deepEqual(classify(['scripts/package-selfhost.mjs']), {
+  assert.deepEqual(classify(['web/scripts/package-selfhost.mjs']), {
     public: true, checks: true, browser: false, selfhost: true, contract: false,
   });
-  assert.deepEqual(classify(['some-unrecognised/path.txt']), {
+  assert.deepEqual(classify(['web/some-unrecognised/path.txt']), {
+    public: true, checks: true, browser: true, selfhost: true, contract: true,
+  });
+  // A Core change is not a Web change: the Web jobs stay off rather than
+  // running the full set. Only an unknown path inside web/, or an unreadable
+  // list, is fail-wide.
+  assert.deepEqual(classify(['src/wuwaterm/app.py', 'contracts/web-ref.txt']), {
+    public: false, checks: false, browser: false, selfhost: false, contract: false,
+  });
+  assert.deepEqual(classify(['.github/workflows/web.yml']), {
     public: true, checks: true, browser: true, selfhost: true, contract: true,
   });
 });

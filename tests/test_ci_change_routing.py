@@ -138,6 +138,25 @@ def test_test_infrastructure_selects_the_contracts():
         assert {"web", "windows", "telegram"} <= _selected(result), path
 
 
+def test_web_workspace_selects_only_the_web_contract():
+    result = routing.route(["web/app/page.tsx"])
+    assert result["mode"] == "changes"
+    assert _selected(result) == {"native", "web"}
+
+
+def test_pure_web_push_routes_like_a_pull_request():
+    result = routing.route_push(["web/app/page.tsx", "web/package-lock.json"])
+    assert result["mode"] == "changes"
+    assert _selected(result) == {"native", "web"}
+
+
+def test_mixed_or_empty_push_keeps_everything():
+    for paths in ([], ["web/app/page.tsx", "src/wuwaterm/app.py"], ["src/wuwaterm/app.py"]):
+        result = routing.route_push(paths)
+        assert result["mode"] == "full", paths
+        assert _selected(result) == set(routing.JOB_FLAGS) - {"docs", "metadata"}, paths
+
+
 def test_unknown_path_selects_everything():
     result = routing.route(["SECURITY.md"])
     assert result["mode"] == "full"

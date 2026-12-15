@@ -354,9 +354,13 @@ def test_consumer_contract_jobs_checkout_and_pass_their_pins():
     checkout = next(step for step in web_steps if step.get("with", {}).get("repository") == "My-Denia/WuwaTerm-Windows")
     assert checkout["with"]["ref"] == "${{ steps.web-windows.outputs.revision }}"
     read_pin = next(step for step in web_steps if step.get("id") == "web-windows")
-    assert "web/contracts/windows-ref.txt" in read_pin["run"]
-    npm = next(step for step in web_steps if step.get("run") == "npm run test:contract")
+    assert ".contract-sources/web/contracts/windows-ref.txt" in read_pin["run"]
+    npm = next(step for step in web_steps if step.get("run") == "npm run test:contract"
+               and step.get("working-directory") == ".contract-sources/web")
     assert npm["env"]["WUWATERM_WINDOWS_ROOT"] == "${{ github.workspace }}/windows"
+    same_commit = next(step for step in web_steps if step.get("run") == "npm run test:contract"
+                       and step.get("working-directory") == "web")
+    assert same_commit["env"]["WUWATERM_BACKEND_ROOT"] == "${{ github.workspace }}"
     assert any(step.get("with", {}).get("python-version") == "3.12" for step in web_steps)
 
     windows_steps = jobs["windows-contract"]["steps"]

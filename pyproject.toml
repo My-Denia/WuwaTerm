@@ -103,6 +103,10 @@ markers = [
 # Ruff takes the target version from project.requires-python. Generated data,
 # virtual environments and run folders are already excluded because ruff honours
 # .gitignore, so no extra exclusion list is carried here.
+# The Web workspace is not Core Python: its own workflow runs ESLint and the
+# Node suite, and its two Python files are live-Core test servers for the Web
+# contract. Core's lint gate stays on the Core tree.
+extend-exclude = ["web"]
 
 [tool.ruff.lint]
 # Written out rather than left to the default so the gate cannot change under
