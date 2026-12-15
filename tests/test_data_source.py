@@ -17,6 +17,7 @@ from wuwaterm.builder import build_database
 from wuwaterm.data_source import (
     HTTP_SOURCE_METADATA_FILENAME,
     DataSourceError,
+    describe_source_failure,
     fetch_pinned_source_http,
     inspect_data_source,
     parse_source_version,
@@ -392,23 +393,25 @@ def test_fetch_pinned_source_http_writes_manifest_and_builds_non_git(
 
 
 @pytest.mark.parametrize(
-    ("body", "match"),
+    ("body", "match", "reason"),
     [
-        pytest.param(None, "HTTP 404", id="missing"),
-        pytest.param(b"{not valid json", "invalid JSON", id="malformed"),
-        pytest.param(b"", "invalid JSON", id="empty"),
-        pytest.param(b'["\xff"]', "invalid JSON", id="non-utf8"),
-        pytest.param(b'{"Id": 1212}', "expected JSON array", id="not-an-array"),
+        pytest.param(None, "HTTP 404", "http_status", id="missing"),
+        pytest.param(b"{not valid json", "invalid JSON", "data_validation", id="malformed"),
+        pytest.param(b"", "invalid JSON", "data_validation", id="empty"),
+        pytest.param(b'["\xff"]', "invalid JSON", "data_validation", id="non-utf8"),
+        pytest.param(b'{"Id": 1212}', "expected JSON array", "data_validation", id="not-an-array"),
     ],
 )
-def test_fetch_pinned_source_http_fails_closed(tiny_http_payloads, tmp_path, body, match):
+def test_fetch_pinned_source_http_fails_closed(
+    tiny_http_payloads, tmp_path, body, match, reason
+):
     def override(request):
         if str(request.url).endswith("BinData/role/roleinfo.json"):
             return httpx.Response(404) if body is None else httpx.Response(200, content=body)
         return None
 
     dest = tmp_path / "failed"
-    with pytest.raises(DataSourceError, match=match):
+    with pytest.raises(DataSourceError, match=match) as caught:
         fetch_pinned_source_http(
             dest,
             commit=_HTTP_COMMIT,
@@ -416,8 +419,95 @@ def test_fetch_pinned_source_http_fails_closed(tiny_http_payloads, tmp_path, bod
                 _http_handler(tiny_http_payloads, override=override)
             ),
         )
+    # Locatable without repeating any message text: the fixed reason, the
+    # numeric HTTP status and the manifest member are the whole report.
+    assert caught.value.reason == reason
+    assert caught.value.resource == "BinData/role/roleinfo.json"
+    assert caught.value.http_status == (404 if reason == "http_status" else None)
     assert not dest.exists()
     assert not list(tmp_path.glob(".*.staging"))
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        pytest.param(httpx.ConnectTimeout("slow"), "timeout", id="timeout"),
+        pytest.param(httpx.ConnectError("refused"), "connection", id="connect"),
+        pytest.param(httpx.ProxyError("proxy refused"), "connection", id="proxy"),
+        pytest.param(httpx.ReadError("reset"), "transfer_interrupted", id="read"),
+        pytest.param(
+            httpx.WriteError("broken pipe"), "transfer_interrupted", id="write"
+        ),
+        pytest.param(
+            httpx.CloseError("closed"), "transfer_interrupted", id="close"
+        ),
+        pytest.param(
+            httpx.RemoteProtocolError("truncated"),
+            "transfer_interrupted",
+            id="protocol",
+        ),
+        pytest.param(
+            httpx.DecodingError("bad encoding"),
+            "transfer_interrupted",
+            id="decoding",
+        ),
+        # Counterexample: an HTTP error outside the classified families keeps
+        # the generic text instead of claiming a reason it does not have.
+        pytest.param(httpx.HTTPError("other"), None, id="unclassified"),
+    ],
+)
+def test_fetch_pinned_source_http_classifies_transport_failures(
+    tiny_http_payloads, tmp_path, failure, reason
+):
+    def override(request):
+        if str(request.url).endswith("BinData/role/roleinfo.json"):
+            raise failure
+        return None
+
+    with pytest.raises(DataSourceError) as caught:
+        fetch_pinned_source_http(
+            tmp_path / "transport-failure",
+            commit=_HTTP_COMMIT,
+            transport=httpx.MockTransport(
+                _http_handler(tiny_http_payloads, override=override)
+            ),
+        )
+    assert caught.value.reason == reason
+    if reason is None:
+        assert caught.value.resource is None
+    else:
+        assert caught.value.resource == "BinData/role/roleinfo.json"
+
+
+def test_describe_source_failure_renders_only_validated_fields():
+    described = describe_source_failure(
+        DataSourceError(
+            "boom https://user:secret@example.invalid/example/path",
+            reason="http_status",
+            http_status=503,
+            resource="BinData/role/roleinfo.json",
+        )
+    )
+    assert described == (
+        "DataSourceError: download failed with HTTP 503 "
+        "(BinData/role/roleinfo.json)"
+    )
+
+    # Every unvalidated value is dropped at construction, and an unclassified
+    # failure renders nothing at all, so the caller keeps its generic text.
+    untrusted = DataSourceError(
+        "boom /example/path/secret",
+        reason="not-a-reason",
+        http_status=999,
+        resource="../../etc/passwd",
+    )
+    assert (untrusted.reason, untrusted.http_status, untrusted.resource) == (
+        None,
+        None,
+        None,
+    )
+    assert describe_source_failure(untrusted) is None
+    assert describe_source_failure(ValueError("secret")) is None
 
 
 def test_fetch_pinned_source_http_enforces_streaming_byte_limit(

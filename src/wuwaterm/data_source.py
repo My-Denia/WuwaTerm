@@ -41,8 +41,104 @@ _HASH_CHUNK_BYTES = 64 * 1024
 _GITHUB_REPO_RE = re.compile(r"^https://github\.com/([^/]+)/([^/]+?)(?:\.git)?$")
 
 
+# Fixed, non-sensitive classifications of a pinned-source failure. The
+# managed local runtime renders these instead of the exception message, which
+# may quote an upstream response, a URL, a local path or credentials.
+SOURCE_FAILURE_TIMEOUT = "timeout"
+SOURCE_FAILURE_CONNECTION = "connection"
+SOURCE_FAILURE_TRANSFER = "transfer_interrupted"
+SOURCE_FAILURE_HTTP = "http_status"
+SOURCE_FAILURE_DATA_VALIDATION = "data_validation"
+
+SOURCE_FAILURE_REASONS = frozenset(
+    {
+        SOURCE_FAILURE_TIMEOUT,
+        SOURCE_FAILURE_CONNECTION,
+        SOURCE_FAILURE_TRANSFER,
+        SOURCE_FAILURE_HTTP,
+        SOURCE_FAILURE_DATA_VALIDATION,
+    }
+)
+
+_SOURCE_FAILURE_LABELS = {
+    SOURCE_FAILURE_TIMEOUT: "download timed out",
+    SOURCE_FAILURE_CONNECTION: "could not connect to the download server",
+    SOURCE_FAILURE_TRANSFER: "download was interrupted",
+    SOURCE_FAILURE_DATA_VALIDATION: "downloaded data failed validation",
+}
+
+
+def _validated_http_status(value: object) -> int | None:
+    """An HTTP status code, or ``None`` for anything that is not one."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if not 100 <= value <= 599:
+        return None
+    return value
+
+
 class DataSourceError(RuntimeError):
-    pass
+    """A data source operation failed.
+
+    ``reason``, ``http_status`` and ``resource`` are a fixed, non-sensitive
+    classification that a client-facing surface may render. They are
+    validated here and never derived from the exception message:
+    ``resource`` survives only when it is a member of the pinned manifest,
+    and ``http_status`` only for a numeric code on an HTTP failure.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: str | None = None,
+        http_status: int | None = None,
+        resource: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.reason = (
+            reason
+            if isinstance(reason, str) and reason in SOURCE_FAILURE_REASONS
+            else None
+        )
+        self.http_status = (
+            _validated_http_status(http_status)
+            if self.reason == SOURCE_FAILURE_HTTP
+            else None
+        )
+        self.resource = (
+            resource
+            if isinstance(resource, str)
+            and resource in ARIKATSU_REQUIRED_SOURCE_FILES
+            else None
+        )
+
+
+def describe_source_failure(exc: BaseException) -> str | None:
+    """Fixed, non-sensitive text for a classified source failure, if any.
+
+    The exception message is deliberately never used: it may contain a URL, a
+    server response, a local path or credentials. Unknown or unclassified
+    failures return ``None`` so the caller keeps its generic text.
+    """
+    if not isinstance(exc, DataSourceError):
+        return None
+    reason = exc.reason
+    if not isinstance(reason, str) or reason not in SOURCE_FAILURE_REASONS:
+        return None
+    if reason == SOURCE_FAILURE_HTTP:
+        status = _validated_http_status(exc.http_status)
+        label = (
+            f"download failed with HTTP {status}"
+            if status is not None
+            else "download failed with an HTTP error"
+        )
+    else:
+        label = _SOURCE_FAILURE_LABELS[reason]
+    resource = exc.resource
+    if isinstance(resource, str) and resource in ARIKATSU_REQUIRED_SOURCE_FILES:
+        label = f"{label} ({resource})"
+    return f"DataSourceError: {label}"
 
 
 @dataclass(frozen=True)
@@ -272,10 +368,16 @@ def _validate_json_source_file(path: Path, rel_path: str) -> None:
         with path.open("r", encoding="utf-8") as handle:
             parsed = json.load(handle)
     except (OSError, ValueError) as exc:
-        raise DataSourceError(f"invalid JSON in {rel_path}: {exc}") from exc
+        raise DataSourceError(
+            f"invalid JSON in {rel_path}: {exc}",
+            reason=SOURCE_FAILURE_DATA_VALIDATION,
+            resource=rel_path,
+        ) from exc
     if not isinstance(parsed, list):
         raise DataSourceError(
-            f"expected JSON array in {rel_path}, got {type(parsed).__name__}"
+            f"expected JSON array in {rel_path}, got {type(parsed).__name__}",
+            reason=SOURCE_FAILURE_DATA_VALIDATION,
+            resource=rel_path,
         )
 
 
@@ -641,6 +743,8 @@ def fetch_pinned_source_http(
         """Write one response to disk while hashing it and enforcing the ceiling."""
         target_file = staging_dir / rel_path
         if not target_file.resolve(strict=False).is_relative_to(staging_root_resolved):
+            # A local containment guard, not a source failure: it keeps the
+            # generic rendering because there is no trustworthy source reason.
             raise DataSourceError(f"source file escapes staging directory: {rel_path!r}")
         target_file.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(
@@ -659,7 +763,9 @@ def fetch_pinned_source_http(
                     if received > effective_max_file_bytes:
                         raise DataSourceError(
                             f"{rel_path} exceeds max file size "
-                            f"({effective_max_file_bytes} bytes)"
+                            f"({effective_max_file_bytes} bytes)",
+                            reason=SOURCE_FAILURE_DATA_VALIDATION,
+                            resource=rel_path,
                         )
                     handle.write(chunk)
                     digest.update(chunk)
@@ -704,7 +810,10 @@ def fetch_pinned_source_http(
                         )
                     if response.status_code != 200:
                         raise DataSourceError(
-                            f"HTTP {response.status_code} fetching {rel_path}"
+                            f"HTTP {response.status_code} fetching {rel_path}",
+                            reason=SOURCE_FAILURE_HTTP,
+                            http_status=response.status_code,
+                            resource=rel_path,
                         )
                     content_length_raw = response.headers.get("content-length")
                     if content_length_raw is not None:
@@ -712,9 +821,35 @@ def fetch_pinned_source_http(
                         if declared.isascii() and declared.isdigit() and int(declared) > effective_max_file_bytes:
                             raise DataSourceError(
                                 f"{rel_path} exceeds max file size "
-                                f"({declared} > {effective_max_file_bytes} bytes)"
+                                f"({declared} > {effective_max_file_bytes} bytes)",
+                                reason=SOURCE_FAILURE_DATA_VALIDATION,
+                                resource=rel_path,
                             )
                     return _stream_to_staging(response, rel_path)
+            except httpx.TimeoutException as exc:
+                raise DataSourceError(
+                    f"HTTP error fetching {rel_path}: {exc}",
+                    reason=SOURCE_FAILURE_TIMEOUT,
+                    resource=rel_path,
+                ) from exc
+            except (httpx.ConnectError, httpx.ProxyError) as exc:
+                raise DataSourceError(
+                    f"HTTP error fetching {rel_path}: {exc}",
+                    reason=SOURCE_FAILURE_CONNECTION,
+                    resource=rel_path,
+                ) from exc
+            except (
+                httpx.ReadError,
+                httpx.WriteError,
+                httpx.CloseError,
+                httpx.RemoteProtocolError,
+                httpx.DecodingError,
+            ) as exc:
+                raise DataSourceError(
+                    f"HTTP error fetching {rel_path}: {exc}",
+                    reason=SOURCE_FAILURE_TRANSFER,
+                    resource=rel_path,
+                ) from exc
             except httpx.HTTPError as exc:
                 raise DataSourceError(f"HTTP error fetching {rel_path}: {exc}") from exc
         raise DataSourceError(f"failed to fetch {rel_path}")
@@ -782,11 +917,21 @@ def fetch_pinned_source_http(
 
         # Validate the complete staged tree with the exact same provenance gate
         # that database builders enforce before publishing to dest_dir.
-        provenance = inspect_data_source(
-            staging_dir,
-            profile.name,
-            source_commit=target_commit,
-        )
+        try:
+            provenance = inspect_data_source(
+                staging_dir,
+                profile.name,
+                source_commit=target_commit,
+            )
+        except DataSourceError as exc:
+            # The staged tree downloaded completely but did not validate. The
+            # detailed message (which may name a path) stays on the exception
+            # for logs; the managed runtime renders only the classification.
+            if exc.reason is not None:
+                raise
+            raise DataSourceError(
+                str(exc), reason=SOURCE_FAILURE_DATA_VALIDATION
+            ) from exc
 
         _ensure_replaceable_http_dest(dest_path)
         if not dest_path.exists():

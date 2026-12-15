@@ -606,6 +606,20 @@ def _publish(
     layout.cleanup(keep=pointer.revision, protected_revisions=protected_revisions)
 
 
+def describe_source_failure(exc: BaseException) -> str | None:
+    """Fixed, non-sensitive text for a classified source failure, if any.
+
+    The HTTP adapter's :mod:`wuwaterm` imports are allowlisted (see
+    ``scripts/check_architecture_boundaries.py``) and do not include
+    :mod:`wuwaterm.data_source`, so the managed runtime reaches the
+    downloader's classification through here. The import stays lazy like the
+    one in :func:`update_revision`.
+    """
+    from .data_source import describe_source_failure as describe
+
+    return describe(exc)
+
+
 def update_revision(
     layout: LocalDataLayout,
     *,
