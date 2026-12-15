@@ -232,7 +232,7 @@ def _validate_base_url_prefix(base_url_prefix: str) -> str:
     return cleaned
 
 
-def _validate_redirect_url(current_url: str, location: str) -> str:
+def validate_redirect_url(current_url: str, location: str) -> str:
     if not isinstance(location, str) or not location.strip():
         raise DataSourceError("redirect response has empty Location header")
     resolved = urljoin(current_url, location.strip())
@@ -800,7 +800,7 @@ def fetch_pinned_source_http(
                             raise DataSourceError(
                                 f"redirect missing Location header for {rel_path}"
                             )
-                        current_url = _validate_redirect_url(
+                        current_url = validate_redirect_url(
                             str(response.url), location
                         )
                         continue

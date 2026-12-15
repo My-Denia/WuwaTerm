@@ -100,6 +100,9 @@ const WEB_CI_FILES = new Set([
   '.github/workflows/web.yml',
   '.github/workflows/web-dependency-audit.yml',
   '.github/workflows/web-release.yml',
+  // Shared with the Web release script, which runs it before recording a
+  // workbench archive; a change here can change every Web job's verdict.
+  'src/wuwaterm/workbench_archive.py',
 ]);
 
 function classifyRepositoryPath(path) {

@@ -113,6 +113,46 @@ page cannot shut the process down, import an arbitrary path, choose a download
 source or pass a cleanup list; those stay operator operations of the managed
 runtime below.
 
+## Update the Web workbench
+
+The static Web build is versioned separately from Core, so it can be updated
+without replacing the executable or the dictionary:
+
+```bash
+./wuwaterm-core/wuwaterm-core web status
+./wuwaterm-core/wuwaterm-core web check
+./wuwaterm-core/wuwaterm-core web update
+./wuwaterm-core/wuwaterm-core web select 0.19.0
+./wuwaterm-core/wuwaterm-core web restore
+```
+
+`check` names the newest compatible `web-v*` release, `update` installs and
+selects it, `select` switches to an already installed version (refusing one
+older than the built-in build) and `restore` returns to the built-in build.
+`status`, `check` and `update` accept `--json`.
+
+Installed versions, the atomic `web-selection.json` pointer and the writer
+lock live beside `core-data` in the user's data directory
+(`%LOCALAPPDATA%\WuwaTerm` on Windows,
+`${XDG_DATA_HOME:-~/.local/share}/wuwaterm` elsewhere), never in the unpacked
+folder. Old versions are kept.
+
+A start is offline. An explicit `--web-dir` wins; otherwise the selected
+build is used only if it is complete, speaks this Core's protocol and is not
+older than the built-in build. Otherwise one note is printed and the built-in
+build starts. The `Web:` line states the version and source actually served.
+A running workbench is never changed in place: a selection applies to the
+next start.
+
+`check` and `update` read only stable `web-v*` releases from
+[My-Denia/WuwaTerm](https://github.com/My-Denia/WuwaTerm), newest first, and
+never go below the built-in or selected version. They verify
+`web-release-manifest.json` (archive name, size, SHA-256 and workbench
+protocol), `SHA256SUMS` and the archive itself before installing; a release
+whose recorded protocol does not match this Core is skipped. Downloads,
+archive size, member count and unpacked size are bounded, and a GitHub rate
+limit is reported as such.
+
 ## Use it as a CLI
 
 The same executable is the command line, and these commands never start the

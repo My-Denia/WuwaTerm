@@ -5,6 +5,13 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- The standalone Core can install, verify and select static Web workbench
+  builds from the repository's `web-v*` release line (`wuwaterm-core web
+  status|check|update|select|restore`). A start stays offline, validates the
+  selected build's protocol and files, falls back to the built-in build, and
+  prints which version and source it serves. Installed versions live beside
+  `core-data`, old versions are kept, and a running workbench is never changed
+  in place.
 - Managed data updates report a locatable download failure instead of only
   `DataSourceError: local data operation failed`: the local control surface
   renders a fixed reason (timeout, connection failure, interrupted transfer,
