@@ -501,6 +501,10 @@ def test_core_bundle_jobs_freeze_the_release_wheels():
         runs = "\n".join(step.get("run", "") for step in job["steps"])
         assert "packaging/wuwaterm-core.spec" in runs
         assert "scripts/build_core_bundle.py" in runs
+        # pypinyin comes from the build extra: the frozen Core must build a
+        # dictionary offline, and the smoke has to exercise that data path.
+        assert "[api,build]" in runs
+        assert "scripts/core_bundle_smoke.py" in runs
         assert "maturin" not in runs and "cargo build" not in runs
     windows_runs = "\n".join(step.get("run", "") for step in jobs["core-bundle-windows-x64"]["steps"])
     linux_runs = "\n".join(step.get("run", "") for step in linux["steps"])

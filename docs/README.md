@@ -19,6 +19,9 @@ design and audit records are in Chinese.
 
 ## Running your own
 
+- [Standalone Core](standalone-core.md): download, verify and use the frozen
+  `wuwaterm-core` program bundles, prepare a dictionary, and tell them apart
+  from the selfhost server package.
 - [Self-Hosting](self-hosting.md): the generic path from a checkout at a release
   tag to a first lookup, containers or source, the data build, device
   credentials, publishing over HTTPS, upgrade, backup, restore and rollback.
