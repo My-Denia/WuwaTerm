@@ -23,7 +23,7 @@ from typing import Any
 
 from .cancellation import CANCEL_CHECK_BATCH, observe_cancellation
 from .cjk_span import is_ordinary_cjk_word
-from .constants import SourceProfile, get_source_profile
+from .constants import ARIKATSU_MULTITEXT_SOURCE_FILE, SourceProfile, get_source_profile
 from .data_source import SourceProvenance, inspect_data_source
 from .domain_knowledge import (
     HOMOGRAPH_ENGLISH_WORDS,
@@ -52,6 +52,11 @@ _TE_ANCHOR_RE = re.compile(
     r"""<te\b((?:[^"'>]|"[^"]*"|'[^']*')*)>(.*?)</te>""",
     re.IGNORECASE | re.DOTALL,
 )
+# Official exploration-tool names live in the already-loaded bilingual
+# TextMaps under same-key ``ExploreTools_<digits>_Name`` entries. They are
+# imported into the companion KB only (never terms.db / hard locks) after the
+# structural filters in extract_knowledge_records step 16.
+_EXPLORE_TOOLS_KEY_RE = re.compile(r"^ExploreTools_(0|[1-9]\d*)_Name$")
 
 
 class _TeStartTagParser(HTMLParser):
@@ -880,6 +885,67 @@ def extract_knowledge_records(
         guarded_aliases.append(alias)
     if stats_out is not None and skipped_nickname_collisions:
         stats_out["skipped_nickname_collisions"] = skipped_nickname_collisions
+
+    # 16. Official exploration-tool name candidates (soft evidence only,
+    # never terms.db). This runs after every original entity and alias and
+    # after the nickname guard above, so a tool name can never displace an
+    # original nickname. It reuses the bilingual maps loaded at the top and
+    # never re-reads the TextMaps. Only complete same-key pairs whose key is
+    # a canonical numeric id that reconstructs the full original key are
+    # candidates; identical normalized pairs keep the smallest id, and any
+    # pair involved in a tool-internal bidirectional mismatch is discarded
+    # wholesale (no first-by-number wins). Final admission against the
+    # terms surfaces and the surfaces already occupied by original
+    # entities, aliases, and derived stems happens in
+    # create_knowledge_database. No aliases, contexts, or relations are
+    # derived from these names.
+    tool_pairs: dict[tuple[str, str], tuple[int, str, str]] = {}
+    for text_key in zh_raw_map:
+        match = _EXPLORE_TOOLS_KEY_RE.fullmatch(text_key)
+        if match is None:
+            continue
+        tool_id = int(match.group(1))
+        if f"ExploreTools_{tool_id}_Name" != text_key:
+            continue
+        zh_clean, en_clean, _zh_raw, _en_raw = _clean_pair(
+            text_key, zh_raw_map, en_raw_map
+        )
+        if not zh_clean or not en_clean:
+            continue
+        zh_norm = normalize_text(zh_clean)
+        en_norm = normalize_text(en_clean)
+        if not zh_norm or not en_norm:
+            continue
+        pair_key = (zh_norm, en_norm)
+        previous = tool_pairs.get(pair_key)
+        if previous is None or tool_id < previous[0]:
+            tool_pairs[pair_key] = (tool_id, zh_clean, en_clean)
+    tool_zh_to_en: dict[str, set[str]] = defaultdict(set)
+    tool_en_to_zh: dict[str, set[str]] = defaultdict(set)
+    for zh_norm, en_norm in tool_pairs:
+        tool_zh_to_en[zh_norm].add(en_norm)
+        tool_en_to_zh[en_norm].add(zh_norm)
+    for (zh_norm, en_norm), (tool_id, zh_clean, en_clean) in sorted(
+        tool_pairs.items(), key=lambda item: item[1][0]
+    ):
+        if len(tool_zh_to_en[zh_norm]) > 1 or len(tool_en_to_zh[en_norm]) > 1:
+            continue
+        entity_id = f"exploration_tool:{tool_id}"
+        if entity_id in entities:
+            continue
+        add_entity(
+            EntitySpec(
+                entity_id,
+                "exploration_tool",
+                ARIKATSU_MULTITEXT_SOURCE_FILE,
+                str(tool_id),
+                zh_clean,
+                en_clean,
+                "official_authoritative",
+                "",
+            )
+        )
+    entity_list = sorted(entities.values(), key=lambda e: e.entity_id)
     return (
         entity_list,
         [a for a in guarded_aliases if a.entity_id in valid_ids],
@@ -955,11 +1021,71 @@ def create_knowledge_database(
     if not entity_by_id:
         raise KnowledgeBuildError("no knowledge entities were extracted")
 
-    resolved_terms_surfaces = (
-        read_terms_db_surfaces(terms_db_path)
-        if terms_db_path is not None
-        else frozenset()
+    if terms_db_path is not None:
+        resolved_terms_surfaces, resolved_terms_bilingual_surfaces = (
+            read_terms_db_surfaces_bilingual(terms_db_path)
+        )
+    else:
+        resolved_terms_surfaces = frozenset()
+        resolved_terms_bilingual_surfaces = frozenset()
+
+    # Exploration tools are a late supplement over already-determined
+    # evidence. Original entities, their valid aliases, and the stems
+    # derived from them are fixed first; a tool pair is admitted afterwards
+    # only into surfaces none of those occupy, only from the real Arikatsu
+    # source, and only when an actual terms.db was supplied (a revision-only
+    # build has no dictionary surfaces to defer to, so it adds no tools).
+    # This reuses resolved_terms_surfaces above: no second terms read and no
+    # full-dictionary pair maps are built.
+    original_entity_by_id = {
+        entity_id: spec
+        for entity_id, spec in entity_by_id.items()
+        if spec.entity_type != "exploration_tool"
+    }
+    if not original_entity_by_id:
+        raise KnowledgeBuildError("no knowledge entities were extracted")
+    tool_specs = [
+        spec for spec in entity_by_id.values() if spec.entity_type == "exploration_tool"
+    ]
+    alias_specs = list(aliases)
+    existing_surfaces: set[str] = set(resolved_terms_surfaces)
+    for spec in original_entity_by_id.values():
+        if norm := normalize_text(spec.zh):
+            existing_surfaces.add(norm)
+        if norm := normalize_text(spec.en):
+            existing_surfaces.add(norm)
+    for alias in alias_specs:
+        if alias.entity_id in original_entity_by_id and (
+            norm := normalize_text(alias.alias_surface)
+        ):
+            existing_surfaces.add(norm)
+    stem_rows = derive_cjk_leading_stem_ngrams(
+        (
+            (spec.entity_id, spec.entity_type, spec.zh)
+            for spec in original_entity_by_id.values()
+        ),
+        existing_surfaces=existing_surfaces,
     )
+    occupied_surfaces = (
+        existing_surfaces
+        | resolved_terms_bilingual_surfaces
+        | {row[0] for row in stem_rows}
+    )
+    admitted_tools: list[EntitySpec] = []
+    if terms_db_path is not None and source_provenance.profile == "arikatsu":
+        seen_tool_pairs: set[tuple[str, str]] = set()
+        for spec in sorted(tool_specs, key=lambda item: item.entity_id):
+            pair = (normalize_text(spec.zh), normalize_text(spec.en))
+            if not pair[0] or not pair[1] or pair in seen_tool_pairs:
+                continue
+            seen_tool_pairs.add(pair)
+            if pair[0] in occupied_surfaces or pair[1] in occupied_surfaces:
+                continue
+            admitted_tools.append(spec)
+    entity_by_id = {
+        **original_entity_by_id,
+        **{spec.entity_id: spec for spec in admitted_tools},
+    }
 
     path = Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1020,7 +1146,7 @@ def create_knowledge_database(
 
             alias_rows: list[tuple[str, str, str, str, str, str, int]] = []
             seen_aliases: set[tuple[str, str, str, str]] = set()
-            for a in sorted(aliases, key=lambda x: (x.entity_id, x.alias_surface, x.lang, x.alias_kind)):
+            for a in sorted(alias_specs, key=lambda x: (x.entity_id, x.alias_surface, x.lang, x.alias_kind)):
                 dedup_key = (a.entity_id, a.alias_surface, a.lang, a.alias_kind)
                 if a.entity_id in entity_by_id and (norm := normalize_text(a.alias_surface)) and dedup_key not in seen_aliases:
                     seen_aliases.add(dedup_key)
@@ -1085,6 +1211,11 @@ def create_knowledge_database(
                         )
 
             for spec in entity_by_id.values():
+                # Tools reuse only the canonical exact index (kb_entities
+                # zh_norm/en_norm): no short-ngram or FTS rows, so they get
+                # no partial recall and cannot crowd bounded probe budgets.
+                if spec.entity_type == "exploration_tool":
+                    continue
                 index_surface(spec, spec.zh, _detect_lang(spec.zh))
                 index_surface(spec, spec.en, _detect_lang(spec.en))
             for entity_id, alias_surface, _norm, lang, alias_kind, trust_tier, _lock in alias_rows:
@@ -1096,20 +1227,9 @@ def create_knowledge_database(
                     continue
                 index_surface(entity_by_id[entity_id], alias_surface, lang)
 
-            existing_surfaces: set[str] = set(resolved_terms_surfaces)
-            for spec in entity_by_id.values():
-                if norm := normalize_text(spec.zh):
-                    existing_surfaces.add(norm)
-                if norm := normalize_text(spec.en):
-                    existing_surfaces.add(norm)
-            for _eid, _surf, alias_norm, _lang, _akind, _tier, _lock in alias_rows:
-                if alias_norm:
-                    existing_surfaces.add(alias_norm)
-
-            for ngram, ngram_len, entity_id, surface, lang in derive_cjk_leading_stem_ngrams(
-                ((spec.entity_id, spec.entity_type, spec.zh) for spec in entity_by_id.values()),
-                existing_surfaces=existing_surfaces,
-            ):
+            # Stems were derived above from original evidence only, before
+            # any tool surface could occupy or block them.
+            for ngram, ngram_len, entity_id, surface, lang in stem_rows:
                 skey = (ngram, entity_id, surface)
                 if skey not in seen_short:
                     seen_short.add(skey)
@@ -1225,22 +1345,39 @@ def _open_terms_db_read_only(terms_db_path: str | Path) -> sqlite3.Connection:
         raise KnowledgeBuildError(f"cannot open terms database: {exc}") from exc
 
 
-def read_terms_db_surfaces(terms_db_path: str | Path) -> frozenset[str]:
-    """Read normalized Chinese surfaces strictly read-only from ``terms.db``."""
+def read_terms_db_surfaces_bilingual(
+    terms_db_path: str | Path,
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Read terms surfaces in one read-only pass.
+
+    Returns ``(zh_surfaces, bilingual_surfaces)``: the normalized Chinese
+    set the stem derivation has always used, and the union with the
+    normalized English set that exploration-tool admission defers to.
+    """
     path = Path(terms_db_path)
     conn = _open_terms_db_read_only(path)
     try:
         with closing(conn):
-            surfaces: set[str] = set()
-            for row in conn.execute("SELECT zh, zh_norm FROM terms"):
+            zh_surfaces: set[str] = set()
+            bilingual_surfaces: set[str] = set()
+            for row in conn.execute("SELECT zh, zh_norm, en, en_norm FROM terms"):
                 for raw in (row["zh"], row["zh_norm"]):
                     if raw and (norm := normalize_text(str(raw))):
-                        surfaces.add(norm)
-            return frozenset(surfaces)
+                        zh_surfaces.add(norm)
+                        bilingual_surfaces.add(norm)
+                for raw in (row["en"], row["en_norm"]):
+                    if raw and (norm := normalize_text(str(raw))):
+                        bilingual_surfaces.add(norm)
+            return frozenset(zh_surfaces), frozenset(bilingual_surfaces)
     except sqlite3.Error as exc:
         raise KnowledgeBuildError(
             f"failed reading surfaces from {path}: {exc}"
         ) from exc
+
+
+def read_terms_db_surfaces(terms_db_path: str | Path) -> frozenset[str]:
+    """Read normalized Chinese surfaces strictly read-only from ``terms.db``."""
+    return read_terms_db_surfaces_bilingual(terms_db_path)[0]
 
 
 def read_terms_db_source_commit(terms_db_path: str | Path) -> str:

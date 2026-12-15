@@ -643,6 +643,7 @@ class KnowledgeRuntime:
         use_graph: bool = True,
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
+        source_to_chinese: bool | None = None,
     ) -> DomainKnowledgeCandidatesResult:
         """Retrieve soft prompt candidates and the exact ``knowledge_revision`` read.
 
@@ -664,6 +665,7 @@ class KnowledgeRuntime:
                         max_candidates=max_candidates,
                         max_scalars=max_scalars,
                         prose_translation=True,
+                        source_to_chinese=source_to_chinese,
                     )
                 except (KnowledgeBaseError, sqlite3.Error):
                     with self._lock:
@@ -704,6 +706,7 @@ class KnowledgeRuntime:
         use_graph: bool = True,
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
+        source_to_chinese: bool | None = None,
     ) -> tuple[DomainKnowledgeCandidate, ...]:
         """Retrieve soft read-only candidates for translation prompts.
 
@@ -719,6 +722,7 @@ class KnowledgeRuntime:
             use_graph=use_graph,
             max_candidates=max_candidates,
             max_scalars=max_scalars,
+            source_to_chinese=source_to_chinese,
         ).candidates
 
     def query_domain_knowledge(
