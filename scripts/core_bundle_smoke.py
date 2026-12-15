@@ -11,8 +11,10 @@ configuration. Only the fixture generator imports the installed wheel.
 archive, with no source tree beside it, starts the default workbench command
 (no ``--web-dir``), serves its page and WASM kernel from the ``web/`` directory
 beside the executable, answers ``/v1/local/data/status`` for a browser session,
-and stops with exit code 0. No browser is opened. Run with the release build
-environment:
+and stops with exit code 0. Its build stamp is checked against the bundle's
+``core-manifest.json``, and the process gets temporary host data directories so
+nothing from the real user profile can change what the bundled page does. No
+browser is opened. Run with the release build environment:
     python scripts/core_bundle_smoke.py --bundle dist/wuwaterm-core
     python scripts/core_bundle_smoke.py --bundle dist/wuwaterm-core --workbench
 """
@@ -33,8 +35,17 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
+
+# The Web workbench checks are shared with the bundler that packs this archive.
+# A direct run and `from scripts import core_bundle_smoke` must resolve the
+# same sibling module, so the script's own directory goes on sys.path first.
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from build_core_bundle import WORKBENCH_WASM, web_workbench_problems  # noqa: E402
 
 # A managed session token is 64 lowercase hex characters. This one is not a
 # credential: it lives only for the smoke process, which talks to a loopback
@@ -66,6 +77,41 @@ EN_TEXT = {
 # A managed runtime is only reachable on loopback. An empty proxy handler
 # keeps a release environment's http_proxy from intercepting those requests.
 LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _smoke_env(
+    root: Path | None = None, base: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """The bundle's environment, without any ``PYTHON*`` variable.
+
+    With ``root`` the host data directories are replaced by a tree inside it.
+    The workbench resolves its default data directory from the host
+    (``LOCALAPPDATA`` on Windows, ``XDG_DATA_HOME`` elsewhere), so a real user
+    profile must not influence what the packaged page does. ``base`` is for
+    tests: the production callers always start from ``os.environ``.
+    """
+    source = os.environ if base is None else base
+    env = {key: value for key, value in source.items() if not key.startswith("PYTHON")}
+    if root is not None:
+        for name in ("LOCALAPPDATA", "XDG_DATA_HOME"):
+            isolated = root / name.lower()
+            isolated.mkdir(parents=True, exist_ok=True)
+            env[name] = str(isolated)
+    return env
+
+
+def _workbench_data_dir(env: Mapping[str, str]) -> Path:
+    """The data directory the Core CLI's default resolves from ``env``.
+
+    Repeated from ``_default_data_dir`` on purpose: this smoke runs against a
+    bundle and must not import the Core source it is checking. The revision
+    selection file, ``active.json``, lives here.
+    """
+    if os.name == "nt":
+        base = env.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "WuwaTerm" / "core-data"
+    base = env.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(base) / "wuwaterm" / "core-data"
 
 
 def prepare_source(root: Path) -> Path:
@@ -293,7 +339,7 @@ def smoke(bundle: Path) -> None:
         raise SystemExit(f"core bundle smoke: no entrypoint {exe}")
     # The bundle must run on its own: no checkout on the path, no PYTHON*
     # variables, and a working directory outside the source tree.
-    env = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
+    env = _smoke_env()
     with tempfile.TemporaryDirectory(prefix="wuwaterm-core-ops-") as temporary:
         root = Path(temporary)
         source = prepare_source(root / "source")
@@ -435,7 +481,6 @@ def smoke(bundle: Path) -> None:
 # The bundled Web workbench
 # --------------------------------------------------------------------------
 
-WORKBENCH_WASM = "wasm/wuwaterm_text_kernel_wasm.wasm"
 WORKBENCH_START_TIMEOUT = 180
 WORKBENCH_STOP_TIMEOUT = 120
 
@@ -534,17 +579,33 @@ def smoke_workbench(bundle: Path) -> None:
     if not exe.is_file():
         raise SystemExit(f"core bundle smoke: no entrypoint {exe}")
     web_dir = bundle / "web"
-    if not (web_dir / "index.html").is_file():
+    problems = web_workbench_problems(web_dir, manifest.get("api_protocol"))
+    if problems:
         raise SystemExit(
-            f"core bundle smoke: the Core bundle has no web/index.html: {web_dir}"
+            "core bundle smoke: the Core bundle Web workbench is unusable: "
+            + "; ".join(problems)
         )
-    # Same isolation as the managed smoke: no checkout on the path, no
-    # PYTHON* variables, and a working directory outside the source tree.
-    # --web-dir is deliberately absent: the frozen executable must find the
-    # web/ directory beside itself, not a path the caller supplies.
-    env = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
     with tempfile.TemporaryDirectory(prefix="wuwaterm-workbench-ops-") as temporary:
         root = Path(temporary)
+        # Same isolation as the managed smoke, plus temporary host data
+        # directories: the workbench must read neither the checkout nor the
+        # real user profile. --web-dir is deliberately absent: the frozen
+        # executable must find the web/ directory beside itself, not a path
+        # the caller supplies.
+        env = _smoke_env(root)
+        # No --data-dir: the workbench has to choose the default itself. That
+        # path comes from LOCALAPPDATA/XDG_DATA_HOME, which _smoke_env moved
+        # into root, so it must differ from the path a real profile gives.
+        # The directory is made empty here; active.json (the revision
+        # selection file) is what a later smoke can plant, and the page must
+        # still report first-run while it is absent.
+        data_dir = _workbench_data_dir(env)
+        if data_dir == _workbench_data_dir(os.environ):
+            raise SystemExit(
+                "core bundle smoke: the workbench data directory is not "
+                f"isolated: {data_dir}"
+            )
+        data_dir.mkdir(parents=True, exist_ok=True)
         run_dir = root / "run"
         run_dir.mkdir()
         log_path = root / "workbench.log"
@@ -555,8 +616,6 @@ def smoke_workbench(bundle: Path) -> None:
             process = subprocess.Popen(
                 [
                     str(exe),
-                    "--data-dir",
-                    str(run_dir / "data"),
                     "--port",
                     "0",
                 ],

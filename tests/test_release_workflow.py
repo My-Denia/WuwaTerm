@@ -531,6 +531,7 @@ def test_core_bundle_jobs_freeze_the_release_wheels():
         assert "web-local-workbench" in downloads, downloads
         runs = "\n".join(step.get("run", "") for step in job["steps"])
         assert "--web-dir staging-web" in runs
+        assert "--require-web" in runs
         assert "--workbench" in runs
 
 
