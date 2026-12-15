@@ -6,6 +6,7 @@ import type { PoolView } from '../../../lib/runtime-store';
 import type { ProofsheetDelimiter } from '../../../lib/structured-formats';
 import type { TmActiveSegment } from '../../../lib/tm-segment';
 import type { UiLanguage } from '../../../lib/ui-language';
+import { isLocalCore } from '../../../lib/ui-runtime';
 import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { translationRequestFlags } from '../../../lib/workbench-store';
 import type { CompatibleCopyTarget, ScalarOffset } from '../../../lib/workbench-model';
@@ -227,6 +228,11 @@ export function WorkspaceEditorPane({
   const showHighlightLegend = !quick && (highlightsReady ? resolvedLegendVisible : legendState.visible);
 
   const lastSide = useRef<'source' | 'target'>('source');
+  const localQuick = quick && isLocalCore();
+  const quickActions = quick && <>
+    <button type="submit" disabled={!source.trim() || sourceLength > 2000 || phase === 'loading' || translating || translationClosed}>{translating ? m.translation.submitLoading : m.translation.submitIdle}</button>
+    {translating && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.translation.cancelWait}</button>}
+  </>;
   return <div className="manuscript-editor-pane" onFocusCapture={event => {
     if (event.target.closest('#review-target, [data-editor-id="review-target"]')) lastSide.current = 'target';
     if (event.target.closest('#review-source, [data-editor-id="review-source"]')) lastSide.current = 'source';
@@ -304,9 +310,14 @@ export function WorkspaceEditorPane({
           <span className="legend-dot legend-semantic">{w.highlightLegendSemantic}</span>
         </div>
       )}
+      {localQuick && userMemoryContextOn && snapshot.sendUserMemoryReferences && (
+        <p className="local-reference-notice" role="status">
+          {lang === 'zh' ? '翻译时会将命中的个人参考发送给当前后端和模型。' : 'Translation will send matching personal references to the current backend and model.'}
+        </p>
+      )}
       <div className="editor-panes" data-layout={quick ? 'split' : editorLayout}>
         <div className="editor-pane">
-          <div className="label-row">
+          <div className={localQuick ? 'label-row local-quick-actions' : 'label-row'}>
             <label id="review-source-label" htmlFor="review-source">{m.review.sourceLabel}</label>
             <select aria-label={quick ? m.translation.directionAria : m.review.directionAria} value={quick && autoDirection ? 'auto' : direction} onChange={e => {
               const value = e.target.value as 'auto' | 'en' | 'zh';
@@ -317,6 +328,7 @@ export function WorkspaceEditorPane({
               <option value="en">{quick ? m.translation.directionToEn : m.review.directionEn}</option>
               <option value="zh">{quick ? m.translation.directionToZh : m.review.directionZh}</option>
             </select>
+            {localQuick && quickActions}
           </div>
           <EditorSurfaceAdapter
             ref={sourceEditor}
@@ -424,8 +436,7 @@ export function WorkspaceEditorPane({
       )}
       <div className="actions">
         {quick ? <>
-          <button type="submit" disabled={!source.trim() || sourceLength > 2000 || phase === 'loading' || translating || translationClosed}>{translating ? m.translation.submitLoading : m.translation.submitIdle}</button>
-          {translating && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.translation.cancelWait}</button>}
+          {!localQuick && quickActions}
           <button className="secondary-button" type="button" onClick={() => fileBox.current?.click()}>{m.translation.importFile}</button>
           <button className="secondary-button" type="button" onClick={() => doc.setWorkspaceMode('manuscript')}>{w.openManuscript}</button>
         </> : <>
