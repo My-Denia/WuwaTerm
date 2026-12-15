@@ -347,11 +347,13 @@ generation. Its official same-key `ExploreTools_<n>_Name` import adds
 `exploration_tool` soft evidence to `knowledge.db` only, as a late
 supplement over surfaces already occupied by original entities, aliases,
 derived stems, and the bilingual terms.db surfaces. At query time tools
-stay outside the mixed recall/RRF/graph pipeline: a supplemental pass
-after established admission matches whole canonical names at real word
-boundaries, drops nested spans before spending the leftover budget,
-requires independent game evidence without supplying it, and keeps one
-candidate per tool (only the source-side surface on prompt paths).
+stay outside the mixed recall/RRF/graph pipeline: whole canonical names
+are matched at real word boundaries into raw candidates (nested spans and
+boundary-less ordinary short Chinese words dropped before budget), then
+the shared admission gate evaluates established evidence first and tools
+last under one budget and one domain-context computation that tools never
+supply; public queries keep one candidate per tool and prompt paths only
+the source-side surface.
 `KB_BUILDER_VERSION` `3` requires a `knowledge.db` rebuild.
 
 Strict parsers for the builder's versioned free-text lock exclusion

@@ -1293,7 +1293,13 @@ def evaluate_knowledge_admission(
     rejected_homograph = False
     rejected_non_homograph_exact = False
 
-    for candidate in sorted(category_candidates, key=_candidate_sort_key):
+    # Existing score order within each group; exploration tools always
+    # evaluate after established evidence so they only spend leftover
+    # budget and can never displace or re-order original candidates.
+    for candidate in sorted(
+        category_candidates,
+        key=lambda item: (item.entity_type == "exploration_tool", _candidate_sort_key(item)),
+    ):
         if len(selected) >= max_candidates or used_scalars >= max_scalars:
             break
         if candidate.entity_id in seen_entities:
@@ -1457,134 +1463,131 @@ def _exploration_tool_full_name_spans(
     return tuple(dict.fromkeys(spans))
 
 
-def select_exploration_tool_candidates(
+def match_exploration_tool_candidates(
     text: str,
     tools: Iterable[tuple[str, str, str, TrustTier]],
     *,
-    has_domain_context: bool,
     locked_surfaces: Collection[str] = (),
     reference_surfaces: Collection[str] = (),
-    max_candidates: int,
-    max_scalars: int,
     source_to_chinese: bool | None = None,
 ) -> tuple[DomainKnowledgeCandidate, ...]:
-    """Select exploration-tool soft candidates after established evidence.
+    """Produce raw exploration-tool candidates from whole-name matches.
 
-    Tools never enter the mixed recall/RRF/graph pipeline. This supplement
-    runs only when independent game evidence already exists, matches whole
-    canonical names at real word boundaries, drops spans nested inside a
-    longer tool name before any budget is spent (so a long name that does
-    not fit never falls back to its nested short name, while an independent
-    short mention still counts), and fits only the remaining budget. The
-    public query keeps one candidate per tool; a translation direction
-    keeps only the source-side surface.
+    This is matching only: no domain-context, budget, or admission decisions
+    happen here. ``evaluate_knowledge_admission`` remains the single gate
+    for original and tool candidates alike (tools sorted last there). Spans
+    nested inside a longer tool name are dropped here, before any budget is
+    spent, so a long name that later fails the budget never falls back to
+    its nested short name, while an independent short mention survives.
+    Locked/reference-covered spans are dropped here as span coverage, not
+    as a second admission gate.
     """
-    if (
-        not text
-        or not has_domain_context
-        or max_candidates <= 0
-        or max_scalars <= 0
-    ):
+    if not text:
         return ()
     index = build_normalized_index(text)
     blocked = tuple(s for s in (*locked_surfaces, *reference_surfaces) if s)
     occupied = _occupied_spans(text, index, blocked)
 
-    raw_matches: list[tuple[str, str, str, str, TrustTier, tuple[int, int]]] = []
+    raw: list[DomainKnowledgeCandidate] = []
     for entity_id, zh, en, trust_tier in tools:
-        sides = ((zh, True), (en, False))
-        for surface, is_zh_surface in sides:
+        for surface, is_zh_surface in ((zh, True), (en, False)):
             if source_to_chinese is not None and is_zh_surface == source_to_chinese:
-                # Source side is English when translating into Chinese.
                 continue
-            for span in _exploration_tool_full_name_spans(text, index, surface):
-                raw_matches.append((entity_id, surface, zh, en, trust_tier, span))
-    if not raw_matches:
-        return ()
-
-    @dataclass
-    class _ToolRecord:
-        zh: str
-        en: str
-        trust_tier: TrustTier
-        spans: list[tuple[int, int]]
-
-    grouped: dict[tuple[str, str], _ToolRecord] = {}
-    for entity_id, surface, zh, en, trust_tier, span in raw_matches:
-        if occupied and _is_span_covered(span, occupied):
-            continue
-        if any(
-            other_span != span
-            and other_span[0] <= span[0]
-            and span[1] <= other_span[1]
-            and (other_span[1] - other_span[0]) > (span[1] - span[0])
-            for *_other, other_span in raw_matches
-        ):
-            continue
-        key = (entity_id, surface)
-        record = grouped.get(key)
-        if record is None:
-            record = _ToolRecord(zh=zh, en=en, trust_tier=trust_tier, spans=[])
-            grouped[key] = record
-        record.spans.append(span)
-    if not grouped:
-        return ()
-
-    records = list(grouped.items())
-    if source_to_chinese is None:
-        by_entity: dict[str, list[tuple[tuple[str, str], _ToolRecord]]] = {}
-        for key, record in records:
-            by_entity.setdefault(key[0], []).append((key, record))
-        records = []
-        for entity_id in sorted(by_entity):
-            records.append(
-                max(
-                    by_entity[entity_id],
-                    key=lambda item: (
-                        max(end - start for start, end in item[1].spans),
-                        item[0][1] == item[1].zh,
-                        item[0][1],
-                    ),
+            spans = _exploration_tool_full_name_spans(text, index, surface)
+            spans = tuple(
+                span for span in spans if not (occupied and _is_span_covered(span, occupied))
+            )
+            if is_zh_surface and is_homograph_risk_surface(surface):
+                # An ordinary short Chinese word (感知 as a verb) embedded in a
+                # continuous Han run has no boundary evidence of naming the
+                # tool; abstain there. Quotes, punctuation, Latin neighbors,
+                # or text edges are independent boundary evidence and keep it.
+                # This intentionally misses some true mentions without bounds.
+                spans = tuple(
+                    span
+                    for span in spans
+                    if (
+                        span[0] == 0
+                        or not is_single_cjk_char(text[span[0] - 1])
+                    )
+                    and (
+                        span[1] >= len(text)
+                        or not is_single_cjk_char(text[span[1]])
+                    )
+                )
+            if not spans:
+                continue
+            raw.append(
+                DomainKnowledgeCandidate(
+                    entity_id=entity_id,
+                    source_surface=surface,
+                    zh=zh,
+                    en=en,
+                    entity_type="exploration_tool",
+                    trust_tier=trust_tier,
+                    retrieval_channel="lexical_alias",
+                    score=0.0,
+                    context_gloss="",
+                    matched_source_spans=spans,
+                    evidence_tier="exact_surface",
+                    surface_coverage=1.0,
+                    matched_char_len=len(normalize_text(surface)),
+                    matched_probe_count=1,
+                    graph_anchor_count=0,
+                    requires_domain_context=True,
                 )
             )
-    records.sort(
-        key=lambda item: (
-            -max(end - start for start, end in item[1].spans),
-            item[0][0],
-            item[0][1],
-        )
-    )
+    if not raw:
+        return ()
 
-    selected: list[DomainKnowledgeCandidate] = []
-    used_scalars = 0
-    for (entity_id, surface), record in records:
-        if len(selected) >= max_candidates or used_scalars >= max_scalars:
-            break
-        candidate = DomainKnowledgeCandidate(
-            entity_id=entity_id,
-            source_surface=surface,
-            zh=record.zh,
-            en=record.en,
-            entity_type="exploration_tool",
-            trust_tier=record.trust_tier,
-            retrieval_channel="lexical_alias",
-            score=0.0,
-            context_gloss="",
-            matched_source_spans=tuple(sorted(record.spans)),
-            evidence_tier="exact_surface",
-            surface_coverage=1.0,
-            matched_char_len=len(normalize_text(surface)),
-            matched_probe_count=1,
-            graph_anchor_count=0,
-            requires_domain_context=True,
-        )
-        fitted = _fit_candidate_to_budget(candidate, max_scalars - used_scalars)
-        if fitted is None:
+    # Linear nested-span sweep: spans sorted by start (longer first at the
+    # same start); a span is nested only when an already-kept longer span
+    # fully contains it. Kept containers stay active while they can contain.
+    span_rows: list[tuple[int, int, int]] = []
+    for cand_idx, cand in enumerate(raw):
+        for span in cand.matched_source_spans:
+            span_rows.append((span[0], span[1], cand_idx))
+    span_rows.sort(key=lambda row: (row[0], -(row[1] - row[0])))
+    kept: set[tuple[int, tuple[int, int]]] = set()
+    active: list[tuple[int, int]] = []
+    for start, end, cand_idx in span_rows:
+        active = [(a_start, a_end) for a_start, a_end in active if a_end >= start]
+        if any(
+            a_start <= start and end <= a_end and (a_end - a_start) > (end - start)
+            for a_start, a_end in active
+        ):
             continue
-        candidate, full_cost = fitted
-        selected.append(candidate)
-        used_scalars += full_cost
-    return tuple(selected)
+        kept.add((cand_idx, (start, end)))
+        active.append((start, end))
+
+    survivors: list[DomainKnowledgeCandidate] = []
+    for cand_idx, cand in enumerate(raw):
+        kept_spans = tuple(
+            span for span in cand.matched_source_spans if (cand_idx, span) in kept
+        )
+        if kept_spans:
+            survivors.append(replace(cand, matched_source_spans=kept_spans))
+    if source_to_chinese is not None:
+        return tuple(survivors)
+
+    # Public query: one candidate per tool entity (longest kept span wins,
+    # Chinese surface breaks ties deterministically).
+    by_entity: dict[str, list[DomainKnowledgeCandidate]] = {}
+    for cand in survivors:
+        by_entity.setdefault(cand.entity_id, []).append(cand)
+    result: list[DomainKnowledgeCandidate] = []
+    for entity_id in sorted(by_entity):
+        result.append(
+            max(
+                by_entity[entity_id],
+                key=lambda cand: (
+                    max(end - start for start, end in cand.matched_source_spans),
+                    cand.source_surface == cand.zh,
+                    cand.source_surface,
+                ),
+            )
+        )
+    return tuple(result)
 
 
 def prepare_prompt_domain_knowledge_candidates(
@@ -1634,7 +1637,10 @@ def prepare_prompt_domain_knowledge_candidates(
     seen_entities: set[str] = set()
     seen_pairs: set[tuple[str, str]] = set()
     used_scalars = 0
-    for candidate in sorted(valid, key=_candidate_sort_key):
+    for candidate in sorted(
+        valid,
+        key=lambda item: (item.entity_type == "exploration_tool", _candidate_sort_key(item)),
+    ):
         if len(selected) >= max_candidates or used_scalars >= max_scalars:
             break
         if candidate.entity_id in seen_entities:

@@ -3278,7 +3278,7 @@ def test_exploration_tool_exact_soft_path_and_generic_surface_gate(tmp_path: Pat
         # Tight scalar budget: the long name does not fit, and its nested
         # short name is not substituted; an independent short mention fits.
         long_only = reader.query(
-            "鸣潮秧秧摩托唤醒（自律停靠）来了。",
+            "鸣潮摩托唤醒（自律停靠）来了。",
             max_candidates=8,
             max_scalars=32,
             source_to_chinese=False,
@@ -3286,7 +3286,7 @@ def test_exploration_tool_exact_soft_path_and_generic_surface_gate(tmp_path: Pat
         assert "exploration_tool:9021" not in {c.entity_id for c in long_only}
         assert "exploration_tool:9020" not in {c.entity_id for c in long_only}
         with_short = reader.query(
-            "鸣潮秧秧摩托唤醒（自律停靠）来了，摩托唤醒也行。",
+            "鸣潮摩托唤醒（自律停靠）来了，摩托唤醒也行。",
             max_candidates=8,
             max_scalars=32,
             source_to_chinese=False,
@@ -3294,17 +3294,53 @@ def test_exploration_tool_exact_soft_path_and_generic_surface_gate(tmp_path: Pat
         assert "exploration_tool:9021" not in {c.entity_id for c in with_short}
         assert "exploration_tool:9020" in {c.entity_id for c in with_short}
 
-        # Established evidence keeps its scores and relative order when a
-        # tool mention is appended to the same sentence.
-        base = reader.query("鸣潮秧秧来到今州。")
-        with_tool = reader.query(
-            "鸣潮秧秧来到今州。Heart Radio Channel 开启。",
-            source_to_chinese=True,
+        # Shared admission rejects the lowercase single-word tool before the
+        # first budget spend, so the capitalized tool keeps the only slot.
+        one_slot = reader.query("鸣潮 motorbike Sensor", max_candidates=1)
+        assert [c.entity_id for c in one_slot] == ["exploration_tool:9008"]
+        # Category-restricted tool queries still judge context from the
+        # pre-category original candidates in the same text.
+        tools_only = reader.query(
+            "秧秧 Sensor", categories=("exploration_tool",)
         )
-        base_pairs = [(c.entity_id, c.score) for c in base]
-        with_tool_pairs = [
-            (c.entity_id, c.score)
-            for c in with_tool
-            if c.entity_type != "exploration_tool"
+        assert "exploration_tool:9008" in {c.entity_id for c in tools_only}
+        # An ordinary Chinese verb embedded in a continuous Han run is not
+        # the tool; quoted/bounded mentions still are.
+        verb_use = reader.query_with_evidence("鸣潮里我感知到了危险")
+        assert "exploration_tool:9008" not in {hit.entity_id for hit in verb_use}
+        quoted_use = reader.query_with_evidence("鸣潮里使用『感知』")
+        assert "exploration_tool:9008" in {hit.entity_id for hit in quoted_use}
+
+    # Same sentence against a tools-free rebuild: established evidence keeps
+    # identical scores, surfaces, and order in both databases.
+    entities, aliases, contexts, relations = extract_knowledge_records(_data_dir)
+    no_tools_kb = tmp_path / "knowledge-exploration-no-tools.db"
+    create_knowledge_database(
+        no_tools_kb,
+        entities=entities,
+        aliases=aliases,
+        contexts=contexts,
+        relations=relations,
+        terms_db_revision="b" * 64,
+        source_provenance=_provenance(),
+    )
+    same_sentence = "鸣潮秧秧来到今州。Heart Radio Channel 开启。"
+    with KnowledgeBaseReader(
+        kb_path, expected_terms_db_revision=revision
+    ) as tools_reader, KnowledgeBaseReader(
+        no_tools_kb, expected_terms_db_revision="b" * 64
+    ) as plain_reader:
+        with_tools = tools_reader.query(same_sentence, source_to_chinese=True)
+        without_tools = plain_reader.query(same_sentence, source_to_chinese=True)
+        assert [c.entity_id for c in with_tools if c.entity_type == "exploration_tool"] == [
+            "exploration_tool:9001"
         ]
-        assert with_tool_pairs == base_pairs
+        base_pairs = [
+            (c.entity_id, c.source_surface, c.score) for c in without_tools
+        ]
+        assert base_pairs
+        assert [
+            (c.entity_id, c.source_surface, c.score)
+            for c in with_tools
+            if c.entity_type != "exploration_tool"
+        ] == base_pairs

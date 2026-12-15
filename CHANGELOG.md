@@ -14,14 +14,16 @@ does not distribute generated game data or generated SQLite databases.
   one pass) occupy, only from the real Arikatsu source with a terms.db
   supplied, and only as a complete clean pair with no tool-internal
   bidirectional mismatch. At query time tools stay outside the mixed
-  recall/RRF/graph pipeline entirely: after established evidence is
-  admitted, a supplemental pass matches whole canonical names at real word
-  boundaries (including parenthesized names), drops spans nested inside a
-  longer tool name before spending budget, requires independent game
-  evidence (markers, locks/references, or original hits) without supplying
-  it themselves, and spends only the remaining budget — one candidate per
-  tool in public queries, only the source-side surface on translation
-  prompt paths. `KB_BUILDER_VERSION` moves to `3`, so an existing
+  recall/RRF/graph pipeline entirely: whole canonical names are matched at
+  real word boundaries (including parenthesized names) into raw
+  candidates — spans nested inside a longer tool name dropped before any
+  budget is spent, ordinary short Chinese words embedded in continuous Han
+  text abstained from — and the shared admission gate then evaluates
+  established evidence first and tools last under one budget, one
+  domain-context computation (tools never supply context), correct
+  lowercase rejection before spending, one candidate per tool in public
+  queries, and only the source-side surface on translation prompt paths.
+  `KB_BUILDER_VERSION` moves to `3`, so an existing
   `knowledge.db` must be rebuilt (full update) before deployment; `terms.db`
   is unchanged.
 - Records the published Core `v0.30.0` release and moves the Core product

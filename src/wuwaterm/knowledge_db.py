@@ -39,7 +39,7 @@ from .domain_knowledge import (
     is_short_typed_query,
     is_single_cjk_char,
     is_weak_prose_latin_partial,
-    select_exploration_tool_candidates,
+    match_exploration_tool_candidates,
 )
 from .entity_graph import EntityGraph, GraphBoostOutcome
 from .knowledge_probes import (
@@ -731,6 +731,15 @@ class KnowledgeBaseReader:
             with self.session():
                 self._metadata = self._load_and_validate_metadata()
                 self._entity_count = self.entity_count()
+                # Old retrieval scales by the non-tool corpus only; tools
+                # are matched outside that pipeline and must not shift it.
+                retrieval_row = self._conn.execute(
+                    "SELECT COUNT(*) AS count FROM kb_entities "
+                    "WHERE entity_type != 'exploration_tool'"
+                ).fetchone()
+                self._retrieval_corpus_size = (
+                    int(retrieval_row["count"]) if retrieval_row is not None else 0
+                )
         except Exception:
             self.close()
             raise
@@ -1003,12 +1012,7 @@ class KnowledgeBaseReader:
         self.close()
 
     def entity_count(self) -> int:
-        # Exploration tools are a late supplement outside the mixed recall;
-        # they must not count toward the corpus size old evidence scales by.
-        row = self._conn.execute(
-            "SELECT COUNT(*) AS count FROM kb_entities "
-            "WHERE entity_type != 'exploration_tool'"
-        ).fetchone()
+        row = self._conn.execute("SELECT COUNT(*) AS count FROM kb_entities").fetchone()
         return int(row["count"]) if row is not None else 0
 
     def _load_exploration_tools(self) -> tuple[tuple[str, str, str, TrustTier], ...]:
@@ -1068,9 +1072,6 @@ class KnowledgeBaseReader:
             alias_rows = self._conn.execute(
                 f"SELECT entity_id, alias_surface, alias_norm, alias_kind, trust_tier "
                 f"FROM kb_aliases WHERE alias_norm IN ({placeholders}) AND lock_eligible = 0 "
-                f"AND NOT EXISTS (SELECT 1 FROM kb_entities "
-                f"WHERE kb_entities.entity_id = kb_aliases.entity_id "
-                f"AND kb_entities.entity_type = 'exploration_tool') "
                 f"ORDER BY {_TRUST_TIER_ORDER_SQL}, LENGTH(alias_surface) DESC, entity_id, alias_surface",
                 chunk,
             ).fetchall()
@@ -1596,7 +1597,7 @@ class KnowledgeBaseReader:
         fts_probe_spans_map = dict(fts_probes)
         per_probe_limit = max(max(max_candidates, 8) * 4, 32)
         existing_tier0_entities = {eid for eid, *_ in alias_hits} | {eid for eid, *_ in short_hits}
-        fts_discovered_ids, fts_hits = self._query_fts_batched(
+        _, fts_hits = self._query_fts_batched(
             text, fts_probes, per_probe_limit=per_probe_limit,
             existing_tier0_entities=existing_tier0_entities, categories=category_filter,
         )
@@ -1717,10 +1718,8 @@ class KnowledgeBaseReader:
                 matched_char_len, surface_coverage = compute_partial_surface_coverage(surface, fts_or_all)
                 matched_probe_count = len({p.strip().casefold() for p in fts_or_all if p.strip()})
 
-            requires_ctx = (
-                is_homograph_risk_surface(surface)
-                or any(ak.endswith("_ctx") for ak in (acc.alias_kinds or ()))
-                or entity_type == "exploration_tool"
+            requires_ctx = is_homograph_risk_surface(surface) or any(
+                ak.endswith("_ctx") for ak in (acc.alias_kinds or ())
             )
             disambiguated_score = acc.score + self._disambiguation_bonus(
                 entity_id=entity_id, entity_type=entity_type,
@@ -1808,55 +1807,32 @@ class KnowledgeBaseReader:
                 else:
                     ranked_candidates = tuple(enriched)
 
+        # Raw tool candidates join only here, after RRF/graph ranking is
+        # fixed. The shared admission below evaluates originals first and
+        # tools last (one budget, one domain-context computation over the
+        # pre-category candidates), so tools never feed ranking or context.
+        tool_candidates = match_exploration_tool_candidates(
+            text,
+            self._load_exploration_tools(),
+            locked_surfaces=locked_surfaces,
+            reference_surfaces=reference_surfaces,
+            source_to_chinese=source_to_chinese,
+        )
+        if tool_candidates:
+            entities.update(self._load_entities({c.entity_id for c in tool_candidates}))
+            ranked_candidates = (*ranked_candidates, *tool_candidates)
         admission = evaluate_knowledge_admission(
             text, ranked_candidates,
             locked_surfaces=locked_surfaces, reference_surfaces=reference_surfaces,
             categories=category_filter, max_candidates=max_candidates,
-            max_scalars=max_scalars, corpus_size=self._entity_count,
+            max_scalars=max_scalars, corpus_size=self._retrieval_corpus_size,
             prose_translation=prose_translation,
         )
-        # One supplemental pass after established evidence is fixed: tools
-        # spend only the remaining budget with independent domain context
-        # from originals, locks/references, or text markers (never from
-        # another tool), and never fed the RRF/graph/ranking above.
-        supplemental: tuple[DomainKnowledgeCandidate, ...] = ()
-        if category_filter is None or "exploration_tool" in category_filter:
-            tools = self._load_exploration_tools()
-            if tools:
-                used_scalars = sum(
-                    len(c.source_surface) + len(c.zh) + len(c.en) + len(c.context_gloss)
-                    for c in admission.candidates
-                )
-                supplemental = select_exploration_tool_candidates(
-                    text,
-                    tools,
-                    has_domain_context=has_query_domain_context(
-                        text,
-                        admission.candidates,
-                        locked_surfaces=locked_surfaces,
-                        reference_surfaces=reference_surfaces,
-                    ),
-                    locked_surfaces=locked_surfaces,
-                    reference_surfaces=reference_surfaces,
-                    max_candidates=max_candidates - len(admission.candidates),
-                    max_scalars=max_scalars - used_scalars,
-                    source_to_chinese=source_to_chinese,
-                )
-                if supplemental:
-                    entities.update(
-                        self._load_entities({c.entity_id for c in supplemental})
-                    )
-        selected_all = (*admission.candidates, *supplemental)
         return _RetrievalDetails(
-            selected=selected_all, graph_outcome=graph_outcome,
+            selected=admission.candidates, graph_outcome=graph_outcome,
             entities=entities, best_tier_by_entity=best_tier_by_entity,
             channel_contributions=channel_contributions, pre_boost_scores=pre_boost_scores,
-            abstained=not selected_all,
-            decision_reason=(
-                admission.decision_reason
-                if admission.candidates
-                else ("matched" if supplemental else admission.decision_reason)
-            ),
+            abstained=admission.abstained, decision_reason=admission.decision_reason,
         )
 
     def query_with_diagnostics(
