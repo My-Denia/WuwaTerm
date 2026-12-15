@@ -5,14 +5,37 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
-- Ships the standalone Core as first-class release assets: PyInstaller-frozen
-  `wuwaterm-core` bundles for Windows x64 (ZIP) and Linux x64 (tar.gz) plus the
-  `wuwaterm-selfhost-<version>.tar.gz` installer package, and a
-  backward-compatible `release-manifest.json` v2 that records the API protocol,
-  the data contract, both Core bundle digests and the selfhost digest beside the
-  unchanged v1 fields. `SHA256SUMS` now covers eight payloads, the draft carries
-  ten assets, and the bundle jobs run in dry runs too.
+## 0.29.0 - 2026-12-15
 
+- Records the published Core `v0.28.0`, Web `v0.16.0` and Windows `v0.19.0`
+  releases with their assets, SHA-256 values, container image digests and CI
+  runs in `contracts/products.json` and the product docs, archives the
+  displaced records, moves the Web and Windows consumer pins to Web `v0.16.0`
+  (`08f96ea1`) and Windows `v0.19.0` (`d1d00f24`) with
+  `contracts/ci-source-epochs.json` in step, and aligns the `deploy/setup.sh`
+  installer defaults and the supported-release metadata. It also records the
+  Web `v0.16.0` public Site deployment as Sites `version 44`
+  (`appgdep_6b206ef7…`), superseding the `v0.15.0` deployment of `version 43`
+  (#541).
+- Re-running `--with-web` updates a changed Web origin or prefix instead of
+  keeping the first values in `state-web/web.env`: only the changed
+  `WUWATERM_WEB_ORIGIN`/`WUWATERM_WEB_BASE_PATH` lines are replaced, atomically
+  and after the package prefix is verified, preserving the file mode and every
+  other line (edge secret, device token, Web auth credentials). An omitted
+  `--web-prefix` inherits the stored prefix, so a `/private` install is not
+  silently reset to root, and a symlinked `web.env` is refused. Previous Web
+  package backups are named with `mktemp -d`, so a recovery copy from a failed
+  upgrade is never deleted by PID reuse (#542).
+- `--with-web` downloads the matching Web release variant when the installed
+  package prefix differs or `WUWATERM_WEB_VERSION` names another release,
+  through the same staged archive validation and atomic swap; a fetch,
+  checksum or bundle failure leaves the installed package and `web.env`
+  untouched, and offline reuse remains when no version override is given and
+  the variant matches. The self-hosting guide documents Nginx and Caddy
+  reverse-proxy examples, Web upgrade and failed-swap recovery, GHCR rollback
+  commands and Telegram state in backup/restore, and the product records move
+  to Telegram `v0.14.0` with its assets, bundle metadata, production adoption,
+  installer default and contract pin (#543).
 - Records the published Web `v0.17.0` and Windows `v0.20.0` releases with
   their assets, SHA-256 values and CI runs in `contracts/products.json` and the
   product docs, archives the displaced records, moves the Web and Windows
@@ -24,16 +47,85 @@ does not distribute generated game data or generated SQLite databases.
   and makes the documented Web rollback and state-backup steps fail safe: the
   rollback uses the exact backup path the installer printed after validating
   it, and the backup archives into a unique temporary file that replaces the
-  dated archive only after every copy and the tar integrity check succeed.
-- Records the published Core `v0.28.0`, Web `v0.16.0` and Windows `v0.19.0`
-  releases with their assets, SHA-256 values, container image digests and CI
-  runs in `contracts/products.json` and the product docs, archives the
-  displaced records, moves the Web and Windows consumer pins to Web `v0.16.0`
-  (`08f96ea1`) and Windows `v0.19.0` (`d1d00f24`) with
-  `contracts/ci-source-epochs.json` in step, and aligns the `deploy/setup.sh`
-  installer defaults and the supported-release metadata. It also records the
-  Web `v0.16.0` public Site deployment as Sites `version 44`
-  (`appgdep_6b206ef7…`), superseding the `v0.15.0` deployment of `version 43`.
+  dated archive only after every copy and the tar integrity check succeed
+  (#544).
+- Adds `scripts/eval_quality_v2.py`, an offline three-arm evaluation harness,
+  and `docs/eval/quality-v2-protocol.md`. `build-corpus` freezes three layers
+  (de-identified real channel posts with ordinary-word negative controls,
+  official bilingual textmaps across announcement/skill/story classes, and
+  user-memory closed-loop probes), labels each sample by dictionary/KB overlap
+  and keeps near-duplicates in the same split according to the protocol's
+  shingle thresholds.
+  `run` executes the `direct`, `prod` and `candidate` arms on the same model,
+  the same SHA-checked `terms.db`/`knowledge.db`, the same segmentation and
+  independent contexts, precomputing a worst-case request bound and refusing
+  the run before the first request when it exceeds `--max-requests`.
+  `score-objective` runs zero-LLM checks, `export-blind` shuffles the arms into
+  a seeded reversible A/B/C, and `aggregate` applies the pre-registered
+  win/tie/loss, judge-agreement, arbitration and stratified paired-bootstrap
+  rules. It changes no production translation default and is not a quality
+  result (#545).
+- Adds the standalone `wuwaterm-core` runtime: a `version` document (with the
+  API version and terms schema), an offline `self-check`, forwarded
+  build/lookup commands, and a desktop-managed mode. The desktop launches
+  `wuwaterm-core serve --local-managed --data-dir <DIR> --auth-stdin`,
+  supplies a session token over stdin and waits for a loopback readiness
+  handshake. Core shuts down on stdin EOF and also watches the parent process
+  when `--parent-pid` is supplied. Only managed mode mounts a `/v1/local/*`
+  control surface (status, data
+  update/cancel/import, LLM configuration and shutdown) with its own rate
+  window, so a normal or VPS deployment registers no `/v1/local` path at all;
+  a Core-side revision manager follows the Windows `active.json` layout with
+  protected-revision cleanup and atomic pointer replacement, and the public
+  API adds `official-term-collisions-v1`
+  (`POST /v1/terms/official-collisions`). It also adds the PyInstaller Core
+  spec and the selfhost package builder (#546).
+- Ships the standalone Core as first-class release assets: PyInstaller-frozen
+  `wuwaterm-core` bundles for Windows x64 (ZIP) and Linux x64 (tar.gz) plus the
+  `wuwaterm-selfhost-<version>.tar.gz` installer package, and a
+  backward-compatible `release-manifest.json` v2 that records the API protocol,
+  the data contract, both Core bundle digests and the selfhost digest beside the
+  unchanged v1 fields. `SHA256SUMS` now covers eight payloads, the draft carries
+  ten assets, and the bundle jobs run in dry runs too (#547).
+- On a first managed launch without a dictionary, Core advertises only
+  structural checks. Dictionary requests return HTTP 503 until data is ready.
+  Importing a dictionary restores the available features without a restart.
+  The standalone executable lists the forwarded commands in `--help` and
+  reads its source commit from the adjacent bundle manifest when no override
+  is set (#549).
+- Both standalone bundles include the dependency needed to build a dictionary
+  offline from previously downloaded game data. Release checks now build a
+  sample dictionary, look up a term and start managed Core from each extracted
+  archive (#550). See the [standalone guide](https://github.com/My-Denia/WuwaTerm/blob/v0.29.0/docs/standalone-core.md)
+  for download, verification and setup.
+
+### Release Preparation
+
+- Bump the package to `0.29.0` in `pyproject.toml`, `uv.lock` and
+  `docs/api/openapi.json`. `contracts/products.json` keeps the snapshot it
+  records now (Core `v0.28.0`, Web `v0.17.0`, Windows `v0.20.0`, Telegram
+  `v0.14.0`) until this release and the products published around it are
+  recorded with their assets, image digests and consumer pins in a follow-up
+  snapshot PR.
+- Upgrading from `v0.28.0` needs only a runtime update
+  (`deploy/vps-update.sh --runtime-only`, with or without
+  `--prebuilt-image`): the terms database stays at schema 3, the pinned game
+  data and the knowledge builder contract are unchanged, and both databases
+  carry over. The `/v1` additions are additive - `official-term-collisions-v1`
+  and the managed-only `/v1/local/*` surface, which a normal deployment does
+  not mount - and the API version stays `v1`, so the recorded consumers Web
+  `v0.17.0`, Windows `v0.20.0` and Telegram `v0.14.0` remain compatible. The
+  Windows desktop product is released separately: this Core release prepares
+  the Core side it can run and does not claim a Windows GUI update.
+- The standalone Core bundles are the `wuwaterm-core` runtime, and
+  `wuwaterm-selfhost-<version>.tar.gz` is the installer's own input set
+  (`deploy/setup.sh` plus its Compose, env and pin files), not a replacement
+  for a source clone for the build and verification commands. Neither carries
+  a terms database, TextMap files or game data. For offline lookup, supply an
+  existing terms database or build one with `wuwaterm-core build-db`.
+  Desktop clients can import a prebuilt database
+  through the managed API. To build a database from source with Python,
+  install `wuwaterm[build]` for the required `pypinyin` dependency.
 
 ## 0.28.0 - 2026-12-15
 
