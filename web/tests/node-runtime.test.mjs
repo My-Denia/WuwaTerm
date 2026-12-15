@@ -56,10 +56,19 @@ test('independent Node processes admit only one request against the same durable
   const children = Array.from({ length: 5 }, () => spawn(process.execPath, [helper.pathname], {
     env: { ...source, NODE_NO_WARNINGS: '1' }, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
   }));
+  // Stash the reported outcome and settle only on a clean exit: an exit code or
+  // signal after the IPC message would otherwise be swallowed by an already
+  // resolved promise, and a lost message would surface as a confusing timeout.
   const results = children.map(child => new Promise((resolve, reject) => {
+    let outcome;
     child.on('error', reject);
-    child.on('exit', code => reject(new Error(`contender exited ${code} before reporting`)));
-    child.on('message', message => { if (message !== 'ready') resolve(message); });
+    child.on('message', message => { if (message !== 'ready') outcome = message; });
+    child.on('exit', (code, signal) => {
+      if (signal) return reject(new Error(`contender killed by ${signal}`));
+      if (code !== 0) return reject(new Error(`contender exited ${code}`));
+      if (!outcome) return reject(new Error('contender exited without reporting'));
+      resolve(outcome);
+    });
   }));
   await Promise.all(children.map(child => new Promise((resolve, reject) => {
     child.on('message', message => { if (message === 'ready') resolve(); });
@@ -75,10 +84,13 @@ test('independent Node processes admit only one request against the same durable
     `unexpected admission answer: ${report}`);
   // Two admissions in one burst would be a double spend, never a flake.
   assert.ok(outcomes.filter(outcome => outcome.status === 200).length <= 1, `two contenders were admitted: ${report}`);
-  const snapshot = await (await poolStatus(environment)).json();
-  // Every admission is charged before the caller is told, so exactly one charge
-  // is the property under test: none is admitted twice and none is admitted free.
-  assert.equal(snapshot.terms.used, 1);
+  // Read the durable row, not poolStatus(): under this burst the status read can
+  // legitimately answer 503 (no `terms` at all), and it projects a stale day to
+  // zero, so it could hide a charge or invent one. Every admission is charged
+  // before the caller is told, so exactly one charge is the property under test:
+  // none is admitted twice and none is admitted free.
+  const row = environment.DB.prepare('SELECT terms_used FROM shared_pool WHERE id = 1').get();
+  assert.equal(row?.terms_used, 1, report);
   // A burst that charged an admission but told nobody must show the deadline:
   // shared-pool.js `bounded()` charges a reservation it still reports as refused
   // once its dispatch passes ACQUIRE_TIMEOUT_MS ("no refund or retry"), so a
