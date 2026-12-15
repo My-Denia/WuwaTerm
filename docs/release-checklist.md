@@ -12,8 +12,12 @@ release. That boundary has not moved.
 
 - Prospective release version: derive `v<project.version>` from
   `pyproject.toml` at the reviewed release commit; never copy the latest
-  published tag. The latest published Core release is `v0.29.0` (changes and
-  upgrade guidance in the `## 0.29.0` section of `CHANGELOG.md`): it ships the
+  published tag. The latest published Core release is `v0.29.1` (changes and
+  upgrade guidance in the `## 0.29.1` section of `CHANGELOG.md`): it fixes
+  managed dictionary import and `knowledge.db` availability on Windows and
+  extends the unpacked-bundle smoke to a real knowledge query, and keeps
+  `terms.db` at schema 3; upgrading from `v0.29.0` needs only a runtime
+  update. Before it is `v0.29.0`, which ships the
   standalone Core bundles and the selfhost package with a manifest v2, adds
   the offline quality-v2 harness and the managed-only `/v1/local/*` control
   surface, updates `--with-web` variant selection and `web.env` handling, and
@@ -325,7 +329,7 @@ release. That boundary has not moved.
   `NEXT_VERSION` to the derived tag explicitly before any release command
   below.
 - `contracts/products.json` is a dated snapshot of releases that exist, not a
-  target-version file. Core `0.29.0` and its published asset hashes are recorded
+  target-version file. Core `0.29.1` and its published asset hashes are recorded
   there. For a future release, update `products.core.release` only after it is
   published, using its actual asset names and SHA-256 values; do not invent an
   asset name or SHA-256 for a release that does not exist yet. Leave the

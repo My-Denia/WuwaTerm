@@ -5,6 +5,8 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Records Core `v0.29.1` and its verified release assets in the product
+  snapshot. Production remains on `v0.29.0`.
 - Records the published Core `v0.29.0` release with its ten assets (including
   the standalone Core bundles and the selfhost package), SHA-256 values,
   container image digests and CI runs in `contracts/products.json` and the
