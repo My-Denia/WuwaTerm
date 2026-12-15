@@ -215,6 +215,68 @@ def test_release_manifest_gate_rejects_bad_ci_pins_and_contracts(tmp_path: Path)
     assert any("web_revision" in err for err in errors), errors
 
 
+def _move_web_release(root: Path, version: str, tag: str, repository: str) -> None:
+    """Rewrite the recorded Web release and the docs links that describe it."""
+    manifest_path = root / "contracts" / "products.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    web = next(item for item in manifest["products"] if item["id"] == "web")
+    old = web["release"]
+    old_version, old_tag, old_url = old["version"], old["tag"], old["url"]
+    url = f"https://github.com/{repository}/releases/tag/{tag}"
+    old.update(version=version, tag=tag, url=url)
+    web["source_version"] = version
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+
+    products_md = root / "docs" / "products.md"
+    text = products_md.read_text(encoding="utf-8")
+    text = text.replace(
+        f"[Web {old_tag} 发布页]({old_url})", f"[Web v{version} 发布页]({url})"
+    )
+    text = text.replace(f"[{old_tag}]({old_url})", f"[v{version}]({url})")
+    text = text.replace(
+        f"源码 `{old_version}`；`{old_tag}` 发布源",
+        f"源码 `{version}`；`v{version}` 发布源",
+    )
+    products_md.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("version", "tag", "repository"),
+    [
+        ("0.17.0", "v0.17.0", "My-Denia/WuwaTerm-Web"),
+        ("0.17.9", "v0.17.9", "My-Denia/WuwaTerm-Web"),
+        ("0.18.0", "web-v0.18.0", "My-Denia/WuwaTerm"),
+    ],
+)
+def test_web_release_identity_follows_the_release_host(
+    tmp_path: Path, version: str, tag: str, repository: str
+) -> None:
+    root = _copy_manifest_inputs(tmp_path)
+    _move_web_release(root, version, tag, repository)
+
+    assert gate.check_manifest(root) == []
+
+
+@pytest.mark.parametrize(
+    ("version", "tag", "repository"),
+    [
+        ("0.17.9", "web-v0.17.9", "My-Denia/WuwaTerm"),
+        ("0.18.0", "v0.18.0", "My-Denia/WuwaTerm-Web"),
+        ("0.18.0", "web-v0.18.0", "My-Denia/WuwaTerm-Web"),
+    ],
+)
+def test_web_release_identity_rejects_the_other_line(
+    tmp_path: Path, version: str, tag: str, repository: str
+) -> None:
+    root = _copy_manifest_inputs(tmp_path)
+    _move_web_release(root, version, tag, repository)
+
+    errors = gate.check_manifest(root)
+    assert any("release.tag" in err or "release.url" in err for err in errors), errors
+
+
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 

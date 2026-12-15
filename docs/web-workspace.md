@@ -2,8 +2,9 @@
 
 `web/` is the source for future Web development. `My-Denia/WuwaTerm-Web`
 keeps its full history, the 0.17.0-era release links and an emergency release
-path; the installer, the public Sites deployment and `contracts/web-ref.txt`
-still point at released Web, so the migration is not complete. This document
+path; the installer default and `contracts/web-ref.txt` now point at this
+repository's `web-v0.18.1`, and 0.17.x and earlier still come from the legacy
+repository. This document
 records where the imported tree came from and what the integration changed
 locally.
 
@@ -113,6 +114,6 @@ existing `web-v*` tag without rebuilding (`.github/workflows/web-release.yml`;
 see [Web product releases](web-release.md)). The source switch does not move
 the release host for the 0.17.0-era line: `My-Denia/WuwaTerm-Web` still serves
 those links and emergency releases, no `web-v*` release is "latest", and
-nothing here changes or stops its releases. The installer still defaults to
-that repository's recorded release, and reads `web-v*` assets here only for
-0.18.0 and later.
+nothing here changes or stops its releases. The installer now defaults to
+this repository's recorded `web-v0.18.1`, and still reads `v*` assets from
+that repository for 0.17.x and earlier.

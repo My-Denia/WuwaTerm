@@ -126,7 +126,7 @@ The variable names a published tag; there is no `latest`.
 
 The Web release also defaults to the one the checkout records: a clone of the
 v0.9.0 tag installs Web v0.2.0, which rejects manuscript v3 files, and the
-v0.9.1, v0.9.2 and v0.10.0 tags record Web v0.3.1. `main` records Web v0.17.0, the `v0.28.0` tag records Web v0.15.0, the `v0.25.0`–`v0.27.0` tags record Web v0.13.0, the `v0.24.0` tag records Web v0.11.0, the `v0.23.1` tag and the `v0.23.0` tag record Web v0.11.0, the `v0.21.0` and `v0.22.0` tags record Web v0.10.0, the `v0.20.0` tag records Web v0.9.2, the `v0.19.0` and
+v0.9.1, v0.9.2 and v0.10.0 tags record Web v0.3.1. `main` records Web web-v0.18.1, the `v0.29.0`, `v0.29.1` and `v0.30.0` tags record Web v0.17.0, the `v0.28.0` tag records Web v0.15.0, the `v0.25.0`–`v0.27.0` tags record Web v0.13.0, the `v0.24.0` tag records Web v0.11.0, the `v0.23.1` tag and the `v0.23.0` tag record Web v0.11.0, the `v0.21.0` and `v0.22.0` tags record Web v0.10.0, the `v0.20.0` tag records Web v0.9.2, the `v0.19.0` and
 `v0.18.0` tags record Web v0.9.1, the `v0.17.0` tag records Web v0.8.0,
 the v0.16.0 tag records Web v0.6.0, the v0.15.0 tag records Web v0.5.1, the v0.14.1 tag records Web v0.5.0, the
 v0.14.0 tag records Web v0.4.5, the v0.13.0 tag records Web v0.4.4, the
@@ -136,7 +136,7 @@ v0.10.2 tags record Web v0.4.1, which reads and writes manuscript v4, so a
 checkout of any earlier tag passes the release it lacks explicitly:
 
 ```bash
-WUWATERM_WEB_VERSION=v0.17.0 ./deploy/setup.sh --with-web --web-origin https://wuwaterm.example
+WUWATERM_WEB_VERSION=web-v0.18.1 ./deploy/setup.sh --with-web --web-origin https://wuwaterm.example
 ```
 
 The Web release line is split by version: up to 0.17.x it is published as
@@ -251,7 +251,7 @@ What it does, in this order:
    `0600`) when the credential store is empty. No token is printed.
 5. `--with-telegram` orchestrates standalone `WuwaTerm-Telegram` in HTTP mode
    against the shared Core API (**requires `>= v0.7.0`**, default `v0.14.0` in
-   `contracts/products.json` on `main`, `v0.13.0` on the `v0.25.0`–`v0.28.0` tags, `v0.12.0` on the `v0.24.0` tag, `v0.11.0` on the `v0.23.1` and `v0.23.0` tags, `v0.10.0` on the `v0.21.0` and `v0.22.0` tags, `v0.8.0` on the `v0.20.0`, `v0.19.0` and
+   `contracts/products.json` on `main` and the `v0.29.0`–`v0.30.0` tags, `v0.13.0` on the `v0.25.0`–`v0.28.0` tags, `v0.12.0` on the `v0.24.0` tag, `v0.11.0` on the `v0.23.1` and `v0.23.0` tags, `v0.10.0` on the `v0.21.0` and `v0.22.0` tags, `v0.8.0` on the `v0.20.0`, `v0.19.0` and
    `v0.18.0` tags, and `v0.7.0` on the `v0.17.0` tag; older releases such as
    `v0.6.1` have no HTTP backend and fail closed unless you pass a compatible
    `--telegram-package` or deploy them with `WuwaTerm-Telegram`'s own
@@ -270,7 +270,7 @@ What it does, in this order:
    and a private tmpfs, and runs
    `python -B -m wuwaterm_telegram.operations health`.
    `WUWATERM_TELEGRAM_VERSION` names another release tag. The default is the
-   tag this checkout's `contracts/products.json` records (`v0.14.0` on `main`,
+   tag this checkout's `contracts/products.json` records (`v0.14.0` on `main` and the `v0.29.0`–`v0.30.0` tags,
    `v0.13.0` on the `v0.25.0`–`v0.28.0` tags, `v0.12.0` on the `v0.24.0` tag, `v0.11.0` on the `v0.23.1` and `v0.23.0` tags, `v0.10.0` on the `v0.21.0` and `v0.22.0` tags, `v0.8.0` on the `v0.20.0`, `v0.19.0` and `v0.18.0` tags, `v0.7.0` on the `v0.17.0` tag,
    `v0.6.1` on the `v0.16.0` tag,
    `v0.6.0` on the `v0.15.0`, `v0.14.1` and `v0.14.0` tags,

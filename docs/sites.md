@@ -5,7 +5,8 @@ CI in [`web.yml`](../.github/workflows/web.yml) and the dependency audit in
 [`web-dependency-audit.yml`](../.github/workflows/web-dependency-audit.yml).
 Its browser, same-origin BFF, Node dependencies, tests and hosting build are
 maintained here. [My-Denia/WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web)
-keeps the released history, the 0.17.0-era links and emergency releases.
+keeps the released history, the 0.17.0-era links and emergency releases; 0.18.0
+and later are released from this repository's `web-v*` line.
 
 - [Product and operating guide](../web/docs/sites.md)
 - [Web development and validation](../web/README.md#development-and-verification)
@@ -19,8 +20,9 @@ This repository retains Python core/application logic, the versioned
 HTTP API (`/v1`), dictionary builder, VPS deployment tools, and the Web
 workbench source in `web/`. Other products live in their own repositories:
 [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) keeps the released Web
-history, 0.17.0-era links and emergency releases (the legacy in-process Python
-Web UI was retired from Core after `v0.16.0`),
+history, 0.17.0-era links and emergency releases (0.18.0 and later are released
+from this repository's `web-v*` line; the legacy in-process Python Web UI was
+retired from Core after `v0.16.0`),
 [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) is the
 standalone Telegram Bot (the legacy inline bot was retired from Core after
 `v0.16.0`), and

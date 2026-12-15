@@ -114,7 +114,7 @@ Which Telegram or Web release a given Core tag records, and how to pass a newer 
 
 ### Windows client
 
-Download the portable package from [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows/releases/latest) (`v0.21.0` is the latest release). The [Windows repository](https://github.com/My-Denia/WuwaTerm-Windows) owns the guide, source, builds, releases and desktop issues. The unsigned package can trigger Windows SmartScreen. It connects to a server through the device-token-protected API.
+Download the portable package from [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows/releases/latest) (`v0.22.0` is the latest release). The [Windows repository](https://github.com/My-Denia/WuwaTerm-Windows) owns the guide, source, builds, releases and desktop issues. The unsigned package can trigger Windows SmartScreen. It connects to a server through the device-token-protected API.
 
 ### Telegram bot
 
@@ -145,7 +145,7 @@ Every guide is listed in the [documentation index](docs/README.md).
 
 ## Under the hood
 
-Public and self-hosted Web source now lives in `web/` in this repository, and the Web CI runs from its root workflows. [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) keeps the released Web history, the 0.17.0-era links and emergency releases; the installer, the Sites deployment and `contracts/web-ref.txt` still point at released Web. This repository keeps the Python Core library, HTTP API service, dictionary builder, and deployment tools; [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows) owns the desktop product, and [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) owns the standalone Telegram bot.
+Public and self-hosted Web source now lives in `web/` in this repository, and the Web CI runs from its root workflows. [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) keeps the released Web history, the 0.17.0-era links and emergency releases; 0.18.0 and later are released from this repository's `web-v*` line, and the installer default and `contracts/web-ref.txt` now point at `web-v0.18.1`. This repository keeps the Python Core library, HTTP API service, dictionary builder, and deployment tools; [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows) owns the desktop product, and [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) owns the standalone Telegram bot.
 
 - **Python 3.11+** with FastAPI, over a SQLite dictionary that the serving container mounts read-only, plus a shared Rust text kernel accelerating the core text-processing paths.
 - **Architecture rules that CI enforces**: the application layer imports no presentation code, and the API contract is drift-checked against a committed OpenAPI snapshot ([ADR 0009](docs/adr/0009-http-api-adapter.md)).
