@@ -105,6 +105,7 @@ def test_verify_rejects_a_missing_sidecar(tmp_path: Path) -> None:
     ("name", "fragment"),
     [
         ("", "empty member path"),
+        (".", "empty member path"),
         ("/evil", "absolute member path"),
         ("\\evil", "absolute member path"),
         ("C:\\evil", "drive-qualified member path"),
@@ -134,6 +135,35 @@ def test_verify_rejects_a_traversal_member(tmp_path: Path) -> None:
             "wuwaterm-core/../../evil": b"escaped",
         },
     )
+    assert any("path traversal" in p for p in bundler.verify_archive(archive))
+
+
+def _tar_with_directory(path: Path, directory: str) -> None:
+    with tarfile.open(path, "w:gz") as handle:
+        for name, data in (
+            ("wuwaterm-core/core-manifest.json", _manifest()),
+            ("wuwaterm-core/wuwaterm-core", b"entry"),
+        ):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            handle.addfile(info, io.BytesIO(data))
+        info = tarfile.TarInfo(directory)
+        info.type = tarfile.DIRTYPE
+        handle.addfile(info)
+
+
+def test_verify_rejects_a_traversal_directory_entry(tmp_path: Path) -> None:
+    """A directory entry is checked before it is skipped."""
+    archive = tmp_path / "bundle.tar.gz"
+    _tar_with_directory(archive, "../escape/")
+    assert any("path traversal" in p for p in bundler.verify_archive(archive))
+
+
+def test_verify_rejects_a_traversal_zip_directory_entry(tmp_path: Path) -> None:
+    archive = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(archive, "w") as handle:
+        handle.writestr("wuwaterm-core/core-manifest.json", _manifest("windows-x64"))
+        handle.writestr("../escape/", b"")
     assert any("path traversal" in p for p in bundler.verify_archive(archive))
 
 

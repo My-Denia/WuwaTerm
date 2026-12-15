@@ -710,7 +710,12 @@ jobs:
     name: Core bundle (linux-x64)
     if: github.event_name != 'release'
     needs: [preflight, python-package, native-wheels]
-    runs-on: ubuntu-latest
+    # The native wheel is tagged manylinux_2_34 and the bundle has to run on
+    # glibc 2.35, so the build host is the oldest runner GitHub still offers:
+    # Ubuntu 22.04, whose setup-python CPython is a shared libpython3.12.so
+    # beside the runner's binutils. The smoke below then runs the packed
+    # archive in ubuntu:22.04 and debian:12-slim to measure that floor.
+    runs-on: ubuntu-22.04
     permissions:
       contents: read
     steps:
@@ -751,44 +756,52 @@ jobs:
         run: |
           set -euo pipefail
           (cd staging-native && sha256sum -c *.sha256)
-      # manylinux_2_34 is the glibc floor the Linux native wheel is tagged for,
-      # it ships the binutils (objdump) PyInstaller needs on Linux, and it has a
-      # CPython 3.12 with pip. Building here rather than on the much newer
-      # runner is what lets the smoke below prove Ubuntu 22.04 (glibc 2.35) and
-      # Debian 12 (glibc 2.36) both run the bundle.
-      - name: Build and pack the bundle in manylinux_2_34
+      - name: Confirm a shared libpython and the ELF tools
+        run: |
+          set -euo pipefail
+          # PyInstaller needs a shared library to embed, and objdump/ldd to
+          # analyse what it collects. Failing here names the real cause.
+          python - <<'PY'
+          import shutil
+          import sysconfig
+          from pathlib import Path
+
+          if not sysconfig.get_config_var("Py_ENABLE_SHARED"):
+              raise SystemExit("this Python has no shared libpython")
+          library = Path(sysconfig.get_config_var("LIBDIR")) / sysconfig.get_config_var(
+              "LDLIBRARY"
+          )
+          if not library.is_file():
+              raise SystemExit(f"no shared Python library at {library}")
+          for tool in ("objdump", "ldd"):
+              if shutil.which(tool) is None:
+                  raise SystemExit(f"missing {tool}")
+          print("shared", library)
+          PY
+      - name: Freeze the standalone Core with PyInstaller
+        run: |
+          set -euo pipefail
+          python -m venv .core-build
+          .core-build/bin/python -m pip install --upgrade pip
+          wheel=(staging-python/*.whl)
+          kernel=(staging-native/*.whl)
+          test "${#wheel[@]}" -eq 1
+          test "${#kernel[@]}" -eq 1
+          .core-build/bin/python -m pip install --no-cache-dir \
+            "${wheel[0]}[api]" "${kernel[0]}" "pyinstaller>=6.10,<7"
+          .core-build/bin/python -m PyInstaller --noconfirm --clean packaging/wuwaterm-core.spec
+      - name: Record the manifest and pack the linux-x64 archive
         env:
           VERSION: ${{ needs.preflight.outputs.version }}
           SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
         run: |
           set -euo pipefail
-          mkdir -p dist-core
-          docker run --rm \
-            --user "$(id -u):$(id -g)" \
-            -e HOME=/tmp \
-            -e "VERSION=$VERSION" \
-            -e "SOURCE_COMMIT=$SOURCE_COMMIT" \
-            -e "PYINSTALLER=pyinstaller>=6.10,<7" \
-            -v "$PWD:/src" \
-            -w /src \
-            quay.io/pypa/manylinux_2_34_x86_64 bash -c '
-              set -euo pipefail
-              py=/opt/python/cp312-cp312/bin/python
-              test -x "$py"
-              wheel=(staging-python/*.whl)
-              kernel=(staging-native/*.whl)
-              test "${#wheel[@]}" -eq 1
-              test "${#kernel[@]}" -eq 1
-              "$py" -m pip install --no-cache-dir --user \
-                "${wheel[0]}[api]" "${kernel[0]}" "$PYINSTALLER"
-              "$py" -m PyInstaller --noconfirm --clean packaging/wuwaterm-core.spec
-              "$py" scripts/build_core_bundle.py \
-                --bundle-dir dist/wuwaterm-core \
-                --output-dir dist-core \
-                --platform linux-x64 \
-                --version "$VERSION" \
-                --source-commit "$SOURCE_COMMIT"
-            '
+          .core-build/bin/python scripts/build_core_bundle.py \
+            --bundle-dir dist/wuwaterm-core \
+            --output-dir dist-core \
+            --platform linux-x64 \
+            --version "$VERSION" \
+            --source-commit "$SOURCE_COMMIT"
       - name: Smoke the packed linux-x64 archive with no source tree
         env:
           VERSION: ${{ needs.preflight.outputs.version }}

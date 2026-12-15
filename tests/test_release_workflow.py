@@ -482,6 +482,34 @@ def test_assemble_guard_accepts_native_and_wasm_assets_and_rejects_tamper(tmp_pa
     assert result.returncode != 0
 
 
+def test_core_bundle_jobs_freeze_the_release_wheels():
+    """The Core bundles wrap the run's wheels; nothing recompiles Rust there."""
+    jobs = _workflow_config()["jobs"]
+    linux = jobs["core-bundle-linux-x64"]
+    # The native wheel is manylinux_2_34 and the bundle must run on glibc 2.35.
+    assert linux["runs-on"] == "ubuntu-22.04"
+    for job, native in (
+        (jobs["core-bundle-windows-x64"], "native-wheel-windows-abi3"),
+        (linux, "native-wheel-linux-abi3"),
+    ):
+        downloads = [
+            step.get("with", {}).get("name")
+            for step in job["steps"]
+            if step.get("uses", "").startswith("actions/download-artifact@")
+        ]
+        assert "python-package" in downloads and native in downloads, downloads
+        runs = "\n".join(step.get("run", "") for step in job["steps"])
+        assert "packaging/wuwaterm-core.spec" in runs
+        assert "scripts/build_core_bundle.py" in runs
+        assert "maturin" not in runs and "cargo build" not in runs
+    windows_runs = "\n".join(step.get("run", "") for step in jobs["core-bundle-windows-x64"]["steps"])
+    linux_runs = "\n".join(step.get("run", "") for step in linux["steps"])
+    # Both smokes unpack the packed release archive before running it.
+    assert "zipfile.ZipFile" in windows_runs
+    assert "tar -xzf" in linux_runs
+    assert "ubuntu:22.04" in linux_runs and "debian:12-slim" in linux_runs
+
+
 def test_image_jobs_reuse_the_prebuilt_kernel_wheel():
     jobs = _workflow_config()["jobs"]
     # Upload side: the artifact root is flat (wheel + sidecar), which the

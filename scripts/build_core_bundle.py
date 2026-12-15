@@ -143,12 +143,19 @@ PERMISSIONS = 0o777
 MODE_MASK = 0o170777
 
 
-def _archive_members(archive: Path) -> list[tuple[str, int]]:
-    """Return ``(member name, mode)`` for every regular file member."""
+def _archive_members(archive: Path) -> tuple[list[tuple[str, int]], list[str]]:
+    """Return regular file members and the path problems of every member.
+
+    Every member is path-checked before it is classified, directory entries
+    included: an archive whose directory entry is ``../escape/`` is refused
+    even though directories themselves are skipped when the bundle is used.
+    """
     members: list[tuple[str, int]] = []
+    problems: list[str] = []
     if archive.name.endswith(".zip"):
         with zipfile.ZipFile(archive) as handle:
             for entry in handle.infolist():
+                problems.extend(_member_path_problems(entry.filename))
                 if entry.is_dir():
                     continue
                 mode = (entry.external_attr >> 16) & MODE_MASK
@@ -157,22 +164,24 @@ def _archive_members(archive: Path) -> list[tuple[str, int]]:
                 if stat.S_ISLNK(mode):
                     raise BundleError(f"unsupported member type: {entry.filename}")
                 members.append((entry.filename, mode & PERMISSIONS))
-        return members
+        return members, problems
     with tarfile.open(archive, mode="r:gz") as handle:
         for info in handle.getmembers():
+            problems.extend(_member_path_problems(info.name))
             if info.isdir():
                 continue
             if not info.isfile():
                 raise BundleError(f"unsupported member type: {info.name}")
             members.append((info.name, info.mode & PERMISSIONS))
-    return members
+    return members, problems
 
 
 def _member_path_problems(name: str) -> list[str]:
-    """Reject absolute, drive-qualified, traversing or foreign member paths."""
+    """Reject empty, absolute, drive-qualified, traversing or foreign paths."""
     normalized = name.replace("\\", "/")
     posix = PurePosixPath(normalized)
-    if not normalized.strip("/"):
+    # "" and "." collapse to no parts at all, so parts[0] is only read after.
+    if not posix.parts or not normalized.strip("/"):
         return [f"empty member path: {name!r}"]
     if posix.is_absolute():
         return [f"absolute member path: {name}"]
@@ -213,17 +222,16 @@ def verify_archive(archive: Path) -> list[str]:
         problems.append("sha256 sidecar is missing")
 
     try:
-        members = _archive_members(archive)
+        members, path_problems = _archive_members(archive)
     except BundleError as exc:
         return problems + [str(exc)]
     except (OSError, tarfile.TarError, zipfile.BadZipFile) as exc:
         return problems + [f"unreadable archive: {type(exc).__name__}"]
 
+    problems.extend(path_problems)
     names = [name for name, _ in members]
     if len(names) != len(set(names)):
         problems.append("archive has duplicate member names")
-    for name in names:
-        problems.extend(_member_path_problems(name))
 
     manifest_name = f"{ARCHIVE_ROOT}/{MANIFEST_NAME}"
     if manifest_name not in names:
