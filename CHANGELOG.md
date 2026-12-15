@@ -17,21 +17,21 @@ does not distribute generated game data or generated SQLite databases.
 - The standalone `wuwaterm-core` archives carry the static Web workbench
   (Web `0.18.0`) under `wuwaterm-core/web/`, built once from the release
   source and consumed by both platform jobs. The archive packer and verifier
-  refuse a Web tree without the page, the WASM kernel or a `workbench.json`
-  stamp that disagrees with `core-manifest.json`, and the unpacked-bundle
-  smoke starts the default workbench with no `--web-dir` and checks the page,
-  the WASM kernel and `/v1/local/data/status`.
+  require the page, the WASM kernel and a `workbench.json` stamp whose
+  protocol matches `core-manifest.json`. The unpacked-bundle smoke starts the
+  default workbench with no `--web-dir` and checks the page, the WASM kernel
+  and `/v1/local/data/status`.
 - The standalone Core can install, verify and select static Web workbench
   builds from the repository's `web-v*` release line. `wuwaterm-core web
   update` is the entry point for the first update from the built-in build:
-  it downloads, verifies and selects the newest compatible release under the
-  user's data directory beside `core-data`. `wuwaterm-core web check` only
-  reports the candidate, `web status` lists the built-in, selected and
-  installed builds, `web select <version>` switches to an installed one and
-  `web restore` returns to the built-in build. A start stays offline,
-  validates the selected build's protocol and files, falls back to the
-  built-in build, and prints which version and source it serves. Old
-  versions are kept, and a running workbench is never changed in place.
+  when a newer compatible release exists, it downloads, verifies and selects
+  it under the user's data directory beside `core-data`. `wuwaterm-core web
+  check` only reports the candidate, `web status` lists the built-in,
+  selected and installed builds, `web select <version>` switches to an
+  installed one and `web restore` returns to the built-in build. A start
+  stays offline, validates the selected build's protocol and files, falls
+  back to the built-in build, and prints which version and source it serves.
+  Old versions are kept, and a running workbench is never changed in place.
 - Managed data updates report a locatable download failure instead of only
   `DataSourceError: local data operation failed`: the local control surface
   renders a fixed reason (timeout, connection failure, interrupted transfer,
@@ -87,8 +87,9 @@ does not distribute generated game data or generated SQLite databases.
   (`deploy/vps-update.sh --runtime-only`, with or without
   `--prebuilt-image`): `terms.db` stays at schema 3, the knowledge builder
   stays at version 2, the pinned game data is unchanged and both databases
-  carry over. The API stays `v1`, the local control protocol stays
-  `local-v1`, and no `/v1` contract changes.
+  carry over. The public `/v1` API contract is unchanged. The local control
+  protocol remains `local-v1` with the additional status fields described
+  above.
 - The Core bundles and the selfhost package carry no terms database, TextMap
   files or game data; `wuwaterm-core build-db` builds one, and a Python
   source build needs `wuwaterm[build]` for `pypinyin`.
