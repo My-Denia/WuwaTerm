@@ -286,12 +286,13 @@ def test_mixed_single_char_locking_realigns_remaining_scoped_skill_coordinates(t
                        "变奏技能", "Intro Skill"),
         ),
     )
-    source = "心很重要。\n\n心加入队伍，切换角色触发变奏入场。舞曲的变奏。"
-    locked = _lock_paragraphs(translator, source)
+    source = "心很重要。\r\n\r\n心加入队伍，切换角色触发" + " " * 20 + "变奏入场。舞曲的变奏。"
+    locked = translator._lock_terms_with_references(source, to_chinese=False)
     assert [(zh, en) for _, zh, en in locked.locks] == [("心", "Hsin")]
     assert [ref.source for ref in locked.references] == ["变奏"]
     skill_ref = locked.references[0]
     occ = skill_ref.occurrences[0]
+    assert occ.start == source.index("变奏")
     assert occ.model_start is not None and occ.model_end is not None
     assert locked.locked_text[occ.model_start : occ.model_end] == "变奏"
     prompt = _prompt(locked)

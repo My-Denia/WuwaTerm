@@ -734,7 +734,7 @@ def test_invalid_coordinates_give_no_evidence():
 
 def test_protected_model_coordinates_survive_segments_and_selective_locks():
     protected = ProtectedText(
-        visible_segments=("欢迎椿，", "红椿蕊和椿姐", "，今汐。"),
+        visible_segments=("㈱  欢迎椿，", "红椿蕊和椿姐", "，今汐。"),
         structures=(ProtectedStructure("<b>"), ProtectedStructure("</b>")),
     )
     for to_chinese in (False, True):
@@ -751,6 +751,12 @@ def test_protected_model_coordinates_survive_segments_and_selective_locks():
             )
         for mention in prepared.ambiguous:
             assert mention.evaluation.resonator_cooccurrence
+            visible = "".join(protected.visible_segments)
+            assert any(
+                visible[start:end] == "今汐"
+                for hit in mention.evaluation.hits
+                for start, end in hit.supports
+            )
 
 
 def test_plain_model_coordinates_follow_earlier_placeholders():
