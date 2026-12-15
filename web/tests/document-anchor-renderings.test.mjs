@@ -332,6 +332,25 @@ test('extractDocumentAnchorBase keeps punctuation shells out of the topic and st
   assert.equal(topicOf(['# 鸣潮攻略\n\n正文。', '下一段。'], 1), '鸣潮攻略');
   assert.equal(topicOf(['鸣潮攻略\n\n正文。', '下一段。'], 1), '鸣潮攻略');
   assert.equal(topicOf(['# ...\n# 鸣潮攻略\n\n正文。', '下一段。'], 1), '鸣潮攻略');
+
+  // Angle brackets around script text are a title's punctuation, not a
+  // tag: <鸣潮攻略> is the topic itself and the next heading stays a
+  // section, while a real tag or comment heading is still skipped.
+  assert.equal(topicOf(['# <鸣潮攻略>\n\n正文。', '下一段。'], 1), '<鸣潮攻略>');
+  assert.equal(topicOf(['# <鸣潮攻略>\n# 第二章\n\n正文。', '下一段。'], 1), '<鸣潮攻略>');
+  assert.equal(topicOf(['# <p>\n# 鸣潮攻略\n\n正文。', '下一段。'], 1), '鸣潮攻略');
+  assert.equal(topicOf(['# <!-- note -->\n# 鸣潮攻略\n\n正文。', '下一段。'], 1), '鸣潮攻略');
+  assert.equal(topicOf(['# <div>鸣潮攻略</div>\n\n正文。', '下一段。'], 1), '<div>鸣潮攻略</div>');
+
+  // A lone CR and U+2028 are line boundaries here too (Core splitlines):
+  // the narrative head is rejected on its own line, never glued to the
+  // dialogue after it, and headings after them are still found.
+  assert.equal(topicOf(['……\r前情提要。', '「你终于来了。」她轻声说。', '他点了点头。'], 2), '');
+  assert.equal(topicOf(['……\u2028前情提要。', '「你终于来了。」她轻声说。', '他点了点头。'], 2), '');
+  assert.equal(extractDocumentAnchorBase(['铺垫\r## 第二章\n\n正文。', '下一段。'], 1)?.sectionHeading, '第二章');
+  const tracker = new SectionPathTracker();
+  tracker.feed('铺垫\u2028## 第二章');
+  assert.deepEqual(tracker.path, ['第二章']);
 });
 
 test('WorkbenchController incrementally propagates document_anchor.established_renderings across blank, partial_tail, and untranslated_pairs flows without altering TM skip or empty-rendering payload shapes', async () => {

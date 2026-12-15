@@ -280,6 +280,25 @@ def test_document_anchor_topic_is_a_title_not_the_first_shell():
     assert extract_document_anchor(["鸣潮攻略\n\n正文。", "下一段。"], 1).topic == "鸣潮攻略"
     assert extract_document_anchor(["# ...\n# 鸣潮攻略\n\n正文。", "下一段。"], 1).topic == "鸣潮攻略"
 
+    # Angle brackets around script text are a title's punctuation, not a
+    # tag: <鸣潮攻略> is the topic itself and the next heading stays a
+    # section, while a real tag or comment heading is still skipped.
+    assert extract_document_anchor(["# <鸣潮攻略>\n\n正文。", "下一段。"], 1).topic == "<鸣潮攻略>"
+    assert extract_document_anchor(["# <鸣潮攻略>\n# 第二章\n\n正文。", "下一段。"], 1).topic == "<鸣潮攻略>"
+    assert extract_document_anchor(["# <p>\n# 鸣潮攻略\n\n正文。", "下一段。"], 1).topic == "鸣潮攻略"
+    assert extract_document_anchor(["# <!-- note -->\n# 鸣潮攻略\n\n正文。", "下一段。"], 1).topic == "鸣潮攻略"
+    assert extract_document_anchor(["# <div>鸣潮攻略</div>\n\n正文。", "下一段。"], 1).topic == "<div>鸣潮攻略</div>"
+
+    # A lone CR and U+2028 are line boundaries here too (splitlines): the
+    # narrative head is rejected on its own line, never glued to the
+    # dialogue after it, and headings after them are still found.
+    assert extract_document_anchor(["……\r前情提要。", "「你终于来了。」她轻声说。", "他点了点头。"], 2).topic == ""
+    assert extract_document_anchor(["……\u2028前情提要。", "「你终于来了。」她轻声说。", "他点了点头。"], 2).topic == ""
+    assert extract_document_anchor(["铺垫\r## 第二章\n\n正文。", "下一段。"], 1).section_heading == "第二章"
+    tracker = SectionPathTracker()
+    tracker.feed("铺垫\u2028## 第二章")
+    assert tracker.path == ("第二章",)
+
 
 def test_established_renderings_official_first_and_never_cross_line():
     # Official pair verified on both sides; first rendering per source wins.

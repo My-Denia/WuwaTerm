@@ -147,6 +147,18 @@ export type EstablishedRenderingAccumulator = {
 };
 
 const ANCHOR_SEGMENT_WINDOW = 8;
+// The Python `str.splitlines()` boundary set, so every anchor scan here
+// reads the same lines Core reads. `/\r?\n/` alone misses a lone `\r`,
+// U+2028/U+2029 and the other separators Core splits on, which glued a
+// narrative head and the line after it into one candidate. The shared
+// `splitNonEmptyLines` span helper splits only on `/\r?\n/`, so the anchor
+// scans split locally.
+const ANCHOR_LINE_RE = /\r\n|[\n\r\v\f\u001c-\u001e\u0085\u2028\u2029]/u;
+
+function splitAnchorLines(segment: string): string[] {
+  return segment.split(ANCHOR_LINE_RE);
+}
+
 const QUOTED_SPAN_RE = /[《「『“]([^《》「」『』“”\n]{1,40})[》」』”]/gu;
 const LATIN_NAME_RE = /[A-Z][A-Za-z0-9'’-]{1,}/gu;
 
@@ -215,7 +227,7 @@ export class SectionPathTracker {
 
   feed(segment: string): string[] {
     if (typeof segment !== 'string' || !segment) return this.path;
-    for (const line of segment.split(/\r?\n/u)) {
+    for (const line of splitAnchorLines(segment)) {
       const match = HEADING_RE.exec(line);
       if (!match) continue;
       const title = trimUnicode(cleanControlText(match[2]!));
@@ -427,16 +439,21 @@ function headingOf(line: string): string | null {
 // before the word test because a template token or tag is format, not text;
 // this is structural, never a word list. Mirrors Core
 // `document_anchor._TOPIC_PLACEHOLDER_RE` / `_has_title_word`.
-const TOPIC_PLACEHOLDER_RE = /\{\{?[^{}\n]{0,64}\}?\}|<[^<>\n]{0,96}>|%(?:\d+\$)?[-+#0-9.]*[diouxXeEfFgGcrs]/gu;
+// Angle brackets are markup only in a tag's own shapes: a comment, a
+// declaration or processing instruction, or a tag whose name opens with an
+// ASCII letter (`<p>`, `<div class="x">`, `</div>`). Brackets around script
+// text that cannot open a tag -- `<鸣潮攻略>` -- are a title's punctuation,
+// so the words inside them still count as the title's words.
+const TOPIC_PLACEHOLDER_RE = /\{\{?[^{}\n]{0,64}\}?\}|<!--.{0,96}?-->|<![^>\n]{0,96}>|<\?[^>\n]{0,96}?\?>|<\/[A-Za-z][A-Za-z0-9-]*(?::[A-Za-z][A-Za-z0-9-]*)?[ \t]*>|<[A-Za-z][A-Za-z0-9-]*(?::[A-Za-z][A-Za-z0-9-]*)?(?:[ \t]+[^<>\n]{0,96})?\/?>|%(?:\d+\$)?[-+#0-9.]*[diouxXeEfFgGcrs]/gu;
 
 function hasTitleWord(text: string): boolean {
   return /[\p{L}\p{N}]/u.test(text.replace(TOPIC_PLACEHOLDER_RE, ''));
 }
 
 function firstLineTitle(segment: string): string | null {
-  for (const line of segment.split(/\r?\n/u)) {
-    if (!line.trim()) continue;
-    let candidate = line.trim().replace(LIST_MARKER_RE, '');
+  for (const line of splitAnchorLines(segment)) {
+    if (!trimUnicode(line)) continue;
+    let candidate = trimUnicode(line).replace(LIST_MARKER_RE, '');
     const heading = headingOf(candidate);
     if (heading !== null) candidate = heading;
     candidate = candidate.trim();
@@ -507,7 +524,7 @@ export function extractDocumentAnchorBase(
 
   let rawTopic = '';
   for (const segment of topicScan) {
-    for (const line of segment.split(/\r?\n/u)) {
+    for (const line of splitAnchorLines(segment)) {
       const match = HEADING_RE.exec(line);
       if (match && match[1] === '#') {
         const candidate = match[2]!.trim();
@@ -522,7 +539,7 @@ export function extractDocumentAnchorBase(
     // The head's first real line decides. When it is not a title there is
     // none: a later line of a narrative is dialogue, not a document name.
     for (const segment of topicScan) {
-      if (!segment.trim()) continue;
+      if (!trimUnicode(segment)) continue;
       rawTopic = firstLineTitle(segment) ?? '';
       break;
     }
@@ -536,7 +553,7 @@ export function extractDocumentAnchorBase(
     }
   } else {
     for (let i = preceding.length - 1; i >= 0; i -= 1) {
-      const lines = preceding[i]!.split(/\r?\n/u);
+      const lines = splitAnchorLines(preceding[i]!);
       for (let j = lines.length - 1; j >= 0; j -= 1) {
         const candidate = headingOf(lines[j]!);
         if (candidate !== null) {
