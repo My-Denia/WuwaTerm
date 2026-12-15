@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -133,14 +135,70 @@ def test_package_callers_feed_their_real_consumers(tmp_path, caller_name, candid
         "wuwaterm_text_kernel-0.1.0-cp311-abi3-manylinux_2_36_x86_64.whl",
         "wuwaterm_text_kernel-0.1.0-cp311-abi3-win_amd64.whl",
         f"wuwaterm-text-kernel-wasm-{version}.tar.gz",
+        f"wuwaterm-core-{version}-windows-x64.zip",
+        f"wuwaterm-core-{version}-linux-x64.tar.gz",
     }
     for extra in extra_payloads:
         (staging / extra).write_bytes(b"synthetic " + extra.encode())
     names |= extra_payloads
+    # The selfhost package is a real archive: the manifest step reads its own
+    # manifest for the version and the host commands it needs.
+    selfhost = staging / f"wuwaterm-selfhost-{version}.tar.gz"
+    selfhost_manifest = json.dumps(
+        {
+            "format": 1,
+            "product": "wuwaterm-selfhost",
+            "version": version,
+            "requires": {
+                "commands": ["curl", "docker", "docker compose", "python3"],
+                "python": ">=3.11",
+            },
+        }
+    ).encode()
+    with tarfile.open(selfhost, "w:gz") as archive:
+        info = tarfile.TarInfo(
+            f"wuwaterm-selfhost-{version}/selfhost-manifest.json"
+        )
+        info.size = len(selfhost_manifest)
+        archive.addfile(info, io.BytesIO(selfhost_manifest))
+    names.add(selfhost.name)
+    api_protocol = {
+        "version": "v1",
+        "min_client_protocol": "v1",
+        "max_client_protocol": "v1",
+        "local_control_version": "local-v1",
+    }
+    data_contract = {
+        "terms_schema_version": 3,
+        "min_readable_terms_schema": 2,
+        "kb_builder_version": "2",
+        "data_profile": "fixture",
+        "game_version": "fixture",
+        "data_commit": "fixture",
+    }
+    for platform, entrypoint in (
+        ("windows-x64", "wuwaterm-core.exe"),
+        ("linux-x64", "wuwaterm-core"),
+    ):
+        bundle = tmp_path / "native" / "core" / platform
+        bundle.mkdir(parents=True)
+        (bundle / "core-manifest.json").write_text(
+            json.dumps(
+                {
+                    "format": "wuwaterm-core-bundle-v1",
+                    "version": version,
+                    "source_commit": source_sha,
+                    "platform": platform,
+                    "entrypoint": entrypoint,
+                    "api_protocol": api_protocol,
+                    "data_contract": data_contract,
+                }
+            )
+        )
     assemble = _workflow("release.yml")["jobs"]["assemble"]["steps"]
-    checksum = _step(assemble, "Checksums over the five downloadable build outputs")
+    checksum = _step(assemble, "Checksums over the eight downloadable build outputs")
     manifest_step = _step(assemble, "Write release-manifest.json")
-    guard = _step(assemble, "The staged set is exactly the seven release assets and verifies")
+    guard = _step(assemble, "The staged set is exactly the ten release assets and verifies")
     assert _run(checksum["run"], staging).returncode == 0
     release_env = {key: "fixture" for key in manifest_step["env"]}
     release_env.update(TAG="v0.7.0", VERSION=version, SOURCE_COMMIT=source_sha, DRY_RUN="true")

@@ -558,6 +558,361 @@ jobs:
             dist-wasm/*.sha256
           if-no-files-found: error
 
+  # A standalone Core is a program, not a dictionary: these jobs freeze the CLI
+  # plus the HTTP service around the wheels built above (Rust is never rebuilt
+  # here) and prove the frozen result in an environment without the source
+  # tree. They carry no dry-run gate, so a dry run exercises the packaging
+  # path before a real release.
+  core-bundle-windows-x64:
+    name: Core bundle (windows-x64)
+    if: github.event_name != 'release'
+    needs: [preflight, python-package, native-wheels]
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      # As in native-wheels: setup installs before the candidate checkout, no
+      # shared cache is enabled, and the release source is reached only through
+      # the shell step that verifies the ancestor relation and detaches to it.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+      - name: Checkout verified release source
+        shell: bash
+        env:
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+          CONTROL_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$CONTROL_REF" = refs/heads/main ]; then
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            git merge-base --is-ancestor "$SOURCE_COMMIT" origin/main
+          fi
+          if ! git cat-file -e "$SOURCE_COMMIT^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$SOURCE_COMMIT"
+          fi
+          git checkout --detach "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+      - uses: actions/download-artifact@v8
+        with:
+          name: python-package
+          path: staging-python
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-wheel-windows-abi3
+          path: staging-native
+      - name: Verify the native wheel and install the freeze environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd staging-native && sha256sum -c *.sha256)
+          python -m venv .core-build
+          .core-build/Scripts/python.exe -m pip install --upgrade pip
+          # The [api] extra is what the spec freezes: the HTTP service, its
+          # uvicorn implementations and the managed runtime. The kernel wheel
+          # is the release's own abi3 build, never rebuilt here.
+          wheel=(staging-python/*.whl)
+          kernel=(staging-native/*.whl)
+          test "${#wheel[@]}" -eq 1
+          test "${#kernel[@]}" -eq 1
+          .core-build/Scripts/python.exe -m pip install --no-cache-dir \
+            "${wheel[0]}[api]" "${kernel[0]}" "pyinstaller>=6.10,<7"
+      - name: Freeze the standalone Core with PyInstaller
+        shell: bash
+        run: |
+          set -euo pipefail
+          .core-build/Scripts/python.exe -m PyInstaller --noconfirm --clean packaging/wuwaterm-core.spec
+      - name: Record the manifest and pack the windows-x64 archive
+        shell: bash
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          .core-build/Scripts/python.exe scripts/build_core_bundle.py \
+            --bundle-dir dist/wuwaterm-core \
+            --output-dir dist-core \
+            --platform windows-x64 \
+            --version "$VERSION" \
+            --source-commit "$SOURCE_COMMIT"
+      - name: Smoke the packed windows-x64 archive with no source tree on the path
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The real release ZIP is unpacked into a clean directory first: the
+          # smoke must exercise the bytes a user downloads, not the directory
+          # PyInstaller left behind, and it must run with no src/ and no
+          # installed wheel beside it.
+          .core-build/Scripts/python.exe - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          import tempfile
+          import zipfile
+          from pathlib import Path
+
+          archives = sorted(Path("dist-core").glob("wuwaterm-core-*-windows-x64.zip"))
+          assert len(archives) == 1, archives
+          with tempfile.TemporaryDirectory(prefix="wuwaterm-core-smoke-") as tmp:
+              with zipfile.ZipFile(archives[0]) as archive:
+                  archive.extractall(tmp)
+              bundle = Path(tmp) / "wuwaterm-core"
+              manifest = json.loads(
+                  (bundle / "core-manifest.json").read_text(encoding="utf-8")
+              )
+              env = {
+                  key: value
+                  for key, value in os.environ.items()
+                  if not key.startswith("PYTHON")
+              }
+              # core_cli reads the commit from the environment; the bundle
+              # manifest is where this release records it.
+              env["WUWATERM_SOURCE_COMMIT"] = manifest["source_commit"]
+              exe = str(bundle / manifest["entrypoint"])
+              checked = subprocess.run(
+                  [exe, "self-check"], cwd=tmp, env=env, capture_output=True, text=True
+              )
+              print(checked.stdout, end="")
+              if checked.returncode != 0:
+                  print(checked.stderr, file=sys.stderr)
+                  raise SystemExit(f"self-check exited {checked.returncode}")
+              reported = subprocess.run(
+                  [exe, "version", "--json"], cwd=tmp, env=env, capture_output=True, text=True
+              )
+              if reported.returncode != 0:
+                  print(reported.stderr, file=sys.stderr)
+                  raise SystemExit(f"version exited {reported.returncode}")
+              document = json.loads(reported.stdout)
+              assert document["version"] == manifest["version"], document
+              assert document["source_commit"] == manifest["source_commit"], document
+              assert document["api_version"] == manifest["api_protocol"]["version"], document
+              assert document["terms_schema_version"] == str(
+                  manifest["data_contract"]["terms_schema_version"]
+              ), document
+              print("frozen Core smoke ok:", document["version"], document["api_version"])
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: core-bundle-windows-x64
+          path: |
+            dist-core/*.zip
+            dist-core/*.sha256
+            dist-core/core-manifest.json
+          if-no-files-found: error
+
+  core-bundle-linux-x64:
+    name: Core bundle (linux-x64)
+    if: github.event_name != 'release'
+    needs: [preflight, python-package, native-wheels]
+    # The native wheel is tagged manylinux_2_34 and the bundle has to run on
+    # glibc 2.35, so the build host is the oldest runner GitHub still offers:
+    # Ubuntu 22.04, whose setup-python CPython is a shared libpython3.12.so
+    # beside the runner's binutils. The smoke below then runs the packed
+    # archive in ubuntu:22.04 and debian:12-slim to measure that floor.
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      # Same shape as native-wheels: installs first, trusted control checkout,
+      # then the verified detach to the release source.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+      - name: Checkout verified release source
+        env:
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+          CONTROL_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$CONTROL_REF" = refs/heads/main ]; then
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            git merge-base --is-ancestor "$SOURCE_COMMIT" origin/main
+          fi
+          if ! git cat-file -e "$SOURCE_COMMIT^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$SOURCE_COMMIT"
+          fi
+          git checkout --detach "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+      - uses: actions/download-artifact@v8
+        with:
+          name: python-package
+          path: staging-python
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-wheel-linux-abi3
+          path: staging-native
+      - name: Verify the native wheel
+        run: |
+          set -euo pipefail
+          (cd staging-native && sha256sum -c *.sha256)
+      - name: Confirm a shared libpython and the ELF tools
+        run: |
+          set -euo pipefail
+          # PyInstaller needs a shared library to embed, and objdump/ldd to
+          # analyse what it collects. Failing here names the real cause.
+          python - <<'PY'
+          import shutil
+          import sysconfig
+          from pathlib import Path
+
+          if not sysconfig.get_config_var("Py_ENABLE_SHARED"):
+              raise SystemExit("this Python has no shared libpython")
+          library = Path(sysconfig.get_config_var("LIBDIR")) / sysconfig.get_config_var(
+              "LDLIBRARY"
+          )
+          if not library.is_file():
+              raise SystemExit(f"no shared Python library at {library}")
+          for tool in ("objdump", "ldd"):
+              if shutil.which(tool) is None:
+                  raise SystemExit(f"missing {tool}")
+          print("shared", library)
+          PY
+      - name: Freeze the standalone Core with PyInstaller
+        run: |
+          set -euo pipefail
+          python -m venv .core-build
+          .core-build/bin/python -m pip install --upgrade pip
+          wheel=(staging-python/*.whl)
+          kernel=(staging-native/*.whl)
+          test "${#wheel[@]}" -eq 1
+          test "${#kernel[@]}" -eq 1
+          .core-build/bin/python -m pip install --no-cache-dir \
+            "${wheel[0]}[api]" "${kernel[0]}" "pyinstaller>=6.10,<7"
+          .core-build/bin/python -m PyInstaller --noconfirm --clean packaging/wuwaterm-core.spec
+      - name: Record the manifest and pack the linux-x64 archive
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          .core-build/bin/python scripts/build_core_bundle.py \
+            --bundle-dir dist/wuwaterm-core \
+            --output-dir dist-core \
+            --platform linux-x64 \
+            --version "$VERSION" \
+            --source-commit "$SOURCE_COMMIT"
+      - name: Smoke the packed linux-x64 archive with no source tree
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          archive="dist-core/wuwaterm-core-$VERSION-linux-x64.tar.gz"
+          rm -rf "$RUNNER_TEMP/core-smoke"
+          mkdir -p "$RUNNER_TEMP/core-smoke"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/core-smoke"
+          test -x "$RUNNER_TEMP/core-smoke/wuwaterm-core/wuwaterm-core"
+          mkdir -p smoke-out
+          # The glibc floor is measured, not assumed: Ubuntu 22.04 is glibc
+          # 2.35 and Debian 12 is 2.36, the two oldest consumers this package
+          # claims. Only the extracted archive is mounted; no checkout and no
+          # system Python participate in the run.
+          for image in ubuntu:22.04 debian:12-slim; do
+            echo "== $image"
+            out="smoke-out/${image//[:.]/-}"
+            mkdir -p "$out"
+            docker run --rm \
+              --user "$(id -u):$(id -g)" \
+              -e HOME=/tmp \
+              -e "WUWATERM_SOURCE_COMMIT=$SOURCE_COMMIT" \
+              -v "$RUNNER_TEMP/core-smoke/wuwaterm-core:/bundle:ro" \
+              -v "$PWD/$out:/out" \
+              -w /tmp \
+              "$image" bash -c '
+                set -euo pipefail
+                /bundle/wuwaterm-core self-check > /out/self-check.json
+                /bundle/wuwaterm-core version --json > /out/version.json
+              '
+          done
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          manifest = json.loads(
+              Path("dist-core/core-manifest.json").read_text(encoding="utf-8")
+          )
+          paths = sorted(Path("smoke-out").glob("*/version.json"))
+          assert len(paths) == 2, paths
+          for path in paths:
+              document = json.loads(path.read_text(encoding="utf-8"))
+              assert document["version"] == manifest["version"], document
+              assert document["source_commit"] == manifest["source_commit"], document
+              assert document["api_version"] == manifest["api_protocol"]["version"], document
+              assert document["terms_schema_version"] == str(
+                  manifest["data_contract"]["terms_schema_version"]
+              ), document
+          print("frozen Core smoke ok:", manifest["version"], manifest["api_protocol"]["version"])
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: core-bundle-linux-x64
+          path: |
+            dist-core/*.tar.gz
+            dist-core/*.sha256
+            dist-core/core-manifest.json
+          if-no-files-found: error
+
+  selfhost-bundle:
+    name: selfhost installer package
+    if: github.event_name != 'release'
+    needs: preflight
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # Same shape as native-wheels: the install runs before the candidate
+      # checkout, and the release source is reached only by the verified detach.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+      - name: Checkout verified release source
+        env:
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+          CONTROL_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$CONTROL_REF" = refs/heads/main ]; then
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            git merge-base --is-ancestor "$SOURCE_COMMIT" origin/main
+          fi
+          if ! git cat-file -e "$SOURCE_COMMIT^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$SOURCE_COMMIT"
+          fi
+          git checkout --detach "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+      - name: Build, verify and checksum the selfhost package
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          python scripts/package_selfhost.py --output-dir dist-selfhost --version "$VERSION"
+          archive="dist-selfhost/wuwaterm-selfhost-$VERSION.tar.gz"
+          python scripts/package_selfhost.py --verify "$archive"
+          (cd dist-selfhost && sha256sum "$(basename "$archive")" > "$(basename "$archive").sha256")
+      - uses: actions/upload-artifact@v7
+        with:
+          name: selfhost-bundle
+          path: |
+            dist-selfhost/*.tar.gz
+            dist-selfhost/*.sha256
+          if-no-files-found: error
+
   # Build locally first; write permission belongs only to push-images.
   images:
     name: container images (runtime + builder)
@@ -780,7 +1135,7 @@ jobs:
 
   assemble:
     name: checksums and release manifest
-    needs: [preflight, python-package, native-wheels, wasm-bundle, images, push-images]
+    needs: [preflight, python-package, native-wheels, wasm-bundle, images, push-images, core-bundle-windows-x64, core-bundle-linux-x64, selfhost-bundle]
     # push-images is SKIPPED in every dry run, and a skipped need would
     # otherwise skip this job too. Success of everything that did run is still
     # required: failure() covers any failed ancestor.
@@ -789,9 +1144,31 @@ jobs:
     permissions:
       contents: read
     steps:
+      # Same shape as native-wheels: installs first, trusted control checkout,
+      # then the verified detach to the release source.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.preflight.outputs.source_commit }}
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+      - name: Checkout verified release source
+        env:
+          SOURCE_COMMIT: ${{ needs.preflight.outputs.source_commit }}
+          CONTROL_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$CONTROL_REF" = refs/heads/main ]; then
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            git merge-base --is-ancestor "$SOURCE_COMMIT" origin/main
+          fi
+          if ! git cat-file -e "$SOURCE_COMMIT^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$SOURCE_COMMIT"
+          fi
+          git checkout --detach "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
       - uses: actions/download-artifact@v8
         with:
           name: python-package
@@ -808,26 +1185,43 @@ jobs:
         with:
           name: wasm-bundle
           path: native/wasm
-      - name: Verify native wheels and wasm bundle, stage release assets
+      - uses: actions/download-artifact@v8
+        with:
+          name: core-bundle-windows-x64
+          path: native/core/windows-x64
+      - uses: actions/download-artifact@v8
+        with:
+          name: core-bundle-linux-x64
+          path: native/core/linux-x64
+      - uses: actions/download-artifact@v8
+        with:
+          name: selfhost-bundle
+          path: native/selfhost
+      - name: Verify every downloaded artifact and stage release assets
         run: |
           set -euo pipefail
-          for d in native/linux-abi3 native/windows-abi3 native/wasm; do
+          for d in native/linux-abi3 native/windows-abi3 native/wasm \
+                   native/core/windows-x64 native/core/linux-x64 native/selfhost; do
             echo "== $d"
             ls -l "$d"
             (cd "$d" && sha256sum -c *.sha256)
           done
           cp native/linux-abi3/*.whl native/windows-abi3/*.whl staging/
           cp native/wasm/*.tar.gz staging/
+          cp native/core/windows-x64/*.zip staging/
+          cp native/core/linux-x64/*.tar.gz staging/
+          cp native/selfhost/*.tar.gz staging/
           ls -l staging
-      - name: Checksums over the five downloadable build outputs
+      - name: Checksums over the eight downloadable build outputs
         working-directory: staging
         run: |
           set -euo pipefail
           ls -l
           # Bare filenames only, so `sha256sum -c SHA256SUMS` works from the
           # directory the assets are downloaded into. The globs cover the
-          # python package, the two native wheels and the wasm bundle.
-          sha256sum *.whl *.tar.gz > SHA256SUMS
+          # python package, the two native wheels, the wasm bundle, the two
+          # Core bundles and the selfhost package.
+          sha256sum *.whl *.tar.gz *.zip > SHA256SUMS
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
       - name: Write release-manifest.json
@@ -855,6 +1249,7 @@ jobs:
           python3 - <<'PY'
           import json
           import os
+          import tarfile
           from pathlib import Path
 
 
@@ -880,7 +1275,112 @@ jobs:
               for name in payload
               if name.startswith("wuwaterm-text-kernel-wasm-") and name.endswith(".tar.gz")
           )
+
+
+          def one(prefix, suffix):
+              found = sorted(
+                  name
+                  for name in payload
+                  if name.startswith(prefix) and name.endswith(suffix)
+              )
+              if len(found) != 1:
+                  raise SystemExit(f"expected one {prefix}*{suffix} asset, found {found}")
+              return found[0]
+
+
+          def record(name):
+              return {
+                  "filename": name,
+                  "sha256": payload[name],
+                  "size": (Path("staging") / name).stat().st_size,
+              }
+
+
+          # The two Core bundles carry the contracts the release states, read
+          # from the manifest written beside each frozen binary. Both platforms
+          # must agree, and the data pin must be the one preflight resolved.
+          core_bundles = {}
+          protocols = {}
+          contracts = {}
+          for platform, suffix in (
+              ("windows-x64", "-windows-x64.zip"),
+              ("linux-x64", "-linux-x64.tar.gz"),
+          ):
+              name = one("wuwaterm-core-", suffix)
+              document = json.loads(
+                  (Path("native/core") / platform / "core-manifest.json").read_text(
+                      encoding="utf-8"
+                  )
+              )
+              if document.get("platform") != platform:
+                  raise SystemExit(
+                      f"{platform}: core manifest platform {document.get('platform')!r}"
+                  )
+              if document.get("version") != os.environ["VERSION"]:
+                  raise SystemExit(
+                      f"{platform}: core manifest version {document.get('version')!r} "
+                      f"is not the release version {os.environ['VERSION']!r}"
+                  )
+              if document.get("source_commit") != os.environ["SOURCE_COMMIT"]:
+                  raise SystemExit(
+                      f"{platform}: core manifest source {document.get('source_commit')!r} "
+                      f"is not the release source {os.environ['SOURCE_COMMIT']!r}"
+                  )
+              protocols[platform] = document["api_protocol"]
+              contracts[platform] = document["data_contract"]
+              core_bundles[platform] = {
+                  **record(name),
+                  "entrypoint": document["entrypoint"],
+              }
+          for values, label in ((protocols, "api_protocol"), (contracts, "data_contract")):
+              if len({json.dumps(item, sort_keys=True) for item in values.values()}) != 1:
+                  raise SystemExit(f"the Core bundles disagree about {label}")
+          api_protocol = protocols["windows-x64"]
+          data_contract = contracts["windows-x64"]
+          for key, variable in (
+              ("data_profile", "DATA_PROFILE"),
+              ("game_version", "GAME_VERSION"),
+              ("data_commit", "DATA_COMMIT"),
+          ):
+              if data_contract[key] != os.environ[variable]:
+                  raise SystemExit(
+                      f"data_contract.{key} {data_contract[key]!r} "
+                      f"!= preflight {os.environ[variable]!r}"
+                  )
+
+          # The selfhost package's own manifest states its version and what it
+          # needs from a host; the release summary is derived from it instead
+          # of being typed here.
+          selfhost_name = one("wuwaterm-selfhost-", ".tar.gz")
+          with tarfile.open(Path("staging") / selfhost_name, "r:gz") as archive:
+              members = [
+                  member
+                  for member in archive.getmembers()
+                  if member.name.endswith("/selfhost-manifest.json")
+              ]
+              if len(members) != 1:
+                  raise SystemExit(f"{selfhost_name}: expected one selfhost-manifest.json")
+              extracted = archive.extractfile(members[0])
+              if extracted is None:
+                  raise SystemExit(f"{selfhost_name}: unreadable selfhost-manifest.json")
+              selfhost_package = json.loads(extracted.read().decode("utf-8"))
+          if selfhost_package.get("version") != os.environ["VERSION"]:
+              raise SystemExit("the selfhost package version is not the release version")
+          commands = set(selfhost_package["requires"]["commands"])
+          selfhost = {
+              **record(selfhost_name),
+              "format": "wuwaterm-selfhost-v1",
+              "manifest": "selfhost-manifest.json",
+              "entrypoint": "deploy/setup.sh",
+              "requires": {
+                  "docker": "docker" in commands,
+                  "docker_compose_v2": "docker compose" in commands,
+                  "curl": "curl" in commands,
+                  "python3_for_web": "python3" in commands,
+              },
+          }
           manifest = {
+              "manifest_version": 2,
               "tag": os.environ["TAG"],
               "version": os.environ["VERSION"],
               "source_commit": os.environ["SOURCE_COMMIT"],
@@ -915,18 +1415,25 @@ jobs:
                   "resource_version": os.environ["RESOURCE_VERSION"],
                   "changelist": os.environ["CHANGELIST"],
               },
+              "api_protocol": api_protocol,
+              "data_contract": data_contract,
+              "core_bundles": core_bundles,
+              "selfhost": selfhost,
           }
           text = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
           Path("staging/release-manifest.json").write_text(text, encoding="utf-8")
           print(text)
           PY
-      - name: The staged set is exactly the seven release assets and verifies
+      - name: Validate the manifest document against the workflow contract
+        run: python scripts/check_release_manifest.py --manifest staging/release-manifest.json
+      - name: The staged set is exactly the ten release assets and verifies
         working-directory: staging
         run: |
           set -euo pipefail
           ls -1
           # Exactly the SHA256SUMS payloads plus SHA256SUMS and the manifest:
-          # the python package outputs, the native wheels and the wasm bundle.
+          # the python package outputs, the native wheels, the wasm bundle, the
+          # two Core bundles and the selfhost package.
           python3 - <<'PY'
           from pathlib import Path
 
@@ -940,8 +1447,8 @@ jobs:
           expected = payload | {"SHA256SUMS", "release-manifest.json"}
           if files != expected:
               raise SystemExit(f"staged set {sorted(files)} != expected {sorted(expected)}")
-          if len(payload) != 5:
-              raise SystemExit(f"expected 5 payloads in SHA256SUMS, found {len(payload)}")
+          if len(payload) != 8:
+              raise SystemExit(f"expected 8 payloads in SHA256SUMS, found {len(payload)}")
           PY
           sha256sum -c SHA256SUMS
       - name: Publish the manifest and checksums to the run summary
@@ -988,6 +1495,8 @@ jobs:
           name: release-assets
           path: staging
       - name: The manifest must describe a real publication
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           set -euo pipefail
           # Fail closed before the release exists rather than after: a manifest
@@ -998,6 +1507,11 @@ jobs:
           test "$(jq -r .images.builder.digest staging/release-manifest.json)" != "null"
           test "$(jq -r '.native_wheels | length' staging/release-manifest.json)" = "2"
           test "$(jq -r .wasm_bundle staging/release-manifest.json)" != "null"
+          test "$(jq -r .manifest_version staging/release-manifest.json)" = "2"
+          test "$(jq -r '.core_bundles | keys | join(",")' staging/release-manifest.json)" = "linux-x64,windows-x64"
+          test "$(jq -r '.core_bundles["windows-x64"].entrypoint' staging/release-manifest.json)" = "wuwaterm-core.exe"
+          test "$(jq -r '.core_bundles["linux-x64"].entrypoint' staging/release-manifest.json)" = "wuwaterm-core"
+          test "$(jq -r .selfhost.filename staging/release-manifest.json)" = "wuwaterm-selfhost-$VERSION.tar.gz"
           (cd staging && sha256sum -c SHA256SUMS)
       - name: Generate the release notes
         env:
@@ -1086,6 +1600,8 @@ jobs:
               "- clean-venv install, import and CLI smoke for both the wheel and the sdist",
               "- maturin-built abi3 native wheels for Linux and Windows (cp311-abi3, covering Python 3.11-3.14), each import-checked with its embedded SOURCE_COMMIT",
               "- wasm bundle contracts verified in Node.js (`test_contracts.mjs`)",
+              "- PyInstaller-frozen Core bundles for Windows x64 and Linux x64, each smoke-run from a copy with no source tree beside it: `self-check` and `version --json`",
+              "- selfhost installer package built by `scripts/package_selfhost.py` and re-verified from the written archive (`--verify`)",
               "- `sha256sum -c SHA256SUMS` over the downloadable build outputs",
               "",
               "### Privacy And LLM",
@@ -1108,6 +1624,17 @@ jobs:
               "text kernel for Python; the wasm bundle carries the same kernel for",
               "web consumers with its ESM wrapper and a manifest JSON.",
               "",
+              "The two `wuwaterm-core-*` bundles are the standalone Core program",
+              "(`wuwaterm-core` / `wuwaterm-core.exe`): the CLI and the HTTP service",
+              "frozen with PyInstaller, with a `core-manifest.json` recording its",
+              "version, source commit, platform, entrypoint and API/data contract.",
+              "The Windows bundle is a ZIP and the Linux one a tar.gz.",
+              "`wuwaterm-selfhost-<version>.tar.gz` is the self-contained installer",
+              "package (`deploy/setup.sh`, both Compose files, the env template, the",
+              "version file, the product pins and the license) with a",
+              "`selfhost-manifest.json` of every file's sha256, mode and required",
+              "commands.",
+              "",
               "Verify the downloads with `sha256sum -c SHA256SUMS`.",
               "`release-manifest.json` records the source commit, the server version,",
               "the data pin and the container image digests this release was built from.",
@@ -1128,7 +1655,8 @@ jobs:
               "",
               "This release distributes source code, Python package artifacts",
               "(including maturin-built native kernel wheels), the wasm text-kernel",
-              "bundle and container images. It does not distribute",
+              "bundle, the standalone Core program bundles, the selfhost installer",
+              "package and container images. It does not distribute",
               "generated SQLite databases, generated TextMap files, or Wuthering Waves",
               "game data. The MIT license covers this project's source code only, not",
               "Wuthering Waves game data or in-game terminology.",
@@ -1169,6 +1697,7 @@ jobs:
             --notes-file "$RUNNER_TEMP/RELEASE_NOTES.md" \
             staging/*.whl \
             staging/*.tar.gz \
+            staging/*.zip \
             staging/SHA256SUMS \
             staging/release-manifest.json
       - name: Read the draft back
@@ -1179,8 +1708,8 @@ jobs:
           set -euo pipefail
           count="$(gh release view "$TAG" --json assets --jq '.assets | length')"
           gh release view "$TAG" --json isDraft,tagName,targetCommitish,assets
-          if [ "$count" -ne 7 ]; then
-            echo "the draft carries $count assets, expected 7" >&2
+          if [ "$count" -ne 10 ]; then
+            echo "the draft carries $count assets, expected 10" >&2
             exit 1
           fi
           {
