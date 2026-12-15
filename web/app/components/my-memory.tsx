@@ -80,6 +80,7 @@ export type TmPersistenceAdapter = {
 };
 
 type Props = {
+  showPreview?: boolean;
   sourceText: string;
   targetText: string;
   prevSource?: string | null;
@@ -140,6 +141,7 @@ const LIST_PREVIEW_CAP = 50;
  * completely separate from official `terms.db` and browser storage.
  */
 export function MyMemory({
+  showPreview = false,
   sourceText,
   targetText,
   prevSource = null,
@@ -283,6 +285,7 @@ export function MyMemory({
 
   const storageNotReady = storageMode === 'selfhost_sqlite' && storageState !== 'ready';
   const mutationsDisabled = busy || storageNotReady;
+  const canConfirm = !mutationsDisabled && !!sourceText.trim() && !!targetText.trim() && !isTargetCursorUnaligned;
 
   function storageNotReadyMessage() {
     return storageState === 'loading' ? t.storageLoading : t.storageError;
@@ -770,11 +773,19 @@ export function MyMemory({
             {t.exportButton}
           </button>
         </div>
+        {showPreview && canConfirm && (
+          <dl className="local-memory-preview" key={segmentIndex}>
+            <dt>{m.review.sourceLabel}</dt>
+            <dd>{sourceText}</dd>
+            <dt>{m.workspace.targetLabel}</dt>
+            <dd>{targetText}</dd>
+          </dl>
+        )}
         <div className="my-terms-actions">
           <button
             type="button"
             className="secondary-button my-memory-confirm-btn"
-            disabled={mutationsDisabled || !sourceText.trim() || !targetText.trim() || isTargetCursorUnaligned}
+            disabled={!canConfirm}
             onClick={() => void confirmCurrent()}
           >
             {isMultiSegment ? t.confirmSegmentButton : t.confirmButton}
