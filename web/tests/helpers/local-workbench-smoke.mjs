@@ -75,6 +75,7 @@ try {
   await page.goto(origin + '/?q=Rover');
   const init = page.getByRole('button', { name: '初始化词库' });
   await expect(init).toBeVisible();
+  await expect(page.locator('.local-workbench-toggle')).toHaveCount(0);
   assert.ok(calls.every(path => path === '/v1/local/data/status'));
   await init.click();
   await expect(page.getByText(/将自动重试/)).toBeVisible();
@@ -116,6 +117,105 @@ try {
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(page.getByText(/回到终端/)).toBeVisible();
   await expect(source).toHaveValue('保留这份稿件');
+  assert.deepEqual(unexpected, []);
+
+  // Second phase: optional workbench metadata and allowlisted failure guidance.
+  const page2 = await browser.newPage();
+  const copied = [];
+  await page2.addInitScript(() => {
+    window.__copied = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async text => { window.__copied.push(text); },
+      },
+    });
+  });
+  let statusMode = 'connection-error';
+  await page2.route('**/*', async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname;
+    if (url.origin !== origin || request.headers().authorization) {
+      unexpected.push(path);
+      return route.abort();
+    }
+    if (path === '/' || path.startsWith('/assets/') || path.startsWith('/wasm/')) {
+      return route.fulfill({ path: 'dist-local' + (path === '/' ? '/index.html' : path) });
+    }
+    const reply = (data, status = 200) => route.fulfill({ status, json: { ...data, request_id: 'fixture' } });
+    if (path === '/v1/local/data/status') {
+      if (statusMode === 'disconnected') return reply({}, 503);
+      if (statusMode === 'expired') return reply({}, 401);
+      if (statusMode === 'override-posix') {
+        return reply({
+          generation: 1, terms_ready: false, knowledge_ready: false, updating: false, llm,
+          state: 'error', progress: null, source_game_version: null,
+          error: 'RAW_ERROR_MUST_NEVER_RENDER',
+          error_reason: 'unlisted_future_reason',
+          workbench: { version: null, source: '--web-dir', platform: 'posix' },
+        });
+      }
+      return reply({
+        generation: 0, terms_ready: false, knowledge_ready: false, updating: false, llm,
+        state: 'error', progress: null, source_game_version: null,
+        error: 'RAW_ERROR_MUST_NEVER_RENDER',
+        error_reason: 'connection',
+        workbench: { version: '0.18.1', source: 'built-in', platform: 'windows' },
+      });
+    }
+    unexpected.push(path);
+    return route.abort();
+  });
+
+  await page2.goto(origin + '/');
+  const guidance = page2.locator('.local-error-guidance');
+  await expect(guidance).toBeVisible();
+  await expect(guidance).toContainText('GitHub');
+  await expect(page2.locator('body')).not.toContainText('RAW_ERROR_MUST_NEVER_RENDER');
+
+  const toggle = page2.locator('.local-workbench-toggle');
+  await expect(toggle).toContainText('0.18.1');
+  await expect(toggle).toContainText('内置');
+  // Existing `.local-core summary` strict-mode locator still resolves uniquely.
+  await page2.locator('.local-core summary').click();
+  await page2.locator('.local-core summary').click();
+
+  await toggle.click();
+  const panel = page2.locator('#local-workbench-panel');
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText('.\\wuwaterm-core.exe web update');
+  await panel.getByRole('button', { name: '复制更新界面命令' }).click();
+  copied.push(...await page2.evaluate(() => window.__copied.splice(0)));
+  assert.deepEqual(copied, ['.\\wuwaterm-core.exe web update']);
+
+  statusMode = 'override-posix';
+  await page2.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(toggle).toContainText('--web-dir');
+  await expect(panel).toContainText('./wuwaterm-core web update');
+  await expect(panel).toContainText('去掉 --web-dir');
+  await expect(guidance).toContainText('本地磁盘空间');
+  await expect(page2.locator('body')).not.toContainText('RAW_ERROR_MUST_NEVER_RENDER');
+
+  statusMode = 'disconnected';
+  await page2.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page2.getByText(/将自动重试/)).toBeVisible();
+  await expect(panel).toBeVisible();
+  await panel.getByRole('button', { name: '复制恢复内置命令' }).click();
+  copied.push(...await page2.evaluate(() => window.__copied.splice(0)));
+  assert.deepEqual(copied, ['.\\wuwaterm-core.exe web update', './wuwaterm-core web restore']);
+
+  statusMode = 'expired';
+  await page2.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page2.getByText(/回到终端/)).toBeVisible();
+  await expect(panel).toBeVisible();
+  await panel.getByRole('button', { name: '复制检查更新命令' }).click();
+  copied.push(...await page2.evaluate(() => window.__copied.splice(0)));
+  assert.deepEqual(copied, [
+    '.\\wuwaterm-core.exe web update',
+    './wuwaterm-core web restore',
+    './wuwaterm-core web check',
+  ]);
   assert.deepEqual(unexpected, []);
 } finally {
   await browser.close();
