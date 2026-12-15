@@ -1040,7 +1040,7 @@ wuwaterm.example {
 In Caddy `header_up X-WuwaTerm-Edge "..."` replaces the incoming header too;
 do not forward the header without authentication. The workbench's own
 environment, admission limits, sessions and manuscript storage are documented
-in the [WuwaTerm-Web self-hosting guide](https://github.com/My-Denia/WuwaTerm-Web/blob/main/docs/self-hosting.md#reverse-proxy-example).
+in the [Web self-hosting guide](../web/docs/self-hosting.md#reverse-proxy-example).
 
 ## Optional: Container Images From GHCR
 

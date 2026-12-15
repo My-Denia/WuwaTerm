@@ -1,28 +1,33 @@
 # Public WuwaTerm Web
 
-The public workbench now lives in [My-Denia/WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web).
-Its browser, same-origin BFF, Node dependencies, tests and hosting build are maintained there.
+The public workbench source is in [`web/`](../web) in this repository, with Web
+CI in [`web.yml`](../.github/workflows/web.yml) and the dependency audit in
+[`web-dependency-audit.yml`](../.github/workflows/web-dependency-audit.yml).
+Its browser, same-origin BFF, Node dependencies, tests and hosting build are
+maintained here. [My-Denia/WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web)
+keeps the released history, the 0.17.0-era links and emergency releases.
 
-- [Product and operating guide](https://github.com/My-Denia/WuwaTerm-Web/blob/main/docs/sites.md)
-- [Web development and validation](https://github.com/My-Denia/WuwaTerm-Web#development-and-verification)
-- [Cross-repository contracts, deployment receipts and rollback order](https://github.com/My-Denia/WuwaTerm-Web/blob/main/docs/cross-repository-delivery.md)
-- [Original source-blob mapping](https://github.com/My-Denia/WuwaTerm-Web/blob/main/migration/source.json)
+- [Product and operating guide](../web/docs/sites.md)
+- [Web development and validation](../web/README.md#development-and-verification)
+- [Cross-repository contracts, deployment receipts and rollback order](../web/docs/cross-repository-delivery.md)
+- [Original source-blob mapping](../web/migration/source.json)
 
 The existing public beta remains at <https://wuwaterm.denia-official.chatgpt.site>.
 Repository extraction does not publish a new hosting version or change its resource binding.
 
-This backend repository retains Python core/application logic, the versioned
-HTTP API (`/v1`), dictionary builder, and VPS deployment tools. Standalone
-products live in their own repositories:
-[WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) (both self-hosted Web
-workbench and the public beta Site; the legacy in-process Python Web UI was
-retired from Core after `v0.16.0`),
-[WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) (standalone
-Telegram Bot; the legacy inline bot was retired from Core after `v0.16.0`), and
-[WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows) (desktop
-product).
+This repository retains Python core/application logic, the versioned
+HTTP API (`/v1`), dictionary builder, VPS deployment tools, and the Web
+workbench source in `web/`. Other products live in their own repositories:
+[WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) keeps the released Web
+history, 0.17.0-era links and emergency releases (the legacy in-process Python
+Web UI was retired from Core after `v0.16.0`),
+[WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) is the
+standalone Telegram Bot (the legacy inline bot was retired from Core after
+`v0.16.0`), and
+[WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows) is the desktop
+product.
 The public Web consumes the API; it does not duplicate authoritative translation logic.
-One existing Linear WuwaTerm Project coordinates linked changes across both repositories.
+One existing Linear WuwaTerm Project coordinates linked changes across the repositories.
 
 The backend contract job checks the exact Web commit in `contracts/web-ref.txt`.
 See [Contributing](../CONTRIBUTING.md#web-consumer-contract) for commands.

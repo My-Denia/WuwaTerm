@@ -31,7 +31,7 @@ assets. This import does not make its commits ancestors of this repository, so
 no local commit should claim to be those commits; the source shas above are the
 provenance.
 
-## Development and sync
+## Development
 
 Work on Web in `web/`. `My-Denia/WuwaTerm-Web` is kept for its history,
 0.17.0-era links and emergency releases, not for new development; an emergency
@@ -43,8 +43,8 @@ tree. The import record above is the provenance of the tree already here.
 
 ## Local integration deltas
 
-These files differ from the upstream tree on purpose; a sync has to re-apply
-them:
+These files differ from the imported upstream tree on purpose; an emergency
+sync from the old repository would have to re-apply them:
 
 - `web/.github/` is removed. The effective Web workflows, the composite Node
   action, the change classifier and the Playwright installer now live in the
@@ -56,8 +56,8 @@ them:
   among them: the repository's CodeQL default setup already analyzes the
   JavaScript/TypeScript, Actions, Python and Rust trees, and an advanced
   configuration cannot upload alongside it. The old repository keeps its
-  self-host release workflows until the release switch; this repository has
-  its own `web-v*` line (see [Web product releases](web-release.md)).
+  self-host release workflows for its releases and emergency path; this
+  repository has its own `web-v*` line (see [Web product releases](web-release.md)).
 - `web/scripts/package-selfhost-release.mjs` records the CI URL of
   `GITHUB_REPOSITORY` (falling back to `My-Denia/WuwaTerm-Web`), and
   `web/scripts/publish-selfhost-release.mjs` keeps only the shared candidate,

@@ -187,6 +187,7 @@ dependencies. The prefix is fixed into the
 browser bundle at build time; leave it empty for the origin root. Rebuild when
 changing it. It must be empty or a leading slash followed by one or more
 slash-separated letters, digits, underscores or hyphens, with no trailing slash.
+Run these commands in `web/`:
 
 ```sh
 npm ci --no-audit
@@ -206,9 +207,8 @@ that commit, reuses the workbench artifact, and assembles the root and prefix
 bundles into one verified candidate artifact. A later publish run promotes
 that candidate to an existing `web-v*` tag without rebuilding. The version in
 `package.json` is only prepared by a version bump; a candidate is not a Git tag
-or GitHub Release and may expire. See
-[Web product releases](../../docs/web-release.md) for the inputs, assets and
-verification.
+or GitHub Release and may expire. The Core repository's `docs/web-release.md`
+records the inputs, assets and verification.
 
 `My-Denia/WuwaTerm-Web` still hosts the installer's 0.17.0-era links and keeps
 its two-workflow emergency release process documented in that repository. This
@@ -261,8 +261,8 @@ use the `node start.mjs` command above.
 ## Docker on the API host
 
 On Linux, host networking lets Web reach a Core API already bound to loopback;
-it does not require exposing the API on all interfaces. Build from this source
-tree and select the prefix at build time:
+it does not require exposing the API on all interfaces. Run both commands from
+`web/`, which is the build context, and select the prefix at build time:
 
 ```sh
 docker build --build-arg NEXT_PUBLIC_WUWATERM_BASE_PATH=/private -t wuwaterm-web:local .
