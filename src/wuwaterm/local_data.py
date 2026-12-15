@@ -30,6 +30,7 @@ pointer is validated against the revisions directory before it is followed.
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import shutil
@@ -40,7 +41,7 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Any
+from typing import Any
 
 from .constants import get_source_profile
 from .db import LEGACY_SCHEMA_VERSIONS, SCHEMA_VERSION
@@ -103,91 +104,81 @@ def _process_lock(data_dir: Path) -> threading.Lock:
         return lock
 
 
-class _CrossProcessLock:
-    """One exclusive writer lock file inside a data directory.
+@contextlib.contextmanager
+def _file_lock(data_dir: Path):
+    """Hold the one cross-process writer lock for ``data_dir``, or raise busy.
 
     ``flock`` on POSIX and ``msvcrt.locking`` on Windows bind the lock to an
     open handle; the operating system drops it when the process exits, even
-    after a crash, so a dead writer can never wedge the directory. A second
-    writer fails with :class:`LocalDataBusyError` instead of waiting or
-    replacing the file someone else holds.
+    after a crash, so a dead writer can never wedge the directory. The lock is
+    taken on byte 0 before anything is written: a Windows byte-range lock is
+    mandatory, so a second writer that wrote first would collide with the
+    holder's lock instead of reporting busy. Only real lock contention is
+    translated to :class:`LocalDataBusyError`; a read-only or full filesystem
+    keeps its own error.
     """
-
-    def __init__(self, data_dir: Path) -> None:
-        # The lock file is reached through the directory it protects, so every
-        # spelling that resolves to that directory resolves to this file.
-        self._dir = Path(os.path.realpath(data_dir))
-        self._path = self._dir / LOCK_FILE_NAME
-        self._handle: IO[bytes] | None = None
-
-    def acquire(self, *, blocking: bool) -> None:
-        self._dir.mkdir(parents=True, exist_ok=True)
-        handle = os.fdopen(
-            os.open(self._path, os.O_RDWR | os.O_CREAT, 0o600), "r+b", buffering=0
-        )
+    directory = Path(os.path.realpath(data_dir))
+    directory.mkdir(parents=True, exist_ok=True)
+    handle = os.fdopen(
+        os.open(directory / LOCK_FILE_NAME, os.O_RDWR | os.O_CREAT, 0o600),
+        "r+b",
+        buffering=0,
+    )
+    locked = False
+    try:
+        handle.seek(0)
         try:
-            handle.seek(0, os.SEEK_END)
-            if handle.tell() == 0:
-                handle.write(b"\0")
-                handle.flush()
-            handle.seek(0)
-            self._lock(handle, blocking=blocking)
-        except BaseException:
-            handle.close()
-            raise
-        self._handle = handle
-
-    @staticmethod
-    def _lock(handle: IO[bytes], *, blocking: bool) -> None:
-        if os.name == "nt":
-            import msvcrt
-
-            # Typeshed hides msvcrt's members behind ``sys.platform ==
-            # "win32"``, so a Linux type check cannot see them; getattr keeps
-            # the Windows-only calls untyped instead of a platform-specific
-            # ignore that would be unused on the other platform.
-            lock = getattr(msvcrt, "locking")
-            mode = getattr(msvcrt, "LK_LOCK" if blocking else "LK_NBLCK")
-            try:
-                lock(handle.fileno(), mode, 1)
-            except OSError as exc:
-                raise LocalDataBusyError(
-                    "another instance is writing the local data directory"
-                ) from exc
-            return
-        import fcntl
-
-        operation = fcntl.LOCK_EX
-        if not blocking:
-            operation |= fcntl.LOCK_NB
-        try:
-            fcntl.flock(handle.fileno(), operation)
-        except OSError as exc:
-            raise LocalDataBusyError(
-                "another instance is writing the local data directory"
-            ) from exc
-
-    def release(self) -> None:
-        handle = self._handle
-        self._handle = None
-        if handle is None:
-            return
-        try:
-            handle.seek(0)
             if os.name == "nt":
                 import msvcrt
 
+                # Typeshed hides msvcrt's members behind ``sys.platform ==
+                # "win32"``, so a Linux type check cannot see them; getattr
+                # keeps the Windows-only calls untyped instead of a
+                # platform-specific ignore unused on the other platform.
                 getattr(msvcrt, "locking")(
-                    handle.fileno(), getattr(msvcrt, "LK_UNLCK"), 1
+                    handle.fileno(), getattr(msvcrt, "LK_NBLCK"), 1
                 )
             else:
                 import fcntl
 
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if not _lock_contention(exc):
+                raise
+            raise LocalDataBusyError(
+                "another instance is writing the local data directory"
+            ) from exc
+        locked = True
+        yield
+    finally:
+        try:
+            if locked:
+                handle.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+
+                    getattr(msvcrt, "locking")(
+                        handle.fileno(), getattr(msvcrt, "LK_UNLCK"), 1
+                    )
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
         except OSError:
             pass
         finally:
             handle.close()
+
+
+def _lock_contention(exc: OSError) -> bool:
+    """Whether a failed lock means another writer, not a broken filesystem."""
+    if os.name == "nt":
+        return exc.errno in (
+            errno.EACCES,
+            errno.EAGAIN,
+            errno.EDEADLK,
+        ) or getattr(exc, "winerror", None) in (32, 33)
+    return exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK)
 
 
 @dataclass(frozen=True)
@@ -243,7 +234,6 @@ class LocalDataLayout:
 
     def __init__(self, data_dir: str | Path) -> None:
         self.data_dir = Path(data_dir)
-        self._write_lock = _process_lock(self.data_dir)
 
     # -- Paths -------------------------------------------------------------
 
@@ -282,7 +272,7 @@ class LocalDataLayout:
     # -- Serializing writers ----------------------------------------------
 
     @contextlib.contextmanager
-    def write_session(self, *, blocking: bool = False):
+    def write_session(self):
         """Hold the one writer slot for this data directory.
 
         The slot is in-process and cross-process: a second thread, a second
@@ -292,22 +282,22 @@ class LocalDataLayout:
         an import copies for seconds, so the whole operation holds the slot
         from its first directory write to the cleanup after activation.
 
-        The lock file is created inside the data directory, which is why a
-        session creates that directory. The OS releases the lock on process
-        exit (including a crash); the context manager releases it on normal
-        exit and on any exception.
+        Both lock keys are resolved here, not when the layout was built: a
+        directory or a symlink may only appear afterwards, and then the
+        in-process key and the file-lock path have to agree. The lock file is
+        created inside the data directory, which is why a session creates that
+        directory. The OS releases the lock on process exit (including a
+        crash); the context manager releases it on normal exit and on any
+        exception.
         """
-        if not self._write_lock.acquire(blocking):
+        lock = _process_lock(self.data_dir)
+        if not lock.acquire(blocking=False):
             raise LocalDataBusyError("another local data write is in progress")
-        lock = _CrossProcessLock(self.data_dir)
         try:
-            lock.acquire(blocking=blocking)
-            try:
+            with _file_lock(self.data_dir):
                 yield self
-            finally:
-                lock.release()
         finally:
-            self._write_lock.release()
+            lock.release()
 
     # -- The active pointer ------------------------------------------------
 
@@ -554,14 +544,17 @@ def pinned_source_commit(profile_name: str | None = None) -> str:
 
 
 def _reusable_active_revision(
-    layout: LocalDataLayout, pinned_commit: str
+    layout: LocalDataLayout, pinned_commit: str, profile_name: str | None
 ) -> ActiveRevision | None:
     """The active revision when its dictionary can seed a rebuild.
 
     Only a dictionary built from the same pinned source and written by this
     schema is reused: the knowledge base and the terms database then come
     from one build. An older schema is rebuilt from source instead of mixing
-    an old dictionary with a new companion.
+    an old dictionary with a new companion. The pointer's ``pinned_commit``
+    is not trusted alone: the dictionary's own metadata has to name the same
+    source commit (and profile, when it records one), or the knowledge build
+    would fail on the mismatch instead of rebuilding.
     """
     active = layout.read_active()
     if active is None or not active.terms or active.pinned_commit != pinned_commit:
@@ -571,6 +564,13 @@ def _reusable_active_revision(
     except LocalDataError:
         return None
     if metadata.get("schema_version") != TERMS_SCHEMA_VERSION:
+        return None
+    if metadata.get("source_commit") != pinned_commit:
+        return None
+    if profile_name is not None and metadata.get("source_profile") not in (
+        None,
+        profile_name,
+    ):
         return None
     return active
 
@@ -615,6 +615,7 @@ def update_revision(
     cancel_event: threading.Event | None = None,
     on_progress: Callable[[str, Mapping[str, Any]], None] | None = None,
     activate: Callable[[ActiveRevision], None] | None = None,
+    force: bool = False,
 ) -> MaterializedRevision:
     """Download the pinned source, build both databases, and publish them.
 
@@ -629,6 +630,10 @@ def update_revision(
     the candidate generation and swap it once the pointer moved; when it
     raises, the old revision stays active and nothing is cleaned up. The
     caller owns cancellation and progress display.
+
+    ``force`` is the client's explicit rebuild request: a complete active
+    revision is no longer copied, while a terms-only one is still reused so
+    its missing knowledge base can be built without downloading again.
     """
     from .builder import build_database_atomic
     from .data_source import fetch_pinned_source_http, inspect_data_source
@@ -664,7 +669,16 @@ def update_revision(
         revision_dir.mkdir(parents=True, exist_ok=True)
         published = False
         try:
-            reusable = _reusable_active_revision(layout, profile.pinned_commit)
+            reusable = _reusable_active_revision(
+                layout, profile.pinned_commit, profile.name
+            )
+            # A forced rebuild of an already complete revision must not copy
+            # the old dictionary; a terms-only revision keeps the fast path
+            # because only its knowledge base is missing. The validated source
+            # tree is reused either way.
+            reuse_terms = reusable is not None and (
+                not force or not reusable.knowledge
+            )
             check_cancelled()
             # A revision from the same pinned source already holds validated
             # data: reuse its terms database and source tree, and build only
@@ -679,14 +693,15 @@ def update_revision(
                     pass
                 else:
                     source = candidate_source
-                try:
-                    shutil.copyfile(layout.terms_db_path(reusable.revision), terms_db)
-                    validate_terms_database(terms_db)
-                except (OSError, LocalDataError):
-                    with contextlib.suppress(OSError):
-                        terms_db.unlink()
-                else:
-                    reused_terms = True
+                if reuse_terms:
+                    try:
+                        shutil.copyfile(layout.terms_db_path(reusable.revision), terms_db)
+                        validate_terms_database(terms_db)
+                    except (OSError, LocalDataError):
+                        with contextlib.suppress(OSError):
+                            terms_db.unlink()
+                    else:
+                        reused_terms = True
             if source is None:
                 fetch_pinned_source_http(
                     source_dir,
@@ -787,35 +802,48 @@ def import_terms_database(
         else:
             revision = identity
         target_dir = layout.revision_dir(revision)
+        created_dir = not target_dir.exists()
         target_dir.mkdir(parents=True, exist_ok=True)
         target = layout.terms_db_path(revision)
-        if not target.is_file() or dictionary_revision(target) != identity:
-            descriptor, temporary = tempfile.mkstemp(
-                prefix=f".{TERMS_DB_NAME}.", dir=target_dir
+        published = False
+        try:
+            if not target.is_file() or dictionary_revision(target) != identity:
+                descriptor, temporary = tempfile.mkstemp(
+                    prefix=f".{TERMS_DB_NAME}.", dir=target_dir
+                )
+                os.close(descriptor)
+                try:
+                    shutil.copyfile(path, temporary)
+                    with open(temporary, "rb") as handle:
+                        os.fsync(handle.fileno())
+                    os.replace(temporary, target)
+                except BaseException:
+                    with contextlib.suppress(OSError):
+                        os.unlink(temporary)
+                    raise
+            pointer = ActiveRevision(
+                revision=revision,
+                terms=True,
+                knowledge=False,
+                source_game_version=metadata.get("source_game_version") or None,
+                pinned_commit=metadata.get("source_commit") or None,
             )
-            os.close(descriptor)
-            try:
-                shutil.copyfile(path, temporary)
-                with open(temporary, "rb") as handle:
-                    os.fsync(handle.fileno())
-                os.replace(temporary, target)
-            except BaseException:
-                with contextlib.suppress(OSError):
-                    os.unlink(temporary)
-                raise
-        pointer = ActiveRevision(
-            revision=revision,
-            terms=True,
-            knowledge=False,
-            source_game_version=metadata.get("source_game_version") or None,
-            pinned_commit=metadata.get("source_commit") or None,
-        )
-        _publish(
-            layout,
-            pointer,
-            activate=activate,
-            protected_revisions=protected_revisions,
-        )
+            _publish(
+                layout,
+                pointer,
+                activate=activate,
+                protected_revisions=protected_revisions,
+            )
+            published = True
+        finally:
+            # A failed publish removes only the directory this call created;
+            # an existing revision is history and stays. The active check is
+            # the same guard an update uses: a pointer that already names the
+            # revision must never point at a directory removed here.
+            if created_dir and not published:
+                active = layout.read_active()
+                if active is None or active.revision != revision:
+                    shutil.rmtree(target_dir, ignore_errors=True)
     return MaterializedRevision(
         revision=pointer.revision,
         terms_db=layout.terms_db_path(pointer.revision),

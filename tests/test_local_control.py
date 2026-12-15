@@ -17,12 +17,25 @@ import asyncio
 import httpx
 import pytest
 
-from tests.conftest import build_settings, get, make_terms_db, post
+from tests.conftest import (
+    build_settings,
+    get,
+    make_knowledge_db,
+    make_terms_db,
+    post,
+    provenance,
+)
+from wuwaterm.constants import get_source_profile
+from wuwaterm.db import create_database
+from wuwaterm.knowledge_builder import EntitySpec
+from wuwaterm.knowledge_db import compute_terms_db_revision
 from wuwaterm.local_data import (
     ActiveRevision,
     LocalDataBusyError,
     LocalDataLayout,
     UpdateCancelled,
+    dictionary_revision,
+    import_terms_database,
     unique_revision,
 )
 from wuwaterm.models import TermRecord
@@ -53,6 +66,16 @@ RECORDS = (
         text_key="WeaponConf_2101_WeaponName",
         zh="纹秋",
         en="Autumntrace",
+    ),
+)
+KNOWLEDGE_ENTITIES = (
+    EntitySpec(
+        entity_id="term:jinhsi",
+        entity_type="term",
+        source_file="RoleInfo.json",
+        source_id="1304",
+        zh="今汐",
+        en="Jinhsi",
     ),
 )
 
@@ -660,3 +683,184 @@ def test_activation_of_an_unloadable_candidate_keeps_the_live_library(
     assert runtime.term_service.term_count() > 0
     assert status["llm"]["configured"] is False
     assert "api_key" not in status["llm"]
+
+
+def test_llm_config_swap_publishes_one_generation_snapshot(
+    tmp_path: Path, dictionary_db: Path
+):
+    runtime, app = _managed_app(tmp_path, db_path=dictionary_db)
+    before = runtime.generation
+    assert before.number == 0
+    assert before.llm.configured is False
+
+    updated = post(
+        app,
+        "/v1/local/llm-config",
+        {
+            "base_url": "https://example.invalid/v1",
+            "model": "snapshot-model",
+            "api_key": "snapshot-key",
+            "provider_preset": "openai_reasoning",
+        },
+        token=AUTH,
+    )
+    assert updated.status_code == 200, updated.text
+
+    after = runtime.generation
+    assert after.number == before.number + 1
+    assert after.llm.config.model == "snapshot-model"
+    assert after.llm.provider_preset == "openai_reasoning"
+    # A model swap replaces the translator, never the dictionary handle.
+    assert after.term_service is before.term_service
+    # status() reads that one value: no field can come from an older swap.
+    status = runtime.status()
+    assert status["generation"] == after.number
+    assert status["llm"] == after.llm.public()
+
+
+def _publish_complete_revision(
+    layout: LocalDataLayout, name: str, dictionary_db: Path
+) -> None:
+    """Write the revision another instance would have published."""
+    layout.revision_dir(name).mkdir(parents=True)
+    terms = layout.terms_db_path(name)
+    shutil.copy2(dictionary_db, terms)
+    make_knowledge_db(
+        layout.knowledge_db_path(name),
+        terms_db_revision=compute_terms_db_revision(terms),
+        entities=KNOWLEDGE_ENTITIES,
+    )
+
+
+def test_update_adopts_a_complete_revision_another_instance_published(
+    tmp_path: Path, dictionary_db: Path, monkeypatch: pytest.MonkeyPatch
+):
+    runtime, _app = _managed_app(tmp_path, db_path=dictionary_db)
+    layout = runtime.layout
+    _publish_complete_revision(layout, "rev-two", dictionary_db)
+    layout.write_active(
+        "rev-two",
+        terms=True,
+        knowledge=True,
+        source_game_version="2.4",
+        pinned_commit="commit-v1",
+    )
+    monkeypatch.setattr(
+        "wuwaterm_api.local.pinned_source_commit", lambda: "commit-v1"
+    )
+
+    def must_not_rebuild(*args, **kwargs):
+        raise AssertionError("a complete published revision must be adopted")
+
+    monkeypatch.setattr("wuwaterm_api.local.update_revision", must_not_rebuild)
+
+    assert runtime.request_update(force=False) is True
+    assert runtime._update_thread is not None
+    runtime._update_thread.join(10.0)
+    assert not runtime.is_updating()
+    assert runtime.generation.revision == "rev-two"
+    assert runtime.generation.knowledge_ready is True
+    status = runtime.status()
+    assert status["state"] == "ready"
+    assert status["revision"] == "rev-two"
+    assert status["generation"] == 1
+
+
+def test_update_reuses_the_dictionary_when_only_knowledge_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    profile = get_source_profile()
+    data = tmp_path / "data"
+    layout = LocalDataLayout(data)
+    revision = "terms-only"
+    layout.revision_dir(revision).mkdir(parents=True)
+    terms = layout.terms_db_path(revision)
+    create_database(
+        terms,
+        records=RECORDS,
+        source_profile=profile,
+        source_provenance=provenance(commit=profile.pinned_commit),
+    )
+    layout.source_dir(revision).mkdir()
+    layout.write_active(
+        revision,
+        terms=True,
+        knowledge=False,
+        source_game_version="2.4",
+        pinned_commit=profile.pinned_commit,
+    )
+
+    runtime, _app = _managed_app(tmp_path, data_dir=data, db_path=terms)
+    assert runtime.status()["state"] == "ready_terms_only"
+
+    monkeypatch.setattr(
+        "wuwaterm.data_source.inspect_data_source", lambda *args, **kwargs: None
+    )
+
+    def must_not_download(*args, **kwargs):
+        raise AssertionError("the pinned source tree must be reused")
+
+    monkeypatch.setattr(
+        "wuwaterm.data_source.fetch_pinned_source_http", must_not_download
+    )
+
+    def must_not_rebuild_terms(*args, **kwargs):
+        raise AssertionError("the validated dictionary must be reused")
+
+    monkeypatch.setattr("wuwaterm.builder.build_database_atomic", must_not_rebuild_terms)
+    built: list[Path] = []
+
+    def fake_build_knowledge(source, knowledge_db, *, terms_db_path, profile_name):
+        built.append(Path(knowledge_db))
+        make_knowledge_db(
+            knowledge_db,
+            terms_db_revision=compute_terms_db_revision(terms_db_path),
+            entities=KNOWLEDGE_ENTITIES,
+            commit=profile.pinned_commit,
+        )
+
+    monkeypatch.setattr(
+        "wuwaterm.knowledge_builder.build_knowledge_database_atomic",
+        fake_build_knowledge,
+    )
+
+    assert runtime.request_update(force=False) is True
+    assert runtime._update_thread is not None
+    runtime._update_thread.join(20.0)
+    assert not runtime.is_updating()
+    assert built
+    status = runtime.status()
+    assert status["state"] == "ready"
+    assert status["knowledge_ready"] is True
+    assert status["revision"] != revision
+    active = layout.read_active()
+    assert active is not None
+    assert active.revision == status["revision"]
+    assert dictionary_revision(layout.terms_db_path(active.revision)) == (
+        dictionary_revision(terms)
+    )
+
+
+def test_failed_import_removes_only_the_revision_it_created(
+    tmp_path: Path, dictionary_db: Path
+):
+    layout = LocalDataLayout(tmp_path / "data")
+
+    def refuse(pointer: ActiveRevision) -> None:
+        raise LocalRuntimeError("activation refused")
+
+    with pytest.raises(LocalRuntimeError):
+        import_terms_database(layout, dictionary_db, activate=refuse)
+    # The directory this call created is gone; no pointer was published.
+    assert list(layout.revisions_dir.iterdir()) == []
+    assert layout.read_active() is None
+
+    # An existing revision is history: a failed publish keeps it.
+    revision = dictionary_revision(dictionary_db)
+    existing = layout.revision_dir(revision)
+    existing.mkdir(parents=True)
+    shutil.copy2(dictionary_db, layout.terms_db_path(revision))
+    with pytest.raises(LocalRuntimeError):
+        import_terms_database(layout, dictionary_db, activate=refuse)
+    assert existing.is_dir()
+    assert layout.read_active() is None
