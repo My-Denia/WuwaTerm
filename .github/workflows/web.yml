@@ -118,7 +118,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-node-env
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: public-build-dist
           path: web/dist
@@ -173,7 +173,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-node-env
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: public-build-dist
           path: web/dist
@@ -215,7 +215,7 @@ jobs:
         env:
           PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
         run: bash "$GITHUB_WORKSPACE/.github/scripts/install-playwright-chromium.sh"
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         if: matrix.shard == 1
         with:
           name: local-workbench
@@ -326,7 +326,7 @@ jobs:
           fi
       - name: Set up Rust
         if: steps.kernel-check.outputs.present == 'true' || steps.kernel-check.outputs.windows_present == 'true'
-        uses: dtolnay/rust-toolchain@1.98.1
+        uses: dtolnay/rust-toolchain@1.120.0
       - name: Install maturin
         if: steps.kernel-check.outputs.present == 'true' || steps.kernel-check.outputs.windows_present == 'true'
         run: python -m pip install --upgrade pip "maturin==1.16.0"
