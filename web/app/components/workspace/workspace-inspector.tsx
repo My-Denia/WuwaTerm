@@ -11,6 +11,7 @@ import type { TmActiveSegment, TmSegmentAlignmentStatus } from '../../../lib/tm-
 import type { TmLexicalTermReference } from '../../../lib/tm-term-promote';
 import type { TmDirection, TmEntry } from '../../../lib/translation-memory';
 import type { UiLanguage } from '../../../lib/ui-language';
+import { isLocalCore } from '../../../lib/ui-runtime';
 import { currentSubtitleQaView, type WorkbenchController, type WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { isRunActive } from '../../../lib/workbench-store';
 import type { Span } from '../../../lib/workbench-model';
@@ -149,8 +150,9 @@ function TermsPanel({ tools, onPreview }: { tools: SharedToolsProps; onPreview?:
   />;
 }
 
-function MemoryPanel({ tools }: { tools: SharedToolsProps }) {
+function MemoryPanel({ tools, showPreview }: { tools: SharedToolsProps; showPreview?: boolean }) {
   return <MyMemory
+    showPreview={showPreview}
     sourceText={tools.activeTmSegment.sourceText}
     targetText={tools.activeTmSegment.targetText}
     prevSource={tools.activeTmSegment.prevSource}
@@ -204,12 +206,15 @@ function ConcordanceSection({ embedded, tools }: { embedded?: boolean; tools: Sh
 }
 
 export function WorkspaceQuickSide({ tools }: { tools: SharedToolsProps }) {
+  const local = isLocalCore();
   return <div className="workspace-side">
     <LookupPanel quick tools={tools} />
-    <KnowledgePanel quick tools={tools} />
+    {!local && <KnowledgePanel quick tools={tools} />}
     <TermsPanel tools={tools} />
+    {local && <MemoryPanel tools={tools} showPreview />}
+    {local && <KnowledgePanel quick tools={tools} />}
     <ConcordanceSection tools={tools} />
-    <MemoryPanel tools={tools} />
+    {!local && <MemoryPanel tools={tools} />}
   </div>;
 }
 

@@ -10,3 +10,48 @@
 .local-core [role=alert] { color:var(--danger); }
 .local-core details { margin-left:auto; }
 .local-core details[open],.local-core > p { flex-basis:100%; }
+.local-error-guidance { flex-basis:100%; margin:0; padding:10px 12px; border:1px solid var(--bad-line); border-radius:10px; background:var(--bad-bg); color:var(--bad-text); font-size:13px; line-height:1.6; overflow-wrap:anywhere; }
+.local-core .local-error-guidance[role=alert] { color:var(--bad-text); margin:0; }
+.local-workbench-toggle { display:inline-flex; align-items:center; gap:6px; min-height:36px; padding:6px 10px; border:1px solid var(--line-strong); border-radius:8px; background:var(--raised); color:var(--text-strong); font-size:12px; font-weight:500; font-variant-numeric:tabular-nums; text-align:left; overflow-wrap:anywhere; transition:border-color .15s, color .15s, background-color .15s; }
+.local-workbench-toggle:hover,.local-workbench-toggle[aria-expanded="true"] { border-color:var(--accent); color:var(--accent); background:var(--raised-hover); }
+.local-workbench-chevron { font-size:10px; color:var(--muted); flex:none; }
+.local-workbench-panel { flex-basis:100%; width:100%; min-width:0; border-top:1px solid var(--line); padding-top:14px; display:grid; gap:12px; }
+.local-workbench-head { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:6px 14px; min-width:0; }
+.local-workbench-head strong { color:var(--text); font-size:14px; }
+.local-workbench-meta { color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.local-core .local-workbench-override { margin:0; padding:10px 12px; border:1px solid var(--caution-line); border-radius:10px; background:var(--caution-bg); color:var(--caution-text); font-size:13px; line-height:1.6; overflow-wrap:anywhere; }
+.local-workbench-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.15fr); gap:16px; align-items:start; min-width:0; }
+.local-workbench-col { min-width:0; display:grid; gap:8px; }
+.local-workbench-title { margin:0; font-size:12px; font-weight:700; letter-spacing:.02em; color:var(--text-strong); }
+.local-workbench-list { margin:0; padding-left:18px; display:grid; gap:6px; color:var(--muted); font-size:13px; line-height:1.6; }
+.local-workbench-list li { overflow-wrap:anywhere; }
+.local-core .local-workbench-note { margin:0; font-size:13px; line-height:1.6; color:var(--muted); overflow-wrap:anywhere; }
+.local-workbench-commands { list-style:none; margin:0; padding:0; display:grid; gap:8px; }
+.local-command-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:8px; padding:8px 10px; border:1px solid var(--line); border-radius:10px; background:var(--field-bg); min-width:0; }
+.local-command-ref { grid-template-columns:minmax(0,1fr); }
+.local-command-body { display:grid; gap:2px; min-width:0; }
+.local-command-label { font-size:11px; color:var(--muted); }
+.local-command-code { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:12.5px; color:var(--text); overflow-wrap:anywhere; word-break:break-word; user-select:all; }
+.local-command-hint { font-size:11px; color:var(--subtle); overflow-wrap:anywhere; }
+.local-copy-button { min-height:36px; padding:6px 11px; white-space:nowrap; }
+.local-more-toggle { justify-self:start; min-height:32px; padding:2px 0; }
+@media (max-width:820px) { .local-workbench-grid { grid-template-columns:1fr; } }
+@media (max-width:540px) { .local-core { padding:12px 14px; } .local-workbench-toggle,.local-copy-button { min-height:40px; } }
+
+.editor-pane .local-quick-actions { height:auto; min-height:40px; flex-wrap:wrap; gap:6px 10px; }
+.local-quick-actions label { margin-right:auto; }
+.editor-pane .label-row.local-quick-actions button[type=submit] { min-height:40px; padding:8px 14px; }
+.local-reference-notice { margin:0 0 8px; color:var(--accent); font-size:12px; }
+.local-memory-preview { margin:12px 0 0; padding:10px; border-radius:8px; background:var(--raised); }
+.local-memory-preview dt { color:var(--muted); font-size:12px; font-weight:600; }
+.local-memory-preview dd { margin:4px 0 0; max-height:10em; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-size:14px; line-height:1.6; }
+.local-memory-preview dd + dt { margin-top:10px; }
+
+@media (min-width:1041px) {
+  .document-workspace[data-mode="quick"] .workspace-side {
+    position:sticky;
+    top:12px;
+    max-height:calc(100dvh - 24px);
+    overflow-y:auto;
+  }
+}
