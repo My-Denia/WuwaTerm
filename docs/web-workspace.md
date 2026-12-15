@@ -1,9 +1,11 @@
 # Web workspace
 
-Until the release switch, `My-Denia/WuwaTerm-Web` remains the only Web source
-writer and release host; this repository mirrors its tree under `web/` so the
-pair can run in one CI. This document records where the imported tree came from
-and what the integration changed locally.
+`web/` is the source for future Web development. `My-Denia/WuwaTerm-Web`
+keeps its full history, the 0.17.0-era release links and an emergency release
+path; the installer, the public Sites deployment and `contracts/web-ref.txt`
+still point at released Web, so the migration is not complete. This document
+records where the imported tree came from and what the integration changed
+locally.
 
 ## Import record
 
@@ -31,11 +33,10 @@ provenance.
 
 ## Development and sync
 
-Until the release switch, `My-Denia/WuwaTerm-Web` remains the only source
-writer: work continues there and is synced here by source commit, not by
-copying a working tree. Do not edit `web/` in place while a change is still in
-flight in the old repository, or the next sync will overwrite it. After the
-switch, `web/` is the only source and the old repository is history.
+Work on Web in `web/`. `My-Denia/WuwaTerm-Web` is kept for its history,
+0.17.0-era links and emergency releases, not for new development; an emergency
+change made there is synced here by source commit, not by copying a working
+tree. The import record above is the provenance of the tree already here.
 
 `web/AGENTS.md` is imported upstream text. This repository's `AGENTS.md` and
 `CONTRIBUTING.md` govern work here.
@@ -59,12 +60,13 @@ them:
   its own `web-v*` line (see [Web product releases](web-release.md)).
 - `web/scripts/package-selfhost-release.mjs` records the CI URL of
   `GITHUB_REPOSITORY` (falling back to `My-Denia/WuwaTerm-Web`), and
-  `web/scripts/publish-selfhost-release.mjs` exposes its candidate and release
-  helpers, takes an explicit repository and input manifest name in
-  `checkCandidate`, and treats only a hyphen in the version part as a
-  prerelease. `web/scripts/web-release.mjs` and
+  `web/scripts/publish-selfhost-release.mjs` keeps only the shared candidate,
+  prerelease, GitHub request and existing-release helpers used by
+  `web/scripts/web-release.mjs`; its old two-workflow promotion CLI is retired
+  here because the `web-v*` line replaced it (the old repository keeps its own
+  copy for its releases). `web/scripts/web-release.mjs` and
   `web/tests/web-release.test.mjs` are this repository's additions for the
-  `web-v*` release assembly; a sync has to keep them.
+  `web-v*` release assembly.
 - `web/tests/ci-workflow.test.mjs` reads the root workflow and classifier
   paths, and asserts the monorepo routing (a Core-only change runs no Web job).
 - Web jobs run with `working-directory: web`; the composite action caches on
@@ -108,9 +110,9 @@ Docker images and the `validated source` receipt are unchanged. The Web
 workspace has its own non-latest release line here: a read-only candidate run
 builds and accepts one release set, and a publish run promotes it to an
 existing `web-v*` tag without rebuilding (`.github/workflows/web-release.yml`;
-see [Web product releases](web-release.md)). It coexists with the old
-repository, which stays the only Web source writer and the release host the
-installer reads until the release switch: no `web-v*` release is "latest",
-and nothing here changes or stops `My-Denia/WuwaTerm-Web` releases.
+see [Web product releases](web-release.md)). The source switch does not move
+the release host: `My-Denia/WuwaTerm-Web` still serves the installer's
+0.17.0-era links and emergency releases, no `web-v*` release is "latest", and
+nothing here changes or stops its releases.
 https://github.com/My-Denia/WuwaTerm-Web still has the current release assets
 that the installer consumes.
