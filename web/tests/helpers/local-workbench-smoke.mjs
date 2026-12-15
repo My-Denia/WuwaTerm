@@ -10,6 +10,7 @@ try {
   const unexpected = [];
   let generation = 0;
   let updating = false;
+  let statusFailures = 0;
   let cancelled = false;
   const cancelReply = Promise.withResolvers();
   let expired = false;
@@ -32,13 +33,19 @@ try {
     calls.push(path);
     switch (path) {
       case '/v1/local/data/status':
+        assert.equal(request.method(), 'GET');
         if (expired) return reply({}, 401);
+        if (updating && statusFailures < 2) {
+          statusFailures++;
+          return reply({}, 503);
+        }
         return reply({
           generation, terms_ready: !!generation, knowledge_ready: !!generation, updating, llm,
           state: updating ? 'downloading' : cancelled ? 'cancelled' : generation ? 'ready' : 'unready',
           progress: updating ? { completed_files: 1, total_files: 3 } : null, source_game_version: null,
         });
       case '/v1/local/data/update':
+        assert.equal(request.method(), 'POST');
         assert.deepEqual(request.postDataJSON(), {});
         cancelled = false;
         updating = true;
@@ -70,7 +77,11 @@ try {
   await expect(init).toBeVisible();
   assert.ok(calls.every(path => path === '/v1/local/data/status'));
   await init.click();
-  await expect(page.getByText(/1 \/ 3/)).toBeVisible();
+  await expect(page.getByText(/将自动重试/)).toBeVisible();
+  // Allow both automatic retries (2s + 5s) and CI scheduling overhead.
+  await expect(page.getByText(/1 \/ 3/)).toBeVisible({ timeout: 15000 });
+  assert.equal(statusFailures, 2);
+  assert.equal(calls.filter(path => path === '/v1/local/data/update').length, 1);
   const cancel = page.getByRole('button', { name: '取消更新' });
   await cancel.click();
   await expect(page.getByText(/正在请求取消/)).toBeVisible();

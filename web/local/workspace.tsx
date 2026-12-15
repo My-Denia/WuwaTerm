@@ -6,6 +6,8 @@ import { useRuntimeStore } from '../lib/runtime-provider';
 import { changeGeneration } from './core.js';
 import { sessionFetch } from './transport.js';
 
+const retryDelays = [2000, 5000, 15000, 30000];
+
 type Status = {
   generation: number;
   terms_ready: boolean;
@@ -31,18 +33,18 @@ export function LocalWorkspace() {
   const runtime = useRuntimeStore();
   const [status, setStatus] = useState<Status>();
   const [expired, setExpired] = useState(false);
-  const [offline, setOffline] = useState(false);
+  const [failures, setFailures] = useState(0);
   const [busy, setBusy] = useState(false);
   const [cancel, setCancel] = useState<'sending' | 'accepted' | 'declined' | 'failed'>();
   const [action, setAction] = useState<'failed' | 'saved' | 'cleared'>();
   const [opened, setOpened] = useState(false);
   const current = useRef<string>('');
   const ended = useRef(false);
+  const submitting = useRef(false);
   const read = useRef<AbortController | null>(null);
 
   const refresh = useCallback(async () => {
-    if (ended.current) return;
-    read.current?.abort();
+    if (ended.current || submitting.current || read.current) return;
     const controller = new AbortController();
     read.current = controller;
     try {
@@ -60,13 +62,16 @@ export function LocalWorkspace() {
       setStatus(next);
       if (!next.updating) setCancel(undefined);
       if (next.terms_ready) setOpened(true);
-      setOffline(false);
+      setFailures(0);
     } catch {
-      if (!controller.signal.aborted) setOffline(true);
+      if (!controller.signal.aborted) setFailures(count => count + 1);
+    } finally {
+      if (read.current === controller) read.current = null;
     }
   }, [runtime]);
 
   useEffect(() => {
+    ended.current = false;
     function expire() {
       ended.current = true;
       read.current?.abort();
@@ -78,20 +83,28 @@ export function LocalWorkspace() {
     window.addEventListener('focus', refresh);
     const initialRead = window.setTimeout(refresh, 0);
     return () => {
+      ended.current = true;
       window.clearTimeout(initialRead);
       read.current?.abort();
+      read.current = null;
       window.removeEventListener('local-session-expired', expire);
       window.removeEventListener('focus', refresh);
     };
   }, [refresh, runtime]);
 
   useEffect(() => {
-    if (expired || offline || busy || !status) return;
-    const timer = setTimeout(refresh, status.updating ? 1500 : 30000);
+    if (expired || busy || (!status && !failures)) return;
+    const delay = failures ? retryDelays[Math.min(failures, retryDelays.length) - 1]
+      : status?.updating ? 1500 : 30000;
+    const timer = setTimeout(refresh, delay);
     return () => clearTimeout(timer);
-  }, [status, expired, offline, busy, refresh]);
+  }, [status, expired, failures, busy, refresh]);
 
   async function submit(path: 'data/update' | 'data/cancel' | 'llm-config', body?: object, result?: 'saved' | 'cleared') {
+    if (ended.current || busy || submitting.current) return;
+    submitting.current = true;
+    read.current?.abort();
+    read.current = null;
     setBusy(true);
     const cancelling = path === 'data/cancel';
     if (cancelling) setCancel('sending');
@@ -117,6 +130,7 @@ export function LocalWorkspace() {
       if (cancelling) setCancel('failed');
       else setAction('failed');
     } finally {
+      submitting.current = false;
       await refresh();
       setBusy(false);
     }
@@ -132,10 +146,10 @@ export function LocalWorkspace() {
   return <SiteChrome workspace={opened}>
     <section className="local-core" aria-label={t('本地服务', 'Local service')}>
       {expired ? <p role="alert">{t('本地会话已失效。请先保存稿件，再回到终端打开新的启动链接。', 'Session expired. Save your work, then open a new launch link from the terminal.')}</p>
-        : offline ? <p role="alert">{t('无法读取本地服务状态，请检查终端。', 'Cannot read local status. Check the terminal.')} <button className="secondary-button" onClick={refresh}>{t('重试', 'Retry')}</button></p>
-        : !status || !llm ? <p role="status">{t('正在连接本地服务…', 'Connecting to local service…')}</p>
-        : <>
-          <div className="local-row">
+        : failures > 0 ? <p role="alert">{t('暂时无法读取本地状态，将自动重试。', 'Cannot read local status. Retrying automatically.')} <button className="secondary-button" disabled={busy} onClick={refresh}>{t('重试', 'Retry')}</button></p>
+        : !status && <p role="status">{t('正在连接本地服务…', 'Connecting to local service…')}</p>}
+      {!expired && status && llm && <>
+          {(!failures || cancelPending) && <div className="local-row">
             <strong>{t('本地工作台', 'Local workbench')}</strong>
             <span role="status">{status.updating ? <>
               {cancel === 'sending' ? t('正在请求取消…', 'Requesting cancellation…')
@@ -155,8 +169,8 @@ export function LocalWorkspace() {
               : <button className={status.terms_ready ? 'secondary-button' : 'primary-button'} disabled={busy} onClick={() => submit('data/update', status.terms_ready && !status.knowledge_ready ? { force: true } : {})}>
                 {retry ? t('重试', 'Retry') : status.terms_ready ? t('更新数据', 'Update data') : t('初始化词库', 'Initialize dictionary')}
               </button>}
-          </div>
-          <details>
+          </div>}
+          <details hidden={failures > 0}>
             <summary>{t('本次模型', 'Session model')} · {llm.configured ? llm.model : t('未配置', 'Not configured')}</summary>
             <p>{t('设置仅保留到本地服务退出。使用模型时会将相关文本发送到指定服务，可能产生费用。保存不会试调。', 'Settings last until Core exits. Model requests send text to this provider and may incur charges. Saving makes no test call.')}</p>
             <form key={JSON.stringify([llm.base_url, llm.model, llm.api_key_configured, action === 'cleared'])}
