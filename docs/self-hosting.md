@@ -115,7 +115,7 @@ The variable names a published tag; there is no `latest`.
 
 The Web release also defaults to the one the checkout records: a clone of the
 v0.9.0 tag installs Web v0.2.0, which rejects manuscript v3 files, and the
-v0.9.1, v0.9.2 and v0.10.0 tags record Web v0.3.1. `main` records Web v0.16.0, the `v0.28.0` tag records Web v0.15.0, the `v0.25.0`–`v0.27.0` tags record Web v0.13.0, the `v0.24.0` tag records Web v0.11.0, the `v0.23.1` tag and the `v0.23.0` tag record Web v0.11.0, the `v0.21.0` and `v0.22.0` tags record Web v0.10.0, the `v0.20.0` tag records Web v0.9.2, the `v0.19.0` and
+v0.9.1, v0.9.2 and v0.10.0 tags record Web v0.3.1. `main` records Web v0.17.0, the `v0.28.0` tag records Web v0.15.0, the `v0.25.0`–`v0.27.0` tags record Web v0.13.0, the `v0.24.0` tag records Web v0.11.0, the `v0.23.1` tag and the `v0.23.0` tag record Web v0.11.0, the `v0.21.0` and `v0.22.0` tags record Web v0.10.0, the `v0.20.0` tag records Web v0.9.2, the `v0.19.0` and
 `v0.18.0` tags record Web v0.9.1, the `v0.17.0` tag records Web v0.8.0,
 the v0.16.0 tag records Web v0.6.0, the v0.15.0 tag records Web v0.5.1, the v0.14.1 tag records Web v0.5.0, the
 v0.14.0 tag records Web v0.4.5, the v0.13.0 tag records Web v0.4.4, the
@@ -125,7 +125,7 @@ v0.10.2 tags record Web v0.4.1, which reads and writes manuscript v4, so a
 checkout of any earlier tag passes the release it lacks explicitly:
 
 ```bash
-WUWATERM_WEB_VERSION=v0.16.0 ./deploy/setup.sh --with-web --web-origin https://wuwaterm.example
+WUWATERM_WEB_VERSION=v0.17.0 ./deploy/setup.sh --with-web --web-origin https://wuwaterm.example
 ```
 
 For the source path, create the environment with the API and builder
@@ -1200,19 +1200,35 @@ the installed package and `web.env` stay as they were. If the swap succeeds but
 the new container does not become ready, setup exits non-zero, prints the kept
 backup path, leaves the new package at `state-web/package` and may already
 have updated `state-web/web.env`. Restore the previous package and
-configuration explicitly:
+configuration explicitly, using the exact `backup=...` path the failed upgrade
+printed rather than the newest directory (a move keeps the original package
+directory's timestamp, so an older copy can look newer):
 
 ```bash
-backup=$(ls -dt state-web/.package-prev.*/package | head -n 1)
-docker rm -f wuwaterm-web
-mv state-web/package "state-web/package.failed.$(date +%s)"
-mv "$backup" state-web/package
-# Pass the origin and prefix the previous package was built for. Without
-# WUWATERM_WEB_VERSION setup.sh reuses the restored package offline and
-# rewrites state-web/web.env back to these values; use --web-prefix / (or "")
-# for a root build and /private for a prefixed one.
-./deploy/setup.sh --with-web \
-  --web-origin https://wuwaterm.example --web-prefix /
+# List the kept backups with the release and path prefix each one records.
+for p in state-web/.package-prev.*/package; do
+    [ -d "$p" ] || continue
+    printf '%s: ' "$p"
+    grep -hE '"(tag|version|base_path)"' "$p"/bundle/BUILD-INFO.json "$p"/BUILD-INFO.json 2>/dev/null | tr '\n' ' '
+    echo
+done
+
+# Fill in the exact backup=... path the failed upgrade printed (or the one
+# identified above). Nothing is removed or moved when it is missing or empty.
+backup=state-web/.package-prev.XXXXXX/package
+if [ -d "$backup" ] && [ -n "$(ls -A "$backup")" ]; then
+    docker rm -f wuwaterm-web
+    mv state-web/package "state-web/package.failed.$(date +%s)"
+    mv "$backup" state-web/package
+    # Pass the origin and prefix the previous package was built for. Without
+    # WUWATERM_WEB_VERSION setup.sh reuses the restored package offline and
+    # rewrites state-web/web.env back to these values; use --web-prefix / (or "")
+    # for a root build and /private for a prefixed one.
+    ./deploy/setup.sh --with-web \
+      --web-origin https://wuwaterm.example --web-prefix /
+else
+    echo "backup path is missing or empty: $backup; nothing was removed or moved" >&2
+fi
 ```
 
 Then confirm `./deploy/setup.sh --status` reports web health ready, and remove
@@ -1353,29 +1369,51 @@ lost backup.
 paths below are the paths a restore needs — no untangling of a flat archive:
 
 ```bash
-stage=backup/stage
-rm -rf "$stage"
-mkdir -p "$stage/state-api" "$stage/state-web/data"
-chmod 700 "$stage" "$stage/state-api" "$stage/state-web" "$stage/state-web/data"
-cp -p .env "$stage/.env"
-[ -e state ] && cp -a state "$stage/state"
-cp -p backup/devices.db "$stage/state-api/devices.db"
-if [ -f state-web/web.env ]; then
-    cp -p state-web/web.env state-web/device.token state-web/web.port "$stage/state-web/"
-    cp -p backup/pool.sqlite3 "$stage/state-web/data/pool.sqlite3"
-fi
-if [ -d state-telegram ]; then
-    mkdir -p "$stage/state-telegram/state"
-    chmod 700 "$stage/state-telegram" "$stage/state-telegram/state"
-    [ -f state-telegram/telegram.env ] && cp -p state-telegram/telegram.env "$stage/state-telegram/"
-    [ -f state-telegram/device.token ] && cp -p state-telegram/device.token "$stage/state-telegram/"
-    if [ -d state-telegram/state ]; then
-        cp -a state-telegram/state/. "$stage/state-telegram/state/"
+archive=backup/wuwaterm-state-$(date +%Y%m%d).tar.gz
+stage=$(mktemp -d backup/stage.XXXXXX)
+tmp_archive=$(mktemp backup/.wuwaterm-state.XXXXXX)
+if (
+    set -eu
+    chmod 700 "$stage"
+    mkdir -p "$stage/state-api" "$stage/state-web/data"
+    chmod 700 "$stage/state-api" "$stage/state-web" "$stage/state-web/data"
+    cp -p .env "$stage/.env"
+    if [ -e state ]; then cp -a state "$stage/state"; fi
+    [ -f backup/devices.db ]
+    cp -p backup/devices.db "$stage/state-api/devices.db"
+    if [ -f state-web/web.env ]; then
+        [ -f state-web/device.token ]
+        [ -f state-web/web.port ]
+        [ -f backup/pool.sqlite3 ]
+        cp -p state-web/web.env state-web/device.token state-web/web.port "$stage/state-web/"
+        cp -p backup/pool.sqlite3 "$stage/state-web/data/pool.sqlite3"
     fi
+    if [ -d state-telegram ]; then
+        mkdir -p "$stage/state-telegram/state"
+        chmod 700 "$stage/state-telegram" "$stage/state-telegram/state"
+        [ -f state-telegram/telegram.env ]
+        cp -p state-telegram/telegram.env "$stage/state-telegram/"
+        [ -f state-telegram/device.token ]
+        cp -p state-telegram/device.token "$stage/state-telegram/"
+        if [ -d state-telegram/state ]; then
+            cp -a state-telegram/state/. "$stage/state-telegram/state/"
+        fi
+    fi
+    ( umask 077 && tar -czf "$tmp_archive" -C "$stage" . )
+    tar -tzf "$tmp_archive" >/dev/null
+); then
+    mv -f "$tmp_archive" "$archive"
+    echo "wrote $archive"
+else
+    echo "backup failed; $archive was not replaced" >&2
 fi
-( umask 077 && tar -czf "backup/wuwaterm-state-$(date +%Y%m%d).tar.gz" -C "$stage" . ) \
-  && rm -rf "$stage"
+rm -rf "$stage" "$tmp_archive"
 ```
+
+The archive is written to a unique temporary file and renamed over
+`backup/wuwaterm-state-<date>.tar.gz` only after every copy and the tar
+integrity check succeed, so a failed run leaves an existing good archive
+untouched instead of overwriting it with an incomplete one.
 
 The archive holds `.env`, `state/`, `state-api/devices.db`, and, when they are
 installed, `state-web/web.env`, `state-web/device.token`, `state-web/web.port`,
