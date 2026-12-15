@@ -22,6 +22,7 @@ from .cjk_span import (
     has_single_char_name_honorific,
     is_ordinary_cjk_word,
 )
+from .knowledge_probes import iter_latin_token_spans
 from .normalize import SPACE_RE, has_cjk, normalize_text
 
 
@@ -903,19 +904,20 @@ def _capitalized_wordform_index(
 
     One tokenization of ``text``, after an equal-length normalization
     local to this index: curly apostrophes become straight ones in a
-    copy, so ``Order's`` and ``Order\u2019s`` tokenize identically and no
-    stray ``s`` token remains to neighbour the following word. Offsets
-    are unchanged by the one-for-one replacement, and the caller's text
-    (hence model input) is untouched. An occurrence is embedded only
-    when the immediately neighbouring token is a capitalized content word
-    across a gap of spaces/tabs alone. Occurrences covered by
-    locked/reference surfaces are skipped.
+    copy, so ``Order's`` and ``Order\u2019s`` tokenize identically.
+    Offsets are unchanged by the one-for-one replacement, and the
+    caller's text (hence model input) is untouched. The shared tokenizer
+    trims outer single quotes from token spans, so those quotes stay in
+    the surrounding gaps and block adjacency there; only word-internal
+    apostrophes remain in tokens. A trimmed trailing apostrophe after an
+    ``s``-final token is ambiguous (plural possessive or closing quote),
+    so such an occurrence is forced independent. An occurrence is
+    embedded only when the immediately neighbouring token is a
+    capitalized content word across a gap of spaces/tabs alone.
+    Occurrences covered by locked/reference surfaces are skipped.
     """
     normalized = text.replace("\u2019", "'")
-    tokens = [
-        (match.group(0), match.start(), match.end())
-        for match in _LATIN_WORD_RE.finditer(normalized)
-    ]
+    tokens = iter_latin_token_spans(normalized)
     index: dict[str, tuple[bool, bool]] = {}
     for pos, (token, start, end) in enumerate(tokens):
         if not token[0].isupper() or _is_span_covered((start, end), occupied):
@@ -938,8 +940,14 @@ def _capitalized_wordform_index(
                 and _is_capitalized_content_word(nxt[0])
             )
         key = token.casefold()
+        trailing_apostrophe = (
+            key.endswith("s") and end < len(normalized) and normalized[end] == "'"
+        )
         was_embedded, was_independent = index.get(key, (False, False))
-        index[key] = (was_embedded or embedded, was_independent or not embedded)
+        index[key] = (
+            was_embedded or embedded,
+            was_independent or not embedded or trailing_apostrophe,
+        )
     return index
 
 
@@ -950,7 +958,7 @@ def _embedded_only_wordform_evidence(
     """True when every capitalized occurrence of the surface's wordforms is embedded."""
     folded = candidate.source_surface.strip().replace("\u2019", "'").casefold()
     embedded = independent = False
-    for form in (folded, f"{folded}'s", f"{folded}'", f"{folded}s"):
+    for form in (folded, f"{folded}'s", f"{folded}s"):
         has_embedded, has_independent = index.get(form, (False, False))
         embedded |= has_embedded
         independent |= has_independent

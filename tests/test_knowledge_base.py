@@ -1797,13 +1797,53 @@ def test_prompt_gate_abstains_only_embedded_capitalized_homograph_evidence():
             order_team_text, [order_team], locked_surfaces=locked
         ) == (), order_team_text
 
-    # A quote character in the gap is not horizontal whitespace, so a
-    # quoted standalone mention stays independent and keeps the candidate.
-    quoted_text = "Solaris \u2018Team\u2019 rewarded every Resonator."
-    quoted_team = exact("Team", "战队", (span_of(quoted_text, "Team"),))
+    # Regression: the quoted second ``Team`` is independent -- outer quotes
+    # stay in both gaps -- even though the first ``Team Level`` is embedded.
+    regression_text = "Unlike Team Level, under \u2018Team\u2019 Jinhsi can invite a Resonator in Solaris."
+    first_team = span_of(regression_text, "Team")
+    regression_team = exact(
+        "Team", "战队", (first_team, span_of(regression_text, "Team", first_team[0] + 1))
+    )
     assert prepare_prompt_domain_knowledge_candidates(
-        quoted_text, [quoted_team], locked_surfaces=locked
-    ) == (quoted_team,)
+        regression_text, [regression_team], locked_surfaces=locked
+    ) == (regression_team,)
+
+    # Double quotes in the gaps block adjacency on both sides, so a quoted
+    # standalone mention keeps the candidate; the same quotes around an
+    # embedded phrase do not rescue it, because ``Level`` still glues.
+    dq_text = 'Solaris "Team" rewarded every Resonator.'
+    dq_team = exact("Team", "战队", (span_of(dq_text, "Team"),))
+    assert prepare_prompt_domain_knowledge_candidates(
+        dq_text, [dq_team], locked_surfaces=locked
+    ) == (dq_team,)
+    dq_phrase_text = 'The "Team Level" rewards are listed by the Resonator in Solaris.'
+    dq_phrase_team = exact("Team", "战队", (span_of(dq_phrase_text, "Team"),))
+    assert prepare_prompt_domain_knowledge_candidates(
+        dq_phrase_text, [dq_phrase_team], locked_surfaces=locked
+    ) == ()
+
+    # A trailing apostrophe on an ``s``-final token is ambiguous (plural
+    # possessive or closing quote), so it conservatively keeps in both
+    # apostrophe spellings.
+    for orders_guard_text in (
+        "The Orders' Guard met the Resonator in Solaris.",
+        "The Orders\u2019 Guard met the Resonator in Solaris.",
+    ):
+        orders_guard = exact("Order", "隐海修会", (span_of(orders_guard_text, "Orders"),))
+        assert prepare_prompt_domain_knowledge_candidates(
+            orders_guard_text, [orders_guard], locked_surfaces=locked
+        ) == (orders_guard,), orders_guard_text
+
+    # An independent mention covered by a locked/reference surface does not
+    # count: only the embedded ``Team Level`` mention remains, so it abstains.
+    covered_text = "The Team Level guide said Team rewarded every Resonator in Solaris."
+    covered_first = span_of(covered_text, "Team")
+    covered_team = exact(
+        "Team", "战队", (covered_first, span_of(covered_text, "Team", covered_first[0] + 1))
+    )
+    assert prepare_prompt_domain_knowledge_candidates(
+        covered_text, [covered_team], locked_surfaces=("Resonator", "Team rewarded")
+    ) == ()
 
     # Same shape with a plural: the embedded exact mention carries the span,
     # the independent ``Orders`` mention must keep the candidate.

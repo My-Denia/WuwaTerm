@@ -140,7 +140,7 @@ def extract_short_ngram_probes(
     return bigrams, unigrams
 
 
-def _iter_latin_token_spans(text: str) -> list[tuple[str, int, int]]:
+def iter_latin_token_spans(text: str) -> list[tuple[str, int, int]]:
     """Return ``(token, start, end)`` spans with outer single quotes trimmed.
 
     Preserves internal apostrophes (e.g. ``Tiger's``) while stripping wrapping
@@ -372,7 +372,7 @@ def compute_gloss_evidence_stats(
                     # Attribute only the content-token sub-spans inside the bigram.
                     base_start, base_end = spans[0]
                     seg = text[base_start:base_end]
-                    for tok, t_s, t_e in _iter_latin_token_spans(seg):
+                    for tok, t_s, t_e in iter_latin_token_spans(seg):
                         if tok.casefold() not in _EN_FTS_STOPWORDS:
                             rep_spans.append((base_start + t_s, base_start + t_e))
     if not rep_spans:
@@ -415,7 +415,7 @@ def extract_alias_probes(text: str) -> dict[str, set[tuple[int, int]]]:
                     (base + idx, base + idx + length),
                 )
 
-    latin_tokens = _iter_latin_token_spans(text)
+    latin_tokens = iter_latin_token_spans(text)
     for token, start, end in latin_tokens:
         add(normalize_text(token), (start, end))
     for window in (2, 3, 4):
@@ -467,7 +467,7 @@ def _extract_cjk_fts_probes(text: str) -> dict[str, set[tuple[int, int]]]:
 
 def _extract_latin_fts_probes(text: str) -> dict[str, set[tuple[int, int]]]:
     probes: dict[str, set[tuple[int, int]]] = {}
-    latin_tokens = _iter_latin_token_spans(text)
+    latin_tokens = iter_latin_token_spans(text)
     for idx in range(len(latin_tokens) - 1):
         _t1, s1, e1 = latin_tokens[idx]
         _t2, s2, e2 = latin_tokens[idx + 1]
