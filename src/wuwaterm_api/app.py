@@ -41,6 +41,7 @@ from fastapi.responses import JSONResponse
 from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
+from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from wuwaterm.application import (
@@ -90,8 +91,15 @@ from .routes import local_control as local_control_routes
 from .routes import review as review_routes
 from .routes import system as system_routes
 from .routes import translate as translate_routes
+from .routes import workbench as workbench_routes
 from .routes.system import AUTH_STATUS_PATH
 from .settings import DEFAULT_LONG_TEXT_INPUT_LIMIT
+from .workbench import (
+    LocalWorkbench,
+    WorkbenchMiddleware,
+    WorkbenchStaticFiles,
+    register_web_mime_types,
+)
 
 
 # Framework-raised routing failures mapped onto the published vocabulary.
@@ -666,6 +674,7 @@ def create_app(
     knowledge_runtime: KnowledgeRuntime | None = None,
     local_managed: bool = False,
     local_runtime: LocalRuntime | None = None,
+    workbench: LocalWorkbench | None = None,
 ) -> FastAPI:
     from .settings import (
         ApiSettings,
@@ -676,6 +685,11 @@ def create_app(
 
     resolved = settings or ApiSettings.from_env()
     validate_retired_web_setting(resolved.retired_web_enabled_raw)
+    if workbench is not None and not local_managed:
+        # The workbench is a browser front end for the managed runtime; without
+        # that runtime its control routes would not exist and its session would
+        # authenticate against nothing.
+        raise ValueError("the local workbench requires local_managed mode")
     # Every path that serves constructs the application through here, so the
     # strict parse of the observability switch belongs here rather than in
     # from_env, which also runs for `device revoke`.
@@ -720,6 +734,10 @@ def create_app(
     app.state.settings = resolved
     app.state.local_managed = local_managed
     app.state.local_runtime = local_runtime
+    # Browser door state: the launch code, the live sessions and the static
+    # build directory. None outside workbench mode, where no route or
+    # middleware reads it.
+    app.state.workbench = workbench
     app.state.device_store = (
         device_store
         if device_store is not None
@@ -813,6 +831,11 @@ def create_app(
         max_body_bytes=resolved.max_body_bytes,
         read_timeout_seconds=resolved.request_timeout_seconds,
     )
+    if workbench is not None:
+        # Inside the request record (so a refusal is logged) and outside the
+        # body read (so a cross-origin request is refused before its body is
+        # read at all).
+        app.add_middleware(WorkbenchMiddleware, workbench=workbench)
     app.add_middleware(RequestIdMiddleware, metrics=app.state.metrics)
 
     _register_error_handlers(app)
@@ -904,3 +927,16 @@ def _register_routes(app: FastAPI) -> None:
         # or VPS deployment leaves every /v1/local path unregistered, which is
         # the routing 404 rather than a route that refuses inside.
         app.include_router(local_control_routes.router)
+    if app.state.workbench is not None:
+        # The launch link is the only browser entry point; the page and its
+        # assets are mounted below it, after every API route so /v1 is never
+        # shadowed by the static tree.
+        app.include_router(workbench_routes.router)
+        register_web_mime_types()
+        app.mount(
+            "/",
+            WorkbenchStaticFiles(
+                StaticFiles(directory=app.state.workbench.web_dir, html=True)
+            ),
+            name="workbench",
+        )

@@ -5,7 +5,7 @@ you need:
 
 | You want | Download |
 | --- | --- |
-| One program that builds a dictionary, looks up terms, or runs Core for a desktop client | `wuwaterm-core-<version>-windows-x64.zip` or `wuwaterm-core-<version>-linux-x64.tar.gz` |
+| One program that builds a dictionary, looks up terms, runs Core for a desktop client, or hosts the local browser workbench | `wuwaterm-core-<version>-windows-x64.zip` or `wuwaterm-core-<version>-linux-x64.tar.gz` |
 | The whole server on a host: HTTP API, Web workbench, Telegram bridge, Docker Compose, upgrades | `wuwaterm-selfhost-<version>.tar.gz`; start at [Self-Hosting](self-hosting.md) |
 
 The Core bundle is a frozen program (`wuwaterm-core`, or `wuwaterm-core.exe` on
@@ -89,6 +89,48 @@ address is `127.0.0.1:8788`.
 ```
 
 The full settings list is in [Self-Hosting](self-hosting.md).
+
+## Local workbench
+
+The same executable can host the browser workbench for one person on one
+machine. After unpacking, run it with no arguments (or name the command):
+
+```bash
+./wuwaterm-core
+# the same as
+./wuwaterm-core workbench
+```
+
+It serves the static WuwaTerm-Web build at the root and the `/v1` API beside
+it, on loopback only, and prints a one-time launch link, the API address, the
+port and how to stop it once it is listening:
+
+```
+Workbench: http://127.0.0.1:8788/_workbench/launch/<one-time-code>
+API:       http://127.0.0.1:8788/v1
+Port:      8788
+Press Ctrl+C to stop the workbench.
+```
+
+Open the launch link once: it sets a same-origin `HttpOnly` session cookie and
+redirects to the workbench. The code is single use, and the session lives only
+in that process, so stopping the workbench ends it.
+
+The page is the official WuwaTerm-Web static build, served as-is and never
+copied into Core; no Node is needed. `--web-dir` points at a build for local
+integration (by default `web/` beside a frozen executable, or `./web`). The
+workbench binds loopback only. `--port` chooses a port (`0` asks the operating
+system); the default port moves to a free one when it is taken and says so,
+while a port you asked for fails instead of moving. `--open-browser` opens the
+link for you. `--data-dir` (default `core-data`) holds the revisions, and an
+empty dictionary is a valid first run: the page starts, the status reports
+`unready`, and a data update fills it.
+
+The browser session may read the data status and may update, cancel or
+configure the model. Everything else in `/v1` keeps its normal contract. The
+page cannot shut the process down, import an arbitrary path, choose a download
+source or pass a cleanup list; those stay operator operations of the managed
+runtime below.
 
 ## Managed mode
 

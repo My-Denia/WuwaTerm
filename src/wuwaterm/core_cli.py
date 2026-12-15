@@ -22,10 +22,12 @@ import asyncio
 import contextlib
 import json
 import os
+import socket
 import ssl
 import sys
 import tempfile
 import threading
+import webbrowser
 from dataclasses import replace
 from importlib.metadata import PackageNotFoundError, version as package_version
 from importlib.resources import files as resource_files
@@ -48,6 +50,11 @@ CORE_MANIFEST_NAME = "core-manifest.json"
 FORWARDED_COMMANDS = frozenset(
     {"refresh-data", "build-db", "build-kb", "counts", "lookup", "sentence"}
 )
+
+# Where the local workbench keeps its revisions when nothing is passed. A
+# relative default matches the rest of the CLI (data/terms.db, state-api/) and
+# keeps an unpacked bundle self-contained.
+DEFAULT_WORKBENCH_DATA_DIR = "core-data"
 
 
 def service_version() -> str:
@@ -468,6 +475,228 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------
+# workbench
+# --------------------------------------------------------------------------
+
+
+def _default_web_dir() -> Path:
+    """The Web assets directory when none was passed.
+
+    A frozen Core is unpacked beside its ``web/`` directory, so the
+    executable's own directory is the answer - never the working directory,
+    for the same reason the manifest in :func:`_frozen_source_commit` is read
+    from there. A source checkout carries no such directory; ``--web-dir``
+    points at the WuwaTerm-Web build there.
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "web"
+    return Path("web")
+
+
+def _bind_workbench_socket(
+    host: str, port: int, *, explicit: bool
+) -> tuple[socket.socket, int, str | None]:
+    """Bind the workbench listener before the server starts.
+
+    Uvicorn binds on startup, which would make a port conflict an error after
+    the process already looks started and could leave the printed address a
+    guess. Binding first lets the default case fall back to an OS-assigned
+    port, lets an explicitly requested port fail with one clear sentence, and
+    hands uvicorn the very socket that was checked - so nothing can take the
+    port in between.
+
+    Returns the bound socket, its port, and a one-line notice when the
+    requested port was not available and the fallback was used.
+    """
+    from wuwaterm_api.workbench import WorkbenchError
+
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+
+    def attempt(value: int) -> socket.socket:
+        candidate = socket.socket(family, socket.SOCK_STREAM)
+        # The same option uvicorn's own bind uses: a just-closed listener in
+        # TIME_WAIT must not look like a conflict.
+        candidate.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            candidate.bind((host, value))
+        except OSError:
+            candidate.close()
+            raise
+        return candidate
+
+    try:
+        bound = attempt(port)
+    except OSError as exc:
+        if explicit:
+            raise WorkbenchError(
+                f"the workbench cannot listen on {host}:{port}: "
+                f"{exc.strerror or 'address unavailable'}"
+            ) from exc
+        try:
+            fallback = attempt(0)
+        except OSError as fallback_error:
+            raise WorkbenchError(
+                "the workbench cannot listen on any loopback port"
+            ) from fallback_error
+        actual = int(fallback.getsockname()[1])
+        return fallback, actual, f"port {port} is not available; using {actual} instead"
+    # Even an explicit 0 means "any port": the address printed and the origin
+    # the browser session is fixed to must be the one actually bound.
+    return bound, int(bound.getsockname()[1]), None
+
+
+async def _run_workbench_server(
+    app,
+    runtime,
+    sock: socket.socket,
+    workbench,
+    *,
+    host: str,
+    port: int,
+    log_level: str,
+    notice: str | None,
+    open_browser: bool,
+) -> int:
+    import uvicorn
+
+    runtime.bind_loop(asyncio.get_running_loop())
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host=host,
+            port=port,
+            log_level=log_level,
+            access_log=False,
+        )
+    )
+    serve_task = asyncio.create_task(server.serve(sockets=[sock]))
+    try:
+        while not server.started and not serve_task.done():
+            await asyncio.sleep(0.02)
+        if not server.started:
+            return 1
+        if notice:
+            print(notice, flush=True)
+        # Printed only once the socket answers, so every line is true when it
+        # appears, and flushed: the link is useless sitting in a pipe buffer.
+        # The launch link carries the one-time code; the API address is the
+        # ordinary /v1 surface the page uses through the session.
+        print(f"Workbench: {workbench.launch_url}", flush=True)
+        print(f"API:       {workbench.api_url}", flush=True)
+        print(f"Port:      {port}", flush=True)
+        print("Press Ctrl+C to stop the workbench.", flush=True)
+        if open_browser:
+            await asyncio.to_thread(webbrowser.open, workbench.launch_url)
+        await serve_task
+    finally:
+        server.should_exit = True
+        with contextlib.suppress(Exception):
+            await serve_task
+    return 0
+
+
+def _cmd_workbench(args: argparse.Namespace) -> int:
+    """Serve the browser workbench and the managed runtime from one process."""
+    from wuwaterm_api.app import create_app
+    from wuwaterm_api.cli import configure_logging
+    from wuwaterm_api.local import (
+        LOCAL_MANAGED_RATE_LIMIT_PER_MINUTE,
+        LocalDeviceStore,
+        LocalRuntime,
+    )
+    from wuwaterm_api.settings import (
+        ApiConfigError,
+        ApiSettings,
+        validate_log_level,
+        validate_loopback_bind,
+        validate_managed_port,
+        validate_serve_numeric_settings,
+    )
+    from wuwaterm_api.workbench import (
+        LocalWorkbench,
+        WorkbenchError,
+        validate_web_dir,
+    )
+
+    try:
+        settings = ApiSettings.from_env()
+        validate_serve_numeric_settings(settings)
+        configure_logging(validate_log_level(settings.log_level))
+        # Loopback only, by the same guard (and the same refusal of a hostname)
+        # as the managed and ordinary serve paths.
+        host = validate_loopback_bind(args.host or settings.bind)
+        port = validate_managed_port(
+            settings.port if args.port is None else args.port
+        )
+        web_dir = validate_web_dir(args.web_dir or _default_web_dir())
+    except (ApiConfigError, WorkbenchError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if not os.environ.get("WUWATERM_API_RATE_LIMIT_PER_MINUTE", "").strip():
+        # The browser is one owner on one machine; the shared-service default
+        # would throttle a batch translation. An explicit value still wins.
+        settings = replace(
+            settings, rate_limit_per_minute=LOCAL_MANAGED_RATE_LIMIT_PER_MINUTE
+        )
+    # A port from --port or the environment was asked for; the built-in
+    # default may move out of the way instead of failing.
+    explicit_port = args.port is not None or bool(
+        os.environ.get("WUWATERM_API_PORT", "").strip()
+    )
+    try:
+        sock, bound_port, notice = _bind_workbench_socket(
+            host, port, explicit=explicit_port
+        )
+    except WorkbenchError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    # The origin is known only after binding, and both the session guard and
+    # the printed link are built from it.
+    workbench = LocalWorkbench(web_dir, host, bound_port)
+    runtime = LocalRuntime(args.data_dir, settings)
+    try:
+        app = create_app(
+            settings,
+            device_store=LocalDeviceStore(workbench.session_token),
+            term_service=runtime.term_service,
+            translator=runtime.translator,
+            knowledge_runtime=runtime.knowledge_runtime,
+            # The browser drives the managed surface, so it is assembled
+            # exactly as a desktop-managed process: same runtime, same /v1,
+            # same /v1/local routes, with the workbench door in front.
+            local_managed=True,
+            local_runtime=runtime,
+            workbench=workbench,
+        )
+        runtime.attach(app)
+        return asyncio.run(
+            _run_workbench_server(
+                app,
+                runtime,
+                sock,
+                workbench,
+                host=host,
+                port=bound_port,
+                log_level=args.log_level,
+                notice=notice,
+                open_browser=args.open_browser,
+            )
+        )
+    except KeyboardInterrupt:  # pragma: no cover - interactive stop
+        return 0
+    except ApiConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001 - reported without a traceback on a CLI
+        print(f"error: the workbench failed: {type(exc).__name__}", file=sys.stderr)
+        return 1
+    finally:
+        runtime.close()
+        with contextlib.suppress(OSError):
+            sock.close()
+
+
+# --------------------------------------------------------------------------
 # Parser
 # --------------------------------------------------------------------------
 
@@ -534,12 +763,62 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve.set_defaults(func=_cmd_serve)
 
+    workbench = sub.add_parser(
+        "workbench",
+        help="serve the local Web workbench and the API on loopback",
+        description=(
+            "Serve the WuwaTerm-Web workbench at / and the /v1 API from one "
+            "loopback process, with a one-time launch link. This is what a "
+            "bare `wuwaterm-core` starts."
+        ),
+    )
+    workbench.add_argument("--host", default=None, help="override WUWATERM_API_BIND")
+    workbench.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help=(
+            "override WUWATERM_API_PORT (0 asks the OS for a free port); an "
+            "occupied port falls back to a free one unless it was asked for"
+        ),
+    )
+    workbench.add_argument(
+        "--web-dir",
+        default=None,
+        help=(
+            "WuwaTerm-Web static build served at / (default: web beside a "
+            "frozen executable, or ./web)"
+        ),
+    )
+    workbench.add_argument(
+        "--data-dir",
+        default=DEFAULT_WORKBENCH_DATA_DIR,
+        help="revision directory (active.json + revisions/) for the local runtime",
+    )
+    workbench.add_argument(
+        "--log-level",
+        default="info",
+        help="uvicorn's own server log level (not the request records)",
+    )
+    workbench.add_argument(
+        "--open-browser",
+        action="store_true",
+        help="open the launch link in the default browser",
+    )
+    workbench.set_defaults(func=_cmd_workbench)
+
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     raw = sys.argv[1:] if argv is None else list(argv)
-    if raw and raw[0] in FORWARDED_COMMANDS:
+    if not raw or (raw[0].startswith("-") and raw[0] not in ("-h", "--help")):
+        # No command is the "give me the workbench" case: a user who unpacked
+        # the bundle once runs the program and gets a page. A leading option
+        # belongs to that default too, so `--port 9000` works without spelling
+        # the subcommand; `--help` still shows the whole command list.
+        raw = ["workbench", *raw]
+    if raw[0] in FORWARDED_COMMANDS:
         return core_commands.main(raw)
     parser = build_parser()
     args = parser.parse_args(raw)
