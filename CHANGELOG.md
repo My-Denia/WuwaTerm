@@ -10,14 +10,18 @@ does not distribute generated game data or generated SQLite databases.
   soft `exploration_tool` evidence in `knowledge.db` only (never `terms.db`,
   never hard locks). Tool pairs are a late supplement: original entities,
   aliases, and derived stems are fixed first, and a pair is admitted only
-  into surfaces none of them (or the terms.db Chinese surfaces) occupy,
-  only from the real Arikatsu source with a terms.db supplied, and only as
-  a complete clean pair with no tool-internal bidirectional mismatch.
-  Tools reuse only the canonical exact index (no short-ngram/FTS rows, no
-  graph edges), require independent game evidence in either language
-  without supplying it themselves, yield leftover candidate/scalar budget
-  to established evidence, and on the translation prompt path keep only the
-  source-side surface. `KB_BUILDER_VERSION` moves to `3`, so an existing
+  into surfaces none of them (or the bilingual terms.db surfaces, read in
+  one pass) occupy, only from the real Arikatsu source with a terms.db
+  supplied, and only as a complete clean pair with no tool-internal
+  bidirectional mismatch. At query time tools stay outside the mixed
+  recall/RRF/graph pipeline entirely: after established evidence is
+  admitted, a supplemental pass matches whole canonical names at real word
+  boundaries (including parenthesized names), drops spans nested inside a
+  longer tool name before spending budget, requires independent game
+  evidence (markers, locks/references, or original hits) without supplying
+  it themselves, and spends only the remaining budget — one candidate per
+  tool in public queries, only the source-side surface on translation
+  prompt paths. `KB_BUILDER_VERSION` moves to `3`, so an existing
   `knowledge.db` must be rebuilt (full update) before deployment; `terms.db`
   is unchanged.
 - Records the published Core `v0.30.0` release and moves the Core product

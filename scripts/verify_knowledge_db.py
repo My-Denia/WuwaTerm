@@ -22,7 +22,7 @@ from wuwaterm.knowledge_builder import (  # noqa: E402
     KnowledgeBuildError,
     derive_cjk_leading_stem_ngrams,
     read_terms_db_source_commit,
-    read_terms_db_surfaces,
+    read_terms_db_surfaces_bilingual,
     validate_source_commit,
 )
 from wuwaterm.knowledge_db import (  # noqa: E402
@@ -380,7 +380,7 @@ def _index_queryability_errors(
 def _exploration_tool_errors(
     conn: sqlite3.Connection,
     *,
-    terms_surfaces: frozenset[str] | None = None,
+    terms_bilingual_surfaces: frozenset[str] | None = None,
 ) -> list[str]:
     """Check exploration-tool provenance and conflicts with existing evidence.
 
@@ -405,7 +405,7 @@ def _exploration_tool_errors(
     if profile_row is None or str(profile_row["value"]) != "arikatsu":
         errors.append("exploration_tool rows require source_profile 'arikatsu'")
 
-    occupied: set[str] = set(terms_surfaces or frozenset())
+    occupied: set[str] = set(terms_bilingual_surfaces or frozenset())
     for row in conn.execute(
         "SELECT zh, en FROM kb_entities WHERE entity_type != 'exploration_tool'"
     ):
@@ -498,6 +498,7 @@ def verify_knowledge_database(
     resolved_expected = expected_terms_db_revision
     resolved_source_commit: str | None = None
     terms_surfaces: frozenset[str] | None = None
+    terms_bilingual_surfaces: frozenset[str] | None = None
     if expected_source_commit is not None:
         try:
             resolved_source_commit = validate_source_commit(
@@ -517,7 +518,9 @@ def verify_knowledge_database(
         resolved_expected = computed
         try:
             terms_source_commit = read_terms_db_source_commit(terms_db_path)
-            terms_surfaces = read_terms_db_surfaces(terms_db_path)
+            terms_surfaces, terms_bilingual_surfaces = (
+                read_terms_db_surfaces_bilingual(terms_db_path)
+            )
         except KnowledgeBuildError as exc:
             raise VerificationError(str(exc)) from exc
         if (
@@ -591,7 +594,9 @@ def verify_knowledge_database(
             )
         )
         if not is_legacy_builder:
-            errors.extend(_exploration_tool_errors(conn, terms_surfaces=terms_surfaces))
+            errors.extend(
+                _exploration_tool_errors(conn, terms_bilingual_surfaces=terms_bilingual_surfaces)
+            )
 
     if errors:
         raise VerificationError("; ".join(errors))

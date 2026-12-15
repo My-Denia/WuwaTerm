@@ -346,11 +346,13 @@ never logged or written to disk; see
 generation. Its official same-key `ExploreTools_<n>_Name` import adds
 `exploration_tool` soft evidence to `knowledge.db` only, as a late
 supplement over surfaces already occupied by original entities, aliases,
-derived stems, and the terms.db Chinese surfaces; tools reuse only the
-canonical exact index, require independent game evidence in either language
-without supplying it, consume only leftover admission budget, and keep only
-the source-side surface on the translation prompt path. `KB_BUILDER_VERSION`
-`3` requires a `knowledge.db` rebuild.
+derived stems, and the bilingual terms.db surfaces. At query time tools
+stay outside the mixed recall/RRF/graph pipeline: a supplemental pass
+after established admission matches whole canonical names at real word
+boundaries, drops nested spans before spending the leftover budget,
+requires independent game evidence without supplying it, and keeps one
+candidate per tool (only the source-side surface on prompt paths).
+`KB_BUILDER_VERSION` `3` requires a `knowledge.db` rebuild.
 
 Strict parsers for the builder's versioned free-text lock exclusion
 metadata live in `exclusion_metadata` — standard-library modules plus

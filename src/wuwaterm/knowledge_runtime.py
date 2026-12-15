@@ -665,6 +665,7 @@ class KnowledgeRuntime:
                         max_candidates=max_candidates,
                         max_scalars=max_scalars,
                         prose_translation=True,
+                        source_to_chinese=source_to_chinese,
                     )
                 except (KnowledgeBaseError, sqlite3.Error):
                     with self._lock:
@@ -686,7 +687,6 @@ class KnowledgeRuntime:
             reference_surfaces=reference_surfaces,
             max_candidates=max_candidates,
             max_scalars=max_scalars,
-            source_to_chinese=source_to_chinese,
         )
         if not selected:
             return DomainKnowledgeCandidatesResult()

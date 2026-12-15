@@ -925,7 +925,6 @@ def extract_knowledge_records(
     for zh_norm, en_norm in tool_pairs:
         tool_zh_to_en[zh_norm].add(en_norm)
         tool_en_to_zh[en_norm].add(zh_norm)
-    admitted_exploration_tools = 0
     for (zh_norm, en_norm), (tool_id, zh_clean, en_clean) in sorted(
         tool_pairs.items(), key=lambda item: item[1][0]
     ):
@@ -946,9 +945,6 @@ def extract_knowledge_records(
                 "",
             )
         )
-        admitted_exploration_tools += 1
-    if stats_out is not None:
-        stats_out["exploration_tools"] = admitted_exploration_tools
     entity_list = sorted(entities.values(), key=lambda e: e.entity_id)
     return (
         entity_list,
@@ -1025,11 +1021,13 @@ def create_knowledge_database(
     if not entity_by_id:
         raise KnowledgeBuildError("no knowledge entities were extracted")
 
-    resolved_terms_surfaces = (
-        read_terms_db_surfaces(terms_db_path)
-        if terms_db_path is not None
-        else frozenset()
-    )
+    if terms_db_path is not None:
+        resolved_terms_surfaces, resolved_terms_bilingual_surfaces = (
+            read_terms_db_surfaces_bilingual(terms_db_path)
+        )
+    else:
+        resolved_terms_surfaces = frozenset()
+        resolved_terms_bilingual_surfaces = frozenset()
 
     # Exploration tools are a late supplement over already-determined
     # evidence. Original entities, their valid aliases, and the stems
@@ -1068,7 +1066,11 @@ def create_knowledge_database(
         ),
         existing_surfaces=existing_surfaces,
     )
-    occupied_surfaces = existing_surfaces | {row[0] for row in stem_rows}
+    occupied_surfaces = (
+        existing_surfaces
+        | resolved_terms_bilingual_surfaces
+        | {row[0] for row in stem_rows}
+    )
     admitted_tools: list[EntitySpec] = []
     if terms_db_path is not None and source_provenance.profile == "arikatsu":
         seen_tool_pairs: set[tuple[str, str]] = set()
@@ -1343,22 +1345,39 @@ def _open_terms_db_read_only(terms_db_path: str | Path) -> sqlite3.Connection:
         raise KnowledgeBuildError(f"cannot open terms database: {exc}") from exc
 
 
-def read_terms_db_surfaces(terms_db_path: str | Path) -> frozenset[str]:
-    """Read normalized Chinese surfaces strictly read-only from ``terms.db``."""
+def read_terms_db_surfaces_bilingual(
+    terms_db_path: str | Path,
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Read terms surfaces in one read-only pass.
+
+    Returns ``(zh_surfaces, bilingual_surfaces)``: the normalized Chinese
+    set the stem derivation has always used, and the union with the
+    normalized English set that exploration-tool admission defers to.
+    """
     path = Path(terms_db_path)
     conn = _open_terms_db_read_only(path)
     try:
         with closing(conn):
-            surfaces: set[str] = set()
-            for row in conn.execute("SELECT zh, zh_norm FROM terms"):
+            zh_surfaces: set[str] = set()
+            bilingual_surfaces: set[str] = set()
+            for row in conn.execute("SELECT zh, zh_norm, en, en_norm FROM terms"):
                 for raw in (row["zh"], row["zh_norm"]):
                     if raw and (norm := normalize_text(str(raw))):
-                        surfaces.add(norm)
-            return frozenset(surfaces)
+                        zh_surfaces.add(norm)
+                        bilingual_surfaces.add(norm)
+                for raw in (row["en"], row["en_norm"]):
+                    if raw and (norm := normalize_text(str(raw))):
+                        bilingual_surfaces.add(norm)
+            return frozenset(zh_surfaces), frozenset(bilingual_surfaces)
     except sqlite3.Error as exc:
         raise KnowledgeBuildError(
             f"failed reading surfaces from {path}: {exc}"
         ) from exc
+
+
+def read_terms_db_surfaces(terms_db_path: str | Path) -> frozenset[str]:
+    """Read normalized Chinese surfaces strictly read-only from ``terms.db``."""
+    return read_terms_db_surfaces_bilingual(terms_db_path)[0]
 
 
 def read_terms_db_source_commit(terms_db_path: str | Path) -> str:
