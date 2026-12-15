@@ -74,18 +74,20 @@ directory prefix of another in either order. A leading `./` is normalized
 away, and every segment must be writable on Windows (no control or reserved
 characters, device names, or trailing dots or spaces). `web-release.mjs`
 packs it with a fixed member order and metadata, then re-reads the real tar
-forward once with Python's `tarfile` (the reader the Core release already uses;
-stdin is not seekable) and requires `index.html`, `workbench.json` and
-`wasm/wuwaterm_text_kernel_wasm.wasm`. The archive is bounded to 4096 members
-and 256 MiB unpacked, and `workbench.json` itself to 64 KiB. The stamp must
-match the release:
+forward once with `src/wuwaterm/workbench_archive.py`, the stdlib-only reader
+the standalone Core also uses before installing (`web-release.mjs` runs it
+with `python3 -I`; stdin is not seekable), and requires `index.html`,
+`workbench.json` and `wasm/wuwaterm_text_kernel_wasm.wasm`. The archive is
+bounded to 4096 members and 256 MiB unpacked, and `workbench.json` itself to
+64 KiB. The stamp must match the release:
 `format` is `wuwaterm-workbench-v1`, `version` equals the release version, and
 `api_version` / `local_control_version` are the single published Core
 local-control protocol (`v1` / `local-v1`). `web-release-manifest.json`
 records the same four fields in its `workbench` section, plus the archive's
 `sha256` and `size`; `verify` re-reads the archive and requires all of them to
-agree. A second protocol would widen this check in `web-release.mjs` and in
-`src/wuwaterm/core_cli.py` together, never in one artifact alone.
+agree. The protocol values are arguments: the Web CLI passes its constants
+and Core passes `src/wuwaterm/constants.py`, so a second protocol widens those
+two declarations, never a validator.
 
 ## Installer compatibility
 
