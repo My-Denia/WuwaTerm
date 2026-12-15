@@ -343,7 +343,18 @@ when callers opt into `include_prompt_references: true` (`prompt-references-v1`,
 never logged or written to disk; see
 [ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md));
 `knowledge_builder` sits in `BUILDER` for offline extraction and atomic database
-generation.
+generation. Its official same-key `ExploreTools_<n>_Name` import adds
+`exploration_tool` soft evidence to `knowledge.db` only, as a late
+supplement over surfaces already occupied by original entities, aliases,
+derived stems, and the bilingual terms.db surfaces. At query time tools
+stay outside the mixed recall/RRF/graph pipeline: whole canonical names
+are matched at real word boundaries into raw candidates (nested spans and
+boundary-less ordinary short Chinese words dropped before budget), then
+the shared admission gate evaluates established evidence first and tools
+last under one budget and one domain-context computation that tools never
+supply; public queries keep one candidate per tool and prompt paths only
+the source-side surface.
+`KB_BUILDER_VERSION` `3` requires a `knowledge.db` rebuild.
 
 Strict parsers for the builder's versioned free-text lock exclusion
 metadata live in `exclusion_metadata` — standard-library modules plus

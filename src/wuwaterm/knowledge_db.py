@@ -39,6 +39,7 @@ from .domain_knowledge import (
     is_short_typed_query,
     is_single_cjk_char,
     is_weak_prose_latin_partial,
+    match_exploration_tool_candidates,
 )
 from .entity_graph import EntityGraph, GraphBoostOutcome
 from .knowledge_probes import (
@@ -58,7 +59,10 @@ from .normalize import has_cjk, normalize_text
 
 
 KB_SCHEMA_VERSION = "1"
-KB_BUILDER_VERSION = "2"
+# v3 adds official same-key exploration-tool soft evidence (see
+# knowledge_builder); the fingerprint below hashes this version, so a v2
+# artifact fails identity verification until knowledge.db is rebuilt.
+KB_BUILDER_VERSION = "3"
 RRF_K = 60
 
 
@@ -720,12 +724,22 @@ class KnowledgeBaseReader:
         self._active_sessions = 0
         self._closed = False
         self._entity_graph: EntityGraph | None = None
+        self._exploration_tools_cache: tuple[tuple[str, str, str, TrustTier], ...] | None = None
         self._sonata_piece_by_entity: dict[str, int] | None = None
         self._entity_elements: dict[str, frozenset[str]] | None = None
         try:
             with self.session():
                 self._metadata = self._load_and_validate_metadata()
                 self._entity_count = self.entity_count()
+                # Old retrieval scales by the non-tool corpus only; tools
+                # are matched outside that pipeline and must not shift it.
+                retrieval_row = self._conn.execute(
+                    "SELECT COUNT(*) AS count FROM kb_entities "
+                    "WHERE entity_type != 'exploration_tool'"
+                ).fetchone()
+                self._retrieval_corpus_size = (
+                    int(retrieval_row["count"]) if retrieval_row is not None else 0
+                )
         except Exception:
             self.close()
             raise
@@ -1001,6 +1015,27 @@ class KnowledgeBaseReader:
         row = self._conn.execute("SELECT COUNT(*) AS count FROM kb_entities").fetchone()
         return int(row["count"]) if row is not None else 0
 
+    def _load_exploration_tools(self) -> tuple[tuple[str, str, str, TrustTier], ...]:
+        """Load tool canonical bilingual names for the post-admission supplement."""
+        cached = self._exploration_tools_cache
+        if cached is not None:
+            return cached
+        rows = self._conn.execute(
+            "SELECT entity_id, zh, en, trust_tier FROM kb_entities "
+            "WHERE entity_type = 'exploration_tool' ORDER BY entity_id"
+        ).fetchall()
+        tools = tuple(
+            (
+                str(row["entity_id"]),
+                str(row["zh"]),
+                str(row["en"]),
+                _as_trust_tier(str(row["trust_tier"])),
+            )
+            for row in rows
+        )
+        self._exploration_tools_cache = tools
+        return tools
+
     def neighbors(self, entity_id: str) -> tuple[KnowledgeRelation, ...]:
         """Return 1-hop graph relations incident to ``entity_id``."""
         rows = self._conn.execute(
@@ -1052,7 +1087,8 @@ class KnowledgeBaseReader:
 
             entity_rows = self._conn.execute(
                 f"SELECT entity_id, zh, en, zh_norm, en_norm, trust_tier "
-                f"FROM kb_entities WHERE zh_norm IN ({placeholders}) OR en_norm IN ({placeholders}) "
+                f"FROM kb_entities WHERE (zh_norm IN ({placeholders}) OR en_norm IN ({placeholders})) "
+                f"AND entity_type != 'exploration_tool' "
                 f"ORDER BY {_TRUST_TIER_ORDER_SQL}, entity_id",
                 [*chunk, *chunk],
             ).fetchall()
@@ -1543,6 +1579,7 @@ class KnowledgeBaseReader:
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
         prose_translation: bool = False,
+        source_to_chinese: bool | None = None,
     ) -> _RetrievalDetails:
         empty_details = _RetrievalDetails(
             selected=(), graph_outcome=_empty_graph_outcome(),
@@ -1560,12 +1597,10 @@ class KnowledgeBaseReader:
         fts_probe_spans_map = dict(fts_probes)
         per_probe_limit = max(max(max_candidates, 8) * 4, 32)
         existing_tier0_entities = {eid for eid, *_ in alias_hits} | {eid for eid, *_ in short_hits}
-        fts_discovered_ids, fts_hits = self._query_fts_batched(
+        _, fts_hits = self._query_fts_batched(
             text, fts_probes, per_probe_limit=per_probe_limit,
             existing_tier0_entities=existing_tier0_entities, categories=category_filter,
         )
-        if not (existing_tier0_entities | fts_discovered_ids):
-            return empty_details
 
         raw_hits: list[_RawChannelHit] = [
             *(
@@ -1581,8 +1616,6 @@ class KnowledgeBaseReader:
                 for rank, (eid, surf, tier, spans, bm25, probes) in enumerate(fts_hits, start=1)
             ),
         ]
-        if not raw_hits:
-            return empty_details
 
         # Stage 2: Entity-level evidence-tier truncation BEFORE any span/score merge.
         best_tier_by_entity: dict[str, int] = {}
@@ -1774,11 +1807,25 @@ class KnowledgeBaseReader:
                 else:
                     ranked_candidates = tuple(enriched)
 
+        # Raw tool candidates join only here, after RRF/graph ranking is
+        # fixed. The shared admission below evaluates originals first and
+        # tools last (one budget, one domain-context computation over the
+        # pre-category candidates), so tools never feed ranking or context.
+        tool_candidates = match_exploration_tool_candidates(
+            text,
+            self._load_exploration_tools(),
+            locked_surfaces=locked_surfaces,
+            reference_surfaces=reference_surfaces,
+            source_to_chinese=source_to_chinese,
+        )
+        if tool_candidates:
+            entities.update(self._load_entities({c.entity_id for c in tool_candidates}))
+            ranked_candidates = (*ranked_candidates, *tool_candidates)
         admission = evaluate_knowledge_admission(
             text, ranked_candidates,
             locked_surfaces=locked_surfaces, reference_surfaces=reference_surfaces,
             categories=category_filter, max_candidates=max_candidates,
-            max_scalars=max_scalars, corpus_size=self._entity_count,
+            max_scalars=max_scalars, corpus_size=self._retrieval_corpus_size,
             prose_translation=prose_translation,
         )
         return _RetrievalDetails(
@@ -1800,6 +1847,7 @@ class KnowledgeBaseReader:
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
         prose_translation: bool = False,
+        source_to_chinese: bool | None = None,
     ) -> tuple[tuple[DomainKnowledgeCandidate, ...], GraphBoostOutcome]:
         """Run hybrid Lexical RAG retrieval with optional 1-hop graph boost and diagnostics.
 
@@ -1817,6 +1865,7 @@ class KnowledgeBaseReader:
             max_candidates=max_candidates,
             max_scalars=max_scalars,
             prose_translation=prose_translation,
+            source_to_chinese=source_to_chinese,
         )
         return details.selected, details.graph_outcome
 
@@ -2011,6 +2060,7 @@ class KnowledgeBaseReader:
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
         prose_translation: bool = False,
+        source_to_chinese: bool | None = None,
     ) -> tuple[DomainKnowledgeCandidate, ...]:
         """Run hybrid Lexical RAG retrieval (exact alias + short-ngram + FTS5 trigram) with RRF fusion.
 
@@ -2028,5 +2078,6 @@ class KnowledgeBaseReader:
             max_candidates=max_candidates,
             max_scalars=max_scalars,
             prose_translation=prose_translation,
+            source_to_chinese=source_to_chinese,
         )
         return selected

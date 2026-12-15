@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from wuwaterm.constants import (  # noqa: E402
+    ARIKATSU_MULTITEXT_SOURCE_FILE,
     get_source_profile,
     source_profile_choices,
 )
@@ -21,7 +22,7 @@ from wuwaterm.knowledge_builder import (  # noqa: E402
     KnowledgeBuildError,
     derive_cjk_leading_stem_ngrams,
     read_terms_db_source_commit,
-    read_terms_db_surfaces,
+    read_terms_db_surfaces_bilingual,
     validate_source_commit,
 )
 from wuwaterm.knowledge_db import (  # noqa: E402
@@ -210,6 +211,10 @@ def _expected_index_entries(
 
     for row in conn.execute("SELECT entity_id, entity_type, zh, en FROM kb_entities"):
         eid = str(row["entity_id"])
+        if str(row["entity_type"]) == "exploration_tool":
+            # Tools reuse only the canonical exact index: no short-ngram or
+            # FTS rows, no stem triples, and their surfaces never block a stem.
+            continue
         zh = str(row["zh"])
         en = str(row["en"])
         entity_triples.append((eid, str(row["entity_type"]), zh))
@@ -372,6 +377,89 @@ def _index_queryability_errors(
     return errors
 
 
+def _exploration_tool_errors(
+    conn: sqlite3.Connection,
+    *,
+    terms_bilingual_surfaces: frozenset[str] | None = None,
+) -> list[str]:
+    """Check exploration-tool provenance and conflicts with existing evidence.
+
+    Tools are a late supplement over surfaces already occupied by original
+    entities, aliases, derived stems, and (when supplied) the terms.db
+    Chinese surfaces. The id must be the canonical numeric tool id and be
+    reconstructable from it, the source must be the bilingual MultiText file
+    the same-key pair came from, the build profile must be the real Arikatsu
+    source, tool pairs must not repeat or mismatch bidirectionally, and no
+    tool surface may occupy a surface existing evidence already owns.
+    """
+    errors: list[str] = []
+    rows = conn.execute(
+        "SELECT entity_id, source_file, source_id, zh, en FROM kb_entities "
+        "WHERE entity_type = 'exploration_tool' ORDER BY entity_id"
+    ).fetchall()
+    if not rows:
+        return errors
+    profile_row = conn.execute(
+        "SELECT value FROM kb_metadata WHERE key = 'source_profile'"
+    ).fetchone()
+    if profile_row is None or str(profile_row["value"]) != "arikatsu":
+        errors.append("exploration_tool rows require source_profile 'arikatsu'")
+
+    occupied: set[str] = set(terms_bilingual_surfaces or frozenset())
+    for row in conn.execute(
+        "SELECT zh, en FROM kb_entities WHERE entity_type != 'exploration_tool'"
+    ):
+        for value in (row["zh"], row["en"]):
+            if norm := normalize_text(str(value)):
+                occupied.add(norm)
+    for row in conn.execute("SELECT alias_norm FROM kb_aliases"):
+        if norm := normalize_text(str(row["alias_norm"])):
+            occupied.add(norm)
+    for row in conn.execute("SELECT ngram FROM kb_short_ngrams"):
+        if norm := normalize_text(str(row["ngram"])):
+            occupied.add(norm)
+
+    pairs: dict[tuple[str, str], str] = {}
+    zh_to_en: dict[str, set[str]] = {}
+    en_to_zh: dict[str, set[str]] = {}
+    for row in rows:
+        entity_id = str(row["entity_id"])
+        source_id = str(row["source_id"])
+        if (
+            entity_id != f"exploration_tool:{source_id}"
+            or not source_id.isdigit()
+            or str(int(source_id)) != source_id
+        ):
+            errors.append(
+                f"exploration_tool {entity_id!r} source_id is not its canonical numeric id"
+            )
+        if str(row["source_file"]) != ARIKATSU_MULTITEXT_SOURCE_FILE:
+            errors.append(
+                f"exploration_tool {entity_id!r} source_file is not "
+                f"{ARIKATSU_MULTITEXT_SOURCE_FILE!r}"
+            )
+        pair = (normalize_text(str(row["zh"])), normalize_text(str(row["en"])))
+        if pair in pairs:
+            errors.append(
+                f"exploration_tool pair {pair!r} repeats on {pairs[pair]!r} "
+                f"and {entity_id!r}"
+            )
+        else:
+            pairs[pair] = entity_id
+        zh_to_en.setdefault(pair[0], set()).add(pair[1])
+        en_to_zh.setdefault(pair[1], set()).add(pair[0])
+        if pair[0] in occupied or pair[1] in occupied:
+            errors.append(
+                f"exploration_tool {entity_id!r} occupies a surface existing evidence owns"
+            )
+    for (zh_norm, en_norm), entity_id in sorted(pairs.items()):
+        if len(zh_to_en[zh_norm]) > 1 or len(en_to_zh[en_norm]) > 1:
+            errors.append(
+                f"exploration_tool {entity_id!r} pair mismatches another tool pair"
+            )
+    return errors
+
+
 def check_terms_source_commit(
     terms_db_path: str | Path,
     *,
@@ -410,6 +498,7 @@ def verify_knowledge_database(
     resolved_expected = expected_terms_db_revision
     resolved_source_commit: str | None = None
     terms_surfaces: frozenset[str] | None = None
+    terms_bilingual_surfaces: frozenset[str] | None = None
     if expected_source_commit is not None:
         try:
             resolved_source_commit = validate_source_commit(
@@ -429,7 +518,9 @@ def verify_knowledge_database(
         resolved_expected = computed
         try:
             terms_source_commit = read_terms_db_source_commit(terms_db_path)
-            terms_surfaces = read_terms_db_surfaces(terms_db_path)
+            terms_surfaces, terms_bilingual_surfaces = (
+                read_terms_db_surfaces_bilingual(terms_db_path)
+            )
         except KnowledgeBuildError as exc:
             raise VerificationError(str(exc)) from exc
         if (
@@ -502,6 +593,10 @@ def verify_knowledge_database(
                 require_leading_stems=not is_legacy_builder,
             )
         )
+        if not is_legacy_builder:
+            errors.extend(
+                _exploration_tool_errors(conn, terms_bilingual_surfaces=terms_bilingual_surfaces)
+            )
 
     if errors:
         raise VerificationError("; ".join(errors))
