@@ -886,64 +886,35 @@ def _capitalized_phrase_tokens(
     return tuple(phrase_tokens)
 
 
-def _is_latin_token_char(ch: str) -> bool:
-    return ch.isascii() and (ch.isalnum() or ch in "'_-")
-
-
-def _has_capitalized_horizontal_neighbor(text: str, start: int, end: int) -> bool:
-    """Whether a token touches a capitalized content word over spaces/tabs only.
-
-    The gap must match ``^[ \t]+$``: newlines, punctuation, and any other
-    character end the run, so a lowercase bridge word (``the``, ``to``) is
-    itself the neighbour and never crosses to a farther capitalized word.
-    Neighbour tokens are read with the same character class as
-    ``_LATIN_WORD_RE``, and a neighbour counts only under the existing
-    ``_is_capitalized_content_word`` definition (stopwords excluded).
-    """
-    left = start
-    while left > 0 and text[left - 1] in " \t":
-        left -= 1
-    if left < start and left > 0:
-        token_start = left
-        while token_start > 0 and _is_latin_token_char(text[token_start - 1]):
-            token_start -= 1
-        if token_start < left and _is_capitalized_content_word(text[token_start:left]):
-            return True
-    right = end
-    while right < len(text) and text[right] in " \t":
-        right += 1
-    if right > end and right < len(text):
-        token_end = right
-        while token_end < len(text) and _is_latin_token_char(text[token_end]):
-            token_end += 1
-        if token_end > right and _is_capitalized_content_word(text[right:token_end]):
-            return True
-    return False
-
-
 def _only_embedded_capitalized_wordform_evidence(
     text: str,
     candidate: DomainKnowledgeCandidate,
-    spans: Collection[tuple[int, int]],
+    occupied: list[tuple[int, int]],
 ) -> bool:
-    """Rule L: no independent capitalized evidence for a lone homograph sense.
+    """Rule L (prompt injection only): no independent evidence, no sense.
 
-    Only prompt injection calls this. It applies solely to a single Latin
-    homograph surface with no graph anchor: every capitalized wordform
-    occurrence behind the candidate (exact surface, possessive, or ``+s``
-    plural, judged on the token each span sits in) is horizontally glued to
-    a capitalized content word, as in everyday ``Team Level`` or ``Heart
-    Radio Channel`` -- never an independent mention. Any independent
-    occurrence, including a possessive such as ``The Order's executive`` or
-    a bridge-word neighbour such as ``Fisalias and the Order``, keeps the
-    candidate. Evidence is read from the spans already resolved for this
-    candidate, expanded only to their own token boundaries, so the text is
-    never rescanned per candidate. Lowercase occurrences are ordinary-word
-    uses and carry no evidence either way, exactly as the lowercase gate
-    above already treats them.
+    Applies solely to an unanchored ordinary ``term`` whose surface is a
+    single Latin homograph word; every other entity type keeps its existing
+    admission, so a sentence-initial verb or name such as ``Ask Encore``
+    (a resonator) is never judged here. The text is tokenized once, only
+    for such a candidate: retrieval probes match whole tokens, so they
+    never return a stem span for ``Order's`` or ``Orders`` -- those
+    wordforms have to be read off the text itself. Straight apostrophes
+    stay inside the ``_LATIN_WORD_RE`` token; a curly apostrophe ends the
+    token at the stem and its ``s`` token is absorbed into the occurrence.
+
+    A capitalized wordform occurrence (exact surface, possessive, or ``+s``
+    plural) is embedded only when the immediately neighbouring token is a
+    capitalized content word (``_is_capitalized_content_word``) across a
+    gap of spaces/tabs alone: no crossing punctuation, newlines, or
+    lowercase bridge words, which are themselves the neighbours.
+    Lowercase occurrences are ordinary uses and carry no evidence, and
+    occurrences covered by locked/reference surfaces do not count. Every
+    counted occurrence embedded abstains; any independent one, or none at
+    all, keeps the candidate.
     """
     surface = candidate.source_surface.strip()
-    if candidate.graph_anchor_count != 0:
+    if candidate.entity_type != "term" or candidate.graph_anchor_count != 0:
         return False
     if _LATIN_WORD_RE.fullmatch(surface) is None:
         return False
@@ -951,34 +922,56 @@ def _only_embedded_capitalized_wordform_evidence(
         return False
     folded = surface.casefold()
     verified_forms = {folded, f"{folded}'s", f"{folded}'", f"{folded}s"}
-    seen_tokens: set[tuple[int, int]] = set()
-    capitalized_occurrences = 0
-    for start, end in spans:
-        if not 0 <= start < end <= len(text):
-            continue
-        token_start = start
-        while token_start > 0 and _is_latin_token_char(text[token_start - 1]):
-            token_start -= 1
-        token_end = end
-        while token_end < len(text) and _is_latin_token_char(text[token_end]):
-            token_end += 1
-        token = text[token_start:token_end]
-        if token.casefold() not in verified_forms:
-            # A curly-apostrophe possessive ends the ASCII token at the stem;
-            # the following \u2019s/\u2019 still makes it a verified form.
-            if not (
-                token.casefold() == folded
-                and token_end < len(text)
-                and text[token_end] == "\u2019"
-            ):
+    tokens = [
+        (match.group(0), match.start(), match.end())
+        for match in _LATIN_WORD_RE.finditer(text)
+    ]
+
+    def _embedded(index: int, start: int, end: int, last: int) -> bool:
+        neighbours = (
+            (index - 1, tokens[index - 1][2], start) if index > 0 else None,
+            (last + 1, end, tokens[last + 1][1]) if last + 1 < len(tokens) else None,
+        )
+        for neighbour in neighbours:
+            if neighbour is None:
                 continue
-        if not token or not token[0].isupper():
+            neighbour_index, gap_start, gap_end = neighbour
+            gap = text[gap_start:gap_end]
+            if (
+                gap
+                and all(ch in " \t" for ch in gap)
+                and _is_capitalized_content_word(tokens[neighbour_index][0])
+            ):
+                return True
+        return False
+
+    capitalized_occurrences = 0
+    for index, (token, start, end) in enumerate(tokens):
+        last = index
+        if token.casefold() in verified_forms:
+            pass
+        elif (
+            token.casefold() == folded
+            and end < len(text)
+            and text[end] == "\u2019"
+        ):
+            if (
+                index + 1 < len(tokens)
+                and tokens[index + 1][1] == end + 1
+                and tokens[index + 1][0].casefold() == "s"
+            ):
+                last = index + 1
+                end = tokens[last][2]
+            else:
+                end += 1
+        else:
             continue
-        if (token_start, token_end) in seen_tokens:
+        if not token[0].isupper():
             continue
-        seen_tokens.add((token_start, token_end))
+        if _is_span_covered((start, end), occupied):
+            continue
         capitalized_occurrences += 1
-        if not _has_capitalized_horizontal_neighbor(text, token_start, token_end):
+        if not _embedded(index, start, end, last):
             return False
     return capitalized_occurrences > 0
 
@@ -1145,15 +1138,15 @@ def _evaluate_tier_admission(
     if tier in ("exact_surface", "exact_alias"):
         if not candidate_needs_domain_context(candidate):
             return "admit"
-        # Prompt-only locality gate: a lone homograph whose every
-        # capitalized wordform occurrence is glued to a longer capitalized
-        # phrase (``Team Level``, ``Heart Radio Channel``) has no evidence
-        # for its own sense here, even when unrelated domain words admit it.
-        # The public query path never sets ``prompt_injection`` and is
-        # untouched; graph-anchored and independently mentioned candidates
-        # keep the admission below.
+        # Prompt-only locality gate, ordinary ``term`` senses only: a lone
+        # homograph whose every capitalized wordform occurrence is glued to
+        # a longer capitalized phrase (``Team Level``, ``Heart Radio
+        # Channel``) has no evidence for its own sense here, even when
+        # unrelated domain words admit it. Other entity types (a resonator
+        # ``Encore`` after a sentence-initial verb) and the public query
+        # path never reach this gate and keep existing admission.
         if prompt_injection and _only_embedded_capitalized_wordform_evidence(
-            text, candidate, uncovered_spans
+            text, candidate, occupied
         ):
             return "homograph"
         # Single-character resonator names already vetted by cjk_span's strict

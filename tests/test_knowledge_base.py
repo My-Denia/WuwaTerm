@@ -1703,20 +1703,25 @@ def test_prompt_gate_abstains_only_embedded_capitalized_homograph_evidence():
     # capitalized wordform occurrence (exact, possessive, +s plural) is
     # horizontally glued to a capitalized content word -- ``Team Level``,
     # ``Heart Radio Channel``. Any independent mention keeps it: a lowercase
-    # bridge neighbour, a possessive, a plural at sentence start, or a
-    # newline gap. The public query path (no prompt_injection) is unchanged.
+    # bridge neighbour, a possessive, an independent plural, or a
+    # newline gap. The public query path (no prompt_injection) is unchanged,
+    # and only ordinary ``term`` senses are judged: a resonator ``Encore``
+    # after a sentence-initial verb keeps its existing admission. Spans
+    # below are only the whole-token exact hits real probes return --
+    # probes never emit a stem span for ``Order's``/``Orders``, so those
+    # wordforms must be found by the gate in the text itself.
     from wuwaterm.domain_knowledge import (
         evaluate_knowledge_admission,
         prepare_prompt_domain_knowledge_candidates,
     )
 
-    def exact(surface, zh, spans, **kwargs):
+    def exact(surface, zh, spans, entity_type="term", **kwargs):
         return _cand(
             f"term:{surface.casefold()}",
             surface,
             zh=zh,
             en=surface,
-            entity_type="term",
+            entity_type=entity_type,
             retrieval_channel="lexical_alias",
             score=0.9,
             matched_source_spans=spans,
@@ -1756,22 +1761,35 @@ def test_prompt_gate_abstains_only_embedded_capitalized_homograph_evidence():
 
     # The first Order is embedded rightward, but the possessive mention is
     # independent (lowercase ``the``/``executive`` neighbours), so it keeps.
-    possessive_text = (
-        "Unlike Order Penitentiary, the Order's executive met the Resonator in Solaris."
-    )
-    first = span_of(possessive_text, "Order")
-    possessive_order = exact(
-        "Order", "隐海修会", (first, span_of(possessive_text, "Order", first[0] + 1))
-    )
-    assert prepare_prompt_domain_knowledge_candidates(
-        possessive_text, [possessive_order], locked_surfaces=locked
-    ) == (possessive_order,)
+    # Only the exact-token span is supplied, as a real probe returns it.
+    for possessive_text in (
+        "Unlike Order Penitentiary, the Order's executive met the Resonator in Solaris.",
+        "Unlike Order Penitentiary, the Order\u2019s executive met the Resonator in Solaris.",
+    ):
+        possessive_order = exact(
+            "Order", "隐海修会", (span_of(possessive_text, "Order"),)
+        )
+        assert prepare_prompt_domain_knowledge_candidates(
+            possessive_text, [possessive_order], locked_surfaces=locked
+        ) == (possessive_order,), possessive_text
 
-    plural_text = "Orders were issued by the Resonator guild in Solaris."
-    plural_order = exact("Order", "隐海修会", (span_of(plural_text, "Orders"),))
+    # Same shape with a plural: the embedded exact mention carries the span,
+    # the independent ``Orders`` mention must keep the candidate.
+    plural_text = "Unlike Order Penitentiary, sealed Orders reached the Resonator in Solaris."
+    plural_order = exact("Order", "隐海修会", (span_of(plural_text, "Order"),))
     assert prepare_prompt_domain_knowledge_candidates(
         plural_text, [plural_order], locked_surfaces=locked
     ) == (plural_order,)
+
+    # Resonators are out of scope: ``Ask`` glues ``Encore`` rightward in
+    # shape only, and the candidate keeps its existing admission.
+    encore_text = "Ask Encore about the Resonator in Solaris."
+    encore = exact(
+        "Encore", "安可", (span_of(encore_text, "Encore"),), entity_type="resonator"
+    )
+    assert prepare_prompt_domain_knowledge_candidates(
+        encore_text, [encore], locked_surfaces=locked
+    ) == (encore,)
 
     newline_text = "Raise the Team\nLevel rewards for the Resonator in Solaris."
     newline_team = exact("Team", "战队", (span_of(newline_text, "Team"),))
