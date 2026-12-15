@@ -401,7 +401,7 @@ Releases up to and including v0.3.0 carried only the wheel, the sdist and
 `SHA256SUMS`: no client binary and no container image. Versions v0.4.0 through v0.6.0 also bundled the client. Future backend releases
 use the independent workflows described here.
 
-**Seven backend assets, and no others:**
+**Eight backend payloads and two records, and no others:**
 
 | asset | built by | audited by |
 | --- | --- | --- |
@@ -410,12 +410,24 @@ use the independent workflows described here.
 | `wuwaterm_text_kernel-<kernel-version>-cp311-abi3-*_x86_64.whl` | maturin via the Dockerfile `kernel-wheel` stage on `ubuntu-latest` | install + import on the runner under Python 3.11 and 3.12, embedded `SOURCE_COMMIT` assertion, sha256 sidecar verified before staging |
 | `wuwaterm_text_kernel-<kernel-version>-cp311-abi3-win_amd64.whl` | maturin on `windows-latest` | the same three, on Windows |
 | `wuwaterm-text-kernel-wasm-<version>.tar.gz` | `cargo build --target wasm32-unknown-unknown --release` on `ubuntu-latest`, packed with `index.mjs`, `index.d.mts` and `manifest.json` | `node crates/wuwaterm-text-kernel-wasm/js/test_contracts.mjs`, sha256 sidecar verified before staging |
-| `SHA256SUMS` | the workflow, over the five payload files above | verified by re-download while the release is still a draft |
-| `release-manifest.json` | the workflow | read back against the reviewed commit while the release is still a draft |
+| `wuwaterm-core-<version>-windows-x64.zip` | PyInstaller (`packaging/wuwaterm-core.spec`, `--onedir`) on `windows-latest` around the release's pure-Python and Windows abi3 wheels, no Rust rebuild | run from a copy with no source tree: `wuwaterm-core.exe self-check` and `version --json` (version, source commit, API version, terms schema) must agree with the bundle's `core-manifest.json`; sha256 sidecar verified before staging |
+| `wuwaterm-core-<version>-linux-x64.tar.gz` | the same spec inside `python:3.12-slim-bookworm`, around the release's pure-Python and Linux abi3 wheels | the same `self-check` / `version --json` run in `ubuntu:22.04` (glibc 2.35) with only the bundle mounted; sha256 sidecar verified before staging |
+| `wuwaterm-selfhost-<version>.tar.gz` | `scripts/package_selfhost.py` on `ubuntu-latest` | re-read with `scripts/package_selfhost.py --verify` (member set, sha256, mode and required commands); sha256 sidecar verified before staging |
+| `SHA256SUMS` | the workflow, over the eight payload files above | verified by re-download while the release is still a draft |
+| `release-manifest.json` | the workflow | checked with `scripts/check_release_manifest.py --manifest` against the workflow contract while the release is still a draft |
 
 `release-manifest.json` records the tag, the server version, the source commit, the build time, whether the run was a dry run, the
 image names, tags and digests, the payload asset names with their sha256 sums (including the `native_wheels` list and the `wasm_bundle` name), and the game-data pin. It is what makes a
 downloaded asset traceable to a commit without trusting the release page.
+
+Since the `manifest_version: 2` schema it also records `api_protocol`
+(HTTP API version, supported client range, local-control version),
+`data_contract` (terms schema, minimum readable schema, knowledge builder
+version and the data pin repeated from `data`), `core_bundles` (per platform
+the filename, sha256, size and entrypoint of each Core bundle) and `selfhost`
+(the installer package's filename, sha256, size, manifest name, entrypoint and
+required host commands). Every v1 field is unchanged in name and type, so a
+v1 reader still finds what it expects and ignores the additions.
 
 **Two container images, on the registry rather than on the release page:**
 `ghcr.io/my-denia/wuwaterm` (runtime) and `ghcr.io/my-denia/wuwaterm-builder`
@@ -792,8 +804,8 @@ NEXT_VERSION=vX.Y.Z
 reviewed_main_commit=<reviewed-main-commit-sha>
 set -euo pipefail
 
-# 1. Exactly the seven authorized assets, and no more.
-test "$(gh release view "$NEXT_VERSION" --json assets --jq '.assets | length')" -eq 7
+# 1. Exactly the ten authorized assets, and no more.
+test "$(gh release view "$NEXT_VERSION" --json assets --jq '.assets | length')" -eq 10
 gh release view "$NEXT_VERSION" --json assets --jq '.assets[].name' | sort
 
 # 2. The bytes on the release page are the bytes the checksums describe.
@@ -906,12 +918,15 @@ def fingerprint(doc):
     assert isinstance(doc['id'], int) and doc['id'] > 0
     assert isinstance(doc['body'], str) and doc['body'].strip()
     assets = doc['assets']
-    assert len(assets) == 7, 'wrong asset count'
+    assert len(assets) == 10, 'wrong asset count'
     version = tag[1:]
     names = {a['name'] for a in assets}
     expected = {
         f'wuwaterm-{version}-py3-none-any.whl', f'wuwaterm-{version}.tar.gz',
         f'wuwaterm-text-kernel-wasm-{version}.tar.gz',
+        f'wuwaterm-core-{version}-windows-x64.zip',
+        f'wuwaterm-core-{version}-linux-x64.tar.gz',
+        f'wuwaterm-selfhost-{version}.tar.gz',
         'SHA256SUMS', 'release-manifest.json'}
     native = {n for n in names if re.fullmatch(
         r'wuwaterm_text_kernel-[0-9]+\.[0-9]+\.[0-9]+-cp311-abi3-[A-Za-z0-9_]+\.whl', n)}
@@ -981,7 +996,7 @@ compared against the tag ref itself; this repository's tags have been
 lightweight, and the block does not depend on that staying true.
 
 Re-download into a fresh directory so the draft assets and audited snapshot
-remain intact. Verify the published checksums and compare all seven downloaded
+remain intact. Verify the published checksums and compare all ten downloaded
 files to the digests accepted in the draft audit. Verifying the draft is not
 verifying the release.
 
@@ -1000,7 +1015,7 @@ from pathlib import Path
 snapshot = json.loads(Path(sys.argv[1]).read_text())
 root = Path(sys.argv[2])
 assets = snapshot['assets']
-assert len(assets) == 7
+assert len(assets) == 10
 assert {p.name for p in root.iterdir()} == {a['name'] for a in assets}
 for asset in assets:
     actual = 'sha256:' + hashlib.sha256((root / asset['name']).read_bytes()).hexdigest()
@@ -1090,12 +1105,15 @@ in release materials.
 
 ### Assets
 
-This backend release attaches seven files from the exact release commit:
+This backend release attaches ten files from the exact release commit:
 a wheel, an sdist, two maturin abi3 native wheels (Linux and Windows,
-cp311-abi3 covering Python 3.11-3.14), the wasm text-kernel bundle,
-`SHA256SUMS` covering those five
+cp311-abi3 covering Python 3.11-3.14), the wasm text-kernel bundle, the
+standalone Core bundles for Windows x64 (`wuwaterm-core.exe`, ZIP) and
+Linux x64 (`wuwaterm-core`, tar.gz), the selfhost installer package
+(`wuwaterm-selfhost-<version>.tar.gz`), `SHA256SUMS` covering those eight
 payloads, and `release-manifest.json` recording the source commit, version,
-image digests and game-data pin. Verify downloads with
+API and data contracts, Core bundle and selfhost digests, image digests and
+game-data pin. Verify downloads with
 `sha256sum -c SHA256SUMS`. Windows packages are released separately.
 
 Container images built from the same commit, with their digests:

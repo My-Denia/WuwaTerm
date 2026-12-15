@@ -5,6 +5,14 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Ships the standalone Core as first-class release assets: PyInstaller-frozen
+  `wuwaterm-core` bundles for Windows x64 (ZIP) and Linux x64 (tar.gz) plus the
+  `wuwaterm-selfhost-<version>.tar.gz` installer package, and a
+  backward-compatible `release-manifest.json` v2 that records the API protocol,
+  the data contract, both Core bundle digests and the selfhost digest beside the
+  unchanged v1 fields. `SHA256SUMS` now covers eight payloads, the draft carries
+  ten assets, and the bundle jobs run in dry runs too.
+
 - Records the published Web `v0.17.0` and Windows `v0.20.0` releases with
   their assets, SHA-256 values and CI runs in `contracts/products.json` and the
   product docs, archives the displaced records, moves the Web and Windows

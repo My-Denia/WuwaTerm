@@ -114,7 +114,8 @@ def test_release_triggers_and_write_permissions():
             else:
                 expected = event == "workflow_dispatch" and dry == "false"
             assert allowed == expected, (name, event, dry, action, tag)
-    for name in ("preflight", "python-package", "native-wheels", "wasm-bundle", "images", "assemble"):
+    for name in ("preflight", "python-package", "native-wheels", "wasm-bundle", "images", "assemble",
+                 "core-bundle-windows-x64", "core-bundle-linux-x64", "selfhost-bundle"):
         assert "github.event_name != 'release'" in jobs[name].get("if", ""), name
 
 
@@ -426,15 +427,15 @@ def test_backend_release_has_no_client_build_or_asset_dependency(tmp_path):
     assert "client_version" not in text
     for job in ("push-images", "assemble", "draft-release"):
         assert "client" not in _job_block(job)
-    for name in ("wuwaterm-1.0.0-py3-none-any.whl", "wuwaterm-1.0.0.tar.gz"):
+    for name in ("wuwaterm-1.0.0-py3-none-any.whl", "wuwaterm-1.0.0.tar.gz", "wuwaterm-core-1.0.0-windows-x64.zip"):
         (tmp_path / name).write_bytes(b"synthetic artifact")
     result = subprocess.run(
         ["bash", "-c", _step_run(_job_block("assemble"),
-         "Checksums over the five downloadable build outputs")],
+         "Checksums over the eight downloadable build outputs")],
         cwd=tmp_path, capture_output=True, text=True,
     )
     assert result.returncode == 0, result.stderr
-    assert len((tmp_path / "SHA256SUMS").read_text().splitlines()) == 2
+    assert len((tmp_path / "SHA256SUMS").read_text().splitlines()) == 3
     assert "startsWith(github.event.release.tag_name, 'v')" in _job_block("promote-images")
 
 
@@ -463,6 +464,9 @@ def test_assemble_guard_accepts_native_and_wasm_assets_and_rejects_tamper(tmp_pa
         "wuwaterm_text_kernel-0.1.0-cp311-abi3-manylinux_2_36_x86_64.whl": b"linux abi3",
         "wuwaterm_text_kernel-0.1.0-cp311-abi3-win_amd64.whl": b"windows abi3",
         "wuwaterm-text-kernel-wasm-0.6.1.tar.gz": b"wasm bundle",
+        "wuwaterm-core-0.6.1-windows-x64.zip": b"windows core",
+        "wuwaterm-core-0.6.1-linux-x64.tar.gz": b"linux core",
+        "wuwaterm-selfhost-0.6.1.tar.gz": b"selfhost package",
     }
     for name, body in payloads.items():
         (staging / name).write_bytes(body)
@@ -470,7 +474,7 @@ def test_assemble_guard_accepts_native_and_wasm_assets_and_rejects_tamper(tmp_pa
         f"{hashlib.sha256(body).hexdigest()}  {name}\n" for name, body in payloads.items()
     ))
     (staging / "release-manifest.json").write_text("{}")
-    guard = _step_run(_job_block("assemble"), "The staged set is exactly the seven release assets and verifies")
+    guard = _step_run(_job_block("assemble"), "The staged set is exactly the ten release assets and verifies")
     result = _bash(staging, guard)
     assert result.returncode == 0, result.stderr
     (staging / "wuwaterm-text-kernel-wasm-0.6.1.tar.gz").write_bytes(b"tampered")
@@ -575,7 +579,7 @@ def test_publication_guard_refuses_draft_drift_before_publish(tmp_path, case):
            "id": 123, "name": tag, "tag_name": tag, "draft": True,
            "prerelease": case == "audited_prerelease",
            "target_commitish": source, "body": "Reviewed release notes", "assets": []}
-    for index, name in enumerate(["wuwaterm-0.6.1-py3-none-any.whl", "wuwaterm-0.6.1.tar.gz", "wuwaterm_text_kernel-0.1.0-cp311-abi3-manylinux_2_36_x86_64.whl", "wuwaterm_text_kernel-0.1.0-cp311-abi3-win_amd64.whl", "wuwaterm-text-kernel-wasm-0.6.1.tar.gz", "SHA256SUMS", "release-manifest.json"], 1):
+    for index, name in enumerate(["wuwaterm-0.6.1-py3-none-any.whl", "wuwaterm-0.6.1.tar.gz", "wuwaterm_text_kernel-0.1.0-cp311-abi3-manylinux_2_36_x86_64.whl", "wuwaterm_text_kernel-0.1.0-cp311-abi3-win_amd64.whl", "wuwaterm-text-kernel-wasm-0.6.1.tar.gz", "wuwaterm-core-0.6.1-windows-x64.zip", "wuwaterm-core-0.6.1-linux-x64.tar.gz", "wuwaterm-selfhost-0.6.1.tar.gz", "SHA256SUMS", "release-manifest.json"], 1):
         doc["assets"].append({"id": index, "name": name, "size": 10, "state": "uploaded", "digest": "sha256:" + "b" * 64})
     audited = tmp_path / "audited-release.json"
     audited.write_text(json.dumps(doc))
@@ -669,6 +673,9 @@ def test_published_readback_downloads_fresh_bytes_and_preserves_draft(tmp_path, 
         "wuwaterm_text_kernel-0.1.0-cp311-abi3-manylinux_2_36_x86_64.whl": "linux abi3 wheel bytes",
         "wuwaterm_text_kernel-0.1.0-cp311-abi3-win_amd64.whl": "windows abi3 wheel bytes",
         "wuwaterm-text-kernel-wasm-0.6.1.tar.gz": "wasm bundle bytes",
+        "wuwaterm-core-0.6.1-windows-x64.zip": "windows core bytes",
+        "wuwaterm-core-0.6.1-linux-x64.tar.gz": "linux core bytes",
+        "wuwaterm-selfhost-0.6.1.tar.gz": "selfhost package bytes",
         "release-manifest.json": json.dumps({"tag": "v0.6.1", "source_commit": source, "dry_run": False}),
     }
     payload_names = [name for name in data if name != "release-manifest.json"]

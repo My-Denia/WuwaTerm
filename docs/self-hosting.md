@@ -80,6 +80,15 @@ git clone --branch vX.Y.Z --depth 1 https://github.com/My-Denia/WuwaTerm.git
 cd WuwaTerm
 ```
 
+The release page also carries `wuwaterm-selfhost-<version>.tar.gz`, packed by
+`scripts/package_selfhost.py`: `deploy/setup.sh`, both Compose files,
+`deploy/env.example`, `pyproject.toml`, `contracts/products.json`, `LICENSE` and
+a `selfhost-manifest.json` recording every file's SHA-256, mode and required
+commands. It is the installer's own input set: if you already have it, verify
+it against `SHA256SUMS`, extract it and run `./deploy/setup.sh` from the
+extracted directory. The build and verification commands later in this page
+still expect a source clone at the same tag.
+
 Replace `vX.Y.Z` with a published tag from
 [Releases](https://github.com/My-Denia/WuwaTerm/releases). Deploying
 from a moving branch is possible and is a worse idea than it looks: the data pin
