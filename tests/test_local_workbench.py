@@ -481,6 +481,12 @@ def test_error_reason_clears_on_reload_and_cancel(
     assert reloaded["error"] is None
     assert reloaded["error_reason"] is None
 
+    # Fail once more so the next attempt starts from a classified state,
+    # not from the empty one reload left behind.
+    assert runtime.request_update() is True
+    join_update()
+    assert runtime.status(include_error_reason=True)["error_reason"] == "http_status"
+
     # A fresh attempt is already clear while it runs, and cancelling it
     # leaves both empty - no stale classification survives either path.
     entered = threading.Event()
