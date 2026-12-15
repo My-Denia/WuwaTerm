@@ -5,6 +5,14 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Records the published Core `v0.29.0` release with its ten assets (including
+  the standalone Core bundles and the selfhost package), SHA-256 values,
+  container image digests and CI runs in `contracts/products.json` and the
+  product docs, archives the displaced `v0.28.0` record, advances the
+  supported-release line in `SECURITY.md` and the release checklist, and keeps
+  the recorded Web `v0.17.0`, Windows `v0.20.0` and Telegram `v0.14.0` releases
+  and their pins unchanged.
+
 ## 0.29.0 - 2026-12-15
 
 - Records the published Core `v0.28.0`, Web `v0.16.0` and Windows `v0.19.0`
