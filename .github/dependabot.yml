@@ -21,6 +21,20 @@ updates:
     commit-message:
       prefix: "ci"
 
+  # The Web workspace's npm tree. Grouped like the Web repository did it
+  # before the merge: one pull request per month is a review a maintainer can
+  # actually do, and CI decides whether the update holds.
+  - package-ecosystem: "npm"
+    directory: "/web"
+    schedule:
+      interval: "monthly"
+    groups:
+      web-dependencies:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "deps"
+
   # The lock file the deploy images install from. The desktop client has no
   # lock file, so it has nothing for this ecosystem to update.
   - package-ecosystem: "uv"

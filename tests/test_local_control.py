@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -16,11 +18,25 @@ import asyncio
 import httpx
 import pytest
 
-from tests.conftest import build_settings, get, make_terms_db, post
+from tests.conftest import (
+    build_settings,
+    get,
+    make_knowledge_db,
+    make_terms_db,
+    post,
+    provenance,
+)
+from wuwaterm.constants import get_source_profile
+from wuwaterm.db import create_database
+from wuwaterm.knowledge_builder import EntitySpec
+from wuwaterm.knowledge_db import compute_terms_db_revision
 from wuwaterm.local_data import (
     ActiveRevision,
+    LocalDataBusyError,
     LocalDataLayout,
     UpdateCancelled,
+    dictionary_revision,
+    import_terms_database,
     unique_revision,
 )
 from wuwaterm.models import TermRecord
@@ -28,6 +44,7 @@ from wuwaterm_api.app import create_app
 from wuwaterm_api.local import (
     LocalDeviceStore,
     LocalRuntime,
+    LocalRuntimeError,
     empty_llm_config,
     read_session_bootstrap,
 )
@@ -50,6 +67,16 @@ RECORDS = (
         text_key="WeaponConf_2101_WeaponName",
         zh="纹秋",
         en="Autumntrace",
+    ),
+)
+KNOWLEDGE_ENTITIES = (
+    EntitySpec(
+        entity_id="term:jinhsi",
+        entity_type="term",
+        source_file="RoleInfo.json",
+        source_id="1304",
+        zh="今汐",
+        en="Jinhsi",
     ),
 )
 
@@ -421,6 +448,47 @@ def test_unique_revision_coexists_for_the_same_pinned_commit():
     assert second.startswith("a96f6c6e-r")
 
 
+def test_import_terms_database_flushes_the_copy_through_a_writable_handle(
+    tmp_path: Path,
+    dictionary_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Windows cannot flush a read-only handle; the imported file stays read-only.
+
+    The managed import in v0.29.0 answered HTTP 500 on Windows with Errno 9
+    (Bad file descriptor) because the temporary copy was fsynced through its
+    ``rb`` handle. The writable handle that wrote the copy must be the one
+    flushed, and a flush failure must still fail the import.
+    """
+    layout = LocalDataLayout(tmp_path / "data")
+    source_digest = hashlib.sha256(dictionary_db.read_bytes()).hexdigest()
+    real_fsync = os.fsync
+
+    def windows_fsync(fd: int) -> None:
+        # A zero-length write is a portable probe of the handle's access
+        # mode: EBADF on a read-only descriptor, exactly the Windows
+        # FlushFileBuffers failure, and 0 on a writable one.
+        os.write(fd, b"")
+        real_fsync(fd)
+
+    monkeypatch.setattr("wuwaterm.local_data.os.fsync", windows_fsync)
+    materialized = import_terms_database(layout, dictionary_db)
+
+    assert materialized.terms_db.is_file()
+    active = layout.read_active()
+    assert active is not None and active.revision == materialized.revision
+    assert hashlib.sha256(dictionary_db.read_bytes()).hexdigest() == source_digest
+
+    # A failed flush is an import failure, not a copied-but-unflushed success.
+    def failing_fsync(fd: int) -> None:
+        raise OSError("flush failed")
+
+    monkeypatch.setattr("wuwaterm.local_data.os.fsync", failing_fsync)
+    with pytest.raises(OSError, match="flush failed"):
+        import_terms_database(LocalDataLayout(tmp_path / "failed"), dictionary_db)
+    assert not (tmp_path / "failed" / "active.json").exists()
+
+
 def test_official_collisions_direction_filter_and_input_rules(
     tmp_path: Path, dictionary_db: Path
 ):
@@ -583,3 +651,258 @@ def test_core_cli_version_and_self_check(
     assert checked["ok"] is True
     assert checked["checks"]["app_assembly"]["ok"] is True
     assert checked["checks"]["native_kernel"]["ok"] is True
+
+
+def test_one_writer_session_across_processes_and_after_failures(tmp_path: Path):
+    """A second instance reports busy; the slot is released on exit and error."""
+    data = tmp_path / "data"
+    script = (
+        "import sys\n"
+        "from wuwaterm.local_data import LocalDataLayout\n"
+        "with LocalDataLayout(sys.argv[1]).write_session():\n"
+        "    print('locked', flush=True)\n"
+        "    sys.stdin.readline()\n"
+    )
+    holder = subprocess.Popen(
+        [sys.executable, "-c", script, str(data)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env=os.environ.copy(),
+    )
+    try:
+        assert holder.stdout is not None
+        assert holder.stdout.readline().strip() == "locked"
+        second = LocalDataLayout(data)
+        with pytest.raises(LocalDataBusyError):
+            with second.write_session():
+                pass
+    finally:
+        if holder.poll() is None and holder.stdin is not None:
+            try:
+                holder.stdin.write("release\n")
+                holder.stdin.flush()
+            except OSError:
+                pass
+        try:
+            holder.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            holder.kill()
+            holder.wait(timeout=10)
+    assert holder.returncode == 0
+
+    with second.write_session():
+        # The same layout is one writer, not a re-entrant slot.
+        with pytest.raises(LocalDataBusyError):
+            with second.write_session():
+                pass
+    with pytest.raises(RuntimeError):
+        with second.write_session():
+            raise RuntimeError("boom")
+    with second.write_session():
+        pass
+
+
+def test_activation_of_an_unloadable_candidate_keeps_the_live_library(
+    tmp_path: Path, dictionary_db: Path
+):
+    runtime, _app = _managed_app(tmp_path, db_path=dictionary_db)
+    previous = runtime.layout.read_active()
+    assert previous is not None
+    broken = runtime.layout.revision_dir("broken-rev")
+    broken.mkdir(parents=True)
+    (broken / "terms.db").write_bytes(b"not a dictionary")
+
+    with pytest.raises(LocalRuntimeError):
+        runtime._activate_pointer(
+            ActiveRevision(revision="broken-rev", terms=True, knowledge=False)
+        )
+
+    assert runtime.layout.read_active() == previous
+    status = runtime.status()
+    assert status["revision"] == previous.revision
+    assert status["generation"] == 0
+    assert runtime.term_service.term_count() > 0
+    assert status["llm"]["configured"] is False
+    assert "api_key" not in status["llm"]
+
+
+def test_llm_config_swap_publishes_one_generation_snapshot(
+    tmp_path: Path, dictionary_db: Path
+):
+    runtime, app = _managed_app(tmp_path, db_path=dictionary_db)
+    before = runtime.generation
+    assert before.number == 0
+    assert before.llm.configured is False
+
+    updated = post(
+        app,
+        "/v1/local/llm-config",
+        {
+            "base_url": "https://example.invalid/v1",
+            "model": "snapshot-model",
+            "api_key": "snapshot-key",
+            "provider_preset": "openai_reasoning",
+        },
+        token=AUTH,
+    )
+    assert updated.status_code == 200, updated.text
+
+    after = runtime.generation
+    assert after.number == before.number + 1
+    assert after.llm.config.model == "snapshot-model"
+    assert after.llm.provider_preset == "openai_reasoning"
+    # A model swap replaces the translator, never the dictionary handle.
+    assert after.term_service is before.term_service
+    # status() reads that one value: no field can come from an older swap.
+    status = runtime.status()
+    assert status["generation"] == after.number
+    assert status["llm"] == after.llm.public()
+
+
+def _publish_complete_revision(
+    layout: LocalDataLayout, name: str, dictionary_db: Path
+) -> None:
+    """Write the revision another instance would have published."""
+    layout.revision_dir(name).mkdir(parents=True)
+    terms = layout.terms_db_path(name)
+    shutil.copy2(dictionary_db, terms)
+    make_knowledge_db(
+        layout.knowledge_db_path(name),
+        terms_db_revision=compute_terms_db_revision(terms),
+        entities=KNOWLEDGE_ENTITIES,
+    )
+
+
+def test_update_adopts_a_complete_revision_another_instance_published(
+    tmp_path: Path, dictionary_db: Path, monkeypatch: pytest.MonkeyPatch
+):
+    runtime, _app = _managed_app(tmp_path, db_path=dictionary_db)
+    layout = runtime.layout
+    _publish_complete_revision(layout, "rev-two", dictionary_db)
+    layout.write_active(
+        "rev-two",
+        terms=True,
+        knowledge=True,
+        source_game_version="2.4",
+        pinned_commit="commit-v1",
+    )
+    monkeypatch.setattr(
+        "wuwaterm_api.local.pinned_source_commit", lambda: "commit-v1"
+    )
+
+    def must_not_rebuild(*args, **kwargs):
+        raise AssertionError("a complete published revision must be adopted")
+
+    monkeypatch.setattr("wuwaterm_api.local.update_revision", must_not_rebuild)
+
+    assert runtime.request_update(force=False) is True
+    assert runtime._update_thread is not None
+    runtime._update_thread.join(10.0)
+    assert not runtime.is_updating()
+    assert runtime.generation.revision == "rev-two"
+    assert runtime.generation.knowledge_ready is True
+    status = runtime.status()
+    assert status["state"] == "ready"
+    assert status["revision"] == "rev-two"
+    assert status["generation"] == 1
+
+
+def test_update_reuses_the_dictionary_when_only_knowledge_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    profile = get_source_profile()
+    data = tmp_path / "data"
+    layout = LocalDataLayout(data)
+    revision = "terms-only"
+    layout.revision_dir(revision).mkdir(parents=True)
+    terms = layout.terms_db_path(revision)
+    create_database(
+        terms,
+        records=RECORDS,
+        source_profile=profile,
+        source_provenance=provenance(commit=profile.pinned_commit),
+    )
+    layout.source_dir(revision).mkdir()
+    layout.write_active(
+        revision,
+        terms=True,
+        knowledge=False,
+        source_game_version="2.4",
+        pinned_commit=profile.pinned_commit,
+    )
+
+    runtime, _app = _managed_app(tmp_path, data_dir=data, db_path=terms)
+    assert runtime.status()["state"] == "ready_terms_only"
+
+    monkeypatch.setattr(
+        "wuwaterm.data_source.inspect_data_source", lambda *args, **kwargs: None
+    )
+
+    def must_not_download(*args, **kwargs):
+        raise AssertionError("the pinned source tree must be reused")
+
+    monkeypatch.setattr(
+        "wuwaterm.data_source.fetch_pinned_source_http", must_not_download
+    )
+
+    def must_not_rebuild_terms(*args, **kwargs):
+        raise AssertionError("the validated dictionary must be reused")
+
+    monkeypatch.setattr("wuwaterm.builder.build_database_atomic", must_not_rebuild_terms)
+    built: list[Path] = []
+
+    def fake_build_knowledge(source, knowledge_db, *, terms_db_path, profile_name):
+        built.append(Path(knowledge_db))
+        make_knowledge_db(
+            knowledge_db,
+            terms_db_revision=compute_terms_db_revision(terms_db_path),
+            entities=KNOWLEDGE_ENTITIES,
+            commit=profile.pinned_commit,
+        )
+
+    monkeypatch.setattr(
+        "wuwaterm.knowledge_builder.build_knowledge_database_atomic",
+        fake_build_knowledge,
+    )
+
+    assert runtime.request_update(force=False) is True
+    assert runtime._update_thread is not None
+    runtime._update_thread.join(20.0)
+    assert not runtime.is_updating()
+    assert built
+    status = runtime.status()
+    assert status["state"] == "ready"
+    assert status["knowledge_ready"] is True
+    assert status["revision"] != revision
+    active = layout.read_active()
+    assert active is not None
+    assert active.revision == status["revision"]
+    assert dictionary_revision(layout.terms_db_path(active.revision)) == (
+        dictionary_revision(terms)
+    )
+
+
+def test_failed_import_removes_only_the_revision_it_created(
+    tmp_path: Path, dictionary_db: Path
+):
+    layout = LocalDataLayout(tmp_path / "data")
+
+    def refuse(pointer: ActiveRevision) -> None:
+        raise LocalRuntimeError("activation refused")
+
+    with pytest.raises(LocalRuntimeError):
+        import_terms_database(layout, dictionary_db, activate=refuse)
+    # The directory this call created is gone; no pointer was published.
+    assert list(layout.revisions_dir.iterdir()) == []
+    assert layout.read_active() is None
+
+    # An existing revision is history: a failed publish keeps it.
+    revision = dictionary_revision(dictionary_db)
+    existing = layout.revision_dir(revision)
+    existing.mkdir(parents=True)
+    shutil.copy2(dictionary_db, layout.terms_db_path(revision))
+    with pytest.raises(LocalRuntimeError):
+        import_terms_database(layout, dictionary_db, activate=refuse)
+    assert existing.is_dir()
+    assert layout.read_active() is None

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wuwaterm"
-version = "0.29.0"
+version = "0.29.1"
 description = "WuwaTerm: dictionary-first Wuthering Waves Chinese-English terminology and contextual-term translation service."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -103,6 +103,10 @@ markers = [
 # Ruff takes the target version from project.requires-python. Generated data,
 # virtual environments and run folders are already excluded because ruff honours
 # .gitignore, so no extra exclusion list is carried here.
+# The Web workspace is not Core Python: its own workflow runs ESLint and the
+# Node suite, and its two Python files are live-Core test servers for the Web
+# contract. Core's lint gate stays on the Core tree.
+extend-exclude = ["web"]
 
 [tool.ruff.lint]
 # Written out rather than left to the default so the gate cannot change under

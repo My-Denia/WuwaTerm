@@ -32,7 +32,12 @@ from ..errors import (
     ApiError,
     rate_limited,
 )
-from ..local import LocalAuthError, LocalRuntimeBusyError, LocalRuntime
+from ..local import (
+    LocalAuthError,
+    LocalRuntime,
+    LocalRuntimeBusyError,
+    LocalRuntimeError,
+)
 from ..request_record import request_id
 
 LOGGER = logging.getLogger("wuwaterm_api")
@@ -142,6 +147,8 @@ async def llm_config(
             "the local runtime could not switch configuration in time",
             status_code=503,
         ) from None
+    except LocalRuntimeError as exc:
+        raise ApiError("internal", str(exc), status_code=503) from None
     status["request_id"] = request_id(request)
     return _json(status)
 
@@ -219,6 +226,8 @@ async def data_import(
             "the local runtime could not switch data in time",
             status_code=503,
         ) from None
+    except LocalRuntimeError as exc:
+        raise ApiError("internal", str(exc), status_code=503) from None
     except LocalDataError as exc:
         raise ApiError("invalid_request", str(exc)) from None
     return _json(
