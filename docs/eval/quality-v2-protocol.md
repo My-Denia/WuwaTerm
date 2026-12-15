@@ -7,7 +7,7 @@ source documents:
 
 | Arm | What it is |
 | --- | --- |
-| `direct` | One strong Direct prompt: natural target language, exact numbers/multipliers/times/negations, original formatting, translation only. No dictionary, no KB, no anchor, no memory, no repair. |
+| `direct` | One strong Direct prompt: natural target language, exact numbers/multipliers/times/negations, original formatting, translation only. No dictionary, no KB, no anchor, no memory, no repair. A long text is segmented on the same boundaries as Core; each request labels the preceding source window as read-only context and the current paragraph as the only text to translate, and the answers are reassembled with the original separators. |
 | `prod` | The locked production build (`v0.28.0 @ a8588cc5`) run in an isolated checkout/subprocess with the production defaults: `en_zh_soft_all=True`, `post_verify_repair=True`, `thinking=disabled` in both directions. |
 | `candidate` | The commit under test, in this checkout, with every switch identical to `prod` except the variable under test. |
 
@@ -53,9 +53,12 @@ $PY scripts/eval_quality_v2.py build-corpus \
 ```
 
 `corpus_manifest.json` records per-layer counts, directions, text classes,
-overlap bands, per-sample SHA-256, and one whole-corpus manifest SHA-256. The
-build fails closed if a Dev/Holdout shingle leak, a family overlap or an old
-fixture overlap is found.
+overlap bands, the source SHA-256, a SHA-256 of the full normalized sample
+input (direction, layer, glossary, memory and profile fields included), and one
+whole-corpus manifest SHA-256. The build fails closed if a Dev/Holdout shingle
+leak, a family overlap or an old fixture overlap is found. `run` verifies the
+full-input digest, so editing a direction or a memory reference cannot pass as
+the same corpus.
 
 ### Dev / Holdout
 
@@ -101,6 +104,15 @@ silently exceed the precomputed pair.
 The exact bound needs the native segmentation kernel. A live run refuses to
 start without it; a dry run falls back to a conservative estimate and labels
 `segmentation` accordingly.
+
+`run` also refuses to start when the `terms.db` or `knowledge.db` SHA-256 is
+unpinned: pass `--terms-sha256`/`--knowledge-sha256`, or let the corpus
+manifest supply them (it records the pair it was built from). An explicit value
+that disagrees with the manifest is an error, never a silent override. Both
+arms import from their own `<checkout>/src` as `sys.path[0]`, and the harness
+verifies the resolved `wuwaterm.__file__` belongs to that tree before any
+request; `--dry-run` is forwarded to the isolated worker, which uses the echo
+transport and never constructs a real HTTP transport.
 
 ## Running
 

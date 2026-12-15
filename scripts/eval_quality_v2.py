@@ -58,6 +58,7 @@ import contextvars
 from contextlib import ExitStack, contextmanager
 import hashlib
 import httpx
+import itertools
 import json
 import math
 import os
@@ -140,12 +141,24 @@ def canonical_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def write_json(path: Path, value: Any) -> None:
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write through a sibling temp file so a refused or failed write leaves
+    no partial result behind."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(value, ensure_ascii=False, indent=2, sort_keys=False) + "\n",
-        encoding="utf-8",
-    )
+    temporary = path.with_name(f".{path.name}.tmp")
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        temporary.replace(path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def write_json(path: Path, value: Any) -> None:
+    # Every write entry point checks first: a credential or key-shaped string
+    # must never reach disk, including temporary job files of a worker.
+    assert_no_secret(value)
+    _atomic_write_text(path, json.dumps(value, ensure_ascii=False, indent=2, sort_keys=False) + "\n")
 
 
 def read_json(path: Path) -> Any:
@@ -154,11 +167,19 @@ def read_json(path: Path) -> Any:
 
 def write_jsonl(path: Path, rows: Iterable[dict[str, Any]]) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp")
     count = 0
-    with path.open("w", encoding="utf-8") as handle:
-        for row in rows:
-            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
-            count += 1
+    try:
+        with temporary.open("w", encoding="utf-8") as handle:
+            for row in rows:
+                # Validate before the row (and the file) can land.
+                assert_no_secret(row)
+                handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+                count += 1
+        temporary.replace(path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
     return count
 
 
@@ -227,6 +248,43 @@ def source_overlap_band(count: int) -> str:
     return "high"
 
 
+# Every field that changes what an arm is asked to translate. Ids, split and
+# the derived source hash are not inputs; everything here is.
+_SAMPLE_INPUT_FIELDS = (
+    "layer",
+    "direction",
+    "source",
+    "reference",
+    "text_class",
+    "family",
+    "split_group",
+    "is_long_document",
+    "source_overlap",
+    "expected_terms",
+    "forbidden_game_terms",
+    "expected_pairs_kind",
+    "user_glossary_references",
+    "memory_references",
+    "entity_profiles",
+    "official_reference",
+    "custom_reference",
+    "conflict",
+    "notes",
+)
+
+
+def sample_input_digest(doc: dict[str, Any]) -> str:
+    """SHA-256 of the normalized sample input, not just its source text.
+
+    Direction, layer, glossary, memory and profile fields all change the
+    request, so a manifest that pins only the source could be edited into a
+    different experiment without detection.
+    """
+    payload: dict[str, Any] = {"schema": CORPUS_SCHEMA}
+    payload.update({name: doc.get(name) for name in _SAMPLE_INPUT_FIELDS})
+    return sha256_text(canonical_json(payload))
+
+
 # ---------------------------------------------------------------------------
 # Credentials: in memory only, never serialized
 # ---------------------------------------------------------------------------
@@ -256,12 +314,20 @@ _SECRET_SHAPES = (
     re.compile(r"sk-[A-Za-z0-9_\-]{8,}"),
     re.compile(r"(?i)bearer\s+[A-Za-z0-9._\-]{8,}"),
 )
+# Every credential resolved in this process, so a later writer can refuse it
+# even when the caller forgot to pass it. Values stay in memory only.
+_SECRET_REGISTRY: list[Secret] = []
+
+
+def register_secret(secret: Secret | None) -> None:
+    if secret and all(existing is not secret for existing in _SECRET_REGISTRY):
+        _SECRET_REGISTRY.append(secret)
 
 
 def assert_no_secret(payload: Any, secrets: Sequence[Secret | str] = ()) -> None:
     """Fail closed if ``payload`` carries a credential or a key-shaped string."""
     text = payload if isinstance(payload, str) else canonical_json(payload)
-    for secret in secrets:
+    for secret in (*secrets, *_SECRET_REGISTRY):
         value = secret.reveal() if isinstance(secret, Secret) else str(secret)
         if value and value in text:
             raise SecretLeakError("refusing to write a payload containing the API key")
@@ -372,7 +438,9 @@ def resolve_model_config(
             f"no model id for provider {provider!r}: set WUWATERM_OPENAI_MODEL "
             "or configure it in models.json"
         )
-    return ModelConfig(base_url=base_url, model=model, api_key=Secret(api_key), provider=provider)
+    secret = Secret(api_key)
+    register_secret(secret)
+    return ModelConfig(base_url=base_url, model=model, api_key=secret, provider=provider)
 
 
 # ---------------------------------------------------------------------------
@@ -382,7 +450,9 @@ def resolve_model_config(
 _URL_RE = re.compile(r"(?:https?://|www\.|t\.me/)\S+", re.IGNORECASE)
 _MENTION_RE = re.compile(r"@[A-Za-z0-9_]{2,}")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-_LONG_ID_RE = re.compile(r"\b\d{8,}\b")
+# Numeric boundaries, not word boundaries: a digit run beside a CJK
+# character is still an identifier (\b does not fire between 号 and 1).
+_LONG_ID_RE = re.compile(r"(?<!\d)\d{7,}(?!\d)")
 _INVITE_RE = re.compile(r"\b(?:t\.me|telegram\.me)/\+?\S+", re.IGNORECASE)
 
 
@@ -618,7 +688,9 @@ def _channel_samples(
         if _overlaps_old(text, old_shingles):
             skipped += 1
             continue
-        family = f"channel-post:{row.get('post_id') or sha256_text(text)[:12]}"
+        # The raw post id is an external identifier; keep a stable hash only.
+        identity = str(row.get("post_id") or sha256_text(text))
+        family = f"channel-post:{sha256_text(identity)[:12]}"
         samples.append(
             {
                 "layer": "unseen_real",
@@ -888,17 +960,20 @@ def _memory_samples(
 ) -> list[dict[str, Any]]:
     """Ten closed-loop probes: user glossary, confirmed memory, entity profile,
     and glossary-versus-official conflicts, kept out of the blank baseline."""
-    pool: list[tuple[dict[str, Any], dict[str, str]]] = []
+    # The pair already encodes the sample's own direction (source surface from
+    # the source text, target from the reference), so a probe inherits both
+    # instead of inventing a direction the text was not written in.
+    pool: dict[str, list[tuple[dict[str, Any], dict[str, str]]]] = {"zh->en": [], "en->zh": []}
     for sample in official:
         for pair in sample.get("expected_terms") or []:
             if _present(str(pair["source"]), str(sample["source"])):
-                pool.append((sample, pair))
+                pool.setdefault(str(sample["direction"]), []).append((sample, pair))
                 break
-    if not pool:
+    if not any(pool.values()):
         return []
     rng = random.Random(f"{seed}:memory")
-    ordered = list(pool)
-    rng.shuffle(ordered)
+    for rows in pool.values():
+        rng.shuffle(rows)
     cases = (
         "glossary_preferred",
         "glossary_conflict",
@@ -912,12 +987,16 @@ def _memory_samples(
         "memory_confirmed",
     )
     samples: list[dict[str, Any]] = []
+    used: Counter[str] = Counter()
     for index, case in enumerate(cases):
-        base, pair = ordered[index % len(ordered)]
-        direction = "zh->en" if index % 2 == 0 else "en->zh"
-        source_surface, target_surface = str(pair["source"]), str(pair["target"])
-        official_source = source_surface if direction == "zh->en" else target_surface
-        official_target = target_surface if direction == "zh->en" else source_surface
+        wanted = "zh->en" if index % 2 == 0 else "en->zh"
+        candidates = pool.get(wanted) or pool.get("zh->en" if wanted == "en->zh" else "en->zh") or []
+        if not candidates:
+            continue
+        base, pair = candidates[used[wanted] % len(candidates)]
+        used[wanted] += 1
+        direction = str(base["direction"])
+        official_source, official_target = str(pair["source"]), str(pair["target"])
         custom_target = _custom_target(official_target)
         glossary: list[dict[str, str]] = []
         memories: list[dict[str, str]] = []
@@ -941,6 +1020,9 @@ def _memory_samples(
             profiles.append(
                 {
                     "name": official_target,
+                    "rendering": official_target,
+                    "pronoun": "",
+                    "address": "",
                     "profile": "Player-facing character; keep the tone short and in-game.",
                 }
             )
@@ -1205,6 +1287,7 @@ def build_corpus(sources: CorpusSources, out_dir: Path) -> dict[str, Any]:
             "split_group": s.get("split_group") or s["family"],
             "text_class": s["text_class"],
             "sha256": s["sha256"],
+            "input_sha256": sample_input_digest(s),
             "chars": s["chars"],
             "is_long_document": s["is_long_document"],
             "overlap_band": s["source_overlap"]["band"],
@@ -1245,6 +1328,336 @@ def build_corpus(sources: CorpusSources, out_dir: Path) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def _ensure_candidate_src() -> None:
+    """Put this checkout's ``src/`` first, even over an editable install."""
+    candidate = str((ROOT / "src").resolve())
+    while candidate in sys.path:
+        sys.path.remove(candidate)
+    sys.path.insert(0, candidate)
+
+
+def import_origin(module_name: str = "wuwaterm") -> Path:
+    import importlib
+
+    module = importlib.import_module(module_name)
+    module_file = getattr(module, "__file__", None)
+    if not module_file:
+        raise EvalError(f"{module_name} has no file origin")
+    return Path(module_file).resolve().parent
+
+
+def verify_import_origin(arm: str, expected_src: Path) -> Path:
+    """Fail closed unless ``wuwaterm`` really comes from ``expected_src``.
+
+    Both arms run with their own ``<checkout>/src`` at ``sys.path[0]``; a silent
+    import of an installed package from another checkout would make `prod` and
+    `candidate` the same code and every comparison meaningless.
+    """
+    origin = import_origin()
+    expected = (expected_src / "wuwaterm").resolve()
+    if origin != expected:
+        raise EvalError(
+            f"{arm} imported wuwaterm from {origin}, expected {expected}; "
+            "the checkout's src/ must be sys.path[0]"
+        )
+    return origin
+
+
+def prod_checkout_root(path: Path) -> Path:
+    resolved = path.resolve()
+    if (resolved / "src" / "wuwaterm").is_dir():
+        return resolved
+    if resolved.name == "src" and (resolved / "wuwaterm").is_dir():
+        return resolved.parent
+    raise EvalError(f"{path} is not a WuwaTerm checkout (no src/wuwaterm)")
+
+
+class RecordingTransport(httpx.AsyncBaseTransport):
+    """httpx transport adapter that enforces a budget and records attempts.
+
+    It records request payloads and responses for one arm only; the caller
+    owns the inner transport and closes it once the document is finished.
+    """
+
+    def __init__(self, inner: Any, *, max_requests: int, close_inner: bool = False) -> None:
+        super().__init__()
+        self.inner = inner
+        self.max_requests = max_requests
+        self.close_inner = close_inner
+        self.requests_made = 0
+        self.calls: list[dict[str, Any]] = []
+        self.first_pass: dict[tuple[str, str], str] = {}
+        self.response_models: list[str] = []
+
+    def ensure_budget(self) -> None:
+        if self.requests_made >= self.max_requests:
+            raise BudgetExceededError(f"request budget exhausted: {self.requests_made}/{self.max_requests}")
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.ensure_budget()
+        self.requests_made += 1
+        arm, doc_id = _ACTIVE_CALL.get() or ("unknown", "unknown")
+        started = time.perf_counter()
+        prompt_tokens = completion_tokens = total_tokens = 0
+        response_model = ""
+        content = ""
+        error = None
+        kind = "translation"
+        try:
+            payload = json.loads(request.content.decode("utf-8", "replace"))
+            messages = payload.get("messages") or []
+            if "A deterministic checker flagged these defects" in json.dumps(messages, ensure_ascii=False):
+                kind = "corrective"
+            response = await self.inner.handle_async_request(request)
+            await response.aread()
+            try:
+                body = json.loads(response.content.decode("utf-8"))
+                response_model = str(body.get("model") or "")
+                choices = body.get("choices") or []
+                if choices:
+                    content = str((choices[0].get("message") or {}).get("content") or "")
+                usage = body.get("usage") or {}
+                prompt_tokens = int(usage.get("prompt_tokens") or 0)
+                completion_tokens = int(usage.get("completion_tokens") or 0)
+                total_tokens = int(usage.get("total_tokens") or (prompt_tokens + completion_tokens))
+            except (ValueError, UnicodeDecodeError, TypeError, AttributeError):
+                pass
+            if response_model:
+                self.response_models.append(response_model)
+            if content and (arm, doc_id) not in self.first_pass:
+                self.first_pass[(arm, doc_id)] = content
+            return response
+        except BaseException as exc:  # recorded, then re-raised
+            error = f"{type(exc).__name__}: {exc}"[:300]
+            raise
+        finally:
+            self.calls.append(
+                {
+                    "arm": arm,
+                    "doc_id": doc_id,
+                    "kind": kind,
+                    "latency_ms": round((time.perf_counter() - started) * 1000.0, 3),
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                    "total_tokens": total_tokens,
+                    "response_model": response_model,
+                    "error": error,
+                }
+            )
+
+    async def aclose(self) -> None:
+        if self.close_inner:
+            close = getattr(self.inner, "aclose", None)
+            if close is not None:
+                await close()
+
+
+def _echo_transport() -> Any:
+    """Offline transport: echoes the last user message, never opens a socket."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content.decode("utf-8"))
+        messages = payload.get("messages") or []
+        text = str(messages[-1].get("content") or "") if messages else ""
+        prompt = max(1, len(json.dumps(messages, ensure_ascii=False)) // 4)
+        completion = max(1, len(text) // 8)
+        return httpx.Response(
+            200,
+            json={
+                "model": "dry-run-echo",
+                "choices": [{"message": {"content": text}, "finish_reason": "stop"}],
+                "usage": {
+                    "prompt_tokens": prompt,
+                    "completion_tokens": completion,
+                    "total_tokens": prompt + completion,
+                },
+            },
+        )
+
+    return httpx.MockTransport(handler)
+
+
+def _dry_run_databases(root: Path) -> tuple[Path, Path]:
+    """A small but real terms.db + matching knowledge.db for dry runs."""
+    _ensure_candidate_src()
+    from wuwaterm.constants import get_source_profile
+    from wuwaterm.data_source import SourceProvenance
+    from wuwaterm.db import create_database
+    from wuwaterm.knowledge_builder import EntitySpec, create_knowledge_database
+    from wuwaterm.knowledge_db import compute_terms_db_revision
+    from wuwaterm.models import TermRecord
+
+    fixture = (
+        ("今汐", "Jinhsi", "resonator"),
+        ("长离", "Changli", "resonator"),
+        ("漂泊者", "Rover", "core_term"),
+        ("声骸", "Echo", "core_term"),
+        ("共鸣解放", "Resonance Liberation", "core_term"),
+        ("黑海岸", "The Black Shores", "location"),
+        ("星声", "Astrite", "item"),
+        ("贝币", "Shell Credit", "item"),
+    )
+    terms_path, kb_path = root / "terms.db", root / "knowledge.db"
+    provenance = SourceProvenance("arikatsu", "https://example.invalid", "0" * 40, "3.7", "1", "1")
+    create_database(
+        terms_path,
+        [
+            TermRecord(zh=zh, en=en, category=category, source_file="eval_fixture.json", source_id=str(index), text_key=f"Eval_{index}")
+            for index, (zh, en, category) in enumerate(fixture, 1)
+        ],
+        source_profile=get_source_profile("arikatsu"),
+        source_provenance=provenance,
+    )
+    create_knowledge_database(
+        kb_path,
+        terms_db_revision=compute_terms_db_revision(terms_path),
+        source_provenance=provenance,
+        entities=[
+            EntitySpec("resonator:1304", "resonator", "role.json", "1304", "今汐", "Jinhsi", context_gloss="今州令尹 / Magistrate of Jinzhou"),
+            EntitySpec("resonator:1603", "resonator", "role.json", "1603", "椿", "Camellya"),
+        ],
+        aliases=[],
+        contexts=[],
+        relations=[],
+    )
+    return terms_path, kb_path
+
+
+def _memory_context(doc: dict[str, Any]) -> Any:
+    """Build the explicit context: glossary, memory and entity profiles."""
+    _ensure_candidate_src()
+    from wuwaterm.application import TranslationContext
+    from wuwaterm.document_anchor import DocumentAnchor, EntityProfile
+    from wuwaterm.termbase import UserGlossaryReference
+    from wuwaterm.translation_plan import MemoryReference
+
+    glossary = tuple(
+        UserGlossaryReference(
+            id=f"glossary-{index}",
+            source=str(entry["source"]),
+            target=str(entry["target"]),
+            direction="zh" if _cjk_ratio(str(entry["source"])) else "en",
+            kind="preferred_term",
+            note=str(entry.get("note") or ""),
+        )
+        for index, entry in enumerate(doc.get("user_glossary_references") or [], 1)
+    )
+    memories = tuple(
+        MemoryReference(source=str(entry["source"]), target=str(entry["target"]), match_kind="similar")
+        for entry in (doc.get("memory_references") or [])
+        if str(entry.get("source") or "").strip() and str(entry.get("target") or "").strip()
+    )
+    profiles = tuple(
+        EntityProfile(
+            name=str(entry.get("name") or ""),
+            rendering=str(entry.get("rendering") or ""),
+            pronoun=str(entry.get("pronoun") or ""),
+            address=str(entry.get("address") or ""),
+        )
+        for entry in (doc.get("entity_profiles") or [])
+        if str(entry.get("name") or "").strip()
+    )
+    if not glossary and not memories and not profiles:
+        return None
+    anchor = DocumentAnchor(entity_profiles=profiles) if profiles else None
+    return TranslationContext(
+        user_glossary_references=glossary,
+        memory_references=memories,
+        document_anchor=anchor,
+    )
+
+
+# --- Direct arm request construction ----------------------------------------
+
+
+@dataclass(frozen=True)
+class DirectPiece:
+    """One segmentation piece: separators are kept outside the translated core."""
+
+    leading: str
+    core: str
+    trailing: str
+
+
+def segmentation_pieces(text: str) -> list[DirectPiece] | None:
+    """Core's segmentation as pieces, or ``None`` when the native kernel is absent."""
+    try:
+        from wuwaterm.segmentation import segment_text
+
+        segments = segment_text(text)
+    except Exception:
+        return None
+    pieces: list[DirectPiece] = []
+    cursor = 0
+    for segment in segments:
+        pieces.append(
+            DirectPiece(
+                leading=text[segment.start : segment.core_start],
+                core=text[segment.core_start : segment.core_end],
+                trailing=text[segment.core_end : segment.end],
+            )
+        )
+        cursor = segment.end
+    if cursor < len(text):
+        pieces.append(DirectPiece("", text[cursor:], ""))
+    return pieces
+
+
+def _approximate_pieces(text: str) -> list[DirectPiece]:
+    """Dry-run fallback when the kernel is missing: no separators to preserve."""
+    return [DirectPiece("", text[start : start + 1800], "") for start in range(0, len(text), 1800)] or [DirectPiece("", text, "")]
+
+
+def build_direct_user_message(before: str, core: str) -> str:
+    """Keep read-only context visibly separate from the text to translate."""
+    if not before:
+        return core
+    return (
+        "[Read-only preceding context -- do not translate, repeat, or continue it]\n"
+        f"{before}\n\n"
+        "[Current paragraph -- translate only this]\n"
+        f"{core}"
+    )
+
+
+def direct_pieces(doc: dict[str, Any], policy: RequestPolicyConfig) -> list[DirectPiece] | None:
+    source = str(doc["source"])
+    if len(source) <= policy.direct_input_limit:
+        return None
+    return segmentation_pieces(source) or _approximate_pieces(source)
+
+
+def direct_request_inputs(doc: dict[str, Any], policy: RequestPolicyConfig) -> list[str]:
+    """The Direct arm's user messages for one document."""
+    source = str(doc["source"])
+    pieces = direct_pieces(doc, policy)
+    if pieces is None:
+        return [source]
+    inputs: list[str] = []
+    before = ""
+    for piece in pieces:
+        if not piece.core:
+            continue
+        inputs.append(build_direct_user_message(before[-policy.before_scalars :], piece.core))
+        before = piece.core
+    return inputs or [source]
+
+
+def reassemble_direct(pieces: Sequence[DirectPiece], outputs: Sequence[str]) -> str:
+    """Put per-segment answers back on the original boundaries and separators."""
+    translated = iter(outputs)
+    parts: list[str] = []
+    for piece in pieces:
+        if piece.core:
+            parts.append(piece.leading + next(translated, "") + piece.trailing)
+        else:
+            parts.append(piece.leading + piece.trailing)
+    return "".join(parts)
+
+
+# --- Worst-case request budget ---------------------------------------------
+
+
 @dataclass(frozen=True)
 class RequestPolicyConfig:
     """One run's request knobs. The worst case is computed from these."""
@@ -1278,27 +1691,6 @@ def segment_texts(text: str) -> list[str] | None:
 def _upper_bound_segments(text: str) -> int:
     """Conservative segment estimate when the native kernel is missing."""
     return max(1, math.ceil(len(text) / 1800) + text.count("\n"))
-
-
-def direct_request_inputs(doc: dict[str, Any], policy: RequestPolicyConfig) -> list[str]:
-    """The Direct arm's user messages: the whole text, or per-segment with the
-    same source ``before`` window Core uses when the text does not fit."""
-    source = str(doc["source"])
-    if len(source) <= policy.direct_input_limit:
-        return [source]
-    segments = segment_texts(source)
-    if segments is None:
-        count = _upper_bound_segments(source)
-        segments = [source[i * 1800 : (i + 1) * 1800] for i in range(count)]
-    inputs: list[str] = []
-    before = ""
-    for core in segments:
-        if not core:
-            continue
-        window = before[-policy.before_scalars :]
-        inputs.append(f"{window}\n{core}" if window else core)
-        before = core
-    return inputs or [source]
 
 
 def worst_case_for_document(
@@ -1379,202 +1771,18 @@ def precheck_budget(
     return report
 
 
-# ---------------------------------------------------------------------------
-# Translation runtime
-# ---------------------------------------------------------------------------
+# --- Arm execution ---------------------------------------------------------
+
 
 _ACTIVE_CALL: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar(
     "quality_v2_active_call", default=None
 )
 
 
-def _ensure_candidate_src() -> None:
-    """Test the checkout this script lives in, not an editable install elsewhere."""
-    candidate = str(ROOT / "src")
-    if candidate not in sys.path:
-        sys.path.insert(0, candidate)
-
-
-class RecordingTransport(httpx.AsyncBaseTransport):
-    """httpx transport adapter that enforces a budget and records attempts.
-
-    It is deliberately an object with ``handle_async_request`` rather than a
-    subclass so the dry-run mock and the live transport share one recorder.
-    """
-
-    def __init__(self, inner: Any, *, max_requests: int, close_inner: bool = False) -> None:
-        super().__init__()
-        self.inner = inner
-        self.max_requests = max_requests
-        self.close_inner = close_inner
-        self.requests_made = 0
-        self.calls: list[dict[str, Any]] = []
-        self.first_pass: dict[tuple[str, str], str] = {}
-        self.response_models: list[str] = []
-
-    def ensure_budget(self) -> None:
-        if self.requests_made >= self.max_requests:
-            raise BudgetExceededError(f"request budget exhausted: {self.requests_made}/{self.max_requests}")
-
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        self.ensure_budget()
-        self.requests_made += 1
-        arm, doc_id = _ACTIVE_CALL.get() or ("unknown", "unknown")
-        started = time.perf_counter()
-        prompt_tokens = completion_tokens = total_tokens = 0
-        response_model = ""
-        content = ""
-        error = None
-        kind = "translation"
-        try:
-            payload = json.loads(request.content.decode("utf-8", "replace"))
-            messages = payload.get("messages") or []
-            if "A deterministic checker flagged these defects" in json.dumps(messages, ensure_ascii=False):
-                kind = "corrective"
-            response = await self.inner.handle_async_request(request)
-            await response.aread()
-            try:
-                body = json.loads(response.content.decode("utf-8"))
-                response_model = str(body.get("model") or "")
-                choices = body.get("choices") or []
-                if choices:
-                    content = str((choices[0].get("message") or {}).get("content") or "")
-                usage = body.get("usage") or {}
-                prompt_tokens = int(usage.get("prompt_tokens") or 0)
-                completion_tokens = int(usage.get("completion_tokens") or 0)
-                total_tokens = int(usage.get("total_tokens") or (prompt_tokens + completion_tokens))
-            except (ValueError, UnicodeDecodeError, TypeError, AttributeError):
-                pass
-            if response_model:
-                self.response_models.append(response_model)
-            if content and (arm, doc_id) not in self.first_pass:
-                self.first_pass[(arm, doc_id)] = content
-            return response
-        except BaseException as exc:  # recorded, then re-raised
-            error = f"{type(exc).__name__}: {exc}"[:300]
-            raise
-        finally:
-            self.calls.append(
-                {
-                    "arm": arm,
-                    "doc_id": doc_id,
-                    "kind": kind,
-                    "latency_ms": round((time.perf_counter() - started) * 1000.0, 3),
-                    "prompt_tokens": prompt_tokens,
-                    "completion_tokens": completion_tokens,
-                    "total_tokens": total_tokens,
-                    "response_model": response_model,
-                    "error": error,
-                }
-            )
-
-    async def aclose(self) -> None:
-        if self.close_inner:
-            close = getattr(self.inner, "aclose", None)
-            if close is not None:
-                await close()
-
-
-def _echo_transport() -> Any:
-    import httpx
-
-    def handler(request: Any) -> Any:
-        payload = json.loads(request.content.decode("utf-8"))
-        messages = payload.get("messages") or []
-        text = str(messages[-1].get("content") or "") if messages else ""
-        prompt = max(1, len(json.dumps(messages, ensure_ascii=False)) // 4)
-        completion = max(1, len(text) // 8)
-        return httpx.Response(
-            200,
-            json={
-                "model": "dry-run-echo",
-                "choices": [{"message": {"content": text}, "finish_reason": "stop"}],
-                "usage": {
-                    "prompt_tokens": prompt,
-                    "completion_tokens": completion,
-                    "total_tokens": prompt + completion,
-                },
-            },
-        )
-
-    return httpx.MockTransport(handler)
-
-
-def _dry_run_databases(root: Path) -> tuple[Path, Path]:
-    """A small but real terms.db + matching knowledge.db for dry runs."""
-    _ensure_candidate_src()
-    from wuwaterm.constants import get_source_profile
-    from wuwaterm.data_source import SourceProvenance
-    from wuwaterm.db import create_database
-    from wuwaterm.knowledge_builder import EntitySpec, create_knowledge_database
-    from wuwaterm.knowledge_db import compute_terms_db_revision
-    from wuwaterm.models import TermRecord
-
-    fixture = (
-        ("今汐", "Jinhsi", "resonator"),
-        ("长离", "Changli", "resonator"),
-        ("漂泊者", "Rover", "core_term"),
-        ("声骸", "Echo", "core_term"),
-        ("共鸣解放", "Resonance Liberation", "core_term"),
-        ("黑海岸", "The Black Shores", "location"),
-        ("星声", "Astrite", "item"),
-        ("贝币", "Shell Credit", "item"),
-    )
-    terms_path, kb_path = root / "terms.db", root / "knowledge.db"
-    provenance = SourceProvenance("arikatsu", "https://example.invalid", "0" * 40, "3.7", "1", "1")
-    create_database(
-        terms_path,
-        [
-            TermRecord(zh=zh, en=en, category=category, source_file="eval_fixture.json", source_id=str(index), text_key=f"Eval_{index}")
-            for index, (zh, en, category) in enumerate(fixture, 1)
-        ],
-        source_profile=get_source_profile("arikatsu"),
-        source_provenance=provenance,
-    )
-    create_knowledge_database(
-        kb_path,
-        terms_db_revision=compute_terms_db_revision(terms_path),
-        source_provenance=provenance,
-        entities=[
-            EntitySpec("resonator:1304", "resonator", "role.json", "1304", "今汐", "Jinhsi", context_gloss="今州令尹 / Magistrate of Jinzhou"),
-            EntitySpec("resonator:1603", "resonator", "role.json", "1603", "椿", "Camellya"),
-        ],
-        aliases=[],
-        contexts=[],
-        relations=[],
-    )
-    return terms_path, kb_path
-
-
-def _memory_context(doc: dict[str, Any]) -> Any:
-    _ensure_candidate_src()
-    from wuwaterm.application import TranslationContext
-    from wuwaterm.termbase import UserGlossaryReference
-    from wuwaterm.translation_plan import MemoryReference
-
-    glossary = tuple(
-        UserGlossaryReference(
-            id=f"glossary-{index}",
-            source=str(entry["source"]),
-            target=str(entry["target"]),
-            direction="zh" if _cjk_ratio(str(entry["source"])) else "en",
-            kind="preferred_term",
-            note=str(entry.get("note") or ""),
-        )
-        for index, entry in enumerate(doc.get("user_glossary_references") or [], 1)
-    )
-    memories = tuple(
-        MemoryReference(source=str(entry["source"]), target=str(entry["target"]), match_kind="similar")
-        for entry in (doc.get("memory_references") or [])
-        if str(entry.get("source") or "").strip() and str(entry.get("target") or "").strip()
-    )
-    if not glossary and not memories:
-        return None
-    return TranslationContext(user_glossary_references=glossary, memory_references=memories)
-
-
-def _doc_segments(doc: dict[str, Any]) -> list[str] | None:
-    return segment_texts(str(doc["source"]))
+def _arm_order(doc_id: str, seed: int) -> list[str]:
+    order = list(ARMS)
+    random.Random(f"arm-order:{seed}:{doc_id}").shuffle(order)
+    return order
 
 
 async def _run_direct_arm(
@@ -1585,12 +1793,12 @@ async def _run_direct_arm(
     transport: RecordingTransport,
     timeout_seconds: float,
 ) -> dict[str, Any]:
-    import httpx
     from wuwaterm.llm_transport import LLMTranslationError, post_chat_completion
 
     to_chinese = doc["direction"] == "en->zh"
     target_language = "Simplified Chinese" if to_chinese else "English"
     system = DIRECT_SYSTEM_PROMPT
+    pieces = direct_pieces(doc, policy)
     inputs = direct_request_inputs(doc, policy)
     outputs: list[str] = []
     failure: str | None = None
@@ -1599,7 +1807,7 @@ async def _run_direct_arm(
     token = _ACTIVE_CALL.set(("direct", str(doc["id"])))
     try:
         async with httpx.AsyncClient(transport=transport, timeout=timeout_seconds) as client:
-            for index, user_text in enumerate(inputs):
+            for user_text in inputs:
                 transport.ensure_budget()
                 messages = [
                     {"role": "system", "content": f"{system} Target language: {target_language}."},
@@ -1628,7 +1836,12 @@ async def _run_direct_arm(
     finally:
         _ACTIVE_CALL.reset(token)
     latency = round((time.perf_counter() - started) * 1000.0, 3)
-    final = "\n".join(outputs).strip()
+    if failure is not None:
+        final = ""
+    elif pieces is None:
+        final = outputs[0].strip() if outputs else ""
+    else:
+        final = reassemble_direct(pieces, [output.strip() for output in outputs]).strip()
     calls = [call for call in transport.calls if call["arm"] == "direct" and call["doc_id"] == doc["id"]]
     return {
         "final_output": final,
@@ -1678,7 +1891,7 @@ async def _run_core_arm(
         translator.close_knowledge_reader()
         raise EvalError(f"{arm}: knowledge.db is not available/matching (reason={kb_status.reason})")
     context = _memory_context(doc)
-    segments = _doc_segments(doc) or [str(doc["source"])]
+    segments = segment_texts(str(doc["source"])) or [str(doc["source"])]
     budget = OperationExecutionBudget.for_segments(
         max(1, len(segments)),
         max_corrective_calls_per_segment=policy.max_corrective_calls_per_segment,
@@ -1770,15 +1983,20 @@ def _record_from_result(
         "timeout": result["timeout"],
         "error_code": result["error_code"],
         "error_detail": result.get("error_detail"),
-        "memory_context_used": bool(doc.get("user_glossary_references") or doc.get("memory_references")),
+        "memory_context_used": bool(
+            doc.get("user_glossary_references")
+            or doc.get("memory_references")
+            or doc.get("entity_profiles")
+        ),
         "source_chars": len(str(doc["source"])),
         "source_non_empty_scalars": non_empty_scalars(str(doc["source"])),
         "calls": list(calls),
     }
 
 
-async def _run_one_document(
+async def _run_one_arm(
     doc: dict[str, Any],
+    arm: str,
     *,
     model_config: ModelConfig,
     policy: RequestPolicyConfig,
@@ -1786,52 +2004,40 @@ async def _run_one_document(
     knowledge_db: Path,
     inner_transport: Any,
     timeout_seconds: float,
-    doc_max_requests: int,
-    arms: Sequence[str] = ARMS,
-) -> list[dict[str, Any]]:
-    transport = RecordingTransport(inner_transport, max_requests=doc_max_requests)
-    order = [arm for arm in ARMS if arm in arms]
-    random.Random(f"arm-order:{doc['id']}").shuffle(order)
-    records: list[dict[str, Any]] = []
-    try:
-        for arm in order:
-            if arm == "direct":
-                result = await _run_direct_arm(
-                    doc,
-                    model_config=model_config,
-                    policy=policy,
-                    transport=transport,
-                    timeout_seconds=timeout_seconds,
-                )
-            else:
-                result = await _run_core_arm(
-                    doc,
-                    arm=arm,
-                    model_config=model_config,
-                    policy=policy,
-                    terms_db=terms_db,
-                    knowledge_db=knowledge_db,
-                    transport=transport,
-                    timeout_seconds=timeout_seconds,
-                )
-            records.append(
-                _record_from_result(
-                    doc,
-                    arm,
-                    model_config,
-                    policy,
-                    result,
-                    [call for call in transport.calls if call["arm"] == arm and call["doc_id"] == doc["id"]],
-                )
-            )
-    finally:
-        await transport.aclose()
-    return records
+    max_requests: int,
+) -> dict[str, Any]:
+    """One arm, one fresh transport/context, bounded by its own worst case."""
+    transport = RecordingTransport(inner_transport, max_requests=max_requests)
+    if arm == "direct":
+        result = await _run_direct_arm(
+            doc,
+            model_config=model_config,
+            policy=policy,
+            transport=transport,
+            timeout_seconds=timeout_seconds,
+        )
+    else:
+        result = await _run_core_arm(
+            doc,
+            arm=arm,
+            model_config=model_config,
+            policy=policy,
+            terms_db=terms_db,
+            knowledge_db=knowledge_db,
+            transport=transport,
+            timeout_seconds=timeout_seconds,
+        )
+    return _record_from_result(
+        doc,
+        arm,
+        model_config,
+        policy,
+        result,
+        [call for call in transport.calls if call["arm"] == arm and call["doc_id"] == doc["id"]],
+    )
 
 
-# ---------------------------------------------------------------------------
-# Prod isolation worker
-# ---------------------------------------------------------------------------
+# --- Prod isolation worker -------------------------------------------------
 
 
 def _prod_worker_command(
@@ -1854,17 +2060,17 @@ def _prod_worker_command(
     ]
 
 
-def _verify_prod_revision(prod_src: Path, expected: str | None) -> str:
+def _verify_prod_revision(prod_root: Path, expected: str | None) -> str:
     try:
         result = subprocess.run(
-            ["git", "-C", str(prod_src), "rev-parse", "HEAD"],
+            ["git", "-C", str(prod_root), "rev-parse", "HEAD"],
             check=True,
             capture_output=True,
             text=True,
             timeout=30,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        raise EvalError(f"cannot read the prod checkout revision at {prod_src}: {exc}") from exc
+        raise EvalError(f"cannot read the prod checkout revision at {prod_root}: {exc}") from exc
     revision = result.stdout.strip()
     if expected and not revision.startswith(expected) and not expected.startswith(revision):
         raise EvalError(f"prod checkout is {revision}, expected {expected}")
@@ -1879,10 +2085,11 @@ def _run_prod_document(
     terms_db: Path,
     knowledge_db: Path,
     prod_python: str,
-    prod_src: Path,
+    prod_root: Path,
     timeout_seconds: float,
-    doc_max_requests: int,
+    max_requests: int,
     tmp_dir: Path,
+    dry_run: bool,
 ) -> dict[str, Any]:
     job = {
         "doc": doc,
@@ -1892,24 +2099,28 @@ def _run_prod_document(
         "base_url": model_config.base_url,
         "policy": policy.public(),
         "timeout_seconds": timeout_seconds,
-        "max_requests": doc_max_requests,
+        "max_requests": max_requests,
+        "dry_run": dry_run,
         "arm": "prod",
     }
     job_path = tmp_dir / f"job-{doc['id']}.json"
     out_path = tmp_dir / f"out-{doc['id']}.json"
+    # write_json refuses a payload carrying a credential before it hits disk.
     write_json(job_path, job)
     env = dict(os.environ)
-    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(prod_src), env.get("PYTHONPATH")]))
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, [str((prod_root / "src").resolve()), env.get("PYTHONPATH")])
+    )
     env["WUWATERM_OPENAI_BASE_URL"] = model_config.base_url
     env["WUWATERM_OPENAI_MODEL"] = model_config.model
-    if model_config.api_key:
+    if model_config.api_key and not dry_run:
         env["WUWATERM_OPENAI_API_KEY"] = model_config.api_key.reveal()
     result = subprocess.run(
-        _prod_worker_command(prod_python=prod_python, prod_src=prod_src, job_path=job_path, out_path=out_path),
+        _prod_worker_command(prod_python=prod_python, prod_src=prod_root, job_path=job_path, out_path=out_path),
         capture_output=True,
         text=True,
         env=env,
-        timeout=max(60.0, timeout_seconds * (doc_max_requests + 2)),
+        timeout=max(60.0, timeout_seconds * (max_requests + 2)),
     )
     if result.returncode != 0 or not out_path.is_file():
         stderr = (result.stderr or "").strip()[-800:]
@@ -1921,23 +2132,34 @@ def _run_prod_document(
 
 
 def arm_worker_main(args: argparse.Namespace) -> int:
-    """Subprocess entry: import wuwaterm from ``--prod-src`` and run one document."""
-    prod_src = Path(args.prod_src).resolve()
-    sys.path.insert(0, str(prod_src))
+    """Subprocess entry: import wuwaterm from the prod checkout and run one arm."""
+    prod_root = prod_checkout_root(Path(args.prod_src))
+    prod_src_path = str((prod_root / "src").resolve())
+    while prod_src_path in sys.path:
+        sys.path.remove(prod_src_path)
+    sys.path.insert(0, prod_src_path)
+    verify_import_origin("prod", prod_root / "src")
+
     job = read_json(Path(args.job))
     doc = job["doc"]
     policy = RequestPolicyConfig(**job["policy"])
+    dry_run = bool(job.get("dry_run"))
+    api_key = Secret(
+        "dry-run-key" if dry_run else os.environ.get("WUWATERM_OPENAI_API_KEY", "")
+    )
+    if not dry_run:
+        register_secret(api_key)
     model_config = ModelConfig(
         base_url=str(job["base_url"]),
         model=str(job["model"]),
-        api_key=Secret(os.environ.get("WUWATERM_OPENAI_API_KEY", "")),
+        api_key=api_key,
     )
 
     async def execute() -> dict[str, Any]:
-        import httpx
-
+        # A dry run must never construct a real HTTP transport.
+        inner: Any = _echo_transport() if dry_run else httpx.AsyncHTTPTransport()
         transport = RecordingTransport(
-            httpx.AsyncHTTPTransport(),
+            inner,
             max_requests=int(job["max_requests"]),
             close_inner=True,
         )
@@ -1968,9 +2190,7 @@ def arm_worker_main(args: argparse.Namespace) -> int:
     return 0
 
 
-# ---------------------------------------------------------------------------
-# run command
-# ---------------------------------------------------------------------------
+# --- Corpus verification and the run dispatcher ----------------------------
 
 
 def _verify_corpus(corpus_path: Path, manifest_path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -1985,10 +2205,36 @@ def _verify_corpus(corpus_path: Path, manifest_path: Path) -> tuple[list[dict[st
             raise EvalError(f"corpus sample {doc.get('id')!r} is not in the manifest")
         if sha256_text(str(doc.get("source") or "")) != entry.get("sha256"):
             raise EvalError(f"corpus sample {doc.get('id')!r} does not match its manifest SHA-256")
-    expected_manifest_sha = hashlib.sha256(canonical_json(manifest.get("samples") or []).encode("utf-8")).hexdigest()
+        if sample_input_digest(doc) != entry.get("input_sha256"):
+            raise EvalError(
+                f"corpus sample {doc.get('id')!r} does not match its manifest input SHA-256 "
+                "(direction, layer, memory or profile field changed)"
+            )
+    expected_manifest_sha = sha256_text(canonical_json(manifest.get("samples") or []))
     if manifest.get("manifest_sha256") != expected_manifest_sha:
         raise EvalError("corpus manifest SHA-256 does not match its sample list")
     return docs, manifest
+
+
+def _expected_database_sha(
+    label: str,
+    explicit: str | None,
+    manifest: dict[str, Any],
+) -> str:
+    recorded_entry = (manifest.get("databases") or {}).get(label) or {}
+    recorded = recorded_entry.get("sha256")
+    if explicit and recorded and explicit != recorded:
+        raise EvalError(
+            f"explicit {label} SHA-256 disagrees with the corpus manifest "
+            f"({explicit} vs {recorded})"
+        )
+    expected = explicit or recorded
+    if not expected:
+        raise EvalError(
+            f"the {label} database SHA-256 must be pinned: pass --{label}-sha256 "
+            "or build the corpus manifest with --channel-db-dir"
+        )
+    return str(expected)
 
 
 async def _run_all_documents(
@@ -2001,60 +2247,50 @@ async def _run_all_documents(
     knowledge_db: Path,
     inner: Any,
     timeout_seconds: float,
-    prod_src: Path | None,
+    prod_root: Path | None,
     prod_python: str,
     tmp_dir: Path,
+    seed: int,
+    dry_run: bool,
 ) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     try:
         for doc in docs:
-            doc_bound = next(row for row in budget["per_document"] if row["doc_id"] == doc["id"])
-            if prod_src is not None:
-                records.append(
-                    _run_prod_document(
-                        doc,
-                        model_config=model_config,
-                        policy=policy,
-                        terms_db=terms_db,
-                        knowledge_db=knowledge_db,
-                        prod_python=prod_python,
-                        prod_src=prod_src,
-                        timeout_seconds=timeout_seconds,
-                        doc_max_requests=doc_bound["core_arm_calls"],
-                        tmp_dir=tmp_dir,
+            bound = next(row for row in budget["per_document"] if row["doc_id"] == doc["id"])
+            # One common shuffle: no arm systematically gets the first slot.
+            for arm in _arm_order(str(doc["id"]), seed):
+                if arm == "prod" and prod_root is not None:
+                    records.append(
+                        _run_prod_document(
+                            doc,
+                            model_config=model_config,
+                            policy=policy,
+                            terms_db=terms_db,
+                            knowledge_db=knowledge_db,
+                            prod_python=prod_python,
+                            prod_root=prod_root,
+                            timeout_seconds=timeout_seconds,
+                            max_requests=bound["core_arm_calls"],
+                            tmp_dir=tmp_dir,
+                            dry_run=dry_run,
+                        )
                     )
-                )
-                # Candidate and Direct run here; Prod already ran isolated.
-                records.extend(
-                    await _run_one_document(
-                        doc,
-                        model_config=model_config,
-                        policy=policy,
-                        terms_db=terms_db,
-                        knowledge_db=knowledge_db,
-                        inner_transport=inner,
-                        timeout_seconds=timeout_seconds,
-                        doc_max_requests=doc_bound["direct_arm_calls"] + doc_bound["core_arm_calls"],
-                        arms=("direct", "candidate"),
+                else:
+                    records.append(
+                        await _run_one_arm(
+                            doc,
+                            arm,
+                            model_config=model_config,
+                            policy=policy,
+                            terms_db=terms_db,
+                            knowledge_db=knowledge_db,
+                            inner_transport=inner,
+                            timeout_seconds=timeout_seconds,
+                            max_requests=bound["direct_arm_calls"] if arm == "direct" else bound["core_arm_calls"],
+                        )
                     )
-                )
-            else:
-                records.extend(
-                    await _run_one_document(
-                        doc,
-                        model_config=model_config,
-                        policy=policy,
-                        terms_db=terms_db,
-                        knowledge_db=knowledge_db,
-                        inner_transport=inner,
-                        timeout_seconds=timeout_seconds,
-                        doc_max_requests=doc_bound["total"],
-                    )
-                )
     finally:
-        close = getattr(inner, "aclose", None)
-        if close is not None:
-            await close()
+        await inner.aclose()
     return records
 
 
@@ -2078,12 +2314,19 @@ def run_command(args: argparse.Namespace) -> int:
             f"{args.max_requests}; no request was sent"
         )
 
+    # The candidate arm must really be this checkout, not an installed copy.
+    _ensure_candidate_src()
+    verify_import_origin("candidate", ROOT / "src")
+
+    prod_root: Path | None = None
     if args.dry_run:
         model_config = ModelConfig(
             base_url="https://dry-run.invalid/v1",
             model=args.model or "dry-run-model",
             api_key=Secret("dry-run-key"),
         )
+        if args.prod_src is not None:
+            prod_root = prod_checkout_root(Path(args.prod_src))
     else:
         if budget["segmentation"] != "native":
             raise EvalError(
@@ -2103,7 +2346,8 @@ def run_command(args: argparse.Namespace) -> int:
         )
         if args.prod_src is None:
             raise EvalError("live run requires --prod-src (the isolated v0.28.0 checkout)")
-        _verify_prod_revision(Path(args.prod_src), args.prod_rev)
+        prod_root = prod_checkout_root(Path(args.prod_src))
+        _verify_prod_revision(prod_root, args.prod_rev)
 
     with tempfile.TemporaryDirectory(prefix="eval-quality-v2-") as tmp:
         tmp_dir = Path(tmp)
@@ -2115,15 +2359,25 @@ def run_command(args: argparse.Namespace) -> int:
             raise EvalError("live run requires --terms-db and --knowledge-db")
         if knowledge_db is None:
             raise EvalError("--knowledge-db is required beside --terms-db")
-        for label, path, expected in (
-            ("terms", terms_db, args.terms_sha256),
-            ("knowledge", knowledge_db, args.knowledge_sha256),
-        ):
-            if not path.is_file():
-                raise EvalError(f"{label} database is missing: {path}")
-            actual = sha256_file(path)
-            if expected and actual != expected:
-                raise EvalError(f"{label} database SHA-256 {actual} does not match the pinned {expected}")
+        database_sha: dict[str, str] = {}
+        if args.terms_db is not None or not args.dry_run:
+            expected_terms = _expected_database_sha("terms", args.terms_sha256, manifest)
+            expected_knowledge = _expected_database_sha("knowledge", args.knowledge_sha256, manifest)
+            for label, path, expected in (
+                ("terms", terms_db, expected_terms),
+                ("knowledge", knowledge_db, expected_knowledge),
+            ):
+                if not path.is_file():
+                    raise EvalError(f"{label} database is missing: {path}")
+                actual = sha256_file(path)
+                if actual != expected:
+                    raise EvalError(
+                        f"{label} database SHA-256 {actual} does not match the pinned {expected}"
+                    )
+                database_sha[label] = actual
+        else:
+            # A dry run that built its own fixture DBs records what it used.
+            database_sha = {"terms": sha256_file(terms_db), "knowledge": sha256_file(knowledge_db)}
         inner: Any = _echo_transport() if args.dry_run else _live_transport()
         with _scoped_llm_env(model_config):
             records = asyncio.run(
@@ -2136,9 +2390,11 @@ def run_command(args: argparse.Namespace) -> int:
                     knowledge_db=knowledge_db,
                     inner=inner,
                     timeout_seconds=args.timeout,
-                    prod_src=Path(args.prod_src) if args.prod_src is not None else None,
+                    prod_root=prod_root,
                     prod_python=args.prod_python,
                     tmp_dir=tmp_dir,
+                    seed=args.seed,
+                    dry_run=args.dry_run,
                 )
             )
     assert_no_secret(records, [model_config.api_key])
@@ -2149,6 +2405,7 @@ def run_command(args: argparse.Namespace) -> int:
         "dry_run": bool(args.dry_run),
         "corpus_manifest_sha256": manifest.get("manifest_sha256"),
         "model": model_config.public(),
+        "databases": database_sha,
         "policy": {
             **policy.public(),
             "en_zh_soft_all": True,
@@ -2156,8 +2413,8 @@ def run_command(args: argparse.Namespace) -> int:
             "thinking": {"zh_en": "disabled", "en_zh": "disabled"},
         },
         "prod": {
-            "in_process_dry_run": bool(args.dry_run),
-            "prod_src": str(args.prod_src) if args.prod_src else None,
+            "isolated_subprocess": prod_root is not None,
+            "prod_src": str(prod_root) if prod_root is not None else None,
         },
         "budget": {key: budget[key] for key in ("max_requests", "worst_case_total", "within_budget", "per_arm", "per_layer", "segmentation")},
         "arms": {
@@ -2177,8 +2434,6 @@ def run_command(args: argparse.Namespace) -> int:
 
 
 def _live_transport() -> Any:
-    import httpx
-
     return httpx.AsyncHTTPTransport()
 
 
@@ -2386,8 +2641,18 @@ def export_blind(runs: Sequence[dict[str, Any]], seed: int) -> tuple[list[dict[s
                 },
             }
         )
+        metadata = {}
+        for name in ("layer", "direction", "split"):
+            values = {str(arms[arm].get(name) or "") for arm in ARMS}
+            if len(values) != 1:
+                raise EvalError(f"document {doc_id} has inconsistent {name} across arms: {sorted(values)}")
+            metadata[name] = values.pop()
+        source = str(arms[ARMS[0]].get("source") or "")
         key["documents"][blind_id] = {
             "doc_id": doc_id,
+            **metadata,
+            "source_sha256": sha256_text(source) if source else None,
+            "source_non_empty_scalars": non_empty_scalars(source) if source else None,
             "mapping": mapping,
             "failed": {arm: bool(arms[arm].get("failed")) for arm in ARMS},
             "output_sha256": {arm: sha256_text(str(arms[arm].get("final_output") or "")) for arm in ARMS},
@@ -2403,16 +2668,37 @@ def _pair_key(left: str, right: str) -> str:
     return f"{left}:{right}" if left < right else f"{right}:{left}"
 
 
-def _verdict_value(verdict: str, pair: str) -> int | None:
-    first = pair.split(":", 1)[0]
+def _normalized_letter_pair(
+    entry: dict[str, Any], letter_pair: str
+) -> tuple[str | None, str | None]:
+    """Map an ``A:B`` judge pair to a sorted real-arm pair and its first arm."""
+    letters = str(letter_pair).split(":")
+    if len(letters) != 2:
+        return None, None
+    mapping = entry.get("mapping") or {}
+    if any(letter not in mapping for letter in letters):
+        return None, None
+    arms = sorted(str(mapping[letter]) for letter in letters)
+    return _pair_key(arms[0], arms[1]), arms[0]
+
+
+def _normalized_letter_verdict(
+    verdict: str, entry: dict[str, Any], letter_pair: str
+) -> tuple[str | None, int | None]:
+    """Convert a letter verdict into a value from the sorted pair's first arm.
+
+    This is the sign fix: a verdict is about the *arm* behind a letter, never
+    about the letter's position in the fixed arm tuple.
+    """
+    arm_pair, first = _normalized_letter_pair(entry, letter_pair)
+    if arm_pair is None or first is None:
+        return None, None
     if verdict == "tie":
-        return 0
-    if verdict == first:
-        return 1
-    second = pair.split(":", 1)[1]
-    if verdict == second:
-        return -1
-    return None
+        return arm_pair, 0
+    winner = (entry.get("mapping") or {}).get(verdict)
+    if winner is None:
+        return arm_pair, None
+    return arm_pair, 1 if winner == first else -1
 
 
 def merge_judge_verdicts(left: int | None, right: int | None) -> tuple[float | None, str]:
@@ -2428,6 +2714,34 @@ def merge_judge_verdicts(left: int | None, right: int | None) -> tuple[float | N
     return None, "needs_arbitration"
 
 
+def _document_metadata(
+    key_documents: dict[str, Any],
+    corpus: Sequence[dict[str, Any]],
+) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, bool]]]:
+    """Layer/direction/split and failure flags from the key, cross-checked with
+    the corpus. The key is authoritative: aggregation must work without runs
+    or corpus files."""
+    corpus_by_id = {str(doc["id"]): doc for doc in corpus}
+    metadata: dict[str, dict[str, str]] = {}
+    failed: dict[str, dict[str, bool]] = {}
+    for blind_id, entry in key_documents.items():
+        doc_id = str(entry["doc_id"])
+        meta = {name: entry.get(name) for name in ("layer", "direction", "split")}
+        match = corpus_by_id.get(doc_id)
+        if corpus:
+            if match is None:
+                raise EvalError(f"blind key names {doc_id}, which is not in the corpus")
+            for name in ("layer", "direction", "split"):
+                if meta[name] is not None and match.get(name) is not None and meta[name] != match.get(name):
+                    raise EvalError(f"blind key and corpus disagree on {name} for {doc_id}")
+                meta[name] = meta[name] or match.get(name)
+        if not meta["layer"] or not meta["direction"]:
+            raise EvalError(f"blind key for {doc_id} lacks layer/direction metadata")
+        metadata[doc_id] = {name: str(value) for name, value in meta.items() if value}
+        failed[doc_id] = {arm: bool((entry.get("failed") or {}).get(arm, False)) for arm in ARMS}
+    return metadata, failed
+
+
 def aggregate_judgments(
     *,
     key: dict[str, Any],
@@ -2439,76 +2753,92 @@ def aggregate_judgments(
     bootstrap: int = 10_000,
 ) -> dict[str, Any]:
     """Apply the pre-registered rules and return the stratified report."""
-    doc_meta = {str(doc["id"]): doc for doc in corpus}
-    failed: dict[str, dict[str, bool]] = {}
-    for record in runs:
-        failed.setdefault(str(record["doc_id"]), {})[str(record["arm"])] = bool(record.get("failed"))
+    key_documents: dict[str, Any] = key["documents"]
+    metadata, key_failed = _document_metadata(key_documents, corpus)
+    if runs:
+        run_failed: dict[str, dict[str, bool]] = {}
+        for record in runs:
+            run_failed.setdefault(str(record["doc_id"]), {})[str(record["arm"])] = bool(record.get("failed"))
+        for doc_id, flags in key_failed.items():
+            if doc_id not in run_failed:
+                raise EvalError(f"runs are missing document {doc_id} from the blind key")
+            for arm, flag in flags.items():
+                if run_failed[doc_id].get(arm) != flag:
+                    raise EvalError(f"runs and blind key disagree on failure for {doc_id}/{arm}")
+        failed = run_failed
+    else:
+        failed = key_failed
 
     judges: dict[tuple[str, str], dict[str, int]] = defaultdict(dict)
     for record in judge_records:
         blind_id = str(record.get("blind_id"))
-        for pair, verdict in (record.get("verdicts") or {}).items():
-            judge_value = _verdict_value(str(verdict), str(pair))
-            if judge_value is not None:
-                judges[(blind_id, str(pair))][str(record.get("judge_id"))] = judge_value
+        entry = key_documents.get(blind_id)
+        if entry is None:
+            raise EvalError(f"judge record names unknown blind id {blind_id}")
+        for letter_pair, verdict in (record.get("verdicts") or {}).items():
+            arm_pair, judge_value = _normalized_letter_verdict(str(verdict), entry, str(letter_pair))
+            if arm_pair is not None and judge_value is not None:
+                judges[(blind_id, arm_pair)][str(record.get("judge_id"))] = judge_value
 
     arbitrations: dict[tuple[str, str], dict[str, int]] = defaultdict(dict)
     for record in arbitration_records:
-        blind_id, pair = str(record.get("blind_id")), str(record.get("pair"))
-        arb_value = _verdict_value(str(record.get("verdict")), pair)
+        blind_id = str(record.get("blind_id"))
+        entry = key_documents.get(blind_id)
+        if entry is None:
+            raise EvalError(f"arbitration record names unknown blind id {blind_id}")
+        arm_pair, arb_value = _normalized_letter_verdict(
+            str(record.get("verdict")), entry, str(record.get("pair"))
+        )
         kind = "human" if record.get("arbiter_kind") == "human" else "model"
-        if arb_value is not None:
-            arbitrations[(blind_id, pair)][kind] = arb_value
+        if arm_pair is not None and arb_value is not None:
+            arbitrations[(blind_id, arm_pair)][kind] = arb_value
 
     counts: Counter[str] = Counter()
     failure_tally: Counter[str] = Counter()
     arbitration_tally: Counter[str] = Counter()
     per_doc: list[dict[str, Any]] = []
-    for blind_id, entry in sorted(key["documents"].items()):
+    for blind_id, entry in sorted(key_documents.items()):
         doc_id = str(entry["doc_id"])
-        mapping: dict[str, str] = entry["mapping"]
-        letter_of = {arm: letter for letter, arm in mapping.items()}
         doc_failed = failed.get(doc_id, {})
         arm_scores: dict[str, list[float]] = defaultdict(list)
-        for first_index, first_arm in enumerate(ARMS):
-            for second_arm in ARMS[first_index + 1 :]:
-                first_letter, second_letter = letter_of[first_arm], letter_of[second_arm]
-                pair = _pair_key(first_letter, second_letter)
-                first_failed, second_failed = doc_failed.get(first_arm, False), doc_failed.get(second_arm, False)
-                merged: float | None
-                if first_failed and second_failed:
-                    value, status = 0.0, "both_failed"
-                    failure_tally[first_arm] += 1
-                    failure_tally[second_arm] += 1
-                elif first_failed:
-                    value, status = -1.0, "single_fail"
-                elif second_failed:
-                    value, status = 1.0, "single_fail"
-                else:
-                    values: list[int | None] = list(judges.get((blind_id, pair), {}).values())
-                    while len(values) < DEFAULT_JUDGES:
-                        values.append(None)
-                    merged, status = merge_judge_verdicts(values[0], values[1])
-                    if status == "needs_arbitration":
-                        arbitration = arbitrations.get((blind_id, pair), {})
-                        if "human" in arbitration:
-                            merged = float(arbitration["human"])
-                            arbitration_tally["human"] += 1
-                        elif "model" in arbitration:
-                            merged = float(arbitration["model"])
-                            arbitration_tally["model"] += 1
-                        else:
-                            merged = 0.0
-                            arbitration_tally["unresolved"] += 1
-                    value = merged if merged is not None else 0.0
-                counts[status] += 1
-                arm_scores[first_arm].append(value)
-                arm_scores[second_arm].append(-value)
+        for left, right in itertools.combinations(sorted(ARMS), 2):
+            pair = _pair_key(left, right)
+            left_failed, right_failed = doc_failed.get(left, False), doc_failed.get(right, False)
+            merged: float | None
+            if left_failed and right_failed:
+                value, status = 0.0, "both_failed"
+                failure_tally[left] += 1
+                failure_tally[right] += 1
+            elif left_failed:
+                value, status = -1.0, "single_fail"
+            elif right_failed:
+                value, status = 1.0, "single_fail"
+            else:
+                values: list[int | None] = list(judges.get((blind_id, pair), {}).values())
+                while len(values) < DEFAULT_JUDGES:
+                    values.append(None)
+                merged, status = merge_judge_verdicts(values[0], values[1])
+                if status == "needs_arbitration":
+                    arbitration = arbitrations.get((blind_id, pair), {})
+                    if "human" in arbitration:
+                        merged = float(arbitration["human"])
+                        arbitration_tally["human"] += 1
+                    elif "model" in arbitration:
+                        merged = float(arbitration["model"])
+                        arbitration_tally["model"] += 1
+                    else:
+                        merged = 0.0
+                        arbitration_tally["unresolved"] += 1
+                value = merged if merged is not None else 0.0
+            counts[status] += 1
+            arm_scores[left].append(value)
+            arm_scores[right].append(-value)
         per_doc.append(
             {
                 "doc_id": doc_id,
-                "layer": str(doc_meta.get(doc_id, {}).get("layer") or "unknown"),
-                "direction": str(doc_meta.get(doc_id, {}).get("direction") or "unknown"),
+                "layer": metadata[doc_id].get("layer", "unknown"),
+                "direction": metadata[doc_id].get("direction", "unknown"),
+                "split": metadata[doc_id].get("split"),
                 **{arm: round(sum(arm_scores[arm]) / len(arm_scores[arm]), 6) for arm in ARMS},
             }
         )
@@ -2671,6 +3001,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--prod-src", type=Path, default=None)
     run.add_argument("--prod-rev", default="a8588cc5")
     run.add_argument("--timeout", type=float, default=45.0)
+    run.add_argument("--seed", type=int, default=DEFAULT_SEED)
     run.add_argument("--layers", nargs="*", choices=LAYERS, default=None)
 
     objective = sub.add_parser("score-objective", help="zero-LLM objective checks")
