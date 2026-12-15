@@ -134,7 +134,9 @@ def _status_response_headers(request: Request) -> dict[str, str]:
     """Keep authentication status responses out of caches, including errors."""
     if request.url.path == AUTH_STATUS_PATH:
         return {"Cache-Control": "no-store"}
-    if request.url.path.startswith("/v1/local"):
+    if request.url.path == "/v1/local" or request.url.path.startswith(
+        "/v1/local/"
+    ):
         # The local control surface answers with live process state and may
         # carry a just-updated configuration; no part of it is cacheable.
         return {"Cache-Control": "no-store"}

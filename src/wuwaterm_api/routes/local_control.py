@@ -15,6 +15,7 @@ the request middleware in :mod:`wuwaterm_api.app`.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Annotated, Any
 
@@ -83,6 +84,25 @@ class DataImportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     path: str = Field(description="Absolute path to a terms database to import.")
+    protected_revisions: list[str] | None = Field(
+        default=None,
+        description=(
+            "Revisions cleanup must keep readable. Omitted (null) disables "
+            "cleanup entirely; an explicit list (even []) applies the "
+            "active/previous/protected policy."
+        ),
+    )
+
+
+def _protected_revisions(value: list[str] | None) -> tuple[str, ...] | None:
+    """Validate a protected list while preserving the null/empty distinction."""
+    if value is None:
+        return None
+    if any(not safe_revision_name(name) for name in value):
+        raise ApiError(
+            "invalid_request", "protected_revisions must be plain revision names"
+        )
+    return tuple(value)
 
 
 def _runtime(request: Request) -> LocalRuntime:
@@ -111,7 +131,9 @@ async def llm_config(
     """Update the in-memory LLM configuration and swap the live translator."""
     runtime = _runtime(request)
     try:
-        status = runtime.update_llm_config(body.model_dump(exclude_unset=True))
+        status = await asyncio.to_thread(
+            runtime.update_llm_config, body.model_dump(exclude_unset=True)
+        )
     except LocalAuthError as exc:
         raise ApiError("invalid_request", str(exc)) from None
     except LocalRuntimeBusyError:
@@ -129,12 +151,7 @@ async def data_update(
     request: Request, body: DataUpdateRequest, device: LocalDevice
 ) -> JSONResponse:
     """Start a pinned-source refresh and atomic rebuild in the background."""
-    protected = tuple(body.protected_revisions or ())
-    invalid = [name for name in protected if not safe_revision_name(name)]
-    if invalid:
-        raise ApiError(
-            "invalid_request", "protected_revisions must be plain revision names"
-        )
+    protected = _protected_revisions(body.protected_revisions)
     prefix = body.base_url_prefix
     if prefix is not None:
         cleaned = prefix.strip()
@@ -171,8 +188,11 @@ async def data_import(
 ) -> JSONResponse:
     """Validate, copy and activate one external terms database."""
     runtime = _runtime(request)
+    protected = _protected_revisions(body.protected_revisions)
     try:
-        result = runtime.import_terms(body.path)
+        result = await asyncio.to_thread(
+            runtime.import_terms, body.path, protected_revisions=protected
+        )
     except LocalDataBusyError:
         raise ApiError(
             "invalid_request",

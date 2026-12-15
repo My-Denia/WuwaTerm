@@ -116,6 +116,29 @@ def test_verify_rejects_private_files(tmp_path: Path):
     assert any("unexpected archive entries" in problem for problem in problems)
 
 
+def test_verify_rejects_links_and_escaping_paths(tmp_path: Path):
+    archive = build_archive(tmp_path, version=VERSION)
+    tampered = tmp_path / "unsafe.tar.gz"
+    with tarfile.open(archive, mode="r:gz") as source:
+        entries = [
+            (member, source.extractfile(member).read())
+            for member in source.getmembers()
+            if member.isfile()
+        ]
+    with tarfile.open(tampered, mode="w:gz") as tar:
+        for member, data in entries:
+            tar.addfile(member, io.BytesIO(data))
+        link = tarfile.TarInfo(f"{PREFIX}/deploy/link")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "/etc/passwd"
+        tar.addfile(link)
+        escape = tarfile.TarInfo(f"{PREFIX}/../escape")
+        tar.addfile(escape)
+    problems = verify_archive(tampered)
+    assert any("unsupported member type" in problem for problem in problems)
+    assert any("unsafe member path" in problem for problem in problems)
+
+
 def test_main_builds_then_verifies(tmp_path: Path, capsys):
     assert main(["--output-dir", str(tmp_path), "--version", VERSION]) == 0
     archive = tmp_path / f"{PREFIX}.tar.gz"

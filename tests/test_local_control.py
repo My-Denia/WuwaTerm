@@ -6,10 +6,13 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import threading
 import time
 from pathlib import Path
 
+import asyncio
+import httpx
 import pytest
 
 from tests.conftest import build_settings, get, make_terms_db, post
@@ -50,7 +53,13 @@ RECORDS = (
 )
 
 
-def _managed_app(tmp_path: Path, *, data_dir: Path | None = None, db_path: Path | None = None):
+def _managed_app(
+    tmp_path: Path,
+    *,
+    data_dir: Path | None = None,
+    db_path: Path | None = None,
+    **settings_overrides,
+):
     """A managed app over a data directory holding one active revision."""
     data = data_dir if data_dir is not None else tmp_path / "data"
     layout = LocalDataLayout(data)
@@ -65,7 +74,9 @@ def _managed_app(tmp_path: Path, *, data_dir: Path | None = None, db_path: Path 
             source_game_version="2.4",
             pinned_commit="commit-v1",
         )
-    settings = build_settings(tmp_path, db_path or tmp_path / "terms.db")
+    settings = build_settings(
+        tmp_path, db_path or tmp_path / "terms.db", **settings_overrides
+    )
     runtime = LocalRuntime(data, settings)
     store = LocalDeviceStore(TOKEN)
     app = create_app(
@@ -223,18 +234,91 @@ def test_data_update_runs_in_background_and_cancels(
     assert not runtime.is_updating()
 
 
-def test_cleanup_protects_active_previous_and_named_revisions(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_llm_config_hot_swap_waits_for_in_flight_request_without_self_lock(
+    tmp_path: Path,
+    dictionary_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    runtime, app = _managed_app(
+        tmp_path, db_path=dictionary_db, request_timeout_seconds=1.0
+    )
+    entered = threading.Event()
+    release = threading.Event()
+
+    def held_lookup(service, query, **kwargs):
+        entered.set()
+        assert release.wait(10.0)
+        return []
+
+    monkeypatch.setattr("wuwaterm_api.routes.dictionary.lookup_terms", held_lookup)
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://api.test"
+        ) as client:
+            headers = {"Authorization": f"Bearer {AUTH}"}
+            terms = asyncio.create_task(
+                client.get("/v1/terms", params={"q": "今汐"}, headers=headers)
+            )
+            assert await asyncio.wait_for(asyncio.to_thread(entered.wait), 5.0)
+            config = asyncio.create_task(
+                client.post(
+                    "/v1/local/llm-config",
+                    json={
+                        "base_url": "https://example.invalid/v1",
+                        "model": "hot-model",
+                        "api_key": "hot-key",
+                        "timeout_seconds": 12.5,
+                    },
+                    headers=headers,
+                )
+            )
+            # The swap must wait for the in-flight request in a worker thread,
+            # not by blocking the very loop that request needs to finish on.
+            await asyncio.sleep(0.1)
+            release.set()
+            terms_response = await asyncio.wait_for(terms, 10.0)
+            config_response = await asyncio.wait_for(config, 10.0)
+            return terms_response, config_response
+
+    terms_response, config_response = asyncio.run(scenario())
+    assert terms_response.status_code == 200, terms_response.text
+    assert config_response.status_code == 200, config_response.text
+    # The client-supplied timeout is what the live translator now carries.
+    assert runtime.translator.llm_timeout_seconds == 12.5
+
+
+def _write_revision(layout: LocalDataLayout, name: str, db_path: Path | None = None) -> Path:
+    directory = layout.revision_dir(name)
+    directory.mkdir(parents=True)
+    target = directory / "terms.db"
+    if db_path is not None:
+        shutil.copy2(db_path, target)
+    return directory
+
+
+def test_cleanup_protects_active_readable_previous_and_named_revisions(
+    tmp_path: Path,
+    dictionary_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     layout = LocalDataLayout(tmp_path / "data")
-    for name in ("active-rev", "previous-rev", "protected-rev", "stale-rev", "stale-two"):
-        directory = layout.revision_dir(name)
-        directory.mkdir(parents=True)
-        (directory / "terms.db").write_bytes(b"sqlite")
+    _write_revision(layout, "active-rev", dictionary_db)
+    _write_revision(layout, "previous-rev", dictionary_db)
+    _write_revision(layout, "protected-rev", dictionary_db)
+    _write_revision(layout, "stale-rev", dictionary_db)
+    _write_revision(layout, "stale-two", dictionary_db)
+    # An empty SQLite file and a symlink: neither may be chosen as the
+    # rollback target, however new the empty one looks.
+    empty = _write_revision(layout, "empty-rev")
+    sqlite3.connect(empty / "terms.db").close()
+    (layout.revisions_dir / "link-rev").symlink_to(layout.revision_dir("stale-rev"))
     layout.write_active(
         "active-rev", terms=True, knowledge=False, pinned_commit="commit-v1"
     )
     now = time.time()
+    os.utime(layout.revision_dir("empty-rev"), (now + 100, now + 100))
     os.utime(layout.revision_dir("previous-rev"), (now, now))
     os.utime(layout.revision_dir("stale-rev"), (now - 100, now - 100))
     os.utime(layout.revision_dir("protected-rev"), (now - 200, now - 200))
@@ -250,9 +334,12 @@ def test_cleanup_protects_active_previous_and_named_revisions(
     monkeypatch.setattr("wuwaterm.local_data.shutil.rmtree", guarded_rmtree)
     deleted = layout.cleanup(keep="active-rev", protected_revisions=["protected-rev"])
 
-    assert set(deleted) == {"stale-rev"}
+    # empty-rev is newest but unreadable, so previous-rev is the protected
+    # previous; stale-rev is the only safely removable revision.
+    assert set(deleted) == {"stale-rev", "empty-rev"}
     for kept in ("active-rev", "previous-rev", "protected-rev", "stale-two"):
         assert layout.revision_dir(kept).is_dir()
+    assert (layout.revisions_dir / "link-rev").is_symlink()
     assert layout.read_active() == ActiveRevision(
         revision="active-rev",
         terms=True,
@@ -260,6 +347,15 @@ def test_cleanup_protects_active_previous_and_named_revisions(
         source_game_version=None,
         pinned_commit="commit-v1",
     )
+
+
+def test_cleanup_without_a_protected_list_deletes_nothing(tmp_path: Path):
+    layout = LocalDataLayout(tmp_path / "data")
+    for name in ("active-rev", "stale-rev"):
+        _write_revision(layout, name)
+        (layout.revision_dir(name) / "terms.db").write_bytes(b"not read")
+    assert layout.cleanup(keep="active-rev") == []
+    assert layout.revision_dir("stale-rev").is_dir()
 
 
 def test_unique_revision_coexists_for_the_same_pinned_commit():

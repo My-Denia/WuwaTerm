@@ -33,7 +33,6 @@ import sqlite3
 import threading
 import time
 from collections.abc import Iterable, Mapping
-from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -68,6 +67,7 @@ from wuwaterm.local_data import (
 )
 
 from .auth import SCOPE_META, SCOPE_TRANSLATE, Device
+from .errors import ERROR_INTERNAL, error_body
 
 LOGGER = logging.getLogger("wuwaterm_api")
 
@@ -151,8 +151,8 @@ class LlmConfigState:
 
 
 def _presentable_secret(value: str) -> bool:
-    """Whether a key can survive an HTTP header value (printable ASCII)."""
-    return all(" " <= char <= "~" for char in value)
+    """Whether a key can survive an HTTP header value (visible ASCII)."""
+    return all("!" <= char <= "~" for char in value)
 
 
 def _string_field(mapping: Mapping[str, Any], name: str, current: str) -> str:
@@ -456,7 +456,11 @@ class LocalRuntime:
         return build_translator(
             terms_db,
             service=term_service,
-            timeout=self.settings.llm_timeout_seconds,
+            timeout=(
+                llm_config.timeout_seconds
+                if llm_config.timeout_seconds is not None
+                else self.settings.llm_timeout_seconds
+            ),
             max_concurrency=self.settings.llm_max_concurrency,
             max_transient_retries=self.settings.llm_max_transient_retries,
             en_zh_protocol=True,
@@ -504,16 +508,7 @@ class LocalRuntime:
             if self._in_flight == 0:
                 self._cond.notify_all()
 
-    @contextmanager
-    def request_slot(self):
-        acquired = [False]
-        self._acquire(acquired)
-        try:
-            yield
-        finally:
-            self.release()
-
-    def _swap_generation(
+    def _swap_generation_locked(
         self,
         generation: CoreGeneration,
         *,
@@ -521,34 +516,39 @@ class LocalRuntime:
         close_knowledge: bool,
         close_translator: bool,
     ) -> CoreGeneration:
-        with self._swap_lock:
-            if self._closed:
-                raise LocalRuntimeError("the local runtime is shutting down")
-            bound = max(1.0, 2.0 * float(self.settings.request_timeout_seconds))
-            deadline = time.monotonic() + bound
-            with self._cond:
-                self._swapping = True
-                try:
-                    while self._in_flight:
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0:
-                            raise LocalRuntimeBusyError(
-                                "in-flight requests did not drain before the"
-                                " local runtime switch deadline"
-                            )
-                        self._cond.wait(remaining)
-                    previous = self._generation
-                    self._generation = generation
-                    self._publish(generation)
-                finally:
-                    self._swapping = False
-                    self._cond.notify_all()
-            if close_terms:
-                _close_quietly(previous.term_service)
-            if close_knowledge:
-                _close_quietly(previous.knowledge_runtime)
-            if close_translator:
-                self._close_translator(previous.translator)
+        """Swap while the caller already holds ``_swap_lock``.
+
+        Holding the lock across the caller's read of the current generation,
+        the swap and its own state update is what keeps a concurrent reload
+        from interleaving a different generation between them.
+        """
+        if self._closed:
+            raise LocalRuntimeError("the local runtime is shutting down")
+        bound = max(1.0, 2.0 * float(self.settings.request_timeout_seconds))
+        deadline = time.monotonic() + bound
+        with self._cond:
+            self._swapping = True
+            try:
+                while self._in_flight:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise LocalRuntimeBusyError(
+                            "in-flight requests did not drain before the"
+                            " local runtime switch deadline"
+                        )
+                    self._cond.wait(remaining)
+                previous = self._generation
+                self._generation = generation
+                self._publish(generation)
+            finally:
+                self._swapping = False
+                self._cond.notify_all()
+        if close_terms:
+            _close_quietly(previous.term_service)
+        if close_knowledge:
+            _close_quietly(previous.knowledge_runtime)
+        if close_translator:
+            self._close_translator(previous.translator)
         return generation
 
     def _close_translator(self, translator: SentenceTranslator) -> None:
@@ -598,19 +598,20 @@ class LocalRuntime:
     def translator(self) -> SentenceTranslator:
         return self._generation.translator
 
-    def reload_from_disk(self, *, protected_revisions: Iterable[str] = ()) -> CoreGeneration:
+    def reload_from_disk(self) -> CoreGeneration:
         """Re-read ``active.json`` and hot swap to the revision it names."""
-        pointer = self.layout.read_active()
-        with self._llm_lock:
-            llm = self._llm
-            preset = self._provider_preset
-        generation = self._build_generation(pointer, llm, preset)
-        self._swap_generation(
-            generation,
-            close_terms=True,
-            close_knowledge=True,
-            close_translator=True,
-        )
+        with self._swap_lock:
+            pointer = self.layout.read_active()
+            with self._llm_lock:
+                llm = self._llm
+                preset = self._provider_preset
+            generation = self._build_generation(pointer, llm, preset)
+            self._swap_generation_locked(
+                generation,
+                close_terms=True,
+                close_knowledge=True,
+                close_translator=True,
+            )
         with self._status_lock:
             self._state = None
             self._error = None
@@ -641,26 +642,31 @@ class LocalRuntime:
         translation is reading. The key is kept in memory only.
         """
         with self._llm_update_lock:
-            with self._llm_lock:
-                state = LlmConfigState(self._llm, self._provider_preset)
-            merged = merge_llm_config(state, mapping)
-            generation = self._generation
-            translator = self._make_translator(
-                generation.term_service,
-                generation.knowledge_runtime,
-                generation.terms_db,
-                merged.config,
-                merged.provider_preset,
-            )
-            self._swap_generation(
-                replace(generation, translator=translator),
-                close_terms=False,
-                close_knowledge=False,
-                close_translator=True,
-            )
-            with self._llm_lock:
-                self._llm = merged.config
-                self._provider_preset = merged.provider_preset
+            with self._swap_lock:
+                with self._llm_lock:
+                    state = LlmConfigState(self._llm, self._provider_preset)
+                merged = merge_llm_config(state, mapping)
+                generation = self._generation
+                translator = self._make_translator(
+                    generation.term_service,
+                    generation.knowledge_runtime,
+                    generation.terms_db,
+                    merged.config,
+                    merged.provider_preset,
+                )
+                try:
+                    self._swap_generation_locked(
+                        replace(generation, translator=translator),
+                        close_terms=False,
+                        close_knowledge=False,
+                        close_translator=True,
+                    )
+                except BaseException:
+                    self._close_translator(translator)
+                    raise
+                with self._llm_lock:
+                    self._llm = merged.config
+                    self._provider_preset = merged.provider_preset
             return merged.public()
 
     # -- Data status, update and import -----------------------------------
@@ -714,7 +720,7 @@ class LocalRuntime:
         *,
         force: bool = False,
         base_url_prefix: str | None = None,
-        protected_revisions: Iterable[str] = (),
+        protected_revisions: Iterable[str] | None = None,
     ) -> bool:
         """Start a background update. ``False`` when one is already running."""
         with self._update_lock:
@@ -741,7 +747,7 @@ class LocalRuntime:
                 target=self._run_update,
                 kwargs={
                     "base_url_prefix": base_url_prefix,
-                    "protected_revisions": tuple(protected_revisions),
+                    "protected_revisions": protected_revisions,
                     "cancel_event": self._cancel_event,
                 },
                 name="wuwaterm-local-update",
@@ -771,7 +777,7 @@ class LocalRuntime:
         self,
         *,
         base_url_prefix: str | None,
-        protected_revisions: tuple[str, ...],
+        protected_revisions: Iterable[str] | None,
         cancel_event: threading.Event,
     ) -> None:
         try:
@@ -801,7 +807,7 @@ class LocalRuntime:
         try:
             if self._closed:
                 return
-            self.reload_from_disk(protected_revisions=protected_revisions)
+            self.reload_from_disk()
         except Exception as exc:  # noqa: BLE001 - the pointer may already be published
             self._logger.warning(
                 "local data reload failed error=%s", type(exc).__name__
@@ -817,7 +823,7 @@ class LocalRuntime:
         return True
 
     def import_terms(
-        self, path: str, *, protected_revisions: Iterable[str] = ()
+        self, path: str, *, protected_revisions: Iterable[str] | None = None
     ) -> MaterializedRevision:
         """Validate, copy and activate one external terms database."""
         if self.is_updating():
@@ -825,7 +831,7 @@ class LocalRuntime:
         result = import_terms_database(
             self.layout, path, protected_revisions=protected_revisions
         )
-        self.reload_from_disk(protected_revisions=protected_revisions)
+        self.reload_from_disk()
         return result
 
     # -- Lifecycle --------------------------------------------------------
@@ -836,9 +842,6 @@ class LocalRuntime:
 
     def shutdown_requested(self) -> bool:
         return self._shutdown.is_set()
-
-    def wait_for_shutdown(self, timeout: float | None = None) -> bool:
-        return self._shutdown.wait(timeout)
 
     def close(self) -> None:
         """Stop the update and close the generation this runtime owns."""
@@ -868,14 +871,20 @@ class LocalRuntimeMiddleware:
         self.runtime = runtime
 
     async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] != "http" or str(scope.get("path", "")).startswith(
-            _LOCAL_CONTROL_PREFIX
+        path = str(scope.get("path", ""))
+        if scope["type"] != "http" or path == _LOCAL_CONTROL_PREFIX or path.startswith(
+            f"{_LOCAL_CONTROL_PREFIX}/"
         ):
             await self.app(scope, receive, send)
             return
         acquired = [False]
         try:
             await anyio.to_thread.run_sync(self.runtime._acquire, acquired)
+        except LocalRuntimeBusyError:
+            if acquired[0]:
+                self.runtime.release()
+            await _send_runtime_busy(send, scope)
+            return
         except BaseException:
             if acquired[0]:
                 self.runtime.release()
@@ -898,3 +907,33 @@ def effective_llm_config(app) -> LlmRuntimeConfig | None:
     if runtime is None:
         return None
     return runtime.llm_config
+
+
+async def _send_runtime_busy(send, scope) -> None:
+    """Answer 503 in the standard envelope when a swap cannot admit a request.
+
+    This layer sits outside the routing app's exception handlers, so it cannot
+    raise: it writes the same document the handlers would have written.
+    """
+    request_id = ""
+    state = scope.get("state")
+    if isinstance(state, dict):
+        request_id = str(state.get("request_id") or "")
+    body = json.dumps(
+        error_body(
+            ERROR_INTERNAL,
+            "the local runtime is switching data and did not settle",
+            request_id,
+        )
+    ).encode("utf-8")
+    await send(
+        {
+            "type": "http.response.start",
+            "status": 503,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"cache-control", b"no-store"),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})

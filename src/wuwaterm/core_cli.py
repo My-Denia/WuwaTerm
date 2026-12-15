@@ -33,7 +33,7 @@ from pathlib import Path
 
 from wuwaterm import cli as core_commands
 from wuwaterm.constants import get_source_profile
-from wuwaterm.db import LEGACY_SCHEMA_VERSIONS, SCHEMA_VERSION
+from wuwaterm.local_data import MIN_READABLE_TERMS_SCHEMA, TERMS_SCHEMA_VERSION
 from wuwaterm.native_kernel import load_native_module
 
 API_VERSION = "v1"
@@ -51,10 +51,6 @@ def service_version() -> str:
         return package_version("wuwaterm")
     except PackageNotFoundError:  # pragma: no cover - only in odd installs
         return "unknown"
-
-
-def _min_readable_schema() -> str:
-    return min((SCHEMA_VERSION, *LEGACY_SCHEMA_VERSIONS), key=int)
 
 
 def native_kernel_version() -> str | None:
@@ -79,8 +75,8 @@ def _version_document() -> dict[str, object]:
         "api_version": API_VERSION,
         "local_control_version": LOCAL_CONTROL_VERSION,
         "native_kernel_version": native_kernel_version(),
-        "terms_schema_version": SCHEMA_VERSION,
-        "min_readable_terms_schema": _min_readable_schema(),
+        "terms_schema_version": TERMS_SCHEMA_VERSION,
+        "min_readable_terms_schema": MIN_READABLE_TERMS_SCHEMA,
         "data_profile": profile.name,
         "game_version": profile.expected_game_version,
         "data_commit": profile.pinned_commit,

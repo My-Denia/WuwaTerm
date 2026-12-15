@@ -26,7 +26,7 @@ import json
 import sys
 import tarfile
 import tomllib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -168,7 +168,23 @@ def verify_archive(archive: str | Path) -> list[str]:
     problems: list[str] = []
     try:
         with tarfile.open(path, mode="r:gz") as tar:
-            file_members = [member for member in tar.getmembers() if member.isfile()]
+            all_members = tar.getmembers()
+            for member in all_members:
+                name = member.name
+                posix = PurePosixPath(name.replace("\\", "/"))
+                if (
+                    posix.is_absolute()
+                    or any(part == ".." for part in posix.parts)
+                    or (len(name) > 1 and name[1] == ":")
+                ):
+                    problems.append(f"unsafe member path: {name}")
+                # A tarball is also an extraction instruction: a symlink,
+                # hardlink or fifo is not one of the plain files this package
+                # promises, and could redirect a later write outside the
+                # extraction root.
+                if not (member.isfile() or member.isdir()):
+                    problems.append(f"unsupported member type: {name}")
+            file_members = [member for member in all_members if member.isfile()]
             names = [member.name for member in file_members]
             if len(names) != len(set(names)):
                 problems.append("archive has duplicate member names")

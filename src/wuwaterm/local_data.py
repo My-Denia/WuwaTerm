@@ -30,7 +30,6 @@ pointer is validated against the revisions directory before it is followed.
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import os
 import shutil
@@ -306,17 +305,26 @@ class LocalDataLayout:
         self,
         *,
         keep: str | None = None,
-        protected_revisions: Iterable[str] = (),
+        protected_revisions: Iterable[str] | None = None,
     ) -> list[str]:
         """Delete revisions nothing needs any more.
+
+        ``protected_revisions=None`` is fail-safe: the caller did not state
+        what must stay readable, so NOTHING is deleted. An explicit iterable
+        (including ``[]``) opts into cleanup under the policy below.
 
         Never deleted: the active revision, the newest still-readable
         previous revision, and every name the caller protects (a desktop
         client protects the revisions its previous and built-in Cores need to
-        stay readable). A revision another process still holds open raises
-        ``PermissionError`` on Windows; it is skipped and left for the next
-        cleanup, so a switch is never interrupted by a cleanup failure.
+        stay readable). "Readable" means a real terms database that passes
+        :func:`validate_terms_database`; a symlink, an empty SQLite file or a
+        database with an unknown schema is not a rollback target. A revision
+        another process still holds open raises ``PermissionError`` on
+        Windows; it is skipped and left for the next cleanup, so a switch is
+        never interrupted by a cleanup failure.
         """
+        if protected_revisions is None:
+            return []
         protected: set[str] = {
             name for name in protected_revisions if safe_revision_name(name)
         }
@@ -327,19 +335,21 @@ class LocalDataLayout:
             protected.add(keep)
         try:
             entries = [
-                entry for entry in self.revisions_dir.iterdir() if entry.is_dir()
+                entry
+                for entry in self.revisions_dir.iterdir()
+                if entry.is_dir() and not entry.is_symlink()
             ]
         except OSError:
             return []
-        readable = [
-            entry
-            for entry in entries
-            if entry.name not in protected
-            and (entry / TERMS_DB_NAME).is_file()
-        ]
-        readable.sort(key=_last_modified, reverse=True)
-        if readable:
-            protected.add(readable[0].name)
+        candidates = [entry for entry in entries if entry.name not in protected]
+        candidates.sort(key=_last_modified, reverse=True)
+        for entry in candidates:
+            try:
+                validate_terms_database(entry / TERMS_DB_NAME)
+            except LocalDataError:
+                continue
+            protected.add(entry.name)
+            break
         deleted: list[str] = []
         for entry in entries:
             if entry.name in protected:
@@ -404,10 +414,6 @@ def validate_terms_database(terms_db: str | Path) -> dict[str, str]:
 # --------------------------------------------------------------------------
 
 
-def source_profile_name(profile_name: str | None = None) -> str:
-    return get_source_profile(profile_name).name
-
-
 def provider_profile_for_preset(preset: str | None):
     """The built-in provider capability profile a desktop preset names.
 
@@ -432,7 +438,7 @@ def update_revision(
     *,
     profile_name: str | None = None,
     base_url_prefix: str | None = None,
-    protected_revisions: Iterable[str] = (),
+    protected_revisions: Iterable[str] | None = None,
     cancel_event: threading.Event | None = None,
     on_progress: Callable[[str, Mapping[str, Any]], None] | None = None,
 ) -> MaterializedRevision:
@@ -519,7 +525,7 @@ def import_terms_database(
     layout: LocalDataLayout,
     source: str | Path,
     *,
-    protected_revisions: Iterable[str] = (),
+    protected_revisions: Iterable[str] | None = None,
 ) -> MaterializedRevision:
     """Validate an external ``terms.db`` and make it the active revision.
 
@@ -584,11 +590,3 @@ def import_terms_database(
         source_game_version=metadata.get("source_game_version") or None,
         pinned_commit=metadata.get("source_commit") or None,
     )
-
-
-def file_sha256(path: str | Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
