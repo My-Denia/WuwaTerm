@@ -158,6 +158,20 @@ async def data_update(
     request: Request, body: DataUpdateRequest, device: LocalDevice
 ) -> JSONResponse:
     """Start a pinned-source refresh and atomic rebuild in the background."""
+    if getattr(request.app.state, "workbench", None) is not None:
+        # The browser session may rebuild, but it chooses neither where the
+        # data comes from nor what cleanup may delete: those are operator
+        # decisions on the managed bearer contract, not page controls.
+        if body.base_url_prefix is not None:
+            raise ApiError(
+                "invalid_request",
+                "the local workbench does not accept a download source",
+            )
+        if body.protected_revisions is not None:
+            raise ApiError(
+                "invalid_request",
+                "the local workbench does not accept a cleanup list",
+            )
     protected = _protected_revisions(body.protected_revisions)
     prefix = body.base_url_prefix
     if prefix is not None:
