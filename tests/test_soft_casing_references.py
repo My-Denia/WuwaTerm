@@ -22,6 +22,7 @@ from wuwaterm.sentence import SentenceTranslator
 from wuwaterm.term_matching import soft_casing_reference_index
 from wuwaterm.term_preparation import (
     PreparedTerms,
+    partition_references,
     prepare_protected_terms,
     prepare_term_segment,
     references_need_scope_instruction,
@@ -332,3 +333,126 @@ def test_protected_request_derives_paragraph_context_once(monkeypatch):
 
     assert len(calls) == 1
     assert _soft_sources(prepared) == {"echoes", "waveplates"}
+
+
+# The official 安魂/Lullaby row is a game term, but a lowercase "lullaby" in a
+# singing or humming sentence is ordinary English. These cases pin the narrow
+# exception: one pair, one exact spelling, one occurrence at a time.
+LULLABY_TERMS = GAME_TERMS + (_entry(20, "item", "安魂", "Lullaby"),)
+
+
+def _lullaby_pairs(prepared: PreparedTerms) -> set[tuple[str, str]]:
+    return {
+        (reference.zh, reference.en)
+        for reference in prepared.references
+        if reference.en == "Lullaby"
+    }
+
+
+@pytest.mark.parametrize(
+    "text",
+    (
+        "Jinhsi was singing a lullaby.",
+        "Jinhsi heard the lullaby her mother used to sing.",
+        "Jinhsi hummed mama’s lullaby.",
+    ),
+)
+def test_singing_or_humming_lullaby_withholds_only_the_requiem_pair(text: str):
+    index = soft_casing_reference_index(LULLABY_TERMS)
+    assert ("安魂", "Lullaby") in index.spellings["lullaby"]
+
+    prepared = _prepare(text, LULLABY_TERMS)
+
+    assert prepared.locks == ()
+    assert _lullaby_pairs(prepared) == set()
+
+
+@pytest.mark.parametrize(
+    "text",
+    (
+        "Jinhsi said one word: lullaby.",
+        "Jinhsi knows this lullaby.",
+        "Jinhsi equipped the lullaby.",
+        # A song verb in the previous paragraph is not this occurrence's
+        # grammar: the lookaround stays inside its own paragraph.
+        "Jinhsi sang\n\nlullaby, Jinhsi noted.",
+    ),
+)
+def test_lullaby_outside_song_grammar_keeps_the_requiem_reference(text: str):
+    prepared = _prepare(text, LULLABY_TERMS)
+
+    assert _lullaby_pairs(prepared) == {("安魂", "Lullaby")}
+
+
+def test_official_casing_keeps_its_exact_locking():
+    prepared = _prepare("Jinhsi heard Lullaby.", LULLABY_TERMS)
+
+    assert [lock[1:] for lock in prepared.locks] == [("安魂", "Lullaby")]
+
+
+def test_lullaby_skip_is_per_occurrence_in_one_sentence():
+    text = "Jinhsi equipped the lullaby, then sang a lullaby."
+    prepared = _prepare(text, LULLABY_TERMS)
+
+    requiem = [
+        reference
+        for reference in prepared.references
+        if (reference.zh, reference.en) == ("安魂", "Lullaby")
+    ]
+    assert len(requiem) == 1
+    assert requiem[0].occurrences[0].start == text.index("lullaby")
+    assert [text[occ.start : occ.end] for occ in requiem[0].occurrences] == [
+        "lullaby"
+    ]
+    assert [
+        prepared.locked_text[occ.model_start : occ.model_end]
+        for occ in requiem[0].occurrences
+    ] == ["lullaby"]
+
+
+def test_a_second_lullaby_meaning_keeps_its_reference():
+    entries = LULLABY_TERMS + (_entry(21, "core_term", "摇篮曲", "Lullaby"),)
+    prepared = _prepare("Jinhsi was singing a lullaby.", entries)
+
+    assert _lullaby_pairs(prepared) == {("摇篮曲", "Lullaby")}
+
+
+def test_a_longer_official_name_keeps_its_reference():
+    entries = LULLABY_TERMS + (_entry(22, "item", "星夜摇篮曲", "Starlit Lullaby"),)
+    prepared = _prepare("Jinhsi played starlit lullaby.", entries)
+
+    # The longer spelling owns the occurrence, so the standalone 安魂/Lullaby
+    # pair is never attached to it.
+    assert _lullaby_pairs(prepared) == set()
+    assert any(
+        (reference.zh, reference.en) == ("星夜摇篮曲", "Starlit Lullaby")
+        for reference in prepared.references
+    )
+
+
+def test_singing_context_reads_across_protected_segments():
+    prepared = _prepare_protected(
+        ("Jinhsi was singing a ", "lullaby"),
+        (ProtectedStructure("<b>"),),
+        LULLABY_TERMS,
+    )
+
+    assert _lullaby_pairs(prepared) == set()
+
+
+def test_requiem_reference_is_scoped_to_the_remaining_occurrence():
+    text = "Jinhsi equipped the lullaby, then sang a lullaby."
+    prepared = _prepare(text, LULLABY_TERMS)
+    partition = partition_references(prepared.locked_text, prepared.references)
+
+    assert all(reference.en != "Lullaby" for reference in partition.global_refs)
+    scoped = [
+        reference
+        for reference in partition.scoped_refs
+        if (reference.zh, reference.en) == ("安魂", "Lullaby")
+    ]
+    assert len(scoped) == 1
+    assert [
+        prepared.locked_text[occ.model_start : occ.model_end]
+        for occ in scoped[0].occurrences
+    ] == ["lullaby"]

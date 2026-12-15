@@ -796,8 +796,58 @@ def _soft_casing_evidence_paragraphs(
     return frozenset(evidence)
 
 
+# A lowercase "lullaby" is ordinary English in a singing or humming
+# sentence, while the official 安魂/Lullaby row is a game term. Only that one
+# pair, only that exact spelling, and only the local grammar of one occurrence
+# is withheld; every other meaning and occurrence keeps its reference.
+_LULLABY_SPELLING = "lullaby"
+_LULLABY_OFFICIAL_PAIR = ("安魂", "Lullaby")
+_LULLABY_CONTEXT_CHARS = 64
+_LULLABY_SING_OR_HUM = r"(?:sing|sings|sang|sung|singing|hum|hums|hummed|humming)"
+_LULLABY_KINSHIP = (
+    r"(?:mother|mama|mom|mommy|father|papa|dad|daddy|baby|grandmother|"
+    r"grandma|grandfather|grandpa|sister|brother|son|daughter|child)"
+)
+# "singing a lullaby", "hum mama’s lullaby": one song verb touching the noun,
+# with at most one article, possessive or genitive in between.
+_LULLABY_SUNG_LEFT_RE = re.compile(
+    rf"\b{_LULLABY_SING_OR_HUM}\s+"
+    rf"(?:(?:a|an|the|my|your|his|her|its|our|their|this|that|some|any)"
+    rf"|[^\W_]+['\u2019]s)?\s*$",
+    re.IGNORECASE,
+)
+# "the lullaby her mother used to sing": a kinship subject and its sing/hum
+# predicate, a few words apart at most.
+_LULLABY_SUNG_RIGHT_RE = re.compile(
+    rf"^\s*(?:(?:my|your|his|her|its|our|their|the)\s+)?{_LULLABY_KINSHIP}"
+    rf"(?:\s+[^\W_]+){{0,3}}\s+{_LULLABY_SING_OR_HUM}\b",
+    re.IGNORECASE,
+)
+
+
+def _lullaby_reads_as_song(
+    context_text: str,
+    para_spans: Sequence[tuple[int, int]],
+    start: int,
+    end: int,
+) -> bool:
+    """Return whether one lowercase ``lullaby`` occurrence is ordinary English.
+
+    ``start`` and ``end`` are context coordinates. Both lookarounds are a
+    fixed window clamped to the occurrence's own paragraph, so neither a
+    distant verb nor one across a paragraph break can suppress the official
+    安魂/Lullaby reference.
+    """
+    paragraph_start, paragraph_end = para_spans[_paragraph_index(para_spans, start)]
+    left = context_text[max(paragraph_start, start - _LULLABY_CONTEXT_CHARS) : start]
+    if _LULLABY_SUNG_LEFT_RE.search(left):
+        return True
+    right = context_text[end : min(paragraph_end, end + _LULLABY_CONTEXT_CHARS)]
+    return _LULLABY_SUNG_RIGHT_RE.match(right) is not None
+
+
 def _collect_soft_casing_references(
-    text: str,
+    context_text: str,
     matches: Sequence[SoftCasingMatch],
     *,
     evidence: frozenset[int],
@@ -838,6 +888,17 @@ def _collect_soft_casing_references(
             model_end=model_start + (match.end - match.start),
         )
         for zh, en in match.pairs:
+            if (
+                match.spelling == _LULLABY_SPELLING
+                and (zh, en) == _LULLABY_OFFICIAL_PAIR
+                and _lullaby_reads_as_song(
+                    context_text,
+                    para_spans,
+                    context_offset + match.start,
+                    context_offset + match.end,
+                )
+            ):
+                continue
             _append_reference_occurrence(
                 references,
                 index_by_key,
@@ -1809,7 +1870,7 @@ def prepare_term_segment(
         )
     if soft_matches and para_spans:
         _collect_soft_casing_references(
-            text,
+            context_text,
             soft_matches,
             evidence=_soft_casing_evidence_paragraphs(
                 context_text,
