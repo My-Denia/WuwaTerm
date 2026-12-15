@@ -13,6 +13,8 @@ does not distribute generated game data or generated SQLite databases.
   `My-Denia/WuwaTerm-Web` repository stays the Web source writer and the
   installer's release host until the release switch, so its releases and
   links are unchanged.
+- Records Core `v0.29.1` and its verified release assets in the product
+  snapshot. Production remains on `v0.29.0`.
 - Records the published Core `v0.29.0` release with its ten assets (including
   the standalone Core bundles and the selfhost package), SHA-256 values,
   container image digests and CI runs in `contracts/products.json` and the
