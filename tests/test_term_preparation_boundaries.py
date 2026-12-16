@@ -168,6 +168,29 @@ assert "wuwaterm.sentence" not in sys.modules
     assert result.returncode == 0, result.stderr
 
 
+def test_soft_reference_keeps_the_selected_dictionary_category():
+    # A second table offers the same pair under a different category.
+    text = "Visit North Ridge."
+    pair = ("北岭", "North Ridge")
+    prepared = prepare_term_segment(
+        text,
+        lockable=(("North Ridge", pair),),
+        context_text=text,
+        context_offset=0,
+        categories={"North Ridge": "location"},
+        reference_candidates={"North Ridge": ((*pair, "core_term"),)},
+        reference_only=frozenset(),
+        to_chinese=True,
+        en_zh_soft_all=True,
+        allow_plural_inflection=True,
+        nfkc_spellings=frozenset(),
+        placeholder_prefix="__P_",
+    )
+    assert [ref.as_tuple() for ref in prepared.references] == [
+        ("North Ridge", "北岭", "North Ridge", "location")
+    ]
+
+
 def test_prepared_terms_carries_structured_references_with_occurrences_and_provenance():
     lockable = (
         ("Jinhsi", ("今汐", "Jinhsi")),

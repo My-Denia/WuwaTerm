@@ -661,6 +661,36 @@ impl GatedTermMatcher {
         });
         batch.into_iter().map(selected_rows).collect()
     }
+
+    #[pyo3(signature = (context_text, source, boundaries, segments, excluded, allow_plural_inflection, want_nfkc, nfkc_filter = None))]
+    fn select_projected_spans_batch(
+        &self,
+        py: Python<'_>,
+        context_text: &str,
+        source: &str,
+        boundaries: Vec<(usize, usize)>,
+        segments: Vec<(usize, usize)>,
+        excluded: HashSet<String>,
+        allow_plural_inflection: bool,
+        want_nfkc: bool,
+        nfkc_filter: Option<HashSet<String>>,
+    ) -> PyResult<Vec<Vec<SelectedRow>>> {
+        let batch = py
+            .allow_threads(|| {
+                self.inner.select_projected_spans_batch(
+                    context_text,
+                    source,
+                    &boundaries,
+                    &segments,
+                    &excluded,
+                    allow_plural_inflection,
+                    want_nfkc,
+                    nfkc_filter.as_ref(),
+                )
+            })
+            .map_err(PyValueError::new_err)?;
+        Ok(batch.into_iter().map(selected_rows).collect())
+    }
 }
 
 #[pyclass(frozen)]

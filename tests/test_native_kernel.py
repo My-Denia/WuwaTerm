@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -17,6 +18,14 @@ from wuwaterm import (
     text_spans,
 )
 from wuwaterm.models import TermEntry
+
+
+def test_old_wheel_fails_at_load_before_an_affected_translation(monkeypatch):
+    legacy = SimpleNamespace(GatedTermMatcher=SimpleNamespace(select_spans_batch=object()))
+    monkeypatch.setattr(native_kernel, "_native_module_cache", native_kernel._UNSET)
+    monkeypatch.setitem(sys.modules, "_wuwaterm_text_kernel", legacy)
+    with pytest.raises(RuntimeError, match="wuwaterm-text-kernel.*force-reinstall"):
+        native_kernel.load_native_module()
 
 
 def test_missing_native_kernel_raises_clear_runtime_error(

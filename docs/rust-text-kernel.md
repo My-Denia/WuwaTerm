@@ -20,6 +20,19 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 2. The Rust core ships Python 3.12's Unicode 15.0.0 `str.isdigit()` table. On a runtime with a different Unicode database (Python 3.11 reports 14.0.0) the adapter derives the delta from the running interpreter and installs it into the kernel once, so `is_py_isdigit`-dependent calls follow the running interpreter.
 3. Admission gates (ASCII/Latin word boundaries, plural rules, single-character name context, and the pinned CJK word boundary) run in Rust over a single immutable `fst::Set<Vec<u8>>` with zero-copy UTF-8 local windows. `GatedTermMatcher` exposes both `select_spans` and batch `select_spans_batch`, and `ReviewScanner` exposes batch source-side `collect_mentions` releasing the GIL once per call.
 
+The Python binding requires wheel 0.4.1 or newer with
+`GatedTermMatcher.select_projected_spans_batch`. Install the native wheel
+from the same Core release. If an older wheel is already installed, run
+`python -m pip install --force-reinstall <matching-wheel.whl>`. The binding
+version is independent of the shared kernel and WebAssembly version (0.4.0).
+
+For normalized translation input, the batch method takes scalar boundaries
+from the retrieval text back to the original source. Literal spellings,
+ordinary matches, compatibility spellings and plurals compete in one scan.
+A verified literal owner wins only for an identical interval. Longer spans
+still take precedence across overlapping intervals. Unchanged text uses the
+existing batch method.
+
 ## Wheel and Runtime Image
 
 - `deploy/Dockerfile` builds the PyO3 wheel in its own `kernel-build` stage on the same `python:3.11-slim` base via maturin (`WUWATERM_KERNEL_SOURCE_COMMIT` env var at compile time) and installs it into the runtime image. No entry point stages a wheel, and the runtime image never carries a Rust toolchain.

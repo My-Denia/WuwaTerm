@@ -19,6 +19,7 @@ from wuwaterm.application import (
     build_translator,
     translate_request_async,
 )
+from wuwaterm.english_plural import plural_forms
 
 
 @pytest.fixture
@@ -67,7 +68,11 @@ def model_server(monkeypatch):
                         or not category[:-1].replace("_", "").islower()
                     ):
                         official = rest
-                    content = content.replace(source, official, 1)
+                    # Translate the complete inflected word in the visible segment.
+                    for form in (*plural_forms(source), source):
+                        if form in content:
+                            content = content.replace(form, official, 1)
+                            break
             tokens = re.findall(r"__WUWA_HTML_[0-9a-f]{16}_[0-9]{4,}__", content)
             terms = re.findall(r"__WUWA_TERM_[0-9a-f]{16}_[0-9]{4,}__", content)
             if state.mode == "missing":
@@ -219,7 +224,10 @@ def test_real_http_protected_text_roundtrip(sample_db, model_server, source, to_
 
     assert asyncio.run(run()) == expected
     assert len(model_server.requests) == 1
-    assert "href=" not in model_server.requests[0]["messages"][1]["content"]
+    user = model_server.requests[0]["messages"][1]["content"]
+    assert "href=" not in user
+    if "Resonators" in source.visible_segments:
+        assert "Resonators" in user and "Echoes" not in user
     if source.visible_segments[0].startswith(">"):
         # Model input bypasses preparation; the existing response reader
         # intentionally strips leading/trailing whitespace from model output.

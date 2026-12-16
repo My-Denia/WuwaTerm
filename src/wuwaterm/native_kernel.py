@@ -70,6 +70,15 @@ def load_native_module() -> ModuleType | None:
         except ImportError:
             mod = None
         if mod is not None:
+            matcher = getattr(mod, "GatedTermMatcher", None)
+            if not callable(getattr(matcher, "select_projected_spans_batch", None)):
+                raise RuntimeError(
+                    "Incompatible wuwaterm-text-kernel extension. Install the matching "
+                    "native wheel (0.4.1 or newer) from the same Core release with "
+                    "`pip install --force-reinstall wuwaterm_text_kernel-*-cp311-abi3-*.whl` "
+                    "or rebuild with `maturin develop --release "
+                    "-m crates/wuwaterm-text-kernel-py/Cargo.toml`."
+                )
             configure_native_digit_table(mod)
         _native_module_cache = mod
     assert _native_module_cache is not _UNSET

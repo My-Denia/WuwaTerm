@@ -309,6 +309,9 @@ def test_a_visible_segment_boundary_is_not_a_word_boundary():
     # that no structure hides, so the context reads "Echos" and the glued stem
     # is not a word of its own.
     assert index.matches("Echo", "Echos", 0) == ()
+    # The neighbouring fullwidth letter becomes part of the same word.
+    glued = _prepare_protected(("Ｘ", "Echo"), (ProtectedStructure("<b>"),))
+    assert not glued.locks and not glued.references
     assert [match.spelling for match in index.matches("Echo", "Echo", 0)] == ["Echo"]
 
 
@@ -392,8 +395,9 @@ def test_official_casing_keeps_its_exact_locking():
     assert [lock[1:] for lock in prepared.locks] == [("安魂", "Lullaby")]
 
 
-def test_lullaby_skip_is_per_occurrence_in_one_sentence():
-    text = "Jinhsi equipped the lullaby, then sang a lullaby."
+@pytest.mark.parametrize("verb", ["sang", "ｓａｎｇ"])
+def test_lullaby_skip_is_per_occurrence_in_one_sentence(verb):
+    text = f"Jinhsi equipped the lullaby, then {verb} a lullaby."
     prepared = _prepare(text, LULLABY_TERMS)
 
     partition = partition_references(prepared.locked_text, prepared.references)
@@ -403,6 +407,19 @@ def test_lullaby_skip_is_per_occurrence_in_one_sentence():
     assert occ.start == text.index("lullaby")
     assert occ.model_start == prepared.locked_text.index("lullaby")
     assert prepared.locked_text[occ.model_start : occ.model_end] == "lullaby"
+
+
+def test_protected_grammar_uses_visible_context_and_original_coordinates():
+    segments = ("㈱  Jinhsi equipped the ", "ｌｕｌｌａｂｙ, then ｓａｎｇ", " a lullaby.")
+    prepared = _prepare_protected(
+        segments, (ProtectedStructure("<b>"), ProtectedStructure("</b>")), LULLABY_TERMS
+    )
+    partition = partition_references(prepared.locked_text, prepared.references)
+    ref, = [item for item in partition.scoped_refs if item.en == "Lullaby"]
+    occ, = ref.occurrences
+    assert (occ.segment_index, occ.start, occ.end) == (1, 0, 7)
+    assert prepared.locked_text[occ.model_start:occ.model_end] == "ｌｕｌｌａｂｙ"
+    assert occ.matched_text == segments[1][:7]
 
 
 def test_a_second_lullaby_meaning_keeps_its_reference():

@@ -1385,6 +1385,93 @@ def test_plural_suffix_consumed_into_span_en_zh(monkeypatch, plural_db, text, fo
     assert forbidden_fragment not in seen["locked_text"] and result == expected
 
 
+def test_internal_lock_expansion_does_not_consume_source_limit(monkeypatch, plural_db):
+    _identity_llm(monkeypatch)
+    source = "Echo " * 60
+    translator = SentenceTranslator(plural_db, en_zh_soft_all=False)
+    assert asyncio.run(translator.translate_async(source, to_chinese=True)).strip() == "声骸" * 60
+
+
+def test_soft_terms_keep_inflected_occurrences_across_markup(plural_db):
+    translator = SentenceTranslator(plural_db, en_zh_soft_all=True)
+    protected = _protected_from_markup("An Echo and <b>Echoes'</b> effects.")
+    locked = translator._lock_protected_terms_with_references(
+        protected, to_chinese=True, allow_plural_inflection=True
+    )
+    assert locked.locked_text == protected.for_model()
+    assert not locked.locks
+    reference, = locked.references
+    assert reference.as_tuple() == ("Echo", "声骸", "Echo", "core_term")
+    assert [occ.matched_text for occ in reference.occurrences] == ["Echo", "Echoes"]
+    for occ in reference.occurrences:
+        assert protected.visible_segments[occ.segment_index][occ.start:occ.end] == occ.matched_text
+        assert locked.locked_text[occ.model_start:occ.model_end] == occ.matched_text
+
+
+def test_retrieval_offsets_map_back_to_unmodified_model_text(plural_db):
+    translator = SentenceTranslator(plural_db, en_zh_soft_all=True)
+    source = "㈱  Ｅｃｈｏｅｓ’ effects and Type-S\t  Restoratives."
+    _, plan = translator.plan_translation(source, to_chinese=True)
+    assert plan is not None and plan.locked_text == source
+    assert [(ref.en, ref.zh) for ref in plan.references] == [
+        ("Echo", "声骸"), ("Type-S Restorative", "S型还原素")
+    ]
+    for reference, spelling in zip(plan.references, ("Ｅｃｈｏｅｓ", "Type-S\t  Restoratives"), strict=True):
+        occurrence, = reference.occurrences
+        assert occurrence.matched_text == spelling
+        assert source[occurrence.model_start:occurrence.model_end] == spelling
+
+
+def test_plain_kb_prompt_uses_retrieval_coordinates_with_plural_lock(monkeypatch, plural_db):
+    # A plural hard lock (en_zh_soft_all off) makes the placeholder-restored
+    # plan text one character shorter than the retrieval text, so a KB span
+    # at the very end falls out of bounds there and the render gate drops the
+    # candidate. The plain path must hand the call the retrieval text itself
+    # (kb_source_text), like the protected path hands its visible text, on
+    # the first call and on the placeholder-repair retry alike.
+    from wuwaterm.domain_knowledge import DomainKnowledgeCandidate, prepare_prompt_domain_knowledge_candidates
+    from wuwaterm.knowledge_runtime import DomainKnowledgeCandidatesResult
+
+    enable_llm_env(monkeypatch)
+    text = "Resonators wield the Winter Blade"
+    start = text.index("Winter Blade")
+    candidate = DomainKnowledgeCandidate(
+        entity_id="weapon:911",
+        source_surface="Winter Blade",
+        zh="寒冬之刃",
+        en="Winter Blade",
+        entity_type="weapon",
+        trust_tier="official_authoritative",
+        retrieval_channel="fts5_trigram",
+        score=0.9,
+        matched_source_spans=((start, start + len("Winter Blade")),),
+        evidence_tier="exact_surface",
+    )
+    assert prepare_prompt_domain_knowledge_candidates(text, [candidate]) == (candidate,)
+    posts: list[dict] = []
+
+    def responder(_req, body, idx):
+        posts.append(body)
+        # First answer drops the lock placeholder, so the KB-carrying
+        # placeholder repair makes the second call; it answers with the
+        # locked text unchanged.
+        return "共鸣者挥舞 Winter Blade。" if idx == 0 else body["messages"][-1]["content"]
+
+    llm = ScriptedLlm(responder=responder)
+    translator = SentenceTranslator(plural_db, llm_transport=llm.transport)
+    monkeypatch.setattr(
+        translator,
+        "retrieve_domain_knowledge_with_revision",
+        lambda _text, *, locked, to_chinese, context=None, retrieval_mode=None: DomainKnowledgeCandidatesResult(
+            candidates=(candidate,), knowledge_revision="a" * 64
+        ),
+    )
+    out = _translate_opt(translator, text, None, to_chinese=True)
+    assert out == "共鸣者 wield the Winter Blade"
+    assert llm.calls == 2
+    assert all("寒冬之刃" in post["messages"][0]["content"] for post in posts)
+
+
 def test_singular_zh_en_and_default_off_contracts(monkeypatch, plural_db):
     _identity_llm(monkeypatch)
     translator = SentenceTranslator(plural_db)
@@ -1530,7 +1617,7 @@ def test_prepared_fullwidth_title_and_nfkc_expansion(nfkc_surface_db, monkeypatc
     assert locked.restore(locked.locked_text) == f"本次更新加入了{NFKC_TITLE_EN}相关说明。"
 
     result, payload = _reference_payload(monkeypatch, nfkc_surface_db, source, "notes", to_chinese=False)
-    assert result == "notes" and payload["messages"][1]["content"] == translator.prepare_text(source)
+    assert result == "notes" and payload["messages"][1]["content"] == source
     assert f"{NFKC_TITLE_ZH} = {NFKC_TITLE_EN}" in payload["messages"][0]["content"]
     assert payload["messages"][0]["content"].count(NFKC_TITLE_ZH) == 1
 
@@ -1559,13 +1646,91 @@ def test_canonical_spelling_dedupes_same_official_but_not_a_collision(nfkc_surfa
 
     add_terms(
         nfkc_surface_db,
-        [TermRecord("term", "Synthetic.json", "36", "S_kou", "甲（乙）", "Alpha Item"), TermRecord("term", "Synthetic.json", "37", "S_kou2", "甲(乙)", "Beta Item")],
+        [
+            TermRecord("term", "Synthetic.json", "36", "S_kou", "甲（乙）", "Alpha Item"),
+            TermRecord("term", "Synthetic.json", "37a", "S_kou3", "甲﹙乙﹚", "Gamma Item"),
+            TermRecord("term", "Synthetic.json", "37b", "S_digit", "１号演员", "First Actor"),
+            TermRecord("term", "Synthetic.json", "37c", "S_digit2", "1号演员", "Actor One"),
+        ],
     )
+    # Neither a missing folded key nor a competing exact owner may displace
+    # an original spelling. A preceding compatibility expansion shifts offsets.
+    for canonical in (False, True):
+        if canonical:
+            add_terms(nfkc_surface_db, [
+                TermRecord("term", "Synthetic.json", "37", "S_kou2", "甲(乙)", "Beta Item")
+            ])
+        translator = SentenceTranslator(nfkc_surface_db)
+        source = "㈱  甲（乙）/甲﹙乙﹚/甲(乙)"
+        _, plan = translator.plan_translation(source, to_chinese=False)
+        assert plan is not None and plan.locked_text == source
+        protected = _protected_from_markup("<b>" + source + "</b>")
+        selected = translator._lock_protected_terms_with_references(protected, to_chinese=False)
+        assert selected.locked_text == protected.for_model()
+        expected = [("Alpha Item", "甲（乙）"), ("Gamma Item", "甲﹙乙﹚")]
+        if canonical:
+            expected.append(("Beta Item", "甲(乙)"))
+        for prepared in (plan, selected):
+            assert [(ref.en, ref.occurrences[0].matched_text) for ref in prepared.references] == expected
+            for ref in prepared.references:
+                occ, = ref.occurrences
+                assert source[occ.start:occ.end] == occ.matched_text
+                assert prepared.locked_text[occ.model_start:occ.model_end] == occ.matched_text
+        hard = translator._lock_protected_terms_with_references(protected, to_chinese=True)
+        assert [(en, zh) for _, zh, en in hard.locks] == expected
+
     t2 = SentenceTranslator(nfkc_surface_db)
     assert [(zh, en) for _, zh, en in t2.lock_terms("前往甲（乙）地点。").locks] == [("甲(乙)", "Beta Item")]
     raw = select_term_spans("甲（乙）/甲（乙）", exact_lockable_sources(t2.service.entries()), "甲（乙）/甲（乙）", 0)
     assert ["甲（乙）" == "甲（乙）/甲（乙）"[s.start : s.end] and s.official == ("甲（乙）", "Alpha Item") for s in raw] == [True, True]
     assert "甲(乙)" not in t2._nfkc_spellings()
+    # The projected digit has an ASCII word edge even across a tag.
+    actors = t2._lock_protected_terms_with_references(
+        _protected_from_markup("Ｘ<b>１号演员</b> / １号演员 / 1号演员"), to_chinese=False
+    )
+    assert [(r.en, [o.segment_index for o in r.occurrences]) for r in actors.references] == [
+        ("First Actor", [2]), ("Actor One", [2])
+    ]
+    set_metadata_value(nfkc_surface_db, EXCLUSIONS_ZH_KEY, exclusion_metadata_json([("甲（乙）", 12, 0)]))
+    excluded = SentenceTranslator(nfkc_surface_db)
+    _, plan = excluded.plan_translation("前往甲（乙）地点。", to_chinese=False)
+    assert plan is not None and not plan.references
+    selected = excluded._lock_protected_terms_with_references(
+        _protected_from_markup("<b>甲（乙）</b>"), to_chinese=False
+    )
+    assert not selected.references
+
+
+def test_projected_literal_competes_with_all_overlapping_spellings(nfkc_surface_db):
+    add_terms(nfkc_surface_db, [
+        TermRecord("term", "Synthetic.json", "a", "a", "甲（乙）", "Short"),
+        TermRecord("term", "Synthetic.json", "b", "b", "甲（乙）·丙", "Long"),
+        TermRecord("term", "Synthetic.json", "c", "c", "甲（乙）·丙丁", "Literal"),
+        TermRecord("term", "Synthetic.json", "d", "d", "甲﹙乙﹚·丙丁", "Other"),
+        TermRecord("term", "Synthetic.json", "e", "e", "乙)·丙丁戊", "Middle"),
+        TermRecord("term", "Synthetic.json", "f", "f", "戊己", "Tail"),
+    ])
+    translator = SentenceTranslator(nfkc_surface_db)
+    for source, expected in (
+        # The longer dot variant beats an exact prefix.
+        ("甲（乙）・丙", [("Long", "甲（乙）・丙")]),
+        # Both literal owners are absent from the folded index. The longer
+        # literal beats Middle, leaving Tail available in the same decision.
+        ("甲（乙）·丙丁戊己", [("Literal", "甲（乙）·丙丁"), ("Tail", "戊己")]),
+        ("甲﹙乙﹚·丙丁戊己", [("Other", "甲﹙乙﹚·丙丁"), ("Tail", "戊己")]),
+    ):
+        text = "㈱  " + source
+        plain = translator._lock_terms_with_references(
+            text, to_chinese=False, allow_nfkc_spelling=True
+        )
+        protected = translator._lock_protected_terms_with_references(
+            _protected_from_markup(f"<b>{text}</b>"), to_chinese=False
+        )
+        for result in (plain, protected):
+            assert [(r.en, r.occurrences[0].matched_text) for r in result.references] == expected
+            for ref in result.references:
+                occ, = ref.occurrences
+                assert result.locked_text[occ.model_start:occ.model_end] == occ.matched_text
 
 
 def test_exclusion_keys_protected_text_and_prepare_outputs_nfkc(nfkc_surface_db):
@@ -1774,6 +1939,14 @@ def _translate_opt(translator, text, context, *, to_chinese=False):
     return asyncio.run(run())
 
 
+@pytest.mark.parametrize("gap", ["\r\r", "\r\n\r\n", "\r\n\u2028", "\u2029\n"])
+def test_regroup_uses_line_boundaries_without_rewriting_model_source(monkeypatch, sample_db, gap):
+    source = f"甲。{gap}乙。"
+    translator, sent = _paragraph_model(monkeypatch, sample_db, lambda _text: "A.\nB.")
+    assert _translate_opt(translator, source, _empty_context()) == "A.\n\nB."
+    assert sent == [source]
+
+
 def test_context_and_plain_translation_paragraph_layouts(monkeypatch, sample_db):
     from wuwaterm.application import TranslationContext
 
@@ -1794,7 +1967,8 @@ def test_context_and_plain_translation_paragraph_layouts(monkeypatch, sample_db)
             "<b>今汐</b>说声骸很强\n第二行文字。\n第三行文字。",
             "<b>Jinhsi</b>说Echo很强\n第二行文字。\n第三行文字。",
         ),
-        # A protected source is not normalized: its consecutive blank lines
+        ("甲。\r\n\r\n乙。\n丙。", "甲。\n\n乙。\n丙。"),
+        # A protected source keeps its consecutive blank lines
         # between paragraphs survive regrouping instead of collapsing to one.
         (
             "第一段\n\n\n　　第二段第一行\n第二段第二行",
@@ -1960,6 +2134,7 @@ def test_a_dropped_paragraph_is_repaired_by_one_retry_that_names_the_count(monke
     ("source", "context", "script", "expected_out", "expected_posts"),
     [
         (SMALL_SOURCE, _empty_context(), [REPAIRED_ANSWER], REPAIRED_ANSWER, 1),
+        ("Ｔitle.\r\rFirst.\r\nSecond.", _empty_context(), [MERGED_ANSWER, REPAIRED_ANSWER], REPAIRED_ANSWER, 2),
         (SMALL_SOURCE, _empty_context(), [MERGED_ANSWER, REPAIRED_ANSWER], REPAIRED_ANSWER, 2),
         (SMALL_SOURCE, None, [MERGED_ANSWER], MERGED_ANSWER, 1),
         ("One paragraph only.", _empty_context(), [MERGED_ANSWER], MERGED_ANSWER, 1),
@@ -1973,6 +2148,7 @@ def test_paragraph_repair_trigger_and_fallback_outcomes(monkeypatch, sample_db, 
     translator, posts = _thinking_llm(monkeypatch, sample_db, script)
     assert _translate_opt(translator, source, context, to_chinese=True) == expected_out
     assert len(posts) == expected_posts
+    assert all(post["user"] == source for post in posts)
 
 
 @pytest.mark.parametrize(
