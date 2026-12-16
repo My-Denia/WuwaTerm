@@ -286,12 +286,13 @@ def test_mixed_single_char_locking_realigns_remaining_scoped_skill_coordinates(t
                        "变奏技能", "Intro Skill"),
         ),
     )
-    source = "心很重要。\n\n心加入队伍，切换角色触发变奏入场。舞曲的变奏。"
-    locked = _lock_paragraphs(translator, source)
+    source = "心很重要。\r\n\r\n心加入队伍，切换角色触发" + " " * 20 + "变奏入场。舞曲的变奏。"
+    locked = translator._lock_terms_with_references(source, to_chinese=False)
     assert [(zh, en) for _, zh, en in locked.locks] == [("心", "Hsin")]
     assert [ref.source for ref in locked.references] == ["变奏"]
     skill_ref = locked.references[0]
     occ = skill_ref.occurrences[0]
+    assert occ.start == source.index("变奏")
     assert occ.model_start is not None and occ.model_end is not None
     assert locked.locked_text[occ.model_start : occ.model_end] == "变奏"
     prompt = _prompt(locked)
@@ -438,13 +439,46 @@ def test_paragraph_gated_derived_ref_with_unadmitted_occurrence_routes_to_scoped
     assert "教学楼 = Academia Hall" in zh_all_prompt
 
     # Same rule for derived_soft_casing in en->zh.
-    en_mixed = "The energy core of a star.\n\nA Resonator upgrades the energy core."
-    en_locked = _lock_paragraphs(translator, en_mixed, to_chinese=True)
-    en_prompt = _prompt(en_locked, to_chinese=True)
-    assert "Dictionary term references:\n" not in en_prompt
-    assert "Scoped term references:\n" in en_prompt
-    assert "energy core = 能源核心 (item) — ONLY at:" in en_prompt
-    assert "| NOT at:" in en_prompt
+    from wuwaterm.application import TranslationContext
+
+    for ordinary, admitted, gap, context in (
+        ("energy  core", "energy core", "\n\n", None),
+        ("ｅｎｅｒｇｙ core", "energy  core", "\r\r", TranslationContext()),
+        ("energy core", "energy core", "\n", None),
+        ("energy core", "energy core", "\r\n", None),
+        ("energy core", "energy core", "\u2028 \t\u2029", TranslationContext()),
+    ):
+        en_mixed = f"\n \nThe {ordinary} of a star.{gap}A Resonator upgrades the {admitted}.\n\n"
+        _, plan = translator.plan_translation(en_mixed, to_chinese=True, context=context)
+        assert plan is not None
+        en_prompt = _prompt(plan, to_chinese=True)
+        assert "Dictionary term references:\n" not in en_prompt
+        assert "Scoped term references:\n" in en_prompt
+        assert "energy core = 能源核心 (item) — ONLY at:" in en_prompt
+        only, excluded = en_prompt.split("| NOT at:", 1)
+        assert f"「{admitted}」" in only
+        assert f"「{ordinary}」" in excluded
+
+    # A single CRLF stays inside a paragraph with context, even with outer padding.
+    _, plan = translator.plan_translation(
+        "\n\nThe energy core of a star.\r\nA Resonator upgrades the energy core.\n\n",
+        to_chinese=True,
+        context=TranslationContext(),
+    )
+    assert plan is not None
+    assert "energy core = 能源核心" in _prompt(plan, to_chinese=True)
+    assert "Scoped term references:" not in _prompt(plan, to_chinese=True)
+
+    # The paragraph break can span visible text and a structure's context.
+    protected = ProtectedText(
+        ("The energy core of a star.\r", "A Resonator upgrades the energy core."),
+        (ProtectedStructure("<br>", "\r"),),
+    )
+    locked = translator._lock_protected_terms_with_references(protected, to_chinese=True)
+    scoped, = format_scoped_reference_lines(locked.locked_text, locked.references, to_chinese=True)
+    only, excluded = scoped.split("| NOT at:", 1)
+    assert "ONLY at:" in only and "「energy core」." in only
+    assert "The 「energy core」 of a" in excluded
 
 
 def test_nfkc_middle_dot_scoped_reference_passes_range_validation(tmp_path):

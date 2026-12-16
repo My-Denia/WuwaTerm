@@ -5,6 +5,9 @@ from __future__ import annotations
 import re
 import unicodedata
 
+# Match str.splitlines(), including a CRLF pair as one line ending.
+LINE_BREAKS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+LINE_BREAK_RE = re.compile(r"\r\n|[" + LINE_BREAKS + "]")
 TAG_RE = re.compile(r"<[^>]+>")
 SPACE_RE = re.compile(r"\s+")
 # Marker-form matching only. Both patterns once matched bare words anywhere,
@@ -57,6 +60,11 @@ def normalize_text(value: str) -> str:
     value = unicodedata.normalize("NFKC", value)
     value = SPACE_RE.sub("", value)
     return value.casefold()
+
+
+def layout_text(value: str) -> str:
+    """LF-only view for translation layout checks, never for source offsets."""
+    return LINE_BREAK_RE.sub("\n", value)
 
 
 def normalize_prose_text(value: str) -> str:

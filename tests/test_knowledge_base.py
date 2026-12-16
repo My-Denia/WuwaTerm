@@ -1697,6 +1697,74 @@ def test_everyday_word_inside_official_title_and_gloss_prose_need_domain_context
     ]
 
 
+def test_prompt_gate_abstains_only_embedded_capitalized_homograph_evidence():
+    # Prompt-only locality gate for ordinary ``term`` homographs: drop only
+    # when every capitalized wordform (exact, possessive, ``+s``) is glued
+    # to a neighbouring capitalized content word over spaces/tabs alone.
+    # Synthetic candidates isolate prompt admission. Possessive and
+    # plural evidence comes from the text itself.
+    from wuwaterm.domain_knowledge import (
+        evaluate_knowledge_admission,
+        prepare_prompt_domain_knowledge_candidates,
+    )
+
+    def spans_of(text, needle, first_only=False):
+        spans = []
+        start = text.find(needle)
+        while start >= 0:
+            spans.append((start, start + len(needle)))
+            if first_only:
+                break
+            start = text.find(needle, start + 1)
+        return tuple(spans)
+
+    def candidate(text, surface, zh, needle=None, **kwargs):
+        return _cand(
+            f"term:{surface.casefold()}",
+            surface,
+            zh=zh,
+            en=surface,
+            entity_type=kwargs.pop("entity_type", "term"),
+            retrieval_channel="lexical_alias",
+            score=0.9,
+            matched_source_spans=spans_of(text, needle or surface, kwargs.pop("first_only", False)),
+            evidence_tier="exact_surface",
+            **kwargs,
+        )
+
+    locked = ("Resonator",)
+    # (text, surface, zh, drop?, candidate kwargs, locked_surfaces)
+    cases = [
+        ("The Resonator Team Level rewards are listed in Solaris.", "Team", "战队", True, {}, locked),
+        ("The Heart Radio Channel program aired in Solaris for every Resonator.", "Channel", "信道", True, {}, locked),
+        ("The Order's Guard met the Resonator in Solaris.", "Order", "隐海修会", True, {"needle": "Order's"}, locked),
+        ("The Order\u2019s Guard met the Resonator in Solaris.", "Order", "隐海修会", True, {"needle": "Order"}, locked),
+        ("The Order's Team met the Resonator in Solaris.", "Team", "战队", True, {}, locked),
+        ("The Order\u2019s Team met the Resonator in Solaris.", "Team", "战队", True, {}, locked),
+        ('The "Team Level" rewards are listed by the Resonator in Solaris.', "Team", "战队", True, {}, locked),
+        ("The \u2018Dodge Counters\u2019 charge stunned every Resonator in Solaris.", "Counter", "反伤", True, {"needle": "Counters"}, locked),
+        ("The Team Level guide said Team rewarded every Resonator in Solaris.", "Team", "战队", True, {}, ("Resonator", "Team rewarded")),
+        ("The Resonator Team Level rewards are listed in Solaris.", "Team", "战队", False, {"graph_anchor_count": 1}, locked),
+        ("Unlike Team Level, under \u2018Team\u2019 Jinhsi can invite a Resonator in Solaris.", "Team", "战队", False, {}, locked),
+        ('Solaris "Team" rewarded every Resonator.', "Team", "战队", False, {}, locked),
+        ("Fisalias and the Order plotted with the Resonator in Solaris.", "Order", "隐海修会", False, {}, locked),
+        ("Unlike Order Penitentiary, the Order's executive met the Resonator in Solaris.", "Order", "隐海修会", False, {"first_only": True}, locked),
+        ("Unlike Order Penitentiary, the Order\u2019s executive met the Resonator in Solaris.", "Order", "隐海修会", False, {"first_only": True}, locked),
+        ("Unlike Order Penitentiary, sealed Orders reached the Resonator in Solaris.", "Order", "隐海修会", False, {"first_only": True}, locked),
+        ("The Orders' Guard met the Resonator in Solaris.", "Order", "隐海修会", False, {"needle": "Orders"}, locked),
+        ("The Orders\u2019 Guard met the Resonator in Solaris.", "Order", "隐海修会", False, {"needle": "Orders"}, locked),
+        ("Ask Encore about the Resonator in Solaris.", "Encore", "安可", False, {"entity_type": "resonator"}, locked),
+        ("Raise the Team\nLevel rewards for the Resonator in Solaris.", "Team", "战队", False, {}, locked),
+        ("The Winter Blade glows beside the Resonator in Solaris.", "Winter Blade", "寒冬之刃", False, {}, locked),
+    ]
+    for index, (text, surface, zh, drop, kwargs, surfaces) in enumerate(cases):
+        cand = candidate(text, surface, zh, **kwargs)
+        if index == 0:
+            # The public query path never applies the prompt gate.
+            assert evaluate_knowledge_admission(text, [cand], locked_surfaces=surfaces).candidates == (cand,)
+        assert prepare_prompt_domain_knowledge_candidates(text, [cand], locked_surfaces=surfaces) == (() if drop else (cand,)), text
+
+
 def test_partial_surface_word_boundary_handles_casefold_expansion_and_cjk_adjacent_latin(tmp_path: Path):
     kb_path, rev = _create_kb(
         tmp_path,
@@ -3262,6 +3330,32 @@ def test_exploration_tool_exact_soft_path_and_generic_surface_gate(tmp_path: Pat
         assert "exploration_tool:9020" not in {hit.entity_id for hit in paren_en}
         standalone = reader.query_with_evidence("鸣潮里摩托唤醒怎么用？")
         assert "exploration_tool:9020" in {hit.entity_id for hit in standalone}
+
+        # Boundary checks read the original neighbours through NFKC: a
+        # fullwidth trailing/leading letter still continues the word, and
+        # no line-break kind may stand inside the matched full name, while
+        # a complete fullwidth word still matches at its original span.
+        assert "exploration_tool:9008" not in {
+            hit.entity_id
+            for hit in reader.query_with_evidence("鸣潮 Sensor\uff53 有什么用？")
+        }
+        assert "exploration_tool:9008" not in {
+            hit.entity_id
+            for hit in reader.query_with_evidence("鸣潮 \uff58Sensor 有什么用？")
+        }
+        for gap in ("\u2028", "\n", "\x85"):
+            assert "exploration_tool:9001" not in {
+                hit.entity_id
+                for hit in reader.query_with_evidence(f"鸣潮 Heart{gap}Radio Channel 怎么开启？")
+            }, repr(gap)
+        fullwidth_text = "鸣潮 \uff33\uff45\uff4e\uff53\uff4f\uff52 有什么用？"
+        fullwidth_hits = reader.query(fullwidth_text)
+        fullwidth_start = fullwidth_text.index("\uff33")
+        assert any(
+            c.entity_id == "exploration_tool:9008"
+            and c.matched_source_spans == ((fullwidth_start, fullwidth_start + 6),)
+            for c in fullwidth_hits
+        ), fullwidth_hits
 
         # Direction is chosen at first selection in the reader: mixed text
         # hitting both names yields exactly the source side per direction.

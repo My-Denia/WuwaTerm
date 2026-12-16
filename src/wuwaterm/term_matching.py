@@ -271,11 +271,13 @@ def has_latin_word_boundaries(text: str, start: int, end: int) -> bool:
 _KIND_EXACT = 0
 _KIND_NFKC = 1
 _KIND_PLURAL = 2
+_KIND_PROJECTED = 3
 
 # (kind, order, match_len, span_source, official, gate_text)
 # - EXACT:  span_source == surface, gate_text == surface
 # - NFKC:   span_source == raw surface, gate_text == candidate spelling
 # - PLURAL: span_source == inflected surface, gate_text == base surface
+# - PROJECTED: raw owner, gated on the folded spelling and verified against source
 _ACPattern = tuple[int, int, int, str, tuple[str, str], str]
 
 
@@ -331,6 +333,14 @@ class TermSpanMatcher:
                         (_KIND_EXACT, order, len(source), source, official, source),
                     )
                 )
+
+                # Unlike a compatibility alias, a literal owner can compete
+                # even when several dictionary surfaces fold to this spelling.
+                folded = _nfkc_spelling(source)
+                if folded != source:
+                    patterns.append(
+                        (folded, (_KIND_PROJECTED, order, len(folded), source, official, folded))
+                    )
 
         if nfkc_spellings:
             for order, (source, official) in enumerate(lockable):
@@ -454,6 +464,29 @@ class TermSpanMatcher:
         )
         return [self._rows_to_spans(rows) for rows in batch_rows]
 
+    def select_projected_spans_batch(
+        self,
+        context_text: str,
+        source: str,
+        boundaries: Mapping[int, int],
+        segments: Sequence[tuple[int, int]],
+        excluded: frozenset[str],
+        *,
+        allow_plural_inflection: bool,
+        nfkc_spellings: frozenset[str],
+    ) -> list[list[TermSpan]]:
+        """Admit literal and normalized hits before the native overlap decision."""
+        rows = self._native.select_projected_spans_batch(
+            context_text,
+            source,
+            list(boundaries.items()),
+            list(segments),
+            set(excluded),
+            allow_plural_inflection,
+            bool(nfkc_spellings),
+            self._native_nfkc_filter(nfkc_spellings),
+        )
+        return [self._rows_to_spans(batch) for batch in rows]
 
 
 _MATCHER_CACHE_LOCK = threading.Lock()
@@ -503,7 +536,7 @@ def _get_or_build_matcher(
     return built
 
 
-def _resolve_matcher(
+def resolve_matcher(
     lockable: tuple[tuple[str, tuple[str, str]], ...],
     *,
     allow_plural_inflection: bool,
@@ -560,7 +593,7 @@ def select_term_spans(
     """
     if not text or not lockable:
         return []
-    active = _resolve_matcher(
+    active = resolve_matcher(
         lockable,
         allow_plural_inflection=allow_plural_inflection,
         nfkc_spellings=nfkc_spellings,
@@ -589,7 +622,7 @@ def select_term_spans_batch(
         return []
     if not lockable or not any(text for text, _offset in segments):
         return [[] for _ in segments]
-    active = _resolve_matcher(
+    active = resolve_matcher(
         lockable,
         allow_plural_inflection=allow_plural_inflection,
         nfkc_spellings=nfkc_spellings,

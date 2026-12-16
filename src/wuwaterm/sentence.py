@@ -63,7 +63,7 @@ from .lookup import (
     preferred_exact_entry,
 )
 from .models import TermEntry
-from .normalize import normalize_prose_text, normalize_text
+from .normalize import layout_text, normalize_prose_text, normalize_text
 from .protected_text import ProtectedText, ProtectedTextIntegrityError
 from .review import ReviewRequestError, review_pair as _review_pair
 from .semantic_review_contract import PRECEDENT_WORDING
@@ -84,7 +84,6 @@ from .term_matching import (
 )
 from .term_preparation import (
     CONTEXTUAL_REFERENCE_CATEGORIES as CONTEXTUAL_REFERENCE_CATEGORIES,
-    PreparedTerms,
     TermOccurrence as TermOccurrence,
     TermReference as TermReference,
     new_placeholder_prefix,
@@ -146,7 +145,6 @@ from .translation_plan import (
     build_translation_request_spec as build_translation_request_spec,
     canonical_json,
     coerce_term_reference as _coerce_term_reference,
-    demote_soft_reference_locks,
     normalize_soft_reference_categories,
     official_source_surfaces,
     redact_effective_effort,
@@ -856,14 +854,14 @@ class SentenceTranslator:
             if official:
                 return official, None
         locked = self._lock_terms_with_references(
-            prepared,
+            text,
             to_chinese=to_chinese,
             allow_plural_inflection=to_chinese,
             allow_nfkc_spelling=True,
             single_newline_paragraphs=(context is None),
         )
         kb_result = self.retrieve_domain_knowledge_with_revision(
-            prepared,
+            text,
             locked=locked,
             to_chinese=to_chinese,
             context=context,
@@ -871,7 +869,7 @@ class SentenceTranslator:
         )
         plan = TranslationPlan(
             source_text=text,
-            prepared_text=prepared,
+            prepared_text=text,
             locked_text=locked.locked_text,
             locks=locked.locks,
             references=locked.references,
@@ -951,7 +949,7 @@ class SentenceTranslator:
 
         Locks and references are recomputed with the same preparation and
         locking options as the model path, then kept only when the source
-        surface occurs in the prepared source and the target surface occurs
+        surface occurs in the original source and the target surface occurs
         in the finished translation. Only context-sensitive official pairs
         are returned -- single-character sources and single-character name
         mentions -- because routine multi-character terms are re-locked or
@@ -979,11 +977,10 @@ class SentenceTranslator:
         spending its slots on terms the dictionary re-locks anyway. First
         surface or pair per source wins in both channels.
         """
-        prepared = self.prepare_text(text)
-        if not prepared or not translated:
+        if not text.strip() or not translated:
             return ConfirmedOfficialTerms()
         locked = self._lock_terms_with_references(
-            prepared,
+            text,
             to_chinese=to_chinese,
             allow_plural_inflection=to_chinese,
             allow_nfkc_spelling=True,
@@ -1005,7 +1002,7 @@ class SentenceTranslator:
                     seen_routine.add(key)
                     routine_surfaces.append(source)
                 return
-            if source in prepared and target in translated and key not in seen:
+            if source in text and target in translated and key not in seen:
                 seen.add(key)
                 sensitive_pairs.append((source, target))
 
@@ -1119,6 +1116,8 @@ class SentenceTranslator:
             nfkc_spellings=nfkc_spellings,
             placeholder_prefix=placeholder_prefix or new_placeholder_prefix(text),
             placeholder_offset=placeholder_offset,
+            en_zh_soft_all=self._en_zh_soft_all,
+            en_zh_soft_categories=self._en_zh_soft_reference_categories,
             reference_candidates=(
                 bundle.reference_candidates if to_chinese is not None else None
             ),
@@ -1145,9 +1144,7 @@ class SentenceTranslator:
                 bundle.soft_casing_index if to_chinese else None
             ),
         )
-        return self._finalize_locked_sentence(
-            prepared, bundle.source_categories, to_chinese=to_chinese
-        )
+        return LockedSentence(prepared.locked_text, prepared.locks, prepared.references)
 
     def _lock_protected_terms(
         self,
@@ -1188,6 +1185,8 @@ class SentenceTranslator:
             to_chinese=to_chinese,
             allow_plural_inflection=allow_plural_inflection,
             placeholder_prefix=new_placeholder_prefix(protected.for_model()),
+            en_zh_soft_all=self._en_zh_soft_all,
+            en_zh_soft_categories=self._en_zh_soft_reference_categories,
             reference_candidates=(
                 bundle.reference_candidates if to_chinese is not None else None
             ),
@@ -1204,33 +1203,6 @@ class SentenceTranslator:
             extended_matcher_factory=bundle.extended_matcher,
             soft_casing_index=bundle.soft_casing_index if to_chinese else None,
         )
-        return self._finalize_locked_sentence(
-            prepared, bundle.source_categories, to_chinese=to_chinese
-        )
-
-    def _finalize_locked_sentence(
-        self,
-        prepared: PreparedTerms,
-        source_categories: Mapping[str, str],
-        *,
-        to_chinese: bool | None,
-    ) -> LockedSentence:
-        soft_categories = self._en_zh_soft_reference_categories
-        if (
-            to_chinese is True
-            and (self._en_zh_soft_all or soft_categories)
-            and prepared.locks
-        ):
-            locked_text, locks, references, _ambiguous = demote_soft_reference_locks(
-                prepared.locked_text,
-                prepared.locks,
-                prepared.references,
-                source_categories=source_categories,
-                soft_reference_categories=soft_categories,
-                soft_all=self._en_zh_soft_all,
-                ambiguous=prepared.ambiguous,
-            )
-            return LockedSentence(locked_text, locks, references)
         return LockedSentence(prepared.locked_text, prepared.locks, prepared.references)
 
     @staticmethod
@@ -1243,9 +1215,13 @@ class SentenceTranslator:
         structure is restored, so lock placeholder length never enters the
         line shares.
         """
-        regrouped = _regroup_lines_into_source_paragraphs(source, answer)
-        if regrouped != answer:
-            request_trace.note_paragraph_regroup()
+        # Compare and slice in one coordinate system. Keep the model's own
+        # line endings if the paragraph layout needs no change.
+        answer_layout = layout_text(answer)
+        regrouped = _regroup_lines_into_source_paragraphs(layout_text(source), answer_layout)
+        if regrouped == answer_layout:
+            return answer
+        request_trace.note_paragraph_regroup()
         return regrouped
 
     @staticmethod
@@ -1326,14 +1302,14 @@ class SentenceTranslator:
         effective_timeout = self.effective_timeout_seconds(llm_config)
         op_budget = _resolve_operation_budget(execution_budget)
         locked = self._lock_terms_with_references(
-            prepared,
+            text,
             to_chinese=to_chinese,
             allow_plural_inflection=to_chinese,
             allow_nfkc_spelling=True,
             single_newline_paragraphs=(context is None),
         )
         kb_result = self.retrieve_domain_knowledge_with_revision(
-            prepared,
+            text,
             locked=locked,
             to_chinese=to_chinese,
             context=context,
@@ -1377,6 +1353,7 @@ class SentenceTranslator:
                     policy=policy,
                     on_thinking_resolved=resolved_initial_modes.append,
                     domain_knowledge_candidates=kb_candidates,
+                    kb_source_text=text,
                     knowledge_revision=kb_revision,
                     **request_cfg_kwargs,
                 )
@@ -1410,6 +1387,7 @@ class SentenceTranslator:
                     budget=budget,
                     execution_budget=op_budget,
                     domain_knowledge_candidates=kb_candidates,
+                    kb_source_text=text,
                     knowledge_revision=kb_revision,
                     **request_cfg_kwargs,
                 )
@@ -1445,20 +1423,21 @@ class SentenceTranslator:
                     budget=budget,
                     execution_budget=op_budget,
                     domain_knowledge_candidates=kb_candidates,
+                    kb_source_text=text,
                     knowledge_revision=kb_revision,
                     **request_cfg_kwargs,
                 )
                 if repaired is None:
                     raise
                 restored = repaired
-            regrouped = self._regroup_answer(prepared, restored)
+            regrouped = self._regroup_answer(text, restored)
             # Paragraph repair runs first: it has the exact source layout and
             # would otherwise lose the segment's only corrective call to a
             # retry that cannot see the paragraph count.
             if context is not None:
                 repaired = await self._repaired_paragraph_translation(
                     locked,
-                    prepared,
+                    text,
                     regrouped,
                     to_chinese=to_chinese,
                     context=context,
@@ -1474,7 +1453,7 @@ class SentenceTranslator:
                 if repaired is not None:
                     regrouped = repaired
             verified = await self._post_verified_translation(
-                prepared,
+                text,
                 regrouped,
                 to_chinese=to_chinese,
                 before_llm_call=before_llm_call,
@@ -1505,6 +1484,7 @@ class SentenceTranslator:
         budget: SegmentExecutionBudget | None = None,
         execution_budget: OperationExecutionBudget | None = None,
         domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
+        kb_source_text: str | None = None,
         knowledge_revision: str | None = None,
         llm_config: LlmRuntimeConfig | None = None,
     ) -> str:
@@ -1580,6 +1560,7 @@ class SentenceTranslator:
                 attempt_kind="timeout_fallback",
                 execution_budget=op_budget,
                 domain_knowledge_candidates=domain_knowledge_candidates,
+                kb_source_text=kb_source_text,
                 knowledge_revision=knowledge_revision,
                 **request_cfg_kwargs,
             )
@@ -1605,6 +1586,10 @@ class SentenceTranslator:
         repair prompt needs to act on it; two defects of one rule are two
         entries, so a repair that fixes one of them is a strict decrease.
         """
+        # These checks consume counts and surface text only. Neither their
+        # offsets nor their LF view enter the corrective model request.
+        source = layout_text(source)
+        target = layout_text(target)
         defects = _structure_defects(
             check_segment_structure(source, target).findings
         )
@@ -2000,11 +1985,11 @@ class SentenceTranslator:
         caller reaches it only when the first attempt answered and no timeout
         fallback was spent (see ``translate_async``).
         """
-        source_layout = _paragraph_line_counts(prepared)
+        source_layout = _paragraph_line_counts(layout_text(prepared))
 
         def _paragraph_count_mismatched() -> bool:
             return len(source_layout) >= 2 and len(
-                _paragraph_line_counts(regrouped)
+                _paragraph_line_counts(layout_text(regrouped))
             ) != len(source_layout)
 
         def _paragraph_constraint() -> str:
@@ -2026,13 +2011,14 @@ class SentenceTranslator:
             budget=budget,
             execution_budget=execution_budget,
             domain_knowledge_candidates=domain_knowledge_candidates,
+            kb_source_text=prepared,
             knowledge_revision=knowledge_revision,
             llm_config=llm_config,
         )
         if restored is None:
             return None
         retry_regrouped = self._regroup_answer(prepared, restored)
-        if len(_paragraph_line_counts(retry_regrouped)) != len(source_layout):
+        if len(_paragraph_line_counts(layout_text(retry_regrouped))) != len(source_layout):
             request_trace.note_paragraph_repair(succeeded=False)
             return None
         request_trace.note_paragraph_repair(succeeded=True)

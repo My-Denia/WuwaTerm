@@ -10,8 +10,9 @@ from __future__ import annotations
 import bisect
 import re
 import secrets
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from .cjk_span import (
@@ -20,6 +21,7 @@ from .cjk_span import (
     classify_single_character_mention,
 )
 from .domain_knowledge import has_query_domain_context
+from .normalize import LINE_BREAK_RE, LINE_BREAKS
 from .protected_text import ProtectedText
 from .single_char_context import (
     ContextEntity,
@@ -38,7 +40,7 @@ from .term_matching import (
     is_cjk_character,
     reference_span_admitted,
     select_term_spans,
-    select_term_spans_batch,
+    resolve_matcher,
     spelling_candidates,
 )
 
@@ -62,7 +64,6 @@ _SCOPED_REASONS = frozenset(
         "local_skill_action",
     }
 )
-_PARAGRAPH_SPLIT_RE = re.compile(r"\n[^\S\n]*\n")
 _OPAQUE_PLACEHOLDER_RE = re.compile(r"__WUWA_(?:TERM|HTML)_[0-9a-f]{16}_[0-9]{4,}__")
 # One inline markup tag or template field on a single line. A snippet that
 # starts or ends inside one is not context, it is half a token.
@@ -332,11 +333,15 @@ def partition_references(
         if is_occurrence_scoped_reference(ref)
     }
     raw_spans: dict[str, tuple[tuple[int, int], ...]] = {}
+    view: _MatchView | None = None
 
     def raw(surface: str) -> tuple[tuple[int, int], ...]:
+        nonlocal view
         spans = raw_spans.get(surface)
         if spans is None:
-            spans = tuple(_raw_surface_spans(locked_text, surface))
+            if view is None:
+                view = _MatchView(locked_text)
+            spans = view.surface_spans(surface)
             raw_spans[surface] = spans
         return spans
 
@@ -374,6 +379,10 @@ def partition_references(
                 scoped_indices.add(idx)
                 changed = True
 
+    # The snippet renderer and mixed-name lock must see the same unadmitted
+    # occurrences as the scope decision, in final model coordinates.
+    for idx in scoped_indices:
+        raw(references[idx].source)
     return ReferencePartition(
         global_refs=tuple(
             ref for idx, ref in enumerate(references) if idx not in scoped_indices
@@ -452,7 +461,11 @@ def validated_reference_ranges(
                     text[start:end] == ref.source
                     or (
                         text[start:end] == occ.matched_text
-                        and text[start:end] in spelling_candidates(ref.source)
+                        and (
+                            occ.matched_text in spelling_candidates(ref.source)
+                            or _MatchView(occ.matched_text).text
+                            in (ref.source, *spelling_candidates(ref.source))
+                        )
                     )
                 )
             ):
@@ -512,9 +525,9 @@ def _local_context_snippet(
     so every scoped reference remains one line.
     """
     if window_bounds is None:
-        line_start = text.rfind("\n", 0, start) + 1
-        nl_after = text.find("\n", end)
-        line_end = len(text) if nl_after == -1 else nl_after
+        line_start = max(text.rfind(ch, 0, start) for ch in LINE_BREAKS) + 1
+        following = LINE_BREAK_RE.search(text, end)
+        line_end = following.start() if following else len(text)
     else:
         line_start, line_end = window_bounds
 
@@ -535,8 +548,8 @@ def _local_context_snippet(
     hi = _snap_out_of_markup(
         text, hi, forward=True, lower_bound=left_bound, upper_bound=right_bound
     )
-    left = text[lo:start].replace("\n", " ")
-    right = text[end:hi].replace("\n", " ")
+    left = LINE_BREAK_RE.sub(" ", text[lo:start])
+    right = LINE_BREAK_RE.sub(" ", text[end:hi])
     return f"{left}「{text[start:end]}」{right}".strip()
 
 
@@ -677,10 +690,7 @@ def format_scoped_reference_lines(
         admitted_set = set(admitted_spans)
         raw_other_count = 0
         not_at_spans: list[tuple[int, int]] = []
-        raw_spans = partition.raw_spans.get(ref.source)
-        if raw_spans is None:
-            raw_spans = tuple(_raw_surface_spans(locked_text, ref.source))
-        for span in raw_spans:
+        for span in partition.raw_spans[ref.source]:
             if span in admitted_set:
                 continue
             raw_other_count += 1
@@ -714,32 +724,32 @@ def _paragraph_spans(
     *,
     single_newline_paragraphs: bool = False,
 ) -> tuple[tuple[int, int], ...]:
-    """Return ``(start, end)`` ranges of paragraphs separated by blank lines.
+    """Group original line ranges, ignoring blank lines outside the body.
 
-    When blank lines are present they always split paragraphs. Under
-    ``translation-context-v1`` (``single_newline_paragraphs=False``, the
-    default), a single ``\\n`` remains an intra-paragraph line break. Only
-    non-context paths (``context is None``) opt into
-    ``single_newline_paragraphs=True`` to split non-empty lines when no
-    blank line is present.
+    Plain text without context uses line-level admission only when no blank
+    line separates two non-empty lines. Context and protected requests keep
+    single line breaks inside the same paragraph.
     """
-    spans: list[tuple[int, int]] = []
-    if _PARAGRAPH_SPLIT_RE.search(text) is not None:
-        pos = 0
-        for match in _PARAGRAPH_SPLIT_RE.finditer(text):
-            spans.append((pos, match.start()))
-            pos = match.end()
-        spans.append((pos, len(text)))
-        return tuple(spans)
-    if single_newline_paragraphs and "\n" in text:
-        pos = 0
-        for line in text.split("\n"):
-            end = pos + len(line)
-            if line.strip():
-                spans.append((pos, end))
-            pos = end + 1
-        return tuple(spans) if spans else ((0, len(text)),)
-    return ((0, len(text)),)
+    lines: list[tuple[int, int]] = []
+    paragraphs: list[tuple[int, int]] = []
+    offset = 0
+    new_paragraph = True
+    for line in text.splitlines(keepends=True):
+        end = offset + len(line.rstrip(LINE_BREAKS))
+        if line.isspace():
+            new_paragraph = True
+        else:
+            if single_newline_paragraphs:
+                lines.append((offset, end))
+            if new_paragraph:
+                paragraphs.append((offset, end))
+            else:
+                paragraphs[-1] = (paragraphs[-1][0], end)
+            new_paragraph = False
+        offset += len(line)
+    if single_newline_paragraphs and len(paragraphs) == 1:
+        return tuple(lines)
+    return tuple(paragraphs) or ((0, len(text)),)
 
 
 def _paragraph_index(spans: Sequence[tuple[int, int]], offset: int) -> int:
@@ -855,11 +865,10 @@ def _collect_soft_casing_references(
     para_spans: Sequence[tuple[int, int]],
     context_offset: int,
     selected: Sequence[TermSpan],
-    shifts: _ShiftMap,
+    occurrence_at: Callable[[int, int], TermOccurrence | None],
     references: list[TermReference],
     index_by_key: dict[tuple[str, str, str, str], int],
     categories: Mapping[str, str],
-    segment_index: int = 0,
 ) -> None:
     """Attach admitted case-relaxed spellings as references, never as locks.
 
@@ -879,15 +888,9 @@ def _collect_soft_casing_references(
         if any(match.start < end and start < match.end for start, end in accepted):
             continue
         accepted.append((match.start, match.end))
-        model_start = shifts.shifted(match.start)
-        occurrence = TermOccurrence(
-            start=match.start,
-            end=match.end,
-            matched_text=match.spelling,
-            segment_index=segment_index,
-            model_start=model_start,
-            model_end=model_start + (match.end - match.start),
-        )
+        occurrence = occurrence_at(match.start, match.end)
+        if occurrence is None:
+            continue
         for zh, en in match.pairs:
             if (
                 match.spelling == _LULLABY_SPELLING
@@ -1197,12 +1200,11 @@ def _collect_single_char_mentions(
     single_char_sources: Sequence[tuple[str, tuple[str, str]]],
     categories: Mapping[str, str],
     selected: Sequence[TermSpan],
-    shifts: _ShiftMap,
+    occurrence_at: Callable[[int, int], TermOccurrence | None],
     references: list[TermReference],
     index_by_key: dict[tuple[str, str, str, str], int],
     context_index: Callable[[], RequestContextIndex],
-    *,
-    segment_index: int = 0,
+    view: _MatchView,
 ) -> tuple[AmbiguousMention, ...]:
     """Reference admitted one-character names and record the ambiguous ones.
 
@@ -1222,12 +1224,12 @@ def _collect_single_char_mentions(
         while start != -1:
             end = start + 1
             context_start = context_offset + start
-            if not any(span.start <= start < span.end for span in selected):
+            occ = occurrence_at(start, end)
+            if occ is not None and not any(span.start <= start < span.end for span in selected):
                 kind = classify_single_character_mention(
                     context_text, context_start, context_start + 1
                 )
                 if kind == SINGLE_CHAR_NAME_MENTION:
-                    model_pos = shifts.shifted(start)
                     _append_reference_occurrence(
                         references,
                         index_by_key,
@@ -1235,39 +1237,26 @@ def _collect_single_char_mentions(
                         zh=official[0],
                         en=official[1],
                         category=category,
-                        occurrence=TermOccurrence(
-                            start=start,
-                            end=end,
-                            matched_text=text[start:end],
-                            segment_index=segment_index,
-                            model_start=model_pos,
-                            model_end=model_pos + 1,
-                        ),
+                        occurrence=occ,
                         origin="dictionary",
                         reason="single_char_name_mention",
                     )
                 elif kind == SINGLE_CHAR_AMBIGUOUS_MENTION:
-                    model_pos = shifts.shifted(start)
                     ambiguous.append(
                         AmbiguousMention(
                             source=source,
                             zh=official[0],
                             en=official[1],
                             category=category,
-                            occurrence=TermOccurrence(
-                                start=start,
-                                end=end,
-                                matched_text=text[start:end],
-                                segment_index=segment_index,
-                                model_start=model_pos,
-                                model_end=model_pos + 1,
-                            ),
-                            evaluation=evaluate_ambiguous_mention(
-                                context_index(),
-                                context_start,
-                                context_start + 1,
-                                source=source,
-                                en=official[1],
+                            occurrence=occ,
+                            evaluation=view.source_evaluation(
+                                evaluate_ambiguous_mention(
+                                    context_index(),
+                                    context_start,
+                                    context_start + 1,
+                                    source=source,
+                                    en=official[1],
+                                )
                             ),
                         )
                     )
@@ -1346,12 +1335,10 @@ def _collect_scoped_skill_references(
     context_offset: int,
     selected: list[TermSpan],
     categories: Mapping[str, str],
-    shifts: _ShiftMap,
+    occurrence_at: Callable[[int, int], TermOccurrence | None],
     skill_refs: tuple[SkillReference, ...],
     references: list[TermReference],
     index_by_key: dict[tuple[str, str, str, str], int],
-    *,
-    segment_index: int = 0,
 ) -> None:
     """Attach bounded closed-class 2-char skill-stem references on zh->en."""
     if not skill_refs:
@@ -1372,7 +1359,9 @@ def _collect_scoped_skill_references(
         ):
             continue
         candidate = occurrence.reference
-        model_pos = shifts.shifted(occurrence.start)
+        occ = occurrence_at(occurrence.start, occurrence.end)
+        if occ is None:
+            continue
         _append_reference_occurrence(
             references,
             index_by_key,
@@ -1380,14 +1369,7 @@ def _collect_scoped_skill_references(
             zh=candidate.zh,
             en=candidate.en,
             category=candidate.category,
-            occurrence=TermOccurrence(
-                start=occurrence.start,
-                end=occurrence.end,
-                matched_text=text[occurrence.start : occurrence.end],
-                segment_index=segment_index,
-                model_start=model_pos,
-                model_end=model_pos + len(candidate.surface),
-            ),
+            occurrence=occ,
             origin="scoped_skill_stem",
             reason="local_skill_action",
         )
@@ -1465,7 +1447,8 @@ def _lock_mixed_single_char_names_with_deltas(
     # paragraph-gated derived name, a bounded skill stem) is shown as a local
     # snippet keyed to its own admitted occurrences, so it does not make the
     # character behind it unambiguous and must not suppress this lock.
-    global_refs = partition_references(locked_text, references).global_refs
+    partition = partition_references(locked_text, references)
+    global_refs = partition.global_refs
     longer_reference_spans: list[tuple[int, int]] = [
         (occ.model_start, occ.model_end)
         for other in global_refs
@@ -1497,7 +1480,7 @@ def _lock_mixed_single_char_names_with_deltas(
         admitted_set = set(admitted_spans)
         raw_other_count = sum(
             1
-            for span in _raw_surface_spans(locked_text, ref.source)
+            for span in partition.raw_spans[ref.source]
             if span not in admitted_set
             and not _is_strictly_enclosed(span, longer_reference_spans)
         )
@@ -1577,6 +1560,142 @@ def _resolve_extended_lockable(
     )
 
 
+class _MatchView:
+    """Case-sensitive retrieval text with boundaries in the visible source.
+
+    A compatibility expansion may contain several apparent words. Only its
+    outer boundaries can delimit a real source span. Never fold spaces or
+    combine marks across a protected segment boundary.
+    """
+
+    def __init__(
+        self, source: str, *, cuts: set[int] | None = None, normalize: bool = True,
+        excluded: frozenset[str] = frozenset(),
+    ) -> None:
+        self.source = source
+        self.excluded = excluded
+        self.text = source
+        self.original: dict[int, int] = {}
+        self.normalized: dict[int, int] = {}
+        if not normalize or (
+            unicodedata.is_normalized("NFKC", source) and not re.search(r"[^\S\n ]|  ", source)
+        ):
+            return
+        pieces: list[str] = []
+        start = offset = 0
+        self.original[0] = self.normalized[0] = 0
+        while start < len(source):
+            end = start + 1
+            if source[start] in LINE_BREAKS:
+                piece = "\n"
+                if source.startswith("\r\n", start):
+                    if cuts and end in cuts:
+                        # A tag can fall between CR and LF. Keep its boundary
+                        # addressable without inventing a second line break.
+                        piece = " "
+                    else:
+                        end += 1
+            elif source[start].isspace():
+                while (
+                    end < len(source) and not (cuts and end in cuts)
+                    and source[end].isspace() and source[end] not in LINE_BREAKS
+                ):
+                    end += 1
+                piece = " "
+            else:
+                while (
+                    end < len(source) and not (cuts and end in cuts)
+                    and unicodedata.combining(source[end])
+                ):
+                    end += 1
+                piece = unicodedata.normalize("NFKC", source[start:end])
+            pieces.append(piece)
+            offset += len(piece)
+            self.original[offset] = end
+            self.normalized[end] = offset
+            start = end
+        self.text = "".join(pieces)
+
+    def surface_spans(self, surface: str) -> tuple[tuple[int, int], ...]:
+        """Project every spelling back to the text used for local snippets."""
+        found: set[tuple[int, int]] = set()
+        spellings = (surface, *spelling_candidates(surface))
+        for spelling in {_MatchView(item).text for item in spellings}:
+            for start, end in _raw_surface_spans(self.text, spelling):
+                if self.aligned(start, end):
+                    found.add(self.source_span(start, end))
+        return tuple(sorted(found))
+
+    def segment(self, source: str, start: int) -> tuple[str, int]:
+        if not self.normalized:
+            return source, start
+        offset = self.normalized[start]
+        return self.text[offset:self.normalized[start + len(source)]], offset
+
+    def aligned(self, start: int, end: int) -> bool:
+        return not self.original or (start in self.original and end in self.original)
+
+    def source_span(self, start: int, end: int) -> tuple[int, int]:
+        if not self.original:
+            return start, end
+        return self.original[start], self.original[end]
+
+    def allowed(self, start: int, end: int) -> bool:
+        if not self.aligned(start, end):
+            return False
+        if not self.original or not self.excluded:
+            return True
+        lo, hi = self.source_span(start, end)
+        return self.source[lo:hi] not in self.excluded
+
+    def select(
+        self,
+        parts: list[tuple[str, int]],
+        lockable: Lockable,
+        matcher: TermSpanMatcher | None,
+        *,
+        allow_plural_inflection: bool,
+        nfkc_spellings: frozenset[str],
+    ) -> list[list[TermSpan]]:
+        """Select all channels together, using the original fast path when unchanged."""
+        if not lockable:
+            return [[] for _ in parts]
+        active = resolve_matcher(
+            lockable,
+            matcher=matcher,
+            nfkc_spellings=nfkc_spellings,
+            allow_plural_inflection=allow_plural_inflection,
+        )
+        if self.text == self.source:
+            return active.select_spans_batch(
+                self.text,
+                parts,
+                allow_plural_inflection=allow_plural_inflection,
+                nfkc_spellings=nfkc_spellings,
+            )
+        return active.select_projected_spans_batch(
+            self.text,
+            self.source,
+            self.original,
+            [(self.normalized[start], self.normalized[start + len(part)]) for part, start in parts],
+            self.excluded,
+            allow_plural_inflection=allow_plural_inflection,
+            nfkc_spellings=nfkc_spellings,
+        )
+
+    def source_evaluation(self, evaluation: ContextEvaluation) -> ContextEvaluation:
+        if not self.original:
+            return evaluation
+        hits = []
+        for hit in evaluation.hits:
+            supports = tuple(
+                self.source_span(a, b) for a, b in hit.supports if self.aligned(a, b)
+            )
+            if supports:
+                hits.append(replace(hit, supports=supports))
+        return ContextEvaluation(tuple(hits))
+
+
 def prepare_term_segment(
     text: str,
     *,
@@ -1589,6 +1708,8 @@ def prepare_term_segment(
     allow_plural_inflection: bool,
     nfkc_spellings: frozenset[str],
     placeholder_prefix: str,
+    en_zh_soft_all: bool = False,
+    en_zh_soft_categories: Sequence[str] = (),
     placeholder_offset: int = 0,
     segment_index: int = 0,
     reference_candidates: ReferenceCandidates | None = None,
@@ -1604,6 +1725,7 @@ def prepare_term_segment(
     extended_lockable: Lockable | None = None,
     extended_matcher_factory: Callable[[], TermSpanMatcher] | None = None,
     soft_casing_index: SoftCasingReferenceIndex | None = None,
+    match_view: _MatchView | None = None,
     preselected_spans: Sequence[TermSpan] | None = None,
     preselected_extended_spans: Sequence[TermSpan] | None = None,
 ) -> PreparedTerms:
@@ -1623,19 +1745,29 @@ def prepare_term_segment(
         else:
             soft_sources = frozenset()
 
-    selected = (
-        list(preselected_spans)
-        if preselected_spans is not None
-        else select_term_spans(
-            text,
-            lockable,
-            context_text,
-            context_offset,
+    # All admission, context windows and overlap decisions use retrieval
+    # coordinates. Only materialization below reads the original segment.
+    view = match_view or _MatchView(
+        context_text, cuts={context_offset, context_offset + len(text)},
+        normalize=to_chinese is not None,
+        excluded=getattr(lockable, "excluded_sources", frozenset()),
+    )
+    source, source_offset = text, context_offset
+    text, context_offset = view.segment(source, source_offset)
+    context_text = view.text
+
+    def local_span(left: int, right: int) -> tuple[int, int]:
+        lo, hi = view.source_span(context_offset + left, context_offset + right)
+        return lo - source_offset, hi - source_offset
+
+    if preselected_spans is None:
+        selected, = view.select(
+            [(source, source_offset)], lockable, matcher,
             allow_plural_inflection=allow_plural_inflection,
             nfkc_spellings=nfkc_spellings,
-            matcher=matcher,
         )
-    )
+    else:
+        selected = list(preselected_spans)
     if to_chinese is not None:
         selected = [
             span
@@ -1651,11 +1783,12 @@ def prepare_term_segment(
     # ``waveplates``, a lowercase ``tacet field``) are located against this
     # segment's own words, and every one of them is a reference: none can
     # become a placeholder.
-    soft_matches: tuple[SoftCasingMatch, ...] = (
-        soft_casing_index.matches(text, context_text, context_offset)
-        if to_chinese is True and soft_casing_index
-        else ()
-    )
+    soft_matches: Sequence[SoftCasingMatch] = ()
+    if to_chinese is True and soft_casing_index:
+        soft_matches = [
+            match for match in soft_casing_index.matches(text, context_text, context_offset)
+            if view.allowed(context_offset + match.start, context_offset + match.end)
+        ]
 
     # Paragraph-level non-derived official term context gates both derived
     # common-noun references (context_gated_reference_only) and derived
@@ -1664,7 +1797,7 @@ def prepare_term_segment(
     # game hints even inside a multi-paragraph request containing game terms
     # in other paragraphs. Case-relaxed spellings obey the same gate.
     needs_para_gate = to_chinese is not None and (
-        (bool(soft_sources) and any(source in text for source in soft_sources))
+        (bool(soft_sources) and any(key in text for key in soft_sources))
         or (
             bool(context_gated_reference_only)
             and any(span.source in context_gated_reference_only for span in selected)
@@ -1705,7 +1838,7 @@ def prepare_term_segment(
         to_chinese is not None
         and soft_sources
         and official_paragraphs
-        and any(source in text for source in soft_sources)
+        and any(key in text for key in soft_sources)
     ):
         if preselected_extended_spans is not None:
             raw_extended: Sequence[TermSpan] = preselected_extended_spans
@@ -1718,14 +1851,10 @@ def prepare_term_segment(
                 if extended_matcher_factory is not None
                 else None
             )
-            raw_extended = select_term_spans(
-                text,
-                active_extended_lockable,
-                context_text,
-                context_offset,
+            raw_extended, = view.select(
+                [(source, source_offset)], active_extended_lockable, active_extended_matcher,
                 allow_plural_inflection=allow_plural_inflection,
                 nfkc_spellings=nfkc_spellings,
-                matcher=active_extended_matcher,
             )
         selected = [
             span
@@ -1748,8 +1877,9 @@ def prepare_term_segment(
     output_length = 0
     index = 0
     for span in selected:
-        parts.append(text[index : span.start])
-        output_length += span.start - index
+        start, end = local_span(span.start, span.end)
+        parts.append(source[index:start])
+        output_length += start - index
         zh, en = span.official
         choices = candidates.get(span.source) or candidates.get(en) or ()
         decision, category, ambiguous, is_soft = _span_decision(
@@ -1760,16 +1890,28 @@ def prepare_term_segment(
             choices=choices,
             soft_sources=soft_sources,
         )
+        # Choose guidance before emitting any placeholder. The dictionary
+        # spelling names the pair, while each occurrence keeps its inflection.
+        soft_reference = (
+            decision == "lock"
+            and to_chinese is True
+            and bool(en)
+            and (en_zh_soft_all or category in en_zh_soft_categories)
+        )
+        if soft_reference:
+            decision = "reference"
+            # A single pair may occur in multiple tables. Preserve the exact
+            # dictionary owner's category, not the candidate table's rank.
+            owner = categories.get(en) or categories.get(zh) or category or "core_term"
+            choices = ((zh, en, owner),)
         if decision == "lock":
             placeholder = f"{placeholder_prefix}{placeholder_offset + len(locks):04d}__"
             parts.append(placeholder)
             locks.append((placeholder, zh, en))
-            replacements.append(
-                (span.end, len(placeholder) - (span.end - span.start))
-            )
+            replacements.append((end, len(placeholder) - (end - start)))
             output_length += len(placeholder)
         else:
-            parts.append(text[span.start : span.end])
+            parts.append(source[start:end])
             suppressed_derived = (
                 decision == "reference"
                 and span.source in context_gated_reference_only
@@ -1792,12 +1934,12 @@ def prepare_term_segment(
                 else:
                     reason = "contextual"
                 occ = TermOccurrence(
-                    start=span.start,
-                    end=span.end,
-                    matched_text=text[span.start : span.end],
+                    start=start,
+                    end=end,
+                    matched_text=source[start:end],
                     segment_index=segment_index,
                     model_start=output_length,
-                    model_end=output_length + (span.end - span.start),
+                    model_end=output_length + (end - start),
                 )
                 for choice_zh, choice_en, choice_category in choices or (
                     (zh, en, category),
@@ -1805,18 +1947,28 @@ def prepare_term_segment(
                     _append_reference_occurrence(
                         references,
                         index_by_key,
-                        source=span.source,
+                        source=en if soft_reference else span.source,
                         zh=choice_zh,
                         en=choice_en,
                         category=choice_category,
                         occurrence=occ,
                         origin=origin,
-                        reason=reason,
+                        reason="soft_reference" if soft_reference else reason,
                     )
-            output_length += span.end - span.start
-        index = span.end
+            output_length += end - start
+        index = end
 
     shifts = _ShiftMap(replacements)
+
+    def occurrence_at(left: int, right: int) -> TermOccurrence | None:
+        if not view.aligned(context_offset + left, context_offset + right):
+            return None
+        lo, hi = local_span(left, right)
+        model_start = shifts.shifted(lo)
+        return TermOccurrence(
+            lo, hi, source[lo:hi], segment_index, model_start, model_start + hi - lo
+        )
+
     ambiguous_mentions: tuple[AmbiguousMention, ...] = ()
     if to_chinese is not None:
         index_cache: list[RequestContextIndex] = (
@@ -1863,11 +2015,11 @@ def prepare_term_segment(
             single_char_sources,
             categories,
             selected,
-            shifts,
+            occurrence_at,
             references,
             index_by_key,
             context_index,
-            segment_index=segment_index,
+            view,
         )
     if soft_matches and para_spans:
         _collect_soft_casing_references(
@@ -1883,11 +2035,10 @@ def prepare_term_segment(
             para_spans=para_spans,
             context_offset=context_offset,
             selected=selected,
-            shifts=shifts,
+            occurrence_at=occurrence_at,
             references=references,
             index_by_key=index_by_key,
             categories=categories,
-            segment_index=segment_index,
         )
     if to_chinese is False and skill_refs:
         _collect_scoped_skill_references(
@@ -1896,13 +2047,12 @@ def prepare_term_segment(
             context_offset,
             selected,
             categories,
-            shifts,
+            occurrence_at,
             skill_refs,
             references,
             index_by_key,
-            segment_index=segment_index,
         )
-    parts.append(text[index:])
+    parts.append(source[index:])
     assembled_text = "".join(parts)
     if to_chinese is False and not defer_mixed_single_char_locking:
         final_text, final_locks, final_refs, deltas = (
@@ -1934,6 +2084,8 @@ def prepare_protected_terms(
     to_chinese: bool | None,
     allow_plural_inflection: bool,
     placeholder_prefix: str,
+    en_zh_soft_all: bool = False,
+    en_zh_soft_categories: Sequence[str] = (),
     reference_candidates: ReferenceCandidates | None = None,
     soft_sources: frozenset[str] | None = None,
     context_gated_reference_only: frozenset[str] = frozenset(),
@@ -1959,6 +2111,15 @@ def prepare_protected_terms(
             offset += len(context)
     context_text = "".join(context_parts)
 
+    segment_pairs = list(zip(segments, offsets, strict=True))
+    view = _MatchView(
+        context_text,
+        cuts={pos for part, start in segment_pairs for pos in (start, start + len(part))},
+        normalize=to_chinese is not None,
+        excluded=getattr(lockable, "excluded_sources", frozenset()),
+    )
+    query_context = view.text
+
     candidates = reference_candidates if (to_chinese is not None and reference_candidates) else {}
     single_char_sources: Sequence[tuple[str, tuple[str, str]]] = (
         _single_char_sources(lockable) if to_chinese is not None else ()
@@ -1972,7 +2133,7 @@ def prepare_protected_terms(
     soft_casing_hits = bool(
         to_chinese is True
         and soft_casing_index
-        and soft_casing_index.matches(context_text)
+        and soft_casing_index.matches(query_context)
     )
     need_official_paragraphs = False
     if (
@@ -1984,10 +2145,10 @@ def prepare_protected_terms(
             primary_sources = {source for source, _official in lockable}
             resolved_soft_sources = frozenset(candidates.keys() - primary_sources)
         if (
-            (resolved_soft_sources and any(source in context_text for source in resolved_soft_sources))
+            (resolved_soft_sources and any(source in query_context for source in resolved_soft_sources))
             or (
                 context_gated_reference_only
-                and any(source in context_text for source in context_gated_reference_only)
+                and any(source in query_context for source in context_gated_reference_only)
             )
             or soft_casing_hits
         ):
@@ -1996,38 +2157,33 @@ def prepare_protected_terms(
     need_ambiguous_index = (
         to_chinese is not None
         and _has_ambiguous_single_char_candidate(
-            context_text, single_char_sources, categories
+            query_context, single_char_sources, categories
         )
     )
 
-    segment_pairs = list(zip(segments, offsets, strict=True))
     need_context_spans = need_official_paragraphs or need_ambiguous_index
-    batch_inputs = (
-        [(context_text, 0), *segment_pairs] if need_context_spans else segment_pairs
-    )
-    batch_results = select_term_spans_batch(
-        context_text,
-        batch_inputs,
+    batch_results = view.select(
+        [(context_text, 0), *segment_pairs] if need_context_spans else segment_pairs,
         lockable,
+        matcher,
         allow_plural_inflection=allow_plural_inflection,
         nfkc_spellings=nfkc_spellings,
-        matcher=matcher,
     )
     context_primary: list[TermSpan] | None = None
     if need_context_spans:
         context_primary = [
             span
             for span in batch_results[0]
-            if reference_span_admitted(span, context_text, 0)
+            if reference_span_admitted(span, query_context, 0)
         ]
         segment_primary_spans = batch_results[1:]
     else:
         segment_primary_spans = batch_results
 
     if need_official_paragraphs:
-        para_spans = _paragraph_spans(context_text)
+        para_spans = _paragraph_spans(query_context)
         official_paragraphs = _paragraphs_with_official_terms(
-            context_text,
+            query_context,
             para_spans,
             lockable=lockable,
             single_char_sources=single_char_sources,
@@ -2043,8 +2199,8 @@ def prepare_protected_terms(
     ambiguous_index: RequestContextIndex | None = None
     if need_ambiguous_index:
         ambiguous_index = _ambiguous_context_index(
-            context_text,
-            para_spans if para_spans is not None else _paragraph_spans(context_text),
+            query_context,
+            para_spans if para_spans is not None else _paragraph_spans(query_context),
             lockable=lockable,
             single_char_sources=single_char_sources,
             categories=categories,
@@ -2061,11 +2217,11 @@ def prepare_protected_terms(
         and resolved_soft_sources
         and official_paragraphs
     ):
-        soft_indices = [
-            idx
-            for idx, segment in enumerate(segments)
-            if any(source in segment for source in resolved_soft_sources)
-        ]
+        soft_indices = []
+        for idx, (segment, start) in enumerate(segment_pairs):
+            query = view.segment(segment, start)[0]
+            if any(source in query for source in resolved_soft_sources):
+                soft_indices.append(idx)
         if soft_indices:
             active_extended_lockable = _resolve_extended_lockable(
                 lockable, candidates, resolved_soft_sources, extended_lockable
@@ -2075,13 +2231,12 @@ def prepare_protected_terms(
                 if extended_matcher_factory is not None
                 else None
             )
-            extended_batch = select_term_spans_batch(
-                context_text,
-                [(segments[idx], offsets[idx]) for idx in soft_indices],
+            extended_batch = view.select(
+                [segment_pairs[idx] for idx in soft_indices],
                 active_extended_lockable,
+                active_extended_matcher,
                 allow_plural_inflection=allow_plural_inflection,
                 nfkc_spellings=nfkc_spellings,
-                matcher=active_extended_matcher,
             )
             for idx, spans in zip(soft_indices, extended_batch, strict=True):
                 segment_extended_spans[idx] = spans
@@ -2094,7 +2249,6 @@ def prepare_protected_terms(
     model_offset = 0
     placeholder_lengths = protected.placeholder_lengths
     for segment_index, (segment, offset) in enumerate(segment_pairs):
-        # Protected segments are not normalized like prepared plain text.
         prepared = prepare_term_segment(
             segment,
             lockable=lockable,
@@ -2106,6 +2260,8 @@ def prepare_protected_terms(
             allow_plural_inflection=allow_plural_inflection,
             nfkc_spellings=nfkc_spellings,
             placeholder_prefix=placeholder_prefix,
+            en_zh_soft_all=en_zh_soft_all,
+            en_zh_soft_categories=en_zh_soft_categories,
             placeholder_offset=len(locks),
             segment_index=segment_index,
             reference_candidates=candidates,
@@ -2120,6 +2276,7 @@ def prepare_protected_terms(
             extended_lockable=extended_lockable,
             extended_matcher_factory=extended_matcher_factory,
             soft_casing_index=soft_casing_index,
+            match_view=view,
             preselected_spans=segment_primary_spans[segment_index],
             preselected_extended_spans=segment_extended_spans[segment_index],
         )

@@ -20,7 +20,7 @@ import re
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, fields, replace
 from typing import Any, Literal, Protocol
@@ -63,6 +63,7 @@ from .provider_capabilities import (
     redact_provider_profile_name,
     resolve_provider_profile_from_env as resolve_provider_profile_from_env,
 )
+from .normalize import layout_text
 from .semantic_review_contract import PRECEDENT_WORDING
 from .structural_checks import (
     extract_placeholders,
@@ -1015,52 +1016,6 @@ def demote_ambiguous_locks_with_mentions(
     )
 
 
-def demote_soft_reference_locks(
-    locked_text: str,
-    locks: Sequence[tuple[str, str, str]],
-    references: Sequence[TermReference],
-    *,
-    source_categories: Mapping[str, str],
-    soft_reference_categories: Sequence[str],
-    soft_all: bool = False,
-    ambiguous: Sequence[AmbiguousMention] = (),
-) -> tuple[
-    str,
-    tuple[tuple[str, str, str], ...],
-    tuple[TermReference, ...],
-    tuple[AmbiguousMention, ...],
-]:
-    """Demote ``en->zh`` placeholder locks whose category is in ``soft_reference_categories``.
-
-    ``soft_all`` demotes every lock that has an English surface, which is the
-    all-soft guidance mode: official terms reach the model as compact
-    references instead of opaque placeholders, exactly as they already do for
-    ``zh->en``.
-    """
-    target = frozenset(soft_reference_categories)
-
-    def select_demotion(_placeholder: str, zh: str, en: str) -> TermReference | None:
-        category = source_categories.get(en) or source_categories.get(zh) or ""
-        if not en or (not soft_all and category not in target):
-            return None
-        return TermReference(
-            source=en,
-            zh=zh,
-            en=en,
-            category=category or "core_term",
-            origin="dictionary",
-            reason="soft_reference",
-        )
-
-    return _demote_locks_matching(
-        locked_text,
-        locks,
-        references,
-        ambiguous=ambiguous,
-        select_demotion=select_demotion,
-    )
-
-
 @dataclass(frozen=True)
 class ReasoningComplexitySignals:
     """Structured semantic & structural signals driving dynamic ``auto`` effort."""
@@ -1152,11 +1107,12 @@ def extract_reasoning_complexity_signals(
 ) -> ReasoningComplexitySignals:
     """Compute bounded semantic complexity signals for ``auto`` reasoning routing."""
     direction: Direction = "en->zh" if to_chinese else "zh->en"
-    para_counts = paragraph_line_counts(prepared_text)
+    layout = layout_text(prepared_text)
+    para_counts = paragraph_line_counts(layout)
     paragraph_count = len(para_counts)
     paragraphs = [
         chunk.strip()
-        for chunk in _PARAGRAPH_SPLIT_RE.split(prepared_text)
+        for chunk in _PARAGRAPH_SPLIT_RE.split(layout)
         if chunk.strip()
     ]
     max_paragraph_chars = max((len(chunk) for chunk in paragraphs), default=0)

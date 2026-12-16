@@ -23,7 +23,8 @@ from .cjk_span import (
     is_ordinary_cjk_word,
     span_inside_known_word,
 )
-from .normalize import SPACE_RE, has_cjk, normalize_text
+from .knowledge_probes import iter_latin_token_spans
+from .normalize import LINE_BREAK_RE, SPACE_RE, has_cjk, normalize_text
 
 
 TrustTier = Literal[
@@ -888,6 +889,76 @@ def _capitalized_phrase_tokens(
     return tuple(phrase_tokens)
 
 
+def _embedded_wordform_gate_scope(candidate: DomainKnowledgeCandidate) -> bool:
+    surface = candidate.source_surface.strip()
+    return (
+        candidate.entity_type == "term"
+        and candidate.graph_anchor_count == 0
+        and _LATIN_WORD_RE.fullmatch(surface) is not None
+        and is_homograph_risk_surface(surface)
+    )
+
+
+def _capitalized_wordform_index(
+    text: str, occupied: list[tuple[int, int]]
+) -> dict[str, tuple[bool, bool]]:
+    """Capitalized wordform evidence by form: ``(has_embedded, has_independent)``.
+
+    One tokenization of ``text``, after an equal-length normalization
+    local to this index: curly apostrophes become straight ones in a
+    copy, so ``Order's`` and ``Order\u2019s`` tokenize identically.
+    Offsets are unchanged by the one-for-one replacement, and the
+    caller's text (hence model input) is untouched. The shared tokenizer
+    trims outer single quotes from token spans, so those quotes stay in
+    the surrounding gaps and block adjacency there; only word-internal
+    apostrophes remain in tokens. An occurrence is embedded only when the
+    immediately neighbouring token is a capitalized content word across a
+    gap of spaces/tabs alone. Occurrences covered by locked/reference
+    surfaces are skipped.
+    """
+    normalized = text.replace("\u2019", "'")
+    tokens = iter_latin_token_spans(normalized)
+    index: dict[str, tuple[bool, bool]] = {}
+    for pos, (token, start, end) in enumerate(tokens):
+        if not token[0].isupper() or _is_span_covered((start, end), occupied):
+            continue
+        embedded = False
+        if pos > 0:
+            prev = tokens[pos - 1]
+            gap = normalized[prev[2] : start]
+            embedded = (
+                bool(gap)
+                and all(ch in " \t" for ch in gap)
+                and _is_capitalized_content_word(prev[0])
+            )
+        if not embedded and pos + 1 < len(tokens):
+            nxt = tokens[pos + 1]
+            gap = normalized[end : nxt[1]]
+            embedded = (
+                bool(gap)
+                and all(ch in " \t" for ch in gap)
+                and _is_capitalized_content_word(nxt[0])
+            )
+        key = token.casefold()
+        was_embedded, was_independent = index.get(key, (False, False))
+        index[key] = (was_embedded or embedded, was_independent or not embedded)
+    return index
+
+
+def _embedded_only_wordform_evidence(
+    candidate: DomainKnowledgeCandidate,
+    index: dict[str, tuple[bool, bool]],
+) -> bool:
+    """True when every capitalized occurrence of the surface's wordforms is embedded."""
+    folded = candidate.source_surface.strip().replace("\u2019", "'").casefold()
+    embedded = independent = False
+    for form in (folded, f"{folded}'s", f"{folded}s"):
+        has_embedded, has_independent = index.get(form, (False, False))
+        embedded |= has_embedded
+        independent |= has_independent
+    return embedded and not independent
+
+
 def _is_isolated_single_token_partial_mismatch(
     text: str,
     candidate: DomainKnowledgeCandidate,
@@ -1036,6 +1107,7 @@ def _evaluate_tier_admission(
     corpus_size: int | None,
     prose_translation: bool = False,
     prompt_injection: bool = False,
+    embedded_only_wordform_evidence: bool = False,
 ) -> Literal["admit", "homograph", "evidence"]:
     """Evaluate per-tier cross-query admission thresholds for one candidate.
 
@@ -1056,6 +1128,14 @@ def _evaluate_tier_admission(
     if tier in ("exact_surface", "exact_alias"):
         if not candidate_needs_domain_context(candidate):
             return "admit"
+        # Prompt-only locality gate, ordinary ``term`` senses only: a lone
+        # homograph whose every capitalized wordform occurrence is glued to
+        # a longer capitalized phrase (``Team Level``) has no evidence for
+        # its own sense here. The caller computes the flag from the shared
+        # wordform index; other entity types and the query path keep
+        # existing admission.
+        if prompt_injection and embedded_only_wordform_evidence:
+            return "homograph"
         # Single-character resonator names already vetted by cjk_span's strict
         # name-grammar classifier (e.g. 欢迎椿来到, 心大人) remain admissible.
         if (
@@ -1292,6 +1372,7 @@ def evaluate_knowledge_admission(
     used_scalars = 0
     rejected_homograph = False
     rejected_non_homograph_exact = False
+    wordform_index: dict[str, tuple[bool, bool]] | None = None
 
     # Existing score order within each group; exploration tools always
     # evaluate after established evidence so they only spend leftover
@@ -1328,6 +1409,15 @@ def evaluate_knowledge_admission(
                 rejected_homograph = True
             continue
 
+        embedded_only = False
+        if (
+            prompt_injection
+            and is_exact_tier
+            and _embedded_wordform_gate_scope(candidate)
+        ):
+            if wordform_index is None:
+                wordform_index = _capitalized_wordform_index(text, occupied)
+            embedded_only = _embedded_only_wordform_evidence(candidate, wordform_index)
         tier_verdict = _evaluate_tier_admission(
             text,
             candidate,
@@ -1338,6 +1428,7 @@ def evaluate_knowledge_admission(
             corpus_size=corpus_size,
             prose_translation=prose_translation,
             prompt_injection=prompt_injection,
+            embedded_only_wordform_evidence=embedded_only,
         )
         if tier_verdict != "admit":
             if tier_verdict == "homograph":
@@ -1399,11 +1490,13 @@ def _exploration_tool_span_is_full_match(
     matches inside a longer word, across a line break, or between words the
     text never separated. Gaps between matched characters must mirror the
     canonical surface exactly (separator present iff the surface has one,
-    never a newline), and both edges must sit on a real word boundary.
+    never a line break), and both edges must sit on a real word boundary
+    in the original coordinates: an adjacent character whose NFKC form is
+    an ASCII letter or digit (a fullwidth letter counts) continues the
+    word the hit sits inside.
     """
     start, end = span
-    piece = text[start:end]
-    if "\n" in piece or "\r" in piece:
+    if LINE_BREAK_RE.search(text[start:end]):
         return False
     orig_spans = text_index.orig_spans[norm_pos : norm_pos + len(surface_index.norm_text)]
     for idx in range(len(orig_spans) - 1):
@@ -1411,8 +1504,6 @@ def _exploration_tool_span_is_full_match(
         surface_gap = surface[
             surface_index.orig_spans[idx][1] : surface_index.orig_spans[idx + 1][0]
         ]
-        if "\n" in text_gap or "\r" in text_gap:
-            return False
         if surface_gap:
             if not text_gap or text_gap.strip():
                 return False
@@ -1420,9 +1511,14 @@ def _exploration_tool_span_is_full_match(
             return False
     first = surface_index.norm_text[0]
     last = surface_index.norm_text[-1]
+
+    def _nfkc_is_ascii_alnum(ch: str) -> bool:
+        normalized = unicodedata.normalize("NFKC", ch)
+        return normalized.isascii() and normalized.isalnum()
+
     if start > 0:
         prev = text[start - 1]
-        if first.isascii() and first.isalnum() and prev.isascii() and prev.isalnum():
+        if first.isascii() and first.isalnum() and _nfkc_is_ascii_alnum(prev):
             return False
         if (
             is_single_cjk_char(first)
@@ -1432,7 +1528,7 @@ def _exploration_tool_span_is_full_match(
             return False
     if end < len(text):
         nxt = text[end]
-        if last.isascii() and last.isalnum() and nxt.isascii() and nxt.isalnum():
+        if last.isascii() and last.isalnum() and _nfkc_is_ascii_alnum(nxt):
             return False
         if (
             is_single_cjk_char(last)

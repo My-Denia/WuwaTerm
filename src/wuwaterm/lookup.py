@@ -280,15 +280,18 @@ class LockableSurfaces(tuple):
     # the instance dict a subclass without ``__slots__`` gets. The annotation
     # only tells type checkers the attribute exists.
     single_char_sources: tuple[tuple[str, tuple[str, str]], ...]
+    excluded_sources: frozenset[str]
 
     def __new__(
         cls,
         items: Sequence[tuple[str, tuple[str, str]]],
         *,
         single_char_sources: tuple[tuple[str, tuple[str, str]], ...] = (),
+        excluded_sources: frozenset[str] = frozenset(),
     ) -> LockableSurfaces:
         self = tuple.__new__(cls, items)
         self.single_char_sources = single_char_sources
+        self.excluded_sources = excluded_sources
         return self
 
 
@@ -331,7 +334,7 @@ def build_lockable_snapshot(
         if len(source) == 1 and is_cjk_character(source):
             single_char_rows.append((source, pair))
     eligible_lockable = LockableSurfaces(
-        eligible_rows, single_char_sources=tuple(single_char_rows)
+        eligible_rows, single_char_sources=tuple(single_char_rows), excluded_sources=excluded
     )
     source_categories = MappingProxyType(
         {source: official[2] for source, official in rows}

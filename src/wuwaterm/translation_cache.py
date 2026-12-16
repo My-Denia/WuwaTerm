@@ -20,7 +20,8 @@ from .translation_plan import (
     sha256_bytes,
 )
 
-CACHE_SCHEMA_VERSION = "v1"
+# v2 keeps the original model source and derives references from visible spans.
+CACHE_SCHEMA_VERSION = "v2"
 DEFAULT_MAX_ENTRIES = 256
 DEFAULT_TTL_SECONDS = 1800.0
 DEFAULT_MAX_BYTES = 4 * 1024 * 1024
