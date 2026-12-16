@@ -31,20 +31,19 @@ does not distribute generated game data or generated SQLite databases.
   `docs/api/openapi.json`. `contracts/products.json` keeps its `v0.31.0`
   snapshot until this release and the products published around it are
   recorded in a follow-up snapshot PR.
-- Once published, this wheel is what Telegram can adopt the explicit
-  parameter from; it is not a Telegram release. Telegram must call
-  `preserve_source=True` for the text it sends to Core, then move its
-  `core-lock.json` to this Core tag and release in its own repository.
-  Telegram `0.14.0` still pins the published Core `v0.28.0` wheel for
-  in-process mode, and nothing here claims that has changed.
+- Telegram `0.14.0` pins Core `v0.28.0` and native kernel wheel `0.4.0`.
+  Both HTTP and embedded modes use the local Core helper to clean text.
+  To preserve the source, Telegram needs a separate release that enables
+  `preserve_source=True` and pins this Core release and its matching
+  native kernel wheel `0.4.1` in `core-lock.json`.
 - Upgrading from `v0.31.0` needs only a runtime update: the terms database
   stays at schema 3, the pinned game data and the knowledge builder contract
   are unchanged, and both databases carry over. The API version stays `v1`
   and no `/v1` contract changes.
-- The source includes #598, which synced the product records and installer
-  defaults to Web `web-v0.18.3` and Windows `v0.23.0`; the `v0.31.0` tag
-  records and installs Web `web-v0.18.2` and Windows `v0.22.0`. The Telegram
-  installer default stays `v0.14.0`.
+- The installer now defaults to Web `web-v0.18.3` and points to Windows
+  `v0.23.0` in its download and pairing instructions (#598). The
+  `v0.31.0` installer defaults to Web `web-v0.18.2` and points to Windows
+  `v0.22.0`. The Telegram default stays `v0.14.0`.
 
 ## 0.31.0 - 2026-12-16
 
