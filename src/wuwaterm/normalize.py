@@ -97,14 +97,13 @@ def strip_telegram_wrapper_noise(
     (Telegram 0.14.0 and earlier) also use that view to resolve translation
     direction, so it stays the default.
 
-    ``preserve_source=True`` is the fidelity path. Wrapper markers are located
-    on the same NFKC copy, but only their exact source spans are removed; every
-    other character keeps its source form, including full-width punctuation,
-    consecutive whitespace, indentation, paragraph blank lines, emoji and
-    combining sequences. Adapters that need both views call this twice: keep
-    the default result for direction and pass ``preserve_source=True`` for the
-    text sent to Core. Adopt the fidelity path for the request text once the
-    adapter resolves direction from the default view; the folded default can
+    With ``preserve_source=True``, wrapper markers are located on a normalized
+    view. Marker-only lines are removed, and horizontal whitespace at deletion
+    seams is reduced to at most one separator. All other source text retains
+    its original spelling and layout.
+
+    Adapters can use the default result for direction and call again with
+    ``preserve_source=True`` for the text sent to Core. The folded default can
     retire when no supported adapter sends its result to Core as source text.
     """
 
