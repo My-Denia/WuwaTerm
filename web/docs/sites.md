@@ -590,29 +590,32 @@ JavaScript chunks before deploying:
    node web/scripts/stage-sites-dist.mjs --current /tmp/sites-48 --previous /tmp/sites-47
    ~~~
 
-   The script copies only the previous artifact's unique
-   `client/_next/static/chunks/<hash>.js` files. It never overwrites a path
-   (`COPYFILE_EXCL`), refuses a same-named chunk with different content,
-   rejects symlinks, server output, source maps, CSS and non-hashed files, and
-   resolves the two reference shapes the public artifact uses: entries of both
-   entry manifests and relative JavaScript imports inside every previous
-   chunk. Run it again after a successful merge: it is idempotent and still
-   checks the retained chunks.
+   The public Web is a Vite/vinext build. Starting at the previous
+   `vinext-client-entry-manifest.json`, the script follows quoted relative ESM
+   specifiers (static, re-export and dynamic `import()`) with a visited set,
+   and copies only the reachable `client/_next/static/chunks/<hash>.js` files
+   the new artifact lacks. A chunk the previous entry graph cannot reach is
+   left behind. It writes the bytes it already read with flag `wx`, so an
+   existing path is never overwritten; a same-named chunk with different
+   content, a symlink, a missing dependency or a path outside
+   `client/_next/static` aborts before anything is written. Non-JavaScript
+   specifiers (`./package.json`, `./x.jsx`, `./x.js.map`) are ignored, and
+   `new URL(..., import.meta.url)` references (the worker URLs) are checked but
+   not copied. Run it again after a successful merge: it is idempotent and
+   still walks the previous chunks.
 4. Deploy the staged directory through the existing Sites procedure, keeping
    the previous version for rollback, and read back that the retained chunk
    URLs answer 200.
 
 CI keeps the artifact for seven days. Before it expires, retain that version's
-original client tree (at least `client/_next/static/chunks/` and
-`client/vinext-client-entry-manifest.json`) with the deployment record. When
-the artifact is gone, pass the retained directory as `--previous`; the script
-reads nothing else from it. After the deployment, replace the retained tree
-with the new version's original client tree. Keep exactly one generation:
-never merge a retained set into itself or pass an already-staged directory as
-`--previous`, or chunks from two generations back are carried forward again.
-The script rejects the common case (a staged directory whose entry manifest
-equals the current one), but a hand-mixed directory is not detectable, so the
-rotation stays part of the procedure.
+original client tree (at least `client/_next/static/` and the entry manifest)
+with the deployment record. When the artifact is gone, pass the retained
+directory as `--previous`; the script reads only the entry manifest and what it
+reaches from there. After the deployment, replace the retained tree with the
+new version's original client tree. Keep one generation: the walk starts at
+the entry manifest, so an older generation already merged into the retained
+tree is not carried forward, but rotating instead of growing keeps the input
+honest and small.
 
 The retained chunks are immutable, so they only cost storage. This staging
 step changes nothing in the Web CI build, the self-host packages or D1. If the
