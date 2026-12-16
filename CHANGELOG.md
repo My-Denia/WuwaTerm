@@ -3,7 +3,7 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
-## Unreleased
+## 0.31.0 - 2026-12-16
 
 - The companion knowledge builder now also imports official same-key
   `ExploreTools_<n>_Name` bilingual names from the already-loaded TextMaps as
@@ -26,6 +26,22 @@ does not distribute generated game data or generated SQLite databases.
   `KB_BUILDER_VERSION` moves to `3`, so an existing
   `knowledge.db` must be rebuilt (full update) before deployment; `terms.db`
   is unchanged.
+- Plain translation now sends your submitted text to the model, and
+  dictionary and knowledge guidance is matched against that text rather
+  than a rewritten copy (#587). Explicit hard locks and protected
+  placeholders still replace the wording they cover. An additional
+  prompt filter drops unanchored ordinary Latin homographs when all
+  their uncovered capitalized wordform occurrences are embedded in
+  longer capitalized phrases. Existing admission rules still apply.
+- Long documents whose opening is only punctuation, a formatting shell
+  or a template field no longer use that opening as the document topic,
+  in the Core and in the Web workbench alike (#591). A heading or first
+  line that carries real words can still become the topic, and a topic
+  you supply yourself is unchanged.
+- A Web release draft created during publishing is now confirmed by its
+  own id before its files are uploaded, even if the release list has not
+  caught up with the new draft yet (#592). Creating the draft is still
+  attempted only once.
 - Records the published Core `v0.30.0` release and moves the Core product
   snapshot, documentation and installer instructions to it.
 - Records Web `web-v0.18.2` from this repository. `web-v0.18.1` and
@@ -43,6 +59,31 @@ does not distribute generated game data or generated SQLite databases.
 - The Web contract checks the released Web out of its recorded repository at
   the resolved root. When that consumer is this repository, the checkout uses
   only that root as sparse-checkout instead of a second full clone.
+- Prepares Web `0.18.3` in the Web package files alongside this Core
+  preparation. The installer default and the recorded Web pin stay on
+  `web-v0.18.2`, and the recorded public Site deployment is unchanged.
+
+### Release Preparation
+
+- For server deployments with a bound companion database, upgrading
+  from `v0.30.0` requires a full deployment to rebuild `knowledge.db`
+  with builder version `3`. The server rejects `--runtime-only` when
+  the builder identity differs. The runtime can still read an
+  otherwise compatible older database with a warning, but the new
+  evidence requires a rebuild. The dictionary database stays at schema
+  `3`, the pinned game data and the public `/v1` contract are unchanged,
+  and the local control protocol remains `local-v1`. Install native
+  wheel `0.4.1` or newer from the same Core release, since the shared
+  text kernel and WebAssembly runtime remain at `0.4.0`. This
+  preparation publishes neither release and claims no deployment.
+- On a local install, an older knowledge database that this build can
+  still read keeps serving after the upgrade. Running the data update
+  in the local workbench rebuilds an outdated knowledge database even
+  when the game version has not changed. The validated dictionary is
+  reused when it has the current schema from the same pinned source,
+  the local source tree is reused when the active revision holds a
+  valid copy, and a knowledge database that is already current is not
+  rebuilt again.
 
 ## 0.30.0 - 2026-12-15
 
