@@ -567,6 +567,46 @@ They do not prove a current Hosted deployment, physical VPS binding, model
 reliability or public uptime. Browser acceptance and live probes are separate
 evidence and must be labelled with their observation time.
 
+### Deploying a new version without dropping the previous chunks
+
+Sites serves one immutable deployment at a time, and the client chunks carry
+content hashes in their file names. A tab, a back/forward entry or a refresh
+already in flight can still hold the previous HTML after a switch and ask for
+the previous entry chunks; if those URLs 404, the page cannot boot and an
+unsaved manuscript is lost. Stage the new `public-build-dist` artifact with the
+previous artifact's unique hashed JavaScript chunks before deploying:
+
+1. Download the `public-build-dist` artifact of the Web CI run for the commit
+   being deployed, and the one for the version the live Site was built from
+   (the deployment record names it). Check each zip against the digest GitHub
+   reports for that artifact.
+2. Extract both into empty directories.
+3. From the repository root, stage the deployment directory:
+
+   ~~~sh
+   node web/scripts/stage-sites-dist.mjs --current <new> --previous <old> --dry-run
+   node web/scripts/stage-sites-dist.mjs --current <new> --previous <old>
+   ~~~
+
+   The script copies only the previous artifact's unique
+   `client/_next/static/chunks/<hash>.js` files. It never overwrites a path
+   (`COPYFILE_EXCL`), refuses a same-named chunk with different content,
+   rejects symlinks, server output, source maps, CSS and non-hashed files, and
+   checks that every static reference in both entry manifests and in the
+   retained chunks resolves. Run it again after a successful merge: it is
+   idempotent.
+4. Deploy the staged directory through the existing Sites procedure, keeping
+   the previous version for rollback, and read back that the retained chunk
+   URLs answer 200.
+
+The retained chunks are immutable, so they only cost storage. They can be
+dropped once no client can hold the older HTML (for example after the next
+deployment keeps only its own predecessor). This staging step changes nothing
+in the Web CI build, the self-host packages or D1. If the previous version was
+withdrawn for a security reason (a vulnerable or malicious chunk, a leaked
+secret), do not reuse its assets: deploy the new artifact alone, or remove the
+affected files first.
+
 Any later change to the public slug, platform access control, D1/environment,
 saved version, translation switch or deployment still requires reading the
 exact current object and retaining rollback/readback evidence; credentials,
