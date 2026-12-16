@@ -9,6 +9,7 @@ import os
 import random
 import re
 import shutil
+import unicodedata
 
 import httpx
 import pytest
@@ -310,7 +311,7 @@ def test_marker_regexes_never_eat_prose(sample_db):
 
 
 def test_telegram_wrapper_cleanup_is_adapter_only_and_preserves_prose(sample_db):
-    from wuwaterm.normalize import strip_telegram_wrapper_noise
+    from wuwaterm.normalize import _nfkc_source_spans, strip_telegram_wrapper_noise
 
     translator = SentenceTranslator(sample_db)
     for source, expected in (
@@ -337,6 +338,32 @@ def test_telegram_wrapper_cleanup_is_adapter_only_and_preserves_prose(sample_db)
     assert translator.prepare_text("[Wuthering Waves 3.7]\n\nBody text.") == "[Wuthering Waves 3.7]\n\nBody text."
     assert translator.prepare_text(wrapped) == "(WW 3.4)\n[spoiler]\n> 洛瑟菈:声骸"
     assert translator.prepare_text("洛瑟菈：声骸") == "Lucilla: 声骸"
+
+    # Fidelity path: only the wrapper spans leave the source as written, so
+    # punctuation forms, spacing, indentation, paragraphs and combining
+    # sequences survive. The folded default above stays for released adapters.
+    for source, expected in (
+        ("今汐？", "今汐？"),
+        ("[spoiler] 今汐？", "今汐？"),
+        ("【剧透】今汐？", "今汐？"),
+        ("［ＷＷ ３.４］今汐？", "今汐？"),
+        ("(WW 3.4)\n[spoiler]\n> 洛瑟菈：声骸", "洛瑟菈：声骸"),
+        ("(WW 3.4)\n[spoiler]\n> 第一段\n\n> 第二段", "第一段\n\n第二段"),
+        ("第一行 #spoiler\n第二行", "第一行\n第二行"),
+        ("｜引用行", "引用行"),
+        ("【剧透】组合 e\u0301", "组合 e\u0301"),
+        ("\n\n  原文  保留\n\n", "\n\n  原文  保留\n\n"),
+    ):
+        assert strip_telegram_wrapper_noise(source, preserve_source=True) == expected
+    assert strip_telegram_wrapper_noise("今汐？") == "今汐?"
+
+    # The fidelity path rests on exact NFKC offset mapping: expansions (㍿,
+    # ﬁ), contractions (e + combining acute) and canonical reordering must
+    # agree with the stdlib normalizer.
+    for text in ("e\u0301", "a\u0327\u0301", "㍿", "ﬁ", "½", "각", "👍🏽"):
+        normalized, starts, ends = _nfkc_source_spans(text)
+        assert normalized == unicodedata.normalize("NFKC", text)
+        assert all(start >= 0 and end > start for start, end in zip(starts, ends))
 
 
 def test_plain_translation_keeps_paragraph_blank_lines_in_user_message(monkeypatch, sample_db):
