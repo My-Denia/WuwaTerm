@@ -52,7 +52,7 @@ const CLIENT = 'client';
 const STATIC_ROOT = 'client/_next/static';
 const CHUNK_DIRECTORY = 'client/_next/static/chunks';
 const ENTRY_MANIFEST = 'client/vinext-client-entry-manifest.json';
-// Next emits one eight-character content hash per chunk, e.g. CRHdVyMT.js.
+// Vite/vinext emits one eight-character content hash per chunk, e.g. CRHdVyMT.js.
 const HASHED_CHUNK = /^[A-Za-z0-9_-]{8}\.js$/u;
 const JAVASCRIPT = /\.m?js$/u;
 // Quoted relative specifiers of real ESM syntax only: `from './x.js'`,
@@ -242,9 +242,8 @@ function main() {
   const currentRoot = requireRoot(values.current, 'current');
   const previousRoot = requireRoot(values.previous, 'previous');
   if (realpathSync(currentRoot) === realpathSync(previousRoot)) fail('--current and --previous are the same directory');
-  requireRealDirectory(currentRoot, STATIC_ROOT, 'current');
   requireRealDirectory(currentRoot, CHUNK_DIRECTORY, 'current');
-  requireRealDirectory(previousRoot, STATIC_ROOT, 'previous');
+  requireRealDirectory(previousRoot, CHUNK_DIRECTORY, 'previous');
 
   const currentEntry = readEntryManifest(currentRoot, 'current');
   const previousEntry = readEntryManifest(previousRoot, 'previous');
