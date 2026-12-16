@@ -835,6 +835,103 @@ def _publish_complete_revision(
     )
 
 
+def _publish_drifted_complete_revision(
+    layout: LocalDataLayout, name: str, *, profile
+) -> Path:
+    """Write a same-pin complete revision whose knowledge base is stale.
+
+    The dictionary is built from the pinned source the way a real update
+    validates it (current terms schema, the pinned commit in its own
+    metadata), so a rebuild can reuse it. The knowledge base starts out
+    current and is then given the pre-#594 builder identity (version 2
+    and a fingerprint that is not this build's) - exactly the drift an
+    upgraded user carries. Returns the terms path.
+    """
+    layout.revision_dir(name).mkdir(parents=True)
+    terms = layout.terms_db_path(name)
+    create_database(
+        terms,
+        records=RECORDS,
+        source_profile=profile,
+        source_provenance=provenance(commit=profile.pinned_commit),
+    )
+    make_knowledge_db(
+        layout.knowledge_db_path(name),
+        terms_db_revision=compute_terms_db_revision(terms),
+        entities=KNOWLEDGE_ENTITIES,
+        commit=profile.pinned_commit,
+    )
+    layout.source_dir(name).mkdir()
+    with sqlite3.connect(layout.knowledge_db_path(name)) as conn:
+        conn.execute(
+            "UPDATE kb_metadata SET value = '2' WHERE key = 'kb_builder_version'"
+        )
+        conn.execute(
+            "UPDATE kb_metadata SET value = ? "
+            "WHERE key = 'kb_feature_fingerprint'",
+            ("f" * 64,),
+        )
+        conn.commit()
+    layout.write_active(
+        name,
+        terms=True,
+        knowledge=True,
+        source_game_version="2.4",
+        pinned_commit=profile.pinned_commit,
+    )
+    return terms
+
+
+def _stub_knowledge_rebuild(
+    monkeypatch: pytest.MonkeyPatch, profile, *, fail_first: bool = False
+) -> list[Path]:
+    """Rebuild only the knowledge base, reusing source and dictionary.
+
+    Returns the knowledge paths the fake builder was asked for, in order.
+    With ``fail_first`` the first build raises, so a test can prove the
+    failed attempt leaves the old revision active and serving.
+    """
+    built: list[Path] = []
+    failures_left = [1 if fail_first else 0]
+    monkeypatch.setattr(
+        "wuwaterm.data_source.inspect_data_source", lambda *args, **kwargs: None
+    )
+
+    def must_not_download(*args, **kwargs):
+        raise AssertionError("the pinned source tree must be reused")
+
+    monkeypatch.setattr(
+        "wuwaterm.data_source.fetch_pinned_source_http", must_not_download
+    )
+
+    def must_not_rebuild_terms(*args, **kwargs):
+        raise AssertionError("the validated dictionary must be reused")
+
+    monkeypatch.setattr(
+        "wuwaterm.builder.build_database_atomic", must_not_rebuild_terms
+    )
+
+    def fake_build_knowledge(
+        source, knowledge_db, *, terms_db_path, profile_name, check_cancelled=None
+    ):
+        built.append(Path(knowledge_db))
+        if failures_left[0]:
+            failures_left[0] -= 1
+            raise RuntimeError("synthetic knowledge build failure")
+        make_knowledge_db(
+            knowledge_db,
+            terms_db_revision=compute_terms_db_revision(terms_db_path),
+            entities=KNOWLEDGE_ENTITIES,
+            commit=profile.pinned_commit,
+        )
+
+    monkeypatch.setattr(
+        "wuwaterm.knowledge_builder.build_knowledge_database_atomic",
+        fake_build_knowledge,
+    )
+    return built
+
+
 @pytest.mark.parametrize("cancel_during", ["terms", "knowledge"])
 def test_update_cancellation_inside_build_keeps_the_active_revision(
     tmp_path: Path, dictionary_db: Path, monkeypatch: pytest.MonkeyPatch, cancel_during: str
@@ -994,6 +1091,87 @@ def test_update_reuses_the_dictionary_when_only_knowledge_is_missing(
     active = layout.read_active()
     assert active is not None
     assert active.revision == status["revision"]
+    assert dictionary_revision(layout.terms_db_path(active.revision)) == (
+        dictionary_revision(terms)
+    )
+
+
+def test_plain_update_rebuilds_a_same_pin_revision_with_a_stale_kb_builder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    profile = get_source_profile()
+    data = tmp_path / "data"
+    layout = LocalDataLayout(data)
+    terms = _publish_drifted_complete_revision(layout, "rev-drifted", profile=profile)
+
+    runtime, _app = _managed_app(tmp_path, data_dir=data, db_path=terms)
+    # The old library keeps serving after the upgrade: readable, and its
+    # status is still ready - it is just not built by the current builder.
+    assert runtime.generation.revision == "rev-drifted"
+    assert runtime.generation.knowledge_ready is True
+    assert runtime.generation.knowledge_builder_current is False
+    assert runtime.status()["state"] == "ready"
+
+    built = _stub_knowledge_rebuild(monkeypatch, profile, fail_first=True)
+
+    def join_update() -> None:
+        assert runtime._update_thread is not None
+        runtime._update_thread.join(20.0)
+        assert not runtime.is_updating()
+
+    # A plain update must not report the drifted artifact as current. The
+    # first rebuild fails, and the failure loses nothing: the pointer and
+    # the live generation still serve the old, readable revision.
+    assert runtime.request_update(force=False) is True
+    join_update()
+    failed = runtime.status()
+    assert failed["state"] == "error"
+    assert failed["revision"] == "rev-drifted"
+    assert failed["terms_ready"] is True
+    assert failed["knowledge_ready"] is True
+    assert runtime.generation.knowledge_builder_current is False
+    active = layout.read_active()
+    assert active is not None and active.revision == "rev-drifted"
+
+    # The retry rebuilds the knowledge base with the current builder,
+    # reusing the validated dictionary (same terms revision).
+    assert runtime.request_update(force=False) is True
+    join_update()
+    assert len(built) == 2
+    status = runtime.status()
+    assert status["state"] == "ready"
+    assert status["revision"] != "rev-drifted"
+    assert runtime.generation.knowledge_builder_current is True
+    active = layout.read_active()
+    assert active is not None and active.revision == status["revision"]
+    assert dictionary_revision(layout.terms_db_path(active.revision)) == (
+        dictionary_revision(terms)
+    )
+
+
+def test_plain_update_rebuilds_a_drifted_revision_another_instance_published(
+    tmp_path: Path, dictionary_db: Path, monkeypatch: pytest.MonkeyPatch
+):
+    profile = get_source_profile()
+    runtime, _app = _managed_app(tmp_path, db_path=dictionary_db)
+    layout = runtime.layout
+    terms = _publish_drifted_complete_revision(layout, "rev-two", profile=profile)
+    built = _stub_knowledge_rebuild(monkeypatch, profile)
+
+    assert runtime.request_update(force=False) is True
+    assert runtime._update_thread is not None
+    runtime._update_thread.join(20.0)
+    assert not runtime.is_updating()
+
+    # Adopting the published revision is not enough: it is readable but
+    # stale, so the update rebuilds it instead of reporting ready.
+    assert len(built) == 1
+    assert runtime.generation.knowledge_builder_current is True
+    status = runtime.status()
+    assert status["state"] == "ready"
+    assert status["revision"] != "rev-two"
+    active = layout.read_active()
+    assert active is not None and active.revision == status["revision"]
     assert dictionary_revision(layout.terms_db_path(active.revision)) == (
         dictionary_revision(terms)
     )

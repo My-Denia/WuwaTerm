@@ -216,7 +216,12 @@ the dictionary over `/v1/local/*`:
 Managed mode keeps revisions under `core-data/revisions/` behind one
 `active.json` pointer, so an update or an imported database is published
 atomically, and it binds loopback only. It is not a replacement for the
-server deployment, and it never starts the Web page or a browser.
+server deployment, and it never starts the Web page or a browser. A
+dictionary and knowledge base built by an older Core release remain
+readable and keep serving after an upgrade; run an explicit data update
+(the workbench update action) to rebuild the knowledge base with the
+current builder, reusing the existing dictionary and source when they
+still match the pinned source.
 
 ## Data licence
 

@@ -92,6 +92,13 @@ class KnowledgeBaseStatus:
     knowledge_revision: str | None = None
     terms_db_revision: str | None = None
     reason: KnowledgeStatusReason = "unconfigured"
+    # Builder-identity drift found when the cached reader was opened, from the
+    # one comparison in ``kb_builder_identity_mismatches``. Non-empty only
+    # while available: a drifted artifact stays readable (see the stale
+    # warning in ``_resolve_reader_locked``), so a caller that must rebuild
+    # on an explicit update reads the drift here instead of re-opening the
+    # artifact or reaching into the reader.
+    builder_mismatches: tuple[tuple[str, str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -313,6 +320,7 @@ class KnowledgeRuntime:
         self._reader_revision: str | None = None
         self._reader_stat: StatKey | None = None
         self._knowledge_revision: str | None = None
+        self._reader_builder_mismatches: tuple[tuple[str, str, str], ...] = ()
         self._stale_warned_key: tuple[object, ...] | None = None
         # The artifact this runtime last failed to QUERY, and the monotonic
         # instant before which resolving it again would only repeat the same
@@ -338,6 +346,7 @@ class KnowledgeRuntime:
         self._reader_revision = None
         self._reader_stat = None
         self._knowledge_revision = None
+        self._reader_builder_mismatches = ()
         if reader is not None:
             try:
                 reader.close()
@@ -451,6 +460,7 @@ class KnowledgeRuntime:
                 knowledge_revision=self._knowledge_revision,
                 terms_db_revision=expected_revision,
                 reason="ok",
+                builder_mismatches=self._reader_builder_mismatches,
             )
         self._close_locked()
         for attempt in range(_OPEN_RETRY_LIMIT):
@@ -557,6 +567,7 @@ class KnowledgeRuntime:
             self._reader_revision = expected_revision
             self._reader_stat = before_key
             self._knowledge_revision = kb_revision
+            self._reader_builder_mismatches = builder_mismatches
             if builder_mismatches:
                 stale_key = (kb_revision, builder_mismatches)
                 if self._stale_warned_key != stale_key:
@@ -582,6 +593,7 @@ class KnowledgeRuntime:
                 knowledge_revision=kb_revision,
                 terms_db_revision=expected_revision,
                 reason="ok",
+                builder_mismatches=builder_mismatches,
             )
 
         self._clear_failed_locked()

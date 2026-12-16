@@ -327,6 +327,10 @@ class CoreGeneration:
     translator: SentenceTranslator
     terms_ready: bool
     knowledge_ready: bool
+    # True only when the knowledge base is readable and was built by the
+    # current builder contract. A drifted artifact stays readable
+    # (``knowledge_ready``) but is not current.
+    knowledge_builder_current: bool
     source_game_version: str | None
     pinned_commit: str | None
     number: int
@@ -439,9 +443,18 @@ class LocalRuntime:
         try:
             terms_ready = probe_database(term_service)
             knowledge_ready = False
+            # A drifted builder identity does not withdraw the artifact:
+            # the old knowledge base stays readable and keeps serving. It
+            # is only not current, so an explicit update rebuilds it
+            # instead of reporting the cached readiness as up to date.
+            knowledge_builder_current = False
             if terms_ready:
                 try:
-                    knowledge_ready = knowledge_runtime.status(term_service).available
+                    kb_status = knowledge_runtime.status(term_service)
+                    knowledge_ready = kb_status.available
+                    knowledge_builder_current = (
+                        kb_status.available and not kb_status.builder_mismatches
+                    )
                 except Exception:  # noqa: BLE001 - unreadable companion degrades safely
                     knowledge_ready = False
             translator = self._make_translator(
@@ -466,6 +479,7 @@ class LocalRuntime:
             translator=translator,
             terms_ready=terms_ready,
             knowledge_ready=knowledge_ready,
+            knowledge_builder_current=knowledge_builder_current,
             source_game_version=game_version,
             pinned_commit=pinned_commit,
             number=number,
@@ -799,12 +813,18 @@ class LocalRuntime:
                         generation.revision == pointer.revision
                         and generation.terms_ready
                         and generation.knowledge_ready
+                        and generation.knowledge_builder_current
                     ):
-                        # Already complete on the pinned source: report ready
-                        # instead of downloading the same tree again. A
-                        # terms-only generation falls through: the knowledge
-                        # base is still missing and update_revision reuses the
-                        # validated dictionary instead of rebuilding it.
+                        # Already complete on the pinned source with the
+                        # current knowledge builder: report ready instead of
+                        # downloading the same tree again. A terms-only
+                        # generation falls through: the knowledge base is
+                        # still missing and update_revision reuses the
+                        # validated dictionary instead of rebuilding it. A
+                        # readable knowledge base from an older builder
+                        # falls through as well: it keeps serving until the
+                        # rebuild publishes, but a plain update must not
+                        # report it as current.
                         self._set_status(state="ready", error=None, progress=None)
                         return True
                     if (
@@ -962,14 +982,22 @@ class LocalRuntime:
                 if cancel_event.is_set():
                     raise UpdateCancelled("update cancelled")
                 try:
-                    self.reload_from_disk(expected=adopt)
+                    adopted = self.reload_from_disk(expected=adopt)
                 except Exception as exc:  # noqa: BLE001 - fall back to a rebuild
                     self._logger.info(
                         "adopting the published revision failed error=%s",
                         type(exc).__name__,
                     )
                 else:
-                    return
+                    if adopted.knowledge_builder_current:
+                        return
+                    # The adopted revision is readable but was built by an
+                    # older knowledge builder. Adoption must not report it
+                    # as up to date: fall through to the rebuild below,
+                    # which reuses its validated dictionary and source.
+                    self._logger.info(
+                        "adopted revision uses a stale knowledge builder; rebuilding it"
+                    )
             update_revision(
                 self.layout,
                 base_url_prefix=base_url_prefix,
