@@ -12,11 +12,12 @@ release. That boundary has not moved.
 
 - Prospective release version: derive `v<project.version>` from
   `pyproject.toml` at the reviewed release commit; never copy the latest
-  published tag. The latest published Core release is `v0.31.1`. It adds opt-in
-  source preservation during Telegram wrapper cleanup (#597). Upgrading
-  from `v0.31.0` requires only a runtime update. Both databases carry over.
-  See `## 0.31.1` in `CHANGELOG.md` for the adapter requirements.
-  The preceding `v0.31.0` release adds the
+  published tag. The latest published Core release is `v0.31.2`. It fixes Core
+  delivery verification for the standalone `wuwaterm-core` launcher. Upgrading
+  from `v0.31.1` requires only a runtime update. Both databases carry over.
+  See `## 0.31.2` in `CHANGELOG.md` for the release notes. The preceding
+  `v0.31.1` release adds opt-in source preservation during Telegram wrapper
+  cleanup (#597); the `v0.31.0` release adds the
   exploration-tool knowledge evidence, moves `KB_BUILDER_VERSION` to 3 (so a
   full deployment rebuilds `knowledge.db` while `terms.db` stays schema 3),
   keeps the submitted source text in plain translation, and fixes
@@ -343,12 +344,12 @@ release. That boundary has not moved.
   `NEXT_VERSION` to the derived tag explicitly before any release command
   below.
 - `contracts/products.json` is a dated snapshot of releases that exist, not a
-  target-version file. Core `0.31.1` and its published asset hashes are recorded
+  target-version file. Core `0.31.2` and its published asset hashes are recorded
   there. For a future release, update `products.core.release` only after it is
   published, using its actual asset names and SHA-256 values; do not invent an
   asset name or SHA-256 for a release that does not exist yet. Leave the
   `products.telegram` entry on its published release.
-  `products.telegram` records the published Telegram `v0.14.0`, because the
+  `products.telegram` records the published Telegram `v0.15.0`, because the
   installer takes its default Telegram release from that entry.
   `products.web` records the published Web `web-v0.18.3`, because the installer
   takes its default Web release from that entry; `products.windows` records the
@@ -357,7 +358,7 @@ release. That boundary has not moved.
   `products.telegram.release.tag` in `contracts/products.json`, falling back to
   `DEFAULT_TELEGRAM_VERSION` in `deploy/setup.sh` only when that file cannot be
   read. Before publishing, verify that recorded tag, that constant and
-  `docs/self-hosting.md` name the same published release: `main` and the `v0.29.0`–`v0.31.1` tags record and use `v0.14.0` (pinning Core `v0.28.0` with pure HTTP Core
+  `docs/self-hosting.md` name the same published release: `main` records and uses `v0.15.0` (pinning Core `v0.31.2` with pure HTTP Core mode); the `v0.29.0`–`v0.31.2` tags record and use `v0.14.0` (pinning Core `v0.28.0` with pure HTTP Core
   mode); the `v0.25.0`–`v0.28.0` tags record and use `v0.13.0` (pinning Core `v0.24.0` with pure HTTP Core mode); the `v0.24.0` tag records and uses `v0.12.0` (pinning Core `v0.23.1` with pure HTTP Core mode); the `v0.23.1` and `v0.23.0` tags record and use `v0.11.0` (pinning Core `v0.22.0` with pure HTTP Core mode); the `v0.21.0` and `v0.22.0` tags record and use `v0.10.0` (pinning Core `v0.20.0` with pure
   HTTP Core mode), the
   `v0.20.0`, `v0.19.0` and `v0.18.0` tags record and use `v0.8.0` (pinning Core `v0.16.0` with pure HTTP
@@ -384,7 +385,7 @@ release. That boundary has not moved.
   `DEFAULT_WEB_VERSION` in `deploy/setup.sh` and the `Web vX 发布页` link in
   the top section of `docs/products.md` name one published release, and
   `test_release_defaults_match_the_recorded_snapshot_and_the_guide` fails when
-  they differ. `main` and the `v0.31.1` tag record and install Web `web-v0.18.3`; the `v0.31.0` tag records and installs Web `web-v0.18.2`; the `v0.29.0`, `v0.29.1` and `v0.30.0` tags record and install Web `v0.17.0`; the `v0.28.0` tag records and installs Web `v0.15.0`; the `v0.25.0`–`v0.27.0` tags record and install Web `v0.13.0`; the `v0.24.0` tag records and installs Web `v0.11.0`; the `v0.23.1` tag and the `v0.23.0` tag record and install Web `v0.11.0`; the `v0.21.0` and `v0.22.0` tags record and install Web `v0.10.0`, the `v0.20.0` tag records and installs Web `v0.9.2`, the `v0.19.0` and `v0.18.0` tags
+  they differ. `main` and the `v0.31.1` and `v0.31.2` tags record and install Web `web-v0.18.3`; the `v0.31.0` tag records and installs Web `web-v0.18.2`; the `v0.29.0`, `v0.29.1` and `v0.30.0` tags record and install Web `v0.17.0`; the `v0.28.0` tag records and installs Web `v0.15.0`; the `v0.25.0`–`v0.27.0` tags record and install Web `v0.13.0`; the `v0.24.0` tag records and installs Web `v0.11.0`; the `v0.23.1` tag and the `v0.23.0` tag record and install Web `v0.11.0`; the `v0.21.0` and `v0.22.0` tags record and install Web `v0.10.0`, the `v0.20.0` tag records and installs Web `v0.9.2`, the `v0.19.0` and `v0.18.0` tags
   record and install Web `v0.9.1`,
   the `v0.17.0` tag records and installs Web `v0.8.0`, the
   `v0.16.0` tag records and installs Web `v0.6.0`, the `v0.15.0` tag
@@ -602,7 +603,7 @@ The 0.8.0 capability checks still apply to this release:
   Windows `v0.21.0` (`0a48f30f0bc3123808b3d7596ef588ebf24dbcc3`), the `v0.31.0`
   tag pinned Web `web-v0.18.2` (`eb7a9a4301f77cd9d251f5afc7ba56299195432d`) and
   Windows `v0.22.0` (`8342e532843a3f510671ad5e11cbd0e588cdaf44`), and `main`
-  and the `v0.31.1` tag pin Web `web-v0.18.3` (`3b108cf54a92b8d8c459b71ea917b70ca5918cc1`) and
+  and the `v0.31.1` and `v0.31.2` tags pin Web `web-v0.18.3` (`3b108cf54a92b8d8c459b71ea917b70ca5918cc1`) and
   Windows `v0.23.0` (`8589da7f57c2aa4064eb1657592330484e4f5532`); the `v0.14.0`
   tag pins Web `v0.4.3` (`ba8d01b26e7dd7d0ca3c1e28a61a847d5dc5a131`) and Windows
   `v0.6.3` (`d0bd6c4b2b4c6e55315dc1b804d379c02aebb854`). `ci_pins` in
@@ -610,14 +611,15 @@ The 0.8.0 capability checks still apply to this release:
   `contracts/web-ref.txt` and `contracts/windows-ref.txt` on `main`.
 - Telegram pins an exact Core wheel for in-process mode; do not claim a new Core
   release reaches that in-process wheel until its own lock is moved and
-  released. Telegram `0.14.0` pins the published Core `v0.28.0` wheel
-  (`0.13.0` pinned Core `v0.24.0`; `0.12.0` pinned Core `v0.23.1`; `0.11.0`
+  released. Telegram `0.15.0` pins the published Core `v0.31.2` wheel
+  (`0.14.0` pinned Core `v0.28.0`; `0.13.0` pinned Core `v0.24.0`; `0.12.0` pinned Core `v0.23.1`; `0.11.0`
   pinned Core `v0.22.0`; `0.10.0` and `0.9.0` pinned Core `v0.20.0`; `0.8.0`
   and `0.7.0` pinned Core `v0.16.0`) and accepts the schema 3 terms database
   Core 0.27+ writes (legacy schema 2 also accepted) while
   also supporting pure HTTP Core mode
   (`WUWATERM_CORE_MODE=http`), which is how the production VPS runs
-  `wuwaterm-telegram` `v0.14.0` against the production Core recorded in
+  `wuwaterm-telegram` `v0.14.0` (the published `v0.15.0` is not deployed)
+  against the production Core recorded in
   `contracts/products.json` (`products.core.adoption_note`). A Core release
   reaches Telegram users' pinned
   in-process wheel only after WuwaTerm-Telegram moves `core-lock.json` to the

@@ -100,8 +100,8 @@ install describable later.
 A clone of the v0.9.0 tag prints the install steps of Telegram v0.2.10, and a
 clone of the v0.9.1 tag those of Telegram v0.3.0, which pins Core v0.9.0,
 because each Core release records its Telegram tag in `contracts/products.json`
-and `deploy/setup.sh` takes the recorded tag. `main` records Telegram `v0.14.0`, which pins Core `v0.28.0` and uses HTTP Core mode.
-The `v0.29.0`–`v0.31.1` tags also record Telegram `v0.14.0`.
+and `deploy/setup.sh` takes the recorded tag. `main` records Telegram `v0.15.0`, which pins Core `v0.31.2` and uses HTTP Core mode.
+The `v0.29.0`–`v0.31.2` tags record Telegram `v0.14.0`, which pins Core `v0.28.0`.
 The `v0.25.0`–`v0.28.0` tags record Telegram `v0.13.0` (which pins Core `v0.24.0` with pure HTTP Core mode); the `v0.24.0` tag records Telegram `v0.12.0` (which pins Core `v0.23.1` with pure HTTP Core mode); the `v0.23.1` and `v0.23.0` tags record Telegram `v0.11.0` (which pins Core `v0.22.0` with pure HTTP Core mode); the `v0.21.0` and `v0.22.0` tags record Telegram `v0.10.0`
 (which pins Core `v0.20.0` with pure HTTP Core mode), the `v0.20.0`, `v0.19.0`
 and `v0.18.0` tags record Telegram `v0.8.0` (which pins Core `v0.16.0` with pure
@@ -118,7 +118,7 @@ published, so they record `v0.4.1` (which pins Core `v0.10.1`), and the
 explicitly:
 
 ```bash
-WUWATERM_TELEGRAM_VERSION=v0.14.0 ./deploy/setup.sh --with-telegram
+WUWATERM_TELEGRAM_VERSION=v0.15.0 ./deploy/setup.sh --with-telegram
 ```
 
 The v0.10.0 tag was frozen even earlier and still names v0.3.1, the release the
@@ -129,7 +129,7 @@ The variable names a published tag; there is no `latest`.
 The Web release also defaults to the one the checkout records: a clone of the
 v0.9.0 tag installs Web v0.2.0, which rejects manuscript v3 files, and the
 v0.9.1, v0.9.2 and v0.10.0 tags record Web v0.3.1. `main` records Web web-v0.18.3.
-The `v0.31.1` tag also records Web web-v0.18.3.
+The `v0.31.1` and `v0.31.2` tags also record Web web-v0.18.3.
 The `v0.31.0` tag records Web web-v0.18.2. The `v0.29.0`, `v0.29.1` and `v0.30.0` tags record Web v0.17.0, the `v0.28.0` tag records Web v0.15.0, the `v0.25.0`–`v0.27.0` tags record Web v0.13.0, the `v0.24.0` tag records Web v0.11.0, the `v0.23.1` tag and the `v0.23.0` tag record Web v0.11.0, the `v0.21.0` and `v0.22.0` tags record Web v0.10.0, the `v0.20.0` tag records Web v0.9.2, the `v0.19.0` and
 `v0.18.0` tags record Web v0.9.1, the `v0.17.0` tag records Web v0.8.0,
 the v0.16.0 tag records Web v0.6.0, the v0.15.0 tag records Web v0.5.1, the v0.14.1 tag records Web v0.5.0, the
@@ -254,8 +254,8 @@ What it does, in this order:
    `translate,meta` device token into `state-api/first-device.token` (mode
    `0600`) when the credential store is empty. No token is printed.
 5. `--with-telegram` orchestrates standalone `WuwaTerm-Telegram` in HTTP mode
-   against the shared Core API (**requires `>= v0.7.0`**, default `v0.14.0` in
-   `contracts/products.json` on `main` and the `v0.29.0`–`v0.31.1` tags, `v0.13.0` on the `v0.25.0`–`v0.28.0` tags, `v0.12.0` on the `v0.24.0` tag, `v0.11.0` on the `v0.23.1` and `v0.23.0` tags, `v0.10.0` on the `v0.21.0` and `v0.22.0` tags, `v0.8.0` on the `v0.20.0`, `v0.19.0` and
+   against the shared Core API (**requires `>= v0.7.0`**, default `v0.15.0` in
+   `contracts/products.json` on `main`, `v0.14.0` on the `v0.29.0`–`v0.31.2` tags, `v0.13.0` on the `v0.25.0`–`v0.28.0` tags, `v0.12.0` on the `v0.24.0` tag, `v0.11.0` on the `v0.23.1` and `v0.23.0` tags, `v0.10.0` on the `v0.21.0` and `v0.22.0` tags, `v0.8.0` on the `v0.20.0`, `v0.19.0` and
    `v0.18.0` tags, and `v0.7.0` on the `v0.17.0` tag; older releases such as
    `v0.6.1` have no HTTP backend and fail closed unless you pass a compatible
    `--telegram-package` or deploy them with `WuwaTerm-Telegram`'s own
@@ -274,7 +274,7 @@ What it does, in this order:
    and a private tmpfs, and runs
    `python -B -m wuwaterm_telegram.operations health`.
    `WUWATERM_TELEGRAM_VERSION` names another release tag. The default is the
-   tag this checkout's `contracts/products.json` records (`v0.14.0` on `main` and the `v0.29.0`–`v0.31.1` tags,
+   tag this checkout's `contracts/products.json` records (`v0.15.0` on `main`, `v0.14.0` on the `v0.29.0`–`v0.31.2` tags,
    `v0.13.0` on the `v0.25.0`–`v0.28.0` tags, `v0.12.0` on the `v0.24.0` tag, `v0.11.0` on the `v0.23.1` and `v0.23.0` tags, `v0.10.0` on the `v0.21.0` and `v0.22.0` tags, `v0.8.0` on the `v0.20.0`, `v0.19.0` and `v0.18.0` tags, `v0.7.0` on the `v0.17.0` tag,
    `v0.6.1` on the `v0.16.0` tag,
    `v0.6.0` on the `v0.15.0`, `v0.14.1` and `v0.14.0` tags,
