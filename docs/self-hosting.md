@@ -100,7 +100,9 @@ install describable later.
 A clone of the v0.9.0 tag prints the install steps of Telegram v0.2.10, and a
 clone of the v0.9.1 tag those of Telegram v0.3.0, which pins Core v0.9.0,
 because each Core release records its Telegram tag in `contracts/products.json`
-and `deploy/setup.sh` takes the recorded tag. `main` and the `v0.29.0`–`v0.31.0` tags record Telegram `v0.14.0` (which pins Core `v0.28.0` with pure HTTP Core mode); the `v0.25.0`–`v0.28.0` tags record Telegram `v0.13.0` (which pins Core `v0.24.0` with pure HTTP Core mode); the `v0.24.0` tag records Telegram `v0.12.0` (which pins Core `v0.23.1` with pure HTTP Core mode); the `v0.23.1` and `v0.23.0` tags record Telegram `v0.11.0` (which pins Core `v0.22.0` with pure HTTP Core mode); the `v0.21.0` and `v0.22.0` tags record Telegram `v0.10.0`
+and `deploy/setup.sh` takes the recorded tag. `main` records Telegram `v0.14.0`, which pins Core `v0.28.0` and uses HTTP Core mode.
+The `v0.29.0`–`v0.31.0` tags also record Telegram `v0.14.0`.
+The `v0.25.0`–`v0.28.0` tags record Telegram `v0.13.0` (which pins Core `v0.24.0` with pure HTTP Core mode); the `v0.24.0` tag records Telegram `v0.12.0` (which pins Core `v0.23.1` with pure HTTP Core mode); the `v0.23.1` and `v0.23.0` tags record Telegram `v0.11.0` (which pins Core `v0.22.0` with pure HTTP Core mode); the `v0.21.0` and `v0.22.0` tags record Telegram `v0.10.0`
 (which pins Core `v0.20.0` with pure HTTP Core mode), the `v0.20.0`, `v0.19.0`
 and `v0.18.0` tags record Telegram `v0.8.0` (which pins Core `v0.16.0` with pure
 HTTP Core mode),
