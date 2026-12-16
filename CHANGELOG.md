@@ -29,10 +29,10 @@ does not distribute generated game data or generated SQLite databases.
 - Plain translation now sends your submitted text to the model, and
   dictionary and knowledge guidance is matched against that text rather
   than a rewritten copy (#587). Explicit hard locks and protected
-  placeholders still replace the wording they cover. A guidance candidate
-  is dropped from the model prompt only when it is an ordinary term with
-  no graph anchor and every capitalized occurrence of it sits inside a
-  longer capitalized phrase.
+  placeholders still replace the wording they cover. An additional
+  prompt filter drops unanchored ordinary Latin homographs when all
+  their uncovered capitalized wordform occurrences are embedded in
+  longer capitalized phrases. Existing admission rules still apply.
 - Long documents whose opening is only punctuation, a formatting shell
   or a template field no longer use that opening as the document topic,
   in the Core and in the Web workbench alike (#591). A heading or first
@@ -65,17 +65,17 @@ does not distribute generated game data or generated SQLite databases.
 
 ### Release Preparation
 
-- Upgrading from `v0.30.0` takes a full update that rebuilds the companion
-  knowledge database at builder version `3` against the carried-over
-  dictionary database. An existing knowledge database keeps being read
-  with a stale builder warning until that rebuild gives it the new
-  evidence, and a runtime-only update is refused while the builder
-  versions differ. The dictionary database stays at schema `3`, the
-  pinned game data and the public `/v1` contract are unchanged, and the
-  local control protocol remains `local-v1`. Install native wheel `0.4.1`
-  or newer from the same Core release, since the shared text kernel and
-  WebAssembly runtime remain at `0.4.0`. This preparation publishes
-  neither release and claims no deployment.
+- For server deployments with a bound companion database, upgrading
+  from `v0.30.0` requires a full deployment to rebuild `knowledge.db`
+  with builder version `3`. The server rejects `--runtime-only` when
+  the builder identity differs. The runtime can still read an
+  otherwise compatible older database with a warning, but the new
+  evidence requires a rebuild. The dictionary database stays at schema
+  `3`, the pinned game data and the public `/v1` contract are unchanged,
+  and the local control protocol remains `local-v1`. Install native
+  wheel `0.4.1` or newer from the same Core release, since the shared
+  text kernel and WebAssembly runtime remain at `0.4.0`. This
+  preparation publishes neither release and claims no deployment.
 
 ## 0.30.0 - 2026-12-15
 
