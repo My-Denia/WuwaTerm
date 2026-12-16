@@ -72,6 +72,7 @@ FORBIDDEN_NAME_MARKERS = ("wutheringdata", "credential", "wuwaterm_client")
 REQUIRED_WHEEL_MEMBERS = (
     "wuwaterm/__init__.py",
     "wuwaterm/cli.py",
+    "wuwaterm/core_cli.py",
     "wuwaterm/application.py",
     "wuwaterm/cjk_span.py",
     "wuwaterm/cjk_words.txt",
@@ -99,6 +100,7 @@ REQUIRED_SDIST_MEMBERS = (
     "PKG-INFO",
     "src/wuwaterm/__init__.py",
     "src/wuwaterm/cli.py",
+    "src/wuwaterm/core_cli.py",
     "src/wuwaterm/application.py",
     "src/wuwaterm/cjk_span.py",
     "src/wuwaterm/cjk_words.txt",
@@ -124,6 +126,7 @@ REQUIRED_SDIST_MEMBERS = (
 ENTRY_POINT_LINES = (
     "wuwaterm = wuwaterm.cli:main",
     "wuwaterm-api = wuwaterm_api.cli:main",
+    "wuwaterm-core = wuwaterm.core_cli:main",
 )
 
 

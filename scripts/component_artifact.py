@@ -1318,9 +1318,14 @@ def _verify_installed(image: OciImage, report: dict[str, Any], product: dict[str
             if package["name"] == "wuwaterm-telegram" and console_scripts.get("wuwaterm-telegram") != "wuwaterm_telegram.cli:main":
                 _fail("unexpected console script entry point for wuwaterm-telegram")
             if package["name"] == "wuwaterm":
+                # The current wheel declares all three. A wheel from before
+                # wuwaterm-core existed declares a subset and must still
+                # verify; anything else, or a known name with another target,
+                # is rejected.
                 expected_wuwaterm_scripts = {
                     "wuwaterm": "wuwaterm.cli:main",
                     "wuwaterm-api": "wuwaterm_api.cli:main",
+                    "wuwaterm-core": "wuwaterm.core_cli:main",
                 }
                 if not console_scripts or any(expected_wuwaterm_scripts.get(k) != v for k, v in console_scripts.items()):
                     _fail("unexpected console script entry point for wuwaterm")
@@ -1514,7 +1519,7 @@ def _verify_installed(image: OciImage, report: dict[str, Any], product: dict[str
                 _fail("unexpected .pyo bytecode file: " + rel)
     _verify_pyc_batch(pyc_items, target_py)
     bin_dir = posixpath.dirname(report["interpreter"]).lstrip("/")
-    for name in ("wuwaterm", "wuwaterm-api", "wuwaterm-telegram"):
+    for name in ("wuwaterm", "wuwaterm-api", "wuwaterm-core", "wuwaterm-telegram"):
         candidate = posixpath.join(bin_dir, name)
         if candidate in rootfs.nodes and ("/" + candidate) not in verified_bin_scripts:
             _fail("unrecorded product console script in image: /" + candidate)

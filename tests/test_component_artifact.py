@@ -259,6 +259,17 @@ LAUNCHER = uv_launcher("/app/.venv/bin/python", "wuwaterm.cli", "main")
 INSTALLED_LAUNCHER = "app/.venv/bin/wuwaterm"
 ENTRY_POINTS_TG = b"[console_scripts]\nwuwaterm-telegram = wuwaterm_telegram.cli:main\n"
 
+# The three console scripts the current Core wheel declares.
+ENTRY_POINTS_ALL = (
+    b"[console_scripts]\n"
+    b"wuwaterm = wuwaterm.cli:main\n"
+    b"wuwaterm-api = wuwaterm_api.cli:main\n"
+    b"wuwaterm-core = wuwaterm.core_cli:main\n"
+)
+# A Core wheel from before wuwaterm-core existed: the two original scripts.
+ENTRY_POINTS_LEGACY = b"[console_scripts]\nwuwaterm = wuwaterm.cli:main\nwuwaterm-api = wuwaterm_api.cli:main\n"
+INSTALLED_CORE_LAUNCHER = "app/.venv/bin/wuwaterm-core"
+
 
 def site_files(site: dict[str, bytes]) -> dict[str, bytes]:
     """Site-packages files keyed by image path, dropping RECORD-relative entries."""
@@ -437,6 +448,23 @@ class Fixture:
         pkgs = [("wuwaterm", "0.7.0"), ("wuwaterm-telegram", "0.1.0")] if pkgs is None else pkgs
         base: dict[str, bytes] = {**site_files(site), **(extra_files or {})}
         return bundled(base, modes=extra_modes or {}, packages=pkgs, product="telegram")
+
+    def core_wheel_layers(self, entry_points: bytes, scripts: dict[str, tuple[str, str]],
+                          modules: dict[str, bytes]) -> tuple[list[list[tuple]], dict[str, bytes]]:
+        """A Telegram bundle around a Core wheel that declares ``scripts``."""
+        info = "wuwaterm-0.7.0.dist-info/"
+        launchers = {name: uv_launcher("/app/.venv/bin/python", module, attr)
+                     for name, (module, attr) in scripts.items()}
+        wheel_files = {**self.pkg, **modules, info + "entry_points.txt": entry_points}
+        # Launchers are installer-generated: they are in the installed RECORD,
+        # never in the wheel bytes.
+        installed_core = {**wheel_files, **{"../../../bin/" + name: data for name, data in launchers.items()}}
+        site = {**dist("wuwaterm", "0.7.0", installed_core), **dist("wuwaterm-telegram", "0.1.0", self.tg_pkg)}
+        image = site_files(site)
+        image.update({"app/.venv/bin/" + name: data for name, data in launchers.items()})
+        layers = bundled(image, modes={"app/.venv/bin/" + name: 0o755 for name in launchers},
+                         product="telegram", packages=[("wuwaterm", "0.7.0"), ("wuwaterm-telegram", "0.1.0")])
+        return layers, wheel_files
 
     def write_wheels(self, attempt: Path, *, extra_files: dict[str, dict[str, bytes]] | None = None) -> list[dict]:
         folder = attempt / "inputs" / "wheels"
@@ -1329,6 +1357,57 @@ def test_valid_console_script_launcher_passes_verification(tmp_path: Path) -> No
     assert art.verify_bundle(verified_tg.path).sha256 == verified_tg.sha256
 
 
+def test_core_wheel_with_all_console_scripts_verifies(tmp_path: Path) -> None:
+    # The v0.31.1 Core wheel used by the Telegram delivery declares all three
+    # scripts; the artifact verifier must accept each launcher it installs.
+    fx = Fixture(tmp_path / "all_scripts", "wuwaterm-telegram")
+    layers, wheel_files = fx.core_wheel_layers(
+        ENTRY_POINTS_ALL,
+        {"wuwaterm": ("wuwaterm.cli", "main"),
+         "wuwaterm-api": ("wuwaterm_api.cli", "main"),
+         "wuwaterm-core": ("wuwaterm.core_cli", "main")},
+        {"wuwaterm/core_cli.py": b"def main():\n    return 0\n",
+         "wuwaterm_api/__init__.py": b"V = 1\n",
+         "wuwaterm_api/cli.py": b"def main():\n    return 0\n"},
+    )
+    verified = fx.seal_tg_from_layers(layers, extra_wheel_files={"wuwaterm": wheel_files})
+    assert art.verify_bundle(verified.path).sha256 == verified.sha256
+
+
+def test_core_wheel_without_wuwaterm_core_still_verifies(tmp_path: Path) -> None:
+    # Older Core wheels keep the two original scripts; the expected set is a
+    # superset, so they stay acceptable.
+    fx = Fixture(tmp_path / "legacy_scripts", "wuwaterm-telegram")
+    layers, wheel_files = fx.core_wheel_layers(
+        ENTRY_POINTS_LEGACY,
+        {"wuwaterm": ("wuwaterm.cli", "main"), "wuwaterm-api": ("wuwaterm_api.cli", "main")},
+        {"wuwaterm_api/__init__.py": b"V = 1\n", "wuwaterm_api/cli.py": b"def main():\n    return 0\n"},
+    )
+    verified = fx.seal_tg_from_layers(layers, extra_wheel_files={"wuwaterm": wheel_files})
+    assert art.verify_bundle(verified.path).sha256 == verified.sha256
+
+
+@pytest.mark.parametrize("scripts", [
+    # The core entry point may not keep the older CLI target.
+    {"wuwaterm": "wuwaterm.cli:main", "wuwaterm-core": "wuwaterm.cli:main"},
+    # A name the product does not declare is rejected even with a valid target.
+    {"wuwaterm": "wuwaterm.cli:main", "wuwaterm-extra": "wuwaterm.cli:main"},
+])
+def test_undeclared_or_mistargeted_wuwaterm_console_script_rejected(tmp_path: Path, scripts: dict[str, str]) -> None:
+    fx = Fixture(tmp_path)
+    src = fx.source_files()
+    src["pyproject.toml"] = (
+        b'[project]\nname = "wuwaterm"\nversion = "0.7.0.dev1"\n[project.scripts]\n'
+        + "".join(f'{name} = "{target}"\n' for name, target in scripts.items()).encode()
+    )
+    entry_points = "[console_scripts]\n" + "".join(f"{name} = {target}\n" for name, target in scripts.items())
+    site = dist("wuwaterm", fx.version, {
+        **fx.pkg, "wuwaterm-0.7.0.dev1.dist-info/entry_points.txt": entry_points.encode(),
+    }, EDITABLE_URL)
+    with pytest.raises(art.ArtifactError, match="unexpected console script entry point for wuwaterm"):
+        fx.seal(fx.custom_core_layers(site=site, pkgs=[("wuwaterm", fx.version)]), source_files=src)
+
+
 @pytest.mark.parametrize(("product", "rel_record", "image_rel", "is_exec", "expected"), [
     ("wuwaterm-telegram", "../../../bin/evil", "app/.venv/bin/evil", True,
      "installed file is not in verified wheel: ../../../bin/evil"),
@@ -1435,6 +1514,8 @@ def test_data_member_bin_bypass_rejected(tmp_path: Path) -> None:
     ({SITE_PREFIX + "/evil.pth": b"import evil\n"}, {}, r"unauthorized \.pth file in site-packages"),
     ({INSTALLED_LAUNCHER: b"#!/bin/sh\n"}, {INSTALLED_LAUNCHER: 0o755},
      "unrecorded product console script in image: /app/.venv/bin/wuwaterm"),
+    ({INSTALLED_CORE_LAUNCHER: b"#!/bin/sh\n"}, {INSTALLED_CORE_LAUNCHER: 0o755},
+     "unrecorded product console script in image: /app/.venv/bin/wuwaterm-core"),
 ])
 def test_startup_hooks_and_unrecorded_bin_rejected(
     tmp_path: Path, extra_files: dict[str, bytes], extra_modes: dict[str, int], expected: str
