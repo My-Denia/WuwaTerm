@@ -3,6 +3,49 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
+## 0.31.1 - 2026-12-16
+
+- Telegram wrapper cleanup can keep the source text as written (#597).
+  `wuwaterm.normalize.strip_telegram_wrapper_noise` takes an explicit
+  `preserve_source=True` option: wrapper markers are located on a normalized
+  view and only their source spans are deleted, so punctuation forms,
+  spacing, indentation, paragraph blank lines, emoji and combining sequences
+  survive the cleanup. Only fully mapped ranges are deleted, so a
+  compatibility expansion or contraction is never truncated inside. Matching
+  shares the retrieval `match_view`.
+- The default is unchanged, which keeps this a compatible patch: without
+  `preserve_source` the function still returns the folded NFKC view with
+  unified line endings, collapsed whitespace and stripped ends. Released
+  adapters (Telegram `0.14.0` and earlier) also use that view to resolve
+  translation direction, so they keep working as they are.
+- The preserving path is not byte-identical at its seams: horizontal
+  whitespace exposed by a deletion is reduced to at most one separator, and
+  a line whose real content the deletion emptied is removed. Unrelated blank
+  lines, indentation and end blank lines stay, and line structure is
+  recognized for every line-break kind (`\n`, `\r\n`, `\r`, U+2028 and the
+  rest).
+
+### Release Preparation
+
+- Bump the package to `0.31.1` in `pyproject.toml`, `uv.lock` and
+  `docs/api/openapi.json`. `contracts/products.json` keeps its `v0.31.0`
+  snapshot until this release and the products published around it are
+  recorded in a follow-up snapshot PR.
+- Once published, this wheel is what Telegram can adopt the explicit
+  parameter from; it is not a Telegram release. Telegram must call
+  `preserve_source=True` for the text it sends to Core, then move its
+  `core-lock.json` to this Core tag and release in its own repository.
+  Telegram `0.14.0` still pins the published Core `v0.28.0` wheel for
+  in-process mode, and nothing here claims that has changed.
+- Upgrading from `v0.31.0` needs only a runtime update: the terms database
+  stays at schema 3, the pinned game data and the knowledge builder contract
+  are unchanged, and both databases carry over. The API version stays `v1`
+  and no `/v1` contract changes.
+- The source includes #598, which synced the product records and installer
+  defaults to Web `web-v0.18.3` and Windows `v0.23.0`; the `v0.31.0` tag
+  records and installs Web `web-v0.18.2` and Windows `v0.22.0`. The Telegram
+  installer default stays `v0.14.0`.
+
 ## 0.31.0 - 2026-12-16
 
 - The companion knowledge builder now also imports official same-key
