@@ -15,7 +15,8 @@ does not distribute generated game data or generated SQLite databases.
   inventory now covers `wuwaterm-core` too, so an unrecorded launcher is
   rejected like the other product scripts.
 - `scripts/check_package_artifacts.py` requires the `wuwaterm-core` entry
-  point and the `wuwaterm/core_cli.py` member in the wheel and the sdist.
+  point in the wheel, and the `wuwaterm/core_cli.py` module in both the wheel
+  and the sdist.
 - This blocked the delivery handoff of WuwaTerm-Telegram #88 after its package
   step passed. The impact is limited to artifact verification: runtime, the
   `/v1` API contract, the local control protocol, the terms schema and the
@@ -24,9 +25,9 @@ does not distribute generated game data or generated SQLite databases.
 ### Release Preparation
 
 - Bump the package to `0.31.2` in `pyproject.toml`, `uv.lock` and
-  `docs/api/openapi.json`. `contracts/products.json` keeps its `v0.31.0`
-  snapshot until this release and the products published around it are
-  recorded in a follow-up snapshot PR.
+  `docs/api/openapi.json`. `contracts/products.json` is updated by a
+  follow-up snapshot PR that records this release and the products published
+  around it.
 - Upgrading from `v0.31.1` needs only a runtime update: `terms.db` stays at
   schema 3, the knowledge builder contract is unchanged, and both databases
   carry over. The API version stays `v1` and no `/v1` contract changes.
