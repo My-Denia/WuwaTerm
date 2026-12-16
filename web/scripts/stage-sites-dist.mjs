@@ -1,32 +1,43 @@
-// Stage a public Sites deployment without dropping the hashed JavaScript
-// chunks the previous version still serves.
+// Stage a public Sites deployment without dropping the previous version's
+// hashed JavaScript chunks.
 //
 // Sites serves one immutable deployment at a time. A tab, a back/forward entry
-// or a refresh already in flight can still hold the previous HTML after the
-// switch; it asks for the previous entry chunks under their content-hashed
-// names. Once those files are gone the page cannot boot and an unsaved
-// manuscript is lost. Before deploying a new `public-build-dist` artifact,
-// this script adds the unique hashed JS chunks of the previous artifact to it.
+// or a refresh already in flight can still hold the previous HTML after a
+// switch and then ask for the previous chunks by their content-hashed names.
+// When those URLs 404 the old page fails to load, and reloading it by hand
+// discards page state, so an unsaved manuscript is at risk. Before deploying a
+// new `public-build-dist` artifact this script adds the previous artifact's
+// unique hashed JS chunks to it.
 //
 // It is deliberately narrow:
 //   * only regular files directly in client/_next/static/chunks whose name is
-//     a content hash plus .js are considered; server output, manifests, maps,
-//     CSS, workers, directories and symlinks are never copied,
+//     an eight-character content hash plus .js are considered; server output,
+//     manifests, maps, CSS, workers, directories and symlinks are never copied,
 //   * an existing path is never overwritten (COPYFILE_EXCL): equal bytes are
 //     left alone, different bytes abort before anything is written,
-//   * every static reference of both entry manifests and of the retained
-//     chunks must resolve in the staged directory.
+//   * it resolves the two reference shapes the public artifact uses: entries
+//     of both entry manifests (client-root relative) and relative JavaScript
+//     imports inside every previous chunk. Other reference shapes are not
+//     claimed.
+//
+// When the previous CI artifact has expired, pass a retained copy of its
+// client tree (client/_next/static/chunks plus the entry manifest) instead.
+// Keep one generation only: after a deployment, replace the retained copy with
+// the new artifact's client tree; never feed a retained set forward twice.
 //
 // Do not reuse the previous artifact when that version was withdrawn for a
 // security reason (a vulnerable or malicious chunk, a leaked secret). Deploy
 // the new artifact alone, or remove the affected files first.
 //
 // Usage:
-//   node web/scripts/stage-sites-dist.mjs --current DIR --previous DIR [--dry-run]
+//   node web/scripts/stage-sites-dist.mjs \
+//     --current /tmp/sites-48/public-build-dist \
+//     --previous /tmp/sites-47/public-build-dist
+//   node web/scripts/stage-sites-dist.mjs ... --dry-run
 
 import { createHash } from 'node:crypto';
 import { constants, copyFileSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, posix, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const CHUNK_DIRECTORY = 'client/_next/static/chunks';
@@ -34,11 +45,19 @@ const ENTRY_MANIFEST = 'client/vinext-client-entry-manifest.json';
 // Next emits one eight-character content hash per chunk, e.g. CRHdVyMT.js.
 // A name outside that shape is not a hashed chunk and is never carried over.
 const HASHED_CHUNK = /^[A-Za-z0-9_-]{8}\.js$/u;
-const STATIC_REFERENCE = /_next\/static\/(?:chunks|workers|css)\/[A-Za-z0-9_.-]+/gu;
+const CHUNK_IMPORT = /\.{1,2}\/[A-Za-z0-9_.-]+\.js/gu;
 
 class StageError extends Error {}
 const fail = message => { throw new StageError(message); };
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+
+function requireRoot(directory, label) {
+  const root = resolve(directory);
+  const stats = lstatSync(root, { throwIfNoEntry: false });
+  if (!stats) fail(`${label}: ${root} does not exist`);
+  if (stats.isSymbolicLink() || !stats.isDirectory()) fail(`${label}: ${root} is not a real directory`);
+  return root;
+}
 
 function requireRealDirectory(root, relative, label) {
   let path = root;
@@ -51,35 +70,37 @@ function requireRealDirectory(root, relative, label) {
   return path;
 }
 
-function requireRoot(directory, label) {
-  const root = resolve(directory);
-  const stats = lstatSync(root, { throwIfNoEntry: false });
-  if (!stats) fail(`${label}: ${root} does not exist`);
-  if (stats.isSymbolicLink() || !stats.isDirectory()) fail(`${label}: ${root} is not a real directory`);
-  return root;
+function currentChunkNames(root, label) {
+  return new Set(readdirSync(requireRealDirectory(root, CHUNK_DIRECTORY, label)));
 }
 
-function chunkNames(root, label) {
+// The previous chunks are read once and kept in memory: the plan, the
+// reference check and the digest report all reuse the same bytes.
+function readChunks(root, label) {
   const directory = requireRealDirectory(root, CHUNK_DIRECTORY, label);
-  return readdirSync(directory, { withFileTypes: true }).map(entry => {
+  const chunks = new Map();
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const relative = `${CHUNK_DIRECTORY}/${entry.name}`;
     if (entry.isSymbolicLink()) fail(`${label}: ${relative} is a symlink`);
     if (!entry.isFile()) fail(`${label}: ${relative} is not a regular file`);
     if (!HASHED_CHUNK.test(entry.name)) fail(`${label}: ${relative} is not a content-hashed JavaScript chunk`);
-    return entry.name;
-  }).sort();
+    chunks.set(entry.name, readFileSync(join(directory, entry.name)));
+  }
+  if (chunks.size === 0) fail(`${label}: the artifact has no hashed JavaScript chunks`);
+  return chunks;
 }
 
-function entryReferences(root, label) {
+function readEntryManifest(root, label) {
   requireRealDirectory(root, 'client', label);
   const path = join(root, ENTRY_MANIFEST);
   const stats = lstatSync(path, { throwIfNoEntry: false });
   if (!stats || stats.isSymbolicLink() || !stats.isFile()) {
     fail(`${label}: ${ENTRY_MANIFEST} is missing or not a regular file`);
   }
+  const bytes = readFileSync(path);
   let document;
   try {
-    document = JSON.parse(readFileSync(path, 'utf8'));
+    document = JSON.parse(bytes.toString('utf8'));
   } catch (error) {
     fail(`${label}: ${ENTRY_MANIFEST} is not valid JSON (${error.message})`);
   }
@@ -95,68 +116,74 @@ function entryReferences(root, label) {
   };
   visit(document);
   if (references.size === 0) fail(`${label}: ${ENTRY_MANIFEST} names no static assets`);
-  return references;
+  return { bytes, references };
 }
 
-function chunkReferences(bytes) {
-  return new Set([...bytes.toString('utf8').matchAll(STATIC_REFERENCE)].map(match => match[0]));
-}
-
-// Client-relative references are joined under client/; nothing outside that
-// tree is read, and a reference that tries to leave it is refused.
-function referencePath(root, reference) {
-  const segments = reference.split('/');
-  if (reference.includes('\\') || segments.some(segment => segment === '' || segment === '.' || segment === '..')) {
-    fail(`unsafe static reference: ${reference}`);
-  }
-  return join(root, 'client', ...segments);
-}
-
-function checkCoverage(root, sources, planned) {
-  let checked = 0;
-  for (const { label, references } of sources) {
-    for (const reference of [...references].sort()) {
-      if (!planned.has(reference)) {
-        const path = referencePath(root, reference);
-        const stats = lstatSync(path, { throwIfNoEntry: false });
-        if (!stats || stats.isSymbolicLink() || !stats.isFile()) {
-          fail(`${label}: ${reference} would not resolve in the staged directory`);
-        }
-      }
-      checked += 1;
-    }
-  }
-  return checked;
-}
-
-function plan(currentRoot, previousRoot) {
-  const current = chunkNames(currentRoot, 'current');
-  const previous = chunkNames(previousRoot, 'previous');
-  if (current.length === 0) fail('current: the artifact has no hashed JavaScript chunks');
-  if (previous.length === 0) fail('previous: the artifact has no hashed JavaScript chunks');
+function plan(currentRoot, currentNames, previousChunks) {
   const additions = [];
   const retained = [];
-  for (const name of previous) {
-    const source = join(previousRoot, CHUNK_DIRECTORY, name);
-    const target = join(currentRoot, CHUNK_DIRECTORY, name);
-    const sourceBytes = readFileSync(source);
-    const targetStats = lstatSync(target, { throwIfNoEntry: false });
-    if (!targetStats) {
+  for (const [name, sourceBytes] of previousChunks) {
+    if (!currentNames.has(name)) {
       additions.push({ name, sourceBytes });
       continue;
     }
-    if (targetStats.isSymbolicLink() || !targetStats.isFile()) {
+    const target = join(currentRoot, CHUNK_DIRECTORY, name);
+    const stats = lstatSync(target, { throwIfNoEntry: false });
+    if (!stats || stats.isSymbolicLink() || !stats.isFile()) {
       fail(`current: ${CHUNK_DIRECTORY}/${name} exists and is not a regular file`);
     }
     const targetBytes = readFileSync(target);
-    if (targetBytes.equals(sourceBytes)) {
-      retained.push(name);
-      continue;
+    if (!targetBytes.equals(sourceBytes)) {
+      fail(`chunk ${name} exists in both artifacts with different content `
+        + `(previous ${digest(sourceBytes)}, current ${digest(targetBytes)}); refusing to mix generations`);
     }
-    fail(`chunk ${name} exists in both artifacts with different content `
-      + `(previous ${digest(sourceBytes)}, current ${digest(targetBytes)}); refusing to mix generations`);
+    retained.push(name);
   }
   return { additions, retained };
+}
+
+// A manifest reference is client-root relative; a chunk import is relative to
+// the importing chunk. Both are normalized inside the artifact, never outside.
+function resolveReference(root, reference, from, source) {
+  if (reference.includes('\\') || reference.startsWith('/')) {
+    fail(`${source}: unsafe static reference ${reference}`);
+  }
+  const relative = posix.normalize(posix.join(from, reference));
+  if (relative === '..' || relative.startsWith('../') || relative === '.') {
+    fail(`${source}: static reference ${reference} escapes the artifact`);
+  }
+  return { relative, path: join(root, ...relative.split('/')) };
+}
+
+function collectReferences(previousChunks, previousEntry, currentEntry) {
+  const references = [];
+  const add = (source, from, values) => {
+    for (const reference of values) references.push({ source, from, reference });
+  };
+  add('previous entry', 'client', previousEntry.references);
+  add('current entry', 'client', currentEntry.references);
+  for (const [name, bytes] of previousChunks) {
+    add(`previous chunk ${name}`, CHUNK_DIRECTORY, [...bytes.toString('utf8').matchAll(CHUNK_IMPORT)].map(m => m[0]));
+  }
+  return references;
+}
+
+// Each distinct target is checked once; `planned` names the chunks this run
+// will add, so a dry run checks the same set a real run ends with.
+function checkCoverage(root, references, planned) {
+  const checked = new Set();
+  for (const { source, from, reference } of references) {
+    const { relative, path } = resolveReference(root, reference, from, source);
+    if (checked.has(relative)) continue;
+    if (!planned.has(relative)) {
+      const stats = lstatSync(path, { throwIfNoEntry: false });
+      if (!stats || stats.isSymbolicLink() || !stats.isFile()) {
+        fail(`${source}: ${reference} does not resolve to a regular file in the staged artifact`);
+      }
+    }
+    checked.add(relative);
+  }
+  return checked.size;
 }
 
 function main() {
@@ -174,18 +201,23 @@ function main() {
   const previousRoot = requireRoot(values.previous, 'previous');
   if (realpathSync(currentRoot) === realpathSync(previousRoot)) fail('--current and --previous are the same directory');
 
-  const { additions, retained } = plan(currentRoot, previousRoot);
-  const planned = new Set(additions.map(({ name }) => `_next/static/chunks/${name}`));
-  const sources = [
-    { label: 'previous entry', references: entryReferences(previousRoot, 'previous') },
-    { label: 'current entry', references: entryReferences(currentRoot, 'current') },
-    ...additions.map(({ name, sourceBytes }) => ({
-      label: `previous chunk ${name}`,
-      references: chunkReferences(sourceBytes),
-    })),
-  ];
-  const covered = checkCoverage(currentRoot, sources, planned);
+  const currentNames = currentChunkNames(currentRoot, 'current');
+  const previousChunks = readChunks(previousRoot, 'previous');
+  const previousEntry = readEntryManifest(previousRoot, 'previous');
+  const currentEntry = readEntryManifest(currentRoot, 'current');
+  const { additions, retained } = plan(currentRoot, currentNames, previousChunks);
 
+  // A retained set that was replaced by an already staged directory has the
+  // new manifest but still holds older chunks; taking them would carry the
+  // generation before the previous one forward again.
+  if (previousEntry.bytes.equals(currentEntry.bytes) && additions.length > 0) {
+    fail('previous and current share an entry manifest but previous has chunks current lacks; '
+      + 'previous looks like an already-staged directory, so pass the original previous artifact');
+  }
+
+  const planned = new Set(additions.map(({ name }) => `${CHUNK_DIRECTORY}/${name}`));
+  const references = collectReferences(previousChunks, previousEntry, currentEntry);
+  const covered = checkCoverage(currentRoot, references, planned);
   const bytes = additions.reduce((sum, { sourceBytes }) => sum + sourceBytes.length, 0);
   for (const { name, sourceBytes } of additions) {
     console.log(`  ${values['dry-run'] ? 'would add' : 'add'} ${CHUNK_DIRECTORY}/${name} `
@@ -193,7 +225,7 @@ function main() {
   }
   if (values['dry-run']) {
     console.log(`stage-sites-dist: ${additions.length} chunk(s), ${bytes} bytes to add; `
-      + `${retained.length} previous chunk(s) already present with equal content; ${covered} static reference(s) covered (dry run)`);
+      + `${retained.length} previous chunk(s) unchanged; ${covered} distinct reference(s) covered (dry run)`);
     return;
   }
 
@@ -202,11 +234,12 @@ function main() {
     copyFileSync(join(previousRoot, CHUNK_DIRECTORY, name), target, constants.COPYFILE_EXCL);
     if (digest(readFileSync(target)) !== digest(sourceBytes)) fail(`copied chunk ${name} does not match its source`);
   }
-  // The planned set is now on disk; re-checking reads the real staged tree.
-  const staged = checkCoverage(currentRoot, sources, new Set());
-  if (staged !== covered) fail(`reference coverage changed while staging (${covered} planned, ${staged} staged)`);
+  for (const relative of planned) {
+    const stats = lstatSync(join(currentRoot, ...relative.split('/')));
+    if (stats.isSymbolicLink() || !stats.isFile()) fail(`staged: ${relative} is not a regular file`);
+  }
   console.log(`stage-sites-dist: ${additions.length} chunk(s), ${bytes} bytes added; `
-    + `${retained.length} previous chunk(s) already present with equal content; ${staged} static reference(s) covered`);
+    + `${retained.length} previous chunk(s) unchanged; ${covered} distinct reference(s) covered`);
 }
 
 try {

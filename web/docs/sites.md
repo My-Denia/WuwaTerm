@@ -572,40 +572,53 @@ evidence and must be labelled with their observation time.
 Sites serves one immutable deployment at a time, and the client chunks carry
 content hashes in their file names. A tab, a back/forward entry or a refresh
 already in flight can still hold the previous HTML after a switch and ask for
-the previous entry chunks; if those URLs 404, the page cannot boot and an
-unsaved manuscript is lost. Stage the new `public-build-dist` artifact with the
-previous artifact's unique hashed JavaScript chunks before deploying:
+the previous chunks. When those URLs 404 the old page fails to load; reloading
+it by hand discards page state, so an unsaved manuscript is at risk. Stage the
+new `public-build-dist` artifact with the previous artifact's unique hashed
+JavaScript chunks before deploying:
 
 1. Download the `public-build-dist` artifact of the Web CI run for the commit
    being deployed, and the one for the version the live Site was built from
    (the deployment record names it). Check each zip against the digest GitHub
    reports for that artifact.
-2. Extract both into empty directories.
+2. Extract both into empty directories, for example `/tmp/sites-48` and
+   `/tmp/sites-47`.
 3. From the repository root, stage the deployment directory:
 
    ~~~sh
-   node web/scripts/stage-sites-dist.mjs --current <new> --previous <old> --dry-run
-   node web/scripts/stage-sites-dist.mjs --current <new> --previous <old>
+   node web/scripts/stage-sites-dist.mjs --current /tmp/sites-48 --previous /tmp/sites-47 --dry-run
+   node web/scripts/stage-sites-dist.mjs --current /tmp/sites-48 --previous /tmp/sites-47
    ~~~
 
    The script copies only the previous artifact's unique
    `client/_next/static/chunks/<hash>.js` files. It never overwrites a path
    (`COPYFILE_EXCL`), refuses a same-named chunk with different content,
    rejects symlinks, server output, source maps, CSS and non-hashed files, and
-   checks that every static reference in both entry manifests and in the
-   retained chunks resolves. Run it again after a successful merge: it is
-   idempotent.
+   resolves the two reference shapes the public artifact uses: entries of both
+   entry manifests and relative JavaScript imports inside every previous
+   chunk. Run it again after a successful merge: it is idempotent and still
+   checks the retained chunks.
 4. Deploy the staged directory through the existing Sites procedure, keeping
    the previous version for rollback, and read back that the retained chunk
    URLs answer 200.
 
-The retained chunks are immutable, so they only cost storage. They can be
-dropped once no client can hold the older HTML (for example after the next
-deployment keeps only its own predecessor). This staging step changes nothing
-in the Web CI build, the self-host packages or D1. If the previous version was
-withdrawn for a security reason (a vulnerable or malicious chunk, a leaked
-secret), do not reuse its assets: deploy the new artifact alone, or remove the
-affected files first.
+CI keeps the artifact for seven days. Before it expires, retain that version's
+original client tree (at least `client/_next/static/chunks/` and
+`client/vinext-client-entry-manifest.json`) with the deployment record. When
+the artifact is gone, pass the retained directory as `--previous`; the script
+reads nothing else from it. After the deployment, replace the retained tree
+with the new version's original client tree. Keep exactly one generation:
+never merge a retained set into itself or pass an already-staged directory as
+`--previous`, or chunks from two generations back are carried forward again.
+The script rejects the common case (a staged directory whose entry manifest
+equals the current one), but a hand-mixed directory is not detectable, so the
+rotation stays part of the procedure.
+
+The retained chunks are immutable, so they only cost storage. This staging
+step changes nothing in the Web CI build, the self-host packages or D1. If the
+previous version was withdrawn for a security reason (a vulnerable or
+malicious chunk, a leaked secret), do not reuse its assets: deploy the new
+artifact alone, or remove the affected files first.
 
 Any later change to the public slug, platform access control, D1/environment,
 saved version, translation switch or deployment still requires reading the
