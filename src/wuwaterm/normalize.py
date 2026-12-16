@@ -83,20 +83,238 @@ def normalize_prose_text(value: str) -> str:
     return value.strip()
 
 
-def strip_telegram_wrapper_noise(value: str, *, keep_paragraphs: bool = False) -> str:
+def strip_telegram_wrapper_noise(
+    value: str, *, keep_paragraphs: bool = False, preserve_source: bool = False
+) -> str:
     """Strip explicit Telegram screenshot/wrapper markers before translation.
 
     Paragraph blank lines are always kept (``normalize_prose_text``).
     ``keep_paragraphs`` no longer changes the result; it is accepted only so
     existing adapter calls (``keep_paragraphs=True``) keep working.
+
+    The default returns the folded NFKC view: line endings are unified,
+    whitespace is collapsed, and the text is stripped. Released adapters
+    (Telegram 0.14.0 and earlier) also use that view to resolve translation
+    direction, so it stays the default.
+
+    With ``preserve_source=True``, wrapper markers are located on a normalized
+    view. Marker-only lines are removed, and horizontal whitespace at deletion
+    seams is reduced to at most one separator. All other source text retains
+    its original spelling and layout.
+
+    Adapters can use the default result for direction and call again with
+    ``preserve_source=True`` for the text sent to Core. The folded default can
+    retire when no supported adapter sends its result to Core as source text.
     """
 
+    if preserve_source:
+        return _strip_wrapper_spans_preserving_source(value)
     value = unicodedata.normalize("NFKC", value)
     value = value.replace("\r\n", "\n").replace("\r", "\n")
     value = VERSION_TAG_RE.sub("", value)
     value = SPOILER_RE.sub("", value)
     value = QUOTE_BAR_RE.sub("", value)
     return normalize_prose_text(value)
+
+
+_WRAPPER_PATTERNS = (VERSION_TAG_RE, SPOILER_RE, QUOTE_BAR_RE)
+
+
+def match_view(
+    source: str, *, cuts: set[int] | None = None, normalize: bool = True
+) -> tuple[str, dict[int, int], dict[int, int]]:
+    """Case-sensitive retrieval text with boundaries in the visible source.
+
+    Returns ``(text, original, normalized)``: the view, its view-offset to
+    source-offset map, and the reverse. A compatibility expansion may contain
+    several apparent words; only its outer boundaries can delimit a real
+    source span. Never fold spaces or combine marks across a protected segment
+    boundary (``cuts``). An already-normalized source keeps the identity fast
+    path, and both maps stay empty.
+    """
+    text = source
+    original: dict[int, int] = {}
+    normalized: dict[int, int] = {}
+    if not normalize or (
+        unicodedata.is_normalized("NFKC", source)
+        and not re.search(r"[^\S\n ]|  ", source)
+    ):
+        return text, original, normalized
+    pieces: list[str] = []
+    start = offset = 0
+    original[0] = normalized[0] = 0
+    while start < len(source):
+        end = start + 1
+        if source[start] in LINE_BREAKS:
+            piece = "\n"
+            if source.startswith("\r\n", start):
+                if cuts and end in cuts:
+                    # A tag can fall between CR and LF. Keep its boundary
+                    # addressable without inventing a second line break.
+                    piece = " "
+                else:
+                    end += 1
+        elif source[start].isspace():
+            while (
+                end < len(source) and not (cuts and end in cuts)
+                and source[end].isspace() and source[end] not in LINE_BREAKS
+            ):
+                end += 1
+            piece = " "
+        else:
+            while (
+                end < len(source) and not (cuts and end in cuts)
+                and unicodedata.combining(source[end])
+            ):
+                end += 1
+            piece = unicodedata.normalize("NFKC", source[start:end])
+        pieces.append(piece)
+        offset += len(piece)
+        original[offset] = end
+        normalized[end] = offset
+        start = end
+    text = "".join(pieces)
+    return text, original, normalized
+
+
+def _horizontal_space(char: str) -> bool:
+    return char.isspace() and char not in LINE_BREAKS
+
+
+def _merge_wrapper_blocks(value: str, spans: list[tuple[int, int]]) -> list[list[int]]:
+    """Merge markers that are adjacent or separated only by horizontal space.
+
+    Each block is ``[start, end, last_gap]``. ``last_gap`` is the index of the
+    last whitespace character that sat *between* two markers, never one from
+    inside a marker: only explicit non-marker intervals may supply a
+    separator. ``spans`` is in finditer order, so no sorting is needed. A line
+    break between two markers keeps them apart.
+    """
+    blocks: list[list[int]] = []
+    for start, end in spans:
+        if blocks and all(
+            _horizontal_space(char) for char in value[blocks[-1][1] : start]
+        ):
+            if start > blocks[-1][1]:
+                blocks[-1][2] = start - 1
+            blocks[-1][1] = max(blocks[-1][1], end)
+        else:
+            blocks.append([start, end, -1])
+    return blocks
+
+
+def _extend_deletion_seams(value: str, blocks: list[list[int]]) -> list[list[int]]:
+    """Turn wrapper blocks into deletion ranges, keeping one separator.
+
+    A block with content on both sides keeps exactly one whitespace character
+    taken only from outside the markers: the right outer run, else the last
+    gap between markers, else the left outer run. Without such whitespace the
+    block is deleted as it is, so adjacent markers never invent a space. At a
+    line edge the exposed whitespace is absorbed. Lines are split on every
+    LINE_BREAKS kind, and each walk only covers the whitespace it may absorb,
+    so the work stays linear in the text length.
+    """
+    ranges: list[list[int]] = []
+    offset = 0
+    index = 0
+    for line in value.splitlines(keepends=True):
+        line_end = offset + len(line)
+        content_end = offset + len(line.rstrip(LINE_BREAKS))
+        while index < len(blocks) and blocks[index][1] <= offset:
+            index += 1
+        local = index
+        while local < len(blocks) and blocks[local][0] < line_end:
+            start, end, gap = blocks[local]
+            left = max(start, offset)
+            while left > offset and _horizontal_space(value[left - 1]):
+                left -= 1
+            right = min(end, content_end)
+            while right < content_end and _horizontal_space(value[right]):
+                right += 1
+            has_left = left > offset
+            has_right = right < content_end
+            keep = -1
+            if has_left and has_right:
+                if right > end:
+                    keep = right - 1
+                elif gap >= start:
+                    keep = gap
+                elif left < start:
+                    keep = start - 1
+            if keep < left:
+                ranges.append([left, right])
+            else:
+                if keep > left:
+                    ranges.append([left, keep])
+                if keep + 1 < right:
+                    ranges.append([keep + 1, right])
+            local += 1
+        offset = line_end
+    return ranges
+
+
+def _drop_emptied_wrapper_lines(value: str, ranges: list[list[int]]) -> str:
+    """Remove only lines whose real content the wrapper deletion emptied."""
+    kept: list[str] = []
+    offset = 0
+    index = 0
+    for line in value.splitlines(keepends=True):
+        line_end = offset + len(line)
+        while index < len(ranges) and ranges[index][1] <= offset:
+            index += 1
+        local = index
+        pieces: list[str] = []
+        position = offset
+        touched = False
+        while local < len(ranges) and ranges[local][0] < line_end:
+            start, end = ranges[local]
+            if end > offset:
+                touched = True
+                pieces.append(value[position : max(start, offset)])
+                position = min(end, line_end)
+            local += 1
+        pieces.append(value[position:line_end])
+        content = "".join(pieces)
+        had_content = bool(line.rstrip(LINE_BREAKS).strip())
+        if not (touched and had_content and not content.strip()):
+            kept.append(content)
+        offset = line_end
+    return "".join(kept)
+
+
+def _strip_wrapper_round(value: str, pattern: re.Pattern[str]) -> str:
+    """Remove one wrapper kind; the next kind then sees the remaining text."""
+    text, original, _normalized = match_view(value)
+    spans: list[tuple[int, int]] = []
+    for match in pattern.finditer(text):
+        start, end = match.span()
+        while start < end and text[start].isspace():
+            start += 1
+        while end > start and text[end - 1].isspace():
+            end -= 1
+        if start >= end:
+            continue
+        if original:
+            # Only a fully mapped range may be deleted; a boundary inside a
+            # compatibility expansion would otherwise truncate its source.
+            if start not in original or end not in original:
+                continue
+            start, end = original[start], original[end]
+        spans.append((start, end))
+    if not spans:
+        return value
+    blocks = _merge_wrapper_blocks(value, spans)
+    ranges = _extend_deletion_seams(value, blocks)
+    if not ranges:
+        return value
+    return _drop_emptied_wrapper_lines(value, ranges)
+
+
+def _strip_wrapper_spans_preserving_source(value: str) -> str:
+    """Remove wrapper markers from ``value`` without rewriting the rest."""
+    for pattern in _WRAPPER_PATTERNS:
+        value = _strip_wrapper_round(value, pattern)
+    return value
 
 
 def normalize_ascii(value: str) -> str:

@@ -10,7 +10,6 @@ from __future__ import annotations
 import bisect
 import re
 import secrets
-import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
@@ -21,7 +20,7 @@ from .cjk_span import (
     classify_single_character_mention,
 )
 from .domain_knowledge import has_query_domain_context
-from .normalize import LINE_BREAK_RE, LINE_BREAKS
+from .normalize import LINE_BREAK_RE, LINE_BREAKS, match_view
 from .protected_text import ProtectedText
 from .single_char_context import (
     ContextEntity,
@@ -1574,47 +1573,9 @@ class _MatchView:
     ) -> None:
         self.source = source
         self.excluded = excluded
-        self.text = source
-        self.original: dict[int, int] = {}
-        self.normalized: dict[int, int] = {}
-        if not normalize or (
-            unicodedata.is_normalized("NFKC", source) and not re.search(r"[^\S\n ]|  ", source)
-        ):
-            return
-        pieces: list[str] = []
-        start = offset = 0
-        self.original[0] = self.normalized[0] = 0
-        while start < len(source):
-            end = start + 1
-            if source[start] in LINE_BREAKS:
-                piece = "\n"
-                if source.startswith("\r\n", start):
-                    if cuts and end in cuts:
-                        # A tag can fall between CR and LF. Keep its boundary
-                        # addressable without inventing a second line break.
-                        piece = " "
-                    else:
-                        end += 1
-            elif source[start].isspace():
-                while (
-                    end < len(source) and not (cuts and end in cuts)
-                    and source[end].isspace() and source[end] not in LINE_BREAKS
-                ):
-                    end += 1
-                piece = " "
-            else:
-                while (
-                    end < len(source) and not (cuts and end in cuts)
-                    and unicodedata.combining(source[end])
-                ):
-                    end += 1
-                piece = unicodedata.normalize("NFKC", source[start:end])
-            pieces.append(piece)
-            offset += len(piece)
-            self.original[offset] = end
-            self.normalized[end] = offset
-            start = end
-        self.text = "".join(pieces)
+        self.text, self.original, self.normalized = match_view(
+            source, cuts=cuts, normalize=normalize
+        )
 
     def surface_spans(self, surface: str) -> tuple[tuple[int, int], ...]:
         """Project every spelling back to the text used for local snippets."""
