@@ -2738,7 +2738,8 @@ def test_knowledge_runtime_drift_warning_names_only_mismatched_builder_fields(
     runtime = KnowledgeRuntime(drifted_kb)
     try:
         with caplog.at_level(logging.WARNING, logger="wuwaterm.knowledge_runtime"):
-            assert runtime.status(service).available is True
+            first = runtime.status(service)
+            second = runtime.status(service)
         warnings = [
             rec.getMessage()
             for rec in caplog.records
@@ -2749,6 +2750,11 @@ def test_knowledge_runtime_drift_warning_names_only_mismatched_builder_fields(
         service.close()
 
     assert len(warnings) == 1
+    assert first.available is True
+    assert tuple(
+        field for field, _actual, _expected in first.builder_mismatches
+    ) == mismatched_fields
+    assert second == first
     warning = warnings[0]
     for key, value in metadata_updates.items():
         assert f"{key}={value!r}" in warning

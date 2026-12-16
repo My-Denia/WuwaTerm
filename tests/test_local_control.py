@@ -1046,38 +1046,7 @@ def test_update_reuses_the_dictionary_when_only_knowledge_is_missing(
     runtime, _app = _managed_app(tmp_path, data_dir=data, db_path=terms)
     assert runtime.status()["state"] == "ready_terms_only"
 
-    monkeypatch.setattr(
-        "wuwaterm.data_source.inspect_data_source", lambda *args, **kwargs: None
-    )
-
-    def must_not_download(*args, **kwargs):
-        raise AssertionError("the pinned source tree must be reused")
-
-    monkeypatch.setattr(
-        "wuwaterm.data_source.fetch_pinned_source_http", must_not_download
-    )
-
-    def must_not_rebuild_terms(*args, **kwargs):
-        raise AssertionError("the validated dictionary must be reused")
-
-    monkeypatch.setattr("wuwaterm.builder.build_database_atomic", must_not_rebuild_terms)
-    built: list[Path] = []
-
-    def fake_build_knowledge(
-        source, knowledge_db, *, terms_db_path, profile_name, check_cancelled=None
-    ):
-        built.append(Path(knowledge_db))
-        make_knowledge_db(
-            knowledge_db,
-            terms_db_revision=compute_terms_db_revision(terms_db_path),
-            entities=KNOWLEDGE_ENTITIES,
-            commit=profile.pinned_commit,
-        )
-
-    monkeypatch.setattr(
-        "wuwaterm.knowledge_builder.build_knowledge_database_atomic",
-        fake_build_knowledge,
-    )
+    built = _stub_knowledge_rebuild(monkeypatch, profile)
 
     assert runtime.request_update(force=False) is True
     assert runtime._update_thread is not None
@@ -1109,7 +1078,6 @@ def test_plain_update_rebuilds_a_same_pin_revision_with_a_stale_kb_builder(
     # status is still ready - it is just not built by the current builder.
     assert runtime.generation.revision == "rev-drifted"
     assert runtime.generation.knowledge_ready is True
-    assert runtime.generation.knowledge_builder_current is False
     assert runtime.status()["state"] == "ready"
 
     built = _stub_knowledge_rebuild(monkeypatch, profile, fail_first=True)
@@ -1129,7 +1097,6 @@ def test_plain_update_rebuilds_a_same_pin_revision_with_a_stale_kb_builder(
     assert failed["revision"] == "rev-drifted"
     assert failed["terms_ready"] is True
     assert failed["knowledge_ready"] is True
-    assert runtime.generation.knowledge_builder_current is False
     active = layout.read_active()
     assert active is not None and active.revision == "rev-drifted"
 
@@ -1141,12 +1108,21 @@ def test_plain_update_rebuilds_a_same_pin_revision_with_a_stale_kb_builder(
     status = runtime.status()
     assert status["state"] == "ready"
     assert status["revision"] != "rev-drifted"
-    assert runtime.generation.knowledge_builder_current is True
     active = layout.read_active()
     assert active is not None and active.revision == status["revision"]
     assert dictionary_revision(layout.terms_db_path(active.revision)) == (
         dictionary_revision(terms)
     )
+
+    # The rebuilt library is current: a plain update now short-circuits -
+    # it reports ready without starting a thread or rebuilding anything.
+    rebuilt_revision = status["revision"]
+    assert runtime.request_update(force=False) is True
+    assert not runtime.is_updating()
+    assert len(built) == 2
+    status = runtime.status()
+    assert status["state"] == "ready"
+    assert status["revision"] == rebuilt_revision
 
 
 def test_plain_update_rebuilds_a_drifted_revision_another_instance_published(
@@ -1166,7 +1142,6 @@ def test_plain_update_rebuilds_a_drifted_revision_another_instance_published(
     # Adopting the published revision is not enough: it is readable but
     # stale, so the update rebuilds it instead of reporting ready.
     assert len(built) == 1
-    assert runtime.generation.knowledge_builder_current is True
     status = runtime.status()
     assert status["state"] == "ready"
     assert status["revision"] != "rev-two"
