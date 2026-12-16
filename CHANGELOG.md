@@ -3,7 +3,7 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
-## Unreleased
+## 0.31.0 - 2026-12-16
 
 - The companion knowledge builder now also imports official same-key
   `ExploreTools_<n>_Name` bilingual names from the already-loaded TextMaps as
@@ -26,6 +26,42 @@ does not distribute generated game data or generated SQLite databases.
   `KB_BUILDER_VERSION` moves to `3`, so an existing
   `knowledge.db` must be rebuilt (full update) before deployment; `terms.db`
   is unchanged.
+- Term-reference preparation keeps the original source wording (#587): on
+  the plain translation path the model receives the original request text,
+  and the input-limit and long-text checks use its length when a model is
+  configured, while dictionary and knowledge candidates are evaluated in a
+  normalized retrieval view and their spans are mapped back to the visible
+  source before scoped references, prompt candidates and paragraph and
+  placeholder repair retries use them. Paragraph spans come from the
+  non-empty source lines and layout checks and repairs share one
+  line-ending view. A verified literal dictionary owner wins only for an
+  identical interval, longer spans still take precedence across
+  overlapping intervals, and only the source-side surface is kept on
+  translation prompt paths. On prompt paths only, an ordinary term whose
+  every capitalized occurrence is embedded in a longer capitalized phrase
+  is treated as a homograph and kept out of the prompt; the public query
+  path is unchanged. This requires the native wheel `0.4.1` or newer
+  (`select_projected_spans_batch`); the shared text kernel and the
+  WebAssembly runtime stay at `0.4.0`, and an installed older wheel raises
+  an error naming the reinstall instead of falling back silently.
+- A long document whose narrative opening is only punctuation, a
+  formatting shell or a template field no longer supplies that opening as
+  its document topic on either end (#591): Core
+  `document_anchor._has_title_word` and the Web mirror `hasTitleWord`
+  require a letter or digit outside such shapes before a heading or the
+  head's first real line can become the topic, a shell level-1 heading is
+  skipped for the next real heading, and a bracketed phrase that is not a
+  structured tag keeps its words. The Web scans split lines on the same
+  boundary set as Core `str.splitlines()`. Explicitly supplied anchors are
+  untouched; a changed topic still changes the serialized anchor in the
+  translation cache key, and no schema version moves.
+- Web release staging verifies a draft it creates from the creation
+  response and reads it back by release id for the missing-asset upload
+  and the final asset read-back, instead of re-listing releases by tag
+  immediately after the creation POST; the POST is still sent once and
+  never retried (#592). A release that predates the stage call keeps the
+  tag-list path with its same-tag multiplicity, metadata-conflict and
+  published-release checks, and finalize still re-lists before publishing.
 - Records the published Core `v0.30.0` release and moves the Core product
   snapshot, documentation and installer instructions to it.
 - Records Web `web-v0.18.2` from this repository. `web-v0.18.1` and
@@ -43,6 +79,31 @@ does not distribute generated game data or generated SQLite databases.
 - The Web contract checks the released Web out of its recorded repository at
   the resolved root. When that consumer is this repository, the checkout uses
   only that root as sparse-checkout instead of a second full clone.
+- Prepares Web `0.18.3` in `web/package.json` and the package-lock top-level
+  and root versions. No `web-v0.18.3` release is published by this
+  preparation: the installer default and `contracts/web-ref.txt` stay on
+  Web `web-v0.18.2`, and the public Site's recorded deployment is unchanged.
+
+### Release Preparation
+
+- Bump the package to `0.31.0` in `pyproject.toml`, `uv.lock` and
+  `docs/api/openapi.json`, and prepare Web `0.18.3` in `web/package.json`
+  and `web/package-lock.json`; `contracts/products.json` keeps the
+  snapshot it records now (Core `v0.30.0`, Web `web-v0.18.2`, Windows
+  `v0.22.0`, Telegram `v0.14.0`), and no formal pin, product record or
+  deployment state moves with this preparation.
+- Upgrading from `v0.30.0` needs a full update to rebuild `knowledge.db`
+  at knowledge builder version `3` (a builder-`2` companion database is
+  stale under the new identity and is not served); `terms.db` stays at
+  schema `3` and carries over, and the pinned game data is unchanged. The
+  public `/v1` API contract is unchanged (`docs/api/openapi.json` differs
+  from `v0.30.0` only in `info.version`), and the local control protocol
+  remains `local-v1`.
+- Install the native wheel `0.4.1` or newer from the same Core release
+  (`pip install --force-reinstall` over an older wheel); the shared text
+  kernel and WebAssembly runtime stay at `0.4.0`. This preparation
+  publishes neither `v0.31.0` nor `web-v0.18.3` and claims no deployment;
+  production state is unchanged by it.
 
 ## 0.30.0 - 2026-12-15
 
