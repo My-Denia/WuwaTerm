@@ -107,7 +107,7 @@ README lives here:
 
 A clone of the Core v0.9.0 tag prints the install steps of Telegram v0.2.10
 and a clone of the v0.9.1 tag those of Telegram v0.3.0 (which pins Core
-v0.9.0), the release each tag records. `main` and the `v0.29.0`–`v0.31.0` tags record Telegram v0.14.0 (pinning Core v0.28.0 with pure HTTP Core mode); the `v0.25.0`–`v0.28.0` tags record Telegram v0.13.0 (pinning Core v0.24.0 with pure HTTP Core mode); the `v0.24.0` tag records Telegram v0.12.0; the `v0.23.1` and `v0.23.0` tags record Telegram v0.11.0; the `v0.21.0` and `v0.22.0` tags record Telegram v0.10.0
+v0.9.0), the release each tag records. `main` and the `v0.29.0`–`v0.31.1` tags record Telegram v0.14.0 (pinning Core v0.28.0 with pure HTTP Core mode); the `v0.25.0`–`v0.28.0` tags record Telegram v0.13.0 (pinning Core v0.24.0 with pure HTTP Core mode); the `v0.24.0` tag records Telegram v0.12.0; the `v0.23.1` and `v0.23.0` tags record Telegram v0.11.0; the `v0.21.0` and `v0.22.0` tags record Telegram v0.10.0
 (pinning Core v0.20.0 with pure HTTP Core mode), the `v0.20.0`, `v0.19.0` and `v0.18.0` tags record Telegram v0.8.0
 (pinning Core v0.16.0 with pure HTTP Core mode), the `v0.17.0` tag records
 Telegram v0.7.0 (pinning Core v0.16.0 and adding pure HTTP Core mode), the
@@ -131,7 +131,7 @@ The variable always names a published tag, never `latest`.
 
 The Web option also defaults to the release the checkout records: a clone of
 the Core v0.9.0 tag installs Web v0.2.0, which rejects manuscript v3 files, and
-the v0.9.1, v0.9.2 and v0.10.0 tags record Web v0.3.1. `main` records Web `web-v0.18.3`, the `v0.31.0` tag records Web `web-v0.18.2`, the `v0.29.0`, `v0.29.1` and `v0.30.0` tags record Web v0.17.0, the `v0.28.0` tag records Web v0.15.0, the `v0.25.0`–`v0.27.0` tags record Web v0.13.0, the `v0.24.0` tag records Web v0.11.0, the `v0.23.1` tag and the `v0.23.0` tag record Web v0.11.0, the `v0.21.0` and `v0.22.0` tags record Web v0.10.0, the `v0.20.0` tag records Web v0.9.2, the `v0.19.0` and
+the v0.9.1, v0.9.2 and v0.10.0 tags record Web v0.3.1. `main` and the `v0.31.1` tag record Web `web-v0.18.3`, the `v0.31.0` tag records Web `web-v0.18.2`, the `v0.29.0`, `v0.29.1` and `v0.30.0` tags record Web v0.17.0, the `v0.28.0` tag records Web v0.15.0, the `v0.25.0`–`v0.27.0` tags record Web v0.13.0, the `v0.24.0` tag records Web v0.11.0, the `v0.23.1` tag and the `v0.23.0` tag record Web v0.11.0, the `v0.21.0` and `v0.22.0` tags record Web v0.10.0, the `v0.20.0` tag records Web v0.9.2, the `v0.19.0` and
 `v0.18.0` tags record Web v0.9.1, the `v0.17.0` tag records Web v0.8.0, the v0.16.0 tag records Web v0.6.0, the v0.15.0 tag records Web v0.5.1, the v0.14.1 tag records Web v0.5.0,
 the v0.14.0 tag records Web v0.4.5, the v0.13.0 tag records Web v0.4.4, the
 v0.10.3, v0.11.0 and v0.12.0 tags record Web v0.4.3, and the v0.10.1 and
@@ -150,7 +150,7 @@ option installs the published
 [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web/releases) package this
 checkout records; 0.18.0 and later are `web-v*` releases in this repository
 instead, so the installer routes by version. The recorded defaults are
-`web-v0.18.3` on `main`, `web-v0.18.2` in the v0.31.0 tag, v0.17.0 in the v0.29.0, v0.29.1 and v0.30.0 tags, v0.15.0 in the v0.28.0 tag, v0.13.0 in the v0.25.0–v0.27.0 tags, v0.11.0 in the v0.24.0, v0.23.1 and v0.23.0 tags, v0.10.0 in the v0.21.0 and v0.22.0 tags, v0.9.2 in the v0.20.0 tag, v0.9.1 in the v0.19.0 and v0.18.0 tags, v0.8.0 in the v0.17.0 tag, v0.6.0 in the v0.16.0 tag, v0.5.1 in the v0.15.0 tag, v0.5.0 in the
+`web-v0.18.3` on `main` and in the v0.31.1 tag, `web-v0.18.2` in the v0.31.0 tag, v0.17.0 in the v0.29.0, v0.29.1 and v0.30.0 tags, v0.15.0 in the v0.28.0 tag, v0.13.0 in the v0.25.0–v0.27.0 tags, v0.11.0 in the v0.24.0, v0.23.1 and v0.23.0 tags, v0.10.0 in the v0.21.0 and v0.22.0 tags, v0.9.2 in the v0.20.0 tag, v0.9.1 in the v0.19.0 and v0.18.0 tags, v0.8.0 in the v0.17.0 tag, v0.6.0 in the v0.16.0 tag, v0.5.1 in the v0.15.0 tag, v0.5.0 in the
 v0.14.1 tag, v0.4.5 in the v0.14.0 tag, v0.4.4 in the v0.13.0 tag, v0.4.3 in the
 v0.10.3, v0.11.0 and v0.12.0 tags, v0.4.1 on the v0.10.1 and v0.10.2 tags, v0.3.1 in the v0.10.0, v0.9.1 and
 v0.9.2 tags, v0.2.0 on the v0.9.0 tag. It verifies the package against the release checksums,

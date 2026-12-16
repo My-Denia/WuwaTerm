@@ -214,7 +214,7 @@ records the inputs, assets and verification.
 its two-workflow emergency release process documented in that repository. This
 repository publishes its own `web-v*` line with the candidate and publish runs
 above; the installer now follows its recorded `web-v0.18.3`; the Sites delivery
-was deployed separately as version 48 on 2026-12-16, while the D1 binding
+advanced from version 48 to 49 on 2026-12-16, while the D1 binding
 remains unchanged.
 
 Create a private environment file outside the repository with permissions that
