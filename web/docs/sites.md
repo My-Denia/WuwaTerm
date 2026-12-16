@@ -567,6 +567,62 @@ They do not prove a current Hosted deployment, physical VPS binding, model
 reliability or public uptime. Browser acceptance and live probes are separate
 evidence and must be labelled with their observation time.
 
+### Deploying a new version without dropping the previous chunks
+
+Sites serves one immutable deployment at a time, and the client chunks carry
+content hashes in their file names. A tab, a back/forward entry or a refresh
+already in flight can still hold the previous HTML after a switch and ask for
+the previous chunks. When those URLs 404 the old page fails to load; reloading
+it by hand discards page state, so an unsaved manuscript is at risk. Stage the
+new `public-build-dist` artifact with the previous artifact's unique hashed
+JavaScript chunks before deploying:
+
+1. Download the `public-build-dist` artifact of the Web CI run for the commit
+   being deployed, and the one for the version the live Site was built from
+   (the deployment record names it). Check each zip against the digest GitHub
+   reports for that artifact.
+2. Extract both into empty directories, for example `/tmp/sites-48` and
+   `/tmp/sites-47`.
+3. From the repository root, stage the deployment directory:
+
+   ~~~sh
+   node web/scripts/stage-sites-dist.mjs --current /tmp/sites-48 --previous /tmp/sites-47 --dry-run
+   node web/scripts/stage-sites-dist.mjs --current /tmp/sites-48 --previous /tmp/sites-47
+   ~~~
+
+   The public Web is a Vite/vinext build. Starting at the previous
+   `vinext-client-entry-manifest.json`, the script follows quoted relative ESM
+   specifiers (static, re-export and dynamic `import()`) with a visited set,
+   and copies only the reachable `client/_next/static/chunks/<hash>.js` files
+   the new artifact lacks. A chunk the previous entry graph cannot reach is
+   left behind. It writes the bytes it already read with flag `wx`, so an
+   existing path is never overwritten; a same-named chunk with different
+   content, a symlink, a missing dependency or a path outside
+   `client/_next/static` aborts before anything is written. Non-JavaScript
+   specifiers (`./package.json`, `./x.jsx`, `./x.js.map`) are ignored, and
+   `new URL(..., import.meta.url)` references (the worker URLs) are checked but
+   not copied. Run it again after a successful merge: it is idempotent and
+   still walks the previous chunks.
+4. Deploy the staged directory through the existing Sites procedure, keeping
+   the previous version for rollback, and read back that the retained chunk
+   URLs answer 200.
+
+CI keeps the artifact for seven days. Before it expires, retain that version's
+original client tree (at least `client/_next/static/` and the entry manifest)
+with the deployment record. When the artifact is gone, pass the retained
+directory as `--previous`; the script reads only the entry manifest and what it
+reaches from there. After the deployment, replace the retained tree with the
+new version's original client tree. Keep one generation: the walk starts at
+the entry manifest, so an older generation already merged into the retained
+tree is not carried forward, but rotating instead of growing keeps the input
+honest and small.
+
+The retained chunks are immutable, so they only cost storage. This staging
+step changes nothing in the Web CI build, the self-host packages or D1. If the
+previous version was withdrawn for a security reason (a vulnerable or
+malicious chunk, a leaked secret), do not reuse its assets: deploy the new
+artifact alone, or remove the affected files first.
+
 Any later change to the public slug, platform access control, D1/environment,
 saved version, translation switch or deployment still requires reading the
 exact current object and retaining rollback/readback evidence; credentials,
