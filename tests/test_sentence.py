@@ -355,6 +355,10 @@ def test_telegram_wrapper_cleanup_is_adapter_only_and_preserves_prose(sample_db)
         ("[spoiler] > 正文", "正文"),
         # Words on both sides of a removed marker keep one separator.
         ("甲[spoiler] 乙", "甲 乙"),
+        # Adjacent markers merge into one run; one separator survives even
+        # when the whitespace sat only between them.
+        ("New [spoiler] [spoiler] York", "New York"),
+        ("New[spoiler] [spoiler]York", "New York"),
         # U+2028 is a line break, not absorbable horizontal whitespace.
         ("甲[spoiler]\u2028乙", "甲\u2028乙"),
         # Only the marker line goes; the unrelated blank line and the next

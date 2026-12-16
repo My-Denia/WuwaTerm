@@ -182,62 +182,67 @@ def _horizontal_space(char: str) -> bool:
     return char.isspace() and char not in LINE_BREAKS
 
 
-def _merge_ranges(ranges: list[tuple[int, int]]) -> list[list[int]]:
-    merged: list[list[int]] = []
-    for start, end in sorted(ranges):
-        if merged and start <= merged[-1][1]:
-            merged[-1][1] = max(merged[-1][1], end)
-        else:
-            merged.append([start, end])
-    return merged
+def _merge_wrapper_blocks(value: str, spans: list[tuple[int, int]]) -> list[list[int]]:
+    """Merge markers that are adjacent or separated only by horizontal space.
 
-
-def _extend_deletion_seams(value: str, ranges: list[list[int]]) -> None:
-    """Absorb the horizontal whitespace a marker deletion exposes.
-
-    Whitespace after the marker always goes, so ``line #spoiler`` does not keep
-    a trailing space. Whitespace before it goes only at a line edge, so words
-    on both sides of a deleted marker keep one separating space. Every line
-    break kind counts as an edge, and each walk is bounded by a neighbouring
-    range, so the work stays linear in the text length.
+    ``spans`` is in finditer order, so no sorting is needed. A line break
+    between two markers keeps them apart.
     """
+    blocks: list[list[int]] = []
+    for start, end in spans:
+        if blocks and all(
+            _horizontal_space(char) for char in value[blocks[-1][1] : start]
+        ):
+            blocks[-1][1] = max(blocks[-1][1], end)
+        else:
+            blocks.append([start, end])
+    return blocks
+
+
+def _extend_deletion_seams(value: str, blocks: list[list[int]]) -> list[list[int]]:
+    """Turn wrapper blocks into deletion ranges, keeping one separator.
+
+    A block with content on both sides keeps exactly one whitespace character
+    from the run around it (including whitespace that sat between merged
+    markers); without any whitespace the block is deleted as it is. At a line
+    edge the exposed whitespace is absorbed. Lines are split on every
+    LINE_BREAKS kind, and each walk only covers the whitespace it may absorb,
+    so the work stays linear in the text length.
+    """
+    ranges: list[list[int]] = []
     offset = 0
     index = 0
     for line in value.splitlines(keepends=True):
         line_end = offset + len(line)
         content_end = offset + len(line.rstrip(LINE_BREAKS))
-        while index < len(ranges) and ranges[index][1] <= offset:
+        while index < len(blocks) and blocks[index][1] <= offset:
             index += 1
         local = index
-        while local < len(ranges) and ranges[local][0] < line_end:
-            start, end = ranges[local]
-            previous = offset
-            if local > index:
-                previous = max(previous, min(ranges[local - 1][1], content_end))
-            following = content_end
-            if local + 1 < len(ranges):
-                following = max(previous, min(ranges[local + 1][0], content_end))
+        while local < len(blocks) and blocks[local][0] < line_end:
+            start, end = blocks[local]
             left = max(start, offset)
-            while left > previous and _horizontal_space(value[left - 1]):
+            while left > offset and _horizontal_space(value[left - 1]):
                 left -= 1
             right = min(end, content_end)
-            while right < following and _horizontal_space(value[right]):
+            while right < content_end and _horizontal_space(value[right]):
                 right += 1
-            has_left = left > previous
-            has_right = right < following
+            has_left = left > offset
+            has_right = right < content_end
+            keep = -1
             if has_left and has_right:
-                # Words on both sides keep a separator. If the marker already
-                # had whitespace on its left, absorb the right run; otherwise
-                # keep one space so "甲[spoiler] 乙" never becomes "甲乙".
-                if left < start:
-                    ranges[local][1] = max(end, right)
-                else:
-                    ranges[local][1] = max(end, right - 1)
+                keep = right - 1
+                while keep >= left and not _horizontal_space(value[keep]):
+                    keep -= 1
+            if keep < left:
+                ranges.append([left, right])
             else:
-                ranges[local][0] = min(start, left)
-                ranges[local][1] = max(end, right)
+                if keep > left:
+                    ranges.append([left, keep])
+                if keep + 1 < right:
+                    ranges.append([keep + 1, right])
             local += 1
         offset = line_end
+    return ranges
 
 
 def _drop_emptied_wrapper_lines(value: str, ranges: list[list[int]]) -> str:
@@ -290,8 +295,10 @@ def _strip_wrapper_round(value: str, pattern: re.Pattern[str]) -> str:
         spans.append((start, end))
     if not spans:
         return value
-    ranges = _merge_ranges(spans)
-    _extend_deletion_seams(value, ranges)
+    blocks = _merge_wrapper_blocks(value, spans)
+    ranges = _extend_deletion_seams(value, blocks)
+    if not ranges:
+        return value
     return _drop_emptied_wrapper_lines(value, ranges)
 
 
