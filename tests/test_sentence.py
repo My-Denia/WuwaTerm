@@ -338,6 +338,44 @@ def test_telegram_wrapper_cleanup_is_adapter_only_and_preserves_prose(sample_db)
     assert translator.prepare_text(wrapped) == "(WW 3.4)\n[spoiler]\n> 洛瑟菈:声骸"
     assert translator.prepare_text("洛瑟菈：声骸") == "Lucilla: 声骸"
 
+    # Fidelity path: only wrapper spans leave the source as written, so
+    # punctuation forms, spacing, indentation, paragraphs and combining
+    # sequences survive. The folded default above stays for released adapters.
+    for source, expected in (
+        ("今汐？", "今汐？"),
+        ("[spoiler] 今汐？", "今汐？"),
+        ("【剧透】今汐？", "今汐？"),
+        ("［ＷＷ ３.４］今汐？", "今汐？"),
+        ("(WW 3.4)\n[spoiler]\n> 洛瑟菈：声骸", "洛瑟菈：声骸"),
+        ("(WW 3.4)\n[spoiler]\n> 第一段\n\n> 第二段", "第一段\n\n第二段"),
+        ("第一行 #spoiler\n第二行", "第一行\n第二行"),
+        ("｜引用行", "引用行"),
+        # Each wrapper kind is recognized on what the previous round left.
+        ("(WW 3.4) spoiler: > 正文", "正文"),
+        ("[spoiler] > 正文", "正文"),
+        # Words on both sides of a removed marker keep one separator.
+        ("甲[spoiler] 乙", "甲 乙"),
+        # Adjacent markers merge into one run; one separator survives even
+        # when the whitespace sat only between them.
+        ("New [spoiler] [spoiler] York", "New York"),
+        ("New[spoiler] [spoiler]York", "New York"),
+        # Whitespace inside a marker belongs to the marker, never the body.
+        (">[WW 3.4]50%", ">50%"),
+        ("甲[ spoiler ]乙", "甲乙"),
+        # U+2028 is a line break, not absorbable horizontal whitespace.
+        ("甲[spoiler]\u2028乙", "甲\u2028乙"),
+        # Only the marker line goes; the unrelated blank line and the next
+        # line's indentation stay.
+        ("spoiler:\n\n  正文", "\n  正文"),
+        # End blank lines are source, not wrapper furniture.
+        ("\n\n甲[spoiler]乙\n\n", "\n\n甲乙\n\n"),
+        # NFKC expansions/contractions outside the wrapper keep their spelling.
+        ("㍿e\u0301［剧透］今汐？", "㍿e\u0301今汐？"),
+        ("\n\n  原文  保留\n\n", "\n\n  原文  保留\n\n"),
+    ):
+        assert strip_telegram_wrapper_noise(source, preserve_source=True) == expected
+    assert strip_telegram_wrapper_noise("今汐？") == "今汐?"
+
 
 def test_plain_translation_keeps_paragraph_blank_lines_in_user_message(monkeypatch, sample_db):
     source = "第一段说明文字。\n\n第二段说明文字。\n\n第三段说明文字。"
