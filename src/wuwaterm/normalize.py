@@ -185,17 +185,22 @@ def _horizontal_space(char: str) -> bool:
 def _merge_wrapper_blocks(value: str, spans: list[tuple[int, int]]) -> list[list[int]]:
     """Merge markers that are adjacent or separated only by horizontal space.
 
-    ``spans`` is in finditer order, so no sorting is needed. A line break
-    between two markers keeps them apart.
+    Each block is ``[start, end, last_gap]``. ``last_gap`` is the index of the
+    last whitespace character that sat *between* two markers, never one from
+    inside a marker: only explicit non-marker intervals may supply a
+    separator. ``spans`` is in finditer order, so no sorting is needed. A line
+    break between two markers keeps them apart.
     """
     blocks: list[list[int]] = []
     for start, end in spans:
         if blocks and all(
             _horizontal_space(char) for char in value[blocks[-1][1] : start]
         ):
+            if start > blocks[-1][1]:
+                blocks[-1][2] = start - 1
             blocks[-1][1] = max(blocks[-1][1], end)
         else:
-            blocks.append([start, end])
+            blocks.append([start, end, -1])
     return blocks
 
 
@@ -203,9 +208,10 @@ def _extend_deletion_seams(value: str, blocks: list[list[int]]) -> list[list[int
     """Turn wrapper blocks into deletion ranges, keeping one separator.
 
     A block with content on both sides keeps exactly one whitespace character
-    from the run around it (including whitespace that sat between merged
-    markers); without any whitespace the block is deleted as it is. At a line
-    edge the exposed whitespace is absorbed. Lines are split on every
+    taken only from outside the markers: the right outer run, else the last
+    gap between markers, else the left outer run. Without such whitespace the
+    block is deleted as it is, so adjacent markers never invent a space. At a
+    line edge the exposed whitespace is absorbed. Lines are split on every
     LINE_BREAKS kind, and each walk only covers the whitespace it may absorb,
     so the work stays linear in the text length.
     """
@@ -219,7 +225,7 @@ def _extend_deletion_seams(value: str, blocks: list[list[int]]) -> list[list[int
             index += 1
         local = index
         while local < len(blocks) and blocks[local][0] < line_end:
-            start, end = blocks[local]
+            start, end, gap = blocks[local]
             left = max(start, offset)
             while left > offset and _horizontal_space(value[left - 1]):
                 left -= 1
@@ -230,9 +236,12 @@ def _extend_deletion_seams(value: str, blocks: list[list[int]]) -> list[list[int
             has_right = right < content_end
             keep = -1
             if has_left and has_right:
-                keep = right - 1
-                while keep >= left and not _horizontal_space(value[keep]):
-                    keep -= 1
+                if right > end:
+                    keep = right - 1
+                elif gap >= start:
+                    keep = gap
+                elif left < start:
+                    keep = start - 1
             if keep < left:
                 ranges.append([left, right])
             else:

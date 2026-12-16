@@ -359,6 +359,9 @@ def test_telegram_wrapper_cleanup_is_adapter_only_and_preserves_prose(sample_db)
         # when the whitespace sat only between them.
         ("New [spoiler] [spoiler] York", "New York"),
         ("New[spoiler] [spoiler]York", "New York"),
+        # Whitespace inside a marker belongs to the marker, never the body.
+        (">[WW 3.4]50%", ">50%"),
+        ("甲[ spoiler ]乙", "甲乙"),
         # U+2028 is a line break, not absorbable horizontal whitespace.
         ("甲[spoiler]\u2028乙", "甲\u2028乙"),
         # Only the marker line goes; the unrelated blank line and the next
