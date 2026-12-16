@@ -375,7 +375,7 @@ release. That boundary has not moved.
   `setup.sh`, the `v0.10.2`–`v0.12.0` tags, frozen before `v0.5.0` was
   published, keep `v0.4.1`, and the `v0.10.1` tag keeps `v0.4.0` (which pins Core
   `v0.10.0`). An install from those frozen tags
-  therefore names the newer release (`WUWATERM_TELEGRAM_VERSION=v0.14.0`) or runs
+  therefore names the newer release (`WUWATERM_TELEGRAM_VERSION=v0.15.0`) or runs
   from `main`. The `v0.10.0` tag, frozen before Telegram `v0.4.0` was published,
   keeps `v0.3.1`; that is what the `v0.9.2` tag records too, which pins Core
   `v0.9.1`. Clones of `v0.9.1` and `v0.9.0` record `v0.3.0` (pinning Core

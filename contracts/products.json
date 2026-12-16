@@ -1483,10 +1483,10 @@
       "repository": "https://github.com/My-Denia/WuwaTerm",
       "responsibility": "One browser workbench and same-origin backend for public and self-hosted use; Sites is a hosting target.",
       "main": {
-        "commit": "3b2fb9ecb778c0263450f4252ae672b189a58780",
-        "tree": "ec2d16f04f2c4094ee409ea29e5ea110b62a6292",
+        "commit": "a90fd6cc2100ed1aa497ef2771a1e2165fa9c67c",
+        "tree": "2daf85e7df0c1b122afddb2be2becd9675a4a1e3",
         "status": "success",
-        "status_note": "Main at 3b2fb9ec (#600) passed push CI 49797033019 and is the Core v0.31.1 source. Web web-v0.18.3 was released from 3b108cf5, before #597, #598 and #599."
+        "status_note": "Main at a90fd6cc (#602) passed push CI 49811139565 and is the Core v0.31.2 source. Web web-v0.18.3 remains released from 3b108cf5."
       },
       "source_version": "0.18.3",
       "release": {
