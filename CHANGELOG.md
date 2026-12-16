@@ -3,6 +3,35 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
+## 0.31.2 - 2026-12-16
+
+- Core delivery verification now expects the `wuwaterm-core` console script
+  (`wuwaterm.core_cli:main`) that the package already declares, beside
+  `wuwaterm` and `wuwaterm-api`. The `v0.31.1` Core wheel was rejected with
+  "unexpected console script entry point for wuwaterm" even though its
+  contents were correct. A Core wheel from before `wuwaterm-core` existed
+  still verifies with the older scripts, while an undeclared script name or a
+  known name pointing at another module is still rejected. The image's bin
+  inventory now covers `wuwaterm-core` too, so an unrecorded launcher is
+  rejected like the other product scripts.
+- `scripts/check_package_artifacts.py` requires the `wuwaterm-core` entry
+  point in the wheel, and the `wuwaterm/core_cli.py` module in both the wheel
+  and the sdist.
+- This blocked the delivery handoff of WuwaTerm-Telegram #88 after its package
+  step passed. The impact is limited to artifact verification: runtime, the
+  `/v1` API contract, the local control protocol, the terms schema and the
+  product snapshot are unchanged.
+
+### Release Preparation
+
+- Bump the package to `0.31.2` in `pyproject.toml`, `uv.lock` and
+  `docs/api/openapi.json`. `contracts/products.json` is updated by a
+  follow-up snapshot PR that records this release and the products published
+  around it.
+- Upgrading from `v0.31.1` needs only a runtime update: `terms.db` stays at
+  schema 3, the knowledge builder contract is unchanged, and both databases
+  carry over. The API version stays `v1` and no `/v1` contract changes.
+
 ## 0.31.1 - 2026-12-16
 
 - Telegram wrapper cleanup can keep the source text as written (#597).

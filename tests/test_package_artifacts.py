@@ -22,6 +22,7 @@ ENTRY_POINTS = (
     "[console_scripts]\n"
     "wuwaterm = wuwaterm.cli:main\n"
     "wuwaterm-api = wuwaterm_api.cli:main\n"
+    "wuwaterm-core = wuwaterm.core_cli:main\n"
 )
 
 
@@ -36,6 +37,7 @@ def build_wheel(
     members = {
         "wuwaterm/__init__.py": "",
         "wuwaterm/cli.py": "def main():\n    return 0\n",
+        "wuwaterm/core_cli.py": "",
         "wuwaterm/application.py": "",
         "wuwaterm/cjk_span.py": "",
         "wuwaterm/cjk_words.txt": "",
@@ -83,6 +85,7 @@ def build_sdist(
         f"{root}/PKG-INFO": WHEEL_METADATA,
         f"{root}/src/wuwaterm/__init__.py": "",
         f"{root}/src/wuwaterm/cli.py": "",
+        f"{root}/src/wuwaterm/core_cli.py": "",
         f"{root}/src/wuwaterm/application.py": "",
         f"{root}/src/wuwaterm/cjk_span.py": "",
         f"{root}/src/wuwaterm/cjk_words.txt": "",
