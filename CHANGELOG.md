@@ -76,6 +76,14 @@ does not distribute generated game data or generated SQLite databases.
   wheel `0.4.1` or newer from the same Core release, since the shared
   text kernel and WebAssembly runtime remain at `0.4.0`. This
   preparation publishes neither release and claims no deployment.
+- On a local install, an older knowledge database that this build can
+  still read keeps serving after the upgrade. Running the data update
+  in the local workbench rebuilds an outdated knowledge database even
+  when the game version has not changed. The validated dictionary is
+  reused when it has the current schema from the same pinned source,
+  the local source tree is reused when the active revision holds a
+  valid copy, and a knowledge database that is already current is not
+  rebuilt again.
 
 ## 0.30.0 - 2026-12-15
 
