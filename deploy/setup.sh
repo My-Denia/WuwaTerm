@@ -87,7 +87,7 @@ add any combination of client surfaces.
                         and HTTPS reverse-proxy pairing instructions from
                         contracts/products.json.
   --with-telegram       Also orchestrate standalone WuwaTerm-Telegram in HTTP
-                        mode against Core (requires >= v0.7.0, default v0.14.0,
+                        mode against Core (requires >= v0.7.0, default v0.15.0,
                         or an explicit compatible --telegram-package; older
                         releases such as v0.6.1 have no HTTP backend and fail
                         closed): issues a dedicated telegram

@@ -618,8 +618,7 @@ The 0.8.0 capability checks still apply to this release:
   Core 0.27+ writes (legacy schema 2 also accepted) while
   also supporting pure HTTP Core mode
   (`WUWATERM_CORE_MODE=http`), which is how the production VPS runs
-  `wuwaterm-telegram` `v0.14.0` (the published `v0.15.0` is not deployed)
-  against the production Core recorded in
+  `wuwaterm-telegram` `v0.15.0` against the production Core recorded in
   `contracts/products.json` (`products.core.adoption_note`). A Core release
   reaches Telegram users' pinned
   in-process wheel only after WuwaTerm-Telegram moves `core-lock.json` to the
