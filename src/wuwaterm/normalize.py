@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from functools import lru_cache
 
 # Match str.splitlines(), including a CRLF pair as one line ending.
 LINE_BREAKS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
@@ -122,240 +121,185 @@ def strip_telegram_wrapper_noise(
 _WRAPPER_PATTERNS = (VERSION_TAG_RE, SPOILER_RE, QUOTE_BAR_RE)
 
 
-@lru_cache(maxsize=4096)
-def _compose_pair(left: str, right: str) -> str | None:
-    """Canonical composition of one pair, or ``None`` when it does not compose."""
-    composed = unicodedata.normalize("NFC", left + right)
-    return composed if len(composed) == 1 else None
+def match_view(
+    source: str, *, cuts: set[int] | None = None, normalize: bool = True
+) -> tuple[str, dict[int, int], dict[int, int]]:
+    """Case-sensitive retrieval text with boundaries in the visible source.
 
-
-def _canonical_order(items: list[tuple[str, int]]) -> list[tuple[str, int]]:
-    """Apply canonical ordering to decomposed characters, keeping sources."""
-    ordered: list[tuple[str, int]] = []
-    pending: list[tuple[str, int]] = []
-    for item in items:
-        if unicodedata.combining(item[0]):
-            pending.append(item)
-        else:
-            if pending:
-                ordered.extend(
-                    sorted(pending, key=lambda pair: unicodedata.combining(pair[0]))
-                )
-                pending.clear()
-            ordered.append(item)
-    if pending:
-        ordered.extend(sorted(pending, key=lambda pair: unicodedata.combining(pair[0])))
-    return ordered
-
-
-def _canonical_compose(items: list[tuple[str, int]]) -> list[list]:
-    """Compose canonically ordered characters, merging their source indexes."""
-    composed: list[list] = []
-    starter: int | None = None
-    last_combining = 0
-    for char, source in items:
-        combining = unicodedata.combining(char)
-        if starter is not None and (last_combining < combining or last_combining == 0):
-            pair = _compose_pair(composed[starter][0], char)
-            if pair is not None:
-                composed[starter][0] = pair
-                composed[starter][1].append(source)
-                continue
-        composed.append([char, [source]])
-        if combining == 0:
-            starter = len(composed) - 1
-        last_combining = combining
-    return composed
-
-
-def _nfkc_source_spans(value: str) -> tuple[str, list[int], list[int]]:
-    """NFKC text plus each source character's span in it.
-
-    ``starts[i]..ends[i]`` is where ``value[i]`` ended up. Compatibility
-    decomposition can expand one character into several and canonical
-    composition can merge several into one, so the two strings do not share
-    indexes.
+    Returns ``(text, original, normalized)``: the view, its view-offset to
+    source-offset map, and the reverse. A compatibility expansion may contain
+    several apparent words; only its outer boundaries can delimit a real
+    source span. Never fold spaces or combine marks across a protected segment
+    boundary (``cuts``). An already-normalized source keeps the identity fast
+    path, and both maps stay empty.
     """
-    decomposed = [
-        (part, index)
-        for index, char in enumerate(value)
-        for part in unicodedata.normalize("NFKD", char)
-    ]
-    composed = _canonical_compose(_canonical_order(decomposed))
-    text = "".join(char for char, _sources in composed)
-    starts = [-1] * len(value)
-    ends = [-1] * len(value)
-    for position, (_char, sources) in enumerate(composed):
-        for source in sources:
-            if starts[source] < 0:
-                starts[source] = position
-            ends[source] = position + 1
-    return text, starts, ends
-
-
-def _lf_matching_view(normalized: str) -> tuple[str, list[tuple[int, int]]]:
-    """LF-only matching text plus each matching character's NFKC span."""
+    text = source
+    original: dict[int, int] = {}
+    normalized: dict[int, int] = {}
+    if not normalize or (
+        unicodedata.is_normalized("NFKC", source)
+        and not re.search(r"[^\S\n ]|  ", source)
+    ):
+        return text, original, normalized
     pieces: list[str] = []
-    origins: list[tuple[int, int]] = []
-    position = 0
-    for match in LINE_BREAK_RE.finditer(normalized):
-        for index in range(position, match.start()):
-            pieces.append(normalized[index])
-            origins.append((index, index + 1))
-        pieces.append("\n")
-        origins.append((match.start(), match.end()))
-        position = match.end()
-    for index in range(position, len(normalized)):
-        pieces.append(normalized[index])
-        origins.append((index, index + 1))
-    return "".join(pieces), origins
-
-
-def _wrapper_spans(matching: str) -> list[tuple[int, int]]:
-    """Merged spans of every existing wrapper pattern in the matching copy."""
-    spans = sorted(
-        match.span()
-        for pattern in _WRAPPER_PATTERNS
-        for match in pattern.finditer(matching)
-        if match.end() > match.start()
-    )
-    merged: list[tuple[int, int]] = []
-    for start, end in spans:
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+    start = offset = 0
+    original[0] = normalized[0] = 0
+    while start < len(source):
+        end = start + 1
+        if source[start] in LINE_BREAKS:
+            piece = "\n"
+            if source.startswith("\r\n", start):
+                if cuts and end in cuts:
+                    # A tag can fall between CR and LF. Keep its boundary
+                    # addressable without inventing a second line break.
+                    piece = " "
+                else:
+                    end += 1
+        elif source[start].isspace():
+            while (
+                end < len(source) and not (cuts and end in cuts)
+                and source[end].isspace() and source[end] not in LINE_BREAKS
+            ):
+                end += 1
+            piece = " "
         else:
-            merged.append((start, end))
-    return merged
+            while (
+                end < len(source) and not (cuts and end in cuts)
+                and unicodedata.combining(source[end])
+            ):
+                end += 1
+            piece = unicodedata.normalize("NFKC", source[start:end])
+        pieces.append(piece)
+        offset += len(piece)
+        original[offset] = end
+        normalized[end] = offset
+        start = end
+    text = "".join(pieces)
+    return text, original, normalized
 
 
 def _horizontal_space(char: str) -> bool:
-    return char.isspace() and char not in "\n\r"
+    return char.isspace() and char not in LINE_BREAKS
 
 
-def _deletion_ranges(deleted: bytearray) -> list[tuple[int, int]]:
-    ranges: list[tuple[int, int]] = []
-    index = 0
-    while index < len(deleted):
-        if not deleted[index]:
-            index += 1
-            continue
-        start = index
-        while index < len(deleted) and deleted[index]:
-            index += 1
-        ranges.append((start, index))
-    return ranges
+def _merge_ranges(ranges: list[tuple[int, int]]) -> list[list[int]]:
+    merged: list[list[int]] = []
+    for start, end in sorted(ranges):
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return merged
 
 
-def _extend_deletion_seams(
-    value: str, ranges: list[tuple[int, int]]
-) -> list[tuple[int, int]]:
+def _extend_deletion_seams(value: str, ranges: list[list[int]]) -> None:
     """Absorb the horizontal whitespace a marker deletion exposes.
 
     Whitespace after the marker always goes, so ``line #spoiler`` does not keep
     a trailing space. Whitespace before it goes only at a line edge, so words
-    on both sides of a deleted marker keep one separating space.
+    on both sides of a deleted marker keep one separating space. Every line
+    break kind counts as an edge, and each walk is bounded by a neighbouring
+    range, so the work stays linear in the text length.
     """
-    extended: list[tuple[int, int]] = []
-    for start, end in ranges:
-        line_start = value.rfind("\n", 0, start) + 1
-        line_end = value.find("\n", end)
-        if line_end < 0:
-            line_end = len(value)
-        elif line_end > line_start and value[line_end - 1] == "\r":
-            line_end -= 1
-        # Walk out over the adjacent whitespace instead of scanning the whole
-        # line: the walk is exactly what may be absorbed, so the total stays
-        # linear in the text length.
-        left = start
-        while left > line_start and _horizontal_space(value[left - 1]):
-            left -= 1
-        right = end
-        while right < line_end and _horizontal_space(value[right]):
-            right += 1
-        has_left = left > line_start
-        has_right = right < line_end
-        if not has_left or not has_right:
-            start = left
-        end = right
-        if extended and start <= extended[-1][1]:
-            extended[-1] = (extended[-1][0], max(end, extended[-1][1]))
-        else:
-            extended.append((start, end))
-    return extended
-
-
-def _drop_emptied_wrapper_lines(value: str, ranges: list[tuple[int, int]]) -> str:
-    """Remove lines that only held wrapper furniture, keeping real blank lines."""
-    contents: list[str] = []
-    dropped: list[bool] = []
-    line_start = 0
-    range_index = 0
+    offset = 0
+    index = 0
     for line in value.splitlines(keepends=True):
-        line_end = line_start + len(line)
-        while range_index < len(ranges) and ranges[range_index][1] <= line_start:
-            range_index += 1
-        index = range_index
-        pieces: list[str] = []
-        position = line_start
-        touched = False
-        while index < len(ranges) and ranges[index][0] < line_end:
-            start, end = ranges[index]
-            if end > line_start:
-                touched = True
-                pieces.append(value[position : max(start, line_start)])
-                position = min(end, line_end)
+        line_end = offset + len(line)
+        content_end = offset + len(line.rstrip(LINE_BREAKS))
+        while index < len(ranges) and ranges[index][1] <= offset:
             index += 1
+        local = index
+        while local < len(ranges) and ranges[local][0] < line_end:
+            start, end = ranges[local]
+            previous = offset
+            if local > index:
+                previous = max(previous, min(ranges[local - 1][1], content_end))
+            following = content_end
+            if local + 1 < len(ranges):
+                following = max(previous, min(ranges[local + 1][0], content_end))
+            left = max(start, offset)
+            while left > previous and _horizontal_space(value[left - 1]):
+                left -= 1
+            right = min(end, content_end)
+            while right < following and _horizontal_space(value[right]):
+                right += 1
+            has_left = left > previous
+            has_right = right < following
+            if has_left and has_right:
+                # Words on both sides keep a separator. If the marker already
+                # had whitespace on its left, absorb the right run; otherwise
+                # keep one space so "甲[spoiler] 乙" never becomes "甲乙".
+                if left < start:
+                    ranges[local][1] = max(end, right)
+                else:
+                    ranges[local][1] = max(end, right - 1)
+            else:
+                ranges[local][0] = min(start, left)
+                ranges[local][1] = max(end, right)
+            local += 1
+        offset = line_end
+
+
+def _drop_emptied_wrapper_lines(value: str, ranges: list[list[int]]) -> str:
+    """Remove only lines whose real content the wrapper deletion emptied."""
+    kept: list[str] = []
+    offset = 0
+    index = 0
+    for line in value.splitlines(keepends=True):
+        line_end = offset + len(line)
+        while index < len(ranges) and ranges[index][1] <= offset:
+            index += 1
+        local = index
+        pieces: list[str] = []
+        position = offset
+        touched = False
+        while local < len(ranges) and ranges[local][0] < line_end:
+            start, end = ranges[local]
+            if end > offset:
+                touched = True
+                pieces.append(value[position : max(start, offset)])
+                position = min(end, line_end)
+            local += 1
         pieces.append(value[position:line_end])
         content = "".join(pieces)
-        contents.append(content)
-        dropped.append(touched and not content.strip())
-        line_start = line_end
-    # A dropped marker line between two blank lines leaves two blank lines;
-    # keep a single paragraph separator by dropping the later one.
-    for index in range(1, len(contents) - 1):
-        if dropped[index] and not dropped[index - 1] and not dropped[index + 1]:
-            if not contents[index - 1].strip() and not contents[index + 1].strip():
-                dropped[index + 1] = True
-    return "".join(
-        content for content, drop in zip(contents, dropped) if not drop
-    )
+        had_content = bool(line.rstrip(LINE_BREAKS).strip())
+        if not (touched and had_content and not content.strip()):
+            kept.append(content)
+        offset = line_end
+    return "".join(kept)
 
 
-def _trim_blank_edges(value: str) -> str:
-    lines = value.splitlines(keepends=True)
-    while lines and not lines[0].strip():
-        lines.pop(0)
-    while lines and not lines[-1].strip():
-        lines.pop()
-    return "".join(lines)
+def _strip_wrapper_round(value: str, pattern: re.Pattern[str]) -> str:
+    """Remove one wrapper kind; the next kind then sees the remaining text."""
+    text, original, _normalized = match_view(value)
+    spans: list[tuple[int, int]] = []
+    for match in pattern.finditer(text):
+        start, end = match.span()
+        while start < end and text[start].isspace():
+            start += 1
+        while end > start and text[end - 1].isspace():
+            end -= 1
+        if start >= end:
+            continue
+        if original:
+            # Only a fully mapped range may be deleted; a boundary inside a
+            # compatibility expansion would otherwise truncate its source.
+            if start not in original or end not in original:
+                continue
+            start, end = original[start], original[end]
+        spans.append((start, end))
+    if not spans:
+        return value
+    ranges = _merge_ranges(spans)
+    _extend_deletion_seams(value, ranges)
+    return _drop_emptied_wrapper_lines(value, ranges)
 
 
 def _strip_wrapper_spans_preserving_source(value: str) -> str:
     """Remove wrapper markers from ``value`` without rewriting the rest."""
-    normalized, starts, ends = _nfkc_source_spans(value)
-    matching, origins = _lf_matching_view(normalized)
-    spans = _wrapper_spans(matching)
-    if not spans:
-        return value
-    covered = bytearray(len(normalized))
-    for start, end in spans:
-        low = origins[start][0]
-        high = origins[end - 1][1]
-        covered[low:high] = b"\x01" * (high - low)
-    # A source character goes only when its whole normalized output is inside
-    # a wrapper span; a character that merely overlaps one stays, so a marker
-    # boundary can never truncate body text.
-    deleted = bytearray(len(value))
-    for index in range(len(value)):
-        start, end = starts[index], ends[index]
-        if start >= 0 and end > start and 0 not in covered[start:end]:
-            deleted[index] = 1
-    ranges = _extend_deletion_seams(value, _deletion_ranges(deleted))
-    if not ranges:
-        return value
-    result = _drop_emptied_wrapper_lines(value, ranges)
-    result = _trim_blank_edges(result)
-    return result.rstrip(LINE_BREAKS)
+    for pattern in _WRAPPER_PATTERNS:
+        value = _strip_wrapper_round(value, pattern)
+    return value
 
 
 def normalize_ascii(value: str) -> str:
