@@ -67,6 +67,7 @@ from .normalize import layout_text
 from .semantic_review_contract import PRECEDENT_WORDING
 from .structural_checks import (
     extract_placeholders,
+    extract_tags,
     paragraph_line_counts as paragraph_line_counts,
 )
 from .term_preparation import (
@@ -129,7 +130,7 @@ STRUCTURAL_RETRY_MIN_REMAINING_SECONDS = 15.0
 TIMEOUT_FALLBACK_MIN_REMAINING_SECONDS = 10.0
 TIMEOUT_FALLBACK_TIMEOUT_SECONDS = 20.0
 RETRY_BUDGET_HEADROOM_SECONDS = 2.0
-POSTPROCESS_POLICY_VERSION = "paragraph-regroup-v2+restore-v2"
+POSTPROCESS_POLICY_VERSION = "paragraph-regroup-v2+restore-v2+tag-integrity-v1"
 PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE = (
     "\nThe source has exactly {paragraphs} paragraphs separated by "
     "blank lines. Translate every title, heading, and paragraph and "
@@ -144,6 +145,25 @@ PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE = (
     "\nKeep every opaque term placeholder exactly once: copy each of these "
     "tokens verbatim, unchanged, and do not translate, remove, split or "
     "duplicate them: {tokens}."
+)
+# Appended to a source prompt only when that source carries inline tags.
+# Deliberately short: it states the three things a tag has to keep (name,
+# attributes, count) and that the enclosed text is translated where the tag
+# stands. It never lists the source's tags -- their attributes are untrusted
+# source text and belong in the user message, not in the system prompt -- and
+# it never says to translate only what is inside tags, which would invite
+# dropping the prose around them.
+INLINE_TAG_INSTRUCTION = (
+    "Keep every inline tag as the source writes it (same name, attributes, "
+    "count) around the translation of its enclosed text; translate all "
+    "visible content.\n"
+)
+# Rendered only beside a source that writes an ano tag: its reading is the one
+# attribute value that is meant to be translated, while the tags and every
+# other attribute stay exact.
+ANO_READING_INSTRUCTION = (
+    "An ano tag's reading (the value after ano=) is translatable; keep the "
+    "ano tags and every other attribute as written.\n"
 )
 
 HTML_MODE_INSTRUCTION = (
@@ -453,6 +473,8 @@ class PromptTemplates:
     precedent_wording: str = PRECEDENT_WORDING
     paragraph_repair_template: str = PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE
     placeholder_repair_template: str = PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE
+    inline_tag: str = INLINE_TAG_INSTRUCTION
+    ano_reading: str = ANO_READING_INSTRUCTION
     # ADR 0021 opt-in context blocks. Both render only when a request carries
     # the corresponding field, so a context without them keeps its bytes.
     document_background: str = DOCUMENT_ANCHOR_INSTRUCTION
@@ -469,6 +491,14 @@ class PromptTemplates:
     def format_placeholder_repair_instruction(self, tokens: Sequence[str]) -> str:
         bounded = tuple(tokens[:MAX_PLACEHOLDER_REPAIR_TOKENS])
         return self.placeholder_repair_template.format(tokens=", ".join(bounded))
+
+    def format_inline_tag_instruction(self) -> str:
+        """The short tag-preservation instruction.
+
+        It renders only for a source that carries tags, so an untagged source
+        keeps its prompt bytes exactly.
+        """
+        return self.inline_tag
 
 
 DEFAULT_PROMPT_TEMPLATES = PromptTemplates()
@@ -2600,6 +2630,11 @@ def _short_surface_sense_lines(
     return tuple(lines)
 
 
+def _is_ano_tag(token: str) -> bool:
+    """Whether ``token`` is an ``ano`` tag, not just another name starting with it."""
+    return token.startswith("<ano") and len(token) > 4 and token[4] in " =>/"
+
+
 def build_translation_prompt(
     plan: TranslationPlan,
     *,
@@ -2695,6 +2730,13 @@ def build_translation_prompt(
             system_content += templates.html_mode_en
     if plan.locks:
         system_content += f"Locked terms:\n{lock_lines}"
+    # Only a source that carries inline tags pays for the tag instruction: it
+    # is one short line, and an untagged source keeps its prompt bytes exactly.
+    source_tags = extract_tags(plan.locked_text)
+    if source_tags:
+        system_content += "\n" + templates.format_inline_tag_instruction()
+        if any(_is_ano_tag(tag) for tag in source_tags):
+            system_content += templates.ano_reading
     if reference_lines or scoped_lines:
         system_content += "\n" + templates.contextual_reference
         if not plan.to_chinese:

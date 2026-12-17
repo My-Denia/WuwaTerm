@@ -52,6 +52,7 @@ def test_missing_native_kernel_raises_clear_runtime_error(
         lambda: text_spans.paragraph_ranges("甲。"),
         lambda: segmentation.segment_text("甲。"),
         lambda: structural_checks.check_segment_structure("甲", "A"),
+        lambda: native_kernel.paired_tag_integrity("<b>甲</b>", "A"),
         lambda: native_kernel.scalar_to_utf16("hello", 1),
         lambda: native_kernel.TermScanner(["声骸"]),
         lambda: cjk_span.crosses_cjk_word_boundary("回声骸骨", 1, 3),
@@ -74,6 +75,40 @@ def test_missing_native_kernel_raises_clear_runtime_error(
     )
     assert segmentation.alignments_leave_gaps("甲。", "A.", None) is False
     native_kernel.reset_native_kernel_cache()
+
+
+def test_paired_tag_integrity_bridge_requires_a_matching_wheel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The symbol is validated when the extension loads, like the matcher
+    # capability beside it, so an old wheel fails before any translation.
+    legacy = SimpleNamespace(
+        GatedTermMatcher=SimpleNamespace(select_projected_spans_batch=object())
+    )
+    monkeypatch.setattr(native_kernel, "_native_module_cache", native_kernel._UNSET)
+    monkeypatch.setitem(sys.modules, "_wuwaterm_text_kernel", legacy)
+    with pytest.raises(RuntimeError, match="0\\.4\\.2 or newer"):
+        native_kernel.load_native_module()
+
+
+def test_paired_tag_integrity_pyo3_contract() -> None:
+    check = native_kernel.paired_tag_integrity
+    assert check("<b><i>x</i></b>", "<b><i>y</i></b>") is True
+    assert check("<b><i>x</i></b>", "<b>x</b><i>y</i>") is False
+    assert check("plain text", "<b>x</b>") is None
+    assert check("<ano=聲態>甲</ano>", "<ano=reading>甲</ano>") is True
+    # Attribute order is part of the existing exact contract.
+    assert check("<te href=1 alt=2>x</te>", "<te alt=2 href=1>x</te>") is False
+
+
+def test_attribute_signature_pyo3_contract() -> None:
+    # The ano reading is the one localizable attribute value; everything
+    # else is exact.
+    assert native_kernel.attribute_signature("ano", "=讀音 kind=note") == (
+        "ano kind=note"
+    )
+    assert native_kernel.attribute_signature("ano", " kind=note") == " kind=note"
+    assert native_kernel.attribute_signature("te", " href=1") == " href=1"
 
 
 def test_anchor_harvest_bridge_sends_one_segment_request(

@@ -71,10 +71,14 @@ def load_native_module() -> ModuleType | None:
             mod = None
         if mod is not None:
             matcher = getattr(mod, "GatedTermMatcher", None)
-            if not callable(getattr(matcher, "select_projected_spans_batch", None)):
+            if not callable(
+                getattr(matcher, "select_projected_spans_batch", None)
+            ) or not callable(
+                getattr(mod, "paired_tag_integrity", None)
+            ) or not callable(getattr(mod, "attribute_signature", None)):
                 raise RuntimeError(
                     "Incompatible wuwaterm-text-kernel extension. Install the matching "
-                    "native wheel (0.4.1 or newer) from the same Core release with "
+                    "native wheel (0.4.2 or newer) from the same Core release with "
                     "`pip install --force-reinstall wuwaterm_text_kernel-*-cp311-abi3-*.whl` "
                     "or rebuild with `maturin develop --release "
                     "-m crates/wuwaterm-text-kernel-py/Cargo.toml`."
@@ -96,6 +100,42 @@ def require_native_module() -> ModuleType:
             "`maturin develop --release -m crates/wuwaterm-text-kernel-py/Cargo.toml`."
         )
     return mod
+
+
+def paired_tag_integrity(source: str, target: str) -> bool | None:
+    """Check whether ``target`` keeps the tags ``source`` proves are paired.
+
+    Returns ``None`` when the source has no valid open/close pair (the caller
+    can skip a repair call), ``True`` when the target is faithful, and
+    ``False`` when it is definitively damaged: a pair is lost, mismatched,
+    duplicated or re-nested, or a complete source has unexplained target
+    markup.
+
+    Sibling subtrees may reorder. Attributes are compared exactly, except that
+    ``ano``'s localizable reading is dropped. Standalone placeholders,
+    ordinary angle brackets, self-closing tags and unpaired text are not
+    pairs. A fragment only judges pairs wholly present in its source, so
+    cross-segment tags are validated on the reassembled full text. This is
+    independent of ``structure-check-v1``.
+
+    An older native wheel without this symbol is rejected when the extension
+    loads (see :func:`load_native_module`), so this bridge only forwards the
+    kernel's ``Option<bool>`` answer.
+    """
+    mod = require_native_module()
+    return cast(bool | None, cast(Any, mod).paired_tag_integrity(source, target))
+
+
+def attribute_signature(name: str, rest: str) -> str:
+    """One tag's attribute text, with ``ano``'s localizable reading dropped.
+
+    Every other tag, attribute, its order, spacing and quoting are returned
+    exactly as written. This is the kernel's own rule for the paired-tag tree,
+    shared here so the translation layer compares ``ano`` tokens without a
+    second reading-boundary parser.
+    """
+    mod = require_native_module()
+    return cast(str, cast(Any, mod).attribute_signature(name, rest))
 
 
 def runtime_digit_codepoints() -> frozenset[int]:

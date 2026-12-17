@@ -9,7 +9,11 @@
 pub(crate) mod markup;
 mod matching;
 mod numbers;
+mod tag_integrity;
 mod unicode;
+
+pub use tag_integrity::{PairedTagIntegrity, paired_tag_integrity};
+pub use markup::attribute_signature;
 
 use std::borrow::Cow;
 

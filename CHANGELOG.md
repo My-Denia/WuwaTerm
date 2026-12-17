@@ -3,6 +3,20 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
+## Unreleased
+
+- Translation rejects an answer whose inline tags lost, duplicated or
+  re-parented a pair the source proves valid, in both directions and on the
+  reassembled long document. The segment's one corrective call may fix it;
+  a final damaged answer is `invalid_response`, never a delivered success.
+  A translated ordinary angle bracket no longer breaks an enclosing pair,
+  and a repair cannot trade tags for numbers, native placeholders or
+  confirmed official names. This describes source behavior only; no
+  deployment or release is implied.
+- The PyO3 native wheel is `0.4.2`, which adds `paired_tag_integrity` and
+  `attribute_signature`; an older wheel is rejected when the extension
+  loads. The shared kernel and WebAssembly versions stay `0.4.0`.
+
 ## 0.31.2 - 2026-12-16
 
 - Core delivery verification now expects the `wuwaterm-core` console script
