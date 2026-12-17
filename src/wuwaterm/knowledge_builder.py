@@ -445,8 +445,9 @@ def _parse_arikatsu_raw(path: Path) -> tuple[dict[str, str], dict[str, Any]]:
     for row in raw:
         if not isinstance(row, dict):
             continue
-        key, content = row.get("Id"), row.get("Content")
-        if _is_text_record(key, content):
+        record = _text_record(row.get("Id"), row.get("Content"))
+        if record is not None:
+            key, content = record
             texts[key] = content
             redirect = row.get("RedirectDbIndex")
             if redirect not in (None, 0):
@@ -454,13 +455,16 @@ def _parse_arikatsu_raw(path: Path) -> tuple[dict[str, str], dict[str, Any]]:
     return texts, redirects
 
 
-def _is_text_record(key: object, content: object) -> bool:
-    """A usable record has a non-blank string key and a string text, never ``str(None)``."""
-    return isinstance(key, str) and bool(key.strip()) and isinstance(content, str)
+def _text_record(key: object, content: object) -> tuple[str, str] | None:
+    """Return ``(key, text)`` for a usable record: a non-blank string key and a string text, never ``str(None)``."""
+    if isinstance(key, str) and key.strip() and isinstance(content, str):
+        return key, content
+    return None
 
 
 def _text_records(obj: dict[Any, Any]) -> dict[str, str]:
-    return {k: v for k, v in obj.items() if _is_text_record(k, v)}
+    records = (_text_record(k, v) for k, v in obj.items())
+    return dict(record for record in records if record is not None)
 
 
 def _resolve_redirects(
