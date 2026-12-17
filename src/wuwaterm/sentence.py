@@ -1203,6 +1203,11 @@ class SentenceTranslator:
             use_graph=True,
             source_to_chinese=to_chinese,
             include_parallel_examples=self._parallel_examples_enabled,
+            official_pairs=(
+                tuple((zh, en) for _, zh, en in locked.locks)
+                + tuple((ref.zh, ref.en) for ref in locked.references)
+                if self._parallel_examples_enabled else ()
+            ),
             before_source=before.source if before else "",
         )
 

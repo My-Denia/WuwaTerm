@@ -14,9 +14,10 @@ also an ordinary word keeps its sentence meaning. Without a configured model the
 translator substitutes the official terms locally instead.
 
 Bilingual example retrieval is off by default pending acceptance on unseen
-articles. When enabled, Core may send up to two official Chinese–English
-pairs from the local knowledge database to the configured provider per
-initial translation segment, even without client `context`. TextMap keys
+articles. When enabled, Core may send the configured provider up to two
+official Chinese–English examples per initial translation segment, even
+without client `context`. One of these may be a skill passage including
+the skill name, owning character and matching source fragment. TextMap keys
 stay local. Disabling examples keeps ordinary G4 knowledge retrieval active.
 
 Generated TextMap data, SQLite DBs, runtime settings, channel reply indexes,

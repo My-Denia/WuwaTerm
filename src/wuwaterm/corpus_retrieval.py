@@ -5,10 +5,15 @@ from __future__ import annotations
 import re
 import sqlite3
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from itertools import zip_longest
 
+from .cjk_span import SINGLE_CHAR_ORDINARY_WORD, classify_single_character_mention
 from .dialogue_corpus import dialogue_contexts
+from .domain_knowledge import is_homograph_risk_surface, is_single_cjk_char
 from .knowledge_probes import extract_fts_probes, quote_fts5_phrase
+from .models import TermEntry
+from .normalize import TAG_RE, normalize_text, strip_markup
 from .parallel_example import (
     ParallelExample as ParallelExample,
     numbers_match,
@@ -112,10 +117,14 @@ def _local_hits(
         yield local, fragment, coverage, independent
 
 
-def _matches(phrase: str, side: str) -> bool:
+def _surface_pattern(phrase: str) -> str:
     left = r"(?<![a-z0-9])" if phrase[0].isascii() and phrase[0].isalnum() else ""
     right = r"(?![a-z0-9])" if phrase[-1].isascii() and phrase[-1].isalnum() else ""
-    return re.search(left + re.escape(phrase) + right, side, re.I) is not None
+    return left + re.escape(phrase) + right
+
+
+def _matches(phrase: str, side: str) -> bool:
+    return re.search(_surface_pattern(phrase), side, re.I) is not None
 
 
 _Pair = tuple[str, str]
@@ -328,3 +337,258 @@ def retrieve_parallel_examples(
             if c[2] - covered and len(chosen & c[3]) < 0.8 * len(chosen | c[3])
         ]
     return tuple(result)
+
+
+def _skill_passage(
+    conn: sqlite3.Connection, skill_id: str, possible_owners: set[str] | None,
+    fragment: str, keys: set[str] | None, local_text: str,
+) -> ParallelExample | None:
+    owners = conn.execute(
+        "SELECT s.zh, s.en, o.entity_id, o.zh, o.en FROM kb_entities s "
+        "JOIN kb_relations r ON r.src_entity_id=s.entity_id AND r.relation_type='skill_of' "
+        "JOIN kb_entities o ON o.entity_id=r.dst_entity_id "
+        "WHERE s.entity_id=? AND s.entity_type='skill' AND o.entity_type='resonator' "
+        "AND o.trust_tier='official_authoritative' LIMIT 2", (skill_id,),
+    ).fetchall()
+    if len(owners) != 1:
+        return None
+    zh, en, owner, role_zh, role_en = owners[0]
+    if possible_owners is not None and owner not in possible_owners:
+        return None
+    rows = conn.execute(
+        "SELECT c.context_kind, p.text_key, p.zh, p.en FROM kb_contexts c "
+        "JOIN parallel_text p ON p.text_key=c.text_key WHERE c.entity_id=? "
+        "AND c.context_kind IN ('skill_resume','skill_describe') "
+        "ORDER BY c.context_kind DESC, p.text_key LIMIT 3", (skill_id,),
+    ).fetchall()
+    if len({row[0] for row in rows}) != len(rows):
+        return None
+    for kind, key, raw_zh, raw_en in rows:
+        if keys is not None and key not in keys:
+            continue
+        # The shared stripper removes all angle-bracketed content. Decline
+        # unknown markup first so comparisons and templates cannot disappear.
+        if any(
+            tag not in ("</color>", "</size>", "</te>")
+            and not tag.startswith(("<color=", "<size=", "<te href="))
+            for raw in (raw_zh, raw_en) for tag in TAG_RE.findall(raw)
+        ):
+            continue
+        item = ParallelExample(
+            key, strip_markup(raw_zh), strip_markup(raw_en),
+            kind, fragment, (zh, en), (role_zh, role_en),
+        )
+        if (
+            render_parallel_example(item)
+            and numbers_match(local_text, item.zh)
+            and numbers_match(local_text, item.en)
+        ):
+            return item
+    return None
+
+
+@dataclass(frozen=True)
+class RoleNames:
+    pattern: re.Pattern[str]
+    identities: dict[str, set[str]]
+
+    def mentions(
+        self, sentence: str, skill_span: _Span | None,
+    ) -> Iterator[tuple[_Span, set[str]]]:
+        # Keep independent occurrences, including a second use of the same
+        # spelling outside the skill title. Ambiguous names can still conflict.
+        for match in self.pattern.finditer(sentence):
+            start, end = match.span()
+            if skill_span and skill_span[0] <= start and end <= skill_span[1]:
+                continue
+            if (
+                is_single_cjk_char(match.group())
+                and classify_single_character_mention(sentence, start, end) == SINGLE_CHAR_ORDINARY_WORD
+            ):
+                continue
+            yield (start, end), self.identities.get(match.group().casefold(), set())
+
+
+def load_role_names(
+    conn: sqlite3.Connection, entries: Sequence[TermEntry],
+) -> tuple[RoleNames, RoleNames]:
+    names: tuple[dict[str, set[str]], dict[str, set[str]]] = ({}, {})
+    for entity, zh, en, tier in conn.execute(
+        "SELECT entity_id, zh, en, trust_tier FROM kb_entities WHERE entity_type='resonator'"
+    ):
+        for index, surface in enumerate((zh, en)):
+            if surface:
+                ids = names[index].setdefault(surface.casefold(), set())
+                if tier == "official_authoritative":
+                    ids.add(entity)
+    # Occupation names can lack a RoleInfo foreign key. They still occupy a
+    # role span but cannot establish a playable ID by spelling alone.
+    for entry in entries:
+        if entry.category == "resonator" or (
+            entry.category == "core_term" and entry.source_id.startswith("OccupationConfig_")
+            and entry.source_id.endswith("_Name")
+        ):
+            for index, surface in enumerate((entry.zh, entry.en)):
+                if surface:
+                    names[index].setdefault(surface.casefold(), set())
+
+    def compile_names(mapping: dict[str, set[str]]) -> RoleNames:
+        patterns = [_surface_pattern(name) for name in sorted(mapping, key=len, reverse=True)]
+        return RoleNames(re.compile("|".join(patterns) or r"(?!)", re.I), mapping)
+
+    return compile_names(names[0]), compile_names(names[1])
+
+
+def _skill_anchors(
+    conn: sqlite3.Connection, pairs: Sequence[_Pair], to_chinese: bool,
+) -> list[tuple[str, str, str]]:
+    column = "en_norm" if to_chinese else "zh_norm"
+    meanings: dict[str, set[_Pair]] = {}
+    for pair in pairs:
+        meanings.setdefault(normalize_text(pair[1 if to_chinese else 0]), set()).add(pair)
+    # Bound each indexed lookup without dropping the end of a long segment.
+    grouped: dict[str, list[tuple[str, str, str, str]]] = {}
+    names = tuple(meanings)
+    for offset in range(0, len(names), 128):
+        batch = names[offset:offset + 128]
+        marks = ",".join("?" for _ in batch)
+        for norm, kind, entity, zh, en in conn.execute(
+            f"SELECT {column}, entity_type, entity_id, zh, en "
+            f"FROM kb_entities WHERE {column} IN ({marks})", batch,
+        ):
+            grouped.setdefault(norm, []).append((kind, entity, zh, en))
+    anchors = []
+    for norm, rows in grouped.items():
+        if len(rows) != 1:
+            continue
+        kind, entity, zh, en = rows[0]
+        surface = en if to_chinese else zh
+        if (
+            kind in ("skill", "term") and meanings[norm] == {(zh, en)}
+            and 2 <= len(surface) <= 48 and not is_homograph_risk_surface(surface)
+        ):
+            anchors.append((kind, entity, surface))
+    return anchors
+
+
+# Keep collisions across all visible descriptions, independent of FTS.
+SkillDescriptions = dict[tuple[bool, str], tuple[str, str, tuple[str, ...]] | None]
+
+
+def load_skill_descriptions(conn: sqlite3.Connection) -> SkillDescriptions:
+    """Index visible sources once, entering contexts through the skill type index."""
+    descriptions: SkillDescriptions = {}
+    for skill, owner, key, zh, en in conn.execute(
+        "SELECT s.entity_id, r.dst_entity_id, c.text_key, p.zh, p.en "
+        "FROM kb_entities s CROSS JOIN kb_contexts c CROSS JOIN parallel_text p "
+        "LEFT JOIN kb_relations r ON r.src_entity_id=s.entity_id AND r.relation_type='skill_of' "
+        "WHERE s.entity_type='skill' AND c.entity_id=s.entity_id AND p.text_key=c.text_key "
+        "AND c.context_kind IN ('skill_resume','skill_describe')"
+    ):
+        for reverse, raw in ((False, zh), (True, en)):
+            visible = strip_markup(raw)
+            parts = re.split(r"(?<=[。！？!?])|(?<=\.)\s+|[\r\n]+", visible)
+            fragments = {part.strip() for part in parts if part.strip().endswith((".", "!", "?", "。", "！", "？"))}
+            fragments.add(visible)
+            for fragment in fragments:
+                if not fragment or len(fragment) > 600:
+                    continue
+                index = (reverse, fragment)
+                if index not in descriptions:
+                    descriptions[index] = (skill, owner, (key,)) if owner else None
+                    continue
+                previous = descriptions[index]
+                if previous is None or previous[:2] != (skill, owner):
+                    descriptions[index] = None
+                elif key not in previous[2]:
+                    descriptions[index] = (skill, owner, (*previous[2], key))
+    return descriptions
+
+
+def retrieve_skill_effect(
+    conn: sqlite3.Connection, text: str, pairs: Sequence[_Pair], *, to_chinese: bool,
+    roles: RoleNames, descriptions: SkillDescriptions, examples: Sequence[ParallelExample],
+) -> ParallelExample | None:
+    """Resolve complete descriptions before considering canonical name anchors."""
+    text = text.strip()
+    index = (to_chinese, text)
+    description = descriptions.get(index)
+    if description is None and (index in descriptions or not pairs):
+        return None
+    if description:
+        skill, owner_id, origin_keys = description
+        if len(_units(text)) < (4 if to_chinese else 6):
+            return None
+        # A teammate mentioned by the official effect is not an ownership claim.
+        existing = {row.text_key for row in examples}.intersection(origin_keys)
+        return _skill_passage(conn, skill, {owner_id}, text, existing or set(origin_keys), text)
+
+    if len(examples) >= 2:
+        return None
+    anchors = _skill_anchors(conn, pairs, to_chinese)
+    if not anchors:
+        return None
+    for sentence in _BOUNDARY.split(text):
+        local: dict[str, list[tuple[str, re.Match[str]]]] = {}
+        for kind, entity, surface in anchors:
+            if surface in sentence and (match := re.search(_surface_pattern(surface), sentence)):
+                local.setdefault(kind, []).append((entity, match))
+        skills = local.get("skill", [])
+        candidates = skills or local.get("term", [])
+        if len(candidates) != 1:
+            continue
+        entity, match = candidates[0]
+        fragment = match.group()
+        if text.count(fragment) != 1:
+            continue
+        start, end = match.span()
+        before = re.split(r"，|,(?!\d)", sentence[:start])[-1]
+        after = re.split(r"，|,(?!\d)", sentence[end:], maxsplit=1)[0]
+        if len(before) > 100 or len(after) > 100:
+            continue
+        left, right = start - len(before), end + len(after)
+        local_text = sentence[left:right]
+
+        # Repeated mentions constrain one identity. An unresolved name or
+        # disjoint identities anywhere in the sentence prevent attribution.
+        owners: set[str] | None = None
+        local_role = False
+        for (lo, hi), identities in roles.mentions(sentence, (start, end) if skills else None):
+            owners = identities if owners is None else owners & identities
+            if (
+                not skills and left <= lo and hi <= right and (hi <= start or lo >= end)
+                and not is_homograph_risk_surface(sentence[lo:hi])
+            ):
+                local_role = True
+        if owners is not None and not owners:
+            continue
+        keys = None
+        if skills:
+            skill = entity
+            # A lone short action is insufficient to identify a named skill.
+            if (to_chinese and len(fragment.split()) < 2) or (
+                not to_chinese and len(fragment) < 4
+            ):
+                continue
+        else:
+            if not local_role or not owners or len(owners) > _MAX_ROWS:
+                continue
+            term = entity
+            # Resolve uniqueness before checking corpus availability. Only
+            # the very context carrying the official term anchor can qualify.
+            marks = ",".join("?" for _ in owners)
+            links = conn.execute(
+                "SELECT r.src_entity_id, m.evidence_key FROM kb_relations r "
+                "JOIN kb_relations m ON m.src_entity_id=r.src_entity_id "
+                f"WHERE r.dst_entity_id IN ({marks}) AND r.relation_type='skill_of' "
+                "AND m.relation_type='mentions_term' AND m.dst_entity_id=? LIMIT 9",
+                (*owners, term),
+            ).fetchall()
+            if len(links) > 8 or len({row[0] for row in links}) != 1:
+                continue
+            skill = links[0][0]
+            keys = {key.rsplit(":", 1)[0] for _, key in links}
+        item = _skill_passage(conn, skill, owners, fragment, keys, local_text)
+        if item:
+            return item
+    return None
