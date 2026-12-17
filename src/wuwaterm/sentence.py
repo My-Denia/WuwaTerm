@@ -2046,10 +2046,9 @@ class SentenceTranslator:
             if any(_contains_term(value, target) for value in official_targets):
                 continue
             # A longer offered name whose Chinese the answer already carries
-            # covers a short term strictly inside one of its recorded spans. A
-            # truncated candidate list proves no such name, and a short term
-            # whose official Chinese is part of the longer Chinese is already
-            # judged by the ordinary check above.
+            # covers a short term strictly inside one of its recorded spans.
+            # The short term's official list must be complete to check whether any
+            # of its translations is part of the longer name.
             if not finding.candidates_truncated and any(
                 any(
                     span_start <= span.start

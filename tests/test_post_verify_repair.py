@@ -333,11 +333,15 @@ def test_a_term_inside_an_inline_tag_is_not_a_body_miss(tmp_path):
     assert (
         _term_messages(translator, tagged, "The <ano=Rune>天空</ano> 晴朗。") == []
     )
-    # The same word in body prose still earns the concrete defect: the filter
-    # is positional, not a whole-word pass.
-    assert _term_messages(translator, "A Rune glows.", "光芒闪耀。") == [
-        "missing official term Rune (official: 符文)"
-    ]
+    # The same word in body prose still earns the concrete defect, exactly
+    # once: the tagged occurrence is filtered before the message dedup, so it
+    # neither hides nor duplicates the real one. The filter is positional, not
+    # a whole-word pass.
+    assert _term_messages(
+        translator,
+        "The <ano=Rune>sky</ano> hides a Rune.",
+        "<ano=Rune>天空</ano>藏着秘密。",
+    ) == ["missing official term Rune (official: 符文)"]
     asyncio.run(translator.aclose())
 
 
@@ -368,13 +372,15 @@ def test_a_short_term_inside_a_longer_offered_name_is_not_demanded_again(tmp_pat
     assert _term_messages(translator, source, "宿镜安然无恙。") == [
         "missing official term Prisms (official: 棱镜)"
     ]
-    # An independent occurrence of the same short word is still a miss, and
-    # the message names that occurrence's surface, not the longer one's.
-    with_independent = "The Prisms of Fate are safe. Bring me the Prism."
+    # An independent occurrence of the same short word is still a miss: the
+    # exemption is the recorded span, not the surface, so the second Prisms is
+    # never inferred from the first. The message names that occurrence's exact
+    # surface, the matched plural, not the official singular form.
+    with_independent = "The Prisms of Fate are safe. Bring me the Prisms."
     independent_offered = (_offered(with_independent, "Prisms of Fate", "宿镜"),)
     assert _term_messages(
         translator, with_independent, "宿镜安然无恙。给我一面镜子。", independent_offered
-    ) == ["missing official term Prism (official: 棱镜)"]
+    ) == ["missing official term Prisms (official: 棱镜)"]
     asyncio.run(translator.aclose())
 
 
@@ -406,6 +412,15 @@ def test_offered_name_spans_follow_the_lf_view_and_every_recorded_occurrence(
     assert _term_messages(translator, source, "宿镜安然无恙。又一面宿镜在等。", short_span) == [
         "missing official term Prisms (official: 棱镜)"
     ]
+    # A slice clips an out-of-range end and can still match the full name.
+    # Such a span cannot verify an occurrence.
+    at_end = "\r\nPrisms of Fate"
+    clipped = (
+        _offered(at_end, "Prisms of Fate", "宿镜", spans=((2, len(at_end) + 5),)),
+    )
+    assert _term_messages(translator, at_end, "宿镜安然无恙。", clipped) == [
+        "missing official term Prisms (official: 棱镜)"
+    ]
     asyncio.run(translator.aclose())
 
 
@@ -430,22 +445,8 @@ def _offer_kb(translator, surface: str, zh: str) -> None:
     """Replace only knowledge retrieval, keeping the request's real spans."""
 
     def retrieve(prepared_text: str, **_kwargs) -> DomainKnowledgeCandidatesResult:
-        start = prepared_text.index(surface)
         return DomainKnowledgeCandidatesResult(
-            candidates=(
-                DomainKnowledgeCandidate(
-                    entity_id="term:750059",
-                    source_surface=surface,
-                    zh=zh,
-                    en=surface,
-                    entity_type="term",
-                    trust_tier="official_authoritative",
-                    retrieval_channel="lexical_alias",
-                    score=1.0,
-                    matched_source_spans=((start, start + len(surface)),),
-                    evidence_tier="exact_alias",
-                ),
-            ),
+            candidates=(_offered(prepared_text, surface, zh),),
             knowledge_revision=None,
         )
 
