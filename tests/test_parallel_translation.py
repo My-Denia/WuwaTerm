@@ -217,6 +217,7 @@ def test_only_opted_in_candidate_queries_examples_across_long_segments(tmp_path,
     config = ev.ModelConfig(base_url="https://dry.invalid/v1", model="m", api_key=ev.Secret("dry"))
     reads: list[str] = []
     sent: list[bool] = []
+    answers: list[str] = []
 
     def read(self, text, **kwargs):
         reads.append(text)
@@ -228,12 +229,15 @@ def test_only_opted_in_candidate_queries_examples_across_long_segments(tmp_path,
         async with ev._echo_transport() as echo:
             async def capture(request):
                 sent.append(PASSAGE.en.encode() in request.content)
-                return await echo.handle_async_request(request)
+                response = await echo.handle_async_request(request)
+                answers.append(response.json()["choices"][0]["message"]["content"])
+                return response
 
             async with httpx.MockTransport(capture) as inner:
                 for arm, opt_in in (("candidate", False), ("prod", True), ("candidate", True)):
                     reads.clear()
                     sent.clear()
+                    answers.clear()
                     record = await ev._run_one_arm(
                         doc, arm, model_config=config,
                         policy=ev.RequestPolicyConfig(candidate_parallel_examples=opt_in),
@@ -244,6 +248,8 @@ def test_only_opted_in_candidate_queries_examples_across_long_segments(tmp_path,
                     expected = arm == "candidate" and opt_in
                     assert record["policy"]["parallel_examples_enabled"] is expected
                     assert len(sent) >= 2 and all(flag == expected for flag in sent)
+                    assert [call["segment_index"] for call in record["calls"]] == list(range(len(answers)))
+                    assert [segment["first_response_raw"] for segment in record["segments"]] == answers
                     assert len(reads) == (len(sent) if expected else 0)
 
     with ev._scoped_llm_env(config):

@@ -1375,37 +1375,11 @@ def prod_checkout_root(path: Path) -> Path:
     raise EvalError(f"{path} is not a WuwaTerm checkout (no src/wuwaterm)")
 
 
-def _carries_repair_instruction(messages: Any) -> bool:
-    """Whether captured messages carry the active checkout's repair instruction.
-
-    The arm that built the request owns the wording, so the shared markers are
-    imported lazily from whichever ``wuwaterm`` that arm put on ``sys.path``:
-    this checkout knows both the defect-list and the conditional term-review
-    form. A checkout older than the markers can only have emitted the
-    defect-list form, which is why that one fallback stays here. Only system
-    messages are read, so a user's source text is never mistaken for an
-    instruction.
-    """
-    try:
-        from wuwaterm.sentence import is_post_verify_repair_request
-    except ImportError:
-        if not isinstance(messages, (list, tuple)):
-            return False
-        return any(
-            isinstance(message, dict)
-            and message.get("role") == "system"
-            and "A deterministic checker flagged these defects in the draft:"
-            in str(message.get("content") or "")
-            for message in messages
-        )
-    return is_post_verify_repair_request(messages)
-
-
 class RecordingTransport(httpx.AsyncBaseTransport):
     """httpx transport adapter that enforces a budget and records attempts.
 
-    It records request payloads and responses for one arm only; the caller
-    owns the inner transport and closes it once the document is finished.
+    One instance serves one document and arm. Both runners translate segments
+    serially. Keep only answer evidence, never the request messages.
     """
 
     def __init__(self, inner: Any, *, max_requests: int, close_inner: bool = False) -> None:
@@ -1415,8 +1389,30 @@ class RecordingTransport(httpx.AsyncBaseTransport):
         self.close_inner = close_inner
         self.requests_made = 0
         self.calls: list[dict[str, Any]] = []
-        self.first_pass: dict[tuple[str, str], str] = {}
+        self.segments: list[dict[str, Any]] = []
+        self.round_number = 0
         self.response_models: list[str] = []
+
+    def start_segment(self) -> dict[str, Any]:
+        self.round_number = 0
+        segment: dict[str, Any] = {
+            "first_response_raw": None,
+            "corrective_requested": False,
+            "segment_output": None,
+        }
+        self.segments.append(segment)
+        return segment
+
+    def before_model_call(self) -> None:
+        # Core invokes this once per logical call, above HTTP retries.
+        self.ensure_budget()
+        self.round_number += 1
+
+    def single_response(self, final: str) -> str | None:
+        # A failed document may have stopped after just the first segment.
+        if not final or len(self.segments) != 1:
+            return None
+        return self.segments[0]["first_response_raw"]
 
     def ensure_budget(self) -> None:
         if self.requests_made >= self.max_requests:
@@ -1429,22 +1425,25 @@ class RecordingTransport(httpx.AsyncBaseTransport):
         started = time.perf_counter()
         prompt_tokens = completion_tokens = total_tokens = 0
         response_model = ""
-        content = ""
         error = None
-        kind = "translation"
+        segment = self.segments[-1] if self.segments and self.round_number else None
+        kind = "unknown" if segment is None else "translation"
         try:
-            payload = json.loads(request.content.decode("utf-8", "replace"))
-            messages = payload.get("messages") or []
-            if _carries_repair_instruction(messages):
+            # Both directions pin thinking off, excluding the auto-only
+            # timeout fallback. HTTP retries stay in the same logical round.
+            if segment is not None and self.round_number > 1:
                 kind = "corrective"
+                segment["corrective_requested"] = True
             response = await self.inner.handle_async_request(request)
             await response.aread()
             try:
                 body = json.loads(response.content.decode("utf-8"))
                 response_model = str(body.get("model") or "")
                 choices = body.get("choices") or []
-                if choices:
-                    content = str((choices[0].get("message") or {}).get("content") or "")
+                if choices and response.is_success and kind == "translation" and segment is not None:
+                    content = (choices[0].get("message") or {}).get("content")
+                    if isinstance(content, str) and segment["first_response_raw"] is None:
+                        segment["first_response_raw"] = content
                 usage = body.get("usage") or {}
                 prompt_tokens = int(usage.get("prompt_tokens") or 0)
                 completion_tokens = int(usage.get("completion_tokens") or 0)
@@ -1453,8 +1452,6 @@ class RecordingTransport(httpx.AsyncBaseTransport):
                 pass
             if response_model:
                 self.response_models.append(response_model)
-            if content and (arm, doc_id) not in self.first_pass:
-                self.first_pass[(arm, doc_id)] = content
             return response
         except BaseException as exc:  # recorded, then re-raised
             error = f"{type(exc).__name__}: {exc}"[:300]
@@ -1465,6 +1462,7 @@ class RecordingTransport(httpx.AsyncBaseTransport):
                     "arm": arm,
                     "doc_id": doc_id,
                     "kind": kind,
+                    "segment_index": len(self.segments) - 1 if segment is not None else None,
                     "latency_ms": round((time.perf_counter() - started) * 1000.0, 3),
                     "prompt_tokens": prompt_tokens,
                     "completion_tokens": completion_tokens,
@@ -1842,7 +1840,8 @@ async def _run_direct_arm(
     try:
         async with httpx.AsyncClient(transport=transport, timeout=timeout_seconds) as client:
             for user_text in inputs:
-                transport.ensure_budget()
+                segment = transport.start_segment()
+                transport.before_model_call()
                 messages = [
                     {"role": "system", "content": f"{system} Target language: {target_language}."},
                     {"role": "user", "content": user_text},
@@ -1863,6 +1862,7 @@ async def _run_direct_arm(
                             timeout=timeout_seconds,
                         )
                     )
+                    segment["segment_output"] = outputs[-1].strip()
                 except (LLMTranslationError, asyncio.TimeoutError, Exception) as exc:  # one failed call ends the arm
                     failure = "timeout" if isinstance(exc, asyncio.TimeoutError) else type(exc).__name__
                     failure_detail = str(exc)[:300]
@@ -1879,7 +1879,8 @@ async def _run_direct_arm(
     calls = [call for call in transport.calls if call["arm"] == "direct" and call["doc_id"] == doc["id"]]
     return {
         "final_output": final,
-        "first_pass_output": transport.first_pass.get(("direct", str(doc["id"]))),
+        "first_pass_output": transport.single_response(final),
+        "segments": transport.segments,
         "failed": failure is not None or not final,
         "timeout": failure == "timeout",
         "error_code": failure or (None if final else "empty_output"),
@@ -1914,7 +1915,16 @@ async def _run_core_arm(
     candidate_options: dict[str, Any] = {}
     if arm == "candidate":
         candidate_options["parallel_examples_enabled"] = policy.parallel_examples_for(arm)
-    translator = SentenceTranslator(
+    # Both checkouts enter translate_async once per actual core, including
+    # exact dictionary hits. Counting HTTP calls would shift later segments.
+    class RecordingTranslator(SentenceTranslator):
+        async def translate_async(self, text: str, **kwargs: Any) -> str:
+            segment = transport.start_segment()
+            output = await super().translate_async(text, **kwargs)
+            segment["segment_output"] = output
+            return output
+
+    translator = RecordingTranslator(
         terms_db,
         service=service,
         knowledge_db_path=knowledge_db,
@@ -1952,7 +1962,7 @@ async def _run_core_arm(
                         context=context,
                     ),
                     input_limit=policy.long_text_input_limit,
-                    before_llm_call=transport.ensure_budget,
+                    before_llm_call=transport.before_model_call,
                     execution_budget=budget,
                     retrieval_mode="auto",
                 ),
@@ -1971,7 +1981,8 @@ async def _run_core_arm(
     final = outcome.text if outcome is not None and not outcome.failed else ""
     return {
         "final_output": final,
-        "first_pass_output": transport.first_pass.get((arm, str(doc["id"]))),
+        "first_pass_output": transport.single_response(final),
+        "segments": transport.segments,
         "failed": failure is not None or outcome is None or outcome.failed,
         "timeout": failure == "timeout",
         "error_code": failure or (outcome.error_code if outcome is not None else "no_outcome"),
@@ -2013,6 +2024,7 @@ def _record_from_result(
             "thinking": {"zh_en": "disabled", "en_zh": "disabled"},
         },
         "first_pass_output": result["first_pass_output"],
+        "segments": result.get("segments"),
         "final_output": result["final_output"],
         "llm_calls": result["llm_calls"],
         "prompt_tokens": result["prompt_tokens"],
@@ -2692,10 +2704,7 @@ def export_blind(runs: Sequence[dict[str, Any]], seed: int) -> tuple[list[dict[s
                 "direction": arms[ARMS[0]]["direction"],
                 "source": None,
                 "candidates": {
-                    letter: {
-                        "output": str(arms[mapping[letter]].get("final_output") or ""),
-                        "first_pass_output": arms[mapping[letter]].get("first_pass_output"),
-                    }
+                    letter: {"output": str(arms[mapping[letter]].get("final_output") or "")}
                     for letter in letters
                 },
             }

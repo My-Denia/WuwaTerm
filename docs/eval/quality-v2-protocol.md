@@ -137,9 +137,25 @@ are read into memory only. Every result writer refuses to serialize the key or
 a key-shaped string.
 
 Each record keeps `base_url`, `requested_model`, `response_models`,
-`first_pass_output` (the first successful model answer), `final_output`, the
+`final_output` (the delivered document), the
 effective policy switches, LLM call count, prompt/completion tokens, end-to-end
 latency, and failure/timeout state. Failures stay in the denominator.
+
+`segments` follows actual translation order within each arm. Each entry pairs
+`first_response_raw` (possibly containing unrestored placeholders) with the
+translator's `segment_output` before document assembly. An empty answer stays
+`""`. A missing or unattributable answer is `null`. A dictionary-only document
+may bypass the translator entirely. A failed run can have partial evidence.
+`corrective_requested` records whether a later logical round was sent for
+that segment. Both directions disable thinking, excluding the auto-only
+timeout fallback. A corrective request does not establish acceptance.
+HTTP retries share the same logical round. Calls refer to zero-based
+`segment_index` or `null` when unknown.
+
+For compatibility, `first_pass_output` carries the raw answer for a single
+segment with a delivered result. It is otherwise `null`. Older records without
+`segments` retain their original value, which may cover only one fragment.
+Judge publishability only on `final_output`, never on assembled raw answers.
 
 ## Objective checks (`score-objective`)
 
@@ -162,8 +178,10 @@ style, and its number/negation regexes are deliberately simple.
 
 `export-blind` maps the three arms onto anonymous `A/B/C` per document with a
 seeded shuffle and writes a separate reversible key. Packets contain only the
-source, the layer/direction and the three candidate outputs; arm names are not
-serialized. Judges receive packets with `--corpus` attached so the source is
+source, the layer/direction, the blind ID and each candidate's final `output`.
+First answers, segment evidence and call metadata stay in private runs.
+Assess drafts separately from final-output judging.
+Judges receive packets with `--corpus` attached so the source is
 visible.
 
 Judge records (JSONL):
