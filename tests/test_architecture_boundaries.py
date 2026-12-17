@@ -256,6 +256,7 @@ def test_pure_term_modules_do_not_reach_lookup_or_db_transitively():
         "fuzzy_index",
         "knowledge_probes",
         "native_kernel",
+        "parallel_example",
         "protected_text",
         "segmentation",
         "single_char_context",

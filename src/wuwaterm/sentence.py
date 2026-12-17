@@ -32,7 +32,7 @@ from .constants import (
     FREE_TEXT_LOCK_EXCLUSIONS_KEY as FREE_TEXT_LOCK_EXCLUSIONS_KEY,
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY as FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
 )
-from .corpus_retrieval import ParallelExample
+from .parallel_example import ParallelExample
 from .document_anchor import bounded_anchor_fields
 from .english_plural import plural_forms
 from .domain_knowledge import (

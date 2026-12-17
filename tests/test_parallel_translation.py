@@ -19,12 +19,12 @@ from wuwaterm.application import (
     translate_protected_request_async,
     translate_request_async,
 )
-from wuwaterm.corpus_retrieval import ParallelExample
 from wuwaterm.knowledge_builder import EntitySpec
 from wuwaterm.knowledge_db import KnowledgeBaseReader
 from wuwaterm.knowledge_runtime import KnowledgeReadScope, KnowledgeRuntime
 from wuwaterm.lookup import TermService
 from wuwaterm.models import TermRecord
+from wuwaterm.parallel_example import ParallelExample
 from wuwaterm.translation_cache import TranslationCache
 from wuwaterm.translation_plan import (
     RequestPolicy,
@@ -49,6 +49,7 @@ def test_passages_are_optional_and_never_repair_instructions() -> None:
     assert spec.user_prompt == text
     assert PASSAGE.zh in spec.system_prompt and PASSAGE.en in spec.system_prompt
     assert '"match_kind":"near"' in spec.system_prompt
+    assert PASSAGE.text_key not in spec.system_prompt
     assert spec.rendered_prompt_references.knowledge_revision == "a" * 64
     assert not spec.rendered_prompt_references.items
     assert build(plan, attempt_kind="paragraph_repair").messages == build(base).messages
@@ -115,7 +116,11 @@ def test_shared_first_pass_recovers_without_caching_degradation(
 
     asyncio.run(run())
     assert queries == [source] * 3
-    assert [PASSAGE.text_key in call[0]["content"] for call in prompts] == [False, True, False, True]
+    for call, expected in zip(prompts, (False, True, False, True), strict=True):
+        system = call[0]["content"]
+        assert (PASSAGE.zh in system) is expected
+        assert (PASSAGE.en in system) is expected
+        assert all(PASSAGE.text_key not in message["content"] for message in call)
     assert prompts[0] == prompts[2]
     assert prompts[1][-1]["content"] == source
     assert "<opaque>" not in str(prompts[-1])

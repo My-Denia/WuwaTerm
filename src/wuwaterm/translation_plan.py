@@ -27,7 +27,7 @@ from typing import Any, Literal, Protocol
 
 from . import llm_transport
 from . import request_trace
-from .corpus_retrieval import ParallelExample, render_parallel_example
+from .parallel_example import ParallelExample, render_parallel_example
 from .document_anchor import (
     RENDERING_AUTHORITY_AUTO,
     RENDERING_AUTHORITY_HUMAN,
@@ -2449,8 +2449,8 @@ class BuiltTranslationPrompt:
 
     ``messages`` and ``rendered_references`` are assembled from the exact same
     locks, global references, rendered scoped references, and secondary-gated
-    domain knowledge candidates so the collector never re-infers what went into
-    a prompt.
+    domain knowledge candidates. Parallel passages contribute the KB revision
+    without adding items to the v1 collector.
     """
 
     messages: tuple[dict[str, str], ...]
@@ -2646,7 +2646,7 @@ def _is_ano_tag(token: str) -> bool:
 
 
 def _parallel_passages(examples: Sequence[ParallelExample]) -> str:
-    """Keep complete pairs only. Never render files, row metadata or cut-off text."""
+    """Render complete pairs and match context. Keep TextMap keys internal."""
     rows = [
         row for item in examples[:2]
         if (row := render_parallel_example(item)) is not None
@@ -2823,10 +2823,8 @@ def build_translation_prompt(
         if merged_kb
         else ()
     )
-    # One source of truth for what actually renders: a candidate with no
-    # target, or whose target is its own source, is dropped here and therefore
-    # from the prompt, from ``prompt_references.items`` and from the recorded
-    # knowledge revision alike.
+    # Candidates with missing or identical targets contribute neither a
+    # prompt item nor evidence for the call's KB revision.
     renderable_kb = renderable_kb_candidates(selected_kb, to_chinese=plan.to_chinese)
     if plan.context is not None:
         raw_glossary = tuple(
@@ -2965,7 +2963,8 @@ def build_translation_prompt(
         ),
     ]
 
-    # The v1 collector has no passage kind and must not disclose snippets.
+    # A rendered passage alone establishes the call's KB revision, even
+    # with empty v1 items. Passage text and keys stay out of the collector.
     effective_kb_revision = plan.knowledge_revision if passages else None
     if (
         plan.knowledge_revision is not None

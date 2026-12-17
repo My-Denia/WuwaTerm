@@ -2,53 +2,22 @@
 
 from __future__ import annotations
 
-import json
 import re
 import sqlite3
 from collections.abc import Sequence
-from dataclasses import dataclass
 from itertools import zip_longest
 
 from .knowledge_probes import extract_fts_probes, quote_fts5_phrase
+from .parallel_example import (
+    ParallelExample as ParallelExample,
+    is_label,
+    numbers_match,
+    render_parallel_example as render_parallel_example,
+    valid_pair,
+)
 
 _MAX_POSTINGS = 24
-
-
-@dataclass(frozen=True)
-class ParallelExample:
-    text_key: str
-    zh: str
-    en: str
-    match_kind: str
-    source_fragment: str = ""
-
-
-def _valid_pair(item: ParallelExample) -> bool:
-    return not (
-        item.match_kind not in ("exact", "near", "related")
-        or not re.fullmatch(r"[\w.:-]{1,160}", item.text_key)
-        or any(
-            len(side) > 600 or not side.strip() or re.search(r"[\x00\ud800-\udfff]", side)
-            for side in (item.zh, item.en)
-        )
-        or len(item.source_fragment) > 48
-        or re.search(r"[\x00\ud800-\udfff]", item.source_fragment)
-    )
-
-
-def _is_label(item: ParallelExample) -> bool:
-    return len(item.en.split()) < 4 and not re.search(r"[。！？.!?]", item.zh + item.en)
-
-
-def render_parallel_example(item: ParallelExample) -> str | None:
-    """Validate one complete prompt row. Labels stay in the term channels."""
-    if not _valid_pair(item) or _is_label(item):
-        return None
-    row = dict(text_key=item.text_key, match_kind=item.match_kind, zh=item.zh, en=item.en)
-    if item.source_fragment:
-        row["source_fragment"] = item.source_fragment
-    encoded = json.dumps(row, ensure_ascii=False, separators=(",", ":"))
-    return encoded if len(encoded) <= 900 else None
+_MAX_ROWS = 4 * _MAX_POSTINGS
 
 
 def _units(text: str) -> set[str]:
@@ -59,7 +28,7 @@ def _units(text: str) -> set[str]:
     return units
 
 
-def _probes(text: str) -> list[str]:
+def _probes(text: str) -> dict[str, str]:
     # Sample across the full input, including both ends. Round-robin keeps
     # one dense clause from consuming the SQL budget before later clauses.
     width = 192
@@ -70,14 +39,14 @@ def _probes(text: str) -> list[str]:
         window = text[start:start + width]
         # Avoid accepting half of a Latin word cut by a window boundary.
         local = [
-            (spans[0][0], p) for p, spans in extract_fts_probes(window)
+            (start + spans[0][0], p) for p, spans in extract_fts_probes(window)
             if len(p) <= 48 and any(c.isalpha() for c in p)
             and not (start and spans[0][0] == 0 and text[start - 1].isascii()
                      and text[start - 1].isalnum())
             and not (start + width < len(text) and spans[0][1] == width
                      and text[start + width].isascii() and text[start + width].isalnum())
         ]
-        probes = [p for _, p in sorted(local, key=lambda pair: pair[0])]
+        probes = sorted(local, key=lambda pair: pair[0])
         budget = 12 // count
         if len(probes) > budget:
             indexes = [j * (len(probes) - 1) // (budget - 1) for j in range(budget)]
@@ -85,12 +54,27 @@ def _probes(text: str) -> list[str]:
         groups.append(probes)
     selected: dict[str, str] = {}
     for batch in zip_longest(*groups):
-        for phrase in batch:
-            if phrase:
-                selected.setdefault(phrase.casefold(), phrase)
-                if len(selected) == 12:
-                    return list(selected.values())
-    return list(selected.values())
+        for probe in batch:
+            if probe is None:
+                continue
+            pos, phrase = probe
+            if phrase in selected:
+                continue
+            # Compare against the clause around this hit, including in long input.
+            end = pos + len(phrase)
+            boundary = r"[。！？!?;；\n]|\.(?=\s)"
+            before = re.split(boundary, text[max(0, pos - 100):pos])[-1]
+            after = re.split(boundary, text[end:end + 100], maxsplit=1)[0]
+            selected[phrase] = before + phrase + after
+            if len(selected) == 12:
+                return selected
+    return selected
+
+
+def _matches(phrase: str, side: str) -> bool:
+    left = r"(?<![a-z0-9])" if phrase[0].isascii() and phrase[0].isalnum() else ""
+    right = r"(?![a-z0-9])" if phrase[-1].isascii() and phrase[-1].isalnum() else ""
+    return re.search(left + re.escape(phrase) + right, side, re.I) is not None
 
 
 def retrieve_parallel_examples(
@@ -114,7 +98,7 @@ def retrieve_parallel_examples(
     source = "en" if to_chinese else "zh"
     rows = conn.execute(
         f"SELECT text_key, zh, en FROM parallel_text WHERE {source} = ? ORDER BY id LIMIT ?",
-        (text, _MAX_POSTINGS),
+        (text, _MAX_ROWS),
     )
     exact: list[ParallelExample] = []
     labels: list[ParallelExample] = []
@@ -126,7 +110,9 @@ def retrieve_parallel_examples(
         item = ParallelExample(key, zh, en, "exact")
         if render_parallel_example(item):
             exact.append(item)
-        elif _valid_pair(item) and _is_label(item):
+            if len(exact) == limit:
+                return tuple(exact)
+        elif is_label(item) and valid_pair(item):
             labels.append(item)
     if exact:
         return tuple(exact[:limit])
@@ -135,15 +121,26 @@ def retrieve_parallel_examples(
         return tuple(labels[:limit])
 
     # Never rank an arbitrary prefix of a saturated phrase's postings.
-    hits: dict[int, list[str]] = {}
-    for phrase in _probes(text):
-        postings = conn.execute(
-            "SELECT rowid FROM parallel_fts WHERE parallel_fts MATCH ? LIMIT ?",
-            (quote_fts5_phrase(phrase), _MAX_POSTINGS + 1),
-        ).fetchall()
-        if len(postings) <= _MAX_POSTINGS:
-            for row in postings:
-                hits.setdefault(row[0], []).append(phrase)
+    probes = _probes(text)
+    hits: dict[tuple[str, str], list[str]] = {}
+    origins: dict[tuple[str, str], tuple[int, str]] = {}
+    for phrase in probes:
+        rows = conn.execute(
+            "SELECT id, text_key, zh, en FROM parallel_text WHERE id IN ("
+            "SELECT rowid FROM parallel_fts WHERE parallel_fts MATCH ? LIMIT ?) ORDER BY id",
+            (quote_fts5_phrase(phrase), _MAX_ROWS + 1),
+        )
+        unique: dict[tuple[str, str], tuple[int, str]] = {}
+        for n, (row_id, key, zh, en) in enumerate(rows):
+            if n == _MAX_ROWS or len(unique) > _MAX_POSTINGS:
+                break
+            if zh and en and max(len(zh), len(en)) <= 600 and (zh, en) not in seen:
+                unique.setdefault((zh, en), (row_id, key))
+        else:
+            if len(unique) <= _MAX_POSTINGS:
+                for pair, origin in unique.items():
+                    hits.setdefault(pair, []).append(phrase)
+                    origins.setdefault(pair, origin)
     if not hits:
         return tuple(labels[:limit])
 
@@ -156,33 +153,40 @@ def retrieve_parallel_examples(
                 "ORDER BY context_kind, text_key LIMIT 8", (entity_id,),
             ))
 
-    terms = _units(text) if len(text) <= 600 else set()
     candidates = []
-    placeholders = ",".join("?" for _ in hits)
-    for row_id, key, zh, en in conn.execute(
-        f"SELECT id, text_key, zh, en FROM parallel_text WHERE id IN ({placeholders})",
-        tuple(hits),
-    ):
-        if not zh or not en or (zh, en) in seen or max(len(zh), len(en)) > 600:
-            continue
-        # Trigram MATCH also hits inside English words. Keep only phrases
-        # supported verbatim on one side, never infer a translated substring.
-        fragments = [
-            p for p in hits[row_id]
-            if any(re.search(r"(?<![a-z0-9])" + re.escape(p) + r"(?![a-z0-9])", side, re.I)
-                   for side in (zh, en))
-        ]
+    for (zh, en), phrases in hits.items():
+        row_id, key = origins[zh, en]
+        source_text = en if to_chinese else zh
+        src = _units(source_text)
+        fragments = [p for p in phrases if _matches(p, zh) or _matches(p, en)]
         if not fragments:
             continue
-        src = _units(en if to_chinese else zh)
-        similarity = 2 * len(terms & src) / max(1, len(terms) + len(src))
-        kind = "near" if similarity >= 0.7 else "related"
-        item = ParallelExample(key, zh, en, kind, max(fragments, key=len))
+        # Overlapping trigrams and a phrase plus its own words are one hit.
+        fragment = max(fragments, key=len)
+        local = probes[fragment]
+        terms = _units(local)
+        common = terms & src
+        similarity = 2 * len(common) / max(1, len(terms) + len(src))
+        coverage = _units(" ".join(p for p in fragments if p.casefold() in local.casefold()))
+        anchor = _units(fragment)
+        independent = any(
+            p.casefold() in local.casefold() and _units(p).isdisjoint(anchor)
+            for p in fragments if p != fragment
+        )
+        focused = local.strip().casefold() == fragment.casefold() or any(
+            a + fragment + b in local for a, b in (("“", "”"), ('"', '"'), ("「", "」"))
+        )
+        comparable = len(common) >= 2 and similarity >= 0.7 and 3 * len(common) >= 2 * len(src)
+        term_query = focused and fragment.isascii() and fragment.isalpha() and len(_units(en)) <= 4
+        if not (key in linked or independent or comparable or term_query):
+            continue
+        if not numbers_match(local, source_text):
+            continue
+        kind = "near" if comparable else "related"
+        item = ParallelExample(key, zh, en, kind, fragment)
         if not render_parallel_example(item):
             continue
-        coverage = _units(" ".join(fragments))
-        size = len(zh) + len(en)
-        weight = (1 + similarity + (key in linked)) / (1 + size / 80)
+        weight = (1 + similarity + (key in linked)) / (1 + (len(zh) + len(en)) / 240)
         candidates.append((weight, -row_id, coverage, src, item))
 
     result: list[ParallelExample] = []

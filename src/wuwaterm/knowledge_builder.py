@@ -420,8 +420,8 @@ def _load_raw_textmaps(data_dir: Path) -> RawTextMaps:
         if not isinstance(zh_obj, dict) or not isinstance(en_obj, dict):
             raise KnowledgeBuildError("legacy MultiText.json must be JSON objects")
         return RawTextMaps(
-            OfficialTexts({str(k): str(v) for k, v in zh_obj.items()}, frozenset(), {}),
-            OfficialTexts({str(k): str(v) for k, v in en_obj.items()}, frozenset(), {}),
+            OfficialTexts(_text_records(zh_obj), frozenset(), {}),
+            OfficialTexts(_text_records(en_obj), frozenset(), {}),
             tuple(p.relative_to(data_dir).as_posix() for p in (legacy_zh, legacy_en)),
         )
 
@@ -443,13 +443,24 @@ def _parse_arikatsu_raw(path: Path) -> tuple[dict[str, str], dict[str, Any]]:
     texts: dict[str, str] = {}
     redirects: dict[str, Any] = {}
     for row in raw:
-        if isinstance(row, dict) and "Id" in row and "Content" in row:
-            key = str(row["Id"])
-            texts[key] = str(row["Content"])
+        if not isinstance(row, dict):
+            continue
+        key, content = row.get("Id"), row.get("Content")
+        if _is_text_record(key, content):
+            texts[key] = content
             redirect = row.get("RedirectDbIndex")
             if redirect not in (None, 0):
                 redirects[key] = redirect
     return texts, redirects
+
+
+def _is_text_record(key: object, content: object) -> bool:
+    """A usable record has a non-blank string key and a string text, never ``str(None)``."""
+    return isinstance(key, str) and bool(key.strip()) and isinstance(content, str)
+
+
+def _text_records(obj: dict[Any, Any]) -> dict[str, str]:
+    return {k: v for k, v in obj.items() if _is_text_record(k, v)}
 
 
 def _resolve_redirects(
@@ -1102,6 +1113,8 @@ def create_knowledge_database(
     """
     if not terms_db_revision or not terms_db_revision.strip():
         raise KnowledgeBuildError("terms_db_revision is required")
+    if parallel_texts and not parallel_sources:
+        raise KnowledgeBuildError("parallel_texts require parallel_sources")
     observe_cancellation(check_cancelled)
 
     entity_by_id: dict[str, EntitySpec] = {}

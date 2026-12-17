@@ -54,6 +54,7 @@ def test_question_returns_whole_pairs_and_entity_evidence(corpus: sqlite3.Connec
     assert examples == (ParallelExample("line", "点亮灯塔。", "Light the beacon.", "related", "beacon"),)
     encoded = render_parallel_example(examples[0])
     assert encoded and json.loads(encoded)["source_fragment"] == "beacon"
+    assert "text_key" not in json.loads(encoded)
     assert not retrieve_parallel_examples(
         corpus, "unrelated", to_chinese=True, entity_ids=("item:1",),
     )
@@ -64,6 +65,7 @@ def test_long_input_keeps_distinct_local_evidence(corpus: sqlite3.Connection) ->
     examples = retrieve_parallel_examples(corpus, text, to_chinese=True)
     assert {item.text_key for item in examples} == {"line", "context"}
     assert all(item.source_fragment and item.source_fragment in text for item in examples)
+    assert next(item for item in examples if item.text_key == "context").match_kind == "near"
 
 
 def test_label_does_not_displace_a_renderable_pair(corpus: sqlite3.Connection) -> None:
@@ -90,3 +92,47 @@ def test_saturated_probe(corpus: sqlite3.Connection) -> None:
     )
     corpus.execute("INSERT INTO parallel_fts(rowid, zh, en) SELECT id, zh, en FROM parallel_text WHERE id > 7")
     assert retrieve_parallel_examples(corpus, "lantern", to_chinese=True) == ()
+
+
+def test_repeated_keys_do_not_hide_another_translation(corpus: sqlite3.Connection) -> None:
+    corpus.execute("PRAGMA query_only = OFF")
+    corpus.executemany(
+        "INSERT INTO parallel_text(text_key, zh, en) VALUES (?, '点亮灯塔。', ?)",
+        [(str(i), "Light the beacon.") for i in range(30)] + [("alternate", "Ignite the beacon.")],
+    )
+    examples = retrieve_parallel_examples(corpus, "点亮灯塔。", to_chinese=False)
+    assert [item.text_key for item in examples] == ["line", "alternate"]
+
+
+@pytest.mark.parametrize("side", [
+    "DNT/Return before nightfall.", "Test: Return before nightfall.",
+    "Return before <color=red>nightfall</color>.", "Return before {PlayerName}.",
+    "Return before %s.", "天黑之前回来。",
+])
+def test_contaminated_passages_never_render(side: str) -> None:
+    assert render_parallel_example(ParallelExample("key", "天黑之前回来。", side, "near")) is None
+
+
+def test_single_incidental_overlap_does_not_admit_story(corpus: sqlite3.Connection) -> None:
+    corpus.execute("PRAGMA query_only = OFF")
+    corpus.execute(
+        "INSERT INTO parallel_text VALUES (9, 'story', '你还在找那些修船的材料吗？', "
+        "'Are these the supplies you wanted to use today for the ship?')"
+    )
+    corpus.execute("INSERT INTO parallel_fts(rowid, zh, en) SELECT id, zh, en FROM parallel_text WHERE id=9")
+    assert not retrieve_parallel_examples(corpus, "需要升级材料吗？", to_chinese=False)
+    assert not retrieve_parallel_examples(corpus, "Which weapon should I use today?", to_chinese=True)
+
+
+def test_numeric_context_requires_agreement(corpus: sqlite3.Connection) -> None:
+    corpus.execute("PRAGMA query_only = OFF")
+    corpus.execute(
+        "INSERT INTO parallel_text VALUES (9, 'cost', '消耗材料3份。', 'Consume 3 materials.')"
+    )
+    corpus.execute("INSERT INTO parallel_fts(rowid, zh, en) SELECT id, zh, en FROM parallel_text WHERE id=9")
+    corpus.execute("INSERT INTO kb_contexts VALUES ('cost:1', 'description', 'cost')")
+    assert not retrieve_parallel_examples(
+        corpus, "消耗材料5份！", to_chinese=False, entity_ids=("cost:1",),
+    )
+    examples = retrieve_parallel_examples(corpus, "消耗材料3份！", to_chinese=False)
+    assert [item.text_key for item in examples] == ["cost"]

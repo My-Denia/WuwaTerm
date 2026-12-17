@@ -280,9 +280,9 @@ CREATE INDEX IF NOT EXISTS idx_kb_short_ngrams_lookup
 
 CREATE TABLE IF NOT EXISTS parallel_text (
   id INTEGER PRIMARY KEY,
-  text_key TEXT UNIQUE,
-  zh TEXT,
-  en TEXT
+  text_key TEXT NOT NULL UNIQUE CHECK(trim(text_key) <> ''),
+  zh TEXT NOT NULL CHECK(trim(zh) <> ''),
+  en TEXT NOT NULL CHECK(trim(en) <> '')
 );
 
 CREATE INDEX IF NOT EXISTS idx_parallel_text_zh ON parallel_text(zh);

@@ -6,10 +6,12 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from wuwaterm.constants import DEFAULT_SOURCE_PROFILE_NAME, get_source_profile
 from wuwaterm.data_source import SourceProvenance
 from wuwaterm.knowledge_builder import KnowledgeBuildStats, build_knowledge_database
-from wuwaterm.knowledge_db import KnowledgeBaseReader
+from wuwaterm.knowledge_db import KnowledgeBaseReader, initialize_knowledge_db
 
 REV = "a" * 64
 
@@ -24,6 +26,13 @@ ZH_ROWS: list[dict[str, Any]] = [
     {"Id": "Line_F", "Content": "   "},
     {"Id": "Line_G", "Content": "只在中文"},
     {"Id": "Line_H", "Content": "******", "RedirectDbIndex": 1},
+    # Unusable records: empty, blank, missing and numeric keys; null and numeric text.
+    {"Id": "", "Content": "空键"},
+    {"Id": "  ", "Content": "空白键"},
+    {"Id": None, "Content": "无键"},
+    {"Id": 7, "Content": "数字键"},
+    {"Id": "Line_N", "Content": None},
+    {"Id": "Line_O", "Content": 5},
 ]
 EN_ROWS: list[dict[str, Any]] = [
     {"Id": "ElementInfo_1_Name", "Content": "Glacio", "RedirectDbIndex": 0},
@@ -34,6 +43,12 @@ EN_ROWS: list[dict[str, Any]] = [
     {"Id": "Line_E", "Content": ""},
     {"Id": "Line_F", "Content": "Blank zh"},
     {"Id": "Line_H", "Content": "*****", "RedirectDbIndex": 1},
+    {"Id": "", "Content": "Empty key"},
+    {"Id": "  ", "Content": "Blank key"},
+    {"Id": None, "Content": "No key"},
+    {"Id": 7, "Content": "Numeric key"},
+    {"Id": "Line_N", "Content": "Null text"},
+    {"Id": "Line_O", "Content": "Five"},
 ]
 
 
@@ -96,7 +111,8 @@ def test_corpus_keeps_every_nonblank_pair_verbatim(tmp_path: Path) -> None:
         ).fetchall()
     # Same text under two keys and one Chinese line with two translations all
     # stay; markup and developer-style text are not cleaned or filtered; a
-    # missing, empty or blank side and a redirect placeholder never enter.
+    # missing, empty or blank side, a redirect placeholder, an unusable key and
+    # a non-string text never enter.
     assert rows == [
         (1, "ElementInfo_1_Name", "冷凝", "Glacio"),
         (2, "Line_A", "确认操作", "Confirm"),
@@ -207,3 +223,21 @@ def test_reader_serves_corpus_and_degrades_without_tables(tmp_path: Path) -> Non
         conn.commit()
     with KnowledgeBaseReader(db_path, expected_terms_db_revision=REV) as reader:
         assert reader.parallel_examples("确认操作", to_chinese=False) == ()
+
+
+def test_schema_rejects_null_and_blank_rows() -> None:
+    with closing(sqlite3.connect(":memory:")) as conn:
+        initialize_knowledge_db(conn)
+        for row in (
+            ("", "中", "en"),
+            (" ", "中", "en"),
+            (None, "中", "en"),
+            ("k", " ", "en"),
+            ("k", None, "en"),
+            ("k", "中", ""),
+            ("k", "中", None),
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO parallel_text(text_key, zh, en) VALUES (?, ?, ?)", row
+                )

@@ -623,6 +623,7 @@ def smoke_parallel(path: str) -> None:
         retrieve_parallel_examples,
     )
     from wuwaterm.knowledge_probes import quote_fts5_phrase
+    from wuwaterm.knowledge_runtime import _file_sha256_and_stat
 
     short = (
         ("今晚组队刷材料吗", False),
@@ -630,6 +631,10 @@ def smoke_parallel(path: str) -> None:
         ("这套装备适合谁用", False),
         ("Which build should I use today?", True),
     )
+    start = perf_counter_ns()
+    if _file_sha256_and_stat(Path(path)) is None:
+        raise VerificationError("KB changed during hashing")
+    sha256_ms = (perf_counter_ns() - start) / 1e6
     start = perf_counter_ns()
     with closing(connect_knowledge_db_read_only(path)) as conn:
         retrieve_parallel_examples(conn, short[0][0], to_chinese=False, limit=2)
@@ -691,10 +696,22 @@ def smoke_parallel(path: str) -> None:
             if expected not in hits:
                 raise VerificationError("parallel retrieval provenance mismatch")
 
+        # dbstat aggregate mode reports allocated bytes per B-tree, including overflow.
+        objects = (
+            "parallel_text", "idx_parallel_text_zh", "idx_parallel_text_en",
+            "parallel_fts_data", "parallel_fts_idx", "parallel_fts_docsize", "parallel_fts_config",
+        )
+        sizes: dict[str, int] = {}
+        if conn.execute("SELECT 1 FROM pragma_module_list WHERE name='dbstat'").fetchone():
+            sizes = dict(conn.execute(
+                "SELECT name, pgsize FROM dbstat WHERE aggregate = 1 "
+                f"AND name IN ({','.join('?' for _ in objects)})", objects,
+            ))
     print(
         f"pairs={pairs} kb_bytes={Path(path).stat().st_size} query_peak_rss_kib={peak_kib} "
         f"open_first_query_ms={open_first_ms:.3f} short_no_full_hit_n={len(timings)} "
-        f"p50_ms={timings[49]:.3f} p95_ms={timings[94]:.3f}"
+        f"p50_ms={timings[49]:.3f} p95_ms={timings[94]:.3f} sha256_ms={sha256_ms:.3f}",
+        *(f"{name}_bytes={sizes.get(name, 'NA')}" for name in objects),
     )
 
 
