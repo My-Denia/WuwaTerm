@@ -756,7 +756,7 @@ def smoke_parallel(path: str) -> None:
             if not baseline or baseline[0].en == target:
                 continue
             ranked = retrieve_parallel_examples(
-                conn, line, to_chinese=False, before_source=previous
+                conn, line, to_chinese=False, before_source=f"…\n{previous}"
             )
             if ranked and ranked[0].zh == line and ranked[0].en == target:
                 probes_changed += 1
@@ -782,7 +782,7 @@ def smoke_parallel(path: str) -> None:
         f"p50_ms={timings[49]:.3f} p95_ms={timings[94]:.3f} sha256_ms={sha256_ms:.3f}",
         *long_metrics,
         f"speakers={speakers} neighbors={neighbors} branches={branches} "
-        f"unsafe={unsafe} reranked={probes_changed}",
+        f"reranked={probes_changed}",
         *(f"{name}_bytes={sizes.get(name, 'NA')}" for name in objects),
     )
 

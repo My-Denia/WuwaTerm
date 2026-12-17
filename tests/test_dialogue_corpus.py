@@ -13,6 +13,7 @@ from wuwaterm.dialogue_corpus import (
     write_dialogue_corpus,
 )
 from wuwaterm.knowledge_db import initialize_knowledge_db
+from wuwaterm.semantic_review_contract import MAX_CONTEXT_SCALARS
 
 
 @pytest.fixture
@@ -136,6 +137,10 @@ def test_source_neighbors_rank_only_admitted_pairs_before_limit(db):
     baseline = top()
     assert baseline.text_key == "first"
     assert top(before="Travel south.").zh == "开启中央信标。"
+    assert top(before="Travel north.\r\nTravel south.\n  ").zh == "开启中央信标。"
+    assert top(before="Travel south.\nAwait reinforcements.") == baseline
+    assert top(before="Earlier sentence. Travel south.") == baseline
+    assert top(before="Travel south.".ljust(MAX_CONTEXT_SCALARS)) == baseline
     assert top(before="Travel north.") == top(before="Await reinforcements.") == baseline
     assert top(before="Unrelated message.") == top(before=source) == baseline
     assert top("Activate the central beacon!", "Travel south.").zh == "启动中心信标。"
@@ -147,6 +152,27 @@ def test_source_neighbors_rank_only_admitted_pairs_before_limit(db):
     # An incomplete occurrence sample must not favor the first supporting row.
     write_dialogue_corpus(db, [_state([_talk(i, "duplicate") for i in range(400)])])
     assert top(before="Travel south.") == baseline
+
+
+def test_multisentence_dialogue_keeps_line_boundaries(db):
+    source = "Oh... Activate the central beacon."
+    db.executemany(
+        "INSERT INTO parallel_text(text_key, zh, en) VALUES (?, ?, ?)",
+        [
+            ("first", "哦，启动中心信标。", source),
+            ("second", "嗯，开启中央信标。", source),
+            ("next", "什么？！", "Travel north?!"),
+        ],
+    )
+    db.execute("INSERT INTO parallel_fts(parallel_fts) VALUES ('rebuild')")
+    write_dialogue_corpus(db, [_state([_talk(1, "second"), _talk(2, "next")])])
+
+    def selected(text):
+        hits = retrieve_parallel_examples(db, text, to_chinese=True)
+        return next(hit.text_key for hit in hits if hit.en == source)
+
+    assert selected(source + "\nTravel north?!") == "second"
+    assert selected(source + "\n" + source + "\nTravel north?!") == "first"
 
 
 def test_option_uses_its_own_prompt_without_crossing_a_branch(db):

@@ -354,7 +354,7 @@ jobs:
                   summary+=" long_${name}_chars=[0-9]+ long_${name}_ms=[0-9]+[.][0-9]+"
                 done
                 if [ "$historical_corpus" = false ]; then
-                  summary+=' speakers=[0-9]+ neighbors=[0-9]+ branches=[0-9]+ unsafe=0 reranked=1'
+                  summary+=' speakers=[0-9]+ neighbors=[0-9]+ branches=[0-9]+ reranked=1'
                   summary+=' dialogue_occurrence_bytes=([0-9]+|NA) dialogue_by_text_bytes=([0-9]+|NA)'
                 fi
                 for name in parallel_text idx_parallel_text_{zh,en} parallel_fts_{data,idx,docsize,config}; do

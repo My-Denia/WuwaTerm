@@ -14,6 +14,7 @@ from .parallel_example import (
     numbers_match,
     render_parallel_example as render_parallel_example,
 )
+from .semantic_review_contract import MAX_CONTEXT_SCALARS
 
 _MAX_POSTINGS = 24
 _MAX_ROWS = 4 * _MAX_POSTINGS
@@ -146,6 +147,13 @@ def _dialogue_preferences(
     cap = 4 * _MAX_ROWS
     if not keys or len(keys) > cap:
         return {}
+    # A full-sized tail may start mid-line. Only a visible line break
+    # establishes the beginning of its last nonblank line in that case.
+    tail = before_source.rstrip().splitlines()
+    previous_line = (
+        tail[-1].strip() if tail and (len(tail) > 1 or len(before_source) < MAX_CONTEXT_SCALARS)
+        else ""
+    )
     support: dict[str, set[_Pair]] = {}
     for count, (key, context) in enumerate(dialogue_contexts(conn, keys, limit=cap + 1)):
         if count == cap:
@@ -153,7 +161,7 @@ def _dialogue_preferences(
         pair = keys[key]
         source = pair[1] if to_chinese else pair[0]
         pos = positions[source][0]
-        previous = lines[pos - 1] if pos else before_source.strip()
+        previous = lines[pos - 1] if pos else previous_line
         following = lines[pos + 1] if pos + 1 < len(lines) else ""
         for neighbor, linked in (
             (previous, context.previous or context.prompt),
@@ -290,10 +298,12 @@ def retrieve_parallel_examples(
 
     preferred = {}
     if len(admitted) > 1:
-        lines = [
-            line.strip() for line in re.split(r"(?<=[。！？!?])|(?<=\.)\s+|\n", text)
-            if line.strip()
-        ]
+        # Choose boundaries once. A dialogue line can contain several sentences,
+        # and a failed or ambiguous lookup must never trigger another split.
+        lines = text.splitlines()
+        if len(lines) == 1:
+            lines = re.split(r"(?<=[。！？!?])|(?<=\.)\s+", text)
+        lines = [line.strip() for line in lines if line.strip()]
         preferred = _dialogue_preferences(conn, lines, before_source, to_chinese, admitted)
     result: list[ParallelExample] = []
     covered: set[str] = set()
