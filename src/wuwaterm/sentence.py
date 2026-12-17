@@ -602,6 +602,55 @@ def _contains_term(value: str, text: str) -> bool:
     )
 
 
+def _translated_offered_names(
+    source: str,
+    offered_names: Sequence[DomainKnowledgeCandidate],
+    target: str,
+) -> tuple[tuple[str, tuple[tuple[int, int], ...]], ...]:
+    """Complete official names this request offered and the answer translated.
+
+    ``source`` is the text as retrieved and ``target`` the LF view of the
+    answer. Only the two exact evidence tiers count, and only a recorded span
+    whose source slice is the candidate's complete surface: a partial hit, an
+    out-of-range span (a Python slice would silently truncate it) or an
+    untranslated name proves nothing about a short term inside it. The spans
+    are mapped into the LF view that review spans use by dropping the CRLF
+    characters before them; that mapping runs only for a name actually used,
+    and only when the source holds a CRLF at all, so an LF-only document pays
+    one check instead of a scan per occurrence.
+    """
+    if not offered_names:
+        return ()
+    has_crlf = "\r\n" in source
+    names: list[tuple[str, tuple[tuple[int, int], ...]]] = []
+    for candidate in offered_names:
+        # Only a full name can withdraw a requirement. Partial, gloss and
+        # graph tiers are source evidence, not an official name, and naming
+        # the two exact tiers here keeps a later retrieval widening from
+        # quietly widening this exemption.
+        if candidate.evidence_tier not in ("exact_surface", "exact_alias"):
+            continue
+        surface = candidate.source_surface
+        zh = candidate.zh
+        if not surface or not zh or not _contains_term(zh, target):
+            continue
+        spans: list[tuple[int, int]] = []
+        for start, end in candidate.matched_source_spans:
+            # Python slices truncate out-of-range bounds, so an impossible span
+            # must be rejected before it can look like the complete name.
+            if not (0 <= start < end <= len(source)):
+                continue
+            if source[start:end] != surface:
+                continue
+            if has_crlf:
+                start -= source.count("\r\n", 0, start)
+                end -= source.count("\r\n", 0, end)
+            spans.append((start, end))
+        if spans:
+            names.append((zh, tuple(spans)))
+    return tuple(names)
+
+
 def _contains_latin_word(text: str, word: str) -> bool:
     """Return whether the exact English ``word`` was left verbatim in ``text``."""
     if not word.isascii():
@@ -1588,6 +1637,7 @@ class SentenceTranslator:
                 policy=policy,
                 budget=budget,
                 execution_budget=op_budget,
+                offered_names=kb_candidates,
                 **request_cfg_kwargs,
             )
             final = regrouped if verified is None else verified
@@ -1868,7 +1918,12 @@ class SentenceTranslator:
         )
 
     def _deterministic_translation_defects(
-        self, source: str, target: str, *, to_chinese: bool
+        self,
+        source: str,
+        target: str,
+        *,
+        to_chinese: bool,
+        offered_names: Sequence[DomainKnowledgeCandidate] = (),
     ) -> tuple[_AnswerDefect, ...]:
         """Deterministic defects for one answer, by direction.
 
@@ -1880,7 +1935,12 @@ class SentenceTranslator:
         A ``review-v2`` disagreement alone is not a defect. It becomes one only
         when the surface is not an everyday word or game homograph and no
         official candidate for it already appears in the answer, or when a
-        multi-sense game word was left in English inside a game context.
+        multi-sense game word was left in English inside a game context. A
+        source span that is entirely an inline tag token is markup, not body
+        prose, and a short surface inside a longer offered official name whose
+        translation is already in the answer is not separately missing;
+        ``offered_names`` carries this request's admitted knowledge-base
+        candidates, in the same source coordinates as ``source``.
 
         Each finding stays its own entry, carrying the span text and counts the
         repair prompt needs to act on it; two defects of one rule are two
@@ -1888,6 +1948,7 @@ class SentenceTranslator:
         """
         # These checks consume counts and surface text only. Neither their
         # offsets nor their LF view enter the corrective model request.
+        retrieved_source = source
         source = layout_text(source)
         target = layout_text(target)
         tag_defect = self._paired_tag_defect(source, target)
@@ -1903,6 +1964,8 @@ class SentenceTranslator:
         )
         if tag_defect is not None:
             defects.append(tag_defect)
+        tag_spans = _structural_checks.tag_spans(source)
+        offered = _translated_offered_names(retrieved_source, offered_names, target)
         seen_term_defects: set[str] = set()
         try:
             report = _review_pair(
@@ -1936,6 +1999,15 @@ class SentenceTranslator:
             span = finding.source_span
             surface = span.text.strip() if span is not None else ""
             if not surface:
+                continue
+            if any(
+                tag_start <= span.start and span.end <= tag_end
+                for tag_start, tag_end in tag_spans
+            ):
+                # The span is entirely inside an inline tag token -- a tag name
+                # or an attribute value such as ``<ano=Rune>`` -- so it is
+                # markup, not body prose. The same word outside the tag keeps
+                # its own finding and is still checked.
                 continue
             key = surface.casefold()
             stem = _surface_stem(surface)
@@ -1973,6 +2045,21 @@ class SentenceTranslator:
                 continue
             if any(_contains_term(value, target) for value in official_targets):
                 continue
+            # A longer offered name whose Chinese the answer already carries
+            # covers a short term strictly inside one of its recorded spans.
+            # The short term's official list must be complete to check whether any
+            # of its translations is part of the longer name.
+            if not finding.candidates_truncated and any(
+                any(
+                    span_start <= span.start
+                    and span.end <= span_end
+                    and (span_start, span_end) != (span.start, span.end)
+                    for span_start, span_end in spans
+                )
+                and not any(value and value in zh for value in official_targets)
+                for zh, spans in offered
+            ):
+                continue
             message = f"missing official term {surface}{official_note}"
             if message not in seen_term_defects:
                 seen_term_defects.add(message)
@@ -1992,6 +2079,7 @@ class SentenceTranslator:
         llm_config: LlmRuntimeConfig | None = None,
         defect_source: str | None = None,
         defect_target: str | None = None,
+        offered_names: Sequence[DomainKnowledgeCandidate] = (),
         html_mode: bool = False,
         render: Callable[[str], str | None] | None = None,
     ) -> str | None:
@@ -2021,7 +2109,10 @@ class SentenceTranslator:
         review_source = prepared if defect_source is None else defect_source
         review_target = regrouped if defect_target is None else defect_target
         baseline = self._deterministic_translation_defects(
-            review_source, review_target, to_chinese=to_chinese
+            review_source,
+            review_target,
+            to_chinese=to_chinese,
+            offered_names=offered_names,
         )
         if not baseline:
             return None
@@ -2097,7 +2188,7 @@ class SentenceTranslator:
             retried = self._regroup_answer(prepared, rendered)
             rendered = retried
         after = self._deterministic_translation_defects(
-            review_source, rendered, to_chinese=to_chinese
+            review_source, rendered, to_chinese=to_chinese, offered_names=offered_names
         )
         # Rule totals alone let one fixed loss hide another: restoring two tags
         # and losing one native placeholder leaves placeholder_missing the
@@ -2155,6 +2246,7 @@ class SentenceTranslator:
         budget: SegmentExecutionBudget,
         execution_budget: OperationExecutionBudget | None,
         llm_config: LlmRuntimeConfig | None,
+        offered_names: Sequence[DomainKnowledgeCandidate] = (),
     ) -> ProtectedText | None:
         """The post-verify repair for the protected (HTML) path.
 
@@ -2197,6 +2289,7 @@ class SentenceTranslator:
             llm_config=llm_config,
             defect_source=source_visible,
             defect_target=_protected_visible_query_text(draft),
+            offered_names=offered_names,
             html_mode=True,
             render=render,
         )
@@ -2634,6 +2727,7 @@ class SentenceTranslator:
             budget=budget,
             execution_budget=op_budget,
             llm_config=llm_config,
+            offered_names=kb_candidates,
         )
         if verified is not None:
             final = verified
