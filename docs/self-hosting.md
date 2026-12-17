@@ -543,6 +543,15 @@ the pre-G4 hard `en->zh` locks and `WUWATERM_TRANSLATION_POST_VERIFY_REPAIR=off`
 disables the corrective call; both are rollback switches that are removed after
 one stable minor release with no online missed-term rollback.
 
+**Bilingual examples are off by default pending acceptance on unseen articles.**
+For a comparison on the same version 4 `knowledge.db`, leave knowledge retrieval
+enabled and change only `WUWATERM_TRANSLATION_PARALLEL_EXAMPLES` from `off` to
+`on` in the deployment's `.env`. Recreate `wuwaterm-api` after each change.
+Compose passes the setting through the service's `env_file`. The API reads it
+when constructing the translator. Setting it back to `off` keeps G4 term
+guidance and skips example queries. No database rebuild is needed between
+runs. See [the evaluation procedure](architecture.md#component-map-and-dependency-direction).
+
 An OpenAI-compatible endpoint may reject provider-specific reasoning fields.
 An HTTP 400 with `error.code=unsupported_parameter` and `error.param` equal to
 `thinking` or `reasoning_effort` produces a safe compatibility warning. For
@@ -1155,7 +1164,7 @@ upgrade, follow the candidate build and promotion steps below. The existing
 `build-kb` step now indexes aligned Chinese and English TextMap lines in
 `knowledge.db`. Keep raw game text and generated databases out of public
 distributions. [Model translation](privacy-and-llm.md#dictionary-first-boundary)
-may send selected examples to the configured provider.
+may send selected examples to the configured provider only when enabled.
 
 Move the source first, on either path:
 

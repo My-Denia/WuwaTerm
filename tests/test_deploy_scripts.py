@@ -557,6 +557,7 @@ def test_compose_does_not_override_knowledge_db_path_from_env_file(tmp_path: Pat
 
     assert f"- {STATE_ROOT}/.env" in api_section
     assert "WUWATERM_API_KNOWLEDGE_DB_PATH:" not in env_section
+    assert "WUWATERM_TRANSLATION_PARALLEL_EXAMPLES:" not in env_section
 
     docker_bin = shutil.which("docker")
     if docker_bin is None:
@@ -574,7 +575,8 @@ def test_compose_does_not_override_knowledge_db_path_from_env_file(tmp_path: Pat
     base_env["WUWATERM_STATE_ROOT"] = str(tmp_path)
 
     (tmp_path / ".env").write_text(
-        "WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db\n",
+        "WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db\n"
+        "WUWATERM_TRANSLATION_PARALLEL_EXAMPLES=on\n",
         encoding="utf-8",
     )
     with_kb = subprocess.run(
@@ -586,6 +588,7 @@ def test_compose_does_not_override_knowledge_db_path_from_env_file(tmp_path: Pat
     )
     resolved_env = json.loads(with_kb.stdout)["services"]["wuwaterm-api"]["environment"]
     assert resolved_env.get("WUWATERM_API_KNOWLEDGE_DB_PATH") == "/app/data/knowledge.db"
+    assert resolved_env["WUWATERM_TRANSLATION_PARALLEL_EXAMPLES"] == "on"
 
     (tmp_path / ".env").write_text(
         "#WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db\n",

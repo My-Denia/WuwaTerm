@@ -957,6 +957,7 @@ TRANSLATION_EN_ZH_SOFT_ALL_ENV = "WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL"
 TRANSLATION_POST_VERIFY_REPAIR_ENV = "WUWATERM_TRANSLATION_POST_VERIFY_REPAIR"
 DEFAULT_EN_ZH_SOFT_ALL = True
 DEFAULT_POST_VERIFY_REPAIR = True
+DEFAULT_PARALLEL_EXAMPLES = False
 _ON_VALUES = frozenset({"1", "true", "yes", "on"})
 _OFF_VALUES = frozenset({"0", "false", "no", "off"})
 
@@ -971,6 +972,10 @@ def _env_switch(name: str, default: bool) -> bool:
         return False
     LOGGER.warning("unknown %s; using %s", name, "on" if default else "off")
     return default
+
+
+def resolve_parallel_examples_default() -> bool:
+    return _env_switch("WUWATERM_TRANSLATION_PARALLEL_EXAMPLES", DEFAULT_PARALLEL_EXAMPLES)
 
 
 def resolve_translation_repair_defaults() -> tuple[bool, bool]:
@@ -1026,6 +1031,7 @@ class SentenceTranslator:
         # every library caller and the hard-lock tests that pin it.
         en_zh_soft_all: bool = False,
         post_verify_repair: bool = False,
+        parallel_examples_enabled: bool = DEFAULT_PARALLEL_EXAMPLES,
         provider_profile: ProviderProfile | None = None,
         knowledge_db_path: str | Path | None = None,
         knowledge_runtime: KnowledgeRuntime | None = None,
@@ -1049,6 +1055,7 @@ class SentenceTranslator:
         )
         self._en_zh_soft_all = en_zh_soft_all
         self._post_verify_repair = post_verify_repair
+        self._parallel_examples_enabled = parallel_examples_enabled
         self._provider_profile = (
             DEFAULT_PROVIDER_PROFILE
             if provider_profile is None
@@ -1194,6 +1201,7 @@ class SentenceTranslator:
             anchor_surfaces=anchor_surfaces,
             use_graph=True,
             source_to_chinese=to_chinese,
+            include_parallel_examples=self._parallel_examples_enabled,
         )
 
     def retrieve_domain_knowledge(
@@ -1237,6 +1245,7 @@ class SentenceTranslator:
             en_zh_soft_reference_categories=self._en_zh_soft_reference_categories,
             en_zh_soft_all=self._en_zh_soft_all,
             post_verify_repair=self._post_verify_repair,
+            parallel_examples_enabled=self._parallel_examples_enabled,
             logger=LOGGER,
             **cfg_kwargs,
         )

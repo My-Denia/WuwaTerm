@@ -34,7 +34,7 @@ def numbers_match(source: str, candidate: str) -> bool:
     )
 
 
-def valid_pair(item: ParallelExample) -> bool:
+def _valid_pair(item: ParallelExample) -> bool:
     if (
         item.match_kind not in ("exact", "near", "related")
         or not re.fullmatch(r"[\w.:-]{1,160}", item.text_key)
@@ -50,13 +50,11 @@ def valid_pair(item: ParallelExample) -> bool:
     return normalize_text(item.zh) != normalize_text(item.en) and numbers_match(item.zh, item.en)
 
 
-def is_label(item: ParallelExample) -> bool:
-    return len(item.en.split()) < 4 and not re.search(r"[。！？.!?]", item.zh + item.en)
-
-
 def render_parallel_example(item: ParallelExample) -> str | None:
     """Serialize only complete evidence. Source keys stay local to the reader."""
-    if is_label(item) or not valid_pair(item):
+    if len(item.en.split()) < 4 and not re.search(r"[。！？.!?]", item.zh + item.en):
+        return None
+    if not _valid_pair(item):
         return None
     row = dict(match_kind=item.match_kind, zh=item.zh, en=item.en)
     if item.source_fragment:

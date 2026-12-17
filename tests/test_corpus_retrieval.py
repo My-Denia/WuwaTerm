@@ -73,10 +73,8 @@ def test_label_does_not_displace_a_renderable_pair(corpus: sqlite3.Connection) -
     corpus.execute("INSERT INTO parallel_text VALUES (8, 'label', '灯塔', 'Beacon')")
     corpus.execute("INSERT INTO parallel_fts(rowid, zh, en) VALUES (8, '灯塔', 'Beacon')")
     examples = retrieve_parallel_examples(corpus, "Beacon", to_chinese=True)
-    assert examples[0].text_key == "line"
-    assert examples[1] == ParallelExample("label", "灯塔", "Beacon", "exact")
-    assert render_parallel_example(examples[1]) is None
-    assert retrieve_parallel_examples(corpus, "灯塔", to_chinese=False) == examples[1:]
+    assert [item.text_key for item in examples] == ["line"]
+    assert retrieve_parallel_examples(corpus, "灯塔", to_chinese=False) == ()
 
 
 def test_old_database() -> None:
@@ -136,3 +134,20 @@ def test_numeric_context_requires_agreement(corpus: sqlite3.Connection) -> None:
     )
     examples = retrieve_parallel_examples(corpus, "消耗材料3份！", to_chinese=False)
     assert [item.text_key for item in examples] == ["cost"]
+
+
+@pytest.mark.parametrize("text", [
+    "点亮灯塔后该去哪里找人？",  # overlapping trigrams
+    "点亮灯继续前往山顶。",  # adjacent, with no shared trigram
+    "点亮灯之后又点亮灯才能开门吗？",  # same phrase twice
+    "先点亮灯吗？继续前往山顶。",  # different sentences
+    "点亮灯" + "穿越山谷" * 30 + "继续前往山顶。",  # distant in one sentence
+])
+def test_one_local_clue_cannot_corroborate_itself(corpus: sqlite3.Connection, text: str) -> None:
+    assert retrieve_parallel_examples(corpus, text, to_chinese=False) == ()
+
+
+def test_later_occurrence_has_a_distinct_local_clue(corpus: sqlite3.Connection) -> None:
+    text = "先点亮灯吗？点亮灯再继续前行。"
+    examples = retrieve_parallel_examples(corpus, text, to_chinese=False)
+    assert [(item.text_key, item.match_kind) for item in examples] == [("other", "related")]

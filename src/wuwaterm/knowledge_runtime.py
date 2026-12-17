@@ -681,6 +681,7 @@ class KnowledgeRuntime:
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
         source_to_chinese: bool | None = None,
+        include_parallel_examples: bool = False,
     ) -> DomainKnowledgeCandidatesResult:
         """Retrieve soft prompt candidates and the exact ``knowledge_revision`` read.
 
@@ -729,7 +730,7 @@ class KnowledgeRuntime:
                     max_scalars=max_scalars,
                 )
                 examples: tuple[ParallelExample, ...] = ()
-                if source_to_chinese is not None and (
+                if include_parallel_examples and source_to_chinese is not None and (
                     scope is None or scope.passage_revision == revision
                 ):
                     # Only admitted exact evidence can seed related passages.

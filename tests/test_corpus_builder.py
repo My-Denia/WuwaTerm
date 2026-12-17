@@ -210,11 +210,16 @@ def test_index_rowids_match_ids_and_revision_tracks_content(tmp_path: Path) -> N
 
 
 def test_reader_serves_corpus_and_degrades_without_tables(tmp_path: Path) -> None:
-    db_path, _ = _build(tmp_path, "serve")
+    db_path, _ = _build(
+        tmp_path, "serve",
+        zh_rows=[*ZH_ROWS, {"Id": "Line_I", "Content": "请确认操作。"}],
+        en_rows=[*EN_ROWS, {"Id": "Line_I", "Content": "Please confirm."}],
+    )
 
     with KnowledgeBaseReader(db_path, expected_terms_db_revision=REV) as reader:
-        examples = reader.parallel_examples("确认操作", to_chinese=False, limit=1)
-    assert [(item.zh, item.en) for item in examples] == [("确认操作", "Confirm")]
+        assert reader.parallel_examples("冷凝", to_chinese=False) == ()
+        examples = reader.parallel_examples("请确认操作。", to_chinese=False, limit=1)
+    assert [(item.zh, item.en) for item in examples] == [("请确认操作。", "Please confirm.")]
 
     # An artifact built before the corpus existed has neither table.
     with closing(sqlite3.connect(db_path)) as conn:
@@ -222,7 +227,7 @@ def test_reader_serves_corpus_and_degrades_without_tables(tmp_path: Path) -> Non
         conn.execute("DROP TABLE parallel_text")
         conn.commit()
     with KnowledgeBaseReader(db_path, expected_terms_db_revision=REV) as reader:
-        assert reader.parallel_examples("确认操作", to_chinese=False) == ()
+        assert reader.parallel_examples("请确认操作。", to_chinese=False) == ()
 
 
 def test_schema_rejects_null_and_blank_rows() -> None:

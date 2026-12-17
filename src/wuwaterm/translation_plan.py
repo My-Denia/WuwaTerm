@@ -1439,6 +1439,7 @@ class RequestPolicy:
     # false, so every pre-G4 policy hash stays unchanged.
     en_zh_soft_all: bool = False
     post_verify_repair: bool = False
+    parallel_examples_enabled: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -1622,6 +1623,8 @@ class RequestPolicy:
 
     def to_identity_dict(self, *, to_chinese: bool | None = None) -> dict[str, Any]:
         payload = self._base_identity_dict(to_chinese=to_chinese)
+        if self.parallel_examples_enabled:
+            payload["parallel_examples_enabled"] = True
         if self.ambiguous_mention_exposure != "off":
             # Absent while "off" so every existing policy hash is unchanged.
             payload["ambiguous_mention_exposure"] = self.ambiguous_mention_exposure
@@ -1700,6 +1703,7 @@ def resolve_request_policy_from_env(
     en_zh_soft_reference_categories: Sequence[str] = (),
     en_zh_soft_all: bool = False,
     post_verify_repair: bool = False,
+    parallel_examples_enabled: bool = False,
     logger: logging.Logger | None = None,
     llm_config: llm_transport.LlmRuntimeConfig | None = None,
 ) -> RequestPolicy:
@@ -1741,6 +1745,7 @@ def resolve_request_policy_from_env(
         en_zh_soft_reference_categories=tuple(en_zh_soft_reference_categories),
         en_zh_soft_all=en_zh_soft_all,
         post_verify_repair=post_verify_repair,
+        parallel_examples_enabled=parallel_examples_enabled,
     )
 
 

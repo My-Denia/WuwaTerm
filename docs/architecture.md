@@ -322,11 +322,24 @@ knowledge_runtime (thread-safe revision-checked runtime + query)
 | Bootstrap | `cli`, `core_cli`, `local_data`, `web_component`, `workbench_archive` | Telegram SDK; may wire both runtime and builder entrypoints |
 
 `corpus_builder` builds the optional parallel TextMap corpus offline.
-`corpus_retrieval.retrieve_parallel_examples` reads aligned Chinese and English
-pairs from the caller's SQLite connection. A missing `parallel_text` table
-yields no examples. The initial translation prompt can include up to two
-complete pairs as context. Retrieval and `translation_plan` share the pure
-`parallel_example` module so prompt construction stays independent of SQLite.
+The default G4 path queries entity knowledge and skips parallel retrieval.
+With `parallel_examples_enabled=True`, the same reader session can supply up
+to two complete Chinese–English pairs per initial translation prompt. Plain,
+protected and long-text segments share this path. A missing corpus or failed
+passage lookup leaves term guidance intact. The request policy separates
+cache entries in both directions. A document keeps its first passage revision
+without holding a reader during model calls. If the database changes, Core
+skips examples from the new revision and skips caching the mixed result.
+Retrieval and `translation_plan` share the pure `parallel_example` module so
+prompt construction stays independent of SQLite.
+
+To isolate the effect on unseen articles, compare two candidate runs of
+`scripts/eval_quality_v2.py run` with identical code, model, inputs, seed and
+database hashes. Use separate output directories and add `--parallel-examples`
+only to the second run. The flag affects only the candidate arm. The isolated
+production arm keeps its original constructor. The shorter
+`scripts/eval_vs_direct.py` comparison accepts the same flag alongside
+`--en-zh-soft-all --post-verify-repair --en-zh-thinking disabled` for G4.
 
 Companion entity knowledge base modules keep soft retrieval strictly isolated
 from mandatory placeholder locks: `domain_knowledge` sits in `PURE_MATCHING`

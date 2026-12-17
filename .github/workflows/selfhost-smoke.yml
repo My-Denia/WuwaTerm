@@ -335,7 +335,6 @@ jobs:
           set -euo pipefail
           smoke_start="$(date +%s)"
           historical_kb=false
-          legacy_metrics=false
           # Exceptions can include source text and paths. Emit only fixed
           # classifications and allowlisted metrics, never raw output.
           run_kb_stage() {
@@ -349,12 +348,13 @@ jobs:
                 summary+=' open_first_query_ms=[0-9]+[.][0-9]+ short_no_full_hit_n=[0-9]+'
                 summary+=' p50_ms=[0-9]+[.][0-9]+ p95_ms=[0-9]+[.][0-9]+'
                 local metrics name metric
-                if [ "$legacy_metrics" = false ]; then
-                  summary+=' sha256_ms=[0-9]+[.][0-9]+'
-                  for name in parallel_text idx_parallel_text_{zh,en} parallel_fts_{data,idx,docsize,config}; do
-                    summary+=" ${name}_bytes=([0-9]+|NA)"
-                  done
-                fi
+                summary+=' sha256_ms=[0-9]+[.][0-9]+'
+                for name in zh en; do
+                  summary+=" long_${name}_chars=[0-9]+ long_${name}_ms=[0-9]+[.][0-9]+"
+                done
+                for name in parallel_text idx_parallel_text_{zh,en} parallel_fts_{data,idx,docsize,config}; do
+                  summary+=" ${name}_bytes=([0-9]+|NA)"
+                done
                 if ! metrics="$(grep -Ex "$summary" <<< "$output")"; then
                   echo "::error::KB retrieval type=missing-metrics exit=1"
                   return 1
@@ -379,6 +379,8 @@ jobs:
               *"parallel retrieval provenance mismatch"*) kind=provenance ;;
               *"invalid parallel pairs"*) kind=pair-validation ;;
               *"missing short probes"*) kind=short-probes ;;
+              *"long probe has a full phrase hit"*) kind=long-full-hit ;;
+              *"long probe missing local evidence"*) kind=long-recall ;;
               *"source_commit mismatch"*|*"source_commit does not match"*) kind=source-mismatch ;;
               *"terms_db_revision mismatch"*) kind=revision-mismatch ;;
               *"integrity-check"*|*"integrity check failed"*|*"database disk image is malformed"*) kind=integrity ;;
@@ -414,8 +416,6 @@ jobs:
                 scripts/verify_knowledge_db.py --help
               if [ ! -f src/wuwaterm/corpus_retrieval.py ]; then
                 historical_kb=true
-              elif ! grep -q 'sha256_ms=' scripts/verify_knowledge_db.py; then
-                legacy_metrics=true
               fi
               if [[ "$help_out" != *--check-terms-source* ]]; then
                 echo "skipping companion KB API-image verification: historical release tag ${SMOKE_REF} predates --check-terms-source"

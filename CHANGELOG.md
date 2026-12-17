@@ -5,9 +5,11 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
-- Model translation may send a few official Chinese–English examples from
-  the local knowledge database to the configured provider with the source
-  text. The public API is unchanged. For existing companion databases,
+- Official bilingual examples are off by default pending acceptance on unseen
+  articles. Set `WUWATERM_TRANSLATION_PARALLEL_EXAMPLES=on` to send up to two
+  pairs per initial translation segment to the configured provider. With the
+  switch off, G4 keeps its term guidance and skips example retrieval on the
+  same database. The public API is unchanged. For existing companion databases,
   [run a full update](docs/self-hosting.md#upgrade) to rebuild with KB
   builder version 4. The runtime can read a matching version 3 database
   without examples, but a runtime-only deployment rejects it.

@@ -617,13 +617,11 @@ def smoke_parallel(path: str) -> None:
     import resource
     from time import perf_counter_ns
 
-    from wuwaterm.corpus_retrieval import (
-        ParallelExample,
-        render_parallel_example,
-        retrieve_parallel_examples,
-    )
+    from wuwaterm.corpus_retrieval import retrieve_parallel_examples
     from wuwaterm.knowledge_probes import quote_fts5_phrase
     from wuwaterm.knowledge_runtime import _file_sha256_and_stat
+    from wuwaterm.parallel_example import ParallelExample, render_parallel_example
+    from wuwaterm.segmentation import SEGMENT_LIMIT
 
     short = (
         ("今晚组队刷材料吗", False),
@@ -670,18 +668,32 @@ def smoke_parallel(path: str) -> None:
         if not pairs or pairs != valid:
             raise VerificationError("invalid parallel pairs")
 
+        long_metrics = []
         for source, pattern in (("zh", "*[一-鿿]*"), ("en", "*[A-Za-z]*")):
             # Pick an unambiguous source independently of the retrieval result.
             candidates = conn.execute(
                 f"SELECT id, text_key, zh, en FROM parallel_text AS p "
-                f"WHERE length(p.{source}) >= 3 AND p.{source} GLOB ? "
+                f"WHERE length(p.{source}) BETWEEN 8 AND 96 AND p.{source} GLOB ? "
                 f"AND NOT EXISTS (SELECT 1 FROM parallel_text AS other "
                 f"WHERE other.{source} = p.{source} AND other.id <> p.id) ORDER BY p.id",
                 (pattern,),
             )
+            # Assemble one near-limit segment from complete, individually known
+            # clauses. Select before retrieval, so a missed probe fails the smoke.
+            lines: list[str] = []
+            origins = {}
+            length = -1  # separators occur only between lines
             for row in candidates:
                 expected = ParallelExample(row["text_key"], row["zh"], row["en"], "exact")
-                if row[source] == row[source].strip() and render_parallel_example(expected):
+                line = row[source]
+                if line != line.strip() or re.search(r"[。！？!?;；\n]|\.\s", line[:-1]):
+                    continue
+                if not render_parallel_example(expected):
+                    continue
+                lines.append(line)
+                origins[expected.text_key] = (expected.zh, expected.en)
+                length += len(line) + 1
+                if length >= SEGMENT_LIMIT - 96:
                     break
             else:
                 raise VerificationError("no renderable parallel probe")
@@ -695,6 +707,26 @@ def smoke_parallel(path: str) -> None:
             )
             if expected not in hits:
                 raise VerificationError("parallel retrieval provenance mismatch")
+
+            segment = "\n".join(lines)
+            if conn.execute(
+                "SELECT 1 FROM parallel_fts WHERE parallel_fts MATCH ? LIMIT 1",
+                (quote_fts5_phrase(segment),),
+            ).fetchone():
+                raise VerificationError("long probe has a full phrase hit")
+            start = perf_counter_ns()
+            local_hits = retrieve_parallel_examples(
+                conn, segment, to_chinese=source == "en", limit=2
+            )
+            elapsed_ms = (perf_counter_ns() - start) / 1e6
+            if not any(
+                hit.match_kind in ("near", "related") and hit.source_fragment
+                and hit.source_fragment in (hit.en if source == "en" else hit.zh)
+                and origins.get(hit.text_key) == (hit.zh, hit.en)
+                for hit in local_hits
+            ):
+                raise VerificationError("long probe missing local evidence")
+            long_metrics.append(f"long_{source}_chars={len(segment)} long_{source}_ms={elapsed_ms:.3f}")
 
         # dbstat aggregate mode reports allocated bytes per B-tree, including overflow.
         objects = (
@@ -711,6 +743,7 @@ def smoke_parallel(path: str) -> None:
         f"pairs={pairs} kb_bytes={Path(path).stat().st_size} query_peak_rss_kib={peak_kib} "
         f"open_first_query_ms={open_first_ms:.3f} short_no_full_hit_n={len(timings)} "
         f"p50_ms={timings[49]:.3f} p95_ms={timings[94]:.3f} sha256_ms={sha256_ms:.3f}",
+        *long_metrics,
         *(f"{name}_bytes={sizes.get(name, 'NA')}" for name in objects),
     )
 

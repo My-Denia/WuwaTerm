@@ -72,8 +72,13 @@ def test_shared_first_pass_recovers_without_caching_degradation(
         entities=(EntitySpec("element:glacio", "element", "fixture", "2", "冷凝", "Glacio"),),
     )
     translator = build_translator(
-        db, knowledge_db_path=kb,
+        db, knowledge_db_path=kb, parallel_examples_enabled=True,
         llm_config=llm_transport.LlmRuntimeConfig("https://llm.invalid/v1", "fixture", "model"),
+    )
+    monkeypatch.setenv("WUWATERM_TRANSLATION_PARALLEL_EXAMPLES", "on")
+    control = build_translator(
+        db, service=translator.service, knowledge_runtime=translator.knowledge_runtime,
+        llm_config=translator.llm_config,
     )
     cache = TranslationCache()
     queries: list[str] = []
@@ -96,6 +101,12 @@ def test_shared_first_pass_recovers_without_caching_degradation(
 
     async def exercise() -> None:
         job = TranslationJob(source, forced_to_chinese=True, context=TranslationContext())
+        # A bound config ignores the ambient opt-in. Reuse the exact DB and
+        # cache to catch either a disabled term lookup or a cross-policy hit.
+        _, plan = control.plan_translation("Deal Glacio damage.", to_chinese=True)
+        assert plan is not None and any(c.en == "Glacio" for c in plan.domain_knowledge_candidates)
+        await translate_request_async(control.service, control, job, translation_cache=cache)
+        assert not queries
         for mode in ("auto", "auto", "auto", "off"):
             result = await translate_request_async(
                 translator.service, translator, job, translation_cache=cache, retrieval_mode=mode
@@ -111,19 +122,42 @@ def test_shared_first_pass_recovers_without_caching_degradation(
         try:
             await exercise()
         finally:
+            await control.aclose()
             await translator.aclose()
             translator.service.close()
 
     asyncio.run(run())
     assert queries == [source] * 3
-    for call, expected in zip(prompts, (False, True, False, True), strict=True):
+    for call, expected in zip(prompts, (False, False, True, False, True), strict=True):
         system = call[0]["content"]
         assert (PASSAGE.zh in system) is expected
         assert (PASSAGE.en in system) is expected
         assert all(PASSAGE.text_key not in message["content"] for message in call)
-    assert prompts[0] == prompts[2]
-    assert prompts[1][-1]["content"] == source
+    assert prompts[0] == prompts[1] == prompts[3]
+    assert prompts[2][-1]["content"] == source
     assert "<opaque>" not in str(prompts[-1])
+
+
+def test_parallel_examples_are_opt_in_for_both_directions(monkeypatch, sample_db):
+    key = "WUWATERM_TRANSLATION_PARALLEL_EXAMPLES"
+    monkeypatch.delenv(key, raising=False)
+    default = build_translator(sample_db)
+    monkeypatch.setenv(key, "on")
+    enabled = build_translator(sample_db, service=default.service)
+    disabled = build_translator(sample_db, service=default.service, parallel_examples_enabled=False)
+
+    def identity(translator, direction):
+        policy = translator.request_policy(to_chinese=direction)
+        return policy.to_identity_dict(to_chinese=direction)
+
+    try:
+        for direction in (True, False):
+            baseline = identity(default, direction)
+            assert identity(disabled, direction) == baseline
+            assert identity(enabled, direction) == {**baseline, "parallel_examples_enabled": True}
+            assert "parallel_examples_enabled" not in baseline
+    finally:
+        default.service.close()
 
 
 def test_document_switch_keeps_term_lookup_but_skips_new_passages(
@@ -155,7 +189,9 @@ def test_document_switch_keeps_term_lookup_but_skips_new_passages(
     try:
         with scope.track():
             results = [
-                runtime.query_candidates_with_revision(service, text, source_to_chinese=True)
+                runtime.query_candidates_with_revision(
+                    service, text, source_to_chinese=True, include_parallel_examples=True
+                )
                 for text in ("Return before nightfall.", "Come back before nightfall.")
             ]
     finally:
@@ -166,3 +202,49 @@ def test_document_switch_keeps_term_lookup_but_skips_new_passages(
     assert results[0].parallel_examples == (PASSAGE,)
     assert results[1].parallel_examples == ()
     assert not scope.cacheable
+
+
+def test_only_opted_in_candidate_queries_examples_across_long_segments(tmp_path, monkeypatch):
+    import httpx
+
+    from scripts import eval_quality_v2 as ev
+
+    terms, knowledge = ev._dry_run_databases(tmp_path)
+    doc = {
+        "id": "long", "layer": "unseen_real", "direction": "zh->en", "split": "dev",
+        "source": "天黑之前请回来。" * 160 + "\n\n" + "天亮之后再出发。" * 160,
+    }
+    config = ev.ModelConfig(base_url="https://dry.invalid/v1", model="m", api_key=ev.Secret("dry"))
+    reads: list[str] = []
+    sent: list[bool] = []
+
+    def read(self, text, **kwargs):
+        reads.append(text)
+        return (replace(PASSAGE, zh="天黑之前请回来。"),)
+
+    monkeypatch.setattr(KnowledgeBaseReader, "parallel_examples", read)
+
+    async def run():
+        async with ev._echo_transport() as echo:
+            async def capture(request):
+                sent.append(PASSAGE.en.encode() in request.content)
+                return await echo.handle_async_request(request)
+
+            async with httpx.MockTransport(capture) as inner:
+                for arm, opt_in in (("candidate", False), ("prod", True), ("candidate", True)):
+                    reads.clear()
+                    sent.clear()
+                    record = await ev._run_one_arm(
+                        doc, arm, model_config=config,
+                        policy=ev.RequestPolicyConfig(candidate_parallel_examples=opt_in),
+                        terms_db=terms, knowledge_db=knowledge, inner_transport=inner,
+                        timeout_seconds=10.0, max_requests=8,
+                    )
+                    assert not record["failed"]
+                    expected = arm == "candidate" and opt_in
+                    assert record["policy"]["parallel_examples_enabled"] is expected
+                    assert len(sent) >= 2 and all(flag == expected for flag in sent)
+                    assert len(reads) == (len(sent) if expected else 0)
+
+    with ev._scoped_llm_env(config):
+        asyncio.run(run())
