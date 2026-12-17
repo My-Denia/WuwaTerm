@@ -991,7 +991,10 @@ def test_a_delivered_dictionary_name_withdraws_the_kb_alternative(tmp_path):
 
 def test_the_soft_all_switch_keeps_the_dictionary_review(tmp_path):
     # With the switch off the request goes back to the dictionary review even
-    # when this segment happens to have no hard lock (resonator references).
+    # when this segment happens to have no hard lock: the fragment is a
+    # resonator reference, while the complete name is a weapon hard lock on the
+    # joined text, so the joined-text withdrawal cannot see it. Routing by the
+    # segment's locks here would build request evidence and repair.
     source = ProtectedText(
         ("We talked about ", "Reminiscence", ": Denia."),
         (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
@@ -1003,7 +1006,7 @@ def test_the_soft_all_switch_keeps_the_dictionary_review(tmp_path):
         tmp_path,
         (
             _record("追忆状态", "Reminiscence", category="resonator"),
-            _record("共鸣回响·达妮娅", "Reminiscence: Denia", category="resonator"),
+            _record("共鸣回响·达妮娅", "Reminiscence: Denia", category="weapon"),
         ),
         (f"我们聊到了{placeholders[0]}共鸣回响{placeholders[1]}·达妮娅。",),
         en_zh_soft_all=False,
