@@ -123,7 +123,7 @@ def test_paired_tag_integrity_bridge_requires_a_matching_wheel(
 
 
 def test_paired_tag_integrity_pyo3_contract() -> None:
-    mod = _require_native_module()
+    mod = native_kernel.require_native_module()
     check = mod.paired_tag_integrity
     assert check("<b><i>x</i></b>", "<b><i>y</i></b>") is True
     assert check("<b><i>x</i></b>", "<b>x</b><i>y</i>") is False
