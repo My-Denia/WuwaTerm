@@ -12,7 +12,7 @@ mod numbers;
 mod tag_integrity;
 mod unicode;
 
-pub use tag_integrity::{InlineTagIntegrity, check_inline_tag_integrity};
+pub use tag_integrity::{PairedTagIntegrity, paired_tag_integrity};
 
 use std::borrow::Cow;
 

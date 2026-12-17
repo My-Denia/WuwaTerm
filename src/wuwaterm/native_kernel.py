@@ -98,44 +98,37 @@ def require_native_module() -> ModuleType:
     return mod
 
 
-INLINE_TAG_INTEGRITY_NO_PAIRED_SOURCE = "no_paired_source"
-INLINE_TAG_INTEGRITY_MATCH = "match"
-INLINE_TAG_INTEGRITY_DAMAGED = "damaged"
-_INLINE_TAG_INTEGRITY_RESULTS = frozenset(
-    {
-        INLINE_TAG_INTEGRITY_NO_PAIRED_SOURCE,
-        INLINE_TAG_INTEGRITY_MATCH,
-        INLINE_TAG_INTEGRITY_DAMAGED,
-    }
-)
+def paired_tag_integrity(source: str, target: str) -> bool | None:
+    """Check whether ``target`` keeps the tags ``source`` proves are paired.
 
+    Returns ``None`` when the source has no valid open/close pair (the caller
+    can skip a repair call), ``True`` when the target is faithful, and
+    ``False`` when it is definitively damaged: a pair is lost, mismatched,
+    duplicated or re-nested, or a complete source has unexplained target
+    markup.
 
-def check_inline_tag_integrity(source: str, target: str) -> str:
-    """Compare the nesting of tags the source proves are paired.
+    Sibling subtrees may reorder. Attributes are compared exactly, except that
+    ``ano``'s localizable reading is dropped. Standalone placeholders,
+    ordinary angle brackets, self-closing tags and unpaired text are not
+    pairs. A fragment only judges pairs wholly present in its source, so
+    cross-segment tags are validated on the reassembled full text. This is
+    independent of ``structure-check-v1``.
 
-    Returns ``no_paired_source`` when the source has no valid open/close pair
-    (a caller can then skip a repair call), ``match`` when every source pair
-    survives in the target, and ``damaged`` when a pair is lost, mismatched or
-    re-nested. Sibling subtrees may reorder; attributes, duplicate counts and
-    subtree ownership are preserved. ``ano``'s annotation value is localizable.
-
-    Standalone placeholders, ordinary angle brackets, self-closing tags and
-    unpaired text are not pairs and do not fail here. A fragment only checks
-    pairs wholly present in its source, so cross-segment tags are validated on
-    the reassembled full text. This is independent of ``structure-check-v1``.
+    An older native wheel without this symbol raises ``RuntimeError`` with
+    install guidance instead of answering.
     """
     mod = require_native_module()
-    check = getattr(mod, "check_inline_tag_integrity", None)
+    check = getattr(mod, "paired_tag_integrity", None)
     if not callable(check):
         raise RuntimeError(
-            "Incompatible wuwaterm-text-kernel extension: the inline tag "
-            "integrity check is missing. Install the matching native wheel from "
-            "the same Core release, or rebuild with `maturin develop --release "
+            "Incompatible wuwaterm-text-kernel extension: paired tag integrity "
+            "is missing. Install the matching native wheel from the same Core "
+            "release, or rebuild with `maturin develop --release "
             "-m crates/wuwaterm-text-kernel-py/Cargo.toml`."
         )
-    result = cast(str, check(source, target))
-    if result not in _INLINE_TAG_INTEGRITY_RESULTS:
-        raise RuntimeError(f"check_inline_tag_integrity returned {result!r}")
+    result = check(source, target)
+    if result is not None and type(result) is not bool:
+        raise RuntimeError(f"paired_tag_integrity returned {result!r}")
     return result
 
 
