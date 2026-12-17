@@ -28,7 +28,8 @@ The active Arikatsu source profile uses sparse checkout for only:
 
 Managed HTTP installs fetch the files listed in `ARIKATSU_REQUIRED_SOURCE_FILES`.
 These include the Chinese and English `multi_text_1sthalf/MultiText.json` files
-that supply text for main-table entries with `RedirectDbIndex=1`. Run a data
+that supply text for main-table entries with `RedirectDbIndex=1` and
+`BinData/flowState/flowstate.json` for dialogue positions and branches. Run a data
 update after upgrading an older installation. Even at the same pinned commit,
 the updater downloads a fresh source tree if the cached manifest lacks these
 files, then rebuilds the knowledge database.

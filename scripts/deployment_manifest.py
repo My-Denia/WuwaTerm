@@ -910,10 +910,10 @@ def read_knowledge_identity(
     try:
         with closing(sqlite3.connect(database_uri, uri=True)) as conn:
             tables = {str(row[0]) for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-            # A pre-v4 database has the same schema version but no parallel corpus.
-            # Read its identity for the rebuild diagnostic only.
+            # Recognize v3 and v4 only to report the required rebuild.
             legacy_tables = EXPECTED_KB_LOGICAL_TABLES | EXPECTED_KB_FTS_SHADOW_TABLES
-            if tables not in (EXPECTED_KB_ALL_TABLES, legacy_tables):
+            v4_tables = EXPECTED_KB_ALL_TABLES - {"dialogue_occurrence"}
+            if tables not in (EXPECTED_KB_ALL_TABLES, v4_tables, legacy_tables):
                 raise ManifestError("knowledge database table schema mismatch", code="knowledge_database_schema_mismatch")
             rows = conn.execute(
                 "SELECT key, value FROM kb_metadata WHERE key IN "

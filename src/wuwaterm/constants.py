@@ -84,6 +84,7 @@ WUTHERINGDATA_REPO = ACTIVE_SOURCE_PROFILE.repo_url
 
 # Complete, single-source-of-truth file manifest read from Arikatsu
 # WutheringWaves_Data by data_source, builder, and knowledge_builder.
+FLOW_STATE_SOURCE = "BinData/flowState/flowstate.json"
 ARIKATSU_REQUIRED_SOURCE_FILES: tuple[str, ...] = (
     "README.md",
     "Textmaps/zh-Hans/multi_text/MultiText.json",
@@ -103,6 +104,7 @@ ARIKATSU_REQUIRED_SOURCE_FILES: tuple[str, ...] = (
     "BinData/activity/activity.json",
     "BinData/area/area.json",
     "BinData/element_info/elementinfo.json",
+    FLOW_STATE_SOURCE,
     "BinData/gacha/gachaviewtypeinfo.json",
     "BinData/influence/country.json",
     "BinData/influence/influence.json",

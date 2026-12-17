@@ -305,6 +305,7 @@ def test_fetch_pinned_source_http_writes_manifest_and_builds_non_git(
         "Textmaps/ko/multi_text/MultiText.json",
         "Textmaps/zh-Hans/multi_text_1sthalf/MultiText.json",
         "Textmaps/en/multi_text_1sthalf/MultiText.json",
+        "BinData/flowState/flowstate.json",
         "BinData/speaker/speaker.json",
         "BinData/skill/skilldescription.json",
         "BinData/weapon/weaponreson.json",
