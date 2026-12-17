@@ -1193,6 +1193,7 @@ class SentenceTranslator:
             if doc_anchor is not None:
                 _topic, _heading, entities = bounded_anchor_fields(doc_anchor)
                 anchor_surfaces = entities
+        before = getattr(context, "before", None)
         return self._knowledge_runtime.query_candidates_with_revision(
             self.service,
             prepared_text,
@@ -1202,6 +1203,7 @@ class SentenceTranslator:
             use_graph=True,
             source_to_chinese=to_chinese,
             include_parallel_examples=self._parallel_examples_enabled,
+            before_source=before.source if before else "",
         )
 
     def retrieve_domain_knowledge(

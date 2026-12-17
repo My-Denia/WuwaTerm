@@ -11,8 +11,9 @@ does not distribute generated game data or generated SQLite databases.
   switch off, G4 keeps its term guidance and skips example retrieval on the
   same database. The public API is unchanged. For existing companion databases,
   [run a full update](docs/self-hosting.md#upgrade) to rebuild with KB
-  builder version 4. The runtime can read a matching version 3 database
-  without examples, but a runtime-only deployment rejects it.
+  builder version 5. An adjacent source line can now distinguish competing
+  translations of the same dialogue. The runtime still reads version 4
+  examples and version 3 entities. Runtime-only deployment requires version 5.
 
 - Post-verify term repair now uses a conditional review when every defect is a
   missing official term and the request's own term evidence is available: the

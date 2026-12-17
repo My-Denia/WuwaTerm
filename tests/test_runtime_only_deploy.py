@@ -1374,6 +1374,7 @@ def test_runtime_only_container_kb_probe_script_validates_hash_schema_and_revisi
         ("fingerprint", "0" * 64),
         ("builder", "999"),
         ("builder_v3", "3"),
+        ("builder_v4", "4"),
         ("fingerprint_missing", None),
     ],
 )
@@ -1405,9 +1406,11 @@ def test_read_knowledge_identity_rejects_stale_builder_identity(tmp_path: Path, 
     assert identity.kb_builder_version == KB_BUILDER_VERSION
     assert identity.kb_feature_fingerprint == compute_kb_feature_fingerprint()
 
-    key = "kb_builder_version" if defect in ("builder", "builder_v3") else "kb_feature_fingerprint"
+    key = "kb_builder_version" if defect in ("builder", "builder_v3", "builder_v4") else "kb_feature_fingerprint"
     conn = sqlite3.connect(kb_db)
     try:
+        if defect in ("builder_v3", "builder_v4"):
+            conn.execute("DROP TABLE dialogue_occurrence")
         if defect == "builder_v3":
             # Dropping the FTS5 virtual table also removes its shadow tables.
             conn.execute("DROP TABLE parallel_fts")

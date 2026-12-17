@@ -682,6 +682,7 @@ class KnowledgeRuntime:
         max_scalars: int = DEFAULT_MAX_SCALARS,
         source_to_chinese: bool | None = None,
         include_parallel_examples: bool = False,
+        before_source: str = "",
     ) -> DomainKnowledgeCandidatesResult:
         """Retrieve soft prompt candidates and the exact ``knowledge_revision`` read.
 
@@ -738,6 +739,7 @@ class KnowledgeRuntime:
                     try:
                         examples = reader.parallel_examples(
                             text,
+                            before_source=before_source,
                             to_chinese=source_to_chinese,
                             entity_ids=tuple(item.entity_id for item in selected),
                             limit=2,
