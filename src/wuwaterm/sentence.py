@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -157,6 +158,8 @@ from .translation_plan import (
     resolve_request_policy_from_env,
     select_en_zh_auto_thinking as select_en_zh_auto_thinking,
     sha256_bytes,
+    renderable_kb_candidates,
+    renderable_references,
 )
 
 _safe_llm_failure_diagnostic = safe_llm_failure_diagnostic
@@ -602,6 +605,213 @@ def _contains_term(value: str, text: str) -> bool:
     )
 
 
+def _lf_span(source: str, start: int, end: int) -> tuple[int, int]:
+    """Map a retrieval-text span into the LF view the answer checks use."""
+    return (
+        start - source.count("\r\n", 0, start),
+        end - source.count("\r\n", 0, end),
+    )
+
+
+@dataclass(frozen=True)
+class _ExpectedTerm:
+    """One source spelling whose official Chinese the answer should carry."""
+
+    surface: str
+    targets: tuple[str, ...]
+    spans: tuple[tuple[int, int], ...]
+    targets_complete: bool = True
+
+
+# Guidance the request itself marks as "may well be an ordinary word": the
+# model is free not to use it, so its absence is no defect.
+_OPTIONAL_REFERENCE_REASONS = frozenset({"soft_casing", "reference_only"})
+
+
+def _offered_expected_terms(
+    source: str,
+    references: Sequence[TermReference],
+    segment_offsets: Sequence[int] = (0,),
+    offered_names: Sequence[DomainKnowledgeCandidate] = (),
+) -> tuple[_ExpectedTerm, ...]:
+    """The terms this request told the model how to translate, as written.
+
+    ``source`` is the text the request was prepared from and each occurrence
+    indexes its visible segment, so ``segment_offsets`` turns it into ``source``
+    coordinates first and into the LF view second. Every translation the
+    request gave for one raw position is one requirement: any of them
+    satisfies it, and a position's alternatives never extend to another
+    position. On the protected path only, an exact knowledge-base name whose
+    recorded span strictly crosses a segment boundary is also evidence: the
+    first answer was given that name even though an inline tag splits its
+    occurrence, and the same English name may have several official entries.
+    """
+    # One raw source position -> every official translation offered for it.
+    alternatives: dict[tuple[int, int], dict[str, str]] = {}
+    for reference in renderable_references(references, to_chinese=True):
+        if reference.reason in _OPTIONAL_REFERENCE_REASONS:
+            continue
+        for occurrence in reference.occurrences:
+            base = segment_offsets[occurrence.segment_index]
+            given = alternatives.setdefault(
+                (base + occurrence.start, base + occurrence.end), {}
+            )
+            # A body sense outlives a speaker label for the same spelling.
+            if reference.zh not in given or reference.category != "speaker":
+                given[reference.zh] = reference.category
+    if len(segment_offsets) > 1:
+        boundaries = segment_offsets[1:]
+        for candidate in renderable_kb_candidates(offered_names, to_chinese=True):
+            # Same two exact tiers as the long-name exemption: a partial or
+            # gloss hit is source evidence, not an official name.
+            if candidate.evidence_tier not in ("exact_surface", "exact_alias"):
+                continue
+            if candidate.trust_tier != "official_authoritative":
+                continue
+            surface = candidate.source_surface
+            zh = candidate.zh
+            if not surface or not zh:
+                continue
+            for start, end in candidate.matched_source_spans:
+                if not (0 <= start < end <= len(source)):
+                    continue
+                if source[start:end] != surface:
+                    continue
+                if not any(start < boundary < end for boundary in boundaries):
+                    continue
+                alternatives.setdefault((start, end), {}).setdefault(
+                    zh, candidate.entity_type
+                )
+    grouped: dict[tuple[str, tuple[str, ...]], list[tuple[int, int]]] = {}
+    for (start, end), given in sorted(alternatives.items()):
+        if given and all(category == "speaker" for category in given.values()):
+            continue
+        surface = layout_text(source[start:end]).strip()
+        if not surface:
+            continue
+        key = (surface, tuple(zh for zh in given if zh))
+        grouped.setdefault(key, []).append(_lf_span(source, start, end))
+    return tuple(
+        _ExpectedTerm(surface, targets, tuple(dict.fromkeys(found)))
+        for (surface, targets), found in grouped.items()
+    )
+
+
+def _protected_segment_offsets(protected: ProtectedText) -> tuple[int, ...]:
+    """Start of each visible segment in ``_protected_visible_query_text``."""
+    offsets: list[int] = []
+    position = 0
+    for index, segment in enumerate(protected.visible_segments):
+        offsets.append(position)
+        position += len(segment)
+        if index < len(protected.structures):
+            position += len(protected.structures[index].visible_context)
+    return tuple(offsets)
+
+
+class _FullTextTermEvidence:
+    """One lazy reference match over the joined visible text.
+
+    The protected path prepares references per visible segment with a cut at
+    every segment boundary, so a name an inline tag splits never matches as a
+    whole there. This match runs on the joined text without those cuts, and
+    only when a term would otherwise be reported, so it can withdraw a
+    fragment's report when every complete name at that position conflicts with
+    it, or when one of them is already translated. Optional references count
+    too: the match can only withdraw. It never adds a requirement, and one
+    instance is shared by the draft and the retry check of a request.
+    """
+
+    def __init__(
+        self,
+        translator: "SentenceTranslator",
+        text: str,
+        boundaries: Sequence[int],
+    ) -> None:
+        self._translator = translator
+        self._text = text
+        self._boundaries = frozenset(boundaries)
+        self._names: tuple[tuple[int, int, tuple[str, ...]], ...] | None = None
+
+    def _matches(self) -> tuple[tuple[int, int, tuple[str, ...]], ...]:
+        """Complete names that cross a boundary, with every translation."""
+        if self._names is None:
+            locked = self._translator._lock_terms_with_references(
+                self._text,
+                to_chinese=True,
+                allow_plural_inflection=True,
+                allow_nfkc_spelling=True,
+            )
+            named: dict[tuple[int, int], list[str]] = {}
+            for reference in renderable_references(locked.references, to_chinese=True):
+                for occurrence in reference.occurrences:
+                    if not any(
+                        occurrence.start < boundary < occurrence.end
+                        for boundary in self._boundaries
+                    ):
+                        continue
+                    span = _lf_span(self._text, occurrence.start, occurrence.end)
+                    named.setdefault(span, []).append(reference.zh)
+            self._names = tuple(
+                (start, end, tuple(dict.fromkeys(names)))
+                for (start, end), names in sorted(named.items())
+                if any(names)
+            )
+        return self._names
+
+    def covers(
+        self, span: tuple[int, int], targets: Sequence[str], target: str
+    ) -> bool:
+        """Whether ``span`` is a fragment of a split official name.
+
+        Every translation of every complete name that contains ``span`` is
+        aggregated first. The fragment's report is withdrawn when one of them
+        is already in the answer -- a legitimate complete name must not be
+        forced to change -- or when it is a fragment of a strictly longer name
+        and none of that name's translations is compatible with the fragment's
+        official Chinese: demanding it would repair the correct name into a
+        literal part. A compatible alternative, an independent occurrence and
+        the complete name itself when nothing correct was delivered are all
+        left alone.
+        """
+        start, end = span
+        names: list[str] = []
+        longer: list[str] = []
+        for name_start, name_end, translations in self._matches():
+            if not (name_start <= start and end <= name_end):
+                continue
+            names.extend(translations)
+            if (name_start, name_end) != (start, end):
+                longer.extend(translations)
+        if any(_contains_term(zh, target) for zh in names):
+            return True
+        return bool(longer) and not any(
+            value and value in zh for zh in longer for value in targets
+        )
+
+
+def _offered_name_covers(
+    offered: Sequence[tuple[str, tuple[tuple[int, int], ...]]],
+    targets: Sequence[str],
+    span: tuple[int, int],
+) -> bool:
+    """Whether a longer offered name whose Chinese is in the answer covers ``span``.
+
+    ``offered`` pairs each answered official Chinese with the source spans of
+    its complete name; a name whose Chinese merely contains one of the short
+    term's translations cannot withdraw the requirement.
+    """
+    span_start, span_end = span
+    return any(
+        name_start <= span_start
+        and span_end <= name_end
+        and (name_start, name_end) != (span_start, span_end)
+        for zh, name_spans in offered
+        if not any(value and value in zh for value in targets)
+        for name_start, name_end in name_spans
+    )
+
+
 def _translated_offered_names(
     source: str,
     offered_names: Sequence[DomainKnowledgeCandidate],
@@ -623,7 +833,9 @@ def _translated_offered_names(
         return ()
     has_crlf = "\r\n" in source
     names: list[tuple[str, tuple[tuple[int, int], ...]]] = []
-    for candidate in offered_names:
+    # The prompt drops names it cannot render (an identity line, an empty
+    # target); an unseen name is no evidence for the exemption either.
+    for candidate in renderable_kb_candidates(offered_names, to_chinese=True):
         # Only a full name can withdraw a requirement. Partial, gloss and
         # graph tiers are source evidence, not an official name, and naming
         # the two exact tiers here keeps a later retrieval widening from
@@ -642,10 +854,7 @@ def _translated_offered_names(
                 continue
             if source[start:end] != surface:
                 continue
-            if has_crlf:
-                start -= source.count("\r\n", 0, start)
-                end -= source.count("\r\n", 0, end)
-            spans.append((start, end))
+            spans.append(_lf_span(source, start, end) if has_crlf else (start, end))
         if spans:
             names.append((zh, tuple(spans)))
     return tuple(names)
@@ -1638,6 +1847,15 @@ class SentenceTranslator:
                 budget=budget,
                 execution_budget=op_budget,
                 offered_names=kb_candidates,
+                expected_terms=(
+                    (
+                        _offered_expected_terms(text, locked.references)
+                        if self._en_zh_soft_all
+                        else None
+                    )
+                    if to_chinese
+                    else ()
+                ),
                 **request_cfg_kwargs,
             )
             final = regrouped if verified is None else verified
@@ -1923,7 +2141,9 @@ class SentenceTranslator:
         target: str,
         *,
         to_chinese: bool,
+        expected_terms: Sequence[_ExpectedTerm] | None,
         offered_names: Sequence[DomainKnowledgeCandidate] = (),
+        split_names: _FullTextTermEvidence | None = None,
     ) -> tuple[_AnswerDefect, ...]:
         """Deterministic defects for one answer, by direction.
 
@@ -1932,15 +2152,23 @@ class SentenceTranslator:
         tag defect, because #506 keeps the term trigger en->zh and this path
         opens no number or term repair.
 
-        A ``review-v2`` disagreement alone is not a defect. It becomes one only
-        when the surface is not an everyday word or game homograph and no
-        official candidate for it already appears in the answer, or when a
-        multi-sense game word was left in English inside a game context. A
-        source span that is entirely an inline tag token is markup, not body
-        prose, and a short surface inside a longer offered official name whose
-        translation is already in the answer is not separately missing;
-        ``offered_names`` carries this request's admitted knowledge-base
-        candidates, in the same source coordinates as ``source``.
+        ``expected_terms`` is this request's own term evidence: the source
+        spellings it offered the model, their official targets and their LF
+        spans. It is required so no caller can quietly fall back to a fresh
+        dictionary review; ``None`` is explicit and only a request with
+        ``WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL`` off passes it, keeping the
+        dictionary review and its 2,000-scalar cap. A term is a defect only when the surface is not an everyday
+        word or game homograph and none of its official targets already appears
+        in the answer, or when a multi-sense game word was left in English
+        inside a game context. A span that is entirely an inline tag token is
+        markup, not body prose, and a short surface inside a longer offered
+        official name whose translation is already in the answer is not
+        separately missing; ``offered_names`` carries this request's admitted
+        knowledge-base candidates, in the same source coordinates as
+        ``source``. ``split_names`` is the protected path's lazy match on the
+        joined visible text: per position, it may withdraw a cut fragment's
+        report when every complete name there conflicts with it or one of them
+        is already translated, and it never adds one.
 
         Each finding stays its own entry, carrying the span text and counts the
         repair prompt needs to act on it; two defects of one rule are two
@@ -1967,104 +2195,115 @@ class SentenceTranslator:
         tag_spans = _structural_checks.tag_spans(source)
         offered = _translated_offered_names(retrieved_source, offered_names, target)
         seen_term_defects: set[str] = set()
+        terms = (
+            self._reviewed_expected_terms(source, target)
+            if expected_terms is None
+            else expected_terms
+        )
+        for term in terms:
+            surface = term.surface
+            spans = [
+                (start, end)
+                for start, end in term.spans
+                if not any(
+                    tag_start <= start and end <= tag_end
+                    for tag_start, tag_end in tag_spans
+                )
+            ]
+            if not spans:
+                continue
+            # The dictionary lookup that produced a mention may have matched a
+            # full-width spelling; the ordinary-word and homograph gates are
+            # written in ASCII, so judge the normalized form and keep the
+            # original surface for the message and the leftover check.
+            folded = unicodedata.normalize("NFKC", surface).casefold()
+            words = {folded, _surface_stem(folded)}
+            official_note = (
+                f" (official: {', '.join(term.targets)})" if term.targets else ""
+            )
+            if words & _POST_VERIFY_MULTI_SENSE_WORDS:
+                if not (
+                    _has_en_zh_game_context(source, surface)
+                    and _contains_latin_word(target, surface)
+                ):
+                    continue
+                defect = _AnswerDefect(
+                    "untranslated_term",
+                    f"untranslated game term {surface}{official_note}",
+                )
+            elif words & _POST_VERIFY_ORDINARY_SURFACES or any(
+                _contains_term(value, target) for value in term.targets
+            ):
+                continue
+            # A longer offered name whose Chinese the answer already carries
+            # covers a short term strictly inside one of its recorded spans.
+            # The short term's official list must be complete to check whether
+            # any of its translations is part of the longer name.
+            elif all(
+                (
+                    term.targets_complete
+                    and _offered_name_covers(offered, term.targets, span)
+                )
+                or (
+                    split_names is not None
+                    and split_names.covers(span, term.targets, target)
+                )
+                for span in spans
+            ):
+                # Each position is judged on its own: a longer offered name or
+                # a complete name matched on the joined text may cover this
+                # one, and neither can excuse a different position of the same
+                # surface. Both only withdraw; the full name is never demanded.
+                continue
+            else:
+                defect = _AnswerDefect(
+                    "missing_term", f"missing official term {surface}{official_note}"
+                )
+            if defect.message not in seen_term_defects:
+                seen_term_defects.add(defect.message)
+                defects.append(defect)
+        return tuple(defects)
+
+    def _reviewed_expected_terms(
+        self, source: str, target: str
+    ) -> tuple[_ExpectedTerm, ...]:
+        """Dictionary review of the pair, for the soft-all-off request path."""
         try:
             report = _review_pair(
-                self.service,
-                source,
-                target,
-                "zh" if to_chinese else "en",
-                review_version="review-v2",
+                self.service, source, target, "zh", review_version="review-v2"
             )
         except ReviewRequestError:
             # A pair the reviewer refuses (too many scalars, a lone surrogate)
             # is not a translation defect: keep the structure findings and skip
             # term review rather than fail an otherwise valid answer.
-            return tuple(defects)
+            return ()
+        terms: list[_ExpectedTerm] = []
         for finding in report.findings:
             if finding.verdict != "needs_review":
+                continue
+            span = finding.source_span
+            surface = span.text.strip()
+            if not surface:
                 continue
             if (
                 finding.candidates
                 and not finding.candidates_truncated
-                and all(
-                    candidate.category == "speaker"
-                    for candidate in finding.candidates
-                )
+                and all(c.category == "speaker" for c in finding.candidates)
             ):
                 # A speaker label is a dialogue attribution, not body prose.
                 # When every candidate for the surface is a speaker row there
                 # is no body term to be missing, and a body repair would only
                 # rewrite a correct name into the label (瑾 -> 矜).
                 continue
-            span = finding.source_span
-            surface = span.text.strip() if span is not None else ""
-            if not surface:
-                continue
-            if any(
-                tag_start <= span.start and span.end <= tag_end
-                for tag_start, tag_end in tag_spans
-            ):
-                # The span is entirely inside an inline tag token -- a tag name
-                # or an attribute value such as ``<ano=Rune>`` -- so it is
-                # markup, not body prose. The same word outside the tag keeps
-                # its own finding and is still checked.
-                continue
-            key = surface.casefold()
-            stem = _surface_stem(surface)
-            official_targets = tuple(
-                dict.fromkeys(
-                    value
-                    for candidate in finding.candidates
-                    if (value := (candidate.zh if to_chinese else candidate.en))
+            terms.append(
+                _ExpectedTerm(
+                    surface,
+                    tuple(dict.fromkeys(c.zh for c in finding.candidates if c.zh)),
+                    ((span.start, span.end),),
+                    targets_complete=not finding.candidates_truncated,
                 )
             )
-            official_note = (
-                f" (official: {', '.join(official_targets)})"
-                if official_targets
-                else ""
-            )
-            if to_chinese and (
-                key in _POST_VERIFY_MULTI_SENSE_WORDS
-                or stem in _POST_VERIFY_MULTI_SENSE_WORDS
-            ):
-                if _has_en_zh_game_context(source, surface) and _contains_latin_word(
-                    target, surface
-                ):
-                    # A term defect is one whole-sentence verdict per surface:
-                    # repeated mentions must not inflate the count and let a
-                    # retry trade one duplicate for several different terms.
-                    message = f"untranslated game term {surface}{official_note}"
-                    if message not in seen_term_defects:
-                        seen_term_defects.add(message)
-                        defects.append(_AnswerDefect("untranslated_term", message))
-                continue
-            if (
-                key in _POST_VERIFY_ORDINARY_SURFACES
-                or stem in _POST_VERIFY_ORDINARY_SURFACES
-            ):
-                continue
-            if any(_contains_term(value, target) for value in official_targets):
-                continue
-            # A longer offered name whose Chinese the answer already carries
-            # covers a short term strictly inside one of its recorded spans.
-            # The short term's official list must be complete to check whether any
-            # of its translations is part of the longer name.
-            if not finding.candidates_truncated and any(
-                any(
-                    span_start <= span.start
-                    and span.end <= span_end
-                    and (span_start, span_end) != (span.start, span.end)
-                    for span_start, span_end in spans
-                )
-                and not any(value and value in zh for value in official_targets)
-                for zh, spans in offered
-            ):
-                continue
-            message = f"missing official term {surface}{official_note}"
-            if message not in seen_term_defects:
-                seen_term_defects.add(message)
-                defects.append(_AnswerDefect("missing_term", message))
-        return tuple(defects)
+        return tuple(terms)
 
     async def _post_verified_translation(
         self,
@@ -2080,6 +2319,8 @@ class SentenceTranslator:
         defect_source: str | None = None,
         defect_target: str | None = None,
         offered_names: Sequence[DomainKnowledgeCandidate] = (),
+        expected_terms: Sequence[_ExpectedTerm] | None,
+        split_names: _FullTextTermEvidence | None = None,
         html_mode: bool = False,
         render: Callable[[str], str | None] | None = None,
     ) -> str | None:
@@ -2112,7 +2353,9 @@ class SentenceTranslator:
             review_source,
             review_target,
             to_chinese=to_chinese,
+            expected_terms=expected_terms,
             offered_names=offered_names,
+            split_names=split_names,
         )
         if not baseline:
             return None
@@ -2188,7 +2431,12 @@ class SentenceTranslator:
             retried = self._regroup_answer(prepared, rendered)
             rendered = retried
         after = self._deterministic_translation_defects(
-            review_source, rendered, to_chinese=to_chinese, offered_names=offered_names
+            review_source,
+            rendered,
+            to_chinese=to_chinese,
+            expected_terms=expected_terms,
+            offered_names=offered_names,
+            split_names=split_names,
         )
         # Rule totals alone let one fixed loss hide another: restoring two tags
         # and losing one native placeholder leaves placeholder_missing the
@@ -2247,6 +2495,7 @@ class SentenceTranslator:
         execution_budget: OperationExecutionBudget | None,
         llm_config: LlmRuntimeConfig | None,
         offered_names: Sequence[DomainKnowledgeCandidate] = (),
+        expected_terms: Sequence[_ExpectedTerm] | None,
     ) -> ProtectedText | None:
         """The post-verify repair for the protected (HTML) path.
 
@@ -2260,6 +2509,15 @@ class SentenceTranslator:
         a broken answer.
         """
         accepted: list[ProtectedText] = []
+        boundaries = _protected_segment_offsets(protected)[1:]
+        # A second match on the joined visible text is created here and shared
+        # by the draft and the retry check below; it resolves lazily, only if a
+        # term is actually reported, and can only withdraw that report.
+        split_names = (
+            _FullTextTermEvidence(self, source_visible, boundaries)
+            if to_chinese and expected_terms is not None and boundaries
+            else None
+        )
 
         def render(raw: str) -> str | None:
             regrouped = self._regroup_answer(protected.for_model(), raw)
@@ -2290,6 +2548,8 @@ class SentenceTranslator:
             defect_source=source_visible,
             defect_target=_protected_visible_query_text(draft),
             offered_names=offered_names,
+            expected_terms=expected_terms,
+            split_names=split_names,
             html_mode=True,
             render=render,
         )
@@ -2728,6 +2988,20 @@ class SentenceTranslator:
             execution_budget=op_budget,
             llm_config=llm_config,
             offered_names=kb_candidates,
+            expected_terms=(
+                (
+                    _offered_expected_terms(
+                        visible_text,
+                        locked.references,
+                        _protected_segment_offsets(protected),
+                        kb_candidates,
+                    )
+                    if self._en_zh_soft_all
+                    else None
+                )
+                if to_chinese
+                else ()
+            ),
         )
         if verified is not None:
             final = verified

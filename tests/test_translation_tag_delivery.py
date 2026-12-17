@@ -71,7 +71,11 @@ def _repair(translator, source: str, draft: str):
     async def run():
         try:
             return await translator._post_verified_translation(
-                source, draft, to_chinese=False, before_llm_call=None
+                source,
+                draft,
+                to_chinese=False,
+                before_llm_call=None,
+                expected_terms=(),
             )
         finally:
             await translator.aclose()
