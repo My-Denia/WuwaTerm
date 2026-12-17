@@ -326,16 +326,31 @@ The default G4 path queries entity knowledge and skips parallel retrieval.
 With `parallel_examples_enabled=True`, the same reader session can supply up
 to two complete Chinese–English examples per initial translation prompt.
 Each serialized example is limited to 900 characters. Ordinary examples have
-priority. If space remains, one slot can hold a skill passage with a unique
-canonical skill name or a same-clause playable character and indexed term
+priority. At most one example may carry a skill and its owner. The reader
+keeps source keys from exact and unsaturated FTS hits before deduplication.
+The reader indexes visible descriptions and their complete sentences once
+per revision through the skill and context indexes. All skill and owner IDs
+count toward ambiguity, including keys hidden by formatting or saturated
+postings. At least one key of the unique origin must have been retrieved.
+A complete visible effect or a whole punctuated sentence from it can identify
+one skill without a name.
+The full trimmed input has to match and contain at least four distinct English
+words or six Chinese bigrams. A shared description cannot identify a skill.
+The matched input is the source fragment. The same key or identical bilingual
+pair can be enriched in place even when both slots are occupied.
+
+If space remains, a skill can also be found by its unique canonical name or
+a same-clause playable character and indexed term
 linked to one skill by `skill_of` and `mentions_term`. In the latter case the
 term link must cite the returned context key. The reader prefers a complete
 `skill_resume` and falls back to a complete `skill_describe` from the same
 skill. Only display markup is stripped. Both languages must agree on numbers
 with the source clause containing the fragment. A count elsewhere cannot
 qualify the passage. Unresolved placeholders and oversized rows are skipped.
-The reader abstains if the fragment has more than 100 characters on either
-side within its clause or the named character conflicts with the skill owner.
+Name and term anchors allow up to 100 characters on either side within their
+clause. Derived names cannot mask a unique authoritative playable character.
+Competing authoritative meanings, ambiguous character translations and a
+character conflicting with the skill owner block attribution.
 The model decides whether the passage applies at the named fragment.
 Ownership does not imply agency.
 

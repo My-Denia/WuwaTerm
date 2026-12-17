@@ -46,7 +46,7 @@ def _valid_pair(item: ParallelExample) -> bool:
     if (
         (not effect and item.match_kind not in ("exact", "near", "related"))
         or not re.fullmatch(r"[\w.:-]{1,160}", item.text_key)
-        or len(item.source_fragment) > 48
+        or (not effect and len(item.source_fragment) > 48)
     ):
         return False
     names = (*(item.skill or ()), *(item.skill_of or ()))

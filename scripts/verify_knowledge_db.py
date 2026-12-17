@@ -624,9 +624,12 @@ def _skill_metrics(conn: sqlite3.Connection, path: str) -> list[str]:
     # A term edge belongs to one context, not every passage for its skill.
     # Keep both kinds when either could legitimately win.
     samples: dict[tuple[str, ...], set[tuple[str, ...]]] = {}
-    for skill_zh, skill_en, role_zh, role_en, term_zh, term_en, kind, key, zh, en in conn.execute(
+    origins: dict[tuple[bool, str], set[tuple[str, str]]] = {}
+    for (
+        skill_zh, skill_en, role_zh, role_en, term_zh, term_en, kind, key, zh, en, skill_id, owner_id,
+    ) in conn.execute(
         """SELECT s.zh, s.en, r.zh, r.en, t.zh, t.en, c.context_kind,
-                  c.text_key, p.zh, p.en
+                  c.text_key, p.zh, p.en, s.entity_id, r.entity_id
            FROM kb_contexts c
            JOIN kb_entities s ON s.entity_id=c.entity_id AND s.entity_type='skill'
            JOIN kb_relations o ON o.src_entity_id=s.entity_id AND o.relation_type='skill_of'
@@ -640,16 +643,37 @@ def _skill_metrics(conn: sqlite3.Connection, path: str) -> list[str]:
     ):
         # Missing pairs still count in the denominator and cannot earn a hit.
         evidence = (skill_zh, skill_en, kind, key, strip_markup(zh or ""), strip_markup(en or ""))
+        # Preserve distinct identities before grouping by bilingual names.
+        for direction, visible in ((False, evidence[-2]), (True, evidence[-1])):
+            origins.setdefault((direction, visible), set()).add((skill_id, owner_id))
         samples.setdefault(("skill", role_zh, role_en, skill_zh, skill_en), set()).add(evidence)
         if term_zh and term_en:
             samples.setdefault(("term", role_zh, role_en, term_zh, term_en), set()).add(evidence)
 
-    def request(translator: SentenceTranslator, query: str, reverse: bool) -> ParallelExample | None:
+    # Exercise the ambiguous lookup (playable character plus other rows
+    # sharing its name). A negative with no rendered role would prove nothing.
+    alternatives = [
+        (zh, en) for zh, en in conn.execute(
+            """SELECT zh, en FROM kb_entities WHERE entity_type='resonator'
+               AND length(zh)>1 AND length(en)>1
+               GROUP BY zh, en HAVING count(*)>1 AND max(trust_tier='official_authoritative')
+               ORDER BY min(source_id) FILTER (WHERE trust_tier='official_authoritative'), zh, en"""
+        )
+    ]
+
+    def request(
+        translator: SentenceTranslator, query: str, reverse: bool,
+        *, required_role: tuple[str, str] | None = None,
+    ) -> ParallelExample | None:
         _, plan = translator.plan_translation(query, to_chinese=reverse)
         if plan is None:
             raise VerificationError("skill probe bypassed planning")
-        messages = translator.build_request_spec(plan).messages
-        system = "\n".join(m["content"] for m in messages if m["role"] == "system")
+        spec = translator.build_request_spec(plan)
+        if required_role and required_role not in {
+            (ref.zh, ref.en) for ref in spec.rendered_prompt_references.items
+        }:
+            raise VerificationError("skill probe bypassed planning")
+        system = "\n".join(m["content"] for m in spec.messages if m["role"] == "system")
         _, marker, payload = system.partition(plan.prompt_templates.parallel_text)
         rows = json.JSONDecoder().raw_decode(payload)[0] if marker else []
         if len(rows) > 2 or any(
@@ -675,6 +699,9 @@ def _skill_metrics(conn: sqlite3.Connection, path: str) -> list[str]:
             raise VerificationError("skill provenance mismatch")
         return item
 
+    def question(zh: str, en: str, az: str, ae: str, reverse: bool) -> str:
+        return f"How does {en} use {ae}?" if reverse else f"{zh}怎么使用「{az}」？"
+
     terms = Path(path).with_name("terms.db")
     config = LlmRuntimeConfig("https://example.invalid/v1", "unused", "smoke")
     on = build_translator(terms, knowledge_db_path=path, parallel_examples_enabled=True, llm_config=config)
@@ -683,6 +710,7 @@ def _skill_metrics(conn: sqlite3.Connection, path: str) -> list[str]:
         parallel_examples_enabled=False, llm_config=config,
     )
     metrics = []
+    checked_roles: set[tuple[str, bool]] = set()
     try:
         for group in ("skill", "term"):
             # Spread a fixed budget across the ordered roster before any retrieval.
@@ -693,10 +721,14 @@ def _skill_metrics(conn: sqlite3.Connection, path: str) -> list[str]:
                 hits = 0
                 for names in probes:
                     _, role_zh, role_en, az, ae = names
-                    query = f"How does {role_en} use {ae}?" if reverse else f"{role_zh}怎么使用「{az}」？"
+                    query = question(role_zh, role_en, az, ae, reverse)
                     role_only = f"How do I play {role_en}?" if reverse else f"{role_zh}怎么玩？"
-                    if request(off, query, reverse) or request(on, role_only, reverse):
+                    if request(off, query, reverse):
                         raise VerificationError("unexpected skill evidence")
+                    if (role_only, reverse) not in checked_roles:
+                        if request(on, role_only, reverse):
+                            raise VerificationError("unexpected skill evidence")
+                        checked_roles.add((role_only, reverse))
                     item = request(on, query, reverse)
                     if not item:
                         continue
@@ -706,10 +738,67 @@ def _skill_metrics(conn: sqlite3.Connection, path: str) -> list[str]:
                         or (*item.skill, item.match_kind, item.text_key, item.zh, item.en) not in samples[names]
                     ):
                         raise VerificationError("skill provenance mismatch")
+                    if group == "skill":
+                        other = next((pair for pair in alternatives if (
+                            pair[0] != role_zh and pair[1] != role_en
+                            and ("skill", *pair, az, ae) not in samples
+                        )), None)
+                        if not other or request(
+                            on, question(*other, az, ae, reverse), reverse, required_role=other,
+                        ):
+                            raise VerificationError("unexpected skill evidence")
                     hits += 1
                 if not hits:
                     raise VerificationError("missing skill evidence")
                 metrics.append(f"{group}_{lang}_n={len(probes)} {group}_{lang}_hits={hits}")
+
+        # Exclude names so neither skill nor owner + term lookup can pass
+        # the description probe. Each distinct visible effect counts once.
+        for lang, reverse in (("zh", False), ("en", True)):
+            anchors = {
+                row[int(reverse)].casefold() for row in conn.execute(
+                    "SELECT zh, en FROM kb_entities WHERE entity_type IN ('skill', 'resonator')"
+                ) if row[int(reverse)]
+            }
+            descriptions: dict[str, set[tuple[str, ...]]] = {}
+            for names, effects in samples.items():
+                if names[0] != "skill":
+                    continue
+                for effect in sorted(effects):
+                    source = effect[-1 if reverse else -2]
+                    folded = source.casefold()
+                    if not 8 <= len(source) <= 240 or any(
+                        name in folded and (
+                            not reverse or re.search(r"(?<![a-z0-9])" + re.escape(name) + r"(?![a-z0-9])", folded)
+                        ) for name in anchors
+                    ):
+                        continue
+                    descriptions.setdefault(source, set()).add((*names[1:3], *effect))
+            sources = list(descriptions)
+            count = min(64, len(sources))
+            selected = [sources[i * len(sources) // count] for i in range(count)]
+            shared = [text for text in sources if len(origins[reverse, text]) > 1]
+            if shared and not any(text in selected for text in shared):
+                selected.append(shared[0])
+            hits = 0
+            for source in selected:
+                if request(off, source, reverse):
+                    raise VerificationError("unexpected skill evidence")
+                item = request(on, source, reverse)
+                if not item:
+                    continue
+                if (
+                    len(origins[reverse, source]) != 1
+                    or not item.skill or not item.skill_of or not item.source_fragment
+                    or item.source_fragment not in source
+                    or (*item.skill_of, *item.skill, item.match_kind, item.text_key,
+                        item.zh, item.en) not in descriptions[source]
+                ):
+                    raise VerificationError("skill provenance mismatch")
+                hits += 1
+            if not hits:
+                raise VerificationError("missing skill evidence")
+            metrics.append(f"description_{lang}_n={len(selected)} description_{lang}_hits={hits}")
     finally:
         on.close_knowledge_reader()
         on.service.close()

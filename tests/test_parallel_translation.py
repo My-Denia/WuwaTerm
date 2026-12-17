@@ -87,7 +87,7 @@ def test_shared_first_pass_recovers_without_caching_degradation(
     prompts: list[list[dict[str, str]]] = []
     source = "Please return before nightfall."
 
-    def read(self, text, *, to_chinese, entity_ids, limit, before_source):
+    def read(self, text, *, to_chinese, entity_ids, limit, before_source, skill_sources):
         assert before_source == ("The sun is setting." if len(queries) < 2 else "")
         assert to_chinese and not entity_ids and limit == 2
         queries.append(text)
@@ -270,11 +270,16 @@ def test_skill_passage_uses_current_sentence_and_exact_context(tmp_path: Path) -
         ("term", "流风印", "Wind Sigil"),
         ("skill", "共鸣之风", "Resonant Wind"),
         ("resonator", "今汐", "Jinhsi"),
+        ("resonator", "长离", "Changli"),
+        ("resonator", "散华", "Sanhua"),
+        ("resonator", "炽霞", "Chixia"),
     )
-    revision = make_terms_db(db, records=(
+    records = [
         TermRecord("core_term" if kind == "term" else kind, "fixture", str(i), f"Name_{i}", zh, en)
         for i, (kind, zh, en) in enumerate(names)
-    ))
+    ]
+    records.append(TermRecord("item", "fixture", "99", "Alt_99", "赤霞", "Chixia"))
+    revision = make_terms_db(db, records=records)
     resume = ParallelText("Resume", "聚集附近的敌人。", "Pull nearby enemies together.")
     full = "Please use Zephyr Domain now."
     exact = (
@@ -288,8 +293,13 @@ def test_skill_passage_uses_current_sentence_and_exact_context(tmp_path: Path) -
     create_knowledge_database(
         kb, terms_db_revision=revision, source_provenance=provenance(),
         entities=[
-            EntitySpec(f"{kind}:{i}", kind, "fixture", str(i), zh, en)
-            for i, (kind, zh, en) in enumerate((*names, names[3]))
+            *(EntitySpec(f"{kind}:{i}", kind, "fixture", str(i), zh, en)
+              for i, (kind, zh, en) in enumerate((*names, names[3]))),
+            *(EntitySpec(f"resonator:d{i}", "resonator", "fixture", f"d{i}", zh, en,
+                         "official_derived")
+              for i, (_, zh, en) in enumerate([names[0]] + [names[4]] * 5)),
+            EntitySpec("resonator:8", "resonator", "fixture", "8", "长离", "Changli"),
+            EntitySpec("term:9", "term", "fixture", "9", "散华", "Sanhua"),
         ],
         aliases=(),
         contexts=[
@@ -314,6 +324,8 @@ def test_skill_passage_uses_current_sentence_and_exact_context(tmp_path: Path) -
         assert effect.source_fragment == "Zephyr Domain"
         oversized = replace(effect, zh="风" * 400, en="Pull " * 100)
         assert render_parallel_example(oversized) is None
+        _, plan = translator.plan_translation("今汐施放风羽之域。", to_chinese=False)
+        assert plan is not None and not any(item.skill for item in plan.parallel_examples)
         _, plan = translator.plan_translation(full, to_chinese=True)
         assert plan is not None
         assert [item.text_key for item in plan.parallel_examples] == ["First", "Second"]
@@ -332,6 +344,10 @@ def test_skill_passage_uses_current_sentence_and_exact_context(tmp_path: Path) -
         for text in (
             "Yangyang pulls enemies.", "Yangyang left. Wind Sigil is ready.",
             "Use Resonant Wind now.", "Jinhsi casts Zephyr Domain.",
+            "jinhsi casts Zephyr Domain.", "JINHSI casts Zephyr Domain.",
+            "Changli casts Zephyr Domain.", "Sanhua casts Zephyr Domain.",
+            "Chixia casts Zephyr Domain.",
+            "Pull nearby enemies together.",
             "Yangyang consumes Wind Sigil.", "Yangyang consumes 3 Wind Sigil stacks.",
             "Wait 2 seconds. Yangyang consumes Wind Sigil.",
             "Wait 2 seconds, then Yangyang consumes Wind Sigil.",
@@ -339,6 +355,77 @@ def test_skill_passage_uses_current_sentence_and_exact_context(tmp_path: Path) -
         ):
             _, plan = translator.plan_translation(text, to_chinese=True)
             assert plan is not None and not any(item.skill for item in plan.parallel_examples)
+    finally:
+        asyncio.run(translator.aclose())
+        translator.service.close()
+
+
+def test_unnamed_description_enriches_only_a_unique_complete_hit(tmp_path: Path) -> None:
+    db, kb = tmp_path / "terms.db", tmp_path / "knowledge.db"
+    revision = make_terms_db(db)
+    plain = ParallelText(
+        "Plain", "凝聚气流将附近敌人牵引至中心。",
+        "Gather the surrounding winds to draw nearby enemies to the center.",
+    )
+    marked = ParallelText(
+        "Marked", "向前挥剑，造成<color=Wind>气动伤害</color>。随后回到原位。",
+        "Swing the sword forward to deal <color=Wind>Aero DMG</color>. Return to the starting position.",
+    )
+    other = ParallelText("Other", "聚集气流将附近敌人拉到中央。", plain.en)
+    duplicate = ParallelText("Duplicate", "向目标连续发射三支箭矢。", "Fire three arrows at the target.")
+    # Every visible trigram is broken in the raw corpus. Only the unmarked
+    # key can seed the query, but both keys must count toward ambiguity.
+    hidden = ParallelText(
+        "Again", "".join(f"<color=Wind>{ch}</color>" for ch in duplicate.zh),
+        "".join(f"<color=Wind>{ch}</color>" for ch in duplicate.en),
+    )
+    rows = (plain._replace(text_key="Copy"), plain, marked, other, duplicate, hidden)
+    create_knowledge_database(
+        kb, terms_db_revision=revision, source_provenance=provenance(),
+        entities=[
+            EntitySpec("resonator:1", "resonator", "fixture", "1", "秧秧", "Yangyang"),
+            EntitySpec("skill:1", "skill", "fixture", "1", "风羽之域", "Zephyr Domain"),
+            EntitySpec("skill:2", "skill", "fixture", "2", "逐风之箭", "Wind Arrow"),
+            EntitySpec("skill:3", "skill", "fixture", "3", "追风之箭", "Gale Arrow"),
+        ],
+        aliases=(),
+        contexts=[
+            ContextSpec(skill, kind, "fixture", row.text_key, row.zh, row.en)
+            for skill, kind, row in (
+                ("skill:1", "skill_resume", plain), ("skill:1", "skill_describe", marked),
+                ("skill:2", "skill_resume", duplicate), ("skill:3", "skill_resume", rows[-1]),
+            )
+        ],
+        relations=[
+            RelationSpec(f"skill:{i}", "skill_of", "resonator:1", "fixture", str(i))
+            for i in (1, 2, 3)
+        ],
+        parallel_texts=rows, parallel_sources=("fixture",),
+    )
+    translator = build_translator(db, knowledge_db_path=kb, parallel_examples_enabled=True)
+    try:
+        for source, reverse, key in (
+            (plain.en, True, "Plain"), (plain.zh, False, "Plain"),
+            ("Swing the sword forward to deal Aero DMG.", True, "Marked"),
+            ("向前挥剑，造成气动伤害。", False, "Marked"),
+        ):
+            _, plan = translator.plan_translation(source, to_chinese=reverse)
+            assert plan is not None
+            if source == plain.en:
+                assert [row.text_key for row in plan.parallel_examples] == ["Plain", "Other"]
+            effect, = (row for row in plan.parallel_examples if row.skill)
+            assert effect.text_key == key and effect.source_fragment == source
+            assert effect.skill_of == ("秧秧", "Yangyang")
+            assert effect.skill == ("风羽之域", "Zephyr Domain")
+            if key == "Marked":
+                assert effect.en.endswith("Return to the starting position.")
+                assert effect.zh.endswith("随后回到原位。")
+        for source, reverse in (
+            (duplicate.zh, False), (duplicate.en, True),
+            ("Swing the sword forward", True), ("造成气动伤害。", False),
+        ):
+            _, plan = translator.plan_translation(source, to_chinese=reverse)
+            assert plan is not None and not any(row.skill for row in plan.parallel_examples)
     finally:
         asyncio.run(translator.aclose())
         translator.service.close()

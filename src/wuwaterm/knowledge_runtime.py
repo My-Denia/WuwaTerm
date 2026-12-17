@@ -738,8 +738,9 @@ class KnowledgeRuntime:
                     # Only admitted exact evidence can seed related passages.
                     # A corpus failure must leave the existing KB path intact.
                     try:
+                        sources: set[str] = set()
                         examples = reader.parallel_examples(
-                            text,
+                            text, skill_sources=sources,
                             before_source=before_source,
                             to_chinese=source_to_chinese,
                             entity_ids=tuple(item.entity_id for item in selected),
@@ -749,12 +750,22 @@ class KnowledgeRuntime:
                             (item.zh, item.en) for item in selected
                             if item.evidence_tier == "exact_surface"
                         )
-                        if len(examples) < 2 and pairs:
-                            effect = reader.skill_effect(text, pairs, to_chinese=source_to_chinese)
-                            if effect and all(
-                                (item.zh, item.en) != (effect.zh, effect.en) for item in examples
-                            ):
-                                examples += (effect,)
+                        if pairs or sources:
+                            effect = reader.skill_effect(
+                                text, pairs, sources, examples, to_chinese=source_to_chinese,
+                            )
+                            if effect:
+                                for index, row in enumerate(examples):
+                                    # A duplicate pair may have kept a different
+                                    # TextMap key during ordinary deduplication.
+                                    if row.text_key == effect.text_key or (
+                                        (row.zh, row.en) == (effect.zh, effect.en)
+                                    ):
+                                        examples = (*examples[:index], effect, *examples[index + 1:])
+                                        break
+                                else:
+                                    if len(examples) < 2:
+                                        examples += (effect,)
                     except (KnowledgeBaseError, sqlite3.Error):
                         if scope is not None:
                             scope.cacheable = False

@@ -22,7 +22,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, TypeVar, cast, overload
 
-from .corpus_retrieval import ParallelExample, retrieve_parallel_examples, retrieve_skill_effect
+from .corpus_retrieval import (
+    ParallelExample,
+    SkillDescriptions,
+    load_skill_descriptions,
+    retrieve_parallel_examples,
+    retrieve_skill_effect,
+)
 from .dialogue_corpus import DIALOGUE_SCHEMA
 from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
@@ -767,6 +773,8 @@ class KnowledgeBaseReader:
         self._exploration_tools_cache: tuple[tuple[str, str, str, TrustTier], ...] | None = None
         self._sonata_piece_by_entity: dict[str, int] | None = None
         self._entity_elements: dict[str, frozenset[str]] | None = None
+        self._skill_descriptions: SkillDescriptions | None = None
+        self._skill_lock = threading.Lock()
         self._has_parallel_corpus = False
         try:
             with self.session():
@@ -1058,11 +1066,20 @@ class KnowledgeBaseReader:
         return int(row["count"]) if row is not None else 0
 
     def skill_effect(
-        self, text: str, pairs: Sequence[tuple[str, str]], *, to_chinese: bool,
+        self, text: str, pairs: Sequence[tuple[str, str]],
+        sources: set[str], examples: Sequence[ParallelExample],
+        *, to_chinese: bool,
     ) -> ParallelExample | None:
         if not self._has_parallel_corpus:
             return None
-        return retrieve_skill_effect(self._conn, text, pairs, to_chinese=to_chinese)
+        if self._skill_descriptions is None:
+            with self._skill_lock:
+                if self._skill_descriptions is None:
+                    self._skill_descriptions = load_skill_descriptions(self._conn)
+        return retrieve_skill_effect(
+            self._conn, text, pairs, to_chinese=to_chinese, sources=sources,
+            descriptions=self._skill_descriptions, examples=examples,
+        )
 
     def parallel_examples(
         self,
@@ -1072,6 +1089,7 @@ class KnowledgeBaseReader:
         entity_ids: Sequence[str] = (),
         before_source: str = "",
         limit: int = 2,
+        skill_sources: set[str] | None = None,
     ) -> tuple[ParallelExample, ...]:
         """Return whole official zh/en lines from the optional parallel corpus.
 
@@ -1087,6 +1105,7 @@ class KnowledgeBaseReader:
             to_chinese=to_chinese,
             entity_ids=entity_ids,
             before_source=before_source,
+            skill_sources=skill_sources,
             limit=limit,
         )
 
