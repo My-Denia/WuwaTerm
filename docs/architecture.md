@@ -498,8 +498,8 @@ translation layer only: the public `structure-check-v1` output is unchanged.
 judged on where the source span actually is and which names the request
 offered, not on surface text alone. A span entirely inside an inline tag token
 (`<ano=Rune>`) is markup, never body prose; the same word outside the tag keeps
-its own finding. A short surface that is a whole ASCII word inside a longer
-official name is not demanded separately when the longer name came from this
+its own finding. A short surface inside a longer official name is not
+demanded separately when the longer name came from this
 request's admitted knowledge-base candidates (`exact_surface` / `exact_alias`
 only), one recorded occurrence's source slice is that complete name, the
 longer name's Chinese is in the answer, and none of the short term's official

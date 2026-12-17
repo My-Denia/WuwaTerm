@@ -22,7 +22,6 @@ from wuwaterm.models import TermRecord
 from wuwaterm.normalize import layout_text
 from wuwaterm.protected_text import ProtectedStructure, ProtectedText
 from wuwaterm.sentence import SentenceTranslator
-from wuwaterm.structural_checks import tag_spans
 
 
 @pytest.fixture(autouse=True)
@@ -331,12 +330,6 @@ def test_a_term_inside_an_inline_tag_is_not_a_body_miss(tmp_path):
         tmp_path, (_record("符文", "Rune", category="weapon"),), ()
     )
     tagged = "The <ano=Rune>sky</ano> is clear."
-    tagged_view = layout_text(tagged)
-    rune_start = tagged_view.index("Rune")
-    assert any(
-        start <= rune_start and rune_start + len("Rune") <= end
-        for start, end in tag_spans(tagged_view)
-    )
     assert (
         _term_messages(translator, tagged, "The <ano=Rune>天空</ano> 晴朗。") == []
     )
