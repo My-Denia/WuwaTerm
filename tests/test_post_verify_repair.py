@@ -864,7 +864,9 @@ def test_each_position_is_judged_on_its_own_longer_name(tmp_path):
     )
     _offer_kb(translator, "Fusion Burst", "聚变爆发")
 
-    assert "聚变爆发和聚变魔方" in _translate_protected(translator, source).render()
+    assert _translate_protected(translator, source).render() == (
+        "聚变爆发和<b>聚变魔方</b>。"
+    )
     assert len(calls) == 1
 
 
