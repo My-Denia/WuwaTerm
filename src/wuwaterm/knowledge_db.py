@@ -24,7 +24,9 @@ from typing import Literal, TypeVar, cast, overload
 
 from .corpus_retrieval import (
     ParallelExample,
+    RoleNames,
     SkillDescriptions,
+    load_role_names,
     load_skill_descriptions,
     retrieve_parallel_examples,
     retrieve_skill_effect,
@@ -63,6 +65,7 @@ from .knowledge_probes import (
     find_case_insensitive_spans,
     quote_fts5_phrase,
 )
+from .lookup import TermService
 from .normalize import has_cjk, normalize_text
 
 
@@ -773,7 +776,7 @@ class KnowledgeBaseReader:
         self._exploration_tools_cache: tuple[tuple[str, str, str, TrustTier], ...] | None = None
         self._sonata_piece_by_entity: dict[str, int] | None = None
         self._entity_elements: dict[str, frozenset[str]] | None = None
-        self._skill_descriptions: SkillDescriptions | None = None
+        self._skill_index: tuple[SkillDescriptions, tuple[RoleNames, RoleNames]] | None = None
         self._skill_lock = threading.Lock()
         self._has_parallel_corpus = False
         try:
@@ -1067,18 +1070,28 @@ class KnowledgeBaseReader:
 
     def skill_effect(
         self, text: str, pairs: Sequence[tuple[str, str]],
-        sources: set[str], examples: Sequence[ParallelExample],
+        service: TermService, examples: Sequence[ParallelExample],
         *, to_chinese: bool,
     ) -> ParallelExample | None:
         if not self._has_parallel_corpus:
             return None
-        if self._skill_descriptions is None:
+        if self._skill_index is None:
             with self._skill_lock:
-                if self._skill_descriptions is None:
-                    self._skill_descriptions = load_skill_descriptions(self._conn)
+                if self._skill_index is None:
+                    try:
+                        snapshot = service.snapshot()
+                    except OSError as exc:
+                        raise KnowledgeBaseError("skill dictionary unavailable") from exc
+                    if snapshot.dictionary_identity.revision != self._expected_terms_db_revision:
+                        raise KnowledgeBaseError("skill dictionary revision changed")
+                    self._skill_index = (
+                        load_skill_descriptions(self._conn),
+                        load_role_names(self._conn, snapshot.entries),
+                    )
+        descriptions, roles = self._skill_index
         return retrieve_skill_effect(
-            self._conn, text, pairs, to_chinese=to_chinese, sources=sources,
-            descriptions=self._skill_descriptions, examples=examples,
+            self._conn, text, pairs, to_chinese=to_chinese,
+            roles=roles[int(to_chinese)], descriptions=descriptions, examples=examples,
         )
 
     def parallel_examples(
@@ -1089,7 +1102,6 @@ class KnowledgeBaseReader:
         entity_ids: Sequence[str] = (),
         before_source: str = "",
         limit: int = 2,
-        skill_sources: set[str] | None = None,
     ) -> tuple[ParallelExample, ...]:
         """Return whole official zh/en lines from the optional parallel corpus.
 
@@ -1105,7 +1117,6 @@ class KnowledgeBaseReader:
             to_chinese=to_chinese,
             entity_ids=entity_ids,
             before_source=before_source,
-            skill_sources=skill_sources,
             limit=limit,
         )
 

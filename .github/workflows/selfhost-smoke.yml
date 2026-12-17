@@ -357,7 +357,7 @@ jobs:
                 if [ "$historical_corpus" = false ]; then
                   summary+=' speakers=[0-9]+ neighbors=[0-9]+ branches=[0-9]+ reranked=1'
                   if [ "$historical_skills" = false ]; then
-                    for name in {skill,term,description}_{zh,en}; do
+                    for name in {skill,term}_{zh,en} {description,sentence}_zh {description,sentence}_en; do
                       summary+=" ${name}_n=[1-9][0-9]* ${name}_hits=[1-9][0-9]*"
                     done
                   fi
