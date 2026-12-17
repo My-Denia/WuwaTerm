@@ -198,8 +198,23 @@ def test_repair_that_introduces_a_new_structure_error_is_reverted(tmp_path):
         (draft, retry),
     )
 
-    baseline = translator._deterministic_translation_defects(source, draft, to_chinese=True, expected_terms=())
-    after = translator._deterministic_translation_defects(source, retry, to_chinese=True, expected_terms=())
+    locked = translator._lock_terms_with_references(
+        source,
+        to_chinese=True,
+        allow_plural_inflection=True,
+        allow_nfkc_spelling=True,
+        single_newline_paragraphs=True,
+    )
+    # The same request evidence the production path prepares for this source:
+    # the draft's official-term loss is half of what the retry trades against.
+    expected = _offered_expected_terms(source, locked.references)
+    assert expected
+    baseline = translator._deterministic_translation_defects(
+        source, draft, to_chinese=True, expected_terms=expected
+    )
+    after = translator._deterministic_translation_defects(
+        source, retry, to_chinese=True, expected_terms=expected
+    )
     assert len(after) < len(baseline)
     assert set(after) - set(baseline)
 
