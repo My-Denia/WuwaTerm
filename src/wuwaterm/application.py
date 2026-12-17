@@ -1250,7 +1250,20 @@ async def _translate_long_plain_text(
             previous_core = core
             before = ContextBefore(source=_tail(core), target=_tail(translated))
             section_tracker.feed(core)
-    return TranslationOutcome(kind=KIND_LLM, text="".join(pieces), to_chinese=to_chinese)
+    result = "".join(pieces)
+    # The whole document is the unit a customer receives, so a tag pair that
+    # spans two segments is judged here, on the reassembled text, after every
+    # segment: a fragment could not judge it, and half a document is never
+    # delivered. This runs after any per-segment repair, and a failure counts
+    # as a failed operation, exactly like a segment failure.
+    if _structural_checks.paired_tag_integrity(text, result) is False:
+        return _llm_failure_outcome(
+            LLMTranslationError(
+                TRANSLATION_UNAVAILABLE_NOTICE, reason="invalid_response"
+            ),
+            to_chinese,
+        )
+    return TranslationOutcome(kind=KIND_LLM, text=result, to_chinese=to_chinese)
 
 
 async def _translate_plain_async(
