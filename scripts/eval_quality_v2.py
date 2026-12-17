@@ -1375,6 +1375,32 @@ def prod_checkout_root(path: Path) -> Path:
     raise EvalError(f"{path} is not a WuwaTerm checkout (no src/wuwaterm)")
 
 
+def _carries_repair_instruction(messages: Any) -> bool:
+    """Whether captured messages carry the active checkout's repair instruction.
+
+    The arm that built the request owns the wording, so the shared markers are
+    imported lazily from whichever ``wuwaterm`` that arm put on ``sys.path``:
+    this checkout knows both the defect-list and the conditional term-review
+    form. A checkout older than the markers can only have emitted the
+    defect-list form, which is why that one fallback stays here. Only system
+    messages are read, so a user's source text is never mistaken for an
+    instruction.
+    """
+    try:
+        from wuwaterm.sentence import is_post_verify_repair_request
+    except ImportError:
+        if not isinstance(messages, (list, tuple)):
+            return False
+        return any(
+            isinstance(message, dict)
+            and message.get("role") == "system"
+            and "A deterministic checker flagged these defects in the draft:"
+            in str(message.get("content") or "")
+            for message in messages
+        )
+    return is_post_verify_repair_request(messages)
+
+
 class RecordingTransport(httpx.AsyncBaseTransport):
     """httpx transport adapter that enforces a budget and records attempts.
 
@@ -1409,7 +1435,7 @@ class RecordingTransport(httpx.AsyncBaseTransport):
         try:
             payload = json.loads(request.content.decode("utf-8", "replace"))
             messages = payload.get("messages") or []
-            if "A deterministic checker flagged these defects" in json.dumps(messages, ensure_ascii=False):
+            if _carries_repair_instruction(messages):
                 kind = "corrective"
             response = await self.inner.handle_async_request(request)
             await response.aread()

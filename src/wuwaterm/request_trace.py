@@ -137,6 +137,7 @@ _STRATEGY_COUNTER_FIELDS: Final[tuple[str, ...]] = (
     "placeholder_repair_succeeded",
     "post_verify_repair_attempts",
     "post_verify_repair_succeeded",
+    "post_verify_repair_retained",
     "html_fallback_attempts",
     "budget_exhausted",
     "transient_retry_attempts",
@@ -205,6 +206,7 @@ class RequestTrace:
         "_placeholder_repair_succeeded",
         "_post_verify_repair_attempts",
         "_post_verify_repair_succeeded",
+        "_post_verify_repair_retained",
         "_html_fallback_attempts",
         "_budget_exhausted",
         "_transient_retry_attempts",
@@ -242,6 +244,7 @@ class RequestTrace:
         self._placeholder_repair_succeeded = 0
         self._post_verify_repair_attempts = 0
         self._post_verify_repair_succeeded = 0
+        self._post_verify_repair_retained = 0
         self._html_fallback_attempts = 0
         self._budget_exhausted = 0
         self._transient_retry_attempts = 0
@@ -333,6 +336,10 @@ class RequestTrace:
     @property
     def post_verify_repair_succeeded(self) -> int:
         return self._post_verify_repair_succeeded
+
+    @property
+    def post_verify_repair_retained(self) -> int:
+        return self._post_verify_repair_retained
 
     @property
     def paragraph_repair_attempts(self) -> int:
@@ -617,6 +624,13 @@ def note_post_verify_repair(*, succeeded: bool) -> None:
         trace._post_verify_repair_succeeded += int(succeeded)
 
 
+def note_post_verify_repair_retained() -> None:
+    """Record one corrective call whose answer kept the draft unchanged."""
+    if (trace := _active.get()) is not None:
+        trace._post_verify_repair_attempts += 1
+        trace._post_verify_repair_retained += 1
+
+
 def note_html_fallback() -> None:
     """Record one HTML-to-plain fallback inside a translation operation."""
     if (trace := _active.get()) is not None:
@@ -669,6 +683,7 @@ def strategy_fields(trace: RequestTrace | None) -> str:
         f"paragraph_repair={0 if t is None else t.paragraph_repair_succeeded}/{0 if t is None else t.paragraph_repair_attempts} "
         f"placeholder_repair={0 if t is None else t.placeholder_repair_succeeded}/{0 if t is None else t.placeholder_repair_attempts} "
         f"post_verify_repair={0 if t is None else t.post_verify_repair_succeeded}/{0 if t is None else t.post_verify_repair_attempts} "
+        f"post_verify_retained={0 if t is None else t.post_verify_repair_retained} "
         f"html_fallback={0 if t is None else t.html_fallback_attempts} "
         f"budget_exhausted={0 if t is None else t.budget_exhausted} "
         f"transient_retry={0 if t is None else t.transient_retry_succeeded}/{0 if t is None else t.transient_retry_attempts}"
@@ -854,7 +869,10 @@ class RuntimeMetrics:
                     "paragraph_regroup_applied": c["paragraph_regroup_applied"],
                     "paragraph_repair": _ratio_block(c["paragraph_repair_attempts"], c["paragraph_repair_succeeded"]),
                     "placeholder_repair": _ratio_block(c["placeholder_repair_attempts"], c["placeholder_repair_succeeded"]),
-                    "post_verify_repair": _ratio_block(c["post_verify_repair_attempts"], c["post_verify_repair_succeeded"]),
+                    "post_verify_repair": {
+                        **_ratio_block(c["post_verify_repair_attempts"], c["post_verify_repair_succeeded"]),
+                        "retained": c["post_verify_repair_retained"],
+                    },
                     "html_fallback_attempts": c["html_fallback_attempts"],
                     "budget_exhausted_count": c["budget_exhausted"],
                     "transient_retry": _ratio_block(c["transient_retry_attempts"], c["transient_retry_succeeded"]),

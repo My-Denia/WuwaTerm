@@ -2486,7 +2486,11 @@ def test_protected_en_zh_missing_term_gets_one_repair_and_keeps_it(monkeypatch, 
         translator, _protected_from_markup("<b>Jinhsi appears.</b>"), to_chinese=True
     )
     assert result.visible_segments == ("", "今汐出现了。", "")
-    assert len(suffixes) == 2 and "missing official term" in suffixes[1]
+    assert len(suffixes) == 2
+    # A pure missing term with the request's own evidence uses the conditional
+    # review, which names the reference without ordering the substitution.
+    assert "They are guidance, not confirmed errors." in suffixes[1]
+    assert "- Jinhsi (official: 今汐)" in suffixes[1]
 
 
 def test_protected_en_zh_repair_that_breaks_structure_keeps_the_draft(monkeypatch, sample_db):
@@ -2531,6 +2535,7 @@ def test_protected_en_zh_hard_lock_repair_is_validated_without_term_placeholders
     )
     enable_llm_env(monkeypatch)
     calls: list[tuple[str, tuple]] = []
+    repair_suffixes: list[str] = []
 
     async def fake_call(locked_text, locks, html_mode=False, to_chinese=False, prompt_suffix="", **_kwargs):
         calls.append((locked_text, locks))
@@ -2539,6 +2544,7 @@ def test_protected_en_zh_hard_lock_repair_is_validated_without_term_placeholders
         if not prompt_suffix:
             assert len(term_tokens) == 1
             return f"{tokens[0]}{term_tokens[0]}遇见了那个人。{tokens[1]}"
+        repair_suffixes.append(prompt_suffix)
         assert term_tokens == [] and locks == ()
         return f"{tokens[0]}锚锁遇见了测试核心。{tokens[1]}"
 
@@ -2555,3 +2561,8 @@ def test_protected_en_zh_hard_lock_repair_is_validated_without_term_placeholders
     )
     assert result.visible_segments == ("", "锚锁遇见了测试核心。", "")
     assert len(calls) == 2
+    # Only part of the soft categories are on, so the request has no expected
+    # terms and the repair keeps the original defect-list request.
+    assert len(repair_suffixes) == 1
+    assert "A deterministic checker flagged these defects" in repair_suffixes[0]
+    assert "They are guidance, not confirmed errors." not in repair_suffixes[0]

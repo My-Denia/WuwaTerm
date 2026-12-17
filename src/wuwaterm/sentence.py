@@ -290,6 +290,61 @@ POST_VERIFY_REPAIR_INSTRUCTION = (
     "the source writes it: never restate a qualifier (a rarity, a stat, a "
     "unit) that the source states once."
 )
+# An absent official name is a question, not a proven error: the first request
+# offered it as guidance that an ordinary sense may decline, so the repair
+# restates that condition instead of ordering the substitution. Used only when
+# the whole defect set is missing terms and the request's own term evidence is
+# available; any other defect keeps the request above byte for byte.
+TERM_REVIEW_INSTRUCTION = (
+    "\nThe draft does not use these dictionary references:\n{terms}\n"
+    "They are guidance, not confirmed errors. Correct the draft only where the "
+    "source word refers to that official game concept in this text and the "
+    "draft names it differently; where the word has its ordinary meaning, keep "
+    "the draft's wording.\n"
+    "Draft: {draft}\n"
+    "Return only the full translation of the source and change nothing else in "
+    "the draft; if no reference applies, return the draft unchanged. Write "
+    "every number exactly as often as the source writes it: never restate a "
+    "qualifier (a rarity, a stat, a unit) that the source states once."
+)
+# Prefixes that identify the post-verify corrective call in a captured
+# request. Eval harnesses and reproducers read them from here instead of
+# repeating the wording, so a reworded repair cannot quietly look like an
+# ordinary translation. Only a system message is matched (see
+# ``is_post_verify_repair_request``): source text and drafts travel in their
+# own messages, so a user's wording can never be mistaken for the instruction.
+POST_VERIFY_REPAIR_PREFIX = (
+    "A deterministic checker flagged these defects in the draft:"
+)
+TERM_REVIEW_REPAIR_PREFIX = (
+    "The draft does not use these dictionary references:"
+)
+POST_VERIFY_REPAIR_PREFIXES = (
+    POST_VERIFY_REPAIR_PREFIX,
+    TERM_REVIEW_REPAIR_PREFIX,
+)
+
+
+def is_post_verify_repair_request(messages: object) -> bool:
+    """Whether captured chat messages carry this module's repair instruction.
+
+    Both the defect-list form and the conditional term-review form count.
+    Only system messages are read: the source text is a user message, so a
+    user's own words can never be classified as a repair instruction.
+    """
+    if not isinstance(messages, (list, tuple)):
+        return False
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "system":
+            continue
+        content = message.get("content")
+        if isinstance(content, str) and any(
+            prefix in content for prefix in POST_VERIFY_REPAIR_PREFIXES
+        ):
+            return True
+    return False
+
+
 # The tag sentence is shared by every repair that may have to restore tags; it
 # repeats the count rule because that is the rule the model got wrong, and it
 # says explicitly that removing an extra tag must not remove its text.
@@ -2383,15 +2438,38 @@ class SentenceTranslator:
         # Two identical defects read as one line; the acceptance check below
         # still counts every entry, so a partial fix is visible there.
         unique_messages = tuple(dict.fromkeys(item.message for item in baseline))
+        # The conditional term-review wording is for the one case the first
+        # request left open: every defect is an absent official name and the
+        # request's own term evidence is what judged it. A hard-lock fallback,
+        # a mixed defect set or the soft-all-off dictionary review keeps the
+        # original request byte for byte.
+        term_review = (
+            to_chinese
+            and expected_terms is not None
+            and all(item.rule_id == "missing_term" for item in baseline)
+        )
         repair_template = (
-            POST_VERIFY_REPAIR_INSTRUCTION
-            if to_chinese
-            else TAG_ONLY_REPAIR_INSTRUCTION
+            TERM_REVIEW_INSTRUCTION
+            if term_review
+            else (
+                POST_VERIFY_REPAIR_INSTRUCTION
+                if to_chinese
+                else TAG_ONLY_REPAIR_INSTRUCTION
+            )
         )
-        suffix = repair_template.format(
-            defects="\n".join(f"- {message}" for message in unique_messages),
-            draft=regrouped,
-        )
+        if term_review:
+            suffix = repair_template.format(
+                terms="\n".join(
+                    "- " + message.removeprefix("missing official term ")
+                    for message in unique_messages
+                ),
+                draft=regrouped,
+            )
+        else:
+            suffix = repair_template.format(
+                defects="\n".join(f"- {message}" for message in unique_messages),
+                draft=regrouped,
+            )
         if not to_chinese:
             # Layout never starts this repair by itself; when the draft already
             # has a layout defect, the one call that is running anyway explains
@@ -2430,6 +2508,12 @@ class SentenceTranslator:
             # own restore order: render already regrouped and validated it.
             retried = self._regroup_answer(prepared, rendered)
             rendered = retried
+        if term_review and rendered == review_target:
+            # The conditional wording explicitly allows keeping the draft, so
+            # an unchanged answer is a retention, not a failed repair: count it
+            # apart and deliver the draft already in hand.
+            request_trace.note_post_verify_repair_retained()
+            return None
         after = self._deterministic_translation_defects(
             review_source,
             rendered,
