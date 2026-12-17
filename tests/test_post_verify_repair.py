@@ -21,15 +21,8 @@ from wuwaterm.knowledge_runtime import DomainKnowledgeCandidatesResult
 from wuwaterm.models import TermRecord
 from wuwaterm.normalize import layout_text
 from wuwaterm.protected_text import ProtectedStructure, ProtectedText
-from wuwaterm.review import (
-    ReviewCandidate,
-    ReviewCoverage,
-    ReviewDictionary,
-    ReviewFinding,
-    ReviewReport,
-    ReviewSpan,
-)
 from wuwaterm.sentence import SentenceTranslator
+from wuwaterm.structural_checks import tag_spans
 
 
 @pytest.fixture(autouse=True)
@@ -288,50 +281,9 @@ def test_a_speaker_term_with_a_body_sense_still_reports_a_real_miss(tmp_path):
 
 # --- Term evidence: tag spans and longer offered names -----------------------
 #
-# Review findings are built by hand here so the two filters are judged on their
-# own contract, not on how today's matcher happens to tokenize a fixture. The
-# wiring into the production paths is covered separately below with the real
-# matcher and only the knowledge retrieval replaced.
-
-
-def _finding(
-    source: str,
-    surface: str,
-    *,
-    start: int | None = None,
-    official: str = "",
-    candidates_truncated: bool = False,
-) -> ReviewFinding:
-    span_start = source.index(surface) if start is None else start
-    assert source[span_start : span_start + len(surface)] == surface
-    return ReviewFinding(
-        id=f"finding-{span_start}",
-        verdict="needs_review",
-        rule_id="term",
-        source_span=ReviewSpan(span_start, span_start + len(surface), surface),
-        target_span=None,
-        candidates=(
-            (
-                ReviewCandidate(zh=official, en=surface, category="term", sources=()),
-            )
-            if official
-            else ()
-        ),
-        candidates_truncated=candidates_truncated,
-    )
-
-
-def _report(*findings: ReviewFinding) -> ReviewReport:
-    return ReviewReport(
-        source_revision="fixture",
-        target_revision="fixture",
-        rule_version="review-v2",
-        dictionary=ReviewDictionary(
-            schema_version="fixture", source_commit="fixture", term_count=1
-        ),
-        coverage=ReviewCoverage(evaluated=1, not_evaluated=0, rules=("term",)),
-        findings=findings,
-    )
+# These use the real review matcher. Only knowledge retrieval is replaced: the
+# companion knowledge database is not part of this fixture, and the offered
+# spans are the ones a request would carry for the same source text.
 
 
 def _offered(
@@ -359,176 +311,129 @@ def _offered(
     )
 
 
-def _term_defects(
+def _term_messages(
     translator,
-    monkeypatch: pytest.MonkeyPatch,
     source: str,
     target: str,
-    finding: ReviewFinding,
     offered: tuple[DomainKnowledgeCandidate, ...] = (),
-):
-    import wuwaterm.sentence as sentence_module
-
-    monkeypatch.setattr(
-        sentence_module, "_review_pair", lambda *_args, **_kwargs: _report(finding)
-    )
-    return translator._deterministic_translation_defects(
-        source, target, to_chinese=True, offered_names=offered
-    )
-
-
-def test_a_term_inside_an_inline_tag_is_not_a_body_miss(tmp_path, monkeypatch):
-    translator, _calls = _translator(tmp_path, ())
-    tagged = "The <ano=Rune>sky</ano> is clear."
-    tagged_target = "The <ano=Rune>天空</ano> 晴朗。"
-    tagged_finding = _finding(layout_text(tagged), "Rune", official="符文")
-    assert (
-        _term_defects(translator, monkeypatch, tagged, tagged_target, tagged_finding)
-        == ()
-    )
-
-    # The same word in body prose is still a real miss: the tag filter is
-    # positional, not a whole-word pass.
-    body = "A Rune glows."
-    body_finding = _finding(layout_text(body), "Rune", official="符文")
-    assert [
-        defect.rule_id
-        for defect in _term_defects(
-            translator, monkeypatch, body, "光芒闪耀。", body_finding
+) -> list[str]:
+    return [
+        defect.message
+        for defect in translator._deterministic_translation_defects(
+            source, target, to_chinese=True, offered_names=offered
         )
-    ] == ["missing_term"]
+        if defect.rule_id in ("missing_term", "untranslated_term")
+    ]
 
 
-def test_a_short_term_inside_a_longer_offered_name_is_not_demanded_again(
-    tmp_path, monkeypatch
-):
-    translator, _calls = _translator(tmp_path, ())
-    source = "The Prisms of Fate are safe. Bring me the Prism."
-    view = layout_text(source)
-    inside = _finding(view, "Prisms", official="棱镜")
-    independent = _finding(view, "Prism", official="棱镜", start=view.rindex("Prism"))
+def test_a_term_inside_an_inline_tag_is_not_a_body_miss(tmp_path):
+    translator, _calls = _translator(
+        tmp_path, (_record("符文", "Rune", category="weapon"),), ()
+    )
+    tagged = "The <ano=Rune>sky</ano> is clear."
+    tagged_view = layout_text(tagged)
+    rune_start = tagged_view.index("Rune")
+    assert any(
+        start <= rune_start and rune_start + len("Rune") <= end
+        for start, end in tag_spans(tagged_view)
+    )
+    assert (
+        _term_messages(translator, tagged, "The <ano=Rune>天空</ano> 晴朗。") == []
+    )
+    # The same word in body prose still earns the concrete defect: the filter
+    # is positional, not a whole-word pass.
+    assert _term_messages(translator, "A Rune glows.", "光芒闪耀。") == [
+        "missing official term Rune (official: 符文)"
+    ]
+    asyncio.run(translator.aclose())
+
+
+def test_a_short_term_inside_a_longer_offered_name_is_not_demanded_again(tmp_path):
+    translator, _calls = _translator(
+        tmp_path, (_record("棱镜", "Prism", category="weapon"),), ()
+    )
+    source = "The Prisms of Fate are safe."
     offered = (_offered(source, "Prisms of Fate", "宿镜"),)
 
-    # The longer official name is translated here, and the short term's own
+    # The longer official name is translated here and the short term's own
     # official Chinese is not part of it: the short word is covered.
-    assert (
-        _term_defects(translator, monkeypatch, source, "宿镜安然无恙。", inside, offered)
-        == ()
-    )
-    # Both exact tiers count; anything less is not a complete official name.
+    assert _term_messages(translator, source, "宿镜安然无恙。", offered) == []
+    # Both exact tiers count; a partial hit is source evidence, not a name.
     exact_surface = (
         _offered(source, "Prisms of Fate", "宿镜", tier="exact_surface"),
     )
-    assert (
-        _term_defects(
-            translator, monkeypatch, source, "宿镜安然无恙。", inside, exact_surface
-        )
-        == ()
-    )
-    # A separate occurrence of the same short word is still a real miss.
-    assert [
-        defect.rule_id
-        for defect in _term_defects(
-            translator, monkeypatch, source, "宿镜安然无恙。", independent, offered
-        )
-    ] == ["missing_term"]
-    # The longer name's translation is not in the answer: nothing proves the
-    # short word is covered, so the requirement stays.
-    assert [
-        defect.rule_id
-        for defect in _term_defects(
-            translator, monkeypatch, source, "安然无恙。", inside, offered
-        )
-    ] == ["missing_term"]
-    # No knowledge base keeps today's behavior.
-    assert [
-        defect.rule_id
-        for defect in _term_defects(
-            translator, monkeypatch, source, "宿镜安然无恙。", inside, ()
-        )
-    ] == ["missing_term"]
-    # A partial candidate is source evidence, not an official name.
+    assert _term_messages(translator, source, "宿镜安然无恙。", exact_surface) == []
     partial = (_offered(source, "Prisms of Fate", "宿镜", tier="partial_surface"),)
-    assert [
-        defect.rule_id
-        for defect in _term_defects(
-            translator, monkeypatch, source, "宿镜安然无恙。", inside, partial
-        )
-    ] == ["missing_term"]
-    # A truncated candidate list cannot prove that every official form of the
-    # short term is absent from the longer name.
-    truncated = _finding(view, "Prisms", official="棱镜", candidates_truncated=True)
-    assert [
-        defect.rule_id
-        for defect in _term_defects(
-            translator, monkeypatch, source, "宿镜安然无恙。", truncated, offered
-        )
-    ] == ["missing_term"]
+    assert _term_messages(translator, source, "宿镜安然无恙。", partial) == [
+        "missing official term Prisms (official: 棱镜)"
+    ]
+    # The longer name's translation is not in the answer, and no knowledge
+    # base keeps today's behavior.
+    assert _term_messages(translator, source, "安然无恙。", offered) == [
+        "missing official term Prisms (official: 棱镜)"
+    ]
+    assert _term_messages(translator, source, "宿镜安然无恙。") == [
+        "missing official term Prisms (official: 棱镜)"
+    ]
+    # An independent occurrence of the same short word is still a miss, and
+    # the message names that occurrence's surface, not the longer one's.
+    with_independent = "The Prisms of Fate are safe. Bring me the Prism."
+    independent_offered = (_offered(with_independent, "Prisms of Fate", "宿镜"),)
+    assert _term_messages(
+        translator, with_independent, "宿镜安然无恙。给我一面镜子。", independent_offered
+    ) == ["missing official term Prism (official: 棱镜)"]
+    asyncio.run(translator.aclose())
 
 
 def test_offered_name_spans_follow_the_lf_view_and_every_recorded_occurrence(
-    tmp_path, monkeypatch
+    tmp_path,
 ):
-    translator, _calls = _translator(tmp_path, ())
+    translator, _calls = _translator(
+        tmp_path, (_record("棱镜", "Prism", category="weapon"),), ()
+    )
     source = "\r\nThe Prisms of Fate are safe. Another Prisms of Fate waits."
-    view = layout_text(source)
-    second = view.rindex("Prisms")
-    finding = _finding(view, "Prisms", start=second, official="棱镜")
+    assert layout_text(source) != source
     first = source.index("Prisms of Fate")
-    second_start = source.index("Prisms of Fate", first + 1)
+    second = source.index("Prisms of Fate", first + 1)
     spans = (
         (first, first + len("Prisms of Fate")),
-        (second_start, second_start + len("Prisms of Fate")),
+        (second, second + len("Prisms of Fate")),
     )
     offered = (_offered(source, "Prisms of Fate", "宿镜", spans=spans),)
-
-    assert (
-        _term_defects(
-            translator, monkeypatch, source, "宿镜安然无恙。又一面宿镜在等。", finding, offered
-        )
-        == ()
-    )
-    # A recorded span whose slice is only part of the candidate surface is not
-    # the full name, so it cannot cover the short word.
+    # Both occurrences are covered, so the CRLF shift and the second span are
+    # mapped correctly: an identity mapping or a single span would leave one.
+    assert _term_messages(translator, source, "宿镜安然无恙。又一面宿镜在等。", offered) == []
+    # A recorded span that covers only part of the surface is not the complete
+    # name and cannot cover the short word.
     short_span = (
         _offered(
             source, "Prisms of Fate", "宿镜", spans=((first, first + len("Prisms")),)
         ),
     )
-    assert [
-        defect.rule_id
-        for defect in _term_defects(
-            translator,
-            monkeypatch,
-            source,
-            "宿镜安然无恙。又一面宿镜在等。",
-            finding,
-            short_span,
-        )
-    ] == ["missing_term"]
+    assert _term_messages(translator, source, "宿镜安然无恙。又一面宿镜在等。", short_span) == [
+        "missing official term Prisms (official: 棱镜)"
+    ]
+    asyncio.run(translator.aclose())
 
 
-def test_a_compatible_long_translation_does_not_withdraw_the_short_term(
-    tmp_path, monkeypatch
-):
-    translator, _calls = _translator(tmp_path, ())
-    source = "The Prisms of Fate are safe."
-    view = layout_text(source)
+def test_a_compatible_long_translation_does_not_withdraw_the_short_term(tmp_path):
     # The short term's official form is a substring of the longer Chinese but
     # not a term in the answer: the ordinary check still fails, and the longer
-    # name must not be used to excuse that.
-    finding = _finding(view, "Prisms", official="Lumi")
+    # name must not excuse that. ASCII forms are the only shape where the
+    # substring and term readings differ observably.
+    translator, _calls = _translator(
+        tmp_path, (_record("Lumi", "Prism", category="weapon"),), ()
+    )
+    source = "The Prisms of Fate are safe."
     offered = (_offered(source, "Prisms of Fate", "Lumina"),)
 
-    assert [
-        defect.rule_id
-        for defect in _term_defects(
-            translator, monkeypatch, source, "Lumina 安然无恙。", finding, offered
-        )
-    ] == ["missing_term"]
+    assert _term_messages(translator, source, "Lumina 安然无恙。", offered) == [
+        "missing official term Prisms (official: Lumi)"
+    ]
+    asyncio.run(translator.aclose())
 
 
-def _offer_kb(translator, surface: str, zh: str, *, tier: str = "exact_alias") -> None:
+def _offer_kb(translator, surface: str, zh: str) -> None:
     """Replace only knowledge retrieval, keeping the request's real spans."""
 
     def retrieve(prepared_text: str, **_kwargs) -> DomainKnowledgeCandidatesResult:
@@ -545,7 +450,7 @@ def _offer_kb(translator, surface: str, zh: str, *, tier: str = "exact_alias") -
                     retrieval_channel="lexical_alias",
                     score=1.0,
                     matched_source_spans=((start, start + len(surface)),),
-                    evidence_tier=tier,
+                    evidence_tier="exact_alias",
                 ),
             ),
             knowledge_revision=None,
@@ -579,9 +484,8 @@ def test_the_offered_name_reaches_the_plain_post_verify_path(tmp_path):
     assert _translate(translator, "The Prisms of Fate are safe.") == "宿镜安然无恙。"
     assert len(calls) == 1
 
-    # The same request with an independent short occurrence is repaired: this
-    # half proves the matcher does flag the short term, so the one call above
-    # is the exemption and not a silent no-op.
+    # An independent short occurrence is repaired: the repair prompt names it,
+    # so the one call above is the exemption and not a silent no-op.
     translator, calls = _translator(
         tmp_path,
         (_record("棱镜", "Prism", category="weapon"),),
@@ -596,6 +500,9 @@ def test_the_offered_name_reaches_the_plain_post_verify_path(tmp_path):
         == "宿镜安然无恙。给我一面棱镜。"
     )
     assert len(calls) == 2
+    repair_system = calls[1]["messages"][0]["content"]
+    assert "missing official term Prism" in repair_system
+    assert "missing official term Prisms" not in repair_system
 
 
 def test_the_offered_name_reaches_the_protected_post_verify_path(tmp_path):
