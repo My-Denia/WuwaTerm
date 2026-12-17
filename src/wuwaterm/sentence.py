@@ -158,8 +158,8 @@ from .translation_plan import (
     resolve_request_policy_from_env,
     select_en_zh_auto_thinking as select_en_zh_auto_thinking,
     sha256_bytes,
-    _renderable_kb_candidates,
-    _renderable_references,
+    renderable_kb_candidates,
+    renderable_references,
 )
 
 _safe_llm_failure_diagnostic = safe_llm_failure_diagnostic
@@ -648,7 +648,7 @@ def _offered_expected_terms(
     """
     # One raw source position -> every official translation offered for it.
     alternatives: dict[tuple[int, int], dict[str, str]] = {}
-    for reference in _renderable_references(references, to_chinese=True):
+    for reference in renderable_references(references, to_chinese=True):
         if reference.reason in _OPTIONAL_REFERENCE_REASONS:
             continue
         for occurrence in reference.occurrences:
@@ -661,7 +661,7 @@ def _offered_expected_terms(
                 given[reference.zh] = reference.category
     if len(segment_offsets) > 1:
         boundaries = segment_offsets[1:]
-        for candidate in _renderable_kb_candidates(offered_names, to_chinese=True):
+        for candidate in renderable_kb_candidates(offered_names, to_chinese=True):
             # Same two exact tiers as the long-name exemption: a partial or
             # gloss hit is source evidence, not an official name.
             if candidate.evidence_tier not in ("exact_surface", "exact_alias"):
@@ -732,7 +732,7 @@ def _translated_offered_names(
     names: list[tuple[str, tuple[tuple[int, int], ...]]] = []
     # The prompt drops names it cannot render (an identity line, an empty
     # target); an unseen name is no evidence for the exemption either.
-    for candidate in _renderable_kb_candidates(offered_names, to_chinese=True):
+    for candidate in renderable_kb_candidates(offered_names, to_chinese=True):
         # Only a full name can withdraw a requirement. Partial, gloss and
         # graph tiers are source evidence, not an official name, and naming
         # the two exact tiers here keeps a later retrieval widening from

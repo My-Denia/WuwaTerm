@@ -2077,7 +2077,7 @@ def coerce_term_reference(
     return TermReference(*ref)
 
 
-def _renderable_kb_candidates(
+def renderable_kb_candidates(
     selected: Sequence[DomainKnowledgeCandidate], *, to_chinese: bool
 ) -> tuple[DomainKnowledgeCandidate, ...]:
     """Keep only candidates the compact KB block can actually render."""
@@ -2104,7 +2104,7 @@ def _format_selected_domain_knowledge_block(
     """
     grouped: dict[str, list[DomainKnowledgeCandidate]] = {}
     targets: dict[str, list[str]] = {}
-    for candidate in _renderable_kb_candidates(selected, to_chinese=to_chinese):
+    for candidate in renderable_kb_candidates(selected, to_chinese=to_chinese):
         grouped.setdefault(candidate.source_surface, []).append(candidate)
         target = candidate.zh if to_chinese else candidate.en
         bucket = targets.setdefault(candidate.source_surface, [])
@@ -2492,7 +2492,7 @@ def _pair_rendered_scoped_references(
     return tuple(paired)
 
 
-def _renderable_references(
+def renderable_references(
     references: Sequence[TermReference], *, to_chinese: bool
 ) -> tuple[TermReference, ...]:
     """Drop references that would render as noise or as an identity line.
@@ -2658,7 +2658,7 @@ def build_translation_prompt(
     global_refs, scoped_refs = partition.global_refs, partition.scoped_refs
     # Identity pairs are never rendered, so they must not pull the scope block
     # in either; ``format_scoped_reference_lines`` validates ranges itself.
-    renderable_refs = _renderable_references(coerced_refs, to_chinese=plan.to_chinese)
+    renderable_refs = renderable_references(coerced_refs, to_chinese=plan.to_chinese)
     scoped_lines = format_scoped_reference_lines(
         plan.locked_text,
         coerced_refs,
@@ -2676,7 +2676,7 @@ def build_translation_prompt(
     lock_lines = "\n".join(
         f"{lock[0]} = {lock[official_index]}" for lock in plan.locks
     )
-    renderable_global_refs = _renderable_references(
+    renderable_global_refs = renderable_references(
         global_refs, to_chinese=plan.to_chinese
     )
     reference_lines = _format_reference_lines(
@@ -2810,7 +2810,7 @@ def build_translation_prompt(
     # target, or whose target is its own source, is dropped here and therefore
     # from the prompt, from ``prompt_references.items`` and from the recorded
     # knowledge revision alike.
-    renderable_kb = _renderable_kb_candidates(selected_kb, to_chinese=plan.to_chinese)
+    renderable_kb = renderable_kb_candidates(selected_kb, to_chinese=plan.to_chinese)
     if plan.context is not None:
         raw_glossary = tuple(
             getattr(plan.context, "user_glossary_references", ()) or ()
