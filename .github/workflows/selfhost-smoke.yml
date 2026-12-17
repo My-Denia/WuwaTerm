@@ -331,6 +331,10 @@ jobs:
             "$(( $(date +%s) - smoke_start ))" >> "$SMOKE_ROWS"
 
       - name: Verify companion KB check via API image
+        env:
+          RETRIEVAL_PROBE: >-
+            ${{ github.event_name == 'pull_request' && github.repository == 'My-Denia/WuwaTerm' &&
+                github.event.pull_request.head.repo.id == github.event.repository.id }}
         run: |
           set -euo pipefail
           smoke_start="$(date +%s)"
@@ -466,9 +470,31 @@ jobs:
               --entrypoint python wuwaterm-api -c \
               'from scripts.verify_knowledge_db import smoke_parallel; smoke_parallel("data/knowledge.candidate.db")'
           fi
-          rm -f data/knowledge.candidate.db
           printf '| verify companion KB via API image | %s | ok |\n' \
             "$(( $(date +%s) - smoke_start ))" >> "$SMOKE_ROWS"
+          if [[ "$RETRIEVAL_PROBE" == true && "$GITHUB_HEAD_REF" == feat/parallel-retrieval-probe && "$GITHUB_BASE_REF" == main ]]; then
+            # No Compose env, project mount, cache, report or artifact. Only the
+            # offline process sees the verified v5 DB (root-owned, mode 0600).
+            volume="$(docker volume create)"
+            trap 'rm -f data/knowledge.candidate.db; docker volume rm "$volume" >/dev/null' EXIT
+            probe=(docker run --rm --init --pull=never --read-only --cap-drop ALL
+              --security-opt no-new-privileges --cpus=4 --memory=5g --pids-limit=64
+              --entrypoint python -e OPENBLAS_NUM_THREADS=1 -e TOKENIZERS_PARALLELISM=false)
+            script=(wuwaterm-runtime:local -IBu /app/scripts/parallel_retrieval_probe.py)
+            timeout -k 15s 300s "${probe[@]}" --tmpfs /tmp:size=512m -v "$volume:/probe" \
+              "${script[@]}" prepare
+            timeout -k 15s 900s "${probe[@]}" --network none --tmpfs /tmp:size=64m -v "$volume:/probe:ro" \
+              --mount "type=bind,src=$PWD/data/knowledge.candidate.db,dst=/kb,readonly" \
+              "${script[@]}" measure 2>/dev/null |
+              awk '/^probe( [a-z][a-z0-9_]*=-?[0-9]+([.][0-9]+)?)+$/ {
+                print; fflush(); if ($NF == "complete=1") done=1
+              } END { if (!done) exit 1 }' || {
+                printf 'probe container_exit=%s metrics_exit=%s\n' "${PIPESTATUS[@]}"
+                exit 1
+              }
+          else
+            rm -f data/knowledge.candidate.db
+          fi
 
       - name: Start the API service alone
         run: |
