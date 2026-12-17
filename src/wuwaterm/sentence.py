@@ -306,12 +306,12 @@ TAG_ONLY_REPAIR_INSTRUCTION = (
     + TAG_REPAIR_INSTRUCTION
 )
 TAG_INTEGRITY_RULE_ID = "paired_tag_integrity"
-# Structure rules whose count may never grow in a zh->en tag retry. The retry is
-# a fresh answer, so this is a damage comparison only: none of these rules can
-# start a repair in this direction. ``number_unexpected`` is deliberately absent:
-# a retry that writes an Arabic digit for a Chinese numeral is a legitimate
-# improvement, not new damage, and watching it would reject good repairs.
-_TAG_REPAIR_WATCHED_RULES = frozenset(
+# Structure rules compared before and after a corrective call. This never
+# starts a repair; it only rejects one that made a specific loss or invention
+# worse. ``number_unexpected`` is deliberately absent: a retry that writes an
+# Arabic digit for a Chinese numeral is a legitimate improvement, not new
+# damage, and comparing it would reject good repairs.
+_STRUCTURE_DAMAGE_RULES = frozenset(
     {
         "empty_target",
         "paragraph_count_mismatch",
@@ -321,6 +321,11 @@ _TAG_REPAIR_WATCHED_RULES = frozenset(
         "placeholder_unexpected",
         "tag_unbalanced",
     }
+)
+# Layout rules are repair material, not a delivery condition. A tag repair keeps
+# the layout question separate from placeholder/number fidelity.
+_LAYOUT_RULES = frozenset(
+    {"empty_target", "paragraph_count_mismatch", "line_count_mismatch"}
 )
 # The repair names the source's own tag inventory, bounded like every other
 # prompt addition: one line, never growing with the input.
@@ -352,28 +357,17 @@ def _is_tag_token(text: str) -> bool:
     return bool(text) and _structural_checks.extract_tags(text) == (text,)
 
 
-def _begins_named_attribute(text: str) -> bool:
-    """Whether ``text`` starts a ``name=`` attribute (the kernel's ano rule)."""
-    if not text or not (text[0].isascii() and (text[0].isalpha() or text[0] == "_")):
-        return False
-    for index, char in enumerate(text):
-        if char.isascii() and (char.isalnum() or char in "_-:"):
-            continue
-        if char.isspace():
-            return text[index:].lstrip().startswith("=")
-        return char == "="
-    return False
+def _ano_signature(token: str) -> str | None:
+    """The kernel's attribute identity for an opening ``ano`` tag, else ``None``.
 
-
-def _ano_reading_parts(token: str) -> tuple[str, str] | None:
-    """``(reading, tail)`` for an opening ``ano`` tag, else ``None``.
-
-    ``tail`` is the exact text after the reading, other attributes included, so
-    two tags pair only when everything except the localizable reading is
-    identical. The reading boundary follows the kernel rule: it ends at
-    whitespace that starts a named attribute.
+    Only the name boundary is read here; the localizable reading is split by
+    the shared kernel rule through ``structural_checks.attribute_signature``,
+    so the translation layer cannot drift from the paired-tag tree. The
+    self-closing marker is kept because it is structure, not reading.
     """
-    if not token.startswith("<ano") or token.startswith("</"):
+    if not token.startswith("<ano") or token.startswith("</") or len(token) <= 4:
+        return None
+    if token[4] not in " =>/":
         return None
     self_closing = token.endswith("/>")
     body = (
@@ -381,18 +375,8 @@ def _ano_reading_parts(token: str) -> tuple[str, str] | None:
         if self_closing
         else token[:-1] if token.endswith(">") else token
     )
-    name_end = body.find("=")
-    if name_end < 0 or body[1:name_end].strip() != "ano":
-        return None
-    payload = body[name_end + 1 :]
-    marker = "/" if self_closing else ""
-    for index, char in enumerate(payload):
-        if not char.isspace():
-            continue
-        after = payload[index + 1 :]
-        if _begins_named_attribute(after):
-            return payload[:index], payload[index:] + marker
-    return payload, marker
+    signature = _structural_checks.attribute_signature("ano", body[4:])
+    return signature + ("/" if self_closing else "")
 
 
 def _drop_localized_ano_findings(
@@ -410,17 +394,17 @@ def _drop_localized_ano_findings(
     for index, finding in enumerate(findings):
         if finding.rule_id != "placeholder_unexpected" or finding.target_span is None:
             continue
-        parts = _ano_reading_parts(finding.target_span.text)
-        if parts is not None:
-            unexpected.setdefault(parts[1], []).append(index)
+        signature = _ano_signature(finding.target_span.text)
+        if signature is not None:
+            unexpected.setdefault(signature, []).append(index)
     drop: set[int] = set()
     for index, finding in enumerate(findings):
         if finding.rule_id != "placeholder_missing" or finding.source_span is None:
             continue
-        parts = _ano_reading_parts(finding.source_span.text)
-        if parts is None:
+        signature = _ano_signature(finding.source_span.text)
+        if signature is None:
             continue
-        bucket = unexpected.get(parts[1])
+        bucket = unexpected.get(signature)
         if bucket:
             drop.add(index)
             drop.add(bucket.pop(0))
@@ -1756,40 +1740,42 @@ class SentenceTranslator:
             True,
         )
 
-    def _tag_repair_kept_evidence(
+    @staticmethod
+    def _structure_damage(source: str, target: str) -> Counter[tuple[str, str]]:
+        """Structure damage keyed by rule and exact token, with occurrences.
+
+        Rule totals alone let one fixed loss hide another: restoring two tags
+        and losing one native placeholder leaves ``placeholder_missing`` the
+        same. The key is therefore the rule plus the span text the kernel
+        reported (empty for layout rules), counted so duplicates stay exact.
+        Localized ano readings are filtered one-for-one first, so a translated
+        reading is neither lost markup nor an invented tag.
+        """
+        damage: Counter[tuple[str, str]] = Counter()
+        for finding in _drop_localized_ano_findings(
+            check_segment_structure(
+                layout_text(source), layout_text(target)
+            ).findings
+        ):
+            if finding.rule_id not in _STRUCTURE_DAMAGE_RULES:
+                continue
+            span = finding.source_span or finding.target_span
+            damage[(finding.rule_id, "" if span is None else span.text)] += 1
+        return damage
+
+    def _tag_repair_kept_official_names(
         self, source: str, draft: str, retry: str
     ) -> bool:
-        """Whether a zh->en tag retry kept the draft's numbers, placeholders and names.
+        """Whether a zh->en tag retry kept the draft's confirmed official names.
 
-        This only rejects a retry; it never starts one. The shared structure
-        check is read on the source against the draft and against the retry,
-        and a rule may fire less often but never more often -- so a number, a
-        native placeholder, a tag or the paragraph layout the draft already had
-        cannot grow worse while the tags are fixed. Localized ano readings are
-        filtered before counting; they are translations, not lost markup.
-
-        Names use only official dictionary pairs this segment confirms (locks
-        and references), and only those the draft already rendered: an
-        existing correct official name must survive. Ordinary word pairs and
-        review-v2 candidates are deliberately not evidence, so a mechanical
-        surface hit cannot protect a mistranslation.
+        This only rejects a retry; it never starts one. Names use official
+        dictionary pairs this segment confirms (locks and references), and
+        only those the draft already rendered: an existing correct official
+        name must survive. Ordinary word pairs and review-v2 candidates are
+        deliberately not evidence, so a mechanical surface hit cannot protect
+        a mistranslation. Structure and layout are compared separately by
+        :meth:`_structure_damage`.
         """
-        source_layout = layout_text(source)
-
-        def watched(text: str) -> Counter[str]:
-            return Counter(
-                finding.rule_id
-                for finding in _drop_localized_ano_findings(
-                    check_segment_structure(
-                        source_layout, layout_text(text)
-                    ).findings
-                )
-                if finding.rule_id in _TAG_REPAIR_WATCHED_RULES
-            )
-
-        before, after = watched(draft), watched(retry)
-        if any(count > before[rule] for rule, count in after.items()):
-            return False
         locked = self._lock_terms_with_references(
             source, to_chinese=False, allow_nfkc_spelling=True
         )
@@ -1815,9 +1801,9 @@ class SentenceTranslator:
         first because the other two restate it on an empty answer.
         """
         source_layout = layout_text(source)
-        findings = _drop_localized_ano_findings(
-            check_segment_structure(source_layout, layout_text(target)).findings
-        )
+        findings = check_segment_structure(
+            source_layout, layout_text(target)
+        ).findings
         rules = {finding.rule_id for finding in findings}
         if "empty_target" in rules:
             return "\nThe draft is empty; translate the whole source."
@@ -2080,6 +2066,16 @@ class SentenceTranslator:
         after = self._deterministic_translation_defects(
             review_source, rendered, to_chinese=to_chinese
         )
+        # Rule totals alone let one fixed loss hide another: restoring two tags
+        # and losing one native placeholder leaves placeholder_missing the
+        # same. Compare the exact lost/invented token and its occurrences.
+        damage_before = self._structure_damage(review_source, review_target)
+        damage_after = self._structure_damage(review_source, rendered)
+        if any(
+            count > damage_before[key] for key, count in damage_after.items()
+        ):
+            request_trace.note_post_verify_repair(succeeded=False)
+            return None
         # Counts, not sets: a rule that already fired can fire one more time,
         # and that is a new defect even though the rule id is not new.
         baseline_layer1 = Counter(item.rule_id for item in baseline if item.layer1)
@@ -2098,7 +2094,7 @@ class SentenceTranslator:
             # total count dropped: the delivery decision would reject it.
             request_trace.note_post_verify_repair(succeeded=False)
             return None
-        if not to_chinese and not self._tag_repair_kept_evidence(
+        if not to_chinese and not self._tag_repair_kept_official_names(
             review_source, review_target, rendered
         ):
             # zh->en has no term or number trigger, so a retry that loses one
@@ -2307,7 +2303,12 @@ class SentenceTranslator:
         Returns the retry's translation when it arrives with the source's
         paragraph count, and ``None`` in every other case, which leaves the first
         attempt's translation in place: a successful first call is never turned
-        into a failure by the repair that was meant to improve it.
+        into a failure by the repair that was meant to improve it. The one
+        exception: when the draft had broken paired tags and the retry fixed
+        them, a layout that is no worse than the draft is kept too -- layout is
+        repair material, not a delivery condition, and discarding the fixed tags
+        would fail the whole piece. Placeholder and number damage still rejects
+        the retry.
 
         This is a segment's one corrective call, and it runs at most once: the
         caller reaches it only when the first attempt answered and no timeout
@@ -2352,12 +2353,40 @@ class SentenceTranslator:
         if restored is None:
             return None
         retry_regrouped = self._regroup_answer(prepared, restored)
-        if len(_paragraph_line_counts(layout_text(retry_regrouped))) != len(source_layout):
-            request_trace.note_paragraph_repair(succeeded=False)
-            return None
+        retry_paragraphs = len(_paragraph_line_counts(layout_text(retry_regrouped)))
+        if retry_paragraphs != len(source_layout):
+            # A retry that fixed the tags may still carry the draft's layout
+            # defect. Layout is repair material, not a delivery condition, so
+            # it is kept when it is no worse than the draft -- otherwise the
+            # fixed tags would be thrown away and the whole piece would fail.
+            # Without a tag fix to preserve, the exact-count rule stays.
+            tags_fixed = (
+                self._paired_tag_defect(prepared, regrouped) is not None
+                and self._paired_tag_defect(prepared, retry_regrouped) is None
+            )
+            draft_paragraphs = len(
+                _paragraph_line_counts(layout_text(regrouped))
+            )
+            layout_not_worse = abs(
+                retry_paragraphs - len(source_layout)
+            ) <= abs(draft_paragraphs - len(source_layout))
+            if not (tags_fixed and layout_not_worse):
+                request_trace.note_paragraph_repair(succeeded=False)
+                return None
         if self._paired_tag_defect(prepared, retry_regrouped) is not None:
             # A retry that leaves (or introduces) paired-tag damage is no base
             # for delivery even when it restored the paragraph count.
+            request_trace.note_paragraph_repair(succeeded=False)
+            return None
+        before = self._structure_damage(prepared, regrouped)
+        after = self._structure_damage(prepared, retry_regrouped)
+        if any(
+            count > before[key]
+            for key, count in after.items()
+            if key[0] not in _LAYOUT_RULES
+        ):
+            # The layout question is settled above; this keeps the retry from
+            # paying for it with a lost placeholder or number.
             request_trace.note_paragraph_repair(succeeded=False)
             return None
         request_trace.note_paragraph_repair(succeeded=True)

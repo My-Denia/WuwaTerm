@@ -38,6 +38,7 @@ use wuwaterm_text_kernel::structure_check::{
     check_segment_structure as core_check_segment_structure,
     check_segments_batch as core_check_segments_batch,
     paired_tag_integrity as core_paired_tag_integrity,
+    attribute_signature as core_attribute_signature,
 };
 use wuwaterm_text_kernel::text_spans::{
     build_scalar_to_utf16_map, build_utf16_to_scalar_map, is_py_isdigit as core_is_py_isdigit,
@@ -831,6 +832,16 @@ fn paired_tag_integrity(py: Python<'_>, source: &str, target: &str) -> Option<bo
     py.allow_threads(|| core_paired_tag_integrity(source, target).as_option_bool())
 }
 
+/// Normalize one tag attribute payload for cross-language comparison.
+///
+/// Returns the exact attribute text except that `ano`'s localizable reading is
+/// dropped. See
+/// `wuwaterm_text_kernel::structure_check::attribute_signature`.
+#[pyfunction]
+fn attribute_signature(name: &str, rest: &str) -> String {
+    core_attribute_signature(name, rest)
+}
+
 /// Retained as a no-op stub for older callers; `structure-check-v1` uses the
 /// built-in Unicode 16.0 tables directly.
 #[pyfunction]
@@ -962,6 +973,7 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_segment_structure, m)?)?;
     m.add_function(wrap_pyfunction!(check_segments_batch, m)?)?;
     m.add_function(wrap_pyfunction!(paired_tag_integrity, m)?)?;
+    m.add_function(wrap_pyfunction!(attribute_signature, m)?)?;
     m.add_function(wrap_pyfunction!(set_structure_unicode_overrides, m)?)?;
     m.add_function(wrap_pyfunction!(anchor_extract_v1_json, m)?)?;
     m.add_function(wrap_pyfunction!(lqa_scan_v1_json, m)?)?;

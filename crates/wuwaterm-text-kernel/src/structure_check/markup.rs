@@ -115,7 +115,7 @@ fn parse_tag_info(slice: &str) -> Option<TagInfo> {
 /// part of the existing contract. The one exception is `ano`, whose payload is
 /// the localizable reading of the annotated text; that reading is dropped while
 /// any attribute after it stays exact.
-pub(crate) fn attribute_signature(name: &str, rest: &str) -> String {
+pub fn attribute_signature(name: &str, rest: &str) -> String {
     if name != "ano" {
         return rest.to_string();
     }

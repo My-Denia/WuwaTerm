@@ -336,6 +336,16 @@ def paired_tag_integrity(source: str, target: str) -> bool | None:
     return _native_kernel.paired_tag_integrity(source, target)
 
 
+def attribute_signature(name: str, rest: str) -> str:
+    """One tag's attribute text, with ``ano``'s localizable reading dropped.
+
+    Thin delegate to the shared kernel rule (``native_kernel.attribute_signature``)
+    so the translation layer never reimplements the reading boundary. Every
+    other attribute keeps its exact order, spacing and quoting.
+    """
+    return _native_kernel.attribute_signature(name, rest)
+
+
 # --------------------------------------------------------------------------
 # structure-check-v1: shared markup patterns, contract types & FFI façade
 # --------------------------------------------------------------------------

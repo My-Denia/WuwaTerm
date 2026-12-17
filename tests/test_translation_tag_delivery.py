@@ -52,11 +52,11 @@ def _translator(tmp_path, answers, *, records=(), post_verify_repair=True):
     return translator, llm
 
 
-def _translate(translator, text, *, to_chinese):
+def _translate(translator, text, *, to_chinese, context=None):
     async def run():
         try:
             return await translator.translate_async(
-                text, to_chinese=to_chinese, propagate_errors=True
+                text, to_chinese=to_chinese, propagate_errors=True, context=context
             )
         finally:
             await translator.aclose()
@@ -221,7 +221,6 @@ def test_zh_en_tag_retry_that_damages_paragraphs_is_rejected(tmp_path):
     translator, _llm = _translator(
         tmp_path,
         (
-            "At dusk, the old lighthouse is lit.\n\nThe sea wind is cold.",
             "<te href=1>At dusk, the old lighthouse is lit.</te> The sea wind is cold.",
         ),
     )
@@ -229,11 +228,29 @@ def test_zh_en_tag_retry_that_damages_paragraphs_is_rejected(tmp_path):
     assert _repair(translator, SOURCE_PARAGRAPHS, "At dusk, the old lighthouse is lit.\n\nThe sea wind is cold.") is None
 
 
+def test_paragraph_repair_keeps_a_tag_fix_when_layout_is_not_worse(tmp_path):
+    from wuwaterm.application import TranslationContext
+
+    translator, _llm = _translator(
+        tmp_path,
+        (
+            "At dusk, the old lighthouse is lit. The sea wind is cold.",
+            "<te href=1>At dusk, the old lighthouse is lit.</te> The sea wind is cold.",
+        ),
+    )
+
+    assert _translate(
+        translator,
+        SOURCE_PARAGRAPHS,
+        to_chinese=False,
+        context=TranslationContext(),
+    ) == "<te href=1>At dusk, the old lighthouse is lit.</te> The sea wind is cold."
+
+
 def test_zh_en_tag_repair_explains_an_existing_layout_defect(tmp_path):
     translator, llm = _translator(
         tmp_path,
         (
-            "At dusk, the old lighthouse is lit. The sea wind is cold.",
             "<te href=1>At dusk, the old lighthouse is lit.</te>\n\nThe sea wind is cold.",
         ),
     )

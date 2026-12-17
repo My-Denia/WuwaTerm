@@ -90,12 +90,15 @@ impl PairScan {
 /// void or malformed tags, and the pair itself is not recorded: it is not
 /// provably valid while another tag is still open inside it. A closer with no
 /// opener is ignored, so unpaired text never creates a pair by itself.
-fn collect_pairs(tokens: &[MarkupToken]) -> PairScan {
+fn collect_pairs(tokens: &[MarkupToken], skip: &HashSet<usize>) -> PairScan {
     let mut open: Vec<OpenTag> = Vec::new();
     let mut open_by_name: HashMap<String, Vec<usize>> = HashMap::new();
     let mut scan = PairScan::default();
 
     for (index, token) in tokens.iter().enumerate() {
+        if skip.contains(&index) {
+            continue;
+        }
         let Some(tag) = token.tag_info.as_ref() else {
             continue;
         };
@@ -258,13 +261,14 @@ fn multiset_contains(superset: &[u32], subset: &[u32]) -> bool {
 /// placeholders and unpaired text are outside this determination.
 pub fn paired_tag_integrity(source: &str, target: &str) -> PairedTagIntegrity {
     let source_tokens = markup_tokens(source);
-    let source_scan = collect_pairs(&source_tokens);
+    let source_scan = collect_pairs(&source_tokens, &HashSet::new());
     if source_scan.pairs.is_empty() {
         return PairedTagIntegrity::NoPairedSource;
     }
     let source_is_complete = source_scan.is_complete();
     let target_tokens = markup_tokens(target);
-    let target_scan = collect_pairs(&target_tokens);
+    let skip = tolerable_target_openers(source, &source_tokens, target, &target_tokens);
+    let target_scan = collect_pairs(&target_tokens, &skip);
 
     let source_forest = build_nodes(source_scan.pairs);
     let target_forest = build_nodes(target_scan.pairs);
@@ -284,14 +288,7 @@ pub fn paired_tag_integrity(source: &str, target: &str) -> PairedTagIntegrity {
         .collect();
 
     if source_is_complete {
-        let tolerated = tolerated_target_openers(
-            source,
-            &source_tokens,
-            &target_tokens,
-            &target_scan.dangling_openers,
-        );
-        if !target_scan.dangling_closers.is_empty()
-            || target_scan.dangling_openers.len() > tolerated
+        if !target_scan.is_complete()
             || id_counts(&source_roots) != id_counts(&target_roots)
         {
             return PairedTagIntegrity::Damaged;
@@ -319,59 +316,91 @@ fn tag_names(tokens: &[MarkupToken]) -> HashSet<&str> {
 /// reads as a tag the source never had. Counting the source's ordinary bracket
 /// runs gives the only text the answer may have turned into tags this way.
 fn ordinary_angle_brackets(source: &str, tokens: &[MarkupToken]) -> usize {
-    let mut token_at = 0usize;
     let mut count = 0usize;
     let mut cursor = 0usize;
-    while let Some(offset) = source[cursor..].find('<') {
-        let start = cursor + offset;
-        while token_at < tokens.len() && tokens[token_at].byte_end <= start {
-            token_at += 1;
-        }
-        if token_at < tokens.len() && tokens[token_at].byte_start <= start {
-            cursor = tokens[token_at].byte_end;
-            continue;
-        }
-        let Some(close) = source[start + 1..].find('>') else {
-            break;
-        };
-        let end = start + 1 + close;
-        let interior = &source[start + 1..end];
-        if !interior.is_empty() && !interior.contains('<') {
-            count += 1;
-            cursor = end + 1;
-        } else {
-            cursor = start + 1;
+    for token in tokens {
+        count += plain_bracket_runs(&source[cursor..token.byte_start]);
+        cursor = token.byte_end;
+    }
+    count + plain_bracket_runs(&source[cursor..])
+}
+
+/// Count `<...>` runs in text that carries no markup tokens.
+///
+/// One linear pass: the nearest preceding `<` is remembered, so the interior
+/// scanned for a `>` can never contain another `<` and a run of consecutive
+/// `<` never rescans the tail.
+fn plain_bracket_runs(text: &str) -> usize {
+    let mut count = 0usize;
+    let mut open: Option<usize> = None;
+    for (index, ch) in text.char_indices() {
+        match ch {
+            '<' => open = Some(index),
+            '>' => {
+                if let Some(start) = open.take() {
+                    if index > start + 1 {
+                        count += 1;
+                    }
+                }
+            }
+            _ => {}
         }
     }
     count
 }
 
-/// How many dangling target openers may stand in for translated ordinary brackets.
+/// Tag-shaped target openers that may stand in for translated ordinary brackets.
 ///
-/// A dangling opener is tolerated only when the source never writes a tag of
-/// that name -- a same-name dangling tag is damage (`<b>x</b>` ->
-/// `<b>x</b><b>`) -- and each ordinary source bracket run explains at most one.
-/// Closers are never tolerated; the caller checks them separately.
-fn tolerated_target_openers(
+/// The source's ordinary `<...>` runs minus the target's own are the quota: a
+/// bracket the answer kept as ordinary text cannot also explain an invented
+/// tag. A token is skipped only while the quota lasts, when the source never
+/// writes a tag of that name -- a same-name dangling tag is damage
+/// (`<b>x</b>` -> `<b>x</b><b>`) -- and when the target has no closer of that
+/// name (a whole extra pair is a different subtree and stays damage). Closers
+/// are never skipped. Skipping happens before pairing, so an ordinal bracket
+/// inside a valid pair cannot break that pair.
+fn tolerable_target_openers(
     source: &str,
     source_tokens: &[MarkupToken],
+    target: &str,
     target_tokens: &[MarkupToken],
-    dangling_openers: &[usize],
-) -> usize {
-    let names = tag_names(source_tokens);
-    let mut available = ordinary_angle_brackets(source, source_tokens);
-    let mut tolerated = 0usize;
-    for &index in dangling_openers {
-        let Some(tag) = target_tokens[index].tag_info.as_ref() else {
+) -> HashSet<usize> {
+    let mut skip = HashSet::new();
+    let mut available = ordinary_angle_brackets(source, source_tokens)
+        .saturating_sub(ordinary_angle_brackets(target, target_tokens));
+    if available == 0 {
+        return skip;
+    }
+    let source_names = tag_names(source_tokens);
+    let target_closers: HashSet<&str> = target_tokens
+        .iter()
+        .filter_map(|token| {
+            token
+                .tag_info
+                .as_ref()
+                .filter(|tag| tag.is_closing)
+                .map(|tag| tag.name.as_str())
+        })
+        .collect();
+    for (index, token) in target_tokens.iter().enumerate() {
+        if available == 0 {
+            break;
+        }
+        let Some(tag) = token.tag_info.as_ref() else {
             continue;
         };
-        if names.contains(tag.name.as_str()) || available == 0 {
+        if tag.is_closing || tag.is_self_closing {
             continue;
         }
+        if source_names.contains(tag.name.as_str())
+            || target_closers.contains(tag.name.as_str())
+        {
+            continue;
+        }
+        skip.insert(index);
         available -= 1;
-        tolerated += 1;
     }
-    tolerated
+    skip
 }
 
 #[cfg(test)]
@@ -481,6 +510,15 @@ mod tests {
         // scanner; it is ordinary source text, not markup.
         assert_eq!(
             integrity("<te>x</te><花瓣评分：五颗星>", "<te>x</te><Petal Rating: Five Stars>"),
+            PairedTagIntegrity::Faithful
+        );
+        // The skip happens before pairing: an ordinary bracket nested in a
+        // valid pair must not break that pair.
+        assert_eq!(
+            integrity(
+                "<color=Red>获得<星辉></color>",
+                "<color=Red>Obtain <Starlight></color>"
+            ),
             PairedTagIntegrity::Faithful
         );
         // A same-name dangling tag is still damage beside an ordinary bracket.

@@ -73,7 +73,9 @@ def load_native_module() -> ModuleType | None:
             matcher = getattr(mod, "GatedTermMatcher", None)
             if not callable(
                 getattr(matcher, "select_projected_spans_batch", None)
-            ) or not callable(getattr(mod, "paired_tag_integrity", None)):
+            ) or not callable(
+                getattr(mod, "paired_tag_integrity", None)
+            ) or not callable(getattr(mod, "attribute_signature", None)):
                 raise RuntimeError(
                     "Incompatible wuwaterm-text-kernel extension. Install the matching "
                     "native wheel (0.4.2 or newer) from the same Core release with "
@@ -122,6 +124,18 @@ def paired_tag_integrity(source: str, target: str) -> bool | None:
     """
     mod = require_native_module()
     return cast(bool | None, cast(Any, mod).paired_tag_integrity(source, target))
+
+
+def attribute_signature(name: str, rest: str) -> str:
+    """One tag's attribute text, with ``ano``'s localizable reading dropped.
+
+    Every other tag, attribute, its order, spacing and quoting are returned
+    exactly as written. This is the kernel's own rule for the paired-tag tree,
+    shared here so the translation layer compares ``ano`` tokens without a
+    second reading-boundary parser.
+    """
+    mod = require_native_module()
+    return cast(str, cast(Any, mod).attribute_signature(name, rest))
 
 
 def runtime_digit_codepoints() -> frozenset[int]:

@@ -101,6 +101,16 @@ def test_paired_tag_integrity_pyo3_contract() -> None:
     assert check("<te href=1 alt=2>x</te>", "<te alt=2 href=1>x</te>") is False
 
 
+def test_attribute_signature_pyo3_contract() -> None:
+    # The ano reading is the one localizable attribute value; everything
+    # else is exact.
+    assert native_kernel.attribute_signature("ano", "=讀音 kind=note") == (
+        "ano kind=note"
+    )
+    assert native_kernel.attribute_signature("ano", " kind=note") == " kind=note"
+    assert native_kernel.attribute_signature("te", " href=1") == " href=1"
+
+
 def test_anchor_harvest_bridge_sends_one_segment_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
