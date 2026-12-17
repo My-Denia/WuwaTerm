@@ -146,9 +146,9 @@ latency, and failure/timeout state. Failures stay in the denominator.
 translator's `segment_output` before document assembly. An empty answer stays
 `""`. A missing or unattributable answer is `null`. A dictionary-only document
 may bypass the translator entirely. A failed run can have partial evidence.
-`corrective_requested` is true for an explicit repair instruction, false
-when no follow-up was observed, and null for an unclassified extra round
-(`kind: additional`). None of these values establishes acceptance.
+`corrective_requested` records whether a later logical round was sent for
+that segment. Both directions disable thinking, excluding the auto-only
+timeout fallback. A corrective request does not establish acceptance.
 HTTP retries share the same logical round. Calls refer to zero-based
 `segment_index` or `null` when unknown.
 

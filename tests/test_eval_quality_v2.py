@@ -293,13 +293,15 @@ def test_build_corpus_splits_without_leakage_and_is_deterministic(tmp_path: Path
 def test_segment_evidence_keeps_empty_answers_and_separates_repairs_from_retries() -> None:
     from wuwaterm.sentence import POST_VERIFY_REPAIR_PREFIX
 
-    replies = iter([(200, ""), (200, "repair"), (503, "ignored"), (200, "draft"), (200, "extra")])
+    replies = iter([
+        (200, "unassigned"), (200, ""), (200, "repair"), (503, "ignored"), (200, "draft"), (200, "extra")
+    ])
 
     def respond(request: httpx.Request) -> httpx.Response:
         status, content = next(replies)
         return httpx.Response(status, json={"choices": [{"message": {"content": content}}]})
 
-    transport = ev.RecordingTransport(httpx.MockTransport(respond), max_requests=5)
+    transport = ev.RecordingTransport(httpx.MockTransport(respond), max_requests=6)
 
     async def exercise() -> None:
         async with httpx.AsyncClient(transport=transport) as client:
@@ -307,6 +309,7 @@ def test_segment_evidence_keeps_empty_answers_and_separates_repairs_from_retries
                 messages = [{"role": "system", "content": instruction}]
                 await client.post("https://example.invalid", json={"messages": messages})
 
+            await send(POST_VERIFY_REPAIR_PREFIX)
             transport.start_segment()
             transport.before_model_call()
             await send()
@@ -324,9 +327,10 @@ def test_segment_evidence_keeps_empty_answers_and_separates_repairs_from_retries
     asyncio.run(exercise())
     assert transport.single_response("whole document") is None
     assert [s["first_response_raw"] for s in transport.segments] == ["", None, "draft"]
-    assert [s["corrective_requested"] for s in transport.segments] == [True, False, None]
+    assert [s["corrective_requested"] for s in transport.segments] == [True, False, True]
     assert [(c["segment_index"], c["kind"]) for c in transport.calls] == [
-        (0, "translation"), (0, "corrective"), (2, "translation"), (2, "translation"), (2, "additional")
+        (None, "unknown"), (0, "translation"), (0, "corrective"),
+        (2, "translation"), (2, "translation"), (2, "corrective"),
     ]
 
 
