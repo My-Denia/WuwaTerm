@@ -35,7 +35,7 @@ from wuwaterm.knowledge_db import (  # noqa: E402
     compute_terms_db_revision,
     connect_knowledge_db_read_only,
 )
-from wuwaterm.normalize import normalize_text  # noqa: E402
+from wuwaterm.normalize import normalize_text, strip_markup  # noqa: E402
 
 
 REQUIRED_METADATA_KEYS = (
@@ -612,6 +612,110 @@ def verify_knowledge_database(
     return counts, metadata
 
 
+def _skill_metrics(conn: sqlite3.Connection, path: str) -> list[str]:
+    """Sample official names before retrieval. Inspect only initial wire messages."""
+    import json
+
+    from wuwaterm.application import build_translator
+    from wuwaterm.llm_transport import LlmRuntimeConfig
+    from wuwaterm.parallel_example import ParallelExample
+    from wuwaterm.sentence import SentenceTranslator
+
+    # A term edge belongs to one context, not every passage for its skill.
+    # Keep both kinds when either could legitimately win.
+    samples: dict[tuple[str, ...], set[tuple[str, ...]]] = {}
+    for skill_zh, skill_en, role_zh, role_en, term_zh, term_en, kind, key, zh, en in conn.execute(
+        """SELECT s.zh, s.en, r.zh, r.en, t.zh, t.en, c.context_kind,
+                  c.text_key, p.zh, p.en
+           FROM kb_contexts c
+           JOIN kb_entities s ON s.entity_id=c.entity_id AND s.entity_type='skill'
+           JOIN kb_relations o ON o.src_entity_id=s.entity_id AND o.relation_type='skill_of'
+           JOIN kb_entities r ON r.entity_id=o.dst_entity_id AND r.entity_type='resonator'
+           LEFT JOIN parallel_text p ON p.text_key=c.text_key
+           LEFT JOIN kb_relations m ON m.src_entity_id=s.entity_id AND m.relation_type='mentions_term'
+           LEFT JOIN kb_entities t ON t.entity_id=m.dst_entity_id AND t.entity_type='term'
+                AND m.evidence_key=c.text_key || ':' || t.source_id
+           WHERE c.context_kind IN ('skill_resume','skill_describe')
+           ORDER BY s.entity_id, c.text_key, t.entity_id"""
+    ):
+        # Missing pairs still count in the denominator and cannot earn a hit.
+        evidence = (skill_zh, skill_en, kind, key, strip_markup(zh or ""), strip_markup(en or ""))
+        samples.setdefault(("skill", role_zh, role_en, skill_zh, skill_en), set()).add(evidence)
+        if term_zh and term_en:
+            samples.setdefault(("term", role_zh, role_en, term_zh, term_en), set()).add(evidence)
+
+    def request(translator: SentenceTranslator, query: str, reverse: bool) -> ParallelExample | None:
+        _, plan = translator.plan_translation(query, to_chinese=reverse)
+        if plan is None:
+            raise VerificationError("skill probe bypassed planning")
+        messages = translator.build_request_spec(plan).messages
+        system = "\n".join(m["content"] for m in messages if m["role"] == "system")
+        _, marker, payload = system.partition(plan.prompt_templates.parallel_text)
+        rows = json.JSONDecoder().raw_decode(payload)[0] if marker else []
+        if len(rows) > 2 or any(
+            len(json.dumps(row, ensure_ascii=False, separators=(",", ":"))) > 900 for row in rows
+        ):
+            raise VerificationError("unexpected skill evidence")
+        effects = [item for item in plan.parallel_examples if item.skill]
+        shown = [row for row in rows if row["match_kind"] in ("skill_resume", "skill_describe")]
+        if not shown and not effects:
+            return None
+        if len(shown) != 1 or len(effects) != 1:
+            raise VerificationError("unexpected skill evidence")
+        item, row = effects[0], shown[0]
+        digits = re.findall(r"\d+", query)
+        if (
+            item.text_key in system or not item.skill or not item.skill_of
+            or row["match_kind"] != item.match_kind or row["source_fragment"] != item.source_fragment
+            or row["skill"] != {"zh": item.skill[0], "en": item.skill[1]}
+            or row["skill_of"] != {"zh": item.skill_of[0], "en": item.skill_of[1]}
+            or (row["zh"], row["en"]) != (item.zh, item.en)
+            or any(re.findall(r"\d+", row[lang]) != digits for lang in ("zh", "en"))
+        ):
+            raise VerificationError("skill provenance mismatch")
+        return item
+
+    terms = Path(path).with_name("terms.db")
+    config = LlmRuntimeConfig("https://example.invalid/v1", "unused", "smoke")
+    on = build_translator(terms, knowledge_db_path=path, parallel_examples_enabled=True, llm_config=config)
+    off = build_translator(
+        terms, service=on.service, knowledge_runtime=on.knowledge_runtime,
+        parallel_examples_enabled=False, llm_config=config,
+    )
+    metrics = []
+    try:
+        for group in ("skill", "term"):
+            # Spread a fixed budget across the ordered roster before any retrieval.
+            roster = [names for names in samples if names[0] == group]
+            count = min(64, len(roster))
+            probes = [roster[i * len(roster) // count] for i in range(count)]
+            for lang, reverse in (("zh", False), ("en", True)):
+                hits = 0
+                for names in probes:
+                    _, role_zh, role_en, az, ae = names
+                    query = f"How does {role_en} use {ae}?" if reverse else f"{role_zh}怎么使用「{az}」？"
+                    role_only = f"How do I play {role_en}?" if reverse else f"{role_zh}怎么玩？"
+                    if request(off, query, reverse) or request(on, role_only, reverse):
+                        raise VerificationError("unexpected skill evidence")
+                    item = request(on, query, reverse)
+                    if not item:
+                        continue
+                    if (
+                        not item.skill or item.skill_of != (role_zh, role_en)
+                        or item.source_fragment != (ae if reverse else az)
+                        or (*item.skill, item.match_kind, item.text_key, item.zh, item.en) not in samples[names]
+                    ):
+                        raise VerificationError("skill provenance mismatch")
+                    hits += 1
+                if not hits:
+                    raise VerificationError("missing skill evidence")
+                metrics.append(f"{group}_{lang}_n={len(probes)} {group}_{lang}_hits={hits}")
+    finally:
+        on.close_knowledge_reader()
+        on.service.close()
+    return metrics
+
+
 def smoke_parallel(path: str) -> None:
     """Run in a fresh Linux API container after the paired database checks."""
     import resource
@@ -764,6 +868,8 @@ def smoke_parallel(path: str) -> None:
         if not probes_changed:
             raise VerificationError("dialogue ranking unchanged")
 
+        skill_metrics = _skill_metrics(conn, path)
+
         # dbstat aggregate mode reports allocated bytes per B-tree, including overflow.
         objects = (
             "dialogue_occurrence", "dialogue_by_text",
@@ -783,6 +889,7 @@ def smoke_parallel(path: str) -> None:
         *long_metrics,
         f"speakers={speakers} neighbors={neighbors} branches={branches} "
         f"reranked={probes_changed}",
+        *skill_metrics,
         *(f"{name}_bytes={sizes.get(name, 'NA')}" for name in objects),
     )
 

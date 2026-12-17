@@ -8,7 +8,9 @@ from collections.abc import Iterator, Sequence
 from itertools import zip_longest
 
 from .dialogue_corpus import dialogue_contexts
+from .domain_knowledge import is_homograph_risk_surface
 from .knowledge_probes import extract_fts_probes, quote_fts5_phrase
+from .normalize import TAG_RE, normalize_text, strip_markup
 from .parallel_example import (
     ParallelExample as ParallelExample,
     numbers_match,
@@ -328,3 +330,143 @@ def retrieve_parallel_examples(
             if c[2] - covered and len(chosen & c[3]) < 0.8 * len(chosen | c[3])
         ]
     return tuple(result)
+
+
+def _skill_passage(
+    conn: sqlite3.Connection, skill_id: str, owner_id: str | None,
+    fragment: str, keys: set[str] | None, local_text: str,
+) -> ParallelExample | None:
+    owners = conn.execute(
+        "SELECT s.zh, s.en, o.entity_id, o.zh, o.en FROM kb_entities s "
+        "JOIN kb_relations r ON r.src_entity_id=s.entity_id AND r.relation_type='skill_of' "
+        "JOIN kb_entities o ON o.entity_id=r.dst_entity_id "
+        "WHERE s.entity_id=? AND s.entity_type='skill' AND o.entity_type='resonator' "
+        "AND o.trust_tier='official_authoritative' LIMIT 2", (skill_id,),
+    ).fetchall()
+    if len(owners) != 1:
+        return None
+    zh, en, owner, role_zh, role_en = owners[0]
+    if owner_id and owner != owner_id:
+        return None
+    rows = conn.execute(
+        "SELECT c.context_kind, p.text_key, p.zh, p.en FROM kb_contexts c "
+        "JOIN parallel_text p ON p.text_key=c.text_key WHERE c.entity_id=? "
+        "AND c.context_kind IN ('skill_resume','skill_describe') "
+        "ORDER BY c.context_kind DESC, p.text_key LIMIT 3", (skill_id,),
+    ).fetchall()
+    if len({row[0] for row in rows}) != len(rows):
+        return None
+    for kind, key, raw_zh, raw_en in rows:
+        if keys is not None and key not in keys:
+            continue
+        # The shared stripper removes all angle-bracketed content. Decline
+        # unknown markup first so comparisons and templates cannot disappear.
+        if any(
+            tag not in ("</color>", "</size>", "</te>")
+            and not tag.startswith(("<color=", "<size=", "<te href="))
+            for raw in (raw_zh, raw_en) for tag in TAG_RE.findall(raw)
+        ):
+            continue
+        item = ParallelExample(
+            key, strip_markup(raw_zh), strip_markup(raw_en),
+            kind, fragment, (zh, en), (role_zh, role_en),
+        )
+        if (
+            render_parallel_example(item)
+            and numbers_match(local_text, item.zh)
+            and numbers_match(local_text, item.en)
+        ):
+            return item
+    return None
+
+
+def retrieve_skill_effect(
+    conn: sqlite3.Connection, text: str, pairs: Sequence[_Pair], *, to_chinese: bool,
+) -> ParallelExample | None:
+    """Resolve canonical names, including those suppressed by dictionary coverage."""
+    column = "en_norm" if to_chinese else "zh_norm"
+    meanings: dict[str, set[_Pair]] = {}
+    for pair in pairs:
+        surface = pair[1 if to_chinese else 0]
+        meanings.setdefault(normalize_text(surface), set()).add(pair)
+    if len(meanings) > 32:
+        return None
+
+    anchors: list[tuple[str, str, str]] = []
+    for norm, options in meanings.items():
+        if len(options) != 1:
+            continue
+        pair = next(iter(options))
+        surface = pair[1 if to_chinese else 0]
+        if not 1 <= len(surface) <= 48:
+            continue
+        rows = conn.execute(
+            f"SELECT entity_type, entity_id, zh, en FROM kb_entities WHERE {column}=? LIMIT 2",
+            (norm,),
+        ).fetchall()
+        if len(rows) != 1:
+            continue
+        kind, entity, zh, en = rows[0]
+        if kind in ("resonator", "skill", "term") and (zh, en) == pair:
+            if is_homograph_risk_surface(surface) or len(surface) == 1:
+                # An uncertain character cannot seed a skill or be silently
+                # ignored when a different character owns the named skill.
+                if kind == "resonator":
+                    anchors.append(("uncertain_role", entity, surface))
+                continue
+            anchors.append((kind, entity, surface))
+
+    for sentence in _BOUNDARY.split(text):
+        local: dict[str, dict[str, str]] = {}
+        for kind, entity, surface in anchors:
+            if surface in sentence and _matches(surface, sentence):
+                local.setdefault(kind, {})[entity] = surface
+        roles = local.get("resonator", {})
+        skills = local.get("skill", {})
+        terms = local.get("term", {})
+        if "uncertain_role" in local or len(roles) > 1 or len(skills) > 1:
+            continue
+        owner = next(iter(roles), None)
+        keys = None
+        if skills:
+            skill, fragment = next(iter(skills.items()))
+            # A lone short action is insufficient to identify a named skill.
+            if (to_chinese and len(fragment.split()) < 2) or (
+                not to_chinese and len(fragment) < 4
+            ):
+                continue
+        elif owner and len(terms) == 1:
+            term, fragment = next(iter(terms.items()))
+            if text.count(fragment) != 1 or fragment in roles[owner] or roles[owner] in fragment:
+                continue
+            # Resolve uniqueness before checking corpus availability. Only
+            # the very context carrying the official term anchor can qualify.
+            links = conn.execute(
+                "SELECT r.src_entity_id, m.evidence_key FROM kb_relations r "
+                "JOIN kb_relations m ON m.src_entity_id=r.src_entity_id "
+                "WHERE r.dst_entity_id=? AND r.relation_type='skill_of' "
+                "AND m.relation_type='mentions_term' AND m.dst_entity_id=? LIMIT 9",
+                (owner, term),
+            ).fetchall()
+            if len(links) > 8 or len({row[0] for row in links}) != 1:
+                continue
+            skill = links[0][0]
+            keys = {key.rsplit(":", 1)[0] for _, key in links}
+        else:
+            continue
+        if text.count(fragment) != 1:
+            continue
+        # Do not borrow a count from another clause or a distant occurrence.
+        start = sentence.index(fragment)
+        end = start + len(fragment)
+        before = re.split(r"，|,(?!\d)", sentence[:start])[-1]
+        after = re.split(r"，|,(?!\d)", sentence[end:], maxsplit=1)[0]
+        local_text = before + fragment + after
+        if len(before) > 100 or len(after) > 100:
+            continue
+        if not skills and owner and not _matches(roles[owner], local_text):
+            continue
+        item = _skill_passage(conn, skill, owner, fragment, keys, local_text)
+        if item:
+            return item
+    return None

@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, TypeVar, cast, overload
 
-from .corpus_retrieval import ParallelExample, retrieve_parallel_examples
+from .corpus_retrieval import ParallelExample, retrieve_parallel_examples, retrieve_skill_effect
 from .dialogue_corpus import DIALOGUE_SCHEMA
 from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
@@ -1056,6 +1056,13 @@ class KnowledgeBaseReader:
     def entity_count(self) -> int:
         row = self._conn.execute("SELECT COUNT(*) AS count FROM kb_entities").fetchone()
         return int(row["count"]) if row is not None else 0
+
+    def skill_effect(
+        self, text: str, pairs: Sequence[tuple[str, str]], *, to_chinese: bool,
+    ) -> ParallelExample | None:
+        if not self._has_parallel_corpus:
+            return None
+        return retrieve_skill_effect(self._conn, text, pairs, to_chinese=to_chinese)
 
     def parallel_examples(
         self,

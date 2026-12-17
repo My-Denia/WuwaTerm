@@ -324,8 +324,22 @@ knowledge_runtime (thread-safe revision-checked runtime + query)
 `corpus_builder` builds the optional parallel TextMap corpus offline.
 The default G4 path queries entity knowledge and skips parallel retrieval.
 With `parallel_examples_enabled=True`, the same reader session can supply up
-to two complete Chinese–English pairs per initial translation prompt. Plain,
-protected and long-text segments share this path. A missing corpus or failed
+to two complete Chinese–English examples per initial translation prompt.
+Each serialized example is limited to 900 characters. Ordinary examples have
+priority. If space remains, one slot can hold a skill passage with a unique
+canonical skill name or a same-clause playable character and indexed term
+linked to one skill by `skill_of` and `mentions_term`. In the latter case the
+term link must cite the returned context key. The reader prefers a complete
+`skill_resume` and falls back to a complete `skill_describe` from the same
+skill. Only display markup is stripped. Both languages must agree on numbers
+with the source clause containing the fragment. A count elsewhere cannot
+qualify the passage. Unresolved placeholders and oversized rows are skipped.
+The reader abstains if the fragment has more than 100 characters on either
+side within its clause or the named character conflicts with the skill owner.
+The model decides whether the passage applies at the named fragment.
+Ownership does not imply agency.
+
+Plain, protected and long-text segments share this path. A missing corpus or failed
 passage lookup leaves term guidance intact. The request policy separates
 cache entries in both directions. A document keeps its first passage revision
 without holding a reader during model calls. If the database changes, Core

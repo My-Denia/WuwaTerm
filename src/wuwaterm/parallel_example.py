@@ -17,6 +17,8 @@ class ParallelExample:
     en: str
     match_kind: str
     source_fragment: str = ""
+    skill: tuple[str, str] | None = None
+    skill_of: tuple[str, str] | None = None
 
 
 _DEVELOPER_TEXT = re.compile(
@@ -35,13 +37,22 @@ def numbers_match(source: str, candidate: str) -> bool:
 
 
 def _valid_pair(item: ParallelExample) -> bool:
+    effect = item.match_kind in ("skill_resume", "skill_describe")
+    if effect:
+        if not item.skill or not item.skill_of or not item.source_fragment:
+            return False
+    elif item.skill or item.skill_of:
+        return False
     if (
-        item.match_kind not in ("exact", "near", "related")
+        (not effect and item.match_kind not in ("exact", "near", "related"))
         or not re.fullmatch(r"[\w.:-]{1,160}", item.text_key)
         or len(item.source_fragment) > 48
     ):
         return False
-    for side in (item.zh, item.en, item.source_fragment or None):
+    names = (*(item.skill or ()), *(item.skill_of or ()))
+    if any(len(name) > 100 for name in names):
+        return False
+    for side in (item.zh, item.en, item.source_fragment or None, *names):
         if side is not None and (
             len(side) > 600 or not side.strip() or re.search(r"[\x00\ud800-\udfff<>{}]", side)
             or _DEVELOPER_TEXT.search(side) or extract_placeholders(side)
@@ -56,7 +67,10 @@ def render_parallel_example(item: ParallelExample) -> str | None:
         return None
     if not _valid_pair(item):
         return None
-    row = dict(match_kind=item.match_kind, zh=item.zh, en=item.en)
+    row: dict[str, object] = dict(match_kind=item.match_kind, zh=item.zh, en=item.en)
+    if item.skill and item.skill_of:
+        row["skill"] = dict(zh=item.skill[0], en=item.skill[1])
+        row["skill_of"] = dict(zh=item.skill_of[0], en=item.skill_of[1])
     if item.source_fragment:
         row["source_fragment"] = item.source_fragment
     encoded = json.dumps(row, ensure_ascii=False, separators=(",", ":"))

@@ -682,6 +682,7 @@ class KnowledgeRuntime:
         max_scalars: int = DEFAULT_MAX_SCALARS,
         source_to_chinese: bool | None = None,
         include_parallel_examples: bool = False,
+        official_pairs: tuple[tuple[str, str], ...] = (),
         before_source: str = "",
     ) -> DomainKnowledgeCandidatesResult:
         """Retrieve soft prompt candidates and the exact ``knowledge_revision`` read.
@@ -744,6 +745,16 @@ class KnowledgeRuntime:
                             entity_ids=tuple(item.entity_id for item in selected),
                             limit=2,
                         )
+                        pairs = official_pairs + tuple(
+                            (item.zh, item.en) for item in selected
+                            if item.evidence_tier == "exact_surface"
+                        )
+                        if len(examples) < 2 and pairs:
+                            effect = reader.skill_effect(text, pairs, to_chinese=source_to_chinese)
+                            if effect and all(
+                                (item.zh, item.en) != (effect.zh, effect.en) for item in examples
+                            ):
+                                examples += (effect,)
                     except (KnowledgeBaseError, sqlite3.Error):
                         if scope is not None:
                             scope.cacheable = False
