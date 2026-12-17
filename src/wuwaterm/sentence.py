@@ -602,15 +602,18 @@ def _contains_term(value: str, text: str) -> bool:
     )
 
 
-def _layout_offsets(text: str) -> tuple[int, ...]:
+def _layout_offsets(text: str) -> Sequence[int]:
     """Every offset of ``text`` in the coordinate space of ``layout_text(text)``.
 
-    ``layout_text`` only rewrites line breaks, so an offset maps by counting
-    what comes before it: a CRLF pair collapses to one character, every other
-    break keeps one. Knowledge-base spans are recorded on the text as
-    retrieved, while review spans are read from the LF view, and this is the
-    one conversion between the two.
+    ``layout_text`` only rewrites line breaks, and the sole rewrite that
+    changes length is CRLF to one LF: every other break stays one character.
+    Knowledge-base spans are recorded on the text as retrieved, while review
+    spans are read from the LF view, so this is the one conversion between
+    them. Without a CRLF pair the mapping is the identity and no table is
+    built.
     """
+    if "\r\n" not in text:
+        return range(len(text) + 1)
     offsets = [0] * (len(text) + 1)
     written = 0
     index = 0
