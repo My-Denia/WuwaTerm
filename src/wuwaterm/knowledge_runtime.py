@@ -17,10 +17,12 @@ import threading
 import time
 from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from .parallel_example import ParallelExample
 from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_MAX_SCALARS,
@@ -101,12 +103,35 @@ class KnowledgeBaseStatus:
     builder_mismatches: tuple[tuple[str, str, str], ...] = ()
 
 
+@dataclass
+class KnowledgeReadScope:
+    """Bind passages to one revision without holding a reader across model calls."""
+
+    cache_revision: str | None = None
+    passage_revision: str | None = None
+    cacheable: bool = True
+
+    @contextmanager
+    def track(self) -> Iterator[None]:
+        token = _read_scope.set(self)
+        try:
+            yield
+        finally:
+            _read_scope.reset(token)
+
+
+_read_scope: ContextVar[KnowledgeReadScope | None] = ContextVar(
+    "knowledge_read_scope", default=None
+)
+
+
 @dataclass(frozen=True)
 class DomainKnowledgeCandidatesResult:
     """Soft prompt candidates paired with the exact KB revision read under lock."""
 
     candidates: tuple[DomainKnowledgeCandidate, ...] = ()
     knowledge_revision: str | None = None
+    parallel_examples: tuple[ParallelExample, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -656,17 +681,23 @@ class KnowledgeRuntime:
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
         source_to_chinese: bool | None = None,
+        include_parallel_examples: bool = False,
     ) -> DomainKnowledgeCandidatesResult:
         """Retrieve soft prompt candidates and the exact ``knowledge_revision`` read.
 
-        Degrades safely to empty candidates with ``knowledge_revision=None`` on
-        any unavailability or SQLite error without blocking translation or
-        leaking filesystem paths.
+        A failed base query returns no evidence. A failed parallel lookup
+        preserves the existing term candidates and their revision.
         """
         if self._path is None or not text or not text.strip():
             return DomainKnowledgeCandidatesResult()
+        scope = _read_scope.get()
         try:
             with self._query_session(service) as (reader, revision):
+                if scope is not None:
+                    if scope.cache_revision != revision:
+                        scope.cacheable = False
+                    if scope.passage_revision is None:
+                        scope.passage_revision = revision
                 try:
                     raw = reader.query(
                         text,
@@ -680,6 +711,8 @@ class KnowledgeRuntime:
                         source_to_chinese=source_to_chinese,
                     )
                 except (KnowledgeBaseError, sqlite3.Error):
+                    if scope is not None:
+                        scope.cacheable = False
                     with self._lock:
                         degraded = self._mark_query_failed_locked(reader)
                     if degraded:
@@ -688,22 +721,45 @@ class KnowledgeRuntime:
                             "dictionary-only mode until a retry succeeds"
                         )
                     return DomainKnowledgeCandidatesResult()
+                selected = prepare_prompt_domain_knowledge_candidates(
+                    text,
+                    raw,
+                    locked_surfaces=locked_surfaces,
+                    reference_surfaces=reference_surfaces,
+                    max_candidates=max_candidates,
+                    max_scalars=max_scalars,
+                )
+                examples: tuple[ParallelExample, ...] = ()
+                if include_parallel_examples and source_to_chinese is not None and (
+                    scope is None or scope.passage_revision == revision
+                ):
+                    # Only admitted exact evidence can seed related passages.
+                    # A corpus failure must leave the existing KB path intact.
+                    try:
+                        examples = reader.parallel_examples(
+                            text,
+                            to_chinese=source_to_chinese,
+                            entity_ids=tuple(item.entity_id for item in selected),
+                            limit=2,
+                        )
+                    except (KnowledgeBaseError, sqlite3.Error):
+                        if scope is not None:
+                            scope.cacheable = False
+                        with self._lock:
+                            self._warn_once_locked(
+                                ("parallel", revision), "parallel text retrieval unavailable"
+                            )
         except KnowledgeUnavailableError:
+            if scope is not None and scope.cache_revision is not None:
+                scope.cacheable = False
             return DomainKnowledgeCandidatesResult()
         with self._lock:
             self._note_query_ok_locked(reader)
-        selected = prepare_prompt_domain_knowledge_candidates(
-            text,
-            raw,
-            locked_surfaces=locked_surfaces,
-            reference_surfaces=reference_surfaces,
-            max_candidates=max_candidates,
-            max_scalars=max_scalars,
-        )
-        if not selected:
+        if not selected and not examples:
             return DomainKnowledgeCandidatesResult()
         return DomainKnowledgeCandidatesResult(
             candidates=selected,
+            parallel_examples=examples,
             knowledge_revision=revision,
         )
 

@@ -12,6 +12,7 @@ from time import monotonic
 from typing import Any, Literal
 
 from .cjk_span import MATCHER_REVISION
+from .knowledge_runtime import KnowledgeReadScope
 from .prompt_references import PromptReferencesSnapshot
 from .sentence import SentenceTranslator, current_prompt_templates
 from .translation_plan import (
@@ -278,6 +279,7 @@ def build_translation_cache_key(
     fallback_text: str | None = None,
     context: Any = None,
     llm_config: Any = None,
+    knowledge_scope: KnowledgeReadScope | None = None,
 ) -> str:
     """Build a 64-character SHA-256 cache key covering all output-affecting dimensions.
 
@@ -287,6 +289,8 @@ def build_translation_cache_key(
         knowledge_identity: Any = "off"
     else:
         kb_status = translator.knowledge_base_status()
+        if knowledge_scope is not None:
+            knowledge_scope.cache_revision = kb_status.knowledge_revision
         knowledge_identity = [
             bool(kb_status.available),
             kb_status.knowledge_revision,

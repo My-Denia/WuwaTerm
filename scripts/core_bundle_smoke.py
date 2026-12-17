@@ -149,7 +149,7 @@ def prepare_source(root: Path) -> Path:
                 f"> Resource Version: {profile.expected_resource_version}</br>\n"
                 f"> Changelist: {profile.expected_changelist}\n"
             )
-        elif relative.startswith("Textmaps/"):
+        elif relative.startswith("Textmaps/") and relative.endswith("/multi_text/MultiText.json"):
             mapping = texts.get(relative.split("/")[1], {})
             body = json.dumps(
                 [{"Id": key, "Content": value} for key, value in mapping.items()],

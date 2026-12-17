@@ -83,13 +83,16 @@ PINNED_WUTHERINGDATA_COMMIT = ACTIVE_SOURCE_PROFILE.pinned_commit
 WUTHERINGDATA_REPO = ACTIVE_SOURCE_PROFILE.repo_url
 
 # Complete, single-source-of-truth file manifest read from Arikatsu
-# WutheringWaves_Data by data_source, builder, and knowledge_builder (35 files).
+# WutheringWaves_Data by data_source, builder, and knowledge_builder.
 ARIKATSU_REQUIRED_SOURCE_FILES: tuple[str, ...] = (
     "README.md",
     "Textmaps/zh-Hans/multi_text/MultiText.json",
     "Textmaps/en/multi_text/MultiText.json",
     "Textmaps/ja/multi_text/MultiText.json",
     "Textmaps/ko/multi_text/MultiText.json",
+    # Bilingual targets of RedirectDbIndex=1 in the main TextMaps.
+    "Textmaps/zh-Hans/multi_text_1sthalf/MultiText.json",
+    "Textmaps/en/multi_text_1sthalf/MultiText.json",
     "BinData/PhoneMsg/chatbg.json",
     "BinData/PhoneMsg/chatcharm.json",
     "BinData/PhoneMsg/chatdialog.json",

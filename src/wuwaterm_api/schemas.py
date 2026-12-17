@@ -302,9 +302,10 @@ class PromptReferenceCallBody(BaseModel):
         default=None,
         pattern=r"^[0-9a-f]{64}$",
         description=(
-            "SHA-256 revision of the companion knowledge database used for "
-            "domain knowledge items rendered into this call's prompt, or null "
-            "when no companion KB candidates were written into the prompt."
+            "SHA-256 revision of the companion knowledge database if this call's "
+            "prompt includes any term candidate or bilingual example from that "
+            "database, or null otherwise. When only bilingual examples appear, "
+            "`items` can be empty."
         ),
     )
 

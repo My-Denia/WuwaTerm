@@ -13,6 +13,12 @@ translations, so an in-game term keeps the official string while a word that is
 also an ordinary word keeps its sentence meaning. Without a configured model the
 translator substitutes the official terms locally instead.
 
+Bilingual example retrieval is off by default pending acceptance on unseen
+articles. When enabled, Core may send up to two official Chinese–English
+pairs from the local knowledge database to the configured provider per
+initial translation segment, even without client `context`. TextMap keys
+stay local. Disabling examples keeps ordinary G4 knowledge retrieval active.
+
 Generated TextMap data, SQLite DBs, runtime settings, channel reply indexes,
 tokens, API keys, and real Telegram chat/user/message ids must stay out of
 commits and public logs.
@@ -84,8 +90,7 @@ endpoint validates the request and answers `llm_unavailable` without calling a
 model or sending any text anywhere.
 
 Translation context (`translation-context-v1`, [ADR 0019](adr/0019-document-context-and-human-precedents.md))
-is opt-in per request: a `POST /v1/translations` body without `context` sends
-exactly what it sent before. With `context`, the previous segment's source and
+is opt-in per request. With `context`, the previous segment's source and
 translation (at most 400 scalars each) and the listed precedents go into the
 same model request. Long texts that Core cuts itself (Telegram channel posts
 over the per-call limit) carry the previous segment the same way.
@@ -126,8 +131,7 @@ cached answers never leak across different preferences; and when a request
 explicitly sets `include_prompt_references`, the selected glossary and
 memory items are echoed back to that same client in the response's
 `prompt_references`. The server does not persist the texts, write them to
-disk, or log them (or the personal entries in them), and a request that
-sends none of them sends exactly the bytes it sent before. They still reach
+disk, or log them (or the personal entries in them). They still reach
 the configured model as part of that prompt, like the segment itself.
 Sending them is the client's decision, per request: a client sends
 personal glossary entries or memory pairs only when the server lists
@@ -205,6 +209,12 @@ Optional LLM environment variables:
   Translation requests only; a blank value is that direction's default and an
   unknown value logs a warning naming the variable and uses that default. Read
   on every request.
+- `WUWATERM_TRANSLATION_PARALLEL_EXAMPLES=on` enables bilingual examples at
+  translator construction. An explicit `build_translator` argument
+  `parallel_examples_enabled` takes precedence. With a bound `llm_config`,
+  the factory ignores this environment variable and defaults to off.
+  Direct `SentenceTranslator` construction also requires an explicit opt-in.
+  Per-request provider overrides do not change the translator's setting.
 - `WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL` and
   `WUWATERM_TRANSLATION_POST_VERIFY_REPAIR`, rollback switches for the
   2026-12-14 G4 policy (all-soft `en->zh` term guidance and the deterministic

@@ -281,7 +281,7 @@ def _http_handler(payloads, *, seen=None, override=None):
 
 @pytest.fixture()
 def tiny_http_payloads(monkeypatch):
-    """Shrink the pinned manifest so error paths need no 35-file download."""
+    """Shrink the pinned manifest for error-path tests."""
     from wuwaterm import data_source
 
     monkeypatch.setattr(
@@ -297,13 +297,14 @@ def test_fetch_pinned_source_http_writes_manifest_and_builds_non_git(
     from wuwaterm import knowledge_builder as kb_mod
 
     # Single-source-of-truth check: manifest covers every Arikatsu file read by both builders.
-    assert len(ARIKATSU_REQUIRED_SOURCE_FILES) == 35
     assert set(ARIKATSU_REQUIRED_SOURCE_FILES) == {
         "README.md",
         "Textmaps/zh-Hans/multi_text/MultiText.json",
         "Textmaps/en/multi_text/MultiText.json",
         "Textmaps/ja/multi_text/MultiText.json",
         "Textmaps/ko/multi_text/MultiText.json",
+        "Textmaps/zh-Hans/multi_text_1sthalf/MultiText.json",
+        "Textmaps/en/multi_text_1sthalf/MultiText.json",
         "BinData/speaker/speaker.json",
         "BinData/skill/skilldescription.json",
         "BinData/weapon/weaponreson.json",
@@ -349,25 +350,32 @@ def test_fetch_pinned_source_http_writes_manifest_and_builds_non_git(
 
     seen: list[str] = []
     dest = tmp_path / "http-source"
+    # The same pinned commit was previously installed without redirect targets.
+    previous = tuple(
+        rel for rel in ARIKATSU_REQUIRED_SOURCE_FILES if "/multi_text_1sthalf/" not in rel
+    )
+    with monkeypatch.context() as old:
+        old.setattr("wuwaterm.data_source.ARIKATSU_REQUIRED_SOURCE_FILES", previous)
+        fetch_pinned_source_http(
+            dest, commit=_HTTP_COMMIT, transport=httpx.MockTransport(_http_handler(payloads))
+        )
+    with pytest.raises(DataSourceError, match="missing required files: .*multi_text_1sthalf"):
+        inspect_data_source(dest, "arikatsu")
+
+    prefix = "https://mirror.example.invalid/ww-data/"
     provenance = fetch_pinned_source_http(
         dest,
         commit=_HTTP_COMMIT,
-        base_url_prefix="https://mirror.example.invalid/ww-data/",
+        base_url_prefix=prefix,
         transport=httpx.MockTransport(_http_handler(payloads, seen=seen)),
     )
-    assert len(seen) == 35
-    assert all(
-        url.startswith(f"https://mirror.example.invalid/ww-data/{_HTTP_COMMIT}/")
-        for url in seen
-    )
+    assert sorted(seen) == sorted(f"{prefix}{_HTTP_COMMIT}/{rel}" for rel in payloads)
     assert not (dest / ".git").exists()
     metadata = json.loads((dest / HTTP_SOURCE_METADATA_FILENAME).read_text("utf-8"))
     assert metadata["commit"] == _HTTP_COMMIT
-    # The published digest is the incremental hash of the served bytes.
-    assert (
-        metadata["files"]["README.md"]
-        == hashlib.sha256(payloads["README.md"]).hexdigest()
-    )
+    assert metadata["files"] == {
+        rel: hashlib.sha256(body).hexdigest() for rel, body in payloads.items()
+    }
     assert inspect_data_source(dest, "arikatsu") == provenance
 
     # A non-git HTTP-fetched directory builds both databases.

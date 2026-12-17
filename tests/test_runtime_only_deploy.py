@@ -1373,6 +1373,7 @@ def test_runtime_only_container_kb_probe_script_validates_hash_schema_and_revisi
     [
         ("fingerprint", "0" * 64),
         ("builder", "999"),
+        ("builder_v3", "3"),
         ("fingerprint_missing", None),
     ],
 )
@@ -1404,9 +1405,13 @@ def test_read_knowledge_identity_rejects_stale_builder_identity(tmp_path: Path, 
     assert identity.kb_builder_version == KB_BUILDER_VERSION
     assert identity.kb_feature_fingerprint == compute_kb_feature_fingerprint()
 
-    key = "kb_builder_version" if defect == "builder" else "kb_feature_fingerprint"
+    key = "kb_builder_version" if defect in ("builder", "builder_v3") else "kb_feature_fingerprint"
     conn = sqlite3.connect(kb_db)
     try:
+        if defect == "builder_v3":
+            # Dropping the FTS5 virtual table also removes its shadow tables.
+            conn.execute("DROP TABLE parallel_fts")
+            conn.execute("DROP TABLE parallel_text")
         if value is None:
             conn.execute("DELETE FROM kb_metadata WHERE key = ?", (key,))
         else:
@@ -1419,7 +1424,10 @@ def test_read_knowledge_identity_rejects_stale_builder_identity(tmp_path: Path, 
         dm.read_knowledge_identity(root, "data/knowledge.db", expected_terms_revision=terms_rev)
     assert excinfo.value.code == "knowledge_database_builder_drift"
     message = str(excinfo.value)
-    assert "rebuild knowledge.db" in message
+    assert (
+        "rebuild knowledge.db with the current builder via a coordinated "
+        "full deployment before using --runtime-only"
+    ) in message
     assert compute_kb_feature_fingerprint() in message
     if value is not None:
         assert value in message

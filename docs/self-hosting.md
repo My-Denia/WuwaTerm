@@ -543,6 +543,15 @@ the pre-G4 hard `en->zh` locks and `WUWATERM_TRANSLATION_POST_VERIFY_REPAIR=off`
 disables the corrective call; both are rollback switches that are removed after
 one stable minor release with no online missed-term rollback.
 
+**Bilingual examples are off by default pending acceptance on unseen articles.**
+For a comparison on the same version 4 `knowledge.db`, leave knowledge retrieval
+enabled and change only `WUWATERM_TRANSLATION_PARALLEL_EXAMPLES` from `off` to
+`on` in the deployment's `.env`. Recreate `wuwaterm-api` after each change.
+Compose passes the setting through the service's `env_file`. The API reads it
+when constructing the translator. Setting it back to `off` keeps G4 term
+guidance and skips example queries. No database rebuild is needed between
+runs. See [the evaluation procedure](architecture.md#component-map-and-dependency-direction).
+
 An OpenAI-compatible endpoint may reject provider-specific reasoning fields.
 An HTTP 400 with `error.code=unsupported_parameter` and `error.param` equal to
 `thinking` or `reasoning_effort` produces a safe compatibility warning. For
@@ -1139,6 +1148,23 @@ image; and the same warning as above applies to it, so put the tag in `.env`
 if you do not want to carry it on every command.
 
 ## Upgrade
+
+**Upgrading a companion database built before version 4.** The runtime can
+still read entities from a version 3 `knowledge.db` that matches the active
+`terms.db` revision. Translation continues without bilingual examples if
+the corpus is absent or the companion database is disabled or unavailable.
+Deployment checks require both the current `kb_builder_version` (`4`) and
+`kb_feature_fingerprint`, even when the schema and terms revision match.
+Reusing the old database with `--runtime-only` fails with
+`knowledge_database_builder_drift`.
+
+On a managed VPS, run the full update (`sh deploy/vps-update.sh` from the
+current release) to rebuild and verify both databases together. For a manual
+upgrade, follow the candidate build and promotion steps below. The existing
+`build-kb` step now indexes aligned Chinese and English TextMap lines in
+`knowledge.db`. Keep raw game text and generated databases out of public
+distributions. [Model translation](privacy-and-llm.md#dictionary-first-boundary)
+may send selected examples to the configured provider only when enabled.
 
 Move the source first, on either path:
 
