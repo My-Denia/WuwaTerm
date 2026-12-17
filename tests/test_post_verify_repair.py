@@ -1,10 +1,10 @@
 """Deterministic post-verify check and its one bounded corrective call.
 
 The checker is the request's own term evidence plus Layer-1 structure
-checks; a request with hard locks falls back to ``review-v2``. Only a
-high-confidence defect earns a retry, the retry is one minimal call, and an
-answer that does not strictly improve is thrown away so a valid draft can
-never become a failure.
+checks; with ``WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL`` off it falls back to
+``review-v2``. Only a high-confidence defect earns a retry, the retry is one
+minimal call, and an answer that does not strictly improve is thrown away so
+a valid draft can never become a failure.
 """
 
 from __future__ import annotations
@@ -256,9 +256,9 @@ def test_disabled_flag_keeps_the_single_call_path(tmp_path):
 def test_review_request_error_skips_term_review_without_failing(tmp_path, monkeypatch):
     # A pair the reviewer refuses (too many scalars, a lone surrogate) must not
     # turn a valid answer into an exception: structure findings still count,
-    # term review is simply skipped. A weapon is a hard lock in en->zh, so the
-    # request evidence has no positions and the checker really reaches the
-    # dictionary-review fallback that can raise.
+    # term review is simply skipped. This fixture leaves the soft-all switch
+    # off, so the checker really reaches the dictionary-review fallback that
+    # can raise (a weapon is a hard lock in en->zh as well).
     import wuwaterm.sentence as sentence_module
 
     def echo_lock(payload):
@@ -526,10 +526,10 @@ def test_offered_name_spans_follow_the_lf_view_and_every_recorded_occurrence(
 
 
 def test_hard_lock_fallback_keeps_tags_and_crlf_coordinates(tmp_path):
-    # With hard locks the request evidence has no positions, so the checker
-    # falls back to the dictionary review. That review runs on the LF source:
-    # a term inside an inline tag is still markup, and an official name the
-    # answer already carries is not demanded again.
+    # With the soft-all switch off the checker falls back to the dictionary
+    # review. That review runs on the LF source: a term inside an inline tag is
+    # still markup, and an official name the answer already carries is not
+    # demanded again.
     translator, _calls = _translator(
         tmp_path,
         (
@@ -924,3 +924,91 @@ def test_a_compatible_complete_name_keeps_the_fragment_requirement(tmp_path):
 
     assert "热熔方块" in _translate_protected(translator, source).render()
     assert len(calls) == 2
+
+
+def _reference_only_record(zh: str, en: str, key: str) -> TermRecord:
+    """A derived name row: its surfaces are references, never hard locks."""
+    return TermRecord(
+        category="term",
+        source_file="BinData/role/roletag.json",
+        source_id=key,
+        text_key=key,
+        zh=zh,
+        en=en,
+    )
+
+
+def test_a_reference_only_full_name_still_withdraws_a_fragment(tmp_path):
+    # The complete name is reference-only (a derived row), so it is optional
+    # guidance; the withdrawal side must still see it, or a correctly
+    # translated name gets repaired into the literal short fragment.
+    source = ProtectedText(
+        ("Lamplight in ", "Mirage", " glows."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    placeholders = re.findall(
+        r"__WUWA_HTML_[0-9a-f]{16}_\d{4}__", source.for_model()
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (
+            _record("蜃境状态", "Mirage", category="resonator"),
+            _reference_only_record("灯影", "Lamplight in Mirage", "fixture:ro:1"),
+        ),
+        (f"{placeholders[0]}灯影{placeholders[1]}发光。",),
+        en_zh_soft_all=True,
+    )
+
+    assert "灯影" in _translate_protected(translator, source).render()
+    assert len(calls) == 1
+
+
+def test_a_delivered_dictionary_name_withdraws_the_kb_alternative(tmp_path):
+    # The KB's complete name differs from the dictionary's, and the answer used
+    # the dictionary's official translation. At the same complete position a
+    # delivered official name must not be forced to change.
+    source = ProtectedText(
+        ("", "Gang", " Member."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    placeholders = re.findall(
+        r"__WUWA_HTML_[0-9a-f]{16}_\d{4}__", source.for_model()
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (
+            _record("帮派", "Gang", category="weapon"),
+            _record("帮派成员", "Gang Member", category="weapon"),
+        ),
+        (f"{placeholders[0]}帮派成员{placeholders[1]}。",),
+        en_zh_soft_all=True,
+    )
+    _offer_kb(translator, "Gang Member", "帮派打手")
+
+    assert "帮派成员" in _translate_protected(translator, source).render()
+    assert len(calls) == 1
+
+
+def test_the_soft_all_switch_keeps_the_dictionary_review(tmp_path):
+    # With the switch off the request goes back to the dictionary review even
+    # when this segment happens to have no hard lock (resonator references).
+    source = ProtectedText(
+        ("We talked about ", "Reminiscence", ": Denia."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    placeholders = re.findall(
+        r"__WUWA_HTML_[0-9a-f]{16}_\d{4}__", source.for_model()
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (
+            _record("追忆状态", "Reminiscence", category="resonator"),
+            _record("共鸣回响·达妮娅", "Reminiscence: Denia", category="resonator"),
+        ),
+        (f"我们聊到了{placeholders[0]}共鸣回响{placeholders[1]}·达妮娅。",),
+        en_zh_soft_all=False,
+    )
+
+    final = _translate_protected(translator, source)
+    assert "共鸣回响" in final.render() and "达妮娅" in final.render()
+    assert len(calls) == 1

@@ -717,8 +717,9 @@ class _FullTextTermEvidence:
     whole there. This match runs on the joined text without those cuts, and
     only when a term would otherwise be reported, so it can withdraw a
     fragment's report when every complete name at that position conflicts with
-    it, or when one of them is already translated. It never adds a requirement,
-    and one instance is shared by the draft and the retry check of a request.
+    it, or when one of them is already translated. Optional references count
+    too: the match can only withdraw. It never adds a requirement, and one
+    instance is shared by the draft and the retry check of a request.
     """
 
     def __init__(
@@ -739,11 +740,10 @@ class _FullTextTermEvidence:
                 self._text,
                 to_chinese=True,
                 allow_plural_inflection=True,
+                allow_nfkc_spelling=True,
             )
             named: dict[tuple[int, int], list[str]] = {}
             for reference in renderable_references(locked.references, to_chinese=True):
-                if reference.reason in _OPTIONAL_REFERENCE_REASONS:
-                    continue
                 for occurrence in reference.occurrences:
                     if not any(
                         occurrence.start < boundary < occurrence.end
@@ -764,28 +764,30 @@ class _FullTextTermEvidence:
     ) -> bool:
         """Whether ``span`` is a fragment of a split official name.
 
-        Every translation of every complete name that strictly contains
-        ``span`` is aggregated first. The fragment's report is withdrawn when
-        one of them is already in the answer -- a legitimate complete name must
-        not be forced to change -- or when none of them is compatible with the
-        fragment's official Chinese: demanding it would repair the correct name
-        into a literal part. A compatible alternative, an independent
-        occurrence and the unseen full name itself are all left alone.
+        Every translation of every complete name that contains ``span`` is
+        aggregated first. The fragment's report is withdrawn when one of them
+        is already in the answer -- a legitimate complete name must not be
+        forced to change -- or when it is a fragment of a strictly longer name
+        and none of that name's translations is compatible with the fragment's
+        official Chinese: demanding it would repair the correct name into a
+        literal part. A compatible alternative, an independent occurrence and
+        the complete name itself when nothing correct was delivered are all
+        left alone.
         """
         start, end = span
-        names = tuple(
-            zh
-            for name_start, name_end, translations in self._matches()
-            if name_start <= start
-            and end <= name_end
-            and (name_start, name_end) != (start, end)
-            for zh in translations
-        )
-        if not names:
-            return False
+        names: list[str] = []
+        longer: list[str] = []
+        for name_start, name_end, translations in self._matches():
+            if not (name_start <= start and end <= name_end):
+                continue
+            names.extend(translations)
+            if (name_start, name_end) != (start, end):
+                longer.extend(translations)
         if any(_contains_term(zh, target) for zh in names):
             return True
-        return not any(value and value in zh for zh in names for value in targets)
+        return bool(longer) and not any(
+            value and value in zh for zh in longer for value in targets
+        )
 
 
 def _offered_name_covers(
@@ -1847,9 +1849,9 @@ class SentenceTranslator:
                 offered_names=kb_candidates,
                 expected_terms=(
                     (
-                        None
-                        if locked.locks
-                        else _offered_expected_terms(text, locked.references)
+                        _offered_expected_terms(text, locked.references)
+                        if self._en_zh_soft_all
+                        else None
                     )
                     if to_chinese
                     else ()
@@ -2153,9 +2155,9 @@ class SentenceTranslator:
         ``expected_terms`` is this request's own term evidence: the source
         spellings it offered the model, their official targets and their LF
         spans. It is required so no caller can quietly fall back to a fresh
-        dictionary review; ``None`` is explicit and only a request that used
-        hard locks passes it, because there the request evidence has no
-        positions. A term is a defect only when the surface is not an everyday
+        dictionary review; ``None`` is explicit and only a request with
+        ``WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL`` off passes it, keeping the
+        dictionary review and its 2,000-scalar cap. A term is a defect only when the surface is not an everyday
         word or game homograph and none of its official targets already appears
         in the answer, or when a multi-sense game word was left in English
         inside a game context. A span that is entirely an inline tag token is
@@ -2265,7 +2267,7 @@ class SentenceTranslator:
     def _reviewed_expected_terms(
         self, source: str, target: str
     ) -> tuple[_ExpectedTerm, ...]:
-        """Dictionary review of the pair, for a request that used hard locks."""
+        """Dictionary review of the pair, for the soft-all-off request path."""
         try:
             report = _review_pair(
                 self.service, source, target, "zh", review_version="review-v2"
@@ -2988,14 +2990,14 @@ class SentenceTranslator:
             offered_names=kb_candidates,
             expected_terms=(
                 (
-                    None
-                    if locked.locks
-                    else _offered_expected_terms(
+                    _offered_expected_terms(
                         visible_text,
                         locked.references,
                         _protected_segment_offsets(protected),
                         kb_candidates,
                     )
+                    if self._en_zh_soft_all
+                    else None
                 )
                 if to_chinese
                 else ()

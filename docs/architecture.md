@@ -520,16 +520,17 @@ name whose recorded span strictly crosses an inline structure boundary is
 also counted: the first answer was given that name even though a tag splits
 its occurrence. A short fragment that the segment cut produced is also
 withdrawn when the joined visible text matches complete official names and
-either one of them is already translated or none of their translations is
-compatible with the fragment's: all translations of one name are aggregated
-first, and demanding the fragment would repair a correct name into a literal
-part. That second match runs once, lazily, only when the fragment would be
-reported, it leaves a compatible alternative and an independent occurrence
-alone, and it never adds a requirement. The same evidence judges the draft
-and the retry. Text longer
+either one of them is already translated or none of a longer name's
+translations is compatible with the fragment's: all translations of one name
+are aggregated first, and demanding the fragment would repair a correct name
+into a literal part. That second match runs once, lazily, only when the
+fragment would be reported, it leaves a compatible alternative and an
+independent occurrence alone, and it never adds a requirement. The same
+evidence judges the draft and the retry. Text longer
 than 2,000 Unicode scalars, or carrying an isolated surrogate, used to skip
-term review entirely; this path now checks it, while a request that used hard
-locks keeps the dictionary review and its 2,000-scalar cap. The postprocess
+term review entirely; this path now checks it, while the
+`WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL=off` path keeps the dictionary review
+and its 2,000-scalar cap. The postprocess
 version that keys the translation cache covers the change.
 
 Observed edges (static imports among shipped modules):
