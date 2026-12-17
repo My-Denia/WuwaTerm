@@ -14,10 +14,16 @@ use super::unicode::{CAT_ND, structure_category_code};
 use super::{StructureFinding, StructureSpan, alnum_after, alnum_before};
 
 #[derive(Clone, Debug)]
-struct TagInfo {
-    is_closing: bool,
-    is_self_closing: bool,
-    name: String,
+pub(crate) struct TagInfo {
+    pub(crate) is_closing: bool,
+    pub(crate) is_self_closing: bool,
+    pub(crate) name: String,
+    /// Byte range of the attribute payload inside the token text.
+    ///
+    /// Kept as a range so the existing `structure-check-v1` path pays no
+    /// parsing or allocation for attributes it never reads; the paired-tag
+    /// integrity determination reads it through `attribute_signature`.
+    pub(crate) attribute_range: (usize, usize),
 }
 
 #[derive(Clone, Debug)]
@@ -26,7 +32,7 @@ pub(crate) struct MarkupToken {
     pub(super) byte_start: usize,
     pub(super) byte_end: usize,
     key: String,
-    tag_info: Option<TagInfo>,
+    pub(crate) tag_info: Option<TagInfo>,
 }
 
 /// Combined linear-time candidate pattern for all six markup forms:
@@ -85,11 +91,77 @@ fn parse_tag_info(slice: &str) -> Option<TagInfo> {
             .iter()
             .position(|&b| matches!(b, b' ' | b'=' | b'/' | b'>'))?;
     let name = &slice[name_start..name_end];
-    (name != "SapTag").then(|| TagInfo {
+    if name == "SapTag" {
+        return None;
+    }
+    let is_self_closing = slice.ends_with("/>");
+    let body_end = slice.len() - 1; // the closing '>'
+    let attributes_end = if is_self_closing {
+        body_end - 1 // the '/'
+    } else {
+        body_end
+    };
+    Some(TagInfo {
         is_closing,
         is_self_closing: slice.ends_with("/>"),
         name: name.to_string(),
+        attribute_range: (name_end, attributes_end),
     })
+}
+
+/// Identity of a tag's attribute text.
+///
+/// Everything is compared exactly as written: order, spacing and quoting are
+/// part of the existing contract. The one exception is `ano`, whose payload is
+/// the localizable reading of the annotated text; that reading is dropped while
+/// any attribute after it stays exact.
+pub(crate) fn attribute_signature(name: &str, rest: &str) -> String {
+    if name != "ano" {
+        return rest.to_string();
+    }
+    let trimmed = rest.trim_start();
+    let Some(after_eq) = trimmed.strip_prefix('=') else {
+        return rest.to_string();
+    };
+    let payload = after_eq.trim_start();
+    let (_reading, tail) = split_ano_reading(payload);
+    format!("ano{tail}")
+}
+
+/// Split an `ano` payload into its localizable reading and whatever follows.
+/// A reading may contain whitespace (Korean and Japanese readings do), so a
+/// split only happens at `name=`.
+fn split_ano_reading(payload: &str) -> (&str, &str) {
+    for (index, ch) in payload.char_indices() {
+        if !ch.is_whitespace() {
+            continue;
+        }
+        let after = &payload[index + ch.len_utf8()..];
+        if begins_named_attribute(after) {
+            return (&payload[..index], &payload[index..]);
+        }
+    }
+    (payload, "")
+}
+
+fn begins_named_attribute(text: &str) -> bool {
+    let mut chars = text.char_indices();
+    let Some((_, first)) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    for (index, ch) in chars {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | ':') {
+            continue;
+        }
+        if ch.is_whitespace() {
+            return text[index..].trim_start().starts_with('=');
+        }
+        return ch == '=';
+    }
+    false
 }
 
 fn is_valid_printf(text: &str, start: usize, end: usize) -> bool {

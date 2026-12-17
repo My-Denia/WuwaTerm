@@ -98,6 +98,40 @@ def require_native_module() -> ModuleType:
     return mod
 
 
+def paired_tag_integrity(source: str, target: str) -> bool | None:
+    """Check whether ``target`` keeps the tags ``source`` proves are paired.
+
+    Returns ``None`` when the source has no valid open/close pair (the caller
+    can skip a repair call), ``True`` when the target is faithful, and
+    ``False`` when it is definitively damaged: a pair is lost, mismatched,
+    duplicated or re-nested, or a complete source has unexplained target
+    markup.
+
+    Sibling subtrees may reorder. Attributes are compared exactly, except that
+    ``ano``'s localizable reading is dropped. Standalone placeholders,
+    ordinary angle brackets, self-closing tags and unpaired text are not
+    pairs. A fragment only judges pairs wholly present in its source, so
+    cross-segment tags are validated on the reassembled full text. This is
+    independent of ``structure-check-v1``.
+
+    An older native wheel without this symbol raises ``RuntimeError`` with
+    install guidance instead of answering.
+    """
+    mod = require_native_module()
+    check = getattr(mod, "paired_tag_integrity", None)
+    if not callable(check):
+        raise RuntimeError(
+            "Incompatible wuwaterm-text-kernel extension: paired tag integrity "
+            "is missing. Install the matching native wheel from the same Core "
+            "release, or rebuild with `maturin develop --release "
+            "-m crates/wuwaterm-text-kernel-py/Cargo.toml`."
+        )
+    result = check(source, target)
+    if result is not None and type(result) is not bool:
+        raise RuntimeError(f"paired_tag_integrity returned {result!r}")
+    return result
+
+
 def runtime_digit_codepoints() -> frozenset[int]:
     """Return every scalar the running Python counts as ``str.isdigit()``."""
     return frozenset(cp for cp in range(0x110000) if chr(cp).isdigit())
