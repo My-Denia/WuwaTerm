@@ -263,23 +263,23 @@ pub fn paired_tag_integrity(source: &str, target: &str) -> PairedTagIntegrity {
     let source_tokens = markup_tokens(source);
     let target_tokens = markup_tokens(target);
     let source_names = tag_names(&source_tokens);
-    let target_names = tag_names(&target_tokens);
-    // Both sides get the same treatment: a dangling opener whose name the
-    // other side never writes is either the far half of a cross-segment tag or
-    // an ordinary angle bracket that reads as a tag after translation. It was
-    // never a provable pair, so skipping it before pairing cannot swallow one;
-    // it only stops it from breaking an enclosing pair or downgrading the
-    // comparison to the subset branch.
-    let source_skip: HashSet<usize> = explainable_openers(&source_tokens, &target_names)
-        .into_iter()
-        .collect();
-    let target_skip = tolerable_target_openers(
+    // Both sides get the same treatment: an opener whose name no closer on
+    // either side can match is either ordinary angle-bracket text read as a tag
+    // after translation or a marker both sides keep. It was never a provable
+    // pair, so skipping it before pairing cannot swallow one; it only stops it
+    // from breaking an enclosing pair or downgrading the comparison to the
+    // subset branch.
+    let (source_skip, mut target_skip) =
+        unclosed_marker_skips(&source_tokens, &target_tokens);
+    let ordinary_skip = tolerable_target_openers(
         source,
         &source_tokens,
         target,
         &target_tokens,
         &source_names,
+        &target_skip,
     );
+    target_skip.extend(ordinary_skip);
     let source_scan = collect_pairs(&source_tokens, &source_skip);
     if source_scan.pairs.is_empty() {
         return PairedTagIntegrity::NoPairedSource;
@@ -318,6 +318,17 @@ pub fn paired_tag_integrity(source: &str, target: &str) -> PairedTagIntegrity {
     if !multiset_contains(&target_ids, &source_ids) {
         return PairedTagIntegrity::Damaged;
     }
+    // A target may close the source's unfinished tags, but an unresolved
+    // opener the source never had is surplus markup, not a cross-segment
+    // completion.
+    let source_left = dangling_opener_counts(&source_tokens, &source_scan.dangling_openers);
+    let target_left = dangling_opener_counts(&target_tokens, &target_scan.dangling_openers);
+    if target_left
+        .iter()
+        .any(|(name, count)| *count > source_left.get(*name).copied().unwrap_or(0))
+    {
+        return PairedTagIntegrity::Damaged;
+    }
     PairedTagIntegrity::Faithful
 }
 
@@ -327,6 +338,82 @@ fn tag_names(tokens: &[MarkupToken]) -> HashSet<&str> {
         .iter()
         .filter_map(|token| token.tag_info.as_ref().map(|tag| tag.name.as_str()))
         .collect()
+}
+
+/// The names this side writes as closing tags.
+fn closer_names(tokens: &[MarkupToken]) -> HashSet<&str> {
+    tokens
+        .iter()
+        .filter_map(|token| {
+            token
+                .tag_info
+                .as_ref()
+                .filter(|tag| tag.is_closing)
+                .map(|tag| tag.name.as_str())
+        })
+        .collect()
+}
+
+/// Openers of a name no closer on either side can match, skipped before pairing.
+///
+/// A name with no closer on either side cannot form a pair on either side, so
+/// every occurrence is either an ordinary angle bracket read as a tag after
+/// translation or a marker both sides keep. Skipping all source occurrences --
+/// even when the target keeps fewer -- cannot swallow a provable pair and stops
+/// the marker from hiding an enclosing one. Target occurrences are skipped only
+/// up to the source's count: a target surplus stays unresolved and is rejected.
+fn unclosed_marker_skips(
+    source_tokens: &[MarkupToken],
+    target_tokens: &[MarkupToken],
+) -> (HashSet<usize>, HashSet<usize>) {
+    let source_closers = closer_names(source_tokens);
+    let target_closers = closer_names(target_tokens);
+    let mut source_open: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut target_open: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (index, token) in source_tokens.iter().enumerate() {
+        if let Some(tag) = token
+            .tag_info
+            .as_ref()
+            .filter(|tag| !tag.is_closing && !tag.is_self_closing)
+        {
+            source_open.entry(tag.name.as_str()).or_default().push(index);
+        }
+    }
+    for (index, token) in target_tokens.iter().enumerate() {
+        if let Some(tag) = token
+            .tag_info
+            .as_ref()
+            .filter(|tag| !tag.is_closing && !tag.is_self_closing)
+        {
+            target_open.entry(tag.name.as_str()).or_default().push(index);
+        }
+    }
+    let mut source_skip = HashSet::new();
+    let mut target_skip = HashSet::new();
+    for (name, opens) in &source_open {
+        if source_closers.contains(*name) || target_closers.contains(*name) {
+            continue;
+        }
+        source_skip.extend(opens.iter().copied());
+        if let Some(targets) = target_open.get(*name) {
+            target_skip.extend(targets.iter().take(opens.len()).copied());
+        }
+    }
+    (source_skip, target_skip)
+}
+
+/// Unresolved opener tokens of one side, counted by tag name.
+fn dangling_opener_counts(
+    tokens: &[MarkupToken],
+    dangling_openers: &[usize],
+) -> HashMap<&str, usize> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for &index in dangling_openers {
+        if let Some(tag) = tokens[index].tag_info.as_ref() {
+            *counts.entry(tag.name.as_str()).or_default() += 1;
+        }
+    }
+    counts
 }
 
 /// `<...>` runs the markup scanner did not read as tokens.
@@ -385,11 +472,13 @@ fn tolerable_target_openers(
     target: &str,
     target_tokens: &[MarkupToken],
     source_names: &HashSet<&str>,
+    already_skipped: &HashSet<usize>,
 ) -> HashSet<usize> {
     let available = ordinary_angle_brackets(source, source_tokens)
         .saturating_sub(ordinary_angle_brackets(target, target_tokens));
     explainable_openers(target_tokens, source_names)
         .into_iter()
+        .filter(|index| !already_skipped.contains(index))
         .take(available)
         .collect()
 }
@@ -405,16 +494,7 @@ fn explainable_openers(
     tokens: &[MarkupToken],
     other_names: &HashSet<&str>,
 ) -> Vec<usize> {
-    let closer_names: HashSet<&str> = tokens
-        .iter()
-        .filter_map(|token| {
-            token
-                .tag_info
-                .as_ref()
-                .filter(|tag| tag.is_closing)
-                .map(|tag| tag.name.as_str())
-        })
-        .collect();
+    let closers = closer_names(tokens);
     tokens
         .iter()
         .enumerate()
@@ -424,7 +504,7 @@ fn explainable_openers(
                 return None;
             }
             if other_names.contains(tag.name.as_str())
-                || closer_names.contains(tag.name.as_str())
+                || closers.contains(tag.name.as_str())
             {
                 return None;
             }
@@ -570,6 +650,35 @@ mod tests {
         assert_eq!(
             integrity("<b>x</b><Starlight>", "<b>甲</b><b>甲</b><星辉>"),
             PairedTagIntegrity::Damaged
+        );
+        // A marker kept on both sides with no closer on either side cancels
+        // one-for-one instead of hiding the enclosing pair ...
+        assert_eq!(
+            integrity("<color=Red>Check <HP></color>", "检查<HP>"),
+            PairedTagIntegrity::Damaged
+        );
+        assert_eq!(
+            integrity(
+                "<color=Red>Check <HP></color>",
+                "检查<color=Red><HP></color>"
+            ),
+            PairedTagIntegrity::Faithful
+        );
+        // ... an unmatched target marker is surplus ...
+        assert_eq!(
+            integrity(
+                "<color=Red>Check <HP></color>",
+                "检查<color=Red><HP><HP></color>"
+            ),
+            PairedTagIntegrity::Damaged
+        );
+        // ... and more source markers than target ones keep the enclosing pair.
+        assert_eq!(
+            integrity(
+                "<color=Red>Check <HP><HP></color>",
+                "检查<color=Red><HP></color>"
+            ),
+            PairedTagIntegrity::Faithful
         );
         // A same-name dangling tag is still damage beside an ordinary bracket.
         assert_eq!(
