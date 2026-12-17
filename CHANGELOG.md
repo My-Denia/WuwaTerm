@@ -5,6 +5,17 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Post-verify term repair now uses a conditional review when every defect is a
+  missing official term and the request's own term evidence is available: the
+  references are restated as guidance, so a word with its ordinary meaning
+  keeps the draft's wording instead of being ordered into a game name. A retry
+  that returns the draft unchanged is counted as retained -- the draft is
+  delivered and the attempt is not a repair failure -- in the strategy log and
+  the metrics snapshot. Mixed defect sets, the soft-all-off dictionary review
+  (including its hard-lock fallback) and `zh->en` keep the original request
+  and its single call; no second call and no adoption rule changed. The
+  postprocess version that keys the translation cache is bumped.
+
 - Post-verify term repair now judges `en->zh` answers against the terms the
   request itself offered the model, with their recorded positions and official
   targets, instead of a second dictionary review. Every official translation

@@ -533,6 +533,26 @@ term review entirely; this path now checks it, while the
 and its 2,000-scalar cap. The postprocess
 version that keys the translation cache covers the change.
 
+**Conditional term review.** When an `en->zh` draft's only deterministic
+defects are missing official terms and the request carries its own term
+evidence (`expected_terms is not None`, i.e. `WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL`
+is on), the one corrective call restates those references as guidance instead
+of as a defect list: the model corrects a name only where the source word
+refers to that official game concept and the draft names it differently, and
+keeps the draft's wording where the word has its ordinary meaning. The request
+stays one call. Any other defect set -- an untranslated game term, a number, a
+paragraph or tag problem -- keeps the original defect-list request byte for
+byte and is never split into a second call; the same holds for the
+soft-all-off dictionary review (including its hard-lock fallback) and for
+`zh->en`, which only repairs tags. A retry under the conditional wording that returns the draft unchanged
+is a retention, not a failure: the draft is delivered and the request trace
+counts it separately (`post_verify_repair_retained`), so failed attempts stay
+attempts minus accepted minus retained. The strict-improvement,
+structure-damage and paired-tag acceptance rules are unchanged, so a
+conditional retry that does not strictly improve is still discarded. The
+postprocess version that keys the translation cache is bumped for the new
+wording.
+
 Observed edges (static imports among shipped modules):
 
 - `wuwaterm_api` → `wuwaterm.application` (pipeline, translator factory,
