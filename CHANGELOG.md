@@ -5,6 +5,15 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Post-verify term repair now judges `en->zh` answers against the terms the
+  request itself offered the model, with their recorded positions and official
+  targets, instead of a second dictionary review. Optional soft-casing and
+  reference-only guidance is not demanded, a term inside an inline tag is not
+  body prose, plural source forms are judged as written, and full-width
+  spellings are normalized before the ordinary-word gate. On the protected
+  path an exact official knowledge-base name split by an inline tag still
+  counts. A request with hard locks keeps the dictionary review. The
+  postprocess version that keys the translation cache is bumped.
 - Translation rejects an answer whose inline tags lost, duplicated or
   re-parented a pair the source proves valid, in both directions and on the
   reassembled long document. The segment's one corrective call may fix it;
