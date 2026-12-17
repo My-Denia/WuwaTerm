@@ -109,10 +109,9 @@ def compact(text):
 
 def skills(db):
     from wuwaterm.knowledge_builder import clean_kb_text
-    from wuwaterm.normalize import TAG_RE
-    from wuwaterm.structural_checks import extract_placeholders
 
-    # Count ambiguous origins before filtering out unusable owners or passages.
+    # Require a unique source and owner per skill/kind. Different skills may
+    # legitimately reference the same TextMap key. Verify each link separately.
     rows = db.execute("""
         SELECT c.entity_id, c.context_kind, c.text_key, c.zh_text, c.en_text, p.zh, p.en,
                s.zh, s.en, r.zh, r.en,
@@ -128,40 +127,78 @@ def skills(db):
         WHERE c.context_kind IN ('skill_resume','skill_describe')
     """).fetchall()
     counts = Counter((row[0], row[1]) for row in rows)
-    keys = Counter(key for (key,) in db.execute("SELECT text_key FROM kb_contexts"))
-    copies = Counter(compact(side) for row in rows for side in row[3:5])
-    docs, queries = {}, {}
+    valid = []
     for skill, kind, key, zh, en, raw_zh, raw_en, sz, se, rz, re_, official in rows:
-        if not official or counts[skill, kind] != 1 or keys[key] != 1:
+        if not official or counts[skill, kind] != 1 or not key:
             continue
         if not zh or not en or (zh, en) != (clean_kb_text(raw_zh), clean_kb_text(raw_en)):
             continue
-        if any(tag not in ("</color>", "</size>", "</te>") and
-               not tag.startswith(("<color=", "<size=", "<te href="))
-               for raw in (raw_zh, raw_en) for tag in TAG_RE.findall(raw)):
+        valid.append((skill, kind, key, raw_zh, raw_en, (sz, se, rz, re_)))
+    report(protocol=2, contexts=len(rows), verified_contexts=len(valid))
+    return valid
+
+
+def retrieval_text(raw):
+    # Keep word boundaries around markup. The display cleaner above is only
+    # the provenance check: its tag deletion can join two visible words.
+    from wuwaterm.knowledge_builder import is_dirty_text
+    from wuwaterm.normalize import TAG_RE
+    from wuwaterm.structural_checks import CUS_TEMPLATE_RE, _MARKUP_RE
+
+    text = unicodedata.normalize("NFKC", raw).replace("\\n", " ")
+    text = TAG_RE.sub(" ", text)
+    text = CUS_TEMPLATE_RE.sub(" ", text)
+    text = _MARKUP_RE.sub(" ", text)
+    # Other brace controls can contain spaces outside the display grammar.
+    text = " ".join(re.sub(r"\{[^{}\n]*\}", " ", text).split())
+    return "" if is_dirty_text(text) else text
+
+
+def cohort(lang, rows):
+    # Deduplicate visible text per language. Use the lexicographically first
+    # rendering of punctuation/case variants, regardless of SQL row order.
+    effects, summaries = {}, {}
+    docs, queries = {}, {}
+    blocked = set()
+    ids = {skill.removeprefix("skill:") for skill, *_ in rows}
+    for skill, kind, key, zh, en, names in rows:
+        text = retrieval_text(zh if lang == "zh" else en)
+        if not re.search(r"[一-鿿]" if lang == "zh" else r"[a-zA-Z]", text):
             continue
-        if not re.search("[一-鿿]", zh) or not re.search("[a-zA-Z]", en):
+        if re.search(r"[<>{}\x00]|(?:skill|role|resonator)(?:[_:]|\s*id[\s:=_-]*)\d+", text, re.I):
             continue
-        if any(copies[compact(t)] != 1 or extract_placeholders(t) or re.search(r"[<>{}\x00]|skill[_:]\d+", t, re.I)
-               for t in (zh, en)):
+        body = compact(text)
+        if (compact(key) in body or skill.removeprefix("skill:") in body
+                or ids.intersection(re.findall(r"\d+", text))):
             continue
         if kind == "skill_describe":
-            docs[skill] = (zh, en)
-        elif not any(compact(name) in compact(t)
-                     for name in (sz, se, rz, re_, skill.removeprefix("skill:")) for t in (zh, en)):
-            queries[skill] = (zh, en)
+            effects[skill] = (key, body)
+            docs[body] = min(text, docs.get(body, text))
+        else:
+            summaries[skill] = (key, body)
+            queries[body] = min(text, queries.get(body, text))
+            if any(compact(name) in body for name in names):
+                blocked.add(body)
 
-    pool = sorted(docs, key=lambda skill: hashlib.sha256(skill.encode()).digest())
-    # One bilingual cohort. Drop either direction of containment, including a
-    # summary copied verbatim into a longer paragraph, before any ranking.
-    gold = [i for i, skill in enumerate(pool) if skill in queries and all(
-        compact(q) not in compact(d) and compact(d) not in compact(q)
-        for q, d in zip(queries[skill], docs[skill])
-    )]
-    report(contexts=len(rows), pool=len(pool), independent=len(gold))
-    if not 6 <= len(pool) <= 1024 or not gold:
+    # Collect all correct effects before exclusions. Never count another
+    # correct answer as a distractor, or repeated summaries as extra trials.
+    answers = defaultdict(set)
+    for skill, (key, query) in summaries.items():
+        if skill not in effects:
+            continue
+        effect_key, doc = effects[skill]
+        answers[query].add(doc)
+        if key == effect_key or query in doc or doc in query:
+            blocked.add(query)
+    ambiguous = {q for q, targets in answers.items() if len(targets) > 1}
+    selected = sorted(answers.keys() - ambiguous - blocked)
+    pool = sorted(docs, key=lambda body: hashlib.sha256(body.encode()).digest())
+    report(**{f"{lang}_{lang}_pool": len(pool)}, queries=len(selected), ambiguous=len(ambiguous))
+    if not 6 <= len(pool) <= 1024 or not 1 <= len(selected) <= 1024:
         raise ValueError
-    return [docs[s] for s in pool], [queries[pool[i]] for i in gold], gold
+    positions = {doc: i for i, doc in enumerate(pool)}
+    gold = [positions[next(iter(answers[q]))] for q in selected]
+    return [docs[d] for d in pool], [queries[q] for q in selected], gold
 
 
 def terms(text):
@@ -192,40 +229,32 @@ def ranks(scores):
     return np.argsort(order) + 1
 
 
-def evaluate(docs, queries, gold):
-    q = [[pair[lang] for pair in queries] for lang in range(2)]
-    d = [[pair[lang] for pair in docs] for lang in range(2)]
-    qt = [list(map(terms, side)) for side in q]
-    dt = [list(map(terms, side)) for side in d]
-    qv, qtr = encode(q[0] + q[1], "query: ")
-    dv, dtr = encode(d[0] + d[1], "passage: ")
+def evaluate(lang, docs, queries, gold):
+    dt = list(map(terms, docs))
+    weights = bm25(dt)
+    qv, qtr = encode(queries, "query: ")
+    dv, dtr = encode(docs, "passage: ")
     report(truncated_queries=qtr, truncated_documents=dtr)
-    for target, dst in enumerate(("zh", "en")):
-        weights = bm25(dt[target])
-        for source, src in enumerate(("zh", "en")):
-            sims = np.split(qv, 2)[source] @ np.split(dv, 2)[target].T
-            groups = defaultdict(list)
-            for query, scores, answer in zip(qt[source], sims, gold):
-                lexical = np.array([sum(doc.get(w, 0.0) for w in query) for doc in weights])
-                lex, vec = ranks(lexical), ranks(scores)
-                fused = ranks((lexical > 0) / (60 + lex) + 1 / (60 + vec))
-                # Use source-language coverage for both targets, so the cross-
-                # language control has exactly the same low/high cohorts.
-                high = 2 * len(query.keys() & dt[source][answer].keys()) >= len(query)
-                result = (lex[answer] if lexical[answer] > 0 else math.inf, vec[answer], fused[answer])
-                groups["all"].append(result)
-                groups["high" if high else "low"].append(result)
-            for group in ("all", "low", "high"):
-                for k in (1, 5):
-                    hits = np.asarray(groups[group]).reshape(-1, 3) <= k
-                    base, vector, rrf = hits.T
-                    metrics = {f"{src}_{dst}_{group}_top{k}": len(hits), "bm25": int(base.sum())}
-                    for name, method in (("vector", vector), ("rrf", rrf)):
-                        metrics[name] = int(method.sum())
-                        metrics[name + "_gain"] = int((method & ~base).sum())
-                        metrics[name + "_loss"] = int((base & ~method).sum())
-                        metrics[name + "_net"] = metrics[name] - metrics["bm25"]
-                    report(**metrics)
+    groups = defaultdict(list)
+    for query, scores, answer in zip(map(terms, queries), qv @ dv.T, gold, strict=True):
+        lexical = np.array([sum(doc.get(w, 0.0) for w in query) for doc in weights])
+        lex, vec = ranks(lexical), ranks(scores)
+        fused = ranks((lexical > 0) / (60 + lex) + 1 / (60 + vec))
+        high = 2 * len(query.keys() & dt[answer].keys()) >= len(query)
+        result = (lex[answer] if lexical[answer] > 0 else math.inf, vec[answer], fused[answer])
+        groups["all"].append(result)
+        groups["high" if high else "low"].append(result)
+    for group in ("all", "low", "high"):
+        for k in (1, 5):
+            hits = np.asarray(groups[group]).reshape(-1, 3) <= k
+            base, vector, rrf = hits.T
+            metrics = {f"{lang}_{lang}_{group}_top{k}": len(hits), "bm25": int(base.sum())}
+            for name, method in (("vector", vector), ("rrf", rrf)):
+                metrics[name] = int(method.sum())
+                metrics[name + "_gain"] = int((method & ~base).sum())
+                metrics[name + "_loss"] = int((base & ~method).sum())
+                metrics[name + "_net"] = metrics[name] - metrics["bm25"]
+            report(**metrics)
 
 
 if __name__ == "__main__":
@@ -255,7 +284,9 @@ if __name__ == "__main__":
         use_types = "token_type_ids" in {item.name for item in session.get_inputs()}
         hidden_name, = [item.name for item in session.get_outputs() if len(item.shape) == 3]
         cost(db)
-        evaluate(*skills(db))
+        rows = skills(db)
+        for lang in ("zh", "en"):
+            evaluate(lang, *cohort(lang, rows))
         report(peak_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss, complete=1)
     except Exception as error:
         # No exception messages, filenames, keys or text in logs.
