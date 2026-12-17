@@ -494,6 +494,22 @@ when the draft's layout is off -- layout never starts a repair by itself. An
 `ano` opener is compared with its reading dropped in both directions, in the
 translation layer only: the public `structure-check-v1` output is unchanged.
 
+**Term evidence in the post-verify check.** The `en->zh` term finding is
+judged on where the source span actually is and which names the request
+offered, not on surface text alone. A span entirely inside an inline tag token
+(`<ano=Rune>`) is markup, never body prose; the same word outside the tag keeps
+its own finding. A short surface that is a whole ASCII word inside a longer
+official name is not demanded separately when the longer name came from this
+request's admitted knowledge-base candidates (`exact_surface` / `exact_alias`
+only), one recorded occurrence's source slice is that complete name, the
+longer name's Chinese is in the answer, and none of the short term's official
+Chinese is part of it. Occurrences are the recorded spans mapped into the LF
+view, never a fresh search of the source; an independent occurrence, a partial
+knowledge-base hit, a truncated review candidate list, an untranslated longer
+name or no knowledge base keeps the requirement. The same evidence judges the
+draft and the retry, and the postprocess version that keys the translation
+cache covers the change.
+
 Observed edges (static imports among shipped modules):
 
 - `wuwaterm_api` → `wuwaterm.application` (pipeline, translator factory,

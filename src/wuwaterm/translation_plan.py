@@ -130,7 +130,9 @@ STRUCTURAL_RETRY_MIN_REMAINING_SECONDS = 15.0
 TIMEOUT_FALLBACK_MIN_REMAINING_SECONDS = 10.0
 TIMEOUT_FALLBACK_TIMEOUT_SECONDS = 20.0
 RETRY_BUDGET_HEADROOM_SECONDS = 2.0
-POSTPROCESS_POLICY_VERSION = "paragraph-regroup-v2+restore-v2+tag-integrity-v1"
+POSTPROCESS_POLICY_VERSION = (
+    "paragraph-regroup-v2+restore-v2+tag-integrity-v1+mention-evidence-v1"
+)
 PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE = (
     "\nThe source has exactly {paragraphs} paragraphs separated by "
     "blank lines. Translate every title, heading, and paragraph and "
