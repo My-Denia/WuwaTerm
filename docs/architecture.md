@@ -324,8 +324,38 @@ knowledge_runtime (thread-safe revision-checked runtime + query)
 `corpus_builder` builds the optional parallel TextMap corpus offline.
 The default G4 path queries entity knowledge and skips parallel retrieval.
 With `parallel_examples_enabled=True`, the same reader session can supply up
-to two complete Chinese–English pairs per initial translation prompt. Plain,
-protected and long-text segments share this path. A missing corpus or failed
+to two complete Chinese–English examples per initial translation prompt.
+Each serialized example is limited to 900 characters. Ordinary examples have
+priority. At most one example may carry a skill and its owner. The reader
+indexes complete visible descriptions and their independent sentences once
+per revision. An exact match against this index requires a unique skill and
+owner across all keys, even when display tags interrupt every FTS probe.
+A teammate named in the official passage does not change its provenance.
+The trimmed input must contain at least four distinct English words or six
+Chinese bigrams. It becomes the source fragment. The same key or identical
+bilingual pair can be enriched in place even when both slots are occupied.
+
+With a free slot, an admitted official skill name can also identify a skill.
+A revision-bound matcher finds non-overlapping role names in the source
+sentence, preferring a full variant over its embedded base name. A single
+name can denote multiple playable IDs or share its spelling with a monster.
+The unique official skill owner must belong to that set. Multiple independent
+role mentions or a character name without a playable ID block attribution.
+Dictionary occupation names supply this last check without inferring a
+relationship to any playable form.
+
+For a character and a term in the same clause, all possible character IDs
+must jointly resolve to one skill through `skill_of` and `mentions_term`.
+The term link must cite the returned context key. Name and term anchors
+allow up to 100 characters on either side within their clause. The reader
+prefers a complete `skill_resume` and falls back to `skill_describe`.
+Only display markup is stripped. Numbers must agree across both languages
+and the matching source clause. Unresolved templates and oversized rows
+are skipped.
+The model decides whether the passage applies at the named fragment.
+Ownership does not imply agency.
+
+Plain, protected and long-text segments share this path. A missing corpus or failed
 passage lookup leaves term guidance intact. The request policy separates
 cache entries in both directions. A document keeps its first passage revision
 without holding a reader during model calls. If the database changes, Core
