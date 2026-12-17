@@ -94,6 +94,22 @@ def _translate(translator, text: str, *, to_chinese: bool = True) -> str:
     return asyncio.run(run())
 
 
+def _traced(translator, call):
+    """Run ``call`` inside one request trace and return ``(result, trace)``."""
+    from wuwaterm import request_trace
+
+    async def run():
+        trace = request_trace.start()
+        try:
+            result = await call()
+        finally:
+            request_trace.reset()
+            await translator.aclose()
+        return result, trace
+
+    return asyncio.run(run())
+
+
 def test_number_defects_name_the_value_and_excess(tmp_path):
     # The event-announcement shape: the source states each rarity once, the
     # draft restates it before and inside the list. Layer 1 flags one extra
@@ -688,7 +704,7 @@ def test_a_split_full_name_does_not_hide_an_independent_occurrence(tmp_path):
     )
     assert "热熔" in _translate_protected(translator, source).render()
     assert len(calls) == 2
-    assert "missing official term Fusion" in calls[1]["messages"][0]["content"]
+    assert "- Fusion (official: 热熔)" in calls[1]["messages"][0]["content"]
 
 
 def _offer_kb(translator, surface: str, zh: str) -> None:
@@ -745,8 +761,8 @@ def test_the_offered_name_reaches_the_plain_post_verify_path(tmp_path):
     )
     assert len(calls) == 2
     repair_system = calls[1]["messages"][0]["content"]
-    assert "missing official term Prism" in repair_system
-    assert "missing official term Prisms" not in repair_system
+    assert "- Prism (official: 棱镜)" in repair_system
+    assert "- Prisms (official:" not in repair_system
 
 
 def test_the_offered_name_reaches_the_protected_post_verify_path(tmp_path):
@@ -834,10 +850,10 @@ def test_a_split_kb_name_accepts_any_admitted_translation(tmp_path):
     defect_lines = [
         line
         for line in calls[1]["messages"][0]["content"].splitlines()
-        if line.startswith("- missing official term")
+        if line.startswith("- Energy Hub (official:")
     ]
     assert defect_lines == [
-        "- missing official term Energy Hub (official: 能源中心, 蓄能中枢)"
+        "- Energy Hub (official: 能源中心, 蓄能中枢)"
     ]
 
 
@@ -1015,3 +1031,114 @@ def test_the_soft_all_switch_keeps_the_dictionary_review(tmp_path):
     final = _translate_protected(translator, source)
     assert "共鸣回响" in final.render() and "达妮娅" in final.render()
     assert len(calls) == 1
+
+
+# --- Conditional term-review repair ------------------------------------------
+#
+# A pure missing-term defect set with the request's own term evidence open may
+# keep the draft: the repair restates the reference as guidance instead of
+# ordering a substitution. Every other defect set keeps the original request.
+
+
+def test_a_pure_missing_term_gets_the_conditional_review(tmp_path):
+    translator, calls = _translator(
+        tmp_path,
+        (_record("今汐", "Jinhsi"),),
+        ("共鸣者出现了。", "今汐出现了。"),
+        en_zh_soft_all=True,
+    )
+
+    assert _translate(translator, "The Resonator Jinhsi appears.") == "今汐出现了。"
+    assert len(calls) == 2
+    repair_system = calls[1]["messages"][0]["content"]
+    assert "They are guidance, not confirmed errors." in repair_system
+    assert "- Jinhsi (official: 今汐)" in repair_system
+    assert "A deterministic checker flagged these defects" not in repair_system
+
+
+def test_the_term_review_keeps_an_ordinary_meaning_and_counts_it_retained(tmp_path):
+    draft = "架子上的那面镜子落灰了。"
+    translator, calls = _translator(
+        tmp_path,
+        (_record("棱镜", "Prism", category="weapon"),),
+        (draft,),
+        en_zh_soft_all=True,
+    )
+
+    result, trace = _traced(
+        translator,
+        lambda: translator.translate_async(
+            "The Prism on the shelf is dusty.", to_chinese=True
+        ),
+    )
+
+    assert result == draft
+    assert len(calls) == 2
+    assert "They are guidance, not confirmed errors." in calls[1]["messages"][0]["content"]
+    assert trace.post_verify_repair_attempts == 1
+    assert trace.post_verify_repair_succeeded == 0
+    assert trace.post_verify_repair_retained == 1
+
+
+def test_a_term_review_without_a_strict_improvement_falls_back_to_the_draft(tmp_path):
+    translator, calls = _translator(
+        tmp_path,
+        (_record("今汐", "Jinhsi"),),
+        ("她出现了。", "他出现了。"),
+        en_zh_soft_all=True,
+    )
+
+    result, trace = _traced(
+        translator,
+        lambda: translator.translate_async("Jinhsi appears.", to_chinese=True),
+    )
+
+    assert result == "她出现了。"
+    assert len(calls) == 2
+    assert trace.post_verify_repair_attempts == 1
+    assert trace.post_verify_repair_succeeded == 0
+    assert trace.post_verify_repair_retained == 0
+
+
+def test_a_mixed_defect_set_keeps_the_original_repair_request(tmp_path):
+    translator, calls = _translator(
+        tmp_path,
+        (_record("今汐", "Jinhsi"),),
+        ("她造成了伤害。", "今汐造成了 350 点伤害。"),
+        en_zh_soft_all=True,
+    )
+
+    assert _translate(translator, "Jinhsi dealt 350 damage.") == "今汐造成了 350 点伤害。"
+    assert len(calls) == 2
+    repair_system = calls[1]["messages"][0]["content"]
+    assert "A deterministic checker flagged these defects" in repair_system
+    assert "They are guidance, not confirmed errors." not in repair_system
+
+
+def test_the_protected_term_review_counts_an_unchanged_answer_as_retained(tmp_path):
+    source = ProtectedText(
+        ("", "Jinhsi appears.", ""),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    placeholders = re.findall(
+        r"__WUWA_HTML_[0-9a-f]{16}_\d{4}__", source.for_model()
+    )
+    draft = f"{placeholders[0]}她出现了。{placeholders[1]}"
+    translator, calls = _translator(
+        tmp_path,
+        (_record("今汐", "Jinhsi"),),
+        (draft,),
+        en_zh_soft_all=True,
+    )
+
+    final, trace = _traced(
+        translator,
+        lambda: translator.translate_protected_async(source, to_chinese=True),
+    )
+
+    assert final.render() == "<b>她出现了。</b>"
+    assert len(calls) == 2
+    assert "They are guidance, not confirmed errors." in calls[1]["messages"][0]["content"]
+    assert trace.post_verify_repair_attempts == 1
+    assert trace.post_verify_repair_succeeded == 0
+    assert trace.post_verify_repair_retained == 1

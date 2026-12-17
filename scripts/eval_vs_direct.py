@@ -35,7 +35,10 @@ from wuwaterm.knowledge_db import compute_terms_db_revision  # noqa: E402
 from wuwaterm.llm_transport import LLMTranslationError, post_chat_completion  # noqa: E402
 from wuwaterm.lookup import TermService  # noqa: E402
 from wuwaterm.models import TermRecord  # noqa: E402
-from wuwaterm.sentence import SentenceTranslator  # noqa: E402
+from wuwaterm.sentence import (  # noqa: E402
+    SentenceTranslator,
+    is_post_verify_repair_request,
+)
 from wuwaterm.structural_checks import check_segment_structure  # noqa: E402
 from wuwaterm.translation_plan import OperationExecutionBudget  # noqa: E402
 
@@ -92,7 +95,13 @@ class BudgetedTransport(httpx.AsyncBaseTransport):
         kind = "translation"
         try:
             raw_body = request.content.decode("utf-8", "replace")
-            if "A deterministic checker flagged these defects" in raw_body:
+            try:
+                messages = json.loads(raw_body).get("messages")
+            except (ValueError, AttributeError):
+                messages = None
+            # The shared markers live in sentence.py; only system messages are
+            # read, so the sample's own source text cannot look like a repair.
+            if is_post_verify_repair_request(messages):
                 kind = "post_verify_repair"
             response = await self.inner.handle_async_request(request)
             await response.aread()
