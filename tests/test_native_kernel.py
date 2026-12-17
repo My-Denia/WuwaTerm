@@ -52,6 +52,7 @@ def test_missing_native_kernel_raises_clear_runtime_error(
         lambda: text_spans.paragraph_ranges("甲。"),
         lambda: segmentation.segment_text("甲。"),
         lambda: structural_checks.check_segment_structure("甲", "A"),
+        lambda: native_kernel.check_inline_tag_integrity("<b>甲</b>", "A"),
         lambda: native_kernel.scalar_to_utf16("hello", 1),
         lambda: native_kernel.TermScanner(["声骸"]),
         lambda: cjk_span.crosses_cjk_word_boundary("回声骸骨", 1, 3),
@@ -74,6 +75,58 @@ def test_missing_native_kernel_raises_clear_runtime_error(
     )
     assert segmentation.alignments_leave_gaps("甲。", "A.", None) is False
     native_kernel.reset_native_kernel_cache()
+
+
+def test_inline_tag_integrity_bridge_returns_kernel_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, str]] = []
+
+    class FakeKernel:
+        @staticmethod
+        def check_inline_tag_integrity(source: str, target: str) -> str:
+            calls.append((source, target))
+            return "damaged"
+
+    monkeypatch.setattr(native_kernel, "_native_module_cache", FakeKernel())
+    assert (
+        native_kernel.check_inline_tag_integrity("<b>甲</b>", "甲")
+        == native_kernel.INLINE_TAG_INTEGRITY_DAMAGED
+    )
+    assert calls == [("<b>甲</b>", "甲")]
+
+
+@pytest.mark.parametrize("result", ["unknown", None])
+def test_inline_tag_integrity_bridge_rejects_unknown_kernel_state(
+    monkeypatch: pytest.MonkeyPatch, result: object
+) -> None:
+    class FakeKernel:
+        @staticmethod
+        def check_inline_tag_integrity(source: str, target: str) -> object:
+            return result
+
+    monkeypatch.setattr(native_kernel, "_native_module_cache", FakeKernel())
+    with pytest.raises(RuntimeError, match="check_inline_tag_integrity returned"):
+        native_kernel.check_inline_tag_integrity("<b>甲</b>", "<b>A</b>")
+
+
+def test_inline_tag_integrity_bridge_requires_a_matching_wheel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        native_kernel, "_native_module_cache", SimpleNamespace()
+    )
+    with pytest.raises(RuntimeError, match="inline tag integrity check is missing"):
+        native_kernel.check_inline_tag_integrity("<b>甲</b>", "<b>A</b>")
+
+
+def test_inline_tag_integrity_pyo3_contract() -> None:
+    mod = _require_native_module()
+    check = mod.check_inline_tag_integrity
+    assert check("<b><i>x</i></b>", "<b><i>y</i></b>") == "match"
+    assert check("<b><i>x</i></b>", "<b>x</b><i>y</i>") == "damaged"
+    assert check("plain text", "<b>x</b>") == "no_paired_source"
+    assert check("<ano=聲態>甲</ano>", "<ano=reading>甲</ano>") == "match"
 
 
 def test_anchor_harvest_bridge_sends_one_segment_request(

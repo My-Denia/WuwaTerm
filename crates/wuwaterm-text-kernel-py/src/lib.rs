@@ -35,6 +35,7 @@ use wuwaterm_text_kernel::segmentation::{
 use wuwaterm_text_kernel::structure_check::{
     STRUCTURE_CHECK_VERSION, STRUCTURE_NFKC_UNICODE_VERSION, STRUCTURE_UNICODE_VERSION,
     SegmentStructureReport, StructureFinding, StructureSpan,
+    check_inline_tag_integrity as core_check_inline_tag_integrity,
     check_segment_structure as core_check_segment_structure,
     check_segments_batch as core_check_segments_batch,
 };
@@ -820,6 +821,15 @@ fn check_segments_batch(
     reports.into_iter().map(format_structure_report).collect()
 }
 
+/// Compare the nesting of tags that the source proves are paired.
+///
+/// Returns `"no_paired_source"`, `"match"` or `"damaged"`. See
+/// `wuwaterm_text_kernel::structure_check::check_inline_tag_integrity`.
+#[pyfunction]
+fn check_inline_tag_integrity(py: Python<'_>, source: &str, target: &str) -> &'static str {
+    py.allow_threads(|| core_check_inline_tag_integrity(source, target).as_str())
+}
+
 /// Retained as a no-op stub for older callers; `structure-check-v1` uses the
 /// built-in Unicode 16.0 tables directly.
 #[pyfunction]
@@ -950,6 +960,7 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pair_segments_with_gaps, m)?)?;
     m.add_function(wrap_pyfunction!(check_segment_structure, m)?)?;
     m.add_function(wrap_pyfunction!(check_segments_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(check_inline_tag_integrity, m)?)?;
     m.add_function(wrap_pyfunction!(set_structure_unicode_overrides, m)?)?;
     m.add_function(wrap_pyfunction!(anchor_extract_v1_json, m)?)?;
     m.add_function(wrap_pyfunction!(lqa_scan_v1_json, m)?)?;

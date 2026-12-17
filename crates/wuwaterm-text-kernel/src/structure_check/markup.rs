@@ -14,10 +14,16 @@ use super::unicode::{CAT_ND, structure_category_code};
 use super::{StructureFinding, StructureSpan, alnum_after, alnum_before};
 
 #[derive(Clone, Debug)]
-struct TagInfo {
-    is_closing: bool,
-    is_self_closing: bool,
-    name: String,
+pub(crate) struct TagInfo {
+    pub(crate) is_closing: bool,
+    pub(crate) is_self_closing: bool,
+    pub(crate) name: String,
+    /// Byte range of the attribute payload inside the token text.
+    ///
+    /// Kept as a range so the existing `structure-check-v1` path pays no
+    /// parsing or allocation for attributes it never reads; the paired-tag
+    /// integrity determination reads it through `attribute_signature`.
+    pub(crate) attribute_range: (usize, usize),
 }
 
 #[derive(Clone, Debug)]
@@ -26,7 +32,7 @@ pub(crate) struct MarkupToken {
     pub(super) byte_start: usize,
     pub(super) byte_end: usize,
     key: String,
-    tag_info: Option<TagInfo>,
+    pub(crate) tag_info: Option<TagInfo>,
 }
 
 /// Combined linear-time candidate pattern for all six markup forms:
@@ -85,11 +91,146 @@ fn parse_tag_info(slice: &str) -> Option<TagInfo> {
             .iter()
             .position(|&b| matches!(b, b' ' | b'=' | b'/' | b'>'))?;
     let name = &slice[name_start..name_end];
-    (name != "SapTag").then(|| TagInfo {
+    if name == "SapTag" {
+        return None;
+    }
+    let is_self_closing = slice.ends_with("/>");
+    let body_end = slice.len() - 1; // the closing '>'
+    let attributes_end = if is_self_closing {
+        body_end - 1 // the '/'
+    } else {
+        body_end
+    };
+    Some(TagInfo {
         is_closing,
         is_self_closing: slice.ends_with("/>"),
         name: name.to_string(),
+        attribute_range: (name_end, attributes_end),
     })
+}
+
+/// Canonical identity of a tag's attributes, independent of their order.
+///
+/// `ano`'s payload is the localizable reading of the annotated text (it can
+/// contain spaces and even gender switches), so only that value is dropped; a
+/// tag that carries anything else still compares it exactly.
+pub(crate) fn attribute_signature(name: &str, rest: &str) -> String {
+    let mut parts = if name == "ano" {
+        ano_attribute_parts(rest)
+    } else {
+        let mut parts = Vec::new();
+        let mut remaining = rest.trim_start();
+        if let Some(after_eq) = remaining.strip_prefix('=') {
+            let (value, tail) = take_attribute_value(after_eq.trim_start());
+            parts.push(format!("={value}"));
+            remaining = tail;
+        }
+        parts.extend(named_attribute_parts(remaining));
+        parts
+    };
+    parts.sort();
+    parts.join("\u{1f}")
+}
+
+fn ano_attribute_parts(rest: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let trimmed = rest.trim_start();
+    if let Some(after_eq) = trimmed.strip_prefix('=') {
+        let (_value, tail) = split_ano_payload(after_eq.trim_start());
+        parts.push("ano=*".to_string());
+        parts.extend(named_attribute_parts(tail));
+    } else {
+        parts.push("ano".to_string());
+        parts.extend(named_attribute_parts(trimmed));
+    }
+    parts
+}
+
+/// Split an `ano` payload into its localizable value and any following named
+/// attributes. The value itself may contain whitespace (Korean and Japanese
+/// readings do), so a split only happens at `name=`.
+fn split_ano_payload(payload: &str) -> (&str, &str) {
+    for (index, ch) in payload.char_indices() {
+        if !ch.is_whitespace() {
+            continue;
+        }
+        let after = &payload[index + ch.len_utf8()..];
+        if begins_named_attribute(after) {
+            return (&payload[..index], after);
+        }
+    }
+    (payload, "")
+}
+
+fn begins_named_attribute(text: &str) -> bool {
+    let mut chars = text.char_indices();
+    let Some((_, first)) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    for (index, ch) in chars {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | ':') {
+            continue;
+        }
+        if ch.is_whitespace() {
+            return text[index..].trim_start().starts_with('=');
+        }
+        return ch == '=';
+    }
+    false
+}
+
+fn named_attribute_parts(mut rest: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        if let Some(stripped) = rest.strip_prefix('/') {
+            rest = stripped;
+            continue;
+        }
+        let mut key_end = 0;
+        for (index, ch) in rest.char_indices() {
+            if ch.is_whitespace() || matches!(ch, '=' | '/') {
+                key_end = index;
+                break;
+            }
+            key_end = index + ch.len_utf8();
+        }
+        let key = &rest[..key_end];
+        let after_key = rest[key_end..].trim_start();
+        if let Some(after_eq) = after_key.strip_prefix('=') {
+            let (value, tail) = take_attribute_value(after_eq.trim_start());
+            parts.push(format!("{key}={value}"));
+            rest = tail;
+        } else if key.is_empty() {
+            // A scalar this scanner does not understand: skip it, never stall.
+            let step = rest.chars().next().map_or(1, char::len_utf8);
+            rest = &rest[step..];
+        } else {
+            parts.push(key.to_string());
+            rest = after_key;
+        }
+    }
+    parts
+}
+
+fn take_attribute_value(text: &str) -> (&str, &str) {
+    if let Some(quote) = text.chars().next().filter(|c| matches!(c, '"' | '\'')) {
+        let body = &text[quote.len_utf8()..];
+        if let Some(end) = body.find(quote) {
+            return (&body[..end], &body[end + quote.len_utf8()..]);
+        }
+        return (body, "");
+    }
+    match text.find(char::is_whitespace) {
+        Some(end) => (&text[..end], &text[end..]),
+        None => (text, ""),
+    }
 }
 
 fn is_valid_printf(text: &str, start: usize, end: usize) -> bool {
