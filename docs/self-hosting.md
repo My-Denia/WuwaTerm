@@ -544,7 +544,7 @@ disables the corrective call; both are rollback switches that are removed after
 one stable minor release with no online missed-term rollback.
 
 **Bilingual examples are off by default pending acceptance on unseen articles.**
-For a comparison on the same version 4 `knowledge.db`, leave knowledge retrieval
+For a comparison on the same version 5 `knowledge.db`, leave knowledge retrieval
 enabled and change only `WUWATERM_TRANSLATION_PARALLEL_EXAMPLES` from `off` to
 `on` in the deployment's `.env`. Recreate `wuwaterm-api` after each change.
 Compose passes the setting through the service's `env_file`. The API reads it
@@ -1149,11 +1149,12 @@ if you do not want to carry it on every command.
 
 ## Upgrade
 
-**Upgrading a companion database built before version 4.** The runtime can
+**Upgrading a companion database built before version 5.** A version 4
+database can still supply examples without dialogue ranking. The runtime can
 still read entities from a version 3 `knowledge.db` that matches the active
 `terms.db` revision. Translation continues without bilingual examples if
 the corpus is absent or the companion database is disabled or unavailable.
-Deployment checks require both the current `kb_builder_version` (`4`) and
+Deployment checks require both the current `kb_builder_version` (`5`) and
 `kb_feature_fingerprint`, even when the schema and terms revision match.
 Reusing the old database with `--runtime-only` fails with
 `knowledge_database_builder_drift`.
@@ -1161,7 +1162,8 @@ Reusing the old database with `--runtime-only` fails with
 On a managed VPS, run the full update (`sh deploy/vps-update.sh` from the
 current release) to rebuild and verify both databases together. For a manual
 upgrade, follow the candidate build and promotion steps below. The existing
-`build-kb` step now indexes aligned Chinese and English TextMap lines in
+`build-kb` step now indexes aligned Chinese and English TextMap lines and
+local ShowTalk links from `BinData/flowState/flowstate.json` in
 `knowledge.db`. Keep raw game text and generated databases out of public
 distributions. [Model translation](privacy-and-llm.md#dictionary-first-boundary)
 may send selected examples to the configured provider only when enabled.

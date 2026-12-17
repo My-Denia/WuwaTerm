@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Literal, TypeVar, cast, overload
 
 from .corpus_retrieval import ParallelExample, retrieve_parallel_examples
+from .dialogue_corpus import DIALOGUE_SCHEMA
 from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_MAX_SCALARS,
@@ -66,7 +67,8 @@ KB_SCHEMA_VERSION = "1"
 # v4 adds the official parallel TextMap corpus (parallel_text/parallel_fts,
 # see corpus_builder). The schema stays additive and KB_SCHEMA_VERSION stays
 # "1", so a reader still opens a v3 artifact and serves it without the corpus.
-KB_BUILDER_VERSION = "4"
+# v5 adds optional ShowTalk occurrences alongside the v4 corpus.
+KB_BUILDER_VERSION = "5"
 RRF_K = 60
 
 
@@ -161,6 +163,7 @@ EXPECTED_KB_PARALLEL_FTS_SHADOW_TABLES = frozenset(
 EXPECTED_KB_ALL_TABLES = (
     EXPECTED_KB_LOGICAL_TABLES
     | EXPECTED_KB_FTS_SHADOW_TABLES
+    | {"dialogue_occurrence"}
     | EXPECTED_KB_PARALLEL_TABLES
     | EXPECTED_KB_PARALLEL_FTS_SHADOW_TABLES
 )
@@ -602,7 +605,7 @@ def _extract_disambiguation_cues(text: str) -> _QueryDisambiguationCues:
 
 def initialize_knowledge_db(conn: sqlite3.Connection) -> None:
     """Create the companion knowledge base schema on ``conn``."""
-    conn.executescript(KB_SCHEMA)
+    conn.executescript(KB_SCHEMA + DIALOGUE_SCHEMA)
 
 
 def connect_knowledge_db_read_only(db_path: str | Path) -> sqlite3.Connection:
@@ -1060,6 +1063,7 @@ class KnowledgeBaseReader:
         *,
         to_chinese: bool,
         entity_ids: Sequence[str] = (),
+        before_source: str = "",
         limit: int = 2,
     ) -> tuple[ParallelExample, ...]:
         """Return whole official zh/en lines from the optional parallel corpus.
@@ -1075,6 +1079,7 @@ class KnowledgeBaseReader:
             text,
             to_chinese=to_chinese,
             entity_ids=entity_ids,
+            before_source=before_source,
             limit=limit,
         )
 

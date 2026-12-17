@@ -728,8 +728,45 @@ def smoke_parallel(path: str) -> None:
                 raise VerificationError("long probe missing local evidence")
             long_metrics.append(f"long_{source}_chars={len(segment)} long_{source}_ms={elapsed_ms:.3f}")
 
+        speakers, neighbors, branches, unsafe = conn.execute(
+            """SELECT count(speaker_id), count(previous_id),
+                      count(*) FILTER (WHERE option_pos IS NOT NULL
+                          AND prompt_id IS NOT NULL AND jump_id IS NOT NULL),
+                      count(*) FILTER (WHERE option_pos IS NOT NULL AND (
+                          previous_id IS NOT NULL OR following_id IS NOT NULL
+                          OR who_id IS NOT NULL OR speaker_id IS NOT NULL))
+               FROM dialogue_occurrence"""
+        ).fetchone()
+        if not (speakers and neighbors and branches) or unsafe:
+            raise VerificationError("invalid dialogue links")
+
+        # Require a real change at the production cutoff. An unrelated row,
+        # a duplicate translation or an empty relation cannot satisfy this.
+        probes_changed = 0
+        for line, target, previous in conn.execute(
+            """SELECT t.zh, t.en, p.zh FROM dialogue_occurrence d
+               JOIN parallel_text t ON t.id = d.text_id
+               JOIN parallel_text p ON p.id = d.previous_id
+               WHERE length(t.zh) >= 5 AND length(p.zh) >= 5
+                 AND EXISTS (SELECT 1 FROM parallel_text alt
+                             WHERE alt.zh = t.zh AND alt.id < t.id AND alt.en <> t.en)
+               LIMIT 128"""
+        ):
+            baseline = retrieve_parallel_examples(conn, line, to_chinese=False)
+            if not baseline or baseline[0].en == target:
+                continue
+            ranked = retrieve_parallel_examples(
+                conn, line, to_chinese=False, before_source=f"…\n{previous}"
+            )
+            if ranked and ranked[0].zh == line and ranked[0].en == target:
+                probes_changed += 1
+                break
+        if not probes_changed:
+            raise VerificationError("dialogue ranking unchanged")
+
         # dbstat aggregate mode reports allocated bytes per B-tree, including overflow.
         objects = (
+            "dialogue_occurrence", "dialogue_by_text",
             "parallel_text", "idx_parallel_text_zh", "idx_parallel_text_en",
             "parallel_fts_data", "parallel_fts_idx", "parallel_fts_docsize", "parallel_fts_config",
         )
@@ -744,6 +781,8 @@ def smoke_parallel(path: str) -> None:
         f"open_first_query_ms={open_first_ms:.3f} short_no_full_hit_n={len(timings)} "
         f"p50_ms={timings[49]:.3f} p95_ms={timings[94]:.3f} sha256_ms={sha256_ms:.3f}",
         *long_metrics,
+        f"speakers={speakers} neighbors={neighbors} branches={branches} "
+        f"reranked={probes_changed}",
         *(f"{name}_bytes={sizes.get(name, 'NA')}" for name in objects),
     )
 

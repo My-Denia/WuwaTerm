@@ -11,6 +11,7 @@ import pytest
 from tests.conftest import make_knowledge_db, make_terms_db
 from wuwaterm import llm_transport
 from wuwaterm.application import (
+    ContextBefore,
     ProtectedStructure,
     ProtectedTranslationJob,
     TranslationContext,
@@ -85,7 +86,8 @@ def test_shared_first_pass_recovers_without_caching_degradation(
     prompts: list[list[dict[str, str]]] = []
     source = "Please return before nightfall."
 
-    def read(self, text, *, to_chinese, entity_ids, limit):
+    def read(self, text, *, to_chinese, entity_ids, limit, before_source):
+        assert before_source == ("The sun is setting." if len(queries) < 2 else "")
         assert to_chinese and not entity_ids and limit == 2
         queries.append(text)
         if len(queries) == 1:
@@ -100,7 +102,10 @@ def test_shared_first_pass_recovers_without_caching_degradation(
     monkeypatch.setattr(llm_transport, "post_chat_completion", post)
 
     async def exercise() -> None:
-        job = TranslationJob(source, forced_to_chinese=True, context=TranslationContext())
+        job = TranslationJob(
+            source, forced_to_chinese=True,
+            context=TranslationContext(before=ContextBefore("The sun is setting.", "日落了。")),
+        )
         # A bound config ignores the ambient opt-in. Reuse the exact DB and
         # cache to catch either a disabled term lookup or a cross-policy hit.
         _, plan = control.plan_translation("Deal Glacio damage.", to_chinese=True)

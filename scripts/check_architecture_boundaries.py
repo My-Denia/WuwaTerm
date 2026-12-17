@@ -3,7 +3,7 @@
 
 Intended layers (must stay aligned with docs/architecture.md):
 
-  domain core:     attribution_candidates, corpus_retrieval, domain_knowledge,
+  domain core:     attribution_candidates, corpus_retrieval, dialogue_corpus, domain_knowledge,
                    entity_graph, fuzzy_index, knowledge_db, knowledge_probes,
                    knowledge_runtime, lookup, normalize, models, review,
                    parallel_example, cjk_span, document_anchor,
@@ -42,6 +42,7 @@ DOMAIN_CORE = frozenset(
     {
         "attribution_candidates",
         "corpus_retrieval",
+        "dialogue_corpus",
         "domain_knowledge",
         "entity_graph",
         "fuzzy_index",
@@ -105,7 +106,10 @@ PURE_MATCHING = frozenset(
     }
 )
 PURE_MATCHING_FORBIDDEN_STORAGE = frozenset(
-    {"corpus_retrieval", "db", "entity_graph", "knowledge_db", "knowledge_runtime", "lookup", "review"}
+    {
+        "corpus_retrieval", "db", "dialogue_corpus", "entity_graph", "knowledge_db",
+        "knowledge_runtime", "lookup", "review",
+    }
 )
 APPLICATION = frozenset({"application"})
 SHARED = frozenset({"translation_policy", "constants", "exclusion_metadata"})

@@ -223,6 +223,7 @@ def test_reader_serves_corpus_and_degrades_without_tables(tmp_path: Path) -> Non
 
     # An artifact built before the corpus existed has neither table.
     with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute("DROP TABLE dialogue_occurrence")
         conn.execute("DROP TABLE parallel_fts")
         conn.execute("DROP TABLE parallel_text")
         conn.commit()
@@ -246,3 +247,33 @@ def test_schema_rejects_null_and_blank_rows() -> None:
                 conn.execute(
                     "INSERT INTO parallel_text(text_key, zh, en) VALUES (?, ?, ?)", row
                 )
+
+
+def test_flow_changes_revision_and_ranks_existing_pairs(tmp_path: Path) -> None:
+    pairs = [
+        ("alternate", "快进来吧。", "Step inside."),
+        ("before", "下雨了。", "It's raining."),
+        ("line", "快进来吧。", "Come inside."),
+    ]
+    zh = ZH_ROWS + [{"Id": key, "Content": text} for key, text, _ in pairs]
+    en = EN_ROWS + [{"Id": key, "Content": text} for key, _, text in pairs]
+    revisions = []
+    for name in ("line", "alternate"):
+        items = [
+            {"Type": "Talk", "Id": 9, "TidTalk": "before"},
+            {"Type": "Talk", "Id": 0, "TidTalk": name, "WhoId": 7},
+        ]
+        actions = [{"Name": "ShowTalk", "Params": {"TalkItems": items}}]
+        _write_json(
+            tmp_path / f"{name}_data/BinData/flowState/flowstate.json",
+            [{"StateKey": "scene", "Actions": json.dumps(actions)}],
+        )
+        path, stats = _build(tmp_path, name, zh, en)
+        assert stats.dialogue_occurrences == 2
+        revisions.append(_metadata(path)["parallel_revision"])
+        with KnowledgeBaseReader(path, expected_terms_db_revision=REV) as reader:
+            hits = reader.parallel_examples(
+                "快进来吧。", to_chinese=False, before_source="下雨了。", limit=1
+            )
+            assert hits[0].text_key == name
+    assert revisions[0] != revisions[1]

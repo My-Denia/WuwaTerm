@@ -8,6 +8,7 @@ SQLite companion database bound to ``terms_db_revision``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -23,7 +24,7 @@ from typing import Any
 
 from .cancellation import CANCEL_CHECK_BATCH, observe_cancellation
 from .cjk_span import is_ordinary_cjk_word
-from .constants import ARIKATSU_MULTITEXT_SOURCE_FILE, SourceProfile, get_source_profile
+from .constants import ARIKATSU_MULTITEXT_SOURCE_FILE, FLOW_STATE_SOURCE, SourceProfile, get_source_profile
 from .corpus_builder import (
     OfficialTexts,
     ParallelText,
@@ -32,6 +33,7 @@ from .corpus_builder import (
     write_parallel_corpus,
 )
 from .data_source import SourceProvenance, inspect_data_source
+from .dialogue_corpus import write_dialogue_corpus
 from .domain_knowledge import (
     HOMOGRAPH_ENGLISH_WORDS,
     TrustTier,
@@ -197,6 +199,7 @@ class KnowledgeBuildStats:
     curated_aliases: int = 0
     skipped_curated_aliases: int = 0
     derived_aliases: int = 0
+    dialogue_occurrences: int = 0
     parallel_rows: int = 0
     parallel_source_files: int = 0
     parallel_redirects_excluded: int = 0
@@ -1103,6 +1106,7 @@ def create_knowledge_database(
     terms_db_path: str | Path | None = None,
     parallel_texts: Sequence[ParallelText] = (),
     parallel_sources: Sequence[str] = (),
+    flow_path: Path | None = None,
     check_cancelled: Callable[[], None] | None = None,
 ) -> KnowledgeBuildStats:
     """Create a deterministic ``knowledge.db`` atomically from extracted specs.
@@ -1218,7 +1222,6 @@ def create_knowledge_database(
                 "source_game_version": source_provenance.game_version,
                 "source_resource_version": source_provenance.resource_version,
                 "source_changelist": source_provenance.changelist,
-                "parallel_revision": compute_parallel_revision(parallel_texts, parallel_sources),
                 "parallel_sources": json.dumps(list(parallel_sources)),
             }
             conn.executemany(
@@ -1363,7 +1366,25 @@ def create_knowledge_database(
                 parallel_row_count = write_parallel_corpus(
                     conn, parallel_texts, check_cancelled=check_cancelled
                 )
-            except sqlite3.DatabaseError as exc:
+                states: list[dict[str, Any]] = []
+                revision_inputs = list(parallel_sources)
+                if flow_path is not None:
+                    raw_flow = flow_path.read_bytes()
+                    revision_inputs.append(hashlib.sha256(raw_flow).hexdigest())
+                    states = json.loads(raw_flow)
+                    del raw_flow
+                    if not isinstance(states, list):
+                        raise KnowledgeBuildError(f"expected JSON array in {flow_path}")
+
+                conn.execute(
+                    "INSERT INTO kb_metadata(key, value) VALUES ('parallel_revision', ?)",
+                    (compute_parallel_revision(parallel_texts, revision_inputs),),
+                )
+                occurrence_count = write_dialogue_corpus(
+                    conn, states, check_cancelled=check_cancelled
+                )
+                del states
+            except (sqlite3.DatabaseError, json.JSONDecodeError) as exc:
                 raise KnowledgeBuildError(
                     f"parallel corpus build failed: {exc}"
                 ) from exc
@@ -1399,6 +1420,7 @@ def create_knowledge_database(
                 curated_aliases=curated_alias_rows,
                 skipped_curated_aliases=max(0, int(skipped_curated_aliases)),
                 derived_aliases=derived_alias_rows,
+                dialogue_occurrences=occurrence_count,
                 parallel_rows=parallel_row_count,
                 parallel_source_files=len(parallel_sources),
             )
@@ -1580,6 +1602,9 @@ def build_knowledge_database(
     redirected = textmaps.zh.redirected | textmaps.en.redirected
     redirects_in_corpus = sum(1 for row in parallel_texts if row.text_key in redirected)
     observe_cancellation(check_cancelled)
+    flow = root / FLOW_STATE_SOURCE
+    flow_path = flow if flow.is_file() else None
+    sources = textmaps.sources + ((FLOW_STATE_SOURCE,) if flow_path else ())
     stats = create_knowledge_database(
         db_path,
         entities=entities,
@@ -1591,7 +1616,8 @@ def build_knowledge_database(
         skipped_curated_aliases=extract_stats.get("skipped_curated_aliases", 0),
         terms_db_path=terms_db_path,
         parallel_texts=parallel_texts,
-        parallel_sources=textmaps.sources,
+        parallel_sources=sources,
+        flow_path=flow_path,
         check_cancelled=check_cancelled,
     )
     return replace(
