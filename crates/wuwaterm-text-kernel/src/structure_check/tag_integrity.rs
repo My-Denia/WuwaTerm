@@ -12,7 +12,7 @@
 //! placeholders, non-tag angle brackets and unpaired text to the existing
 //! checks.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::markup::{MarkupToken, attribute_signature, markup_tokens};
 
@@ -76,20 +76,14 @@ struct PairScan {
     dangling_closers: Vec<usize>,
 }
 
-impl PairScan {
-    /// Whether every non-self-closing tag token belongs to a recorded pair.
-    fn is_complete(&self) -> bool {
-        self.dangling_openers.is_empty() && self.dangling_closers.is_empty()
-    }
-}
 
 /// Scan tag tokens for valid open/close pairs and unpaired tags.
 ///
 /// A closer matches the nearest still-open tag of its name. When it is not the
-/// top of the stack, the openers above it are dropped as an HTML parser drops
-/// void or malformed tags, and the pair itself is not recorded: it is not
-/// provably valid while another tag is still open inside it. A closer with no
-/// opener is ignored, so unpaired text never creates a pair by itself.
+/// top of the stack, the openers above it are recorded as unfinished (as an
+/// HTML parser drops void or malformed tags) and the pair itself is still
+/// recorded: the closer really does close that opener. A closer with no opener
+/// is recorded as unfinished too, so unpaired text never creates a pair.
 fn collect_pairs(tokens: &[MarkupToken], skip: &HashSet<usize>) -> PairScan {
     let mut open: Vec<OpenTag> = Vec::new();
     let mut open_by_name: HashMap<String, Vec<usize>> = HashMap::new();
@@ -127,8 +121,10 @@ fn collect_pairs(tokens: &[MarkupToken], skip: &HashSet<usize>) -> PairScan {
             scan.dangling_closers.push(index);
             continue;
         };
-        let popped = open.len() - position;
         while open.len() > position + 1 {
+            // As an HTML parser does, keep the pair the closer really closes
+            // and leave the openers above it unfinished instead of throwing
+            // the provable outer pair away.
             let entry = open.pop().expect("the opener stack is not empty");
             if let Some(positions) = open_by_name.get_mut(&entry.name) {
                 positions.pop();
@@ -138,13 +134,6 @@ fn collect_pairs(tokens: &[MarkupToken], skip: &HashSet<usize>) -> PairScan {
         let opener = open.pop().expect("the matched opener is the last popped entry");
         if let Some(positions) = open_by_name.get_mut(&opener.name) {
             positions.pop();
-        }
-        if popped > 1 {
-            // The closer matched across an unfinished tag, so neither side is
-            // provably paired.
-            scan.dangling_openers.push(opener.token);
-            scan.dangling_closers.push(index);
-            continue;
         }
         let OpenTag {
             token: open_token,
@@ -231,101 +220,103 @@ fn id_counts(ids: &[u32]) -> HashMap<u32, usize> {
     counts
 }
 
-fn multiset_contains(superset: &[u32], subset: &[u32]) -> bool {
-    let mut counts = id_counts(superset);
-    for id in subset {
-        match counts.get_mut(id) {
-            Some(count) if *count > 0 => *count -= 1,
-            _ => return false,
-        }
-    }
-    true
-}
-
 /// Check whether the target preserves the source's provably paired tags.
 ///
 /// A tag counts only when the source text itself contains its matching closer,
-/// so a fragment never reports a pair that a later segment completes. When the
-/// source has no unpaired tag left, the target's maximal subtrees must match
-/// the source's exactly and the target may not leave markup unpaired: a
+/// so a fragment never reports a pair that a later segment completes. When a
+/// closer crosses unfinished tags, the outer pair is kept and the crossed
+/// openers are recorded as unfinished (HTML-style recovery). The source tree is
+/// built without reading the target, so the answer text cannot change what the
+/// source proves.
+///
+/// The target's maximal subtrees must be the source's subtrees exactly -- a
 /// duplicated subtree, an extra parent layer or a dangling same-name tag is
-/// damage. The one exception is a target opener whose name the source never
-/// writes: a translated ordinary angle bracket (`<花瓣评分：五颗星>` ->
-/// `<Petal Rating: Five Stars>`) can read as such a tag, so up to one per
-/// ordinary source bracket run is tolerated. A source fragment with unclosed
-/// tags compares only what it can prove, so the missing half of a cross-segment
-/// tag is not reported here; callers validate the reassembled full text.
+/// damage -- except that a target root may be a shell closing one of the
+/// source's unfinished markers, in which case its children are compared in its
+/// place. Unfinished markers the target leaves over must fit the source's own
+/// counts. A translated ordinary angle bracket (`<花瓣评分：五颗星>` ->
+/// `<Petal Rating: Five Stars>`) can read as a tag, so up to one per unclaimed
+/// ordinary source bracket run is tolerated.
 ///
 /// Sibling subtrees may reorder. Attributes are compared exactly, except that
 /// `ano`'s localizable reading is dropped. Self-closing tags, standalone
 /// placeholders and unpaired text are outside this determination.
 pub fn paired_tag_integrity(source: &str, target: &str) -> PairedTagIntegrity {
     let source_tokens = markup_tokens(source);
-    let target_tokens = markup_tokens(target);
-    let source_names = tag_names(&source_tokens);
-    // Both sides get the same treatment: an opener whose name no closer on
-    // either side can match is either ordinary angle-bracket text read as a tag
-    // after translation or a marker both sides keep. It was never a provable
-    // pair, so skipping it before pairing cannot swallow one; it only stops it
-    // from breaking an enclosing pair or downgrading the comparison to the
-    // subset branch.
-    let (source_skip, mut target_skip) =
-        unclosed_marker_skips(&source_tokens, &target_tokens);
-    let ordinary_skip = tolerable_target_openers(
-        source,
-        &source_tokens,
-        target,
-        &target_tokens,
-        &source_names,
-        &target_skip,
-    );
-    target_skip.extend(ordinary_skip);
-    let source_scan = collect_pairs(&source_tokens, &source_skip);
+    let source_scan = collect_pairs(&source_tokens, &HashSet::new());
     if source_scan.pairs.is_empty() {
         return PairedTagIntegrity::NoPairedSource;
     }
-    let source_is_complete = source_scan.is_complete();
-    let target_scan = collect_pairs(&target_tokens, &target_skip);
-    // Saved before ``pairs`` is moved into ``build_nodes`` below: reading the
-    // whole scan afterwards would borrow a partially moved value.
-    let target_is_complete = target_scan.is_complete();
-
     let source_forest = build_nodes(source_scan.pairs);
-    let target_forest = build_nodes(target_scan.pairs);
-
     let mut intern = HashMap::new();
     let source_ids = subtree_ids(&source_forest.nodes, &mut intern);
-    let target_ids = subtree_ids(&target_forest.nodes, &mut intern);
     let source_roots: Vec<u32> = source_forest
         .roots
         .iter()
         .map(|&id| source_ids[id])
         .collect();
-    let target_roots: Vec<u32> = target_forest
-        .roots
-        .iter()
-        .map(|&id| target_ids[id])
-        .collect();
+    // Markers the source left unfinished. The answer may close one with a shell
+    // pair, keep it open, or leave its far half, but only up to these counts.
+    let mut completable = dangling_name_counts(
+        &source_tokens,
+        &source_scan.dangling_openers,
+    );
+    for (name, count) in dangling_name_counts(&source_tokens, &source_scan.dangling_closers)
+    {
+        *completable.entry(name).or_default() += count;
+    }
 
-    if source_is_complete {
-        if !target_is_complete
-            || id_counts(&source_roots) != id_counts(&target_roots)
-        {
+    let target_tokens = markup_tokens(target);
+    let ordinary_skip = tolerable_target_openers(
+        source,
+        &source_tokens,
+        target,
+        &target_tokens,
+        &tag_names(&source_tokens),
+    );
+    let target_scan = collect_pairs(&target_tokens, &ordinary_skip);
+    let target_forest = build_nodes(target_scan.pairs);
+    let target_ids = subtree_ids(&target_forest.nodes, &mut intern);
+
+    // Established subtrees must match exactly: no global subset mode. An
+    // answer root that is not one of them is accepted only as a shell closing
+    // a source unfinished marker, and its children are compared in its place.
+    // Sibling order is free, so roots are consumed as a multiset.
+    let mut source_root_counts = id_counts(&source_roots);
+    let mut pending: VecDeque<usize> = target_forest.roots.iter().copied().collect();
+    while let Some(id) = pending.pop_front() {
+        let target_id = target_ids[id];
+        if let Some(left) = source_root_counts.get_mut(&target_id) {
+            if *left > 0 {
+                *left -= 1;
+                continue;
+            }
+        }
+        let node = &target_forest.nodes[id];
+        let Some(left) = completable.get_mut(node.name.as_str()) else {
+            return PairedTagIntegrity::Damaged;
+        };
+        if *left == 0 {
             return PairedTagIntegrity::Damaged;
         }
-        return PairedTagIntegrity::Faithful;
+        *left -= 1;
+        pending.extend(node.children.iter().copied());
     }
-    if !multiset_contains(&target_ids, &source_ids) {
+    if source_root_counts.values().any(|&left| left > 0) {
         return PairedTagIntegrity::Damaged;
     }
-    // A target may close the source's unfinished tags, but an unresolved
-    // opener the source never had is surplus markup, not a cross-segment
-    // completion.
-    let source_left = dangling_opener_counts(&source_tokens, &source_scan.dangling_openers);
-    let target_left = dangling_opener_counts(&target_tokens, &target_scan.dangling_openers);
-    if target_left
+
+    // Markers the answer leaves unfinished must fit the source's own left
+    // markers; a surplus opener or closer is damage.
+    let mut target_markers =
+        dangling_name_counts(&target_tokens, &target_scan.dangling_openers);
+    for (name, count) in dangling_name_counts(&target_tokens, &target_scan.dangling_closers)
+    {
+        *target_markers.entry(name).or_default() += count;
+    }
+    if target_markers
         .iter()
-        .any(|(name, count)| *count > source_left.get(*name).copied().unwrap_or(0))
+        .any(|(name, count)| *count > completable.get(name).copied().unwrap_or(0))
     {
         return PairedTagIntegrity::Damaged;
     }
@@ -354,56 +345,8 @@ fn closer_names(tokens: &[MarkupToken]) -> HashSet<&str> {
         .collect()
 }
 
-/// Openers of a name no closer on either side can match, skipped before pairing.
-///
-/// A name with no closer on either side cannot form a pair on either side, so
-/// every occurrence is either an ordinary angle bracket read as a tag after
-/// translation or a marker both sides keep. Skipping all source occurrences --
-/// even when the target keeps fewer -- cannot swallow a provable pair and stops
-/// the marker from hiding an enclosing one. Target occurrences are skipped only
-/// up to the source's count: a target surplus stays unresolved and is rejected.
-fn unclosed_marker_skips(
-    source_tokens: &[MarkupToken],
-    target_tokens: &[MarkupToken],
-) -> (HashSet<usize>, HashSet<usize>) {
-    let source_closers = closer_names(source_tokens);
-    let target_closers = closer_names(target_tokens);
-    let mut source_open: HashMap<&str, Vec<usize>> = HashMap::new();
-    let mut target_open: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (index, token) in source_tokens.iter().enumerate() {
-        if let Some(tag) = token
-            .tag_info
-            .as_ref()
-            .filter(|tag| !tag.is_closing && !tag.is_self_closing)
-        {
-            source_open.entry(tag.name.as_str()).or_default().push(index);
-        }
-    }
-    for (index, token) in target_tokens.iter().enumerate() {
-        if let Some(tag) = token
-            .tag_info
-            .as_ref()
-            .filter(|tag| !tag.is_closing && !tag.is_self_closing)
-        {
-            target_open.entry(tag.name.as_str()).or_default().push(index);
-        }
-    }
-    let mut source_skip = HashSet::new();
-    let mut target_skip = HashSet::new();
-    for (name, opens) in &source_open {
-        if source_closers.contains(*name) || target_closers.contains(*name) {
-            continue;
-        }
-        source_skip.extend(opens.iter().copied());
-        if let Some(targets) = target_open.get(*name) {
-            target_skip.extend(targets.iter().take(opens.len()).copied());
-        }
-    }
-    (source_skip, target_skip)
-}
-
 /// Unresolved opener tokens of one side, counted by tag name.
-fn dangling_opener_counts<'a>(
+fn dangling_name_counts<'a>(
     tokens: &'a [MarkupToken],
     dangling_openers: &[usize],
 ) -> HashMap<&'a str, usize> {
@@ -472,13 +415,11 @@ fn tolerable_target_openers(
     target: &str,
     target_tokens: &[MarkupToken],
     source_names: &HashSet<&str>,
-    already_skipped: &HashSet<usize>,
 ) -> HashSet<usize> {
     let available = ordinary_angle_brackets(source, source_tokens)
         .saturating_sub(ordinary_angle_brackets(target, target_tokens));
     explainable_openers(target_tokens, source_names)
         .into_iter()
-        .filter(|index| !already_skipped.contains(index))
         .take(available)
         .collect()
 }
@@ -679,6 +620,27 @@ mod tests {
                 "检查<color=Red><HP></color>"
             ),
             PairedTagIntegrity::Faithful
+        );
+        // The source's provable structure does not depend on the answer text:
+        // whether the target closes HP or leaves it open, the lost color pair
+        // is still reported.
+        let source = "<color=Red>Check <HP></color>";
+        assert_eq!(integrity(source, source), PairedTagIntegrity::Faithful);
+        assert_eq!(
+            integrity(source, "检查<HP></HP>"),
+            PairedTagIntegrity::Damaged
+        );
+        assert_eq!(integrity(source, "检查<HP>"), PairedTagIntegrity::Damaged);
+        assert_eq!(integrity(source, "检查"), PairedTagIntegrity::Damaged);
+        // A target pair for the source's unfinished marker is its completion ...
+        assert_eq!(
+            integrity("<b>x</b><HP>", "<b>甲</b><HP></HP>"),
+            PairedTagIntegrity::Faithful
+        );
+        // ... but it cannot pay for a duplicated established pair.
+        assert_eq!(
+            integrity("<b>x</b><HP>", "<b>甲</b><b>甲</b><HP></HP>"),
+            PairedTagIntegrity::Damaged
         );
         // A same-name dangling tag is still damage beside an ordinary bracket.
         assert_eq!(
