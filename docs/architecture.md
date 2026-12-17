@@ -333,12 +333,23 @@ skips examples from the new revision and skips caching the mixed result.
 Retrieval and `translation_plan` share the pure `parallel_example` module so
 prompt construction stays independent of SQLite.
 
-To isolate the effect on unseen articles, compare two candidate runs of
-`scripts/eval_quality_v2.py run` with identical code, model, inputs, seed and
-database hashes. Use separate output directories and add `--parallel-examples`
-only to the second run. The flag affects only the candidate arm. The isolated
-production arm keeps its original constructor. The shorter
-`scripts/eval_vs_direct.py` comparison accepts the same flag alongside
+To isolate the effect of examples, use a single
+`scripts/eval_quality_v2.py run --layers unseen_real --parallel-examples`.
+Point `--prod-src` at a separate clean checkout of the candidate commit and
+override `--prod-rev` with that commit's SHA. The isolated prod arm runs G4
+alone. The candidate adds parallel examples to G4. Keep `official_bilingual`
+out of this comparison because its references can overlap the indexed TextMaps.
+
+Supply the frozen `--corpus` and `--manifest`, an `--out-dir`, and matching
+`--terms-db` and v4 `--knowledge-db` files. Live runs verify both SHA-256
+hashes against the manifest or explicit `--terms-sha256` and
+`--knowledge-sha256` values, which must agree with any recorded hashes.
+The worst-case request count must fit `--max-requests`. Pass that run's
+`runs.jsonl` to `export-blind --runs` with `--corpus`, `--out` and a separate
+`--key-out`. It groups direct, prod and candidate by document before shuffling
+the three labels. Compare prod and candidate within each document after judging.
+
+The shorter `scripts/eval_vs_direct.py` comparison accepts `--parallel-examples` alongside
 `--en-zh-soft-all --post-verify-repair --en-zh-thinking disabled` for G4.
 
 Companion entity knowledge base modules keep soft retrieval strictly isolated
@@ -374,7 +385,11 @@ the shared admission gate evaluates established evidence first and tools
 last under one budget and one domain-context computation that tools never
 supply; public queries keep one candidate per tool and prompt paths only
 the source-side surface.
-`KB_BUILDER_VERSION` `3` requires a `knowledge.db` rebuild.
+Builder v3 introduced exploration tools. The current `KB_BUILDER_VERSION`
+is `4`, which adds the parallel corpus. Readers can still serve entities from
+v3, but runtime-only deployment requires a v4 identity and complete table set.
+Rebuild `knowledge.db` in a coordinated full deployment before using
+`--runtime-only` again.
 
 Strict parsers for the builder's versioned free-text lock exclusion
 metadata live in `exclusion_metadata` — standard-library modules plus
