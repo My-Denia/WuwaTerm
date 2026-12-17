@@ -1,9 +1,10 @@
 """Deterministic post-verify check and its one bounded corrective call.
 
-The checker is ``review-v2`` plus Layer-1 structure checks. Only a
-high-confidence defect earns a retry, the retry is one minimal call, and an
-answer that does not strictly improve is thrown away so a valid draft can
-never become a failure.
+The checker is the request's own term evidence plus Layer-1 structure
+checks; with ``WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL`` off it falls back to
+``review-v2``. Only a high-confidence defect earns a retry, the retry is one
+minimal call, and an answer that does not strictly improve is thrown away so
+a valid draft can never become a failure.
 """
 
 from __future__ import annotations
@@ -21,7 +22,8 @@ from wuwaterm.knowledge_runtime import DomainKnowledgeCandidatesResult
 from wuwaterm.models import TermRecord
 from wuwaterm.normalize import layout_text
 from wuwaterm.protected_text import ProtectedStructure, ProtectedText
-from wuwaterm.sentence import SentenceTranslator
+from wuwaterm.sentence import SentenceTranslator, _offered_expected_terms
+from wuwaterm.term_preparation import TermOccurrence, TermReference
 
 
 @pytest.fixture(autouse=True)
@@ -66,8 +68,11 @@ def _translator(
     scripted = list(answers)
 
     def handler(request: httpx.Request) -> httpx.Response:
-        calls.append(json.loads(request.content))
+        payload = json.loads(request.content)
+        calls.append(payload)
         answer = scripted[min(len(calls) - 1, len(scripted) - 1)]
+        if callable(answer):
+            answer = answer(payload)
         return httpx.Response(200, json={"choices": [{"message": {"content": answer}}]})
 
     translator = SentenceTranslator(
@@ -101,10 +106,10 @@ def test_number_defects_name_the_value_and_excess(tmp_path):
     translator, calls = _translator(tmp_path, (), (draft, retry))
 
     baseline = translator._deterministic_translation_defects(
-        source, draft, to_chinese=True
+        source, draft, to_chinese=True, expected_terms=()
     )
     after = translator._deterministic_translation_defects(
-        source, retry, to_chinese=True
+        source, retry, to_chinese=True, expected_terms=()
     )
     assert [item.rule_id for item in baseline] == [
         "number_unexpected",
@@ -133,10 +138,10 @@ def test_number_repair_that_raises_a_layer1_count_is_reverted(tmp_path):
     translator, calls = _translator(tmp_path, (), (draft, retry))
 
     baseline = translator._deterministic_translation_defects(
-        source, draft, to_chinese=True
+        source, draft, to_chinese=True, expected_terms=()
     )
     after = translator._deterministic_translation_defects(
-        source, retry, to_chinese=True
+        source, retry, to_chinese=True, expected_terms=()
     )
     assert (len(baseline), len(after)) == (3, 2)
     assert (
@@ -194,8 +199,23 @@ def test_repair_that_introduces_a_new_structure_error_is_reverted(tmp_path):
         (draft, retry),
     )
 
-    baseline = translator._deterministic_translation_defects(source, draft, to_chinese=True)
-    after = translator._deterministic_translation_defects(source, retry, to_chinese=True)
+    locked = translator._lock_terms_with_references(
+        source,
+        to_chinese=True,
+        allow_plural_inflection=True,
+        allow_nfkc_spelling=True,
+        single_newline_paragraphs=True,
+    )
+    # The same request evidence the production path prepares for this source:
+    # the draft's official-term loss is half of what the retry trades against.
+    expected = _offered_expected_terms(source, locked.references)
+    assert expected
+    baseline = translator._deterministic_translation_defects(
+        source, draft, to_chinese=True, expected_terms=expected
+    )
+    after = translator._deterministic_translation_defects(
+        source, retry, to_chinese=True, expected_terms=expected
+    )
     assert len(after) < len(baseline)
     assert set(after) - set(baseline)
 
@@ -236,11 +256,22 @@ def test_disabled_flag_keeps_the_single_call_path(tmp_path):
 def test_review_request_error_skips_term_review_without_failing(tmp_path, monkeypatch):
     # A pair the reviewer refuses (too many scalars, a lone surrogate) must not
     # turn a valid answer into an exception: structure findings still count,
-    # term review is simply skipped.
+    # term review is simply skipped. This fixture leaves the soft-all switch
+    # off, so the checker really reaches the dictionary-review fallback that
+    # can raise (a weapon is a hard lock in en->zh as well).
     import wuwaterm.sentence as sentence_module
 
+    def echo_lock(payload):
+        locked = payload["messages"][-1]["content"]
+        placeholder = re.search(
+            r"__WUWA_TERM_[0-9a-f]{16}_[0-9]{4}__", locked
+        ).group(0)
+        return f"{placeholder}出现了。"
+
     translator, calls = _translator(
-        tmp_path, (_record("今汐", "Jinhsi"),), ("今汐出现了。",)
+        tmp_path,
+        (_record("今汐", "Jinhsi", category="weapon"),),
+        (echo_lock,),
     )
 
     def refuse(*_args, **_kwargs):
@@ -280,9 +311,10 @@ def test_a_speaker_term_with_a_body_sense_still_reports_a_real_miss(tmp_path):
 
 # --- Term evidence: tag spans and longer offered names -----------------------
 #
-# These use the real review matcher. Only knowledge retrieval is replaced: the
-# companion knowledge database is not part of this fixture, and the offered
-# spans are the ones a request would carry for the same source text.
+# These judge the request evidence directly: the references are what the
+# preparation would hand the model for the same source text, and only knowledge
+# retrieval is replaced because the companion knowledge database is not part of
+# this fixture.
 
 
 def _offered(
@@ -292,10 +324,11 @@ def _offered(
     *,
     tier: str = "exact_alias",
     spans: tuple[tuple[int, int], ...] | None = None,
+    entity_id: str = "term:750059",
 ) -> DomainKnowledgeCandidate:
     start = source.index(surface)
     return DomainKnowledgeCandidate(
-        entity_id="term:750059",
+        entity_id=entity_id,
         source_surface=surface,
         zh=zh,
         en=surface,
@@ -310,16 +343,55 @@ def _offered(
     )
 
 
+def _reference(
+    source: str,
+    surface: str,
+    zh: str,
+    *,
+    category: str = "weapon",
+    reason: str = "",
+    spans: tuple[tuple[int, int], ...] | None = None,
+) -> TermReference:
+    """The reference a request carries for one dictionary surface."""
+    if spans is None:
+        found: list[tuple[int, int]] = []
+        start = source.find(surface)
+        while start >= 0:
+            found.append((start, start + len(surface)))
+            start = source.find(surface, start + 1)
+        spans = tuple(found)
+    return TermReference(
+        source=surface,
+        zh=zh,
+        en=surface,
+        category=category,
+        occurrences=tuple(
+            TermOccurrence(start=start, end=end, matched_text=source[start:end])
+            for start, end in spans
+        ),
+        reason=reason,
+    )
+
+
 def _term_messages(
     translator,
     source: str,
     target: str,
     offered: tuple[DomainKnowledgeCandidate, ...] = (),
+    references: tuple[TermReference, ...] = (),
+    *,
+    reviewed: bool = False,
 ) -> list[str]:
     return [
         defect.message
         for defect in translator._deterministic_translation_defects(
-            source, target, to_chinese=True, offered_names=offered
+            source,
+            target,
+            to_chinese=True,
+            expected_terms=(
+                None if reviewed else _offered_expected_terms(source, references)
+            ),
+            offered_names=offered,
         )
         if defect.rule_id in ("missing_term", "untranslated_term")
     ]
@@ -331,16 +403,24 @@ def test_a_term_inside_an_inline_tag_is_not_a_body_miss(tmp_path):
     )
     tagged = "The <ano=Rune>sky</ano> is clear."
     assert (
-        _term_messages(translator, tagged, "The <ano=Rune>天空</ano> 晴朗。") == []
+        _term_messages(
+            translator,
+            tagged,
+            "The <ano=Rune>天空</ano> 晴朗。",
+            references=(_reference(tagged, "Rune", "符文"),),
+        )
+        == []
     )
     # The same word in body prose still earns the concrete defect, exactly
     # once: the tagged occurrence is filtered before the message dedup, so it
     # neither hides nor duplicates the real one. The filter is positional, not
     # a whole-word pass.
+    tagged_body = "The <ano=Rune>sky</ano> hides a Rune."
     assert _term_messages(
         translator,
-        "The <ano=Rune>sky</ano> hides a Rune.",
+        tagged_body,
         "<ano=Rune>天空</ano>藏着秘密。",
+        references=(_reference(tagged_body, "Rune", "符文"),),
     ) == ["missing official term Rune (official: 符文)"]
     asyncio.run(translator.aclose())
 
@@ -350,26 +430,33 @@ def test_a_short_term_inside_a_longer_offered_name_is_not_demanded_again(tmp_pat
         tmp_path, (_record("棱镜", "Prism", category="weapon"),), ()
     )
     source = "The Prisms of Fate are safe."
+    references = (_reference(source, "Prisms", "棱镜"),)
     offered = (_offered(source, "Prisms of Fate", "宿镜"),)
 
     # The longer official name is translated here and the short term's own
     # official Chinese is not part of it: the short word is covered.
-    assert _term_messages(translator, source, "宿镜安然无恙。", offered) == []
+    assert (
+        _term_messages(translator, source, "宿镜安然无恙。", offered, references)
+        == []
+    )
     # Both exact tiers count; a partial hit is source evidence, not a name.
     exact_surface = (
         _offered(source, "Prisms of Fate", "宿镜", tier="exact_surface"),
     )
-    assert _term_messages(translator, source, "宿镜安然无恙。", exact_surface) == []
+    assert (
+        _term_messages(translator, source, "宿镜安然无恙。", exact_surface, references)
+        == []
+    )
     partial = (_offered(source, "Prisms of Fate", "宿镜", tier="partial_surface"),)
-    assert _term_messages(translator, source, "宿镜安然无恙。", partial) == [
+    assert _term_messages(translator, source, "宿镜安然无恙。", partial, references) == [
         "missing official term Prisms (official: 棱镜)"
     ]
     # The longer name's translation is not in the answer, and no knowledge
     # base keeps today's behavior.
-    assert _term_messages(translator, source, "安然无恙。", offered) == [
+    assert _term_messages(translator, source, "安然无恙。", offered, references) == [
         "missing official term Prisms (official: 棱镜)"
     ]
-    assert _term_messages(translator, source, "宿镜安然无恙。") == [
+    assert _term_messages(translator, source, "宿镜安然无恙。", references=references) == [
         "missing official term Prisms (official: 棱镜)"
     ]
     # An independent occurrence of the same short word is still a miss: the
@@ -379,7 +466,11 @@ def test_a_short_term_inside_a_longer_offered_name_is_not_demanded_again(tmp_pat
     with_independent = "The Prisms of Fate are safe. Bring me the Prisms."
     independent_offered = (_offered(with_independent, "Prisms of Fate", "宿镜"),)
     assert _term_messages(
-        translator, with_independent, "宿镜安然无恙。给我一面镜子。", independent_offered
+        translator,
+        with_independent,
+        "宿镜安然无恙。给我一面镜子。",
+        independent_offered,
+        (_reference(with_independent, "Prisms", "棱镜"),),
     ) == ["missing official term Prisms (official: 棱镜)"]
     asyncio.run(translator.aclose())
 
@@ -399,9 +490,15 @@ def test_offered_name_spans_follow_the_lf_view_and_every_recorded_occurrence(
         (second, second + len("Prisms of Fate")),
     )
     offered = (_offered(source, "Prisms of Fate", "宿镜", spans=spans),)
+    references = (_reference(source, "Prisms", "棱镜"),)
     # Both occurrences are covered, so the CRLF shift and the second span are
     # mapped correctly: an identity mapping or a single span would leave one.
-    assert _term_messages(translator, source, "宿镜安然无恙。又一面宿镜在等。", offered) == []
+    assert (
+        _term_messages(
+            translator, source, "宿镜安然无恙。又一面宿镜在等。", offered, references
+        )
+        == []
+    )
     # A recorded span that covers only part of the surface is not the complete
     # name and cannot cover the short word.
     short_span = (
@@ -409,18 +506,45 @@ def test_offered_name_spans_follow_the_lf_view_and_every_recorded_occurrence(
             source, "Prisms of Fate", "宿镜", spans=((first, first + len("Prisms")),)
         ),
     )
-    assert _term_messages(translator, source, "宿镜安然无恙。又一面宿镜在等。", short_span) == [
-        "missing official term Prisms (official: 棱镜)"
-    ]
+    assert _term_messages(
+        translator, source, "宿镜安然无恙。又一面宿镜在等。", short_span, references
+    ) == ["missing official term Prisms (official: 棱镜)"]
     # A slice clips an out-of-range end and can still match the full name.
     # Such a span cannot verify an occurrence.
     at_end = "\r\nPrisms of Fate"
     clipped = (
         _offered(at_end, "Prisms of Fate", "宿镜", spans=((2, len(at_end) + 5),)),
     )
-    assert _term_messages(translator, at_end, "宿镜安然无恙。", clipped) == [
-        "missing official term Prisms (official: 棱镜)"
-    ]
+    assert _term_messages(
+        translator,
+        at_end,
+        "宿镜安然无恙。",
+        clipped,
+        (_reference(at_end, "Prisms", "棱镜"),),
+    ) == ["missing official term Prisms (official: 棱镜)"]
+    asyncio.run(translator.aclose())
+
+
+def test_hard_lock_fallback_keeps_tags_and_crlf_coordinates(tmp_path):
+    # With the soft-all switch off the checker falls back to the dictionary
+    # review. That review runs on the LF source: a term inside an inline tag is
+    # still markup, and an official name the answer already carries is not
+    # demanded again.
+    translator, _calls = _translator(
+        tmp_path,
+        (
+            _record("符文", "Rune", category="weapon"),
+            _record("霜冻摇篮曲", "Frosted Lullaby", category="weapon"),
+        ),
+        (),
+        en_zh_soft_all=False,
+    )
+    source = "\r\nThe <ano=Rune>sky</ano> is clear.\r\nFrosted Lullaby plays."
+    translated = "天空晴朗。霜冻摇篮曲响起。"
+    assert _term_messages(translator, source, translated, reviewed=True) == []
+    assert _term_messages(
+        translator, source + "\r\nAnother Rune waits.", translated, reviewed=True
+    ) == ["missing official term Rune (official: 符文)"]
     asyncio.run(translator.aclose())
 
 
@@ -435,10 +559,136 @@ def test_a_compatible_long_translation_does_not_withdraw_the_short_term(tmp_path
     source = "The Prisms of Fate are safe."
     offered = (_offered(source, "Prisms of Fate", "Lumina"),)
 
-    assert _term_messages(translator, source, "Lumina 安然无恙。", offered) == [
-        "missing official term Prisms (official: Lumi)"
-    ]
+    assert _term_messages(
+        translator,
+        source,
+        "Lumina 安然无恙。",
+        offered,
+        (_reference(source, "Prisms", "Lumi"),),
+    ) == ["missing official term Prisms (official: Lumi)"]
     asyncio.run(translator.aclose())
+
+
+def test_a_removed_reference_is_no_longer_demanded(tmp_path):
+    # The request is the only evidence: the dictionary still holds Prism and
+    # the source still writes Prisms, but once the preparation no longer
+    # offers the term the post-verify check must not invent it back.
+    translator, _calls = _translator(
+        tmp_path, (_record("棱镜", "Prism", category="weapon"),), ()
+    )
+    source = "The Prisms of Fate are safe."
+    references = (_reference(source, "Prisms", "棱镜"),)
+    assert _term_messages(
+        translator, source, "宿镜安然无恙。", references=references
+    ) == ["missing official term Prisms (official: 棱镜)"]
+    assert _term_messages(translator, source, "宿镜安然无恙。") == []
+    asyncio.run(translator.aclose())
+
+
+def test_identity_and_empty_targets_are_not_demanded(tmp_path):
+    # The prompt drops a reference whose target is empty or is the source
+    # itself (a speaker rewrite such as QUEEN = QUEEN), so the model never saw
+    # it; the checker must judge that same evidence, not the raw rows.
+    translator, _calls = _translator(tmp_path, (), ())
+    source = "In Jinzhou, QUEEN appears."
+    translated = "在锦州，女王出现了。"
+    assert _term_messages(
+        translator,
+        source,
+        translated,
+        references=(_reference(source, "QUEEN", "QUEEN"),),
+    ) == []
+    assert _term_messages(
+        translator,
+        source,
+        translated,
+        references=(_reference(source, "QUEEN", ""),),
+    ) == []
+    # A renderable target at the same position is still required.
+    assert _term_messages(
+        translator,
+        source,
+        "在锦州，她出现了。",
+        references=(_reference(source, "QUEEN", "女王"),),
+    ) == ["missing official term QUEEN (official: 女王)"]
+    asyncio.run(translator.aclose())
+
+
+def test_a_split_full_name_withdraws_a_conflicting_fragment(tmp_path):
+    # The tag cuts Fusion Cube, so the request evidence holds only Fusion
+    # (热熔), which conflicts with the complete official name 聚变魔方. The
+    # joined-text match may withdraw that fragment; it never demands the full
+    # name it was not given.
+    source = ProtectedText(
+        ("News: ", "Fusion", " Cube."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    placeholders = re.findall(
+        r"__WUWA_HTML_[0-9a-f]{16}_\d{4}__", source.for_model()
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (
+            _record("热熔", "Fusion", category="weapon"),
+            _record("聚变魔方", "Fusion Cube", category="weapon"),
+        ),
+        (f"新闻：{placeholders[0]}聚变魔方{placeholders[1]}。",),
+        en_zh_soft_all=True,
+    )
+    assert "聚变魔方" in _translate_protected(translator, source).render()
+    assert len(calls) == 1
+
+
+def test_an_entity_split_name_withdraws_a_conflicting_fragment(tmp_path):
+    # A Telegram entity such as &#x27; is a structure too, so the apostrophe
+    # of Young Changli's Mirage splits the name. Mirage = 蜃境状态 conflicts
+    # with the complete name, so it is withdrawn instead of forcing a rewrite.
+    source = ProtectedText(
+        ("Status: Young Changli", "s Mirage"),
+        (ProtectedStructure("&#x27;", "'"),),
+    )
+    placeholder = re.findall(
+        r"__WUWA_HTML_[0-9a-f]{16}_\d{4}__", source.for_model()
+    )[0]
+    translator, calls = _translator(
+        tmp_path,
+        (
+            _record("蜃境状态", "Mirage", category="weapon"),
+            _record("幼年长离的幻影", "Young Changli's Mirage", category="weapon"),
+        ),
+        (f"状态：幻影{placeholder}",),
+        en_zh_soft_all=True,
+    )
+    assert "幻影" in _translate_protected(translator, source).render()
+    assert len(calls) == 1
+
+
+def test_a_split_full_name_does_not_hide_an_independent_occurrence(tmp_path):
+    # The first Fusion is a fragment of the split Fusion Cube and is withdrawn;
+    # the last one is independent and untranslated, so it is still reported
+    # and repaired.
+    source = ProtectedText(
+        ("The ", "Fusion", " Cube boosts Fusion."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    placeholders = re.findall(
+        r"__WUWA_HTML_[0-9a-f]{16}_\d{4}__", source.for_model()
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (
+            _record("热熔", "Fusion", category="weapon"),
+            _record("聚变魔方", "Fusion Cube", category="weapon"),
+        ),
+        (
+            f"这个{placeholders[0]}聚变魔方{placeholders[1]}增强了。",
+            f"这个{placeholders[0]}聚变魔方{placeholders[1]}增强了热熔。",
+        ),
+        en_zh_soft_all=True,
+    )
+    assert "热熔" in _translate_protected(translator, source).render()
+    assert len(calls) == 2
+    assert "missing official term Fusion" in calls[1]["messages"][0]["content"]
 
 
 def _offer_kb(translator, surface: str, zh: str) -> None:
@@ -521,4 +771,247 @@ def test_the_offered_name_reaches_the_protected_post_verify_path(tmp_path):
 
     final = _translate_protected(translator, source)
     assert final.render() == "<b>宿镜安然无恙。"
+    assert len(calls) == 1
+
+
+def test_a_split_kb_name_accepts_any_admitted_translation(tmp_path):
+    # One English name, two official entries with different ids. The first
+    # answer may use either one: a request that gave both must not demand the
+    # other, and a request that gave none names them on a single repair line.
+    source = ProtectedText(
+        ("", "Energy", " Hub stands."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    placeholders = re.findall(
+        r"__WUWA_HTML_[0-9a-f]{16}_\d{4}__", source.for_model()
+    )
+    candidates = (
+        _offered(
+            "Energy Hub stands.", "Energy Hub", "能源中心", entity_id="area:1505"
+        ),
+        _offered(
+            "Energy Hub stands.", "Energy Hub", "蓄能中枢", entity_id="area:3207"
+        ),
+    )
+
+    def offer(translator) -> None:
+        def retrieve(
+            _prepared_text: str, **_kwargs
+        ) -> DomainKnowledgeCandidatesResult:
+            return DomainKnowledgeCandidatesResult(
+                candidates=candidates, knowledge_revision=None
+            )
+
+        translator.retrieve_domain_knowledge_with_revision = retrieve
+
+    translator, calls = _translator(
+        tmp_path,
+        (),
+        (f"{placeholders[0]}能源中心{placeholders[1]}矗立着。",),
+        en_zh_soft_all=True,
+    )
+    offer(translator)
+    assert _translate_protected(translator, source).render() == (
+        "<b>能源中心</b>矗立着。"
+    )
+    assert len(calls) == 1
+
+    translator, calls = _translator(
+        tmp_path,
+        (),
+        (
+            f"{placeholders[0]}能量枢纽{placeholders[1]}矗立着。",
+            f"{placeholders[0]}蓄能中枢{placeholders[1]}矗立着。",
+        ),
+        en_zh_soft_all=True,
+        name="post-verify-kb-alternatives.db",
+    )
+    offer(translator)
+    assert _translate_protected(translator, source).render() == (
+        "<b>蓄能中枢</b>矗立着。"
+    )
+    assert len(calls) == 2
+    defect_lines = [
+        line
+        for line in calls[1]["messages"][0]["content"].splitlines()
+        if line.startswith("- missing official term")
+    ]
+    assert defect_lines == [
+        "- missing official term Energy Hub (official: 能源中心, 蓄能中枢)"
+    ]
+
+
+def test_each_position_is_judged_on_its_own_longer_name(tmp_path):
+    # One short surface at two positions: the first is covered by an offered
+    # knowledge-base name, the second by a name the tag split. Neither covers
+    # the other position, so the two kinds of evidence must be combined per
+    # position, not as two whole-term alternatives.
+    source = ProtectedText(
+        ("Fusion Burst and ", "Fusion", " Cube."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    placeholders = re.findall(
+        r"__WUWA_HTML_[0-9a-f]{16}_\d{4}__", source.for_model()
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (
+            _record("热熔", "Fusion", category="weapon"),
+            _record("聚变魔方", "Fusion Cube", category="weapon"),
+        ),
+        (f"聚变爆发和{placeholders[0]}聚变魔方{placeholders[1]}。",),
+        en_zh_soft_all=True,
+    )
+    _offer_kb(translator, "Fusion Burst", "聚变爆发")
+
+    assert _translate_protected(translator, source).render() == (
+        "聚变爆发和<b>聚变魔方</b>。"
+    )
+    assert len(calls) == 1
+
+
+def test_a_delivered_complete_name_is_not_forced_to_change(tmp_path):
+    # Two complete names for the same English span: 热熔方块 is compatible
+    # with the fragment (热熔) and 聚变魔方 is not. The answer delivered the
+    # second, a legitimate official name: demanding the fragment would force
+    # it to change, so it is withdrawn even though a compatible name exists.
+    source = ProtectedText(
+        ("News: ", "Fusion", " Cube."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    placeholders = re.findall(
+        r"__WUWA_HTML_[0-9a-f]{16}_\d{4}__", source.for_model()
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (
+            _record("热熔", "Fusion", category="weapon"),
+            _record("热熔方块", "Fusion Cube", category="weapon"),
+            _record("聚变魔方", "Fusion Cube", category="weapon"),
+        ),
+        (f"新闻：{placeholders[0]}聚变魔方{placeholders[1]}。",),
+        en_zh_soft_all=True,
+    )
+
+    assert "聚变魔方" in _translate_protected(translator, source).render()
+    assert len(calls) == 1
+
+
+def test_a_compatible_complete_name_keeps_the_fragment_requirement(tmp_path):
+    # Not every complete name conflicts with the fragment (热熔方块 contains
+    # 热熔), and none is delivered: the fragment stays a requirement and the
+    # repair may still add it.
+    source = ProtectedText(
+        ("News: ", "Fusion", " Cube."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    placeholders = re.findall(
+        r"__WUWA_HTML_[0-9a-f]{16}_\d{4}__", source.for_model()
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (
+            _record("热熔", "Fusion", category="weapon"),
+            _record("热熔方块", "Fusion Cube", category="weapon"),
+            _record("聚变魔方", "Fusion Cube", category="weapon"),
+        ),
+        (
+            f"新闻：{placeholders[0]}魔法方块{placeholders[1]}。",
+            f"新闻：{placeholders[0]}热熔方块{placeholders[1]}。",
+        ),
+        en_zh_soft_all=True,
+    )
+
+    assert "热熔方块" in _translate_protected(translator, source).render()
+    assert len(calls) == 2
+
+
+def _reference_only_record(zh: str, en: str, key: str) -> TermRecord:
+    """A derived name row: its surfaces are references, never hard locks."""
+    return TermRecord(
+        category="term",
+        source_file="BinData/role/roletag.json",
+        source_id=key,
+        text_key=key,
+        zh=zh,
+        en=en,
+    )
+
+
+def test_a_reference_only_full_name_still_withdraws_a_fragment(tmp_path):
+    # The complete name is reference-only (a derived row), so it is optional
+    # guidance; the withdrawal side must still see it, or a correctly
+    # translated name gets repaired into the literal short fragment.
+    source = ProtectedText(
+        ("Lamplight in ", "Mirage", " glows."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    placeholders = re.findall(
+        r"__WUWA_HTML_[0-9a-f]{16}_\d{4}__", source.for_model()
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (
+            _record("蜃境状态", "Mirage", category="resonator"),
+            _reference_only_record("灯影", "Lamplight in Mirage", "fixture:ro:1"),
+        ),
+        (f"{placeholders[0]}灯影{placeholders[1]}发光。",),
+        en_zh_soft_all=True,
+    )
+
+    assert "灯影" in _translate_protected(translator, source).render()
+    assert len(calls) == 1
+
+
+def test_a_delivered_dictionary_name_withdraws_the_kb_alternative(tmp_path):
+    # The KB's complete name differs from the dictionary's, and the answer used
+    # the dictionary's official translation. At the same complete position a
+    # delivered official name must not be forced to change.
+    source = ProtectedText(
+        ("", "Gang", " Member."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    placeholders = re.findall(
+        r"__WUWA_HTML_[0-9a-f]{16}_\d{4}__", source.for_model()
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (
+            _record("帮派", "Gang", category="weapon"),
+            _record("帮派成员", "Gang Member", category="weapon"),
+        ),
+        (f"{placeholders[0]}帮派成员{placeholders[1]}。",),
+        en_zh_soft_all=True,
+    )
+    _offer_kb(translator, "Gang Member", "帮派打手")
+
+    assert "帮派成员" in _translate_protected(translator, source).render()
+    assert len(calls) == 1
+
+
+def test_the_soft_all_switch_keeps_the_dictionary_review(tmp_path):
+    # With the switch off the request goes back to the dictionary review even
+    # when this segment happens to have no hard lock: the fragment is a
+    # resonator reference, while the complete name is a weapon hard lock on the
+    # joined text, so the joined-text withdrawal cannot see it. Routing by the
+    # segment's locks here would build request evidence and repair.
+    source = ProtectedText(
+        ("We talked about ", "Reminiscence", ": Denia."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    placeholders = re.findall(
+        r"__WUWA_HTML_[0-9a-f]{16}_\d{4}__", source.for_model()
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (
+            _record("追忆状态", "Reminiscence", category="resonator"),
+            _record("共鸣回响·达妮娅", "Reminiscence: Denia", category="weapon"),
+        ),
+        (f"我们聊到了{placeholders[0]}共鸣回响{placeholders[1]}·达妮娅。",),
+        en_zh_soft_all=False,
+    )
+
+    final = _translate_protected(translator, source)
+    assert "共鸣回响" in final.render() and "达妮娅" in final.render()
     assert len(calls) == 1

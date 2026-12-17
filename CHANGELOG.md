@@ -5,6 +5,24 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Post-verify term repair now judges `en->zh` answers against the terms the
+  request itself offered the model, with their recorded positions and official
+  targets, instead of a second dictionary review. Every official translation
+  the request gave for one position is one requirement, so any of them
+  satisfies it. Only the references and knowledge-base names the prompt can
+  render count, so an identity line or an empty target is never demanded.
+  Optional soft-casing and reference-only guidance is not demanded, a term
+  inside an inline tag is not body prose, plural source forms are judged as
+  written, and full-width spellings are normalized before the ordinary-word
+  gate. On the protected path an exact official knowledge-base
+  name split by an inline tag still counts. A short fragment cut out by a tag
+  is not demanded when a complete name at that position is already translated,
+  or when none of a longer name's translations is compatible with it. Text
+  longer than 2,000 Unicode
+  scalars, or carrying an isolated surrogate, used to skip term review
+  entirely; the request-evidence path now checks it, while the soft-all-off
+  path keeps the dictionary review and its 2,000-scalar cap. The postprocess
+  version that keys the translation cache is bumped.
 - Translation rejects an answer whose inline tags lost, duplicated or
   re-parented a pair the source proves valid, in both directions and on the
   reassembled long document. The segment's one corrective call may fix it;

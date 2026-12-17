@@ -495,20 +495,43 @@ when the draft's layout is off -- layout never starts a repair by itself. An
 translation layer only: the public `structure-check-v1` output is unchanged.
 
 **Term evidence in the post-verify check.** The `en->zh` term finding is
-judged on where the source span actually is and which names the request
-offered, not on surface text alone. A span entirely inside an inline tag token
-(`<ano=Rune>`) is markup, never body prose; the same word outside the tag keeps
-its own finding. A short surface inside a longer official name is not
-demanded separately when the longer name came from this
+judged on the terms this request actually offered the model, not on a fresh
+dictionary review of the source. `_offered_expected_terms` turns each
+`TermReference` occurrence into one expected term: the surface as the source
+writes it (the matched plural, not the dictionary singular), its official
+targets, and its spans mapped from the retrieval text into the LF view the
+answer checks use. `soft_casing` and `reference_only` references are optional
+guidance and are skipped, as is a position whose every candidate is a speaker
+row. Every official translation the request gave for one raw position is one
+requirement: any of them satisfies it, and a position's alternatives never
+extend to another position. Only references and knowledge-base names the
+prompt can actually render count: an empty target or an identity line never
+reaches the model, so it is not evidence either. A span entirely inside an
+inline tag token (`<ano=Rune>`) is markup,
+never body prose; the same word outside the tag keeps its own finding. The
+ordinary-word and homograph gates compare the NFKC-normalized surface, so a
+full-width spelling cannot slip past them. A short surface inside a longer
+official name is not demanded separately when the longer name came from this
 request's admitted knowledge-base candidates (`exact_surface` / `exact_alias`
 only), one recorded occurrence's source slice is that complete name, the
 longer name's Chinese is in the answer, and none of the short term's official
-Chinese is part of it. Occurrences are the recorded spans mapped into the LF
-view, never a fresh search of the source; an independent occurrence, a partial
-knowledge-base hit, a truncated review candidate list, an untranslated longer
-name or no knowledge base keeps the requirement. The same evidence judges the
-draft and the retry, and the postprocess version that keys the translation
-cache covers the change.
+Chinese is part of it. On the protected path, an exact official knowledge-base
+name whose recorded span strictly crosses an inline structure boundary is
+also counted: the first answer was given that name even though a tag splits
+its occurrence. A short fragment that the segment cut produced is also
+withdrawn when the joined visible text matches complete official names and
+either one of them is already translated or none of a longer name's
+translations is compatible with the fragment's: all translations of one name
+are aggregated first, and demanding the fragment would repair a correct name
+into a literal part. That second match runs once, lazily, only when the
+fragment would be reported, it leaves a compatible alternative and an
+independent occurrence alone, and it never adds a requirement. The same
+evidence judges the draft and the retry. Text longer
+than 2,000 Unicode scalars, or carrying an isolated surrogate, used to skip
+term review entirely; this path now checks it, while the
+`WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL=off` path keeps the dictionary review
+and its 2,000-scalar cap. The postprocess
+version that keys the translation cache covers the change.
 
 Observed edges (static imports among shipped modules):
 
