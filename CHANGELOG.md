@@ -16,6 +16,13 @@ does not distribute generated game data or generated SQLite databases.
 - The PyO3 native wheel is `0.4.2`, which adds `paired_tag_integrity` and
   `attribute_signature`; an older wheel is rejected when the extension
   loads. The shared kernel and WebAssembly versions stay `0.4.0`.
+- Post-verify term repair no longer demands a short term separately when its
+  occurrence is inside a longer official name that the request already offered
+  and whose Chinese is in the answer, and no longer reports a term that appears
+  only inside an inline tag token as missing body prose. Independent
+  occurrences, partial or truncated candidates and untranslated longer names
+  keep the requirement. The postprocess version that keys the translation
+  cache is bumped, so answers cached under the old check are not reused.
 
 ## 0.31.2 - 2026-12-16
 

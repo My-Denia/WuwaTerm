@@ -311,6 +311,17 @@ def extract_tags(text: str) -> tuple[str, ...]:
     return tuple(match.group() for match in _TAG_RE.finditer(text))
 
 
+def tag_spans(text: str) -> tuple[tuple[int, int], ...]:
+    """Half-open spans of inline tag tokens, from the shared markup scanner.
+
+    Each span is exactly one token of :func:`extract_tags`: the tag name, its
+    attributes and values (including ``<ano=...>`` annotation values), and the
+    closing bracket. Callers that must tell markup from body prose use this
+    instead of re-deriving tag boundaries with a second pattern.
+    """
+    return tuple(match.span() for match in _TAG_RE.finditer(text))
+
+
 def paired_tag_integrity(source: str, target: str) -> bool | None:
     """Whether ``target`` preserves the valid paired inline tags of ``source``.
 
