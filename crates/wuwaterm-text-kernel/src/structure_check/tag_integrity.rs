@@ -403,10 +403,10 @@ fn unclosed_marker_skips(
 }
 
 /// Unresolved opener tokens of one side, counted by tag name.
-fn dangling_opener_counts(
-    tokens: &[MarkupToken],
+fn dangling_opener_counts<'a>(
+    tokens: &'a [MarkupToken],
     dangling_openers: &[usize],
-) -> HashMap<&str, usize> {
+) -> HashMap<&'a str, usize> {
     let mut counts: HashMap<&str, usize> = HashMap::new();
     for &index in dangling_openers {
         if let Some(tag) = tokens[index].tag_info.as_ref() {
