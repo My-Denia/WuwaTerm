@@ -8,8 +8,9 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from itertools import zip_longest
 
+from .cjk_span import SINGLE_CHAR_ORDINARY_WORD, classify_single_character_mention
 from .dialogue_corpus import dialogue_contexts
-from .domain_knowledge import is_homograph_risk_surface
+from .domain_knowledge import is_homograph_risk_surface, is_single_cjk_char
 from .knowledge_probes import extract_fts_probes, quote_fts5_phrase
 from .models import TermEntry
 from .normalize import TAG_RE, normalize_text, strip_markup
@@ -391,13 +392,21 @@ class RoleNames:
     pattern: re.Pattern[str]
     identities: dict[str, set[str]]
 
-    def mentions(self, sentence: str) -> list[tuple[str, set[str]]]:
-        # Alternation is longest first at each source position. A complete
-        # variant consumes its embedded base name, never an independent name.
-        return [
-            (match.group(), self.identities.get(match.group().casefold(), set()))
-            for match in self.pattern.finditer(sentence)
-        ]
+    def mentions(
+        self, sentence: str, skill_span: _Span | None,
+    ) -> Iterator[tuple[_Span, set[str]]]:
+        # Keep independent occurrences, including a second use of the same
+        # spelling outside the skill title. Ambiguous names can still conflict.
+        for match in self.pattern.finditer(sentence):
+            start, end = match.span()
+            if skill_span and skill_span[0] <= start and end <= skill_span[1]:
+                continue
+            if (
+                is_single_cjk_char(match.group())
+                and classify_single_character_mention(sentence, start, end) == SINGLE_CHAR_ORDINARY_WORD
+            ):
+                continue
+            yield (start, end), self.identities.get(match.group().casefold(), set())
 
 
 def load_role_names(
@@ -520,32 +529,51 @@ def retrieve_skill_effect(
     if not anchors:
         return None
     for sentence in _BOUNDARY.split(text):
-        local: dict[str, dict[str, str]] = {}
+        local: dict[str, list[tuple[str, re.Match[str]]]] = {}
         for kind, entity, surface in anchors:
-            if surface in sentence and _matches(surface, sentence):
-                local.setdefault(kind, {})[entity] = surface
-        skills = local.get("skill", {})
-        terms = local.get("term", {})
-        if len(skills) > 1 or not (skills or terms):
+            if surface in sentence and (match := re.search(_surface_pattern(surface), sentence)):
+                local.setdefault(kind, []).append((entity, match))
+        skills = local.get("skill", [])
+        candidates = skills or local.get("term", [])
+        if len(candidates) != 1:
             continue
-        mentions = roles.mentions(sentence)
-        if len(mentions) > 1:
+        entity, match = candidates[0]
+        fragment = match.group()
+        if text.count(fragment) != 1:
             continue
-        role, owners = mentions[0] if mentions else ("", None)
-        if role and not owners:
+        start, end = match.span()
+        before = re.split(r"，|,(?!\d)", sentence[:start])[-1]
+        after = re.split(r"，|,(?!\d)", sentence[end:], maxsplit=1)[0]
+        if len(before) > 100 or len(after) > 100:
+            continue
+        left, right = start - len(before), end + len(after)
+        local_text = sentence[left:right]
+
+        # Repeated mentions constrain one identity. An unresolved name or
+        # disjoint identities anywhere in the sentence prevent attribution.
+        owners: set[str] | None = None
+        local_role = False
+        for (lo, hi), identities in roles.mentions(sentence, (start, end) if skills else None):
+            owners = identities if owners is None else owners & identities
+            if (
+                not skills and left <= lo and hi <= right and (hi <= start or lo >= end)
+                and not is_homograph_risk_surface(sentence[lo:hi])
+            ):
+                local_role = True
+        if owners is not None and not owners:
             continue
         keys = None
         if skills:
-            skill, fragment = next(iter(skills.items()))
+            skill = entity
             # A lone short action is insufficient to identify a named skill.
             if (to_chinese and len(fragment.split()) < 2) or (
                 not to_chinese and len(fragment) < 4
             ):
                 continue
-        elif owners and len(owners) <= _MAX_ROWS and len(terms) == 1:
-            term, fragment = next(iter(terms.items()))
-            if fragment in role or role in fragment or is_homograph_risk_surface(role):
+        else:
+            if not local_role or not owners or len(owners) > _MAX_ROWS:
                 continue
+            term = entity
             # Resolve uniqueness before checking corpus availability. Only
             # the very context carrying the official term anchor can qualify.
             marks = ",".join("?" for _ in owners)
@@ -560,20 +588,6 @@ def retrieve_skill_effect(
                 continue
             skill = links[0][0]
             keys = {key.rsplit(":", 1)[0] for _, key in links}
-        else:
-            continue
-        if text.count(fragment) != 1:
-            continue
-        # Do not borrow a count from another clause or a distant occurrence.
-        start = sentence.index(fragment)
-        end = start + len(fragment)
-        before = re.split(r"，|,(?!\d)", sentence[:start])[-1]
-        after = re.split(r"，|,(?!\d)", sentence[end:], maxsplit=1)[0]
-        local_text = before + fragment + after
-        if len(before) > 100 or len(after) > 100:
-            continue
-        if not skills and not _matches(role, local_text):
-            continue
         item = _skill_passage(conn, skill, owners, fragment, keys, local_text)
         if item:
             return item

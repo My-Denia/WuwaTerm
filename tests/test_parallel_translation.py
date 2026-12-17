@@ -332,7 +332,9 @@ def test_skill_passage_uses_current_sentence_and_exact_context(tmp_path: Path) -
         _, plan = translator.plan_translation(full, to_chinese=True)
         assert plan is not None
         assert [item.text_key for item in plan.parallel_examples] == ["First", "Second"]
-        _, plan = translator.plan_translation("Yangyang consumes 2 Wind Sigil stacks.", to_chinese=True)
+        _, plan = translator.plan_translation(
+            "Yangyang waits, then YANGYANG consumes 2 Wind Sigil stacks.", to_chinese=True,
+        )
         assert plan is not None
         effect = plan.parallel_examples[-1]
         assert effect.match_kind == "skill_describe" and effect.text_key == "Detail"
@@ -354,6 +356,7 @@ def test_skill_passage_uses_current_sentence_and_exact_context(tmp_path: Path) -
             "Yangyang consumes Wind Sigil.", "Yangyang consumes 3 Wind Sigil stacks.",
             "Wait 2 seconds. Yangyang consumes Wind Sigil.",
             "Wait 2 seconds, then Yangyang consumes Wind Sigil.",
+            "Yangyang waits, then consume 2 Wind Sigil stacks.",
             "Use Zephyr Domain 3 times.",
         ):
             _, plan = translator.plan_translation(text, to_chinese=True)
@@ -441,10 +444,12 @@ def test_skill_identity_uses_whole_role_spans_and_official_ownership(tmp_path: P
     roles = (
         ("秧秧", "Yangyang"), ("秧秧·玄翎", "Yangyang: Xuanling"),
         ("漂泊者·湮灭", "Rover: Havoc"), ("达妮娅", "Denia"),
+        ("吟霖", "Yinlin"), ("心", "Hsin"),
     )
     skills = (
         ("流风载域", "Zephyr Domain"), ("羽拭苍锋", "Feather's Edge"),
         ("暗潮奔涌", "Dark Current"), ("织梦的飨宴", "Dreamweaver's Banquet"),
+        ("悬丝华刃舞", "Zapstring's Dance"),
     )
     records = [
         TermRecord(kind, "fixture", str(i), f"{kind}_{i}", zh, en)
@@ -459,7 +464,9 @@ def test_skill_identity_uses_whole_role_spans_and_official_ownership(tmp_path: P
         for row in records if row.category != "core_term"
     ]
     entities.extend((
-        EntitySpec("resonator:4", "resonator", "fixture", "4", *roles[2]),
+        EntitySpec("resonator:6", "resonator", "fixture", "6", *roles[2]),
+        EntitySpec("resonator:5002", "resonator", "fixture", "5002", "吟霖人偶", "Zapstring",
+                   "official_derived"),
         EntitySpec("monster:5", "monster", "fixture", "5", *roles[3]),
     ))
     passages = (
@@ -467,6 +474,7 @@ def test_skill_identity_uses_whole_role_spans_and_official_ownership(tmp_path: P
         ParallelText("Variant", "召唤风场。", "Summon a field of wind."),
         ParallelText("Havoc", "向前突进。", "Dash forward."),
         ParallelText("Bubble", "为秧秧恢复协奏能量。", "Restore Concerto Energy for Yangyang."),
+        ParallelText("Dance", "操控人偶攻击目标。", "Control the puppet to attack the target."),
     )
     create_knowledge_database(
         kb, terms_db_revision=revision, source_provenance=provenance(),
@@ -486,6 +494,11 @@ def test_skill_identity_uses_whole_role_spans_and_official_ownership(tmp_path: P
         prefix = " ".join(f"word{i}" for i in range(150)) + ". "
         for source, reverse, index in (
             (prefix + "Yangyang casts Zephyr Domain.", True, 0),
+            ("秧秧施放流风载域，将敌人聚集到中心。", False, 0),
+            ("秧秧施放流风载域后，秧秧向前突进。", False, 0),
+            ("Yangyang casts Zephyr Domain, then YANGYANG dashes forward.", True, 0),
+            ("Yinlin casts Zapstring's Dance.", True, 4),
+            ("Use Zapstring's Dance now.", True, 4),
             ("Yangyang: Xuanling casts Feather's Edge.", True, 1),
             ("秧秧·玄翎施放羽拭苍锋。", False, 1),
             ("Rover: Havoc casts Dark Current.", True, 2),
@@ -502,6 +515,10 @@ def test_skill_identity_uses_whole_role_spans_and_official_ownership(tmp_path: P
             ("Yangyang: Xuanling casts Zephyr Domain.", True),
             ("Yangyang and Rover: Havoc cast Zephyr Domain.", True),
             ("达妮娅施放流风载域。", False),
+            ("心施放流风载域。", False),
+            ("秧秧施放流风载域后，心向前突进。", False),
+            ("Zapstring casts Zapstring's Dance.", True),
+            ("Yangyang casts Zapstring's Dance.", True),
         ):
             _, plan = translator.plan_translation(source, to_chinese=reverse)
             assert plan is not None and not any(item.skill for item in plan.parallel_examples)
