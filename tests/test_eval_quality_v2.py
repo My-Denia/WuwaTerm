@@ -290,18 +290,73 @@ def test_build_corpus_splits_without_leakage_and_is_deterministic(tmp_path: Path
 # ---------------------------------------------------------------------------
 
 
+def test_segment_evidence_keeps_empty_answers_and_separates_repairs_from_retries() -> None:
+    from wuwaterm.sentence import POST_VERIFY_REPAIR_PREFIX
+
+    replies = iter([
+        (200, "unassigned"), (200, ""), (200, "repair"), (503, "ignored"), (200, "draft"), (200, "extra")
+    ])
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        status, content = next(replies)
+        return httpx.Response(status, json={"choices": [{"message": {"content": content}}]})
+
+    transport = ev.RecordingTransport(httpx.MockTransport(respond), max_requests=6)
+
+    async def exercise() -> None:
+        async with httpx.AsyncClient(transport=transport) as client:
+            async def send(instruction: str = "") -> None:
+                messages = [{"role": "system", "content": instruction}]
+                await client.post("https://example.invalid", json={"messages": messages})
+
+            await send(POST_VERIFY_REPAIR_PREFIX)
+            transport.start_segment()
+            transport.before_model_call()
+            await send()
+            transport.before_model_call()
+            await send(POST_VERIFY_REPAIR_PREFIX)
+            assert transport.single_response("repair") == ""
+            transport.start_segment()  # dictionary hit, no HTTP request
+            transport.start_segment()
+            transport.before_model_call()
+            await send()
+            await send()
+            transport.before_model_call()
+            await send()
+
+    asyncio.run(exercise())
+    assert transport.single_response("whole document") is None
+    assert [s["first_response_raw"] for s in transport.segments] == ["", None, "draft"]
+    assert [s["corrective_requested"] for s in transport.segments] == [True, False, True]
+    assert [(c["segment_index"], c["kind"]) for c in transport.calls] == [
+        (None, "unknown"), (0, "translation"), (0, "corrective"),
+        (2, "translation"), (2, "translation"), (2, "corrective"),
+    ]
+
+
 def test_blind_export_is_reversible_and_does_not_name_arms() -> None:
     runs = [_record("doc-1", arm, output=f"output-of-{arm}") for arm in ev.ARMS]
+    runs[0]["first_pass_output"] = "private draft"
+    runs[0]["segments"] = [
+        {
+            "first_response_raw": "draft",
+            "segment_output": "edited",
+            "corrective_requested": True,
+            "arm": ev.ARMS[0],
+            "model": "hidden-version",
+        }
+    ]
     packets, key = ev.export_blind(runs, seed=11)
     assert len(packets) == 1
     packet = packets[0]
+    assert set(packet) == {"blind_id", "layer", "direction", "source", "candidates"}
     entry = key["documents"][packet["blind_id"]]
     assert sorted(entry["mapping"].values()) == sorted(ev.ARMS)
     assert entry["layer"] == "unseen_real"
     assert entry["direction"] == "zh->en"
     for letter, arm in entry["mapping"].items():
         assert ev.unblind(key, packet["blind_id"], letter) == arm
-        assert packet["candidates"][letter]["output"] == f"output-of-{arm}"
+        assert packet["candidates"][letter] == {"output": f"output-of-{arm}"}
     packed = json.dumps(packets, ensure_ascii=False)
     for arm in ev.ARMS:
         assert f'"{arm}"' not in packed
@@ -692,6 +747,29 @@ def test_direct_before_block_is_separate_and_reassembly_keeps_boundaries(
     assert "[Read-only preceding context" in inputs[1]
     assert "CORE0" in inputs[1] and "CORE1" in inputs[1]
     assert inputs[1].count("CORE1") == 1
+
+    answers = iter(["T0", "T1"])
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{"message": {"content": next(answers)}}]})
+
+    async def complete(client, messages, **kwargs):
+        response = await client.post("https://example.invalid", json={"messages": messages})
+        return response.json()["choices"][0]["message"]["content"]
+
+    monkeypatch.setattr("wuwaterm.llm_transport.post_chat_completion", complete)
+    result = asyncio.run(
+        ev._run_direct_arm(
+            doc,
+            model_config=ev.ModelConfig(base_url="https://example.invalid", model="m", api_key=ev.Secret("")),
+            policy=ev.RequestPolicyConfig(),
+            transport=ev.RecordingTransport(httpx.MockTransport(respond), max_requests=2),
+            timeout_seconds=1.0,
+        )
+    )
+    assert result["first_pass_output"] is None
+    assert result["final_output"] == "PRE0T0POST0PRE1T1POST1"
+    assert [s["first_response_raw"] for s in result["segments"]] == ["T0", "T1"]
 
 
 # ---------------------------------------------------------------------------
