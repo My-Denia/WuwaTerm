@@ -839,3 +839,86 @@ def test_a_split_kb_name_accepts_any_admitted_translation(tmp_path):
     assert defect_lines == [
         "- missing official term Energy Hub (official: 能源中心, 蓄能中枢)"
     ]
+
+
+def test_each_position_is_judged_on_its_own_longer_name(tmp_path):
+    # One short surface at two positions: the first is covered by an offered
+    # knowledge-base name, the second by a name the tag split. Neither covers
+    # the other position, so the two kinds of evidence must be combined per
+    # position, not as two whole-term alternatives.
+    source = ProtectedText(
+        ("Fusion Burst and ", "Fusion", " Cube."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    placeholders = re.findall(
+        r"__WUWA_HTML_[0-9a-f]{16}_\d{4}__", source.for_model()
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (
+            _record("热熔", "Fusion", category="weapon"),
+            _record("聚变魔方", "Fusion Cube", category="weapon"),
+        ),
+        (f"聚变爆发和{placeholders[0]}聚变魔方{placeholders[1]}。",),
+        en_zh_soft_all=True,
+    )
+    _offer_kb(translator, "Fusion Burst", "聚变爆发")
+
+    assert "聚变爆发和聚变魔方" in _translate_protected(translator, source).render()
+    assert len(calls) == 1
+
+
+def test_a_delivered_complete_name_is_not_forced_to_change(tmp_path):
+    # Two complete names for the same English span: 热熔方块 is compatible
+    # with the fragment (热熔) and 聚变魔方 is not. The answer delivered the
+    # second, a legitimate official name: demanding the fragment would force
+    # it to change, so it is withdrawn even though a compatible name exists.
+    source = ProtectedText(
+        ("News: ", "Fusion", " Cube."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    placeholders = re.findall(
+        r"__WUWA_HTML_[0-9a-f]{16}_\d{4}__", source.for_model()
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (
+            _record("热熔", "Fusion", category="weapon"),
+            _record("热熔方块", "Fusion Cube", category="weapon"),
+            _record("聚变魔方", "Fusion Cube", category="weapon"),
+        ),
+        (f"新闻：{placeholders[0]}聚变魔方{placeholders[1]}。",),
+        en_zh_soft_all=True,
+    )
+
+    assert "聚变魔方" in _translate_protected(translator, source).render()
+    assert len(calls) == 1
+
+
+def test_a_compatible_complete_name_keeps_the_fragment_requirement(tmp_path):
+    # Not every complete name conflicts with the fragment (热熔方块 contains
+    # 热熔), and none is delivered: the fragment stays a requirement and the
+    # repair may still add it.
+    source = ProtectedText(
+        ("News: ", "Fusion", " Cube."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    placeholders = re.findall(
+        r"__WUWA_HTML_[0-9a-f]{16}_\d{4}__", source.for_model()
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (
+            _record("热熔", "Fusion", category="weapon"),
+            _record("热熔方块", "Fusion Cube", category="weapon"),
+            _record("聚变魔方", "Fusion Cube", category="weapon"),
+        ),
+        (
+            f"新闻：{placeholders[0]}魔法方块{placeholders[1]}。",
+            f"新闻：{placeholders[0]}热熔方块{placeholders[1]}。",
+        ),
+        en_zh_soft_all=True,
+    )
+
+    assert "热熔方块" in _translate_protected(translator, source).render()
+    assert len(calls) == 2

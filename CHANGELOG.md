@@ -16,8 +16,9 @@ does not distribute generated game data or generated SQLite databases.
   written, and full-width spellings are normalized before the ordinary-word
   gate. On the protected path an exact official knowledge-base
   name split by an inline tag still counts. A short fragment cut out by a tag
-  is not demanded when its translation conflicts with a complete official
-  name matched on the joined text. Text longer than 2,000 Unicode
+  is not demanded when every complete name matched on the joined text
+  conflicts with it, or when one of them is already translated. Text longer
+  than 2,000 Unicode
   scalars, or carrying an isolated surrogate, used to skip term review
   entirely; the request-evidence path now checks it, while a request with hard
   locks keeps the dictionary review and its 2,000-scalar cap. The postprocess

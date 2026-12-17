@@ -716,9 +716,9 @@ class _FullTextTermEvidence:
     every segment boundary, so a name an inline tag splits never matches as a
     whole there. This match runs on the joined text without those cuts, and
     only when a term would otherwise be reported, so it can withdraw a
-    fragment's report when its translation conflicts with the complete official
-    name. It never adds a requirement, and one instance is shared by the draft
-    and the retry check of a single request.
+    fragment's report when every complete name at that position conflicts with
+    it, or when one of them is already translated. It never adds a requirement,
+    and one instance is shared by the draft and the retry check of a request.
     """
 
     def __init__(
@@ -730,53 +730,84 @@ class _FullTextTermEvidence:
         self._translator = translator
         self._text = text
         self._boundaries = frozenset(boundaries)
-        self._names: tuple[tuple[str, tuple[tuple[int, int], ...]], ...] | None = None
+        self._names: tuple[tuple[int, int, tuple[str, ...]], ...] | None = None
 
-    def _matches(self) -> tuple[tuple[str, tuple[tuple[int, int], ...]], ...]:
+    def _matches(self) -> tuple[tuple[int, int, tuple[str, ...]], ...]:
+        """Complete names that cross a boundary, with every translation."""
         if self._names is None:
             locked = self._translator._lock_terms_with_references(
                 self._text,
                 to_chinese=True,
                 allow_plural_inflection=True,
             )
-            named: dict[str, list[tuple[int, int]]] = {}
+            named: dict[tuple[int, int], list[str]] = {}
             for reference in renderable_references(locked.references, to_chinese=True):
                 if reference.reason in _OPTIONAL_REFERENCE_REASONS:
                     continue
-                spans = [
-                    _lf_span(self._text, occurrence.start, occurrence.end)
-                    for occurrence in reference.occurrences
-                    if any(
+                for occurrence in reference.occurrences:
+                    if not any(
                         occurrence.start < boundary < occurrence.end
                         for boundary in self._boundaries
-                    )
-                ]
-                named.setdefault(reference.zh, []).extend(spans)
+                    ):
+                        continue
+                    span = _lf_span(self._text, occurrence.start, occurrence.end)
+                    named.setdefault(span, []).append(reference.zh)
             self._names = tuple(
-                (zh, tuple(dict.fromkeys(spans)))
-                for zh, spans in named.items()
-                if spans
+                (start, end, tuple(dict.fromkeys(names)))
+                for (start, end), names in sorted(named.items())
+                if any(names)
             )
         return self._names
 
-    def covers(self, span: tuple[int, int], targets: Sequence[str]) -> bool:
+    def covers(
+        self, span: tuple[int, int], targets: Sequence[str], target: str
+    ) -> bool:
         """Whether ``span`` is a fragment of a split official name.
 
-        The fragment's report is withdrawn when a complete name the joined text
-        matches strictly contains it and none of the fragment's official Chinese
-        is part of that name's: demanding it would repair the correct name into
-        a literal part. A compatible translation, an independent occurrence and
-        the unseen full name itself are all left alone.
+        Every translation of every complete name that strictly contains
+        ``span`` is aggregated first. The fragment's report is withdrawn when
+        one of them is already in the answer -- a legitimate complete name must
+        not be forced to change -- or when none of them is compatible with the
+        fragment's official Chinese: demanding it would repair the correct name
+        into a literal part. A compatible alternative, an independent
+        occurrence and the unseen full name itself are all left alone.
         """
         start, end = span
-        return any(
-            name_start <= start
+        names = tuple(
+            zh
+            for name_start, name_end, translations in self._matches()
+            if name_start <= start
             and end <= name_end
             and (name_start, name_end) != (start, end)
-            and not any(value and value in zh for value in targets)
-            for zh, spans in self._matches()
-            for name_start, name_end in spans
+            for zh in translations
         )
+        if not names:
+            return False
+        if any(_contains_term(zh, target) for zh in names):
+            return True
+        return not any(value and value in zh for zh in names for value in targets)
+
+
+def _offered_name_covers(
+    offered: Sequence[tuple[str, tuple[tuple[int, int], ...]]],
+    targets: Sequence[str],
+    span: tuple[int, int],
+) -> bool:
+    """Whether a longer offered name whose Chinese is in the answer covers ``span``.
+
+    ``offered`` pairs each answered official Chinese with the source spans of
+    its complete name; a name whose Chinese merely contains one of the short
+    term's translations cannot withdraw the requirement.
+    """
+    span_start, span_end = span
+    return any(
+        name_start <= span_start
+        and span_end <= name_end
+        and (name_start, name_end) != (span_start, span_end)
+        for zh, name_spans in offered
+        if not any(value and value in zh for value in targets)
+        for name_start, name_end in name_spans
+    )
 
 
 def _translated_offered_names(
@@ -2133,9 +2164,9 @@ class SentenceTranslator:
         separately missing; ``offered_names`` carries this request's admitted
         knowledge-base candidates, in the same source coordinates as
         ``source``. ``split_names`` is the protected path's lazy match on the
-        joined visible text: it may withdraw a cut fragment's report when the
-        fragment's translation conflicts with a complete official name, and
-        never adds one.
+        joined visible text: per position, it may withdraw a cut fragment's
+        report when every complete name there conflicts with it or one of them
+        is already translated, and it never adds one.
 
         Each finding stays its own entry, carrying the span text and counts the
         repair prompt needs to act on it; two defects of one rule are two
@@ -2206,24 +2237,21 @@ class SentenceTranslator:
             # covers a short term strictly inside one of its recorded spans.
             # The short term's official list must be complete to check whether
             # any of its translations is part of the longer name.
-            elif term.targets_complete and all(
-                any(
-                    name_start <= span_start
-                    and span_end <= name_end
-                    and (name_start, name_end) != (span_start, span_end)
-                    for zh, name_spans in offered
-                    if not any(value and value in zh for value in term.targets)
-                    for name_start, name_end in name_spans
+            elif all(
+                (
+                    term.targets_complete
+                    and _offered_name_covers(offered, term.targets, span)
                 )
-                for span_start, span_end in spans
+                or (
+                    split_names is not None
+                    and split_names.covers(span, term.targets, target)
+                )
+                for span in spans
             ):
-                continue
-            elif split_names is not None and all(
-                split_names.covers(span, term.targets) for span in spans
-            ):
-                # The joined source matches a complete official name whose
-                # translation conflicts with this fragment: withdraw it. This
-                # never adds the unseen full name as a requirement.
+                # Each position is judged on its own: a longer offered name or
+                # a complete name matched on the joined text may cover this
+                # one, and neither can excuse a different position of the same
+                # surface. Both only withdraw; the full name is never demanded.
                 continue
             else:
                 defect = _AnswerDefect(
