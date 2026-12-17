@@ -16,12 +16,13 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 
 `src/wuwaterm/native_kernel.py` is the zero-internal-import leaf bridge binding Python to `_wuwaterm_text_kernel` (install a release `wuwaterm-text-kernel` `cp311-abi3` wheel or build locally with `maturin develop --release -m crates/wuwaterm-text-kernel-py/Cargo.toml`):
 
-1. **Required native kernel (no pure-Python fallback):** `text_spans`, `segmentation` (`segment_text`, `pair_segments`, `pair_segments_with_gaps`, `alignments_leave_gaps`), `structural_checks` (`check_segment_structure`, `check_segments_batch`), `cjk_span` (`LexiconGate`), `term_matching` (`GatedTermMatcher`), `review` (`ReviewScanner`), `document_anchor` (`extract_established_renderings`), `TermScanner`, and UTF-16 coordinate helpers (`scalar_to_utf16`, `utf16_to_scalar`) delegate unconditionally to `_wuwaterm_text_kernel`. Missing the extension raises a `RuntimeError` with install instructions. `structure-check-v1` uses the kernel's built-in Unicode 16.0 tables directly.
+1. **Required native kernel (no pure-Python fallback):** `text_spans`, `segmentation` (`segment_text`, `pair_segments`, `pair_segments_with_gaps`, `alignments_leave_gaps`), `structural_checks` (`check_segment_structure`, `check_segments_batch`, `paired_tag_integrity`), `cjk_span` (`LexiconGate`), `term_matching` (`GatedTermMatcher`), `review` (`ReviewScanner`), `document_anchor` (`extract_established_renderings`), `TermScanner`, and UTF-16 coordinate helpers (`scalar_to_utf16`, `utf16_to_scalar`) delegate unconditionally to `_wuwaterm_text_kernel`. Missing the extension raises a `RuntimeError` with install instructions. `structure-check-v1` uses the kernel's built-in Unicode 16.0 tables directly.
 2. The Rust core ships Python 3.12's Unicode 15.0.0 `str.isdigit()` table. On a runtime with a different Unicode database (Python 3.11 reports 14.0.0) the adapter derives the delta from the running interpreter and installs it into the kernel once, so `is_py_isdigit`-dependent calls follow the running interpreter.
 3. Admission gates (ASCII/Latin word boundaries, plural rules, single-character name context, and the pinned CJK word boundary) run in Rust over a single immutable `fst::Set<Vec<u8>>` with zero-copy UTF-8 local windows. `GatedTermMatcher` exposes both `select_spans` and batch `select_spans_batch`, and `ReviewScanner` exposes batch source-side `collect_mentions` releasing the GIL once per call.
 
-The Python binding requires wheel 0.4.1 or newer with
-`GatedTermMatcher.select_projected_spans_batch`. Install the native wheel
+The Python binding requires wheel 0.4.2 or newer with
+`GatedTermMatcher.select_projected_spans_batch` and
+`paired_tag_integrity`. Install the native wheel
 from the same Core release. If an older wheel is already installed, run
 `python -m pip install --force-reinstall <matching-wheel.whl>`. The binding
 version is independent of the shared kernel and WebAssembly version (0.4.0).

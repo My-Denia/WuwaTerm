@@ -476,10 +476,13 @@ delivered, never cached, and a long document fails as a whole instead of
 delivering half of itself. `en->zh` folds tags into its existing post-verify
 repair (one call, shared with the paragraph repair); `zh->en` spends its one
 corrective call on a confirmed tag defect only, never on terms or numbers, and
-a valid draft with term or number defects still returns as before (#506 keeps
-the term trigger `en->zh`). A source that carries tags gets a bounded
-tag-preservation instruction naming those tag spellings; an untagged source
-keeps its prompt bytes exactly.
+a retry there is rejected if it lets a number, a native placeholder or an
+already-rendered official name grow worse. A valid draft with term or number
+defects still returns as before (#506 keeps the term trigger `en->zh`). A source
+that carries tags gets one short tag-preservation line (name, attributes,
+count, enclosed text; never the source's own attributes, which are untrusted
+text and stay in the user message); an untagged source keeps its prompt bytes
+exactly. The repair names exact per-tag counts as JSON-labelled untrusted data.
 
 Observed edges (static imports among shipped modules):
 

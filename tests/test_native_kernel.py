@@ -111,9 +111,15 @@ def test_paired_tag_integrity_bridge_rejects_unknown_kernel_state(
 def test_paired_tag_integrity_bridge_requires_a_matching_wheel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(native_kernel, "_native_module_cache", SimpleNamespace())
-    with pytest.raises(RuntimeError, match="paired tag integrity is missing"):
-        native_kernel.paired_tag_integrity("<b>甲</b>", "<b>A</b>")
+    # The symbol is validated when the extension loads, like the matcher
+    # capability beside it, so an old wheel fails before any translation.
+    legacy = SimpleNamespace(
+        GatedTermMatcher=SimpleNamespace(select_projected_spans_batch=object())
+    )
+    monkeypatch.setattr(native_kernel, "_native_module_cache", native_kernel._UNSET)
+    monkeypatch.setitem(sys.modules, "_wuwaterm_text_kernel", legacy)
+    with pytest.raises(RuntimeError, match="0\\.4\\.2 or newer"):
+        native_kernel.load_native_module()
 
 
 def test_paired_tag_integrity_pyo3_contract() -> None:

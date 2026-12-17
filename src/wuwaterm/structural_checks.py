@@ -330,18 +330,10 @@ def paired_tag_integrity(source: str, target: str) -> bool | None:
     make the answer ``False``.
 
     The single implementation is the shared Rust kernel: this function only
-    delegates to ``native_kernel.paired_tag_integrity``.
+    delegates to ``native_kernel.paired_tag_integrity``, which the kernel
+    bridge validates against the loaded extension.
     """
-    if _TAG_RE.search(source) is None:
-        return None
-    checker = getattr(_native_kernel, "paired_tag_integrity", None)
-    if checker is None:
-        # Fail closed: an old wheel must not silently skip the delivery check.
-        raise RuntimeError(
-            "_wuwaterm_text_kernel lacks paired_tag_integrity; install the "
-            "matching native wheel from the same Core release"
-        )
-    return checker(source, target)
+    return _native_kernel.paired_tag_integrity(source, target)
 
 
 # --------------------------------------------------------------------------

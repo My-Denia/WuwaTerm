@@ -71,10 +71,12 @@ def load_native_module() -> ModuleType | None:
             mod = None
         if mod is not None:
             matcher = getattr(mod, "GatedTermMatcher", None)
-            if not callable(getattr(matcher, "select_projected_spans_batch", None)):
+            if not callable(
+                getattr(matcher, "select_projected_spans_batch", None)
+            ) or not callable(getattr(mod, "paired_tag_integrity", None)):
                 raise RuntimeError(
                     "Incompatible wuwaterm-text-kernel extension. Install the matching "
-                    "native wheel (0.4.1 or newer) from the same Core release with "
+                    "native wheel (0.4.2 or newer) from the same Core release with "
                     "`pip install --force-reinstall wuwaterm_text_kernel-*-cp311-abi3-*.whl` "
                     "or rebuild with `maturin develop --release "
                     "-m crates/wuwaterm-text-kernel-py/Cargo.toml`."
@@ -114,19 +116,12 @@ def paired_tag_integrity(source: str, target: str) -> bool | None:
     cross-segment tags are validated on the reassembled full text. This is
     independent of ``structure-check-v1``.
 
-    An older native wheel without this symbol raises ``RuntimeError`` with
-    install guidance instead of answering.
+    An older native wheel without this symbol is rejected when the extension
+    loads (see :func:`load_native_module`), so this bridge only checks the
+    answer's shape.
     """
     mod = require_native_module()
-    check = getattr(mod, "paired_tag_integrity", None)
-    if not callable(check):
-        raise RuntimeError(
-            "Incompatible wuwaterm-text-kernel extension: paired tag integrity "
-            "is missing. Install the matching native wheel from the same Core "
-            "release, or rebuild with `maturin develop --release "
-            "-m crates/wuwaterm-text-kernel-py/Cargo.toml`."
-        )
-    result = check(source, target)
+    result = cast(Any, mod).paired_tag_integrity(source, target)
     if result is not None and type(result) is not bool:
         raise RuntimeError(f"paired_tag_integrity returned {result!r}")
     return result
