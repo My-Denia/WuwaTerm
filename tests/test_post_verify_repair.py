@@ -614,6 +614,83 @@ def test_identity_and_empty_targets_are_not_demanded(tmp_path):
     asyncio.run(translator.aclose())
 
 
+def test_a_split_full_name_withdraws_a_conflicting_fragment(tmp_path):
+    # The tag cuts Fusion Cube, so the request evidence holds only Fusion
+    # (热熔), which conflicts with the complete official name 聚变魔方. The
+    # joined-text match may withdraw that fragment; it never demands the full
+    # name it was not given.
+    source = ProtectedText(
+        ("News: ", "Fusion", " Cube."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    placeholders = re.findall(
+        r"__WUWA_HTML_[0-9a-f]{16}_\d{4}__", source.for_model()
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (
+            _record("热熔", "Fusion", category="weapon"),
+            _record("聚变魔方", "Fusion Cube", category="weapon"),
+        ),
+        (f"新闻：{placeholders[0]}聚变魔方{placeholders[1]}。",),
+        en_zh_soft_all=True,
+    )
+    assert "聚变魔方" in _translate_protected(translator, source).render()
+    assert len(calls) == 1
+
+
+def test_an_entity_split_name_withdraws_a_conflicting_fragment(tmp_path):
+    # A Telegram entity such as &#x27; is a structure too, so the apostrophe
+    # of Young Changli's Mirage splits the name. Mirage = 蜃境状态 conflicts
+    # with the complete name, so it is withdrawn instead of forcing a rewrite.
+    source = ProtectedText(
+        ("Status: Young Changli", "s Mirage"),
+        (ProtectedStructure("&#x27;", "'"),),
+    )
+    placeholder = re.findall(
+        r"__WUWA_HTML_[0-9a-f]{16}_\d{4}__", source.for_model()
+    )[0]
+    translator, calls = _translator(
+        tmp_path,
+        (
+            _record("蜃境状态", "Mirage", category="weapon"),
+            _record("幼年长离的幻影", "Young Changli's Mirage", category="weapon"),
+        ),
+        (f"状态：幻影{placeholder}",),
+        en_zh_soft_all=True,
+    )
+    assert "幻影" in _translate_protected(translator, source).render()
+    assert len(calls) == 1
+
+
+def test_a_split_full_name_does_not_hide_an_independent_occurrence(tmp_path):
+    # The first Fusion is a fragment of the split Fusion Cube and is withdrawn;
+    # the last one is independent and untranslated, so it is still reported
+    # and repaired.
+    source = ProtectedText(
+        ("The ", "Fusion", " Cube boosts Fusion."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    placeholders = re.findall(
+        r"__WUWA_HTML_[0-9a-f]{16}_\d{4}__", source.for_model()
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (
+            _record("热熔", "Fusion", category="weapon"),
+            _record("聚变魔方", "Fusion Cube", category="weapon"),
+        ),
+        (
+            f"这个{placeholders[0]}聚变魔方{placeholders[1]}增强了。",
+            f"这个{placeholders[0]}聚变魔方{placeholders[1]}增强了热熔。",
+        ),
+        en_zh_soft_all=True,
+    )
+    assert "热熔" in _translate_protected(translator, source).render()
+    assert len(calls) == 2
+    assert "missing official term Fusion" in calls[1]["messages"][0]["content"]
+
+
 def _offer_kb(translator, surface: str, zh: str) -> None:
     """Replace only knowledge retrieval, keeping the request's real spans."""
 

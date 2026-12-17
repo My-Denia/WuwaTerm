@@ -518,7 +518,13 @@ longer name's Chinese is in the answer, and none of the short term's official
 Chinese is part of it. On the protected path, an exact official knowledge-base
 name whose recorded span strictly crosses an inline structure boundary is
 also counted: the first answer was given that name even though a tag splits
-its occurrence. The same evidence judges the draft and the retry. Text longer
+its occurrence. A short fragment that the segment cut produced is also
+withdrawn when the joined visible text matches a complete official name and
+none of the fragment's official Chinese is part of that name's: demanding it
+would repair the correct name into a literal part. That second match runs
+once, lazily, only when the fragment would be reported, it leaves a
+compatible translation and an independent occurrence alone, and it never
+adds a requirement. The same evidence judges the draft and the retry. Text longer
 than 2,000 Unicode scalars, or carrying an isolated surrogate, used to skip
 term review entirely; this path now checks it, while a request that used hard
 locks keeps the dictionary review and its 2,000-scalar cap. The postprocess

@@ -709,6 +709,76 @@ def _protected_segment_offsets(protected: ProtectedText) -> tuple[int, ...]:
     return tuple(offsets)
 
 
+class _FullTextTermEvidence:
+    """One lazy reference match over the joined visible text.
+
+    The protected path prepares references per visible segment with a cut at
+    every segment boundary, so a name an inline tag splits never matches as a
+    whole there. This match runs on the joined text without those cuts, and
+    only when a term would otherwise be reported, so it can withdraw a
+    fragment's report when its translation conflicts with the complete official
+    name. It never adds a requirement, and one instance is shared by the draft
+    and the retry check of a single request.
+    """
+
+    def __init__(
+        self,
+        translator: "SentenceTranslator",
+        text: str,
+        boundaries: Sequence[int],
+    ) -> None:
+        self._translator = translator
+        self._text = text
+        self._boundaries = frozenset(boundaries)
+        self._names: tuple[tuple[str, tuple[tuple[int, int], ...]], ...] | None = None
+
+    def _matches(self) -> tuple[tuple[str, tuple[tuple[int, int], ...]], ...]:
+        if self._names is None:
+            locked = self._translator._lock_terms_with_references(
+                self._text,
+                to_chinese=True,
+                allow_plural_inflection=True,
+            )
+            named: dict[str, list[tuple[int, int]]] = {}
+            for reference in renderable_references(locked.references, to_chinese=True):
+                if reference.reason in _OPTIONAL_REFERENCE_REASONS:
+                    continue
+                spans = [
+                    _lf_span(self._text, occurrence.start, occurrence.end)
+                    for occurrence in reference.occurrences
+                    if any(
+                        occurrence.start < boundary < occurrence.end
+                        for boundary in self._boundaries
+                    )
+                ]
+                named.setdefault(reference.zh, []).extend(spans)
+            self._names = tuple(
+                (zh, tuple(dict.fromkeys(spans)))
+                for zh, spans in named.items()
+                if spans
+            )
+        return self._names
+
+    def covers(self, span: tuple[int, int], targets: Sequence[str]) -> bool:
+        """Whether ``span`` is a fragment of a split official name.
+
+        The fragment's report is withdrawn when a complete name the joined text
+        matches strictly contains it and none of the fragment's official Chinese
+        is part of that name's: demanding it would repair the correct name into
+        a literal part. A compatible translation, an independent occurrence and
+        the unseen full name itself are all left alone.
+        """
+        start, end = span
+        return any(
+            name_start <= start
+            and end <= name_end
+            and (name_start, name_end) != (start, end)
+            and not any(value and value in zh for value in targets)
+            for zh, spans in self._matches()
+            for name_start, name_end in spans
+        )
+
+
 def _translated_offered_names(
     source: str,
     offered_names: Sequence[DomainKnowledgeCandidate],
@@ -2040,6 +2110,7 @@ class SentenceTranslator:
         to_chinese: bool,
         expected_terms: Sequence[_ExpectedTerm] | None,
         offered_names: Sequence[DomainKnowledgeCandidate] = (),
+        split_names: _FullTextTermEvidence | None = None,
     ) -> tuple[_AnswerDefect, ...]:
         """Deterministic defects for one answer, by direction.
 
@@ -2061,7 +2132,10 @@ class SentenceTranslator:
         official name whose translation is already in the answer is not
         separately missing; ``offered_names`` carries this request's admitted
         knowledge-base candidates, in the same source coordinates as
-        ``source``.
+        ``source``. ``split_names`` is the protected path's lazy match on the
+        joined visible text: it may withdraw a cut fragment's report when the
+        fragment's translation conflicts with a complete official name, and
+        never adds one.
 
         Each finding stays its own entry, carrying the span text and counts the
         repair prompt needs to act on it; two defects of one rule are two
@@ -2144,6 +2218,13 @@ class SentenceTranslator:
                 for span_start, span_end in spans
             ):
                 continue
+            elif split_names is not None and all(
+                split_names.covers(span, term.targets) for span in spans
+            ):
+                # The joined source matches a complete official name whose
+                # translation conflicts with this fragment: withdraw it. This
+                # never adds the unseen full name as a requirement.
+                continue
             else:
                 defect = _AnswerDefect(
                     "missing_term", f"missing official term {surface}{official_note}"
@@ -2209,6 +2290,7 @@ class SentenceTranslator:
         defect_target: str | None = None,
         offered_names: Sequence[DomainKnowledgeCandidate] = (),
         expected_terms: Sequence[_ExpectedTerm] | None,
+        split_names: _FullTextTermEvidence | None = None,
         html_mode: bool = False,
         render: Callable[[str], str | None] | None = None,
     ) -> str | None:
@@ -2243,6 +2325,7 @@ class SentenceTranslator:
             to_chinese=to_chinese,
             expected_terms=expected_terms,
             offered_names=offered_names,
+            split_names=split_names,
         )
         if not baseline:
             return None
@@ -2323,6 +2406,7 @@ class SentenceTranslator:
             to_chinese=to_chinese,
             expected_terms=expected_terms,
             offered_names=offered_names,
+            split_names=split_names,
         )
         # Rule totals alone let one fixed loss hide another: restoring two tags
         # and losing one native placeholder leaves placeholder_missing the
@@ -2395,6 +2479,15 @@ class SentenceTranslator:
         a broken answer.
         """
         accepted: list[ProtectedText] = []
+        boundaries = _protected_segment_offsets(protected)[1:]
+        # A second match on the joined visible text is created here and shared
+        # by the draft and the retry check below; it resolves lazily, only if a
+        # term is actually reported, and can only withdraw that report.
+        split_names = (
+            _FullTextTermEvidence(self, source_visible, boundaries)
+            if to_chinese and expected_terms is not None and boundaries
+            else None
+        )
 
         def render(raw: str) -> str | None:
             regrouped = self._regroup_answer(protected.for_model(), raw)
@@ -2426,6 +2519,7 @@ class SentenceTranslator:
             defect_target=_protected_visible_query_text(draft),
             offered_names=offered_names,
             expected_terms=expected_terms,
+            split_names=split_names,
             html_mode=True,
             render=render,
         )
