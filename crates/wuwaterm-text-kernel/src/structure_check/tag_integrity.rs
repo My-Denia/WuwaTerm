@@ -269,6 +269,9 @@ pub fn paired_tag_integrity(source: &str, target: &str) -> PairedTagIntegrity {
     let target_tokens = markup_tokens(target);
     let skip = tolerable_target_openers(source, &source_tokens, target, &target_tokens);
     let target_scan = collect_pairs(&target_tokens, &skip);
+    // Saved before ``pairs`` is moved into ``build_nodes`` below: reading the
+    // whole scan afterwards would borrow a partially moved value.
+    let target_is_complete = target_scan.is_complete();
 
     let source_forest = build_nodes(source_scan.pairs);
     let target_forest = build_nodes(target_scan.pairs);
@@ -288,7 +291,7 @@ pub fn paired_tag_integrity(source: &str, target: &str) -> PairedTagIntegrity {
         .collect();
 
     if source_is_complete {
-        if !target_scan.is_complete()
+        if !target_is_complete
             || id_counts(&source_roots) != id_counts(&target_roots)
         {
             return PairedTagIntegrity::Damaged;
