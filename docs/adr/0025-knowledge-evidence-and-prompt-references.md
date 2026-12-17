@@ -182,16 +182,24 @@ When `include_prompt_references` is `true`, the response includes:
     does **not** claim post-validation passed or that the output was adopted) or
     `"failed"` (transport raised an exception, timed out, or was cancelled,
     preserving the original exception).
-  - `knowledge_revision` is the 64-hex SHA-256 revision read under the same
-    `KnowledgeRuntime` lock as the retrieved candidates, or `null` when no
-    companion KB candidates were written into that call's prompt. The server
-    never re-queries `KnowledgeRuntime.status()` at response time, so a KB swap
-    between segments or retries records each call's exact revision.
+  - `knowledge_revision` is the 64-hex SHA-256 revision of the companion
+    database whose retrieved term candidates or parallel passages appeared
+    in that call's prompt. It is `null` when neither appeared. The reader
+    session supplies the revision alongside the evidence. The server never
+    re-queries `KnowledgeRuntime.status()` at response time.
+  - An initial call with only a parallel passage can have a non-null
+    `knowledge_revision` and empty `items`. The passage contributes to
+    `knowledge_revisions` through the call. The v1 response exposes neither
+    passage text nor its TextMap key. The model receives the bilingual
+    example and match context without the key.
 - `items[]`: deduplicated across calls with sorted unique `call_indexes[]`:
-  - `kind`: `"locked_term" | "dictionary_reference" | "domain_knowledge"`.
+  - `kind`: `"locked_term" | "dictionary_reference" | "domain_knowledge" | "user_glossary" | "memory_reference"`.
   - `source`, `zh`, `en`, plus `category` (for `dictionary_reference`),
     `entity_id`, `entity_type`, `trust_tier`, `retrieval_channel`, and rendered
-    `gloss` (for `domain_knowledge`). Inapplicable fields are `null`.
+    `gloss` (for `domain_knowledge`). Glossary entries use `category` for the
+    kind, `entity_id` for the entry ID and `gloss` for the optional note.
+    Memory entries use `category` for the match kind. Inapplicable fields
+    are `null`.
 - `knowledge_revisions[]`: distinct non-null KB revisions observed across
   retained `calls`, in first-seen order.
 - `truncated`: `true` when any call, item, or gloss was trimmed (or omitted on
@@ -262,4 +270,4 @@ When `include_prompt_references` is `true`, the response includes:
 - Machine-readable contract: `docs/api/openapi.json`
 - Verification tests: `tests/test_prompt_references.py`,
   `tests/test_translation_plan.py`, `tests/test_rag_runtime_closure.py`,
-  `tests/test_api.py`
+  `tests/test_parallel_translation.py`, `tests/test_api.py`

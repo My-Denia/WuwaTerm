@@ -26,9 +26,17 @@ The active Arikatsu source profile uses sparse checkout for only:
 - `README.md` (required checkout-version provenance)
 - `Textmaps`
 
-Bulk TextMap data and generated `terms.db` are local artifacts and are ignored
-by Git. This project does **not** redistribute Wuthering Waves game data; only a
-small derived term dictionary is built locally from the public source above. All
+Managed HTTP installs fetch the files listed in `ARIKATSU_REQUIRED_SOURCE_FILES`.
+These include the Chinese and English `multi_text_1sthalf/MultiText.json` files
+that supply text for main-table entries with `RedirectDbIndex=1`. Run a data
+update after upgrading an older installation. Even at the same pinned commit,
+the updater downloads a fresh source tree if the cached manifest lacks these
+files, then rebuilds the knowledge database.
+
+WuwaTerm builds `terms.db` and `knowledge.db` locally. The knowledge database
+includes the parallel Chinese and English corpus. The source TextMaps and both
+generated databases stay local and are excluded from Git and release packages.
+WuwaTerm does **not** redistribute Wuthering Waves game data. All
 Wuthering Waves game data and in-game terminology are © Kuro Games. The
 project's MIT license covers its source code only, not the upstream game data or
 in-game terminology.

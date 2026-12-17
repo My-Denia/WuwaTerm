@@ -128,6 +128,7 @@ from .knowledge_runtime import (
     DEFAULT_MAX_RELATIONS_PER_HIT as DEFAULT_MAX_RELATIONS_PER_HIT,
     DomainKnowledgeQueryResult as DomainKnowledgeQueryResult,
     KnowledgeBaseStatus as KnowledgeBaseStatus,
+    KnowledgeReadScope,
     KnowledgeContextSnippet as KnowledgeContextSnippet,
     KnowledgeDecisionReason as KnowledgeDecisionReason,
     KnowledgeEvidenceKind as KnowledgeEvidenceKind,
@@ -164,6 +165,7 @@ from .sentence import (
     DEFAULT_EN_ZH_SOFT_ALL,
     DEFAULT_LLM_MAX_CONCURRENCY,
     DEFAULT_LLM_TIMEOUT_SECONDS as DEFAULT_LLM_TIMEOUT_SECONDS,
+    DEFAULT_PARALLEL_EXAMPLES,
     DEFAULT_POST_VERIFY_REPAIR,
     LLMFailureDiagnostic,  # Intentionally re-exported for adapters.
     LLMTranslationError,
@@ -174,6 +176,7 @@ from .sentence import (
     ConfirmedOfficialTerms,
     llm_configured as _llm_configured,
     log_llm_failure,
+    resolve_parallel_examples_default,
     resolve_provider_profile_from_env,
     resolve_translation_repair_defaults,
     safe_llm_failure_diagnostic,
@@ -1056,6 +1059,7 @@ async def _translate_long_plain_text(
     execution_budget: OperationExecutionBudget | None = None,
     retrieval_mode: KnowledgeRetrievalMode = "auto",
     llm_config: LlmRuntimeConfig | None = None,
+    knowledge_scope: KnowledgeReadScope | None = None,
 ) -> TranslationOutcome:
     """Translate segment by segment, keeping every separator verbatim.
 
@@ -1120,7 +1124,7 @@ async def _translate_long_plain_text(
         else "general"
     )
     previous_core = ""
-    with op_budget.activate():
+    with op_budget.activate(), (knowledge_scope or KnowledgeReadScope()).track():
         for index, segment in enumerate(segments):
             core = segment_cores[index]
             if not core:
@@ -1346,10 +1350,12 @@ async def translate_request_async(
     prepared, to_chinese = stage.prepared, stage.to_chinese
 
     is_long_plain = len(request.text if model_configured else prepared) > LLM_INPUT_CHAR_LIMIT
+    scope = KnowledgeReadScope()
     cache_key, collector, cached = await _lookup_translation_cache(
         translation_cache,
         translator,
         offload=offload,
+        knowledge_scope=scope,
         enabled=markup_translator is None and model_configured,
         request_kind="long_plain" if is_long_plain else "plain",
         to_chinese=to_chinese,
@@ -1379,19 +1385,20 @@ async def translate_request_async(
             before_llm_call=before_llm_call,
             execution_budget=execution_budget,
             retrieval_mode=effective_mode,
+            knowledge_scope=scope,
             **cfg_kwargs,
         )
         return _finalize_plain_outcome(
             outcome,
             allow_dictionary_fallback=allow_dictionary_fallback,
             translation_cache=translation_cache,
-            cache_key=cache_key,
+            cache_key=cache_key if scope.cacheable else None,
             collector=collector,
             llm_config=effective_llm_config,
         )
 
     op_budget = execution_budget or OperationExecutionBudget.for_segments(1)
-    with op_budget.activate():
+    with op_budget.activate(), scope.track():
         if request.markup and markup_translator is not None and request.context is None:
             markup_kwargs: dict[str, Any] = (
                 {"before_llm_call": before_llm_call}
@@ -1445,7 +1452,7 @@ async def translate_request_async(
             outcome,
             allow_dictionary_fallback=allow_dictionary_fallback,
             translation_cache=translation_cache,
-            cache_key=cache_key,
+            cache_key=cache_key if scope.cacheable else None,
             collector=collector,
             llm_config=effective_llm_config,
         )
@@ -1532,11 +1539,13 @@ async def translate_protected_request_async(
             to_chinese=to_chinese,
             error_code=ERROR_LLM_UNAVAILABLE,
         )
+    scope = KnowledgeReadScope()
     cache_key, collector, cached = await _lookup_translation_cache(
         translation_cache,
         translator,
         offload=offload,
         enabled=True,
+        knowledge_scope=scope,
         request_kind="protected",
         to_chinese=to_chinese,
         retrieval_mode=effective_mode,
@@ -1562,7 +1571,7 @@ async def translate_protected_request_async(
     mode_kwargs: dict[str, Any] = (
         {"retrieval_mode": effective_mode} if effective_mode != "auto" else {}
     )
-    with op_budget.activate():
+    with op_budget.activate(), scope.track():
         try:
             translated_protected = await translator.translate_protected_async(
                 protected,
@@ -1623,7 +1632,7 @@ async def translate_protected_request_async(
             protected_used=True,
         ),
         translation_cache=translation_cache,
-        cache_key=cache_key,
+        cache_key=cache_key if scope.cacheable else None,
         collector=collector,
     )
 
@@ -1664,6 +1673,7 @@ def build_translator(
     llm_config: LlmRuntimeConfig | None = None,
     en_zh_soft_all: bool | None = None,
     post_verify_repair: bool | None = None,
+    parallel_examples_enabled: bool | None = None,
 ) -> SentenceTranslator:
     """Create a term-locking translator with adapter-owned LLM budgets.
 
@@ -1674,7 +1684,8 @@ def build_translator(
     en->zh guidance and the post-verify repair by default. ``None`` resolves
     the policy (and its environment rollback, see
     ``sentence.resolve_translation_repair_defaults``); an explicit bool is
-    for offline evaluation and tests.
+    for offline evaluation and tests. Parallel examples are independent.
+    Explicit switches win. A bound LLM config bypasses environment defaults.
     """
     if provider_profile is not None:
         resolved_profile = provider_profile
@@ -1682,6 +1693,12 @@ def build_translator(
         resolved_profile = DEFAULT_PROVIDER_PROFILE
     else:
         resolved_profile = resolve_provider_profile_from_env(logger=LOGGER)
+    if parallel_examples_enabled is None:
+        parallel_examples_enabled = (
+            DEFAULT_PARALLEL_EXAMPLES
+            if llm_config is not None
+            else resolve_parallel_examples_default()
+        )
     default_soft_all, default_repair = (
         (DEFAULT_EN_ZH_SOFT_ALL, DEFAULT_POST_VERIFY_REPAIR)
         if llm_config is not None
@@ -1694,6 +1711,7 @@ def build_translator(
         llm_max_concurrency=max_concurrency,
         llm_max_transient_retries=max_transient_retries,
         en_zh_protocol=en_zh_protocol,
+        parallel_examples_enabled=parallel_examples_enabled,
         en_zh_soft_all=default_soft_all if en_zh_soft_all is None else en_zh_soft_all,
         post_verify_repair=(
             default_repair if post_verify_repair is None else post_verify_repair

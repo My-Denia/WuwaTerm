@@ -612,6 +612,142 @@ def verify_knowledge_database(
     return counts, metadata
 
 
+def smoke_parallel(path: str) -> None:
+    """Run in a fresh Linux API container after the paired database checks."""
+    import resource
+    from time import perf_counter_ns
+
+    from wuwaterm.corpus_retrieval import retrieve_parallel_examples
+    from wuwaterm.knowledge_probes import quote_fts5_phrase
+    from wuwaterm.knowledge_runtime import _file_sha256_and_stat
+    from wuwaterm.parallel_example import ParallelExample, render_parallel_example
+    from wuwaterm.segmentation import SEGMENT_LIMIT
+
+    short = (
+        ("今晚组队刷材料吗", False),
+        ("Can we farm materials tonight?", True),
+        ("这套装备适合谁用", False),
+        ("Which build should I use today?", True),
+    )
+    start = perf_counter_ns()
+    if _file_sha256_and_stat(Path(path)) is None:
+        raise VerificationError("KB changed during hashing")
+    sha256_ms = (perf_counter_ns() - start) / 1e6
+    start = perf_counter_ns()
+    with closing(connect_knowledge_db_read_only(path)) as conn:
+        retrieve_parallel_examples(conn, short[0][0], to_chinese=False, limit=2)
+        open_first_ms = (perf_counter_ns() - start) / 1e6
+        probes = []
+        for text, direction in short:
+            if conn.execute(
+                "SELECT 1 FROM parallel_fts WHERE parallel_fts MATCH ? LIMIT 1",
+                (quote_fts5_phrase(text),),
+            ).fetchone():
+                continue
+            probes.append((text, direction))
+            retrieve_parallel_examples(conn, text, to_chinese=direction, limit=2)
+        if len({direction for _, direction in probes}) != 2:
+            raise VerificationError("missing short probes without full phrase hits")
+
+        timings = []
+        for i in range(100):
+            text, direction = probes[i % len(probes)]
+            start = perf_counter_ns()
+            retrieve_parallel_examples(conn, text, to_chinese=direction, limit=2)
+            timings.append((perf_counter_ns() - start) / 1e6)
+        timings.sort()
+        peak_kib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+        # External-content FTS scans read parallel_text. Only the writable
+        # builder can run FTS5 integrity-check with rank=1. Probe MATCH below.
+        pairs, valid = conn.execute(
+            """SELECT count(*), count(*) FILTER (
+                   WHERE trim(text_key) <> '' AND trim(zh) <> '' AND trim(en) <> ''
+               ) FROM parallel_text"""
+        ).fetchone()
+        if not pairs or pairs != valid:
+            raise VerificationError("invalid parallel pairs")
+
+        long_metrics = []
+        for source, pattern in (("zh", "*[一-鿿]*"), ("en", "*[A-Za-z]*")):
+            # Pick an unambiguous source independently of the retrieval result.
+            candidates = conn.execute(
+                f"SELECT id, text_key, zh, en FROM parallel_text AS p "
+                f"WHERE length(p.{source}) BETWEEN 8 AND 96 AND p.{source} GLOB ? "
+                f"AND NOT EXISTS (SELECT 1 FROM parallel_text AS other "
+                f"WHERE other.{source} = p.{source} AND other.id <> p.id) ORDER BY p.id",
+                (pattern,),
+            )
+            # Assemble one near-limit segment from complete, individually known
+            # clauses. Select before retrieval, so a missed probe fails the smoke.
+            lines: list[str] = []
+            origins = {}
+            length = -1  # separators occur only between lines
+            for row in candidates:
+                expected = ParallelExample(row["text_key"], row["zh"], row["en"], "exact")
+                line = row[source]
+                if line != line.strip() or re.search(r"[。！？!?;；\n]|\.\s", line[:-1]):
+                    continue
+                if not render_parallel_example(expected):
+                    continue
+                lines.append(line)
+                origins[expected.text_key] = (expected.zh, expected.en)
+                length += len(line) + 1
+                if length >= SEGMENT_LIMIT - 96:
+                    break
+            else:
+                raise VerificationError("no renderable parallel probe")
+            if not conn.execute(
+                "SELECT 1 FROM parallel_fts WHERE rowid = ? AND parallel_fts MATCH ?",
+                (row["id"], f"{source} : " + quote_fts5_phrase(row[source])),
+            ).fetchone():
+                raise VerificationError("parallel FTS probe failed")
+            hits = retrieve_parallel_examples(
+                conn, row[source], to_chinese=source == "en", limit=2
+            )
+            if expected not in hits:
+                raise VerificationError("parallel retrieval provenance mismatch")
+
+            segment = "\n".join(lines)
+            if conn.execute(
+                "SELECT 1 FROM parallel_fts WHERE parallel_fts MATCH ? LIMIT 1",
+                (quote_fts5_phrase(segment),),
+            ).fetchone():
+                raise VerificationError("long probe has a full phrase hit")
+            start = perf_counter_ns()
+            local_hits = retrieve_parallel_examples(
+                conn, segment, to_chinese=source == "en", limit=2
+            )
+            elapsed_ms = (perf_counter_ns() - start) / 1e6
+            if not any(
+                hit.match_kind in ("near", "related") and hit.source_fragment
+                and hit.source_fragment in (hit.en if source == "en" else hit.zh)
+                and origins.get(hit.text_key) == (hit.zh, hit.en)
+                for hit in local_hits
+            ):
+                raise VerificationError("long probe missing local evidence")
+            long_metrics.append(f"long_{source}_chars={len(segment)} long_{source}_ms={elapsed_ms:.3f}")
+
+        # dbstat aggregate mode reports allocated bytes per B-tree, including overflow.
+        objects = (
+            "parallel_text", "idx_parallel_text_zh", "idx_parallel_text_en",
+            "parallel_fts_data", "parallel_fts_idx", "parallel_fts_docsize", "parallel_fts_config",
+        )
+        sizes: dict[str, int] = {}
+        if conn.execute("SELECT 1 FROM pragma_module_list WHERE name='dbstat'").fetchone():
+            sizes = dict(conn.execute(
+                "SELECT name, pgsize FROM dbstat WHERE aggregate = 1 "
+                f"AND name IN ({','.join('?' for _ in objects)})", objects,
+            ))
+    print(
+        f"pairs={pairs} kb_bytes={Path(path).stat().st_size} query_peak_rss_kib={peak_kib} "
+        f"open_first_query_ms={open_first_ms:.3f} short_no_full_hit_n={len(timings)} "
+        f"p50_ms={timings[49]:.3f} p95_ms={timings[94]:.3f} sha256_ms={sha256_ms:.3f}",
+        *long_metrics,
+        *(f"{name}_bytes={sizes.get(name, 'NA')}" for name in objects),
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
