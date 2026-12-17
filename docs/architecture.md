@@ -502,7 +502,12 @@ writes it (the matched plural, not the dictionary singular), its official
 targets, and its spans mapped from the retrieval text into the LF view the
 answer checks use. `soft_casing` and `reference_only` references are optional
 guidance and are skipped, as is a position whose every candidate is a speaker
-row. A span entirely inside an inline tag token (`<ano=Rune>`) is markup,
+row. Every official translation the request gave for one raw position is one
+requirement: any of them satisfies it, and a position's alternatives never
+extend to another position. Only references and knowledge-base names the
+prompt can actually render count: an empty target or an identity line never
+reaches the model, so it is not evidence either. A span entirely inside an
+inline tag token (`<ano=Rune>`) is markup,
 never body prose; the same word outside the tag keeps its own finding. The
 ordinary-word and homograph gates compare the NFKC-normalized surface, so a
 full-width spelling cannot slip past them. A short surface inside a longer
@@ -513,10 +518,11 @@ longer name's Chinese is in the answer, and none of the short term's official
 Chinese is part of it. On the protected path, an exact official knowledge-base
 name whose recorded span strictly crosses an inline structure boundary is
 also counted: the first answer was given that name even though a tag splits
-its occurrence. The same evidence judges the draft and the retry. A request
-that used hard locks has no positions in its evidence, so it keeps the
-dictionary review; that path retires with the `en->zh` soft-all switch. The
-postprocess version that keys the translation cache covers the change.
+its occurrence. The same evidence judges the draft and the retry. Text longer
+than 2,000 Unicode scalars, or carrying an isolated surrogate, used to skip
+term review entirely; this path now checks it, while a request that used hard
+locks keeps the dictionary review and its 2,000-scalar cap. The postprocess
+version that keys the translation cache covers the change.
 
 Observed edges (static imports among shipped modules):
 

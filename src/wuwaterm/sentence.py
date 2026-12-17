@@ -158,6 +158,8 @@ from .translation_plan import (
     resolve_request_policy_from_env,
     select_en_zh_auto_thinking as select_en_zh_auto_thinking,
     sha256_bytes,
+    _renderable_kb_candidates,
+    _renderable_references,
 )
 
 _safe_llm_failure_diagnostic = safe_llm_failure_diagnostic
@@ -636,32 +638,30 @@ def _offered_expected_terms(
 
     ``source`` is the text the request was prepared from and each occurrence
     indexes its visible segment, so ``segment_offsets`` turns it into ``source``
-    coordinates first and into the LF view second. On the protected path only,
-    an exact knowledge-base name whose recorded span strictly crosses a
-    segment boundary is also evidence: the first answer was given that name
-    even though an inline tag splits its occurrence.
+    coordinates first and into the LF view second. Every translation the
+    request gave for one raw position is one requirement: any of them
+    satisfies it, and a position's alternatives never extend to another
+    position. On the protected path only, an exact knowledge-base name whose
+    recorded span strictly crosses a segment boundary is also evidence: the
+    first answer was given that name even though an inline tag splits its
+    occurrence, and the same English name may have several official entries.
     """
-    offered: dict[tuple[int, int], list[TermReference]] = {}
-    for reference in references:
+    # One raw source position -> every official translation offered for it.
+    alternatives: dict[tuple[int, int], dict[str, str]] = {}
+    for reference in _renderable_references(references, to_chinese=True):
         if reference.reason in _OPTIONAL_REFERENCE_REASONS:
             continue
         for occurrence in reference.occurrences:
             base = segment_offsets[occurrence.segment_index]
-            offered.setdefault((base + occurrence.start, base + occurrence.end), []).append(
-                reference
+            given = alternatives.setdefault(
+                (base + occurrence.start, base + occurrence.end), {}
             )
-    spans: dict[tuple[str, tuple[str, ...]], list[tuple[int, int]]] = {}
-    for (start, end), refs in sorted(offered.items()):
-        if all(reference.category == "speaker" for reference in refs):
-            continue
-        key = (
-            layout_text(source[start:end]).strip(),
-            tuple(dict.fromkeys(ref.zh for ref in refs if ref.zh)),
-        )
-        spans.setdefault(key, []).append(_lf_span(source, start, end))
+            # A body sense outlives a speaker label for the same spelling.
+            if reference.zh not in given or reference.category != "speaker":
+                given[reference.zh] = reference.category
     if len(segment_offsets) > 1:
         boundaries = segment_offsets[1:]
-        for candidate in offered_names:
+        for candidate in _renderable_kb_candidates(offered_names, to_chinese=True):
             # Same two exact tiers as the long-name exemption: a partial or
             # gloss hit is source evidence, not an official name.
             if candidate.evidence_tier not in ("exact_surface", "exact_alias"):
@@ -672,19 +672,28 @@ def _offered_expected_terms(
             zh = candidate.zh
             if not surface or not zh:
                 continue
-            found = tuple(
-                _lf_span(source, start, end)
-                for start, end in candidate.matched_source_spans
-                if 0 <= start < end <= len(source)
-                and source[start:end] == surface
-                and any(start < boundary < end for boundary in boundaries)
-            )
-            if found:
-                spans.setdefault((layout_text(surface).strip(), (zh,)), []).extend(found)
+            for start, end in candidate.matched_source_spans:
+                if not (0 <= start < end <= len(source)):
+                    continue
+                if source[start:end] != surface:
+                    continue
+                if not any(start < boundary < end for boundary in boundaries):
+                    continue
+                alternatives.setdefault((start, end), {}).setdefault(
+                    zh, candidate.entity_type
+                )
+    grouped: dict[tuple[str, tuple[str, ...]], list[tuple[int, int]]] = {}
+    for (start, end), given in sorted(alternatives.items()):
+        if given and all(category == "speaker" for category in given.values()):
+            continue
+        surface = layout_text(source[start:end]).strip()
+        if not surface:
+            continue
+        key = (surface, tuple(zh for zh in given if zh))
+        grouped.setdefault(key, []).append(_lf_span(source, start, end))
     return tuple(
         _ExpectedTerm(surface, targets, tuple(dict.fromkeys(found)))
-        for (surface, targets), found in spans.items()
-        if surface
+        for (surface, targets), found in grouped.items()
     )
 
 
@@ -721,7 +730,9 @@ def _translated_offered_names(
         return ()
     has_crlf = "\r\n" in source
     names: list[tuple[str, tuple[tuple[int, int], ...]]] = []
-    for candidate in offered_names:
+    # The prompt drops names it cannot render (an identity line, an empty
+    # target); an unseen name is no evidence for the exemption either.
+    for candidate in _renderable_kb_candidates(offered_names, to_chinese=True):
         # Only a full name can withdraw a requirement. Partial, gloss and
         # graph tiers are source evidence, not an official name, and naming
         # the two exact tiers here keeps a later retrieval widening from
@@ -2197,7 +2208,7 @@ class SentenceTranslator:
         defect_source: str | None = None,
         defect_target: str | None = None,
         offered_names: Sequence[DomainKnowledgeCandidate] = (),
-        expected_terms: Sequence[_ExpectedTerm] | None = None,
+        expected_terms: Sequence[_ExpectedTerm] | None,
         html_mode: bool = False,
         render: Callable[[str], str | None] | None = None,
     ) -> str | None:
@@ -2370,7 +2381,7 @@ class SentenceTranslator:
         execution_budget: OperationExecutionBudget | None,
         llm_config: LlmRuntimeConfig | None,
         offered_names: Sequence[DomainKnowledgeCandidate] = (),
-        expected_terms: Sequence[_ExpectedTerm] | None = None,
+        expected_terms: Sequence[_ExpectedTerm] | None,
     ) -> ProtectedText | None:
         """The post-verify repair for the protected (HTML) path.
 
