@@ -551,6 +551,26 @@ mod tests {
             ),
             PairedTagIntegrity::Faithful
         );
+        // The reverse orientation: the source carries the ordinary bracket and
+        // the answer drops the enclosing pair. The pair is still provable ...
+        assert_eq!(
+            integrity("<color=Red>Obtain <Starlight></color>", "获得<星辉>"),
+            PairedTagIntegrity::Damaged
+        );
+        // ... and keeping it is faithful ...
+        assert_eq!(
+            integrity(
+                "<color=Red>Obtain <Starlight></color>",
+                "获得<color=Red><星辉></color>"
+            ),
+            PairedTagIntegrity::Faithful
+        );
+        // ... while an ordinary source word must not downgrade the tree to a
+        // subset that accepts a duplicated provable pair.
+        assert_eq!(
+            integrity("<b>x</b><Starlight>", "<b>甲</b><b>甲</b><星辉>"),
+            PairedTagIntegrity::Damaged
+        );
         // A same-name dangling tag is still damage beside an ordinary bracket.
         assert_eq!(
             integrity("<b>x</b><花瓣：星>", "<b>x</b><b><Petal: Star>"),
