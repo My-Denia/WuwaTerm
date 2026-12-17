@@ -158,6 +158,13 @@ INLINE_TAG_INSTRUCTION = (
     "count) around the translation of its enclosed text; translate all "
     "visible content.\n"
 )
+# Rendered only beside a source that writes an ano tag: its reading is the one
+# attribute value that is meant to be translated, while the tags and every
+# other attribute stay exact.
+ANO_READING_INSTRUCTION = (
+    "An ano tag's reading (the value after ano=) is translatable; keep the "
+    "ano tags and every other attribute as written.\n"
+)
 
 HTML_MODE_INSTRUCTION = (
     "Opaque placeholders represent source structure; copy every structural "
@@ -467,6 +474,7 @@ class PromptTemplates:
     paragraph_repair_template: str = PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE
     placeholder_repair_template: str = PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE
     inline_tag: str = INLINE_TAG_INSTRUCTION
+    ano_reading: str = ANO_READING_INSTRUCTION
     # ADR 0021 opt-in context blocks. Both render only when a request carries
     # the corresponding field, so a context without them keeps its bytes.
     document_background: str = DOCUMENT_ANCHOR_INSTRUCTION
@@ -2622,6 +2630,11 @@ def _short_surface_sense_lines(
     return tuple(lines)
 
 
+def _is_ano_tag(token: str) -> bool:
+    """Whether ``token`` is an ``ano`` tag, not just another name starting with it."""
+    return token.startswith("<ano") and len(token) > 4 and token[4] in " =>/"
+
+
 def build_translation_prompt(
     plan: TranslationPlan,
     *,
@@ -2719,8 +2732,11 @@ def build_translation_prompt(
         system_content += f"Locked terms:\n{lock_lines}"
     # Only a source that carries inline tags pays for the tag instruction: it
     # is one short line, and an untagged source keeps its prompt bytes exactly.
-    if extract_tags(plan.locked_text):
+    source_tags = extract_tags(plan.locked_text)
+    if source_tags:
         system_content += "\n" + templates.format_inline_tag_instruction()
+        if any(_is_ano_tag(tag) for tag in source_tags):
+            system_content += templates.ano_reading
     if reference_lines or scoped_lines:
         system_content += "\n" + templates.contextual_reference
         if not plan.to_chinese:

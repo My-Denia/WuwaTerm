@@ -12,7 +12,7 @@
 //! placeholders, non-tag angle brackets and unpaired text to the existing
 //! checks.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::markup::{MarkupToken, attribute_signature, markup_tokens};
 
@@ -71,14 +71,15 @@ struct PairForest {
 #[derive(Debug, Default)]
 struct PairScan {
     pairs: Vec<Pair>,
-    unpaired_openers: usize,
-    unpaired_closers: usize,
+    /// Tag tokens that never became part of a provable pair.
+    dangling_openers: Vec<usize>,
+    dangling_closers: Vec<usize>,
 }
 
 impl PairScan {
     /// Whether every non-self-closing tag token belongs to a recorded pair.
     fn is_complete(&self) -> bool {
-        self.unpaired_openers == 0 && self.unpaired_closers == 0
+        self.dangling_openers.is_empty() && self.dangling_closers.is_empty()
     }
 }
 
@@ -120,30 +121,33 @@ fn collect_pairs(tokens: &[MarkupToken]) -> PairScan {
             .get(&tag.name)
             .and_then(|positions| positions.last().copied())
         else {
-            scan.unpaired_closers += 1;
+            scan.dangling_closers.push(index);
             continue;
         };
         let popped = open.len() - position;
-        let mut opener = None;
-        while open.len() > position {
+        while open.len() > position + 1 {
             let entry = open.pop().expect("the opener stack is not empty");
             if let Some(positions) = open_by_name.get_mut(&entry.name) {
                 positions.pop();
             }
-            opener = Some(entry);
+            scan.dangling_openers.push(entry.token);
+        }
+        let opener = open.pop().expect("the matched opener is the last popped entry");
+        if let Some(positions) = open_by_name.get_mut(&opener.name) {
+            positions.pop();
         }
         if popped > 1 {
             // The closer matched across an unfinished tag, so neither side is
             // provably paired.
-            scan.unpaired_openers += popped;
-            scan.unpaired_closers += 1;
+            scan.dangling_openers.push(opener.token);
+            scan.dangling_closers.push(index);
             continue;
         }
         let OpenTag {
             token: open_token,
             name,
             attribute_signature,
-        } = opener.expect("the matched opener is the last popped entry");
+        } = opener;
         scan.pairs.push(Pair {
             open_token,
             close_token: index,
@@ -151,7 +155,7 @@ fn collect_pairs(tokens: &[MarkupToken]) -> PairScan {
             attribute_signature,
         });
     }
-    scan.unpaired_openers += open.len();
+    scan.dangling_openers.extend(open.iter().map(|entry| entry.token));
     scan
 }
 
@@ -242,22 +246,25 @@ fn multiset_contains(superset: &[u32], subset: &[u32]) -> bool {
 /// source has no unpaired tag left, the target's maximal subtrees must match
 /// the source's exactly and the target may not leave markup unpaired: a
 /// duplicated subtree, an extra parent layer or a dangling same-name tag is
-/// damage. A source fragment with unclosed tags compares only what it can
-/// prove, so the missing half of a cross-segment tag is not reported here;
-/// callers validate the reassembled full text.
+/// damage. The one exception is a target opener whose name the source never
+/// writes: a translated ordinary angle bracket (`<花瓣评分：五颗星>` ->
+/// `<Petal Rating: Five Stars>`) can read as such a tag, so up to one per
+/// ordinary source bracket run is tolerated. A source fragment with unclosed
+/// tags compares only what it can prove, so the missing half of a cross-segment
+/// tag is not reported here; callers validate the reassembled full text.
 ///
 /// Sibling subtrees may reorder. Attributes are compared exactly, except that
 /// `ano`'s localizable reading is dropped. Self-closing tags, standalone
-/// placeholders, ordinary angle brackets and unpaired text are outside this
-/// determination.
+/// placeholders and unpaired text are outside this determination.
 pub fn paired_tag_integrity(source: &str, target: &str) -> PairedTagIntegrity {
-    let source_scan = collect_pairs(&markup_tokens(source));
+    let source_tokens = markup_tokens(source);
+    let source_scan = collect_pairs(&source_tokens);
     if source_scan.pairs.is_empty() {
         return PairedTagIntegrity::NoPairedSource;
     }
     let source_is_complete = source_scan.is_complete();
-    let target_scan = collect_pairs(&markup_tokens(target));
-    let target_is_complete = target_scan.is_complete();
+    let target_tokens = markup_tokens(target);
+    let target_scan = collect_pairs(&target_tokens);
 
     let source_forest = build_nodes(source_scan.pairs);
     let target_forest = build_nodes(target_scan.pairs);
@@ -277,7 +284,16 @@ pub fn paired_tag_integrity(source: &str, target: &str) -> PairedTagIntegrity {
         .collect();
 
     if source_is_complete {
-        if !target_is_complete || id_counts(&source_roots) != id_counts(&target_roots) {
+        let tolerated = tolerated_target_openers(
+            source,
+            &source_tokens,
+            &target_tokens,
+            &target_scan.dangling_openers,
+        );
+        if !target_scan.dangling_closers.is_empty()
+            || target_scan.dangling_openers.len() > tolerated
+            || id_counts(&source_roots) != id_counts(&target_roots)
+        {
             return PairedTagIntegrity::Damaged;
         }
         return PairedTagIntegrity::Faithful;
@@ -286,6 +302,76 @@ pub fn paired_tag_integrity(source: &str, target: &str) -> PairedTagIntegrity {
         return PairedTagIntegrity::Damaged;
     }
     PairedTagIntegrity::Faithful
+}
+
+/// The names of every tag the source writes, opening or closing.
+fn tag_names(tokens: &[MarkupToken]) -> HashSet<&str> {
+    tokens
+        .iter()
+        .filter_map(|token| token.tag_info.as_ref().map(|tag| tag.name.as_str()))
+        .collect()
+}
+
+/// `<...>` runs the markup scanner did not read as tokens.
+///
+/// A translated Chinese bracket can become ASCII tag-shaped text
+/// (`<花瓣评分：五颗星>` -> `<Petal Rating: Five Stars>`), which the scanner then
+/// reads as a tag the source never had. Counting the source's ordinary bracket
+/// runs gives the only text the answer may have turned into tags this way.
+fn ordinary_angle_brackets(source: &str, tokens: &[MarkupToken]) -> usize {
+    let mut token_at = 0usize;
+    let mut count = 0usize;
+    let mut cursor = 0usize;
+    while let Some(offset) = source[cursor..].find('<') {
+        let start = cursor + offset;
+        while token_at < tokens.len() && tokens[token_at].byte_end <= start {
+            token_at += 1;
+        }
+        if token_at < tokens.len() && tokens[token_at].byte_start <= start {
+            cursor = tokens[token_at].byte_end;
+            continue;
+        }
+        let Some(close) = source[start + 1..].find('>') else {
+            break;
+        };
+        let end = start + 1 + close;
+        let interior = &source[start + 1..end];
+        if !interior.is_empty() && !interior.contains('<') {
+            count += 1;
+            cursor = end + 1;
+        } else {
+            cursor = start + 1;
+        }
+    }
+    count
+}
+
+/// How many dangling target openers may stand in for translated ordinary brackets.
+///
+/// A dangling opener is tolerated only when the source never writes a tag of
+/// that name -- a same-name dangling tag is damage (`<b>x</b>` ->
+/// `<b>x</b><b>`) -- and each ordinary source bracket run explains at most one.
+/// Closers are never tolerated; the caller checks them separately.
+fn tolerated_target_openers(
+    source: &str,
+    source_tokens: &[MarkupToken],
+    target_tokens: &[MarkupToken],
+    dangling_openers: &[usize],
+) -> usize {
+    let names = tag_names(source_tokens);
+    let mut available = ordinary_angle_brackets(source, source_tokens);
+    let mut tolerated = 0usize;
+    for &index in dangling_openers {
+        let Some(tag) = target_tokens[index].tag_info.as_ref() else {
+            continue;
+        };
+        if names.contains(tag.name.as_str()) || available == 0 {
+            continue;
+        }
+        available -= 1;
+        tolerated += 1;
+    }
+    tolerated
 }
 
 #[cfg(test)]
@@ -385,6 +471,31 @@ mod tests {
         );
         assert_eq!(
             integrity("<b>x</b>", "<b>x</b></b>"),
+            PairedTagIntegrity::Damaged
+        );
+    }
+
+    #[test]
+    fn translated_ordinary_angle_brackets_are_not_extra_tags() {
+        // A Chinese bracket translated into ASCII text reads as a tag to the
+        // scanner; it is ordinary source text, not markup.
+        assert_eq!(
+            integrity("<te>x</te><花瓣评分：五颗星>", "<te>x</te><Petal Rating: Five Stars>"),
+            PairedTagIntegrity::Faithful
+        );
+        // A same-name dangling tag is still damage beside an ordinary bracket.
+        assert_eq!(
+            integrity("<b>x</b><花瓣：星>", "<b>x</b><b><Petal: Star>"),
+            PairedTagIntegrity::Damaged
+        );
+        // An extra closer is never explained by ordinary brackets.
+        assert_eq!(
+            integrity("<b>x</b><花瓣：星>", "<b>x</b><Petal: Star></b>"),
+            PairedTagIntegrity::Damaged
+        );
+        // One ordinary bracket explains at most one invented opener.
+        assert_eq!(
+            integrity("<te>x</te><花瓣：星>", "<te>x</te><Petal: Star><Extra>"),
             PairedTagIntegrity::Damaged
         );
     }

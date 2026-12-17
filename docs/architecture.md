@@ -481,8 +481,13 @@ already-rendered official name grow worse. A valid draft with term or number
 defects still returns as before (#506 keeps the term trigger `en->zh`). A source
 that carries tags gets one short tag-preservation line (name, attributes,
 count, enclosed text; never the source's own attributes, which are untrusted
-text and stay in the user message); an untagged source keeps its prompt bytes
-exactly. The repair names exact per-tag counts as JSON-labelled untrusted data.
+text and stay in the user message), plus one line saying an ano reading is
+translatable when the source writes ano; an untagged source keeps its prompt
+bytes exactly. The repair names exact per-tag counts as JSON-labelled untrusted
+data, and a repair that already runs also restates the source's paragraph count
+when the draft's layout is off -- layout never starts a repair by itself. An
+`ano` opener is compared with its reading dropped in both directions, in the
+translation layer only: the public `structure-check-v1` output is unchanged.
 
 Observed edges (static imports among shipped modules):
 

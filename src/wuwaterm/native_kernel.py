@@ -117,14 +117,11 @@ def paired_tag_integrity(source: str, target: str) -> bool | None:
     independent of ``structure-check-v1``.
 
     An older native wheel without this symbol is rejected when the extension
-    loads (see :func:`load_native_module`), so this bridge only checks the
-    answer's shape.
+    loads (see :func:`load_native_module`), so this bridge only forwards the
+    kernel's ``Option<bool>`` answer.
     """
     mod = require_native_module()
-    result = cast(Any, mod).paired_tag_integrity(source, target)
-    if result is not None and type(result) is not bool:
-        raise RuntimeError(f"paired_tag_integrity returned {result!r}")
-    return result
+    return cast(bool | None, cast(Any, mod).paired_tag_integrity(source, target))
 
 
 def runtime_digit_codepoints() -> frozenset[int]:

@@ -77,37 +77,6 @@ def test_missing_native_kernel_raises_clear_runtime_error(
     native_kernel.reset_native_kernel_cache()
 
 
-@pytest.mark.parametrize("result", [None, True, False])
-def test_paired_tag_integrity_bridge_returns_kernel_state(
-    monkeypatch: pytest.MonkeyPatch, result: bool | None
-) -> None:
-    calls: list[tuple[str, str]] = []
-
-    class FakeKernel:
-        @staticmethod
-        def paired_tag_integrity(source: str, target: str) -> bool | None:
-            calls.append((source, target))
-            return result
-
-    monkeypatch.setattr(native_kernel, "_native_module_cache", FakeKernel())
-    assert native_kernel.paired_tag_integrity("<b>甲</b>", "甲") is result
-    assert calls == [("<b>甲</b>", "甲")]
-
-
-@pytest.mark.parametrize("result", ["match", 1])
-def test_paired_tag_integrity_bridge_rejects_unknown_kernel_state(
-    monkeypatch: pytest.MonkeyPatch, result: object
-) -> None:
-    class FakeKernel:
-        @staticmethod
-        def paired_tag_integrity(source: str, target: str) -> object:
-            return result
-
-    monkeypatch.setattr(native_kernel, "_native_module_cache", FakeKernel())
-    with pytest.raises(RuntimeError, match="paired_tag_integrity returned"):
-        native_kernel.paired_tag_integrity("<b>甲</b>", "<b>A</b>")
-
-
 def test_paired_tag_integrity_bridge_requires_a_matching_wheel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -123,8 +92,7 @@ def test_paired_tag_integrity_bridge_requires_a_matching_wheel(
 
 
 def test_paired_tag_integrity_pyo3_contract() -> None:
-    mod = native_kernel.require_native_module()
-    check = mod.paired_tag_integrity
+    check = native_kernel.paired_tag_integrity
     assert check("<b><i>x</i></b>", "<b><i>y</i></b>") is True
     assert check("<b><i>x</i></b>", "<b>x</b><i>y</i>") is False
     assert check("plain text", "<b>x</b>") is None

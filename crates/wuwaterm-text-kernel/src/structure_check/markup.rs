@@ -103,7 +103,7 @@ fn parse_tag_info(slice: &str) -> Option<TagInfo> {
     };
     Some(TagInfo {
         is_closing,
-        is_self_closing: slice.ends_with("/>"),
+        is_self_closing,
         name: name.to_string(),
         attribute_range: (name_end, attributes_end),
     })

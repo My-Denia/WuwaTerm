@@ -93,6 +93,7 @@ from .term_preparation import (
     prepare_term_segment,
 )
 from .translation_plan import (
+    ANO_READING_INSTRUCTION,
     CONTEXT_RULES_INSTRUCTION,
     CONTEXTUAL_REFERENCE_INSTRUCTION,
     DEFAULT_LLM_TIMEOUT_SECONDS as DEFAULT_LLM_TIMEOUT_SECONDS,
@@ -312,6 +313,9 @@ TAG_INTEGRITY_RULE_ID = "paired_tag_integrity"
 # improvement, not new damage, and watching it would reject good repairs.
 _TAG_REPAIR_WATCHED_RULES = frozenset(
     {
+        "empty_target",
+        "paragraph_count_mismatch",
+        "line_count_mismatch",
         "number_missing",
         "placeholder_missing",
         "placeholder_unexpected",
@@ -346,6 +350,83 @@ def _times(count: int) -> str:
 def _is_tag_token(text: str) -> bool:
     """Whether ``text`` is exactly one inline tag token from the shared scanner."""
     return bool(text) and _structural_checks.extract_tags(text) == (text,)
+
+
+def _begins_named_attribute(text: str) -> bool:
+    """Whether ``text`` starts a ``name=`` attribute (the kernel's ano rule)."""
+    if not text or not (text[0].isascii() and (text[0].isalpha() or text[0] == "_")):
+        return False
+    for index, char in enumerate(text):
+        if char.isascii() and (char.isalnum() or char in "_-:"):
+            continue
+        if char.isspace():
+            return text[index:].lstrip().startswith("=")
+        return char == "="
+    return False
+
+
+def _ano_reading_parts(token: str) -> tuple[str, str] | None:
+    """``(reading, tail)`` for an opening ``ano`` tag, else ``None``.
+
+    ``tail`` is the exact text after the reading, other attributes included, so
+    two tags pair only when everything except the localizable reading is
+    identical. The reading boundary follows the kernel rule: it ends at
+    whitespace that starts a named attribute.
+    """
+    if not token.startswith("<ano") or token.startswith("</"):
+        return None
+    self_closing = token.endswith("/>")
+    body = (
+        token[:-2]
+        if self_closing
+        else token[:-1] if token.endswith(">") else token
+    )
+    name_end = body.find("=")
+    if name_end < 0 or body[1:name_end].strip() != "ano":
+        return None
+    payload = body[name_end + 1 :]
+    marker = "/" if self_closing else ""
+    for index, char in enumerate(payload):
+        if not char.isspace():
+            continue
+        after = payload[index + 1 :]
+        if _begins_named_attribute(after):
+            return payload[:index], payload[index:] + marker
+    return payload, marker
+
+
+def _drop_localized_ano_findings(
+    findings: Sequence[StructureFinding],
+) -> tuple[StructureFinding, ...]:
+    """Drop one-for-one placeholder findings that differ only in an ano reading.
+
+    An ano reading is translated, so a missing source opener and an unexpected
+    answer opener are the same markup even when their text differs. Only a pair
+    with the same tag and the same other attributes is dropped, one finding
+    each; a lost ano with no counterpart, a different attribute, or any other
+    tag keeps its finding. The paired-tag check keeps its own tree comparison.
+    """
+    unexpected: dict[str, list[int]] = {}
+    for index, finding in enumerate(findings):
+        if finding.rule_id != "placeholder_unexpected" or finding.target_span is None:
+            continue
+        parts = _ano_reading_parts(finding.target_span.text)
+        if parts is not None:
+            unexpected.setdefault(parts[1], []).append(index)
+    drop: set[int] = set()
+    for index, finding in enumerate(findings):
+        if finding.rule_id != "placeholder_missing" or finding.source_span is None:
+            continue
+        parts = _ano_reading_parts(finding.source_span.text)
+        if parts is None:
+            continue
+        bucket = unexpected.get(parts[1])
+        if bucket:
+            drop.add(index)
+            drop.add(bucket.pop(0))
+    if not drop:
+        return tuple(findings)
+    return tuple(item for index, item in enumerate(findings) if index not in drop)
 
 
 def _structure_message(finding: StructureFinding) -> str:
@@ -1683,9 +1764,9 @@ class SentenceTranslator:
         This only rejects a retry; it never starts one. The shared structure
         check is read on the source against the draft and against the retry,
         and a rule may fire less often but never more often -- so a number, a
-        native placeholder or a tag the draft already had cannot disappear
-        while the tags are fixed. Paragraph layout is not part of this
-        comparison.
+        native placeholder, a tag or the paragraph layout the draft already had
+        cannot grow worse while the tags are fixed. Localized ano readings are
+        filtered before counting; they are translations, not lost markup.
 
         Names use only official dictionary pairs this segment confirms (locks
         and references), and only those the draft already rendered: an
@@ -1698,9 +1779,11 @@ class SentenceTranslator:
         def watched(text: str) -> Counter[str]:
             return Counter(
                 finding.rule_id
-                for finding in check_segment_structure(
-                    source_layout, layout_text(text)
-                ).findings
+                for finding in _drop_localized_ano_findings(
+                    check_segment_structure(
+                        source_layout, layout_text(text)
+                    ).findings
+                )
                 if finding.rule_id in _TAG_REPAIR_WATCHED_RULES
             )
 
@@ -1722,6 +1805,32 @@ class SentenceTranslator:
             not _contains_term(target, draft) or _contains_term(target, retry)
             for target in targets
         )
+
+    def _layout_repair_note(self, source: str, target: str) -> str:
+        """A layout sentence for a repair that already runs, or ``""``.
+
+        Layout never starts a repair on its own: this is appended only inside a
+        paired-tag repair, so the segment's single corrective call explains the
+        tag defect and the layout defect together. ``empty_target`` is listed
+        first because the other two restate it on an empty answer.
+        """
+        source_layout = layout_text(source)
+        findings = _drop_localized_ano_findings(
+            check_segment_structure(source_layout, layout_text(target)).findings
+        )
+        rules = {finding.rule_id for finding in findings}
+        if "empty_target" in rules:
+            return "\nThe draft is empty; translate the whole source."
+        if "paragraph_count_mismatch" in rules:
+            return current_prompt_templates().format_paragraph_repair_instruction(
+                len(_paragraph_line_counts(source_layout))
+            )
+        if "line_count_mismatch" in rules:
+            return (
+                "\nKeep the source's "
+                f"{sum(_paragraph_line_counts(source_layout))} non-empty lines."
+            )
+        return ""
 
     def _require_paired_tag_integrity(self, source: str, target: str) -> None:
         """Fail closed when a deliverable answer broke the source's paired tags.
@@ -1769,7 +1878,9 @@ class SentenceTranslator:
             # one corrective call.
             return () if tag_defect is None else (tag_defect,)
         defects = _structure_defects(
-            check_segment_structure(source, target).findings
+            _drop_localized_ano_findings(
+                check_segment_structure(source, target).findings
+            )
         )
         if tag_defect is not None:
             defects.append(tag_defect)
@@ -1928,6 +2039,11 @@ class SentenceTranslator:
             defects="\n".join(f"- {message}" for message in unique_messages),
             draft=regrouped,
         )
+        if not to_chinese:
+            # Layout never starts this repair by itself; when the draft already
+            # has a layout defect, the one call that is running anyway explains
+            # both instead of spending a second call the budget does not have.
+            suffix += self._layout_repair_note(review_source, review_target)
         if budget is not None:
             budget.consume_corrective_call()
         try:
@@ -1954,6 +2070,13 @@ class SentenceTranslator:
         if rendered is None:
             request_trace.note_post_verify_repair(succeeded=False)
             return None
+        if render is None:
+            # The plain path delivers the model's answer directly, so put its
+            # lines back into the source's paragraphs before judging it, exactly
+            # as the first answer was regrouped. The protected path keeps its
+            # own restore order: render already regrouped and validated it.
+            retried = self._regroup_answer(prepared, rendered)
+            rendered = retried
         after = self._deterministic_translation_defects(
             review_source, rendered, to_chinese=to_chinese
         )
@@ -2892,6 +3015,7 @@ _EN_ZH_NATURALNESS_INSTRUCTION = EN_ZH_NATURALNESS_INSTRUCTION
 _PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE = PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE
 _PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE = PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE
 _INLINE_TAG_INSTRUCTION = INLINE_TAG_INSTRUCTION
+_ANO_READING_INSTRUCTION = ANO_READING_INSTRUCTION
 
 # ADR 0021 opt-in context blocks: a bounded document anchor and bounded
 # `user_glossary` preference references. Both render only when the request
@@ -2920,6 +3044,7 @@ def current_prompt_templates() -> PromptTemplates:
         paragraph_repair_template=_PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE,
         placeholder_repair_template=_PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE,
         inline_tag=_INLINE_TAG_INSTRUCTION,
+        ano_reading=_ANO_READING_INSTRUCTION,
         document_background=_DOCUMENT_ANCHOR_INSTRUCTION,
         user_glossary=_USER_GLOSSARY_INSTRUCTION,
         user_glossary_header=_USER_GLOSSARY_HEADER,
