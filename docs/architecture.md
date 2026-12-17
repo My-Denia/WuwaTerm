@@ -475,10 +475,15 @@ re-parented a pair, and after every repair it is `invalid_response`: never
 delivered, never cached, and a long document fails as a whole instead of
 delivering half of itself. `en->zh` folds tags into its existing post-verify
 repair (one call, shared with the paragraph repair); `zh->en` spends its one
-corrective call on a confirmed tag defect only, never on terms or numbers, and
-a retry there is rejected if it lets a number, a native placeholder or an
-already-rendered official name grow worse. A valid draft with term or number
-defects still returns as before (#506 keeps the term trigger `en->zh`). A source
+corrective call on a confirmed tag defect only, never on terms or numbers. A
+valid draft with term or number defects still returns as before (#506 keeps
+the term trigger `en->zh`). Both directions and the paragraph repair compare
+structure damage before and after a retry by exact token and occurrence (a
+fixed tag cannot pay for a lost native placeholder or number), with layout
+compared by its level because a paragraph mismatch is reported instead of a
+line mismatch; a translated ordinary angle bracket is skipped before pairing
+so it cannot break an enclosing pair, while same-name dangling tags and extra
+closers stay damage. A source
 that carries tags gets one short tag-preservation line (name, attributes,
 count, enclosed text; never the source's own attributes, which are untrusted
 text and stay in the user message), plus one line saying an ano reading is

@@ -327,6 +327,14 @@ _STRUCTURE_DAMAGE_RULES = frozenset(
 _LAYOUT_RULES = frozenset(
     {"empty_target", "paragraph_count_mismatch", "line_count_mismatch"}
 )
+# The structure check reports a paragraph mismatch *instead of* a line mismatch,
+# so these are levels of one problem, not unrelated rules: fixing the paragraph
+# count can reveal a line mismatch one level down.
+_LAYOUT_RANK = {
+    "line_count_mismatch": 1,
+    "paragraph_count_mismatch": 2,
+    "empty_target": 3,
+}
 # The repair names the source's own tag inventory, bounded like every other
 # prompt addition: one line, never growing with the input.
 MAX_TAG_INVENTORY_IN_REPAIR = 8
@@ -1763,6 +1771,31 @@ class SentenceTranslator:
             damage[(finding.rule_id, "" if span is None else span.text)] += 1
         return damage
 
+    @staticmethod
+    def _damage_got_worse(
+        before: Counter[tuple[str, str]], after: Counter[tuple[str, str]]
+    ) -> bool:
+        """Whether a retry added damage; layout is compared by its level.
+
+        ``check_segment_structure`` reports a paragraph mismatch *instead of* a
+        line mismatch, so a retry that fixed the paragraph count and exposed a
+        line mismatch moved one level down, not into a new defect. Every other
+        finding compares by exact token and occurrence.
+        """
+        if any(
+            count > before[key]
+            for key, count in after.items()
+            if key[0] not in _LAYOUT_RULES
+        ):
+            return True
+
+        def layout_level(damage: Counter[tuple[str, str]]) -> int:
+            return max(
+                (_LAYOUT_RANK.get(rule, 0) for rule, _text in damage), default=0
+            )
+
+        return layout_level(after) > layout_level(before)
+
     def _tag_repair_kept_official_names(
         self, source: str, draft: str, retry: str
     ) -> bool:
@@ -2071,19 +2104,23 @@ class SentenceTranslator:
         # same. Compare the exact lost/invented token and its occurrences.
         damage_before = self._structure_damage(review_source, review_target)
         damage_after = self._structure_damage(review_source, rendered)
-        if any(
-            count > damage_before[key] for key, count in damage_after.items()
-        ):
+        if self._damage_got_worse(damage_before, damage_after):
             request_trace.note_post_verify_repair(succeeded=False)
             return None
         # Counts, not sets: a rule that already fired can fire one more time,
         # and that is a new defect even though the rule id is not new.
         baseline_layer1 = Counter(item.rule_id for item in baseline if item.layer1)
-        aggravated = any(
+        after_layer1 = Counter(item.rule_id for item in after if item.layer1)
+
+        def layout_level(counts: Counter[str]) -> int:
+            return max((_LAYOUT_RANK.get(rule, 0) for rule in counts), default=0)
+
+        # Layout rules are hierarchical (see _LAYOUT_RANK); everything else
+        # must not fire more often than it did in the draft.
+        aggravated = layout_level(after_layer1) > layout_level(baseline_layer1) or any(
             count > baseline_layer1[rule]
-            for rule, count in Counter(
-                item.rule_id for item in after if item.layer1
-            ).items()
+            for rule, count in after_layer1.items()
+            if rule not in _LAYOUT_RULES
         )
         if len(after) >= len(baseline) or aggravated:
             request_trace.note_post_verify_repair(succeeded=False)
@@ -2138,6 +2175,12 @@ class SentenceTranslator:
                 restored = protected.restore(regrouped)
             except ProtectedTextIntegrityError:
                 return None
+            if not to_chinese:
+                # The first answer already gets English word spacing after its
+                # restore; the retry must be read the same way, or two words
+                # meeting across a structure (Meet|Jinhsi) hide a correct
+                # official name from the guard and reject a good retry.
+                restored = restored.with_english_word_spacing()
             accepted.append(restored)
             return _protected_visible_query_text(restored)
 
@@ -2380,12 +2423,8 @@ class SentenceTranslator:
             return None
         before = self._structure_damage(prepared, regrouped)
         after = self._structure_damage(prepared, retry_regrouped)
-        if any(
-            count > before[key]
-            for key, count in after.items()
-            if key[0] not in _LAYOUT_RULES
-        ):
-            # The layout question is settled above; this keeps the retry from
+        if self._damage_got_worse(before, after):
+            # Layout is compared by its level, so this keeps the retry from
             # paying for it with a lost placeholder or number.
             request_trace.note_paragraph_repair(succeeded=False)
             return None

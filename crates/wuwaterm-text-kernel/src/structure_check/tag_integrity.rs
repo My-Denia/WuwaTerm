@@ -261,14 +261,31 @@ fn multiset_contains(superset: &[u32], subset: &[u32]) -> bool {
 /// placeholders and unpaired text are outside this determination.
 pub fn paired_tag_integrity(source: &str, target: &str) -> PairedTagIntegrity {
     let source_tokens = markup_tokens(source);
-    let source_scan = collect_pairs(&source_tokens, &HashSet::new());
+    let target_tokens = markup_tokens(target);
+    let source_names = tag_names(&source_tokens);
+    let target_names = tag_names(&target_tokens);
+    // Both sides get the same treatment: a dangling opener whose name the
+    // other side never writes is either the far half of a cross-segment tag or
+    // an ordinary angle bracket that reads as a tag after translation. It was
+    // never a provable pair, so skipping it before pairing cannot swallow one;
+    // it only stops it from breaking an enclosing pair or downgrading the
+    // comparison to the subset branch.
+    let source_skip: HashSet<usize> = explainable_openers(&source_tokens, &target_names)
+        .into_iter()
+        .collect();
+    let target_skip = tolerable_target_openers(
+        source,
+        &source_tokens,
+        target,
+        &target_tokens,
+        &source_names,
+    );
+    let source_scan = collect_pairs(&source_tokens, &source_skip);
     if source_scan.pairs.is_empty() {
         return PairedTagIntegrity::NoPairedSource;
     }
     let source_is_complete = source_scan.is_complete();
-    let target_tokens = markup_tokens(target);
-    let skip = tolerable_target_openers(source, &source_tokens, target, &target_tokens);
-    let target_scan = collect_pairs(&target_tokens, &skip);
+    let target_scan = collect_pairs(&target_tokens, &target_skip);
     // Saved before ``pairs`` is moved into ``build_nodes`` below: reading the
     // whole scan afterwards would borrow a partially moved value.
     let target_is_complete = target_scan.is_complete();
@@ -360,22 +377,35 @@ fn plain_bracket_runs(text: &str) -> usize {
 /// writes a tag of that name -- a same-name dangling tag is damage
 /// (`<b>x</b>` -> `<b>x</b><b>`) -- and when the target has no closer of that
 /// name (a whole extra pair is a different subtree and stays damage). Closers
-/// are never skipped. Skipping happens before pairing, so an ordinal bracket
+/// are never skipped. Skipping happens before pairing, so an ordinary bracket
 /// inside a valid pair cannot break that pair.
 fn tolerable_target_openers(
     source: &str,
     source_tokens: &[MarkupToken],
     target: &str,
     target_tokens: &[MarkupToken],
+    source_names: &HashSet<&str>,
 ) -> HashSet<usize> {
-    let mut skip = HashSet::new();
-    let mut available = ordinary_angle_brackets(source, source_tokens)
+    let available = ordinary_angle_brackets(source, source_tokens)
         .saturating_sub(ordinary_angle_brackets(target, target_tokens));
-    if available == 0 {
-        return skip;
-    }
-    let source_names = tag_names(source_tokens);
-    let target_closers: HashSet<&str> = target_tokens
+    explainable_openers(target_tokens, source_names)
+        .into_iter()
+        .take(available)
+        .collect()
+}
+
+/// Opener tokens that cannot be a real pair and whose name the other side never
+/// writes.
+///
+/// A token qualifies when it is an opener (not self-closing), no closer of its
+/// name exists on its own side, and the other side writes no tag of that name.
+/// A name the other side does write is left alone: it may be the half of a
+/// cross-segment pair, and a same-name dangling tag is damage.
+fn explainable_openers(
+    tokens: &[MarkupToken],
+    other_names: &HashSet<&str>,
+) -> Vec<usize> {
+    let closer_names: HashSet<&str> = tokens
         .iter()
         .filter_map(|token| {
             token
@@ -385,25 +415,22 @@ fn tolerable_target_openers(
                 .map(|tag| tag.name.as_str())
         })
         .collect();
-    for (index, token) in target_tokens.iter().enumerate() {
-        if available == 0 {
-            break;
-        }
-        let Some(tag) = token.tag_info.as_ref() else {
-            continue;
-        };
-        if tag.is_closing || tag.is_self_closing {
-            continue;
-        }
-        if source_names.contains(tag.name.as_str())
-            || target_closers.contains(tag.name.as_str())
-        {
-            continue;
-        }
-        skip.insert(index);
-        available -= 1;
-    }
-    skip
+    tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(index, token)| {
+            let tag = token.tag_info.as_ref()?;
+            if tag.is_closing || tag.is_self_closing {
+                return None;
+            }
+            if other_names.contains(tag.name.as_str())
+                || closer_names.contains(tag.name.as_str())
+            {
+                return None;
+            }
+            Some(index)
+        })
+        .collect()
 }
 
 #[cfg(test)]

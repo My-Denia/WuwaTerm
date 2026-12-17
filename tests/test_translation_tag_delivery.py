@@ -13,6 +13,7 @@ not repeated here.
 from __future__ import annotations
 
 import asyncio
+import re
 
 import pytest
 
@@ -40,10 +41,12 @@ def _llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("WUWATERM_TRANSLATION_THINKING_EN_ZH", "omit")
 
 
-def _translator(tmp_path, answers, *, records=(), post_verify_repair=True):
+def _translator(
+    tmp_path, answers, *, records=(), post_verify_repair=True, responder=None
+):
     db_path = tmp_path / "terms.db"
     make_terms_db(db_path, records=records)
-    llm = ScriptedLlm(*answers)
+    llm = ScriptedLlm(*answers, responder=responder)
     translator = SentenceTranslator(
         db_path,
         post_verify_repair=post_verify_repair,
@@ -247,6 +250,36 @@ def test_paragraph_repair_keeps_a_tag_fix_when_layout_is_not_worse(tmp_path):
     ) == "<te href=1>At dusk, the old lighthouse is lit.</te> The sea wind is cold."
 
 
+def test_zh_en_line_mismatch_after_fixed_paragraphs_is_not_new_damage(tmp_path):
+    # The structure check reports a paragraph mismatch *instead of* a line
+    # mismatch; the retry fixed the paragraph count and exposed the line one,
+    # which is one level down, not a new defect.
+    retry = (
+        "<te href=1>At dusk, the old lighthouse is lit.</te>\n\n"
+        "The sea wind\nis cold."
+    )
+    translator, _llm = _translator(tmp_path, (retry,))
+
+    assert _repair(
+        translator,
+        SOURCE_PARAGRAPHS,
+        "At dusk, the old lighthouse is lit.\nThe sea wind is cold.",
+    ) == retry
+
+
+def test_en_zh_line_mismatch_after_fixed_paragraphs_is_not_aggravated(tmp_path):
+    source = "The Resonator Jinhsi appears.\n\nAnother line."
+    draft = "共鸣者出现了。另一行。"
+    retry = "今汐出现了。\n\n另一行\n再多一行。"
+    translator, _llm = _translator(
+        tmp_path,
+        (draft, retry),
+        records=(TermRecord("resonator", "fixture", "1", "1", "今汐", "Jinhsi"),),
+    )
+
+    assert _translate(translator, source, to_chinese=True) == retry
+
+
 def test_zh_en_tag_repair_explains_an_existing_layout_defect(tmp_path):
     translator, llm = _translator(
         tmp_path,
@@ -398,6 +431,33 @@ def test_protected_structural_placeholders_are_not_body_tags(
     )
 
     assert _run_protected(translator, protected).render() == "暮色里，<b>亮着。</b>"
+
+
+def test_protected_zh_en_tag_repair_keeps_word_spacing_for_names(tmp_path):
+    def responder(_request, body, index):
+        user = body["messages"][-1]["content"]
+        token = re.search(r"__WUWA_HTML_[0-9a-f]{16}_[0-9]{4}__", user).group(0)
+        if index == 0:
+            return f"At dusk, Meet {token}Jinhsi, the old lighthouse is lit."
+        return (
+            f"At dusk, Meet{token}Jinhsi, the <te href=1>old lighthouse</te> is lit."
+        )
+
+    translator, _llm = _translator(
+        tmp_path,
+        (),
+        records=(TermRecord("resonator", "fixture", "1", "1", "今汐", "Jinhsi"),),
+        responder=responder,
+    )
+    protected = ProtectedText(
+        ("暮色里，遇见", "今汐，<te href=1>旧灯塔</te>"),
+        (ProtectedStructure("<b>", ""),),
+    )
+
+    result = _run_protected(translator, protected)
+    # The retry puts nothing between the two English words but the opaque
+    # structure; the restored answer must still read "Meet Jinhsi".
+    assert "Meet Jinhsi" in "".join(result.visible_segments)
 
 
 def test_protected_visible_tag_loss_is_not_delivered(monkeypatch, tmp_path):
