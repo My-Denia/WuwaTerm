@@ -14,9 +14,9 @@ import re
 import sqlite3
 import tempfile
 from collections import Counter, defaultdict
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -24,6 +24,13 @@ from typing import Any
 from .cancellation import CANCEL_CHECK_BATCH, observe_cancellation
 from .cjk_span import is_ordinary_cjk_word
 from .constants import ARIKATSU_MULTITEXT_SOURCE_FILE, SourceProfile, get_source_profile
+from .corpus_builder import (
+    OfficialTexts,
+    ParallelText,
+    compute_parallel_revision,
+    extract_parallel_texts,
+    write_parallel_corpus,
+)
 from .data_source import SourceProvenance, inspect_data_source
 from .domain_knowledge import (
     HOMOGRAPH_ENGLISH_WORDS,
@@ -190,6 +197,9 @@ class KnowledgeBuildStats:
     curated_aliases: int = 0
     skipped_curated_aliases: int = 0
     derived_aliases: int = 0
+    parallel_rows: int = 0
+    parallel_source_files: int = 0
+    parallel_redirects_excluded: int = 0
 
 
 def is_dirty_text(raw: str | None) -> bool:
@@ -369,11 +379,38 @@ def _iter_valid_rows(
             yield sid, row
 
 
-def _load_raw_textmaps(data_dir: Path) -> tuple[dict[str, str], dict[str, str]]:
+@dataclass(frozen=True)
+class RawTextMaps:
+    """The official Chinese and English ``MultiText`` records, text unmodified."""
+
+    zh: OfficialTexts
+    en: OfficialTexts
+    # The files read, relative to the data directory.
+    sources: tuple[str, ...]
+
+
+# ``RedirectDbIndex`` names the sibling table that holds the official text of a
+# record whose inline ``Content`` is only a masked placeholder. Only index 1
+# (``multi_text_1sthalf``) is confirmed against the pinned data; a key with any
+# other index is not guessed at and stays out of the parallel corpus.
+_REDIRECT_TABLE_DIRS = {1: "multi_text_1sthalf"}
+_MASK_ONLY_RE = re.compile(r"[\s*]*")
+
+
+def _load_raw_textmaps(data_dir: Path) -> RawTextMaps:
     arikatsu_zh = data_dir / "Textmaps" / "zh-Hans" / "multi_text" / "MultiText.json"
     arikatsu_en = data_dir / "Textmaps" / "en" / "multi_text" / "MultiText.json"
     if arikatsu_zh.is_file() and arikatsu_en.is_file():
-        return _parse_arikatsu_raw(arikatsu_zh), _parse_arikatsu_raw(arikatsu_en)
+        sides: list[OfficialTexts] = []
+        sources = [
+            path.relative_to(data_dir).as_posix() for path in (arikatsu_zh, arikatsu_en)
+        ]
+        for lang_dir, path in (("zh-Hans", arikatsu_zh), ("en", arikatsu_en)):
+            texts, redirects = _parse_arikatsu_raw(path)
+            resolved, tables_read = _resolve_redirects(data_dir, lang_dir, redirects)
+            sides.append(OfficialTexts(texts, frozenset(redirects), resolved))
+            sources.extend(tables_read)
+        return RawTextMaps(sides[0], sides[1], tuple(sources))
 
     legacy_zh = data_dir / "TextMap" / "zh-Hans" / "MultiText.json"
     legacy_en = data_dir / "TextMap" / "en" / "MultiText.json"
@@ -382,23 +419,63 @@ def _load_raw_textmaps(data_dir: Path) -> tuple[dict[str, str], dict[str, str]]:
         en_obj = _load_json(legacy_en)
         if not isinstance(zh_obj, dict) or not isinstance(en_obj, dict):
             raise KnowledgeBuildError("legacy MultiText.json must be JSON objects")
-        return (
-            {str(k): str(v) for k, v in zh_obj.items()},
-            {str(k): str(v) for k, v in en_obj.items()},
+        return RawTextMaps(
+            OfficialTexts({str(k): str(v) for k, v in zh_obj.items()}, frozenset(), {}),
+            OfficialTexts({str(k): str(v) for k, v in en_obj.items()}, frozenset(), {}),
+            tuple(p.relative_to(data_dir).as_posix() for p in (legacy_zh, legacy_en)),
         )
 
     raise KnowledgeBuildError(f"missing MultiText files under {data_dir}")
 
 
-def _parse_arikatsu_raw(path: Path) -> dict[str, str]:
+def _require_bin_root(root: Path) -> Path:
+    bin_root = root / "BinData"
+    if not bin_root.is_dir():
+        raise KnowledgeBuildError(f"missing BinData directory: {bin_root}")
+    return bin_root
+
+
+def _parse_arikatsu_raw(path: Path) -> tuple[dict[str, str], dict[str, Any]]:
+    """Return ``(texts, redirects)``; ``redirects`` maps a key to its nonzero ``RedirectDbIndex``."""
     raw = _load_json(path)
     if not isinstance(raw, list):
         raise KnowledgeBuildError(f"expected JSON array in {path}")
-    return {
-        str(row["Id"]): str(row["Content"])
-        for row in raw
-        if isinstance(row, dict) and "Id" in row and "Content" in row
-    }
+    texts: dict[str, str] = {}
+    redirects: dict[str, Any] = {}
+    for row in raw:
+        if isinstance(row, dict) and "Id" in row and "Content" in row:
+            key = str(row["Id"])
+            texts[key] = str(row["Content"])
+            redirect = row.get("RedirectDbIndex")
+            if redirect not in (None, 0):
+                redirects[key] = redirect
+    return texts, redirects
+
+
+def _resolve_redirects(
+    data_dir: Path, lang_dir: str, redirects: dict[str, Any]
+) -> tuple[dict[str, str], list[str]]:
+    """Read the official text of redirected keys; return ``(resolved, tables_read)``.
+
+    A key resolves only through the table its own ``RedirectDbIndex`` names,
+    from the same key in the same language. A missing table or key, a blank or
+    mask-only (``*``) text and an unknown index leave the key unresolved. No
+    table is opened when no key redirects to it.
+    """
+    resolved: dict[str, str] = {}
+    tables_read: list[str] = []
+    for index, table_dir in _REDIRECT_TABLE_DIRS.items():
+        keys = [key for key, redirect in redirects.items() if redirect == index]
+        table_path = data_dir / "Textmaps" / lang_dir / table_dir / "MultiText.json"
+        if not keys or not table_path.is_file():
+            continue
+        table_texts, _ = _parse_arikatsu_raw(table_path)
+        tables_read.append(table_path.relative_to(data_dir).as_posix())
+        for key in keys:
+            text = table_texts.get(key)
+            if text is not None and _MASK_ONLY_RE.fullmatch(text) is None:
+                resolved[key] = text
+    return resolved, tables_read
 
 
 def _format_gloss(zh_text: str, en_text: str) -> str:
@@ -517,6 +594,7 @@ def extract_knowledge_records(
     *,
     curated_aliases: Iterable[CuratedAliasEntry] | None = None,
     stats_out: dict[str, int] | None = None,
+    textmaps: RawTextMaps | None = None,
     check_cancelled: Callable[[], None] | None = None,
 ) -> tuple[
     list[EntitySpec],
@@ -524,13 +602,18 @@ def extract_knowledge_records(
     list[ContextSpec],
     list[RelationSpec],
 ]:
-    """Extract entities, aliases, bilingual contexts and FK relations from WutheringData."""
-    root = Path(data_dir)
-    bin_root = root / "BinData"
-    if not bin_root.is_dir():
-        raise KnowledgeBuildError(f"missing BinData directory: {bin_root}")
+    """Extract entities, aliases, bilingual contexts and FK relations from WutheringData.
 
-    zh_raw_map, en_raw_map = _load_raw_textmaps(root)
+    ``textmaps`` lets a caller that also needs the raw texts (the parallel
+    corpus) load the large ``MultiText`` files once; it is read from
+    ``data_dir`` when omitted.
+    """
+    root = Path(data_dir)
+    bin_root = _require_bin_root(root)
+
+    if textmaps is None:
+        textmaps = _load_raw_textmaps(root)
+    zh_raw_map, en_raw_map = textmaps.zh.texts, textmaps.en.texts
     observe_cancellation(check_cancelled)
 
     entities: dict[str, EntitySpec] = {}
@@ -1003,6 +1086,8 @@ def create_knowledge_database(
     source_provenance: SourceProvenance,
     skipped_curated_aliases: int = 0,
     terms_db_path: str | Path | None = None,
+    parallel_texts: Sequence[ParallelText] = (),
+    parallel_sources: Sequence[str] = (),
     check_cancelled: Callable[[], None] | None = None,
 ) -> KnowledgeBuildStats:
     """Create a deterministic ``knowledge.db`` atomically from extracted specs.
@@ -1010,6 +1095,10 @@ def create_knowledge_database(
     Builds into a sibling temporary file, verifies foreign keys and SQLite
     integrity, and replaces ``db_path`` only after the new artifact succeeds.
     Any failure preserves an existing database at ``db_path`` untouched.
+
+    ``parallel_texts`` (see :func:`wuwaterm.corpus_builder.extract_parallel_texts`)
+    fills the official parallel corpus; ``parallel_sources`` names the files it
+    was read from. Without them the corpus tables exist and stay empty.
     """
     if not terms_db_revision or not terms_db_revision.strip():
         raise KnowledgeBuildError("terms_db_revision is required")
@@ -1112,6 +1201,8 @@ def create_knowledge_database(
                 "source_game_version": source_provenance.game_version,
                 "source_resource_version": source_provenance.resource_version,
                 "source_changelist": source_provenance.changelist,
+                "parallel_revision": compute_parallel_revision(parallel_texts, parallel_sources),
+                "parallel_sources": json.dumps(list(parallel_sources)),
             }
             conn.executemany(
                 "INSERT INTO kb_metadata(key, value) VALUES (?, ?)",
@@ -1249,6 +1340,16 @@ def create_knowledge_database(
                 """,
                 fts_rows,
             )
+            observe_cancellation(check_cancelled)
+
+            try:
+                parallel_row_count = write_parallel_corpus(
+                    conn, parallel_texts, check_cancelled=check_cancelled
+                )
+            except sqlite3.DatabaseError as exc:
+                raise KnowledgeBuildError(
+                    f"parallel corpus build failed: {exc}"
+                ) from exc
 
             fk_violations = conn.execute("PRAGMA foreign_key_check").fetchall()
             if fk_violations:
@@ -1281,6 +1382,8 @@ def create_knowledge_database(
                 curated_aliases=curated_alias_rows,
                 skipped_curated_aliases=max(0, int(skipped_curated_aliases)),
                 derived_aliases=derived_alias_rows,
+                parallel_rows=parallel_row_count,
+                parallel_source_files=len(parallel_sources),
             )
         finally:
             conn.close()
@@ -1448,10 +1551,19 @@ def build_knowledge_database(
                 f"data_source={data_commit[:12]}"
             )
     extract_stats: dict[str, int] = {}
+    _require_bin_root(root)
+    textmaps = _load_raw_textmaps(root)
     entities, aliases, contexts, relations = extract_knowledge_records(
-        root, stats_out=extract_stats, check_cancelled=check_cancelled
+        root,
+        stats_out=extract_stats,
+        textmaps=textmaps,
+        check_cancelled=check_cancelled,
     )
-    return create_knowledge_database(
+    parallel_texts = extract_parallel_texts(textmaps.zh, textmaps.en)
+    redirected = textmaps.zh.redirected | textmaps.en.redirected
+    redirects_in_corpus = sum(1 for row in parallel_texts if row.text_key in redirected)
+    observe_cancellation(check_cancelled)
+    stats = create_knowledge_database(
         db_path,
         entities=entities,
         aliases=aliases,
@@ -1461,7 +1573,12 @@ def build_knowledge_database(
         source_provenance=provenance,
         skipped_curated_aliases=extract_stats.get("skipped_curated_aliases", 0),
         terms_db_path=terms_db_path,
+        parallel_texts=parallel_texts,
+        parallel_sources=textmaps.sources,
         check_cancelled=check_cancelled,
+    )
+    return replace(
+        stats, parallel_redirects_excluded=len(redirected) - redirects_in_corpus
     )
 
 

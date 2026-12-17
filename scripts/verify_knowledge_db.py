@@ -612,6 +612,92 @@ def verify_knowledge_database(
     return counts, metadata
 
 
+def smoke_parallel(path: str) -> None:
+    """Run in a fresh Linux API container after the paired database checks."""
+    import resource
+    from time import perf_counter_ns
+
+    from wuwaterm.corpus_retrieval import (
+        ParallelExample,
+        render_parallel_example,
+        retrieve_parallel_examples,
+    )
+    from wuwaterm.knowledge_probes import quote_fts5_phrase
+
+    short = (
+        ("今晚组队刷材料吗", False),
+        ("Can we farm materials tonight?", True),
+        ("这套装备适合谁用", False),
+        ("Which build should I use today?", True),
+    )
+    start = perf_counter_ns()
+    with closing(connect_knowledge_db_read_only(path)) as conn:
+        retrieve_parallel_examples(conn, short[0][0], to_chinese=False, limit=2)
+        open_first_ms = (perf_counter_ns() - start) / 1e6
+        probes = []
+        for text, direction in short:
+            if conn.execute(
+                "SELECT 1 FROM parallel_fts WHERE parallel_fts MATCH ? LIMIT 1",
+                (quote_fts5_phrase(text),),
+            ).fetchone():
+                continue
+            probes.append((text, direction))
+            retrieve_parallel_examples(conn, text, to_chinese=direction, limit=2)
+        if len({direction for _, direction in probes}) != 2:
+            raise VerificationError("missing short probes without full phrase hits")
+
+        timings = []
+        for i in range(100):
+            text, direction = probes[i % len(probes)]
+            start = perf_counter_ns()
+            retrieve_parallel_examples(conn, text, to_chinese=direction, limit=2)
+            timings.append((perf_counter_ns() - start) / 1e6)
+        timings.sort()
+        peak_kib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+        # External-content FTS scans read parallel_text. Only the writable
+        # builder can run FTS5 integrity-check with rank=1. Probe MATCH below.
+        pairs, valid = conn.execute(
+            """SELECT count(*), count(*) FILTER (
+                   WHERE trim(text_key) <> '' AND trim(zh) <> '' AND trim(en) <> ''
+               ) FROM parallel_text"""
+        ).fetchone()
+        if not pairs or pairs != valid:
+            raise VerificationError("invalid parallel pairs")
+
+        for source, pattern in (("zh", "*[一-鿿]*"), ("en", "*[A-Za-z]*")):
+            # Pick an unambiguous source independently of the retrieval result.
+            candidates = conn.execute(
+                f"SELECT id, text_key, zh, en FROM parallel_text AS p "
+                f"WHERE length(p.{source}) >= 3 AND p.{source} GLOB ? "
+                f"AND NOT EXISTS (SELECT 1 FROM parallel_text AS other "
+                f"WHERE other.{source} = p.{source} AND other.id <> p.id) ORDER BY p.id",
+                (pattern,),
+            )
+            for row in candidates:
+                expected = ParallelExample(row["text_key"], row["zh"], row["en"], "exact")
+                if row[source] == row[source].strip() and render_parallel_example(expected):
+                    break
+            else:
+                raise VerificationError("no renderable parallel probe")
+            if not conn.execute(
+                "SELECT 1 FROM parallel_fts WHERE rowid = ? AND parallel_fts MATCH ?",
+                (row["id"], f"{source} : " + quote_fts5_phrase(row[source])),
+            ).fetchone():
+                raise VerificationError("parallel FTS probe failed")
+            hits = retrieve_parallel_examples(
+                conn, row[source], to_chinese=source == "en", limit=2
+            )
+            if expected not in hits:
+                raise VerificationError("parallel retrieval provenance mismatch")
+
+    print(
+        f"pairs={pairs} kb_bytes={Path(path).stat().st_size} query_peak_rss_kib={peak_kib} "
+        f"open_first_query_ms={open_first_ms:.3f} short_no_full_hit_n={len(timings)} "
+        f"p50_ms={timings[49]:.3f} p95_ms={timings[94]:.3f}"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(

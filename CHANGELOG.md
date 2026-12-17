@@ -5,6 +5,13 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Model translation may send a few official Chinese–English examples from
+  the local knowledge database to the configured provider with the source
+  text. The public API is unchanged. For existing companion databases,
+  [run a full update](docs/self-hosting.md#upgrade) to rebuild with KB
+  builder version 4. The runtime can read a matching version 3 database
+  without examples, but a runtime-only deployment rejects it.
+
 - Post-verify term repair now uses a conditional review when every defect is a
   missing official term and the request's own term evidence is available: the
   references are restated as guidance, so a word with its ordinary meaning

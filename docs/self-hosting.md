@@ -1140,6 +1140,23 @@ if you do not want to carry it on every command.
 
 ## Upgrade
 
+**Upgrading a companion database built before version 4.** The runtime can
+still read entities from a version 3 `knowledge.db` that matches the active
+`terms.db` revision. Translation continues without bilingual examples if
+the corpus is absent or the companion database is disabled or unavailable.
+Deployment checks require both the current `kb_builder_version` (`4`) and
+`kb_feature_fingerprint`, even when the schema and terms revision match.
+Reusing the old database with `--runtime-only` fails with
+`knowledge_database_builder_drift`.
+
+On a managed VPS, run the full update (`sh deploy/vps-update.sh` from the
+current release) to rebuild and verify both databases together. For a manual
+upgrade, follow the candidate build and promotion steps below. The existing
+`build-kb` step now indexes aligned Chinese and English TextMap lines in
+`knowledge.db`. Keep raw game text and generated databases out of public
+distributions. [Model translation](privacy-and-llm.md#dictionary-first-boundary)
+may send selected examples to the configured provider.
+
 Move the source first, on either path:
 
 ```bash

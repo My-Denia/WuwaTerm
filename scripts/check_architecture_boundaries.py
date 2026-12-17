@@ -3,9 +3,10 @@
 
 Intended layers (must stay aligned with docs/architecture.md):
 
-  domain core:     attribution_candidates, domain_knowledge, entity_graph,
-                   fuzzy_index, knowledge_db, knowledge_probes, knowledge_runtime,
-                   lookup, normalize, models, review, cjk_span, document_anchor,
+  domain core:     attribution_candidates, corpus_retrieval, domain_knowledge,
+                   entity_graph, fuzzy_index, knowledge_db, knowledge_probes,
+                   knowledge_runtime, lookup, normalize, models, review,
+                   cjk_span, document_anchor,
                    protected_text, english_plural, segmentation,
                    semantic_review_contract, single_char_context,
                    skill_references, structural_checks, term_classification,
@@ -18,7 +19,7 @@ Intended layers (must stay aligned with docs/architecture.md):
   local state:     logging_utils, request_trace
   storage:         db (lazy build_pinyin only inside write helpers)
   builder:         builder, data_source, build_pinyin, knowledge_builder,
-                   cancellation
+                   corpus_builder, cancellation
   bootstrap:       cli, core_cli, local_data, web_component, workbench_archive
 """
 
@@ -40,6 +41,7 @@ API_ALLOWED_WUWATERM_MODULES = frozenset(
 DOMAIN_CORE = frozenset(
     {
         "attribution_candidates",
+        "corpus_retrieval",
         "domain_knowledge",
         "entity_graph",
         "fuzzy_index",
@@ -101,13 +103,15 @@ PURE_MATCHING = frozenset(
     }
 )
 PURE_MATCHING_FORBIDDEN_STORAGE = frozenset(
-    {"db", "entity_graph", "knowledge_db", "knowledge_runtime", "lookup", "review"}
+    {"corpus_retrieval", "db", "entity_graph", "knowledge_db", "knowledge_runtime", "lookup", "review"}
 )
 APPLICATION = frozenset({"application"})
 SHARED = frozenset({"translation_policy", "constants", "exclusion_metadata"})
 LOCAL_STATE = frozenset({"logging_utils", "request_trace"})
 STORAGE = frozenset({"db"})
-BUILDER = frozenset({"builder", "data_source", "build_pinyin", "knowledge_builder", "cancellation"})
+BUILDER = frozenset(
+    {"builder", "data_source", "build_pinyin", "knowledge_builder", "corpus_builder", "cancellation"}
+)
 BOOTSTRAP = frozenset(
     {"cli", "core_cli", "local_data", "web_component", "workbench_archive"}
 )

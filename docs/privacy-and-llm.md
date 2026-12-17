@@ -13,6 +13,11 @@ translations, so an in-game term keeps the official string while a word that is
 also an ordinary word keeps its sentence meaning. Without a configured model the
 translator substitutes the official terms locally instead.
 
+Core can also retrieve official Chinese–English examples from the local
+knowledge database. A model translation request may send a few of these
+sentence pairs to the configured provider alongside the source text, even
+when the client supplies no `context`.
+
 Generated TextMap data, SQLite DBs, runtime settings, channel reply indexes,
 tokens, API keys, and real Telegram chat/user/message ids must stay out of
 commits and public logs.
@@ -84,8 +89,7 @@ endpoint validates the request and answers `llm_unavailable` without calling a
 model or sending any text anywhere.
 
 Translation context (`translation-context-v1`, [ADR 0019](adr/0019-document-context-and-human-precedents.md))
-is opt-in per request: a `POST /v1/translations` body without `context` sends
-exactly what it sent before. With `context`, the previous segment's source and
+is opt-in per request. With `context`, the previous segment's source and
 translation (at most 400 scalars each) and the listed precedents go into the
 same model request. Long texts that Core cuts itself (Telegram channel posts
 over the per-call limit) carry the previous segment the same way.
@@ -126,8 +130,7 @@ cached answers never leak across different preferences; and when a request
 explicitly sets `include_prompt_references`, the selected glossary and
 memory items are echoed back to that same client in the response's
 `prompt_references`. The server does not persist the texts, write them to
-disk, or log them (or the personal entries in them), and a request that
-sends none of them sends exactly the bytes it sent before. They still reach
+disk, or log them (or the personal entries in them). They still reach
 the configured model as part of that prompt, like the segment itself.
 Sending them is the client's decision, per request: a client sends
 personal glossary entries or memory pairs only when the server lists

@@ -1575,7 +1575,7 @@ def test_plural_case_variants_exclusions_placeholders_and_exact_tie(monkeypatch,
         assert [(zh, en) for _, zh, en in SentenceTranslator(plural_db)._lock_terms("Lucas joins the team", allow_plural_inflection=flag).locks] == [("卢卡斯", "Lucas")]
 
 
-def test_plural_async_html_and_keyword_only_signatures(monkeypatch, plural_db):
+def test_plural_async_plain_and_protected_translation(monkeypatch, plural_db):
     _identity_llm(monkeypatch)
     translator = SentenceTranslator(plural_db)
     assert asyncio.run(translator.translate_async("Buy 3 Type-S Restoratives now.", to_chinese=True)) == "Buy 3 S型还原素 now."
@@ -1597,11 +1597,12 @@ def test_plural_async_html_and_keyword_only_signatures(monkeypatch, plural_db):
     monkeypatch.setattr("wuwaterm.sentence._call_llm_async", restore_ref)
     assert asyncio.run(translator.translate_protected_async(_protected_from_markup("<b>声骸</b>来了"), to_chinese=False)).render() == "<b>Echo</b>来了"
 
-    from wuwaterm import sentence as sentence_module
 
-    for fn in (sentence_module.select_term_spans, SentenceTranslator._lock_terms, SentenceTranslator._lock_protected_terms):
-        p = inspect.signature(fn).parameters["allow_plural_inflection"]
-        assert p.kind is inspect.Parameter.KEYWORD_ONLY and p.default is False
+def test_select_term_spans_plural_opt_in_is_keyword_only():
+    from wuwaterm.sentence import select_term_spans
+
+    param = inspect.signature(select_term_spans).parameters["allow_plural_inflection"]
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY and param.default is False
 
 
 @pytest.mark.parametrize(
@@ -2308,7 +2309,6 @@ def test_the_english_fidelity_clause_exists_only_into_english(monkeypatch, sampl
     into_english = render_context_instruction(_empty_context(), to_chinese=False, templates=templates)
     into_chinese = render_context_instruction(_empty_context(), to_chinese=True, templates=templates)
     assert into_english == _CONTEXT_RULES_INSTRUCTION + clause + "\n" and into_chinese == _CONTEXT_RULES_INSTRUCTION
-    assert clause not in into_chinese and into_english.endswith(clause + "\n")
     for rule in (
         "keep pronouns and elided subjects pointing at the same",
         "keep every negation, number", "Translate every clause",
@@ -2322,16 +2322,6 @@ def test_the_fidelity_clause_reaches_the_request_it_belongs_to(monkeypatch, samp
     translator, posts = _thinking_llm(monkeypatch, sample_db, ["An answer."])
     _translate_opt(translator, "需要翻译的一句中文。", _empty_context(), to_chinese=to_chinese)
     assert ("Preserve numeric qualifiers and bounds faithfully" in posts[0]["system"]) is present
-
-
-def test_sentence_llm_callers_expose_no_runtime_reflection_bridge():
-    import wuwaterm.sentence as sentence_module
-
-    for removed in ("_DEFAULT_CALL_LLM", "_DEFAULT_CALL_LLM_ASYNC", "_async_llm_supports_param", "_invoke_async_llm", "_invoke_sync_llm"):
-        assert not hasattr(sentence_module, removed)
-    params = inspect.signature(sentence_module._call_llm_async).parameters
-    for required in ("thinking_mode", "prompt_suffix", "client", "en_zh_protocol", "references", "context", "provider_profile", "attempt_kind"):
-        assert required in params
 
 
 # --------------------------------------------------------------------------

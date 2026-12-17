@@ -22,6 +22,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, TypeVar, cast, overload
 
+from .corpus_retrieval import ParallelExample, retrieve_parallel_examples
 from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_MAX_SCALARS,
@@ -62,7 +63,10 @@ KB_SCHEMA_VERSION = "1"
 # v3 adds official same-key exploration-tool soft evidence (see
 # knowledge_builder); the fingerprint below hashes this version, so a v2
 # artifact fails identity verification until knowledge.db is rebuilt.
-KB_BUILDER_VERSION = "3"
+# v4 adds the official parallel TextMap corpus (parallel_text/parallel_fts,
+# see corpus_builder). The schema stays additive and KB_SCHEMA_VERSION stays
+# "1", so a reader still opens a v3 artifact and serves it without the corpus.
+KB_BUILDER_VERSION = "4"
 RRF_K = 60
 
 
@@ -144,7 +148,22 @@ EXPECTED_KB_FTS_SHADOW_TABLES = frozenset(
         "kb_fts_trigram_docsize", "kb_fts_trigram_config",
     }
 )
-EXPECTED_KB_ALL_TABLES = EXPECTED_KB_LOGICAL_TABLES | EXPECTED_KB_FTS_SHADOW_TABLES
+# The parallel corpus is optional for a reader (a pre-v4 artifact has none), so
+# these sets stay out of EXPECTED_KB_LOGICAL_TABLES. An external-content FTS5
+# table has no ``_content`` shadow table.
+EXPECTED_KB_PARALLEL_TABLES = frozenset({"parallel_text", "parallel_fts"})
+EXPECTED_KB_PARALLEL_FTS_SHADOW_TABLES = frozenset(
+    {
+        "parallel_fts_data", "parallel_fts_idx", "parallel_fts_docsize",
+        "parallel_fts_config",
+    }
+)
+EXPECTED_KB_ALL_TABLES = (
+    EXPECTED_KB_LOGICAL_TABLES
+    | EXPECTED_KB_FTS_SHADOW_TABLES
+    | EXPECTED_KB_PARALLEL_TABLES
+    | EXPECTED_KB_PARALLEL_FTS_SHADOW_TABLES
+)
 _TRUST_TIER_ORDER_SQL = (
     "CASE trust_tier "
     "WHEN 'official_authoritative' THEN 0 "
@@ -258,6 +277,24 @@ CREATE TABLE IF NOT EXISTS kb_short_ngrams (
 
 CREATE INDEX IF NOT EXISTS idx_kb_short_ngrams_lookup
   ON kb_short_ngrams(ngram, ngram_len);
+
+CREATE TABLE IF NOT EXISTS parallel_text (
+  id INTEGER PRIMARY KEY,
+  text_key TEXT UNIQUE,
+  zh TEXT,
+  en TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_parallel_text_zh ON parallel_text(zh);
+CREATE INDEX IF NOT EXISTS idx_parallel_text_en ON parallel_text(en);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS parallel_fts USING fts5(
+  zh,
+  en,
+  content='parallel_text',
+  content_rowid='id',
+  tokenize='trigram case_sensitive 0'
+);
 """
 
 
@@ -727,6 +764,7 @@ class KnowledgeBaseReader:
         self._exploration_tools_cache: tuple[tuple[str, str, str, TrustTier], ...] | None = None
         self._sonata_piece_by_entity: dict[str, int] | None = None
         self._entity_elements: dict[str, frozenset[str]] | None = None
+        self._has_parallel_corpus = False
         try:
             with self.session():
                 self._metadata = self._load_and_validate_metadata()
@@ -874,6 +912,7 @@ class KnowledgeBaseReader:
                 "knowledge database is missing required tables: "
                 f"{sorted(missing_tables)!r}"
             )
+        self._has_parallel_corpus = EXPECTED_KB_PARALLEL_TABLES <= existing_tables
         return metadata
 
     @property
@@ -1014,6 +1053,30 @@ class KnowledgeBaseReader:
     def entity_count(self) -> int:
         row = self._conn.execute("SELECT COUNT(*) AS count FROM kb_entities").fetchone()
         return int(row["count"]) if row is not None else 0
+
+    def parallel_examples(
+        self,
+        text: str,
+        *,
+        to_chinese: bool,
+        entity_ids: Sequence[str] = (),
+        limit: int = 2,
+    ) -> tuple[ParallelExample, ...]:
+        """Return whole official zh/en lines from the optional parallel corpus.
+
+        A knowledge database built before the corpus existed has no
+        ``parallel_*`` tables and yields ``()``, so it keeps serving the entity
+        knowledge it was built with.
+        """
+        if not self._has_parallel_corpus:
+            return ()
+        return retrieve_parallel_examples(
+            self._conn,
+            text,
+            to_chinese=to_chinese,
+            entity_ids=entity_ids,
+            limit=limit,
+        )
 
     def _load_exploration_tools(self) -> tuple[tuple[str, str, str, TrustTier], ...]:
         """Load tool canonical bilingual names for the post-admission supplement."""

@@ -32,12 +32,12 @@ from .constants import (
     FREE_TEXT_LOCK_EXCLUSIONS_KEY as FREE_TEXT_LOCK_EXCLUSIONS_KEY,
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY as FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
 )
+from .corpus_retrieval import ParallelExample
 from .document_anchor import bounded_anchor_fields
 from .english_plural import plural_forms
 from .domain_knowledge import (
     HOMOGRAPH_ENGLISH_WORDS,
     DomainKnowledgeCandidate,
-    prepare_prompt_domain_knowledge_candidates,
 )
 from .exclusion_metadata import (
     parse_free_text_lock_exclusions as parse_free_text_lock_exclusions,
@@ -1186,7 +1186,7 @@ class SentenceTranslator:
             if doc_anchor is not None:
                 _topic, _heading, entities = bounded_anchor_fields(doc_anchor)
                 anchor_surfaces = entities
-        retrieved = self._knowledge_runtime.query_candidates_with_revision(
+        return self._knowledge_runtime.query_candidates_with_revision(
             self.service,
             prepared_text,
             locked_surfaces=locked_surfaces,
@@ -1194,20 +1194,6 @@ class SentenceTranslator:
             anchor_surfaces=anchor_surfaces,
             use_graph=True,
             source_to_chinese=to_chinese,
-        )
-        if not retrieved.candidates:
-            return DomainKnowledgeCandidatesResult()
-        selected = prepare_prompt_domain_knowledge_candidates(
-            prepared_text,
-            retrieved.candidates,
-            locked_surfaces=locked_surfaces,
-            reference_surfaces=reference_surfaces,
-        )
-        if not selected:
-            return DomainKnowledgeCandidatesResult()
-        return DomainKnowledgeCandidatesResult(
-            candidates=selected,
-            knowledge_revision=retrieved.knowledge_revision,
         )
 
     def retrieve_domain_knowledge(
@@ -1320,6 +1306,7 @@ class SentenceTranslator:
             prompt_templates=current_prompt_templates(),
             domain_knowledge_candidates=kb_result.candidates,
             knowledge_revision=kb_result.knowledge_revision,
+            parallel_examples=kb_result.parallel_examples,
         )
         return None, plan
 
@@ -1796,6 +1783,7 @@ class SentenceTranslator:
                     domain_knowledge_candidates=kb_candidates,
                     kb_source_text=text,
                     knowledge_revision=kb_revision,
+                    parallel_examples=kb_result.parallel_examples,
                     **request_cfg_kwargs,
                 )
             except LLMTranslationError as exc:
@@ -3006,6 +2994,7 @@ class SentenceTranslator:
             domain_knowledge_candidates=kb_candidates,
             kb_source_text=visible_text,
             knowledge_revision=kb_result.knowledge_revision,
+            parallel_examples=kb_result.parallel_examples,
             **request_cfg_kwargs,
         )
         translated = _require_nonblank_llm_output(translated)
@@ -3116,6 +3105,7 @@ class SentenceTranslator:
         domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
         kb_source_text: str | None = None,
         knowledge_revision: str | None = None,
+        parallel_examples: tuple[ParallelExample, ...] = (),
         llm_config: LlmRuntimeConfig | None = None,
     ) -> str:
         """One model call under the shared slot and the caller's guard.
@@ -3214,6 +3204,8 @@ class SentenceTranslator:
                 extra_kb_kwargs["domain_knowledge_candidates"] = tuple(
                     domain_knowledge_candidates
                 )
+            if parallel_examples:
+                extra_kb_kwargs["parallel_examples"] = parallel_examples
             if kb_source_text is not None:
                 extra_kb_kwargs["kb_source_text"] = kb_source_text
             if knowledge_revision is not None:
@@ -3591,6 +3583,7 @@ async def _call_llm_async(
     domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
     kb_source_text: str | None = None,
     knowledge_revision: str | None = None,
+    parallel_examples: tuple[ParallelExample, ...] = (),
     max_transient_retries: int = 0,
     llm_config: LlmRuntimeConfig | None = None,
 ) -> str:
@@ -3630,6 +3623,7 @@ async def _call_llm_async(
             domain_knowledge_candidates=domain_knowledge_candidates,
             kb_source_text=kb_source_text,
             knowledge_revision=knowledge_revision,
+            parallel_examples=parallel_examples,
             max_transient_retries=max_transient_retries,
             **cfg_kwargs,
         )
@@ -3658,6 +3652,7 @@ async def _call_llm_async(
             domain_knowledge_candidates=domain_knowledge_candidates,
             kb_source_text=kb_source_text,
             knowledge_revision=knowledge_revision,
+            parallel_examples=parallel_examples,
             max_transient_retries=max_transient_retries,
             **cfg_kwargs,
         )
@@ -3689,6 +3684,7 @@ async def _call_llm_async_with_client(
     domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
     kb_source_text: str | None = None,
     knowledge_revision: str | None = None,
+    parallel_examples: tuple[ParallelExample, ...] = (),
     max_transient_retries: int = 0,
     llm_config: LlmRuntimeConfig | None = None,
 ) -> str:
@@ -3728,6 +3724,7 @@ async def _call_llm_async_with_client(
         prompt_templates=current_prompt_templates(),
         domain_knowledge_candidates=kb_tuple,
         knowledge_revision=knowledge_revision,
+        parallel_examples=parallel_examples,
     )
     client_read_timeout = getattr(getattr(client, "timeout", None), "read", None)
     effective_timeout = (

@@ -128,6 +128,7 @@ from .knowledge_runtime import (
     DEFAULT_MAX_RELATIONS_PER_HIT as DEFAULT_MAX_RELATIONS_PER_HIT,
     DomainKnowledgeQueryResult as DomainKnowledgeQueryResult,
     KnowledgeBaseStatus as KnowledgeBaseStatus,
+    KnowledgeReadScope,
     KnowledgeContextSnippet as KnowledgeContextSnippet,
     KnowledgeDecisionReason as KnowledgeDecisionReason,
     KnowledgeEvidenceKind as KnowledgeEvidenceKind,
@@ -1056,6 +1057,7 @@ async def _translate_long_plain_text(
     execution_budget: OperationExecutionBudget | None = None,
     retrieval_mode: KnowledgeRetrievalMode = "auto",
     llm_config: LlmRuntimeConfig | None = None,
+    knowledge_scope: KnowledgeReadScope | None = None,
 ) -> TranslationOutcome:
     """Translate segment by segment, keeping every separator verbatim.
 
@@ -1120,7 +1122,7 @@ async def _translate_long_plain_text(
         else "general"
     )
     previous_core = ""
-    with op_budget.activate():
+    with op_budget.activate(), (knowledge_scope or KnowledgeReadScope()).track():
         for index, segment in enumerate(segments):
             core = segment_cores[index]
             if not core:
@@ -1346,10 +1348,12 @@ async def translate_request_async(
     prepared, to_chinese = stage.prepared, stage.to_chinese
 
     is_long_plain = len(request.text if model_configured else prepared) > LLM_INPUT_CHAR_LIMIT
+    scope = KnowledgeReadScope()
     cache_key, collector, cached = await _lookup_translation_cache(
         translation_cache,
         translator,
         offload=offload,
+        knowledge_scope=scope,
         enabled=markup_translator is None and model_configured,
         request_kind="long_plain" if is_long_plain else "plain",
         to_chinese=to_chinese,
@@ -1379,19 +1383,20 @@ async def translate_request_async(
             before_llm_call=before_llm_call,
             execution_budget=execution_budget,
             retrieval_mode=effective_mode,
+            knowledge_scope=scope,
             **cfg_kwargs,
         )
         return _finalize_plain_outcome(
             outcome,
             allow_dictionary_fallback=allow_dictionary_fallback,
             translation_cache=translation_cache,
-            cache_key=cache_key,
+            cache_key=cache_key if scope.cacheable else None,
             collector=collector,
             llm_config=effective_llm_config,
         )
 
     op_budget = execution_budget or OperationExecutionBudget.for_segments(1)
-    with op_budget.activate():
+    with op_budget.activate(), scope.track():
         if request.markup and markup_translator is not None and request.context is None:
             markup_kwargs: dict[str, Any] = (
                 {"before_llm_call": before_llm_call}
@@ -1445,7 +1450,7 @@ async def translate_request_async(
             outcome,
             allow_dictionary_fallback=allow_dictionary_fallback,
             translation_cache=translation_cache,
-            cache_key=cache_key,
+            cache_key=cache_key if scope.cacheable else None,
             collector=collector,
             llm_config=effective_llm_config,
         )
@@ -1532,11 +1537,13 @@ async def translate_protected_request_async(
             to_chinese=to_chinese,
             error_code=ERROR_LLM_UNAVAILABLE,
         )
+    scope = KnowledgeReadScope()
     cache_key, collector, cached = await _lookup_translation_cache(
         translation_cache,
         translator,
         offload=offload,
         enabled=True,
+        knowledge_scope=scope,
         request_kind="protected",
         to_chinese=to_chinese,
         retrieval_mode=effective_mode,
@@ -1562,7 +1569,7 @@ async def translate_protected_request_async(
     mode_kwargs: dict[str, Any] = (
         {"retrieval_mode": effective_mode} if effective_mode != "auto" else {}
     )
-    with op_budget.activate():
+    with op_budget.activate(), scope.track():
         try:
             translated_protected = await translator.translate_protected_async(
                 protected,
@@ -1623,7 +1630,7 @@ async def translate_protected_request_async(
             protected_used=True,
         ),
         translation_cache=translation_cache,
-        cache_key=cache_key,
+        cache_key=cache_key if scope.cacheable else None,
         collector=collector,
     )
 
