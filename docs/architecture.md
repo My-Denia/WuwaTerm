@@ -460,6 +460,27 @@ A guarded markup hook must
 forward `before_llm_call` to the translator; the guard runs after acquiring the
 shared model slot. Unguarded legacy hooks remain supported.
 
+**Inline-tag delivery check.** A visible inline tag (`<te href=...>`,
+`<color=...>`, ...) is not a structural placeholder, so `ProtectedText` does not
+own it. Both translation paths check it themselves through
+`structural_checks.paired_tag_integrity`, the single Rust-kernel comparison of
+the source's valid paired tags with the answer's tree: tag names, exact
+attributes, counts and nesting with the same parent (a complete sibling subtree
+may move, duplicates stay), `<ano=...>`'s localizable annotation value judged
+apart from every other attribute, and ordinary angle brackets or unpaired text
+never counted as a failure. `None` means the fragment has no pair it can judge
+alone; a pair that spans segments is judged on the reassembled document in
+`application`. `False` means the answer definitely lost, mismatched or
+re-parented a pair, and after every repair it is `invalid_response`: never
+delivered, never cached, and a long document fails as a whole instead of
+delivering half of itself. `en->zh` folds tags into its existing post-verify
+repair (one call, shared with the paragraph repair); `zh->en` spends its one
+corrective call on a confirmed tag defect only, never on terms or numbers, and
+a valid draft with term or number defects still returns as before (#506 keeps
+the term trigger `en->zh`). A source that carries tags gets a bounded
+tag-preservation instruction naming those tag spellings; an untagged source
+keeps its prompt bytes exactly.
+
 Observed edges (static imports among shipped modules):
 
 - `wuwaterm_api` → `wuwaterm.application` (pipeline, translator factory,

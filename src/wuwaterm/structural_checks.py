@@ -302,6 +302,48 @@ def extract_placeholders(text: str) -> tuple[str, ...]:
     return tuple(match.group() for match in _MARKUP_RE.finditer(text))
 
 
+def extract_tags(text: str) -> tuple[str, ...]:
+    """Return inline tag tokens in reading order, from the shared markup scanner.
+
+    ``SapTag`` wrappers are client pluralization, not translatable structure,
+    so they are never listed here (the same exclusion the scanner applies).
+    """
+    return tuple(match.group() for match in _TAG_RE.finditer(text))
+
+
+def paired_tag_integrity(source: str, target: str) -> bool | None:
+    """Whether ``target`` preserves the valid paired inline tags of ``source``.
+
+    Returns ``None`` when ``source`` has no valid paired tag this fragment can
+    judge on its own -- no tag at all, only ordinary angle brackets, lone
+    placeholders or unpaired text, or a pair that is completed in another
+    segment of a long document -- ``True`` when every such pair is preserved,
+    and ``False`` when one is definitely lost, mismatched, duplicated in the
+    wrong place or re-parented.
+
+    Preservation compares the tag tree of both sides: the same tag names, the
+    exact same attributes, the same number of occurrences of each tag, and the
+    same nesting. A complete sibling subtree may move; a tag may not change
+    its parent or split its pair. ``<ano=...>`` carries a localizable
+    annotation value and is judged apart from every other attribute. Ordinary
+    angle brackets, standalone placeholders and text that is not a tag never
+    make the answer ``False``.
+
+    The single implementation is the shared Rust kernel: this function only
+    delegates to ``native_kernel.paired_tag_integrity``.
+    """
+    if _TAG_RE.search(source) is None:
+        return None
+    checker = getattr(_native_kernel, "paired_tag_integrity", None)
+    if checker is None:
+        # Fail closed: an old wheel must not silently skip the delivery check.
+        raise RuntimeError(
+            "_wuwaterm_text_kernel lacks paired_tag_integrity; install the "
+            "matching native wheel from the same Core release"
+        )
+    return checker(source, target)
+
+
 # --------------------------------------------------------------------------
 # structure-check-v1: shared markup patterns, contract types & FFI façade
 # --------------------------------------------------------------------------

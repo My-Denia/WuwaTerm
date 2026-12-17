@@ -25,6 +25,7 @@ import httpx
 from . import llm_transport
 from . import prompt_references
 from . import request_trace
+from . import structural_checks as _structural_checks
 from .constants import (
     FREE_TEXT_LOCK_EXCLUSIONS_KEY as FREE_TEXT_LOCK_EXCLUSIONS_KEY,
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY as FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
@@ -103,6 +104,7 @@ from .translation_plan import (
     EN_ZH_NATURALNESS_INSTRUCTION,
     HTML_MODE_INSTRUCTION,
     HTML_MODE_INSTRUCTION_ZH,
+    INLINE_TAG_INSTRUCTION,
     PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE,
     PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE,
     RETRY_BUDGET_HEADROOM_SECONDS as RETRY_BUDGET_HEADROOM_SECONDS,
@@ -283,6 +285,33 @@ POST_VERIFY_REPAIR_INSTRUCTION = (
     "the source writes it: never restate a qualifier (a rarity, a stat, a "
     "unit) that the source states once."
 )
+# The tag sentence is shared by every repair that may have to restore tags; it
+# names what the acceptance check compares (attributes, count, nesting and the
+# enclosed object) so the model is not asked to guess.
+TAG_REPAIR_INSTRUCTION = (
+    " Keep every inline tag of the source exactly as written: the same tag "
+    "name, the same attributes and values, and exactly as many occurrences "
+    "as the source writes -- a tag the source writes twice stays twice; "
+    "never collapse repeated tags to one. Keep every pair around the "
+    "translation of the text it encloses in the source. A complete pair may "
+    "move only together with its enclosed text; never split a pair or move a "
+    "tag to a different parent. Remove an invented tag together with its "
+    "whole subtree."
+)
+# Chinese-to-English opens no term or number repair (#506 keeps the term
+# trigger en->zh). Its one corrective call exists only for a confirmed paired-tag
+# defect, so the instruction says so and forbids touching anything else.
+TAG_ONLY_REPAIR_INSTRUCTION = (
+    "\nA deterministic checker flagged these defects in the draft:\n{defects}\n"
+    "Draft: {draft}\n"
+    "Return only the corrected translation of the source: fix exactly these "
+    "tag defects and change nothing else."
+    + TAG_REPAIR_INSTRUCTION
+)
+TAG_INTEGRITY_RULE_ID = "paired_tag_integrity"
+# The repair names the source's own tag inventory, bounded like every other
+# prompt addition: one line, never growing with the input.
+MAX_TAG_INVENTORY_IN_REPAIR = 8
 
 
 @dataclass(frozen=True)
@@ -305,11 +334,17 @@ def _times(count: int) -> str:
     return f"{count} time" if count == 1 else f"{count} times"
 
 
+def _is_tag_token(text: str) -> bool:
+    """Whether ``text`` is exactly one inline tag token from the shared scanner."""
+    return bool(text) and _structural_checks.extract_tags(text) == (text,)
+
+
 def _structure_message(finding: StructureFinding) -> str:
     """The repair line for one non-number Layer-1 finding."""
     rule = finding.rule_id
     span = finding.source_span or finding.target_span
     detail = f" 「{span.text}」" if span is not None and span.text else ""
+    is_tag = span is not None and _is_tag_token(span.text)
     if rule == "empty_target":
         return "empty_target: the draft is empty; translate the whole source"
     if rule == "paragraph_count_mismatch":
@@ -317,8 +352,19 @@ def _structure_message(finding: StructureFinding) -> str:
     if rule == "line_count_mismatch":
         return "line_count_mismatch: keep the source's line count"
     if rule == "placeholder_missing":
+        if is_tag:
+            return (
+                f"placeholder_missing: the draft lost the inline tag{detail}; "
+                "keep every tag exactly as often as the source writes it"
+            )
         return f"placeholder_missing: the draft lost the placeholder{detail}; copy it exactly once"
     if rule == "placeholder_unexpected":
+        if is_tag:
+            return (
+                f"placeholder_unexpected: the draft invented or duplicated "
+                f"the inline tag{detail}; keep every tag exactly as often as "
+                "the source writes it and do not collapse tags the source repeats"
+            )
         return (
             f"placeholder_unexpected: the draft invented or duplicated the "
             f"placeholder{detail}; keep each exactly once"
@@ -1462,7 +1508,11 @@ class SentenceTranslator:
                 execution_budget=op_budget,
                 **request_cfg_kwargs,
             )
-            return regrouped if verified is None else verified
+            final = regrouped if verified is None else verified
+            # The delivery decision, after every repair and independent of it:
+            # a broken paired tag is never delivered as a success.
+            self._require_paired_tag_integrity(text, final)
+            return final
         except LLMTranslationError as exc:
             if propagate_errors:
                 raise
@@ -1572,10 +1622,72 @@ class SentenceTranslator:
             request_trace.note_timeout_fallback(succeeded=False)
             raise failure from exc
 
+    @staticmethod
+    def _tag_integrity_detail(source: str, target: str) -> str:
+        """Best fixed-vocabulary detail for a rejected answer: lost or altered.
+
+        The diagnostic vocabulary has no tag-specific member, so a source tag
+        the answer no longer carries reports ``missing_placeholder`` (the
+        existing loss subdivision); an extra or altered tag reports the
+        generic ``unspecified`` rather than a misleading one.
+        """
+        source_tags = Counter(_structural_checks.extract_tags(source))
+        target_tags = Counter(_structural_checks.extract_tags(target))
+        if source_tags - target_tags:
+            return "missing_placeholder"
+        return "unspecified"
+
+    def _paired_tag_defect(self, source: str, target: str) -> _AnswerDefect | None:
+        """The deterministic defect for broken paired inline tags, or ``None``.
+
+        ``None`` from the shared kernel means the source has no valid pair this
+        fragment can judge (no tag at all, or a pair completed in another
+        segment), which is not a defect here: a long document is checked again
+        as a whole after reassembly.
+        """
+        if _structural_checks.paired_tag_integrity(source, target) is not False:
+            return None
+        counts = Counter(_structural_checks.extract_tags(source))
+        inventory = ", ".join(
+            f"{tag}×{count}"
+            for tag, count in list(counts.items())[:MAX_TAG_INVENTORY_IN_REPAIR]
+        )
+        if len(counts) > MAX_TAG_INVENTORY_IN_REPAIR:
+            inventory += ", …"
+        return _AnswerDefect(
+            TAG_INTEGRITY_RULE_ID,
+            "inline_tag_integrity: the draft does not carry the source's "
+            f"inline tags with the source's counts ({inventory}); keep every "
+            "tag exactly as often as the source writes it and do not collapse "
+            "repeated tags to one",
+            True,
+        )
+
+    def _require_paired_tag_integrity(self, source: str, target: str) -> None:
+        """Fail closed when a deliverable answer broke the source's paired tags.
+
+        This is the delivery decision, and it runs after every repair: a
+        disabled switch, an exhausted budget, a refused retry or a partial
+        repair all end here. It checks tags only -- terms and numbers never
+        fail an otherwise valid draft (#506 keeps the term trigger en->zh).
+        """
+        if _structural_checks.paired_tag_integrity(source, target) is not False:
+            return
+        raise LLMTranslationError(
+            TRANSLATION_UNAVAILABLE_NOTICE,
+            reason="invalid_response",
+            detail=self._tag_integrity_detail(source, target),
+        )
+
     def _deterministic_translation_defects(
         self, source: str, target: str, *, to_chinese: bool
     ) -> tuple[_AnswerDefect, ...]:
-        """Deterministic defects for one answer: Layer-1 structure plus real term misses.
+        """Deterministic defects for one answer, by direction.
+
+        Both directions report broken paired inline tags. ``en->zh`` also
+        reports Layer-1 structure and real term misses; ``zh->en`` stops at the
+        tag defect, because #506 keeps the term trigger en->zh and this path
+        opens no number or term repair.
 
         A ``review-v2`` disagreement alone is not a defect. It becomes one only
         when the surface is not an everyday word or game homograph and no
@@ -1590,9 +1702,17 @@ class SentenceTranslator:
         # offsets nor their LF view enter the corrective model request.
         source = layout_text(source)
         target = layout_text(target)
+        tag_defect = self._paired_tag_defect(source, target)
+        if not to_chinese:
+            # Chinese-to-English opens no term or number repair (#506 keeps the
+            # term trigger en->zh): only a confirmed tag defect may spend the
+            # one corrective call.
+            return () if tag_defect is None else (tag_defect,)
         defects = _structure_defects(
             check_segment_structure(source, target).findings
         )
+        if tag_defect is not None:
+            defects.append(tag_defect)
         seen_term_defects: set[str] = set()
         try:
             report = _review_pair(
@@ -1687,13 +1807,17 @@ class SentenceTranslator:
     ) -> str | None:
         """One minimal corrective call when a deterministic check found real defects.
 
-        Only ``en->zh`` opts in: there the term-review matcher is reliable enough
-        that a non-ordinary, genuinely missing official term is a real defect.
-        The retry carries the source, the draft and the defect list only -- no
-        references or knowledge base -- and it is accepted only when the defect
-        count strictly decreases and no Layer-1 rule fires more often than it
-        did in the draft. Every other outcome returns ``None`` and leaves the
-        first answer in place, so a valid draft is never turned into a failure.
+        ``en->zh`` opts into term review: there the term-review matcher is
+        reliable enough that a non-ordinary, genuinely missing official term is
+        a real defect. Both directions check paired inline tags; ``zh->en``
+        carries nothing else, so its one call can only be a tag repair (#506
+        keeps the term trigger en->zh). The retry carries the source, the draft
+        and the defect list only -- no references or knowledge base -- and it is
+        accepted only when the defect count strictly decreases, no Layer-1 rule
+        fires more often than it did in the draft, and no paired-tag defect
+        remains. Every other outcome returns ``None`` and leaves the first
+        answer in place, so a valid draft is never turned into a failure here;
+        the delivery decision that may reject it runs after this method.
 
         The protected path passes its own visible text for the defect check
         (``defect_source`` / ``defect_target``), ``html_mode``, and ``render``:
@@ -1702,7 +1826,7 @@ class SentenceTranslator:
         returned string is the raw retry; the caller renders the accepted
         answer again.
         """
-        if not self._post_verify_repair or not to_chinese:
+        if not self._post_verify_repair:
             return None
         review_source = prepared if defect_source is None else defect_source
         review_target = regrouped if defect_target is None else defect_target
@@ -1735,7 +1859,12 @@ class SentenceTranslator:
         # Two identical defects read as one line; the acceptance check below
         # still counts every entry, so a partial fix is visible there.
         unique_messages = tuple(dict.fromkeys(item.message for item in baseline))
-        suffix = POST_VERIFY_REPAIR_INSTRUCTION.format(
+        repair_template = (
+            POST_VERIFY_REPAIR_INSTRUCTION
+            if to_chinese
+            else TAG_ONLY_REPAIR_INSTRUCTION
+        )
+        suffix = repair_template.format(
             defects="\n".join(f"- {message}" for message in unique_messages),
             draft=regrouped,
         )
@@ -1780,6 +1909,12 @@ class SentenceTranslator:
         if len(after) >= len(baseline) or aggravated:
             request_trace.note_post_verify_repair(succeeded=False)
             return None
+        if any(item.rule_id == TAG_INTEGRITY_RULE_ID for item in after):
+            # A retry that still breaks the source's paired tags is never
+            # accepted, even when it traded them for another defect and the
+            # total count dropped: the delivery decision would reject it.
+            request_trace.note_post_verify_repair(succeeded=False)
+            return None
         request_trace.note_post_verify_repair(succeeded=True)
         return retried
 
@@ -1787,6 +1922,7 @@ class SentenceTranslator:
         self,
         protected: ProtectedText,
         *,
+        to_chinese: bool,
         draft: ProtectedText,
         draft_model_text: str,
         source_visible: str,
@@ -1796,15 +1932,16 @@ class SentenceTranslator:
         execution_budget: OperationExecutionBudget | None,
         llm_config: LlmRuntimeConfig | None,
     ) -> ProtectedText | None:
-        """The en->zh post-verify repair for the protected (HTML) path.
+        """The post-verify repair for the protected (HTML) path.
 
         The defect check reads visible text on both sides, exactly like the
-        plain path. The retry is the model's answer to the visible source, so it
-        carries no term placeholders: it is kept only when
-        ``ProtectedText.restore`` accepts the structure, the defect count
-        strictly decreases, and no Layer-1 rule fires more often than in the
-        draft. Anything else returns ``None`` so the valid draft is never
-        replaced by a broken answer.
+        plain path; structural placeholders never enter it as body tags. The
+        retry is the model's answer to the visible source, so it carries no term
+        placeholders: it is kept only when ``ProtectedText.restore`` accepts the
+        structure, the defect count strictly decreases, no Layer-1 rule fires
+        more often than in the draft, and no paired-tag defect remains.
+        Anything else returns ``None`` so the valid draft is never replaced by
+        a broken answer.
         """
         accepted: list[ProtectedText] = []
 
@@ -1822,7 +1959,7 @@ class SentenceTranslator:
         raw = await self._post_verified_translation(
             protected.for_model(),
             draft_model_text,
-            to_chinese=True,
+            to_chinese=to_chinese,
             before_llm_call=before_llm_call,
             policy=policy,
             budget=budget,
@@ -1993,9 +2130,15 @@ class SentenceTranslator:
             ) != len(source_layout)
 
         def _paragraph_constraint() -> str:
-            return current_prompt_templates().format_paragraph_repair_instruction(
+            constraint = current_prompt_templates().format_paragraph_repair_instruction(
                 len(source_layout)
             )
+            # One corrective call has to explain every defect it was spent on:
+            # when the draft also broke paired tags, the same instruction says so
+            # instead of leaving it for a call the budget no longer allows.
+            if self._paired_tag_defect(prepared, regrouped) is not None:
+                constraint += TAG_REPAIR_INSTRUCTION
+            return constraint
 
         restored = await self._execute_lock_repair(
             locked,
@@ -2019,6 +2162,11 @@ class SentenceTranslator:
             return None
         retry_regrouped = self._regroup_answer(prepared, restored)
         if len(_paragraph_line_counts(layout_text(retry_regrouped))) != len(source_layout):
+            request_trace.note_paragraph_repair(succeeded=False)
+            return None
+        if self._paired_tag_defect(prepared, retry_regrouped) is not None:
+            # A retry that leaves (or introduces) paired-tag damage is no base
+            # for delivery even when it restored the paragraph count.
             request_trace.note_paragraph_repair(succeeded=False)
             return None
         request_trace.note_paragraph_repair(succeeded=True)
@@ -2213,20 +2361,28 @@ class SentenceTranslator:
         final = self._restore_protected_structure(
             protected, regrouped, to_english=not to_chinese
         )
-        if to_chinese:
-            verified = await self._post_verified_protected(
-                protected,
-                draft=final,
-                draft_model_text=regrouped,
-                source_visible=visible_text,
-                before_llm_call=before_llm_call,
-                policy=policy,
-                budget=budget,
-                execution_budget=op_budget,
-                llm_config=llm_config,
-            )
-            if verified is not None:
-                final = verified
+        # The en->zh call also repairs terms and numbers; the zh->en call can
+        # only be a tag repair, because the defect set in that direction holds
+        # nothing else (#506 keeps the term trigger en->zh).
+        verified = await self._post_verified_protected(
+            protected,
+            to_chinese=to_chinese,
+            draft=final,
+            draft_model_text=regrouped,
+            source_visible=visible_text,
+            before_llm_call=before_llm_call,
+            policy=policy,
+            budget=budget,
+            execution_budget=op_budget,
+            llm_config=llm_config,
+        )
+        if verified is not None:
+            final = verified
+        # Delivery decision, after any repair: visible body tags must survive
+        # even though the opaque structures were restored and validated already.
+        self._require_paired_tag_integrity(
+            visible_text, _protected_visible_query_text(final)
+        )
         return final
 
     async def _call_llm_async_limited(
@@ -2667,6 +2823,7 @@ _ZH_EN_ARTICLE_HINT = ZH_EN_ARTICLE_HINT
 _EN_ZH_NATURALNESS_INSTRUCTION = EN_ZH_NATURALNESS_INSTRUCTION
 _PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE = PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE
 _PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE = PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE
+_INLINE_TAG_INSTRUCTION = INLINE_TAG_INSTRUCTION
 
 # ADR 0021 opt-in context blocks: a bounded document anchor and bounded
 # `user_glossary` preference references. Both render only when the request
@@ -2694,6 +2851,7 @@ def current_prompt_templates() -> PromptTemplates:
         precedent_wording=PRECEDENT_WORDING,
         paragraph_repair_template=_PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE,
         placeholder_repair_template=_PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE,
+        inline_tag=_INLINE_TAG_INSTRUCTION,
         document_background=_DOCUMENT_ANCHOR_INSTRUCTION,
         user_glossary=_USER_GLOSSARY_INSTRUCTION,
         user_glossary_header=_USER_GLOSSARY_HEADER,

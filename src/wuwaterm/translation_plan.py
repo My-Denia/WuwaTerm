@@ -67,6 +67,7 @@ from .normalize import layout_text
 from .semantic_review_contract import PRECEDENT_WORDING
 from .structural_checks import (
     extract_placeholders,
+    extract_tags,
     paragraph_line_counts as paragraph_line_counts,
 )
 from .term_preparation import (
@@ -129,7 +130,7 @@ STRUCTURAL_RETRY_MIN_REMAINING_SECONDS = 15.0
 TIMEOUT_FALLBACK_MIN_REMAINING_SECONDS = 10.0
 TIMEOUT_FALLBACK_TIMEOUT_SECONDS = 20.0
 RETRY_BUDGET_HEADROOM_SECONDS = 2.0
-POSTPROCESS_POLICY_VERSION = "paragraph-regroup-v2+restore-v2"
+POSTPROCESS_POLICY_VERSION = "paragraph-regroup-v2+restore-v2+tag-integrity-v1"
 PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE = (
     "\nThe source has exactly {paragraphs} paragraphs separated by "
     "blank lines. Translate every title, heading, and paragraph and "
@@ -145,6 +146,21 @@ PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE = (
     "tokens verbatim, unchanged, and do not translate, remove, split or "
     "duplicate them: {tokens}."
 )
+# Appended to a source prompt only when that source carries inline tags. The
+# inventory names the exact tag spellings (attributes included) so the model
+# knows what it has to carry, and the wording names the enclosed object because
+# a tag that survives without its pair around the same text is not preserved.
+INLINE_TAG_INSTRUCTION = (
+    "Visible inline tags in the source (markup such as <te ...>, not the "
+    "opaque placeholders) must be preserved: keep every one exactly as "
+    "written -- the same tag name, the same attributes and values, and "
+    "exactly as many occurrences as the source writes (a tag written twice "
+    "stays twice) -- and keep each tag around the translation of the text it "
+    "encloses in the source. A complete tag pair may move only together with "
+    "the text it encloses; never split a pair or move a tag to a different "
+    "parent. Translate only the text between tags."
+)
+MAX_INLINE_TAG_INVENTORY = 12
 
 HTML_MODE_INSTRUCTION = (
     "Opaque placeholders represent source structure; copy every structural "
@@ -453,6 +469,7 @@ class PromptTemplates:
     precedent_wording: str = PRECEDENT_WORDING
     paragraph_repair_template: str = PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE
     placeholder_repair_template: str = PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE
+    inline_tag: str = INLINE_TAG_INSTRUCTION
     # ADR 0021 opt-in context blocks. Both render only when a request carries
     # the corresponding field, so a context without them keeps its bytes.
     document_background: str = DOCUMENT_ANCHOR_INSTRUCTION
@@ -469,6 +486,19 @@ class PromptTemplates:
     def format_placeholder_repair_instruction(self, tokens: Sequence[str]) -> str:
         bounded = tuple(tokens[:MAX_PLACEHOLDER_REPAIR_TOKENS])
         return self.placeholder_repair_template.format(tokens=", ".join(bounded))
+
+    def format_inline_tag_instruction(self, tags: Sequence[str]) -> str:
+        """The tag-preservation instruction, naming the source's own tags.
+
+        The inventory is bounded and de-duplicated by the caller; a source
+        with more distinct tags than the bound ends with an ellipsis instead
+        of growing the prompt with the input.
+        """
+        bounded = tuple(tags[:MAX_INLINE_TAG_INVENTORY])
+        inventory = ", ".join(bounded)
+        if len(tags) > MAX_INLINE_TAG_INVENTORY:
+            inventory += ", …"
+        return f"{self.inline_tag}\nSource tags: {inventory}\n"
 
 
 DEFAULT_PROMPT_TEMPLATES = PromptTemplates()
@@ -2695,6 +2725,12 @@ def build_translation_prompt(
             system_content += templates.html_mode_en
     if plan.locks:
         system_content += f"Locked terms:\n{lock_lines}"
+    # Only a source that carries inline tags pays for the tag instruction: the
+    # inventory is de-duplicated in reading order and bounded, and an untagged
+    # source keeps its prompt bytes exactly.
+    source_tags = tuple(dict.fromkeys(extract_tags(plan.locked_text)))
+    if source_tags:
+        system_content += "\n" + templates.format_inline_tag_instruction(source_tags)
     if reference_lines or scoped_lines:
         system_content += "\n" + templates.contextual_reference
         if not plan.to_chinese:
