@@ -19,6 +19,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -64,7 +65,7 @@ from .provider_capabilities import (
     redact_provider_profile_name,
     resolve_provider_profile_from_env as resolve_provider_profile_from_env,
 )
-from .normalize import layout_text
+from .normalize import layout_text, normalize_text
 from .semantic_review_contract import PRECEDENT_WORDING
 from .structural_checks import (
     extract_placeholders,
@@ -133,7 +134,7 @@ TIMEOUT_FALLBACK_TIMEOUT_SECONDS = 20.0
 RETRY_BUDGET_HEADROOM_SECONDS = 2.0
 POSTPROCESS_POLICY_VERSION = (
     "paragraph-regroup-v2+restore-v2+tag-integrity-v1+mention-evidence-v2"
-    "+term-review-v1"
+    "+term-review-v1+kb-full-name-v2"
 )
 PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE = (
     "\nThe source has exactly {paragraphs} paragraphs separated by "
@@ -2103,6 +2104,33 @@ def renderable_kb_candidates(
     )
 
 
+def _kb_candidate_full_name(
+    candidate: DomainKnowledgeCandidate, *, to_chinese: bool
+) -> str | None:
+    """Return the source name only for a strict fragment, regardless of retrieval rank."""
+    # The builder stores clipped descriptions in both echo_skill language fields.
+    if candidate.entity_type == "echo_skill":
+        return None
+    if not to_chinese:
+        surface = normalize_text(candidate.source_surface)
+        name = normalize_text(candidate.zh)
+        return candidate.zh if surface and surface != name and surface in name else None
+
+    surface = " ".join(unicodedata.normalize("NFKC", candidate.source_surface).split())
+    name = " ".join(unicodedata.normalize("NFKC", candidate.en).split())
+    if not surface or _without_leading_article(surface) == _without_leading_article(name):
+        return None
+    if _latin_surface_pattern(surface).search(name) is None:
+        return None
+    return candidate.en
+
+
+def _without_leading_article(name: str) -> str:
+    """``name`` casefolded, minus one leading ``the ``: the same official name."""
+    folded = name.casefold()
+    return folded[4:] if folded.startswith("the ") else folded
+
+
 def _format_selected_domain_knowledge_block(
     selected: Sequence[DomainKnowledgeCandidate],
     *,
@@ -2112,31 +2140,50 @@ def _format_selected_domain_knowledge_block(
     """Format validated domain knowledge candidates as compact key=value lines.
 
     One line per source surface (``source=target``), aggregated when several
-    entities share a surface. The full candidate shape still reaches the wire
-    through ``PromptReferenceRecord``; only the prompt text is compact.
+    entities share a surface. A candidate whose surface is only a fragment of
+    its complete source-language name (``_kb_candidate_full_name``) is not
+    written as an equation of the fragment: the line offers the official pair
+    the fragment belongs to, ``source (part of: Full Name=target)``, so the
+    model decides from the text whether this occurrence is that name. Entries
+    of one full name share it, other candidates of the same surface keep their
+    ``source=target`` part, and a surface without such a candidate keeps its
+    bytes. The full candidate shape still reaches the wire through
+    ``PromptReferenceRecord``; only the prompt text is compact.
     """
     grouped: dict[str, list[DomainKnowledgeCandidate]] = {}
-    targets: dict[str, list[str]] = {}
     for candidate in renderable_kb_candidates(selected, to_chinese=to_chinese):
         grouped.setdefault(candidate.source_surface, []).append(candidate)
-        target = candidate.zh if to_chinese else candidate.en
-        bucket = targets.setdefault(candidate.source_surface, [])
-        if target not in bucket:
-            bucket.append(target)
-    if not targets:
+    if not grouped:
         return ""
     rendered_lines: list[str] = []
-    for source, values in targets.items():
-        line = f"{source}={' / '.join(values)}"
-        group = grouped[source]
+    for source, group in grouped.items():
+        targets: set[str] = set()
+        plain: list[str] = []
+        fragments: dict[str, list[str]] = {}
+        for candidate in group:
+            target = candidate.zh if to_chinese else candidate.en
+            targets.add(target)
+            full_name = _kb_candidate_full_name(candidate, to_chinese=to_chinese)
+            bucket = plain if full_name is None else fragments.setdefault(full_name, [])
+            if target not in bucket:
+                bucket.append(target)
+        parts: list[str] = []
+        if plain:
+            parts.append(f"{source}={' / '.join(plain)}")
+        if fragments:
+            offered = "; ".join(
+                f"{name}={' / '.join(name_targets)}"
+                for name, name_targets in fragments.items()
+            )
+            parts.append(f"{source} (part of: {offered})")
+        line = "; ".join(parts)
         ambiguous = (
             len({c.entity_id for c in group}) > 1
-            or len(values) > 1
+            or len(targets) > 1
             or any(candidate_needs_domain_context(c) for c in group)
         )
         if ambiguous:
-            # Short sense cue only for contested surfaces; unambiguous
-            # candidates keep the bare ``source=target`` bytes untouched.
+            # Short sense cue only for contested surfaces.
             tags: list[str] = []
             for candidate in group:
                 tag = candidate.entity_type.strip()

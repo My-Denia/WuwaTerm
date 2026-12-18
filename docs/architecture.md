@@ -607,6 +607,22 @@ term review entirely; this path now checks it, while the
 and its 2,000-scalar cap. The postprocess
 version that keys the translation cache covers the change.
 
+**Knowledge-base fragment surfaces.** The soft block groups candidates by
+surface. For English sources, a strict whole-word match inside a longer name
+uses `Energy (part of: Energy Hub=能源中心)`. Comparison normalizes NFKC,
+case and whitespace and treats names differing only by a leading `The` as
+equal. For Chinese sources, any nonempty proper substring after
+`normalize_text` qualifies, including derived weapon prefixes and curated
+abbreviations such as `守岸` for `守岸人`. Retrieval channel and rank do not
+decide this. Echo skills store description excerpts in both language fields
+and bypass name matching. Exact names and other aliases such as `老无冠`
+for `无冠者` retain their direct equations on the same line.
+
+Candidate admission already counts the surface, both language fields and
+the retained gloss. The rendered prompt can grow. Spans, prompt references
+and term review are unchanged, including same-position alternatives and
+ordinary-word review. The cache key includes the updated postprocess version.
+
 **Conditional term review.** When an `en->zh` draft's only deterministic
 defects are missing official terms and the request carries its own term
 evidence (`expected_terms is not None`, i.e. `WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL`

@@ -10,6 +10,7 @@ a valid draft can never become a failure.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import re
 
@@ -854,6 +855,18 @@ def test_a_split_kb_name_accepts_any_admitted_translation(tmp_path):
     ]
     assert defect_lines == [
         "- Energy Hub (official: 能源中心, 蓄能中枢)"
+    ]
+
+
+def test_split_surface_keeps_the_fragment_translation_among_alternatives():
+    source = "Energy Hub stands."
+    complete = _offered(source, "Energy Hub", "能源中心")
+    fragment = dataclasses.replace(
+        complete, entity_id="area:2", en="Energy Hub Core", zh="能源中心核心"
+    )
+    terms = _offered_expected_terms(source, (), (0, 6), (complete, fragment))
+    assert [(term.surface, term.targets) for term in terms] == [
+        ("Energy Hub", ("能源中心", "能源中心核心"))
     ]
 
 
