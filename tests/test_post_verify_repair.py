@@ -858,21 +858,16 @@ def test_a_split_kb_name_accepts_any_admitted_translation(tmp_path):
     ]
 
 
-def test_a_split_fragment_surface_is_not_demanded_as_its_longer_name():
-    # The prompt offers "Energy Hub" as part of the longer official name for
-    # the model to accept or reject, so a tag-split occurrence of that
-    # fragment must not demand the longer name's Chinese; a complete name
-    # still does.
+def test_split_surface_keeps_the_fragment_translation_among_alternatives():
     source = "Energy Hub stands."
-    boundaries = (0, 6)
     complete = _offered(source, "Energy Hub", "能源中心")
-    fragment = dataclasses.replace(complete, en="Energy Hub Core")
-
-    demanded = _offered_expected_terms(source, (), boundaries, (complete,))
-    assert [(term.surface, term.targets) for term in demanded] == [
-        ("Energy Hub", ("能源中心",))
+    fragment = dataclasses.replace(
+        complete, entity_id="area:2", en="Energy Hub Core", zh="能源中心核心"
+    )
+    terms = _offered_expected_terms(source, (), (0, 6), (complete, fragment))
+    assert [(term.surface, term.targets) for term in terms] == [
+        ("Energy Hub", ("能源中心", "能源中心核心"))
     ]
-    assert _offered_expected_terms(source, (), boundaries, (fragment,)) == ()
 
 
 def test_each_position_is_judged_on_its_own_longer_name(tmp_path):

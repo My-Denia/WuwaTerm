@@ -5,23 +5,12 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
-- Prompts no longer write a knowledge-base surface that is only a fragment of
-  its complete official source name as an equation of the fragment
-  (`Energy=能源中心` for `Energy Hub`). In `en->zh` that is a whole-word
-  fragment of the candidate's English name; in `zh->en` it is the derived
-  two-character stem of a longer Chinese name (a `short_ngram` hit at
-  `exact_alias`, as `derive_cjk_leading_stem_ngrams` indexes it). The existing
-  soft block now offers the official pair beside the surface, `Energy (part
-  of: Energy Hub=能源中心)`, so the model decides from the text whether the name
-  is meant and may still read the word as an ordinary one. Other candidates of
-  the surface keep their `source=target` part; an equal name (also without its
-  leading `The`), a mid-word substring, and a curated alias or canonical name
-  the alias channel found, even one that is a prefix of a longer name, keep
-  their prompt bytes.
-  Retrieval, spans, admission, the scalar budget and `prompt_references` are
-  unchanged. Post-verify term evidence no longer demands the longer name's
-  Chinese for an `en->zh` fragment. The postprocess version that keys the
-  translation cache is bumped.
+- Translation prompts now show longer knowledge-base names beside matching
+  fragments, for example `Energy (part of: Energy Hub=能源中心)` and
+  `守岸 (part of: 守岸人=The Shorekeeper)`. Exact names and aliases outside
+  the name keep their direct translations. Echo skill descriptions are
+  excluded from name matching. Term review still accepts any admitted
+  translation at the same position. The translation cache version changed.
 
 - Official bilingual examples are off by default pending acceptance on unseen
   articles. Set `WUWATERM_TRANSLATION_PARALLEL_EXAMPLES=on` to send up to two

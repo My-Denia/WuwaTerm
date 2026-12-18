@@ -831,10 +831,10 @@ def test_domain_knowledge_block_offers_the_full_name_of_a_fragment_surface():
 
     def cand(entity_id, surface, zh, en, entity_type, **kw):
         kw.setdefault("retrieval_channel", "lexical_alias")
+        kw.setdefault("trust_tier", "official_authoritative")
         return DomainKnowledgeCandidate(
             entity_id=entity_id, source_surface=surface, zh=zh, en=en,
-            entity_type=entity_type, trust_tier="official_authoritative",
-            score=0.9, **kw,
+            entity_type=entity_type, score=0.9, **kw,
         )
 
     def block(*candidates, to_chinese=True):
@@ -874,10 +874,25 @@ def test_domain_knowledge_block_offers_the_full_name_of_a_fragment_surface():
         plain = block(cand("term:1", surface, "名称", en, "term"))
         assert f"{surface}=名称\n" in plain
         assert "part of" not in plain
-    # A Chinese source is a fragment only when it is the builder's derived stem
-    # of a longer official name: its first two characters, a short_ngram hit at
-    # exact_alias. A curated alias that is a prefix, or a name the builder does
-    # not derive from, keeps its equation.
+    # Echo skills store description excerpts, even when a name occurs in them.
+    for surface, to_chinese in (("Beringal", True), ("飞廉之猩", False)):
+        skill = cand(
+            "echo_skill:1", surface, "幻形为飞廉之猩", "Transform into Feilian Beringal",
+            "echo_skill", trust_tier="official_derived",
+        )
+        assert "part of" not in block(skill, to_chinese=to_chinese)
+
+    # Alias provenance and ranking do not decide whether the name contains the hit.
+    for candidate in (
+        cand("weapon:21050036", "星序", "星序协响", "Stellar Symphony", "weapon",
+             trust_tier="official_derived"),
+        cand("resonator:1505", "守岸", "守岸人", "The Shorekeeper", "resonator",
+             trust_tier="community_curated"),
+    ):
+        assert (
+            f"{candidate.source_surface} (part of: {candidate.zh}={candidate.en})"
+            in block(candidate, to_chinese=False)
+        )
     stem = {"retrieval_channel": "short_ngram", "evidence_tier": "exact_alias"}
     zh_fragment = block(
         cand("area:1", "星轨", "星轨回廊", "Star Rail Hall", "area", **stem),
@@ -896,17 +911,15 @@ def test_domain_knowledge_block_offers_the_full_name_of_a_fragment_surface():
         "星轨=Star Rail; 星轨 (part of: 星轨回廊=Star Rail Hall / Star Rail Plaza)"
         " [term/area]\n"
     ) in zh_mixed
-    for surface, zh, kw in (
-        ("星轨", "星轨回廊", {}),
-        ("星轨", "星轨回廊", {"evidence_tier": "exact_surface"}),
-        ("星轨", "星轨", stem),
-        ("星轨", "星轨·回廊", stem),
-        ("星轨回", "星轨回廊", stem),
-        ("轨回", "星轨回廊", stem),
-    ):
-        line = block(cand("area:1", surface, zh, "Star Rail Hall", "area", **kw), to_chinese=False)
-        assert f"{surface}=Star Rail Hall" in line
-        assert "part of" not in line
+    assert "轨回 (part of: 星轨回廊=Star Rail Hall)" in block(
+        cand("area:1", "轨回", "星轨回廊", "Star Rail Hall", "area"), to_chinese=False
+    )
+    for surface in ("老无冠", "无冠者", "无 冠者"):
+        alias = cand(
+            "monster:340000010", surface, "无冠者", "Crownless", "monster",
+            trust_tier="community_curated",
+        )
+        assert f"{surface}=Crownless\n" in block(alias, to_chinese=False)
     # The same line reaches the model through the context path.
     rendered = render_context_instruction(
         TranslationContext(

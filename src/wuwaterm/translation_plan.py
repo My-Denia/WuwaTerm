@@ -134,7 +134,7 @@ TIMEOUT_FALLBACK_TIMEOUT_SECONDS = 20.0
 RETRY_BUDGET_HEADROOM_SECONDS = 2.0
 POSTPROCESS_POLICY_VERSION = (
     "paragraph-regroup-v2+restore-v2+tag-integrity-v1+mention-evidence-v2"
-    "+term-review-v1+kb-full-name-v1"
+    "+term-review-v1+kb-full-name-v2"
 )
 PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE = (
     "\nThe source has exactly {paragraphs} paragraphs separated by "
@@ -2104,38 +2104,18 @@ def renderable_kb_candidates(
     )
 
 
-# ``knowledge_builder.derive_cjk_leading_stem_ngrams`` indexes the first two
-# characters of a CJK-only official Chinese name of three or more characters as
-# a ``short_ngram`` surface of that entity; such a stem is a retrieval key, not
-# a name the game uses.
-_DERIVED_STEM_CHARS = 2
-_CJK_ONLY_RE = re.compile(r"[\u3400-\u9fff]+")
-
-
-def kb_candidate_full_name(
+def _kb_candidate_full_name(
     candidate: DomainKnowledgeCandidate, *, to_chinese: bool
 ) -> str | None:
-    """The complete official source-language name this candidate's surface only fragments.
-
-    An ``en->zh`` English surface that the knowledge base lists for an entity
-    whose complete English name is longer (``Forte`` for ``Forte Circuit``)
-    says the bare word occurs, not that the entity is meant: the word may be the
-    ordinary one, or the head of a different name. The complete name is returned
-    when the NFKC-, case- and whitespace-normalized surface is a strict fragment
-    of it on whole-word boundaries; an equal name (a leading ``The`` does not
-    make a name longer), a mid-word substring and a surface that is not in the
-    name at all (a real alias) give ``None``.
-
-    A ``zh->en`` surface is a fragment only when it is a derived stem: a
-    ``short_ngram`` hit at ``exact_alias`` whose two normalized characters begin
-    a longer CJK-only ``candidate.zh``, exactly what the builder derives. A
-    curated alias or canonical name, whatever its length, keeps its equation.
-
-    It reads the candidate only: the surface, its recorded spans and the
-    admission stay as retrieved.
-    """
+    """Return the source name only for a strict fragment, regardless of retrieval rank."""
+    # The builder stores clipped descriptions in both echo_skill language fields.
+    if candidate.entity_type == "echo_skill":
+        return None
     if not to_chinese:
-        return _derived_stem_full_name(candidate)
+        surface = normalize_text(candidate.source_surface)
+        name = normalize_text(candidate.zh)
+        return candidate.zh if surface and surface != name and surface in name else None
+
     surface = " ".join(unicodedata.normalize("NFKC", candidate.source_surface).split())
     name = " ".join(unicodedata.normalize("NFKC", candidate.en).split())
     if not surface or _without_leading_article(surface) == _without_leading_article(name):
@@ -2143,24 +2123,6 @@ def kb_candidate_full_name(
     if _latin_surface_pattern(surface).search(name) is None:
         return None
     return candidate.en
-
-
-def _derived_stem_full_name(candidate: DomainKnowledgeCandidate) -> str | None:
-    if (
-        candidate.retrieval_channel != "short_ngram"
-        or candidate.evidence_tier != "exact_alias"
-    ):
-        return None
-    surface = normalize_text(candidate.source_surface)
-    name = normalize_text(candidate.zh)
-    if (
-        len(surface) != _DERIVED_STEM_CHARS
-        or len(name) <= _DERIVED_STEM_CHARS
-        or not name.startswith(surface)
-        or _CJK_ONLY_RE.fullmatch(name) is None
-    ):
-        return None
-    return candidate.zh
 
 
 def _without_leading_article(name: str) -> str:
@@ -2179,7 +2141,7 @@ def _format_selected_domain_knowledge_block(
 
     One line per source surface (``source=target``), aggregated when several
     entities share a surface. A candidate whose surface is only a fragment of
-    its complete source-language name (``kb_candidate_full_name``) is not
+    its complete source-language name (``_kb_candidate_full_name``) is not
     written as an equation of the fragment: the line offers the official pair
     the fragment belongs to, ``source (part of: Full Name=target)``, so the
     model decides from the text whether this occurrence is that name. Entries
@@ -2189,23 +2151,19 @@ def _format_selected_domain_knowledge_block(
     ``PromptReferenceRecord``; only the prompt text is compact.
     """
     grouped: dict[str, list[DomainKnowledgeCandidate]] = {}
-    targets: dict[str, list[str]] = {}
     for candidate in renderable_kb_candidates(selected, to_chinese=to_chinese):
         grouped.setdefault(candidate.source_surface, []).append(candidate)
-        target = candidate.zh if to_chinese else candidate.en
-        bucket = targets.setdefault(candidate.source_surface, [])
-        if target not in bucket:
-            bucket.append(target)
-    if not targets:
+    if not grouped:
         return ""
     rendered_lines: list[str] = []
-    for source, values in targets.items():
-        group = grouped[source]
+    for source, group in grouped.items():
+        targets: set[str] = set()
         plain: list[str] = []
         fragments: dict[str, list[str]] = {}
         for candidate in group:
             target = candidate.zh if to_chinese else candidate.en
-            full_name = kb_candidate_full_name(candidate, to_chinese=to_chinese)
+            targets.add(target)
+            full_name = _kb_candidate_full_name(candidate, to_chinese=to_chinese)
             bucket = plain if full_name is None else fragments.setdefault(full_name, [])
             if target not in bucket:
                 bucket.append(target)
@@ -2221,12 +2179,11 @@ def _format_selected_domain_knowledge_block(
         line = "; ".join(parts)
         ambiguous = (
             len({c.entity_id for c in group}) > 1
-            or len(values) > 1
+            or len(targets) > 1
             or any(candidate_needs_domain_context(c) for c in group)
         )
         if ambiguous:
-            # Short sense cue only for contested surfaces; unambiguous
-            # candidates keep the bare ``source=target`` bytes untouched.
+            # Short sense cue only for contested surfaces.
             tags: list[str] = []
             for candidate in group:
                 tag = candidate.entity_type.strip()

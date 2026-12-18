@@ -157,7 +157,6 @@ from .translation_plan import (
     resolve_request_policy_from_env,
     select_en_zh_auto_thinking as select_en_zh_auto_thinking,
     sha256_bytes,
-    kb_candidate_full_name,
     renderable_kb_candidates,
     renderable_references,
 )
@@ -722,11 +721,6 @@ def _offered_expected_terms(
             if candidate.evidence_tier not in ("exact_surface", "exact_alias"):
                 continue
             if candidate.trust_tier != "official_authoritative":
-                continue
-            # The prompt offers a fragment surface as part of its longer
-            # official name for the model to accept or reject, so the answer
-            # may legitimately not carry that name's Chinese.
-            if kb_candidate_full_name(candidate, to_chinese=True) is not None:
                 continue
             surface = candidate.source_surface
             zh = candidate.zh
