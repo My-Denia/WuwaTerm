@@ -5,6 +5,13 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Translation prompts now show longer knowledge-base names beside matching
+  fragments, for example `Energy (part of: Energy Hub=能源中心)` and
+  `守岸 (part of: 守岸人=The Shorekeeper)`. Exact names and aliases outside
+  the name keep their direct translations. Echo skill descriptions are
+  excluded from name matching. Term review still accepts any admitted
+  translation at the same position. The translation cache version changed.
+
 - Official bilingual examples are off by default pending acceptance on unseen
   articles. Set `WUWATERM_TRANSLATION_PARALLEL_EXAMPLES=on` to send up to two
   pairs per initial translation segment to the configured provider. With the
