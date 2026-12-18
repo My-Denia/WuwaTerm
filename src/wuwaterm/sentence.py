@@ -17,7 +17,7 @@ import os
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -82,7 +82,6 @@ from .term_matching import (
     ReferenceCandidates,
     exact_lockable_sources as exact_lockable_sources,
     is_cjk_character,
-    is_eligible_lockable,
     select_term_spans as select_term_spans,
 )
 from .term_preparation import (
@@ -3420,27 +3419,6 @@ class SentenceTranslator:
             self.service if service is None else service, query
         )
 
-    def _eligible_lockable_sources(self) -> tuple[tuple[str, tuple[str, str]], ...]:
-        return self._lockable_bundle().eligible_lockable
-
-    @staticmethod
-    def _eligible_rows(
-        rows: tuple[tuple[str, tuple[str, str, str]], ...],
-    ) -> tuple[tuple[str, tuple[str, str]], ...]:
-        return tuple(
-            (source, (official[0], official[1]))
-            for source, official in rows
-            if is_eligible_lockable(source, official)
-        )
-
-    def _eligible_lockable_snapshot(
-        self,
-    ) -> tuple[
-        tuple[tuple[str, tuple[str, str]], ...], frozenset[str]
-    ]:
-        bundle = self._lockable_bundle()
-        return bundle.eligible_lockable, bundle.nfkc_spellings
-
     def _lockable_sources_identity(self) -> tuple[object, ...]:
         provenance = tuple(sorted(self.service.metadata().items()))
         return (self.service._identity(), provenance)
@@ -3450,13 +3428,6 @@ class SentenceTranslator:
             self.service.metadata(), self.service.entries(), logger=LOGGER
         ).as_source_tuple()
 
-    def _source_categories(self) -> Mapping[str, str]:
-        """Surface -> category, backed by the unified immutable snapshot."""
-        return self._lockable_bundle().source_categories
-
-    def _lockable_sources(self) -> tuple[tuple[str, tuple[str, str, str]], ...]:
-        return self._lockable_bundle().rows
-
     def _nfkc_spellings(self) -> frozenset[str]:
         """Admissible spellings the prepared-text paths may also match."""
         return self._lockable_bundle().nfkc_spellings
@@ -3465,17 +3436,9 @@ class SentenceTranslator:
         """Surfaces that are references, never locks (derived names/titles)."""
         return self._lockable_bundle().reference_only_sources
 
-    def _context_gated_reference_only_sources(self) -> frozenset[str]:
-        """Derived common-noun surfaces gated by paragraph-level official context."""
-        return self._lockable_bundle().context_gated_reference_only_sources
-
     def _reference_candidates(self) -> ReferenceCandidates:
         """Surface -> every official pair the model path may offer for it."""
         return self._lockable_bundle().reference_candidates
-
-    def _skill_references(self) -> tuple[SkillReference, ...]:
-        """Bounded closed-class 2-char skill stems for zh->en references."""
-        return self._lockable_bundle().skill_references
 
     def _lockable_bundle(self) -> LockableSnapshot:
         # In normal execution, share the unified immutable DictionarySnapshot
@@ -3503,9 +3466,6 @@ class SentenceTranslator:
         return build_lockable_snapshot(
             self.service.metadata(), self.service.entries(), logger=LOGGER
         )
-
-    def _lockable_snapshot(self) -> _SourceSnapshot:
-        return self._lockable_bundle().as_source_tuple()
 
 
 def llm_configured(*, llm_config: LlmRuntimeConfig | None = None) -> bool:
