@@ -607,6 +607,28 @@ term review entirely; this path now checks it, while the
 and its 2,000-scalar cap. The postprocess
 version that keys the translation cache covers the change.
 
+**Knowledge-base fragment surfaces.** A prompt no longer equates a
+knowledge-base surface that is only a fragment of its complete official source
+name with that name's translation. `translation_plan.kb_candidate_full_name`
+recognizes two shapes from the candidate alone. In `en->zh`, a surface whose
+NFKC-, case- and whitespace-normalized form is a strict whole-word fragment of
+the candidate's `en` (`Energy` for `Energy Hub`). In `zh->en`, a derived stem:
+a `short_ngram` hit at `exact_alias` whose two normalized characters begin a
+longer CJK-only `zh`, which is exactly the leading stem
+`knowledge_builder.derive_cjk_leading_stem_ngrams` indexes (`星轨` for `星轨回廊`).
+The existing soft block then offers the official pair next to the surface it
+was found under, `Energy (part of: Energy Hub=能源中心)`, so the model decides
+from the text whether the name is meant and may still read the word as an
+ordinary one. Entries of one full name share the pair, other candidates of the
+same surface keep their `source=target` part, and a surface without such a
+candidate, an equal name (also without its leading `The`), a mid-word
+substring, a curated alias or canonical name the alias channel found (including
+one that is a prefix of a longer Chinese name) keep their bytes. Retrieval, spans, admission, the scalar
+budget and `prompt_references` are unchanged, and the `en->zh` post-verify term
+evidence no longer demands the longer name's Chinese for a fragment, because
+the prompt leaves that choice to the model; `zh->en` has no such evidence. The
+postprocess version that keys the translation cache covers the change.
+
 **Conditional term review.** When an `en->zh` draft's only deterministic
 defects are missing official terms and the request carries its own term
 evidence (`expected_terms is not None`, i.e. `WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL`

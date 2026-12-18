@@ -794,8 +794,8 @@ def test_domain_knowledge_block_tags_only_ambiguous_candidates():
     assert "冷凝=Glacio [element]" in contested
     long_tag = _format_selected_domain_knowledge_block(
         (
-            cand("sonata_fetter:1", "Wide", "宽", "Wide A", "sonata_fetter"),
-            cand("resonator:1", "Wide", "广", "Wide B", "resonator"),
+            cand("sonata_fetter:1", "Wide", "宽", "Wide", "sonata_fetter"),
+            cand("resonator:1", "Wide", "广", "Wide", "resonator"),
         ),
         to_chinese=True,
     )
@@ -804,9 +804,9 @@ def test_domain_knowledge_block_tags_only_ambiguous_candidates():
     # Tags join whole-or-not at all: no mid-word truncation like sonata_fe.
     cut_tag = _format_selected_domain_knowledge_block(
         (
-            cand("weapon_passive:1", "Wide", "宽", "Wide A", "weapon_passive"),
-            cand("sonata_fetter:1", "Wide", "广", "Wide B", "sonata_fetter"),
-            cand("resonator:1", "Wide", "阔", "Wide C", "resonator"),
+            cand("weapon_passive:1", "Wide", "宽", "Wide", "weapon_passive"),
+            cand("sonata_fetter:1", "Wide", "广", "Wide", "sonata_fetter"),
+            cand("resonator:1", "Wide", "阔", "Wide", "resonator"),
         ),
         to_chinese=True,
     )
@@ -818,12 +818,105 @@ def test_domain_knowledge_block_tags_only_ambiguous_candidates():
     # later short tag can still render.
     overlong = _format_selected_domain_knowledge_block(
         (
-            cand("very_long_entity_type_name:1", "Wide", "宽", "Wide A", "a_very_long_entity_type_name"),
-            cand("term:2", "Wide", "广", "Wide B", "term"),
+            cand("very_long_entity_type_name:1", "Wide", "宽", "Wide", "a_very_long_entity_type_name"),
+            cand("term:2", "Wide", "广", "Wide", "term"),
         ),
         to_chinese=True,
     )
     assert "Wide=宽 / 广 [term]" in overlong
+
+
+def test_domain_knowledge_block_offers_the_full_name_of_a_fragment_surface():
+    from wuwaterm.domain_knowledge import DomainKnowledgeCandidate
+
+    def cand(entity_id, surface, zh, en, entity_type, **kw):
+        kw.setdefault("retrieval_channel", "lexical_alias")
+        return DomainKnowledgeCandidate(
+            entity_id=entity_id, source_surface=surface, zh=zh, en=en,
+            entity_type=entity_type, trust_tier="official_authoritative",
+            score=0.9, **kw,
+        )
+
+    def block(*candidates, to_chinese=True):
+        return _format_selected_domain_knowledge_block(candidates, to_chinese=to_chinese)
+
+    # A whole-word fragment is offered as part of its official pair, never
+    # written as an equation of the fragment.
+    fragment = block(cand("area:1", "Energy", "能源中心", "Energy Hub", "area"))
+    assert "Energy (part of: Energy Hub=能源中心)\n" in fragment
+    assert "Energy=能源中心" not in fragment
+    # Every competing entity of the surface stays on its one line: the plain
+    # entity keeps its equation, entries of one full name share it, and the
+    # sense tag still covers the whole group.
+    mixed = block(
+        cand("term:1", "Energy", "能量", "Energy", "term"),
+        cand("area:1", "Energy", "能源中心", "Energy Hub", "area"),
+        cand("area:2", "Energy", "蓄能中枢", "Energy Hub", "area"),
+        cand("area:3", "Energy", "能源核心", "Energy Core", "area"),
+    )
+    assert (
+        "Energy=能量; Energy (part of: Energy Hub=能源中心 / 蓄能中枢; Energy Core=能源核心)"
+        " [term/area]\n"
+    ) in mixed
+    # NFKC, case and whitespace only normalize the comparison: the left side
+    # keeps the surface as retrieved.
+    assert "ＥＮＥＲＧＹ (part of: Energy  Hub=能源中心)" in block(
+        cand("area:1", "ＥＮＥＲＧＹ", "能源中心", "Energy  Hub", "area")
+    )
+    # An equal name (also without its leading article), a mid-word substring
+    # and a real alias are not fragments: their bytes stay the plain equation.
+    for surface, en in (
+        ("Energy", "energy"),
+        ("Hub", "Hubs"),
+        ("Black Shores", "The Black Shores"),
+        ("The Wanderer", "Rover"),
+    ):
+        plain = block(cand("term:1", surface, "名称", en, "term"))
+        assert f"{surface}=名称\n" in plain
+        assert "part of" not in plain
+    # A Chinese source is a fragment only when it is the builder's derived stem
+    # of a longer official name: its first two characters, a short_ngram hit at
+    # exact_alias. A curated alias that is a prefix, or a name the builder does
+    # not derive from, keeps its equation.
+    stem = {"retrieval_channel": "short_ngram", "evidence_tier": "exact_alias"}
+    zh_fragment = block(
+        cand("area:1", "星轨", "星轨回廊", "Star Rail Hall", "area", **stem),
+        to_chinese=False,
+    )
+    assert "星轨 (part of: 星轨回廊=Star Rail Hall)" in zh_fragment
+    assert "星轨=Star Rail Hall" not in zh_fragment
+    zh_mixed = block(
+        cand("term:1", "星轨", "星轨", "Star Rail", "term"),
+        cand("area:1", "星轨", "星轨回廊", "Star Rail Hall", "area", **stem),
+        cand("area:2", "星轨", "星轨回廊", "Star Rail Plaza", "area", **stem),
+        cand("area:3", "星轨", "星轨回廊", "Star Rail Hall", "area", **stem),
+        to_chinese=False,
+    )
+    assert (
+        "星轨=Star Rail; 星轨 (part of: 星轨回廊=Star Rail Hall / Star Rail Plaza)"
+        " [term/area]\n"
+    ) in zh_mixed
+    for surface, zh, kw in (
+        ("星轨", "星轨回廊", {}),
+        ("星轨", "星轨回廊", {"evidence_tier": "exact_surface"}),
+        ("星轨", "星轨", stem),
+        ("星轨", "星轨·回廊", stem),
+        ("星轨回", "星轨回廊", stem),
+        ("轨回", "星轨回廊", stem),
+    ):
+        line = block(cand("area:1", surface, zh, "Star Rail Hall", "area", **kw), to_chinese=False)
+        assert f"{surface}=Star Rail Hall" in line
+        assert "part of" not in line
+    # The same line reaches the model through the context path.
+    rendered = render_context_instruction(
+        TranslationContext(
+            domain_knowledge_candidates=(
+                cand("area:1", "Energy", "能源中心", "Energy Hub", "area"),
+            )
+        ),
+        to_chinese=True,
+    )
+    assert "Energy (part of: Energy Hub=能源中心)" in rendered
 
 
 # --------------------------------------------------------------------------

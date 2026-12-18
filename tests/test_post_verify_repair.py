@@ -10,6 +10,7 @@ a valid draft can never become a failure.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import re
 
@@ -855,6 +856,23 @@ def test_a_split_kb_name_accepts_any_admitted_translation(tmp_path):
     assert defect_lines == [
         "- Energy Hub (official: 能源中心, 蓄能中枢)"
     ]
+
+
+def test_a_split_fragment_surface_is_not_demanded_as_its_longer_name():
+    # The prompt offers "Energy Hub" as part of the longer official name for
+    # the model to accept or reject, so a tag-split occurrence of that
+    # fragment must not demand the longer name's Chinese; a complete name
+    # still does.
+    source = "Energy Hub stands."
+    boundaries = (0, 6)
+    complete = _offered(source, "Energy Hub", "能源中心")
+    fragment = dataclasses.replace(complete, en="Energy Hub Core")
+
+    demanded = _offered_expected_terms(source, (), boundaries, (complete,))
+    assert [(term.surface, term.targets) for term in demanded] == [
+        ("Energy Hub", ("能源中心",))
+    ]
+    assert _offered_expected_terms(source, (), boundaries, (fragment,)) == ()
 
 
 def test_each_position_is_judged_on_its_own_longer_name(tmp_path):

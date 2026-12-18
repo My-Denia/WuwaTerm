@@ -19,6 +19,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -64,7 +65,7 @@ from .provider_capabilities import (
     redact_provider_profile_name,
     resolve_provider_profile_from_env as resolve_provider_profile_from_env,
 )
-from .normalize import layout_text
+from .normalize import layout_text, normalize_text
 from .semantic_review_contract import PRECEDENT_WORDING
 from .structural_checks import (
     extract_placeholders,
@@ -133,7 +134,7 @@ TIMEOUT_FALLBACK_TIMEOUT_SECONDS = 20.0
 RETRY_BUDGET_HEADROOM_SECONDS = 2.0
 POSTPROCESS_POLICY_VERSION = (
     "paragraph-regroup-v2+restore-v2+tag-integrity-v1+mention-evidence-v2"
-    "+term-review-v1"
+    "+term-review-v1+kb-full-name-v1"
 )
 PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE = (
     "\nThe source has exactly {paragraphs} paragraphs separated by "
@@ -2103,6 +2104,71 @@ def renderable_kb_candidates(
     )
 
 
+# ``knowledge_builder.derive_cjk_leading_stem_ngrams`` indexes the first two
+# characters of a CJK-only official Chinese name of three or more characters as
+# a ``short_ngram`` surface of that entity; such a stem is a retrieval key, not
+# a name the game uses.
+_DERIVED_STEM_CHARS = 2
+_CJK_ONLY_RE = re.compile(r"[\u3400-\u9fff]+")
+
+
+def kb_candidate_full_name(
+    candidate: DomainKnowledgeCandidate, *, to_chinese: bool
+) -> str | None:
+    """The complete official source-language name this candidate's surface only fragments.
+
+    An ``en->zh`` English surface that the knowledge base lists for an entity
+    whose complete English name is longer (``Forte`` for ``Forte Circuit``)
+    says the bare word occurs, not that the entity is meant: the word may be the
+    ordinary one, or the head of a different name. The complete name is returned
+    when the NFKC-, case- and whitespace-normalized surface is a strict fragment
+    of it on whole-word boundaries; an equal name (a leading ``The`` does not
+    make a name longer), a mid-word substring and a surface that is not in the
+    name at all (a real alias) give ``None``.
+
+    A ``zh->en`` surface is a fragment only when it is a derived stem: a
+    ``short_ngram`` hit at ``exact_alias`` whose two normalized characters begin
+    a longer CJK-only ``candidate.zh``, exactly what the builder derives. A
+    curated alias or canonical name, whatever its length, keeps its equation.
+
+    It reads the candidate only: the surface, its recorded spans and the
+    admission stay as retrieved.
+    """
+    if not to_chinese:
+        return _derived_stem_full_name(candidate)
+    surface = " ".join(unicodedata.normalize("NFKC", candidate.source_surface).split())
+    name = " ".join(unicodedata.normalize("NFKC", candidate.en).split())
+    if not surface or _without_leading_article(surface) == _without_leading_article(name):
+        return None
+    if _latin_surface_pattern(surface).search(name) is None:
+        return None
+    return candidate.en
+
+
+def _derived_stem_full_name(candidate: DomainKnowledgeCandidate) -> str | None:
+    if (
+        candidate.retrieval_channel != "short_ngram"
+        or candidate.evidence_tier != "exact_alias"
+    ):
+        return None
+    surface = normalize_text(candidate.source_surface)
+    name = normalize_text(candidate.zh)
+    if (
+        len(surface) != _DERIVED_STEM_CHARS
+        or len(name) <= _DERIVED_STEM_CHARS
+        or not name.startswith(surface)
+        or _CJK_ONLY_RE.fullmatch(name) is None
+    ):
+        return None
+    return candidate.zh
+
+
+def _without_leading_article(name: str) -> str:
+    """``name`` casefolded, minus one leading ``the ``: the same official name."""
+    folded = name.casefold()
+    return folded[4:] if folded.startswith("the ") else folded
+
+
 def _format_selected_domain_knowledge_block(
     selected: Sequence[DomainKnowledgeCandidate],
     *,
@@ -2112,8 +2178,15 @@ def _format_selected_domain_knowledge_block(
     """Format validated domain knowledge candidates as compact key=value lines.
 
     One line per source surface (``source=target``), aggregated when several
-    entities share a surface. The full candidate shape still reaches the wire
-    through ``PromptReferenceRecord``; only the prompt text is compact.
+    entities share a surface. A candidate whose surface is only a fragment of
+    its complete source-language name (``kb_candidate_full_name``) is not
+    written as an equation of the fragment: the line offers the official pair
+    the fragment belongs to, ``source (part of: Full Name=target)``, so the
+    model decides from the text whether this occurrence is that name. Entries
+    of one full name share it, other candidates of the same surface keep their
+    ``source=target`` part, and a surface without such a candidate keeps its
+    bytes. The full candidate shape still reaches the wire through
+    ``PromptReferenceRecord``; only the prompt text is compact.
     """
     grouped: dict[str, list[DomainKnowledgeCandidate]] = {}
     targets: dict[str, list[str]] = {}
@@ -2127,8 +2200,25 @@ def _format_selected_domain_knowledge_block(
         return ""
     rendered_lines: list[str] = []
     for source, values in targets.items():
-        line = f"{source}={' / '.join(values)}"
         group = grouped[source]
+        plain: list[str] = []
+        fragments: dict[str, list[str]] = {}
+        for candidate in group:
+            target = candidate.zh if to_chinese else candidate.en
+            full_name = kb_candidate_full_name(candidate, to_chinese=to_chinese)
+            bucket = plain if full_name is None else fragments.setdefault(full_name, [])
+            if target not in bucket:
+                bucket.append(target)
+        parts: list[str] = []
+        if plain:
+            parts.append(f"{source}={' / '.join(plain)}")
+        if fragments:
+            offered = "; ".join(
+                f"{name}={' / '.join(name_targets)}"
+                for name, name_targets in fragments.items()
+            )
+            parts.append(f"{source} (part of: {offered})")
+        line = "; ".join(parts)
         ambiguous = (
             len({c.entity_id for c in group}) > 1
             or len(values) > 1
