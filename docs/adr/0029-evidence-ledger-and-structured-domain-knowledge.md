@@ -15,8 +15,8 @@
 
 ## Problem
 
-The 2026-12-18 evaluation of the v0.28-era pipeline found five problems that
-were coupled, not independent:
+The 2026-12-18 evaluation of the translation pipeline found five problems
+that were coupled, not independent:
 
 1. **Long text was split by the wrong ruler.** The application path segmented
    at 1,800 scalars, the cross-repository `segmentation-v1` unit. A 10k–50k
@@ -204,8 +204,8 @@ verified, not because a newer one exists. These stay:
 - `src/wuwaterm/domain_knowledge.py` - mixed-script token estimate, 15%
   ratio, 400/800 character cap, homograph gate.
 - `src/wuwaterm/knowledge_db.py` - `KB_BUILDER_VERSION`, structured schema,
-  `decide_surface_shield`, `kb_builder_identity_mismatches`, Traditional
-  exact index.
+  `decide_surface_shield`, `kb_builder_identity_mismatches`,
+  `normalize_kb_script`.
 - `src/wuwaterm/knowledge_builder.py` - archive/mined rows,
   `official_zh_hant` aliases, `--with-corpus` shape and metadata.
 - `src/wuwaterm/knowledge_mining.py` - surface prior targets and CV shield
