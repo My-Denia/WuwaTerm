@@ -124,7 +124,7 @@ def _build_audit_samples(
         "multi_translation_sampled": len(multi_samples),
         "key_family_label_checks": label_checks_total,
         "key_family_label_consistent": label_checks_consistent,
-        "key_family_label_accuracy": (
+        "key_family_roundtrip_consistent": (
             round(label_checks_consistent / label_checks_total, 6)
             if label_checks_total
             else 0.0
@@ -266,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
             "multi_translation_sampled": audit["multi_translation_sampled"],
             "key_family_label_checks": audit["key_family_label_checks"],
             "key_family_label_consistent": audit["key_family_label_consistent"],
-            "key_family_label_accuracy": audit["key_family_label_accuracy"],
+            "key_family_roundtrip_consistent": audit["key_family_roundtrip_consistent"],
             "low_prior_pool": audit["low_prior_pool"],
             "low_prior_sampled": audit["low_prior_sampled"],
         },

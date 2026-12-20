@@ -50,6 +50,8 @@ _DIRTY_SUBSTRINGS = (
     "test1-",
 )
 _MAX_SEMANTIC_CHARS = 1200
+_REDIRECT_TABLE_DIRS: dict[int, str] = {1: "multi_text_1sthalf"}
+_MASK_ONLY_RE = re.compile(r"[\s*]+")
 _SEX_PRONOUN_MAP: dict[str, tuple[str, str]] = {
     "女": ("she/her", "Female"),
     "female": ("she/her", "Female"),
@@ -118,6 +120,8 @@ def is_dirty_text(value: str) -> bool:
         return True
     if _WORD_PLACEHOLDER_RE.fullmatch(stripped):
         return True
+    if "*" in stripped and _MASK_ONLY_RE.fullmatch(stripped) is not None:
+        return True
     return False
 
 
@@ -138,18 +142,39 @@ def _skip_ws(buf: str, pos: int) -> int:
     return pos
 
 
+def _is_mask_only(value: str) -> bool:
+    return "*" in value and _MASK_ONLY_RE.fullmatch(value) is not None
+
+
+def _load_redirect_table(source_path: Path, redirect_index: int) -> dict[str, str]:
+    table_dir = _REDIRECT_TABLE_DIRS.get(redirect_index)
+    if table_dir is None:
+        return {}
+    redirect_path = source_path.parent.parent / table_dir / "MultiText.json"
+    if not redirect_path.is_file():
+        return {}
+    resolved: dict[str, str] = {}
+    for key, content in iter_multitext(redirect_path):
+        if content and not _is_mask_only(content):
+            resolved[key] = content
+    return resolved
+
+
 def iter_multitext(path: Path) -> Iterator[tuple[str, str]]:
     """Stream ``(id, content)`` pairs from a MultiText JSON file in O(1) RAM.
 
     Supports both the shipped array format (``[{"Id": ..., "Content": ...}]``)
     and a flat object map (``{"id": "content"}``), whether pretty-printed or
-    compact.
+    compact. Lazily resolves nonzero ``RedirectDbIndex`` rows from sibling
+    redirect tables in the same language and skips unresolved or mask-only
+    (``*``) rows.
     """
     decoder = json.JSONDecoder()
     buf = ""
     pos = 0
     eof = False
     mode: str | None = None  # "array" | "object"
+    redirect_tables: dict[int, dict[str, str]] = {}
 
     with path.open("r", encoding="utf-8") as fh:
         while True:
@@ -198,6 +223,7 @@ def iter_multitext(path: Path) -> Iterator[tuple[str, str]]:
                     pos += 1
                     continue
 
+                entry_start = pos
                 try:
                     if mode == "array":
                         item, next_pos = decoder.raw_decode(buf, pos)
@@ -205,34 +231,52 @@ def iter_multitext(path: Path) -> Iterator[tuple[str, str]]:
                         if isinstance(item, dict):
                             key = item.get("Id")
                             content = item.get("Content", "")
-                            if isinstance(key, str) and isinstance(content, str):
+                            redirect = item.get("RedirectDbIndex", 0)
+                            if not (isinstance(key, str) and isinstance(content, str)):
+                                continue
+                            if redirect not in (None, 0):
+                                if (
+                                    isinstance(redirect, bool)
+                                    or not isinstance(redirect, int)
+                                    or redirect not in _REDIRECT_TABLE_DIRS
+                                ):
+                                    continue
+                                table = redirect_tables.get(redirect)
+                                if table is None:
+                                    table = _load_redirect_table(path, redirect)
+                                    redirect_tables[redirect] = table
+                                resolved = table.get(key)
+                                if resolved is None or _is_mask_only(resolved):
+                                    continue
+                                yield key, resolved
+                            elif _is_mask_only(content):
+                                continue
+                            else:
                                 yield key, content
                     else:
                         key, next_pos = decoder.raw_decode(buf, pos)
-                        pos = _skip_ws(buf, next_pos)
-                        if pos >= len(buf):
-                            if not eof:
-                                chunk = fh.read(_READ_CHUNK_BYTES)
-                                if chunk:
-                                    buf = buf[pos:] + chunk
-                                    pos = 0
-                                else:
-                                    eof = True
-                            if pos >= len(buf):
+                        after_key = _skip_ws(buf, next_pos)
+                        if after_key >= len(buf):
+                            if eof:
                                 raise ValueError(f"Truncated JSON object in {path}")
-                        if buf[pos] != ":":
+                            raise json.JSONDecodeError("Need more input after key", buf, after_key)
+                        if buf[after_key] != ":":
                             raise ValueError(f"Expected ':' after key in {path}")
-                        pos = _skip_ws(buf, pos + 1)
-                        val, next_pos = decoder.raw_decode(buf, pos)
+                        val_start = _skip_ws(buf, after_key + 1)
+                        if val_start >= len(buf):
+                            if eof:
+                                raise ValueError(f"Truncated JSON object in {path}")
+                            raise json.JSONDecodeError("Need more input before value", buf, val_start)
+                        val, next_pos = decoder.raw_decode(buf, val_start)
                         pos = next_pos
-                        if isinstance(key, str) and isinstance(val, str):
+                        if isinstance(key, str) and isinstance(val, str) and not _is_mask_only(val):
                             yield key, val
                 except json.JSONDecodeError:
                     if eof:
                         raise
                     chunk = fh.read(_READ_CHUNK_BYTES)
                     if chunk:
-                        buf = buf[pos:] + chunk
+                        buf = buf[entry_start:] + chunk
                         pos = 0
                     else:
                         eof = True
@@ -526,7 +570,7 @@ def _build_needed_keys(tables: Mapping[str, list[dict[str, Any]]]) -> tuple[set[
     needed: set[str] = set()
     _collect_table_keys(
         tables.get("roleinfo", ()),
-        ("Name", "NickName", "Introduction"),
+        ("Name", "NickName"),
         needed,
     )
     _collect_table_keys(
@@ -567,7 +611,7 @@ def _build_needed_keys(tables: Mapping[str, list[dict[str, Any]]]) -> tuple[set[
     )
     _collect_table_keys(
         tables.get("phantomhandbook", ()),
-        ("Name", "TypeDescrtption", "Intensity", "Place", "Title1", "Descrtption1", "Title2", "Descrtption2"),
+        ("Name", "TypeDescrtption", "Intensity", "Place", "Descrtption1", "Descrtption2"),
         needed,
     )
     _collect_table_keys(
@@ -578,7 +622,7 @@ def _build_needed_keys(tables: Mapping[str, list[dict[str, Any]]]) -> tuple[set[
     _collect_table_keys(tables.get("itemhandbook", ()), ("Title",), needed)
     _collect_table_keys(
         tables.get("iteminfo", ()),
-        ("Name", "BgDescription", "AttributesDescription"),
+        ("Name", "BgDescription"),
         needed,
     )
     _collect_table_keys(tables.get("chiphandbook", ()), ("VoiceDescrtption",), needed)
@@ -1354,9 +1398,7 @@ def extract_knowledge_archive(
         if not isinstance(qid, int):
             continue
         tips = plot_tidtips.get(qid, [])
-        resolved_zh: list[str] = []
-        resolved_hant: list[str] = []
-        resolved_en: list[str] = []
+        resolved_steps: list[dict[str, str]] = []
         seen_tip_zh: set[str] = set()
         for tid in tips:
             triple, _ = _lookup_triple(texts, tid)
@@ -1364,31 +1406,23 @@ def extract_knowledge_archive(
             if not zh or zh in seen_tip_zh:
                 continue
             seen_tip_zh.add(zh)
-            resolved_zh.append(zh)
-            if triple.get("zh-Hant"):
-                resolved_hant.append(triple["zh-Hant"])
-            if triple.get("en"):
-                resolved_en.append(triple["en"])
-        if not resolved_zh:
+            resolved_steps.append(triple)
+        if not resolved_steps:
             continue
+        window = resolved_steps[:12]
+        summary_triple: dict[str, str] = {}
+        for lang in DEFAULT_LANGUAGES:
+            if any(step.get(lang) for step in window):
+                summary_triple[lang] = " | ".join(step.get(lang, "") for step in window)
         card = EntityCard(
             card_id=f"plot_quest:{qid}",
             entity_type="plot_quest",
             field_role="plot_handbook",
             source_table="BinData/PlotHandBook/plothandbookconfig.json",
             source_id=qid,
-            names={
-                "zh-Hans": resolved_zh[0],
-                **({"zh-Hant": resolved_hant[0]} if resolved_hant else {}),
-                **({"en": resolved_en[0]} if resolved_en else {}),
-            },
-            metadata={"tip_count_total": len(tips), "tip_count_unique": len(resolved_zh)},
+            names=dict(resolved_steps[0]),
+            metadata={"tip_count_total": len(tips), "tip_count_unique": len(resolved_steps)},
         )
-        summary_triple = {
-            "zh-Hans": " | ".join(resolved_zh[:12]),
-            **({"zh-Hant": " | ".join(resolved_hant[:12])} if resolved_hant else {}),
-            **({"en": " | ".join(resolved_en[:12])} if resolved_en else {}),
-        }
         _add_semantic(card, "plot_steps", f"PlotHandBook:{qid}", summary_triple, max_chars=max_semantic_chars)
         cards.append(card)
 

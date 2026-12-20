@@ -12,6 +12,7 @@ from wuwaterm.knowledge_archive import (
     EntityCard,
     extract_knowledge_archive,
     iter_aligned_multitext,
+    iter_multitext,
     read_entity_cards_jsonl,
     render_compact_card,
     write_entity_cards_jsonl,
@@ -228,6 +229,7 @@ def _build_fixture_root(tmp_path: Path) -> Path:
         ("Quest_801_Tip_1", "前往北境", "前往北境", "Go to Northland"),
         ("Quest_801_Tip_2", "与清风交谈", "與清風交談", "Talk to Qingfeng"),
         ("Country_1_Title", "北境", "北境", "Northland"),
+        ("Country_2_Title", "南境", "南境", "Southland"),
         ("Term850001_Title", "星辉", "星輝", "Starlight"),
         ("Term850001_Desc", "古老组织。", "古老組織。", "Ancient order."),
         # Extra corpus rows for surface_prior, senses, and phrase Dice/PMI
@@ -331,11 +333,20 @@ def test_archive_extraction_and_mining_roundtrip(tmp_path: Path) -> None:
     assert all(r["prior"] == 0.0 for r in cv_rows)
     assert any(r["surface_zh"] == "声优甲" and r["prior"] == 0.0 for r in cv_rows)
 
-    # Resonator contextual prior should be positive and high
+    # Resonator contextual prior should be positive and high for both zh-Hans and zh-Hant-only surfaces
     qingfeng_prior = [
         r for r in mining.surface_prior_rows if r["surface_zh"] == "清风" and r["field_family"] == "resonator"
     ]
     assert qingfeng_prior and qingfeng_prior[0]["prior"] == 1.0
+    qingfeng_hant_prior = [
+        r for r in mining.surface_prior_rows if r["surface_zh"] == "清風" and r["field_family"] == "resonator"
+    ]
+    assert qingfeng_hant_prior and qingfeng_hant_prior[0]["total_count"] > 0
+    assert qingfeng_hant_prior[0]["prior"] == 1.0
+
+    # Single-role Country_2_Title ("南境") and Term850001_Title ("星辉") must not be flagged multi-role
+    assert not any(r["surface_zh"] == "南境" and r["is_multi_role"] for r in mining.sense_rows)
+    assert not any(r["surface_zh"] == "星辉" and r["is_multi_role"] for r in mining.sense_rows)
 
     # Multi-translation surface "风刃" retains competing senses and key families
     wind_senses = [r for r in mining.sense_rows if r["surface_zh"] == "风刃"]
@@ -373,3 +384,81 @@ def test_classify_key_family_generic_rules() -> None:
     assert classify_key_family("Guide_BWHC_12_6") == ("Dialogue", "dialogue")
     assert classify_key_family("GuideData_0_TitleText") == ("Tutorial", "tutorial")
     assert classify_key_family("Area_10_Title") == ("Area", "location")
+    assert classify_key_family("Country_1_Title") == ("Country", "country")
+
+
+def test_iter_multitext_redirects_and_chunked_object_mode(tmp_path: Path) -> None:
+    # 1. RedirectDbIndex == 1 resolves from sibling multi_text_1sthalf; mask/unresolved skipped
+    mt_dir = tmp_path / "Textmaps" / "zh-Hans" / "multi_text"
+    r1_dir = tmp_path / "Textmaps" / "zh-Hans" / "multi_text_1sthalf"
+    _write_json(
+        mt_dir / "MultiText.json",
+        [
+            {"Id": "k_ok", "Content": "正常文本", "RedirectDbIndex": 0},
+            {"Id": "k_redir", "Content": "*****", "RedirectDbIndex": 1},
+            {"Id": "k_missing", "Content": "*****", "RedirectDbIndex": 1},
+            {"Id": "k_unknown", "Content": "*****", "RedirectDbIndex": 9},
+            {"Id": "k_mask", "Content": " *** ", "RedirectDbIndex": 0},
+        ],
+    )
+    _write_json(
+        r1_dir / "MultiText.json",
+        [
+            {"Id": "k_redir", "Content": "还原后的对白", "RedirectDbIndex": 0},
+        ],
+    )
+    assert list(iter_multitext(mt_dir / "MultiText.json")) == [
+        ("k_ok", "正常文本"),
+        ("k_redir", "还原后的对白"),
+    ]
+
+    # 2. Object-mode value spanning the 256 KiB chunk boundary must preserve its key
+    pad = "a" * 260_000
+    long_val = "b" * 10_000
+    obj_path = tmp_path / "obj_multitext.json"
+    _write_json(
+        obj_path,
+        {
+            "first": pad,
+            "crossing_key": long_val,
+            "mask": "****",
+            "last": "ok",
+        },
+    )
+    parsed = dict(iter_multitext(obj_path))
+    assert parsed == {"first": pad, "crossing_key": long_val, "last": "ok"}
+
+
+def test_plothandbook_preserves_step_alignment_when_translation_missing(tmp_path: Path) -> None:
+    root = tmp_path / "wd_plot"
+    bd = root / "BinData"
+    _write_json(
+        bd / "PlotHandBook" / "plothandbookconfig.json",
+        [
+            {
+                "QuestId": 900,
+                "Data": json.dumps(
+                    [
+                        {"TidTip": "Quest_900_Tip_1"},
+                        {"TidTip": "Quest_900_Tip_2"},
+                        {"TidTip": "Quest_900_Tip_3"},
+                    ]
+                ),
+            }
+        ],
+    )
+    rows = [
+        ("Quest_900_Tip_1", "第一步", "第一步", "Step One"),
+        ("Quest_900_Tip_2", "第二步", "第二步", ""),
+        ("Quest_900_Tip_3", "第三步", "第三步", "Step Three"),
+    ]
+    for idx, lang in enumerate(("zh-Hans", "zh-Hant", "en")):
+        payload = [{"Id": r[0], "Content": r[idx + 1], "RedirectDbIndex": 0} for r in rows]
+        _write_json(root / "Textmaps" / lang / "multi_text" / "MultiText.json", payload)
+
+    archive = extract_knowledge_archive(root)
+    plot_card = next(c for c in archive.cards if c.card_id == "plot_quest:900")
+    assert plot_card.names == {"zh-Hans": "第一步", "zh-Hant": "第一步", "en": "Step One"}
+    sem = next(s for s in plot_card.semantics if s["field_role"] == "plot_steps")
+    assert sem["zh-Hans"].split(" | ") == ["第一步", "第二步", "第三步"]
+    assert sem["en"].split(" | ") == ["Step One", "", "Step Three"]

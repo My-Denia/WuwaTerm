@@ -305,6 +305,8 @@ def classify_key_family(textmap_key: str) -> tuple[str, str]:
         return "Speaker", "speaker_name"
     if textmap_key.startswith("Achievement_"):
         return "Achievement", "achievement"
+    if textmap_key.startswith("Country_"):
+        return "Country", "country"
     if textmap_key.startswith("Area_"):
         return "Area", "location"
     if textmap_key.startswith(("Entity_", "NPC_")):
@@ -566,9 +568,17 @@ def _is_sense_candidate(zh: str, en: str) -> bool:
     return True
 
 
-def _build_prior_targets(cards: Sequence[EntityCard]) -> list[_PriorTarget]:
-    targets: list[_PriorTarget] = []
-    seen: set[tuple[str, str, str]] = set()
+def _build_prior_targets(cards: Sequence[EntityCard]) -> tuple[list[_PriorTarget], list[_PriorTarget]]:
+    """Split surface-prior targets into ``zh-Hans`` and ``zh-Hant``-only sets.
+
+    Keeping ``zh-Hant`` targets that differ from ``zh-Hans`` in a separate
+    index lets us scan both scripts against their own text without
+    double-counting shared spellings.
+    """
+    hans_targets: list[_PriorTarget] = []
+    hant_only_targets: list[_PriorTarget] = []
+    seen_hans: set[tuple[str, str, str]] = set()
+    seen_hant: set[tuple[str, str, str]] = set()
     for card in cards:
         if card.entity_type == "cv":
             continue
@@ -576,25 +586,37 @@ def _build_prior_targets(cards: Sequence[EntityCard]) -> list[_PriorTarget]:
         if not en or is_dirty_text(en):
             continue
         en_lower = en.casefold()
-        for lang in ("zh-Hans", "zh-Hant"):
-            surface = card.names.get(lang, "").strip()
-            if len(surface) < 2 or len(surface) > 20 or is_dirty_text(surface):
-                continue
-            dedupe = (surface, en_lower, card.field_role)
-            if dedupe in seen:
-                continue
-            seen.add(dedupe)
-            targets.append(
-                _PriorTarget(
-                    surface_zh=surface,
-                    official_en=en,
-                    official_en_lower=en_lower,
-                    field_family=card.field_role,
-                    entity_type=card.entity_type,
-                    source_card_id=card.card_id,
+        zh_hans = card.names.get("zh-Hans", "").strip()
+        if 2 <= len(zh_hans) <= 20 and not is_dirty_text(zh_hans):
+            dedupe_hans = (zh_hans, en_lower, card.field_role)
+            if dedupe_hans not in seen_hans:
+                seen_hans.add(dedupe_hans)
+                hans_targets.append(
+                    _PriorTarget(
+                        surface_zh=zh_hans,
+                        official_en=en,
+                        official_en_lower=en_lower,
+                        field_family=card.field_role,
+                        entity_type=card.entity_type,
+                        source_card_id=card.card_id,
+                    )
                 )
-            )
-    return targets
+        zh_hant = card.names.get("zh-Hant", "").strip()
+        if zh_hant and zh_hant != zh_hans and 2 <= len(zh_hant) <= 20 and not is_dirty_text(zh_hant):
+            dedupe_hant = (zh_hant, en_lower, card.field_role)
+            if dedupe_hant not in seen_hant:
+                seen_hant.add(dedupe_hant)
+                hant_only_targets.append(
+                    _PriorTarget(
+                        surface_zh=zh_hant,
+                        official_en=en,
+                        official_en_lower=en_lower,
+                        field_family=card.field_role,
+                        entity_type=card.entity_type,
+                        source_card_id=card.card_id,
+                    )
+                )
+    return hans_targets, hant_only_targets
 
 
 def _build_cv_shield_rows(cv_names: Sequence[Mapping[str, str]]) -> list[dict[str, Any]]:
@@ -655,12 +677,17 @@ def mine_aligned_corpus(
     """Run one streaming pass over aligned MultiText to mine all 3 tables."""
     root = Path(wutheringdata_root)
 
-    # 1. Prepare surface_prior matcher
-    prior_targets = _build_prior_targets(cards)
-    targets_by_surface: dict[str, list[_PriorTarget]] = defaultdict(list)
-    for target in prior_targets:
-        targets_by_surface[target.surface_zh].append(target)
-    prior_index = _build_two_char_index(targets_by_surface.keys())
+    # 1. Prepare surface_prior matchers (separate zh-Hans and zh-Hant-only indices)
+    hans_targets, hant_only_targets = _build_prior_targets(cards)
+    hans_by_surface: dict[str, list[_PriorTarget]] = defaultdict(list)
+    for target in hans_targets:
+        hans_by_surface[target.surface_zh].append(target)
+    hans_index = _build_two_char_index(hans_by_surface.keys())
+
+    hant_by_surface: dict[str, list[_PriorTarget]] = defaultdict(list)
+    for target in hant_only_targets:
+        hant_by_surface[target.surface_zh].append(target)
+    hant_index = _build_two_char_index(hant_by_surface.keys())
 
     # 2. Prepare archive-seeded phrase candidates
     phrase_spec = extract_phrase_candidates(cards)
@@ -676,13 +703,6 @@ def mine_aligned_corpus(
     # 3. Prepare compact sense aggregator: zh -> (key_family, field_role, en_norm) -> [count, display, keys]
     # To limit RAM, track counts and keep at most 3 example keys per sense bucket.
     sense_buckets: dict[str, dict[tuple[str, str, str], list[Any]]] = defaultdict(dict)
-    archive_roles_by_zh: dict[str, set[str]] = defaultdict(set)
-    for card in cards:
-        if card.entity_type == "cv":
-            continue
-        zh_name = card.names.get("zh-Hans", "").strip()
-        if 2 <= len(zh_name) <= 16 and _HAS_CJK_RE.search(zh_name):
-            archive_roles_by_zh[zh_name].add(card.field_role)
 
     aligned_rows = 0
     for key, entry in iter_aligned_multitext(root, DEFAULT_LANGUAGES):
@@ -699,14 +719,27 @@ def mine_aligned_corpus(
         en_lower = en_clean.casefold()
 
         # (a) surface_prior: contextual occurrences (exclude exact self-definition rows)
-        hit_surfaces = _find_indexed_surfaces(zh_clean, prior_index)
-        for surface in hit_surfaces:
+        hit_hans = _find_indexed_surfaces(zh_clean, hans_index)
+        for surface in hit_hans:
             if zh_clean == surface:
                 continue
-            for target in targets_by_surface[surface]:
+            for target in hans_by_surface[surface]:
                 target.total_count += 1
                 if _contains_en_phrase(en_lower, target.official_en_lower):
                     target.linked_count += 1
+
+        raw_hant = entry.get("zh-Hant", "")
+        if hant_index and raw_hant and raw_hant != raw_zh:
+            hant_clean = clean_archive_text(raw_hant)
+            if hant_clean and not is_dirty_text(hant_clean):
+                hit_hant = _find_indexed_surfaces(hant_clean, hant_index)
+                for surface in hit_hant:
+                    if hant_clean == surface:
+                        continue
+                    for target in hant_by_surface[surface]:
+                        target.total_count += 1
+                        if _contains_en_phrase(en_lower, target.official_en_lower):
+                            target.linked_count += 1
 
         # (b) phrases: full-corpus co-occurrence stats for Dice/PMI
         if phrase_spec.pairs:
@@ -749,7 +782,7 @@ def mine_aligned_corpus(
 
     # Finalize surface_prior (including cv_name prior=0.0 negative shield)
     surface_prior_rows: list[dict[str, Any]] = []
-    for target in prior_targets:
+    for target in (*hans_targets, *hant_only_targets):
         if target.total_count <= 0:
             continue
         surface_prior_rows.append(
@@ -776,7 +809,7 @@ def mine_aligned_corpus(
     multi_role_surfaces = 0
     for surface_zh, bucket_map in sense_buckets.items():
         distinct_en = {en_norm for (_kf, _fr, en_norm) in bucket_map}
-        distinct_roles = {fr for (_kf, fr, _en_norm) in bucket_map} | archive_roles_by_zh.get(surface_zh, set())
+        distinct_roles = {fr for (_kf, fr, _en_norm) in bucket_map}
         is_multi_en = len(distinct_en) >= 2
         is_multi_role = len(distinct_roles) >= 2
         if not is_multi_en and not is_multi_role:
