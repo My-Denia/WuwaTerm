@@ -2604,12 +2604,18 @@ def _find_surface_span(source: str, surface: str) -> tuple[int, int] | None:
     start = source.find(surface)
     if start >= 0:
         return start, start + len(surface)
-    lowered = source.casefold()
-    needle = surface.casefold()
-    if len(lowered) == len(source):
-        start = lowered.find(needle)
-        if start >= 0:
-            return start, start + len(surface)
+    forms = tuple(dict.fromkeys((surface, *plural_forms(surface))))
+    for form in forms:
+        if form.isascii():
+            match = re.search(
+                rf"(?<![A-Za-z0-9]){re.escape(form)}(?![A-Za-z0-9])",
+                source,
+                re.IGNORECASE,
+            )
+        else:
+            match = re.search(re.escape(form), source, re.IGNORECASE)
+        if match is not None:
+            return match.start(), match.end()
     return None
 
 

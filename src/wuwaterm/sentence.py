@@ -2782,7 +2782,27 @@ class SentenceTranslator:
             for rule, count in after_layer1.items()
             if rule not in _LAYOUT_RULES
         )
-        if len(after) >= len(baseline) or aggravated:
+        # Preferred review defects are conditional wording only; a retry may
+        # reduce them, but must never trade them for new hard defects and may
+        # only match the baseline count when the layout hierarchy improved.
+        baseline_hard = sum(
+            1 for item in baseline if item.rule_id != "preferred_reference"
+        )
+        after_hard = sum(
+            1 for item in after if item.rule_id != "preferred_reference"
+        )
+        layout_improved = layout_level(after_layer1) < layout_level(baseline_layer1)
+        total_not_worse = len(after) < len(baseline) or (
+            len(after) == len(baseline)
+            and layout_improved
+            and after_hard <= baseline_hard
+            and all(
+                count <= baseline_layer1[rule]
+                for rule, count in after_layer1.items()
+                if rule not in _LAYOUT_RULES
+            )
+        )
+        if not total_not_worse or aggravated or after_hard > baseline_hard:
             request_trace.note_post_verify_repair(succeeded=False)
             return None
         if any(item.rule_id == TAG_INTEGRITY_RULE_ID for item in after):
