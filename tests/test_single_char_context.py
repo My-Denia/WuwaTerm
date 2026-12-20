@@ -22,6 +22,7 @@ from wuwaterm import term_preparation
 from wuwaterm.application import ContextBefore, TranslationContext
 from wuwaterm.cjk_span import (
     SINGLE_CHAR_AMBIGUOUS_MENTION,
+    SINGLE_CHAR_ORDINARY_WORD,
     classify_single_character_mention,
 )
 from wuwaterm.protected_text import ProtectedStructure, ProtectedText
@@ -547,8 +548,21 @@ def test_previous_context_never_supplies_evidence():
 
 
 # ---------------------------------------------------------------------------
-# I6 (I4's import boundary is guarded by check_architecture_boundaries)
+# I4, I5, I6 (I4's import boundary is guarded by check_architecture_boundaries)
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", ["红椿·蕾", "香椿拌豆腐", "红椿·蕾和香椿拌豆腐"])
+def test_middle_dot_and_compound_words_stay_ordinary(text):
+    """I6: 红椿·蕾 and 香椿拌豆腐 are ordinary words, never ambiguous mentions."""
+    for position, char in enumerate(text):
+        if char == "椿":
+            _assert_kind(text, position, SINGLE_CHAR_ORDINARY_WORD)
+    for to_chinese in (False, True):
+        prepared = _prepare(text, to_chinese=to_chinese)
+        assert prepared.ambiguous == ()
+        assert prepared.locks == ()
+        assert "椿" not in {ref.source for ref in prepared.references}
 
 
 # ---------------------------------------------------------------------------

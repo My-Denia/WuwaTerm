@@ -1396,6 +1396,7 @@ def test_read_knowledge_identity_rejects_stale_builder_identity(tmp_path: Path, 
     build_knowledge_database(
         _build_synthetic_wutheringdata(tmp_path / "synth"), kb_db,
         terms_db_path=terms_db, source_provenance=_provenance(),
+        include_parallel_corpus=True,
     )
     terms_rev = compute_terms_db_revision(terms_db, immutable=True)
 
@@ -1415,6 +1416,10 @@ def test_read_knowledge_identity_rejects_stale_builder_identity(tmp_path: Path, 
             # Dropping the FTS5 virtual table also removes its shadow tables.
             conn.execute("DROP TABLE IF EXISTS parallel_fts")
             conn.execute("DROP TABLE IF EXISTS parallel_text")
+            # Keep the artifact's marker consistent with the shape it now has.
+            conn.execute(
+                "UPDATE kb_metadata SET value = 'absent' WHERE key = 'parallel_corpus'"
+            )
         if value is None:
             conn.execute("DELETE FROM kb_metadata WHERE key = ?", (key,))
         else:
@@ -1434,6 +1439,41 @@ def test_read_knowledge_identity_rejects_stale_builder_identity(tmp_path: Path, 
     assert compute_kb_feature_fingerprint() in message
     if value is not None:
         assert value in message
+
+
+def test_read_knowledge_identity_rejects_parallel_corpus_marker_conflict(tmp_path: Path):
+    import scripts.deployment_manifest as dm
+    from test_knowledge_base import _build_synthetic_wutheringdata, _provenance
+    from wuwaterm.knowledge_builder import build_knowledge_database
+    from wuwaterm.knowledge_db import compute_terms_db_revision
+
+    root = tmp_path / "host"
+    (root / "data").mkdir(parents=True)
+    terms_db = root / "data" / "terms.db"
+    deployment_db(terms_db, "id")
+    kb_db = root / "data" / "knowledge.db"
+    build_knowledge_database(
+        _build_synthetic_wutheringdata(tmp_path / "synth"), kb_db,
+        terms_db_path=terms_db, source_provenance=_provenance(),
+    )
+    terms_rev = compute_terms_db_revision(terms_db, immutable=True)
+
+    conn = sqlite3.connect(kb_db)
+    try:
+        # A corpus-free artifact that claims it carries the corpus.
+        conn.execute(
+            "UPDATE kb_metadata SET value = 'included' WHERE key = 'parallel_corpus'"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    with pytest.raises(dm.ManifestError) as excinfo:
+        dm.read_knowledge_identity(
+            root, "data/knowledge.db", expected_terms_revision=terms_rev
+        )
+    assert excinfo.value.code == "knowledge_database_schema_mismatch"
+    assert "parallel_corpus" in str(excinfo.value)
 
 
 def test_runtime_only_rejects_knowledge_db_with_stale_builder_fingerprint(runtime_harness, tmp_path: Path):

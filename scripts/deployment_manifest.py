@@ -29,10 +29,11 @@ from wuwaterm.constants import get_source_profile  # noqa: E402
 from wuwaterm.db import LEGACY_SCHEMA_VERSIONS, SCHEMA_VERSION  # noqa: E402
 from wuwaterm.knowledge_db import (  # noqa: E402
     EXPECTED_KB_ALL_TABLES,
-    EXPECTED_KB_CORE_TABLES,
-    EXPECTED_KB_FTS_SHADOW_TABLES,
-    EXPECTED_KB_LOGICAL_TABLES,
+    EXPECTED_KB_TABLE_SHAPES,
     KB_BUILDER_VERSION,
+    KB_PARALLEL_CORPUS_ABSENT,
+    KB_PARALLEL_CORPUS_INCLUDED,
+    KB_PARALLEL_CORPUS_METADATA_KEY,
     KB_SCHEMA_VERSION,
     KnowledgeBaseError,
     compute_kb_feature_fingerprint,
@@ -912,20 +913,16 @@ def read_knowledge_identity(
         with closing(sqlite3.connect(database_uri, uri=True)) as conn:
             tables = {str(row[0]) for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
             # The parallel corpus is opt-in now, so both the full and the
-            # corpus-free shape are current. Recognize v3 and v4 only to
-            # report the required rebuild.
-            legacy_tables = EXPECTED_KB_LOGICAL_TABLES | EXPECTED_KB_FTS_SHADOW_TABLES
+            # corpus-free shape are current. A v4 artifact (corpus, no ShowTalk
+            # occurrences) is recognized only to report the required rebuild.
             v4_tables = EXPECTED_KB_ALL_TABLES - {"dialogue_occurrence"}
-            if tables not in (
-                EXPECTED_KB_ALL_TABLES,
-                EXPECTED_KB_CORE_TABLES,
-                v4_tables,
-                legacy_tables,
-            ):
+            if tables not in EXPECTED_KB_TABLE_SHAPES and tables != v4_tables:
                 raise ManifestError("knowledge database table schema mismatch", code="knowledge_database_schema_mismatch")
             rows = conn.execute(
                 "SELECT key, value FROM kb_metadata WHERE key IN "
-                "('kb_schema_version', 'terms_db_revision', 'kb_builder_version', 'kb_feature_fingerprint')"
+                "('kb_schema_version', 'terms_db_revision', 'kb_builder_version', "
+                "'kb_feature_fingerprint', ?)",
+                (KB_PARALLEL_CORPUS_METADATA_KEY,),
             ).fetchall()
     except ManifestError:
         raise
@@ -934,6 +931,23 @@ def read_knowledge_identity(
     metadata = {str(key): str(value) for key, value in rows}
     if metadata.get("kb_schema_version") != KB_SCHEMA_VERSION:
         raise ManifestError("knowledge database schema version mismatch", code="knowledge_database_schema_mismatch")
+    corpus_marker = metadata.get(KB_PARALLEL_CORPUS_METADATA_KEY)
+    if corpus_marker is not None:
+        if corpus_marker not in (
+            KB_PARALLEL_CORPUS_INCLUDED,
+            KB_PARALLEL_CORPUS_ABSENT,
+        ):
+            raise ManifestError(
+                "knowledge database has an unsupported "
+                f"{KB_PARALLEL_CORPUS_METADATA_KEY}: {corpus_marker!r}",
+                code="knowledge_database_schema_mismatch",
+            )
+        if (corpus_marker == KB_PARALLEL_CORPUS_INCLUDED) != ("parallel_text" in tables):
+            raise ManifestError(
+                f"knowledge database {KB_PARALLEL_CORPUS_METADATA_KEY}="
+                f"{corpus_marker!r} disagrees with its table set",
+                code="knowledge_database_schema_mismatch",
+            )
     revision = metadata.get("terms_db_revision", "")
     if not SHA256_RE.fullmatch(revision):
         raise ManifestError("knowledge database terms_db_revision is missing or invalid", code="invalid_knowledge_database")
@@ -951,7 +965,7 @@ def read_knowledge_identity(
     # and never reads the stale one back through this function.
     actual_builder_version = metadata.get("kb_builder_version", "")
     actual_fingerprint = metadata.get("kb_feature_fingerprint", "")
-    if tables not in (EXPECTED_KB_ALL_TABLES, EXPECTED_KB_CORE_TABLES) and actual_builder_version in ("", KB_BUILDER_VERSION):
+    if tables not in EXPECTED_KB_TABLE_SHAPES and actual_builder_version in ("", KB_BUILDER_VERSION):
         raise ManifestError("knowledge database table schema mismatch", code="knowledge_database_schema_mismatch")
     expected_fingerprint = compute_kb_feature_fingerprint()
     if actual_builder_version != KB_BUILDER_VERSION or actual_fingerprint != expected_fingerprint:

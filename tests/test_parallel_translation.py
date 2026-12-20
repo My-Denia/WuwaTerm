@@ -1,6 +1,7 @@
 """Parallel passages are first-pass background, independent of term admission."""
 
 import asyncio
+import logging
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import replace
@@ -275,6 +276,49 @@ def test_only_opted_in_candidate_queries_examples_across_long_segments(tmp_path,
 
     with ev._scoped_llm_env(config):
         asyncio.run(run())
+
+
+def test_corpus_free_kb_warns_once_and_degrades_examples(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    db, kb = tmp_path / "terms.db", tmp_path / "knowledge.db"
+    revision = make_terms_db(
+        db,
+        records=(TermRecord("element", "fixture", "1", "Element_1", "冷凝", "Glacio"),),
+    )
+    make_knowledge_db(
+        kb,
+        terms_db_revision=revision,
+        entities=(
+            EntitySpec("element:glacio", "element", "fixture", "2", "冷凝", "Glacio"),
+        ),
+    )
+    service = TermService(db)
+    runtime = KnowledgeRuntime(kb)
+    try:
+        with caplog.at_level(logging.WARNING, logger="wuwaterm.knowledge_runtime"):
+            results = [
+                runtime.query_candidates_with_revision(
+                    service,
+                    "Glacio",
+                    source_to_chinese=True,
+                    include_parallel_examples=True,
+                )
+                for _ in range(2)
+            ]
+    finally:
+        runtime.close()
+        service.close()
+
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if "no parallel corpus" in record.getMessage()
+    ]
+    assert len(warnings) == 1
+    for result in results:
+        assert result.candidates
+        assert result.parallel_examples == ()
 
 
 def test_skill_passage_uses_current_sentence_and_exact_context(tmp_path: Path) -> None:
