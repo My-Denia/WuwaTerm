@@ -32,6 +32,7 @@ HTTP error envelopes) stays in the adapter; this layer returns a stable
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import os
@@ -123,6 +124,7 @@ from .document_anchor import (
 )
 from .document_brief import (
     BRIEF_MAX_TOKENS as BRIEF_MAX_TOKENS,
+    BRIEF_WIRE_MAX_TOKENS as BRIEF_WIRE_MAX_TOKENS,
     BriefParseError as BriefParseError,
     DocLedger as DocLedger,
     bounded_established_renderings as bounded_established_renderings,
@@ -1088,6 +1090,33 @@ def resolve_translation_segment_limit(explicit: int | None = None) -> int:
     return value
 
 
+def _callable_accepts_keyword(target: Callable[..., Any], name: str) -> bool:
+    """Whether ``target`` accepts ``name``, directly or through ``**kwargs``."""
+    try:
+        parameters = inspect.signature(target).parameters
+    except (TypeError, ValueError):
+        return False
+    if name in parameters:
+        return True
+    return any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
+
+
+def _document_brief_extra_body(translator: object) -> dict[str, Any]:
+    """Provider wire fields that turn hidden reasoning off for the brief call.
+
+    Reuses the provider profile's own ``disabled`` resolution instead of
+    spelling a second thinking protocol here. A profile that cannot disable
+    thinking resolves to an empty body, and the request omits the field.
+    """
+    profile = getattr(translator, "provider_profile", None)
+    if not isinstance(profile, ProviderProfile):
+        profile = DEFAULT_PROVIDER_PROFILE
+    return dict(profile.reasoning_extra_body("disabled"))
+
+
 async def _maybe_document_brief(
     translator: SentenceTranslator,
     text: str,
@@ -1167,13 +1196,18 @@ async def _maybe_document_brief(
         cfg_kwargs: dict[str, Any] = (
             {"llm_config": llm_config} if llm_config is not None else {}
         )
+        brief_kwargs: dict[str, Any] = {}
+        disabled_thinking = _document_brief_extra_body(translator)
+        if disabled_thinking and _callable_accepts_keyword(complete, "extra_body"):
+            brief_kwargs["extra_body"] = disabled_thinking
         raw = await complete(
             messages,
             purpose="document_brief",
-            max_tokens=BRIEF_MAX_TOKENS,
+            max_tokens=BRIEF_WIRE_MAX_TOKENS,
             response_format={"type": "json_object"},
             before_llm_call=before_llm_call,
             execution_budget=execution_budget,
+            **brief_kwargs,
             **cfg_kwargs,
         )
     except Exception:

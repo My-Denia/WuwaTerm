@@ -52,7 +52,14 @@ from .evidence import DocAuthority, DocLedgerEntry, DocState
 
 BRIEF_SCHEMA = "document-brief-v1"
 BRIEF_TRIGGER_SCALARS = 1500
+# The budget the validated brief is trimmed to (and the prompt asks for).
 BRIEF_MAX_TOKENS = 400
+# The HTTP wire budget for the one brief request. A reasoning model spends
+# completion tokens on hidden reasoning before it writes any content, so a
+# wire limit equal to BRIEF_MAX_TOKENS can starve the answer entirely
+# (finish_reason=length, content=""). The wire keeps headroom; the answer is
+# still strictly parsed and trimmed to BRIEF_MAX_TOKENS afterwards.
+BRIEF_WIRE_MAX_TOKENS = 2048
 BRIEF_MAX_TOPIC_SCALARS = 80
 BRIEF_MAX_ENTITY_RESOLUTIONS = 12
 BRIEF_MAX_KNOWLEDGE_NEEDS = 8

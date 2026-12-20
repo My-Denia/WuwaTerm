@@ -76,6 +76,7 @@ from .structural_checks import (
     TAG_BINDING_RULE_ID,
     check_segment_structure,
     check_tag_binding,
+    has_text,
     paragraph_line_counts as _paragraph_line_counts,
     regroup_lines_into_source_paragraphs as _regroup_lines_into_source_paragraphs,
 )
@@ -95,6 +96,7 @@ from .term_preparation import (
     prepare_protected_terms,
     prepare_term_segment,
 )
+from .text_spans import segment_core
 from .translation_plan import (
     ANO_READING_INSTRUCTION,
     CONTEXT_RULES_INSTRUCTION,
@@ -1864,6 +1866,23 @@ class SentenceTranslator:
         return LockedSentence(prepared.locked_text, prepared.locks, prepared.references)
 
     @staticmethod
+    def _collapse_blank_lines(answer: str) -> str:
+        """Drop interior blank lines, keeping every non-empty line verbatim.
+
+        Used only when the source is one paragraph of several lines: it has no
+        blank line of its own, so a blank line in the answer can only be model
+        noise. Leading and trailing whitespace outside the answer's core is
+        preserved, and a line that carries a lock or structural placeholder is
+        a text line like any other, so protected structure survives untouched.
+        """
+        start, end = segment_core(answer, 0, len(answer))
+        core = answer[start:end]
+        collapsed = "\n".join(line for line in core.split("\n") if has_text(line))
+        if collapsed == core:
+            return answer
+        return answer[:start] + collapsed + answer[end:]
+
+    @staticmethod
     def _regroup_answer(source: str, answer: str) -> str:
         """Regroup ``answer`` lines into ``source`` paragraphs.
 
@@ -1872,15 +1891,27 @@ class SentenceTranslator:
         placeholders) against the term-restored answer, before HTML
         structure is restored, so lock placeholder length never enters the
         line shares.
+
+        A one-paragraph source has no blank line to restore, so extra blank
+        lines in the answer are folded back deterministically (no extra model
+        call) even when the answer's line count no longer matches -- the case
+        :func:`_regroup_lines_into_source_paragraphs` has to refuse because it
+        can only move blank lines between matching lines.
         """
-        # Compare and slice in one coordinate system. Keep the model's own
-        # line endings if the paragraph layout needs no change.
+        source_layout = layout_text(source)
         answer_layout = layout_text(answer)
-        regrouped = _regroup_lines_into_source_paragraphs(layout_text(source), answer_layout)
-        if regrouped == answer_layout:
-            return answer
-        request_trace.note_paragraph_regroup()
-        return regrouped
+        if len(_paragraph_line_counts(answer_layout)) >= 2:
+            source_counts = _paragraph_line_counts(source_layout)
+            if len(source_counts) == 1 and source_counts[0] >= 2:
+                collapsed = SentenceTranslator._collapse_blank_lines(answer_layout)
+                if collapsed != answer_layout:
+                    request_trace.note_paragraph_regroup()
+                    answer_layout = collapsed
+        regrouped = _regroup_lines_into_source_paragraphs(source_layout, answer_layout)
+        if regrouped != answer_layout:
+            request_trace.note_paragraph_regroup()
+            return regrouped
+        return answer if answer_layout == layout_text(answer) else answer_layout
 
     @staticmethod
     def _restore_protected_structure(

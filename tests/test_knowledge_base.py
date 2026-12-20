@@ -3630,6 +3630,16 @@ def test_archive_mining_tables_and_reader_queries(tmp_path: Path):
         # CV names are a hard shield; official core names never are.
         assert reader.is_negative_shield("聲優甲") == "hard"
         assert reader.is_negative_shield("清风") == "none"
+        # A CV with both a Chinese and a Latin spelling shields the Latin one
+        # too, and every casing of it matches the NOCASE-stored surface.
+        assert reader.is_negative_shield("VA Alpha") == "hard"
+        assert reader.is_negative_shield("va alpha", script="en") == "hard"
+        va_rows = reader.query_surface_prior("VA ALPHA")
+        assert va_rows and {row.script for row in va_rows} == {"Latn"}
+        # The batch path (WHERE surface IN (...)) is case-insensitive as well.
+        batched = reader._load_surface_priors({"VA Alpha", "va alpha", "VA ALPHA"})
+        assert set(batched) == {"va alpha"}
+        assert {row.surface for row in batched["va alpha"]} == {"VA Alpha"}
         # A pure-Latin CV name is Latn (not Hans) and matches case-insensitively.
         latin = reader.query_surface_prior("Rebecca Yeo")
         assert latin and {row.script for row in latin} == {"Latn"}
