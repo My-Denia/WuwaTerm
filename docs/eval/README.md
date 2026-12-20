@@ -1,6 +1,6 @@
 # Evaluation records
 
-Dated evaluation and research records for Core. The active same-model harness lives in [`scripts/eval_vs_direct.py`](../../scripts/eval_vs_direct.py); older offline research harnesses listed below have been retired while keeping their measured numbers and command lines.
+Dated evaluation and research records for Core. The active same-model harness is [`scripts/eval_quality_v2.py`](../../scripts/eval_quality_v2.py); older harnesses listed below have been retired while keeping their measured numbers and command lines.
 
 ## Active same-model paired evaluation
 
@@ -25,6 +25,13 @@ dense `hybrid-rag-v1` channel **No-Go**. Production still serves those routes
 from `lexical_graph`; only the evaluation tooling is gone.
 
 ## Retired harnesses
+
+`scripts/eval_vs_direct.py` and `tests/test_eval_vs_direct.py` were retired in
+favour of [`scripts/eval_quality_v2.py`](../../scripts/eval_quality_v2.py),
+which covers the same Direct-versus-WuwaTerm comparison inside the three-arm
+protocol. Its frozen 48-sample dataset,
+`tests/fixtures/eval-vs-direct-v1.json`, stays as the overlap guard for
+quality-v2 corpora, so the numbers recorded here remain comparable.
 
 The H3 protocol, paired usability judging, p2 translation-quality validation,
 q7/q8 candidate planning, paragraph-layout replay, structure numeric-fact and

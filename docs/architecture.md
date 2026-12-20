@@ -390,9 +390,6 @@ The worst-case request count must fit `--max-requests`. Pass that run's
 `--key-out`. It groups direct, prod and candidate by document before shuffling
 the three labels. Compare prod and candidate within each document after judging.
 
-The shorter `scripts/eval_vs_direct.py` comparison accepts `--parallel-examples` alongside
-`--en-zh-soft-all --post-verify-repair --en-zh-thinking disabled` for G4.
-
 Companion entity knowledge base modules keep soft retrieval strictly isolated
 from mandatory placeholder locks: `domain_knowledge` sits in `PURE_MATCHING`
 (no SQLite or `knowledge_db` dependency) and enforces `lock_eligible=False`,
