@@ -2227,8 +2227,6 @@ async def _run_core_arm(
         service=service,
         knowledge_db_path=knowledge_db,
         en_zh_protocol=True,
-        en_zh_soft_all=True,
-        post_verify_repair=True,
         llm_transport=transport,
         llm_max_transient_retries=policy.max_retries,
         **candidate_options,
@@ -2316,8 +2314,6 @@ def _record_from_result(
         "response_models": result["response_models"],
         "policy": {
             **policy.public(),
-            "en_zh_soft_all": True,
-            "post_verify_repair": True,
             "parallel_examples_enabled": policy.parallel_examples_for(arm),
             "thinking": {"zh_en": "disabled", "en_zh": "disabled"},
         },
@@ -2853,8 +2849,6 @@ def run_command(args: argparse.Namespace) -> int:
         "databases": database_sha,
         "policy": {
             **policy.public(),
-            "en_zh_soft_all": True,
-            "post_verify_repair": True,
             "thinking": {"zh_en": "disabled", "en_zh": "disabled"},
         },
         "prod": {
