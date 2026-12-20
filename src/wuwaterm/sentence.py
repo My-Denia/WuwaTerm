@@ -38,6 +38,7 @@ from .english_plural import plural_forms
 from .domain_knowledge import (
     HOMOGRAPH_ENGLISH_WORDS,
     DomainKnowledgeCandidate,
+    StructuredEntityFact,
 )
 from .exclusion_metadata import (
     parse_free_text_lock_exclusions as parse_free_text_lock_exclusions,
@@ -1460,6 +1461,7 @@ class SentenceTranslator:
         to_chinese: bool,
         context: TranslationContextProtocol | None,
         kb_candidates: Sequence[DomainKnowledgeCandidate],
+        structured_facts: Sequence[StructuredEntityFact] = (),
         segment_offsets: Sequence[int] = (0,),
     ) -> RequestEvidence:
         """Build this request's single evidence ledger and final KB render."""
@@ -1477,6 +1479,7 @@ class SentenceTranslator:
             to_chinese=to_chinese,
             domain_knowledge_candidates=kb_candidates,
             context_domain_knowledge_candidates=context_kb,
+            structured_facts=structured_facts,
             segment_offsets=segment_offsets,
             templates=current_prompt_templates(),
         )
@@ -1519,6 +1522,7 @@ class SentenceTranslator:
             to_chinese=to_chinese,
             context=context,
             kb_candidates=kb_result.candidates,
+            structured_facts=kb_result.structured_facts,
         )
         plan = TranslationPlan(
             source_text=text,
@@ -1978,6 +1982,7 @@ class SentenceTranslator:
             to_chinese=to_chinese,
             context=context,
             kb_candidates=kb_candidates,
+            structured_facts=kb_result.structured_facts,
         )
         ledger = evidence.ledger
         kb_render = evidence.domain_knowledge
@@ -3269,6 +3274,7 @@ class SentenceTranslator:
             to_chinese=to_chinese,
             context=context,
             kb_candidates=kb_candidates,
+            structured_facts=kb_result.structured_facts,
             segment_offsets=_protected_segment_offsets(protected),
         )
         ledger = evidence.ledger

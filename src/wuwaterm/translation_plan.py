@@ -21,7 +21,7 @@ import threading
 import time
 import unicodedata
 from collections import deque
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, fields, replace
 from typing import Any, Literal, Protocol
@@ -41,6 +41,7 @@ from .domain_knowledge import (
     DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS,
     DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
     DomainKnowledgeCandidate,
+    StructuredEntityFact,
     candidate_needs_domain_context,
     domain_knowledge_prompt_token_budget,
     estimate_prompt_tokens,
@@ -2017,6 +2018,10 @@ class CompactDomainKnowledgeRender:
     body: str = ""
     block: str = ""
     references: tuple[PromptReferenceRecord, ...] = ()
+    # Background groups for already locked/referenced entities, kept only when
+    # their line survived the same budget. They never duplicate a locked
+    # ``source=target`` line and never carry a term obligation.
+    background_facts: tuple[StructuredEntityFact, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2270,6 +2275,63 @@ def _without_leading_article(name: str) -> str:
     return folded[4:] if folded.startswith("the ") else folded
 
 
+_MAX_KB_HINT_CHARS = 96
+
+
+def _join_hints(hints: Iterable[str]) -> str:
+    """Join deduplicated hint text within the compact KB hint cap."""
+    parts: list[str] = []
+    used = 0
+    for hint in hints:
+        cleaned = " ".join(str(hint).split())
+        if not cleaned or cleaned in parts:
+            continue
+        extra = len(cleaned) + (2 if parts else 0)
+        if used + extra > _MAX_KB_HINT_CHARS:
+            if parts:
+                break
+            cleaned = cleaned[:_MAX_KB_HINT_CHARS].rstrip()
+            extra = len(cleaned)
+        parts.append(cleaned)
+        used += extra
+    return "; ".join(parts)
+
+
+def _candidate_note(candidate: DomainKnowledgeCandidate, *, hint: str = "") -> str:
+    """Compact note for one KB candidate: its gloss plus any rendered hint.
+
+    ``hint`` is the v6 background text that actually survived the budget for
+    this candidate's line. A hint dropped by the budget never reaches the
+    prompt-reference gloss or the ledger mention.
+    """
+    return " · ".join(part for part in (candidate.context_gloss, hint) if part)
+
+
+def _facts_by_entity(
+    facts: Sequence[StructuredEntityFact],
+) -> dict[str, list[StructuredEntityFact]]:
+    """Group soft (non-background) facts per entity in priority order."""
+    grouped: dict[str, list[StructuredEntityFact]] = {}
+    for fact in sorted(
+        (item for item in facts if not item.anchored),
+        key=lambda item: (item.priority, item.entity_id, item.hint),
+    ):
+        grouped.setdefault(fact.entity_id, []).append(fact)
+    return grouped
+
+
+def _group_hint(
+    group: Sequence[DomainKnowledgeCandidate],
+    facts_by_entity: dict[str, list[StructuredEntityFact]],
+) -> str:
+    """Deduplicated v6 hints of every candidate sharing one source surface."""
+    return _join_hints(
+        fact.hint
+        for candidate in group
+        for fact in facts_by_entity.get(candidate.entity_id, ())
+    )
+
+
 def _compact_gloss(gloss: str, *, to_chinese: bool) -> str:
     """One target-language side of a bilingual gloss, compacted for one line."""
     text = " ".join((gloss or "").split())
@@ -2293,24 +2355,26 @@ def render_compact_domain_knowledge(
     source_text: str = "",
     max_chars: int | None = None,
     token_ratio: float = DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
+    structured_facts: Sequence[StructuredEntityFact] = (),
 ) -> CompactDomainKnowledgeRender:
     """Render the immutable final compact KB block for one request.
 
     One line per source surface (``source=target``), aggregated when several
     entities share a surface. Fragment surfaces keep the full-name offer, and
     contested surfaces keep every target plus a compact field tag and optional
-    single-target gloss. Lines are kept in admission order only while the
-    joined body stays within the source-relative mixed-script token budget
-    (default ``<= 15%``), the 120-char floor for very short sources, and the
-    existing global character ceiling (400). The returned candidate list,
-    lines, block and prompt-reference records are the exact final selection.
+    single-target gloss. Anchored facts for already locked/referenced entities
+    render first as read-only background (``surface — facts``), never as a
+    second ``source=target`` line. Everything shares one budget: the joined
+    body stays within the source-relative mixed-script token limit (default
+    ``<= 15%``), the 120-char floor for very short sources, and the global
+    character ceiling (400). The returned candidate list, background facts,
+    lines, block and prompt-reference records are the exact final selection,
+    and a hint trimmed by the budget is absent from all of them.
     """
     renderable = renderable_kb_candidates(selected, to_chinese=to_chinese)
-    if not renderable:
+    facts_by_entity = _facts_by_entity(structured_facts)
+    if not renderable and not any(fact.anchored for fact in structured_facts):
         return CompactDomainKnowledgeRender()
-    grouped: dict[str, list[DomainKnowledgeCandidate]] = {}
-    for candidate in renderable:
-        grouped.setdefault(candidate.source_surface, []).append(candidate)
     char_cap = (
         max_chars if max_chars is not None else DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS
     )
@@ -2324,7 +2388,48 @@ def render_compact_domain_knowledge(
         and len(source_text) <= DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS
     )
     rendered_lines: list[str] = []
+
+    def _fits(variant: str) -> bool:
+        trial_body = "\n".join((*rendered_lines, variant))
+        if len(trial_body) > char_cap:
+            return False
+        if token_limit > 0 and estimate_prompt_tokens(trial_body) > token_limit:
+            return (
+                short_floor
+                and len(trial_body) <= DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS
+            )
+        return True
+
+    # Background facts for entities the request already names through a lock or
+    # a dictionary reference: the locked ``source=target`` line already exists,
+    # so this only adds the dossier slots that line cannot carry.
+    background_facts: list[StructuredEntityFact] = []
+    anchored_groups: dict[str, list[StructuredEntityFact]] = {}
+    for fact in structured_facts:
+        if fact.anchored:
+            anchored_groups.setdefault(fact.entity_id, []).append(fact)
+    for entity_id in sorted(
+        anchored_groups,
+        key=lambda eid: (min(f.priority for f in anchored_groups[eid]), eid),
+    ):
+        group_facts = anchored_groups[entity_id]
+        hint = _join_hints(fact.hint for fact in group_facts)
+        surface = group_facts[0].surface
+        if not hint:
+            continue
+        if source_text and not _find_surface_spans(source_text, surface):
+            continue
+        line = f"{surface} — {hint}"
+        if not _fits(line):
+            continue
+        rendered_lines.append(line)
+        background_facts.append(replace(group_facts[0], hint=hint))
+
+    grouped: dict[str, list[DomainKnowledgeCandidate]] = {}
+    for candidate in renderable:
+        grouped.setdefault(candidate.source_surface, []).append(candidate)
     kept_surface_order: list[str] = []
+    rendered_hints: dict[str, str] = {}
     for source, group in grouped.items():
         targets: set[str] = set()
         plain: list[str] = []
@@ -2378,21 +2483,30 @@ def render_compact_domain_knowledge(
                     break
             if glosses:
                 gloss_text = " — " + " / ".join(glosses)
-        variants = (base_line + tags_text + gloss_text, base_line + tags_text, base_line)
+        # The v6 hint ranks above the gloss (a dossier slot or a real sense
+        # conflict is more useful than prose) but never above the base pair:
+        # the fallback chain always leaves the plain term line.
+        hint_text = _group_hint(group, facts_by_entity)
+        hint_suffix = f"; {hint_text}" if hint_text else ""
+        variants = (
+            base_line + tags_text + hint_suffix + gloss_text,
+            base_line + tags_text + hint_suffix,
+            base_line + tags_text + gloss_text,
+            base_line + tags_text,
+            base_line,
+        )
         chosen = ""
-        for variant in variants:
-            if not variant:
+        chosen_hint = False
+        for index, variant in enumerate(variants):
+            if not variant or not _fits(variant):
                 continue
-            trial_body = "\n".join((*rendered_lines, variant))
-            if len(trial_body) > char_cap:
-                continue
-            if token_limit > 0 and estimate_prompt_tokens(trial_body) > token_limit:
-                if not (short_floor and len(trial_body) <= DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS):
-                    continue
             chosen = variant
+            chosen_hint = bool(hint_text) and index < 2
             break
         if not chosen:
             continue
+        if chosen_hint:
+            rendered_hints[source] = hint_text
         rendered_lines.append(chosen)
         kept_surface_order.append(source)
     if not rendered_lines:
@@ -2410,7 +2524,21 @@ def render_compact_domain_knowledge(
         for surface in kept_surface_order
         for candidate in grouped[surface]
     )
-    references = tuple(
+    references: list[PromptReferenceRecord] = [
+        PromptReferenceRecord(
+            kind="domain_knowledge",
+            source=fact.surface,
+            zh=fact.zh or fact.surface,
+            en=fact.en or fact.surface,
+            entity_id=fact.entity_id,
+            entity_type=fact.entity_type,
+            trust_tier="official_authoritative",
+            retrieval_channel="lexical_alias",
+            gloss=fact.hint,
+        )
+        for fact in background_facts
+    ]
+    references.extend(
         PromptReferenceRecord(
             kind="domain_knowledge",
             source=candidate.source_surface,
@@ -2420,7 +2548,11 @@ def render_compact_domain_knowledge(
             entity_type=candidate.entity_type,
             trust_tier=candidate.trust_tier,
             retrieval_channel=candidate.retrieval_channel,
-            gloss=candidate.context_gloss or None,
+            gloss=_candidate_note(
+                candidate,
+                hint=rendered_hints.get(candidate.source_surface, ""),
+            )
+            or None,
         )
         for candidate in selected_after
     )
@@ -2429,7 +2561,8 @@ def render_compact_domain_knowledge(
         lines=lines,
         body=body,
         block=block,
-        references=references,
+        references=tuple(references),
+        background_facts=tuple(background_facts),
     )
 
 
@@ -2676,6 +2809,7 @@ def assemble_request_evidence(
     templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
     max_chars: int | None = None,
     token_ratio: float = DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
+    structured_facts: Sequence[StructuredEntityFact] = (),
 ) -> RequestEvidence:
     """Assemble one request's evidence ledger and final compact KB render once.
 
@@ -2683,7 +2817,7 @@ def assemble_request_evidence(
     once here. The budget-trimmed compact render result is then the single
     source consumed by prompt bytes, ``prompt_references``, the call's
     ``knowledge_revision`` and post-verify; KB mentions in the ledger are
-    created only for candidates that actually rendered.
+    created only for candidates and background facts that actually rendered.
     """
     view = CanonicalSourceView.from_source(source_text)
     prepared = source_text if prepared_text is None else prepared_text
@@ -2721,6 +2855,7 @@ def assemble_request_evidence(
         source_text=source_text,
         max_chars=max_chars,
         token_ratio=token_ratio,
+        structured_facts=structured_facts,
     )
     mentions: list[EvidenceMention] = []
 
@@ -2822,8 +2957,15 @@ def assemble_request_evidence(
                 obligation=obligation,
             )
 
-    # KB mentions exist only for candidates whose compact line survived the
-    # prompt budget, so post-verify consumes the exact rendered set.
+    # KB mentions exist only for entries whose compact line survived the
+    # prompt budget, so post-verify consumes the exact rendered set. The note
+    # is the rendered reference gloss: a hint trimmed away by the budget is
+    # already absent from it.
+    kb_reference_gloss = {
+        record.entity_id: record.gloss
+        for record in kb_render.references
+        if record.kind == "domain_knowledge" and record.entity_id
+    }
     for candidate in kb_render.selected_candidates:
         spans = _candidate_ledger_spans(source_text, candidate)
         if not spans:
@@ -2844,7 +2986,36 @@ def assemble_request_evidence(
             decision="linked",
             decided_by="exact_official",
             obligation=REFERENCE_OBLIGATION_OPTIONAL,
-            semantic_note=candidate.context_gloss or None,
+            semantic_note=kb_reference_gloss.get(candidate.entity_id) or None,
+        )
+
+    # Background facts for already locked/referenced entities are read-only
+    # context: optional obligation, no placeholder, never a missing term.
+    for fact in kb_render.background_facts:
+        spans = _find_surface_spans(source_text, fact.surface)
+        if not spans:
+            continue
+        span = spans[0]
+        surface = source_text[span[0] : span[1]]
+        sense = SenseCandidate(
+            entity_id=fact.entity_id,
+            entity_type=fact.entity_type,
+            field_role=_field_role_for_category(fact.field_role),  # type: ignore[arg-type]
+            zh_hans=fact.zh or surface,
+            zh_hant=fact.zh or surface,
+            en=fact.en or surface,
+        )
+        _add_mention(
+            mention_id=(
+                f"structured_background:{len(mentions):04d}:"
+                f"{span[0]}:{span[1]}"
+            ),
+            span=span,
+            sense=sense,
+            decision="linked",
+            decided_by="exact_official",
+            obligation=REFERENCE_OBLIGATION_OPTIONAL,
+            semantic_note=fact.hint,
         )
 
     for mention in ambiguous:
@@ -3629,6 +3800,10 @@ def build_translation_prompt(
     # A rendered passage alone establishes the call's KB revision, even
     # with empty v1 items. Passage text and keys stay out of the collector.
     effective_kb_revision = plan.knowledge_revision if passages else None
+    # Background facts are KB evidence from the same snapshot even when no
+    # soft candidate survived, so they establish the revision too.
+    if plan.knowledge_revision is not None and kb_render.background_facts:
+        effective_kb_revision = plan.knowledge_revision
     if (
         plan.knowledge_revision is not None
         and kb_render.selected_candidates

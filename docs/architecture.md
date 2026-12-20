@@ -382,7 +382,7 @@ alone. The candidate adds parallel examples to G4. Keep `official_bilingual`
 out of this comparison because its references can overlap the indexed TextMaps.
 
 Supply the frozen `--corpus` and `--manifest`, an `--out-dir`, and matching
-`--terms-db` and v5 `--knowledge-db` files. Live runs verify both SHA-256
+`--terms-db` and matching `--knowledge-db` files. Live runs verify both SHA-256
 hashes against the manifest or explicit `--terms-sha256` and
 `--knowledge-sha256` values, which must agree with any recorded hashes.
 The worst-case request count must fit `--max-requests`. Pass that run's
@@ -405,7 +405,19 @@ the open reader and SHA-256 revision, degrades safely with sanitized warnings
 bounded bilingual `contexts`, and 1-hop `relations` within a 48 KiB wire
 budget; see [ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md)),
 and feeds both plain-text and `translate_protected_async` visible-text soft RAG
-retrieval through `application` and `sentence`; `prompt_references` sits in
+retrieval through `application` and `sentence`. Inside one read session it also
+projects the v6 structured evidence: bounded target-language dossier and sense
+facts are returned beside the candidates as a separate immutable structure
+(never as candidate fields) for real entity-level exact hits and for
+locked/referenced official surfaces resolved through indexed name/alias
+lookups, while source-side official compound phrases join as late soft
+candidates that require independent domain context and never supply it
+themselves. Every structured read stays bounded. The mined surface priors
+remain a shield signal in the reader's shared admission, not a second filter:
+a hard CV-name shield drops the candidate, a soft shield down-weights it,
+and core official entities or well-linked surfaces (`守岸人`, `残象`,
+`研究院`, `索拉里斯`) are never suppressed. The runtime runs no second prompt-admission
+pass; `translation_plan` performs that once; `prompt_references` sits in
 `DOMAIN_LLM` and records per-request locks, dictionary references, and soft
 domain-knowledge references from `translation_plan.build_translation_prompt`
 when callers opt into `include_prompt_references: true` (`prompt-references-v1`,
@@ -424,10 +436,14 @@ last under one budget and one domain-context computation that tools never
 supply; public queries keep one candidate per tool and prompt paths only
 the source-side surface.
 Builder v3 introduced exploration tools, v4 added the parallel corpus and
-v5 adds ShowTalk links. Readers still serve v3 entities and v4 examples.
-Runtime-only deployment requires a v5 identity and complete table set.
-Rebuild `knowledge.db` in a coordinated full deployment before using
-`--runtime-only` again.
+v5 adds ShowTalk links. Builder v6 adds the archive/mined structured tables
+(`kb_dossiers`, `kb_surface_prior`, `kb_senses`, `kb_phrases`) and the native
+`official_zh_hant` alias kind. The structured tables stay optional to the
+reader: a v5 artifact without them keeps serving its entity evidence exactly
+as before, and the translation path reads them only when they are present.
+Readers still serve v3 entities and v4 examples. Runtime-only deployment
+requires a current identity and complete table set. Rebuild `knowledge.db` in
+a coordinated full deployment before using `--runtime-only` again.
 
 Strict parsers for the builder's versioned free-text lock exclusion
 metadata live in `exclusion_metadata` — standard-library modules plus
@@ -604,6 +620,31 @@ than 2,000 Unicode scalars, or carrying an isolated surrogate, used to skip
 term review entirely; this path now checks it, and the retired dictionary
 review is gone with its 2,000-scalar cap. The postprocess
 version that keys the translation cache covers the change.
+
+**One evidence assembly per request.** `document_brief` (DOMAIN_CORE)
+validates the optional document-level brief: strict JSON only, entity
+resolutions attested by the document's own surfaces plus official/user
+glossary rows, a fixed least-load-bearing trimming order to a conservative
+400-token budget, and a confirmed-only `DocLedger` that lets only official and
+user renderings cross a segment boundary. `evidence.EvidenceLedger` is the
+single immutable record of one request's mentions, each graded `required`,
+`preferred`, `optional` or `none`: post-verify reads only `required`,
+conditional review wording only `preferred`, and soft dictionary/KB evidence
+stays `optional`. `translation_plan.assemble_request_evidence` builds that
+ledger and the final compact knowledge block together exactly once: prompt
+admission runs once, then `render_compact_domain_knowledge` returns the
+immutable `CompactDomainKnowledgeRender` whose `selected_candidates`, `lines`,
+`body`, `block` and `references` describe the exact same entries. Rendered
+lines stay within 15% of the source's estimated mixed-script tokens (a
+120-character floor for short sources, 400 characters overall), and the v6
+dossier/sense hints rank above the gloss but below the plain term pair. Prompt
+bytes, `prompt_references.items`, the call's `kb_revision` and post-verify all
+consume that one result, so a line dropped for budget cannot leave a reference
+or a revision behind. Already locked or referenced entities render their
+dossier slots as read-only background lines (`surface — facts`): never a
+second `source=target`, never a required obligation, and always `optional` in
+the ledger. A hint trimmed by the budget is absent from the reference gloss
+and from the ledger note at the same time.
 
 **Knowledge-base fragment surfaces.** The soft block groups candidates by
 surface. For English sources, a strict whole-word match inside a longer name
