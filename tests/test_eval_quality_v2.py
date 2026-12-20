@@ -1082,3 +1082,318 @@ def test_export_blind_attaches_identical_official_facts(tmp_path: Path) -> None:
     # Arm shuffling changes the letters, not the official evidence.
     assert packets[0]["blind_id"] == packets[1]["blind_id"]
     assert packets[0]["official_facts"] == packets[1]["official_facts"]
+
+
+# ---------------------------------------------------------------------------
+# 15. Resolved defects leave the residual burden, stay deliverable and count
+#     as net gain and lookup improvement.
+# ---------------------------------------------------------------------------
+
+
+def test_resolved_must_fix_is_deliverable_and_improves_net_gain_and_lookup() -> None:
+    corpus = [
+        {"id": "doc-1", "source": "今汐" * 10, "layer": "unseen_real", "direction": "zh->en", "split": "dev"},
+    ]
+    annotations = [
+        {
+            "judge_id": "j1",
+            "doc_id": "doc-1",
+            "arm": "candidate",
+            "problems": [
+                _burden_problem(
+                    severity="resolved",
+                    occurrence_count=2,
+                    needs_lookup=True,
+                    comparison_outcome="improved",
+                )
+            ],
+        }
+    ]
+    report = ev.aggregate_burden(annotations, corpus=corpus, bootstrap=20)
+    candidate = report["by_arm"]["candidate"]
+    assert candidate["must_fix"]["root_causes_total"]["value"] == 0
+    assert candidate["must_fix"]["occurrences_total"]["value"] == 0
+    assert candidate["polish"]["root_causes_total"]["value"] == 0
+    assert candidate["deliverable"]["zero_must_fix_rate"]["value"] == pytest.approx(1.0)
+    assert candidate["deliverable"]["at_most_one_polish_rate"]["value"] == pytest.approx(1.0)
+    assert candidate["deliverable"]["deliverable_rate"]["value"] == pytest.approx(1.0)
+    assert candidate["comparison"]["by_root_causes"]["improved"]["value"] == 1
+    assert candidate["comparison"]["by_root_causes"]["net_gain"]["value"] == 1
+    assert candidate["comparison"]["by_root_causes"]["destruction_rate"]["value"] == pytest.approx(0.0)
+    assert candidate["lookup_burden"]["must_fix_root_causes_total"]["value"] == 0
+    assert candidate["lookup_burden"]["lookup_improved_root_causes"]["value"] == 1
+    assert candidate["lookup_burden"]["net_change_root_causes"]["value"] == 1
+    assert candidate["lookup_burden"]["net_change_root_causes"]["ci95"] == [1, 1]
+
+    bad = [
+        {
+            **annotations[0],
+            "problems": [
+                _burden_problem(
+                    severity="resolved",
+                    needs_lookup=True,
+                    comparison_outcome="unchanged",
+                )
+            ],
+        }
+    ]
+    with pytest.raises(ev.EvalError, match="requires comparison_outcome 'improved'"):
+        ev.aggregate_burden(bad, corpus=corpus, bootstrap=5)
+
+
+# ---------------------------------------------------------------------------
+# 16. Agreement: closed-grid kappa accepts high non-identical agreement;
+#     root-cause class mismatch is a divergence; empty calibration fails.
+# ---------------------------------------------------------------------------
+
+
+def test_agreement_closed_grid_passes_high_nonidentical_agreement() -> None:
+    records_a: list[dict[str, object]] = []
+    records_b: list[dict[str, object]] = []
+    for doc_index in range(10):
+        doc_id = f"doc-{doc_index:02d}"
+        problems_a: list[dict[str, object]] = []
+        problems_b: list[dict[str, object]] = []
+        for class_index, root_cause_class in enumerate(ev.ROOT_CAUSE_CLASSES):
+            slot = doc_index * len(ev.ROOT_CAUSE_CLASSES) + class_index
+            if slot < 24:
+                problem = _burden_problem(
+                    root_cause_id=f"shared-{slot}",
+                    root_cause_class=root_cause_class,
+                    needs_lookup=False,
+                )
+                problems_a.append(problem)
+                problems_b.append(dict(problem))
+            elif slot < 27:
+                problems_a.append(
+                    _burden_problem(
+                        root_cause_id=f"a-{slot}",
+                        root_cause_class=root_cause_class,
+                        needs_lookup=False,
+                    )
+                )
+            elif slot < 30:
+                problems_b.append(
+                    _burden_problem(
+                        root_cause_id=f"b-{slot}",
+                        root_cause_class=root_cause_class,
+                        needs_lookup=False,
+                    )
+                )
+        records_a.append(
+            {"judge_id": "a", "doc_id": doc_id, "arm": "candidate", "problems": problems_a}
+        )
+        records_b.append(
+            {"judge_id": "b", "doc_id": doc_id, "arm": "candidate", "problems": problems_b}
+        )
+    report = ev.score_agreement(records_a + records_b)
+    assert report["grid_units"] == 60
+    assert report["units"] == 30
+    assert report["pair_agreement_rate"] == pytest.approx(0.9)
+    assert report["cohen_kappa"] >= 0.6
+    assert report["gate"]["passed"] is True
+    assert report["root_cause_match_rate"] == pytest.approx(0.8)
+    assert report["root_cause_f1"] == pytest.approx(round(48 / 54, 4))
+    assert report["matched_unit_attribute_agreement_rate"] == pytest.approx(1.0)
+    assert report["root_cause_id_counts"] == {
+        "matched": 24,
+        "only_a": 3,
+        "only_b": 3,
+        "union": 30,
+    }
+
+
+def test_agreement_class_mismatch_and_empty_set_fail_closed(tmp_path: Path) -> None:
+    class_mismatch = (
+        _judge_rows(
+            "a",
+            [
+                _burden_problem(
+                    root_cause_id="same-root",
+                    root_cause_class="official_name",
+                    needs_lookup=False,
+                )
+            ],
+        )
+        + _judge_rows(
+            "b",
+            [
+                _burden_problem(
+                    root_cause_id="same-root",
+                    root_cause_class="faithfulness",
+                    needs_lookup=False,
+                )
+            ],
+        )
+    )
+    report = ev.score_agreement(class_mismatch)
+    assert report["matched_unit_attribute_agreement_rate"] == pytest.approx(0.0)
+    rows = report["divergence"]["rows"]
+    assert len(rows) == 1
+    assert rows[0]["category"] == "true_disagreement"
+
+    empty_rows = _judge_rows("a", []) + _judge_rows("b", [])
+    empty_report = ev.score_agreement(empty_rows)
+    assert empty_report["units"] == 0
+    assert empty_report["cohen_kappa"] is None
+    assert empty_report["gate"]["passed"] is False
+    annotations = tmp_path / "empty.jsonl"
+    ev.write_jsonl(annotations, empty_rows)
+    out = tmp_path / "empty-report.json"
+    args = ev.build_parser().parse_args(
+        ["score-agreement", "--annotations", str(annotations), "--out", str(out)]
+    )
+    assert ev.score_agreement_command(args) == 3
+    assert ev.read_json(out)["gate"]["passed"] is False
+    assert ev.read_json(out)["cohen_kappa"] is None
+
+
+def test_agreement_unmatched_roots_ignore_matched_ids_and_conflict_fails_closed() -> None:
+    shared = _burden_problem(
+        root_cause_id="shared-root",
+        root_cause_class="faithfulness",
+        needs_lookup=False,
+    )
+    unilateral = _burden_problem(
+        root_cause_id="new-root",
+        root_cause_class="faithfulness",
+        needs_lookup=False,
+    )
+    report = ev.score_agreement(
+        _judge_rows("a", [shared, unilateral]) + _judge_rows("b", [shared])
+    )
+    rows = report["divergence"]["rows"]
+    assert len(rows) == 1
+    assert rows[0]["root_cause_id"] == "new-root"
+    # The shared matched root must not make the new unilateral root look like a
+    # counting/dedupe disagreement.
+    assert rows[0]["category"] == "true_disagreement"
+
+    conflicting = (
+        _judge_rows(
+            "a",
+            [
+                _burden_problem(
+                    root_cause_id="conflict-root",
+                    divergence_category="severity_threshold",
+                )
+            ],
+        )
+        + _judge_rows(
+            "b",
+            [
+                _burden_problem(
+                    root_cause_id="conflict-root",
+                    divergence_category="true_disagreement",
+                )
+            ],
+        )
+    )
+    with pytest.raises(ev.EvalError, match="conflicting divergence_category"):
+        ev.score_agreement(conflicting)
+
+
+# ---------------------------------------------------------------------------
+# 17. Strict corpus verification: missing manifest fields and sample sha256
+#     fields cannot bypass the split pin/leak checks.
+# ---------------------------------------------------------------------------
+
+
+def test_verify_corpus_rejects_missing_fields_and_ignores_sample_sha_bypass(
+    tmp_path: Path,
+) -> None:
+    docs = [
+        {"source": "今汐施放共鸣解放，造成120点伤害。", "split": "dev", "family": "family-a"},
+        {"source": "长离在门口等候，漂泊者即将到来。", "split": "holdout", "family": "family-b"},
+    ]
+    corpus, manifest = _write_corpus(tmp_path / "corpus", [dict(doc) for doc in docs])
+    ev._verify_corpus(corpus, manifest)
+
+    # Removing a required v2 manifest field is refused, not ignored.
+    manifest_data = ev.read_json(manifest)
+    missing = dict(manifest_data)
+    missing["samples"] = [dict(entry) for entry in manifest_data["samples"]]
+    missing["samples"][0].pop("family")
+    missing_path = tmp_path / "corpus" / "missing-field-manifest.json"
+    ev.write_json(missing_path, missing)
+    with pytest.raises(ev.EvalError, match="missing required field family"):
+        ev._verify_corpus(corpus, missing_path)
+
+    # A doc-level sha256 field that disagrees with the manifest is refused.
+    corpus_docs = ev.read_jsonl(corpus)
+    corpus_docs[0]["sha256"] = "f" * 64
+    tampered_corpus = tmp_path / "corpus" / "tampered-sha-corpus.jsonl"
+    ev.write_jsonl(tampered_corpus, corpus_docs)
+    with pytest.raises(ev.EvalError, match="sha256 field disagreeing with the manifest"):
+        ev._verify_corpus(tampered_corpus, manifest)
+
+    # split_leak_report hashes the source itself and never trusts sample.sha256.
+    fake_sha_samples = [
+        {
+            "id": "d1",
+            "split": "dev",
+            "family": "family-a",
+            "sha256": "a" * 64,
+            "source": "完全相同的源文用于检查跨分片泄漏。",
+        },
+        {
+            "id": "d2",
+            "split": "holdout",
+            "family": "family-b",
+            "sha256": "b" * 64,
+            "source": "完全相同的源文用于检查跨分片泄漏。",
+        },
+    ]
+    leaks = ev.split_leak_report(fake_sha_samples)
+    assert leaks["dev_holdout_exact_source_leaks"] == 1
+
+
+# ---------------------------------------------------------------------------
+# 18. Fact card truncation keeps entities and terms before aliases and orders
+#     by descending surface length within each type.
+# ---------------------------------------------------------------------------
+
+
+def test_fact_card_truncation_prioritizes_entities_terms_and_surface_length() -> None:
+    source = "龍" * 200 + "潮" * 100 + "汐" * 60
+    sources = {
+        "schema": ev.FACT_CARD_SCHEMA,
+        "terms": [
+            ("潮" * (100 - index * 2), f"Term{index}", "category")
+            for index in range(20)
+        ],
+        "kb_entities": [
+            {
+                "entity_id": f"entity-{index}",
+                "entity_type": "item",
+                "zh": "龍" * (200 - index * 5),
+                "en": f"Entity{index}",
+                "context_gloss": "",
+                "trust_tier": "official_authoritative",
+            }
+            for index in range(20)
+        ],
+        "kb_aliases": [
+            {
+                "entity_id": f"entity-{index}",
+                "alias_surface": "汐" * (60 - index),
+                "lang": "zh",
+                "alias_kind": "alias",
+                "trust_tier": "community_curated",
+            }
+            for index in range(40)
+        ],
+        "cards": [],
+    }
+    facts = ev.build_fact_card(source, sources)
+    assert len(facts) == 64
+    assert [fact["kind"] for fact in facts[:20]] == ["entity"] * 20
+    assert [fact["kind"] for fact in facts[20:40]] == ["term"] * 20
+    assert [fact["kind"] for fact in facts[40:]] == ["alias"] * 24
+    entity_lengths = [len(fact["zh"]) for fact in facts[:20]]
+    term_lengths = [len(fact["zh"]) for fact in facts[20:40]]
+    alias_lengths = [len(fact["surface"]) for fact in facts[40:]]
+    assert entity_lengths == sorted(entity_lengths, reverse=True)
+    assert term_lengths == sorted(term_lengths, reverse=True)
+    assert alias_lengths == sorted(alias_lengths, reverse=True)
+    assert alias_lengths[0] == 60

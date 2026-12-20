@@ -208,16 +208,19 @@ style, and its number/negation regexes are deliberately simple.
 `score-burden` consumes JSONL problem-level annotations (one document/arm row
 or flat problem rows) and reports the core question: how much substantive
 human checking and editing a genuinely unseen article still needs. Each
-problem records `severity` (`must_fix`/`polish`), `root_cause_class` (one of
+problem records `severity` (`must_fix`/`polish`/`resolved`; `resolved` is only
+valid with `comparison_outcome: improved`), `root_cause_class` (one of
 `official_name`, `semantic_mechanics`, `relation_identity`,
 `attribution_reference`, `faithfulness`, `structure_tag`), `root_cause_id`,
 `occurrence_count`, `needs_lookup`, `minimal_edit_chars` and
 `comparison_outcome` (`improved`, `broken_regression`, `unchanged`,
 `new_error`). Duplicate root ids inside one judge/document/arm collapse to one
 independent root cause while preserving the summed raw occurrence count; a
-conflicting classification fails closed. The full rule anchors, class
-definitions, `needs_lookup` boundary and schema example live in
-[burden-rubric.md](burden-rubric.md).
+conflicting classification fails closed. `resolved` entries are excluded from
+remaining `must_fix`/`polish` totals and deliverability penalties while counting
+in `improved`, net gain, destruction denominator and lookup-improved burden.
+The full rule anchors, class definitions, `needs_lookup` boundary and schema
+example live in [burden-rubric.md](burden-rubric.md).
 
 The report computes per arm, document-equal weight, paired 10,000-resample
 bootstrap 95% CI: document deliverable rates (zero `must_fix`, at most one
@@ -254,8 +257,9 @@ visible. When `--terms-db`, `--knowledge-db` or `--fact-cards` is given (which
 requires `--corpus`), every packet also carries an objective `official_facts`
 card extracted from the source text and read-only reference data, independent
 of every arm's output; the key records its SHA-256 per packet. The card is
-bounded to 64 deterministic facts and gives all blind judges the same official
-evidence condition.
+bounded to 64 deterministic facts ordered by type priority (`entity` > `term`
+> `alias`, other cards after) and descending surface length, and gives all
+blind judges the same official evidence condition.
 
 Judge records (JSONL):
 
@@ -304,16 +308,23 @@ $PY scripts/eval_quality_v2.py aggregate --key "$EVAL_SCRATCH/blind/key.json" \
 ## Two-judge agreement and reconciliation (`score-agreement`)
 
 Before release, two independent judges annotate the same Dev/calibration
-items. `score-agreement` (alias `reconcile-judges`) matches their root causes
-and computes root-cause-level Cohen's kappa over `must_fix`/`polish`/`absent`
-labels, plus paired agreement rate, root-cause match rate and matched-only
-severity kappa. A kappa below `--min-kappa` (default **0.6**) writes the report
-and exits non-zero (3) with a message to calibrate the rubric before release.
-The report also reconciles every disagreement into four categories:
+items. `score-agreement` (alias `reconcile-judges`) computes the main Cohen's
+kappa on the fixed closed grid `(doc_id, arm, root_cause_class)` (all six
+classes per document/arm) using the highest residual severity
+(`must_fix`/`polish`/`absent`; `resolved` is not residual and labels absent),
+so `(absent, absent)` true negatives are always included. It also reports the
+paired agreement rate, `root_cause_id` match rate/F1, matched-unit
+`(severity, root_cause_class)` agreement rate and matched-only severity kappa.
+A kappa below `--min-kappa` (default **0.6**) writes the report and exits
+non-zero (3) with a message to calibrate the rubric before release; a
+calibration set with no problem units (`units == 0`) also fails closed with
+`cohen_kappa: null`, `gate.passed: false` and exit code 3.
+The report reconciles every disagreement into four categories:
 `counting_unit_or_dedupe`, `severity_threshold`,
 `official_fact_check_difference` and `true_disagreement`, including a count
 difference table between the two judges and an optional explicit
-reconciliation JSONL override. See [burden-rubric.md](burden-rubric.md).
+reconciliation JSONL override. Conflicting explicit `divergence_category`
+values on one matched root fail closed. See [burden-rubric.md](burden-rubric.md).
 
 ```bash
 $PY scripts/eval_quality_v2.py score-agreement \

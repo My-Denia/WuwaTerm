@@ -127,7 +127,7 @@ SOURCE_PATHS = (
     "unseen_generation",
 )
 
-SEVERITIES = ("must_fix", "polish")
+SEVERITIES = ("must_fix", "polish", "resolved")
 ROOT_CAUSE_CLASSES = (
     "official_name",
     "semantic_mechanics",
@@ -1403,8 +1403,8 @@ def split_leak_report(samples: Sequence[dict[str, Any]]) -> dict[str, int]:
     """Count Dev/Holdout identity and near-duplicate leaks for a sample set."""
     dev = [sample for sample in samples if str(sample.get("split")) == "dev"]
     holdout = [sample for sample in samples if str(sample.get("split")) == "holdout"]
-    dev_digests = {str(s.get("sha256") or sha256_text(str(s.get("source") or ""))) for s in dev}
-    holdout_digests = {str(s.get("sha256") or sha256_text(str(s.get("source") or ""))) for s in holdout}
+    dev_digests = {sha256_text(str(s.get("source") or "")) for s in dev}
+    holdout_digests = {sha256_text(str(s.get("source") or "")) for s in holdout}
     dev_entities = {str(s.get("family")) for s in dev}
     holdout_entities = {str(s.get("family")) for s in holdout}
     dev_groups = {str(s.get("split_group") or s.get("family")) for s in dev}
@@ -2590,15 +2590,28 @@ def _verify_corpus(
             raise EvalError(f"corpus sample {doc.get('id')!r} is not in the manifest")
         if doc.get("split") not in SPLITS:
             raise EvalError(f"corpus sample {doc.get('id')!r} has no valid split")
+        for name in ("split", "layer", "direction", "family"):
+            if name not in entry or entry.get(name) in (None, ""):
+                raise EvalError(
+                    f"corpus manifest sample {doc.get('id')!r} is missing required field {name}"
+                )
+        if entry.get("split") not in SPLITS:
+            raise EvalError(
+                f"corpus manifest sample {doc.get('id')!r} has invalid split {entry.get('split')!r}"
+            )
         if sha256_text(str(doc.get("source") or "")) != entry.get("sha256"):
             raise EvalError(f"corpus sample {doc.get('id')!r} does not match its manifest SHA-256")
+        if "sha256" in doc and doc.get("sha256") != entry.get("sha256"):
+            raise EvalError(
+                f"corpus sample {doc.get('id')!r} carries a sha256 field disagreeing with the manifest"
+            )
         if sample_input_digest(doc) != entry.get("input_sha256"):
             raise EvalError(
                 f"corpus sample {doc.get('id')!r} does not match its manifest input SHA-256 "
                 "(direction, layer, memory or profile field changed)"
             )
         for name in ("split", "layer", "direction", "family"):
-            if name in entry and entry.get(name) != doc.get(name):
+            if entry.get(name) != doc.get(name):
                 raise EvalError(
                     f"corpus sample {doc.get('id')!r} disagrees with the manifest on {name}"
                 )
@@ -3459,6 +3472,10 @@ def _annotation_problem(raw: Any, where: str) -> dict[str, Any]:
         raise EvalError(
             f"{where}: comparison_outcome {comparison_outcome!r} must be one of {COMPARISON_OUTCOMES}"
         )
+    if severity == "resolved" and comparison_outcome != "improved":
+        raise EvalError(
+            f"{where}: severity 'resolved' requires comparison_outcome 'improved'"
+        )
     divergence_category = raw.get("divergence_category")
     if divergence_category is not None:
         divergence_category = _normalize_divergence_category(
@@ -3658,6 +3675,7 @@ def _burden_vector(
         )
         for outcome in outcomes
     }
+    lookup_problems = [problem for problem in problems if problem["needs_lookup"]]
     lookup_must = [problem for problem in must if problem["needs_lookup"]]
     run_present = run is not None
     failed = bool(run and run.get("failed"))
@@ -3684,16 +3702,16 @@ def _burden_vector(
         "lookup_must_root": len(lookup_must),
         "lookup_must_occ": sum(int(problem["occurrence_count"]) for problem in lookup_must),
         "lookup_improved_root": sum(
-            1 for problem in lookup_must if problem["comparison_outcome"] == "improved"
+            1 for problem in lookup_problems if problem["comparison_outcome"] == "improved"
         ),
         "lookup_broken_root": sum(
-            1 for problem in lookup_must if problem["comparison_outcome"] == "broken_regression"
+            1 for problem in lookup_problems if problem["comparison_outcome"] == "broken_regression"
         ),
         "lookup_unchanged_root": sum(
-            1 for problem in lookup_must if problem["comparison_outcome"] == "unchanged"
+            1 for problem in lookup_problems if problem["comparison_outcome"] == "unchanged"
         ),
         "lookup_new_root": sum(
-            1 for problem in lookup_must if problem["comparison_outcome"] == "new_error"
+            1 for problem in lookup_problems if problem["comparison_outcome"] == "new_error"
         ),
         "edit_chars": sum(int(problem["minimal_edit_chars"]) for problem in problems),
         "tokens": int(run.get("total_tokens") or 0) if run_present else 0,
@@ -4204,12 +4222,32 @@ def _load_agreement_annotations(
     )
 
 
+_RESIDUAL_SEVERITY_LABELS = ("must_fix", "polish", "absent")
+_RESIDUAL_SEVERITY_RANK = {"polish": 1, "must_fix": 2}
+
+
+def _residual_class_label(problems: dict[str, Any], root_cause_class: str) -> str:
+    """Highest residual severity of one class; resolved is not residual."""
+    best = "absent"
+    best_rank = 0
+    for problem in problems.values():
+        if problem["root_cause_class"] != root_cause_class:
+            continue
+        severity = str(problem["severity"])
+        rank = _RESIDUAL_SEVERITY_RANK.get(severity, 0)
+        if rank > best_rank:
+            best = severity
+            best_rank = rank
+    return best
+
+
 def _judge_annotation_counts(
     docs: dict[tuple[str, str], dict[str, Any]]
 ) -> dict[str, int]:
     problems = [problem for entry in docs.values() for problem in entry["problems"].values()]
     must = [problem for problem in problems if problem["severity"] == "must_fix"]
     polish = [problem for problem in problems if problem["severity"] == "polish"]
+    resolved = [problem for problem in problems if problem["severity"] == "resolved"]
     return {
         "documents": len({doc_id for (doc_id, _arm) in docs}),
         "document_arms": len(docs),
@@ -4217,6 +4255,8 @@ def _judge_annotation_counts(
         "must_fix_occurrences": sum(int(problem["occurrence_count"]) for problem in must),
         "polish_root_causes": len(polish),
         "polish_occurrences": sum(int(problem["occurrence_count"]) for problem in polish),
+        "resolved_root_causes": len(resolved),
+        "resolved_occurrences": sum(int(problem["occurrence_count"]) for problem in resolved),
         "must_fix_lookup_root_causes": sum(
             1 for problem in must if problem["needs_lookup"]
         ),
@@ -4294,44 +4334,79 @@ def score_agreement(
             "judges must annotate the same documents/arms "
             f"(missing from A={missing_a[:5]}, missing from B={missing_b[:5]})"
         )
-    units: list[dict[str, Any]] = []
+    root_units: list[dict[str, Any]] = []
     for key in sorted(docs_a):
         problems_a = docs_a[key]["problems"]
         problems_b = docs_b[key]["problems"]
         for root_id in sorted(set(problems_a) | set(problems_b)):
             problem_a = problems_a.get(root_id)
             problem_b = problems_b.get(root_id)
-            units.append(
+            root_units.append(
                 {
                     "doc_id": key[0],
                     "arm": key[1],
                     "root_cause_id": root_id,
                     "problem_a": problem_a,
                     "problem_b": problem_b,
-                    "label_a": problem_a["severity"] if problem_a else "absent",
-                    "label_b": problem_b["severity"] if problem_b else "absent",
                 }
             )
-    labels_a = [str(unit["label_a"]) for unit in units]
-    labels_b = [str(unit["label_b"]) for unit in units]
-    categories = ["must_fix", "polish", "absent"]
-    observed, kappa = _cohen_kappa(labels_a, labels_b, categories)
-    matched_units = [unit for unit in units if unit["problem_a"] and unit["problem_b"]]
-    matched_kappa = (
-        _cohen_kappa(
-            [str(unit["problem_a"]["severity"]) for unit in matched_units],
-            [str(unit["problem_b"]["severity"]) for unit in matched_units],
-            ["must_fix", "polish"],
-        )[1]
-        if matched_units
+    matched_units = [
+        unit for unit in root_units if unit["problem_a"] and unit["problem_b"]
+    ]
+    only_a_units = [
+        unit for unit in root_units if unit["problem_a"] and not unit["problem_b"]
+    ]
+    only_b_units = [
+        unit for unit in root_units if unit["problem_b"] and not unit["problem_a"]
+    ]
+    union_count = len(root_units)
+    match_rate: float | None = (
+        len(matched_units) / union_count if union_count else None
+    )
+    f1: float | None = (
+        2.0 * len(matched_units)
+        / (2.0 * len(matched_units) + len(only_a_units) + len(only_b_units))
+        if union_count
         else None
     )
-    match_rate = len(matched_units) / len(units) if units else 1.0
+    attribute_agreement_rate: float | None = None
+    matched_kappa: float | None = None
+    if matched_units:
+        attribute_agree = sum(
+            1
+            for unit in matched_units
+            if unit["problem_a"]["severity"] == unit["problem_b"]["severity"]
+            and unit["problem_a"]["root_cause_class"]
+            == unit["problem_b"]["root_cause_class"]
+        )
+        attribute_agreement_rate = attribute_agree / len(matched_units)
+        matched_kappa = _cohen_kappa(
+            [str(unit["problem_a"]["severity"]) for unit in matched_units],
+            [str(unit["problem_b"]["severity"]) for unit in matched_units],
+            ["must_fix", "polish", "resolved"],
+        )[1]
+    grid_labels_a: list[str] = []
+    grid_labels_b: list[str] = []
+    for key in sorted(docs_a):
+        problems_a = docs_a[key]["problems"]
+        problems_b = docs_b[key]["problems"]
+        for root_cause_class in ROOT_CAUSE_CLASSES:
+            grid_labels_a.append(_residual_class_label(problems_a, root_cause_class))
+            grid_labels_b.append(_residual_class_label(problems_b, root_cause_class))
+    grid_count = len(grid_labels_a)
     confusion: dict[str, dict[str, int]] = {
-        left: {right: 0 for right in categories} for left in categories
+        left: {right: 0 for right in _RESIDUAL_SEVERITY_LABELS}
+        for left in _RESIDUAL_SEVERITY_LABELS
     }
-    for label_a, label_b in zip(labels_a, labels_b):
+    for label_a, label_b in zip(grid_labels_a, grid_labels_b):
         confusion[label_a][label_b] += 1
+    if union_count == 0:
+        observed: float | None = None
+        kappa: float | None = None
+    else:
+        observed, kappa = _cohen_kappa(
+            grid_labels_a, grid_labels_b, list(_RESIDUAL_SEVERITY_LABELS)
+        )
 
     explicit_map: dict[tuple[str, str, str], str] = {}
     for index, row in enumerate(reconciliation, 1):
@@ -4348,7 +4423,10 @@ def score_agreement(
         if not all(key):
             raise EvalError(f"reconciliation row {index}: doc_id, arm and root_cause_id are required")
         explicit_map[key] = category
-    unit_keys = {(unit["doc_id"], unit["arm"], unit["root_cause_id"]) for unit in units}
+    unit_keys = {
+        (unit["doc_id"], unit["arm"], unit["root_cause_id"])
+        for unit in root_units
+    }
     unknown_reconciliation = sorted(set(explicit_map) - unit_keys)
     if unknown_reconciliation:
         raise EvalError(
@@ -4356,24 +4434,37 @@ def score_agreement(
         )
 
     divergence_rows: list[dict[str, Any]] = []
-    for unit in units:
+    for unit in root_units:
         problem_a = unit["problem_a"]
         problem_b = unit["problem_b"]
         explicit = explicit_map.get(
             (unit["doc_id"], unit["arm"], unit["root_cause_id"])
         )
+        category_a = problem_a.get("divergence_category") if problem_a else None
+        category_b = problem_b.get("divergence_category") if problem_b else None
+        if category_a and category_b and category_a != category_b:
+            raise EvalError(
+                f"conflicting divergence_category for {unit['doc_id']}/{unit['arm']}/"
+                f"{unit['root_cause_id']}: {category_a!r} vs {category_b!r}"
+            )
         if explicit is None:
-            if problem_a and problem_a.get("divergence_category"):
-                explicit = str(problem_a["divergence_category"])
-            elif problem_b and problem_b.get("divergence_category"):
-                explicit = str(problem_b["divergence_category"])
-        other = docs_b[(unit["doc_id"], unit["arm"])]["problems"] if problem_a else docs_a[
-            (unit["doc_id"], unit["arm"])
-        ]["problems"]
+            explicit = str(category_a or category_b) if (category_a or category_b) else None
+        key = (unit["doc_id"], unit["arm"])
+        if problem_a:
+            own_problems = docs_a[key]["problems"]
+            other_problems_all = docs_b[key]["problems"]
+        else:
+            own_problems = docs_b[key]["problems"]
+            other_problems_all = docs_a[key]["problems"]
+        other_unmatched = {
+            root_id: candidate
+            for root_id, candidate in other_problems_all.items()
+            if root_id not in own_problems
+        }
         category = _divergence_category(
             problem_a=problem_a,
             problem_b=problem_b,
-            other_problems=other,
+            other_problems=other_unmatched,
             explicit=explicit,
         )
         if category is None:
@@ -4407,28 +4498,50 @@ def score_agreement(
         for key in counts_a
         if key != "documents" and key != "document_arms"
     }
-    passed = kappa >= min_kappa
+    passed = kappa is not None and kappa >= min_kappa
     document_count = len({doc_id for (doc_id, _arm) in docs_a})
+    if kappa is None:
+        gate_message = (
+            "no annotated problem units; annotate the calibration set before release"
+        )
+    elif passed:
+        gate_message = "agreement meets the rubric gate"
+    else:
+        gate_message = (
+            "root-cause agreement is below the kappa gate; calibrate the rubric before release"
+        )
     return {
         "schema": AGREEMENT_SCHEMA,
         "judges": {"a": selected_a, "b": selected_b},
         "documents": document_count,
         "document_arms": len(docs_a),
-        "units": len(units),
+        "units": union_count,
+        "grid_units": grid_count,
+        "fixed_grid": {
+            "unit": "(doc_id, arm, root_cause_class)",
+            "classes": list(ROOT_CAUSE_CLASSES),
+            "labels": list(_RESIDUAL_SEVERITY_LABELS),
+            "rule": "highest residual severity per class; resolved is not residual and labels absent",
+        },
         "confusion": confusion,
-        "cohen_kappa": round(kappa, 4),
-        "pair_agreement_rate": round(observed, 4),
-        "root_cause_match_rate": round(match_rate, 4),
+        "cohen_kappa": round(kappa, 4) if kappa is not None else None,
+        "pair_agreement_rate": round(observed, 4) if observed is not None else None,
+        "root_cause_match_rate": round(match_rate, 4) if match_rate is not None else None,
+        "root_cause_f1": round(f1, 4) if f1 is not None else None,
+        "root_cause_id_counts": {
+            "matched": len(matched_units),
+            "only_a": len(only_a_units),
+            "only_b": len(only_b_units),
+            "union": union_count,
+        },
+        "matched_unit_attribute_agreement_rate": (
+            round(attribute_agreement_rate, 4)
+            if attribute_agreement_rate is not None
+            else None
+        ),
         "matched_only_kappa": round(matched_kappa, 4) if matched_kappa is not None else None,
         "min_kappa": min_kappa,
-        "gate": {
-            "passed": passed,
-            "message": (
-                "agreement meets the rubric gate"
-                if passed
-                else "root-cause agreement is below the kappa gate; calibrate the rubric before release"
-            ),
-        },
+        "gate": {"passed": passed, "message": gate_message},
         "counts": {"judge_a": counts_a, "judge_b": counts_b, "difference_b_minus_a": difference},
         "divergence": {
             "total": len(divergence_rows),
@@ -4457,11 +4570,18 @@ def score_agreement_command(args: argparse.Namespace) -> int:
     )
     write_json(args.out, report)
     if not report["gate"]["passed"]:
-        print(
-            f"error: Cohen's kappa {report['cohen_kappa']} is below {args.min_kappa}; "
-            "calibrate the burden rubric before release",
-            file=sys.stderr,
-        )
+        if report["cohen_kappa"] is None:
+            print(
+                "error: no annotated problem units in the calibration set; "
+                "annotate the calibration set before release",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"error: Cohen's kappa {report['cohen_kappa']} is below {args.min_kappa}; "
+                "calibrate the burden rubric before release",
+                file=sys.stderr,
+            )
         return 3
     return 0
 
@@ -4492,6 +4612,20 @@ def _judge_entries_as_rows(normalized: dict[str, Any], judge_id: str) -> list[di
 
 _FACT_CARD_LIMIT = 64
 _FACT_CARD_MATCH_FIELDS = ("surface", "source", "zh", "en", "term", "name")
+_FACT_KIND_PRIORITY = {"entity": 0, "term": 1, "alias": 2}
+
+
+def _fact_sort_key(fact: dict[str, Any]) -> tuple[int, int, str]:
+    kind = str(fact.get("kind") or "card")
+    priority = _FACT_KIND_PRIORITY.get(kind, 3)
+    if kind == "alias":
+        surfaces = [str(fact.get("surface") or "")]
+    elif kind in ("entity", "term"):
+        surfaces = [str(fact.get("zh") or ""), str(fact.get("en") or "")]
+    else:
+        surfaces = [str(fact.get(name) or "") for name in _FACT_CARD_MATCH_FIELDS]
+    surface_length = max((len(value) for value in surfaces), default=0)
+    return (priority, -surface_length, canonical_json(fact))
 
 
 def _read_kb_fact_rows(
@@ -4620,7 +4754,7 @@ def build_fact_card(source: str, sources: dict[str, Any]) -> list[dict[str, Any]
     unique: dict[str, dict[str, Any]] = {}
     for fact in facts:
         unique.setdefault(canonical_json(fact), fact)
-    ordered = [unique[key] for key in sorted(unique)]
+    ordered = sorted(unique.values(), key=_fact_sort_key)
     return ordered[:_FACT_CARD_LIMIT]
 
 

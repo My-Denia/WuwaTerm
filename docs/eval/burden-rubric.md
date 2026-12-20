@@ -35,7 +35,7 @@ Required problem fields:
 
 | Field | Meaning |
 | --- | --- |
-| `severity` | `must_fix` or `polish`. |
+| `severity` | `must_fix`, `polish` or `resolved`. `resolved` is only valid with `comparison_outcome: improved`. |
 | `root_cause_class` | One of the six classes below. |
 | `root_cause_id` | Stable slug for one independent root cause within `doc_id`/`arm`/`judge`. Repeated occurrences of the same cause share this id; a different wording or class is a different id. |
 | `occurrence_count` | Raw number of occurrences of this root cause in the delivered output. Defaults to 1 when omitted; must be an integer >= 1. |
@@ -53,7 +53,16 @@ and `minimal_edit_chars` sum, while `severity`, `root_cause_class`,
 `needs_lookup`, `comparison_outcome` and any explicit `divergence_category`
 must agree. A conflict fails closed rather than picking a value.
 
-## `must_fix` versus `polish`
+`resolved` records a baseline defect that the annotated output has completely
+fixed. It is tied to `comparison_outcome: improved`; the validator rejects any
+`resolved` entry with another outcome. Resolved entries are excluded from the
+remaining `must_fix`/`polish` totals, the remaining must-fix lookup count and
+the deliverability penalties (`zero_must`, `deliverable`), while they count in
+`improved`, net gain, the destruction denominator and (when `needs_lookup` is
+true) the lookup-improved count. A document whose only entries are resolved is
+deliverable.
+
+## `must_fix`, `polish` and `resolved`
 
 Judge the delivered output as a reader who needs it to be correct, not as a
 copy editor who prefers different wording.
@@ -124,10 +133,12 @@ effort to check but still counts as an official-fact dependency. Do not mark
 
 The aggregate reports:
 
-- total `must_fix` root causes with `needs_lookup: true` and their density per
-  1,000 non-empty source scalars;
-- their `improved` / `broken_regression` / `unchanged` / `new_error` counts and
-  the net lookup-burden change (`improved - broken_regression`).
+- total remaining `must_fix` root causes with `needs_lookup: true` and their
+  density per 1,000 non-empty source scalars;
+- over all `needs_lookup: true` entries (including resolved improved entries,
+  no longer restricted to remaining `must_fix`), the
+  `improved` / `broken_regression` / `unchanged` / `new_error` counts and the
+  net lookup-burden change (`improved - broken_regression`).
 
 ## `comparison_outcome`
 
@@ -135,7 +146,9 @@ Compare the problem on the annotated arm with the same document in the `prod`
 baseline:
 
 - `improved`: the root cause is better than in the baseline (the baseline had a
-  defect here and this output fixes it or reduces it to a milder residual);
+  defect here and this output fixes it or reduces it to a milder residual). Use
+  `severity: resolved` only when the baseline defect is fully fixed; keep a
+  milder residual as `must_fix`/`polish`.
 - `broken_regression`: the baseline handled this correctly and this output
   broke it;
 - `unchanged`: the same defect exists in both outputs;
@@ -152,9 +165,9 @@ net-gain number.
 `score-burden` (and `aggregate --annotations`) computes, per arm, with
 document-equal weight and a 10,000-resample paired bootstrap 95% CI:
 
-- whole-document deliverable rates: zero `must_fix` share, at most one
-  `polish` share, and the combined deliverable share (zero `must_fix` and at
-  most one `polish`);
+- whole-document deliverable rates: zero remaining `must_fix` share (resolved
+  entries excluded), at most one `polish` share, and the combined deliverable
+  share (zero remaining `must_fix` and at most one `polish`);
 - `must_fix` density per 1,000 non-empty source scalars, once by independent
   root cause and once by raw occurrence count;
 - net gain and destruction rate by root cause and by occurrence count;
@@ -184,29 +197,42 @@ $PY scripts/eval_quality_v2.py score-burden \
 
 Two independent judges annotate the same calibration set (Dev packets, or a
 dedicated calibration slice; never Holdout) without seeing each other's rows.
-`score-agreement` (alias `reconcile-judges`) builds the union of
-`(doc_id, arm, root_cause_id)` units and assigns each unit the label
-`must_fix`, `polish` or `absent` from each judge. Cohen's kappa is computed
-from that 3x3 confusion matrix; the paired agreement rate, root-cause match
-rate and matched-only severity kappa are reported beside it for diagnosis.
+`score-agreement` (alias `reconcile-judges`) computes the main Cohen's kappa on
+the fixed closed grid `(doc_id, arm, root_cause_class)`: each document/arm
+contributes all six root-cause classes, and each judge labels every cell with
+the highest residual severity (`must_fix` > `polish` > `absent`). A `resolved`
+entry is not a residual defect, so it labels its class `absent`; a class that
+has both a resolved entry and a residual entry uses the highest residual
+severity. The closed grid always includes true negatives `(absent, absent)` and
+covers root-cause classes, so a high but not identical agreement (for example
+about 90%) is not collapsed by open-union prevalence algebra.
+
+Alongside kappa the report gives the paired agreement rate, root-cause
+matching (`root_cause_id` match rate and F1 with matched/only-A/only-B counts)
+and the matched-unit `(severity, root_cause_class)` agreement rate plus
+matched-only severity kappa for diagnosis.
 
 Admission gate: **kappa must be >= 0.6** (`--min-kappa`, default 0.6). When
 kappa is below the gate, the command writes the report and exits non-zero (3)
-with a message to calibrate the rubric before release. Do not open Holdout
-while the gate is red.
+with a message to calibrate the rubric before release. If all annotated
+documents have no problem units (`units == 0`), the command fails closed:
+`cohen_kappa` is `null`, `gate.passed` is false and the exit code is 3. Do not
+open Holdout while the gate is red.
 
 Every disagreement unit must be reconciled into one of four categories:
 
 | Category | Meaning |
 | --- | --- |
-| `counting_unit_or_dedupe` | Same issue grouped differently: different `root_cause_id` for the same root-cause class, or a different `occurrence_count` for a shared root cause. |
+| `counting_unit_or_dedupe` | Same issue grouped differently: different `root_cause_id` for the same root-cause class among the other judge's *unmatched* roots (matched roots are filtered out first), or a different `occurrence_count` for a shared root cause. |
 | `severity_threshold` | Both saw the issue but one called it `must_fix` and the other `polish`, or one omitted an item the other judged `polish`. |
 | `official_fact_check_difference` | One judge checked official facts (official name/attribution class, `needs_lookup: true`) or reached a different official-fact outcome (`comparison_outcome`). |
-| `true_disagreement` | The issue's existence, class or judgement genuinely differs after the first three explanations are excluded. |
+| `true_disagreement` | The issue's existence, class or judgement genuinely differs after the first three explanations are excluded; a shared `root_cause_id` with different `root_cause_class` is here. |
 
 Explicit overrides can be supplied with a reconciliation JSONL
-(`doc_id`, `arm`, `root_cause_id`, `category`). Otherwise the command infers
-the category with the order above and writes every row in
+(`doc_id`, `arm`, `root_cause_id`, `category`). If both judges set different
+explicit `divergence_category` values on the same matched root, the command
+fails closed with an error instead of silently choosing one. Otherwise the
+command infers the category with the order above and writes every row in
 `divergence.rows`; the `divergence.by_category` counts and
 `counts.difference_b_minus_a` form the reconciliation table for a two-judge
 count difference (for example 8 versus 12 `must_fix` entries). Only
@@ -235,7 +261,10 @@ from an arm's output, so the three anonymous candidates see identical evidence:
   the source.
 
 Facts are canonical-JSON deduplicated, deterministic and bounded to 64 entries
-per packet. The key records each packet's `official_facts_sha256` for audit.
+per packet, ordered by type priority (`entity` > `term` > `alias`, other card
+rows after) and then descending surface length, so long-document aliases cannot
+crowd out entities or terms. The key records each packet's
+`official_facts_sha256` for audit.
 Cards do not replace independent judging and are not tuned per arm.
 
 ## Holdout sealing: 24 documents, at least 40,000 source scalars
