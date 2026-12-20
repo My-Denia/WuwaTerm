@@ -24,7 +24,7 @@ No paired-tag or protected-text rejections were observed over the past 30 days o
 
 ## 2. Offline Shadow-Mode Replay
 
-`classify_tag_integrity_failure` and `check_tag_binding` were replayed offline across the committed structure fixtures and a curated 18-case tag-drift suite. (Note: the local replay environment lacked the compiled `_wuwaterm_text_kernel` wheel, so `attribute_signature` used a local read-only parity stub matching `crates/wuwaterm-text-kernel/src/structure_check/markup.rs`, and `check_segment_structure` returned empty findings unless explicitly supplied; exact CI execution with the native extension covers the unit tests in `tests/test_structural_checks.py`.)
+`classify_tag_integrity_failure` and `check_tag_binding` were replayed offline across the committed structure fixtures and a curated 23-case tag-drift suite. (Note: the local replay environment lacked the compiled `_wuwaterm_text_kernel` wheel, so `attribute_signature` used a local read-only parity stub matching `crates/wuwaterm-text-kernel/src/structure_check/markup.rs`, and `check_segment_structure` returned empty findings unless explicitly supplied; exact CI execution with the native extension covers the unit tests in `tests/test_structural_checks.py`.)
 
 ### 2.1 Committed Fixtures
 
@@ -38,13 +38,15 @@ Key observations:
 - `S11` drops `<color=Red>` completely, so `classify_tag_integrity_failure` flags it as `fatal_corruption`; `tag_binding` intentionally stays silent on dropped tags because `placeholder_missing` / `paired_tag_integrity` already own tag deletion.
 - For `E15` (`共鸣效率≥150%` vs `Energy Regen < 150%`), no HTML tag is present; with real `check_segment_structure` findings enabled, `number_missing`/`number_unexpected` classify `E15` as `fatal_corruption`.
 
-### 2.2 Curated Tag-Drift Suite (18 Cases)
+### 2.2 Curated Tag-Drift Suite (23 Cases, Offline Parity-Stub Replay)
 
-| Category | Cases | Count | Classified `fatal_corruption` | Classified `display_only` | Accuracy |
+> **Evidence boundary:** The counts below come from an offline Python replay using a read-only parity stub for `attribute_signature` (matching `crates/wuwaterm-text-kernel/src/structure_check/markup.rs`) and empty default `check_segment_structure` findings where none were supplied, because the local environment lacked the compiled `_wuwaterm_text_kernel` wheel. Full native verification is governed by PR CI executing `tests/test_structural_checks.py` with the compiled extension.
+
+| Category | Cases | Count | Classified `fatal_corruption` | Classified `display_only` | Offline Replay |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Legal display-only drift | `D01` bold split, `D02` bold/italic re-nest, `D03` color split, `D04` italic split, `D05` gender-switch inside split bold | 5 | 0 | 5 | 5/5 |
-| Fatal corruption | `F01` empty, `F02` `{0}` loss, `F03` `%s` loss, `F04` unclosed `<b>`, `F05` crossed nesting, `F06` `href` mutated, `F07` unclosed `<a ...>`, `F08` tag dropped, `F09` `<color>` attr mutated, `F10` `5星` moved out of `<b>`, `F11` `<te>` split, `F12` `<te>` dropped, `F13` `5星` moved out of `<a href=...>` | 13 | 13 | 0 | 13/13 |
-| **Total** | | **18** | **13** | **5** | **18/18** |
+| Legal display-only drift | `D01` bold split, `D02` bold/italic re-nest, `D03` color split, `D04` italic split, `D05` gender-switch inside split bold, `D06` bold split preserving `<br/>` | 6 | 0 | 6 | 6/6 |
+| Fatal corruption | `F01` empty, `F02` `{0}` loss, `F03` `%s` loss, `F04` unclosed `<b>`, `F05` crossed nesting, `F06` `href` mutated, `F07` unclosed `<a ...>`, `F08` tag dropped, `F09` `<color>` attr mutated, `F10` `5星` moved out of `<b>`, `F11` `<te>` split, `F12` `<te>` dropped, `F13` `5星` moved out of `<a href=...>`, `F14` tags-only empty prose (`<b></b><b></b>`), `F15` `<br/>` dropped, `F16` `<br/>` invented, `F17` `HP` shifted out of `<b>` in `HP+20%` | 17 | 17 | 0 | 17/17 |
+| **Total** | | **23** | **17** | **6** | **23/23** |
 
 ## 3. Cross-Repository Contract Boundary (Telegram Protected Path)
 

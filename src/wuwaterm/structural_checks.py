@@ -511,7 +511,9 @@ _ANCHOR_NUMBER_RE = re.compile(
 # `SOL-3`, `T-G0NG`), underscore/colon identifiers (`foo_bar`, `ns::id`), or
 # uppercase abbreviations of length >= 2 (`HP`, `ATK`, `DEF`, `CRIT`).
 _ANCHOR_CODE_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9_\-+/]*(?:::[A-Za-z0-9_\-]+)*(?![A-Za-z0-9_])"
+    r"(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9_]*"
+    r"(?:-(?!\d+(?:\.\d+)?[%％])[A-Za-z0-9_]+|::[A-Za-z0-9_\-]+)*"
+    r"(?![A-Za-z0-9_])"
 )
 _GROUP_COMMA_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 # Loose HTML/game tag scanner for shadow-mode classification so long `<a href=...>`
@@ -637,7 +639,7 @@ def _classify_code_token(raw: str) -> str | None:
     if not token:
         return None
     has_digit = any(ch.isdigit() for ch in token)
-    has_code_punct = "_" in token or "::" in token or "/" in token
+    has_code_punct = "_" in token or "::" in token
     if has_digit or has_code_punct:
         return f"tok:{token.casefold()}"
     if len(token) >= 2 and token.isalpha() and token.isupper():
@@ -916,6 +918,11 @@ def _link_opener_counts(text: str) -> Counter[str]:
     return counts
 
 
+def _visible_prose_text(text: str) -> str:
+    """Strip inline HTML/game tags while preserving placeholders and visible prose."""
+    return _ANY_TAG_OPEN_CLOSE_RE.sub("", _TAG_RE.sub("", text))
+
+
 def classify_tag_integrity_failure(
     source: str,
     target: str,
@@ -936,6 +943,10 @@ def classify_tag_integrity_failure(
     present in ``source`` with all semantic anchors and links intact.
     """
     if not is_blank(source) and is_blank(target):
+        return TAG_SEVERITY_FATAL
+    if not is_blank(_visible_prose_text(source)) and is_blank(
+        _visible_prose_text(target)
+    ):
         return TAG_SEVERITY_FATAL
 
     active_findings = (
@@ -1001,19 +1012,15 @@ def classify_tag_integrity_failure(
         elif tgt_count < src_count:
             return TAG_SEVERITY_FATAL
 
-    # Check non-paired (e.g. `<br/>`) tokens for non-display loss/mismatch.
-    source_non_display_tokens = Counter(
-        t for t in extract_tags(source) if t.endswith("/>") and not _is_display_tag_token(t)
+    # Self-closing tags (including `<br/>`) cannot be legally split or
+    # re-nested; any loss or invention is fatal corruption.
+    source_self_closing_tokens = Counter(
+        t for t in extract_tags(source) if t.endswith("/>")
     )
-    target_non_display_tokens = Counter(
-        t for t in extract_tags(target) if t.endswith("/>") and not _is_display_tag_token(t)
+    target_self_closing_tokens = Counter(
+        t for t in extract_tags(target) if t.endswith("/>")
     )
-    if source_non_display_tokens != target_non_display_tokens:
+    if source_self_closing_tokens != target_self_closing_tokens:
         return TAG_SEVERITY_FATAL
 
     return TAG_SEVERITY_DISPLAY_ONLY
-
-
-def _is_display_tag_token(token: str) -> bool:
-    match = _TAG_RE.fullmatch(token)
-    return bool(match and match.group(2).lower() in _DISPLAY_ONLY_TAGS)

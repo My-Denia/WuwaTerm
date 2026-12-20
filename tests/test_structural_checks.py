@@ -518,6 +518,22 @@ def test_tag_binding_catches_displaced_anchors_and_avoids_false_positives():
     build = check_tag_binding("推荐<b>S0R1</b>配置", "S0R1 <b>setup</b> recommended")
     assert len(build) == 1 and build[0].source_span == StructureSpan(5, 9, "S0R1")
 
+    # Hyphenated identifiers stay intact while stat formulas split cleanly.
+    sol = check_tag_binding("到达<b>SOL-3</b>阶段", "SOL-3 <b>phase</b> reached")
+    assert len(sol) == 1 and sol[0].source_span == StructureSpan(5, 10, "SOL-3")
+    assert check_tag_binding("到达<b>SOL-3</b>阶段", "Reached <b>SOL-3</b> phase") == ()
+
+    hp_bonus = check_tag_binding("<b>HP</b>+20%", "HP+20% <b>bonus</b>")
+    assert len(hp_bonus) == 1 and hp_bonus[0].source_span == StructureSpan(3, 5, "HP")
+    assert hp_bonus[0].target_span == StructureSpan(0, 2, "HP")
+
+    hp_minus = check_tag_binding("<b>HP</b>-20%", "HP-20% <b>penalty</b>")
+    assert len(hp_minus) == 1 and hp_minus[0].source_span == StructureSpan(3, 5, "HP")
+    assert hp_minus[0].target_span == StructureSpan(0, 2, "HP")
+
+    hp_slash = check_tag_binding("<b>HP</b>/ATK", "HP/ATK <b>bonus</b>")
+    assert len(hp_slash) == 1 and hp_slash[0].source_span == StructureSpan(3, 5, "HP")
+
     link_src = '<a href="https://example.com/item/5">5星</a>共鸣者'
     link_tgt = '5-Star <a href="https://example.com/item/5">Resonator</a>'
     link_res = check_tag_binding(link_src, link_tgt)
@@ -643,11 +659,27 @@ def test_classify_tag_integrity_failure_shadow_severity():
         classify_tag_integrity_failure("<b>a</b>", '<a href="https://x" <b>a</b>')
         == TAG_SEVERITY_FATAL
     )
+    # Tags alone must not mask completely dropped visible prose.
+    assert (
+        classify_tag_integrity_failure("<b>重要</b>", "<b></b><b></b>")
+        == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure("<b>重要</b>", "<b>   </b>")
+        == TAG_SEVERITY_FATAL
+    )
+    # Self-closing display tags cannot be dropped or invented.
+    assert classify_tag_integrity_failure("a<br/>b", "ab") == TAG_SEVERITY_FATAL
+    assert classify_tag_integrity_failure("ab", "a<br/>b") == TAG_SEVERITY_FATAL
 
     # Display-only formatting drift: legal split or re-nesting of balanced pure
     # display tags present in source with semantics, placeholders and links intact.
     assert (
         classify_tag_integrity_failure("<b>a b</b>", "<b>a</b> <b>b</b>")
+        == TAG_SEVERITY_DISPLAY_ONLY
+    )
+    assert (
+        classify_tag_integrity_failure("<b>a<br/>b</b>", "<b>a</b><br/><b>b</b>")
         == TAG_SEVERITY_DISPLAY_ONLY
     )
     assert (
