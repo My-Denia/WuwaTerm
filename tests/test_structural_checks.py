@@ -518,10 +518,33 @@ def test_tag_binding_catches_displaced_anchors_and_avoids_false_positives():
     build = check_tag_binding("推荐<b>S0R1</b>配置", "S0R1 <b>setup</b> recommended")
     assert len(build) == 1 and build[0].source_span == StructureSpan(5, 9, "S0R1")
 
-    # Hyphenated identifiers stay intact while stat formulas never hide anchors.
+    # Hyphenated identifiers stay atomic when present in source without
+    # polluting standalone numbers or hiding merged target stat formulas.
     sol = check_tag_binding("到达<b>SOL-3</b>阶段", "SOL-3 <b>phase</b> reached")
     assert len(sol) == 1 and sol[0].source_span == StructureSpan(5, 10, "SOL-3")
     assert check_tag_binding("到达<b>SOL-3</b>阶段", "Reached <b>SOL-3</b> phase") == ()
+
+    sol_and_3_out = check_tag_binding(
+        "SOL-3阶段获得<b>3</b>点", "SOL-3 phase, gain 3 <b>points</b>"
+    )
+    assert len(sol_and_3_out) == 1
+    assert sol_and_3_out[0].source_span == StructureSpan(12, 13, "3")
+    assert sol_and_3_out[0].target_span == StructureSpan(18, 19, "3")
+
+    sol_and_3_swap = check_tag_binding(
+        "SOL-3阶段获得<b>3</b>点", "<b>SOL-3</b> phase, gain 3 points"
+    )
+    assert len(sol_and_3_swap) == 1
+    assert sol_and_3_swap[0].source_span == StructureSpan(12, 13, "3")
+    assert sol_and_3_swap[0].target_span == StructureSpan(25, 26, "3")
+
+    both_displaced = check_tag_binding(
+        "<b>SOL-3</b>和<b>3</b>", "SOL-3 and 3 <b>points</b>"
+    )
+    assert [(f.source_span.text if f.source_span else None) for f in both_displaced] == [
+        "SOL-3",
+        "3",
+    ]
 
     ns_sol = check_tag_binding("到达<b>ns::SOL-3</b>阶段", "ns::SOL-3 <b>phase</b> reached")
     assert len(ns_sol) == 1 and ns_sol[0].source_span == StructureSpan(5, 14, "ns::SOL-3")

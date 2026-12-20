@@ -652,16 +652,24 @@ def _classify_code_token(raw: str) -> str | None:
     return None
 
 
-def _extract_anchor_occurrences(text: str) -> list[_AnchorHit]:
-    """Extract code tokens, `<ACR>-<digits>` acronym prefixes, and numbers.
+def _extract_anchor_occurrences(
+    text: str,
+    *,
+    atomic_tok_keys: frozenset[str] | None = None,
+) -> list[_AnchorHit]:
+    """Extract code tokens and standalone numeric anchors.
 
-    Sub-anchors are intentionally preserved here so target-side lookups can
-    still see `100` inside `HP-100`, `1.5` inside `HP-1.5`, and `HP` inside
-    `HP-100`. Source-side deduplication happens in :func:`check_tag_binding`,
-    which prefers a longer exclusive `tok:` anchor over its inner sub-anchors.
+    When ``atomic_tok_keys`` is ``None`` (source side), every recognized ``tok:``
+    code token stays atomic so its inner digits and acronym prefix never pollute
+    independent anchors (e.g. ``SOL-3`` never interferes with a standalone ``3``).
+    When ``atomic_tok_keys`` is provided (target side), tokens present in the
+    source stay atomic while newly merged tokens (e.g. ``HP-100`` formed by
+    stripping a tag between ``HP-`` and ``100``) expand their inner numeric and
+    ``<ACR>-<digits>`` acronym-prefix anchors.
     """
     masked = _mask_markup_preserving_offsets(text)
     hits: list[_AnchorHit] = []
+    atomic_spans: list[tuple[int, int]] = []
     for match in _ANCHOR_CODE_TOKEN_RE.finditer(masked):
         raw = match.group(0)
         key = _classify_code_token(raw)
@@ -669,6 +677,11 @@ def _extract_anchor_occurrences(text: str) -> list[_AnchorHit]:
             continue
         start, end = match.start(), match.end()
         hits.append(_AnchorHit(key=key, start=start, end=end, text=text[start:end]))
+        if not key.startswith("tok:"):
+            continue
+        if atomic_tok_keys is None or key in atomic_tok_keys:
+            atomic_spans.append((start, end))
+            continue
         prefix_match = _HYPHEN_ACRONYM_PREFIX_RE.match(raw)
         if prefix_match is not None:
             prefix = prefix_match.group(1)
@@ -681,8 +694,17 @@ def _extract_anchor_occurrences(text: str) -> list[_AnchorHit]:
                     text=text[start:prefix_end],
                 )
             )
+    span_idx = 0
     for match in _ANCHOR_NUMBER_RE.finditer(masked):
         start, end = match.start(), match.end()
+        while span_idx < len(atomic_spans) and atomic_spans[span_idx][1] <= start:
+            span_idx += 1
+        if (
+            span_idx < len(atomic_spans)
+            and atomic_spans[span_idx][0] <= start
+            and end <= atomic_spans[span_idx][1]
+        ):
+            continue
         raw = match.group(0)
         hits.append(
             _AnchorHit(
@@ -694,30 +716,6 @@ def _extract_anchor_occurrences(text: str) -> list[_AnchorHit]:
         )
     hits.sort(key=lambda hit: (hit.start, hit.end))
     return hits
-
-
-def _dedupe_nested_source_anchors(
-    exclusive_src: dict[str, _AnchorHit],
-) -> dict[str, _AnchorHit]:
-    """Drop source sub-anchors wholly covered by an exclusive code token."""
-    code_spans = [
-        (hit.start, hit.end)
-        for key, hit in exclusive_src.items()
-        if key.startswith("tok:")
-    ]
-    if not code_spans:
-        return exclusive_src
-    return {
-        key: hit
-        for key, hit in exclusive_src.items()
-        if key.startswith("tok:")
-        or not any(
-            tok_start <= hit.start
-            and hit.end <= tok_end
-            and (hit.start, hit.end) != (tok_start, tok_end)
-            for tok_start, tok_end in code_spans
-        )
-    }
 
 
 def _span_position_for_pairs(
@@ -798,7 +796,10 @@ def check_tag_binding(
         return ()
 
     source_hits = _extract_anchor_occurrences(source)
-    target_hits = _extract_anchor_occurrences(target)
+    source_tok_keys = frozenset(
+        hit.key for hit in source_hits if hit.key.startswith("tok:")
+    )
+    target_hits = _extract_anchor_occurrences(target, atomic_tok_keys=source_tok_keys)
     source_masked = _mask_markup_preserving_offsets(source) if entity_pairs else ""
     target_masked = _mask_markup_preserving_offsets(target) if entity_pairs else ""
 
@@ -818,9 +819,9 @@ def check_tag_binding(
             elif pos == "outside":
                 src_outside.add(hit.key)
 
-        exclusive_src = _dedupe_nested_source_anchors(
-            {key: hit for key, hit in src_inside.items() if key not in src_outside}
-        )
+        exclusive_src = {
+            key: hit for key, hit in src_inside.items() if key not in src_outside
+        }
         if exclusive_src:
             tgt_inside: set[str] = set()
             tgt_outside: dict[str, _AnchorHit] = {}
