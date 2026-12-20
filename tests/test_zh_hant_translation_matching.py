@@ -202,6 +202,33 @@ def test_single_meaning_zh_hant_surface_keeps_its_own_candidates(
         translator.service.close()
 
 
+def test_zh_hant_alias_collision_does_not_leak_into_a_single_meaning_alias(
+    tmp_path: Path,
+) -> None:
+    db_path = make_terms_db(
+        tmp_path / "terms.db",
+        (
+            _record("回声", "Echo", hant="回聲", source_id="40"),
+            _record("代号", "Codename", hant="Echo", source_id="41"),
+        ),
+    )
+    translator = SentenceTranslator(db_path)
+    try:
+        # ``Echo`` is both 回声's English surface and 代号's traditional alias,
+        # so the English key carries two pairs. 回聲 still means 回声 only, and
+        # its own candidate entry has to be decided after that merge.
+        assert {pair[:2] for pair in translator._reference_candidates()["Echo"]} == {
+            ("回声", "Echo"),
+            ("代号", "Codename"),
+        }
+        references = translator._lock_terms_with_references(
+            "回聲", to_chinese=False
+        ).references
+        assert {(ref.zh, ref.en) for ref in references} == {("回声", "Echo")}
+    finally:
+        translator.service.close()
+
+
 def test_zh_hant_inherits_reference_only_policy() -> None:
     entries = (_entry(1, "声骸", "Echo"), _entry(2, "长离", "Changli"))
     snapshot = build_lockable_snapshot(

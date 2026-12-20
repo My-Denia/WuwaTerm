@@ -365,6 +365,10 @@ def _merge_zh_hant_reference_candidates(
         surface: {(zh, en): category for zh, en, category in choices}
         for surface, choices in candidates.items()
     }
+    # Single-meaning surfaces wait until every competing pair is merged: their
+    # English fallback must be judged against the final table, not the one from
+    # before a traditional alias added a pair under that English key.
+    pending: list[tuple[str, dict[tuple[str, str], str]]] = []
     for surface, owners in hant_owners.items():
         if surface in excluded:
             continue
@@ -379,9 +383,15 @@ def _merge_zh_hant_reference_candidates(
                 continue
             pair = (entry.zh, entry.en)
             pairs[pair] = _lowest_category(pairs.get(pair), entry.category)
-        if len(pairs) < 2 and all(
-            (zh, en) in pairs for zh, en, _category in candidates.get(owner[1], ())
-        ):
+        if len(pairs) < 2:
+            pending.append((surface, pairs))
+            continue
+        bucket = merged.setdefault(surface, {})
+        for pair, category in pairs.items():
+            bucket[pair] = _lowest_category(bucket.get(pair), category)
+    for surface, pairs in pending:
+        english = next(iter(pairs))[1]
+        if all(pair in pairs for pair in merged.get(english, {})):
             # One meaning, and the English fallback in ``_span_decision`` can
             # only lend it the same pair: registering it would buy nothing.
             continue
