@@ -2321,6 +2321,8 @@ def _without_leading_article(name: str) -> str:
 def _compact_gloss(gloss: str, *, to_chinese: bool) -> str:
     """One target-language side of a bilingual gloss, compacted for one line."""
     text = " ".join((gloss or "").split())
+    # Graph provenance annotations are retrieval metadata, never prompt text.
+    text = " ".join(re.sub(r"\[1-hop:[^\]]*\]", " ", text).split())
     if not text:
         return ""
     if "|" in text:
