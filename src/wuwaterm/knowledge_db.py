@@ -114,11 +114,8 @@ KB_CORE_FIELD_FAMILIES = frozenset(
         "monster",
         "echo",
         "animal",
-        "item",
         "player_title",
-        "lore_term",
         "handbook_noun",
-        "faction",
     }
 )
 NegativeShield = Literal["hard", "soft", "none"]
@@ -402,7 +399,7 @@ CREATE INDEX IF NOT EXISTS idx_kb_dossiers_entity ON kb_dossiers(entity_id);
 CREATE INDEX IF NOT EXISTS idx_kb_dossiers_type_role ON kb_dossiers(entity_type, field_role);
 
 CREATE TABLE IF NOT EXISTS kb_surface_prior (
-  surface TEXT NOT NULL,
+  surface TEXT NOT NULL COLLATE NOCASE,
   script TEXT NOT NULL CHECK(script IN ('Hans', 'Hant', 'Latn')),
   entity_id TEXT NOT NULL,
   field_family TEXT NOT NULL,
@@ -411,9 +408,6 @@ CREATE TABLE IF NOT EXISTS kb_surface_prior (
   prior REAL NOT NULL CHECK(prior >= 0.0 AND prior <= 1.0),
   PRIMARY KEY (surface, script, entity_id, field_family)
 );
-
-CREATE INDEX IF NOT EXISTS idx_kb_surface_prior_lookup
-  ON kb_surface_prior(surface, script);
 
 CREATE TABLE IF NOT EXISTS kb_senses (
   surface_zh TEXT NOT NULL,
@@ -427,8 +421,6 @@ CREATE TABLE IF NOT EXISTS kb_senses (
   PRIMARY KEY (surface_zh, en_norm, field_role, key_family)
 );
 
-CREATE INDEX IF NOT EXISTS idx_kb_senses_surface ON kb_senses(surface_zh);
-
 CREATE TABLE IF NOT EXISTS kb_phrases (
   phrase_zh TEXT NOT NULL,
   phrase_en TEXT NOT NULL,
@@ -437,8 +429,6 @@ CREATE TABLE IF NOT EXISTS kb_phrases (
   pmi REAL NOT NULL,
   PRIMARY KEY (phrase_zh, phrase_en)
 );
-
-CREATE INDEX IF NOT EXISTS idx_kb_phrases_zh ON kb_phrases(phrase_zh);
 """
 
 KB_SCHEMA = KB_CORE_SCHEMA + KB_STRUCTURED_SCHEMA + KB_PARALLEL_SCHEMA
@@ -1489,7 +1479,9 @@ class KnowledgeBaseReader:
         if not self._has_structured_tables or not surface or not surface.strip():
             return ()
         cleaned = surface.strip()
-        return tuple(self._load_surface_priors({cleaned}, script=script).get(cleaned, ()))
+        return tuple(
+            self._load_surface_priors({cleaned}, script=script).get(cleaned.casefold(), ())
+        )
 
     def _load_surface_priors(
         self, surfaces: Collection[str], *, script: str | None = None
@@ -1514,7 +1506,7 @@ class KnowledgeBaseReader:
                 params,
             ).fetchall()
             for row in rows:
-                grouped.setdefault(str(row["surface"]), []).append(
+                grouped.setdefault(str(row["surface"]).casefold(), []).append(
                     SurfacePrior(
                         surface=str(row["surface"]),
                         script=str(row["script"]),
@@ -1593,19 +1585,19 @@ class KnowledgeBaseReader:
             )
         )
         zh_buckets: dict[str, list[int]] = {}
-        en_buckets: dict[str, list[int]] = {}
+        en_index: dict[str, list[int]] = {}
         max_en_words = 1
         for idx, phrase in enumerate(rows):
             if len(phrase.phrase_zh) >= 2:
                 zh_buckets.setdefault(phrase.phrase_zh[:2], []).append(idx)
-            tokens = phrase.phrase_en.casefold().split()
-            if tokens:
-                en_buckets.setdefault(tokens[0], []).append(idx)
-                max_en_words = max(max_en_words, len(tokens))
+            en_norm = phrase.phrase_en.casefold()
+            if en_norm:
+                en_index.setdefault(en_norm, []).append(idx)
+                max_en_words = max(max_en_words, len(phrase.phrase_en.split()))
         index = (
             rows,
             {key: tuple(value) for key, value in zh_buckets.items()},
-            {key: tuple(value) for key, value in en_buckets.items()},
+            {key: tuple(value) for key, value in en_index.items()},
             max_en_words,
         )
         self._phrase_index = index
@@ -1620,7 +1612,7 @@ class KnowledgeBaseReader:
         """
         if not self._has_structured_tables or not text:
             return ()
-        rows, zh_buckets, en_buckets, max_en_words = self._load_phrase_index()
+        rows, zh_buckets, en_index, max_en_words = self._load_phrase_index()
         if not rows:
             return ()
         matched: set[int] = set()
@@ -1632,11 +1624,9 @@ class KnowledgeBaseReader:
         if tokens:
             for start in range(len(tokens)):
                 for width in range(1, min(max_en_words, len(tokens) - start) + 1):
-                    for idx in en_buckets.get(tokens[start], ()):
-                        if rows[idx].phrase_en.casefold() == " ".join(
-                            tokens[start : start + width]
-                        ):
-                            matched.add(idx)
+                    matched.update(
+                        en_index.get(" ".join(tokens[start : start + width]), ())
+                    )
         hits = [rows[idx] for idx in matched]
         hits.sort(
             key=lambda row: (-len(row.phrase_zh), -row.support, row.phrase_zh, row.phrase_en)
@@ -2375,7 +2365,9 @@ class KnowledgeBaseReader:
             if prior_rows:
                 shielded_accums: dict[tuple[str, str], _KeyAccum] = {}
                 for key, acc in accums.items():
-                    shield = decide_surface_shield(prior_rows.get(key[1], ()))
+                    shield = decide_surface_shield(
+                        prior_rows.get(key[1].casefold(), ())
+                    )
                     if shield == "hard":
                         continue
                     if shield == "soft":

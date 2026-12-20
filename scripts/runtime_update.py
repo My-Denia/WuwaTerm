@@ -181,6 +181,15 @@ with closing(sqlite3.connect(uri, uri=True)) as conn:
     core_tables = expected_base - corpus_tables
     if base_tables not in (expected_base, core_tables):
         raise SystemExit(8)
+    present_structured = tables & structured_tables
+    if present_structured not in (set(), structured_tables):
+        raise SystemExit(8)
+    if (
+        expected_builder.isdigit()
+        and int(expected_builder) >= 6
+        and present_structured != structured_tables
+    ):
+        raise SystemExit(8)
     meta = {
         str(row[0]): str(row[1])
         for row in conn.execute(

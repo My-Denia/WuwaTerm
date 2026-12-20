@@ -3486,8 +3486,8 @@ def _write_structured_wutheringdata(root: Path) -> Path:
                 "TalentDoc": "FavorRoleInfo_1001_TalentDoc",
                 "TalentCertification": "FavorRoleInfo_1001_TalentCertification",
                 "CVNameCn": "FavorRoleInfo_1001_CN",
-                "CVNameJp": "",
-                "CVNameKo": "",
+                "CVNameJp": "FavorRoleInfo_1001_JP",
+                "CVNameKo": "FavorRoleInfo_1001_KO",
                 "CVNameEn": "",
             }
         ],
@@ -3550,6 +3550,8 @@ def _write_structured_wutheringdata(root: Path) -> Path:
             "Stable.",
         ),
         ("FavorRoleInfo_1001_CN", "声优甲", "聲優甲", "VA Alpha"),
+        ("FavorRoleInfo_1001_JP", "Rebecca Yeo", "Rebecca Yeo", "Rebecca Yeo"),
+        ("FavorRoleInfo_1001_KO", "石川由依", "石川由依", "石川由依"),
         ("Skill_5001_SkillName", "风刃", "風刃", "Wind Blade"),
         (
             "Skill_5001_SkillResume",
@@ -3628,6 +3630,18 @@ def test_archive_mining_tables_and_reader_queries(tmp_path: Path):
         # CV names are a hard shield; official core names never are.
         assert reader.is_negative_shield("聲優甲") == "hard"
         assert reader.is_negative_shield("清风") == "none"
+        # A pure-Latin CV name is Latn (not Hans) and matches case-insensitively.
+        latin = reader.query_surface_prior("Rebecca Yeo")
+        assert latin and {row.script for row in latin} == {"Latn"}
+        assert reader.is_negative_shield("rebecca yeo") == "hard"
+        assert reader.is_negative_shield("REBECCA YEO", script="en") == "hard"
+        # A shared simplified/traditional CJK spelling is stored under both scripts.
+        shared_hans = reader.query_surface_prior("石川由依", script="zh-Hans")
+        shared_hant = reader.query_surface_prior("石川由依", script="zh-Hant")
+        assert shared_hans and shared_hant
+        assert reader.is_negative_shield("石川由依", script="zh-Hant") == "hard"
+        # A traditional-only spelling is not served under the simplified script.
+        assert reader.query_surface_prior("清風", script="Hans") == ()
         # Competing senses are preserved instead of collapsing to one.
         senses = reader.query_senses("风刃")
         assert len({sense.field_role for sense in senses}) >= 2

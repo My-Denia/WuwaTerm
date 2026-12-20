@@ -1157,6 +1157,8 @@ def _archive_surface_script(
     shared simplified/traditional spelling stays ``Hans`` because the text is
     identical in both scripts.
     """
+    if not CJK_RE.search(surface):
+        return KB_SCRIPT_LATN
     card = card_by_id.get(source_card_id)
     if card is not None:
         if surface == card.names.get("zh-Hant") and surface != card.names.get("zh-Hans"):
@@ -1172,12 +1174,37 @@ def _archive_surface_script(
     return KB_SCRIPT_HANS if CJK_RE.search(surface) else KB_SCRIPT_LATN
 
 
+def _archive_shared_surface(
+    surface: str,
+    source_card_id: str,
+    card_by_id: dict[str, EntityCard],
+    cv_by_id: dict[str, dict[str, str]],
+) -> bool:
+    """Whether a CJK surface is the same simplified and traditional spelling."""
+    card = card_by_id.get(source_card_id)
+    if card is not None:
+        hans = card.names.get("zh-Hans", "")
+        hant = card.names.get("zh-Hant", "")
+        return bool(hans) and hans == hant == surface
+    cv = cv_by_id.get(source_card_id)
+    if cv is not None:
+        hans = cv.get("zh-Hans", "")
+        hant = cv.get("zh-Hant", "")
+        return bool(hans) and hans == hant == surface
+    return False
+
+
 def _build_surface_prior_rows(
     archive: ArchiveExtractionResult | None,
     mining: MiningResult | None,
     archive_entity_by_card: dict[str, str],
 ) -> list[tuple[str, str, str, str, int, int, float]]:
-    """Map mined prior rows onto the KB schema, keeping CV rows at ``prior=0``."""
+    """Map mined prior rows onto the KB schema, keeping CV rows at ``prior=0``.
+
+    A CJK surface whose simplified and traditional spellings are identical is
+    written under both scripts, because a query may legitimately ask for
+    either; a surface that only exists in simplified form stays ``Hans``.
+    """
     if mining is None:
         return []
     card_by_id = {card.card_id: card for card in (archive.cards if archive else ())}
@@ -1186,19 +1213,32 @@ def _build_surface_prior_rows(
     for row in mining.surface_prior_rows:
         surface = str(row["surface_zh"])
         source_card_id = str(row["source_card_id"])
-        candidate = (
-            surface,
-            _archive_surface_script(surface, source_card_id, card_by_id, cv_by_id),
-            archive_entity_by_card.get(source_card_id, source_card_id),
-            str(row["field_family"]),
-            int(row["linked_count"]),
-            int(row["total_count"]),
-            float(row["prior"]),
-        )
-        key = candidate[:4]
-        previous = rows.get(key)
-        if previous is None or candidate[5] > previous[5]:
-            rows[key] = candidate
+        script = _archive_surface_script(surface, source_card_id, card_by_id, cv_by_id)
+        scripts: tuple[str, ...] = (script,)
+        if (
+            script == KB_SCRIPT_HANS
+            and CJK_RE.search(surface)
+            and _archive_shared_surface(surface, source_card_id, card_by_id, cv_by_id)
+        ):
+            scripts = (KB_SCRIPT_HANS, KB_SCRIPT_HANT)
+        for row_script in scripts:
+            candidate = (
+                surface,
+                row_script,
+                archive_entity_by_card.get(source_card_id, source_card_id),
+                str(row["field_family"]),
+                int(row["linked_count"]),
+                int(row["total_count"]),
+                float(row["prior"]),
+            )
+            key = (surface.casefold(), row_script, candidate[2], candidate[3])
+            previous = rows.get(key)
+            if previous is None or (candidate[5], candidate[4], candidate[6]) > (
+                previous[5],
+                previous[4],
+                previous[6],
+            ):
+                rows[key] = candidate
     return [rows[key] for key in sorted(rows)]
 
 
@@ -1366,6 +1406,25 @@ def create_knowledge_database(
     for spec in sorted(entities, key=lambda item: item.entity_id):
         entity_by_id.setdefault(spec.entity_id, spec)
 
+    # Exploration tools are a late supplement over already-determined
+    # evidence. Original entities, their valid aliases, and the stems
+    # derived from them are fixed first; a tool pair is admitted afterwards
+    # only into surfaces none of those occupy, only from the real Arikatsu
+    # source, and only when an actual terms.db was supplied (a revision-only
+    # build has no dictionary surfaces to defer to, so it adds no tools).
+    # The archive merge below already respects this split, and the tool
+    # admission later reuses resolved_terms_surfaces: no second terms read.
+    original_entity_by_id = {
+        entity_id: spec
+        for entity_id, spec in entity_by_id.items()
+        if spec.entity_type != "exploration_tool"
+    }
+    if not original_entity_by_id:
+        raise KnowledgeBuildError("no knowledge entities were extracted")
+    tool_specs = [
+        spec for spec in entity_by_id.values() if spec.entity_type == "exploration_tool"
+    ]
+
     # Merge the structured archive cards into the existing entity set. Existing
     # entities always win: a card that resolves onto one (``term:850001`` or a
     # role card onto its playable ``resonator``) only enriches it through its
@@ -1385,7 +1444,7 @@ def create_knowledge_database(
         )
     )
     canonical_owners: dict[str, set[str]] = {}
-    for spec in entity_by_id.values():
+    for spec in original_entity_by_id.values():
         for canonical in (spec.zh, spec.en):
             if norm := normalize_text(canonical):
                 canonical_owners.setdefault(norm, set()).add(spec.entity_id)
@@ -1417,6 +1476,7 @@ def create_knowledge_database(
             en=en_name,
             trust_tier="official_authoritative",
         )
+        original_entity_by_id[target] = entity_by_id[target]
         for norm in (zh_norm, en_norm):
             if norm:
                 canonical_owners.setdefault(norm, set()).add(target)
@@ -1434,24 +1494,6 @@ def create_knowledge_database(
         resolved_terms_surfaces = frozenset()
         resolved_terms_bilingual_surfaces = frozenset()
 
-    # Exploration tools are a late supplement over already-determined
-    # evidence. Original entities, their valid aliases, and the stems
-    # derived from them are fixed first; a tool pair is admitted afterwards
-    # only into surfaces none of those occupy, only from the real Arikatsu
-    # source, and only when an actual terms.db was supplied (a revision-only
-    # build has no dictionary surfaces to defer to, so it adds no tools).
-    # This reuses resolved_terms_surfaces above: no second terms read and no
-    # full-dictionary pair maps are built.
-    original_entity_by_id = {
-        entity_id: spec
-        for entity_id, spec in entity_by_id.items()
-        if spec.entity_type != "exploration_tool"
-    }
-    if not original_entity_by_id:
-        raise KnowledgeBuildError("no knowledge entities were extracted")
-    tool_specs = [
-        spec for spec in entity_by_id.values() if spec.entity_type == "exploration_tool"
-    ]
     alias_specs = list(aliases)
     if archive is not None:
         for card in archive_cards:

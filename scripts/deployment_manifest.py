@@ -986,6 +986,14 @@ def read_knowledge_identity(
     actual_fingerprint = metadata.get("kb_feature_fingerprint", "")
     if (
         actual_builder_version == KB_BUILDER_VERSION
+        and not EXPECTED_KB_STRUCTURED_TABLES <= tables
+    ):
+        raise ManifestError(
+            "knowledge database is missing its structured tables",
+            code="knowledge_database_schema_mismatch",
+        )
+    if (
+        actual_builder_version == KB_BUILDER_VERSION
         and "parallel_text" in tables
         and "dialogue_occurrence" not in tables
     ):
