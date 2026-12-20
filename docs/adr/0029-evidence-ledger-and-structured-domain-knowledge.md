@@ -61,7 +61,7 @@ that were coupled, not independent:
    tokens, with a 120-character floor for a short source, a 400-character
    ceiling up to 1,500 source scalars that scales smoothly to 800 beyond, and
    the token ratio as the hard limit. Prompt bytes,
-   `prompt_references.items`, the call's `kb_revision` and post-verify all
+   `prompt_references.items`, the call's `knowledge_revision` and post-verify all
    consume that one render, so a line dropped for budget cannot leave a
    reference, a revision or a term obligation behind.
 
