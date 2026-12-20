@@ -2598,22 +2598,30 @@ def _prompt_reference_selections(
     )
 
 
+def _ascii_surface_pattern(form: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"(?<![A-Za-z0-9]){re.escape(form)}(?![A-Za-z0-9])",
+        re.IGNORECASE,
+    )
+
+
 def _find_surface_span(source: str, surface: str) -> tuple[int, int] | None:
     if not source or not surface:
+        return None
+    forms = tuple(dict.fromkeys((surface, *plural_forms(surface))))
+    if surface.isascii():
+        # Boundary-aware matching before any raw prefix search: "Resonator"
+        # must cover the whole "Resonators" and never stop at its stem.
+        for form in forms:
+            match = _ascii_surface_pattern(form).search(source)
+            if match is not None:
+                return match.start(), match.end()
         return None
     start = source.find(surface)
     if start >= 0:
         return start, start + len(surface)
-    forms = tuple(dict.fromkeys((surface, *plural_forms(surface))))
     for form in forms:
-        if form.isascii():
-            match = re.search(
-                rf"(?<![A-Za-z0-9]){re.escape(form)}(?![A-Za-z0-9])",
-                source,
-                re.IGNORECASE,
-            )
-        else:
-            match = re.search(re.escape(form), source, re.IGNORECASE)
+        match = re.search(re.escape(form), source, re.IGNORECASE)
         if match is not None:
             return match.start(), match.end()
     return None
@@ -2622,13 +2630,21 @@ def _find_surface_span(source: str, surface: str) -> tuple[int, int] | None:
 def _find_surface_spans(source: str, surface: str) -> tuple[tuple[int, int], ...]:
     if not source or not surface:
         return ()
-    spans: list[tuple[int, int]] = []
+    forms = tuple(dict.fromkeys((surface, *plural_forms(surface))))
+    if surface.isascii():
+        ascii_spans: set[tuple[int, int]] = set()
+        for form in forms:
+            ascii_spans.update(
+                match.span() for match in _ascii_surface_pattern(form).finditer(source)
+            )
+        return tuple(sorted(ascii_spans))
+    raw_spans: list[tuple[int, int]] = []
     start = source.find(surface)
     while start >= 0:
-        spans.append((start, start + len(surface)))
+        raw_spans.append((start, start + len(surface)))
         start = source.find(surface, start + len(surface))
-    if spans:
-        return tuple(spans)
+    if raw_spans:
+        return tuple(raw_spans)
     span = _find_surface_span(source, surface)
     return (span,) if span is not None else ()
 

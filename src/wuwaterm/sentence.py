@@ -2782,27 +2782,36 @@ class SentenceTranslator:
             for rule, count in after_layer1.items()
             if rule not in _LAYOUT_RULES
         )
-        # Preferred review defects are conditional wording only; a retry may
-        # reduce them, but must never trade them for new hard defects and may
-        # only match the baseline count when the layout hierarchy improved.
+        # Acceptance compares hard defects first. Preferred review defects are
+        # conditional wording only: a retry that strictly reduces hard defects
+        # is accepted even when a preferred reference reappears; only equal
+        # hard counts fall back to comparing preferred counts, and equal
+        # preferred counts may match only with a better layout hierarchy.
         baseline_hard = sum(
             1 for item in baseline if item.rule_id != "preferred_reference"
         )
         after_hard = sum(
             1 for item in after if item.rule_id != "preferred_reference"
         )
+        baseline_preferred = len(baseline) - baseline_hard
+        after_preferred = len(after) - after_hard
         layout_improved = layout_level(after_layer1) < layout_level(baseline_layer1)
-        total_not_worse = len(after) < len(baseline) or (
-            len(after) == len(baseline)
-            and layout_improved
-            and after_hard <= baseline_hard
-            and all(
-                count <= baseline_layer1[rule]
-                for rule, count in after_layer1.items()
-                if rule not in _LAYOUT_RULES
+        accepted_by_counts = after_hard < baseline_hard or (
+            after_hard == baseline_hard
+            and (
+                after_preferred < baseline_preferred
+                or (
+                    after_preferred == baseline_preferred
+                    and layout_improved
+                    and all(
+                        count <= baseline_layer1[rule]
+                        for rule, count in after_layer1.items()
+                        if rule not in _LAYOUT_RULES
+                    )
+                )
             )
         )
-        if not total_not_worse or aggravated or after_hard > baseline_hard:
+        if not accepted_by_counts or aggravated:
             request_trace.note_post_verify_repair(succeeded=False)
             return None
         if any(item.rule_id == TAG_INTEGRITY_RULE_ID for item in after):

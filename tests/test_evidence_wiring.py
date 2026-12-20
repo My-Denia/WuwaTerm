@@ -38,6 +38,7 @@ from wuwaterm.translation_plan import (
     DOMAIN_KNOWLEDGE_HEADER,
     RequestPolicy,
     TranslationPlan,
+    _find_surface_span,
     _format_selected_domain_knowledge_block,
     build_translation_prompt,
     build_translation_request_spec,
@@ -607,3 +608,57 @@ def test_preferred_reference_is_not_forced_beside_hard_defects(tmp_path: Path) -
         assert [d.rule_id for d in pure_defects] == ["preferred_reference"]
     finally:
         translator.close_knowledge_reader()
+
+
+def test_ascii_plural_lock_span_uses_whole_word_boundary() -> None:
+    source = "Resonators stand."
+    placeholder = "__WUWA_TERM_0123456789abcdef_0000__"
+    span = _find_surface_span(source, "Resonator")
+    assert span == (0, 10)
+    view = CanonicalSourceView.from_source(source)
+    assert view.slice_source(span) == "Resonators"
+    plan = TranslationPlan(
+        source_text=source,
+        prepared_text=source,
+        locked_text=f"{placeholder} stand.",
+        locks=((placeholder, "共鸣者", "Resonator"),),
+        references=(),
+        to_chinese=True,
+    )
+    built = build_translation_prompt(plan)
+    assert built.evidence_ledger is not None
+    locks = [
+        mention
+        for mention in built.evidence_ledger.mentions
+        if mention.mention_id.startswith("locked_term:")
+    ]
+    assert len(locks) == 1
+    assert locks[0].span == (0, 10)
+    assert locks[0].surface == "Resonators"
+    assert built.evidence_ledger.source_view.slice_source(locks[0].span) == "Resonators"
+
+
+def test_hard_defect_fix_is_accepted_even_when_preferred_reappears(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    enable_llm_env(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    make_terms_db(
+        db_path,
+        records=(TermRecord("resonator", "fixture", "1", "1", "今汐", "Jinhsi"),),
+    )
+    llm = ScriptedLlm("她造成了伤害。", "她造成了350点伤害。")
+    translator = SentenceTranslator(db_path, llm_transport=llm.transport)
+
+    async def run() -> str:
+        try:
+            return await translator.translate_async(
+                "Jinhsi dealt 350 damage.", to_chinese=True, propagate_errors=True
+            )
+        finally:
+            await translator.aclose()
+
+    result = asyncio.run(run())
+    assert result == "她造成了350点伤害。"
+    assert llm.calls == 2
+    assert "number_missing" in llm.system(1)
