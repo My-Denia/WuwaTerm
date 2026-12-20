@@ -1153,9 +1153,9 @@ def _archive_surface_script(
     """Name the native script a mined surface was written in.
 
     A surface that is a card's traditional-only spelling is ``Hant``; its
-    simplified spelling is ``Hans``; a non-CJK CV fallback is ``Latn``. A
-    shared simplified/traditional spelling stays ``Hans`` because the text is
-    identical in both scripts.
+    simplified spelling is ``Hans``; a non-CJK surface, such as a CV's Latin
+    name, is ``Latn``. A shared simplified/traditional spelling stays ``Hans``
+    because the text is identical in both scripts.
     """
     if not CJK_RE.search(surface):
         return KB_SCRIPT_LATN
