@@ -295,6 +295,14 @@ class DomainKnowledgeCandidate:
     matched_probe_count: int = 0
     graph_anchor_count: int = 0
     requires_domain_context: bool = False
+    # Compact KB v6 hints, already projected into the request's target
+    # language by ``knowledge_runtime``. They are prompt-only soft context:
+    # the compact renderer appends them inside the same budget and the
+    # evidence ledger records them as an optional mention note, never as a
+    # term obligation. Empty strings keep v5 artifacts and direct callers
+    # byte-identical.
+    dossier_hint: str = ""
+    sense_hint: str = ""
 
     def __post_init__(self) -> None:
         if self.lock_eligible is not False:

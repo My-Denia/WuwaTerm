@@ -2270,6 +2270,34 @@ def _without_leading_article(name: str) -> str:
     return folded[4:] if folded.startswith("the ") else folded
 
 
+def _candidate_note(candidate: DomainKnowledgeCandidate) -> str:
+    """Compact non-binding note for one KB candidate: gloss plus v6 hints.
+
+    The same string feeds the rendered line, the prompt-reference gloss and the
+    ledger mention, so the archive/sense hints cannot appear in prompt bytes
+    without also being recorded as soft evidence (and vice versa).
+    """
+    return " · ".join(
+        part
+        for part in (
+            candidate.context_gloss,
+            candidate.dossier_hint,
+            candidate.sense_hint,
+        )
+        if part
+    )
+
+
+def _group_hint(group: Sequence[DomainKnowledgeCandidate]) -> str:
+    """Deduplicated v6 hints of every candidate sharing one source surface."""
+    parts: list[str] = []
+    for candidate in group:
+        for value in (candidate.dossier_hint, candidate.sense_hint):
+            if value and value not in parts:
+                parts.append(value)
+    return "; ".join(parts)
+
+
 def _compact_gloss(gloss: str, *, to_chinese: bool) -> str:
     """One target-language side of a bilingual gloss, compacted for one line."""
     text = " ".join((gloss or "").split())
@@ -2378,7 +2406,18 @@ def render_compact_domain_knowledge(
                     break
             if glosses:
                 gloss_text = " — " + " / ".join(glosses)
-        variants = (base_line + tags_text + gloss_text, base_line + tags_text, base_line)
+        # The v6 hint ranks above the gloss (a dossier slot or a real sense
+        # conflict is more useful than prose) but never above the base pair:
+        # the fallback chain always leaves the plain term line.
+        hint_text = _group_hint(group)
+        hint_suffix = f"; {hint_text}" if hint_text else ""
+        variants = (
+            base_line + tags_text + hint_suffix + gloss_text,
+            base_line + tags_text + hint_suffix,
+            base_line + tags_text + gloss_text,
+            base_line + tags_text,
+            base_line,
+        )
         chosen = ""
         for variant in variants:
             if not variant:
@@ -2420,7 +2459,7 @@ def render_compact_domain_knowledge(
             entity_type=candidate.entity_type,
             trust_tier=candidate.trust_tier,
             retrieval_channel=candidate.retrieval_channel,
-            gloss=candidate.context_gloss or None,
+            gloss=_candidate_note(candidate) or None,
         )
         for candidate in selected_after
     )
@@ -2844,7 +2883,7 @@ def assemble_request_evidence(
             decision="linked",
             decided_by="exact_official",
             obligation=REFERENCE_OBLIGATION_OPTIONAL,
-            semantic_note=candidate.context_gloss or None,
+            semantic_note=_candidate_note(candidate) or None,
         )
 
     for mention in ambiguous:
