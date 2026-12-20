@@ -165,13 +165,30 @@ with closing(sqlite3.connect(uri, uri=True)) as conn:
     }
     # Both current shapes are legal: the parallel corpus is opt-in. Derived by
     # literal names so a rollback container's older knowledge_db module (which
-    # predates EXPECTED_KB_CORE_TABLES) still runs this probe.
-    core_tables = EXPECTED_KB_ALL_TABLES - {
+    # predates EXPECTED_KB_CORE_TABLES and the structured tables) still runs
+    # this probe: the structured tables are normalized away on both sides and
+    # the builder-identity check below decides their version.
+    structured_tables = {
+        "kb_dossiers", "kb_surface_prior", "kb_senses", "kb_phrases",
+    }
+    corpus_tables = {
         "dialogue_occurrence", "parallel_text", "parallel_fts",
         "parallel_fts_data", "parallel_fts_idx", "parallel_fts_docsize",
         "parallel_fts_config",
     }
-    if tables not in (EXPECTED_KB_ALL_TABLES, core_tables):
+    base_tables = tables - structured_tables
+    expected_base = EXPECTED_KB_ALL_TABLES - structured_tables
+    core_tables = expected_base - corpus_tables
+    if base_tables not in (expected_base, core_tables):
+        raise SystemExit(8)
+    present_structured = tables & structured_tables
+    if present_structured not in (set(), structured_tables):
+        raise SystemExit(8)
+    if (
+        expected_builder.isdigit()
+        and int(expected_builder) >= 6
+        and present_structured != structured_tables
+    ):
         raise SystemExit(8)
     meta = {
         str(row[0]): str(row[1])

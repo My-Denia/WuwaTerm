@@ -1345,27 +1345,83 @@ def test_runtime_only_container_kb_probe_script_validates_hash_schema_and_revisi
     )
     assert explicit.returncode == 0
 
+    # A v6 artifact missing all structured tables is rejected, while a real
+    # v5 artifact (builder version 5) still reaches the builder-drift report.
+    no_structured_db = tmp_path / "knowledge-no-structured.db"
+    no_structured_db.write_bytes(kb_db.read_bytes())
+    conn = sqlite3.connect(no_structured_db)
+    try:
+        for table in ("kb_dossiers", "kb_surface_prior", "kb_senses", "kb_phrases"):
+            conn.execute(f"DROP TABLE {table}")
+        conn.commit()
+    finally:
+        conn.close()
+    no_structured_sha = hashlib.sha256(no_structured_db.read_bytes()).hexdigest()
+    no_structured_env = {
+        **os.environ, "WUWATERM_API_KNOWLEDGE_DB_PATH": str(no_structured_db)
+    }
+    no_structured = subprocess.run(
+        [
+            sys.executable, "-c", _CONTAINER_KB_PROBE_SCRIPT, str(no_structured_db),
+            no_structured_sha, terms_rev, KB_BUILDER_VERSION,
+            compute_kb_feature_fingerprint(),
+        ],
+        env=no_structured_env, capture_output=True, text=True, check=False,
+    )
+    assert no_structured.returncode == 8
+
     # Rollback into an older image whose knowledge_db module predates
     # KB_BUILDER_VERSION/compute_kb_feature_fingerprint: with the host-passed
     # identity the probe must not import those names at all, so it still
     # verifies the bound artifact instead of dying with ImportError.
+    def _old_container_probe(argv: list[str], env: dict[str, str]):
+        wrapper = (
+            "import sys\n"
+            "import wuwaterm.knowledge_db as kb_module\n"
+            "kb_module.__dict__.pop('KB_BUILDER_VERSION', None)\n"
+            "kb_module.__dict__.pop('compute_kb_feature_fingerprint', None)\n"
+            # An older module also predates the structured tables in its
+            # EXPECTED_KB_ALL_TABLES; the probe must still accept the bound v6
+            # artifact by normalizing the optional tables away on both sides.
+            "kb_module.__dict__['EXPECTED_KB_ALL_TABLES'] = frozenset(\n"
+            "    name for name in kb_module.__dict__['EXPECTED_KB_ALL_TABLES']\n"
+            "    if name not in {'kb_dossiers', 'kb_surface_prior', 'kb_senses', 'kb_phrases'}\n"
+            ")\n"
+            f"sys.argv = {argv!r}\n"
+            f"exec(compile({_CONTAINER_KB_PROBE_SCRIPT!r}, '<probe>', 'exec'))\n"
+        )
+        return subprocess.run(
+            [sys.executable, "-c", wrapper],
+            env=env, capture_output=True, text=True, check=False,
+        )
+
     probe_argv = [
         "-c", str(kb_db), kb_sha, terms_rev,
         KB_BUILDER_VERSION, compute_kb_feature_fingerprint(),
     ]
-    old_module_wrapper = (
-        "import sys\n"
-        "import wuwaterm.knowledge_db as kb_module\n"
-        "kb_module.__dict__.pop('KB_BUILDER_VERSION', None)\n"
-        "kb_module.__dict__.pop('compute_kb_feature_fingerprint', None)\n"
-        f"sys.argv = {probe_argv!r}\n"
-        f"exec(compile({_CONTAINER_KB_PROBE_SCRIPT!r}, '<probe>', 'exec'))\n"
-    )
-    old_module = subprocess.run(
-        [sys.executable, "-c", old_module_wrapper],
-        env=probe_env, capture_output=True, text=True, check=False,
-    )
+    old_module = _old_container_probe(probe_argv, probe_env)
     assert old_module.returncode == 0, old_module.stderr
+
+    # A partially structured artifact is rejected even on the old-container
+    # rollback path, where the expected table set predates the new tables.
+    partial_db = tmp_path / "knowledge-partial.db"
+    partial_db.write_bytes(kb_db.read_bytes())
+    conn = sqlite3.connect(partial_db)
+    try:
+        conn.execute("DROP TABLE kb_senses")
+        conn.execute("DROP TABLE kb_phrases")
+        conn.commit()
+    finally:
+        conn.close()
+    partial_sha = hashlib.sha256(partial_db.read_bytes()).hexdigest()
+    partial = _old_container_probe(
+        [
+            "-c", str(partial_db), partial_sha, terms_rev,
+            KB_BUILDER_VERSION, compute_kb_feature_fingerprint(),
+        ],
+        {**os.environ, "WUWATERM_API_KNOWLEDGE_DB_PATH": str(partial_db)},
+    )
+    assert partial.returncode == 8
 
 
 @pytest.mark.parametrize(
@@ -1439,6 +1495,38 @@ def test_read_knowledge_identity_rejects_stale_builder_identity(tmp_path: Path, 
     assert compute_kb_feature_fingerprint() in message
     if value is not None:
         assert value in message
+
+
+def test_read_knowledge_identity_rejects_missing_structured_tables(tmp_path: Path):
+    import scripts.deployment_manifest as dm
+    from test_knowledge_base import _build_synthetic_wutheringdata, _provenance
+    from wuwaterm.knowledge_builder import build_knowledge_database
+    from wuwaterm.knowledge_db import compute_terms_db_revision
+
+    root = tmp_path / "host"
+    (root / "data").mkdir(parents=True)
+    terms_db = root / "data" / "terms.db"
+    deployment_db(terms_db, "id")
+    kb_db = root / "data" / "knowledge.db"
+    build_knowledge_database(
+        _build_synthetic_wutheringdata(tmp_path / "synth"), kb_db,
+        terms_db_path=terms_db, source_provenance=_provenance(),
+    )
+    terms_rev = compute_terms_db_revision(terms_db, immutable=True)
+    conn = sqlite3.connect(kb_db)
+    try:
+        for table in ("kb_dossiers", "kb_surface_prior", "kb_senses", "kb_phrases"):
+            conn.execute(f"DROP TABLE {table}")
+        conn.commit()
+    finally:
+        conn.close()
+
+    with pytest.raises(dm.ManifestError) as excinfo:
+        dm.read_knowledge_identity(
+            root, "data/knowledge.db", expected_terms_revision=terms_rev
+        )
+    assert excinfo.value.code == "knowledge_database_schema_mismatch"
+    assert "structured tables" in str(excinfo.value)
 
 
 def test_read_knowledge_identity_rejects_parallel_corpus_marker_conflict(tmp_path: Path):

@@ -41,17 +41,27 @@ from .domain_knowledge import (
     is_single_cjk_char,
     is_single_latin_word,
 )
+from .knowledge_archive import (
+    ArchiveExtractionResult,
+    EntityCard,
+    extract_knowledge_archive,
+    render_compact_card,
+)
 from .knowledge_db import (
     KB_BUILDER_VERSION,
     KB_PARALLEL_CORPUS_ABSENT,
     KB_PARALLEL_CORPUS_INCLUDED,
     KB_PARALLEL_CORPUS_METADATA_KEY,
     KB_SCHEMA_VERSION,
+    KB_SCRIPT_HANS,
+    KB_SCRIPT_HANT,
+    KB_SCRIPT_LATN,
     compute_kb_feature_fingerprint,
     compute_terms_db_revision,
     initialize_knowledge_db,
     read_packaged_curated_aliases_bytes,
 )
+from .knowledge_mining import MiningResult, mine_aligned_corpus
 from .normalize import CJK_RE, LATIN_RE, TAG_RE, normalize_text
 
 
@@ -122,6 +132,13 @@ _STEM_ALLOWED_ENTITY_TYPES: frozenset[str] = frozenset(
         "country",
     }
 )
+
+# The archive/mining pass aligns these three MultiText files 1:1. A source that
+# carries fewer languages (a legacy layout, or a small synthetic fixture) keeps
+# building: the structured tables are then written empty instead of failing.
+_ARCHIVE_TEXTMAP_LANGUAGES = ("zh-Hans", "zh-Hant", "en")
+# Archive card prefixes that already own a differently-named builder entity.
+_ARCHIVE_ENTITY_PREFIX_MAP = {"role": "resonator"}
 
 # Ordinary English single words that collide with curated player slang or short
 # weapon/echo/sonata names; any alias matching this set is automatically forced
@@ -206,6 +223,21 @@ class KnowledgeBuildStats:
     parallel_rows: int = 0
     parallel_source_files: int = 0
     parallel_redirects_excluded: int = 0
+    archive_cards: int = 0
+    zh_hant_aliases: int = 0
+    dossiers: int = 0
+    surface_prior_rows: int = 0
+    sense_rows: int = 0
+    phrase_rows: int = 0
+
+
+@dataclass(frozen=True)
+class ArchiveMiningBundle:
+    """The optional archive cards and mined tables for one knowledge build."""
+
+    archive: ArchiveExtractionResult | None = None
+    mining: MiningResult | None = None
+    status: str = "skipped_missing_textmaps"
 
 
 def is_dirty_text(raw: str | None) -> bool:
@@ -1058,6 +1090,229 @@ def extract_knowledge_records(
     )
 
 
+def _archive_textmaps_available(root: Path) -> bool:
+    """Whether the three archive/mining MultiText files are present."""
+    return all(
+        (root / "Textmaps" / lang / "multi_text" / "MultiText.json").is_file()
+        for lang in _ARCHIVE_TEXTMAP_LANGUAGES
+    )
+
+
+def extract_archive_and_mining(
+    data_dir: str | Path,
+    *,
+    check_cancelled: Callable[[], None] | None = None,
+) -> ArchiveMiningBundle:
+    """Extract archive dossiers and mine the aligned corpus for one KB build.
+
+    The archive and mining passes need the three aligned MultiText files. A
+    source without them (legacy layout, small fixture) keeps the build valid:
+    the structured tables are written empty instead of failing. An archive
+    with no cards skips mining too, so a partial fixture cannot produce
+    half-populated structured tables.
+    """
+    root = Path(data_dir)
+    if not _archive_textmaps_available(root):
+        return ArchiveMiningBundle()
+    observe_cancellation(check_cancelled)
+    archive = extract_knowledge_archive(root)
+    observe_cancellation(check_cancelled)
+    if not archive.cards:
+        return ArchiveMiningBundle(archive=archive, status="skipped_no_cards")
+    mining = mine_aligned_corpus(root, archive.cards, archive.cv_names)
+    observe_cancellation(check_cancelled)
+    return ArchiveMiningBundle(archive=archive, mining=mining, status="included")
+
+
+def _archive_card_names(card: EntityCard) -> tuple[str, str] | None:
+    """Return the card's bilingual display names, or ``None`` when incomplete."""
+    zh_name = (card.names.get("zh-Hans") or card.names.get("zh-Hant") or "").strip()
+    en_name = (card.names.get("en") or "").strip()
+    if not zh_name or not en_name:
+        return None
+    return zh_name, en_name
+
+
+def _resolve_archive_card_entity_id(
+    card: EntityCard, entity_by_id: dict[str, EntitySpec]
+) -> str:
+    """Resolve a card onto an existing entity id, preferring the current one."""
+    if card.card_id in entity_by_id:
+        return card.card_id
+    prefix, _, source_id = card.card_id.partition(":")
+    mapped = f"{_ARCHIVE_ENTITY_PREFIX_MAP.get(prefix, prefix)}:{source_id}"
+    return mapped if mapped in entity_by_id else card.card_id
+
+
+def _archive_surface_script(
+    surface: str,
+    source_card_id: str,
+    card_by_id: dict[str, EntityCard],
+    cv_by_id: dict[str, dict[str, str]],
+) -> str:
+    """Name the native script a mined surface was written in.
+
+    A surface that is a card's traditional-only spelling is ``Hant``; its
+    simplified spelling is ``Hans``; a non-CJK CV fallback is ``Latn``. A
+    shared simplified/traditional spelling stays ``Hans`` because the text is
+    identical in both scripts.
+    """
+    if not CJK_RE.search(surface):
+        return KB_SCRIPT_LATN
+    card = card_by_id.get(source_card_id)
+    if card is not None:
+        if surface == card.names.get("zh-Hant") and surface != card.names.get("zh-Hans"):
+            return KB_SCRIPT_HANT
+        if surface == card.names.get("zh-Hans"):
+            return KB_SCRIPT_HANS
+    cv = cv_by_id.get(source_card_id)
+    if cv is not None:
+        if surface == cv.get("zh-Hant") and surface != cv.get("zh-Hans"):
+            return KB_SCRIPT_HANT
+        if surface == cv.get("zh-Hans"):
+            return KB_SCRIPT_HANS
+    return KB_SCRIPT_HANS if CJK_RE.search(surface) else KB_SCRIPT_LATN
+
+
+def _archive_shared_surface(
+    surface: str,
+    source_card_id: str,
+    card_by_id: dict[str, EntityCard],
+    cv_by_id: dict[str, dict[str, str]],
+) -> bool:
+    """Whether a CJK surface is the same simplified and traditional spelling."""
+    card = card_by_id.get(source_card_id)
+    if card is not None:
+        hans = card.names.get("zh-Hans", "")
+        hant = card.names.get("zh-Hant", "")
+        return bool(hans) and hans == hant == surface
+    cv = cv_by_id.get(source_card_id)
+    if cv is not None:
+        hans = cv.get("zh-Hans", "")
+        hant = cv.get("zh-Hant", "")
+        return bool(hans) and hans == hant == surface
+    return False
+
+
+def _build_surface_prior_rows(
+    archive: ArchiveExtractionResult | None,
+    mining: MiningResult | None,
+    archive_entity_by_card: dict[str, str],
+) -> list[tuple[str, str, str, str, int, int, float]]:
+    """Map mined prior rows onto the KB schema, keeping CV rows at ``prior=0``.
+
+    A CJK surface whose simplified and traditional spellings are identical is
+    written under both scripts, because a query may legitimately ask for
+    either; a surface that only exists in simplified form stays ``Hans``.
+    """
+    if mining is None:
+        return []
+    card_by_id = {card.card_id: card for card in (archive.cards if archive else ())}
+    cv_by_id = {row["card_id"]: row for row in (archive.cv_names if archive else ())}
+    rows: dict[tuple[str, str, str, str], tuple[str, str, str, str, int, int, float]] = {}
+    for row in mining.surface_prior_rows:
+        surface = str(row["surface_zh"])
+        source_card_id = str(row["source_card_id"])
+        script = _archive_surface_script(surface, source_card_id, card_by_id, cv_by_id)
+        scripts: tuple[str, ...] = (script,)
+        if (
+            script == KB_SCRIPT_HANS
+            and CJK_RE.search(surface)
+            and _archive_shared_surface(surface, source_card_id, card_by_id, cv_by_id)
+        ):
+            scripts = (KB_SCRIPT_HANS, KB_SCRIPT_HANT)
+        for row_script in scripts:
+            candidate = (
+                surface,
+                row_script,
+                archive_entity_by_card.get(source_card_id, source_card_id),
+                str(row["field_family"]),
+                int(row["linked_count"]),
+                int(row["total_count"]),
+                float(row["prior"]),
+            )
+            key = (surface.casefold(), row_script, candidate[2], candidate[3])
+            previous = rows.get(key)
+            if previous is None or (candidate[5], candidate[4], candidate[6]) > (
+                previous[5],
+                previous[4],
+                previous[6],
+            ):
+                rows[key] = candidate
+    return [rows[key] for key in sorted(rows)]
+
+
+def _build_sense_rows(
+    mining: MiningResult | None,
+) -> list[tuple[str, str, str, str, int, int, int, str]]:
+    """Map mined sense rows, keeping every competing translation and role."""
+    if mining is None:
+        return []
+    rows: dict[tuple[str, str, str, str], tuple[str, str, str, str, int, int, int, str]] = {}
+    for row in mining.sense_rows:
+        example_keys = row.get("example_keys") or []
+        candidate = (
+            str(row["surface_zh"]),
+            str(row["en_norm"]),
+            str(row["field_role"]),
+            str(row["key_family"]),
+            int(row["count"]),
+            int(bool(row["is_multi_translation"])),
+            int(bool(row["is_multi_role"])),
+            str(example_keys[0]) if example_keys else "",
+        )
+        key = candidate[:4]
+        previous = rows.get(key)
+        if previous is None or candidate[4] > previous[4]:
+            rows[key] = candidate
+    return [rows[key] for key in sorted(rows)]
+
+
+def _build_phrase_rows(
+    mining: MiningResult | None,
+) -> list[tuple[str, str, int, float, float]]:
+    """Map verified compound phrase rows, keeping the best support per pair."""
+    if mining is None:
+        return []
+    rows: dict[tuple[str, str], tuple[str, str, int, float, float]] = {}
+    for row in mining.phrase_rows:
+        candidate = (
+            str(row["phrase_zh"]),
+            str(row["phrase_en"]),
+            int(row["count_both"]),
+            float(row["dice"]),
+            float(row["pmi"]),
+        )
+        key = candidate[:2]
+        previous = rows.get(key)
+        if previous is None or candidate[2] > previous[2]:
+            rows[key] = candidate
+    return [rows[key] for key in sorted(rows)]
+
+
+def _dossier_row(card: EntityCard, entity_id: str) -> tuple[str, str, str, str, str, str, str, str, str, str, str]:
+    """Project one archive card onto ``kb_dossiers`` columns."""
+    pronoun = ""
+    for rel in card.relations:
+        if str(rel.get("type", "")) == "pronoun_from_sex":
+            target = str(rel.get("target", ""))
+            pronoun = target.split(":", 1)[1] if ":" in target else target
+            break
+    return (
+        card.card_id,
+        entity_id,
+        card.entity_type,
+        card.field_role,
+        card.names.get("zh-Hans", ""),
+        card.names.get("zh-Hant", ""),
+        card.names.get("en", ""),
+        pronoun,
+        json.dumps(card.relations, ensure_ascii=False, separators=(",", ":")),
+        render_compact_card(card, max_lines=12, max_chars=600),
+        json.dumps(card.to_dict(), ensure_ascii=False, separators=(",", ":")),
+    )
+
+
 def _assert_distinct_terms_and_kb_paths(
     db_path: str | Path, terms_db_path: str | Path | None
 ) -> None:
@@ -1111,6 +1366,8 @@ def create_knowledge_database(
     parallel_texts: Sequence[ParallelText] = (),
     parallel_sources: Sequence[str] = (),
     flow_path: Path | None = None,
+    archive: ArchiveExtractionResult | None = None,
+    mining: MiningResult | None = None,
     check_cancelled: Callable[[], None] | None = None,
 ) -> KnowledgeBuildStats:
     """Create a deterministic ``knowledge.db`` atomically from extracted specs.
@@ -1126,6 +1383,12 @@ def create_knowledge_database(
     :func:`wuwaterm.corpus_builder.extract_parallel_texts`) and
     ``parallel_sources`` name the rows and the files they were read from, and
     ``flow_path`` supplies the ShowTalk records; all three require the opt-in.
+
+    ``archive`` and ``mining`` are the optional structured knowledge inputs
+    from :func:`wuwaterm.knowledge_archive.extract_knowledge_archive` and
+    :func:`wuwaterm.knowledge_mining.mine_aligned_corpus`. When absent, the
+    structured tables are created empty, which keeps small fixtures and
+    corpus-free sources valid.
     """
     if not terms_db_revision or not terms_db_revision.strip():
         raise KnowledgeBuildError("terms_db_revision is required")
@@ -1142,6 +1405,84 @@ def create_knowledge_database(
     entity_by_id: dict[str, EntitySpec] = {}
     for spec in sorted(entities, key=lambda item: item.entity_id):
         entity_by_id.setdefault(spec.entity_id, spec)
+
+    # Exploration tools are a late supplement over already-determined
+    # evidence. Original entities, their valid aliases, and the stems
+    # derived from them are fixed first; a tool pair is admitted afterwards
+    # only into surfaces none of those occupy, only from the real Arikatsu
+    # source, and only when an actual terms.db was supplied (a revision-only
+    # build has no dictionary surfaces to defer to, so it adds no tools).
+    # The archive merge below already respects this split, and the tool
+    # admission later reuses resolved_terms_surfaces: no second terms read.
+    original_entity_by_id = {
+        entity_id: spec
+        for entity_id, spec in entity_by_id.items()
+        if spec.entity_type != "exploration_tool"
+    }
+    if not original_entity_by_id:
+        raise KnowledgeBuildError("no knowledge entities were extracted")
+    tool_specs = [
+        spec for spec in entity_by_id.values() if spec.entity_type == "exploration_tool"
+    ]
+
+    # Merge the structured archive cards into the existing entity set. Existing
+    # entities always win: a card that resolves onto one (``term:850001`` or a
+    # role card onto its playable ``resonator``) only enriches it through its
+    # dossier and zh-Hant alias. A card whose official name is already owned by
+    # one entity is attached to that owner instead of creating a second entity
+    # with the same name (dozens of loading tips share one title); its dossier
+    # stays addressable by its own card id. CV cards stay out entirely: they are
+    # negative shields, never entities.
+    archive_cards: tuple[EntityCard, ...] = tuple(
+        sorted(
+            (
+                card
+                for card in (archive.cards if archive is not None else ())
+                if card.entity_type != "cv"
+            ),
+            key=lambda card: card.card_id,
+        )
+    )
+    canonical_owners: dict[str, set[str]] = {}
+    for spec in original_entity_by_id.values():
+        for canonical in (spec.zh, spec.en):
+            if norm := normalize_text(canonical):
+                canonical_owners.setdefault(norm, set()).add(spec.entity_id)
+    archive_entity_by_card: dict[str, str] = {}
+    archive_dossier_entity_by_card: dict[str, str] = {}
+    for card in archive_cards:
+        target = _resolve_archive_card_entity_id(card, entity_by_id)
+        if target in entity_by_id:
+            archive_entity_by_card[card.card_id] = target
+            archive_dossier_entity_by_card[card.card_id] = target
+            continue
+        names = _archive_card_names(card)
+        if names is None:
+            continue
+        zh_name, en_name = names
+        zh_norm = normalize_text(zh_name)
+        en_norm = normalize_text(en_name)
+        owners = canonical_owners.get(zh_norm) or canonical_owners.get(en_norm) or set()
+        if owners:
+            if len(owners) == 1:
+                archive_entity_by_card[card.card_id] = next(iter(owners))
+            continue
+        entity_by_id[target] = EntitySpec(
+            entity_id=target,
+            entity_type=card.entity_type,
+            source_file=card.source_table,
+            source_id=str(card.source_id),
+            zh=zh_name,
+            en=en_name,
+            trust_tier="official_authoritative",
+        )
+        original_entity_by_id[target] = entity_by_id[target]
+        for norm in (zh_norm, en_norm):
+            if norm:
+                canonical_owners.setdefault(norm, set()).add(target)
+        archive_entity_by_card[card.card_id] = target
+        archive_dossier_entity_by_card[card.card_id] = target
+
     if not entity_by_id:
         raise KnowledgeBuildError("no knowledge entities were extracted")
 
@@ -1153,25 +1494,29 @@ def create_knowledge_database(
         resolved_terms_surfaces = frozenset()
         resolved_terms_bilingual_surfaces = frozenset()
 
-    # Exploration tools are a late supplement over already-determined
-    # evidence. Original entities, their valid aliases, and the stems
-    # derived from them are fixed first; a tool pair is admitted afterwards
-    # only into surfaces none of those occupy, only from the real Arikatsu
-    # source, and only when an actual terms.db was supplied (a revision-only
-    # build has no dictionary surfaces to defer to, so it adds no tools).
-    # This reuses resolved_terms_surfaces above: no second terms read and no
-    # full-dictionary pair maps are built.
-    original_entity_by_id = {
-        entity_id: spec
-        for entity_id, spec in entity_by_id.items()
-        if spec.entity_type != "exploration_tool"
-    }
-    if not original_entity_by_id:
-        raise KnowledgeBuildError("no knowledge entities were extracted")
-    tool_specs = [
-        spec for spec in entity_by_id.values() if spec.entity_type == "exploration_tool"
-    ]
     alias_specs = list(aliases)
+    if archive is not None:
+        for card in archive_cards:
+            alias_target = archive_entity_by_card.get(card.card_id)
+            hant_surface = (card.names.get("zh-Hant") or "").strip()
+            hans_surface = (card.names.get("zh-Hans") or "").strip()
+            if (
+                alias_target is None
+                or alias_target not in entity_by_id
+                or not hant_surface
+                or hant_surface == hans_surface
+            ):
+                continue
+            target_spec = entity_by_id[alias_target]
+            hant_norm = normalize_text(hant_surface)
+            if not hant_norm or hant_norm in {
+                normalize_text(target_spec.zh),
+                normalize_text(target_spec.en),
+            }:
+                continue
+            alias_specs.append(
+                AliasSpec(alias_target, hant_surface, "zh", "official_zh_hant")
+            )
     existing_surfaces: set[str] = set(resolved_terms_surfaces)
     for spec in original_entity_by_id.values():
         if norm := normalize_text(spec.zh):
@@ -1315,6 +1660,54 @@ def create_knowledge_database(
                 relation_rows,
             )
 
+            dossier_rows = [
+                _dossier_row(
+                    card,
+                    archive_dossier_entity_by_card.get(card.card_id, card.card_id),
+                )
+                for card in archive_cards
+            ]
+            conn.executemany(
+                """
+                INSERT INTO kb_dossiers(
+                  card_id, entity_id, entity_type, field_role, name_zh, name_hant,
+                  name_en, pronoun, relations_json, summary, card_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                dossier_rows,
+            )
+            surface_prior_rows = _build_surface_prior_rows(
+                archive, mining, archive_entity_by_card
+            )
+            conn.executemany(
+                """
+                INSERT INTO kb_surface_prior(
+                  surface, script, entity_id, field_family, linked_count,
+                  total_count, prior
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                surface_prior_rows,
+            )
+            sense_rows = _build_sense_rows(mining)
+            conn.executemany(
+                """
+                INSERT INTO kb_senses(
+                  surface_zh, en_norm, field_role, key_family, occurrence_count,
+                  is_multi_translation, is_multi_role, example_key
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                sense_rows,
+            )
+            phrase_rows = _build_phrase_rows(mining)
+            conn.executemany(
+                """
+                INSERT INTO kb_phrases(phrase_zh, phrase_en, support, dice, pmi)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                phrase_rows,
+            )
+            observe_cancellation(check_cancelled)
+
             short_rows: list[tuple[str, int, str, str, str]] = []
             seen_short: set[tuple[str, str, str]] = set()
             fts_rows: list[tuple[str, str, str, str, str]] = []
@@ -1450,6 +1843,14 @@ def create_knowledge_database(
                 dialogue_occurrences=occurrence_count,
                 parallel_rows=parallel_row_count,
                 parallel_source_files=len(parallel_sources),
+                archive_cards=len(archive_cards),
+                zh_hant_aliases=sum(
+                    1 for row in alias_rows if row[4] == "official_zh_hant"
+                ),
+                dossiers=len(dossier_rows),
+                surface_prior_rows=len(surface_prior_rows),
+                sense_rows=len(sense_rows),
+                phrase_rows=len(phrase_rows),
             )
         finally:
             conn.close()
@@ -1647,6 +2048,10 @@ def build_knowledge_database(
         flow = root / FLOW_STATE_SOURCE
         flow_path = flow if flow.is_file() else None
         sources = textmaps.sources + ((FLOW_STATE_SOURCE,) if flow_path else ())
+    # Release the two large in-memory TextMaps before the archive and mining
+    # passes, which stream the same files from disk themselves.
+    del textmaps
+    archive_mining = extract_archive_and_mining(root, check_cancelled=check_cancelled)
     stats = create_knowledge_database(
         db_path,
         entities=entities,
@@ -1661,6 +2066,8 @@ def build_knowledge_database(
         parallel_texts=parallel_texts,
         parallel_sources=sources,
         flow_path=flow_path,
+        archive=archive_mining.archive,
+        mining=archive_mining.mining,
         check_cancelled=check_cancelled,
     )
     return replace(stats, parallel_redirects_excluded=redirects_excluded)
