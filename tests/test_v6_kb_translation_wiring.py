@@ -34,6 +34,7 @@ from wuwaterm.lookup import TermService
 from wuwaterm.models import TermRecord
 from wuwaterm.sentence import SentenceTranslator
 from wuwaterm.translation_plan import (
+    TranslationPlan,
     assemble_request_evidence,
     build_translation_prompt,
     render_compact_domain_knowledge,
@@ -237,6 +238,7 @@ def test_locked_entity_still_gets_background_dossier_facts(v6_artifact) -> None:
         _exact, plan = translator.plan_translation(source, to_chinese=True)
         assert plan is not None and plan.evidence_ledger is not None
         built = build_translation_prompt(plan)
+        assert built.rendered_references.knowledge_revision == plan.knowledge_revision
         system = built.messages[0]["content"]
         # The locked/referenced character keeps its dossier slots even though
         # it is excluded from soft KB candidates.
@@ -265,8 +267,56 @@ def test_locked_entity_still_gets_background_dossier_facts(v6_artifact) -> None:
         )
         # The outfit name was only background: omitting it is not a defect.
         assert not any(defect.rule_id == "missing_term" for defect in defects)
+
+        # The other direction keeps the same rule: on the hard-lock/placeholder
+        # path the background facts are English only, and a locked skill never
+        # echoes its own rendering back as a fact.
+        _exact, plan_en = translator.plan_translation(
+            "清风挥出风刃。", to_chinese=False
+        )
+        assert plan_en is not None and plan_en.domain_knowledge_render is not None
+        assert plan_en.locks or plan_en.references
+        render_en = plan_en.domain_knowledge_render
+        assert render_en.background_facts
+        for fact in render_en.background_facts:
+            assert not any("\u3400" <= char <= "\u9fff" for char in fact.hint)
+        assert any(
+            "pronoun: she/her" in fact.hint
+            for fact in render_en.background_facts
+        )
+        assert not any(
+            fact.surface == "风刃" and fact.hint.startswith("skill:")
+            for fact in render_en.background_facts
+        )
     finally:
         translator.close_knowledge_reader()
+
+
+def test_completely_evicted_background_leaves_no_kb_revision() -> None:
+    source = "TermA " + "a" * 1494
+    anchored = StructuredEntityFact(
+        entity_id="resonator:1001",
+        surface="TermA",
+        hint="ability: " + "长" * 200,
+        anchored=True,
+    )
+    evidence = assemble_request_evidence(
+        source_text=source, to_chinese=True, structured_facts=(anchored,)
+    )
+    assert evidence.domain_knowledge.background_facts == ()
+    plan = TranslationPlan(
+        source_text=source,
+        prepared_text=source,
+        locked_text=source,
+        locks=(),
+        references=(),
+        to_chinese=True,
+        evidence_ledger=evidence.ledger,
+        domain_knowledge_render=evidence.domain_knowledge,
+        knowledge_revision="a" * 64,
+    )
+    built = build_translation_prompt(plan)
+    assert built.rendered_references.knowledge_revision is None
 
 
 def test_hard_negative_shield_stays_out_of_prompt_and_references(

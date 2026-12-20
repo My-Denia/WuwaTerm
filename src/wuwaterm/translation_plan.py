@@ -2363,9 +2363,8 @@ def render_compact_domain_knowledge(
     entities share a surface. Fragment surfaces keep the full-name offer, and
     contested surfaces keep every target plus a compact field tag and optional
     single-target gloss. Anchored facts for already locked/referenced entities
-    render first as read-only background (``surface: facts``), never as a
-    second ``source=target`` line (``surface — facts``). Everything shares
-    one budget: the joined
+    render first as read-only background (``surface — facts``), never as a
+    second ``source=target`` line. Everything shares one budget: the joined
     body stays within the source-relative mixed-script token limit (default
     ``<= 15%``), the 120-char floor for very short sources, and the global
     character ceiling (400). The returned candidate list, background facts,
@@ -3801,6 +3800,10 @@ def build_translation_prompt(
     # A rendered passage alone establishes the call's KB revision, even
     # with empty v1 items. Passage text and keys stay out of the collector.
     effective_kb_revision = plan.knowledge_revision if passages else None
+    # Background facts are KB evidence from the same snapshot even when no
+    # soft candidate survived, so they establish the revision too.
+    if plan.knowledge_revision is not None and kb_render.background_facts:
+        effective_kb_revision = plan.knowledge_revision
     if (
         plan.knowledge_revision is not None
         and kb_render.selected_candidates

@@ -418,19 +418,24 @@ def _dossier_facts(
 
     Only names and short relation labels are read -- never ``summary`` or story
     semantics -- so a dossier can add a role, an ability, an outfit or a
-    pronoun without pasting plot text into the prompt.
+    pronoun without pasting plot text into the prompt. For an anchored entity
+    the root card's own names are excluded: the locked/reference line already
+    states them, and ``风刃 — skill: Gale Edge`` would only spend budget on an
+    echo instead of a new fact.
     """
-    root_zh = root_en = ""
-    root_type = "term"
+    root_zh = next((dossier.zh for dossier in dossiers if dossier.zh), "")
+    root_en = next((dossier.en for dossier in dossiers if dossier.en), "")
+    root_type = dossiers[0].entity_type if dossiers else "term"
+    blocked_names = set(skip_names)
+    if anchored:
+        blocked_names.add(surface)
+        blocked_names.update(name for name in (root_zh, root_en) if name)
     ranked: list[tuple[int, str, str]] = []
     for dossier in dossiers:
-        if not root_zh and not root_en:
-            root_zh, root_en = dossier.zh, dossier.en
-            root_type = dossier.entity_type
         role_label = _DOSSIER_ROLE_LABELS.get(dossier.field_role)
         if role_label is not None:
             name = dossier.zh if to_chinese else dossier.en
-            if name and name not in skip_names:
+            if name and name not in blocked_names:
                 ranked.append(
                     (
                         _DOSSIER_ROLE_PRIORITY.get(dossier.field_role, 9),
@@ -450,7 +455,7 @@ def _dossier_facts(
                 )
             else:
                 value = relation.label_zh if to_chinese else relation.label_en
-            if not value:
+            if not value or value in blocked_names:
                 continue
             ranked.append(
                 (
@@ -1288,7 +1293,7 @@ class KnowledgeRuntime:
                                 entity_ids=tuple(
                                     dict.fromkeys(
                                         item.entity_id
-                                        for item in candidates
+                                        for item in raw
                                         if item.evidence_tier
                                         in ("exact_surface", "exact_alias")
                                     )
@@ -1296,7 +1301,7 @@ class KnowledgeRuntime:
                                 limit=2,
                             )
                             pairs = official_pairs + tuple(
-                                (item.zh, item.en) for item in candidates
+                                (item.zh, item.en) for item in raw
                                 if item.evidence_tier == "exact_surface"
                             )
                             effect = reader.skill_effect(
