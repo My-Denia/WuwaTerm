@@ -1172,3 +1172,91 @@ def test_zh_hant_exact_index_tracks_snapshot_updates(tmp_path):
         assert "長離改" not in inflight.zh_hant_exact_index
     finally:
         service.close()
+
+
+def test_http_fetch_downloads_zh_hant_and_builds_terms_db(tmp_path):
+    import hashlib
+
+    import httpx
+
+    from wuwaterm.constants import ARIKATSU_REQUIRED_SOURCE_FILES
+    from wuwaterm.data_source import (
+        HTTP_SOURCE_METADATA_FILENAME,
+        fetch_pinned_source_http,
+        inspect_data_source,
+    )
+
+    profile = SOURCE_PROFILES["arikatsu"]
+    commit = profile.pinned_commit
+    payloads: dict[str, bytes] = {
+        rel: b"[]\n" for rel in ARIKATSU_REQUIRED_SOURCE_FILES if rel.endswith(".json")
+    }
+    payloads["README.md"] = (
+        f"# WW_Data\n\n> Game Version: {profile.expected_game_version}</br>\n"
+        f"> Resource Version: {profile.expected_resource_version}</br>\n"
+        f"> Changelist: {profile.expected_changelist}\n"
+    ).encode("utf-8")
+    payloads["Textmaps/zh-Hans/multi_text/MultiText.json"] = json.dumps(
+        [
+            {"Id": "RoleInfo_1205_Name", "Content": "长离"},
+            {"Id": "Term900003_Title", "Content": "炽霞"},
+        ],
+        ensure_ascii=False,
+    ).encode("utf-8")
+    payloads["Textmaps/en/multi_text/MultiText.json"] = json.dumps(
+        [
+            {"Id": "RoleInfo_1205_Name", "Content": "Changli"},
+            {"Id": "Term900003_Title", "Content": "Chixia"},
+        ],
+        ensure_ascii=False,
+    ).encode("utf-8")
+    payloads["Textmaps/zh-Hant/multi_text/MultiText.json"] = json.dumps(
+        [
+            {"Id": "RoleInfo_1205_Name", "Content": "長離"},
+            {"Id": "Term900003_Title", "Content": "****", "RedirectDbIndex": 1},
+        ],
+        ensure_ascii=False,
+    ).encode("utf-8")
+    payloads["Textmaps/zh-Hant/multi_text_1sthalf/MultiText.json"] = json.dumps(
+        [{"Id": "Term900003_Title", "Content": "熾霞"}],
+        ensure_ascii=False,
+    ).encode("utf-8")
+    payloads["BinData/role/roleinfo.json"] = json.dumps(
+        [{"Id": 1205, "Name": "RoleInfo_1205_Name"}]
+    ).encode("utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        marker = f"/{commit}/"
+        rel = str(request.url).split(marker, 1)[1]
+        if rel not in payloads:
+            return httpx.Response(404)
+        return httpx.Response(200, content=payloads[rel])
+
+    dest = tmp_path / "http-source"
+    provenance = fetch_pinned_source_http(
+        dest,
+        commit=commit,
+        profile_name=profile.name,
+        transport=httpx.MockTransport(handler),
+    )
+    metadata = json.loads((dest / HTTP_SOURCE_METADATA_FILENAME).read_text("utf-8"))
+    for rel in (
+        "Textmaps/zh-Hant/multi_text/MultiText.json",
+        "Textmaps/zh-Hant/multi_text_1sthalf/MultiText.json",
+    ):
+        assert metadata["files"][rel] == hashlib.sha256(payloads[rel]).hexdigest()
+    assert inspect_data_source(dest, profile.name) == provenance
+
+    db_path = tmp_path / "terms-from-http.db"
+    create_database(
+        db_path,
+        iter_records(dest, profile.name),
+        source_profile=profile,
+        source_provenance=provenance,
+    )
+    service = TermService(db_path)
+    try:
+        assert service.term_text("長離") == "Changli"
+        assert service.term_text("熾霞") == "Chixia"
+    finally:
+        service.close()

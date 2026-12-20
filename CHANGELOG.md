@@ -9,7 +9,9 @@ does not distribute generated game data or generated SQLite databases.
   extracted into schema-3 `term_localizations` directly by TextMap key (no
   script conversion), with lazy `RedirectDbIndex=1` resolution from
   `multi_text_1sthalf/MultiText.json` and graceful fallback when
-  `Textmaps/zh-Hant` is absent. `schema_version` stays `3`,
+  `Textmaps/zh-Hant` is absent in synthetic fixtures. Both `zh-Hant` MultiText
+  files are listed in `ARIKATSU_REQUIRED_SOURCE_FILES` so HTTP source downloads
+  fetch and digest-verify them alongside `ja`/`ko`. `schema_version` stays `3`,
   `terms_db_revision` is unchanged, `REQUIRED_LOCALIZED_TERM_LANGS` stays
   `("ja", "ko")` for existing schema-3 databases (while partial `zh-Hant`
   imports fail coverage in `scripts/verify_db.py`), and the

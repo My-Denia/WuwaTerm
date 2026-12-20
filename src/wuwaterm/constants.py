@@ -91,9 +91,11 @@ ARIKATSU_REQUIRED_SOURCE_FILES: tuple[str, ...] = (
     "Textmaps/en/multi_text/MultiText.json",
     "Textmaps/ja/multi_text/MultiText.json",
     "Textmaps/ko/multi_text/MultiText.json",
-    # Bilingual targets of RedirectDbIndex=1 in the main TextMaps.
+    "Textmaps/zh-Hant/multi_text/MultiText.json",
+    # RedirectDbIndex=1 targets in the main TextMaps.
     "Textmaps/zh-Hans/multi_text_1sthalf/MultiText.json",
     "Textmaps/en/multi_text_1sthalf/MultiText.json",
+    "Textmaps/zh-Hant/multi_text_1sthalf/MultiText.json",
     "BinData/PhoneMsg/chatbg.json",
     "BinData/PhoneMsg/chatcharm.json",
     "BinData/PhoneMsg/chatdialog.json",

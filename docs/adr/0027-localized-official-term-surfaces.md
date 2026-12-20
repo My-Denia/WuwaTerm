@@ -129,8 +129,12 @@ now also allows `lang = 'zh-Hant'` (`LOCALIZED_TERM_LANGS = ("ja", "ko", "zh-Han
 `CHECK (lang IN ('ja', 'ko', 'zh-Hant'))`). The builder reads
 `Textmaps/zh-Hant/multi_text/MultiText.json` serially by exact TextMap key (no
 script-conversion library), lazily resolving `RedirectDbIndex=1` from
-`multi_text_1sthalf/MultiText.json` and skipping mask-only placeholders. When a
-checkout lacks `Textmaps/zh-Hant`, extraction skips it without error;
+`multi_text_1sthalf/MultiText.json` and skipping mask-only placeholders. Both
+`Textmaps/zh-Hant/multi_text/MultiText.json` and
+`Textmaps/zh-Hant/multi_text_1sthalf/MultiText.json` are included in
+`ARIKATSU_REQUIRED_SOURCE_FILES` so HTTP source downloads fetch and digest-check
+them like `ja`/`ko` and the `multi_text_1sthalf` redirect tables. When a
+synthetic fixture lacks `Textmaps/zh-Hant`, extraction skips it without error;
 `REQUIRED_LOCALIZED_TERM_LANGS` stays `("ja", "ko")` so pre-existing schema-3
 databases still pass `verify_db.py --require-localized-terms`, while partial
 `zh-Hant` imports fail the coverage floor when any `zh-Hant` row exists. On the
