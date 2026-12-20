@@ -460,6 +460,7 @@ def test_document_brief_opt_in_injects_validated_doc_state(monkeypatch):
     import wuwaterm.application as app_mod
     from wuwaterm.application import (
         BRIEF_MAX_TOKENS,
+        BRIEF_WIRE_MAX_TOKENS,
         DocLedgerEntry,
         TranslationContext,
         UserGlossaryReference,
@@ -524,7 +525,11 @@ def test_document_brief_opt_in_injects_validated_doc_state(monkeypatch):
     assert len(brief_calls) == 1
     messages, request_kwargs = brief_calls[0]
     assert request_kwargs["purpose"] == "document_brief"
-    assert request_kwargs["max_tokens"] == BRIEF_MAX_TOKENS == 400
+    # The wire budget leaves room for hidden reasoning; the validated brief is
+    # still trimmed to the strict prompt budget afterwards.
+    assert request_kwargs["max_tokens"] == BRIEF_WIRE_MAX_TOKENS == 2048
+    assert request_kwargs["extra_body"] == {"thinking": {"type": "disabled"}}
+    assert BRIEF_MAX_TOKENS == 400
     assert request_kwargs["response_format"] == {"type": "json_object"}
     assert messages[0]["role"] == "system"
     assert "document_brief" in messages[1]["content"]
@@ -589,6 +594,71 @@ def test_document_brief_malformed_answer_fails_open(monkeypatch):
     assert len(brief_calls) == 1
     assert len(seen) >= 2
     assert all(context.doc_state is None for context in seen)  # type: ignore[attr-defined]
+
+
+def test_document_brief_legacy_stub_gets_wire_budget_and_strict_validation(monkeypatch):
+    import json
+
+    import wuwaterm.application as app_mod
+
+    monkeypatch.setenv("WUWATERM_TRANSLATION_DOCUMENT_BRIEF", "on")
+    recorded: dict[str, object] = {}
+    real_validate = app_mod.validate_brief
+
+    def recording_validate(payload, **kwargs):
+        validation = real_validate(payload, **kwargs)
+        recorded["validate_max_tokens"] = kwargs.get("max_tokens")
+        recorded["truncated"] = validation.truncated
+        recorded["brief_tokens"] = validation.brief.token_estimate
+        return validation
+
+    monkeypatch.setattr(app_mod, "validate_brief", recording_validate)
+    oversized_answer = {
+        "genre": "story",
+        "register": "neutral",
+        "topic": "长文档",
+        # 6 x 90 CJK scalars: far above the 400-token brief budget.
+        "semantic_guardrails": [f"警示{i}：" + "警" * 90 for i in range(6)],
+    }
+
+    class LegacyStubTranslator:
+        """An older stub whose completion signature has no extra_body."""
+
+        async def complete_chat_async(
+            self,
+            messages,
+            *,
+            purpose,
+            max_tokens=None,
+            response_format=None,
+            before_llm_call=None,
+            execution_budget=None,
+            llm_config=None,
+        ):
+            recorded["wire_max_tokens"] = max_tokens
+            recorded["purpose"] = purpose
+            return json.dumps(oversized_answer, ensure_ascii=False)
+
+    state = asyncio.run(
+        app_mod._maybe_document_brief(
+            LegacyStubTranslator(),  # type: ignore[arg-type]
+            "散华：「你好。」",
+            to_chinese=False,
+            multi_segment=True,
+            segment_count=2,
+            context=None,
+            before_llm_call=None,
+            execution_budget=app_mod.OperationExecutionBudget.for_segments(2),
+            llm_config=None,
+        )
+    )
+    assert state is not None
+    assert recorded["purpose"] == "document_brief"
+    assert recorded["wire_max_tokens"] == app_mod.BRIEF_WIRE_MAX_TOKENS == 2048
+    # The strict validated budget is unchanged: the oversized answer is trimmed.
+    assert recorded["validate_max_tokens"] == app_mod.BRIEF_MAX_TOKENS == 400
+    assert recorded["truncated"] is True
+    assert int(recorded["brief_tokens"]) <= 400  # type: ignore[arg-type]
 
 
 def test_document_brief_validates_reference_only_official_pair(monkeypatch, tmp_path):
