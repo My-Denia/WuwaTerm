@@ -4,7 +4,7 @@
 Intended layers (must stay aligned with docs/architecture.md):
 
   domain core:     attribution_candidates, corpus_retrieval, dialogue_corpus, domain_knowledge,
-                   entity_graph, fuzzy_index, knowledge_db, knowledge_probes,
+                   entity_graph, evidence, fuzzy_index, knowledge_db, knowledge_probes,
                    knowledge_runtime, lookup, normalize, models, review,
                    parallel_example, cjk_span, document_anchor,
                    protected_text, english_plural, segmentation,
@@ -46,6 +46,7 @@ DOMAIN_CORE = frozenset(
         "dialogue_corpus",
         "domain_knowledge",
         "entity_graph",
+        "evidence",
         "fuzzy_index",
         "knowledge_db",
         "knowledge_probes",
