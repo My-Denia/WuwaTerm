@@ -1199,23 +1199,12 @@ class SentenceTranslator:
         llm_transport: httpx.AsyncBaseTransport | None = None,
         en_zh_protocol: bool = False,
         en_zh_soft_reference_categories: Sequence[str] = (),
-        # Retired G4 rollback arguments (#517). The G4 policy is fixed on, so
-        # only an explicit request for the retired behaviour is refused. They
-        # stay accepted until the offline evaluation scripts stop passing
-        # them; `application.build_translator` forwards them here.
-        en_zh_soft_all: bool | None = None,
-        post_verify_repair: bool | None = None,
         parallel_examples_enabled: bool = DEFAULT_PARALLEL_EXAMPLES,
         provider_profile: ProviderProfile | None = None,
         knowledge_db_path: str | Path | None = None,
         knowledge_runtime: KnowledgeRuntime | None = None,
         llm_config: LlmRuntimeConfig | None = None,
     ):
-        if en_zh_soft_all is False or post_verify_repair is False:
-            raise ValueError(
-                "en_zh_soft_all and post_verify_repair are retired: G4 "
-                "(all-soft en->zh guidance and post-verify repair) is always on"
-            )
         self.service = TermService(db_path) if service is None else service
         self._llm_config = llm_config
         resolved_timeout = resolve_effective_timeout_seconds(

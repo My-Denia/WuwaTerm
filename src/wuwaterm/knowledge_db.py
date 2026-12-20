@@ -89,7 +89,8 @@ KB_BUILDER_VERSION = "6"
 
 # Native scripts a mined surface can be written in. ``Hans``/``Hant`` are the
 # simplified/traditional Chinese surfaces of one MultiText key and ``Latn`` is
-# the English fallback of a CV name with no Chinese surface.
+# a non-CJK surface such as a CV's Latin name, which is mined even when that CV
+# also has a Chinese spelling.
 KB_SCRIPT_HANS = "Hans"
 KB_SCRIPT_HANT = "Hant"
 KB_SCRIPT_LATN = "Latn"

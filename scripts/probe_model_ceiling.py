@@ -497,13 +497,9 @@ class CoreG4PromptBuilder:
             service=self._service,
             knowledge_db_path=self.knowledge_db,
             en_zh_protocol=True,
-            en_zh_soft_all=True,
-            post_verify_repair=True,
         )
         self._policy = RequestPolicy(
             en_zh_protocol=True,
-            en_zh_soft_all=True,
-            post_verify_repair=True,
             configured_thinking_zh_en="disabled",
             configured_thinking_en_zh="disabled",
         )

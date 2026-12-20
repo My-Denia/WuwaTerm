@@ -1917,8 +1917,6 @@ def build_translator(
     knowledge_db_path: str | Path | None = None,
     knowledge_runtime: KnowledgeRuntime | None = None,
     llm_config: LlmRuntimeConfig | None = None,
-    en_zh_soft_all: bool | None = None,
-    post_verify_repair: bool | None = None,
     parallel_examples_enabled: bool | None = None,
 ) -> SentenceTranslator:
     """Create a term-locking translator with adapter-owned LLM budgets.
@@ -1927,10 +1925,8 @@ def build_translator(
     per process and per adapter — never a global budget.
 
     The G4 policy (all-soft en->zh guidance and the post-verify repair) is
-    fixed on. ``en_zh_soft_all`` and ``post_verify_repair`` remain accepted
-    only because the offline evaluation scripts still pass them; ``False`` is
-    refused. Parallel examples are independent. Explicit switches win. A
-    bound LLM config bypasses environment defaults.
+    fixed on and takes no rollback switch. Parallel examples are independent.
+    Explicit switches win. A bound LLM config bypasses environment defaults.
     """
     if provider_profile is not None:
         resolved_profile = provider_profile
@@ -1952,8 +1948,6 @@ def build_translator(
         llm_max_transient_retries=max_transient_retries,
         en_zh_protocol=en_zh_protocol,
         parallel_examples_enabled=parallel_examples_enabled,
-        en_zh_soft_all=en_zh_soft_all,
-        post_verify_repair=post_verify_repair,
         provider_profile=resolved_profile,
         knowledge_db_path=knowledge_db_path,
         knowledge_runtime=knowledge_runtime,
