@@ -369,7 +369,7 @@ def _merge_zh_hant_reference_candidates(
         if surface in excluded:
             continue
         owner = sources.get(surface)
-        if owner is None:
+        if owner is None or not is_eligible_lockable(surface, owner):
             continue
         pairs: dict[tuple[str, str], str] = {(owner[0], owner[1]): owner[2]}
         for entry in owners:
@@ -379,7 +379,11 @@ def _merge_zh_hant_reference_candidates(
                 continue
             pair = (entry.zh, entry.en)
             pairs[pair] = _lowest_category(pairs.get(pair), entry.category)
-        if len(pairs) < 2:
+        if len(pairs) < 2 and all(
+            (zh, en) in pairs for zh, en, _category in candidates.get(owner[1], ())
+        ):
+            # One meaning, and the English fallback in ``_span_decision`` can
+            # only lend it the same pair: registering it would buy nothing.
             continue
         bucket = merged.setdefault(surface, {})
         for pair, category in pairs.items():
@@ -489,7 +493,20 @@ def build_lockable_snapshot(
         and surface not in excluded
         and any(owner.zh in context_gated for owner in owners)
     )
-    resolved_reference_only = resolved_reference_only | hant_reference_only
+    # A traditional surface with no exact simplified/English owner that means
+    # several things must not be hard-locked by the no-model path: it keeps the
+    # source text and, when a model is present, every official pair as a
+    # candidate. A surface an exact row owns keeps that row's policy instead.
+    hant_ambiguous = frozenset(
+        surface
+        for surface, owners in hant_owners.items()
+        if surface not in exact_sources
+        and surface not in excluded
+        and len({(owner.zh, owner.en) for owner in owners}) > 1
+    )
+    resolved_reference_only = (
+        resolved_reference_only | hant_reference_only | hant_ambiguous
+    )
     context_gated = context_gated | hant_context_gated
     candidates = _merge_zh_hant_reference_candidates(
         model_reference_candidates(

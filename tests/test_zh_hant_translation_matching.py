@@ -158,10 +158,11 @@ def test_ambiguous_zh_hant_surface_is_a_reference_with_every_meaning(
     )
     translator = SentenceTranslator(db_path)
     try:
-        # The no-model path keeps one deterministic owner, never both.
+        # The no-model path never hard-locks a multi-meaning traditional
+        # surface: it keeps the source text.
         locked = translator.lock_terms("神威")
-        assert len(locked.locks) == 1
-        assert locked.locks[0][1:] in {("威严", "Dignity"), ("神武", "Awe")}
+        assert locked.locks == ()
+        assert locked.locked_text == "神威"
         references = translator._lock_terms_with_references(
             "神威", to_chinese=False
         ).references
@@ -171,6 +172,32 @@ def test_ambiguous_zh_hant_surface_is_a_reference_with_every_meaning(
         }
         # Neither meaning is ever substituted into the text.
         assert all(ref.source == "神威" for ref in references)
+    finally:
+        translator.service.close()
+
+
+def test_single_meaning_zh_hant_surface_keeps_its_own_candidates(
+    tmp_path: Path,
+) -> None:
+    db_path = make_terms_db(
+        tmp_path / "terms.db",
+        (
+            _record("回声", "Echo", hant="回聲", source_id="30"),
+            _record("声骸", "Echo", source_id="31"),
+        ),
+    )
+    translator = SentenceTranslator(db_path)
+    try:
+        # ``Echo`` is shared by two official pairs, but the traditional surface
+        # belongs to 回声 only. Falling back to the English candidate table here
+        # used to pull the unrelated 声骸 meaning into the prompt.
+        assert translator._reference_candidates().get("回聲") == (
+            ("回声", "Echo", "core_term"),
+        )
+        references = translator._lock_terms_with_references(
+            "回聲", to_chinese=False
+        ).references
+        assert {(ref.zh, ref.en) for ref in references} == {("回声", "Echo")}
     finally:
         translator.service.close()
 
