@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 
 from scripts import eval_quality_v2 as ev
@@ -252,6 +253,53 @@ def test_p4_low_prior_noise_gate(
     assert clear.status == "resolved"
 
 
+def test_external_vectors_change_rebuilds_cache(tmp_path: Path) -> None:
+    cards = _write_cards(tmp_path / "cards.jsonl")
+    source = rp.load_cards_from_jsonl(cards)
+    vectors_path = tmp_path / "vectors.jsonl"
+    index_dir = tmp_path / "index"
+
+    def write_vectors(primary: list[int]) -> None:
+        rows = []
+        for card in source.cards:
+            vector = primary if card.entity_id == "resonator:100" else [0, 0, 0, 0, 1, 0, 0, 0]
+            rows.append(
+                json.dumps(
+                    {"entity_id": card.entity_id, "vector": vector, "scale": 1.0},
+                    ensure_ascii=False,
+                )
+            )
+        vectors_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+    write_vectors([1, 0, 0, 0, 0, 0, 0, 0])
+    config = rp.IndexConfig(dense_dim=8, token_dim=4, vectors_path=vectors_path)
+    index1 = rp.RetrievalIndex(source, index_dir, config)
+    try:
+        index1.ensure_dense_loaded()
+        manifest1 = json.loads((index_dir / "manifest.json").read_text(encoding="utf-8"))
+        resonator_idx = index1.by_id["resonator:100"]
+        old_blob = index1._dense_vectors[resonator_idx]
+        assert manifest1["vector_source"] == "precomputed_jsonl"
+        assert manifest1["encoder"] == "hash_char_ngram_v1"
+        assert manifest1["vectors_sha256"]
+        old_sha = manifest1["vectors_sha256"]
+    finally:
+        index1.close()
+
+    write_vectors([0, 1, 0, 0, 0, 0, 0, 0])
+    index2 = rp.RetrievalIndex(
+        source, index_dir, rp.IndexConfig(dense_dim=8, token_dim=4, vectors_path=vectors_path)
+    )
+    try:
+        index2.ensure_dense_loaded()
+        manifest2 = json.loads((index_dir / "manifest.json").read_text(encoding="utf-8"))
+        resonator_idx = index2.by_id["resonator:100"]
+        assert manifest2["vectors_sha256"] != old_sha
+        assert index2._dense_vectors[resonator_idx] != old_blob
+    finally:
+        index2.close()
+
+
 def test_metrics_and_vps_gate() -> None:
     cases = [
         {
@@ -291,18 +339,40 @@ def test_metrics_and_vps_gate() -> None:
     assert metrics["forbidden_hit_rate@5"] == 1.0
 
     go = rp.evaluate_vps_gate(
-        rss_delta_mib=120.0, latency_p95_ms=80.0, index_disk_bytes=1024 * 1024
+        rss_delta_mib=120.0,
+        latency_p95_ms=80.0,
+        index_disk_bytes=1024 * 1024,
+        latency_samples=10,
+        resource_group="p3_p4_with_dense_int8",
     )
     assert go["resource_verdict"] == "Go"
+    assert go["resource_group"] == "p3_p4_with_dense_int8"
     assert "dev_net_must_fix_benefit_pending_w1_4" in go["production_default_gate"]
     no_rss = rp.evaluate_vps_gate(
-        rss_delta_mib=120.1, latency_p95_ms=10.0, index_disk_bytes=0
+        rss_delta_mib=120.1,
+        latency_p95_ms=10.0,
+        index_disk_bytes=0,
+        latency_samples=10,
     )
     assert no_rss["resource_verdict"] == "No-Go"
     no_latency = rp.evaluate_vps_gate(
-        rss_delta_mib=10.0, latency_p95_ms=80.1, index_disk_bytes=0
+        rss_delta_mib=10.0,
+        latency_p95_ms=80.1,
+        index_disk_bytes=0,
+        latency_samples=10,
     )
     assert no_latency["resource_verdict"] == "No-Go"
+    no_samples = rp.evaluate_vps_gate(
+        rss_delta_mib=1.0,
+        latency_p95_ms=0.0,
+        index_disk_bytes=0,
+        latency_samples=0,
+    )
+    assert no_samples["resource_verdict"] == "No-Go"
+    assert no_samples["latency_gate"] == "fail"
+    assert no_samples["sample_gate"] == "fail"
+    assert no_samples["sample_error"] == "no_latency_samples"
+    assert no_samples["production_default_gate"] == "resource_no_go"
 
 
 def test_retrieval_cli_writes_report(tmp_path: Path) -> None:
@@ -331,6 +401,64 @@ def test_retrieval_cli_writes_report(tmp_path: Path) -> None:
     assert report["schema"] == rp.SCHEMA_VERSION
     assert report["paradigms"][0]["name"] == "p4"
     assert report["paradigms"][0]["vps_gate"]["resource_verdict"] in {"Go", "No-Go"}
+    assert report["paradigms"][0]["vps_gate"]["latency_samples"] == 3
+    assert report["paradigms"][0]["performance"]["resource_group"] == "p3_p4_with_dense_int8"
+
+    all_out = tmp_path / "all.json"
+    rc = rp.main(
+        [
+            "--cases",
+            str(cases),
+            "--cards",
+            str(cards),
+            "--index-dir",
+            str(tmp_path / "index"),
+            "--paradigm",
+            "all",
+            "--iterations",
+            "1",
+            "--json-out",
+            str(all_out),
+        ]
+    )
+    assert rc == 0
+    all_report = json.loads(all_out.read_text(encoding="utf-8"))
+    by_name = {item["name"]: item for item in all_report["paradigms"]}
+    for name in ("p1", "p2"):
+        perf = by_name[name]["performance"]
+        assert perf["resource_group"] == "p1_p2_fts_only"
+        assert perf["dense_index_loaded"] is False
+        assert set(perf["index_artifacts"]) == {"fts5"}
+        assert by_name[name]["vps_gate"]["resource_group"] == "p1_p2_fts_only"
+        assert by_name[name]["vps_gate"]["latency_samples"] == 3
+    for name in ("p3", "p4"):
+        perf = by_name[name]["performance"]
+        assert perf["resource_group"] == "p3_p4_with_dense_int8"
+        assert perf["dense_index_loaded"] is True
+        assert {"fts5", "dense", "tokens"} <= set(perf["index_artifacts"])
+        assert by_name[name]["vps_gate"]["resource_group"] == "p3_p4_with_dense_int8"
+    assert by_name["p1"]["performance"]["index_disk_bytes"] < by_name["p4"]["performance"]["index_disk_bytes"]
+    assert by_name["p1"]["vps_gate"]["latency_samples"] == 3
+
+    bad_out = tmp_path / "zero-iterations.json"
+    rc = rp.main(
+        [
+            "--cases",
+            str(cases),
+            "--cards",
+            str(cards),
+            "--index-dir",
+            str(tmp_path / "index"),
+            "--paradigm",
+            "p1",
+            "--iterations",
+            "0",
+            "--json-out",
+            str(bad_out),
+        ]
+    )
+    assert rc == 2
+    assert not bad_out.exists()
 
 
 # ---------------------------------------------------------------------------
@@ -382,6 +510,10 @@ def test_ceiling_dry_run_budget_and_fail_closed(
             "--dry-run",
             "--max-requests",
             "4",
+            "--max-estimated-tokens",
+            "200000",
+            "--max-output-tokens",
+            "64",
             "--json-out",
             str(budget_out),
         ]
@@ -394,6 +526,8 @@ def test_ceiling_dry_run_budget_and_fail_closed(
     assert budget["estimated_total_tokens"] > 0
     assert budget["within_budget"] is True
     assert budget["estimated_prompt_tokens"] > 0
+    assert budget["max_output_tokens"] == 64
+    assert budget["token_cap_enforced"] is True
 
     fail_out = tmp_path / "budget-fail.json"
     rc = ceiling.main(
@@ -414,6 +548,27 @@ def test_ceiling_dry_run_budget_and_fail_closed(
     assert fail_budget["within_budget"] is False
     assert fail_budget["worst_case_requests"] == 2
 
+    token_fail_out = tmp_path / "budget-token-fail.json"
+    rc = ceiling.main(
+        [
+            "--corpus",
+            str(corpus),
+            "--arms",
+            "flash_direct",
+            "--dry-run",
+            "--max-requests",
+            "10",
+            "--max-estimated-tokens",
+            "1",
+            "--json-out",
+            str(token_fail_out),
+        ]
+    )
+    assert rc == 2
+    token_fail = json.loads(token_fail_out.read_text(encoding="utf-8"))
+    assert token_fail["within_budget"] is False
+    assert token_fail["within_tokens"] is False
+
     # Without --dry-run or --execute nothing is sent either.
     rc = ceiling.main(
         [
@@ -426,6 +581,23 @@ def test_ceiling_dry_run_budget_and_fail_closed(
         ]
     )
     assert rc == 2
+
+    # Live execution without a positive token cap fails closed before any request.
+    rc = ceiling.main(
+        [
+            "--corpus",
+            str(corpus),
+            "--arms",
+            "flash_direct",
+            "--execute",
+            "--max-requests",
+            "4",
+            "--out-dir",
+            str(tmp_path / "live-no-cap"),
+        ]
+    )
+    assert rc == 2
+    assert not (tmp_path / "live-no-cap" / "results.jsonl").exists()
 
 
 def test_ceiling_knowledge_layers_and_curated_block(
@@ -483,21 +655,24 @@ def test_ceiling_knowledge_layers_and_curated_block(
             arms,
             prompts,
             max_requests=20,
-            max_estimated_tokens=0,
-            completion_tokens_per_call=20,
+            max_estimated_tokens=100000,
+            max_output_tokens=20,
             max_retries=0,
             dry_run=True,
         )
         assert budget["worst_case_requests"] == len(docs) * len(arms)
         assert budget["within_budget"] is True
+        assert budget["token_cap_enforced"] is True
     finally:
         prompts.close()
 
 
 def test_ceiling_decision_rule() -> None:
-    def records(flash: float, strong_direct: float, strong_kn: float) -> list[dict[str, object]]:
+    def records(
+        flash: int, strong_direct: int, strong_kn: int, *, docs: tuple[str, ...] = ("d1", "d2")
+    ) -> list[dict[str, object]]:
         rows: list[dict[str, object]] = []
-        for doc_id in ("d1", "d2"):
+        for doc_id in docs:
             rows.extend(
                 [
                     {"doc_id": doc_id, "arm": "flash_g4_l1_l3", "must_fix_count": flash},
@@ -507,22 +682,368 @@ def test_ceiling_decision_rule() -> None:
             )
         return rows
 
-    narrow = ceiling.compute_decision(records(4.0, 3.0, 2.8))
+    narrow = ceiling.compute_decision(records(5, 4, 4))
     assert narrow["decision"] == "narrow_to_l1_and_prefer_strong"
     assert narrow["conclusion_zh"] == "知识层收窄至 L1 + 推荐强模型"
     assert narrow["comparisons"]["strong_direct_vs_flash_g4_l1_l3"]["strong_direct_not_worse"] is True
     assert narrow["comparisons"]["strong_l1_l3_vs_strong_direct"]["below_25_percent"] is True
 
-    keep_flash = ceiling.compute_decision(records(2.0, 3.0, 2.5))
+    # Exactly 25% (4 -> 3) must not slip below the threshold via float rounding.
+    exactly_25 = ceiling.compute_decision(
+        records(4, 4, 3, docs=("d1",))
+    )
+    comparison = exactly_25["comparisons"]["strong_l1_l3_vs_strong_direct"]
+    assert comparison["reduction_ratio"] == 0.25
+    assert comparison["below_25_percent"] is False
+    assert exactly_25["decision"] == "keep_strong_l1_l3"
+
+    just_under_25 = ceiling.compute_decision(
+        [
+            {"doc_id": "d1", "arm": "flash_g4_l1_l3", "must_fix_count": 5},
+            {"doc_id": "d1", "arm": "strong_direct", "must_fix_count": 5},
+            {"doc_id": "d1", "arm": "strong_l1_l3", "must_fix_count": 4},
+        ]
+    )
+    assert just_under_25["comparisons"]["strong_l1_l3_vs_strong_direct"]["below_25_percent"] is True
+    assert just_under_25["decision"] == "narrow_to_l1_and_prefer_strong"
+
+    keep_flash = ceiling.compute_decision(records(2, 3, 2))
     assert keep_flash["decision"] == "keep_flash_l1_l3"
 
-    keep_strong = ceiling.compute_decision(records(5.0, 4.0, 2.0))
+    keep_strong = ceiling.compute_decision(records(5, 4, 2))
     assert keep_strong["decision"] == "keep_strong_l1_l3"
 
     insufficient = ceiling.compute_decision(
         [{"doc_id": "d1", "arm": "strong_direct", "must_fix_count": 1}]
     )
     assert insufficient["decision"] == "insufficient_data"
+
+
+def test_ceiling_review_budget_and_max_output_cap(tmp_path: Path) -> None:
+    docs = ceiling.load_corpus(_write_corpus(tmp_path / "corpus.jsonl"))
+    cards = _write_cards(tmp_path / "cards.jsonl")
+    arms = [
+        ceiling.ARM_SPECS["flash_g4_l1_l3"],
+        ceiling.ARM_SPECS["flash_g4_l1_l3_semantic_review"],
+    ]
+    prompts = ceiling.PromptMatrix(
+        docs=docs,
+        arms=arms,
+        terms_db=None,
+        knowledge_db=None,
+        cards=cards,
+        mined_knowledge=None,
+        hant_aliases=None,
+        knowledge_index_dir=tmp_path / "index",
+        curated={},
+        max_knowledge_chars=600,
+        flash_model="flash-test",
+        strong_model="strong-test",
+        allow_offline_fallback=True,
+        docs_by_id={doc.id: doc for doc in docs},
+    )
+    try:
+        budget = ceiling.precheck_budget(
+            docs,
+            arms,
+            prompts,
+            max_requests=20,
+            max_estimated_tokens=100000,
+            max_output_tokens=64,
+            max_retries=0,
+            dry_run=True,
+        )
+        semantic = [
+            row for row in budget["per_document"] if row["arm"] == arms[1].name
+        ]
+        assert len(semantic) == len(docs)
+        for row in semantic:
+            assert row["translation_attempts"] == 1
+            assert row["review_calls"] == 1
+            assert row["calls"] == 2
+            assert row["translation_prompt_tokens_estimate"] > 0
+            assert row["review_prompt_tokens_estimate"] > 0
+            assert row["completion_tokens_estimate"] == 2 * 64
+            assert row["prompt_tokens_estimate"] == (
+                row["translation_prompt_tokens_estimate"]
+                + row["review_prompt_tokens_estimate"]
+            )
+        assert ceiling.estimate_semantic_review_prompt_tokens(
+            docs[0], "knowledge " * 50, 64
+        ) > ceiling.estimate_semantic_review_prompt_tokens(docs[0], "", 64)
+        with pytest.raises(ceiling.CeilingProbeError):
+            ceiling.precheck_budget(
+                docs,
+                arms,
+                prompts,
+                max_requests=20,
+                max_estimated_tokens=100000,
+                max_output_tokens=0,
+                max_retries=0,
+                dry_run=True,
+            )
+    finally:
+        prompts.close()
+
+
+class _StaticPromptMatrix:
+    def __init__(self, prompts: dict[str, ceiling.BuiltPrompt]):
+        self.prompts = prompts
+
+    def build(
+        self, doc: ceiling.CeilingDoc, arm: ceiling.ArmSpec
+    ) -> tuple[ceiling.BuiltPrompt, str]:
+        return self.prompts[arm.name], ""
+
+
+def test_ceiling_g4_placeholder_restore_and_first_pass_before_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doc = ceiling.CeilingDoc(id="d1", source="今汐是令尹。", direction="zh->en")
+    arm = ceiling.ARM_SPECS["flash_g4_l1_l3_semantic_review"]
+    lock = ("__WUWA_TERM_TEST__", "今汐", "Jinhsi")
+    built = ceiling.BuiltPrompt(
+        messages=[
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "今汐是令尹。"},
+        ],
+        metadata={"assembly": "test"},
+        lock_restore=ceiling.LockRestore((lock,), to_en=True),
+    )
+    prompts = _StaticPromptMatrix({arm.name: built})
+    endpoint = ceiling.ModelEndpoint("flash", "http://localhost:1/v1", "m")
+    calls: list[dict[str, object]] = []
+
+    def fake_call(
+        endpoint_obj: ceiling.ModelEndpoint,
+        messages: list[dict[str, str]],
+        *,
+        timeout_seconds: float,
+        max_output_tokens: int,
+    ) -> dict[str, object]:
+        calls.append({"messages": messages, "max_output_tokens": max_output_tokens})
+        if len(calls) == 1:
+            assert max_output_tokens == 128
+            return {
+                "content": "__WUWA_TERM_TEST__ 是令尹。",
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                "total_tokens": 15,
+                "latency_ms": 1.0,
+                "response_model": "m",
+            }
+        payload = json.loads(messages[-1]["content"])
+        assert payload["draft"] == "Jinhsi 是令尹。"
+        assert "__WUWA_TERM_TEST__" not in json.dumps(payload, ensure_ascii=False)
+        return {
+            "content": "Jinhsi 是今州令尹。",
+            "prompt_tokens": 12,
+            "completion_tokens": 4,
+            "total_tokens": 16,
+            "latency_ms": 1.0,
+            "response_model": "m",
+        }
+
+    monkeypatch.setattr(ceiling, "call_chat_completion", fake_call)
+    budget = ceiling.LiveBudget(max_requests=5, max_total_tokens=10000)
+    records = ceiling.execute_matrix(
+        docs=[doc],
+        arms=[arm],
+        prompts=prompts,
+        endpoints={"flash": endpoint},
+        budget=budget,
+        timeout_seconds=1.0,
+        max_retries=0,
+        max_output_tokens=128,
+        out_dir=tmp_path,
+    )
+    record = records[0]
+    assert record["failed"] is False
+    assert record["first_pass_output"] == "Jinhsi 是令尹。"
+    assert record["final_output"] == "Jinhsi 是今州令尹。"
+    assert record["llm_calls"] == 2
+    assert len(calls) == 2
+    assert budget.requests == 2
+    assert budget.total_tokens == 31
+
+    def missing_lock_call(
+        endpoint_obj: ceiling.ModelEndpoint,
+        messages: list[dict[str, str]],
+        *,
+        timeout_seconds: float,
+        max_output_tokens: int,
+    ) -> dict[str, object]:
+        calls.append({"messages": messages, "max_output_tokens": max_output_tokens})
+        return {
+            "content": "没有占位符。",
+            "prompt_tokens": 10,
+            "completion_tokens": 3,
+            "total_tokens": 13,
+            "latency_ms": 1.0,
+            "response_model": "m",
+        }
+
+    calls.clear()
+    monkeypatch.setattr(ceiling, "call_chat_completion", missing_lock_call)
+    budget2 = ceiling.LiveBudget(max_requests=5, max_total_tokens=10000)
+    records2 = ceiling.execute_matrix(
+        docs=[doc],
+        arms=[arm],
+        prompts=prompts,
+        endpoints={"flash": endpoint},
+        budget=budget2,
+        timeout_seconds=1.0,
+        max_retries=0,
+        max_output_tokens=128,
+        out_dir=tmp_path,
+    )
+    failed = records2[0]
+    assert failed["failed"] is True
+    assert failed["error_code"] == "placeholder_restore_failed"
+    assert failed["final_output"] == ""
+    assert failed["first_pass_output"] is None
+    assert failed["llm_calls"] == 1
+    assert len(calls) == 1
+    assert budget2.requests == 1
+
+
+def test_ceiling_request_accounting_and_sanitized_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doc1 = ceiling.CeilingDoc(id="d1", source="first", direction="zh->en")
+    doc2 = ceiling.CeilingDoc(id="d2", source="second", direction="zh->en")
+    arm = ceiling.ARM_SPECS["flash_direct"]
+    built = ceiling.BuiltPrompt(
+        messages=[{"role": "user", "content": "first"}],
+        metadata={"assembly": "direct"},
+    )
+    prompts = _StaticPromptMatrix({arm.name: built})
+    endpoint = ceiling.ModelEndpoint("flash", "http://localhost:1/v1", "m")
+    calls: list[int] = []
+    fake_ip = ".".join(("198", "51", "100", "7"))
+
+    def failing_call(
+        endpoint_obj: ceiling.ModelEndpoint,
+        messages: list[dict[str, str]],
+        *,
+        timeout_seconds: float,
+        max_output_tokens: int,
+    ) -> dict[str, object]:
+        calls.append(1)
+        raise RuntimeError(
+            f"POST https://api.example.invalid/v1/chat?api_key=secret {fake_ip} failed"
+        )
+
+    monkeypatch.setattr(ceiling, "call_chat_completion", failing_call)
+    budget = ceiling.LiveBudget(max_requests=5, max_total_tokens=10000)
+    record = ceiling.execute_matrix(
+        docs=[doc1],
+        arms=[arm],
+        prompts=prompts,
+        endpoints={"flash": endpoint},
+        budget=budget,
+        timeout_seconds=1.0,
+        max_retries=0,
+        max_output_tokens=64,
+        out_dir=tmp_path,
+    )[0]
+    assert budget.requests == 1
+    assert len(calls) == 1
+    assert record["failed"] is True
+    assert record["error_code"] == "RuntimeError"
+    detail = str(record["error_detail"])
+    assert "https://" not in detail
+    assert "api.example.invalid" not in detail
+    assert "secret" not in detail
+    assert fake_ip not in detail
+    assert "<redacted-url>" in detail
+
+    calls.clear()
+
+    def good_call(
+        endpoint_obj: ceiling.ModelEndpoint,
+        messages: list[dict[str, str]],
+        *,
+        timeout_seconds: float,
+        max_output_tokens: int,
+    ) -> dict[str, object]:
+        calls.append(1)
+        return {
+            "content": "translated",
+            "prompt_tokens": 1,
+            "completion_tokens": 1,
+            "total_tokens": 2,
+            "latency_ms": 1.0,
+            "response_model": "m",
+        }
+
+    monkeypatch.setattr(ceiling, "call_chat_completion", good_call)
+    tight = ceiling.LiveBudget(max_requests=5, max_total_tokens=70)
+    with pytest.raises(ceiling.BudgetError):
+        ceiling.execute_matrix(
+            docs=[doc1, doc2],
+            arms=[arm],
+            prompts=prompts,
+            endpoints={"flash": endpoint},
+            budget=tight,
+            timeout_seconds=1.0,
+            max_retries=0,
+            max_output_tokens=60,
+            out_dir=tmp_path,
+        )
+    assert len(calls) == 1
+    assert tight.requests == 1
+
+
+def test_ceiling_call_chat_completion_sends_max_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeResponse:
+        status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, object]:
+            return {
+                "choices": [{"message": {"content": "ok"}}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
+                "model": "m",
+            }
+
+    class FakeClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> "FakeClient":
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+        def post(
+            self,
+            url: str,
+            headers: dict[str, str] | None = None,
+            json: dict[str, object] | None = None,
+        ) -> FakeResponse:
+            captured["url"] = url
+            captured["payload"] = json
+            return FakeResponse()
+
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+    result = ceiling.call_chat_completion(
+        ceiling.ModelEndpoint("flash", "http://localhost:8080/v1", "m"),
+        [{"role": "user", "content": "hi"}],
+        timeout_seconds=1.0,
+        max_output_tokens=123,
+    )
+    assert result["content"] == "ok"
+    payload = captured["payload"]
+    assert isinstance(payload, dict)
+    assert payload["max_tokens"] == 123
 
 
 def test_ceiling_blind_export_and_import_compatibility(tmp_path: Path) -> None:
@@ -576,11 +1097,11 @@ def test_ceiling_blind_export_and_import_compatibility(tmp_path: Path) -> None:
     for record in records:
         row = dict(record)
         if row["arm"] == "strong_direct":
-            row["must_fix_count"] = 3
-        elif row["arm"] == "flash_g4_l1_l3":
             row["must_fix_count"] = 4
+        elif row["arm"] == "flash_g4_l1_l3":
+            row["must_fix_count"] = 5
         elif row["arm"] == "strong_l1_l3":
-            row["must_fix_count"] = 2.8
+            row["must_fix_count"] = 4
         rows.append(row)
     results_path.write_text(
         "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
@@ -597,3 +1118,5 @@ def test_ceiling_blind_export_and_import_compatibility(tmp_path: Path) -> None:
     assert rc == 0
     assert (tmp_path / "import-cli" / "results.jsonl").is_file()
     assert (tmp_path / "import-cli" / "blind_mappings.json").is_file()
+    decision = json.loads((tmp_path / "import-cli" / "decision.json").read_text(encoding="utf-8"))
+    assert decision["decision"] == "narrow_to_l1_and_prefer_strong"

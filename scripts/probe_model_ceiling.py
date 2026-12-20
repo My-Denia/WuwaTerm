@@ -25,11 +25,19 @@ The probe runs a small matrix of arms over the same corpus documents:
 
 Safety and budget
 ----------------
-Live HTTP calls require explicit ``--execute`` plus resolved OpenAI-compatible
-endpoints for every model role in the selected arms.  ``--dry-run`` never
-sends a request.  The worst-case call and token bounds are computed for all
-documents and arms before the first request; exceeding ``--max-requests`` or
+Live HTTP calls require explicit ``--execute``, a positive
+``--max-estimated-tokens`` hard cap, a positive ``--max-output-tokens`` sent as
+``max_tokens``, and resolved OpenAI-compatible endpoints for every model role
+in the selected arms.  ``--dry-run`` never sends a request.  The worst-case
+call and token bounds are computed for all documents and arms before the first
+request, including the semantic-review prompt (source, knowledge block and
+worst-case draft); each live request reserves its prompt estimate plus output
+cap and counts its request before sending.  Exceeding ``--max-requests`` or
 ``--max-estimated-tokens`` stops the run before anything is sent.
+
+G4 terminal placeholders are restored with Core's ``LockedSentence.restore``
+before semantic review and before any record or blind export leaves the probe;
+failure details are redacted so private endpoint URLs are never serialized.
 
 Outputs are JSONL records containing per-document ``tokens``, ``calls`` and
 ``latency_ms`` plus the fields ``eval_quality_v2.py export-blind`` consumes
@@ -48,9 +56,11 @@ count by less than 25%, it returns the structured conclusion
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import math
 import os
+import re
 import sys
 import time
 from dataclasses import dataclass, field
@@ -427,6 +437,23 @@ def build_semantic_review_messages(
     ]
 
 
+@dataclass(frozen=True)
+class LockRestore:
+    """Snapshot of Core terminal locks, restored with ``LockedSentence.restore``."""
+
+    locks: tuple[tuple[str, str, str], ...]
+    to_en: bool
+
+    def restore(self, text: str) -> str:
+        src = str(ROOT / "src")
+        if src not in sys.path:
+            sys.path.insert(0, src)
+        from wuwaterm.sentence import LockedSentence
+
+        locked = LockedSentence("", tuple(self.locks))
+        return locked.restore(text, to_en=self.to_en)
+
+
 class CoreG4PromptBuilder:
     """Read-only adapter around wuwaterm G4 prompt assembly.
 
@@ -509,6 +536,7 @@ class CoreG4PromptBuilder:
             "locks": 0,
             "references": 0,
             "kb_candidates": 0,
+            "lock_restore": None,
         }
 
     def build(
@@ -530,7 +558,11 @@ class CoreG4PromptBuilder:
                 retrieval_mode="auto",
             )
             if plan is None:
-                return None, exact or "", {"deterministic": True, "assembly": self.assembly}
+                return None, exact or "", {
+                    "deterministic": True,
+                    "assembly": self.assembly,
+                    "lock_restore": None,
+                }
             spec = self._translator.build_request_spec(
                 plan,
                 policy=self._policy,
@@ -540,13 +572,17 @@ class CoreG4PromptBuilder:
                 {"role": str(message.get("role") or "user"), "content": str(message.get("content") or "")}
                 for message in spec.messages
             ]
+            locks = tuple(getattr(plan, "locks", ()) or ())
             metadata = {
                 "deterministic": False,
                 "assembly": self.assembly,
-                "locks": len(getattr(plan, "locks", ()) or ()),
+                "locks": len(locks),
                 "references": len(getattr(plan, "references", ()) or ()),
                 "kb_candidates": len(getattr(plan, "domain_knowledge_candidates", ()) or ()),
                 "thinking_mode": getattr(spec, "thinking_mode", None),
+                "lock_restore": (
+                    LockRestore(locks, to_en=doc.direction == "zh->en") if locks else None
+                ),
             }
             return messages, None, metadata
         except Exception as exc:
@@ -607,6 +643,7 @@ class BuiltPrompt:
     messages: list[dict[str, str]] | None
     deterministic_output: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    lock_restore: LockRestore | None = None
 
 
 class PromptMatrix:
@@ -701,10 +738,13 @@ class PromptMatrix:
             )
         elif self.g4_builder is not None:
             messages, deterministic, metadata = self.g4_builder.build(doc, model=model)
+            metadata = dict(metadata)
+            lock_restore = metadata.pop("lock_restore", None)
             built = BuiltPrompt(
                 messages=messages,
                 deterministic_output=deterministic,
                 metadata=metadata,
+                lock_restore=lock_restore,
             )
         else:
             built = BuiltPrompt(
@@ -743,7 +783,10 @@ class PromptMatrix:
         assembly_name = str(metadata.get("assembly") or "")
         if assembly_name:
             self._assembly_seen.add(assembly_name)
-        return BuiltPrompt(messages=messages, metadata=metadata), block
+        return (
+            BuiltPrompt(messages=messages, metadata=metadata, lock_restore=base.lock_restore),
+            block,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -767,8 +810,19 @@ def estimate_messages_tokens(messages: Sequence[dict[str, str]] | None) -> int:
 
 
 def arm_calls_per_doc(arm: ArmSpec, max_retries: int = 0) -> int:
-    per_doc = 2 if arm.semantic_review else 1
-    return per_doc * (1 + max(0, max_retries))
+    return 1 + max(0, max_retries) + (1 if arm.semantic_review else 0)
+
+
+def estimate_semantic_review_prompt_tokens(
+    doc: CeilingDoc, knowledge_block: str, max_output_tokens: int
+) -> int:
+    # The review request carries the source, knowledge block and the restored
+    # draft.  A draft can occupy at most max_output_tokens output tokens; a
+    # CJK placeholder of that length is a conservative token upper bound.
+    draft_placeholder = "字" * max(0, int(max_output_tokens))
+    return estimate_messages_tokens(
+        build_semantic_review_messages(doc, draft_placeholder, knowledge_block)
+    )
 
 
 def precheck_budget(
@@ -778,12 +832,18 @@ def precheck_budget(
     *,
     max_requests: int,
     max_estimated_tokens: int,
-    completion_tokens_per_call: int,
+    max_output_tokens: int,
     max_retries: int,
     dry_run: bool,
 ) -> dict[str, Any]:
     if max_requests < 0:
         raise CeilingProbeError("--max-requests must be non-negative")
+    if max_estimated_tokens < 0:
+        raise CeilingProbeError("--max-estimated-tokens must be non-negative")
+    if max_output_tokens <= 0:
+        raise CeilingProbeError(
+            "--max-output-tokens must be positive so every request carries a hard output cap"
+        )
     per_doc: list[dict[str, Any]] = []
     per_arm: dict[str, dict[str, Any]] = {}
     total_calls = 0
@@ -791,23 +851,44 @@ def precheck_budget(
     total_completion_tokens = 0
     for doc in docs:
         for arm in arms:
-            built, _block = prompts.build(doc, arm)
-            calls = 0 if built.messages is None else arm_calls_per_doc(arm, max_retries)
-            prompt_tokens = estimate_messages_tokens(built.messages)
-            completion_tokens = calls * max(1, completion_tokens_per_call)
+            built, block = prompts.build(doc, arm)
             if built.messages is None:
+                calls = 0
+                translation_attempts = 0
+                review_calls = 0
+                translation_prompt_tokens = 0
+                review_prompt_tokens = 0
+                prompt_tokens = 0
                 completion_tokens = 0
-            # Worst-case multiplier applies only to requests; a deterministic
-            # dictionary answer has no request and no token cost.
-            if calls:
-                prompt_tokens *= 1 + max(0, max_retries)
+            else:
+                translation_attempts = 1 + max(0, max_retries)
+                review_calls = 1 if arm.semantic_review else 0
+                calls = translation_attempts + review_calls
+                translation_prompt_tokens = estimate_messages_tokens(built.messages)
+                review_prompt_tokens = (
+                    estimate_semantic_review_prompt_tokens(
+                        doc, block, max_output_tokens
+                    )
+                    * review_calls
+                )
+                prompt_tokens = (
+                    translation_prompt_tokens * translation_attempts
+                    + review_prompt_tokens
+                )
+                completion_tokens = calls * max_output_tokens
+            total_tokens = prompt_tokens + completion_tokens
             entry = {
                 "doc_id": doc.id,
                 "arm": arm.name,
                 "calls": calls,
+                "translation_attempts": translation_attempts,
+                "review_calls": review_calls,
+                "translation_prompt_tokens_estimate": translation_prompt_tokens * translation_attempts,
+                "review_prompt_tokens_estimate": review_prompt_tokens,
                 "prompt_tokens_estimate": prompt_tokens,
                 "completion_tokens_estimate": completion_tokens,
-                "total_tokens_estimate": prompt_tokens + completion_tokens,
+                "total_tokens_estimate": total_tokens,
+                "max_output_tokens": max_output_tokens,
                 "deterministic": built.messages is None,
                 "prompt_assembly": built.metadata.get("assembly"),
                 "knowledge_block_chars": built.metadata.get("knowledge_block_chars", 0),
@@ -815,7 +896,12 @@ def precheck_budget(
             per_doc.append(entry)
             arm_row = per_arm.setdefault(
                 arm.name,
-                {"documents": len(docs), "calls": 0, "prompt_tokens": 0, "completion_tokens": 0},
+                {
+                    "documents": len(docs),
+                    "calls": 0,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                },
             )
             arm_row["calls"] += calls
             arm_row["prompt_tokens"] += prompt_tokens
@@ -824,9 +910,12 @@ def precheck_budget(
             total_prompt_tokens += prompt_tokens
             total_completion_tokens += completion_tokens
     total_tokens = total_prompt_tokens + total_completion_tokens
-    within = total_calls <= max_requests
-    if max_estimated_tokens > 0:
-        within = within and total_tokens <= max_estimated_tokens
+    token_cap_enforced = max_estimated_tokens > 0
+    within_requests = total_calls <= max_requests
+    within_tokens = (
+        total_tokens <= max_estimated_tokens if token_cap_enforced else None
+    )
+    within = within_requests and (within_tokens if token_cap_enforced else True)
     return {
         "schema": SCHEMA_BUDGET,
         "dry_run": dry_run,
@@ -834,12 +923,15 @@ def precheck_budget(
         "arms": [arm.name for arm in arms],
         "max_requests": max_requests,
         "max_estimated_tokens": max_estimated_tokens,
+        "token_cap_enforced": token_cap_enforced,
+        "max_output_tokens": max_output_tokens,
         "max_retries": max_retries,
-        "completion_tokens_per_call": completion_tokens_per_call,
         "worst_case_requests": total_calls,
         "estimated_prompt_tokens": total_prompt_tokens,
         "estimated_completion_tokens": total_completion_tokens,
         "estimated_total_tokens": total_tokens,
+        "within_requests": within_requests,
+        "within_tokens": within_tokens,
         "within_budget": within,
         "prompt_assembly": prompts.assembly_label(),
         "per_arm": per_arm,
@@ -871,8 +963,18 @@ def _read_json_present(path: Path | None) -> Any:
 
 
 def _is_loopback(url: str) -> bool:
-    parsed = urlparse(url)
-    return parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+    try:
+        host = urlparse(url).hostname
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def resolve_endpoints(args: argparse.Namespace, arms: Sequence[ArmSpec]) -> dict[str, ModelEndpoint]:
@@ -928,7 +1030,10 @@ def call_chat_completion(
     messages: Sequence[dict[str, str]],
     *,
     timeout_seconds: float,
+    max_output_tokens: int,
 ) -> dict[str, Any]:
+    if max_output_tokens <= 0:
+        raise CeilingProbeError("max_output_tokens must be positive for live calls")
     try:
         import httpx
     except Exception as exc:  # pragma: no cover - httpx is a project dependency
@@ -940,6 +1045,7 @@ def call_chat_completion(
         "model": endpoint.model,
         "messages": list(messages),
         "temperature": 0,
+        "max_tokens": int(max_output_tokens),
         "thinking": {"type": "disabled"},
     }
     started = time.perf_counter()
@@ -974,24 +1080,77 @@ def call_chat_completion(
 
 class LiveBudget:
     def __init__(self, *, max_requests: int, max_total_tokens: int):
+        if max_requests < 0:
+            raise CeilingProbeError("--max-requests must be non-negative")
+        if max_total_tokens <= 0:
+            raise CeilingProbeError(
+                "--execute requires --max-estimated-tokens > 0 for a hard token cap"
+            )
         self.max_requests = max_requests
         self.max_total_tokens = max_total_tokens
         self.requests = 0
+        self.reserved_tokens = 0
         self.total_tokens = 0
 
-    def before_call(self) -> None:
+    def reserve(self, prompt_tokens_estimate: int, max_output_tokens: int) -> int:
+        """Reserve worst-case tokens and count the request before it is sent."""
+        if max_output_tokens <= 0:
+            raise CeilingProbeError("max_output_tokens must be positive for live calls")
         if self.requests + 1 > self.max_requests:
             raise BudgetError(
                 f"live request budget exhausted ({self.requests}/{self.max_requests}); stopped before next request"
             )
-
-    def after_call(self, total_tokens: int) -> None:
+        reservation = max(0, int(prompt_tokens_estimate)) + int(max_output_tokens)
+        if self.reserved_tokens + reservation > self.max_total_tokens:
+            raise BudgetError(
+                "live token budget reservation would exceed cap "
+                f"({self.reserved_tokens + reservation}/{self.max_total_tokens}); stopped before next request"
+            )
         self.requests += 1
-        self.total_tokens += total_tokens
-        if self.max_total_tokens > 0 and self.total_tokens > self.max_total_tokens:
+        self.reserved_tokens += reservation
+        return reservation
+
+    def record_actual(self, total_tokens: int) -> None:
+        self.total_tokens += max(0, int(total_tokens))
+        self.reserved_tokens = max(self.reserved_tokens, self.total_tokens)
+        if self.total_tokens > self.max_total_tokens:
             raise BudgetError(
                 f"live token cap exceeded ({self.total_tokens}/{self.max_total_tokens})"
             )
+
+
+def sanitize_error_detail(exc: BaseException) -> str:
+    """Keep failures loggable without leaking endpoint URLs, tokens or hosts."""
+    try:
+        import httpx
+
+        if isinstance(exc, httpx.HTTPStatusError):
+            return f"HTTP {exc.response.status_code}"
+        if isinstance(exc, httpx.TimeoutException):
+            return "timeout"
+        if isinstance(exc, httpx.RequestError):
+            return type(exc).__name__
+    except Exception:
+        pass
+    text = str(exc)
+    text = re.sub(r"https?://[^\s'\"<>]+", "<redacted-url>", text, flags=re.IGNORECASE)
+    text = re.sub(
+        r"(?i)\b(authorization|api[_-]?key|token|password|secret)\b\s*[:=]\s*\S+",
+        lambda match: f"{match.group(1)}=<redacted>",
+        text,
+    )
+    text = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "<redacted-host>", text)
+    text = " ".join(text.split())
+    if not text:
+        return type(exc).__name__
+    return f"{type(exc).__name__}: {text[:160]}"
+
+
+def _lock_error_detail(exc: BaseException) -> str:
+    detail = getattr(exc, "detail", None)
+    if isinstance(detail, str) and detail:
+        return detail[:120]
+    return type(exc).__name__
 
 
 def execute_matrix(
@@ -1003,8 +1162,10 @@ def execute_matrix(
     budget: LiveBudget,
     timeout_seconds: float,
     max_retries: int,
+    max_output_tokens: int,
     out_dir: Path,
 ) -> list[dict[str, Any]]:
+    del out_dir
     records: list[dict[str, Any]] = []
     for doc in docs:
         for arm in arms:
@@ -1022,6 +1183,7 @@ def execute_matrix(
                 "knowledge_layers": list(arm.knowledge_layers),
                 "knowledge_block_chars": len(block),
                 "semantic_review": arm.semantic_review,
+                "max_output_tokens": max_output_tokens,
                 "first_pass_output": None,
                 "final_output": "",
                 "llm_calls": 0,
@@ -1047,18 +1209,23 @@ def execute_matrix(
             started = time.perf_counter()
             attempted_calls = 0
             draft = ""
+            first_pass_output: str | None = None
             failed = False
             error_code: str | None = None
             error_detail: str | None = None
             total_prompt = total_completion = total_tokens = 0
             try:
                 for attempt in range(1 + max(0, max_retries)):
-                    budget.before_call()
+                    prompt_estimate = estimate_messages_tokens(built.messages)
+                    budget.reserve(prompt_estimate, max_output_tokens)
                     attempted_calls += 1
                     call = call_chat_completion(
-                        endpoint, built.messages, timeout_seconds=timeout_seconds
+                        endpoint,
+                        built.messages,
+                        timeout_seconds=timeout_seconds,
+                        max_output_tokens=max_output_tokens,
                     )
-                    budget.after_call(call["total_tokens"])
+                    budget.record_actual(call["total_tokens"])
                     record["calls"].append(
                         {
                             "kind": "translation",
@@ -1073,20 +1240,48 @@ def execute_matrix(
                     total_prompt += call["prompt_tokens"]
                     total_completion += call["completion_tokens"]
                     total_tokens += call["total_tokens"]
+                    if int(call["completion_tokens"]) > max_output_tokens:
+                        failed = True
+                        error_code = "output_token_cap_exceeded"
+                        error_detail = (
+                            f"completion_tokens={call['completion_tokens']} "
+                            f"max_output_tokens={max_output_tokens}"
+                        )
+                        break
                     draft = call["content"]
                     if draft:
                         break
-                if not draft:
+                if not failed and not draft:
                     failed = True
                     error_code = "empty_output"
-                elif arm.semantic_review:
+                if not failed and draft:
+                    if built.lock_restore is not None:
+                        try:
+                            draft = built.lock_restore.restore(draft)
+                        except Exception as exc:
+                            failed = True
+                            error_code = "placeholder_restore_failed"
+                            error_detail = _lock_error_detail(exc)
+                            draft = ""
+                        if not failed and "__WUWA_TERM_" in draft:
+                            failed = True
+                            error_code = "residual_placeholder_token"
+                            error_detail = "placeholder remained after locked.restore()"
+                            draft = ""
+                    if not failed:
+                        first_pass_output = draft
+                if not failed and arm.semantic_review:
                     review_messages = build_semantic_review_messages(doc, draft, block)
-                    budget.before_call()
+                    prompt_estimate = estimate_messages_tokens(review_messages)
+                    budget.reserve(prompt_estimate, max_output_tokens)
                     attempted_calls += 1
                     review = call_chat_completion(
-                        endpoint, review_messages, timeout_seconds=timeout_seconds
+                        endpoint,
+                        review_messages,
+                        timeout_seconds=timeout_seconds,
+                        max_output_tokens=max_output_tokens,
                     )
-                    budget.after_call(review["total_tokens"])
+                    budget.record_actual(review["total_tokens"])
                     record["calls"].append(
                         {
                             "kind": "semantic_review",
@@ -1101,17 +1296,41 @@ def execute_matrix(
                     total_prompt += review["prompt_tokens"]
                     total_completion += review["completion_tokens"]
                     total_tokens += review["total_tokens"]
-                    if review["content"]:
-                        draft = review["content"]
-                    else:
+                    if int(review["completion_tokens"]) > max_output_tokens:
+                        failed = True
+                        error_code = "output_token_cap_exceeded"
+                        error_detail = (
+                            f"completion_tokens={review['completion_tokens']} "
+                            f"max_output_tokens={max_output_tokens}"
+                        )
+                    elif review["content"]:
+                        review_text = review["content"]
+                        if built.lock_restore is not None and any(
+                            placeholder in review_text
+                            for placeholder, _zh, _en in built.lock_restore.locks
+                        ):
+                            try:
+                                review_text = built.lock_restore.restore(review_text)
+                            except Exception as exc:
+                                failed = True
+                                error_code = "placeholder_restore_failed"
+                                error_detail = _lock_error_detail(exc)
+                                review_text = ""
+                        if not failed and "__WUWA_TERM_" in review_text:
+                            failed = True
+                            error_code = "residual_placeholder_token"
+                            error_detail = "placeholder remained after semantic review"
+                        elif not failed:
+                            draft = review_text
+                    elif error_code is None:
                         error_code = "review_empty_output"
             except BudgetError:
                 raise
             except Exception as exc:
                 failed = True
                 error_code = error_code or type(exc).__name__
-                error_detail = str(exc)[:300]
-            record["first_pass_output"] = draft if not failed else (draft or None)
+                error_detail = sanitize_error_detail(exc)
+            record["first_pass_output"] = first_pass_output
             record["final_output"] = "" if failed else draft
             record["llm_calls"] = attempted_calls
             record["prompt_tokens"] = total_prompt
@@ -1126,11 +1345,6 @@ def execute_matrix(
             record["prompt_assembly"] = built.metadata.get("assembly")
             records.append(record)
     return records
-
-
-# ---------------------------------------------------------------------------
-# Blind-compatible export, import and decision rules
-# ---------------------------------------------------------------------------
 
 
 def normalize_record(record: dict[str, Any]) -> dict[str, Any]:
@@ -1257,21 +1471,39 @@ def _mean(values: Sequence[float]) -> float:
     return sum(values) / len(values) if values else 0.0
 
 
+def _parse_must_fix(value: Any) -> int:
+    if isinstance(value, bool):
+        raise CeilingProbeError("must_fix_count must be an integer count")
+    if isinstance(value, int):
+        parsed = value
+    elif isinstance(value, float):
+        if not value.is_integer():
+            raise CeilingProbeError(f"must_fix_count must be an integer count, got {value!r}")
+        parsed = int(value)
+    elif isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value.strip()):
+        parsed = int(value.strip())
+    else:
+        raise CeilingProbeError(f"must_fix_count must be an integer count, got {value!r}")
+    if parsed < 0:
+        raise CeilingProbeError("must_fix_count must be non-negative")
+    return parsed
+
+
 def compute_decision(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Apply the document-level ceiling decision rule.
 
     ``records`` can be either metric records (``doc_id``, ``arm``,
     ``must_fix_count``) or result records carrying ``must_fix_count``.  A
-    lower ``must_fix_count`` is better.
+    lower ``must_fix_count`` is better.  Must-fix counts are integer counts;
+    the 25% threshold is compared by cross-multiplying the paired integer
+    totals so exactly 25% (for example 4 -> 3) is not misclassified by float
+    rounding.
     """
-    by_doc: dict[str, dict[str, float]] = {}
+    by_doc: dict[str, dict[str, int]] = {}
     for record in records:
         if "must_fix_count" not in record:
             continue
-        try:
-            value = float(record["must_fix_count"])
-        except (TypeError, ValueError):
-            continue
+        value = _parse_must_fix(record["must_fix_count"])
         doc_id = str(record.get("doc_id") or record.get("id") or "")
         arm = str(record.get("arm") or "")
         if doc_id and arm:
@@ -1299,20 +1531,25 @@ def compute_decision(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
     strong_direct_vals = [arms["strong_direct"] for _doc_id, arms in paired]
     flash_full_vals = [arms["flash_g4_l1_l3"] for _doc_id, arms in paired]
     strong_kn_vals = [arms["strong_l1_l3"] for _doc_id, arms in paired]
-    mean_sd = _mean(strong_direct_vals)
-    mean_fg = _mean(flash_full_vals)
-    mean_sk = _mean(strong_kn_vals)
+    total_sd = sum(strong_direct_vals)
+    total_fg = sum(flash_full_vals)
+    total_sk = sum(strong_kn_vals)
+    document_count = len(paired)
+    mean_sd = total_sd / document_count
+    mean_fg = total_fg / document_count
+    mean_sk = total_sk / document_count
     deltas = [fg - sd for sd, fg in zip(strong_direct_vals, flash_full_vals)]
-    mean_delta = _mean(deltas)
-    strong_not_worse = mean_sd <= mean_fg + 1e-9
+    mean_delta = total_fg / document_count - mean_sd
+    strong_not_worse = total_sd <= total_fg
     wins = sum(1 for delta in deltas if delta > 0)
-    ties = sum(1 for delta in deltas if abs(delta) <= 1e-9)
+    ties = sum(1 for delta in deltas if delta == 0)
     losses = sum(1 for delta in deltas if delta < 0)
-    if mean_sd > 0:
-        reduction_ratio = (mean_sd - mean_sk) / mean_sd
+    if total_sd > 0:
+        reduction_ratio = (total_sd - total_sk) / total_sd
+        below_threshold = 4 * (total_sd - total_sk) < total_sd
     else:
-        reduction_ratio = 0.0 if mean_sk >= mean_sd else -abs(mean_sk - mean_sd)
-    below_threshold = reduction_ratio < 0.25
+        reduction_ratio = 0.0
+        below_threshold = True
     if strong_not_worse and below_threshold:
         decision = "narrow_to_l1_and_prefer_strong"
         conclusion = "知识层收窄至 L1 + 推荐强模型"
@@ -1333,13 +1570,25 @@ def compute_decision(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "decision": decision,
         "conclusion_zh": conclusion,
         "reasons": reasons,
-        "documents": len(paired),
+        "documents": document_count,
         "missing_documents": missing_docs,
         "thresholds": {"knowledge_gain_ratio": 0.25},
         "arms": {
-            "strong_direct": {"documents": len(paired), "mean_must_fix": round(mean_sd, 6)},
-            "flash_g4_l1_l3": {"documents": len(paired), "mean_must_fix": round(mean_fg, 6)},
-            "strong_l1_l3": {"documents": len(paired), "mean_must_fix": round(mean_sk, 6)},
+            "strong_direct": {
+                "documents": document_count,
+                "total_must_fix": total_sd,
+                "mean_must_fix": round(mean_sd, 6),
+            },
+            "flash_g4_l1_l3": {
+                "documents": document_count,
+                "total_must_fix": total_fg,
+                "mean_must_fix": round(mean_fg, 6),
+            },
+            "strong_l1_l3": {
+                "documents": document_count,
+                "total_must_fix": total_sk,
+                "mean_must_fix": round(mean_sk, 6),
+            },
         },
         "comparisons": {
             "strong_direct_vs_flash_g4_l1_l3": {
@@ -1351,8 +1600,13 @@ def compute_decision(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
             },
             "strong_l1_l3_vs_strong_direct": {
                 "mean_burden_reduction": round(mean_sd - mean_sk, 6),
+                "total_burden_reduction": total_sd - total_sk,
                 "reduction_ratio": round(reduction_ratio, 6),
                 "below_25_percent": below_threshold,
+                "exact_cross_multiplication": {
+                    "left": 4 * (total_sd - total_sk),
+                    "right": total_sd,
+                },
             },
         },
     }
@@ -1417,7 +1671,11 @@ def _print_budget_summary(report: dict[str, Any]) -> None:
         f"dry-run budget: docs={report['documents']} arms={len(report['arms'])} "
         f"worst_case_requests={report['worst_case_requests']} "
         f"estimated_total_tokens={report['estimated_total_tokens']} "
-        f"max_requests={report['max_requests']} within_budget={report['within_budget']}"
+        f"max_requests={report['max_requests']} "
+        f"max_estimated_tokens={report['max_estimated_tokens']} "
+        f"max_output_tokens={report['max_output_tokens']} "
+        f"token_cap_enforced={report['token_cap_enforced']} "
+        f"within_budget={report['within_budget']}"
     )
     print(f"prompt assembly: {report['prompt_assembly']}")
     for arm, row in report["per_arm"].items():
@@ -1441,7 +1699,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--execute", action="store_true", help="send live requests after all prechecks pass")
     parser.add_argument("--max-requests", type=int, default=400)
     parser.add_argument("--max-estimated-tokens", type=int, default=0)
-    parser.add_argument("--estimated-completion-tokens", type=int, default=400)
+    parser.add_argument("--max-output-tokens", type=int, default=2048)
     parser.add_argument("--max-retries", type=int, default=0)
     parser.add_argument("--timeout", type=float, default=45.0)
     parser.add_argument("--terms-db", type=Path, default=None)
@@ -1567,7 +1825,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 prompts,
                 max_requests=args.max_requests,
                 max_estimated_tokens=args.max_estimated_tokens,
-                completion_tokens_per_call=args.estimated_completion_tokens,
+                max_output_tokens=args.max_output_tokens,
                 max_retries=args.max_retries,
                 dry_run=args.dry_run,
             )
@@ -1602,6 +1860,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 2
             if args.out_dir is None:
                 raise CeilingProbeError("--out-dir is required with --execute")
+            if not budget_report.get("token_cap_enforced"):
+                raise CeilingProbeError(
+                    "--execute requires --max-estimated-tokens > 0 so every request reserves "
+                    "against a hard token cap; no request was sent"
+                )
             if args.terms_db is None or args.knowledge_db is None:
                 if any(arm.prompt_mode == "g4" for arm in arms):
                     raise CeilingProbeError(
@@ -1620,6 +1883,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 budget=live_budget,
                 timeout_seconds=args.timeout,
                 max_retries=args.max_retries,
+                max_output_tokens=args.max_output_tokens,
                 out_dir=args.out_dir,
             )
             args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -1630,6 +1894,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "documents": len(docs),
                 "arms": [arm.name for arm in arms],
                 "requests": live_budget.requests,
+                "reserved_tokens": live_budget.reserved_tokens,
                 "total_tokens": live_budget.total_tokens,
                 "per_arm": {
                     arm.name: {

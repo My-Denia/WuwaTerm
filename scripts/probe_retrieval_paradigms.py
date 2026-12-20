@@ -942,6 +942,18 @@ def _card_fingerprint(source: KnowledgeSource) -> str:
     return digest.hexdigest()
 
 
+def _file_sha256(path: Path | None) -> str | None:
+    if path is None:
+        return None
+    if not path.is_file():
+        raise ProbeError(f"precomputed vectors file not found: {path}")
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 @dataclass
 class IndexConfig:
     dense_dim: int = DEFAULT_DENSE_DIM
@@ -969,6 +981,12 @@ class RetrievalIndex:
         self.manifest_path = index_dir / "manifest.json"
         self.encoder = HashCharNgramEncoder(config.dense_dim)
         self.token_encoder = HashCharNgramEncoder(config.token_dim)
+        self.encoder_name = self.encoder.name
+        self.token_encoder_name = self.token_encoder.name
+        self.vectors_sha256 = _file_sha256(config.vectors_path)
+        self.vector_source = (
+            "precomputed_jsonl" if config.vectors_path is not None else self.encoder_name
+        )
         self._fts_con: sqlite3.Connection | None = None
         self._surface_by_first: dict[str, list[AliasSurface]] = defaultdict(list)
         self._surfaces: dict[str, list[tuple[int, AliasSurface]]] = defaultdict(list)
@@ -1013,7 +1031,11 @@ class RetrievalIndex:
             "dense_dim": self.config.dense_dim,
             "token_dim": self.config.token_dim,
             "max_doc_tokens": self.config.max_doc_tokens,
-            "vectors_path": str(self.config.vectors_path) if self.config.vectors_path else None,
+            "encoder": self.encoder_name,
+            "token_encoder": self.token_encoder_name,
+            "vector_source": self.vector_source,
+            "vectors_sha256": self.vectors_sha256,
+            "vectors_file": self.config.vectors_path.name if self.config.vectors_path else None,
             "fts_ready": self.fts_path.is_file(),
             "dense_ready": self.dense_path.is_file(),
             "token_ready": self.token_path.is_file(),
@@ -1033,6 +1055,10 @@ class RetrievalIndex:
                 and manifest.get("dense_dim") == self.config.dense_dim
                 and manifest.get("token_dim") == self.config.token_dim
                 and manifest.get("max_doc_tokens") == self.config.max_doc_tokens
+                and manifest.get("encoder") == self.encoder_name
+                and manifest.get("token_encoder") == self.token_encoder_name
+                and manifest.get("vector_source") == self.vector_source
+                and manifest.get("vectors_sha256") == self.vectors_sha256
                 and manifest.get("fts_ready") is True
                 and manifest.get("dense_ready") is True
                 and manifest.get("token_ready") is True
@@ -2329,6 +2355,8 @@ def load_cases(path: Path) -> tuple[str, list[dict[str, Any]]]:
                 "direction": str(case.get("direction") or ""),
             }
         )
+    if not normalized:
+        raise ProbeError(f"cases file {path} contains no cases")
     return dataset, normalized
 
 
@@ -2620,25 +2648,40 @@ def evaluate_vps_gate(
     rss_delta_mib: float,
     latency_p95_ms: float,
     index_disk_bytes: int,
+    latency_samples: int = 0,
+    resource_group: str | None = None,
     rss_limit_mib: float = VPS_RSS_DELTA_LIMIT_MIB,
     p95_limit_ms: float = VPS_QUERY_P95_LIMIT_MS,
 ) -> dict[str, Any]:
-    rss_ok = rss_delta_mib <= rss_limit_mib
-    latency_ok = latency_p95_ms <= p95_limit_ms
+    valid_samples = isinstance(latency_samples, int) and latency_samples > 0
+    finite_values = (
+        math.isfinite(rss_delta_mib)
+        and math.isfinite(latency_p95_ms)
+        and rss_delta_mib >= 0
+        and latency_p95_ms >= 0
+        and index_disk_bytes >= 0
+    )
+    rss_ok = bool(valid_samples and finite_values and rss_delta_mib <= rss_limit_mib)
+    latency_ok = bool(valid_samples and finite_values and latency_p95_ms <= p95_limit_ms)
+    verdict = "Go" if (rss_ok and latency_ok) else "No-Go"
     return {
         "rss_limit_mib": rss_limit_mib,
         "p95_limit_ms": p95_limit_ms,
         "rss_delta_mib": round(rss_delta_mib, 3),
         "latency_p95_ms": round(latency_p95_ms, 3),
+        "latency_samples": max(0, int(latency_samples)),
+        "sample_gate": "pass" if valid_samples else "fail",
         "index_disk_mib": round(index_disk_bytes / (1024 * 1024), 3),
+        "resource_group": resource_group,
         "rss_gate": "pass" if rss_ok else "fail",
         "latency_gate": "pass" if latency_ok else "fail",
-        "resource_verdict": "Go" if (rss_ok and latency_ok) else "No-Go",
+        "resource_verdict": verdict,
         "production_default_gate": (
             "resource_go; dev_net_must_fix_benefit_pending_w1_4"
-            if (rss_ok and latency_ok)
+            if verdict == "Go"
             else "resource_no_go"
         ),
+        "sample_error": None if valid_samples else "no_latency_samples",
     }
 
 
@@ -2674,7 +2717,7 @@ def _print_summary(report: dict[str, Any]) -> None:
             )
         )
     header = (
-        f"{'paradigm':<8} {'R@1':>7} {'R@3':>7} {'R@5':>7} {'MRR':>7} {'nDCG@10':>8} "
+        f"{'paradigm':<8} {'group':<10} {'R@1':>7} {'R@3':>7} {'R@5':>7} {'MRR':>7} {'nDCG@10':>8} "
         f"{'knowledge':>9} {'prec':>6} {'unans':>6} {'forb@5':>7} {'RSSΔMiB':>8} {'p95ms':>7} {'diskMiB':>8} {'gate':>10}"
     )
     print(header)
@@ -2682,8 +2725,9 @@ def _print_summary(report: dict[str, Any]) -> None:
     for item in report["paradigms"]:
         metrics = item["metrics"]
         gate = item["vps_gate"]
+        group = "fts" if item["performance"].get("resource_group") == "p1_p2_fts_only" else "fts+dense"
         print(
-            f"{item['name']:<8} {metrics['recall@1']*100:6.2f}% {metrics['recall@3']*100:6.2f}% "
+            f"{item['name']:<8} {group:<10} {metrics['recall@1']*100:6.2f}% {metrics['recall@3']*100:6.2f}% "
             f"{metrics['recall@5']*100:6.2f}% {metrics['mrr']*100:6.2f}% {metrics['ndcg@10']*100:7.2f}% "
             f"{metrics['supply_knowledge_coverage']*100:8.2f}% {metrics['supply_item_precision']*100:5.1f}% "
             f"{metrics['unanswerable_nonempty_rate']*100:5.1f}% {metrics['forbidden_hit_rate@5']*100:6.1f}% "
@@ -2696,6 +2740,8 @@ def _print_summary(report: dict[str, Any]) -> None:
 
 
 def run_probe(args: argparse.Namespace) -> dict[str, Any]:
+    if args.iterations <= 0:
+        raise ProbeError("--iterations must be positive; refusing to report a gate with zero latency samples")
     dataset, cases = load_cases(Path(args.cases))
     baseline_mem = read_proc_memory()
     temp_dir: tempfile.TemporaryDirectory[str] | None = None
@@ -2726,13 +2772,18 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
         )
         index = RetrievalIndex(source, index_dir, config)
         planned_paradigms = ["p1", "p2", "p3", "p4"] if args.paradigm == "all" else [args.paradigm]
-        if not args.build_index and any(p in {"p3", "p4"} for p in planned_paradigms):
-            index.ensure_dense_loaded()
-        load_ms = (time.perf_counter() - start_load) * 1000.0
+        load_ms_sparse = (time.perf_counter() - start_load) * 1000.0
         gc.collect()
-        loaded_mem = read_proc_memory()
-        rss_delta = max(0.0, loaded_mem["rss_mib"] - baseline_mem["rss_mib"])
-        hwm_delta = max(0.0, loaded_mem["hwm_mib"] - baseline_mem["rss_mib"])
+        sparse_mem = read_proc_memory()
+        sparse_perf = {
+            "load_ms": round(load_ms_sparse, 2),
+            "baseline_rss_mib": round(baseline_mem["rss_mib"], 3),
+            "loaded_rss_mib": round(sparse_mem["rss_mib"], 3),
+            "rss_delta_mib": round(max(0.0, sparse_mem["rss_mib"] - baseline_mem["rss_mib"]), 3),
+            "vmhwm_delta_mib": round(max(0.0, sparse_mem["hwm_mib"] - baseline_mem["rss_mib"]), 3),
+            "resource_group": "p1_p2_fts_only",
+            "dense_index_loaded": False,
+        }
 
         if args.build_index:
             report = {
@@ -2742,16 +2793,15 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
                 "source": {"kind": source.metadata.get("source_kind"), **source.metadata},
                 "build_only": True,
                 "index_dir_used": bool(args.index_dir),
-                "load_ms": round(load_ms, 2),
+                "load_ms": round(load_ms_sparse, 2),
                 "index_artifacts": {
                     "bytes": index.artifact_sizes(True),
                     "total_disk_mib": round(sum(index.artifact_sizes(True).values()) / (1024 * 1024), 3),
                 },
                 "performance": {
                     "baseline_rss_mib": round(baseline_mem["rss_mib"], 3),
-                    "loaded_rss_mib": round(loaded_mem["rss_mib"], 3),
-                    "rss_delta_mib": round(rss_delta, 3),
-                    "vmhwm_delta_mib": round(hwm_delta, 3),
+                    "sparse_only": sparse_perf,
+                    "with_dense_int8": None,
                 },
             }
             index.close()
@@ -2791,30 +2841,64 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
             p3_weight=args.p3_weight,
             demand_extractor=extractor,
         )
+        dense_perf: dict[str, Any] | None = None
+        dense_measured = False
+
+        def ensure_dense_measured() -> dict[str, Any]:
+            nonlocal dense_perf, dense_measured
+            if dense_measured and dense_perf is not None:
+                return dense_perf
+            index.ensure_dense_loaded()
+            load_ms_dense = (time.perf_counter() - start_load) * 1000.0
+            gc.collect()
+            dense_mem = read_proc_memory()
+            dense_perf = {
+                "load_ms": round(load_ms_dense, 2),
+                "baseline_rss_mib": round(baseline_mem["rss_mib"], 3),
+                "loaded_rss_mib": round(dense_mem["rss_mib"], 3),
+                "rss_delta_mib": round(max(0.0, dense_mem["rss_mib"] - baseline_mem["rss_mib"]), 3),
+                "vmhwm_delta_mib": round(max(0.0, dense_mem["hwm_mib"] - baseline_mem["rss_mib"]), 3),
+                "resource_group": "p3_p4_with_dense_int8",
+                "dense_index_loaded": True,
+            }
+            dense_measured = True
+            return dense_perf
+
         paradigms = planned_paradigms
         paradigm_reports: list[dict[str, Any]] = []
         for paradigm in paradigms:
+            if paradigm in {"p3", "p4"}:
+                perf_mem = ensure_dense_measured()
+                include_dense_for_sizes = True
+                resource_group = "p3_p4_with_dense_int8"
+            else:
+                perf_mem = sparse_perf
+                include_dense_for_sizes = False
+                resource_group = "p1_p2_fts_only"
             # One untimed pass gives deterministic rankings and warms caches.
             results = [
                 engine.retrieve(paradigm, case["query"], case_id=case["id"])
                 for case in cases
             ]
-            include_dense_for_sizes = paradigm in {"p3", "p4"} or args.paradigm == "all"
             latencies: list[float] = []
-            for _ in range(max(0, args.iterations)):
+            for _ in range(args.iterations):
                 for case in cases:
                     started = time.perf_counter()
                     engine.retrieve(paradigm, case["query"], case_id=case["id"])
                     latencies.append((time.perf_counter() - started) * 1000.0)
+            if not latencies:
+                raise ProbeError(f"paradigm {paradigm} collected no latency samples")
             metrics = evaluate_results(cases, results)
-            sizes = index.artifact_sizes(include_dense_for_sizes or args.paradigm == "all")
+            sizes = index.artifact_sizes(include_dense_for_sizes)
             disk_bytes = sum(sizes.values())
             p50 = percentile(latencies, 0.50)
             p95 = percentile(latencies, 0.95)
             vps_gate = evaluate_vps_gate(
-                rss_delta_mib=rss_delta,
+                rss_delta_mib=float(perf_mem["rss_delta_mib"]),
                 latency_p95_ms=p95,
                 index_disk_bytes=disk_bytes,
+                latency_samples=len(latencies),
+                resource_group=resource_group,
             )
             item = {
                 "name": paradigm,
@@ -2823,12 +2907,14 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
                     "latency_samples": len(latencies),
                     "latency_p50_ms": p50,
                     "latency_p95_ms": p95,
-                    "latency_max_ms": round(max(latencies), 3) if latencies else 0.0,
-                    "load_ms": round(load_ms, 2),
-                    "baseline_rss_mib": round(baseline_mem["rss_mib"], 3),
-                    "loaded_rss_mib": round(loaded_mem["rss_mib"], 3),
-                    "rss_delta_mib": round(rss_delta, 3),
-                    "vmhwm_delta_mib": round(hwm_delta, 3),
+                    "latency_max_ms": round(max(latencies), 3),
+                    "load_ms": perf_mem["load_ms"],
+                    "baseline_rss_mib": perf_mem["baseline_rss_mib"],
+                    "loaded_rss_mib": perf_mem["loaded_rss_mib"],
+                    "rss_delta_mib": perf_mem["rss_delta_mib"],
+                    "vmhwm_delta_mib": perf_mem["vmhwm_delta_mib"],
+                    "resource_group": resource_group,
+                    "dense_index_loaded": include_dense_for_sizes,
                     "index_disk_bytes": disk_bytes,
                     "index_artifacts": sizes,
                 },
@@ -2881,10 +2967,8 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
             "id_mapping": id_mapping,
             "performance": {
                 "baseline_rss_mib": round(baseline_mem["rss_mib"], 3),
-                "loaded_rss_mib": round(loaded_mem["rss_mib"], 3),
-                "rss_delta_mib": round(rss_delta, 3),
-                "vmhwm_delta_mib": round(hwm_delta, 3),
-                "load_ms": round(load_ms, 2),
+                "sparse_only": sparse_perf,
+                "with_dense_int8": dense_perf,
             },
             "paradigms": paradigm_reports,
         }
@@ -2959,14 +3043,15 @@ def _render_markdown(report: dict[str, Any]) -> str:
         )
     lines += [
         "",
-        "| Paradigm | R@1 | R@3 | R@5 | MRR | nDCG@10 | Knowledge supply | Supply precision | Unanswerable nonempty | Forbidden@5 | RSS Δ (MiB) | P95 (ms) | Index disk (MiB) | VPS resource gate |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+        "| Paradigm | Resource group | R@1 | R@3 | R@5 | MRR | nDCG@10 | Knowledge supply | Supply precision | Unanswerable nonempty | Forbidden@5 | RSS Δ (MiB) | P95 (ms) | Index disk (MiB) | VPS resource gate |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
     for item in report["paradigms"]:
         m = item["metrics"]
         g = item["vps_gate"]
+        group = "fts" if item["performance"].get("resource_group") == "p1_p2_fts_only" else "fts+dense"
         lines.append(
-            f"| `{item['name']}` | {m['recall@1']*100:.2f}% | {m['recall@3']*100:.2f}% | "
+            f"| `{item['name']}` | {group} | {m['recall@1']*100:.2f}% | {m['recall@3']*100:.2f}% | "
             f"{m['recall@5']*100:.2f}% | {m['mrr']*100:.2f}% | {m['ndcg@10']*100:.2f}% | "
             f"{m['supply_knowledge_coverage']*100:.2f}% | {m['supply_item_precision']*100:.2f}% | "
             f"{m['unanswerable_nonempty_rate']*100:.2f}% | {m['forbidden_hit_rate@5']*100:.2f}% | "

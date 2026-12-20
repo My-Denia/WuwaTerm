@@ -27,45 +27,58 @@
 
 - **Direct**：与 `eval_quality_v2.py` 同一套裸译者系统提示与目标语言声明。
 - **G4**：只读导入 `wuwaterm.sentence` / `wuwaterm.translation_plan`，通过 `SentenceTranslator.plan_translation` + `build_request_spec` 组装正式 G4 请求（`en_zh_protocol=True`、`en_zh_soft_all=True`、`post_verify_repair=True`、双向 `thinking=disabled`）。当运行主机缺少原生文本内核轮子时，自动降级为 `wuwaterm.translation_plan.build_translation_prompt` 的无锁骨架，并在每条记录和预算报告里如实标记 `translation_plan_skeleton_fallback`；原生内核可用时标记 `core_g4`。
+- **术语占位符还原**：G4 组装保留 `plan.locks` 快照，翻译响应返回后立即复用 Core 的 `LockedSentence.restore()`（`to_en` 按方向确定）还原全部术语占位符；还原后的初稿先写入 `first_pass_output`，再进入语义复核；复核输出若仍含锁占位符会再次尝试 Core 还原；还原失败或还原后仍残留 `__WUWA_TERM_` 时标记失败，确保最终输出与盲审导出前不携带未还原占位符。
 - **知识层块**：以不可信参考（untrusted reference）系统块追加在系统提示末尾，默认上限 1,000 字符；`--max-knowledge-chars` 可调。
-- **语义复核臂**：第二次请求把原文、初稿与知识块交给同一模型的编辑提示，返回终稿；不替换 `wuwaterm.semantic_review` 的生产实现，仅作探针臂。
+- **语义复核臂**：第二次请求把原文、已还原初稿与知识块交给同一模型的编辑提示，返回终稿；不替换 `wuwaterm.semantic_review` 的生产实现，仅作探针臂。
 
 ## 预算预估、fail-closed 与本地实测
 
-`scheduler` 模式在任何请求前计算所有文档与臂的最坏情况界：
+`scheduler` 模式在任何请求前计算所有文档与臂的最坏情况界，并把每条请求的输出上限显式传给供应商：
 
 ```
-每臂每文档请求数 = (2 若 semantic_review 否则 1) × (1 + --max-retries)
-总请求下界 = 文档数 × Σ 每臂每文档请求数
-估算 token = 提示估算（CJK 1 token/字，拉丁 4 字符/token）× 请求倍数
-             + --estimated-completion-tokens × 请求数
+翻译尝试数 / 文档 / 臂 = 1 + --max-retries
+复核调用数 / 文档 / 臂 = 1（仅 semantic_review 臂）
+请求数 = 文档数 × Σ (翻译尝试数 + 复核调用数)
+提示估算 = 翻译提示估算 × 翻译尝试数 + 复核提示估算 × 复核调用数
+           复核提示估算包含复核系统提示、原文、知识块与初稿最坏占位
+完成估算 = 请求数 × --max-output-tokens
+每次实连请求 payload 带 max_tokens = --max-output-tokens
 ```
 
-- `--dry-run`：只组装提示、估算预算，绝不构造 HTTP 客户端；输出 `budget_precheck.json`（或 `--json-out`），含每臂与每文档的请求数、提示/完成/总 token 估算、提示组装标签。
-- 超过 `--max-requests` 或（非零的）`--max-estimated-tokens` 时，退出码 2，且在第一个请求前停止；不会因为前面的文档正好装得下就发出部分请求。
-- 真实执行必须同时给 `--execute` 与 `--out-dir`；未给 `--execute` 时即使未带 `--dry-run` 也不会发出请求。所有臂使用的模型角色都必须解析到显式 base URL 与模型 ID（`--flash-*` / `--strong-*` 或现有 Pi provider registry）；非回环端点缺少 API key 时 fail-closed。API key 只从环境变量或 `auth.json` 读入内存，不写入结果或日志。
-- 执行期间实际请求数与累计 token 也被硬上限保护，超限即停止。
+- `--max-output-tokens`（默认 2,048）必须为正数，并写入每次 `/chat/completions` 请求的 `max_tokens`；否则拒执行。
+- `--dry-run`：只组装提示、估算预算，绝不构造 HTTP 客户端；输出 `budget_precheck.json`（或 `--json-out`），含每臂与每文档的请求数、复核提示估算、提示/完成/总 token 估算、`max_output_tokens`、`token_cap_enforced` 与提示组装标签。
+- 超过 `--max-requests` 或（为正的）`--max-estimated-tokens` 时，退出码 2，且在第一个请求前停止；不会因为前面的文档正好装得下就发出部分请求。
+- 真实执行必须同时给 `--execute` 与 `--out-dir`；未给 `--execute` 时即使未带 `--dry-run` 也不会发出请求。真实执行还要求 `--max-estimated-tokens > 0`（否则无法保证硬 token 上限，直接 fail-closed 拒执行）；`--dry-run` 未给 token 上限时如实标记 `token_cap_enforced=false`。
+- **发送前预留**：每次请求发送前按 `提示估算 + --max-output-tokens` 预留最坏额度；若剩余 token 上限不足以覆盖该预留，立即停止且不发出请求；请求数在发送前即计入 `LiveBudget.requests`，HTTP 失败也保留本次请求计数。
+- 所有臂使用的模型角色都必须解析到显式 base URL 与模型 ID（`--flash-*` / `--strong-*` 或现有 Pi provider registry）；非回环端点缺少 API key 时 fail-closed。API key 只从环境变量或 `auth.json` 读入内存，不写入结果或日志。
+- 失败记录的 `error_detail` 会脱敏：HTTP 状态错误只保留状态码，超时只记 `timeout`，其他异常消息中的 URL、凭据字段与 IPv4 地址会替换为占位符，不会把完整私密端点 URL 落盘。
 
-本地 dry-run 实测（2 文档合成夹具，7 个默认臂；加载本地 `terms.db`/`knowledge.db` 与 W1-2 卡片索引）：
+本地 dry-run 实测（2 文档合成夹具，7 个默认臂；加载本地 `terms.db`/`knowledge.db` 与 W1-2 卡片索引；`--max-requests 50 --max-estimated-tokens 200000 --max-output-tokens 2048`）：
 
 | 项目 | 实测 |
 | --- | ---: |
 | 文档 / 臂 | 2 / 7 |
 | 最坏情况请求数 | 16（语义复核臂多 1 次/文档） |
-| 估算总 token | 9,658 |
+| 估算提示 token | 8,767 |
+| 估算完成 token（硬上限） | 32,768（16 × 2,048） |
+| 估算总 token | 41,535 |
+| `max_output_tokens` | 2,048 |
+| `token_cap_enforced` | `true` |
 | 提示组装标签 | `direct+translation_plan_skeleton_fallback` |
-| `flash_direct` 提示估算 | 276 token |
-| `flash_g4` 提示估算 | 158 token |
-| `flash_g4_l1` 提示估算 | 393 token |
-| `flash_g4_l1_l3` 提示估算 | 679 token |
-| `strong_l1_l3` 提示估算 | 797 token |
+| `flash_direct` 提示估算 | 293 token |
+| `flash_g4` 提示估算 | 175 token |
+| `flash_g4_l1` 提示估算 | 419 token |
+| `flash_g4_l1_l3` 提示估算 | 815 token |
+| `flash_g4_l1_l3_semantic_review` 提示估算 | 5,839 token（含复核请求的原文、知识块与初稿预算） |
+| `strong_direct` 提示估算 | 293 token |
+| `strong_l1_l3` 提示估算 | 933 token |
 | 实际发出请求 | 0 |
 
-降低 `--max-requests` 到 1 时预算门禁返回退出码 2 并写入 `within_budget=false`，未发送任何请求。
+降低 `--max-requests` 到 1 或 `--max-estimated-tokens` 到 1 时预算门禁返回退出码 2 并写入 `within_budget=false`；带 `--execute` 但不带 `--max-estimated-tokens` 时直接退出码 2，未发送任何请求。
 
 ## 输出与盲审兼容
 
-- `results.jsonl`：每文档每臂一条记录，含 `doc_id`、`arm`、`model_role`、`requested_model`、`prompt_mode`、`knowledge_layers`、`knowledge_block_chars`、`first_pass_output`、`final_output`、`llm_calls`、`calls`（明细）、`prompt_tokens`、`completion_tokens`、`total_tokens`、`tokens`、`latency_ms`、`e2e_latency_ms`、`failed`、`error_code`、`prompt_assembly`、`deterministic` 等字段。
+- `results.jsonl`：每文档每臂一条记录，含 `doc_id`、`arm`、`model_role`、`requested_model`、`prompt_mode`、`knowledge_layers`、`knowledge_block_chars`、`max_output_tokens`、`first_pass_output`、`final_output`、`llm_calls`、`calls`（明细）、`prompt_tokens`、`completion_tokens`、`total_tokens`、`tokens`、`latency_ms`、`e2e_latency_ms`、`failed`、`error_code`、`error_detail`、`prompt_assembly`、`deterministic` 等字段。`first_pass_output` 是语义复核前已还原占位符的初稿，`final_output` 是最终交付稿（复核成功时为复核稿）。
 - 脚本同时写出 `blind_runs_*.jsonl` 与 `blind_mappings.json`，把以下三臂组合映射为 `eval_quality_v2.py export-blind` 接受的 `direct` / `prod` / `candidate`：
   - `flash_knowledge_layers`：`flash_direct` / `flash_g4` / `flash_g4_l1_l3`
   - `strong_vs_flash_full`：`strong_direct` / `flash_g4_l1_l3` / `strong_l1_l3`
@@ -93,7 +106,9 @@ $PY scripts/probe_model_ceiling.py \
   --mined-knowledge "$W1_2_DIR/mined_knowledge.sqlite" \
   --hant-aliases "$W1_2_DIR/zh_hant_aliases.jsonl" \
   --flash-model "$FLASH_MODEL" --strong-model "$STRONG_MODEL" \
-  --dry-run --max-requests 400 --json-out "$OUT_DIR/budget_precheck.json"
+  --dry-run --max-requests 400 \
+  --max-estimated-tokens 2000000 --max-output-tokens 2048 \
+  --json-out "$OUT_DIR/budget_precheck.json"
 
 # 在已配置通道与授权预算内执行（显式 --execute 才发请求）
 $PY scripts/probe_model_ceiling.py \
@@ -102,7 +117,9 @@ $PY scripts/probe_model_ceiling.py \
   --mined-knowledge "$W1_2_DIR/mined_knowledge.sqlite" \
   --hant-aliases "$W1_2_DIR/zh_hant_aliases.jsonl" \
   --flash-model "$FLASH_MODEL" --strong-model "$STRONG_MODEL" \
-  --execute --max-requests 400 --out-dir "$OUT_DIR"
+  --execute --max-requests 400 \
+  --max-estimated-tokens 2000000 --max-output-tokens 2048 \
+  --out-dir "$OUT_DIR"
 
 # 对盲审后逐文档必改数运行决策规则
 $PY scripts/probe_model_ceiling.py \
@@ -111,22 +128,22 @@ $PY scripts/probe_model_ceiling.py \
 
 ## 文档级决策规则
 
-输入为逐文档 `must_fix_count`（越低越好），至少包含 `strong_direct`、`flash_g4_l1_l3`、`strong_l1_l3` 三个臂。只对三个臂都齐全的文档做配对，缺臂文档列入 `missing_documents`；无可用文档时判 `insufficient_data`。
+输入为逐文档整数 `must_fix_count`（越低越好），至少包含 `strong_direct`、`flash_g4_l1_l3`、`strong_l1_l3` 三个臂。只对三个臂都齐全的文档做配对，缺臂文档列入 `missing_documents`；无可用文档时判 `insufficient_data`。
 
-1. **强模型直译不差于 Flash 全知识层**：`mean(strong_direct) <= mean(flash_g4_l1_l3)`；输出配对 `flash - strong` 的均值差与胜/平/负文档计数。
-2. **强模型加知识的降幅**：`reduction_ratio = (mean(strong_direct) - mean(strong_l1_l3)) / mean(strong_direct)`。
-3. 若 (1) 成立且 `reduction_ratio < 0.25`，输出结构化结论：
+1. **强模型直译不差于 Flash 全知识层**：配对文档整数总数比较 `sum(strong_direct) <= sum(flash_g4_l1_l3)`；同时输出配对 `flash - strong` 的均值差与胜/平/负文档计数。
+2. **强模型加知识降幅 < 25%**：用配对文档整数总数 `SD = sum(strong_direct)`、`SK = sum(strong_l1_l3)` 做精确交叉相乘 `4 × (SD - SK) < SD`，避免 `0.24999999999999994 < 0.25` 这类浮点误判；恰好 25%（如 `4 -> 3`）不算小于 25%。
+3. 若 (1) 成立且 (2) 成立，输出结构化结论：
    - `decision = "narrow_to_l1_and_prefer_strong"`
    - `conclusion_zh = "知识层收窄至 L1 + 推荐强模型"`
 4. 否则：
    - 若 (1) 不成立：`keep_flash_l1_l3`（强模型直译劣于 Flash+L1–L3，保留 Flash 全知识层并复核成本）；
    - 若 (1) 成立但降幅 ≥25%：`keep_strong_l1_l3`（保留强模型 + L1–L3 知识层）。
 
-该规则由 `tests/test_probe_retrieval_and_ceiling.py` 用窄化、保留 Flash、保留强模型三组文档级夹具验证。
+该规则由 `tests/test_probe_retrieval_and_ceiling.py` 用窄化、恰好 25%（4→3）、略低于 25%、保留 Flash、保留强模型五组夹具验证。
 
 ## 未完成与边界
 
 - **跨模型实跑矩阵：没做（待 W1-4 Dev 金标语料与现有订阅通道配置就绪后补跑）**；本 PR 未发出任何付费模型调用。
 - **盲审与最终质量结论：没做（依赖 live 输出与独立盲审/仲裁）**；脚本只负责产出可喂给 `eval_quality_v2.py export-blind` 的记录与决策计算。
-- **语义复核臂的真实质量贡献：没做（依赖 live 输出与盲审）**；当前只实现了两阶段请求调度与预算计入。
+- **语义复核臂的真实质量贡献：没做（依赖 live 输出与盲审）**；当前只实现了两阶段请求调度、占位符还原、请求/预算计入与脱敏失败记录。
 - **G4 提示复现的环境差异**：本地缺原生文本内核轮子时，`CoreG4PromptBuilder` 回退为 `translation_plan_skeleton_fallback`，不带词典锁词与生产 KB 候选；在装有原生内核的主机上会走 `core_g4` 完整路径。用本探针比较 `flash_g4` 与附加知识层时，应固定记录 `prompt_assembly` 字段，不要把两种组装结果混在同一批比较里。
