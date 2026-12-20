@@ -1117,34 +1117,50 @@ async def _maybe_document_brief(
     remaining = execution_budget.remaining_calls
     if remaining is not None and remaining <= segment_count:
         return None
+    visible_text = clip_brief_document(text)
     glossary_rows: list[tuple[str, str, str]] = []
     if context is not None:
         direction = "zh" if to_chinese else "en"
         for reference in context.user_glossary_references:
             if reference.direction == direction:
                 glossary_rows.append((reference.source, reference.target, "user"))
-    lock_terms = getattr(translator, "lock_terms", None)
-    if callable(lock_terms):
+    locked = None
+    lock_with_references = getattr(translator, "_lock_terms_with_references", None)
+    if callable(lock_with_references):
         try:
-            locked = lock_terms(text, allow_plural_inflection=to_chinese)
+            locked = lock_with_references(
+                text,
+                to_chinese=to_chinese,
+                allow_plural_inflection=to_chinese,
+                allow_nfkc_spelling=True,
+            )
         except Exception:
             locked = None
-        if locked is not None:
-            for _placeholder, zh, en in getattr(locked, "locks", ()):
-                if not isinstance(zh, str) or not isinstance(en, str):
-                    continue
-                source, target = (en, zh) if to_chinese else (zh, en)
-                if source and target:
-                    glossary_rows.append((source, target, "official"))
-            for reference in getattr(locked, "references", ()):
-                source = getattr(reference, "source", "")
-                target = getattr(reference, "zh" if to_chinese else "en", "")
-                if isinstance(source, str) and isinstance(target, str) and source and target:
-                    glossary_rows.append((source, target, "official"))
+    if locked is None:
+        lock_terms = getattr(translator, "lock_terms", None)
+        if callable(lock_terms):
+            try:
+                locked = lock_terms(text, allow_plural_inflection=to_chinese)
+            except Exception:
+                locked = None
+    if locked is not None:
+        for _placeholder, zh, en in getattr(locked, "locks", ()):
+            if not isinstance(zh, str) or not isinstance(en, str):
+                continue
+            source, target = (en, zh) if to_chinese else (zh, en)
+            if source and target:
+                glossary_rows.append((source, target, "official"))
+        for reference in getattr(locked, "references", ()):
+            source = getattr(reference, "source", "")
+            target = getattr(reference, "zh" if to_chinese else "en", "")
+            if isinstance(source, str) and isinstance(target, str) and source and target:
+                glossary_rows.append((source, target, "official"))
     try:
-        candidates = collect_entity_candidates(text, glossary=tuple(glossary_rows))
+        candidates = collect_entity_candidates(
+            visible_text, glossary=tuple(glossary_rows)
+        )
         messages = build_brief_prompt(
-            text,
+            visible_text,
             candidates,
             target_language="Chinese" if to_chinese else "English",
         )
@@ -1171,7 +1187,7 @@ async def _maybe_document_brief(
     validation = validate_brief(
         payload,
         candidates=candidates,
-        source_text=clip_brief_document(text),
+        source_text=visible_text,
         max_tokens=BRIEF_MAX_TOKENS,
     )
     return to_doc_state(validation.brief, candidates=candidates)
@@ -1536,6 +1552,15 @@ async def translate_request_async(
 
     is_long_plain = len(request.text if model_configured else prepared) > LLM_INPUT_CHAR_LIMIT
     scope = KnowledgeReadScope()
+    cache_scope_kwargs: dict[str, Any] = {}
+    if is_long_plain:
+        # Long-text output depends on the resolved execution window and
+        # whether the opt-in brief runs; both enter the cache key only for
+        # this request kind so plain/protected keys stay unchanged.
+        cache_scope_kwargs = {
+            "long_text_segment_limit": resolve_translation_segment_limit(),
+            "document_brief_enabled": document_brief_enabled(),
+        }
     cache_key, collector, cached = await _lookup_translation_cache(
         translation_cache,
         translator,
@@ -1548,6 +1573,7 @@ async def translate_request_async(
         source_text=request.text,
         prepared_text=prepared,
         context=request.context,
+        **cache_scope_kwargs,
         **cfg_kwargs,
     )
     if cached is not None:
@@ -1560,7 +1586,8 @@ async def translate_request_async(
         )
 
     # Only trusted callers get an input_limit above LLM_INPUT_CHAR_LIMIT.
-    # Split internally so every LLM call keeps the public per-call bound.
+    # Long text is split internally with resolve_translation_segment_limit()
+    # (default 4,500 scalars), so every LLM call keeps the public per-call bound.
     if is_long_plain:
         outcome = await _translate_long_plain_text(
             translator,

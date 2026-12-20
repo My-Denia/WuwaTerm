@@ -180,16 +180,34 @@ def _clean_surface(text: str) -> str:
 
 
 def _visible_document(text: str, limit: int = BRIEF_MAX_INPUT_SCALARS) -> str:
-    """Head and tail of a document that does not fit the brief input budget."""
+    """Head and tail of a document that fits ``limit`` including its marker.
+
+    The result never exceeds ``limit``, so passing it back is idempotent and
+    the same visible text is shown to the model and trusted by validation.
+    """
     cleaned = _clean_text(text if isinstance(text, str) else "")
     if limit <= 0:
         return ""
     if len(cleaned) <= limit:
         return cleaned
-    head = int(limit * 0.6)
-    tail = limit - head
-    dropped = len(cleaned) - limit
-    return f"{cleaned[:head]}\n…[{dropped} scalars clipped]…\n{cleaned[-tail:]}"
+    probe = f"\n…[{len(cleaned) - limit} scalars clipped]…\n"
+    content_budget = limit - len(probe)
+    if content_budget <= 0:
+        return cleaned[:limit]
+    head = int(content_budget * 0.6)
+    tail = content_budget - head
+    dropped = len(cleaned) - head - tail
+    marker = f"\n…[{dropped} scalars clipped]…\n"
+    if len(marker) > len(probe):
+        content_budget = limit - len(marker)
+        if content_budget <= 0:
+            return cleaned[:limit]
+        head = int(content_budget * 0.6)
+        tail = content_budget - head
+        dropped = len(cleaned) - head - tail
+        marker = f"\n…[{dropped} scalars clipped]…\n"
+    result = f"{cleaned[:head]}{marker}{cleaned[-tail:] if tail else ''}"
+    return result[:limit]
 
 
 def clip_brief_document(text: str, limit: int = BRIEF_MAX_INPUT_SCALARS) -> str:

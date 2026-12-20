@@ -345,11 +345,23 @@ def test_needs_document_brief_trigger_and_clipped_prompt() -> None:
     assert needs_document_brief("字" * 1501, trigger_scalars=2000) is False
 
     clipped = clip_brief_document("甲" * 40_000, 100)
-    assert "scalars clipped" in clipped
-    assert clipped.endswith("甲" * 40)
+    assert len(clipped) == 100
+    assert clipped.count("scalars clipped") == 1
+    assert clip_brief_document(clipped, 100) == clipped
+
+    # Entities in a clipped-out middle section never enter the candidate set.
+    raw_with_middle = "甲" * 20_000 + "「中段实体」" + "乙" * 20_000
+    visible = clip_brief_document(raw_with_middle, 200)
+    assert "中段实体" not in visible
+    assert all(
+        candidate.source != "中段实体"
+        for candidate in collect_entity_candidates(visible)
+    )
+
     candidates = collect_entity_candidates("散华：「你好。」")
+    raw_prompt_text = "散华：「你好。」" + "长文。" * 100
     messages = build_brief_prompt(
-        "散华：「你好。」" + "长文。" * 100,
+        raw_prompt_text,
         candidates,
         target_language="English",
         max_input_scalars=100,
@@ -363,10 +375,16 @@ def test_needs_document_brief_trigger_and_clipped_prompt() -> None:
     assert payload["task"] == "document_brief"
     assert payload["target_language"] == "English"
     assert "scalars clipped" in payload["document"]
+    assert len(payload["document"]) <= 100
     assert payload["candidates"]
     assert payload["confirmed_renderings"] == [
         {"source": "散华", "target": "Sanhua", "authority": "official"}
     ]
+    # Passing already-clipped visible text does not clip it a second time.
+    preclipped = build_brief_prompt(
+        clipped, candidates, target_language="English", max_input_scalars=100
+    )
+    assert json.loads(preclipped[1]["content"])["document"] == clipped
 
 
 def test_validation_handles_non_list_and_non_object_shapes() -> None:

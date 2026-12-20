@@ -591,6 +591,75 @@ def test_document_brief_malformed_answer_fails_open(monkeypatch):
     assert all(context.doc_state is None for context in seen)  # type: ignore[attr-defined]
 
 
+def test_document_brief_validates_reference_only_official_pair(monkeypatch, tmp_path):
+    import json
+
+    import wuwaterm.application as app_mod
+    from tests._product_test_helpers import make_terms_db
+    from wuwaterm.models import TermRecord
+    from wuwaterm.sentence import SentenceTranslator
+
+    monkeypatch.setenv("WUWATERM_TRANSLATION_DOCUMENT_BRIEF", "on")
+    db_path = make_terms_db(
+        tmp_path / "brief-refs.db",
+        [
+            TermRecord(
+                "core_term",
+                "Textmaps/multi_text/MultiText.json",
+                "Advertising_VersionTitle_34",
+                "Advertising_VersionTitle_34",
+                "测试标题丁",
+                "Test Title Delta",
+            )
+        ],
+    )
+    translator = SentenceTranslator(db_path)
+    text = "Test Title Delta is here. " * 80
+    assert len(text) > 1500
+    brief_calls: list[tuple[list[dict[str, str]], dict[str, object]]] = []
+
+    async def complete_chat_async(messages, **kwargs):
+        brief_calls.append((messages, kwargs))
+        return json.dumps(
+            {
+                "genre": "game_notice",
+                "register": "formal",
+                "topic": "版本标题",
+                "entity_resolutions": [
+                    {
+                        "source": "Test Title Delta",
+                        "target": "测试标题丁",
+                        "status": "resolved",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
+
+    monkeypatch.setattr(translator, "complete_chat_async", complete_chat_async)
+    state = asyncio.run(
+        app_mod._maybe_document_brief(
+            translator,
+            text,
+            to_chinese=True,
+            multi_segment=False,
+            segment_count=2,
+            context=None,
+            before_llm_call=None,
+            execution_budget=app_mod.OperationExecutionBudget.for_segments(2),
+            llm_config=None,
+        )
+    )
+    assert len(brief_calls) == 1
+    assert state is not None
+    assert app_mod.DocLedgerEntry("Test Title Delta", "测试标题丁", "official") in state.renderings
+    payload = json.loads(brief_calls[0][0][1]["content"])
+    candidate = next(
+        item for item in payload["candidates"] if item["source"] == "Test Title Delta"
+    )
+    assert "测试标题丁" in candidate["known_targets"]
+
+
 def test_segment_register_inherits_only_weak_segments():
     import wuwaterm.application as app_mod
 
