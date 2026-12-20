@@ -72,6 +72,41 @@ KnowledgeDecisionReason = Literal[
 DEFAULT_MAX_CANDIDATES = 8
 DEFAULT_MAX_SCALARS = 400
 
+# Compact prompt knowledge block budget. The rendered lines (not the fixed
+# instruction/header) are capped to a hard fraction of the source text's
+# estimated tokens, with a small floor so a short sentence can still fit one
+# entry and the existing global scalar ceiling as the absolute cap.
+DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO = 0.15
+DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS = 120
+DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS = DEFAULT_MAX_SCALARS
+
+
+def estimate_prompt_tokens(text: str) -> int:
+    """Tokenizer-free mixed-script prompt budget estimate (document_brief parity).
+
+    Non-ASCII scalars count as one token each and ASCII scalars as a quarter
+    token (four characters per token). It is a budget unit, never a billing
+    figure.
+    """
+    if not text:
+        return 0
+    total = 0.0
+    for char in text:
+        total += 1.0 if ord(char) > 127 else 0.25
+    return math.ceil(total)
+
+
+def domain_knowledge_prompt_token_budget(
+    source_text: str,
+    *,
+    token_ratio: float = DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
+) -> int:
+    """Hard token budget for the dynamic domain-knowledge prompt lines."""
+    tokens = estimate_prompt_tokens(source_text)
+    if tokens <= 0:
+        return 0
+    return max(1, int(tokens * token_ratio))
+
 PARTIAL_SURFACE_MIN_CJK_CHARS = 3
 PARTIAL_SURFACE_MIN_LATIN_CHARS = 4
 PARTIAL_SURFACE_MIN_COVERAGE = 0.45

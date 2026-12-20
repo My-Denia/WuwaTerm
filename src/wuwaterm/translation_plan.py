@@ -37,9 +37,20 @@ from .document_anchor import (
     bounded_anchor_parts,
 )
 from .domain_knowledge import (
+    DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS,
+    DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS,
+    DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
     DomainKnowledgeCandidate,
     candidate_needs_domain_context,
+    domain_knowledge_prompt_token_budget,
+    estimate_prompt_tokens,
     prepare_prompt_domain_knowledge_candidates,
+)
+from .evidence import (
+    CanonicalSourceView,
+    EvidenceLedger,
+    EvidenceMention,
+    SenseCandidate,
 )
 from .english_plural import plural_forms
 from .prompt_references import (
@@ -1992,6 +2003,31 @@ class SegmentExecutionBudget:
 
 
 @dataclass(frozen=True)
+class CompactDomainKnowledgeRender:
+    """Immutable final KB prompt render after budget trimming.
+
+    ``selected_candidates``, ``lines``, ``block`` and ``references`` describe
+    the exact same rendered entries, so prompt bytes, ``prompt_references``,
+    the call's ``knowledge_revision`` and post-verify term evidence cannot
+    drift from one another.
+    """
+
+    selected_candidates: tuple[DomainKnowledgeCandidate, ...] = ()
+    lines: tuple[str, ...] = ()
+    body: str = ""
+    block: str = ""
+    references: tuple[PromptReferenceRecord, ...] = ()
+
+
+@dataclass(frozen=True)
+class RequestEvidence:
+    """One request's single-assembly evidence ledger and final KB render."""
+
+    ledger: EvidenceLedger
+    domain_knowledge: CompactDomainKnowledgeRender
+
+
+@dataclass(frozen=True)
 class TranslationPlan:
     """Immutable domain plan for one model-backed segment translation."""
 
@@ -2012,6 +2048,14 @@ class TranslationPlan:
     # Never enters ``locks`` or placeholder substitution; empty keeps all prompt
     # bytes and request identities byte-for-byte identical.
     domain_knowledge_candidates: tuple[DomainKnowledgeCandidate, ...] = ()
+    # Single source of truth for this request's evidence: built once at plan
+    # generation (or once inside ``build_translation_prompt`` for a manually
+    # constructed plan) and consumed read-only by prompt rendering,
+    # ``prompt_references`` and post-verify.
+    evidence_ledger: EvidenceLedger | None = None
+    # Immutable final compact KB render result (budget-trimmed), produced by
+    # the same single assembly as ``evidence_ledger``.
+    domain_knowledge_render: CompactDomainKnowledgeRender | None = None
     # Revision of the companion ``knowledge.db`` read atomically with
     # the admitted candidates and parallel examples.
     # Metadata only: never enters prompt bytes or identity hashes.
@@ -2066,6 +2110,8 @@ class TranslationPlan:
             locks=new_locks,
             references=new_refs,
             ambiguous=new_ambiguous,
+            evidence_ledger=None,
+            domain_knowledge_render=None,
         )
 
 
@@ -2076,6 +2122,113 @@ def coerce_term_reference(
         return ref
     return TermReference(*ref)
 
+
+REFERENCE_OBLIGATION_REQUIRED = "required"
+REFERENCE_OBLIGATION_PREFERRED = "preferred"
+REFERENCE_OBLIGATION_OPTIONAL = "optional"
+
+_PREFERRED_REFERENCE_REASONS = frozenset(
+    {
+        "soft_reference",
+        "contextual",
+        "ambiguous_alternative",
+    }
+)
+_OPTIONAL_REFERENCE_REASONS = frozenset(
+    {
+        "soft_casing",
+        "reference_only",
+        "single_char_name_mention",
+        "local_skill_action",
+        "ordinary_word_overlap",
+        "ambiguous_candidate",
+    }
+)
+
+_CATEGORY_FIELD_ROLES = {
+    "resonator": "resonator",
+    "role_nickname": "role_nickname",
+    "resonance_ability": "resonance_ability",
+    "combat_state": "combat_state",
+    "combat_skill": "combat_skill",
+    "skill": "combat_skill",
+    "glossary_term": "glossary_term",
+    "term": "glossary_term",
+    "core_term": "glossary_term",
+    "country": "country",
+    "faction": "faction",
+    "cv_name": "cv_name",
+    "favor_story": "favor_story",
+    "favor_goods": "favor_goods",
+    "lore_item": "lore_item",
+    "outfit": "outfit",
+    "outfit_subtitle": "outfit_subtitle",
+    "loading_tip": "loading_tip",
+    "geography": "geography",
+    "area": "geography",
+    "echo": "echo",
+    "monster": "monster",
+    "animal": "animal",
+    "handbook_item": "handbook_item",
+    "item_name": "item_name",
+    "item": "item_name",
+    "handbook_noun": "handbook_noun",
+    "info_display": "info_display",
+    "player_title": "player_title",
+    "plot_handbook": "plot_handbook",
+}
+def reference_obligation(reason: str) -> str:
+    """Map a ``TermReference.reason`` to the ledger obligation level."""
+    normalized = (reason or "").strip()
+    if normalized in _OPTIONAL_REFERENCE_REASONS:
+        return REFERENCE_OBLIGATION_OPTIONAL
+    if normalized in _PREFERRED_REFERENCE_REASONS:
+        return REFERENCE_OBLIGATION_PREFERRED
+    return REFERENCE_OBLIGATION_REQUIRED
+
+
+def _field_role_for_category(category: str) -> str:
+    return _CATEGORY_FIELD_ROLES.get((category or "").strip(), "other")
+
+
+def _script_for_surface(surface: str) -> str:
+    if not surface:
+        return "other"
+    if any("\u3400" <= ch <= "\u9fff" for ch in surface):
+        return "zh-Hans"
+    if any(ch.isascii() and ch.isalpha() for ch in surface):
+        return "en"
+    return "other"
+
+
+def domain_knowledge_candidates_from_ledger(
+    ledger: EvidenceLedger,
+    *,
+    to_chinese: bool = True,
+) -> tuple[DomainKnowledgeCandidate, ...]:
+    """Minimal read-only candidate view of ledger KB mentions (no metadata)."""
+    candidates: list[DomainKnowledgeCandidate] = []
+    for mention in ledger.prompt_mentions():
+        if not mention.mention_id.startswith("domain_knowledge:"):
+            continue
+        sense = mention.linked_sense
+        if sense is None:
+            continue
+        candidate = DomainKnowledgeCandidate(
+            entity_id=sense.entity_id or f"kb:{mention.mention_id}",
+            source_surface=mention.surface,
+            zh=sense.zh_hans,
+            en=sense.en,
+            entity_type=sense.entity_type or "term",
+            trust_tier="official_authoritative",
+            retrieval_channel="lexical_alias",
+            score=0.0,
+            context_gloss=mention.semantic_note or "",
+            matched_source_spans=(mention.span,),
+            evidence_tier="exact_surface",
+        )
+        candidates.append(candidate)
+    return tuple(candidates)
 
 def renderable_kb_candidates(
     selected: Sequence[DomainKnowledgeCandidate], *, to_chinese: bool
@@ -2117,31 +2270,61 @@ def _without_leading_article(name: str) -> str:
     return folded[4:] if folded.startswith("the ") else folded
 
 
-def _format_selected_domain_knowledge_block(
+def _compact_gloss(gloss: str, *, to_chinese: bool) -> str:
+    """One target-language side of a bilingual gloss, compacted for one line."""
+    text = " ".join((gloss or "").split())
+    # Graph provenance annotations are retrieval metadata, never prompt text.
+    text = " ".join(re.sub(r"\[1-hop:[^\]]*\]", " ", text).split())
+    if not text:
+        return ""
+    if "|" in text:
+        left, right = (part.strip() for part in text.split("|", 1))
+        chosen = left if to_chinese else right
+        if chosen:
+            return chosen
+    return text
+
+
+def render_compact_domain_knowledge(
     selected: Sequence[DomainKnowledgeCandidate],
     *,
     to_chinese: bool,
     templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
-) -> str:
-    """Format validated domain knowledge candidates as compact key=value lines.
+    source_text: str = "",
+    max_chars: int | None = None,
+    token_ratio: float = DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
+) -> CompactDomainKnowledgeRender:
+    """Render the immutable final compact KB block for one request.
 
     One line per source surface (``source=target``), aggregated when several
-    entities share a surface. A candidate whose surface is only a fragment of
-    its complete source-language name (``_kb_candidate_full_name``) is not
-    written as an equation of the fragment: the line offers the official pair
-    the fragment belongs to, ``source (part of: Full Name=target)``, so the
-    model decides from the text whether this occurrence is that name. Entries
-    of one full name share it, other candidates of the same surface keep their
-    ``source=target`` part, and a surface without such a candidate keeps its
-    bytes. The full candidate shape still reaches the wire through
-    ``PromptReferenceRecord``; only the prompt text is compact.
+    entities share a surface. Fragment surfaces keep the full-name offer, and
+    contested surfaces keep every target plus a compact field tag and optional
+    single-target gloss. Lines are kept in admission order only while the
+    joined body stays within the source-relative mixed-script token budget
+    (default ``<= 15%``), the 120-char floor for very short sources, and the
+    existing global character ceiling (400). The returned candidate list,
+    lines, block and prompt-reference records are the exact final selection.
     """
+    renderable = renderable_kb_candidates(selected, to_chinese=to_chinese)
+    if not renderable:
+        return CompactDomainKnowledgeRender()
     grouped: dict[str, list[DomainKnowledgeCandidate]] = {}
-    for candidate in renderable_kb_candidates(selected, to_chinese=to_chinese):
+    for candidate in renderable:
         grouped.setdefault(candidate.source_surface, []).append(candidate)
-    if not grouped:
-        return ""
+    char_cap = (
+        max_chars if max_chars is not None else DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS
+    )
+    if char_cap <= 0:
+        return CompactDomainKnowledgeRender()
+    token_limit = domain_knowledge_prompt_token_budget(
+        source_text, token_ratio=token_ratio
+    )
+    short_floor = (
+        bool(source_text)
+        and len(source_text) <= DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS
+    )
     rendered_lines: list[str] = []
+    kept_surface_order: list[str] = []
     for source, group in grouped.items():
         targets: set[str] = set()
         plain: list[str] = []
@@ -2162,33 +2345,110 @@ def _format_selected_domain_knowledge_block(
                 for name, name_targets in fragments.items()
             )
             parts.append(f"{source} (part of: {offered})")
-        line = "; ".join(parts)
+        base_line = "; ".join(parts)
         ambiguous = (
             len({c.entity_id for c in group}) > 1
             or len(targets) > 1
             or any(candidate_needs_domain_context(c) for c in group)
         )
+        tags_text = ""
         if ambiguous:
-            # Short sense cue only for contested surfaces.
+            # Short sense cue only for contested surfaces. Append whole tags
+            # only within the 24-scalar budget; never cut mid-word.
             tags: list[str] = []
             for candidate in group:
                 tag = candidate.entity_type.strip()
                 if tag and tag not in tags:
                     tags.append(tag)
-            # Append whole tags only within the 24-scalar budget. An
-            # over-long tag is skipped entirely (never cut mid-word) and
-            # later tags may still fit; if none fits, no tag is added.
             joined = ""
             for tag in tags:
                 candidate_tag = tag if not joined else f"{joined}/{tag}"
                 if len(candidate_tag) <= 24:
                     joined = candidate_tag
             if joined:
-                line += f" [{joined}]"
-        rendered_lines.append(line)
-    lines = "\n".join(rendered_lines)
-    return templates.domain_knowledge + templates.domain_knowledge_header + lines + "\n"
+                tags_text = f" [{joined}]"
+        gloss_text = ""
+        if ambiguous:
+            glosses: list[str] = []
+            for candidate in group:
+                compact = _compact_gloss(candidate.context_gloss, to_chinese=to_chinese)
+                if compact and compact not in glosses:
+                    glosses.append(compact)
+                if len(glosses) == 2:
+                    break
+            if glosses:
+                gloss_text = " — " + " / ".join(glosses)
+        variants = (base_line + tags_text + gloss_text, base_line + tags_text, base_line)
+        chosen = ""
+        for variant in variants:
+            if not variant:
+                continue
+            trial_body = "\n".join((*rendered_lines, variant))
+            if len(trial_body) > char_cap:
+                continue
+            if token_limit > 0 and estimate_prompt_tokens(trial_body) > token_limit:
+                if not (short_floor and len(trial_body) <= DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS):
+                    continue
+            chosen = variant
+            break
+        if not chosen:
+            continue
+        rendered_lines.append(chosen)
+        kept_surface_order.append(source)
+    if not rendered_lines:
+        return CompactDomainKnowledgeRender()
+    lines = tuple(rendered_lines)
+    body = "\n".join(lines)
+    block = (
+        templates.domain_knowledge
+        + templates.domain_knowledge_header
+        + body
+        + "\n"
+    )
+    selected_after = tuple(
+        candidate
+        for surface in kept_surface_order
+        for candidate in grouped[surface]
+    )
+    references = tuple(
+        PromptReferenceRecord(
+            kind="domain_knowledge",
+            source=candidate.source_surface,
+            zh=candidate.zh,
+            en=candidate.en,
+            entity_id=candidate.entity_id,
+            entity_type=candidate.entity_type,
+            trust_tier=candidate.trust_tier,
+            retrieval_channel=candidate.retrieval_channel,
+            gloss=candidate.context_gloss or None,
+        )
+        for candidate in selected_after
+    )
+    return CompactDomainKnowledgeRender(
+        selected_candidates=selected_after,
+        lines=lines,
+        body=body,
+        block=block,
+        references=references,
+    )
 
+
+def _format_selected_domain_knowledge_block(
+    selected: Sequence[DomainKnowledgeCandidate],
+    *,
+    to_chinese: bool,
+    templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
+    source_text: str = "",
+    max_chars: int | None = None,
+) -> str:
+    """Return the final compact KB block text (see render_compact_domain_knowledge)."""
+    return render_compact_domain_knowledge(
+        selected,
+        to_chinese=to_chinese,
+        templates=templates,
+        source_text=source_text,
+        max_chars=max_chars,
+    ).block
 
 def _render_domain_knowledge_block(
     candidates: Sequence[object],
@@ -2199,7 +2459,7 @@ def _render_domain_knowledge_block(
     locked_surfaces: Sequence[str] = (),
     reference_surfaces: Sequence[str] = (),
 ) -> str:
-    """Render soft read-only domain knowledge candidates as a JSON background section.
+    """Render soft read-only domain knowledge candidates as a compact section.
 
     Always re-validates ``lock_eligible is False``, lock/reference isolation,
     single-character ordinary-word gating, and scalar caps before rendering.
@@ -2217,6 +2477,7 @@ def _render_domain_knowledge_block(
         selected,
         to_chinese=to_chinese,
         templates=templates,
+        source_text=source_text,
     )
 
 
@@ -2278,6 +2539,376 @@ def non_official_entity_profiles(
     return tuple(kept)
 
 
+@dataclass(frozen=True, slots=True)
+class _PromptReferenceSelections:
+    coerced_refs: tuple[TermReference, ...]
+    global_refs: tuple[TermReference, ...]
+    scoped_refs: tuple[TermReference, ...]
+    renderable_refs: tuple[TermReference, ...]
+    scoped_lines: tuple[str, ...]
+    rendered_scoped_refs: tuple[TermReference, ...]
+    renderable_global_refs: tuple[TermReference, ...]
+    rendered_global_refs: tuple[TermReference, ...]
+    reference_lines: str
+    needs_scope: bool
+
+
+def _prompt_reference_selections(
+    locked_text: str,
+    locks: Sequence[tuple[str, str, str]],
+    references: Sequence[TermReference | tuple[str, str, str, str]],
+    *,
+    to_chinese: bool,
+) -> _PromptReferenceSelections:
+    coerced_refs = tuple(coerce_term_reference(item) for item in references)
+    partition = partition_references(locked_text, coerced_refs)
+    global_refs, scoped_refs = partition.global_refs, partition.scoped_refs
+    renderable_refs = renderable_references(coerced_refs, to_chinese=to_chinese)
+    scoped_lines = format_scoped_reference_lines(
+        locked_text,
+        coerced_refs,
+        to_chinese=to_chinese,
+        partition=partition,
+    )
+    rendered_scoped_pairs = _pair_rendered_scoped_references(
+        scoped_refs, scoped_lines, to_chinese=to_chinese
+    )
+    rendered_scoped_refs = tuple(ref for ref, _line in rendered_scoped_pairs)
+    renderable_global_refs = renderable_references(
+        global_refs, to_chinese=to_chinese
+    )
+    reference_lines = _format_reference_lines(
+        renderable_global_refs, to_chinese=to_chinese
+    )
+    rendered_global_refs = renderable_global_refs if reference_lines else ()
+    needs_scope = (
+        references_need_scope_instruction(renderable_refs) or bool(scoped_lines)
+    )
+    return _PromptReferenceSelections(
+        coerced_refs=coerced_refs,
+        global_refs=global_refs,
+        scoped_refs=scoped_refs,
+        renderable_refs=renderable_refs,
+        scoped_lines=tuple(scoped_lines),
+        rendered_scoped_refs=rendered_scoped_refs,
+        renderable_global_refs=renderable_global_refs,
+        rendered_global_refs=rendered_global_refs,
+        reference_lines=reference_lines,
+        needs_scope=needs_scope,
+    )
+
+
+def _ascii_surface_pattern(form: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"(?<![A-Za-z0-9]){re.escape(form)}(?![A-Za-z0-9])",
+        re.IGNORECASE,
+    )
+
+
+def _find_surface_span(source: str, surface: str) -> tuple[int, int] | None:
+    if not source or not surface:
+        return None
+    forms = tuple(dict.fromkeys((surface, *plural_forms(surface))))
+    if surface.isascii():
+        # Boundary-aware matching before any raw prefix search: "Resonator"
+        # must cover the whole "Resonators" and never stop at its stem.
+        for form in forms:
+            match = _ascii_surface_pattern(form).search(source)
+            if match is not None:
+                return match.start(), match.end()
+        return None
+    start = source.find(surface)
+    if start >= 0:
+        return start, start + len(surface)
+    for form in forms:
+        match = re.search(re.escape(form), source, re.IGNORECASE)
+        if match is not None:
+            return match.start(), match.end()
+    return None
+
+
+def _find_surface_spans(source: str, surface: str) -> tuple[tuple[int, int], ...]:
+    if not source or not surface:
+        return ()
+    forms = tuple(dict.fromkeys((surface, *plural_forms(surface))))
+    if surface.isascii():
+        ascii_spans: set[tuple[int, int]] = set()
+        for form in forms:
+            ascii_spans.update(
+                match.span() for match in _ascii_surface_pattern(form).finditer(source)
+            )
+        return tuple(sorted(ascii_spans))
+    raw_spans: list[tuple[int, int]] = []
+    start = source.find(surface)
+    while start >= 0:
+        raw_spans.append((start, start + len(surface)))
+        start = source.find(surface, start + len(surface))
+    if raw_spans:
+        return tuple(raw_spans)
+    span = _find_surface_span(source, surface)
+    return (span,) if span is not None else ()
+
+
+def _candidate_ledger_spans(
+    source: str, candidate: DomainKnowledgeCandidate
+) -> tuple[tuple[int, int], ...]:
+    valid: list[tuple[int, int]] = []
+    for start, end in candidate.matched_source_spans:
+        if 0 <= start < end <= len(source):
+            valid.append((start, end))
+    if valid:
+        return tuple(valid)
+    return _find_surface_spans(source, candidate.source_surface)
+
+
+def assemble_request_evidence(
+    *,
+    source_text: str,
+    prepared_text: str | None = None,
+    locked_text: str | None = None,
+    locks: Sequence[tuple[str, str, str]] = (),
+    references: Sequence[TermReference | tuple[str, str, str, str]] = (),
+    to_chinese: bool = False,
+    domain_knowledge_candidates: Sequence[object] = (),
+    context_domain_knowledge_candidates: Sequence[object] = (),
+    ambiguous: Sequence[AmbiguousMention] = (),
+    segment_offsets: Sequence[int] = (0,),
+    templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
+    max_chars: int | None = None,
+    token_ratio: float = DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
+) -> RequestEvidence:
+    """Assemble one request's evidence ledger and final compact KB render once.
+
+    Admission of the merged soft domain knowledge candidates happens exactly
+    once here. The budget-trimmed compact render result is then the single
+    source consumed by prompt bytes, ``prompt_references``, the call's
+    ``knowledge_revision`` and post-verify; KB mentions in the ledger are
+    created only for candidates that actually rendered.
+    """
+    view = CanonicalSourceView.from_source(source_text)
+    prepared = source_text if prepared_text is None else prepared_text
+    locked_source = prepared if locked_text is None else locked_text
+    selections = _prompt_reference_selections(
+        locked_source, locks, references, to_chinese=to_chinese
+    )
+    lock_source_index = 2 if to_chinese else 1
+    locked_surfaces = tuple(
+        lock[lock_source_index]
+        for lock in locks
+        if len(lock) > lock_source_index and lock[lock_source_index]
+    )
+    official_surfaces = official_source_surfaces(
+        locks, selections.coerced_refs, to_chinese=to_chinese
+    )
+    merged_kb: tuple[object, ...] = (
+        *context_domain_knowledge_candidates,
+        *domain_knowledge_candidates,
+    )
+    selected_kb = (
+        prepare_prompt_domain_knowledge_candidates(
+            prepared,
+            merged_kb,
+            locked_surfaces=locked_surfaces,
+            reference_surfaces=official_surfaces,
+        )
+        if merged_kb
+        else ()
+    )
+    kb_render = render_compact_domain_knowledge(
+        selected_kb,
+        to_chinese=to_chinese,
+        templates=templates,
+        source_text=source_text,
+        max_chars=max_chars,
+        token_ratio=token_ratio,
+    )
+    mentions: list[EvidenceMention] = []
+
+    def _add_mention(
+        *,
+        mention_id: str,
+        span: tuple[int, int],
+        sense: SenseCandidate,
+        decision: str,
+        decided_by: str,
+        obligation: str,
+        semantic_note: str | None = None,
+    ) -> None:
+        start, end = span
+        if not (0 <= start < end <= len(source_text)):
+            return
+        surface = source_text[start:end]
+        if not surface:
+            return
+        candidates = (sense,)
+        linked = sense if decision == "linked" else None
+        mentions.append(
+            EvidenceMention(
+                mention_id=mention_id,
+                span=(start, end),
+                surface=surface,
+                script=_script_for_surface(surface),  # type: ignore[arg-type]
+                candidates=candidates,
+                linked_sense=linked,
+                decision=decision,  # type: ignore[arg-type]
+                decided_by=decided_by,  # type: ignore[arg-type]
+                obligation=obligation,  # type: ignore[arg-type]
+                semantic_note=semantic_note or None,
+            )
+        )
+
+    # Hard locks are required evidence even though their placeholders are
+    # restored before post-verify; record the first source occurrence.
+    for index, lock in enumerate(locks):
+        if len(lock) < 3:
+            continue
+        lock_source = lock[2] if to_chinese else lock[1]
+        span = _find_surface_span(source_text, lock_source)
+        if span is None:
+            continue
+        sense = SenseCandidate(
+            entity_id=f"locked_term:{index}:{lock_source}",
+            entity_type="locked_term",
+            field_role="glossary_term",
+            zh_hans=lock[1],
+            zh_hant=lock[1],
+            en=lock[2],
+        )
+        _add_mention(
+            mention_id=f"locked_term:{len(mentions):04d}:{span[0]}:{span[1]}",
+            span=span,
+            sense=sense,
+            decision="linked",
+            decided_by="exact_official",
+            obligation=REFERENCE_OBLIGATION_REQUIRED,
+        )
+
+    # Only references that are actually rendered into the prompt become
+    # mention evidence; filtered identity/scoped rows never leak.
+    for reference in (*selections.rendered_global_refs, *selections.rendered_scoped_refs):
+        obligation = reference_obligation(reference.reason)
+        reason_key = (reference.reason or "explicit").strip() or "explicit"
+        for occurrence in reference.occurrences:
+            segment_index = occurrence.segment_index
+            base = (
+                segment_offsets[segment_index]
+                if 0 <= segment_index < len(segment_offsets)
+                else 0
+            )
+            span = (base + occurrence.start, base + occurrence.end)
+            start, end = span
+            if not (0 <= start < end <= len(source_text)):
+                continue
+            surface = source_text[start:end]
+            if not surface:
+                continue
+            sense = SenseCandidate(
+                entity_id=f"dictionary:{reference.category}:{reference.source}",
+                entity_type=reference.category or "term",
+                field_role=_field_role_for_category(reference.category),  # type: ignore[arg-type]
+                zh_hans=reference.zh,
+                zh_hant=reference.zh,
+                en=reference.en,
+            )
+            _add_mention(
+                mention_id=(
+                    f"dictionary_reference:{reason_key}:"
+                    f"{len(mentions):04d}:{start}:{end}"
+                ),
+                span=span,
+                sense=sense,
+                decision="linked",
+                decided_by="exact_official",
+                obligation=obligation,
+            )
+
+    # KB mentions exist only for candidates whose compact line survived the
+    # prompt budget, so post-verify consumes the exact rendered set.
+    for candidate in kb_render.selected_candidates:
+        spans = _candidate_ledger_spans(source_text, candidate)
+        if not spans:
+            continue
+        sense = SenseCandidate(
+            entity_id=candidate.entity_id,
+            entity_type=candidate.entity_type,
+            field_role=_field_role_for_category(candidate.entity_type),  # type: ignore[arg-type]
+            zh_hans=candidate.zh,
+            zh_hant=candidate.zh,
+            en=candidate.en,
+        )
+        span = spans[0]
+        _add_mention(
+            mention_id=f"domain_knowledge:{len(mentions):04d}:{span[0]}:{span[1]}",
+            span=span,
+            sense=sense,
+            decision="linked",
+            decided_by="exact_official",
+            obligation=REFERENCE_OBLIGATION_OPTIONAL,
+            semantic_note=candidate.context_gloss or None,
+        )
+
+    for mention in ambiguous:
+        occurrence = mention.occurrence
+        segment_index = occurrence.segment_index
+        base = (
+            segment_offsets[segment_index]
+            if 0 <= segment_index < len(segment_offsets)
+            else 0
+        )
+        span = (base + occurrence.start, base + occurrence.end)
+        start, end = span
+        if not (0 <= start < end <= len(source_text)):
+            continue
+        sense = SenseCandidate(
+            entity_id=f"ambiguous:{mention.category}:{mention.source}",
+            entity_type=mention.category or "term",
+            field_role=_field_role_for_category(mention.category),  # type: ignore[arg-type]
+            zh_hans=mention.zh,
+            zh_hant=mention.zh,
+            en=mention.en,
+        )
+        _add_mention(
+            mention_id=f"ambiguous:{len(mentions):04d}:{start}:{end}",
+            span=span,
+            sense=sense,
+            decision="ambiguous",
+            decided_by="exact_official",
+            obligation=REFERENCE_OBLIGATION_OPTIONAL,
+        )
+
+    return RequestEvidence(
+        ledger=EvidenceLedger(source_view=view, mentions=tuple(mentions)),
+        domain_knowledge=kb_render,
+    )
+
+
+def assemble_evidence_ledger(
+    *,
+    source_text: str,
+    prepared_text: str | None = None,
+    locked_text: str | None = None,
+    locks: Sequence[tuple[str, str, str]] = (),
+    references: Sequence[TermReference | tuple[str, str, str, str]] = (),
+    to_chinese: bool = False,
+    domain_knowledge_candidates: Sequence[object] = (),
+    context_domain_knowledge_candidates: Sequence[object] = (),
+    ambiguous: Sequence[AmbiguousMention] = (),
+    segment_offsets: Sequence[int] = (0,),
+) -> EvidenceLedger:
+    """Compatibility wrapper returning only the ledger of the single assembly."""
+    return assemble_request_evidence(
+        source_text=source_text,
+        prepared_text=prepared_text,
+        locked_text=locked_text,
+        locks=locks,
+        references=references,
+        to_chinese=to_chinese,
+        domain_knowledge_candidates=domain_knowledge_candidates,
+        context_domain_knowledge_candidates=context_domain_knowledge_candidates,
+        ambiguous=ambiguous,
+        segment_offsets=segment_offsets,
+    ).ledger
+
 def render_context_instruction(
     context: TranslationContextProtocol,
     *,
@@ -2288,6 +2919,7 @@ def render_context_instruction(
     locked_surfaces: Sequence[str] = (),
     extra_domain_knowledge_candidates: Sequence[object] = (),
     preselected_domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] | None = None,
+    preselected_domain_knowledge_block: str | None = None,
     preselected_user_glossary_references: Sequence[UserGlossaryReference] | None = None,
     preselected_memory_references: Sequence[MemoryReference] | None = None,
 ) -> str:
@@ -2420,11 +3052,14 @@ def render_context_instruction(
             )
             + "\n"
         )
-    if preselected_domain_knowledge_candidates is not None:
+    if preselected_domain_knowledge_block is not None:
+        text += preselected_domain_knowledge_block
+    elif preselected_domain_knowledge_candidates is not None:
         text += _format_selected_domain_knowledge_block(
             preselected_domain_knowledge_candidates,
             to_chinese=to_chinese,
             templates=templates,
+            source_text=source_text,
         )
     else:
         context_kb = tuple(getattr(context, "domain_knowledge_candidates", ()) or ())
@@ -2493,6 +3128,8 @@ class BuiltTranslationPrompt:
 
     messages: tuple[dict[str, str], ...]
     rendered_references: RenderedPromptReferences
+    evidence_ledger: EvidenceLedger | None = None
+    domain_knowledge_render: CompactDomainKnowledgeRender | None = None
 
 
 def _kb_candidate_identity(
@@ -2708,36 +3345,22 @@ def build_translation_prompt(
         raise ValueError(
             f"unknown ambiguous_mention_exposure {ambiguous_mention_exposure!r}"
         )
-    coerced_refs = tuple(coerce_term_reference(item) for item in plan.references)
-    partition = partition_references(plan.locked_text, coerced_refs)
-    global_refs, scoped_refs = partition.global_refs, partition.scoped_refs
+    selections = _prompt_reference_selections(
+        plan.locked_text, plan.locks, plan.references, to_chinese=plan.to_chinese
+    )
+    coerced_refs = selections.coerced_refs
     # Identity pairs are never rendered, so they must not pull the scope block
     # in either; ``format_scoped_reference_lines`` validates ranges itself.
-    renderable_refs = renderable_references(coerced_refs, to_chinese=plan.to_chinese)
-    scoped_lines = format_scoped_reference_lines(
-        plan.locked_text,
-        coerced_refs,
-        to_chinese=plan.to_chinese,
-        partition=partition,
-    )
-    rendered_scoped_pairs = _pair_rendered_scoped_references(
-        scoped_refs, scoped_lines, to_chinese=plan.to_chinese
-    )
-    rendered_scoped_refs = tuple(ref for ref, _line in rendered_scoped_pairs)
-    needs_scope = (
-        references_need_scope_instruction(renderable_refs) or bool(scoped_lines)
-    )
+    renderable_refs = selections.renderable_refs
+    scoped_lines = selections.scoped_lines
+    rendered_scoped_refs = selections.rendered_scoped_refs
+    needs_scope = selections.needs_scope
     official_index = 1 if plan.to_chinese else 2
     lock_lines = "\n".join(
         f"{lock[0]} = {lock[official_index]}" for lock in plan.locks
     )
-    renderable_global_refs = renderable_references(
-        global_refs, to_chinese=plan.to_chinese
-    )
-    reference_lines = _format_reference_lines(
-        renderable_global_refs, to_chinese=plan.to_chinese
-    )
-    rendered_global_refs = renderable_global_refs if reference_lines else ()
+    reference_lines = selections.reference_lines
+    rendered_global_refs = selections.rendered_global_refs
     templates = plan.prompt_templates
     # Locks are placeholders, but source markup (inline tags, ``{0}``-style
     # templates) is a placeholder too even when nothing was locked.
@@ -2841,29 +3464,40 @@ def build_translation_prompt(
     official_surfaces = official_source_surfaces(
         plan.locks, coerced_refs, to_chinese=plan.to_chinese
     )
-    if plan.context is not None:
-        context_kb = tuple(
-            getattr(plan.context, "domain_knowledge_candidates", ()) or ()
+    ledger = plan.evidence_ledger
+    kb_render = plan.domain_knowledge_render
+    if ledger is None:
+        context_kb = (
+            tuple(getattr(plan.context, "domain_knowledge_candidates", ()) or ())
+            if plan.context is not None
+            else ()
         )
-        merged_kb: tuple[object, ...] = (
-            *context_kb,
-            *plan.domain_knowledge_candidates,
+        assembly = assemble_request_evidence(
+            source_text=plan.source_text,
+            prepared_text=plan.prepared_text,
+            locked_text=plan.locked_text,
+            locks=plan.locks,
+            references=coerced_refs,
+            to_chinese=plan.to_chinese,
+            domain_knowledge_candidates=plan.domain_knowledge_candidates,
+            context_domain_knowledge_candidates=context_kb,
+            ambiguous=plan.ambiguous,
+            templates=templates,
         )
-    else:
-        merged_kb = plan.domain_knowledge_candidates
-    selected_kb: tuple[DomainKnowledgeCandidate, ...] = (
-        prepare_prompt_domain_knowledge_candidates(
-            plan.prepared_text,
-            merged_kb,
-            locked_surfaces=locked_source_surfaces,
-            reference_surfaces=official_surfaces,
+        ledger = assembly.ledger
+        kb_render = assembly.domain_knowledge
+    elif kb_render is None:
+        # A manually supplied ledger without its final render is rendered from
+        # its already-trimmed KB mentions without re-running admission.
+        kb_render = render_compact_domain_knowledge(
+            domain_knowledge_candidates_from_ledger(
+                ledger, to_chinese=plan.to_chinese
+            ),
+            to_chinese=plan.to_chinese,
+            templates=templates,
+            source_text=plan.source_text,
         )
-        if merged_kb
-        else ()
-    )
-    # Candidates with missing or identical targets contribute neither a
-    # prompt item nor evidence for the call's KB revision.
-    renderable_kb = renderable_kb_candidates(selected_kb, to_chinese=plan.to_chinese)
+    renderable_kb = kb_render.selected_candidates
     if plan.context is not None:
         raw_glossary = tuple(
             getattr(plan.context, "user_glossary_references", ()) or ()
@@ -2882,21 +3516,15 @@ def build_translation_prompt(
             official_surfaces=official_surfaces,
             source_text=plan.prepared_text,
             locked_surfaces=locked_source_surfaces,
-            preselected_domain_knowledge_candidates=renderable_kb,
+            preselected_domain_knowledge_block=kb_render.block,
             preselected_user_glossary_references=selected_user_glossary,
             preselected_memory_references=selected_memory_refs,
         )
     else:
         selected_user_glossary = ()
         selected_memory_refs = ()
-        if renderable_kb:
-            kb_block = _format_selected_domain_knowledge_block(
-                renderable_kb,
-                to_chinese=plan.to_chinese,
-                templates=templates,
-            )
-            if kb_block:
-                system_content += "\n" + kb_block
+        if kb_render.block:
+            system_content += "\n" + kb_render.block
     # A short word that is also the head of a longer official term keeps its own
     # official senses: the longer term's name must not spread to the bare word
     # (Forte is not 共鸣回路; that is Forte Circuit). Only the official channels
@@ -2956,27 +3584,24 @@ def build_translation_prompt(
     rendered_items: list[PromptReferenceRecord] = [
         *(
             PromptReferenceRecord(
-                kind="locked_term", source=lock[lock_source_index], zh=lock[1], en=lock[2]
+                kind="locked_term",
+                source=lock[lock_source_index],
+                zh=lock[1],
+                en=lock[2],
             )
             for lock in plan.locks
         ),
         *(
             PromptReferenceRecord(
                 kind="dictionary_reference",
-                source=ref.source, zh=ref.zh, en=ref.en, category=ref.category,
+                source=ref.source,
+                zh=ref.zh,
+                en=ref.en,
+                category=ref.category,
             )
             for ref in (*rendered_global_refs, *rendered_scoped_refs)
         ),
-        *(
-            PromptReferenceRecord(
-                kind="domain_knowledge",
-                source=cand.source_surface, zh=cand.zh, en=cand.en,
-                entity_id=cand.entity_id, entity_type=cand.entity_type,
-                trust_tier=cand.trust_tier, retrieval_channel=cand.retrieval_channel,
-                gloss=cand.context_gloss or None,
-            )
-            for cand in renderable_kb
-        ),
+        *kb_render.references,
         *(
             PromptReferenceRecord(
                 kind="user_glossary",
@@ -3006,7 +3631,7 @@ def build_translation_prompt(
     effective_kb_revision = plan.knowledge_revision if passages else None
     if (
         plan.knowledge_revision is not None
-        and renderable_kb
+        and kb_render.selected_candidates
         and plan.domain_knowledge_candidates
     ):
         retrieved_keys = {
@@ -3015,7 +3640,7 @@ def build_translation_prompt(
         }
         if any(
             _kb_candidate_identity(candidate) in retrieved_keys
-            for candidate in renderable_kb
+            for candidate in kb_render.selected_candidates
         ):
             effective_kb_revision = plan.knowledge_revision
 
@@ -3029,6 +3654,8 @@ def build_translation_prompt(
             items=tuple(rendered_items),
             knowledge_revision=effective_kb_revision,
         ),
+        evidence_ledger=ledger,
+        domain_knowledge_render=kb_render,
     )
 
 
