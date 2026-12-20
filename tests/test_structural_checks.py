@@ -10,10 +10,18 @@ import pytest
 
 from wuwaterm.structural_checks import (
     ParagraphStructureReport,
+    STRUCTURE_RULES,
+    StructureFinding,
     StructureLayout,
+    StructureSpan,
+    TAG_BINDING_RULE_ID,
+    TAG_SEVERITY_DISPLAY_ONLY,
+    TAG_SEVERITY_FATAL,
     check_paragraph_structure,
     check_segment_structure,
     check_segments_batch,
+    check_tag_binding,
+    classify_tag_integrity_failure,
     cumulative_cuts,
     extract_placeholders,
     has_text,
@@ -476,3 +484,280 @@ def test_check_segments_batch_matches_single_calls():
     assert check_segments_batch([]) == []
     pairs = [("暴击率 +20%", "CRIT Rate −20%"), ("获得1.5万星声", "Obtain 15,000 Astrite")]
     assert check_segments_batch(pairs) == [check_segment_structure(s, t) for s, t in pairs]
+
+
+def test_tag_binding_catches_displaced_anchors_and_avoids_false_positives():
+    # `tag_binding` stays outside the locked structure-check-v1 wire enum.
+    assert TAG_BINDING_RULE_ID not in STRUCTURE_RULES
+
+    # Misbound star count: `5` leaves `<b>` and lands outside it.
+    res = check_tag_binding("<b>5星</b>共鸣者", "5-Star <b>Resonator</b>")
+    assert res == (
+        StructureFinding(
+            rule_id=TAG_BINDING_RULE_ID,
+            source_span=StructureSpan(3, 4, "5"),
+            target_span=StructureSpan(0, 1, "5"),
+        ),
+    )
+
+    # Misbound percentage and comma-grouped numeric normalization.
+    pct = check_tag_binding("<b>50%</b>暴击率", "50% <b>CRIT Rate</b>")
+    assert len(pct) == 1 and pct[0].rule_id == TAG_BINDING_RULE_ID
+    assert pct[0].source_span == StructureSpan(3, 6, "50%")
+    assert pct[0].target_span == StructureSpan(0, 3, "50%")
+
+    grouped = check_tag_binding("<b>1,000</b>星声", "1000 <b>Astrite</b>")
+    assert len(grouped) == 1 and grouped[0].rule_id == TAG_BINDING_RULE_ID
+    assert grouped[0].source_span == StructureSpan(3, 8, "1,000")
+    assert grouped[0].target_span == StructureSpan(0, 4, "1000")
+
+    # Misbound Latin/code tokens (`HP`, `S0R1`) and link tag body text.
+    hp = check_tag_binding("<b>HP</b>回复", "HP <b>restored</b>")
+    assert len(hp) == 1 and hp[0].source_span == StructureSpan(3, 5, "HP")
+
+    build = check_tag_binding("推荐<b>S0R1</b>配置", "S0R1 <b>setup</b> recommended")
+    assert len(build) == 1 and build[0].source_span == StructureSpan(5, 9, "S0R1")
+
+    # Hyphenated identifiers stay atomic when present in source without
+    # polluting standalone numbers or hiding merged target stat formulas.
+    sol = check_tag_binding("到达<b>SOL-3</b>阶段", "SOL-3 <b>phase</b> reached")
+    assert len(sol) == 1 and sol[0].source_span == StructureSpan(5, 10, "SOL-3")
+    assert check_tag_binding("到达<b>SOL-3</b>阶段", "Reached <b>SOL-3</b> phase") == ()
+
+    sol_and_3_out = check_tag_binding(
+        "SOL-3阶段获得<b>3</b>点", "SOL-3 phase, gain 3 <b>points</b>"
+    )
+    assert len(sol_and_3_out) == 1
+    assert sol_and_3_out[0].source_span == StructureSpan(12, 13, "3")
+    assert sol_and_3_out[0].target_span == StructureSpan(18, 19, "3")
+
+    sol_and_3_swap = check_tag_binding(
+        "SOL-3阶段获得<b>3</b>点", "<b>SOL-3</b> phase, gain 3 points"
+    )
+    assert len(sol_and_3_swap) == 1
+    assert sol_and_3_swap[0].source_span == StructureSpan(12, 13, "3")
+    assert sol_and_3_swap[0].target_span == StructureSpan(25, 26, "3")
+
+    both_displaced = check_tag_binding(
+        "<b>SOL-3</b>和<b>3</b>", "SOL-3 and 3 <b>points</b>"
+    )
+    assert [(f.source_span.text if f.source_span else None) for f in both_displaced] == [
+        "SOL-3",
+        "3",
+    ]
+
+    ns_sol = check_tag_binding("到达<b>ns::SOL-3</b>阶段", "ns::SOL-3 <b>phase</b> reached")
+    assert len(ns_sol) == 1 and ns_sol[0].source_span == StructureSpan(5, 14, "ns::SOL-3")
+    assert ns_sol[0].target_span == StructureSpan(0, 9, "ns::SOL-3")
+
+    hp_num = check_tag_binding("HP-<b>100</b>点", "HP-100 <b>points</b>")
+    assert hp_num == (
+        StructureFinding(
+            rule_id=TAG_BINDING_RULE_ID,
+            source_span=StructureSpan(6, 9, "100"),
+            target_span=StructureSpan(3, 6, "100"),
+        ),
+    )
+
+    hp_dec = check_tag_binding("HP-<b>1.5</b>秒", "HP-1.5 <b>s</b>")
+    assert hp_dec == (
+        StructureFinding(
+            rule_id=TAG_BINDING_RULE_ID,
+            source_span=StructureSpan(6, 9, "1.5"),
+            target_span=StructureSpan(3, 6, "1.5"),
+        ),
+    )
+
+    hp_sub_100 = check_tag_binding("<b>HP</b>-100", "HP-100 <b>bonus</b>")
+    assert hp_sub_100 == (
+        StructureFinding(
+            rule_id=TAG_BINDING_RULE_ID,
+            source_span=StructureSpan(3, 5, "HP"),
+            target_span=StructureSpan(0, 2, "HP"),
+        ),
+    )
+
+    hp_bonus = check_tag_binding("<b>HP</b>+20%", "HP+20% <b>bonus</b>")
+    assert len(hp_bonus) == 1 and hp_bonus[0].source_span == StructureSpan(3, 5, "HP")
+    assert hp_bonus[0].target_span == StructureSpan(0, 2, "HP")
+
+    hp_minus = check_tag_binding("<b>HP</b>-20%", "HP-20% <b>penalty</b>")
+    assert len(hp_minus) == 1 and hp_minus[0].source_span == StructureSpan(3, 5, "HP")
+    assert hp_minus[0].target_span == StructureSpan(0, 2, "HP")
+
+    hp_slash = check_tag_binding("<b>HP</b>/ATK", "HP/ATK <b>bonus</b>")
+    assert len(hp_slash) == 1 and hp_slash[0].source_span == StructureSpan(3, 5, "HP")
+
+    link_src = '<a href="https://example.com/item/5">5星</a>共鸣者'
+    link_tgt = '5-Star <a href="https://example.com/item/5">Resonator</a>'
+    link_res = check_tag_binding(link_src, link_tgt)
+    assert len(link_res) == 1 and link_res[0].rule_id == TAG_BINDING_RULE_ID
+    assert link_res[0].source_span is not None
+    assert link_src[link_res[0].source_span.start : link_res[0].source_span.end] == "5"
+    assert link_res[0].target_span is not None
+    assert link_tgt[link_res[0].target_span.start : link_res[0].target_span.end] == "5"
+
+    # Official entity pair mapping catches cross-language anchor displacement.
+    ent_bad = check_tag_binding(
+        "<b>今汐</b>是最强主C",
+        "Jinhsi is the strongest <b>main DPS</b>",
+        entity_pairs=[("今汐", "Jinhsi")],
+    )
+    assert len(ent_bad) == 1
+    assert ent_bad[0].source_span == StructureSpan(3, 5, "今汐")
+    assert ent_bad[0].target_span == StructureSpan(0, 6, "Jinhsi")
+
+    ent_ok = check_tag_binding(
+        "<b>今汐</b>是最强主C",
+        "<b>Jinhsi</b> is the strongest main DPS",
+        entity_pairs=[("今汐", "Jinhsi")],
+    )
+    assert ent_ok == ()
+
+    # Legal bilingual reordering keeps each anchor inside its own tag.
+    assert (
+        check_tag_binding("<b>5星</b><i>共鸣者</i>", "<i>Resonator</i> of <b>5-Star</b>")
+        == ()
+    )
+    # Full-width percent kept inside tag is accepted.
+    assert check_tag_binding("<b>50%</b>暴击", "<b>50％</b> CRIT") == ()
+    # Anchor appearing both inside and outside the tag in source is not exclusive.
+    assert (
+        check_tag_binding("<b>5星</b>共鸣者和5星武器", "5-Star <b>Resonator</b> and 5-Star weapon")
+        == ()
+    )
+    # Anchor translated rather than displaced outside is not a binding defect.
+    assert check_tag_binding("<b>HP</b>回复", "<b>生命值</b> restored") == ()
+    # Anchor kept inside alongside an outside copy is not wholly displaced.
+    assert (
+        check_tag_binding("<b>5星</b>共鸣者", "5-Star <b>5-Star Resonator</b>") == ()
+    )
+    # Prose-only modifiers with no objective anchor never false-positive.
+    assert check_tag_binding("<b>强大</b>的共鸣者", "A powerful <b>Resonator</b>") == ()
+    # Short uppercase preposition does not collide with lowercase English prose.
+    assert check_tag_binding("<b>IN</b> game", "in <b>the game</b>") == ()
+    # Completely dropped tags belong to placeholder_missing / paired_tag_integrity.
+    assert check_tag_binding("<b>5星</b>共鸣者", "5-Star Resonator") == ()
+    # Nested tag misbinding reports once per displaced span.
+    nested = check_tag_binding(
+        '<a href="https://example.com/guide"><b>5星</b></a>共鸣者',
+        '5-Star <a href="https://example.com/guide"><b>Resonator</b></a>',
+    )
+    assert len(nested) == 1
+
+
+def test_classify_tag_integrity_failure_shadow_severity():
+    # Fatal corruptions.
+    assert (
+        classify_tag_integrity_failure("<b>文本</b>", "   ") == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure("<b>{0}</b>", "<b>text</b>")
+        == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure("<b>%s</b>", "<b>text</b>")
+        == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure("<b>a</b>", "<b>a") == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure("<b><i>x</i></b>", "<b><i>x</b></i>")
+        == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure(
+            '<a href="https://example.com/1">link</a>',
+            '<a href="https://example.com/2">link</a>',
+        )
+        == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure(
+            "<b>a</b>", "<b>a</b> <a href=\"https://example.com/x\">"
+        )
+        == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure("<b>重要</b>", "Important")
+        == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure("<color=Red>50%</color>", "<color=Blue>50%</color>")
+        == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure("<b>5星</b>共鸣者", "5-Star <b>Resonator</b>")
+        == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure(
+            "<b>a</b>", "<b>a</b>", findings=(StructureFinding(TAG_BINDING_RULE_ID),)
+        )
+        == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure(
+            "<te href=123>a b</te>", "<te href=123>a</te> <te href=123>b</te>"
+        )
+        == TAG_SEVERITY_FATAL
+    )
+    # Non-tag opaque placeholder mismatch (e.g. `{PlayerName}` renamed).
+    assert (
+        classify_tag_integrity_failure("<b>{PlayerName}</b>", "<b>{Player}</b>")
+        == TAG_SEVERITY_FATAL
+    )
+    # Unclosed tag opener followed by another tag before end-of-string.
+    assert (
+        classify_tag_integrity_failure("<b>a</b>", '<a href="https://x" <b>a</b>')
+        == TAG_SEVERITY_FATAL
+    )
+    # Tags alone must not mask completely dropped visible prose.
+    assert (
+        classify_tag_integrity_failure("<b>重要</b>", "<b></b><b></b>")
+        == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure("<b>重要</b>", "<b>   </b>")
+        == TAG_SEVERITY_FATAL
+    )
+    # Self-closing display tags cannot be dropped or invented.
+    assert classify_tag_integrity_failure("a<br/>b", "ab") == TAG_SEVERITY_FATAL
+    assert classify_tag_integrity_failure("ab", "a<br/>b") == TAG_SEVERITY_FATAL
+
+    # Display-only formatting drift: legal split or re-nesting of balanced pure
+    # display tags present in source with semantics, placeholders and links intact.
+    assert (
+        classify_tag_integrity_failure("<b>a b</b>", "<b>a</b> <b>b</b>")
+        == TAG_SEVERITY_DISPLAY_ONLY
+    )
+    assert (
+        classify_tag_integrity_failure("<b>a<br/>b</b>", "<b>a</b><br/><b>b</b>")
+        == TAG_SEVERITY_DISPLAY_ONLY
+    )
+    assert (
+        classify_tag_integrity_failure("<b><i>x</i></b>", "<i><b>x</b></i>")
+        == TAG_SEVERITY_DISPLAY_ONLY
+    )
+    assert (
+        classify_tag_integrity_failure(
+            "<b>5星</b>共鸣者", "<b>5-Star</b> <b>Resonator</b>"
+        )
+        == TAG_SEVERITY_DISPLAY_ONLY
+    )
+    assert (
+        classify_tag_integrity_failure(
+            "<color=#ffd700>a b</color>",
+            "<color=#ffd700>a</color> <color=#ffd700>b</color>",
+        )
+        == TAG_SEVERITY_DISPLAY_ONLY
+    )
+    # Translated gender switch prose stays non-fatal when display tag splits.
+    assert (
+        classify_tag_integrity_failure(
+            "<b>{Male=他;Female=她} 来了</b>",
+            "<b>{Male=He;Female=She}</b> <b>arrived</b>",
+        )
+        == TAG_SEVERITY_DISPLAY_ONLY
+    )
