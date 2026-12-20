@@ -186,7 +186,7 @@ def test_my483_translate_request_html_fallback_plus_en_zh_auto_timeout_caps_at_t
         assert trace is not None
         assert trace.html_fallback_attempts == 1
         assert trace.timeout_fallback_attempts == 0
-        assert trace.budget_exhausted == 1
+        assert trace.budget_exhausted == 2
     finally:
         reset_trace()
         asyncio.run(translator.aclose())
@@ -226,7 +226,7 @@ def test_my483_shared_budget_stops_paragraph_repair_after_html_fallback(
         assert trace is not None
         assert trace.html_fallback_attempts == 1
         assert trace.paragraph_repair_attempts == 0
-        assert trace.budget_exhausted == 1
+        assert trace.budget_exhausted == 2
     finally:
         reset_trace()
         asyncio.run(translator.aclose())

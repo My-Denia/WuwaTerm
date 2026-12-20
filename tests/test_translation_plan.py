@@ -721,7 +721,8 @@ def test_en_zh_naturalness_boundary_and_soft_reference_categories(
         conn.commit()
     configure_llm(monkeypatch, semantic_enabled=False)
 
-    # Default translator keeps non-resonator/speaker terms locked with EN_ZH_NATURALNESS_INSTRUCTION.
+    # The default G4 translator delivers official en->zh terms as soft
+    # references and keeps EN_ZH_NATURALNESS_INSTRUCTION.
     default_translator = SentenceTranslator(db_path)
     try:
         _ex, default_plan = default_translator.plan_translation(
@@ -730,9 +731,10 @@ def test_en_zh_naturalness_boundary_and_soft_reference_categories(
         assert default_plan is not None
         default_spec = default_translator.build_request_spec(default_plan)
         assert EN_ZH_NATURALNESS_INSTRUCTION in default_spec.system_prompt
-        assert [lock[1:] for lock in default_plan.locks] == [("声骸", "Echo"), ("星声", "Astrite")]
+        assert default_plan.locks == ()
+        assert [ref.en for ref in default_plan.references] == ["Echo", "Astrite"]
         assert default_spec.term_planning is not None
-        assert default_spec.term_planning.guidance_mode == "deterministic_locks_only"
+        assert default_spec.term_planning.guidance_mode == "contextual_candidates"
     finally:
         asyncio.run(default_translator.aclose())
 

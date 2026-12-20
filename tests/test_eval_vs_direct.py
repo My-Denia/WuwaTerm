@@ -91,14 +91,15 @@ def test_dry_run_cli_and_reasoning_parity_and_blind_export(monkeypatch: pytest.M
     assert report["schema"] == "eval-vs-direct-report-v1"
     assert report["meta"]["dry_run"] is True
     assert report["meta"]["sample_count"] == 4
-    assert report["meta"]["total_requests"] == 8
+    # Two en->zh samples earn their one bounded post-verify repair.
+    assert report["meta"]["total_requests"] == 10
     assert len(report["samples"]) == 4
     for arm in ev.ARMS:
         overall = report["arms"][arm]["overall"]
         assert overall["samples"] == 4
         assert overall["succeeded_samples"] == 4
         assert overall["failed_samples"] == 0
-        assert overall["requests"] == 4
+        assert overall["requests"] == (6 if arm == "wuwaterm_default" else 4)
         assert overall["total_tokens"] > 0
         assert overall["latency_ms_p95"] >= overall["latency_ms_p50"] >= 0.0
         assert overall["e2e_latency_ms_p95"] >= overall["e2e_latency_ms_p50"] >= 0.0
@@ -229,7 +230,8 @@ def test_budget_fuse_gzip_handling_attempt_counting_and_kb_fail_closed(monkeypat
             payload = json.loads(request.content.decode("utf-8"))
             text = str((payload.get("messages") or [{}])[-1].get("content") or "")
             arm, _ = ev._ACTIVE_CALL.get() or ("", "")
-            content = "placeholder dropped" if arm == "wuwaterm_default" and "__WUWA_TERM_" in text else text
+            # G4 leaves no term placeholder to drop, so the failing arm returns nothing.
+            content = "" if arm == "wuwaterm_default" else text
             return httpx.Response(200, json={"choices": [{"message": {"content": content}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}})
         return httpx.MockTransport(handler)
 

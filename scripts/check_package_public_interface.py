@@ -79,22 +79,23 @@ def main() -> None:
         os.environ["WUWATERM_OPENAI_API_KEY"] = "fixture"
         os.environ["WUWATERM_OPENAI_MODEL"] = "fixture"
         try:
-            # Chinese-to-English keeps hard dictionary locks, so the echo
-            # model still exercises the deterministic lock restore end to end.
+            # G4 hands the official en->zh pair to the model as soft guidance,
+            # so the echo model returns the visible text and the structure
+            # restore is what this smoke pins end to end.
             translator = build_translator(db_path)
             source = ProtectedText(
-                ("使用", "声骸", "。"),
+                ("Use ", "Echo", " now."),
                 (ProtectedStructure("[open]"), ProtectedStructure("[close]")),
             )
 
             async def translate() -> str:
                 try:
-                    result = await translator.translate_protected_async(source, to_chinese=False)
+                    result = await translator.translate_protected_async(source, to_chinese=True)
                     return result.render()
                 finally:
                     await translator.aclose()
 
-            assert asyncio.run(translate()) == "使用[open]Echo[close]。"
+            assert asyncio.run(translate()) == "Use [open]Echo[close] now."
             assert len(requests) == 1
             assert "[open]" not in requests[0]["messages"][1]["content"]
             assert "wuwaterm.telegram_html" not in sys.modules

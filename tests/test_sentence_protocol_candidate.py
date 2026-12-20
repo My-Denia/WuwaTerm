@@ -5,6 +5,7 @@ import json
 import httpx
 import pytest
 
+from tests.conftest import HARD_LOCK_CATEGORIES
 from wuwaterm.application import ProtectedStructure, ProtectedText, build_translator
 from wuwaterm.sentence import SentenceTranslator, LLMTranslationError
 from wuwaterm_api.app import create_app
@@ -130,7 +131,12 @@ def test_protocol_candidate_retries_once_then_fails_closed(monkeypatch, sample_d
         return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
 
     async def run():
-        translator = SentenceTranslator(sample_db, en_zh_protocol=True, llm_transport=httpx.MockTransport(response))
+        translator = SentenceTranslator(
+            sample_db,
+            en_zh_protocol=True,
+            en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES,
+            llm_transport=httpx.MockTransport(response),
+        )
         try:
             await translator.translate_async("Use Echo now.", to_chinese=True, propagate_errors=True)
         finally:

@@ -1404,7 +1404,9 @@ def plural_db(sample_db):
 )
 def test_plural_lock_and_restore_en_zh_d2_top_surfaces(monkeypatch, plural_db, source_plural, zh_official):
     _identity_llm(monkeypatch)
-    translator = SentenceTranslator(plural_db)
+    translator = SentenceTranslator(
+        plural_db, en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES
+    )
     assert asyncio.run(translator.translate_async(f"Collect {source_plural}.", to_chinese=True)) == f"Collect {zh_official}."
     if not source_plural.endswith("es"):
         assert asyncio.run(translator.translate_async(f"Collect {source_plural[:-1]}.", to_chinese=True)) == f"Collect {zh_official}."
@@ -1426,7 +1428,11 @@ def test_plural_suffix_consumed_into_span_en_zh(monkeypatch, plural_db, text, fo
         return locked_text
 
     monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fake_call)
-    result = asyncio.run(SentenceTranslator(plural_db).translate_async(text, to_chinese=True))
+    result = asyncio.run(
+        SentenceTranslator(
+            plural_db, en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES
+        ).translate_async(text, to_chinese=True)
+    )
     assert forbidden_fragment not in seen["locked_text"] and result == expected
 
 
@@ -2197,8 +2203,8 @@ def test_a_dropped_paragraph_is_repaired_by_one_retry_that_names_the_count(monke
         (SMALL_SOURCE, _empty_context(), [REPAIRED_ANSWER], REPAIRED_ANSWER, 1),
         ("Ｔitle.\r\rFirst.\r\nSecond.", _empty_context(), [MERGED_ANSWER, REPAIRED_ANSWER], REPAIRED_ANSWER, 2),
         (SMALL_SOURCE, _empty_context(), [MERGED_ANSWER, REPAIRED_ANSWER], REPAIRED_ANSWER, 2),
-        (SMALL_SOURCE, None, [MERGED_ANSWER], MERGED_ANSWER, 1),
-        ("One paragraph only.", _empty_context(), [MERGED_ANSWER], MERGED_ANSWER, 1),
+        (SMALL_SOURCE, None, [MERGED_ANSWER], MERGED_ANSWER, 2),
+        ("One paragraph only.", _empty_context(), [MERGED_ANSWER], MERGED_ANSWER, 2),
         (SMALL_SOURCE, _empty_context(), [MERGED_ANSWER, "还是\n两行而已"], MERGED_ANSWER, 2),
         (SMALL_SOURCE, _empty_context(), [MERGED_ANSWER, httpx.ReadTimeout("slow")], MERGED_ANSWER, 2),
         (SMALL_SOURCE, _empty_context(), [MERGED_ANSWER, LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="upstream")], MERGED_ANSWER, 2),
