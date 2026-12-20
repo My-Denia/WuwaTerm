@@ -2357,6 +2357,38 @@ def test_short_queries_and_term_lookup_keep_existing_results(tmp_path: Path):
             assert {c.entity_id for c in re_gated} == expected_prompt[query_text], query_text
 
 
+def test_tower_of_adversity_acronym_never_names_the_map_area(tmp_path: Path):
+    from wuwaterm.knowledge_builder import load_curated_aliases
+
+    # ``ToA`` is the gameplay abbreviation of 逆境深塔, not a name of the map
+    # area 原点科考站 that Area.json calls Tower of Adversity. An ``en`` alias on
+    # area:1301 made en->zh inject the map's Chinese name for the gameplay.
+    packaged = load_curated_aliases()
+    assert not any(e.alias_surface.casefold() == "toa" for e in packaged)
+    area_aliases = [e for e in packaged if e.entity_id == "area:1301"]
+    assert {e.alias_surface for e in area_aliases} == {"深塔", "逆境深塔"}
+    assert all(e.lang == "zh" for e in area_aliases)
+
+    kb_path, rev = _create_kb(
+        tmp_path,
+        "tower_of_adversity_kb.db",
+        [
+            _ent("area:1301", "area", "原点科考站", "Tower of Adversity", src="BinData/area/area.json", sid="1301"),
+        ],
+        rev="e" * 64,
+        aliases=[
+            AliasSpec(e.entity_id, e.alias_surface, e.lang, e.alias_kind)
+            for e in area_aliases
+        ],
+    )
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
+        assert reader.query_with_evidence("ToA") == ()
+        assert reader.query("ToA", prose_translation=True) == ()
+        # The Chinese gameplay names still resolve for the zh->en direction.
+        assert {h.entity_id for h in reader.query_with_evidence("逆境深塔")} == {"area:1301"}
+        assert {h.entity_id for h in reader.query_with_evidence("深塔")} == {"area:1301"}
+
+
 def test_prose_translation_rejects_gloss_only_candidates(tmp_path: Path):
     from wuwaterm.domain_knowledge import (
         evaluate_knowledge_admission,

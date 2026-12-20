@@ -4,15 +4,6 @@
   "entries": [
     {
       "entity_id": "area:1301",
-      "alias_surface": "ToA",
-      "lang": "en",
-      "alias_kind": "community_abbrev_ctx",
-      "requires_domain_context": true,
-      "provenance": "community_curated:wutheringwaves-v3.7",
-      "note": "Tower of Adversity English acronym"
-    },
-    {
-      "entity_id": "area:1301",
       "alias_surface": "深塔",
       "lang": "zh",
       "alias_kind": "community_slang_ctx",

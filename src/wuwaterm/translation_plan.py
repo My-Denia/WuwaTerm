@@ -37,12 +37,13 @@ from .document_anchor import (
     bounded_anchor_parts,
 )
 from .domain_knowledge import (
-    DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS,
+    DEFAULT_PROMPT_KNOWLEDGE_LONG_MIN_CHARS,
     DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS,
     DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
     DomainKnowledgeCandidate,
     StructuredEntityFact,
     candidate_needs_domain_context,
+    compact_domain_knowledge_char_cap,
     domain_knowledge_prompt_token_budget,
     estimate_prompt_tokens,
     prepare_prompt_domain_knowledge_candidates,
@@ -256,6 +257,31 @@ EN_ZH_NATURALNESS_INSTRUCTION = (
     "Write natural, idiomatic Simplified Chinese matching the source's "
     "register. Keep standard abbreviations and shorthand (Android, PC, FPS, "
     "DPS, CD, S0R1, 3+1) as-is in Chinese, and translate the surrounding prose.\n"
+)
+# English lore prose uses singular they for one character or deity whose gender
+# is unspecified; Chinese has no such plural-looking neutral pronoun, so a
+# literal 他们 turns one person into a group. Rendered only beside a source
+# that writes one of these words (the tag instruction's conditional principle),
+# so an ordinary sentence keeps its prompt bytes exactly.
+EN_ZH_SINGULAR_PRONOUN_INSTRUCTION = (
+    "When English uses singular they/them/their for one character or deity of "
+    "unspecified gender, write a singular Chinese reference (repeat the name "
+    "or title, 对方, or 祂 for a deity), never the plural 他们/她们.\n"
+)
+# A file name or media identifier is an address, not prose: translating
+# File:xxx.png breaks the reference. Rendered only when the source carries one.
+MEDIA_IDENTIFIER_INSTRUCTION = (
+    "Keep file names and media identifiers exactly as written (File:..., .png, "
+    ".jpg, .webp); never translate a file name.\n"
+)
+_SINGULAR_THEY_RE = re.compile(
+    r"\b(?:they|them|their|theirs|themselves)\b", re.IGNORECASE
+)
+_MEDIA_IDENTIFIER_RE = re.compile(
+    r"File:[^\s\"'<>|]+"
+    r"|[\w-]+\.(?:png|jpe?g|webp|gif|svg|bmp|ico|tiff?|mp3|ogg|wav|flac|m4a"
+    r"|webm|mp4|mov|pdf)\b",
+    re.IGNORECASE,
 )
 DOCUMENT_ANCHOR_INSTRUCTION = (
     "Document background (read-only; do not translate, repeat, or force pronoun "
@@ -487,6 +513,8 @@ class PromptTemplates:
     context_rules: str = CONTEXT_RULES_INSTRUCTION
     zh_en_fidelity: str = ZH_EN_FIDELITY_INSTRUCTION
     en_zh_naturalness: str = EN_ZH_NATURALNESS_INSTRUCTION
+    en_zh_singular_pronoun: str = EN_ZH_SINGULAR_PRONOUN_INSTRUCTION
+    media_identifier: str = MEDIA_IDENTIFIER_INSTRUCTION
     precedent_wording: str = PRECEDENT_WORDING
     paragraph_repair_template: str = PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE
     placeholder_repair_template: str = PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE
@@ -2347,6 +2375,37 @@ def _compact_gloss(gloss: str, *, to_chinese: bool) -> str:
     return text
 
 
+def _kb_group_line(
+    group: Sequence[DomainKnowledgeCandidate], *, to_chinese: bool
+) -> tuple[str, set[str]]:
+    """The base ``source=target`` line and its target set for one surface.
+
+    Fragment surfaces keep the full-name offer beside the short target, and a
+    surface with several entities keeps every target.
+    """
+    source = group[0].source_surface
+    targets: set[str] = set()
+    plain: list[str] = []
+    fragments: dict[str, list[str]] = {}
+    for candidate in group:
+        target = candidate.zh if to_chinese else candidate.en
+        targets.add(target)
+        full_name = _kb_candidate_full_name(candidate, to_chinese=to_chinese)
+        bucket = plain if full_name is None else fragments.setdefault(full_name, [])
+        if target not in bucket:
+            bucket.append(target)
+    parts: list[str] = []
+    if plain:
+        parts.append(f"{source}={' / '.join(plain)}")
+    if fragments:
+        offered = "; ".join(
+            f"{name}={' / '.join(name_targets)}"
+            for name, name_targets in fragments.items()
+        )
+        parts.append(f"{source} (part of: {offered})")
+    return "; ".join(parts), targets
+
+
 def render_compact_domain_knowledge(
     selected: Sequence[DomainKnowledgeCandidate],
     *,
@@ -2366,18 +2425,19 @@ def render_compact_domain_knowledge(
     render first as read-only background (``surface — facts``), never as a
     second ``source=target`` line. Everything shares one budget: the joined
     body stays within the source-relative mixed-script token limit (default
-    ``<= 15%``), the 120-char floor for very short sources, and the global
-    character ceiling (400). The returned candidate list, background facts,
-    lines, block and prompt-reference records are the exact final selection,
-    and a hint trimmed by the budget is absent from all of them.
+    ``<= 15%``), the 120-char floor for very short sources, and the character
+    ceiling (400 for a short source, scaling with a long one up to 800 -- see
+    ``compact_domain_knowledge_char_cap``). A long source splits that budget
+    between background facts and soft KB lines instead of letting the first
+    kind consume it all. The returned candidate list, background facts, lines,
+    block and prompt-reference records are the exact final selection, and a
+    hint trimmed by the budget is absent from all of them.
     """
     renderable = renderable_kb_candidates(selected, to_chinese=to_chinese)
     facts_by_entity = _facts_by_entity(structured_facts)
     if not renderable and not any(fact.anchored for fact in structured_facts):
         return CompactDomainKnowledgeRender()
-    char_cap = (
-        max_chars if max_chars is not None else DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS
-    )
+    char_cap = compact_domain_knowledge_char_cap(source_text, max_chars=max_chars)
     if char_cap <= 0:
         return CompactDomainKnowledgeRender()
     token_limit = domain_knowledge_prompt_token_budget(
@@ -2389,25 +2449,65 @@ def render_compact_domain_knowledge(
     )
     rendered_lines: list[str] = []
 
-    def _fits(variant: str) -> bool:
+    def _fits(
+        variant: str,
+        *,
+        char_limit: int | None = None,
+        token_cap: int | None = None,
+    ) -> bool:
         trial_body = "\n".join((*rendered_lines, variant))
-        if len(trial_body) > char_cap:
+        if len(trial_body) > (char_cap if char_limit is None else char_limit):
             return False
-        if token_limit > 0 and estimate_prompt_tokens(trial_body) > token_limit:
+        effective_token_limit = token_limit if token_cap is None else token_cap
+        if (
+            effective_token_limit > 0
+            and estimate_prompt_tokens(trial_body) > effective_token_limit
+        ):
             return (
                 short_floor
                 and len(trial_body) <= DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS
             )
         return True
 
-    # Background facts for entities the request already names through a lock or
-    # a dictionary reference: the locked ``source=target`` line already exists,
-    # so this only adds the dossier slots that line cannot carry.
-    background_facts: list[StructuredEntityFact] = []
+    grouped: dict[str, list[DomainKnowledgeCandidate]] = {}
+    for candidate in renderable:
+        grouped.setdefault(candidate.source_surface, []).append(candidate)
     anchored_groups: dict[str, list[StructuredEntityFact]] = {}
     for fact in structured_facts:
         if fact.anchored:
             anchored_groups.setdefault(fact.entity_id, []).append(fact)
+
+    # A long manuscript paragraph often carries both a locked entity's dossier
+    # background and many unlocked official KB surfaces. Background facts are
+    # optional context, so they must not consume the whole budget first: past
+    # the long-source threshold the soft KB keeps a reservation (at most half
+    # the cap and token budget, only as much as its base lines need) and the
+    # background renders inside what remains. A short source keeps the
+    # original order and budget exactly.
+    background_char_limit = char_cap
+    background_token_cap = token_limit
+    if (
+        len(source_text) > DEFAULT_PROMPT_KNOWLEDGE_LONG_MIN_CHARS
+        and grouped
+        and anchored_groups
+    ):
+        kb_base_body = "\n".join(
+            _kb_group_line(group, to_chinese=to_chinese)[0]
+            for group in grouped.values()
+        )
+        background_char_limit = max(
+            0, char_cap - min(char_cap // 2, len(kb_base_body))
+        )
+        background_token_cap = max(
+            0,
+            token_limit
+            - min(token_limit // 2, estimate_prompt_tokens(kb_base_body)),
+        )
+
+    # Background facts for entities the request already names through a lock or
+    # a dictionary reference: the locked ``source=target`` line already exists,
+    # so this only adds the dossier slots that line cannot carry.
+    background_facts: list[StructuredEntityFact] = []
     for entity_id in sorted(
         anchored_groups,
         key=lambda eid: (min(f.priority for f in anchored_groups[eid]), eid),
@@ -2420,37 +2520,19 @@ def render_compact_domain_knowledge(
         if source_text and not _find_surface_spans(source_text, surface):
             continue
         line = f"{surface} — {hint}"
-        if not _fits(line):
+        if not _fits(
+            line,
+            char_limit=background_char_limit,
+            token_cap=background_token_cap,
+        ):
             continue
         rendered_lines.append(line)
         background_facts.append(replace(group_facts[0], hint=hint))
 
-    grouped: dict[str, list[DomainKnowledgeCandidate]] = {}
-    for candidate in renderable:
-        grouped.setdefault(candidate.source_surface, []).append(candidate)
     kept_surface_order: list[str] = []
     rendered_hints: dict[str, str] = {}
     for source, group in grouped.items():
-        targets: set[str] = set()
-        plain: list[str] = []
-        fragments: dict[str, list[str]] = {}
-        for candidate in group:
-            target = candidate.zh if to_chinese else candidate.en
-            targets.add(target)
-            full_name = _kb_candidate_full_name(candidate, to_chinese=to_chinese)
-            bucket = plain if full_name is None else fragments.setdefault(full_name, [])
-            if target not in bucket:
-                bucket.append(target)
-        parts: list[str] = []
-        if plain:
-            parts.append(f"{source}={' / '.join(plain)}")
-        if fragments:
-            offered = "; ".join(
-                f"{name}={' / '.join(name_targets)}"
-                for name, name_targets in fragments.items()
-            )
-            parts.append(f"{source} (part of: {offered})")
-        base_line = "; ".join(parts)
+        base_line, targets = _kb_group_line(group, to_chinese=to_chinese)
         ambiguous = (
             len({c.entity_id for c in group}) > 1
             or len(targets) > 1
@@ -3556,6 +3638,10 @@ def build_translation_prompt(
             + placeholder_instruction
             + templates.en_zh_naturalness
         )
+        if _SINGULAR_THEY_RE.search(plan.source_text):
+            system_content += templates.en_zh_singular_pronoun
+        if _MEDIA_IDENTIFIER_RE.search(plan.source_text):
+            system_content += templates.media_identifier
         if plan.html_mode:
             system_content += templates.html_mode_zh
     else:
@@ -3577,6 +3663,8 @@ def build_translation_prompt(
             + placeholder_instruction
             + "Return English only.\n"
         )
+        if _MEDIA_IDENTIFIER_RE.search(plan.source_text):
+            system_content += templates.media_identifier
         if plan.html_mode:
             system_content += templates.html_mode_en
     if plan.locks:

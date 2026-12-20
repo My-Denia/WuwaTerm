@@ -79,6 +79,32 @@ DEFAULT_MAX_SCALARS = 400
 DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO = 0.15
 DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS = 120
 DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS = DEFAULT_MAX_SCALARS
+# A whole manuscript paragraph is not a sentence: past this source length the
+# compact block may grow with the source (one prompt char per five source
+# chars) up to the long-form ceiling. The 15% token ratio stays the hard limit,
+# so a long English source still renders far less than the ceiling.
+DEFAULT_PROMPT_KNOWLEDGE_LONG_MIN_CHARS = 1500
+DEFAULT_PROMPT_KNOWLEDGE_LONG_MAX_CHARS = 800
+
+
+def compact_domain_knowledge_char_cap(
+    source_text: str, *, max_chars: int | None = None
+) -> int:
+    """Character ceiling for the compact KB block at this source length.
+
+    A caller-supplied ``max_chars`` is authoritative. Otherwise a short source
+    keeps the documented 400-scalar ceiling exactly, and a longer one scales
+    smoothly from it up to 800; the source-relative token budget is applied
+    separately and can only make the final block smaller.
+    """
+    if max_chars is not None:
+        return max_chars
+    if len(source_text) <= DEFAULT_PROMPT_KNOWLEDGE_LONG_MIN_CHARS:
+        return DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS
+    return max(
+        DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS,
+        min(DEFAULT_PROMPT_KNOWLEDGE_LONG_MAX_CHARS, len(source_text) // 5),
+    )
 
 
 def estimate_prompt_tokens(text: str) -> int:
