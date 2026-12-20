@@ -295,18 +295,143 @@ class LockableSurfaces(tuple):
         return self
 
 
+def _exact_entry_order(entry: TermEntry) -> tuple[object, ...]:
+    """Stable exact-lookup rank shared by the zh-Hant index and its sources."""
+    return (
+        CATEGORY_ORDER.get(entry.category, 999),
+        len(entry.zh),
+        entry.category,
+        entry.source_file,
+        entry.source_id,
+        entry.id,
+    )
+
+
+def _zh_hant_source_records(
+    entries: Sequence[TermEntry],
+    zh_hant_surfaces: Sequence[tuple[int, str, str]],
+) -> dict[str, tuple[TermEntry, ...]]:
+    """Group native ``zh-Hant`` surfaces by the entries that carry them.
+
+    The side table stores one row per term and language, so a surface shared by
+    several senses arrives as several owners. Each group is ordered exactly
+    like :meth:`DictionarySnapshot.zh_hant_exact_index`, which makes the first
+    owner the same row exact lookup ranks first. One pass over the rows and one
+    sort per shared surface: no entry is rescanned per surface.
+    """
+    if not zh_hant_surfaces:
+        return {}
+    by_id = {entry.id: entry for entry in entries}
+    grouped: dict[str, list[TermEntry]] = {}
+    for term_id, surface, _normalized in zh_hant_surfaces:
+        if not surface or "\n" in surface:
+            continue
+        entry = by_id.get(term_id)
+        if entry is None or not entry.zh or not entry.en:
+            continue
+        grouped.setdefault(surface, []).append(entry)
+    return {
+        surface: tuple(sorted(owners, key=_exact_entry_order))
+        for surface, owners in grouped.items()
+    }
+
+
+def _lowest_category(current: str | None, category: str) -> str:
+    """Keep the higher-ranked category when one surface carries several."""
+    if current is None or CATEGORY_ORDER.get(category, 999) < CATEGORY_ORDER.get(
+        current, 999
+    ):
+        return category
+    return current
+
+
+def _merge_zh_hant_reference_candidates(
+    candidates: ReferenceCandidates,
+    hant_owners: Mapping[str, tuple[TermEntry, ...]],
+    sources: Mapping[str, tuple[str, str, str]],
+    excluded: frozenset[str],
+) -> ReferenceCandidates:
+    """Offer every competing meaning one native ``zh-Hant`` surface can carry.
+
+    An exact simplified/English source keeps its owner in ``sources``; when a
+    traditional alias means something else, both pairs meet here and the
+    existing ambiguity rule turns the span into a reference instead of a hard
+    lock of the wrong translation. Surfaces with a single meaning add nothing,
+    so the common 1:1 case costs no extra candidate table.
+    """
+    if not hant_owners:
+        return candidates
+    merged: dict[str, dict[tuple[str, str], str]] = {
+        surface: {(zh, en): category for zh, en, category in choices}
+        for surface, choices in candidates.items()
+    }
+    for surface, owners in hant_owners.items():
+        if surface in excluded:
+            continue
+        owner = sources.get(surface)
+        if owner is None:
+            continue
+        pairs: dict[tuple[str, str], str] = {(owner[0], owner[1]): owner[2]}
+        for entry in owners:
+            if entry.zh in excluded or not is_eligible_lockable(
+                surface, (entry.zh, entry.en, entry.category)
+            ):
+                continue
+            pair = (entry.zh, entry.en)
+            pairs[pair] = _lowest_category(pairs.get(pair), entry.category)
+        if len(pairs) < 2:
+            continue
+        bucket = merged.setdefault(surface, {})
+        for pair, category in pairs.items():
+            bucket[pair] = _lowest_category(bucket.get(pair), category)
+    return {
+        surface: tuple((zh, en, category) for (zh, en), category in bucket.items())
+        for surface, bucket in merged.items()
+    }
+
+
 def build_lockable_snapshot(
     metadata: Mapping[str, str],
     entries: Sequence[TermEntry],
     *,
     logger: logging.Logger | None = None,
     reference_only: frozenset[str] | None = None,
+    zh_hant_surfaces: Sequence[tuple[int, str, str]] = (),
 ) -> LockableSnapshot:
-    """Build an immutable :class:`LockableSnapshot` from one dictionary view."""
-    excluded = free_text_exclusions(
+    """Build an immutable :class:`LockableSnapshot` from one dictionary view.
+
+    ``zh_hant_surfaces`` are the native Traditional Chinese ``(term_id,
+    surface, normalized)`` rows of ``term_localizations``. They extend span
+    matching only: each resolves to the same official ``(zh, en)`` pair as its
+    simplified row, so ``en -> zh`` keeps emitting ``entry.zh``. The default
+    empty sequence keeps every existing caller's behavior unchanged.
+    """
+    exact_sources = exact_lockable_source_records(entries)
+    hant_owners = _zh_hant_source_records(entries, zh_hant_surfaces)
+    base_excluded = free_text_exclusions(
         metadata, logger=logger
     ) | generic_speaker_system_label_sources(entries)
-    pre_exclusion_sources = exact_lockable_source_records(entries)
+    # Exclusion is keyed by surface. A traditional alias inherits its
+    # simplified owner's exclusion, but a surface an exact row already owns
+    # keeps that row's policy: one ordinary-word alias must not withdraw an
+    # established lock.
+    excluded = base_excluded | {
+        surface
+        for surface, owners in hant_owners.items()
+        if surface not in exact_sources
+        and all(owner.zh in base_excluded for owner in owners)
+    }
+    pre_exclusion_sources = dict(exact_sources)
+    for surface, owners in hant_owners.items():
+        if surface in excluded:
+            continue
+        for entry in owners:
+            if entry.zh in excluded:
+                continue
+            pre_exclusion_sources.setdefault(
+                surface, (entry.zh, entry.en, entry.category)
+            )
+            break
     sources = dict(pre_exclusion_sources)
     # Case variants come after every exact source, so an exact surface
     # always keeps its own record and wins equal-length overlaps. They are
@@ -347,11 +472,35 @@ def build_lockable_snapshot(
     context_gated = derived_context_gated_sources(
         entries, reference_only=resolved_reference_only
     )
-    candidates = model_reference_candidates(
-        entries,
+    # A traditional alias is only as safe as its simplified owner: inherit
+    # reference-only and paragraph gating, again without touching a surface an
+    # exact row already owns.
+    hant_reference_only = frozenset(
+        surface
+        for surface, owners in hant_owners.items()
+        if surface not in exact_sources
+        and surface not in excluded
+        and any(owner.zh in resolved_reference_only for owner in owners)
+    )
+    hant_context_gated = frozenset(
+        surface
+        for surface, owners in hant_owners.items()
+        if surface not in exact_sources
+        and surface not in excluded
+        and any(owner.zh in context_gated for owner in owners)
+    )
+    resolved_reference_only = resolved_reference_only | hant_reference_only
+    context_gated = context_gated | hant_context_gated
+    candidates = _merge_zh_hant_reference_candidates(
+        model_reference_candidates(
+            entries,
+            sources,
+            excluded,
+            pre_exclusion_sources=pre_exclusion_sources,
+        ),
+        hant_owners,
         sources,
         excluded,
-        pre_exclusion_sources=pre_exclusion_sources,
     )
     skills = skill_references(entries, set(pre_exclusion_sources), excluded)
     matcher = TermSpanMatcher.build(
@@ -429,14 +578,14 @@ def _build_exact_index(
 
 def _build_zh_hant_exact_index(
     entries: tuple[TermEntry, ...],
-    zh_hant_surfaces: tuple[tuple[int, str], ...],
+    zh_hant_surfaces: tuple[tuple[int, str, str], ...],
 ) -> Mapping[str, tuple[TermEntry, ...]]:
     """Normalized native ``zh-Hant`` surface -> entries, in exact order."""
     if not zh_hant_surfaces:
         return MappingProxyType({})
     by_id = {entry.id: entry for entry in entries}
     grouped: dict[str, list[TermEntry]] = {}
-    for term_id, normalized in zh_hant_surfaces:
+    for term_id, _surface, normalized in zh_hant_surfaces:
         if not normalized:
             continue
         entry = by_id.get(term_id)
@@ -445,19 +594,7 @@ def _build_zh_hant_exact_index(
         grouped.setdefault(normalized, []).append(entry)
     return MappingProxyType(
         {
-            surface: tuple(
-                sorted(
-                    rows,
-                    key=lambda entry: (
-                        CATEGORY_ORDER.get(entry.category, 999),
-                        len(entry.zh),
-                        entry.category,
-                        entry.source_file,
-                        entry.source_id,
-                        entry.id,
-                    ),
-                )
-            )
+            surface: tuple(sorted(rows, key=_exact_entry_order))
             for surface, rows in grouped.items()
         }
     )
@@ -496,7 +633,7 @@ class DictionarySnapshot:
         storage_stamp: tuple[object, ...],
         metadata: Mapping[str, str],
         entries: tuple[TermEntry, ...],
-        zh_hant_surfaces: tuple[tuple[int, str], ...] = (),
+        zh_hant_surfaces: tuple[tuple[int, str, str], ...] = (),
         localized_terms_available: bool = False,
     ) -> None:
         self._storage_stamp = storage_stamp
@@ -622,6 +759,7 @@ class DictionarySnapshot:
                     self._entries,
                     logger=logger,
                     reference_only=self.derived_reference_only_sources,
+                    zh_hant_surfaces=self._zh_hant_surfaces,
                 )
             return self._lockable_snapshot
 
@@ -766,18 +904,24 @@ def _has_localized_terms(conn: sqlite3.Connection) -> bool:
 
 def _read_zh_hant_surfaces(
     conn: sqlite3.Connection,
-) -> tuple[tuple[int, str], ...]:
-    """Read native ``zh-Hant`` normalized surfaces in the snapshot transaction."""
+) -> tuple[tuple[int, str, str], ...]:
+    """Read native ``zh-Hant`` rows in the snapshot transaction.
+
+    Each row is ``(term_id, surface, normalized)``: the exact surface feeds the
+    lockable matcher, the normalized one the exact lookup index. A database
+    without ``term_localizations`` (schema 2) or without ``zh-Hant`` rows
+    returns an empty tuple instead of failing.
+    """
     try:
         rows = conn.execute(
-            "SELECT term_id, normalized FROM term_localizations "
+            "SELECT term_id, surface, normalized FROM term_localizations "
             "WHERE lang = 'zh-Hant'"
         ).fetchall()
     except sqlite3.OperationalError as exc:
         if "no such table" in str(exc).lower():
             return ()
         raise
-    return tuple((int(row[0]), str(row[1])) for row in rows)
+    return tuple((int(row[0]), str(row[1]), str(row[2])) for row in rows)
 
 
 # Row order shared with the Chinese/English exact index: the stored priority,
