@@ -1740,6 +1740,74 @@ class KnowledgeBaseReader:
                 break
         return tuple(ordered)
 
+    def resolve_entity_ids_for_surfaces(
+        self,
+        surfaces: Collection[str],
+        *,
+        limit: int = 16,
+        max_entities_per_surface: int = 4,
+    ) -> tuple[tuple[str, str], ...]:
+        """Map surfaces to entity ids through indexed name and alias columns.
+
+        Returns ``(surface, entity_id)`` pairs for at most ``limit`` distinct
+        surfaces, in input order and then entity-id order. Only
+        ``kb_entities.zh_norm``/``en_norm`` and ``kb_aliases.alias_norm`` are
+        read; a table is never scanned. This is the bounded bridge from a
+        locked or referenced official surface to the dossier keyed by entity
+        id. A surface may map to several entities; the caller decides whether
+        that ambiguity is usable evidence.
+        """
+        if limit <= 0 or max_entities_per_surface <= 0:
+            return ()
+        ordered = tuple(
+            dict.fromkeys(
+                surface for surface in surfaces if surface and surface.strip()
+            )
+        )[:limit]
+        norm_to_surfaces: dict[str, list[str]] = {}
+        for surface in ordered:
+            norm = normalize_text(surface)
+            if norm:
+                norm_to_surfaces.setdefault(norm, []).append(surface)
+        if not norm_to_surfaces:
+            return ()
+        found: dict[str, list[str]] = {surface: [] for surface in ordered}
+        for chunk in _iter_chunks(tuple(norm_to_surfaces), _SQL_IN_CHUNK):
+            chunk_set = set(chunk)
+            placeholders = ",".join("?" for _ in chunk)
+            entity_rows = self._conn.execute(
+                f"SELECT entity_id, zh_norm, en_norm FROM kb_entities "
+                f"WHERE zh_norm IN ({placeholders}) OR en_norm IN ({placeholders}) "
+                f"ORDER BY entity_id",
+                [*chunk, *chunk],
+            ).fetchall()
+            alias_rows = self._conn.execute(
+                f"SELECT entity_id, alias_norm FROM kb_aliases "
+                f"WHERE alias_norm IN ({placeholders}) "
+                f"ORDER BY entity_id, alias_surface",
+                chunk,
+            ).fetchall()
+            matched: list[tuple[str, str]] = []
+            for row in entity_rows:
+                entity_id = str(row["entity_id"])
+                for norm in (str(row["zh_norm"]), str(row["en_norm"])):
+                    if norm in chunk_set:
+                        matched.append((norm, entity_id))
+            for row in alias_rows:
+                norm = str(row["alias_norm"])
+                if norm in chunk_set:
+                    matched.append((norm, str(row["entity_id"])))
+            for norm, entity_id in matched:
+                for surface in norm_to_surfaces.get(norm, ()):
+                    bucket = found[surface]
+                    if entity_id not in bucket and len(bucket) < max_entities_per_surface:
+                        bucket.append(entity_id)
+        return tuple(
+            (surface, entity_id)
+            for surface in ordered
+            for entity_id in found[surface]
+        )
+
     def _query_exact_aliases(
         self, text: str
     ) -> list[tuple[str, str, TrustTier, tuple[tuple[int, int], ...], str | None]]:
