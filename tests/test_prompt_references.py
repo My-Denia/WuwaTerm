@@ -438,7 +438,9 @@ def test_api_prompt_references_matches_system_prompt_and_preserves_defaults(
         (0, "initial", expected_kb_rev),
         (1, "paragraph_repair", None),
     ]
-    parsed = _extract_prompt_sections(seen_prompts[-1])
+    # The last prompt is the bounded repair, which carries no references;
+    # the initial request is the one the returned prompt_references describe.
+    parsed = _extract_prompt_sections(seen_prompts[0])
     raw_json = json.dumps(pr, ensure_ascii=False)
     assert "__WUWA_TERM_" not in raw_json
     assert "used_for_result" not in raw_json
