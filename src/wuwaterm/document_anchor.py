@@ -53,7 +53,10 @@ MAX_DOCUMENT_ANCHOR_ENTITY_PROFILE_SCALARS = 180
 MAX_DOCUMENT_ANCHOR_PROFILE_ADDRESS_SCALARS = 24
 # Who stands behind an established rendering, strongest first. ``auto`` is the
 # default because the value did not exist before: a bare pair has always been
-# earlier model output, never a human decision.
+# earlier model output, never a human decision. Core's own long-document loop
+# no longer writes an automatic harvest into its cross-segment ledger at all
+# (ADR 0026 revision): confirmed ``official``/``user`` renderings cross as
+# ``human``, and ``auto`` remains for explicit client-supplied anchors only.
 RENDERING_AUTHORITIES: tuple[str, ...] = ("human", "auto")
 RENDERING_AUTHORITY_HUMAN = "human"
 RENDERING_AUTHORITY_AUTO = "auto"
@@ -119,10 +122,13 @@ def _clip(text: str, limit: int) -> str:
 class EstablishedRendering:
     """One earlier (source, target) rendering and who stands behind it.
 
-    ``authority`` separates a rendering a person confirmed (``human``) from one
-    an earlier segment's model output established (``auto``), because the two
-    must reach the prompt with different weight. ``auto`` is the default: every
-    pair collected before this field existed was model output.
+    ``authority`` separates a confirmed rendering (``human``; Core maps both
+    ``official`` and ``user`` confirmations from the document brief/ledger to
+    this prompt group) from one an earlier segment's model output established
+    (``auto``), because the two must reach the prompt with different weight.
+    ``auto`` is the default for legacy wire compatibility: every pair
+    collected before this field existed was model output. Core's own
+    long-document loop never feeds an automatic harvest into this field.
     """
 
     source: str
@@ -965,6 +971,12 @@ def extract_document_anchor(
     because the leaf of the path is that same heading seen with its parents;
     the window scan is skipped, which is what keeps a chapter name from
     disappearing eight segments into a long document.
+
+    ``established_renderings`` are projected by the caller: Core's long-document
+    loop passes only confirmed renderings through
+    :func:`wuwaterm.document_brief.bounded_established_renderings`, so an
+    automatic harvest never becomes cross-segment authority. Explicit client
+    anchors may still send both ``human`` and ``auto`` entries.
 
     ``segments`` are the document's segments in order (segment cores are what a
     caller has). ``current_index`` is the segment being translated. Out-of-range

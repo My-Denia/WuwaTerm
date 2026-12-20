@@ -117,10 +117,26 @@ from .document_anchor import (
     EntityProfile as EntityProfile,
     EstablishedRendering as EstablishedRendering,
     SectionPathTracker as SectionPathTracker,
+    build_document_anchor as build_document_anchor,
     extract_document_anchor as extract_document_anchor,
     extract_established_renderings as extract_established_renderings,
 )
+from .document_brief import (
+    BRIEF_MAX_TOKENS as BRIEF_MAX_TOKENS,
+    BriefParseError as BriefParseError,
+    DocLedger as DocLedger,
+    bounded_established_renderings as bounded_established_renderings,
+    build_brief_prompt as build_brief_prompt,
+    clip_brief_document as clip_brief_document,
+    collect_entity_candidates as collect_entity_candidates,
+    needs_document_brief as needs_document_brief,
+    parse_brief_json as parse_brief_json,
+    to_doc_state as to_doc_state,
+    validate_brief as validate_brief,
+)
 from .domain_knowledge import DomainKnowledgeCandidate as DomainKnowledgeCandidate
+from .evidence import DocLedgerEntry as DocLedgerEntry
+from .evidence import DocState as DocState
 from .knowledge_runtime import (
     DEFAULT_MAX_CONTEXT_EN_SCALARS as DEFAULT_MAX_CONTEXT_EN_SCALARS,
     DEFAULT_MAX_CONTEXT_ZH_SCALARS as DEFAULT_MAX_CONTEXT_ZH_SCALARS,
@@ -194,7 +210,6 @@ from .translation_plan import (
     OperationExecutionBudget as OperationExecutionBudget,
     detect_document_register,
     detect_register,
-    non_official_renderings,
 )
 from .termbase import (
     MAX_TERMBASE_ID_SCALARS as MAX_TERMBASE_ID_SCALARS,
@@ -210,6 +225,20 @@ from .translation_policy import LLM_FAILURE_NOTICES, LLM_INPUT_CHAR_LIMIT
 
 
 LOGGER = logging.getLogger(__name__)
+
+# Long-text translation execution window. ``segmentation-v1`` keeps its
+# cross-end wire contract at ``SEGMENT_LIMIT = 1800``; this is the
+# application's own per-call window for translating a long manuscript, where
+# 4,500 scalars lands ordinary long documents in a single call (the Dev-16
+# measurement: 16/16 single-shot, -52.9% calls, -53.1% repeated system tokens,
+# zero hard cuts). An operator may override it inside the safe range.
+DEFAULT_TRANSLATION_SEGMENT_LIMIT = 4500
+MIN_TRANSLATION_SEGMENT_LIMIT = 400
+MAX_TRANSLATION_SEGMENT_LIMIT = 12_000
+TRANSLATION_SEGMENT_LIMIT_ENV = "WUWATERM_TRANSLATION_SEGMENT_LIMIT"
+TRANSLATION_DOCUMENT_BRIEF_ENV = "WUWATERM_TRANSLATION_DOCUMENT_BRIEF"
+_TRANSLATION_SWITCH_ON = frozenset({"1", "true", "yes", "on"})
+_TRANSLATION_SWITCH_OFF = frozenset({"0", "false", "no", "off"})
 
 
 # --------------------------------------------------------------------------
@@ -362,6 +391,10 @@ class TranslationContext:
       unmounted); ``off`` disables KB retrieval for this request; ``lexical``
       and ``hybrid`` fail closed unless the server has the corresponding
       capability.
+    * ``doc_state`` — optional validated document-level state from the opt-in
+      ``DocumentBrief`` pre-analysis (genre, register, topic, confirmed
+      renderings, unresolved entities). Read-only background, ``None`` unless
+      the brief is enabled and accepted.
     """
 
     before: ContextBefore | None = None
@@ -376,6 +409,7 @@ class TranslationContext:
     # prompt-build time; an explicit value overrides that derivation and is
     # part of the translation-cache context identity when present.
     register: str | None = None
+    doc_state: DocState | None = None
 
 
 PROTECTED_MAX_STRUCTURES = 256
@@ -994,35 +1028,169 @@ def _confirmed_official_terms(
     return ConfirmedOfficialTerms()
 
 
-def _prefer_official_renderings(
-    accumulated: Sequence[EstablishedRendering],
-    official: Sequence[tuple[str, str]],
-) -> list[EstablishedRendering]:
-    """Replace an earlier auto-harvested rendering with a confirmed official one.
+def document_brief_enabled() -> bool:
+    """Opt-in DocumentBrief pre-analysis; off until the Dev live gate passes."""
+    raw = os.getenv(TRANSLATION_DOCUMENT_BRIEF_ENV, "").strip().casefold()
+    if not raw:
+        return False
+    if raw in _TRANSLATION_SWITCH_ON:
+        return True
+    if raw in _TRANSLATION_SWITCH_OFF:
+        return False
+    LOGGER.warning(
+        "unknown %s value; document brief stays off", TRANSLATION_DOCUMENT_BRIEF_ENV
+    )
+    return False
 
-    ``extract_established_renderings`` is first-wins by contract, so without
-    this step an early mistranslation of an official term would outlive every
-    later segment that re-locks it correctly. An official pair is not a guess:
-    the dictionary confirmed both sides in this segment. Position and authority
-    are kept so the anchor's relevance ordering does not move, and sources
-    without a confirmed official pair are untouched.
+
+def resolve_translation_segment_limit(explicit: int | None = None) -> int:
+    """Resolve the long-text execution window with a bounded env override.
+
+    ``segmentation-v1`` itself stays at ``SEGMENT_LIMIT = 1800``; this is the
+    application's per-call slicing limit for long manuscript translation.
     """
-    if not accumulated or not official:
-        return list(accumulated)
-    preferred: dict[str, tuple[str, str]] = {}
-    for source, target in official:
-        if source and target:
-            preferred.setdefault(source.strip().casefold(), (source, target))
-    if not preferred:
-        return list(accumulated)
-    updated: list[EstablishedRendering] = []
-    for rendering in accumulated:
-        pair = preferred.get(rendering.source.strip().casefold())
-        if pair is None:
-            updated.append(rendering)
-            continue
-        updated.append(EstablishedRendering(pair[0], pair[1], rendering.authority))
-    return updated
+    if explicit is not None:
+        if (
+            isinstance(explicit, bool)
+            or not isinstance(explicit, int)
+            or not MIN_TRANSLATION_SEGMENT_LIMIT
+            <= explicit
+            <= MAX_TRANSLATION_SEGMENT_LIMIT
+        ):
+            raise ValueError(
+                "segment_limit must be an integer between "
+                f"{MIN_TRANSLATION_SEGMENT_LIMIT} and "
+                f"{MAX_TRANSLATION_SEGMENT_LIMIT}"
+            )
+        return explicit
+    raw = os.getenv(TRANSLATION_SEGMENT_LIMIT_ENV, "").strip()
+    if not raw:
+        return DEFAULT_TRANSLATION_SEGMENT_LIMIT
+    try:
+        value = int(raw, 10)
+    except ValueError:
+        LOGGER.warning(
+            "invalid %s; using %s",
+            TRANSLATION_SEGMENT_LIMIT_ENV,
+            DEFAULT_TRANSLATION_SEGMENT_LIMIT,
+        )
+        return DEFAULT_TRANSLATION_SEGMENT_LIMIT
+    if not MIN_TRANSLATION_SEGMENT_LIMIT <= value <= MAX_TRANSLATION_SEGMENT_LIMIT:
+        LOGGER.warning(
+            "%s=%s is outside [%s, %s]; using %s",
+            TRANSLATION_SEGMENT_LIMIT_ENV,
+            raw,
+            MIN_TRANSLATION_SEGMENT_LIMIT,
+            MAX_TRANSLATION_SEGMENT_LIMIT,
+            DEFAULT_TRANSLATION_SEGMENT_LIMIT,
+        )
+        return DEFAULT_TRANSLATION_SEGMENT_LIMIT
+    return value
+
+
+async def _maybe_document_brief(
+    translator: SentenceTranslator,
+    text: str,
+    *,
+    to_chinese: bool,
+    multi_segment: bool,
+    segment_count: int,
+    context: TranslationContext | None,
+    before_llm_call: LlmCallGuard | None,
+    execution_budget: OperationExecutionBudget,
+    llm_config: LlmRuntimeConfig | None,
+) -> DocState | None:
+    """One opt-in, bounded DocumentBrief request, validated before use.
+
+    Returns ``None`` without a call for a short single-segment document, a
+    translator without the shared chat completion interface, or a budget too
+    tight to leave one call per segment. A failed or malformed brief is
+    ignored: the optional background never blocks ordinary translation.
+    """
+    if not document_brief_enabled():
+        return None
+    if not needs_document_brief(text, multi_segment=multi_segment):
+        return None
+    complete = getattr(translator, "complete_chat_async", None)
+    if not callable(complete):
+        return None
+    remaining = execution_budget.remaining_calls
+    if remaining is not None and remaining <= segment_count:
+        return None
+    visible_text = clip_brief_document(text)
+    glossary_rows: list[tuple[str, str, str]] = []
+    if context is not None:
+        direction = "zh" if to_chinese else "en"
+        for reference in context.user_glossary_references:
+            if reference.direction == direction:
+                glossary_rows.append((reference.source, reference.target, "user"))
+    locked = None
+    lock_with_references = getattr(translator, "_lock_terms_with_references", None)
+    if callable(lock_with_references):
+        try:
+            locked = lock_with_references(
+                text,
+                to_chinese=to_chinese,
+                allow_plural_inflection=to_chinese,
+                allow_nfkc_spelling=True,
+            )
+        except Exception:
+            locked = None
+    if locked is None:
+        lock_terms = getattr(translator, "lock_terms", None)
+        if callable(lock_terms):
+            try:
+                locked = lock_terms(text, allow_plural_inflection=to_chinese)
+            except Exception:
+                locked = None
+    if locked is not None:
+        for _placeholder, zh, en in getattr(locked, "locks", ()):
+            if not isinstance(zh, str) or not isinstance(en, str):
+                continue
+            source, target = (en, zh) if to_chinese else (zh, en)
+            if source and target:
+                glossary_rows.append((source, target, "official"))
+        for reference in getattr(locked, "references", ()):
+            source = getattr(reference, "source", "")
+            target = getattr(reference, "zh" if to_chinese else "en", "")
+            if isinstance(source, str) and isinstance(target, str) and source and target:
+                glossary_rows.append((source, target, "official"))
+    try:
+        candidates = collect_entity_candidates(
+            visible_text, glossary=tuple(glossary_rows)
+        )
+        messages = build_brief_prompt(
+            visible_text,
+            candidates,
+            target_language="Chinese" if to_chinese else "English",
+        )
+        cfg_kwargs: dict[str, Any] = (
+            {"llm_config": llm_config} if llm_config is not None else {}
+        )
+        raw = await complete(
+            messages,
+            purpose="document_brief",
+            max_tokens=BRIEF_MAX_TOKENS,
+            response_format={"type": "json_object"},
+            before_llm_call=before_llm_call,
+            execution_budget=execution_budget,
+            **cfg_kwargs,
+        )
+    except Exception:
+        LOGGER.warning("document brief request failed; continuing without a brief")
+        return None
+    try:
+        payload = parse_brief_json(raw)
+    except BriefParseError:
+        LOGGER.warning("document brief response was not a strict JSON object; ignoring it")
+        return None
+    validation = validate_brief(
+        payload,
+        candidates=candidates,
+        source_text=visible_text,
+        max_tokens=BRIEF_MAX_TOKENS,
+    )
+    return to_doc_state(validation.brief, candidates=candidates)
 
 
 def _segment_register(
@@ -1057,23 +1225,34 @@ async def _translate_long_plain_text(
     retrieval_mode: KnowledgeRetrievalMode = "auto",
     llm_config: LlmRuntimeConfig | None = None,
     knowledge_scope: KnowledgeReadScope | None = None,
+    segment_limit: int | None = None,
 ) -> TranslationOutcome:
     """Translate segment by segment, keeping every separator verbatim.
 
     Output is ``Σ (leading_i + translate(core_i) + trailing_i)`` over the
-    segmentation-v1 segments of ``text``. Each segment is sent with the one
-    before it (at most 400 scalars per side, the end nearest this segment) as
-    read-only context. A multi-segment document also carries a bounded
-    document anchor per segment (ADR 0021 Companion Design 2) unless the
-    caller supplied one; a single-segment request carries none. That anchor
-    carries the document's heading breadcrumb, kept by one heading stack fed as
-    segments finish, so a chapter name survives long after
-    ``ANCHOR_SEGMENT_WINDOW`` has moved past it. A segment with no strong
+    segmentation-v1 segments of ``text``. The long-text execution window
+    defaults to ``DEFAULT_TRANSLATION_SEGMENT_LIMIT`` (4,500 scalars, with the
+    bounded ``WUWATERM_TRANSLATION_SEGMENT_LIMIT`` override) while the shared
+    segmentation-v1 wire contract keeps its 1,800-scalar limit. Each segment
+    is sent with the one before it (at most 400 scalars per side, the end
+    nearest this segment) as read-only context. A multi-segment document also
+    carries a bounded document anchor per segment (ADR 0021 Companion Design
+    2) unless the caller supplied one; a single-segment request carries none.
+    That anchor carries the document's heading breadcrumb, kept by one heading
+    stack fed as segments finish, so a chapter name survives long after
+    ``ANCHOR_SEGMENT_WINDOW`` has moved past it. Only confirmed renderings
+    (``official``/``user``) cross segment boundaries: automatic harvests are
+    suppressed and never become anchor authority. A segment with no strong
     register signal of its own inherits the document's dominant register, so
     adjacent segments do not flip between registers. A request's explicit
     context seeds the first segment and its precedents go with every one.
+    When ``WUWATERM_TRANSLATION_DOCUMENT_BRIEF`` is on, one bounded brief
+    pre-analysis runs first and its validated ``DocState`` is attached to
+    every segment context.
     """
-    segments = _segment_text(text)
+    segments = _segment_text(
+        text, limit=resolve_translation_segment_limit(segment_limit)
+    )
     segment_cores = [text[s.core_start : s.core_end] for s in segments]
     non_empty_segments = sum(1 for core in segment_cores if core)
     # A caller's explicit anchor always wins. Otherwise a document of more than
@@ -1085,8 +1264,16 @@ async def _translate_long_plain_text(
         context.document_anchor if context is not None else None
     )
     derive_document_anchor = explicit_document_anchor is None and non_empty_segments > 1
+    # The opt-in brief pays one extra model call, so the internal per-operation
+    # budget reserves room beside every segment instead of eating a segment's
+    # corrective allowance.
+    use_document_brief = (
+        document_brief_enabled()
+        and callable(getattr(translator, "complete_chat_async", None))
+        and needs_document_brief(text, multi_segment=non_empty_segments > 1)
+    )
     op_budget = execution_budget or OperationExecutionBudget.for_segments(
-        non_empty_segments
+        non_empty_segments + (1 if use_document_brief else 0)
     )
     pieces: list[str] = []
     before = context.before if context is not None else None
@@ -1097,13 +1284,13 @@ async def _translate_long_plain_text(
         context.domain_knowledge_candidates if context is not None else ()
     )
     effective_mode = _effective_retrieval_mode(retrieval_mode, context)
-    # Renderings established by finished segments, carried into derived
-    # anchors only. An explicit caller anchor always wins unchanged, and a
-    # single-segment request derives nothing, so both keep their bytes.
-    accumulated_renderings: list[EstablishedRendering] = []
-    # How many finished segments used each source's rendering. A source that
+    # Only confirmed renderings (official/user) cross a segment boundary.
+    # Automatic harvests are suppressed by the ledger (ADR 0026 revision): a
+    # wrong first-pass guess can no longer become authority for later segments.
+    confirmed_ledger = DocLedger()
+    # How many finished segments used each confirmed source. A source that
     # recurs across segments is the better use of a slot when the cap forces a
-    # choice, so a one-off first-pass guess loses to an established name.
+    # choice, so a one-off confirmation loses to an established name.
     rendering_support: dict[str, int] = {}
     # One heading stack for the whole document, fed as segments finish. It is
     # what keeps a chapter breadcrumb alive past ANCHOR_SEGMENT_WINDOW, and it
@@ -1122,6 +1309,26 @@ async def _translate_long_plain_text(
     )
     previous_core = ""
     with op_budget.activate(), (knowledge_scope or KnowledgeReadScope()).track():
+        document_state = (
+            await _maybe_document_brief(
+                translator,
+                text,
+                to_chinese=to_chinese,
+                multi_segment=non_empty_segments > 1,
+                segment_count=non_empty_segments,
+                context=context,
+                before_llm_call=before_llm_call,
+                execution_budget=op_budget,
+                llm_config=llm_config,
+            )
+            if use_document_brief
+            else None
+        )
+        if document_state is not None:
+            for entry in document_state.authoritative_renderings():
+                confirmed_ledger.record(
+                    entry.source_surface, entry.target_rendering, entry.authority
+                )
         for index, segment in enumerate(segments):
             core = segment_cores[index]
             if not core:
@@ -1132,16 +1339,18 @@ async def _translate_long_plain_text(
                 # Priority when the rendering cap forces a choice: sources
                 # the upcoming segment itself uses, then renderings recurring
                 # in the just-finished segment, then names seen in two or more
-                # finished segments, then one-off harvests. build_document_anchor
-                # clamps in this order.
+                # finished segments, then one-off confirmations. The bounded
+                # projection enforces both the 12-entry and 720-scalar caps.
                 def _rendering_rank(
-                    item: tuple[int, EstablishedRendering],
+                    item: tuple[int, DocLedgerEntry],
                 ) -> tuple[int, int, int]:
-                    position, rendering = item
-                    support = rendering_support.get(rendering.source.casefold(), 0)
-                    if rendering.source in core:
+                    position, entry = item
+                    support = rendering_support.get(
+                        entry.source_surface.casefold(), 0
+                    )
+                    if entry.source_surface in core:
                         tier = 0
-                    elif rendering.source in previous_core:
+                    elif entry.source_surface in previous_core:
                         tier = 1
                     elif support >= 2:
                         tier = 2
@@ -1149,18 +1358,34 @@ async def _translate_long_plain_text(
                         tier = 3
                     return (tier, -support, position)
 
-                ordered_renderings = [
-                    rendering
-                    for _position, rendering in sorted(
-                        enumerate(accumulated_renderings), key=_rendering_rank
+                ordered_entries = [
+                    entry
+                    for _position, entry in sorted(
+                        enumerate(confirmed_ledger.authoritative()),
+                        key=_rendering_rank,
                     )
                 ]
                 document_anchor = extract_document_anchor(
                     segment_cores,
                     index,
-                    established_renderings=tuple(ordered_renderings),
+                    established_renderings=bounded_established_renderings(
+                        ordered_entries
+                    ),
                     section_path=section_tracker.path,
                 )
+                if (
+                    document_state is not None
+                    and document_state.topic
+                    and not document_anchor.topic
+                ):
+                    document_anchor = build_document_anchor(
+                        topic=document_state.topic,
+                        section_heading=document_anchor.section_heading,
+                        active_entities=document_anchor.active_entities,
+                        established_renderings=document_anchor.established_renderings,
+                        section_path=document_anchor.section_path,
+                        entity_profiles=document_anchor.entity_profiles,
+                    )
             else:
                 document_anchor = explicit_document_anchor
             refusal_reason = _deadline_refusal(op_budget)
@@ -1193,6 +1418,7 @@ async def _translate_long_plain_text(
                             explicit=explicit_register,
                             document=document_register,
                         ),
+                        doc_state=document_state,
                     ),
                     execution_budget=op_budget,
                     **cfg_kwargs,
@@ -1207,39 +1433,17 @@ async def _translate_long_plain_text(
                 # A routine official surface re-locks in every later segment it
                 # appears in: an anchor entry naming it is redundant at best
                 # and an earlier mistranslation at worst, so it never takes a
-                # slot. Context-sensitive official pairs are the exception and
-                # still correct an earlier harvest.
-                accumulated_renderings = list(
-                    non_official_renderings(
-                        accumulated_renderings, official.routine_surfaces
-                    )
-                )
-                accumulated_renderings = _prefer_official_renderings(
-                    accumulated_renderings, official.context_sensitive
-                )
-                new_renderings = extract_established_renderings(
-                    core,
-                    translated,
-                    official_pairs=official.context_sensitive,
-                    already_established=tuple(
-                        rendering.as_pair()
-                        for rendering in accumulated_renderings
-                    ),
-                )
-                accumulated_renderings.extend(
-                    non_official_renderings(
-                        [
-                            EstablishedRendering(source, target, RENDERING_AUTHORITY_AUTO)
-                            for source, target in new_renderings
-                        ],
-                        official.routine_surfaces,
-                    )
-                )
+                # slot. Context-sensitive official pairs are the only automatic
+                # harvest allowed to cross segments, and they are recorded as
+                # official confirmations rather than auto guesses.
+                confirmed_ledger.discard_sources(official.routine_surfaces)
+                for source, target in official.context_sensitive:
+                    confirmed_ledger.record(source, target, "official")
                 # A source that keeps appearing is worth a slot; one that was
-                # guessed once and never returned is the first thing to drop.
-                for rendering in accumulated_renderings:
-                    if rendering.source in core:
-                        key = rendering.source.casefold()
+                # confirmed once and never returned is the first thing to drop.
+                for entry in confirmed_ledger.authoritative():
+                    if entry.source_surface in core:
+                        key = entry.source_surface.casefold()
                         rendering_support[key] = rendering_support.get(key, 0) + 1
             if on_segment is not None:
                 on_segment(segment, translated)
@@ -1348,6 +1552,15 @@ async def translate_request_async(
 
     is_long_plain = len(request.text if model_configured else prepared) > LLM_INPUT_CHAR_LIMIT
     scope = KnowledgeReadScope()
+    cache_scope_kwargs: dict[str, Any] = {}
+    if is_long_plain:
+        # Long-text output depends on the resolved execution window and
+        # whether the opt-in brief runs; both enter the cache key only for
+        # this request kind so plain/protected keys stay unchanged.
+        cache_scope_kwargs = {
+            "long_text_segment_limit": resolve_translation_segment_limit(),
+            "document_brief_enabled": document_brief_enabled(),
+        }
     cache_key, collector, cached = await _lookup_translation_cache(
         translation_cache,
         translator,
@@ -1360,6 +1573,7 @@ async def translate_request_async(
         source_text=request.text,
         prepared_text=prepared,
         context=request.context,
+        **cache_scope_kwargs,
         **cfg_kwargs,
     )
     if cached is not None:
@@ -1372,7 +1586,8 @@ async def translate_request_async(
         )
 
     # Only trusted callers get an input_limit above LLM_INPUT_CHAR_LIMIT.
-    # Split internally so every LLM call keeps the public per-call bound.
+    # Long text is split internally with resolve_translation_segment_limit()
+    # (default 4,500 scalars), so every LLM call keeps the public per-call bound.
     if is_long_plain:
         outcome = await _translate_long_plain_text(
             translator,

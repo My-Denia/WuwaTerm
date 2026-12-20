@@ -534,6 +534,100 @@ def test_cache_key_separates_long_doc_ledger_anchor_fields(
     assert key(anchors[0]) == keys[0]
 
 
+def test_cache_key_covers_doc_state_long_window_and_brief_switch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Document state and long-text dimensions must each separate cache keys."""
+    _configure_llm(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    _create_terms_db(db_path)
+    translator = SentenceTranslator(db_path, en_zh_protocol=True)
+    source = "今汐在长文缓存键里。"
+    prepared = translator.prepare_text(source)
+    from wuwaterm.evidence import DocLedgerEntry, DocState
+    from wuwaterm.translation_cache import _serialize_context
+
+    def key(*, request_kind: str = "plain", context: Any = None, **extra: Any) -> str:
+        return build_translation_cache_key(
+            translator,
+            request_kind=request_kind,
+            to_chinese=False,
+            retrieval_mode="off",
+            include_prompt_references=False,
+            source_text=source,
+            prepared_text=prepared,
+            context=context,
+            **extra,
+        )
+
+    def protected_key(**extra: Any) -> str:
+        return build_translation_cache_key(
+            translator,
+            request_kind="protected",
+            to_chinese=False,
+            retrieval_mode="off",
+            include_prompt_references=False,
+            visible_segments=("visible",),
+            visible_contexts=("ctx",),
+            forced_to_chinese=None,
+            fallback_to_plain=False,
+            fallback_text=None,
+            context=TranslationContext(),
+            **extra,
+        )
+
+    empty_context = TranslationContext()
+    assert _serialize_context(None) is None
+    assert "doc_state" not in _serialize_context(empty_context)
+    state_a = DocState(
+        genre="story",
+        register="neutral",
+        topic="甲",
+        renderings=(DocLedgerEntry("心", "Hsin", "official"),),
+    )
+    state_b = DocState(
+        genre="story",
+        register="neutral",
+        topic="甲",
+        renderings=(DocLedgerEntry("心", "Hsin", "auto_unconfirmed"),),
+    )
+    assert _serialize_context(TranslationContext(doc_state=state_a))["doc_state"] is not None
+    empty_key = key(context=empty_context)
+    state_a_key = key(context=TranslationContext(doc_state=state_a))
+    state_b_key = key(context=TranslationContext(doc_state=state_b))
+    assert len({empty_key, state_a_key, state_b_key}) == 3
+
+    # Long-text-only dimensions do not alter plain or protected cache keys.
+    long_params = {
+        "long_text_segment_limit": 4500,
+        "document_brief_enabled": True,
+    }
+    assert key(context=empty_context, **long_params) == empty_key
+    assert protected_key(**long_params) == protected_key()
+
+    # Long-text keys separate window limits and the DocumentBrief switch.
+    long_default = key(request_kind="long_plain", context=empty_context)
+    long_4500 = key(
+        request_kind="long_plain",
+        context=empty_context,
+        long_text_segment_limit=4500,
+        document_brief_enabled=False,
+    )
+    long_1800 = key(
+        request_kind="long_plain",
+        context=empty_context,
+        long_text_segment_limit=1800,
+        document_brief_enabled=False,
+    )
+    long_brief = key(
+        request_kind="long_plain",
+        context=empty_context,
+        long_text_segment_limit=4500,
+        document_brief_enabled=True,
+    )
+    assert len({long_default, long_4500, long_1800, long_brief}) == 4
+
+
 def test_cache_key_changes_with_dictionary_identity_and_matcher_revision(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

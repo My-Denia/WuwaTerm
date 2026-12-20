@@ -240,6 +240,9 @@ def test_long_plain_text_respects_call_cap_cancel_deadline_and_task_cancel(
     monkeypatch, sample_db
 ):
     _set_llm_env(monkeypatch, thinking_en_zh="disabled")
+    # This test exercises the multi-segment loop; pin the previous execution
+    # window explicitly while the default is 4,500 scalars.
+    monkeypatch.setenv("WUWATERM_TRANSLATION_SEGMENT_LIMIT", "1800")
     service = build_term_service(sample_db)
     long_text = ("A" * 1100) + "\n\n" + ("B" * 1100)
 

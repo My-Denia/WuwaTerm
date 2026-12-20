@@ -3910,6 +3910,9 @@ def test_translations_protected_and_compat_modes_preserve_default_5_keys(
 def test_translations_long_text_opt_in_and_fail_closed_validation(
     monkeypatch, tmp_path, sample_db
 ):
+    # The opt-in long-text route is asserted to split into two model calls;
+    # pin the previous execution window explicitly while the default is 4,500.
+    monkeypatch.setenv("WUWATERM_TRANSLATION_SEGMENT_LIMIT", "1800")
     model_calls: list[dict] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
