@@ -1593,7 +1593,9 @@ def test_plural_case_variants_exclusions_placeholders_and_exact_tie(monkeypatch,
 
 def test_plural_async_plain_and_protected_translation(monkeypatch, plural_db):
     _identity_llm(monkeypatch)
-    translator = SentenceTranslator(plural_db)
+    translator = SentenceTranslator(
+        plural_db, en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES
+    )
     assert asyncio.run(translator.translate_async("Buy 3 Type-S Restoratives now.", to_chinese=True)) == "Buy 3 S型还原素 now."
 
     seen = {}

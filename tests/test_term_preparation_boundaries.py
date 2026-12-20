@@ -100,7 +100,11 @@ def test_protected_translation_numbers_locks_and_deduplicates_references(
 ):
     _fixed_llm_env(monkeypatch)
     calls: list[dict] = []
-    translator = SentenceTranslator(sample_db, llm_transport=_echo_transport(calls))
+    translator = SentenceTranslator(
+        sample_db,
+        en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES,
+        llm_transport=_echo_transport(calls),
+    )
 
     async def run():
         try:
