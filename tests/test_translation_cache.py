@@ -879,36 +879,3 @@ def test_protected_fallback_to_plain_skips_cache_and_isolates_keys(
         fallback_text="你好世界",
     )
     assert auto_key != forced_key
-
-
-def test_g4_policy_switches_isolate_en_zh_cache_keys_only(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _configure_llm(monkeypatch, api_key="sk-secret-one")
-    db_path = tmp_path / "terms.db"
-    _create_terms_db(db_path)
-    translators = [
-        SentenceTranslator(
-            db_path, en_zh_soft_all=soft, post_verify_repair=repair
-        )
-        for soft in (False, True)
-        for repair in (False, True)
-    ]
-
-    def key(translator: SentenceTranslator, to_chinese: bool) -> str:
-        return build_translation_cache_key(
-            translator,
-            request_kind="plain",
-            to_chinese=to_chinese,
-            retrieval_mode="auto",
-            include_prompt_references=False,
-            source_text="Echo joins the team.",
-            prepared_text="Echo joins the team.",
-            context=None,
-        )
-
-    # Each G4 switch changes the en->zh prompt or corrective behaviour, so the
-    # 2x2 combinations must never share a cache entry...
-    assert len({key(translator, True) for translator in translators}) == 4
-    # ...while zh->en never reads them and keeps its existing key.
-    assert len({key(translator, False) for translator in translators}) == 1

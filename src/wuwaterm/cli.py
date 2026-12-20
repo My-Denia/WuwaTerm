@@ -10,10 +10,7 @@ from .builder import build_database, build_database_atomic
 from .constants import DEFAULT_SOURCE_PROFILE_NAME, source_profile_choices
 from .data_source import refresh_data
 from .db import category_counts, connect
-from .knowledge_builder import (
-    build_knowledge_database,
-    build_knowledge_database_atomic,
-)
+from .knowledge_builder import build_knowledge_database
 from .lookup import TermService
 from .application import build_translator
 
@@ -70,7 +67,18 @@ def main(argv: list[str] | None = None) -> int:
     p_build_kb.add_argument(
         "--atomic",
         action="store_true",
-        help="build in a same-directory temp file, then replace the target knowledge db",
+        help=(
+            "accepted for compatibility; build-kb always builds in a "
+            "same-directory temp file and replaces the target atomically"
+        ),
+    )
+    p_build_kb.add_argument(
+        "--with-corpus",
+        action="store_true",
+        help=(
+            "also build the parallel TextMap corpus and dialogue occurrences "
+            "(needed only when WUWATERM_TRANSLATION_PARALLEL_EXAMPLES is on)"
+        ),
     )
 
     p_counts = sub.add_parser("counts")
@@ -96,14 +104,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"built {count} extracted records into {args.db}")
         return 0
     if args.command == "build-kb":
-        kb_builder = (
-            build_knowledge_database_atomic if args.atomic else build_knowledge_database
-        )
-        stats = kb_builder(
+        stats = build_knowledge_database(
             args.data_dir,
             args.db,
             terms_db_path=args.terms_db,
             profile_name=args.profile,
+            include_parallel_corpus=args.with_corpus,
         )
         print(
             f"built {stats.entities} entities "

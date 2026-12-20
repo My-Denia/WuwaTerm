@@ -216,12 +216,6 @@ Optional LLM environment variables:
   the factory ignores this environment variable and defaults to off.
   Direct `SentenceTranslator` construction also requires an explicit opt-in.
   Per-request provider overrides do not change the translator's setting.
-- `WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL` and
-  `WUWATERM_TRANSLATION_POST_VERIFY_REPAIR`, rollback switches for the
-  2026-12-14 G4 policy (all-soft `en->zh` term guidance and the deterministic
-  post-verify repair, both on by default). Set either to `off` to restore the
-  pre-G4 behaviour; they are removed after one stable minor release with no
-  online missed-term rollback.
 
 ### Provider Compatibility
 

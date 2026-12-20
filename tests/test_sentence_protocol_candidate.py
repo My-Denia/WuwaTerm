@@ -5,6 +5,7 @@ import json
 import httpx
 import pytest
 
+from tests.conftest import HARD_LOCK_CATEGORIES
 from wuwaterm.application import ProtectedStructure, ProtectedText, build_translator
 from wuwaterm.sentence import SentenceTranslator, LLMTranslationError
 from wuwaterm_api.app import create_app
@@ -38,11 +39,6 @@ def test_api_protocol_opt_in_preserves_other_payloads(monkeypatch, sample_db, tm
         return client_type(**kwargs)
 
     monkeypatch.setattr(httpx, "AsyncClient", client)
-    # The protocol instruction only exists on a hard-locked request. The
-    # rollback switch keeps the pre-G4 behaviour for the translator create_app
-    # builds itself -- the production assembly this test covers -- and for the
-    # library default it is compared against.
-    monkeypatch.setenv("WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL", "off")
     app = create_app(
         ApiSettings(db_path=sample_db, device_db_path=tmp_path / "devices.db")
     )
@@ -63,12 +59,12 @@ def test_api_protocol_opt_in_preserves_other_payloads(monkeypatch, sample_db, tm
     asyncio.run(run())
     assert len(payloads) == 2
     before, after = payloads
-    if to_chinese and not html_mode:
-        assert "Placeholder tokens (__WUWA_TERM_...__) are mandatory syntax" in after["messages"][0]["content"]
-        assert "Placeholder tokens (__WUWA_TERM_...__) are mandatory syntax" not in before["messages"][0]["content"]
-        assert after["messages"][1:] == before["messages"][1:]
-    else:
-        assert after == before
+    # The protocol instruction exists only on a hard-locked request, and the G4
+    # policy turns every official en->zh lock into a soft reference. The API
+    # opt-in is therefore inert here; the instruction itself is covered by
+    # test_protocol_candidate_is_explicit_and_plain_en_zh_only with an
+    # explicit lock.
+    assert after == before
 
 
 @pytest.mark.parametrize("opt_in,to_chinese,html_mode", [
@@ -135,7 +131,12 @@ def test_protocol_candidate_retries_once_then_fails_closed(monkeypatch, sample_d
         return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
 
     async def run():
-        translator = SentenceTranslator(sample_db, en_zh_protocol=True, llm_transport=httpx.MockTransport(response))
+        translator = SentenceTranslator(
+            sample_db,
+            en_zh_protocol=True,
+            en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES,
+            llm_transport=httpx.MockTransport(response),
+        )
         try:
             await translator.translate_async("Use Echo now.", to_chinese=True, propagate_errors=True)
         finally:
@@ -188,9 +189,9 @@ def test_public_translation_entries_preserve_default_payloads(
         asyncio.run(run())
     assert len(payloads) == 2
     before, after = payloads
-    if to_chinese and not html_mode:
-        assert "Placeholder tokens (__WUWA_TERM_...__) are mandatory syntax" in after["messages"][0]["content"]
-        assert "Placeholder tokens (__WUWA_TERM_...__) are mandatory syntax" not in before["messages"][0]["content"]
-        assert after["messages"][1:] == before["messages"][1:]
-    else:
-        assert after == before
+    # The protocol instruction exists only on a hard-locked request, and the G4
+    # policy turns every official en->zh lock into a soft reference. The API
+    # opt-in is therefore inert here; the instruction itself is covered by
+    # test_protocol_candidate_is_explicit_and_plain_en_zh_only with an
+    # explicit lock.
+    assert after == before

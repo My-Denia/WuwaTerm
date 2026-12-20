@@ -41,17 +41,11 @@ def _llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("WUWATERM_TRANSLATION_THINKING_EN_ZH", "omit")
 
 
-def _translator(
-    tmp_path, answers, *, records=(), post_verify_repair=True, responder=None
-):
+def _translator(tmp_path, answers, *, records=(), responder=None):
     db_path = tmp_path / "terms.db"
     make_terms_db(db_path, records=records)
     llm = ScriptedLlm(*answers, responder=responder)
-    translator = SentenceTranslator(
-        db_path,
-        post_verify_repair=post_verify_repair,
-        llm_transport=llm.transport,
-    )
+    translator = SentenceTranslator(db_path, llm_transport=llm.transport)
     return translator, llm
 
 
@@ -136,18 +130,19 @@ def test_ano_reading_instruction_only_for_an_ano_source():
 # --------------------------------------------------------------------------
 
 
-def test_tag_loss_is_not_delivered_with_repair_off(tmp_path):
+def test_tag_loss_is_not_delivered_when_the_repair_repeats_it(tmp_path):
+    # The one corrective call reuses the same broken answer: no improvement,
+    # so it is discarded and the delivery decision still rejects the draft.
     translator, llm = _translator(
         tmp_path,
         ("At dusk, the old lighthouse is lit.",),
-        post_verify_repair=False,
     )
 
     with pytest.raises(LLMTranslationError) as excinfo:
         _translate(translator, SOURCE_TAGGED, to_chinese=False)
     assert excinfo.value.reason == "invalid_response"
     assert excinfo.value.diagnostic.detail == "missing_placeholder"
-    assert llm.calls == 1
+    assert llm.calls == 2
 
 
 def test_zh_en_tag_loss_gets_one_tag_only_repair(tmp_path):

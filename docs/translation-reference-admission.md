@@ -9,10 +9,11 @@ source rows exist, which occurrences are admitted, and what request reaches the
 model.
 
 Since the 2026-12-14 `G4` decision the production `en->zh` policy supplies official
-terms as all-soft references (`en_zh_soft_all`) instead of opaque locks, and the
-deterministic post-verify repair is on. The admission rules below are unchanged
-and still govern which surfaces can be locked when a caller asks for hard
-locking; `WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL=off` restores the locks.
+terms as all-soft references instead of opaque locks, and the deterministic
+post-verify repair is on. Both are fixed policy; their one-step rollback
+switches were retired. The admission rules below are unchanged and still
+govern which surfaces can be locked in `zh->en` and in the deterministic
+(non-translation) path.
 
 ## Missing source records
 

@@ -229,7 +229,7 @@ def test_map_mark_registers_a_location_term_and_locks(core_term_db: Path):
     }
 
 
-def test_chat_charm_references_into_english_and_locks_into_chinese(
+def test_chat_charm_is_a_reference_in_both_directions(
     core_term_db: Path,
 ):
     translator = SentenceTranslator(core_term_db)
@@ -244,13 +244,14 @@ def test_chat_charm_references_into_english_and_locks_into_chinese(
 
     en_source = translator.prepare_text(f"Claim the new {BRAND_EN} from the event.")
     en_locked = translator._lock_terms_with_references(en_source, to_chinese=True)
-    assert len(en_locked.locks) == 1
-    placeholder, lock_zh, lock_en = en_locked.locks[0]
-    assert (lock_zh, lock_en) == (BRAND_ZH, BRAND_EN)
-    assert en_locked.locked_text == f"Claim the new {placeholder} from the event."
-    restored = en_locked.restore(en_locked.locked_text, to_en=False)
-    assert BRAND_ZH in restored
-    assert BRAND_EN not in restored
+    # G4: an official en->zh term is soft guidance, so the source stays in
+    # place and no placeholder is minted.
+    assert en_locked.locks == ()
+    assert en_locked.locked_text == en_source
+    reference, = en_locked.references
+    assert (reference.source, reference.zh, reference.en) == (
+        BRAND_EN, BRAND_ZH, BRAND_EN
+    )
 
 
 def test_wavesline_and_announcement_ui_core_terms_register_and_reference(
@@ -375,14 +376,12 @@ def test_version_title_references_and_locks_while_html_stays_raw_exact(
     assert bare.references == ()
 
     # en→zh keeps the pair as one span; the comma inside the title does not
-    # split it, and restore returns the official Chinese title.
+    # split it. G4 delivers it as one soft reference instead of a lock.
     en_source = translator.prepare_text(f"Version 3.7 {VERSION_EN} is coming.")
     en_locked = translator._lock_terms_with_references(en_source, to_chinese=True)
-    assert len(en_locked.locks) == 1
-    placeholder, lock_zh, lock_en = en_locked.locks[0]
-    assert (lock_zh, lock_en) == (VERSION_ZH, VERSION_EN)
-    assert en_locked.locked_text == f"Version 3.7 {placeholder} is coming."
-    assert VERSION_ZH in en_locked.restore(en_locked.locked_text, to_en=False)
+    assert en_locked.locks == () and en_locked.locked_text == en_source
+    reference, = en_locked.references
+    assert (reference.zh, reference.en) == (VERSION_ZH, VERSION_EN)
 
     # Protected text is not prepared, but it reads the same NFKC spelling
     # channel: the raw U+FF0C segment matches exactly, and the ASCII-comma

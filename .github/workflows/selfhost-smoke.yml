@@ -449,7 +449,7 @@ jobs:
           run_kb_stage build docker compose -f deploy/docker-compose.yml run --rm \
             -e WUWATERM_DB_PATH=/app/data/terms.db \
             -e WUWATERM_KNOWLEDGE_DB_PATH=/app/data/knowledge.candidate.db \
-            wuwaterm-builder build-kb --atomic
+            wuwaterm-builder build-kb --atomic --with-corpus
           test -s data/knowledge.candidate.db || {
             echo "::error::KB build type=missing-or-empty-candidate exit=1"
             exit 1

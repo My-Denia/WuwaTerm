@@ -245,10 +245,11 @@ def test_excluded_and_derived_surfaces_are_not_case_relaxed():
 
 
 def test_exact_casing_and_chinese_to_english_are_unchanged():
-    # An exact official spelling keeps its existing decision: 声骸 is a
-    # non-contextual category, so "Echo" still locks in the en->zh direction.
+    # An exact official spelling is still matched, but G4 delivers it as a
+    # soft reference in the en->zh direction.
     locked = _prepare("Equip this Echo.")
-    assert [lock[1:] for lock in locked.locks] == [("声骸", "Echo")]
+    assert locked.locks == ()
+    assert [(ref.zh, ref.en) for ref in locked.references] == [("声骸", "Echo")]
 
     # The zh->en direction has no case-relaxed channel at all.
     english = _prepare("Equip this echo to your resonator.", to_chinese=False)
@@ -392,7 +393,10 @@ def test_lullaby_outside_song_grammar_keeps_the_requiem_reference(text: str):
 def test_official_casing_keeps_its_exact_locking():
     prepared = _prepare("Jinhsi heard Lullaby.", LULLABY_TERMS)
 
-    assert [lock[1:] for lock in prepared.locks] == [("安魂", "Lullaby")]
+    assert prepared.locks == ()
+    assert [(ref.zh, ref.en) for ref in prepared.references if ref.en == "Lullaby"] == [
+        ("安魂", "Lullaby")
+    ]
 
 
 @pytest.mark.parametrize("verb", ["sang", "ｓａｎｇ"])

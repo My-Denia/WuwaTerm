@@ -392,7 +392,7 @@ def _resolve_direct_reasoning_params(translator: SentenceTranslator, sample: Eva
     return (dict(effort.extra_body) if effort.extra_body else None), None
 
 
-async def _run_arms_async(samples: list[EvalSample], *, db_path: Path, knowledge_db_path: Path, transport: BudgetedTransport, model: str, arms: tuple[str, ...] = ARMS, en_zh_soft_all: bool = False, post_verify_repair: bool = False, parallel_examples: bool = False) -> tuple[dict[str, dict[str, dict[str, Any]]], list[RequestTelemetry]]:
+async def _run_arms_async(samples: list[EvalSample], *, db_path: Path, knowledge_db_path: Path, transport: BudgetedTransport, model: str, arms: tuple[str, ...] = ARMS, parallel_examples: bool = False) -> tuple[dict[str, dict[str, dict[str, Any]]], list[RequestTelemetry]]:
     service = TermService(db_path)
     # Match production wuwaterm_api (`en_zh_protocol=True`) so en->zh locked placeholders carry explicit protocol rules.
     translator = SentenceTranslator(
@@ -400,8 +400,6 @@ async def _run_arms_async(samples: list[EvalSample], *, db_path: Path, knowledge
         service=service,
         knowledge_db_path=knowledge_db_path,
         en_zh_protocol=True,
-        en_zh_soft_all=en_zh_soft_all,
-        post_verify_repair=post_verify_repair,
         parallel_examples_enabled=parallel_examples,
         llm_transport=transport,
     )
@@ -460,7 +458,7 @@ async def _run_arms_async(samples: list[EvalSample], *, db_path: Path, knowledge
     return per_arm, transport.records
 
 
-def run_evaluation(*, dataset_path: Path, dry_run: bool, db_path: Path | None, knowledge_db_path: Path | None, base_url: str | None, model: str, max_requests: int, seed: int = 0, en_zh_soft_all: bool = False, en_zh_thinking: str | None = None, post_verify_repair: bool = False, parallel_examples: bool = False, wuwa_only: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+def run_evaluation(*, dataset_path: Path, dry_run: bool, db_path: Path | None, knowledge_db_path: Path | None, base_url: str | None, model: str, max_requests: int, seed: int = 0, en_zh_thinking: str | None = None, parallel_examples: bool = False, wuwa_only: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     if max_requests < 0:
         raise ValueError("--max-requests must be non-negative")
     samples = load_dataset(dataset_path)
@@ -493,8 +491,6 @@ def run_evaluation(*, dataset_path: Path, dry_run: bool, db_path: Path | None, k
                     transport=transport,
                     model=model,
                     arms=arms,
-                    en_zh_soft_all=en_zh_soft_all,
-                    post_verify_repair=post_verify_repair,
                     parallel_examples=parallel_examples,
                 )
             )
@@ -521,9 +517,7 @@ def run_evaluation(*, dataset_path: Path, dry_run: bool, db_path: Path | None, k
             "seed": seed,
             "ablation": {
                 "arms": list(arms),
-                "en_zh_soft_all": en_zh_soft_all,
                 "en_zh_thinking": en_zh_thinking,
-                "post_verify_repair": post_verify_repair,
                 "parallel_examples_enabled": parallel_examples,
             },
         },
@@ -556,9 +550,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--md-out", type=Path, default=None)
     parser.add_argument("--blind-out", type=Path, default=None)
     parser.add_argument("--blind-key-out", type=Path, default=None)
-    parser.add_argument("--en-zh-soft-all", action="store_true", default=False)
     parser.add_argument("--en-zh-thinking", choices=("omit", "low", "disabled"), default=None)
-    parser.add_argument("--post-verify-repair", action="store_true", default=False)
     parser.add_argument("--parallel-examples", action="store_true", help="Enable bilingual examples in WuwaTerm.")
     parser.add_argument("--wuwa-only", action="store_true", default=False)
     args = parser.parse_args(argv)
@@ -566,8 +558,7 @@ def main(argv: list[str] | None = None) -> int:
         report, blind_items, blind_key = run_evaluation(
             dataset_path=args.dataset, dry_run=args.dry_run, db_path=args.db, knowledge_db_path=args.knowledge_db,
             base_url=args.base_url, model=args.model, max_requests=args.max_requests, seed=args.seed,
-            en_zh_soft_all=args.en_zh_soft_all, en_zh_thinking=args.en_zh_thinking,
-            post_verify_repair=args.post_verify_repair, wuwa_only=args.wuwa_only,
+            en_zh_thinking=args.en_zh_thinking, wuwa_only=args.wuwa_only,
             parallel_examples=args.parallel_examples,
         )
     except (BudgetExceededError, ValueError) as exc:

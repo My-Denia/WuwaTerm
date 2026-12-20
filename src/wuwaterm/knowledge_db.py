@@ -76,8 +76,17 @@ KB_SCHEMA_VERSION = "1"
 # v4 adds the official parallel TextMap corpus (parallel_text/parallel_fts,
 # see corpus_builder). The schema stays additive and KB_SCHEMA_VERSION stays
 # "1", so a reader still opens a v3 artifact and serves it without the corpus.
-# v5 adds optional ShowTalk occurrences alongside the v4 corpus.
+# v5 adds optional ShowTalk occurrences alongside the v4 corpus. The corpus is
+# now opt-in at build time (`include_parallel_corpus`); an artifact without it
+# is the same builder contract, so the version does not change and a
+# runtime-only update accepts either table shape.
 KB_BUILDER_VERSION = "5"
+
+# ``kb_metadata`` marker naming whether the parallel corpus tables are part of
+# the artifact. Older artifacts have no marker; their table set is the answer.
+KB_PARALLEL_CORPUS_METADATA_KEY = "parallel_corpus"
+KB_PARALLEL_CORPUS_INCLUDED = "included"
+KB_PARALLEL_CORPUS_ABSENT = "absent"
 RRF_K = 60
 
 
@@ -169,12 +178,16 @@ EXPECTED_KB_PARALLEL_FTS_SHADOW_TABLES = frozenset(
         "parallel_fts_config",
     }
 )
-EXPECTED_KB_ALL_TABLES = (
-    EXPECTED_KB_LOGICAL_TABLES
-    | EXPECTED_KB_FTS_SHADOW_TABLES
-    | {"dialogue_occurrence"}
+EXPECTED_KB_CORE_TABLES = EXPECTED_KB_LOGICAL_TABLES | EXPECTED_KB_FTS_SHADOW_TABLES
+EXPECTED_KB_CORPUS_TABLES = (
+    {"dialogue_occurrence"}
     | EXPECTED_KB_PARALLEL_TABLES
     | EXPECTED_KB_PARALLEL_FTS_SHADOW_TABLES
+)
+EXPECTED_KB_ALL_TABLES = EXPECTED_KB_CORE_TABLES | EXPECTED_KB_CORPUS_TABLES
+# Both shapes are legal artifacts of the current builder: the corpus is opt-in.
+EXPECTED_KB_TABLE_SHAPES = frozenset(
+    {EXPECTED_KB_ALL_TABLES, EXPECTED_KB_CORE_TABLES}
 )
 _TRUST_TIER_ORDER_SQL = (
     "CASE trust_tier "
@@ -199,7 +212,7 @@ def _empty_graph_outcome(
         triggered_count=0,
     )
 
-KB_SCHEMA = """
+KB_CORE_SCHEMA = """
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS kb_metadata (
@@ -289,7 +302,11 @@ CREATE TABLE IF NOT EXISTS kb_short_ngrams (
 
 CREATE INDEX IF NOT EXISTS idx_kb_short_ngrams_lookup
   ON kb_short_ngrams(ngram, ngram_len);
+"""
 
+# Only created when a build explicitly asks for the parallel corpus. The
+# dialogue table references ``parallel_text``, so the two travel together.
+KB_PARALLEL_SCHEMA = """
 CREATE TABLE IF NOT EXISTS parallel_text (
   id INTEGER PRIMARY KEY,
   text_key TEXT NOT NULL UNIQUE CHECK(trim(text_key) <> ''),
@@ -308,6 +325,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS parallel_fts USING fts5(
   tokenize='trigram case_sensitive 0'
 );
 """
+
+KB_SCHEMA = KB_CORE_SCHEMA + KB_PARALLEL_SCHEMA
 
 
 class KnowledgeBaseError(RuntimeError):
@@ -612,9 +631,19 @@ def _extract_disambiguation_cues(text: str) -> _QueryDisambiguationCues:
     )
 
 
-def initialize_knowledge_db(conn: sqlite3.Connection) -> None:
-    """Create the companion knowledge base schema on ``conn``."""
-    conn.executescript(KB_SCHEMA + DIALOGUE_SCHEMA)
+def initialize_knowledge_db(
+    conn: sqlite3.Connection, *, include_parallel_corpus: bool = True
+) -> None:
+    """Create the companion knowledge base schema on ``conn``.
+
+    ``include_parallel_corpus`` is opt-in at the build layer
+    (``create_knowledge_database`` defaults it off), while the default here
+    stays on so a caller that wants the full schema keeps getting it. A
+    database without the corpus tables is a legal artifact the reader serves.
+    """
+    conn.executescript(
+        KB_CORE_SCHEMA + (KB_PARALLEL_SCHEMA + DIALOGUE_SCHEMA if include_parallel_corpus else "")
+    )
 
 
 def connect_knowledge_db_read_only(db_path: str | Path) -> sqlite3.Connection:
@@ -926,8 +955,32 @@ class KnowledgeBaseReader:
                 "knowledge database is missing required tables: "
                 f"{sorted(missing_tables)!r}"
             )
-        self._has_parallel_corpus = EXPECTED_KB_PARALLEL_TABLES <= existing_tables
+        has_parallel_tables = EXPECTED_KB_PARALLEL_TABLES <= existing_tables
+        if "dialogue_occurrence" in existing_tables and not has_parallel_tables:
+            raise KnowledgeBaseError(
+                "knowledge database has dialogue_occurrence without its parallel_text owner"
+            )
+        corpus_marker = metadata.get(KB_PARALLEL_CORPUS_METADATA_KEY)
+        if corpus_marker is not None:
+            if corpus_marker not in (
+                KB_PARALLEL_CORPUS_INCLUDED,
+                KB_PARALLEL_CORPUS_ABSENT,
+            ):
+                raise KnowledgeBaseError(
+                    f"unsupported {KB_PARALLEL_CORPUS_METADATA_KEY}: {corpus_marker!r}"
+                )
+            if (corpus_marker == KB_PARALLEL_CORPUS_INCLUDED) != has_parallel_tables:
+                raise KnowledgeBaseError(
+                    f"{KB_PARALLEL_CORPUS_METADATA_KEY}={corpus_marker!r} disagrees "
+                    "with the knowledge database table set"
+                )
+        self._has_parallel_corpus = has_parallel_tables
         return metadata
+
+    @property
+    def has_parallel_corpus(self) -> bool:
+        """Whether this artifact carries the optional parallel corpus tables."""
+        return self._has_parallel_corpus
 
     @property
     def metadata(self) -> dict[str, str]:

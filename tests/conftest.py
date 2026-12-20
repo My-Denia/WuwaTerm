@@ -353,6 +353,11 @@ def _adapt_legacy_llm_monkeypatches(monkeypatch: pytest.MonkeyPatch) -> None:
 # --------------------------------------------------------------------------
 
 DEFAULT_SOURCE_COMMIT = "commit-v1"
+
+# G4 makes every official en->zh term a soft reference. Mechanics tests that
+# still need a hard lock pin it through the narrowing experiment with a
+# category no fixture uses, so the whole fixture stays locked.
+HARD_LOCK_CATEGORIES = ("__hard_lock_fixture__",)
 DEFAULT_SOURCE_GAME_VERSION = "2.4"
 DEFAULT_SOURCE_CHANGELIST = "100001"
 DEFAULT_SOURCE_PROFILE = "arikatsu"
@@ -420,6 +425,7 @@ def make_knowledge_db(
     commit: str = DEFAULT_SOURCE_COMMIT,
     game_version: str = DEFAULT_SOURCE_GAME_VERSION,
     changelist: str = DEFAULT_SOURCE_CHANGELIST,
+    include_parallel_corpus: bool = False,
 ) -> None:
     """Write a `knowledge.db` bound to `terms_db_revision`.
 
@@ -435,6 +441,7 @@ def make_knowledge_db(
         contexts=[],
         relations=list(relations),
         terms_db_revision=terms_db_revision,
+        include_parallel_corpus=include_parallel_corpus,
         source_provenance=provenance(
             commit=commit,
             game_version=game_version,

@@ -31,7 +31,6 @@ from wuwaterm.knowledge_builder import (
     KnowledgeBuildError,
     RelationSpec,
     build_knowledge_database,
-    build_knowledge_database_atomic,
     clean_kb_text,
     create_knowledge_database,
     extract_knowledge_records,
@@ -491,7 +490,7 @@ def _cand(
     )
 
 
-def _synthetic_kb(tmp_path: Path, *, atomic: bool = False):
+def _synthetic_kb(tmp_path: Path):
     """The fixture tree, a terms.db built from it, and a knowledge.db bound to that revision.
 
     Six tests opened with this exact stanza. The parts that must agree with each
@@ -502,8 +501,7 @@ def _synthetic_kb(tmp_path: Path, *, atomic: bool = False):
     terms_db = tmp_path / "terms.db"
     revision = _build_synthetic_terms_db(terms_db)
     kb_path = tmp_path / "knowledge.db"
-    builder = build_knowledge_database_atomic if atomic else build_knowledge_database
-    builder(
+    build_knowledge_database(
         data_dir, kb_path, terms_db_path=terms_db, source_provenance=_provenance()
     )
     return data_dir, terms_db, kb_path, revision
@@ -609,7 +607,7 @@ def test_dirty_data_filtering_and_markup_cleaning(tmp_path: Path):
 
 def test_terms_db_revision_tampering_fails_closed(tmp_path: Path):
     # (c) Tampered terms_db_revision must fail-closed on both reader and verifier
-    data_dir, terms_db, kb_path, revision = _synthetic_kb(tmp_path, atomic=True)
+    data_dir, terms_db, kb_path, revision = _synthetic_kb(tmp_path)
 
     # Valid revision passes verification
     counts, metadata = verify_knowledge_database(kb_path, terms_db_path=terms_db)
@@ -901,7 +899,7 @@ def test_edge_validation_and_error_paths(tmp_path: Path):
     missing_data.mkdir()
     target_db = tmp_path / "atomic_fail.db"
     with pytest.raises(KnowledgeBuildError, match="missing BinData"):
-        build_knowledge_database_atomic(
+        build_knowledge_database(
             missing_data,
             target_db,
             terms_db_revision=rev,
@@ -1051,7 +1049,7 @@ def test_build_preserves_existing_db_on_failure_and_forbids_overwriting_terms_db
             source_provenance=_provenance(),
         )
     with pytest.raises(ValueError, match="must not point to the same file"):
-        build_knowledge_database_atomic(
+        build_knowledge_database(
             data_dir,
             terms_db,
             terms_db_path=terms_db,

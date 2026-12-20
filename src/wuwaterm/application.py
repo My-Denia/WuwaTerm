@@ -162,11 +162,9 @@ from .prompt_references import (
 )
 from .provider_capabilities import DEFAULT_PROVIDER_PROFILE
 from .sentence import (
-    DEFAULT_EN_ZH_SOFT_ALL,
     DEFAULT_LLM_MAX_CONCURRENCY,
     DEFAULT_LLM_TIMEOUT_SECONDS as DEFAULT_LLM_TIMEOUT_SECONDS,
     DEFAULT_PARALLEL_EXAMPLES,
-    DEFAULT_POST_VERIFY_REPAIR,
     LLMFailureDiagnostic,  # Intentionally re-exported for adapters.
     LLMTranslationError,
     LlmRuntimeConfig as LlmRuntimeConfig,
@@ -178,7 +176,6 @@ from .sentence import (
     log_llm_failure,
     resolve_parallel_examples_default,
     resolve_provider_profile_from_env,
-    resolve_translation_repair_defaults,
     safe_llm_failure_diagnostic,
 )
 from .translation_cache import (
@@ -1680,12 +1677,11 @@ def build_translator(
     Each adapter builds its own translator, so the LLM concurrency limit is
     per process and per adapter — never a global budget.
 
-    Since the 2026-12-14 G4 decision the production policy enables all-soft
-    en->zh guidance and the post-verify repair by default. ``None`` resolves
-    the policy (and its environment rollback, see
-    ``sentence.resolve_translation_repair_defaults``); an explicit bool is
-    for offline evaluation and tests. Parallel examples are independent.
-    Explicit switches win. A bound LLM config bypasses environment defaults.
+    The G4 policy (all-soft en->zh guidance and the post-verify repair) is
+    fixed on. ``en_zh_soft_all`` and ``post_verify_repair`` remain accepted
+    only because the offline evaluation scripts still pass them; ``False`` is
+    refused. Parallel examples are independent. Explicit switches win. A
+    bound LLM config bypasses environment defaults.
     """
     if provider_profile is not None:
         resolved_profile = provider_profile
@@ -1699,11 +1695,6 @@ def build_translator(
             if llm_config is not None
             else resolve_parallel_examples_default()
         )
-    default_soft_all, default_repair = (
-        (DEFAULT_EN_ZH_SOFT_ALL, DEFAULT_POST_VERIFY_REPAIR)
-        if llm_config is not None
-        else resolve_translation_repair_defaults()
-    )
     return SentenceTranslator(
         db_path,
         service=service,
@@ -1712,10 +1703,8 @@ def build_translator(
         llm_max_transient_retries=max_transient_retries,
         en_zh_protocol=en_zh_protocol,
         parallel_examples_enabled=parallel_examples_enabled,
-        en_zh_soft_all=default_soft_all if en_zh_soft_all is None else en_zh_soft_all,
-        post_verify_repair=(
-            default_repair if post_verify_repair is None else post_verify_repair
-        ),
+        en_zh_soft_all=en_zh_soft_all,
+        post_verify_repair=post_verify_repair,
         provider_profile=resolved_profile,
         knowledge_db_path=knowledge_db_path,
         knowledge_runtime=knowledge_runtime,

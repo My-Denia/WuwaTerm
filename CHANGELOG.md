@@ -30,6 +30,25 @@ does not distribute generated game data or generated SQLite databases.
   unit tests and the trailing 30-day tag-rejection audit at
   `docs/eval/tag-rejection-20261220.md`.
 
+- The official parallel TextMap corpus and ShowTalk occurrences are now
+  opt-in at build time: `build-kb` skips them unless `--with-corpus` is given,
+  so a default `knowledge.db` no longer pays the storage and build time the
+  runtime never reads while `WUWATERM_TRANSLATION_PARALLEL_EXAMPLES` is off.
+  Both shapes stay legal for the reader, the verifier and runtime-only
+  deployment; `kb_metadata.parallel_corpus` records which one an artifact has,
+  and enabling examples against a corpus-free database logs one warning and
+  continues without them. The `build_knowledge_database_atomic` alias was
+  removed (the builder was always atomic), and `build-kb --atomic` is accepted
+  as a compatibility flag.
+
+- The G4 translation policy is fixed: the
+  `WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL` and
+  `WUWATERM_TRANSLATION_POST_VERIFY_REPAIR` rollback switches and the
+  `soft_all` hard-lock branch are removed. Official `en->zh` terms are always
+  soft references, and the post-verify repair always judges the request's own
+  term evidence instead of re-running a dictionary review; the cache-key
+  policy fields for the retired switches are gone.
+
 - Translation prompts now show longer knowledge-base names beside matching
   fragments, for example `Energy (part of: Energy Hub=能源中心)` and
   `守岸 (part of: 守岸人=The Shorekeeper)`. Exact names and aliases outside

@@ -63,18 +63,24 @@ def test_build_db_without_atomic_uses_regular_builder(monkeypatch):
     assert calls == [("data-dir", "terms.db", None)]
 
 
-def test_build_kb_atomic_flag_routes_to_atomic_builder(monkeypatch, capsys):
+def test_build_kb_forwards_corpus_opt_in_and_keeps_atomic_flag_compatible(
+    monkeypatch, capsys
+):
     from wuwaterm.knowledge_builder import KnowledgeBuildStats
 
     calls = []
 
-    def fake_build_kb(*_args, **_kwargs):
-        raise AssertionError("non-atomic kb builder should not be used")
-
-    def fake_build_kb_atomic(
-        data_dir, db_path, *, terms_db_path=None, profile_name=None
+    def fake_build_kb(
+        data_dir,
+        db_path,
+        *,
+        terms_db_path=None,
+        profile_name=None,
+        include_parallel_corpus=False,
     ):
-        calls.append((data_dir, db_path, terms_db_path, profile_name))
+        calls.append(
+            (data_dir, db_path, terms_db_path, profile_name, include_parallel_corpus)
+        )
         return KnowledgeBuildStats(
             entities=12,
             aliases=4,
@@ -85,68 +91,28 @@ def test_build_kb_atomic_flag_routes_to_atomic_builder(monkeypatch, capsys):
         )
 
     monkeypatch.setattr("wuwaterm.cli.build_knowledge_database", fake_build_kb)
-    monkeypatch.setattr(
-        "wuwaterm.cli.build_knowledge_database_atomic", fake_build_kb_atomic
-    )
 
-    assert (
-        main(
-            [
-                "build-kb",
-                "--data-dir",
-                "data-dir",
-                "--db",
-                "knowledge.db",
-                "--terms-db",
-                "terms.db",
-                "--profile",
-                "arikatsu",
-                "--atomic",
-            ]
-        )
-        == 0
-    )
-
-    assert calls == [("data-dir", "knowledge.db", "terms.db", "arikatsu")]
+    base_args = [
+        "build-kb",
+        "--data-dir",
+        "data-dir",
+        "--db",
+        "knowledge.db",
+        "--terms-db",
+        "terms.db",
+        "--profile",
+        "arikatsu",
+    ]
+    # --atomic is accepted for compatibility; build-kb is always atomic now.
+    assert main([*base_args, "--atomic"]) == 0
+    assert calls == [("data-dir", "knowledge.db", "terms.db", "arikatsu", False)]
     out = capsys.readouterr().out
     assert "built 12 entities" in out
     assert "4 aliases" in out
     assert "knowledge.db" in out
 
-
-def test_build_kb_without_atomic_uses_regular_builder(monkeypatch):
-    from wuwaterm.knowledge_builder import KnowledgeBuildStats
-
-    calls = []
-
-    def fake_build_kb(data_dir, db_path, *, terms_db_path=None, profile_name=None):
-        calls.append((data_dir, db_path, terms_db_path, profile_name))
-        return KnowledgeBuildStats(1, 0, 0, 0, 0, 1)
-
-    def fake_build_kb_atomic(*_args, **_kwargs):
-        raise AssertionError("atomic kb builder should not be used")
-
-    monkeypatch.setattr("wuwaterm.cli.build_knowledge_database", fake_build_kb)
-    monkeypatch.setattr(
-        "wuwaterm.cli.build_knowledge_database_atomic", fake_build_kb_atomic
-    )
-
-    assert (
-        main(
-            [
-                "build-kb",
-                "--data-dir",
-                "data-dir",
-                "--db",
-                "knowledge.db",
-                "--terms-db",
-                "terms.db",
-            ]
-        )
-        == 0
-    )
-
-    assert calls == [("data-dir", "knowledge.db", "terms.db", None)]
+    assert main([*base_args, "--with-corpus"]) == 0
+    assert calls[-1] == ("data-dir", "knowledge.db", "terms.db", "arikatsu", True)
 
 
 def test_bot_command_exits_64_with_retirement_guidance(capsys):

@@ -452,7 +452,11 @@ def test_paragraph_gated_derived_ref_with_unadmitted_occurrence_routes_to_scoped
         _, plan = translator.plan_translation(en_mixed, to_chinese=True, context=context)
         assert plan is not None
         en_prompt = _prompt(plan, to_chinese=True)
-        assert "Dictionary term references:\n" not in en_prompt
+        if "Dictionary term references:\n" in en_prompt:
+            global_block = en_prompt.split("Dictionary term references:\n", 1)[1].split(
+                "\nScoped term references:", 1
+            )[0]
+            assert "energy core = " not in global_block
         assert "Scoped term references:\n" in en_prompt
         assert "energy core = 能源核心 (item) — ONLY at:" in en_prompt
         only, excluded = en_prompt.split("| NOT at:", 1)

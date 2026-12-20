@@ -355,6 +355,7 @@ class KnowledgeRuntime:
         self._failed_until: float = 0.0
         self._failed_streak: int = 0
         self._warned_key: tuple[object, ...] | None = None
+        self._parallel_absent_warned: bool = False
 
     @property
     def path(self) -> Path | None:
@@ -391,6 +392,18 @@ class KnowledgeRuntime:
         if self._warned_key != key:
             self._warned_key = key
             self._logger.warning(message)
+
+    def _warn_parallel_absent_locked(self) -> None:
+        """Warn once that examples were requested from a corpus-free artifact."""
+        if self._parallel_absent_warned:
+            return
+        self._parallel_absent_warned = True
+        self._logger.warning(
+            "WUWATERM_TRANSLATION_PARALLEL_EXAMPLES is on but the companion "
+            "knowledge database has no parallel corpus; continuing without "
+            "bilingual examples (rebuild knowledge.db with --with-corpus to "
+            "enable them)"
+        )
 
     def _clear_failed_locked(self) -> None:
         self._failed_key = None
@@ -735,42 +748,46 @@ class KnowledgeRuntime:
                 if include_parallel_examples and source_to_chinese is not None and (
                     scope is None or scope.passage_revision == revision
                 ):
-                    # Only admitted exact evidence can seed related passages.
-                    # A corpus failure must leave the existing KB path intact.
-                    try:
-                        examples = reader.parallel_examples(
-                            text,
-                            before_source=before_source,
-                            to_chinese=source_to_chinese,
-                            entity_ids=tuple(item.entity_id for item in selected),
-                            limit=2,
-                        )
-                        pairs = official_pairs + tuple(
-                            (item.zh, item.en) for item in selected
-                            if item.evidence_tier == "exact_surface"
-                        )
-                        effect = reader.skill_effect(
-                            text, pairs, service, examples, to_chinese=source_to_chinese,
-                        )
-                        if effect:
-                            for index, row in enumerate(examples):
-                                # A duplicate pair may have kept a different
-                                # TextMap key during ordinary deduplication.
-                                if row.text_key == effect.text_key or (
-                                    (row.zh, row.en) == (effect.zh, effect.en)
-                                ):
-                                    examples = (*examples[:index], effect, *examples[index + 1:])
-                                    break
-                            else:
-                                if len(examples) < 2:
-                                    examples += (effect,)
-                    except (KnowledgeBaseError, sqlite3.Error):
-                        if scope is not None:
-                            scope.cacheable = False
+                    if not reader.has_parallel_corpus:
                         with self._lock:
-                            self._warn_once_locked(
-                                ("parallel", revision), "parallel text retrieval unavailable"
+                            self._warn_parallel_absent_locked()
+                    else:
+                        # Only admitted exact evidence can seed related passages.
+                        # A corpus failure must leave the existing KB path intact.
+                        try:
+                            examples = reader.parallel_examples(
+                                text,
+                                before_source=before_source,
+                                to_chinese=source_to_chinese,
+                                entity_ids=tuple(item.entity_id for item in selected),
+                                limit=2,
                             )
+                            pairs = official_pairs + tuple(
+                                (item.zh, item.en) for item in selected
+                                if item.evidence_tier == "exact_surface"
+                            )
+                            effect = reader.skill_effect(
+                                text, pairs, service, examples, to_chinese=source_to_chinese,
+                            )
+                            if effect:
+                                for index, row in enumerate(examples):
+                                    # A duplicate pair may have kept a different
+                                    # TextMap key during ordinary deduplication.
+                                    if row.text_key == effect.text_key or (
+                                        (row.zh, row.en) == (effect.zh, effect.en)
+                                    ):
+                                        examples = (*examples[:index], effect, *examples[index + 1:])
+                                        break
+                                else:
+                                    if len(examples) < 2:
+                                        examples += (effect,)
+                        except (KnowledgeBaseError, sqlite3.Error):
+                            if scope is not None:
+                                scope.cacheable = False
+                            with self._lock:
+                                self._warn_once_locked(
+                                    ("parallel", revision), "parallel text retrieval unavailable"
+                                )
         except KnowledgeUnavailableError:
             if scope is not None and scope.cache_revision is not None:
                 scope.cacheable = False
