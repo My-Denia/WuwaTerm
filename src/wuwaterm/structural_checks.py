@@ -649,30 +649,38 @@ def _classify_code_token(raw: str) -> str | None:
 
 
 def _extract_anchor_occurrences(text: str) -> list[_AnchorHit]:
-    """Extract numeric and Latin/code anchors from offset-preserved masked text."""
+    """Extract Latin/code token anchors first, then standalone numeric anchors."""
     masked = _mask_markup_preserving_offsets(text)
     hits: list[_AnchorHit] = []
-    for match in _ANCHOR_NUMBER_RE.finditer(masked):
-        raw = match.group(0)
-        hits.append(
-            _AnchorHit(
-                key=_normalize_numeric_anchor(raw),
-                start=match.start(),
-                end=match.end(),
-                text=text[match.start() : match.end()],
-            )
-        )
+    code_spans: list[tuple[int, int]] = []
     for match in _ANCHOR_CODE_TOKEN_RE.finditer(masked):
         raw = match.group(0)
         key = _classify_code_token(raw)
         if key is None:
             continue
+        code_spans.append((match.start(), match.end()))
         hits.append(
             _AnchorHit(
                 key=key,
                 start=match.start(),
                 end=match.end(),
                 text=text[match.start() : match.end()],
+            )
+        )
+    span_idx = 0
+    for match in _ANCHOR_NUMBER_RE.finditer(masked):
+        start, end = match.start(), match.end()
+        while span_idx < len(code_spans) and code_spans[span_idx][1] <= start:
+            span_idx += 1
+        if span_idx < len(code_spans) and code_spans[span_idx][0] <= start and end <= code_spans[span_idx][1]:
+            continue
+        raw = match.group(0)
+        hits.append(
+            _AnchorHit(
+                key=_normalize_numeric_anchor(raw),
+                start=start,
+                end=end,
+                text=text[start:end],
             )
         )
     hits.sort(key=lambda hit: (hit.start, hit.end))
