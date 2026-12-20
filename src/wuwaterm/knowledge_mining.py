@@ -645,7 +645,11 @@ def _build_cv_shield_rows(cv_names: Sequence[Mapping[str, str]]) -> list[dict[st
                     "prior": 0.0,
                 }
             )
-        if not cv.get("zh-Hans") and en:
+        # A CV's Latin name is a hard shield on its own, whether or not the
+        # same CV also has a Chinese spelling: the English surface is what an
+        # en-source document will contain, and an untranslatable person name
+        # must never be rendered as prose just because a zh alias exists.
+        if en and en != str(cv.get("zh-Hans", "")).strip():
             dedupe = (en, en.casefold())
             if dedupe not in seen:
                 seen.add(dedupe)

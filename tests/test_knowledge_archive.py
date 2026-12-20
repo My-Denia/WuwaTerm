@@ -332,6 +332,9 @@ def test_archive_extraction_and_mining_roundtrip(tmp_path: Path) -> None:
     assert cv_rows
     assert all(r["prior"] == 0.0 for r in cv_rows)
     assert any(r["surface_zh"] == "声优甲" and r["prior"] == 0.0 for r in cv_rows)
+    # A CV that also has a Chinese spelling still shields its Latin surface:
+    # an en-source document contains "VA Alpha", not "声优甲".
+    assert any(r["surface_zh"] == "VA Alpha" and r["prior"] == 0.0 for r in cv_rows)
 
     # Resonator contextual prior should be positive and high for both zh-Hans and zh-Hant-only surfaces
     qingfeng_prior = [
