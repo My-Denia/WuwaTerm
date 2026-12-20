@@ -209,16 +209,15 @@ def test_repair_that_introduces_a_new_structure_error_is_reverted(tmp_path):
         (draft, retry),
     )
 
-    locked = translator._lock_terms_with_references(
+    # Direct required request evidence: the draft's official-term loss is half
+    # of what the retry trades against, and its defect line names the target.
+    expected = _offered_expected_terms(
         source,
-        to_chinese=True,
-        allow_plural_inflection=True,
-        allow_nfkc_spelling=True,
-        single_newline_paragraphs=True,
+        (
+            _reference(source, "Jinhsi", "今汐"),
+            _reference(source, "Ciaccona", "夏空"),
+        ),
     )
-    # The same request evidence the production path prepares for this source:
-    # the draft's official-term loss is half of what the retry trades against.
-    expected = _offered_expected_terms(source, locked.references)
     assert expected
     baseline = translator._deterministic_translation_defects(
         source, draft, to_chinese=True, expected_terms=expected
@@ -228,13 +227,16 @@ def test_repair_that_introduces_a_new_structure_error_is_reverted(tmp_path):
     )
     assert len(after) < len(baseline)
     assert set(after) - set(baseline)
+    assert any("official: 夏空" in item.message for item in baseline)
 
     assert _translate(translator, source) == draft
     assert len(calls) == 2
-    # The corrective call carries no reference table, so the defect line has to
-    # name the official target itself.
+    # Under the ledger these contextual names are preferred review evidence;
+    # beside a hard number defect they stay out of the forced defect line and
+    # the retry is still rejected for inventing a template field.
     repair_system = calls[1]["messages"][0]["content"]
-    assert "official: 夏空" in repair_system
+    assert "number_missing" in repair_system
+    assert "They are guidance, not confirmed errors." not in repair_system
 
 
 def test_segment_spends_at_most_two_llm_calls(tmp_path):
@@ -754,37 +756,28 @@ def test_a_split_kb_name_accepts_any_admitted_translation(tmp_path):
     translator, calls = _translator(
         tmp_path,
         (),
-        (
-            f"{placeholders[0]}能量枢纽{placeholders[1]}矗立着。",
-            f"{placeholders[0]}蓄能中枢{placeholders[1]}矗立着。",
-        ),
+        (f"{placeholders[0]}能量枢纽{placeholders[1]}矗立着。",),
         name="post-verify-kb-alternatives.db",
     )
     offer(translator)
+    # Optional KB background never triggers a forced term repair when the
+    # draft uses an admitted translation alternative.
     assert _translate_protected(translator, source).render() == (
-        "<b>蓄能中枢</b>矗立着。"
+        "<b>能量枢纽</b>矗立着。"
     )
-    assert len(calls) == 2
-    defect_lines = [
-        line
-        for line in calls[1]["messages"][0]["content"].splitlines()
-        if line.startswith("- Energy Hub (official:")
-    ]
-    assert defect_lines == [
-        "- Energy Hub (official: 能源中心, 蓄能中枢)"
-    ]
+    assert len(calls) == 1
 
 
 def test_split_surface_keeps_the_fragment_translation_among_alternatives():
+    # Knowledge-base candidates are optional background evidence: they may
+    # withdraw a short dictionary requirement but never create one.
     source = "Energy Hub stands."
     complete = _offered(source, "Energy Hub", "能源中心")
     fragment = dataclasses.replace(
         complete, entity_id="area:2", en="Energy Hub Core", zh="能源中心核心"
     )
     terms = _offered_expected_terms(source, (), (0, 6), (complete, fragment))
-    assert [(term.surface, term.targets) for term in terms] == [
-        ("Energy Hub", ("能源中心", "能源中心核心"))
-    ]
+    assert terms == ()
 
 
 def test_each_position_is_judged_on_its_own_longer_name(tmp_path):
