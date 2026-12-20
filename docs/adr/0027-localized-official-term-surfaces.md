@@ -120,3 +120,24 @@ Four constraints shape how that data may be added:
   `--allow-legacy-schema`), `docs/api/openapi.json`.
 - `tests/test_localized_terms.py` — builder to HTTP end to end;
   `tests/test_db.py` — verifier contract.
+
+## Amendment (2026-12-20): Optional native `zh-Hant` surfaces in schema 3
+
+Without changing `schema_version = "3"`, `localized-terms-v1`, or the
+`terms_db_revision` / `localized_terms_revision` algorithms, `term_localizations`
+now also allows `lang = 'zh-Hant'` (`LOCALIZED_TERM_LANGS = ("ja", "ko", "zh-Hant")`,
+`CHECK (lang IN ('ja', 'ko', 'zh-Hant'))`). The builder reads
+`Textmaps/zh-Hant/multi_text/MultiText.json` serially by exact TextMap key (no
+script-conversion library), lazily resolving `RedirectDbIndex=1` from
+`multi_text_1sthalf/MultiText.json` and skipping mask-only placeholders. When a
+checkout lacks `Textmaps/zh-Hant`, extraction skips it without error;
+`REQUIRED_LOCALIZED_TERM_LANGS` stays `("ja", "ko")` so pre-existing schema-3
+databases still pass `verify_db.py --require-localized-terms`, while partial
+`zh-Hant` imports fail the coverage floor when any `zh-Hant` row exists. On the
+3.8.0 snapshot, 13,047 / 13,083 terms (99.72%) receive a native `zh-Hant`
+surface, 9,906 (75.93%) differ from `zh-Hans`, and the vacuumed database grows
+by 0.94 MiB. Exact dictionary lookup (`TermService.lookup_exact` / `lookup` /
+`term_text`) checks a snapshot-scoped `zh_hant_exact_index` only after the
+canonical `zh_norm`/`en_norm` index misses; localized lookup keeps the strict
+`zh | en | ja | ko` wire contract unchanged and matches `zh-Hant` under
+`source_lang = "zh"` after canonical `zh-Hans` rows.

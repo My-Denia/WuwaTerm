@@ -15,6 +15,7 @@ from wuwaterm.constants import (  # noqa: E402
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
     LOCALIZED_TERM_LANGS,
     LOCALIZED_TERMS_REVISION_KEY,
+    REQUIRED_LOCALIZED_TERM_LANGS,
     get_source_profile,
     source_profile_choices,
 )
@@ -351,8 +352,9 @@ def _localized_term_errors(
             "term_localizations foreign key check failed: "
             f"{len(foreign_key_errors)} violation(s)"
         )
+    lang_placeholders = ", ".join("?" for _ in LOCALIZED_TERM_LANGS)
     invalid_langs = conn.execute(
-        "SELECT COUNT(*) FROM term_localizations WHERE lang NOT IN (?, ?)",
+        f"SELECT COUNT(*) FROM term_localizations WHERE lang NOT IN ({lang_placeholders})",
         LOCALIZED_TERM_LANGS,
     ).fetchone()[0]
     if int(invalid_langs):
@@ -381,9 +383,15 @@ def _localized_term_errors(
                 "SELECT COUNT(*) FROM term_localizations WHERE lang = ?", (lang,)
             ).fetchone()[0]
         )
-        if count <= 0:
-            errors.append(f"term_localizations has no {lang} rows")
-        elif term_count and count / term_count < min_coverage:
+        if lang in REQUIRED_LOCALIZED_TERM_LANGS:
+            if count <= 0:
+                errors.append(f"term_localizations has no {lang} rows")
+            elif term_count and count / term_count < min_coverage:
+                errors.append(
+                    f"term_localizations {lang} coverage is {count}/{term_count} "
+                    f"({count / term_count:.4f}), below {min_coverage:.2f}"
+                )
+        elif count > 0 and term_count and count / term_count < min_coverage:
             errors.append(
                 f"term_localizations {lang} coverage is {count}/{term_count} "
                 f"({count / term_count:.4f}), below {min_coverage:.2f}"
@@ -502,8 +510,8 @@ def main() -> int:
         action="store_true",
         help=(
             "fail when the schema-3 term_localizations table is missing, empty, "
-            "inconsistent with its revision, or below the JA/KO coverage floor; "
-            "a full build-db writes it"
+            "inconsistent with its revision, or below the JA/KO coverage floor "
+            "(and zh-Hant when present); a full build-db writes it"
         ),
     )
     parser.add_argument(

@@ -5,6 +5,20 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Official native Traditional Chinese (`zh-Hant`) term surfaces are now
+  extracted into schema-3 `term_localizations` directly by TextMap key (no
+  script conversion), with lazy `RedirectDbIndex=1` resolution from
+  `multi_text_1sthalf/MultiText.json` and graceful fallback when
+  `Textmaps/zh-Hant` is absent. `schema_version` stays `3`,
+  `terms_db_revision` is unchanged, `REQUIRED_LOCALIZED_TERM_LANGS` stays
+  `("ja", "ko")` for existing schema-3 databases (while partial `zh-Hant`
+  imports fail coverage in `scripts/verify_db.py`), and the
+  `localized-terms-v1` / `localized-terms-candidates-v1` wire contracts stay
+  unchanged (`source_lang = "zh"` now also matches native `zh-Hant` surfaces
+  after canonical `zh-Hans`, and `TermService.lookup_exact` checks a
+  snapshot-scoped `zh_hant_exact_index` after `exact_index` misses). See
+  ADR 0027 and ADR 0028 amendments.
+
 - Added Layer-1 semantic tag-binding validation (`check_tag_binding` /
   `TAG_BINDING_RULE_ID = "tag_binding"`) and the shadow-mode severity
   classifier (`classify_tag_integrity_failure`: `fatal_corruption` vs

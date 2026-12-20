@@ -105,3 +105,13 @@ constraint.
   `null` surfaces, the one-scalar contains skip, exact key-set regression,
   `400` for an unknown mode, and the schema-2 `503` with both capabilities
   withdrawn.
+
+## Amendment (2026-12-20): Native `zh-Hant` matching under `source_lang = "zh"`
+
+With native `zh-Hant` surfaces stored in schema 3's `term_localizations`
+side table (see the ADR 0027 amendment), `source_lang = "zh"` checks
+canonical `terms.zh_norm` first and then `term_localizations` (`lang = 'zh-Hant'`)
+within each tier (`exact`, `prefix`, `contains`). Traditional Chinese queries
+therefore resolve to the authoritative simplified/English entry without
+changing `LOCALIZED_SOURCE_LANGS`, `match_kind`, or the strict response key
+sets of `localized-terms-v1` / `localized-terms-candidates-v1`.

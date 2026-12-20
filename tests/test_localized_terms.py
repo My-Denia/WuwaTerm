@@ -991,3 +991,184 @@ def test_schema_2_dictionary_withdraws_candidates_too(tmp_path):
     assert "localized-terms-candidates-v1" not in caps.json()["capabilities"]
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "localized_terms_unavailable"
+
+
+# --------------------------------------------------------------------------
+# Native Traditional Chinese (zh-Hant) surfaces inside schema 3
+# --------------------------------------------------------------------------
+
+
+def _build_zh_hant_db(tmp_path: Path, *, include_zh_hant: bool = True) -> Path:
+    root = tmp_path / "wutheringdata"
+    terms = {
+        "Term850082_Title": ("声骸", "Echo"),
+        "Term850078_Title": ("无音区", "Tacet Field"),
+        "RoleInfo_1205_Name": ("长离", "Changli"),
+        "Area_41001_Title": ("星炬学院", "Startorch Academy"),
+        # Same simplified/traditional surface across two senses.
+        "Term900001_Title": ("神威", "Divine Might"),
+        "Term900002_Title": ("神威", "Awe"),
+        # Masked in main MultiText and resolved via RedirectDbIndex=1.
+        "Term900003_Title": ("炽霞", "Chixia"),
+        # Canonical simplified surface intentionally matches another row's zh-Hant.
+        "Term900004_Title": ("芙露德莉斯", "Canonical Entry"),
+        "Term900005_Title": ("芙露德莉丝", "Redirected Entry"),
+    }
+    _write_textmap(root, "zh-Hans", {key: pair[0] for key, pair in terms.items()})
+    _write_textmap(root, "en", {key: pair[1] for key, pair in terms.items()})
+    _write_textmap(
+        root,
+        "ja",
+        {
+            "Term850082_Title": "音骸",
+            "Term850078_Title": "音のない区域",
+            "Area_41001_Title": "スタートーチ学園",
+        },
+    )
+    _write_textmap(
+        root,
+        "ko",
+        {
+            "Term850082_Title": "에코",
+            "Term850078_Title": "무음 구역",
+        },
+    )
+    if include_zh_hant:
+        main_path = root / "Textmaps" / "zh-Hant" / "multi_text" / "MultiText.json"
+        main_path.parent.mkdir(parents=True, exist_ok=True)
+        main_path.write_text(
+            json.dumps(
+                [
+                    {"Id": "Term850082_Title", "Content": "<color=#FFFFFF>聲骸</color>"},
+                    {"Id": "Term850078_Title", "Content": "無音區"},
+                    {"Id": "RoleInfo_1205_Name", "Content": "長離"},
+                    {"Id": "Area_41001_Title", "Content": "星炬學院"},
+                    {"Id": "Term900001_Title", "Content": "神威"},
+                    {"Id": "Term900002_Title", "Content": "神威"},
+                    {
+                        "Id": "Term900003_Title",
+                        "Content": "****",
+                        "RedirectDbIndex": 1,
+                    },
+                    {"Id": "Term900005_Title", "Content": "芙露德莉斯"},
+                    # Mask-only entry without redirect is ignored.
+                    {"Id": "Term900004_Title", "Content": "***"},
+                ],
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        redir_path = (
+            root / "Textmaps" / "zh-Hant" / "multi_text_1sthalf" / "MultiText.json"
+        )
+        redir_path.parent.mkdir(parents=True, exist_ok=True)
+        redir_path.write_text(
+            json.dumps(
+                [{"Id": "Term900003_Title", "Content": "熾霞"}],
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+    for spec in ARIKATSU_BIN_SPECS:
+        config = root / "BinData" / spec.config_file
+        config.parent.mkdir(parents=True, exist_ok=True)
+        if spec.config_file == "role/roleinfo.json":
+            config.write_text(
+                json.dumps([{"Id": 1205, "Name": "RoleInfo_1205_Name"}]),
+                encoding="utf-8",
+            )
+        else:
+            config.write_text("[]\n", encoding="utf-8")
+
+    profile = SOURCE_PROFILES["arikatsu"]
+    db_path = tmp_path / "terms-zh-hant.db"
+    create_database(
+        db_path,
+        iter_records(root, profile.name),
+        source_profile=profile,
+        source_provenance=_provenance(),
+    )
+    return db_path
+
+
+def test_zh_hant_extraction_handles_redirects_masks_and_missing_dir(tmp_path):
+    with_hant = _build_zh_hant_db(tmp_path / "with", include_zh_hant=True)
+    without_hant = _build_zh_hant_db(tmp_path / "without", include_zh_hant=False)
+
+    assert compute_terms_db_revision(with_hant) == compute_terms_db_revision(
+        without_hant
+    )
+    rows = _localized_rows(with_hant)
+    by_key: dict[str, dict[str, str]] = {}
+    for text_key, lang, surface in rows:
+        by_key.setdefault(text_key, {})[lang] = surface
+    assert by_key["RoleInfo_1205_Name"]["zh-Hant"] == "長離"
+    assert by_key["Term850082_Title"]["zh-Hant"] == "聲骸"
+    assert by_key["Term900003_Title"]["zh-Hant"] == "熾霞"
+    assert "zh-Hant" not in by_key.get("Term900004_Title", {})
+    assert not any(lang == "zh-Hant" for _, lang, _ in _localized_rows(without_hant))
+
+
+def test_zh_hant_exact_and_localized_lookup_preserve_contracts(tmp_path):
+    db_path = _build_zh_hant_db(tmp_path, include_zh_hant=True)
+    service = TermService(db_path)
+    try:
+        # Exact dictionary lookup hits native zh-Hant surfaces and normalizes spacing.
+        changli = service.lookup_exact(" 長 離 ")
+        assert changli.exact is True
+        assert changli.best is not None
+        assert (changli.best.entry.zh, changli.best.entry.en) == ("长离", "Changli")
+        assert service.term_text("熾霞") == "Chixia"
+        assert service.lookup("聲骸").best.entry.en == "Echo"  # type: ignore[union-attr]
+
+        # Canonical zh-Hans/en exact index takes precedence on collisions.
+        canonical = service.lookup_exact("芙露德莉斯")
+        assert canonical.exact is True
+        assert canonical.best is not None
+        assert canonical.best.entry.en == "Canonical Entry"
+
+        # Localized lookup accepts native zh-Hant under source_lang="zh" without
+        # altering the four-language wire contract or JA/KO behavior.
+        loc_exact = service.lookup_localized("星炬學院", "zh")
+        assert [(m.zh, m.en, m.ja, m.ko, m.category) for m in loc_exact] == [
+            ("星炬学院", "Startorch Academy", "スタートーチ学園", None, "location")
+        ]
+        loc_prefix = service.lookup_localized_candidates("星炬學", "zh")
+        assert [(c.zh, c.en, c.match_kind) for c in loc_prefix] == [
+            ("星炬学院", "Startorch Academy", "prefix")
+        ]
+        loc_contains = service.lookup_localized_candidates("炬學院", "zh")
+        assert [(c.zh, c.en, c.match_kind) for c in loc_contains] == [
+            ("星炬学院", "Startorch Academy", "contains")
+        ]
+        assert [m.en for m in service.lookup_localized("神威", "zh")] == [
+            "Divine Might",
+            "Awe",
+        ]
+        assert [m.zh for m in service.lookup_localized("音骸", "ja")] == ["声骸"]
+        assert [m.zh for m in service.lookup_localized("에코", "ko")] == ["声骸"]
+    finally:
+        service.close()
+
+
+def test_zh_hant_exact_index_tracks_snapshot_updates(tmp_path):
+    db_path = _build_zh_hant_db(tmp_path, include_zh_hant=True)
+    service = TermService(db_path)
+    try:
+        inflight = service.snapshot()
+        assert service.lookup_exact("長離").exact is True
+
+        with connect(db_path) as writer:
+            writer.execute(
+                "UPDATE term_localizations SET surface = ?, normalized = ? "
+                "WHERE lang = 'zh-Hant' AND surface = '長離'",
+                ("長離改", normalize_text("長離改")),
+            )
+            writer.commit()
+
+        assert service.lookup_exact("長離改").exact is True
+        assert service.lookup_exact("長離").exact is False
+        assert "長離" in inflight.zh_hant_exact_index
+        assert "長離改" not in inflight.zh_hant_exact_index
+    finally:
+        service.close()

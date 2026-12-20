@@ -241,17 +241,54 @@ def load_arikatsu_string_texts(data_dir: Path, lang: str) -> dict[str, str]:
     return mapping
 
 
+_LOCALIZATION_REDIRECT_DIRS: dict[int, str] = {1: "multi_text_1sthalf"}
+_MASK_ONLY_RE = re.compile(r"[\s*]+")
+
+
+def _is_mask_only_text(value: str) -> bool:
+    return "*" in value and _MASK_ONLY_RE.fullmatch(value) is not None
+
+
+def _load_localization_redirect_texts(
+    data_dir: Path, lang: str, redirect_index: int, wanted_keys: set[str]
+) -> dict[str, str]:
+    table_dir = _LOCALIZATION_REDIRECT_DIRS.get(redirect_index)
+    if table_dir is None or not wanted_keys:
+        return {}
+    path = data_dir / "Textmaps" / lang / table_dir / "MultiText.json"
+    if not path.exists():
+        return {}
+    raw = load_json(path)
+    if not isinstance(raw, list):
+        raise BuildError(f"expected array in {path}")
+    resolved: dict[str, str] = {}
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        key = row.get("Id")
+        if key is None or str(key) not in wanted_keys:
+            continue
+        content = row.get("Content")
+        if not isinstance(content, str) or _is_mask_only_text(content):
+            continue
+        text = clean_source_text(content)
+        if text:
+            resolved[str(key)] = text
+    return resolved
+
+
 def load_arikatsu_localization_texts(
     data_dir: Path, lang: str, text_keys: set[str]
 ) -> dict[str, str]:
     """Read one localization language, keeping only the wanted text keys.
 
     The full upstream array is parsed once and dropped on return: only the
-    matching, cleaned surfaces survive in the result, so loading Japanese and
-    then Korean never keeps two complete TextMaps resident at the same time.
-    A language the checkout does not carry returns nothing rather than
-    failing the build; the provenance manifest is what requires it for a real
-    full build.
+    matching, cleaned surfaces survive in the result, so loading languages
+    serially never keeps two complete TextMaps resident at the same time.
+    Nonzero ``RedirectDbIndex`` rows are resolved lazily from sibling redirect
+    tables (e.g. ``multi_text_1sthalf``) after the main array is dropped, and
+    mask-only (``*``) placeholders are skipped. A language the checkout does
+    not carry returns nothing rather than failing the build.
     """
     path = data_dir / "Textmaps" / lang / "multi_text" / "MultiText.json"
     if not path.exists():
@@ -260,32 +297,53 @@ def load_arikatsu_localization_texts(
     if not isinstance(raw, list):
         raise BuildError(f"expected array in {path}")
     mapping: dict[str, str] = {}
+    redirect_requests: dict[int, set[str]] = defaultdict(set)
     for row in raw:
         if not isinstance(row, dict):
             continue
         key = row.get("Id")
-        if key is None or str(key) not in text_keys:
+        if key is None:
+            continue
+        key_str = str(key)
+        if key_str not in text_keys:
+            continue
+        redirect = row.get("RedirectDbIndex", 0)
+        if redirect not in (None, 0):
+            if (
+                not isinstance(redirect, bool)
+                and isinstance(redirect, int)
+                and redirect in _LOCALIZATION_REDIRECT_DIRS
+            ):
+                redirect_requests[redirect].add(key_str)
             continue
         content = row.get("Content")
-        if not isinstance(content, str):
+        if not isinstance(content, str) or _is_mask_only_text(content):
             continue
         text = clean_source_text(content)
         if text:
-            mapping[str(key)] = text
+            mapping[key_str] = text
+    del raw
+    for redirect_index, wanted_keys in sorted(redirect_requests.items()):
+        mapping.update(
+            _load_localization_redirect_texts(
+                data_dir, lang, redirect_index, wanted_keys
+            )
+        )
     return mapping
 
 
 def attach_arikatsu_localizations(
     data_dir: Path, records: list[TermRecord]
 ) -> list[TermRecord]:
-    """Attach official JA/KO surfaces to records that have an upstream key.
+    """Attach official localized surfaces (JA/KO/zh-Hant) to records with a key.
 
     Every language is read serially and filtered to the keys the Chinese/
     English extraction already produced, so memory holds one raw TextMap at a
     time plus small filtered maps. Records whose key has no localized surface
     (derived ``tier-base:`` rows, fixed announcement pairs, keys upstream does
     not localize) keep an empty tuple: a missing surface stays missing and is
-    never filled by translating or by matching a same-named row.
+    never filled by translating, script conversion, or matching a same-named
+    row.
     """
     text_keys = {record.text_key for record in records}
     localized = {
