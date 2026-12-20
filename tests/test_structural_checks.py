@@ -518,10 +518,41 @@ def test_tag_binding_catches_displaced_anchors_and_avoids_false_positives():
     build = check_tag_binding("推荐<b>S0R1</b>配置", "S0R1 <b>setup</b> recommended")
     assert len(build) == 1 and build[0].source_span == StructureSpan(5, 9, "S0R1")
 
-    # Hyphenated identifiers stay intact while stat formulas split cleanly.
+    # Hyphenated identifiers stay intact while stat formulas never hide anchors.
     sol = check_tag_binding("到达<b>SOL-3</b>阶段", "SOL-3 <b>phase</b> reached")
     assert len(sol) == 1 and sol[0].source_span == StructureSpan(5, 10, "SOL-3")
     assert check_tag_binding("到达<b>SOL-3</b>阶段", "Reached <b>SOL-3</b> phase") == ()
+
+    ns_sol = check_tag_binding("到达<b>ns::SOL-3</b>阶段", "ns::SOL-3 <b>phase</b> reached")
+    assert len(ns_sol) == 1 and ns_sol[0].source_span == StructureSpan(5, 14, "ns::SOL-3")
+    assert ns_sol[0].target_span == StructureSpan(0, 9, "ns::SOL-3")
+
+    hp_num = check_tag_binding("HP-<b>100</b>点", "HP-100 <b>points</b>")
+    assert hp_num == (
+        StructureFinding(
+            rule_id=TAG_BINDING_RULE_ID,
+            source_span=StructureSpan(6, 9, "100"),
+            target_span=StructureSpan(3, 6, "100"),
+        ),
+    )
+
+    hp_dec = check_tag_binding("HP-<b>1.5</b>秒", "HP-1.5 <b>s</b>")
+    assert hp_dec == (
+        StructureFinding(
+            rule_id=TAG_BINDING_RULE_ID,
+            source_span=StructureSpan(6, 9, "1.5"),
+            target_span=StructureSpan(3, 6, "1.5"),
+        ),
+    )
+
+    hp_sub_100 = check_tag_binding("<b>HP</b>-100", "HP-100 <b>bonus</b>")
+    assert hp_sub_100 == (
+        StructureFinding(
+            rule_id=TAG_BINDING_RULE_ID,
+            source_span=StructureSpan(3, 5, "HP"),
+            target_span=StructureSpan(0, 2, "HP"),
+        ),
+    )
 
     hp_bonus = check_tag_binding("<b>HP</b>+20%", "HP+20% <b>bonus</b>")
     assert len(hp_bonus) == 1 and hp_bonus[0].source_span == StructureSpan(3, 5, "HP")

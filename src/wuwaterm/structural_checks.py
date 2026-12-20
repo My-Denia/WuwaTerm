@@ -515,6 +515,10 @@ _ANCHOR_CODE_TOKEN_RE = re.compile(
     r"(?:-(?!\d+(?:\.\d+)?[%％])[A-Za-z0-9_]+|::[A-Za-z0-9_]+)*"
     r"(?![A-Za-z0-9_])"
 )
+# Left-hand uppercase acronym prefix in `<ACR>-<digits>` forms (`HP-100`,
+# `HP-1.5`, `SOL-3`), emitted alongside the full code token so target-side
+# matching never hides an acronym inside a stat formula.
+_HYPHEN_ACRONYM_PREFIX_RE = re.compile(r"^([A-Z]{2,})(?=-\d)")
 _GROUP_COMMA_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 # Loose HTML/game tag scanner for shadow-mode classification so long `<a href=...>`
 # URLs (> 96 chars) and unclosed angle-bracket tags are still inspected.
@@ -649,31 +653,36 @@ def _classify_code_token(raw: str) -> str | None:
 
 
 def _extract_anchor_occurrences(text: str) -> list[_AnchorHit]:
-    """Extract Latin/code token anchors first, then standalone numeric anchors."""
+    """Extract code tokens, `<ACR>-<digits>` acronym prefixes, and numbers.
+
+    Sub-anchors are intentionally preserved here so target-side lookups can
+    still see `100` inside `HP-100`, `1.5` inside `HP-1.5`, and `HP` inside
+    `HP-100`. Source-side deduplication happens in :func:`check_tag_binding`,
+    which prefers a longer exclusive `tok:` anchor over its inner sub-anchors.
+    """
     masked = _mask_markup_preserving_offsets(text)
     hits: list[_AnchorHit] = []
-    code_spans: list[tuple[int, int]] = []
     for match in _ANCHOR_CODE_TOKEN_RE.finditer(masked):
         raw = match.group(0)
         key = _classify_code_token(raw)
         if key is None:
             continue
-        code_spans.append((match.start(), match.end()))
-        hits.append(
-            _AnchorHit(
-                key=key,
-                start=match.start(),
-                end=match.end(),
-                text=text[match.start() : match.end()],
+        start, end = match.start(), match.end()
+        hits.append(_AnchorHit(key=key, start=start, end=end, text=text[start:end]))
+        prefix_match = _HYPHEN_ACRONYM_PREFIX_RE.match(raw)
+        if prefix_match is not None:
+            prefix = prefix_match.group(1)
+            prefix_end = start + len(prefix)
+            hits.append(
+                _AnchorHit(
+                    key=f"acr:{prefix}",
+                    start=start,
+                    end=prefix_end,
+                    text=text[start:prefix_end],
+                )
             )
-        )
-    span_idx = 0
     for match in _ANCHOR_NUMBER_RE.finditer(masked):
         start, end = match.start(), match.end()
-        while span_idx < len(code_spans) and code_spans[span_idx][1] <= start:
-            span_idx += 1
-        if span_idx < len(code_spans) and code_spans[span_idx][0] <= start and end <= code_spans[span_idx][1]:
-            continue
         raw = match.group(0)
         hits.append(
             _AnchorHit(
@@ -685,6 +694,30 @@ def _extract_anchor_occurrences(text: str) -> list[_AnchorHit]:
         )
     hits.sort(key=lambda hit: (hit.start, hit.end))
     return hits
+
+
+def _dedupe_nested_source_anchors(
+    exclusive_src: dict[str, _AnchorHit],
+) -> dict[str, _AnchorHit]:
+    """Drop source sub-anchors wholly covered by an exclusive code token."""
+    code_spans = [
+        (hit.start, hit.end)
+        for key, hit in exclusive_src.items()
+        if key.startswith("tok:")
+    ]
+    if not code_spans:
+        return exclusive_src
+    return {
+        key: hit
+        for key, hit in exclusive_src.items()
+        if key.startswith("tok:")
+        or not any(
+            tok_start <= hit.start
+            and hit.end <= tok_end
+            and (hit.start, hit.end) != (tok_start, tok_end)
+            for tok_start, tok_end in code_spans
+        )
+    }
 
 
 def _span_position_for_pairs(
@@ -785,9 +818,9 @@ def check_tag_binding(
             elif pos == "outside":
                 src_outside.add(hit.key)
 
-        exclusive_src = {
-            key: hit for key, hit in src_inside.items() if key not in src_outside
-        }
+        exclusive_src = _dedupe_nested_source_anchors(
+            {key: hit for key, hit in src_inside.items() if key not in src_outside}
+        )
         if exclusive_src:
             tgt_inside: set[str] = set()
             tgt_outside: dict[str, _AnchorHit] = {}
