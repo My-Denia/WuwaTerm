@@ -427,6 +427,42 @@ def _build_exact_index(
     )
 
 
+def _build_zh_hant_exact_index(
+    entries: tuple[TermEntry, ...],
+    zh_hant_surfaces: tuple[tuple[int, str], ...],
+) -> Mapping[str, tuple[TermEntry, ...]]:
+    """Normalized native ``zh-Hant`` surface -> entries, in exact order."""
+    if not zh_hant_surfaces:
+        return MappingProxyType({})
+    by_id = {entry.id: entry for entry in entries}
+    grouped: dict[str, list[TermEntry]] = {}
+    for term_id, normalized in zh_hant_surfaces:
+        if not normalized:
+            continue
+        entry = by_id.get(term_id)
+        if entry is None:
+            continue
+        grouped.setdefault(normalized, []).append(entry)
+    return MappingProxyType(
+        {
+            surface: tuple(
+                sorted(
+                    rows,
+                    key=lambda entry: (
+                        CATEGORY_ORDER.get(entry.category, 999),
+                        len(entry.zh),
+                        entry.category,
+                        entry.source_file,
+                        entry.source_id,
+                        entry.id,
+                    ),
+                )
+            )
+            for surface, rows in grouped.items()
+        }
+    )
+
+
 class DictionarySnapshot:
     """Unified immutable snapshot for a single committed dictionary revision.
 
@@ -443,10 +479,12 @@ class DictionarySnapshot:
         "_storage_stamp",
         "_metadata",
         "_entries",
+        "_zh_hant_surfaces",
         "_localized_terms_available",
         "_derived_lock",
         "_dictionary_identity",
         "_exact_index",
+        "_zh_hant_exact_index",
         "_fuzzy_index",
         "_lockable_snapshot",
         "_review_cache",
@@ -458,11 +496,13 @@ class DictionarySnapshot:
         storage_stamp: tuple[object, ...],
         metadata: Mapping[str, str],
         entries: tuple[TermEntry, ...],
+        zh_hant_surfaces: tuple[tuple[int, str], ...] = (),
         localized_terms_available: bool = False,
     ) -> None:
         self._storage_stamp = storage_stamp
         self._metadata: Mapping[str, str] = MappingProxyType(dict(metadata))
         self._entries = entries
+        self._zh_hant_surfaces = zh_hant_surfaces
         # Read in the same transaction as everything else on this snapshot, so
         # one request can never see a table of one revision and terms of
         # another, and a transient read error is never cached past its read.
@@ -470,6 +510,7 @@ class DictionarySnapshot:
         self._derived_lock = threading.Lock()
         self._dictionary_identity: DictionaryIdentity | None = None
         self._exact_index: Mapping[str, tuple[TermEntry, ...]] | None = None
+        self._zh_hant_exact_index: Mapping[str, tuple[TermEntry, ...]] | None = None
         self._fuzzy_index: FuzzyIndex | None = None
         self._lockable_snapshot: LockableSnapshot | None = None
         self._review_cache = ReviewSnapshotCache()
@@ -546,6 +587,19 @@ class DictionarySnapshot:
             return self._exact_index
 
     @property
+    def zh_hant_exact_index(self) -> Mapping[str, tuple[TermEntry, ...]]:
+        """Normalized native ``zh-Hant`` surface -> entries, in exact order."""
+        index = self._zh_hant_exact_index
+        if index is not None:
+            return index
+        with self._derived_lock:
+            if self._zh_hant_exact_index is None:
+                self._zh_hant_exact_index = _build_zh_hant_exact_index(
+                    self._entries, self._zh_hant_surfaces
+                )
+            return self._zh_hant_exact_index
+
+    @property
     def fuzzy_index(self) -> FuzzyIndex:
         index = self._fuzzy_index
         if index is not None:
@@ -576,6 +630,7 @@ class DictionarySnapshot:
         _ = self.dictionary_identity
         _ = self.review_snapshot
         _ = self.exact_index
+        _ = self.zh_hant_exact_index
         _ = self.fuzzy_index
         _ = self.lockable_snapshot(logger=logger)
         return self
@@ -709,12 +764,39 @@ def _has_localized_terms(conn: sqlite3.Connection) -> bool:
         raise
 
 
+def _read_zh_hant_surfaces(
+    conn: sqlite3.Connection,
+) -> tuple[tuple[int, str], ...]:
+    """Read native ``zh-Hant`` normalized surfaces in the snapshot transaction."""
+    try:
+        rows = conn.execute(
+            "SELECT term_id, normalized FROM term_localizations "
+            "WHERE lang = 'zh-Hant'"
+        ).fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            return ()
+        raise
+    return tuple((int(row[0]), str(row[1])) for row in rows)
+
+
 # Row order shared with the Chinese/English exact index: the stored priority,
 # then the shortest Chinese surface, then fully stable tie-breaks ending on the
 # row id. ``length()`` counts characters, the same unit the index orders by.
 _LOCALIZED_ORDER_BY = (
     "t.priority, length(t.zh), t.category, t.source_file, t.source_id, t.id"
 )
+
+
+def _localized_zh_hant_scan() -> tuple[str, str, tuple[object, ...]]:
+    """SQL scan over native ``zh-Hant`` surfaces stored in ``term_localizations``."""
+    return (
+        "FROM term_localizations AS l INDEXED BY idx_localizations_lookup "
+        "JOIN terms AS t ON t.id = l.term_id "
+        "WHERE l.lang = 'zh-Hant' AND ",
+        "l.normalized",
+        (),
+    )
 
 
 def _localized_scan(
@@ -800,33 +882,49 @@ def _localized_tier_statements(
     so position 1 (a prefix, equality included) is asked away with ``> 1``:
     those rows are already consumed, and filtering them in the index scan saves
     the table lookup and sort for every repeated prefix hit.
-    """
-    exact_sql, exact_params = _localized_exact_statement(source_lang, normalized)
-    yield "exact", exact_sql, exact_params
 
-    base, surface, params = _localized_scan(source_lang)
-    order = f"length({surface}), {_LOCALIZED_ORDER_BY}"
+    For ``source_lang == "zh"``, each tier checks canonical ``terms.zh_norm``
+    first and then native ``zh-Hant`` surfaces in ``term_localizations``, so
+    Traditional Chinese input hits the authoritative simplified/English pair
+    without changing the ``localized-terms-candidates-v1`` wire contract.
+    """
+    scans = [_localized_scan(source_lang)]
+    if source_lang == "zh":
+        scans.append(_localized_zh_hant_scan())
+
+    for base, surface, params in scans:
+        yield (
+            "exact",
+            _LOCALIZED_COLUMNS + base + f"{surface} = ? ORDER BY {_LOCALIZED_ORDER_BY}",
+            (*params, normalized),
+        )
+
     upper = _prefix_upper_bound(normalized)
-    if upper is None:
-        yield (
-            "prefix",
-            _LOCALIZED_COLUMNS + base + f"{surface} > ? ORDER BY {order}",
-            (*params, normalized),
-        )
-    else:
-        yield (
-            "prefix",
-            _LOCALIZED_COLUMNS
-            + base
-            + f"{surface} > ? AND {surface} < ? ORDER BY {order}",
-            (*params, normalized, upper),
-        )
+    for base, surface, params in scans:
+        order = f"length({surface}), {_LOCALIZED_ORDER_BY}"
+        if upper is None:
+            yield (
+                "prefix",
+                _LOCALIZED_COLUMNS + base + f"{surface} > ? ORDER BY {order}",
+                (*params, normalized),
+            )
+        else:
+            yield (
+                "prefix",
+                _LOCALIZED_COLUMNS
+                + base
+                + f"{surface} > ? AND {surface} < ? ORDER BY {order}",
+                (*params, normalized, upper),
+            )
+
     if len(normalized) >= 2:
-        yield (
-            "contains",
-            _LOCALIZED_COLUMNS + base + f"instr({surface}, ?) > 1 ORDER BY {order}",
-            (*params, normalized),
-        )
+        for base, surface, params in scans:
+            order = f"length({surface}), {_LOCALIZED_ORDER_BY}"
+            yield (
+                "contains",
+                _LOCALIZED_COLUMNS + base + f"instr({surface}, ?) > 1 ORDER BY {order}",
+                (*params, normalized),
+            )
 
 
 # Raw candidate rows read per batch. One normalized surface repeats across many
@@ -905,7 +1003,16 @@ def _localized_lookup_rows(
     53 raw rows).
     """
     sql, params = _localized_exact_statement(source_lang, normalized)
-    return conn.execute(sql, params).fetchall()
+    rows = conn.execute(sql, params).fetchall()
+    if source_lang == "zh":
+        base, surface, hant_params = _localized_zh_hant_scan()
+        hant_sql = (
+            _LOCALIZED_COLUMNS
+            + base
+            + f"{surface} = ? ORDER BY {_LOCALIZED_ORDER_BY}"
+        )
+        rows.extend(conn.execute(hant_sql, (*hant_params, normalized)).fetchall())
+    return rows
 
 
 # Bound on host parameters per statement, well under SQLite's historical
@@ -916,7 +1023,7 @@ _SURFACE_QUERY_CHUNK = 500
 def _localized_surfaces(
     conn: sqlite3.Connection, term_ids: Sequence[int]
 ) -> dict[int, dict[str, str]]:
-    """Localized surfaces of the already-matched rows, by term id and language."""
+    """Localized JA/KO surfaces of the already-matched rows, by term id and lang."""
     unique_ids = list(dict.fromkeys(term_ids))
     surfaces: dict[int, dict[str, str]] = {}
     for start in range(0, len(unique_ids), _SURFACE_QUERY_CHUNK):
@@ -924,7 +1031,7 @@ def _localized_surfaces(
         placeholders = ",".join("?" for _ in chunk)
         rows = conn.execute(
             "SELECT term_id, lang, surface FROM term_localizations "
-            f"WHERE term_id IN ({placeholders})",
+            f"WHERE term_id IN ({placeholders}) AND lang IN ('ja', 'ko')",
             tuple(chunk),
         ).fetchall()
         for row in rows:
@@ -1061,6 +1168,9 @@ class TermService:
                 """
             ).fetchall()
             localized_terms_available = _has_localized_terms(conn)
+            zh_hant_surfaces = (
+                _read_zh_hant_surfaces(conn) if localized_terms_available else ()
+            )
             dv_row = conn.execute("PRAGMA data_version").fetchone()
             data_version = int(dv_row[0]) if dv_row is not None else 0
             conn.execute("COMMIT")
@@ -1078,6 +1188,7 @@ class TermService:
                 storage_stamp=stamp,
                 metadata=metadata,
                 entries=entries,
+                zh_hant_surfaces=zh_hant_surfaces,
                 localized_terms_available=localized_terms_available,
             ),
             journal_mode,
@@ -1524,7 +1635,11 @@ class TermService:
         # therefore one dict probe against the cached revision, with freshness
         # still decided by snapshot()'s stat/PRAGMA data_version validation,
         # removing the per-call SQLite query and its duplicate stat/connection path.
-        rows = self.snapshot().exact_index.get(normalize_text(query), ())
+        normalized = normalize_text(query)
+        snapshot = self.snapshot()
+        rows = snapshot.exact_index.get(normalized, ())
+        if not rows:
+            rows = snapshot.zh_hant_exact_index.get(normalized, ())
         if not rows:
             return []
         if len(rows) == 1:

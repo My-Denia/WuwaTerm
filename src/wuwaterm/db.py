@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .constants import (
     CATEGORY_ORDER,
+    LOCALIZED_TERM_LANGS,
     LOCALIZED_TERMS_REVISION_KEY,
     LOCALIZED_TERMS_REVISION_VERSION,
     SourceProfile,
@@ -19,14 +20,17 @@ from .models import TermEntry, TermRecord
 from .normalize import normalize_text
 
 
-# Version 3 adds the ``term_localizations`` side table (Japanese/Korean
-# official surfaces). Every earlier table keeps its exact shape, so a reader
-# that only needs Chinese/English works against both versions; the localized
-# lookup is the one capability that needs version 3.
+# Version 3 adds the ``term_localizations`` side table (Japanese/Korean and
+# optional native Traditional Chinese official surfaces). Every earlier table
+# keeps its exact shape, so a reader that only needs Chinese/English works
+# against both versions; the localized lookup is the one capability that needs
+# version 3.
 SCHEMA_VERSION = "3"
 LEGACY_SCHEMA_VERSIONS: tuple[str, ...] = ("2",)
 
-SCHEMA = """
+_LOCALIZED_LANG_CHECK_SQL = ", ".join(f"'{lang}'" for lang in LOCALIZED_TERM_LANGS)
+
+SCHEMA = f"""
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS metadata (
@@ -61,7 +65,7 @@ CREATE INDEX IF NOT EXISTS idx_terms_category ON terms(category);
 -- composite primary key is the whole row identity.
 CREATE TABLE IF NOT EXISTS term_localizations (
   term_id INTEGER NOT NULL REFERENCES terms(id) ON DELETE CASCADE,
-  lang TEXT NOT NULL CHECK (lang IN ('ja', 'ko')),
+  lang TEXT NOT NULL CHECK (lang IN ({_LOCALIZED_LANG_CHECK_SQL})),
   surface TEXT NOT NULL,
   normalized TEXT NOT NULL,
   PRIMARY KEY (term_id, lang)

@@ -374,10 +374,47 @@ def test_verifier_reports_and_requires_localized_terms(verified_db):
     assert plain.returncode == 0, plain.stderr
     assert "term_localizations_ja\t8" in plain.stdout
     assert "term_localizations_ko\t8" in plain.stdout
+    assert "term_localizations_zh-Hant\t0" in plain.stdout
     assert "localized_terms_revision\t" in plain.stdout
 
     required = _verify(verified_db, "--require-localized-terms")
     assert required.returncode == 0, required.stderr
+
+
+def test_verifier_accepts_full_zh_hant_and_rejects_partial_zh_hant(verified_db, tmp_path):
+    from wuwaterm.db import compute_localized_terms_revision
+
+    full = _copy_db(verified_db, tmp_path, "zh-hant-full.db")
+    with sqlite3.connect(full) as conn:
+        rows = conn.execute("SELECT id, zh FROM terms ORDER BY id").fetchall()
+        conn.executemany(
+            "INSERT INTO term_localizations(term_id, lang, surface, normalized) "
+            "VALUES (?, 'zh-Hant', ?, ?)",
+            [(term_id, f"繁{zh}", f"繁{zh}") for term_id, zh in rows],
+        )
+        conn.execute(
+            "UPDATE metadata SET value = ? WHERE key = 'localized_terms_revision'",
+            (compute_localized_terms_revision(conn),),
+        )
+    ok = _verify(full, "--require-localized-terms")
+    assert ok.returncode == 0, ok.stderr
+    assert "term_localizations_zh-Hant\t8" in ok.stdout
+
+    partial = _copy_db(verified_db, tmp_path, "zh-hant-partial.db")
+    with sqlite3.connect(partial) as conn:
+        term_id = conn.execute("SELECT id FROM terms ORDER BY id LIMIT 1").fetchone()[0]
+        conn.execute(
+            "INSERT INTO term_localizations(term_id, lang, surface, normalized) "
+            "VALUES (?, 'zh-Hant', '繁體', '繁體')",
+            (term_id,),
+        )
+        conn.execute(
+            "UPDATE metadata SET value = ? WHERE key = 'localized_terms_revision'",
+            (compute_localized_terms_revision(conn),),
+        )
+    bad = _verify(partial, "--require-localized-terms")
+    assert bad.returncode == 1
+    assert "term_localizations zh-Hant coverage is 1/8" in bad.stderr
 
 
 def test_verifier_rejects_tampered_localized_revision(verified_db, tmp_path):
