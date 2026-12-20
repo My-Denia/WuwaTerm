@@ -654,6 +654,9 @@ def test_timeout_fallback_paragraph_repair_and_pre_transport_failure(
 def test_long_text_kb_swap_between_calls_and_protected_fallback(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
+    # Two segments are required to observe the KB swap between calls; pin the
+    # previous execution window explicitly while the default is 4,500 scalars.
+    monkeypatch.setenv("WUWATERM_TRANSLATION_SEGMENT_LIMIT", "1800")
     db_path = tmp_path / "terms.db"
     kb_path = tmp_path / "knowledge.db"
     terms_rev = _create_terms_db(db_path)

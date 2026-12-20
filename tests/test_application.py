@@ -233,7 +233,20 @@ def test_input_over_limit_and_splitting(monkeypatch, sample_db):
     assert over.kind == KIND_ERROR and over.error_code == ERROR_INPUT_TOO_LONG and over.error_code in TRANSLATION_ERROR_CODES
     assert over.text == input_too_long_message(LLM_INPUT_CHAR_LIMIT)
 
+    # The default 4,500-scalar execution window translates a 3,500-scalar
+    # manuscript in one call; segmentation-v1 itself stays at SEGMENT_LIMIT.
+    monkeypatch.delenv("WUWATERM_TRANSLATION_SEGMENT_LIMIT", raising=False)
+    from wuwaterm.segmentation import SEGMENT_LIMIT
+
+    assert SEGMENT_LIMIT == 1800
     calls: list[tuple[str, object]] = []
+    enable_mock_llm(monkeypatch, calls, lambda lt, _locks: f"<{len(lt)}>")
+    single_out = _run_job(service, translator, "设" * 3500, input_limit=LLM_INPUT_CHAR_LIMIT * 4)
+    assert single_out.kind == KIND_LLM and single_out.text == "<3500>"
+    assert [len(t) for t, _ in calls] == [3500]
+
+    monkeypatch.setenv("WUWATERM_TRANSLATION_SEGMENT_LIMIT", "1800")
+    calls.clear()
     enable_mock_llm(monkeypatch, calls, lambda _lt, _locks: "chunk")
     long_text = "\n".join("句子" * 100 for _ in range(20))
     assert len(long_text) > LLM_INPUT_CHAR_LIMIT
@@ -255,6 +268,7 @@ def test_input_over_limit_and_splitting(monkeypatch, sample_db):
 def test_long_text_keeps_every_separator_and_sends_the_previous_segment(monkeypatch, sample_db):
     service, translator = build_pair(sample_db)
     enable_llm_env(monkeypatch)
+    monkeypatch.setenv("WUWATERM_TRANSLATION_SEGMENT_LIMIT", "1800")
     seen: list[tuple[str, object]] = []
 
     async def fake_call(locked_text, _locks, html_mode=False, to_chinese=False, timeout_seconds=30.0, transport=None, references=(), context=None):
@@ -282,7 +296,7 @@ def test_long_text_derives_a_document_anchor_per_segment_but_not_for_one(monkeyp
 
     monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fake_call)
 
-    asyncio.run(app_mod._translate_long_plain_text(translator, "Jinhsi appears in Nimbus Sanctum.", to_chinese=False))
+    asyncio.run(app_mod._translate_long_plain_text(translator, "Jinhsi appears in Nimbus Sanctum.", to_chinese=False, segment_limit=1800))
     assert [ctx.document_anchor for ctx in seen] == [None]
 
     seen.clear()
@@ -291,7 +305,7 @@ def test_long_text_derives_a_document_anchor_per_segment_but_not_for_one(monkeyp
         "Jinhsi returns. " * 60,
         "Rinascita waits. " * 60,
     ])
-    asyncio.run(app_mod._translate_long_plain_text(translator, text, to_chinese=False))
+    asyncio.run(app_mod._translate_long_plain_text(translator, text, to_chinese=False, segment_limit=1800))
     anchors = [ctx.document_anchor for ctx in seen]
     assert len(anchors) == 3 and anchors[0] is None
     assert anchors[1] is not None and "Jinhsi" in anchors[1].active_entities
@@ -340,15 +354,241 @@ def test_long_text_carries_established_renderings_across_segments():
         ]
     )
     outcome = asyncio.run(
-        app_mod._translate_long_plain_text(FakeTranslator(), text, to_chinese=False)  # type: ignore[arg-type]
+        app_mod._translate_long_plain_text(FakeTranslator(), text, to_chinese=False, segment_limit=1800)  # type: ignore[arg-type]
     )
     assert outcome.kind == KIND_LLM
     assert len(seen_anchors) == 3
     assert seen_anchors[0] is None
     for anchor in seen_anchors[1:]:
         renderings = anchor.established_renderings  # type: ignore[attr-defined]
-        assert renderings[0] == EstablishedRendering("心", "Hsin")
+        assert renderings[0] == EstablishedRendering("心", "Hsin", "human")
         assert len(renderings) <= MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS
+        assert all(rendering.authority == "human" for rendering in renderings)
+
+
+def test_auto_harvest_never_pollutes_later_segment_anchors(monkeypatch):
+    import wuwaterm.application as app_mod
+
+    monkeypatch.delenv("WUWATERM_TRANSLATION_DOCUMENT_BRIEF", raising=False)
+    seen: list[object] = []
+    replies = iter(
+        [
+            'Shanhua: "Long time no see."\n',
+            "Sanhua appears again.\n",
+        ]
+    )
+
+    class FakeTranslator:
+        async def translate_async(self, text, **kwargs):
+            seen.append(kwargs.get("context"))
+            return next(replies)
+
+        def confirmed_official_terms(self, text, translated, *, to_chinese):
+            return app_mod.ConfirmedOfficialTerms()
+
+    text = "\n\n".join(
+        [
+            "散华：「好久不见了。」\n" + "场景描述。" * 200,
+            "散华再次出现。\n" + "场景描述。" * 200,
+        ]
+    )
+    outcome = asyncio.run(
+        app_mod._translate_long_plain_text(  # type: ignore[arg-type]
+            FakeTranslator(), text, to_chinese=False, segment_limit=1800
+        )
+    )
+    assert outcome.kind == KIND_LLM and len(seen) == 2
+    assert seen[0].document_anchor is None and seen[0].doc_state is None  # type: ignore[attr-defined]
+    anchor = seen[1].document_anchor  # type: ignore[attr-defined]
+    assert anchor is not None
+    assert anchor.established_renderings == ()
+    assert all(rendering.target != "Shanhua" for rendering in anchor.established_renderings)
+
+
+def test_segment_limit_env_override_and_default_window(monkeypatch):
+    import wuwaterm.application as app_mod
+
+    monkeypatch.delenv("WUWATERM_TRANSLATION_SEGMENT_LIMIT", raising=False)
+    assert app_mod.DEFAULT_TRANSLATION_SEGMENT_LIMIT == 4500
+    assert app_mod.resolve_translation_segment_limit() == 4500
+    assert app_mod.resolve_translation_segment_limit(1800) == 1800
+    with pytest.raises(ValueError):
+        app_mod.resolve_translation_segment_limit(399)
+    with pytest.raises(ValueError):
+        app_mod.resolve_translation_segment_limit(12001)
+    with pytest.raises(ValueError):
+        app_mod.resolve_translation_segment_limit(True)
+    monkeypatch.setenv("WUWATERM_TRANSLATION_SEGMENT_LIMIT", "3000")
+    assert app_mod.resolve_translation_segment_limit() == 3000
+    monkeypatch.setenv("WUWATERM_TRANSLATION_SEGMENT_LIMIT", "not-a-number")
+    assert app_mod.resolve_translation_segment_limit() == 4500
+    monkeypatch.setenv("WUWATERM_TRANSLATION_SEGMENT_LIMIT", "300")
+    assert app_mod.resolve_translation_segment_limit() == 4500
+
+    calls: list[str] = []
+
+    class FakeTranslator:
+        async def translate_async(self, text, **kwargs):
+            calls.append(text)
+            return "译文"
+
+    monkeypatch.delenv("WUWATERM_TRANSLATION_SEGMENT_LIMIT", raising=False)
+    text = "长文内容。" * 700
+    assert len(text) == 3500
+    outcome = asyncio.run(
+        app_mod._translate_long_plain_text(  # type: ignore[arg-type]
+            FakeTranslator(), text, to_chinese=False
+        )
+    )
+    assert outcome.kind == KIND_LLM and outcome.text == "译文"
+    assert calls == [text]
+
+    monkeypatch.setenv("WUWATERM_TRANSLATION_SEGMENT_LIMIT", "1800")
+    calls.clear()
+    split_outcome = asyncio.run(
+        app_mod._translate_long_plain_text(  # type: ignore[arg-type]
+            FakeTranslator(), text, to_chinese=False
+        )
+    )
+    assert split_outcome.kind == KIND_LLM and len(calls) == 2
+    assert "".join(calls) == text
+
+
+def test_document_brief_opt_in_injects_validated_doc_state(monkeypatch):
+    import json
+
+    import wuwaterm.application as app_mod
+    from wuwaterm.application import (
+        BRIEF_MAX_TOKENS,
+        DocLedgerEntry,
+        TranslationContext,
+        UserGlossaryReference,
+    )
+
+    monkeypatch.setenv("WUWATERM_TRANSLATION_DOCUMENT_BRIEF", "on")
+    seen: list[object] = []
+    brief_calls: list[tuple[list[dict[str, str]], dict[str, object]]] = []
+
+    brief_answer = {
+        "genre": "character_notes",
+        "register": "mixed",
+        "topic": "散华手记",
+        "entity_resolutions": [
+            {"source": "散华", "target": "Sanhua", "status": "resolved"},
+            {"source": "月影", "target": "Moonshadow", "status": "resolved"},
+            {"source": "今汐", "target": "", "status": "uncertain"},
+            {"source": "散华", "target": "", "status": "none"},
+        ],
+        "knowledge_needs": ["散华", "不存在的跨度"],
+        "speaker_narration_map": {"散华": "speaker", "幽灵": "speaker"},
+        "pronoun_and_gender_constraints": {"散华": "female", "月影": "she"},
+        "semantic_guardrails": [
+            "共鸣技能 is a Resonator ability, not a combat skill"
+        ],
+    }
+
+    class FakeTranslator:
+        async def complete_chat_async(self, messages, **kwargs):
+            brief_calls.append((messages, kwargs))
+            return json.dumps(brief_answer, ensure_ascii=False)
+
+        async def translate_async(self, text, **kwargs):
+            seen.append(kwargs.get("context"))
+            return f"译文{len(seen)}"
+
+    text = "\n\n".join(
+        [
+            "散华：「好久不见了。」\n今汐：「我也在。」\n" + "风从旧灯塔吹过。" * 40,
+            "散华再次出现。\n" + "潮声在远处回响。" * 40,
+        ]
+    )
+    glossary = (
+        UserGlossaryReference(
+            id="g1",
+            source="散华",
+            target="Sanhua",
+            direction="en",
+            kind="community_term",
+        ),
+    )
+    outcome = asyncio.run(
+        app_mod._translate_long_plain_text(  # type: ignore[arg-type]
+            FakeTranslator(),
+            text,
+            to_chinese=False,
+            context=TranslationContext(user_glossary_references=glossary),
+            segment_limit=400,
+        )
+    )
+    assert outcome.kind == KIND_LLM and len(seen) >= 2
+    assert len(brief_calls) == 1
+    messages, request_kwargs = brief_calls[0]
+    assert request_kwargs["purpose"] == "document_brief"
+    assert request_kwargs["max_tokens"] == BRIEF_MAX_TOKENS == 400
+    assert request_kwargs["response_format"] == {"type": "json_object"}
+    assert messages[0]["role"] == "system"
+    assert "document_brief" in messages[1]["content"]
+    assert "散华" in messages[1]["content"]
+    expected_entry = DocLedgerEntry("散华", "Sanhua", "user")
+    for context in seen:
+        state = context.doc_state  # type: ignore[attr-defined]
+        assert state is not None
+        assert (state.genre, state.register, state.topic) == (
+            "character_notes",
+            "mixed",
+            "散华手记",
+        )
+        assert dict(state.speakers_narration_map) == {"散华": "speaker"}
+        assert state.renderings == (expected_entry,)
+        assert state.authoritative_renderings() == (expected_entry,)
+        assert state.unresolved == ("今汐",)
+    second_anchor = seen[1].document_anchor  # type: ignore[attr-defined]
+    assert second_anchor is not None
+    assert EstablishedRendering("散华", "Sanhua", "human") in second_anchor.established_renderings
+
+    # Default off: the same request makes no brief call and injects no state.
+    monkeypatch.delenv("WUWATERM_TRANSLATION_DOCUMENT_BRIEF", raising=False)
+    seen.clear()
+    brief_calls.clear()
+    off_outcome = asyncio.run(
+        app_mod._translate_long_plain_text(  # type: ignore[arg-type]
+            FakeTranslator(),
+            text,
+            to_chinese=False,
+            context=TranslationContext(user_glossary_references=glossary),
+            segment_limit=400,
+        )
+    )
+    assert off_outcome.kind == KIND_LLM and brief_calls == []
+    assert all(context.doc_state is None for context in seen)  # type: ignore[attr-defined]
+
+
+def test_document_brief_malformed_answer_fails_open(monkeypatch):
+    import wuwaterm.application as app_mod
+
+    monkeypatch.setenv("WUWATERM_TRANSLATION_DOCUMENT_BRIEF", "on")
+    seen: list[object] = []
+    brief_calls: list[object] = []
+
+    class FakeTranslator:
+        async def complete_chat_async(self, messages, **kwargs):
+            brief_calls.append(kwargs)
+            return '```json\n{"topic": "x"}\n```'
+
+        async def translate_async(self, text, **kwargs):
+            seen.append(kwargs.get("context"))
+            return "译文"
+
+    text = "散华：「你好。」\n" + "背景描述。" * 100 + "\n\n散华再次出现。" + "背景描述。" * 100
+    outcome = asyncio.run(
+        app_mod._translate_long_plain_text(  # type: ignore[arg-type]
+            FakeTranslator(), text, to_chinese=False, segment_limit=400
+        )
+    )
+    assert outcome.kind == KIND_LLM
+    assert len(brief_calls) == 1
+    assert len(seen) >= 2
+    assert all(context.doc_state is None for context in seen)  # type: ignore[attr-defined]
 
 
 def test_segment_register_inherits_only_weak_segments():
@@ -362,26 +602,6 @@ def test_segment_register_inherits_only_weak_segments():
     assert app_mod._segment_register(dialogue, explicit=None, document="dialogue") is None
     assert app_mod._segment_register(neutral, explicit="guide", document="dialogue") == "guide"
     assert app_mod._segment_register(neutral, explicit=None, document="general") is None
-
-
-def test_official_pair_replaces_an_earlier_auto_harvest():
-    import wuwaterm.application as app_mod
-
-    accumulated = [
-        EstablishedRendering("洛宁", "Loning"),
-        EstablishedRendering("心", "Hsin"),
-    ]
-    assert app_mod._prefer_official_renderings(
-        accumulated, [("洛宁", "Luoning")]
-    ) == [
-        EstablishedRendering("洛宁", "Luoning"),
-        EstablishedRendering("心", "Hsin"),
-    ]
-    # No confirmed official pair for a source: the harvest is untouched.
-    assert app_mod._prefer_official_renderings(accumulated, []) == accumulated
-    assert app_mod._prefer_official_renderings(
-        accumulated, [("今汐", "Jinhsi")]
-    ) == accumulated
 
 
 def test_routine_official_surfaces_never_take_anchor_slots():
@@ -478,27 +698,31 @@ def test_routine_official_surfaces_never_take_anchor_slots():
             source_filler * 120,
         ]
     )
-    asyncio.run(app_mod._translate_long_plain_text(FakeTranslator(), text, to_chinese=False))  # type: ignore[arg-type]
-    # Before the confirmation: the routine official terms fill every slot and
-    # squeeze the non-official name out, and one of them was harvested from a
-    # first-pass wrong target (Jinxi for Jinhsi).
+    asyncio.run(app_mod._translate_long_plain_text(FakeTranslator(), text, to_chinese=False, segment_limit=1800))  # type: ignore[arg-type]
+    # The opener confirmed only the context-sensitive official pair; routine
+    # surfaces and the automatic first-pass harvest never take anchor slots.
     first = seen_anchors[1].established_renderings  # type: ignore[attr-defined]
-    assert EstablishedRendering("今汐", "Jinxi") in first
-    assert EstablishedRendering("洛宁", "Loning") not in first
-    # After it: the routine surfaces are cleared from the carried renderings,
-    # so the non-official name and the sensitive official pair keep the slots.
+    assert EstablishedRendering("心", "Hsin", "human") in first
+    assert all(rendering.source != "洛宁" for rendering in first)
+    assert not any(rendering.source in routine for rendering in first)
+    assert all(rendering.authority == "human" for rendering in first)
+    # After the second segment, routine surfaces are discarded again and no
+    # automatic harvest (Jinxi/Loning) appears.
     second = seen_anchors[2].established_renderings  # type: ignore[attr-defined]
-    assert EstablishedRendering("今汐", "Jinxi") not in second
-    assert EstablishedRendering("洛宁", "Loning") in second
-    assert EstablishedRendering("心", "Hsin") in second
+    assert EstablishedRendering("心", "Hsin", "human") in second
     assert not any(rendering.source in routine for rendering in second)
+    assert not any(
+        rendering.source == "洛宁" or rendering.target in {"Jinxi", "Loning"}
+        for rendering in second
+    )
+    assert all(rendering.authority == "human" for rendering in second)
 
 
 def test_anchor_rendering_support_prefers_a_name_that_recurs():
-    """A name used in several finished segments keeps its slot over a one-off.
+    """A confirmed name used in several finished segments keeps its slot.
 
-    Fourteen names are harvested, so the twelve-slot cap has to drop two. The
-    three names that speak again later are the ones a following segment is
+    Fourteen names are confirmed, so the twelve-slot cap has to drop two. The
+    three names that appear again later are the ones a following segment is
     likely to need, and the closing segment names nobody, so nothing else can
     outrank them but the support count itself.
     """
@@ -539,6 +763,7 @@ def test_anchor_rendering_support_prefers_a_name_that_recurs():
     # The first three speak again, which is what support counts.
     blocks.extend(block(name, index) for index, name in enumerate(names[:3]))
     blocks.append(source_filler * 105)
+    targets = {name: f"Name{index}" for index, name in enumerate(names)}
     replies = iter(
         [f"The tide sounds far away.\n{line}" for line in speaker]
         + ["The tide sounds far away."]
@@ -550,11 +775,16 @@ def test_anchor_rendering_support_prefers_a_name_that_recurs():
             return next(replies)
 
         def confirmed_official_terms(self, text, translated, *, to_chinese):
+            for name, target in targets.items():
+                if name in text:
+                    return ConfirmedOfficialTerms(
+                        context_sensitive=((name, target),)
+                    )
             return ConfirmedOfficialTerms()
 
     asyncio.run(
         app_mod._translate_long_plain_text(  # type: ignore[arg-type]
-            FakeTranslator(), "\n\n".join(blocks), to_chinese=False
+            FakeTranslator(), "\n\n".join(blocks), to_chinese=False, segment_limit=1800
         )
     )
     kept = seen_anchors[-1].established_renderings  # type: ignore[attr-defined]
@@ -563,9 +793,9 @@ def test_anchor_rendering_support_prefers_a_name_that_recurs():
     # The recurring names come first: the one in the just-finished segment is
     # the previous-segment tier, the other two are the support tier.
     assert set(sources[:3]) == set(names[:3])
-    # A name guessed once and never used again is what the cap drops.
+    # A name confirmed once and never used again is what the cap drops.
     assert names[-1] not in sources
-    assert all(rendering.authority == "auto" for rendering in kept)
+    assert all(rendering.authority == "human" for rendering in kept)
 
 
 def test_long_text_register_inheritance_wiring():
@@ -583,7 +813,7 @@ def test_long_text_register_inheritance_wiring():
     dialogue = "巡游者：站住。\n守岸人：退后，这里很危险。"
     neutral = "他慢慢地走进了房间，看了一眼窗外的天空。"
     text = "\n\n".join([dialogue * 200, neutral * 200, dialogue * 200])
-    asyncio.run(app_mod._translate_long_plain_text(FakeTranslator(), text, to_chinese=False))  # type: ignore[arg-type]
+    asyncio.run(app_mod._translate_long_plain_text(FakeTranslator(), text, to_chinese=False, segment_limit=1800))  # type: ignore[arg-type]
     # Only segments without a strong local signal inherit; the rest keep
     # deriving their own register (None).
     assert {reg for core, reg in calls if detect_register(core) == "general"} == {"dialogue"}
@@ -596,12 +826,13 @@ def test_long_text_register_inheritance_wiring():
             text,
             to_chinese=False,
             context=TranslationContext(register="guide"),
+            segment_limit=1800,
         )
     )
     assert {reg for _core, reg in calls} == {"guide"}
 
     calls.clear()
-    asyncio.run(app_mod._translate_long_plain_text(FakeTranslator(), neutral * 5, to_chinese=False))  # type: ignore[arg-type]
+    asyncio.run(app_mod._translate_long_plain_text(FakeTranslator(), neutral * 5, to_chinese=False, segment_limit=1800))  # type: ignore[arg-type]
     assert {reg for _core, reg in calls} == {None}
 
 

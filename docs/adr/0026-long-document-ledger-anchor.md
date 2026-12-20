@@ -133,3 +133,64 @@ document is 7–35 segments, and three things break:
 - `tests/test_user_memory_context.py` — wire to prompt end to end;
   `tests/test_translation_cache.py` — key separation;
   `tests/test_established_renderings_contract.py` — shared fixture.
+
+## Revision (2026-12-20): DocumentBrief, 4,500 execution window, confirmed-only renderings
+
+Three measured changes refine the original decision without changing the
+`long-doc-ledger-v1` / `established-renderings-v1` wire shapes:
+
+1. **`DocumentBrief` becomes a production `DOMAIN_CORE` module.**
+   `src/wuwaterm/document_brief.py` formalises the one-shot ≤400-token JSON
+   protocol first probed in #618: strict single-object parsing (no fences,
+   duplicate keys, `NaN`/`Infinity`, trailing text or non-object roots),
+   deterministic anti-hallucination filtering (quoted/CJK-label/Latin
+   candidates; resolved targets only from attested `official`/`user` rows,
+   never `auto`; invented entities, unattested targets, absent spans/markers
+   and unknown-entity genders dropped; invalid/unstated gender becomes
+   `unspecified`), and fixed-order trimming until the conservative token
+   estimate fits 400. `to_doc_state` bridges accepted resolutions and ledger
+   rows onto `evidence.DocState` / `DocLedgerEntry`. The hook in
+   `_translate_long_plain_text` is opt-in via
+   `WUWATERM_TRANSLATION_DOCUMENT_BRIEF=on`, default `off` until the Dev live
+   latency/quality gate measures it; a single document triggers it only when
+   multi-segment or longer than 1,500 scalars, and the validated `DocState` is
+   attached to every segment context plus its authoritative renderings seed
+   the confirmed ledger.
+2. **A 4,500-scalar translation execution window replaces 1,800 in the
+   application path only.** `segmentation-v1` keeps `SEGMENT_LIMIT = 1800`
+   unchanged as the cross-repository wire contract; long-text execution calls
+   `segment_text(text, limit=...)` with `DEFAULT_TRANSLATION_SEGMENT_LIMIT =
+   4500` (override `WUWATERM_TRANSLATION_SEGMENT_LIMIT`, validated to
+   `400..12000`, invalid values fail back to the default). The Dev-16 real
+   long-document run (16 documents, 46,902 scalars) measured 16/16 single-shot
+   translations, calls down from 34 to 16 (-52.9%), repeated system-prompt
+   tokens down from 6,442 to 3,020 (-53.1%), and zero hard cuts. The 2,000-char
+   `LLM_INPUT_CHAR_LIMIT` long-text split gate and public API limits stay
+   unchanged.
+3. **Automatic renderings no longer become cross-segment authority.** The
+   long-document loop no longer writes `RENDERING_AUTHORITY_AUTO` harvests
+   into the authoritative `established_renderings` ledger. Only `official`
+   (dictionary-confirmed context-sensitive pairs) and `user` (explicit human
+   confirmations) renderings cross segments; `bounded_established_renderings`
+   projects them as the confirmed `human` prompt group while enforcing both
+   `MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS` (12) and
+   `MAX_DOCUMENT_ANCHOR_SCALARS` (720) together, so constructing a
+   `DocumentAnchor` cannot raise on oversized entries. Routine official
+   surfaces are dropped rather than occupying slots. The two-value wire
+   authority enum (`human` | `auto`) stays unchanged for explicit client
+   anchors, so this is a Core-loop policy tightening rather than a protocol
+   break: a first-segment wrong guess cannot pollute later segments.
+
+### Revision evidence
+
+- `src/wuwaterm/document_brief.py` — brief protocol, validator, `to_doc_state`,
+  `DocLedger`, `bounded_established_renderings`.
+- `src/wuwaterm/application.py` — `_translate_long_plain_text` window,
+  confirmed-only ledger and opt-in brief hook.
+- `src/wuwaterm/document_anchor.py` — confirmed-only caller contract wording;
+  wire authority compatibility preserved.
+- `tests/test_document_brief.py`, `tests/test_document_anchor.py`,
+  `tests/test_application.py` — anti-hallucination, dual cap, auto isolation
+  and 4,500-window single-shot coverage.
+- `scripts/check_architecture_boundaries.py`, `docs/architecture.md` — module
+  layer registration.
