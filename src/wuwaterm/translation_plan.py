@@ -275,12 +275,17 @@ MEDIA_IDENTIFIER_INSTRUCTION = (
     ".jpg, .webp); never translate a file name.\n"
 )
 _SINGULAR_THEY_RE = re.compile(
-    r"\b(?:they|them|their|theirs|themselves)\b", re.IGNORECASE
+    r"\b(?:they|them|their|theirs|themsel(?:f|ves))\b", re.IGNORECASE
 )
+# Only a boolean hit is used, so both alternatives stay strictly linear: the
+# extension branch checks one character before the dot (Python's \\w includes
+# every CJK character, so a repetition there backtracks quadratically over a
+# long Chinese run) and ASCII-only lookarounds instead of \\b, which counts a
+# following CJK character as a word character and would miss `icon.png文件`.
 _MEDIA_IDENTIFIER_RE = re.compile(
-    r"File:[^\s\"'<>|]+"
-    r"|[\w-]+\.(?:png|jpe?g|webp|gif|svg|bmp|ico|tiff?|mp3|ogg|wav|flac|m4a"
-    r"|webm|mp4|mov|pdf)\b",
+    r"(?<![A-Za-z0-9_])File:[^\s\"'<>|]"
+    r"|[\w-]\.(?:png|jpe?g|webp|gif|svg|bmp|ico|tiff?|mp3|ogg|wav|flac|m4a"
+    r"|webm|mp4|mov|pdf)(?![A-Za-z0-9_])",
     re.IGNORECASE,
 )
 DOCUMENT_ANCHOR_INSTRUCTION = (
@@ -2495,13 +2500,16 @@ def render_compact_domain_knowledge(
             _kb_group_line(group, to_chinese=to_chinese)[0]
             for group in grouped.values()
         )
+        # +1 for the newline that joins a KB line to the background body (and
+        # for the token estimate's ceiling), so a full background never eats
+        # the reserved KB line by exactly the separator.
         background_char_limit = max(
-            0, char_cap - min(char_cap // 2, len(kb_base_body))
+            0, char_cap - min(char_cap // 2, len(kb_base_body) + 1)
         )
         background_token_cap = max(
             0,
             token_limit
-            - min(token_limit // 2, estimate_prompt_tokens(kb_base_body)),
+            - min(token_limit // 2, estimate_prompt_tokens(kb_base_body) + 1),
         )
 
     # Background facts for entities the request already names through a lock or

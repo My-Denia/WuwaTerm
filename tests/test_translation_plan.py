@@ -721,6 +721,30 @@ def test_singular_pronoun_and_media_identifier_instructions_are_conditional():
     assert EN_ZH_SINGULAR_PRONOUN_INSTRUCTION not in _spec(
         _plan("他们来了。")
     ).system_prompt
+    assert EN_ZH_SINGULAR_PRONOUN_INSTRUCTION in _spec(
+        _plan("They hurt themself.", to_chinese=True)
+    ).system_prompt
+
+
+def test_media_identifier_detection_is_linear_and_ascii_bounded():
+    import time
+
+    from wuwaterm.translation_plan import _MEDIA_IDENTIFIER_RE
+
+    # A prefix that merely ends in "file:" is not a File: identifier.
+    assert _MEDIA_IDENTIFIER_RE.search("profile:foo") is None
+    assert _MEDIA_IDENTIFIER_RE.search("File:Map_Layer.png")
+    # A following CJK character is not an ASCII word character, so the
+    # extension still ends at a boundary there.
+    assert _MEDIA_IDENTIFIER_RE.search("请看icon.png文件")
+    assert _MEDIA_IDENTIFIER_RE.search("附件地图.webp。")
+    assert _MEDIA_IDENTIFIER_RE.search("icon.pngx") is None
+
+    # Linear in the source length: one character looked ahead per position,
+    # never a quadratic backtrack over a long Chinese run.
+    started = time.perf_counter()
+    assert _MEDIA_IDENTIFIER_RE.search("鸣" * 20000) is None
+    assert time.perf_counter() - started < 0.1
 
 
 def test_en_zh_naturalness_boundary_and_soft_reference_categories(
