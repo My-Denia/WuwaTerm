@@ -163,7 +163,15 @@ with closing(sqlite3.connect(uri, uri=True)) as conn:
         str(row[0])
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
     }
-    if tables != EXPECTED_KB_ALL_TABLES:
+    # Both current shapes are legal: the parallel corpus is opt-in. Derived by
+    # literal names so a rollback container's older knowledge_db module (which
+    # predates EXPECTED_KB_CORE_TABLES) still runs this probe.
+    core_tables = EXPECTED_KB_ALL_TABLES - {
+        "dialogue_occurrence", "parallel_text", "parallel_fts",
+        "parallel_fts_data", "parallel_fts_idx", "parallel_fts_docsize",
+        "parallel_fts_config",
+    }
+    if tables not in (EXPECTED_KB_ALL_TABLES, core_tables):
         raise SystemExit(8)
     meta = {
         str(row[0]): str(row[1])

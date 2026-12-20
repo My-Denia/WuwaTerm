@@ -717,8 +717,10 @@ def test_tier_base_row_owns_its_span_in_both_directions(names_lock):
     # MY-18: "Energy Cores" is one material, not "Energy" plus 核心 / Core,
     # and the lowercase ordinary phrase stays prose.
     plural = names_lock("Farm Energy Cores.", to_chinese=True)
-    assert [(zh, en) for _, zh, en in plural.locks] == [("能源核心", "Energy Core")]
-    assert plural.restore(plural.locked_text, to_en=False) == "Farm 能源核心."
+    # G4: the official en->zh pair is a soft reference, so the source stays.
+    assert plural.locks == ()
+    assert [(ref.zh, ref.en) for ref in plural.references] == [("能源核心", "Energy Core")]
+    assert plural.locked_text == "Farm Energy Cores."
 
     ordinary = names_lock("The energy core of a star.", to_chinese=True)
     assert (ordinary.locks, ordinary.references) == ((), ())
@@ -754,8 +756,12 @@ def test_tuner_collision_keeps_both_meanings_as_contextual_references(names_lock
     assert tuple(ref.as_tuple() for ref in speaker.references) == tuners
 
     item = names_lock("Use a Basic Tuner first, then the Tuner.", to_chinese=True)
-    assert [(zh, en) for _, zh, en in item.locks] == [("初级调谐器", "Basic Tuner")]
-    assert tuple(ref.as_tuple() for ref in item.references) == tuners
+    # G4: even the tier base is a soft reference now.
+    assert item.locks == ()
+    assert set(tuners) <= {ref.as_tuple() for ref in item.references}
+    assert ("初级调谐器", "Basic Tuner") in {
+        (ref.zh, ref.en) for ref in item.references
+    }
 
     # Lowercase prose is not the surface at all: the ordinary word stays as
     # written and gains no reference.
@@ -783,7 +789,8 @@ def test_orphan_area_title_on_an_ordinary_word_is_only_a_reference(names_lock):
     )
 
     name = names_lock("Meet me at Academia Hall.", to_chinese=True)
-    assert [(zh, en) for _, zh, en in name.locks] == [("教学楼", "Academia Hall")]
+    assert name.locks == ()
+    assert [(ref.zh, ref.en) for ref in name.references] == [("教学楼", "Academia Hall")]
 
     ordinary = names_lock("Our old academia hall has no lift.", to_chinese=True)
     assert (ordinary.locks, ordinary.references) == ((), ())
@@ -1296,4 +1303,9 @@ def test_arikatsu_new_official_tables_grade_risk_and_filter_noise(
         else:
             assert zh not in ref_only and en not in ref_only
             if en not in en_exc:
-                assert asyncio.run(translator.translate_async(f"Use {en} now.", to_chinese=True)) == f"Use {zh} now."
+                locked_en = translator._lock_terms_with_references(
+                    translator.prepare_text(f"Use {en} now."), to_chinese=True
+                )
+                # G4: official en->zh terms are soft references, not locks.
+                assert locked_en.locks == ()
+                assert [(r.source, r.zh) for r in locked_en.references] == [(en, zh)]

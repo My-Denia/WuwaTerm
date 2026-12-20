@@ -79,6 +79,7 @@ def _build(
     en_rows: list[dict[str, Any]] = EN_ROWS,
     *,
     first_half: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
+    include_corpus: bool = True,
 ) -> tuple[Path, KnowledgeBuildStats]:
     root = tmp_path / f"{name}_data"
     _write_json(
@@ -92,7 +93,11 @@ def _build(
             _write_json(root / "Textmaps" / lang / "multi_text_1sthalf" / "MultiText.json", rows)
     db_path = tmp_path / f"{name}.db"
     stats = build_knowledge_database(
-        root, db_path, terms_db_revision=REV, source_provenance=_provenance()
+        root,
+        db_path,
+        terms_db_revision=REV,
+        source_provenance=_provenance(),
+        include_parallel_corpus=include_corpus,
     )
     return db_path, stats
 
@@ -209,6 +214,28 @@ def test_index_rowids_match_ids_and_revision_tracks_content(tmp_path: Path) -> N
     assert _metadata(changed_db)["parallel_revision"] != base_revision
 
 
+def test_default_build_omits_the_corpus_and_still_serves(tmp_path: Path) -> None:
+    db_path, stats = _build(tmp_path, "lean", include_corpus=False)
+
+    with closing(sqlite3.connect(db_path)) as conn:
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        marker = dict(
+            conn.execute("SELECT key, value FROM kb_metadata").fetchall()
+        ).get("parallel_corpus")
+    assert "parallel_text" not in tables and "dialogue_occurrence" not in tables
+    assert marker == "absent"
+    assert stats.parallel_rows == 0 and stats.dialogue_occurrences == 0
+
+    with KnowledgeBaseReader(db_path, expected_terms_db_revision=REV) as reader:
+        assert reader.has_parallel_corpus is False
+        assert reader.parallel_examples("请确认操作。", to_chinese=False) == ()
+
+
 def test_reader_serves_corpus_and_degrades_without_tables(tmp_path: Path) -> None:
     db_path, _ = _build(
         tmp_path, "serve",
@@ -221,11 +248,13 @@ def test_reader_serves_corpus_and_degrades_without_tables(tmp_path: Path) -> Non
         examples = reader.parallel_examples("请确认操作。", to_chinese=False, limit=1)
     assert [(item.zh, item.en) for item in examples] == [("请确认操作。", "Please confirm.")]
 
-    # An artifact built before the corpus existed has neither table.
+    # An artifact built before the corpus existed has neither table nor marker.
     with closing(sqlite3.connect(db_path)) as conn:
         conn.execute("DROP TABLE dialogue_occurrence")
         conn.execute("DROP TABLE parallel_fts")
         conn.execute("DROP TABLE parallel_text")
+        conn.execute("DELETE FROM kb_metadata WHERE key = 'parallel_corpus'")
+        conn.execute("DELETE FROM kb_metadata WHERE key = 'parallel_revision'")
         conn.commit()
     with KnowledgeBaseReader(db_path, expected_terms_db_revision=REV) as reader:
         assert reader.parallel_examples("请确认操作。", to_chinese=False) == ()

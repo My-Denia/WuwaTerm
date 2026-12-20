@@ -926,7 +926,7 @@ def _stub_knowledge_rebuild(
         )
 
     monkeypatch.setattr(
-        "wuwaterm.knowledge_builder.build_knowledge_database_atomic",
+        "wuwaterm.knowledge_builder.build_knowledge_database",
         fake_build_knowledge,
     )
     return built
@@ -972,7 +972,7 @@ def test_update_cancellation_inside_build_keeps_the_active_revision(
 
     monkeypatch.setattr("wuwaterm.builder.build_database_atomic", fake_terms_build)
     monkeypatch.setattr(
-        "wuwaterm.knowledge_builder.build_knowledge_database_atomic",
+        "wuwaterm.knowledge_builder.build_knowledge_database",
         fake_knowledge_build,
     )
 

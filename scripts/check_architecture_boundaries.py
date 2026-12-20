@@ -140,6 +140,17 @@ KNOWN_SCRIPTS_CYCLES: frozenset[frozenset[str]] = frozenset()
 ADMISSION_FORBIDDEN_DYNAMIC_TOOLS = frozenset(
     {"deployment_admission", "check_architecture_boundaries"}
 )
+# Same-layer edges the layer sets cannot express: the importer names a module
+# that sits in its own layer, but the dependency would leak state across a
+# boundary. review runs its own request-local evaluation; it must never consume
+# the translation side's prepared ambiguous state.
+FORBIDDEN_IMPORT_EDGES: dict[str, frozenset[str]] = {
+    "review": frozenset({"term_preparation"}),
+}
+# single_char_context is pure request-local evidence: from the package it may
+# read the shared CJK span classifier and nothing else, so it cannot reach
+# TranslationContext or the read-only previous segment.
+SINGLE_CHAR_CONTEXT_ALLOWED_LOCAL_IMPORTS = frozenset({"cjk_span"})
 
 
 def _module_key_for_path(path: Path) -> str | None:
@@ -684,6 +695,21 @@ def check() -> list[str]:
                 failures.append(
                     f"{rel}: pure matching module must not import sqlite3 "
                     f"{bad_sqlite} (TYPE_CHECKING not exempt)"
+                )
+
+        forbidden = FORBIDDEN_IMPORT_EDGES.get(name, frozenset()) & local_all
+        if forbidden:
+            failures.append(
+                f"{rel}: must not import {sorted(forbidden)} (forbidden edge)"
+            )
+
+        if name == "single_char_context":
+            unexpected = local_all - SINGLE_CHAR_CONTEXT_ALLOWED_LOCAL_IMPORTS
+            if unexpected:
+                failures.append(
+                    f"{rel}: may only import "
+                    f"{sorted(SINGLE_CHAR_CONTEXT_ALLOWED_LOCAL_IMPORTS)} from the "
+                    f"package, found {sorted(unexpected)}"
                 )
 
         if name in NO_BUILDER_IMPORTS:

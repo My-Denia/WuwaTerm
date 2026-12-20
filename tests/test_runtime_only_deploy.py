@@ -1410,11 +1410,11 @@ def test_read_knowledge_identity_rejects_stale_builder_identity(tmp_path: Path, 
     conn = sqlite3.connect(kb_db)
     try:
         if defect in ("builder_v3", "builder_v4"):
-            conn.execute("DROP TABLE dialogue_occurrence")
+            conn.execute("DROP TABLE IF EXISTS dialogue_occurrence")
         if defect == "builder_v3":
             # Dropping the FTS5 virtual table also removes its shadow tables.
-            conn.execute("DROP TABLE parallel_fts")
-            conn.execute("DROP TABLE parallel_text")
+            conn.execute("DROP TABLE IF EXISTS parallel_fts")
+            conn.execute("DROP TABLE IF EXISTS parallel_text")
         if value is None:
             conn.execute("DELETE FROM kb_metadata WHERE key = ?", (key,))
         else:

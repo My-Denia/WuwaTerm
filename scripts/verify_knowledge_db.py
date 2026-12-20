@@ -26,8 +26,12 @@ from wuwaterm.knowledge_builder import (  # noqa: E402
     validate_source_commit,
 )
 from wuwaterm.knowledge_db import (  # noqa: E402
+    EXPECTED_KB_CORE_TABLES,
     EXPECTED_KB_ALL_TABLES,
     KB_BUILDER_VERSION,
+    KB_PARALLEL_CORPUS_ABSENT,
+    KB_PARALLEL_CORPUS_INCLUDED,
+    KB_PARALLEL_CORPUS_METADATA_KEY,
     KB_SCHEMA_VERSION,
     KnowledgeBaseError,
     KnowledgeBaseReader,
@@ -68,11 +72,26 @@ def _table_set_errors(conn: sqlite3.Connection) -> list[str]:
             "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
         )
     }
-    if tables != EXPECTED_KB_ALL_TABLES:
+    if tables not in (EXPECTED_KB_ALL_TABLES, EXPECTED_KB_CORE_TABLES):
         return [
             "table set mismatch: "
-            f"expected {sorted(EXPECTED_KB_ALL_TABLES)}, got {sorted(tables)}"
+            f"expected {sorted(EXPECTED_KB_ALL_TABLES)} or the corpus-free "
+            f"{sorted(EXPECTED_KB_CORE_TABLES)}, got {sorted(tables)}"
         ]
+    marker = conn.execute(
+        "SELECT value FROM kb_metadata WHERE key = ?",
+        (KB_PARALLEL_CORPUS_METADATA_KEY,),
+    ).fetchone()
+    has_corpus = "parallel_text" in tables
+    if marker is not None:
+        value = str(marker["value"])
+        if value not in (KB_PARALLEL_CORPUS_INCLUDED, KB_PARALLEL_CORPUS_ABSENT):
+            return [f"unsupported {KB_PARALLEL_CORPUS_METADATA_KEY}: {value!r}"]
+        if (value == KB_PARALLEL_CORPUS_INCLUDED) != has_corpus:
+            return [
+                f"{KB_PARALLEL_CORPUS_METADATA_KEY}={value!r} disagrees with "
+                "the table set"
+            ]
     return []
 
 

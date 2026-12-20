@@ -1,10 +1,9 @@
 """Deterministic post-verify check and its one bounded corrective call.
 
 The checker is the request's own term evidence plus Layer-1 structure
-checks; with ``WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL`` off it falls back to
-``review-v2``. Only a high-confidence defect earns a retry, the retry is one
-minimal call, and an answer that does not strictly improve is thrown away so
-a valid draft can never become a failure.
+checks. Only a high-confidence defect earns a retry, the retry is one minimal
+call, and an answer that does not strictly improve is thrown away so a valid
+draft can never become a failure.
 """
 
 from __future__ import annotations
@@ -52,8 +51,6 @@ def _translator(
     records,
     answers,
     *,
-    post_verify_repair=True,
-    en_zh_soft_all=False,
     name="post-verify.db",
 ):
     path = tmp_path / name
@@ -77,10 +74,7 @@ def _translator(
         return httpx.Response(200, json={"choices": [{"message": {"content": answer}}]})
 
     translator = SentenceTranslator(
-        path,
-        en_zh_soft_all=en_zh_soft_all,
-        post_verify_repair=post_verify_repair,
-        llm_transport=httpx.MockTransport(handler),
+        path, llm_transport=httpx.MockTransport(handler)
     )
     return translator, calls
 
@@ -185,7 +179,6 @@ def test_multi_sense_words_never_trigger_a_repair(tmp_path, source, draft):
         tmp_path,
         (_record("安可", "Encore"), _record("声骸", "Echo", category="echo")),
         (draft,),
-        en_zh_soft_all=True,
     )
 
     assert _translate(translator, source) == draft
@@ -256,47 +249,6 @@ def test_segment_spends_at_most_two_llm_calls(tmp_path):
 
     assert _translate(translator, "The Resonator Jinhsi appears.") == "共鸣者出现了。"
     assert len(calls) == 2
-
-
-def test_disabled_flag_keeps_the_single_call_path(tmp_path):
-    translator, calls = _translator(
-        tmp_path,
-        (_record("今汐", "Jinhsi"),),
-        ("共鸣者出现了。", "今汐出现了。"),
-        post_verify_repair=False,
-    )
-
-    assert _translate(translator, "The Resonator Jinhsi appears.") == "共鸣者出现了。"
-    assert len(calls) == 1
-
-
-def test_review_request_error_skips_term_review_without_failing(tmp_path, monkeypatch):
-    # A pair the reviewer refuses (too many scalars, a lone surrogate) must not
-    # turn a valid answer into an exception: structure findings still count,
-    # term review is simply skipped. This fixture leaves the soft-all switch
-    # off, so the checker really reaches the dictionary-review fallback that
-    # can raise (a weapon is a hard lock in en->zh as well).
-    import wuwaterm.sentence as sentence_module
-
-    def echo_lock(payload):
-        locked = payload["messages"][-1]["content"]
-        placeholder = re.search(
-            r"__WUWA_TERM_[0-9a-f]{16}_[0-9]{4}__", locked
-        ).group(0)
-        return f"{placeholder}出现了。"
-
-    translator, calls = _translator(
-        tmp_path,
-        (_record("今汐", "Jinhsi", category="weapon"),),
-        (echo_lock,),
-    )
-
-    def refuse(*_args, **_kwargs):
-        raise sentence_module.ReviewRequestError("too_many_scalars")
-
-    monkeypatch.setattr(sentence_module, "_review_pair", refuse)
-    assert _translate(translator, "Jinhsi appears.") == "今汐出现了。"
-    assert len(calls) == 1
 
 
 def test_a_speaker_only_term_never_triggers_a_body_repair(tmp_path):
@@ -396,8 +348,6 @@ def _term_messages(
     target: str,
     offered: tuple[DomainKnowledgeCandidate, ...] = (),
     references: tuple[TermReference, ...] = (),
-    *,
-    reviewed: bool = False,
 ) -> list[str]:
     return [
         defect.message
@@ -405,9 +355,7 @@ def _term_messages(
             source,
             target,
             to_chinese=True,
-            expected_terms=(
-                None if reviewed else _offered_expected_terms(source, references)
-            ),
+            expected_terms=_offered_expected_terms(source, references),
             offered_names=offered,
         )
         if defect.rule_id in ("missing_term", "untranslated_term")
@@ -542,29 +490,6 @@ def test_offered_name_spans_follow_the_lf_view_and_every_recorded_occurrence(
     asyncio.run(translator.aclose())
 
 
-def test_hard_lock_fallback_keeps_tags_and_crlf_coordinates(tmp_path):
-    # With the soft-all switch off the checker falls back to the dictionary
-    # review. That review runs on the LF source: a term inside an inline tag is
-    # still markup, and an official name the answer already carries is not
-    # demanded again.
-    translator, _calls = _translator(
-        tmp_path,
-        (
-            _record("符文", "Rune", category="weapon"),
-            _record("霜冻摇篮曲", "Frosted Lullaby", category="weapon"),
-        ),
-        (),
-        en_zh_soft_all=False,
-    )
-    source = "\r\nThe <ano=Rune>sky</ano> is clear.\r\nFrosted Lullaby plays."
-    translated = "天空晴朗。霜冻摇篮曲响起。"
-    assert _term_messages(translator, source, translated, reviewed=True) == []
-    assert _term_messages(
-        translator, source + "\r\nAnother Rune waits.", translated, reviewed=True
-    ) == ["missing official term Rune (official: 符文)"]
-    asyncio.run(translator.aclose())
-
-
 def test_a_compatible_long_translation_does_not_withdraw_the_short_term(tmp_path):
     # The short term's official form is a substring of the longer Chinese but
     # not a term in the answer: the ordinary check still fails, and the longer
@@ -650,7 +575,6 @@ def test_a_split_full_name_withdraws_a_conflicting_fragment(tmp_path):
             _record("聚变魔方", "Fusion Cube", category="weapon"),
         ),
         (f"新闻：{placeholders[0]}聚变魔方{placeholders[1]}。",),
-        en_zh_soft_all=True,
     )
     assert "聚变魔方" in _translate_protected(translator, source).render()
     assert len(calls) == 1
@@ -674,7 +598,6 @@ def test_an_entity_split_name_withdraws_a_conflicting_fragment(tmp_path):
             _record("幼年长离的幻影", "Young Changli's Mirage", category="weapon"),
         ),
         (f"状态：幻影{placeholder}",),
-        en_zh_soft_all=True,
     )
     assert "幻影" in _translate_protected(translator, source).render()
     assert len(calls) == 1
@@ -701,7 +624,6 @@ def test_a_split_full_name_does_not_hide_an_independent_occurrence(tmp_path):
             f"这个{placeholders[0]}聚变魔方{placeholders[1]}增强了。",
             f"这个{placeholders[0]}聚变魔方{placeholders[1]}增强了热熔。",
         ),
-        en_zh_soft_all=True,
     )
     assert "热熔" in _translate_protected(translator, source).render()
     assert len(calls) == 2
@@ -738,7 +660,6 @@ def test_the_offered_name_reaches_the_plain_post_verify_path(tmp_path):
         tmp_path,
         (_record("棱镜", "Prism", category="weapon"),),
         ("宿镜安然无恙。",),
-        en_zh_soft_all=True,
     )
     _offer_kb(translator, "Prisms of Fate", "宿镜")
 
@@ -751,7 +672,6 @@ def test_the_offered_name_reaches_the_plain_post_verify_path(tmp_path):
         tmp_path,
         (_record("棱镜", "Prism", category="weapon"),),
         ("宿镜安然无恙。给我一面镜子。", "宿镜安然无恙。给我一面棱镜。"),
-        en_zh_soft_all=True,
         name="post-verify-independent.db",
     )
     _offer_kb(translator, "Prisms of Fate", "宿镜")
@@ -782,7 +702,6 @@ def test_the_offered_name_reaches_the_protected_post_verify_path(tmp_path):
         tmp_path,
         (_record("棱镜", "Prism", category="weapon"),),
         (draft,),
-        en_zh_soft_all=True,
     )
     _offer_kb(translator, "Prisms of Fate", "宿镜")
 
@@ -825,7 +744,6 @@ def test_a_split_kb_name_accepts_any_admitted_translation(tmp_path):
         tmp_path,
         (),
         (f"{placeholders[0]}能源中心{placeholders[1]}矗立着。",),
-        en_zh_soft_all=True,
     )
     offer(translator)
     assert _translate_protected(translator, source).render() == (
@@ -840,7 +758,6 @@ def test_a_split_kb_name_accepts_any_admitted_translation(tmp_path):
             f"{placeholders[0]}能量枢纽{placeholders[1]}矗立着。",
             f"{placeholders[0]}蓄能中枢{placeholders[1]}矗立着。",
         ),
-        en_zh_soft_all=True,
         name="post-verify-kb-alternatives.db",
     )
     offer(translator)
@@ -889,7 +806,6 @@ def test_each_position_is_judged_on_its_own_longer_name(tmp_path):
             _record("聚变魔方", "Fusion Cube", category="weapon"),
         ),
         (f"聚变爆发和{placeholders[0]}聚变魔方{placeholders[1]}。",),
-        en_zh_soft_all=True,
     )
     _offer_kb(translator, "Fusion Burst", "聚变爆发")
 
@@ -919,7 +835,6 @@ def test_a_delivered_complete_name_is_not_forced_to_change(tmp_path):
             _record("聚变魔方", "Fusion Cube", category="weapon"),
         ),
         (f"新闻：{placeholders[0]}聚变魔方{placeholders[1]}。",),
-        en_zh_soft_all=True,
     )
 
     assert "聚变魔方" in _translate_protected(translator, source).render()
@@ -948,7 +863,6 @@ def test_a_compatible_complete_name_keeps_the_fragment_requirement(tmp_path):
             f"新闻：{placeholders[0]}魔法方块{placeholders[1]}。",
             f"新闻：{placeholders[0]}热熔方块{placeholders[1]}。",
         ),
-        en_zh_soft_all=True,
     )
 
     assert "热熔方块" in _translate_protected(translator, source).render()
@@ -985,7 +899,6 @@ def test_a_reference_only_full_name_still_withdraws_a_fragment(tmp_path):
             _reference_only_record("灯影", "Lamplight in Mirage", "fixture:ro:1"),
         ),
         (f"{placeholders[0]}灯影{placeholders[1]}发光。",),
-        en_zh_soft_all=True,
     )
 
     assert "灯影" in _translate_protected(translator, source).render()
@@ -1010,7 +923,6 @@ def test_a_delivered_dictionary_name_withdraws_the_kb_alternative(tmp_path):
             _record("帮派成员", "Gang Member", category="weapon"),
         ),
         (f"{placeholders[0]}帮派成员{placeholders[1]}。",),
-        en_zh_soft_all=True,
     )
     _offer_kb(translator, "Gang Member", "帮派打手")
 
@@ -1018,47 +930,11 @@ def test_a_delivered_dictionary_name_withdraws_the_kb_alternative(tmp_path):
     assert len(calls) == 1
 
 
-def test_the_soft_all_switch_keeps_the_dictionary_review(tmp_path):
-    # With the switch off the request goes back to the dictionary review even
-    # when this segment happens to have no hard lock: the fragment is a
-    # resonator reference, while the complete name is a weapon hard lock on the
-    # joined text, so the joined-text withdrawal cannot see it. Routing by the
-    # segment's locks here would build request evidence and repair.
-    source = ProtectedText(
-        ("We talked about ", "Reminiscence", ": Denia."),
-        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
-    )
-    placeholders = re.findall(
-        r"__WUWA_HTML_[0-9a-f]{16}_\d{4}__", source.for_model()
-    )
-    translator, calls = _translator(
-        tmp_path,
-        (
-            _record("追忆状态", "Reminiscence", category="resonator"),
-            _record("共鸣回响·达妮娅", "Reminiscence: Denia", category="weapon"),
-        ),
-        (f"我们聊到了{placeholders[0]}共鸣回响{placeholders[1]}·达妮娅。",),
-        en_zh_soft_all=False,
-    )
-
-    final = _translate_protected(translator, source)
-    assert "共鸣回响" in final.render() and "达妮娅" in final.render()
-    assert len(calls) == 1
-
-
-# --- Conditional term-review repair ------------------------------------------
-#
-# A pure missing-term defect set with the request's own term evidence open may
-# keep the draft: the repair restates the reference as guidance instead of
-# ordering a substitution. Every other defect set keeps the original request.
-
-
 def test_a_pure_missing_term_gets_the_conditional_review(tmp_path):
     translator, calls = _translator(
         tmp_path,
         (_record("今汐", "Jinhsi"),),
         ("共鸣者出现了。", "今汐出现了。"),
-        en_zh_soft_all=True,
     )
 
     assert _translate(translator, "The Resonator Jinhsi appears.") == "今汐出现了。"
@@ -1075,7 +951,6 @@ def test_the_term_review_keeps_an_ordinary_meaning_and_counts_it_retained(tmp_pa
         tmp_path,
         (_record("棱镜", "Prism", category="weapon"),),
         (draft,),
-        en_zh_soft_all=True,
     )
 
     result, trace = _traced(
@@ -1098,7 +973,6 @@ def test_a_term_review_without_a_strict_improvement_falls_back_to_the_draft(tmp_
         tmp_path,
         (_record("今汐", "Jinhsi"),),
         ("她出现了。", "他出现了。"),
-        en_zh_soft_all=True,
     )
 
     result, trace = _traced(
@@ -1118,7 +992,6 @@ def test_a_mixed_defect_set_keeps_the_original_repair_request(tmp_path):
         tmp_path,
         (_record("今汐", "Jinhsi"),),
         ("她造成了伤害。", "今汐造成了 350 点伤害。"),
-        en_zh_soft_all=True,
     )
 
     assert _translate(translator, "Jinhsi dealt 350 damage.") == "今汐造成了 350 点伤害。"
@@ -1141,7 +1014,6 @@ def test_the_protected_term_review_counts_an_unchanged_answer_as_retained(tmp_pa
         tmp_path,
         (_record("今汐", "Jinhsi"),),
         (draft,),
-        en_zh_soft_all=True,
     )
 
     final, trace = _traced(

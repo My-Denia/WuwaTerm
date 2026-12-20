@@ -70,7 +70,7 @@ def test_shared_first_pass_recovers_without_caching_degradation(
         db, records=(TermRecord("item", "fixture", "1", "Item_1", "星声", "Astrite"),)
     )
     make_knowledge_db(
-        kb, terms_db_revision=revision,
+        kb, terms_db_revision=revision, include_parallel_corpus=True,
         entities=(EntitySpec("element:glacio", "element", "fixture", "2", "冷凝", "Glacio"),),
     )
     translator = build_translator(
@@ -100,6 +100,11 @@ def test_shared_first_pass_recovers_without_caching_degradation(
         return messages[-1]["content"].replace(source, "天黑之前请回来。")
 
     monkeypatch.setattr(KnowledgeBaseReader, "parallel_examples", read)
+    # The eval fixture's knowledge.db predates the opt-in corpus; this test
+    # covers the runtime plumbing, not the artifact shape.
+    monkeypatch.setattr(
+        KnowledgeBaseReader, "has_parallel_corpus", property(lambda self: True)
+    )
     monkeypatch.setattr(llm_transport, "post_chat_completion", post)
 
     async def exercise() -> None:
@@ -178,6 +183,8 @@ def test_document_switch_keeps_term_lookup_but_skips_new_passages(
     passage_reads: list[str] = []
 
     class Reader:
+        has_parallel_corpus = True
+
         def query(self, text, **kwargs):
             term_reads.append(text)
             return ()
@@ -233,6 +240,11 @@ def test_only_opted_in_candidate_queries_examples_across_long_segments(tmp_path,
         return (replace(PASSAGE, zh="天黑之前请回来。"),)
 
     monkeypatch.setattr(KnowledgeBaseReader, "parallel_examples", read)
+    # The eval fixture's knowledge.db predates the opt-in corpus; this test
+    # covers the runtime plumbing, not the artifact shape.
+    monkeypatch.setattr(
+        KnowledgeBaseReader, "has_parallel_corpus", property(lambda self: True)
+    )
 
     async def run():
         async with ev._echo_transport() as echo:
@@ -315,6 +327,7 @@ def test_skill_passage_uses_current_sentence_and_exact_context(tmp_path: Path) -
             RelationSpec("skill:3", "skill_of", "resonator:0", "fixture", "other"),
             RelationSpec("skill:1", "mentions_term", "term:2", "fixture", "Detail:2"),
         ],
+        include_parallel_corpus=True,
         parallel_texts=(resume, detail, *exact), parallel_sources=("fixture",),
     )
     translator = build_translator(db, knowledge_db_path=kb, parallel_examples_enabled=True)
@@ -408,6 +421,7 @@ def test_unnamed_description_enriches_only_a_unique_complete_hit(tmp_path: Path)
             RelationSpec(f"skill:{i}", "skill_of", "resonator:1", "fixture", str(i))
             for i in (1, 2, 3)
         ],
+        include_parallel_corpus=True,
         parallel_texts=rows, parallel_sources=("fixture",),
     )
     translator = build_translator(db, knowledge_db_path=kb, parallel_examples_enabled=True)
@@ -487,6 +501,7 @@ def test_skill_identity_uses_whole_role_spans_and_official_ownership(tmp_path: P
             RelationSpec(f"skill:{i}", "skill_of", f"resonator:{i}", "fixture", str(i))
             for i in range(len(skills))
         ],
+        include_parallel_corpus=True,
         parallel_texts=passages, parallel_sources=("fixture",),
     )
     translator = build_translator(db, knowledge_db_path=kb, parallel_examples_enabled=True)

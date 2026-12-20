@@ -43,6 +43,9 @@ from .domain_knowledge import (
 )
 from .knowledge_db import (
     KB_BUILDER_VERSION,
+    KB_PARALLEL_CORPUS_ABSENT,
+    KB_PARALLEL_CORPUS_INCLUDED,
+    KB_PARALLEL_CORPUS_METADATA_KEY,
     KB_SCHEMA_VERSION,
     compute_kb_feature_fingerprint,
     compute_terms_db_revision,
@@ -1104,6 +1107,7 @@ def create_knowledge_database(
     source_provenance: SourceProvenance,
     skipped_curated_aliases: int = 0,
     terms_db_path: str | Path | None = None,
+    include_parallel_corpus: bool = False,
     parallel_texts: Sequence[ParallelText] = (),
     parallel_sources: Sequence[str] = (),
     flow_path: Path | None = None,
@@ -1115,13 +1119,23 @@ def create_knowledge_database(
     integrity, and replaces ``db_path`` only after the new artifact succeeds.
     Any failure preserves an existing database at ``db_path`` untouched.
 
-    ``parallel_texts`` (see :func:`wuwaterm.corpus_builder.extract_parallel_texts`)
-    fills the official parallel corpus; ``parallel_sources`` names the files it
-    was read from. Without them the corpus tables exist and stay empty.
+    ``include_parallel_corpus`` is the explicit opt-in for the official
+    parallel corpus and its dialogue occurrences. It is off by default because
+    the runtime never reads that corpus unless
+    ``WUWATERM_TRANSLATION_PARALLEL_EXAMPLES`` is on. ``parallel_texts`` (see
+    :func:`wuwaterm.corpus_builder.extract_parallel_texts`) and
+    ``parallel_sources`` name the rows and the files they were read from, and
+    ``flow_path`` supplies the ShowTalk records; all three require the opt-in.
     """
     if not terms_db_revision or not terms_db_revision.strip():
         raise KnowledgeBuildError("terms_db_revision is required")
-    if parallel_texts and not parallel_sources:
+    if not include_parallel_corpus and (
+        parallel_texts or parallel_sources or flow_path is not None
+    ):
+        raise KnowledgeBuildError(
+            "parallel corpus inputs require include_parallel_corpus=True"
+        )
+    if include_parallel_corpus and parallel_texts and not parallel_sources:
         raise KnowledgeBuildError("parallel_texts require parallel_sources")
     observe_cancellation(check_cancelled)
 
@@ -1208,7 +1222,9 @@ def create_knowledge_database(
         conn = sqlite3.connect(tmp_path)
         try:
             conn.row_factory = sqlite3.Row
-            initialize_knowledge_db(conn)
+            initialize_knowledge_db(
+                conn, include_parallel_corpus=include_parallel_corpus
+            )
             conn.execute("PRAGMA foreign_keys = ON;")
 
             metadata = {
@@ -1222,8 +1238,16 @@ def create_knowledge_database(
                 "source_game_version": source_provenance.game_version,
                 "source_resource_version": source_provenance.resource_version,
                 "source_changelist": source_provenance.changelist,
-                "parallel_sources": json.dumps(list(parallel_sources)),
             }
+            if include_parallel_corpus:
+                metadata.update(
+                    {
+                        KB_PARALLEL_CORPUS_METADATA_KEY: KB_PARALLEL_CORPUS_INCLUDED,
+                        "parallel_sources": json.dumps(list(parallel_sources)),
+                    }
+                )
+            else:
+                metadata[KB_PARALLEL_CORPUS_METADATA_KEY] = KB_PARALLEL_CORPUS_ABSENT
             conn.executemany(
                 "INSERT INTO kb_metadata(key, value) VALUES (?, ?)",
                 sorted(metadata.items()),
@@ -1362,32 +1386,35 @@ def create_knowledge_database(
             )
             observe_cancellation(check_cancelled)
 
-            try:
-                parallel_row_count = write_parallel_corpus(
-                    conn, parallel_texts, check_cancelled=check_cancelled
-                )
-                states: list[dict[str, Any]] = []
-                revision_inputs = list(parallel_sources)
-                if flow_path is not None:
-                    raw_flow = flow_path.read_bytes()
-                    revision_inputs.append(hashlib.sha256(raw_flow).hexdigest())
-                    states = json.loads(raw_flow)
-                    del raw_flow
-                    if not isinstance(states, list):
-                        raise KnowledgeBuildError(f"expected JSON array in {flow_path}")
+            parallel_row_count = 0
+            occurrence_count = 0
+            if include_parallel_corpus:
+                try:
+                    parallel_row_count = write_parallel_corpus(
+                        conn, parallel_texts, check_cancelled=check_cancelled
+                    )
+                    states: list[dict[str, Any]] = []
+                    revision_inputs = list(parallel_sources)
+                    if flow_path is not None:
+                        raw_flow = flow_path.read_bytes()
+                        revision_inputs.append(hashlib.sha256(raw_flow).hexdigest())
+                        states = json.loads(raw_flow)
+                        del raw_flow
+                        if not isinstance(states, list):
+                            raise KnowledgeBuildError(f"expected JSON array in {flow_path}")
 
-                conn.execute(
-                    "INSERT INTO kb_metadata(key, value) VALUES ('parallel_revision', ?)",
-                    (compute_parallel_revision(parallel_texts, revision_inputs),),
-                )
-                occurrence_count = write_dialogue_corpus(
-                    conn, states, check_cancelled=check_cancelled
-                )
-                del states
-            except (sqlite3.DatabaseError, json.JSONDecodeError) as exc:
-                raise KnowledgeBuildError(
-                    f"parallel corpus build failed: {exc}"
-                ) from exc
+                    conn.execute(
+                        "INSERT INTO kb_metadata(key, value) VALUES ('parallel_revision', ?)",
+                        (compute_parallel_revision(parallel_texts, revision_inputs),),
+                    )
+                    occurrence_count = write_dialogue_corpus(
+                        conn, states, check_cancelled=check_cancelled
+                    )
+                    del states
+                except (sqlite3.DatabaseError, json.JSONDecodeError) as exc:
+                    raise KnowledgeBuildError(
+                        f"parallel corpus build failed: {exc}"
+                    ) from exc
 
             fk_violations = conn.execute("PRAGMA foreign_key_check").fetchall()
             if fk_violations:
@@ -1551,9 +1578,15 @@ def build_knowledge_database(
     profile_name: str | None = None,
     source_provenance: SourceProvenance | None = None,
     source_commit: str | None = None,
+    include_parallel_corpus: bool = False,
     check_cancelled: Callable[[], None] | None = None,
 ) -> KnowledgeBuildStats:
-    """Build ``knowledge.db`` atomically from a WutheringData directory."""
+    """Build ``knowledge.db`` atomically from a WutheringData directory.
+
+    ``include_parallel_corpus`` opts into the official bilingual TextMap
+    corpus and ShowTalk occurrences; the default build skips reading the full
+    MultiText pairs for it and writing the large ``parallel_*`` tables.
+    """
     observe_cancellation(check_cancelled)
     _assert_distinct_terms_and_kb_paths(db_path, terms_db_path)
     root = Path(data_dir)
@@ -1598,13 +1631,22 @@ def build_knowledge_database(
         textmaps=textmaps,
         check_cancelled=check_cancelled,
     )
-    parallel_texts = extract_parallel_texts(textmaps.zh, textmaps.en)
-    redirected = textmaps.zh.redirected | textmaps.en.redirected
-    redirects_in_corpus = sum(1 for row in parallel_texts if row.text_key in redirected)
-    observe_cancellation(check_cancelled)
-    flow = root / FLOW_STATE_SOURCE
-    flow_path = flow if flow.is_file() else None
-    sources = textmaps.sources + ((FLOW_STATE_SOURCE,) if flow_path else ())
+    parallel_texts: list[ParallelText] = []
+    redirects_in_corpus = 0
+    redirects_excluded = 0
+    sources: tuple[str, ...] = ()
+    flow_path: Path | None = None
+    if include_parallel_corpus:
+        parallel_texts = extract_parallel_texts(textmaps.zh, textmaps.en)
+        redirected = textmaps.zh.redirected | textmaps.en.redirected
+        redirects_in_corpus = sum(
+            1 for row in parallel_texts if row.text_key in redirected
+        )
+        redirects_excluded = len(redirected) - redirects_in_corpus
+        observe_cancellation(check_cancelled)
+        flow = root / FLOW_STATE_SOURCE
+        flow_path = flow if flow.is_file() else None
+        sources = textmaps.sources + ((FLOW_STATE_SOURCE,) if flow_path else ())
     stats = create_knowledge_database(
         db_path,
         entities=entities,
@@ -1615,35 +1657,10 @@ def build_knowledge_database(
         source_provenance=provenance,
         skipped_curated_aliases=extract_stats.get("skipped_curated_aliases", 0),
         terms_db_path=terms_db_path,
+        include_parallel_corpus=include_parallel_corpus,
         parallel_texts=parallel_texts,
         parallel_sources=sources,
         flow_path=flow_path,
         check_cancelled=check_cancelled,
     )
-    return replace(
-        stats, parallel_redirects_excluded=len(redirected) - redirects_in_corpus
-    )
-
-
-def build_knowledge_database_atomic(
-    data_dir: str | Path,
-    db_path: str | Path,
-    *,
-    terms_db_path: str | Path | None = None,
-    terms_db_revision: str | None = None,
-    profile_name: str | None = None,
-    source_provenance: SourceProvenance | None = None,
-    source_commit: str | None = None,
-    check_cancelled: Callable[[], None] | None = None,
-) -> KnowledgeBuildStats:
-    """Atomic compatibility alias for :func:`build_knowledge_database`."""
-    return build_knowledge_database(
-        data_dir,
-        db_path,
-        terms_db_path=terms_db_path,
-        terms_db_revision=terms_db_revision,
-        profile_name=profile_name,
-        source_provenance=source_provenance,
-        source_commit=source_commit,
-        check_cancelled=check_cancelled,
-    )
+    return replace(stats, parallel_redirects_excluded=redirects_excluded)

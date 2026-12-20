@@ -38,11 +38,6 @@ def test_api_protocol_opt_in_preserves_other_payloads(monkeypatch, sample_db, tm
         return client_type(**kwargs)
 
     monkeypatch.setattr(httpx, "AsyncClient", client)
-    # The protocol instruction only exists on a hard-locked request. The
-    # rollback switch keeps the pre-G4 behaviour for the translator create_app
-    # builds itself -- the production assembly this test covers -- and for the
-    # library default it is compared against.
-    monkeypatch.setenv("WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL", "off")
     app = create_app(
         ApiSettings(db_path=sample_db, device_db_path=tmp_path / "devices.db")
     )
@@ -63,12 +58,12 @@ def test_api_protocol_opt_in_preserves_other_payloads(monkeypatch, sample_db, tm
     asyncio.run(run())
     assert len(payloads) == 2
     before, after = payloads
-    if to_chinese and not html_mode:
-        assert "Placeholder tokens (__WUWA_TERM_...__) are mandatory syntax" in after["messages"][0]["content"]
-        assert "Placeholder tokens (__WUWA_TERM_...__) are mandatory syntax" not in before["messages"][0]["content"]
-        assert after["messages"][1:] == before["messages"][1:]
-    else:
-        assert after == before
+    # The protocol instruction exists only on a hard-locked request, and the G4
+    # policy turns every official en->zh lock into a soft reference. The API
+    # opt-in is therefore inert here; the instruction itself is covered by
+    # test_protocol_candidate_is_explicit_and_plain_en_zh_only with an
+    # explicit lock.
+    assert after == before
 
 
 @pytest.mark.parametrize("opt_in,to_chinese,html_mode", [
@@ -188,9 +183,9 @@ def test_public_translation_entries_preserve_default_payloads(
         asyncio.run(run())
     assert len(payloads) == 2
     before, after = payloads
-    if to_chinese and not html_mode:
-        assert "Placeholder tokens (__WUWA_TERM_...__) are mandatory syntax" in after["messages"][0]["content"]
-        assert "Placeholder tokens (__WUWA_TERM_...__) are mandatory syntax" not in before["messages"][0]["content"]
-        assert after["messages"][1:] == before["messages"][1:]
-    else:
-        assert after == before
+    # The protocol instruction exists only on a hard-locked request, and the G4
+    # policy turns every official en->zh lock into a soft reference. The API
+    # opt-in is therefore inert here; the instruction itself is covered by
+    # test_protocol_candidate_is_explicit_and_plain_en_zh_only with an
+    # explicit lock.
+    assert after == before

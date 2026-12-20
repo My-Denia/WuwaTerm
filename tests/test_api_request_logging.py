@@ -56,15 +56,17 @@ TEST_SECRET = "unguessable-material-for-tests-0123456789abcdef"
 
 
 def build_app(tmp_path: Path, db_path: Path, **overrides):
-    # These tests drive the hard-lock placeholder diagnostics; the G4
-    # production default supplies the same officials as soft references and
-    # leaves no placeholder to lose or duplicate.
-    from wuwaterm.application import build_translator
+    # These tests drive the hard-lock placeholder diagnostics. G4 makes every
+    # official en->zh lock a soft reference, so the narrowing experiment keeps
+    # the fixture's core terms hard-locked here.
+    from wuwaterm.sentence import SentenceTranslator
 
     return build_client_app(
         tmp_path,
         db_path,
-        translator=build_translator(db_path, en_zh_soft_all=False),
+        translator=SentenceTranslator(
+            db_path, en_zh_soft_reference_categories=("item",)
+        ),
         **overrides,
     )
 

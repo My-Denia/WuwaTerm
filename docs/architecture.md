@@ -322,7 +322,9 @@ knowledge_runtime (thread-safe revision-checked runtime + query)
 | Bootstrap | `cli`, `core_cli`, `local_data`, `web_component`, `workbench_archive` | Telegram SDK; may wire both runtime and builder entrypoints |
 
 `corpus_builder` builds the optional parallel TextMap corpus offline.
-The default G4 path queries entity knowledge and skips parallel retrieval.
+`build-kb` writes it only with `--with-corpus`; the default artifact omits
+the corpus tables. The default G4 path queries entity knowledge and skips
+parallel retrieval.
 With `parallel_examples_enabled=True`, the same reader session can supply up
 to two complete Chinese–English examples per initial translation prompt.
 Each serialized example is limited to 900 characters. Ordinary examples have
@@ -602,9 +604,8 @@ fragment would be reported, it leaves a compatible alternative and an
 independent occurrence alone, and it never adds a requirement. The same
 evidence judges the draft and the retry. Text longer
 than 2,000 Unicode scalars, or carrying an isolated surrogate, used to skip
-term review entirely; this path now checks it, while the
-`WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL=off` path keeps the dictionary review
-and its 2,000-scalar cap. The postprocess
+term review entirely; this path now checks it, and the retired dictionary
+review is gone with its 2,000-scalar cap. The postprocess
 version that keys the translation cache covers the change.
 
 **Knowledge-base fragment surfaces.** The soft block groups candidates by
@@ -624,16 +625,14 @@ and term review are unchanged, including same-position alternatives and
 ordinary-word review. The cache key includes the updated postprocess version.
 
 **Conditional term review.** When an `en->zh` draft's only deterministic
-defects are missing official terms and the request carries its own term
-evidence (`expected_terms is not None`, i.e. `WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL`
-is on), the one corrective call restates those references as guidance instead
+defects are missing official terms, and the request's own term evidence is what
+judged them, the one corrective call restates those references as guidance instead
 of as a defect list: the model corrects a name only where the source word
 refers to that official game concept and the draft names it differently, and
 keeps the draft's wording where the word has its ordinary meaning. The request
 stays one call. Any other defect set -- an untranslated game term, a number, a
 paragraph or tag problem -- keeps the original defect-list request byte for
-byte and is never split into a second call; the same holds for the
-soft-all-off dictionary review (including its hard-lock fallback) and for
+byte and is never split into a second call; the same holds for
 `zh->en`, which only repairs tags. A retry under the conditional wording that returns the draft unchanged
 is a retention, not a failure: the draft is delivered and the request trace
 counts it separately (`post_verify_repair_retained`), so failed attempts stay

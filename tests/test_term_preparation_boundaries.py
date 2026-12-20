@@ -14,6 +14,7 @@ import sys
 import httpx
 import pytest
 
+from tests.conftest import HARD_LOCK_CATEGORIES
 from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.models import TermRecord
 from wuwaterm.protected_text import ProtectedStructure, ProtectedText
@@ -181,7 +182,6 @@ def test_soft_reference_keeps_the_selected_dictionary_category():
         reference_candidates={"North Ridge": ((*pair, "core_term"),)},
         reference_only=frozenset(),
         to_chinese=True,
-        en_zh_soft_all=True,
         allow_plural_inflection=True,
         nfkc_spellings=frozenset(),
         placeholder_prefix="__P_",
@@ -294,8 +294,12 @@ def test_prepared_terms_carries_structured_references_with_occurrences_and_prove
         allow_plural_inflection=False,
         placeholder_prefix="__P_",
     )
-    assert len(prepared.references) == 2
-    jinhsi_ref, camellya_ref = prepared.references
+    # G4 also demotes Echo to a soft reference, so every official surface here
+    # is a reference and none is a placeholder.
+    assert prepared.locks == ()
+    by_surface = {ref.source: ref for ref in prepared.references}
+    assert set(by_surface) == {"Echo", "Jinhsi", "Camellya"}
+    jinhsi_ref, camellya_ref = by_surface["Jinhsi"], by_surface["Camellya"]
     assert jinhsi_ref.as_tuple() == ("Jinhsi", "今汐", "Jinhsi", "resonator")
     assert [(occ.segment_index, occ.start, occ.end, occ.matched_text) for occ in jinhsi_ref.occurrences] == [
         (0, 5, 11, "Jinhsi"),
@@ -329,7 +333,11 @@ def test_structured_references_preserve_exact_llm_request_payload(monkeypatch, s
             200, json={"choices": [{"message": {"content": body["messages"][-1]["content"]}}]}
         )
 
-    translator = SentenceTranslator(sample_db, llm_transport=httpx.MockTransport(echo))
+    translator = SentenceTranslator(
+        sample_db,
+        en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES,
+        llm_transport=httpx.MockTransport(echo),
+    )
 
     async def run():
         try:

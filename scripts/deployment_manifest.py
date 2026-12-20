@@ -29,6 +29,7 @@ from wuwaterm.constants import get_source_profile  # noqa: E402
 from wuwaterm.db import LEGACY_SCHEMA_VERSIONS, SCHEMA_VERSION  # noqa: E402
 from wuwaterm.knowledge_db import (  # noqa: E402
     EXPECTED_KB_ALL_TABLES,
+    EXPECTED_KB_CORE_TABLES,
     EXPECTED_KB_FTS_SHADOW_TABLES,
     EXPECTED_KB_LOGICAL_TABLES,
     KB_BUILDER_VERSION,
@@ -910,10 +911,17 @@ def read_knowledge_identity(
     try:
         with closing(sqlite3.connect(database_uri, uri=True)) as conn:
             tables = {str(row[0]) for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-            # Recognize v3 and v4 only to report the required rebuild.
+            # The parallel corpus is opt-in now, so both the full and the
+            # corpus-free shape are current. Recognize v3 and v4 only to
+            # report the required rebuild.
             legacy_tables = EXPECTED_KB_LOGICAL_TABLES | EXPECTED_KB_FTS_SHADOW_TABLES
             v4_tables = EXPECTED_KB_ALL_TABLES - {"dialogue_occurrence"}
-            if tables not in (EXPECTED_KB_ALL_TABLES, v4_tables, legacy_tables):
+            if tables not in (
+                EXPECTED_KB_ALL_TABLES,
+                EXPECTED_KB_CORE_TABLES,
+                v4_tables,
+                legacy_tables,
+            ):
                 raise ManifestError("knowledge database table schema mismatch", code="knowledge_database_schema_mismatch")
             rows = conn.execute(
                 "SELECT key, value FROM kb_metadata WHERE key IN "
@@ -943,7 +951,7 @@ def read_knowledge_identity(
     # and never reads the stale one back through this function.
     actual_builder_version = metadata.get("kb_builder_version", "")
     actual_fingerprint = metadata.get("kb_feature_fingerprint", "")
-    if tables != EXPECTED_KB_ALL_TABLES and actual_builder_version in ("", KB_BUILDER_VERSION):
+    if tables not in (EXPECTED_KB_ALL_TABLES, EXPECTED_KB_CORE_TABLES) and actual_builder_version in ("", KB_BUILDER_VERSION):
         raise ManifestError("knowledge database table schema mismatch", code="knowledge_database_schema_mismatch")
     expected_fingerprint = compute_kb_feature_fingerprint()
     if actual_builder_version != KB_BUILDER_VERSION or actual_fingerprint != expected_fingerprint:
