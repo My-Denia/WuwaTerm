@@ -20,6 +20,8 @@ from tests._product_test_helpers import ScriptedLlm, enable_llm_env
 from tests.conftest import make_terms_db
 from wuwaterm.domain_knowledge import (
     DomainKnowledgeCandidate,
+    StructuredEntityFact,
+    compact_domain_knowledge_char_cap,
     domain_knowledge_prompt_token_budget,
     estimate_prompt_tokens,
 )
@@ -42,6 +44,7 @@ from wuwaterm.translation_plan import (
     _format_selected_domain_knowledge_block,
     build_translation_prompt,
     build_translation_request_spec,
+    render_compact_domain_knowledge,
 )
 import wuwaterm.translation_plan as tp
 
@@ -343,9 +346,84 @@ def test_compact_knowledge_block_stays_within_mixed_token_budget(source_len: int
     body = rendered.split(DOMAIN_KNOWLEDGE_HEADER, 1)[1].strip()
     assert body
     assert estimate_prompt_tokens(body) <= domain_knowledge_prompt_token_budget(source)
-    assert len(body) <= 400
+    assert len(body) <= compact_domain_knowledge_char_cap(source)
     assert len(body.splitlines()) >= 1
     assert all("=" in line for line in body.splitlines())
+
+
+def test_long_source_scales_the_char_cap_and_shares_it_with_unlocked_kb_entities() -> None:
+    # A short source keeps the documented 400-scalar ceiling exactly; a long
+    # manuscript paragraph scales up to 800, and an explicit caller cap wins.
+    assert compact_domain_knowledge_char_cap("x" * 1500) == 400
+    assert compact_domain_knowledge_char_cap("x" * 1501) == 400
+    assert compact_domain_knowledge_char_cap("x" * 4000) == 800
+    assert compact_domain_knowledge_char_cap("x" * 10000) == 800
+    assert compact_domain_knowledge_char_cap("x" * 100, max_chars=500) == 500
+
+    names = ["漂泊者", "今汐", "椿", "守岸人", "长离", "珂莱塔"]
+    filler = "鸣潮世界的旅途见闻与风土记录。" * 400
+    source = ((" ".join(names) + " " + filler)[:3900] + " " + "科考摩托 " * 6)[:4000]
+    motorbike = DomainKnowledgeCandidate(
+        entity_id="loading_tip:201107",
+        source_surface="科考摩托",
+        zh="科考摩托",
+        en="Expedition Motorbike",
+        entity_type="loading_tip",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.95,
+        evidence_tier="exact_surface",
+        matched_source_spans=((source.index("科考摩托"), source.index("科考摩托") + 4),),
+    )
+    # Six anchored dossier lines are longer than the short-form ceiling, so the
+    # old first-come render spent the whole budget on them and dropped the
+    # official KB entity.
+    facts = tuple(
+        StructuredEntityFact(
+            entity_id=f"resonator:{1000 + index}",
+            surface=name,
+            hint=f"pronoun: she/her {index} " + "x" * 40,
+            anchored=True,
+            priority=index % 3,
+        )
+        for index, name in enumerate(names)
+    )
+    render = render_compact_domain_knowledge(
+        (motorbike,), to_chinese=False, source_text=source, structured_facts=facts
+    )
+    assert "科考摩托=Expedition Motorbike" in render.body
+    assert [c.entity_id for c in render.selected_candidates] == ["loading_tip:201107"]
+    assert render.background_facts
+    assert len(render.body) <= 800
+    assert estimate_prompt_tokens(render.body) <= domain_knowledge_prompt_token_budget(source)
+    # Prompt lines, references, selected candidates and background facts stay 1:1.
+    assert len(render.lines) == len(render.references)
+    assert len(render.references) == len(render.background_facts) + len(
+        render.selected_candidates
+    )
+
+    # The same scenario below the long-source threshold still locks at 400.
+    short_source = (" ".join(names) + " 科考摩托 " + "a" * 1400)[:1500]
+    short_render = render_compact_domain_knowledge(
+        (
+            DomainKnowledgeCandidate(
+                entity_id="loading_tip:201107",
+                source_surface="科考摩托",
+                zh="科考摩托",
+                en="Expedition Motorbike",
+                entity_type="loading_tip",
+                trust_tier="official_authoritative",
+                retrieval_channel="lexical_alias",
+                score=0.95,
+                evidence_tier="exact_surface",
+                matched_source_spans=((short_source.index("科考摩托"), short_source.index("科考摩托") + 4),),
+            ),
+        ),
+        to_chinese=False,
+        source_text=short_source,
+        structured_facts=facts,
+    )
+    assert len(short_render.body) <= 400
 
 
 def test_english_source_with_chinese_knowledge_block_respects_mixed_budget() -> None:
