@@ -65,13 +65,16 @@ from .lookup import (
     build_lockable_snapshot,
     preferred_exact_entry,
 )
+from .evidence import EvidenceLedger
 from .models import TermEntry
 from .normalize import layout_text, normalize_prose_text, normalize_text
 from .protected_text import ProtectedText, ProtectedTextIntegrityError
 from .semantic_review_contract import PRECEDENT_WORDING
 from .structural_checks import (
     StructureFinding,
+    TAG_BINDING_RULE_ID,
     check_segment_structure,
+    check_tag_binding,
     paragraph_line_counts as _paragraph_line_counts,
     regroup_lines_into_source_paragraphs as _regroup_lines_into_source_paragraphs,
 )
@@ -145,8 +148,11 @@ from .translation_plan import (
     TranslationRequestSpec as TranslationRequestSpec,
     build_paragraph_repair_request_spec as build_paragraph_repair_request_spec,
     build_timeout_fallback_request_spec as build_timeout_fallback_request_spec,
+    domain_knowledge_candidates_from_ledger_entries as _ledger_kb_candidates,
+    assemble_evidence_ledger,
     build_translation_request_spec as build_translation_request_spec,
     canonical_json,
+    reference_obligation,
     coerce_term_reference as _coerce_term_reference,
     normalize_soft_reference_categories,
     official_source_surfaces,
@@ -375,6 +381,7 @@ _STRUCTURE_DAMAGE_RULES = frozenset(
         "number_missing",
         "placeholder_missing",
         "placeholder_unexpected",
+        "tag_binding",
         "tag_unbalanced",
     }
 )
@@ -509,10 +516,26 @@ def _structure_message(finding: StructureFinding) -> str:
         )
     if rule == "tag_unbalanced":
         return f"tag_unbalanced: fix the markup around{detail}"
+    if rule == TAG_BINDING_RULE_ID:
+        source_text = finding.source_span.text if finding.source_span is not None else ""
+        target_text = finding.target_span.text if finding.target_span is not None else ""
+        source_note = f" 「{source_text}」" if source_text else ""
+        target_note = f" (draft has 「{target_text}」 outside)" if target_text else ""
+        return (
+            "tag_binding: the source keeps "
+            f"the tagged anchor{source_note} inside its tag{target_note}; "
+            "move that anchored text back inside the matching tag"
+        )
     return rule
 
 
-def _structure_defects(findings: Sequence[StructureFinding]) -> list[_AnswerDefect]:
+def _structure_defects(
+    findings: Sequence[StructureFinding],
+    *,
+    source: str | None = None,
+    target: str | None = None,
+    entity_pairs: Sequence[tuple[str, str]] = (),
+) -> list[_AnswerDefect]:
     """Turn Layer-1 findings into repair lines that name what to fix.
 
     The number rules report the unmatched side of a pair with its span, so a
@@ -523,9 +546,18 @@ def _structure_defects(findings: Sequence[StructureFinding]) -> list[_AnswerDefe
     model. Each finding stays one defect: the repair is accepted only on a
     strict decrease, so two extras of one value must not collapse into one
     entry.
+
+    When ``source``/``target`` are supplied, the S1 ``tag_binding`` check runs
+    here against the ledger's confirmed official name pairs and joins the same
+    defect list; ``structure-check-v1`` itself is unchanged.
     """
+    all_findings: list[StructureFinding] = list(findings)
+    if source is not None and target is not None:
+        all_findings.extend(
+            check_tag_binding(source, target, entity_pairs=entity_pairs)
+        )
     grouped: dict[tuple[str, str], int] = {}
-    for finding in findings:
+    for finding in all_findings:
         if finding.rule_id not in ("number_missing", "number_unexpected"):
             continue
         span = (
@@ -551,7 +583,7 @@ def _structure_defects(findings: Sequence[StructureFinding]) -> list[_AnswerDefe
                 f"{_times(count)} from the draft; restore it"
             )
     defects: list[_AnswerDefect] = []
-    for finding in findings:
+    for finding in all_findings:
         if finding.rule_id in ("number_missing", "number_unexpected"):
             span = (
                 finding.source_span
@@ -674,18 +706,98 @@ class _ExpectedTerm:
     targets: tuple[str, ...]
     spans: tuple[tuple[int, int], ...]
     targets_complete: bool = True
+    obligation: str = "required"
 
 
 # Guidance the request itself marks as "may well be an ordinary word": the
 # model is free not to use it, so its absence is no defect.
-_OPTIONAL_REFERENCE_REASONS = frozenset({"soft_casing", "reference_only"})
+_OPTIONAL_REFERENCE_REASONS = frozenset(
+    {
+        "soft_casing",
+        "reference_only",
+        "single_char_name_mention",
+        "local_skill_action",
+        "ordinary_word_overlap",
+        "ambiguous_candidate",
+    }
+)
+
+
+def _expected_terms_from_ledger(
+    source: str, ledger: EvidenceLedger
+) -> tuple[_ExpectedTerm, ...]:
+    """Project the ledger's required and preferred mentions into term checks.
+
+    Optional mentions (soft casing, reference-only names, single-char name
+    hints, local-skill hints, companion KB background candidates and ambiguous
+    mentions) are structurally excluded here, so they can never become a
+    ``missing_term`` defect. Preferred mentions only feed the conditional
+    review wording downstream; required mentions are hard term evidence.
+    """
+    alternatives: dict[tuple[int, int], dict[str, str]] = {}
+    span_obligation: dict[tuple[int, int], str] = {}
+    for mention in ledger.mentions:
+        if mention.obligation not in ("required", "preferred"):
+            continue
+        if mention.decision != "linked" or mention.linked_sense is None:
+            continue
+        sense = mention.linked_sense
+        start, end = mention.span
+        if not (0 <= start < end <= len(source)):
+            continue
+        target = sense.zh_hans
+        if not target:
+            continue
+        category = sense.entity_type or "term"
+        given = alternatives.setdefault((start, end), {})
+        if target not in given or category != "speaker":
+            given[target] = category
+        if mention.obligation == "required":
+            span_obligation[(start, end)] = "required"
+        else:
+            span_obligation.setdefault((start, end), "preferred")
+    grouped: dict[tuple[str, tuple[str, ...], str], list[tuple[int, int]]] = {}
+    for (start, end), given in sorted(alternatives.items()):
+        if given and all(category == "speaker" for category in given.values()):
+            continue
+        surface = layout_text(source[start:end]).strip()
+        if not surface:
+            continue
+        key = (
+            surface,
+            tuple(zh for zh in given if zh),
+            span_obligation.get((start, end), "preferred"),
+        )
+        grouped.setdefault(key, []).append(_lf_span(source, start, end))
+    # One surface with several target alternatives stays one term; a required
+    # position makes the combined term required.
+    merged: dict[tuple[str, tuple[str, ...]], tuple[list[tuple[int, int]], str]] = {}
+    for (surface, targets, obligation), found in grouped.items():
+        base_key = (surface, targets)
+        if base_key not in merged:
+            merged[base_key] = ([], obligation)
+        spans, existing = merged[base_key]
+        spans.extend(found)
+        if obligation == "required" or existing == "required":
+            merged[base_key] = (spans, "required")
+    return tuple(
+        _ExpectedTerm(
+            surface,
+            targets,
+            tuple(dict.fromkeys(found)),
+            obligation=obligation,
+        )
+        for (surface, targets), (found, obligation) in merged.items()
+    )
 
 
 def _offered_expected_terms(
     source: str,
-    references: Sequence[TermReference],
+    references: Sequence[TermReference] | EvidenceLedger = (),
     segment_offsets: Sequence[int] = (0,),
     offered_names: Sequence[DomainKnowledgeCandidate] = (),
+    *,
+    ledger: EvidenceLedger | None = None,
 ) -> tuple[_ExpectedTerm, ...]:
     """The terms this request told the model how to translate, as written.
 
@@ -694,60 +806,110 @@ def _offered_expected_terms(
     coordinates first and into the LF view second. Every translation the
     request gave for one raw position is one requirement: any of them
     satisfies it, and a position's alternatives never extend to another
-    position. On the protected path only, an exact knowledge-base name whose
-    recorded span strictly crosses a segment boundary is also evidence: the
-    first answer was given that name even though an inline tag splits its
-    occurrence, and the same English name may have several official entries.
+    position. When an ``EvidenceLedger`` is supplied, its required and
+    preferred mentions are the only source; optional soft references and
+    knowledge-base candidates never enter this requirement list.
     """
+    if isinstance(references, EvidenceLedger):
+        if ledger is None:
+            ledger = references
+        references = ()
+    if ledger is not None:
+        return _expected_terms_from_ledger(source, ledger)
     # One raw source position -> every official translation offered for it.
     alternatives: dict[tuple[int, int], dict[str, str]] = {}
+    span_obligation: dict[tuple[int, int], str] = {}
     for reference in renderable_references(references, to_chinese=True):
-        if reference.reason in _OPTIONAL_REFERENCE_REASONS:
+        obligation = reference_obligation(reference.reason)
+        if obligation == "optional" or reference.reason in _OPTIONAL_REFERENCE_REASONS:
             continue
         for occurrence in reference.occurrences:
             base = segment_offsets[occurrence.segment_index]
-            given = alternatives.setdefault(
-                (base + occurrence.start, base + occurrence.end), {}
-            )
+            span = (base + occurrence.start, base + occurrence.end)
+            given = alternatives.setdefault(span, {})
             # A body sense outlives a speaker label for the same spelling.
             if reference.zh not in given or reference.category != "speaker":
                 given[reference.zh] = reference.category
-    if len(segment_offsets) > 1:
-        boundaries = segment_offsets[1:]
-        for candidate in renderable_kb_candidates(offered_names, to_chinese=True):
-            # Same two exact tiers as the long-name exemption: a partial or
-            # gloss hit is source evidence, not an official name.
-            if candidate.evidence_tier not in ("exact_surface", "exact_alias"):
-                continue
-            if candidate.trust_tier != "official_authoritative":
-                continue
-            surface = candidate.source_surface
-            zh = candidate.zh
-            if not surface or not zh:
-                continue
-            for start, end in candidate.matched_source_spans:
-                if not (0 <= start < end <= len(source)):
-                    continue
-                if source[start:end] != surface:
-                    continue
-                if not any(start < boundary < end for boundary in boundaries):
-                    continue
-                alternatives.setdefault((start, end), {}).setdefault(
-                    zh, candidate.entity_type
-                )
-    grouped: dict[tuple[str, tuple[str, ...]], list[tuple[int, int]]] = {}
+            if obligation == "required":
+                span_obligation[span] = "required"
+            else:
+                span_obligation.setdefault(span, obligation)
+    grouped: dict[tuple[str, tuple[str, ...], str], list[tuple[int, int]]] = {}
     for (start, end), given in sorted(alternatives.items()):
         if given and all(category == "speaker" for category in given.values()):
             continue
         surface = layout_text(source[start:end]).strip()
         if not surface:
             continue
-        key = (surface, tuple(zh for zh in given if zh))
+        key = (
+            surface,
+            tuple(zh for zh in given if zh),
+            span_obligation.get((start, end), "preferred"),
+        )
         grouped.setdefault(key, []).append(_lf_span(source, start, end))
+    merged: dict[tuple[str, tuple[str, ...]], tuple[list[tuple[int, int]], str]] = {}
+    for (surface, targets, obligation), found in grouped.items():
+        base_key = (surface, targets)
+        if base_key not in merged:
+            merged[base_key] = ([], obligation)
+        spans, existing = merged[base_key]
+        spans.extend(found)
+        if obligation == "required" or existing == "required":
+            merged[base_key] = (spans, "required")
     return tuple(
-        _ExpectedTerm(surface, targets, tuple(dict.fromkeys(found)))
-        for (surface, targets), found in grouped.items()
+        _ExpectedTerm(
+            surface,
+            targets,
+            tuple(dict.fromkeys(found)),
+            obligation=obligation,
+        )
+        for (surface, targets), (found, obligation) in merged.items()
     )
+
+
+def _entity_pairs_for_tag_binding(
+    ledger: EvidenceLedger | None,
+    *,
+    to_chinese: bool,
+    expected_terms: Sequence[_ExpectedTerm] = (),
+) -> tuple[tuple[str, str], ...]:
+    """Confirmed official name pairs the ledger binds an inline tag around."""
+    pairs: list[tuple[str, str]] = []
+    if ledger is not None:
+        for mention in ledger.prompt_mentions():
+            sense = mention.linked_sense
+            if (
+                mention.decision != "linked"
+                or sense is None
+                or mention.obligation == "optional"
+            ):
+                continue
+            if to_chinese:
+                source_name = sense.en or mention.surface
+                target_name = sense.zh_hans
+            else:
+                source_name = sense.zh_hans or mention.surface
+                target_name = sense.en
+            if (
+                source_name
+                and target_name
+                and source_name != target_name
+                and (source_name, target_name) not in pairs
+            ):
+                pairs.append((source_name, target_name))
+    elif expected_terms:
+        for term in expected_terms:
+            for target in term.targets:
+                if not term.surface or not target or term.surface == target:
+                    continue
+                pair = (
+                    (term.surface, target)
+                    if to_chinese
+                    else (target, term.surface)
+                )
+                if pair not in pairs:
+                    pairs.append(pair)
+    return tuple(pairs)
 
 
 def _protected_segment_offsets(protected: ProtectedText) -> tuple[int, ...]:
@@ -1255,6 +1417,35 @@ class SentenceTranslator:
             base_url, _api_key, model = llm_transport.resolve_llm_config()
         return sha256_bytes(f"{base_url}\0{model}".encode("utf-8"))
 
+    def _assemble_request_ledger(
+        self,
+        *,
+        source_text: str,
+        prepared_text: str,
+        locked: LockedSentence,
+        to_chinese: bool,
+        context: TranslationContextProtocol | None,
+        kb_candidates: Sequence[DomainKnowledgeCandidate],
+        segment_offsets: Sequence[int] = (0,),
+    ) -> EvidenceLedger:
+        """Build this request's single read-only evidence ledger."""
+        context_kb = (
+            tuple(getattr(context, "domain_knowledge_candidates", ()) or ())
+            if context is not None
+            else ()
+        )
+        return assemble_evidence_ledger(
+            source_text=source_text,
+            prepared_text=prepared_text,
+            locked_text=locked.locked_text,
+            locks=locked.locks,
+            references=locked.references,
+            to_chinese=to_chinese,
+            domain_knowledge_candidates=kb_candidates,
+            context_domain_knowledge_candidates=context_kb,
+            segment_offsets=segment_offsets,
+        )
+
     def plan_translation(
         self,
         text: str,
@@ -1286,6 +1477,14 @@ class SentenceTranslator:
             context=context,
             retrieval_mode=retrieval_mode,
         )
+        ledger = self._assemble_request_ledger(
+            source_text=text,
+            prepared_text=text,
+            locked=locked,
+            to_chinese=to_chinese,
+            context=context,
+            kb_candidates=kb_result.candidates,
+        )
         plan = TranslationPlan(
             source_text=text,
             prepared_text=text,
@@ -1297,6 +1496,7 @@ class SentenceTranslator:
             context=context,
             prompt_templates=current_prompt_templates(),
             domain_knowledge_candidates=kb_result.candidates,
+            evidence_ledger=ledger,
             knowledge_revision=kb_result.knowledge_revision,
             parallel_examples=kb_result.parallel_examples,
         )
@@ -1735,6 +1935,14 @@ class SentenceTranslator:
         )
         kb_candidates = kb_result.candidates
         kb_revision = kb_result.knowledge_revision
+        ledger = self._assemble_request_ledger(
+            source_text=text,
+            prepared_text=text,
+            locked=locked,
+            to_chinese=to_chinese,
+            context=context,
+            kb_candidates=kb_candidates,
+        )
         policy = self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
         # Resolved once after acquiring the concurrency slot (against the real
         # post-queue remaining budget/timeout), so the two corrective calls
@@ -1774,6 +1982,7 @@ class SentenceTranslator:
                     kb_source_text=text,
                     knowledge_revision=kb_revision,
                     parallel_examples=kb_result.parallel_examples,
+                    evidence_ledger=ledger,
                     **request_cfg_kwargs,
                 )
             except LLMTranslationError as exc:
@@ -1808,6 +2017,7 @@ class SentenceTranslator:
                     domain_knowledge_candidates=kb_candidates,
                     kb_source_text=text,
                     knowledge_revision=kb_revision,
+                    evidence_ledger=ledger,
                     **request_cfg_kwargs,
                 )
             thinking_mode = (
@@ -1844,6 +2054,7 @@ class SentenceTranslator:
                     domain_knowledge_candidates=kb_candidates,
                     kb_source_text=text,
                     knowledge_revision=kb_revision,
+                    evidence_ledger=ledger,
                     **request_cfg_kwargs,
                 )
                 if repaired is None:
@@ -1867,6 +2078,7 @@ class SentenceTranslator:
                     execution_budget=op_budget,
                     domain_knowledge_candidates=kb_candidates,
                     knowledge_revision=kb_revision,
+                    evidence_ledger=ledger,
                     **request_cfg_kwargs,
                 )
                 if repaired is not None:
@@ -1881,10 +2093,11 @@ class SentenceTranslator:
                 execution_budget=op_budget,
                 offered_names=kb_candidates,
                 expected_terms=(
-                    _offered_expected_terms(text, locked.references)
+                    _offered_expected_terms(text, ledger=ledger)
                     if to_chinese
                     else ()
                 ),
+                evidence_ledger=ledger,
                 **request_cfg_kwargs,
             )
             final = regrouped if verified is None else verified
@@ -1915,6 +2128,7 @@ class SentenceTranslator:
         domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
         kb_source_text: str | None = None,
         knowledge_revision: str | None = None,
+        evidence_ledger: EvidenceLedger | None = None,
         llm_config: LlmRuntimeConfig | None = None,
     ) -> str:
         """One faster retry of a timed-out ``auto`` call that chose to think.
@@ -1991,6 +2205,7 @@ class SentenceTranslator:
                 domain_knowledge_candidates=domain_knowledge_candidates,
                 kb_source_text=kb_source_text,
                 knowledge_revision=knowledge_revision,
+                evidence_ledger=evidence_ledger,
                 **request_cfg_kwargs,
             )
             request_trace.note_timeout_fallback(succeeded=True)
@@ -2046,7 +2261,12 @@ class SentenceTranslator:
         )
 
     @staticmethod
-    def _structure_damage(source: str, target: str) -> Counter[tuple[str, str]]:
+    def _structure_damage(
+        source: str,
+        target: str,
+        *,
+        entity_pairs: Sequence[tuple[str, str]] = (),
+    ) -> Counter[tuple[str, str]]:
         """Structure damage keyed by rule and exact token, with occurrences.
 
         Rule totals alone let one fixed loss hide another: restoring two tags
@@ -2057,11 +2277,17 @@ class SentenceTranslator:
         reading is neither lost markup nor an invented tag.
         """
         damage: Counter[tuple[str, str]] = Counter()
-        for finding in _drop_localized_ano_findings(
-            check_segment_structure(
-                layout_text(source), layout_text(target)
-            ).findings
-        ):
+        source_layout = layout_text(source)
+        target_layout = layout_text(target)
+        findings = [
+            *_drop_localized_ano_findings(
+                check_segment_structure(source_layout, target_layout).findings
+            ),
+            *check_tag_binding(
+                source_layout, target_layout, entity_pairs=entity_pairs
+            ),
+        ]
+        for finding in findings:
             if finding.rule_id not in _STRUCTURE_DAMAGE_RULES:
                 continue
             span = finding.source_span or finding.target_span
@@ -2173,29 +2399,23 @@ class SentenceTranslator:
         expected_terms: Sequence[_ExpectedTerm],
         offered_names: Sequence[DomainKnowledgeCandidate] = (),
         split_names: _FullTextTermEvidence | None = None,
+        evidence_ledger: EvidenceLedger | None = None,
     ) -> tuple[_AnswerDefect, ...]:
         """Deterministic defects for one answer, by direction.
 
-        Both directions report broken paired inline tags. ``en->zh`` also
-        reports Layer-1 structure and real term misses; ``zh->en`` stops at the
-        tag defect, because #506 keeps the term trigger en->zh and this path
-        opens no number or term repair.
+        Both directions report broken paired inline tags and S1 ``tag_binding``
+        defects. ``en->zh`` also reports Layer-1 structure and real term misses;
+        ``zh->en`` stops at markup defects, because #506 keeps the term trigger
+        en->zh and this path opens no number or term repair.
 
-        ``expected_terms`` is this request's own term evidence: the source
-        spellings it offered the model, their official targets and their LF
-        spans. The post-verify path never re-reviews the dictionary; a request
-        with no terms passes ``()``. A term is a defect only when the surface
-        is not an everyday word or game homograph and none of its official
-        targets already appears in the answer, or when a multi-sense game word
-        was left in English inside a game context. A span that is entirely an
-        inline tag token is markup, not body prose, and a short surface inside
-        a longer offered official name whose translation is already in the
-        answer is not separately missing; ``offered_names`` carries this
-        request's admitted knowledge-base candidates, in the same source
-        coordinates as ``source``. ``split_names`` is the protected path's lazy
-        match on the joined visible text: per position, it may withdraw a cut
-        fragment's report when every complete name there conflicts with it or
-        one of them is already translated, and it never adds one.
+        When ``evidence_ledger`` is supplied it is the only term evidence:
+        required mentions can produce hard ``missing_term`` / ``untranslated_term``
+        defects, preferred mentions may only produce the conditional
+        ``preferred_reference`` review wording when no hard defect exists, and
+        optional mentions (soft casing, reference-only names, single-character
+        hints, local-skill hints, companion KB soft candidates and ambiguity
+        hints) are structurally excluded. The ledger's confirmed official name
+        pairs also feed ``check_tag_binding``.
 
         Each finding stays its own entry, carrying the span text and counts the
         repair prompt needs to act on it; two defects of one rule are two
@@ -2204,24 +2424,48 @@ class SentenceTranslator:
         # These checks consume counts and surface text only. Neither their
         # offsets nor their LF view enter the corrective model request.
         retrieved_source = source
+        if evidence_ledger is not None:
+            expected_terms = _offered_expected_terms(
+                retrieved_source, ledger=evidence_ledger
+            )
+            offered_names = _ledger_kb_candidates(
+                evidence_ledger.prompt_reference_entries()
+            )
+        entity_pairs = _entity_pairs_for_tag_binding(
+            evidence_ledger,
+            to_chinese=to_chinese,
+            expected_terms=expected_terms,
+        )
         source = layout_text(source)
         target = layout_text(target)
         tag_defect = self._paired_tag_defect(source, target)
         if not to_chinese:
             # Chinese-to-English opens no term or number repair (#506 keeps the
-            # term trigger en->zh): only a confirmed tag defect may spend the
-            # one corrective call.
-            return () if tag_defect is None else (tag_defect,)
-        defects = _structure_defects(
+            # term trigger en->zh): only markup defects may spend the one
+            # corrective call.
+            defects = _structure_defects(
+                (),
+                source=source,
+                target=target,
+                entity_pairs=entity_pairs,
+            )
+            if tag_defect is not None:
+                defects.append(tag_defect)
+            return tuple(defects)
+        hard_defects = _structure_defects(
             _drop_localized_ano_findings(
                 check_segment_structure(source, target).findings
-            )
+            ),
+            source=source,
+            target=target,
+            entity_pairs=entity_pairs,
         )
         if tag_defect is not None:
-            defects.append(tag_defect)
+            hard_defects.append(tag_defect)
         tag_spans = _structural_checks.tag_spans(source)
         offered = _translated_offered_names(retrieved_source, offered_names, target)
         seen_term_defects: set[str] = set()
+        preferred_defects: list[_AnswerDefect] = []
         for term in expected_terms:
             surface = term.surface
             spans = [
@@ -2243,6 +2487,7 @@ class SentenceTranslator:
             official_note = (
                 f" (official: {', '.join(term.targets)})" if term.targets else ""
             )
+            preferred = term.obligation == "preferred"
             if words & _POST_VERIFY_MULTI_SENSE_WORDS:
                 if not (
                     _has_en_zh_game_context(source, surface)
@@ -2250,7 +2495,7 @@ class SentenceTranslator:
                 ):
                     continue
                 defect = _AnswerDefect(
-                    "untranslated_term",
+                    "preferred_reference" if preferred else "untranslated_term",
                     f"untranslated game term {surface}{official_note}",
                 )
             elif words & _POST_VERIFY_ORDINARY_SURFACES or any(
@@ -2279,12 +2524,18 @@ class SentenceTranslator:
                 continue
             else:
                 defect = _AnswerDefect(
-                    "missing_term", f"missing official term {surface}{official_note}"
+                    "preferred_reference" if preferred else "missing_term",
+                    f"missing official term {surface}{official_note}",
                 )
             if defect.message not in seen_term_defects:
                 seen_term_defects.add(defect.message)
-                defects.append(defect)
-        return tuple(defects)
+                (preferred_defects if preferred else hard_defects).append(defect)
+        # Preferred mentions stay review wording (their rule id is
+        # ``preferred_reference``, never the hard ``missing_term`` id and
+        # never an optional reference); optional mentions already never reach
+        # this loop.
+        hard_defects.extend(preferred_defects)
+        return tuple(hard_defects)
 
     async def _post_verified_translation(
         self,
@@ -2302,6 +2553,7 @@ class SentenceTranslator:
         offered_names: Sequence[DomainKnowledgeCandidate] = (),
         expected_terms: Sequence[_ExpectedTerm],
         split_names: _FullTextTermEvidence | None = None,
+        evidence_ledger: EvidenceLedger | None = None,
         html_mode: bool = False,
         render: Callable[[str], str | None] | None = None,
     ) -> str | None:
@@ -2335,6 +2587,7 @@ class SentenceTranslator:
             expected_terms=expected_terms,
             offered_names=offered_names,
             split_names=split_names,
+            evidence_ledger=evidence_ledger,
         )
         if not baseline:
             return None
@@ -2366,7 +2619,8 @@ class SentenceTranslator:
         # an absent official name: the request's own term evidence judged it.
         # A mixed defect set keeps the original request byte for byte.
         term_review = to_chinese and all(
-            item.rule_id == "missing_term" for item in baseline
+            item.rule_id in ("missing_term", "preferred_reference")
+            for item in baseline
         )
         repair_template = (
             TERM_REVIEW_INSTRUCTION
@@ -2441,12 +2695,22 @@ class SentenceTranslator:
             expected_terms=expected_terms,
             offered_names=offered_names,
             split_names=split_names,
+            evidence_ledger=evidence_ledger,
         )
         # Rule totals alone let one fixed loss hide another: restoring two tags
         # and losing one native placeholder leaves placeholder_missing the
         # same. Compare the exact lost/invented token and its occurrences.
-        damage_before = self._structure_damage(review_source, review_target)
-        damage_after = self._structure_damage(review_source, rendered)
+        binding_pairs = _entity_pairs_for_tag_binding(
+            evidence_ledger,
+            to_chinese=to_chinese,
+            expected_terms=expected_terms,
+        )
+        damage_before = self._structure_damage(
+            review_source, review_target, entity_pairs=binding_pairs
+        )
+        damage_after = self._structure_damage(
+            review_source, rendered, entity_pairs=binding_pairs
+        )
         if self._damage_got_worse(damage_before, damage_after):
             request_trace.note_post_verify_repair(succeeded=False)
             return None
@@ -2500,6 +2764,7 @@ class SentenceTranslator:
         llm_config: LlmRuntimeConfig | None,
         offered_names: Sequence[DomainKnowledgeCandidate] = (),
         expected_terms: Sequence[_ExpectedTerm],
+        evidence_ledger: EvidenceLedger | None = None,
     ) -> ProtectedText | None:
         """The post-verify repair for the protected (HTML) path.
 
@@ -2554,6 +2819,7 @@ class SentenceTranslator:
             offered_names=offered_names,
             expected_terms=expected_terms,
             split_names=split_names,
+            evidence_ledger=evidence_ledger,
             html_mode=True,
             render=render,
         )
@@ -2577,6 +2843,7 @@ class SentenceTranslator:
         domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
         kb_source_text: str | None = None,
         knowledge_revision: str | None = None,
+        evidence_ledger: EvidenceLedger | None = None,
         html_mode: bool = False,
         llm_config: LlmRuntimeConfig | None = None,
     ) -> str | None:
@@ -2658,6 +2925,7 @@ class SentenceTranslator:
                 domain_knowledge_candidates=domain_knowledge_candidates,
                 kb_source_text=kb_source_text,
                 knowledge_revision=knowledge_revision,
+                evidence_ledger=evidence_ledger,
                 **request_cfg_kwargs,
             )
             retried = _require_nonblank_llm_output(retried)
@@ -2684,6 +2952,7 @@ class SentenceTranslator:
         execution_budget: OperationExecutionBudget | None = None,
         domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
         knowledge_revision: str | None = None,
+        evidence_ledger: EvidenceLedger | None = None,
         llm_config: LlmRuntimeConfig | None = None,
     ) -> str | None:
         """One retry that asks for the source's paragraph count, or ``None``.
@@ -2748,6 +3017,7 @@ class SentenceTranslator:
             domain_knowledge_candidates=domain_knowledge_candidates,
             kb_source_text=prepared,
             knowledge_revision=knowledge_revision,
+            evidence_ledger=evidence_ledger,
             llm_config=llm_config,
         )
         if restored is None:
@@ -2804,6 +3074,7 @@ class SentenceTranslator:
         domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
         kb_source_text: str | None = None,
         knowledge_revision: str | None = None,
+        evidence_ledger: EvidenceLedger | None = None,
         html_mode: bool = False,
         llm_config: LlmRuntimeConfig | None = None,
     ) -> str | None:
@@ -2853,6 +3124,7 @@ class SentenceTranslator:
             domain_knowledge_candidates=domain_knowledge_candidates,
             kb_source_text=kb_source_text,
             knowledge_revision=knowledge_revision,
+            evidence_ledger=evidence_ledger,
             html_mode=html_mode,
             llm_config=llm_config,
         )
@@ -2900,6 +3172,15 @@ class SentenceTranslator:
             else DomainKnowledgeCandidatesResult()
         )
         kb_candidates = kb_result.candidates
+        ledger = self._assemble_request_ledger(
+            source_text=visible_text,
+            prepared_text=visible_text,
+            locked=locked,
+            to_chinese=to_chinese,
+            context=context,
+            kb_candidates=kb_candidates,
+            segment_offsets=_protected_segment_offsets(protected),
+        )
         policy = self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
         budget = (
             op_budget.segment_budget(
@@ -2926,6 +3207,7 @@ class SentenceTranslator:
             domain_knowledge_candidates=kb_candidates,
             kb_source_text=visible_text,
             knowledge_revision=kb_result.knowledge_revision,
+            evidence_ledger=ledger,
             parallel_examples=kb_result.parallel_examples,
             **request_cfg_kwargs,
         )
@@ -2963,6 +3245,7 @@ class SentenceTranslator:
                 domain_knowledge_candidates=kb_candidates,
                 kb_source_text=visible_text,
                 knowledge_revision=kb_result.knowledge_revision,
+                evidence_ledger=ledger,
                 html_mode=True,
                 **request_cfg_kwargs,
             )
@@ -2994,15 +3277,11 @@ class SentenceTranslator:
             llm_config=llm_config,
             offered_names=kb_candidates,
             expected_terms=(
-                _offered_expected_terms(
-                    visible_text,
-                    locked.references,
-                    _protected_segment_offsets(protected),
-                    kb_candidates,
-                )
+                _offered_expected_terms(visible_text, ledger=ledger)
                 if to_chinese
                 else ()
             ),
+            evidence_ledger=ledger,
         )
         if verified is not None:
             final = verified
@@ -3033,6 +3312,7 @@ class SentenceTranslator:
         domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
         kb_source_text: str | None = None,
         knowledge_revision: str | None = None,
+        evidence_ledger: EvidenceLedger | None = None,
         parallel_examples: tuple[ParallelExample, ...] = (),
         llm_config: LlmRuntimeConfig | None = None,
     ) -> str:
@@ -3138,6 +3418,8 @@ class SentenceTranslator:
                 extra_kb_kwargs["kb_source_text"] = kb_source_text
             if knowledge_revision is not None:
                 extra_kb_kwargs["knowledge_revision"] = knowledge_revision
+            if evidence_ledger is not None:
+                extra_kb_kwargs["evidence_ledger"] = evidence_ledger
             if self.llm_max_transient_retries > 0:
                 extra_kb_kwargs["max_transient_retries"] = self.llm_max_transient_retries
             effective_config = self._resolve_llm_config(llm_config)
@@ -3472,6 +3754,7 @@ async def _call_llm_async(
     domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
     kb_source_text: str | None = None,
     knowledge_revision: str | None = None,
+    evidence_ledger: EvidenceLedger | None = None,
     parallel_examples: tuple[ParallelExample, ...] = (),
     max_transient_retries: int = 0,
     llm_config: LlmRuntimeConfig | None = None,
@@ -3512,6 +3795,7 @@ async def _call_llm_async(
             domain_knowledge_candidates=domain_knowledge_candidates,
             kb_source_text=kb_source_text,
             knowledge_revision=knowledge_revision,
+            evidence_ledger=evidence_ledger,
             parallel_examples=parallel_examples,
             max_transient_retries=max_transient_retries,
             **cfg_kwargs,
@@ -3541,6 +3825,7 @@ async def _call_llm_async(
             domain_knowledge_candidates=domain_knowledge_candidates,
             kb_source_text=kb_source_text,
             knowledge_revision=knowledge_revision,
+            evidence_ledger=evidence_ledger,
             parallel_examples=parallel_examples,
             max_transient_retries=max_transient_retries,
             **cfg_kwargs,
@@ -3573,6 +3858,7 @@ async def _call_llm_async_with_client(
     domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
     kb_source_text: str | None = None,
     knowledge_revision: str | None = None,
+    evidence_ledger: EvidenceLedger | None = None,
     parallel_examples: tuple[ParallelExample, ...] = (),
     max_transient_retries: int = 0,
     llm_config: LlmRuntimeConfig | None = None,
@@ -3612,6 +3898,7 @@ async def _call_llm_async_with_client(
         context=context,
         prompt_templates=current_prompt_templates(),
         domain_knowledge_candidates=kb_tuple,
+        evidence_ledger=evidence_ledger,
         knowledge_revision=knowledge_revision,
         parallel_examples=parallel_examples,
     )

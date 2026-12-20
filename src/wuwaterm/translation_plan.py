@@ -39,7 +39,15 @@ from .document_anchor import (
 from .domain_knowledge import (
     DomainKnowledgeCandidate,
     candidate_needs_domain_context,
+    domain_knowledge_prompt_char_budget,
     prepare_prompt_domain_knowledge_candidates,
+)
+from .evidence import (
+    CanonicalSourceView,
+    EvidenceLedger,
+    EvidenceMention,
+    EvidencePromptReference,
+    SenseCandidate,
 )
 from .english_plural import plural_forms
 from .prompt_references import (
@@ -2012,6 +2020,11 @@ class TranslationPlan:
     # Never enters ``locks`` or placeholder substitution; empty keeps all prompt
     # bytes and request identities byte-for-byte identical.
     domain_knowledge_candidates: tuple[DomainKnowledgeCandidate, ...] = ()
+    # Single source of truth for this request's evidence: built once at plan
+    # generation (or once inside ``build_translation_prompt`` for a manually
+    # constructed plan) and consumed read-only by prompt rendering,
+    # ``prompt_references`` and post-verify.
+    evidence_ledger: EvidenceLedger | None = None
     # Revision of the companion ``knowledge.db`` read atomically with
     # the admitted candidates and parallel examples.
     # Metadata only: never enters prompt bytes or identity hashes.
@@ -2066,6 +2079,7 @@ class TranslationPlan:
             locks=new_locks,
             references=new_refs,
             ambiguous=new_ambiguous,
+            evidence_ledger=None,
         )
 
 
@@ -2075,6 +2089,193 @@ def coerce_term_reference(
     if isinstance(ref, TermReference):
         return ref
     return TermReference(*ref)
+
+
+REFERENCE_OBLIGATION_REQUIRED = "required"
+REFERENCE_OBLIGATION_PREFERRED = "preferred"
+REFERENCE_OBLIGATION_OPTIONAL = "optional"
+
+_PREFERRED_REFERENCE_REASONS = frozenset(
+    {
+        "soft_reference",
+        "contextual",
+        "ambiguous_alternative",
+    }
+)
+_OPTIONAL_REFERENCE_REASONS = frozenset(
+    {
+        "soft_casing",
+        "reference_only",
+        "single_char_name_mention",
+        "local_skill_action",
+        "ordinary_word_overlap",
+        "ambiguous_candidate",
+    }
+)
+
+_CATEGORY_FIELD_ROLES = {
+    "resonator": "resonator",
+    "role_nickname": "role_nickname",
+    "resonance_ability": "resonance_ability",
+    "combat_state": "combat_state",
+    "combat_skill": "combat_skill",
+    "skill": "combat_skill",
+    "glossary_term": "glossary_term",
+    "term": "glossary_term",
+    "core_term": "glossary_term",
+    "country": "country",
+    "faction": "faction",
+    "cv_name": "cv_name",
+    "favor_story": "favor_story",
+    "favor_goods": "favor_goods",
+    "lore_item": "lore_item",
+    "outfit": "outfit",
+    "outfit_subtitle": "outfit_subtitle",
+    "loading_tip": "loading_tip",
+    "geography": "geography",
+    "area": "geography",
+    "echo": "echo",
+    "monster": "monster",
+    "animal": "animal",
+    "handbook_item": "handbook_item",
+    "item_name": "item_name",
+    "item": "item_name",
+    "handbook_noun": "handbook_noun",
+    "info_display": "info_display",
+    "player_title": "player_title",
+    "plot_handbook": "plot_handbook",
+}
+_LEDGER_META_PREFIX = "wuwa:"
+
+
+def reference_obligation(reason: str) -> str:
+    """Map a ``TermReference.reason`` to the ledger obligation level."""
+    normalized = (reason or "").strip()
+    if normalized in _OPTIONAL_REFERENCE_REASONS:
+        return REFERENCE_OBLIGATION_OPTIONAL
+    if normalized in _PREFERRED_REFERENCE_REASONS:
+        return REFERENCE_OBLIGATION_PREFERRED
+    return REFERENCE_OBLIGATION_REQUIRED
+
+
+def _field_role_for_category(category: str) -> str:
+    return _CATEGORY_FIELD_ROLES.get((category or "").strip(), "other")
+
+
+def _script_for_surface(surface: str) -> str:
+    if not surface:
+        return "other"
+    if any("\u3400" <= ch <= "\u9fff" for ch in surface):
+        return "zh-Hans"
+    if any(ch.isascii() and ch.isalpha() for ch in surface):
+        return "en"
+    return "other"
+
+
+def _meta_key_value(key: str, value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value)
+    if not text or "\n" in text:
+        return None
+    return f"{_LEDGER_META_PREFIX}{key}={text}"
+
+
+def _ledger_metadata(provenance_keys: Sequence[str]) -> dict[str, str]:
+    meta: dict[str, str] = {}
+    for item in provenance_keys:
+        if not item.startswith(_LEDGER_META_PREFIX):
+            continue
+        key, sep, value = item[len(_LEDGER_META_PREFIX) :].partition("=")
+        if sep:
+            meta[key] = value
+    return meta
+
+
+def _spans_to_meta(spans: Sequence[tuple[int, int]]) -> str:
+    return ",".join(f"{start}:{end}" for start, end in spans)
+
+
+def _spans_from_meta(value: str) -> tuple[tuple[int, int], ...]:
+    spans: list[tuple[int, int]] = []
+    for item in value.split(","):
+        start_text, sep, end_text = item.partition(":")
+        if not sep:
+            continue
+        try:
+            start, end = int(start_text), int(end_text)
+        except ValueError:
+            continue
+        if 0 <= start < end:
+            spans.append((start, end))
+    return tuple(spans)
+
+
+def _domain_knowledge_metadata(candidate: DomainKnowledgeCandidate) -> tuple[str, ...]:
+    spans = tuple(candidate.matched_source_spans)
+    values = (
+        _meta_key_value("canonical_source", candidate.source_surface),
+        _meta_key_value("trust_tier", candidate.trust_tier),
+        _meta_key_value("retrieval_channel", candidate.retrieval_channel),
+        _meta_key_value("evidence_tier", candidate.evidence_tier),
+        _meta_key_value("score", repr(float(candidate.score))),
+        _meta_key_value("surface_coverage", repr(float(candidate.surface_coverage))),
+        _meta_key_value("matched_char_len", candidate.matched_char_len),
+        _meta_key_value("matched_probe_count", candidate.matched_probe_count),
+        _meta_key_value("graph_anchor_count", candidate.graph_anchor_count),
+        _meta_key_value("raw_bm25", candidate.raw_bm25),
+        _meta_key_value("needs_domain_context", "1" if candidate_needs_domain_context(candidate) else "0"),
+        _meta_key_value("matched_spans", _spans_to_meta(spans) if spans else None),
+    )
+    return tuple(value for value in values if value)
+
+
+def domain_knowledge_candidates_from_ledger_entries(
+    entries: Sequence[EvidencePromptReference],
+) -> tuple[DomainKnowledgeCandidate, ...]:
+    """Rebuild the selected KB candidate shape from ledger metadata."""
+    candidates: list[DomainKnowledgeCandidate] = []
+    for entry in entries:
+        if not entry.mention_id.startswith("domain_knowledge:"):
+            continue
+        meta = _ledger_metadata(entry.provenance_keys)
+        source = meta.get("canonical_source") or entry.source
+        entity_id = entry.entity_id or f"kb:{entry.mention_id}"
+        try:
+            trust_tier = meta.get("trust_tier", "official_authoritative")
+            retrieval_channel = meta.get("retrieval_channel", "lexical_alias")
+            evidence_tier = meta.get("evidence_tier", "exact_surface")
+            score = float(meta.get("score", "0"))
+            coverage = float(meta.get("surface_coverage", "1.0"))
+            matched_char_len = int(meta.get("matched_char_len", "0"))
+            probe_count = int(meta.get("matched_probe_count", "0"))
+            anchor_count = int(meta.get("graph_anchor_count", "0"))
+            raw_bm25 = (
+                float(meta["raw_bm25"]) if meta.get("raw_bm25") is not None else None
+            )
+            candidate = DomainKnowledgeCandidate(
+                entity_id=entity_id,
+                source_surface=source,
+                zh=entry.zh_hans,
+                en=entry.en,
+                entity_type=entry.entity_type or "term",
+                trust_tier=trust_tier,  # type: ignore[arg-type]
+                retrieval_channel=retrieval_channel,  # type: ignore[arg-type]
+                score=score,
+                context_gloss=entry.semantic_note or "",
+                matched_source_spans=_spans_from_meta(meta.get("matched_spans", "")),
+                evidence_tier=evidence_tier,  # type: ignore[arg-type]
+                raw_bm25=raw_bm25,
+                surface_coverage=coverage,
+                matched_char_len=matched_char_len,
+                matched_probe_count=probe_count,
+                graph_anchor_count=anchor_count,
+                requires_domain_context=meta.get("needs_domain_context") == "1",
+            )
+        except (TypeError, ValueError):
+            continue
+        candidates.append(candidate)
+    return tuple(candidates)
 
 
 def renderable_kb_candidates(
@@ -2117,13 +2318,28 @@ def _without_leading_article(name: str) -> str:
     return folded[4:] if folded.startswith("the ") else folded
 
 
+def _compact_gloss(gloss: str, *, to_chinese: bool) -> str:
+    """One target-language side of a bilingual gloss, compacted for one line."""
+    text = " ".join((gloss or "").split())
+    if not text:
+        return ""
+    if "|" in text:
+        left, right = (part.strip() for part in text.split("|", 1))
+        chosen = left if to_chinese else right
+        if chosen:
+            return chosen
+    return text
+
+
 def _format_selected_domain_knowledge_block(
     selected: Sequence[DomainKnowledgeCandidate],
     *,
     to_chinese: bool,
     templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
+    source_text: str = "",
+    max_chars: int | None = None,
 ) -> str:
-    """Format validated domain knowledge candidates as compact key=value lines.
+    """Format validated domain knowledge candidates as compact one-line entries.
 
     One line per source surface (``source=target``), aggregated when several
     entities share a surface. A candidate whose surface is only a fragment of
@@ -2135,13 +2351,27 @@ def _format_selected_domain_knowledge_block(
     ``source=target`` part, and a surface without such a candidate keeps its
     bytes. The full candidate shape still reaches the wire through
     ``PromptReferenceRecord``; only the prompt text is compact.
+
+    The dynamic lines are bounded by ``max_chars`` or the source-relative token
+    budget (``<= 15%`` of estimated source tokens by default, with a 120-char
+    floor for very short segments and the existing global cap). Rows stay in
+    admission order; an optional compact gloss is only added for contested
+    surfaces and multiple senses keep every target and tag in parallel.
     """
     grouped: dict[str, list[DomainKnowledgeCandidate]] = {}
     for candidate in renderable_kb_candidates(selected, to_chinese=to_chinese):
         grouped.setdefault(candidate.source_surface, []).append(candidate)
     if not grouped:
         return ""
+    budget = (
+        max_chars
+        if max_chars is not None
+        else domain_knowledge_prompt_char_budget(source_text)
+    )
+    if budget <= 0:
+        return ""
     rendered_lines: list[str] = []
+    used_chars = 0
     for source, group in grouped.items():
         targets: set[str] = set()
         plain: list[str] = []
@@ -2162,30 +2392,54 @@ def _format_selected_domain_knowledge_block(
                 for name, name_targets in fragments.items()
             )
             parts.append(f"{source} (part of: {offered})")
-        line = "; ".join(parts)
+        base_line = "; ".join(parts)
         ambiguous = (
             len({c.entity_id for c in group}) > 1
             or len(targets) > 1
             or any(candidate_needs_domain_context(c) for c in group)
         )
+        tags_text = ""
         if ambiguous:
-            # Short sense cue only for contested surfaces.
+            # Short sense cue only for contested surfaces. Append whole tags
+            # only within the 24-scalar budget; never cut mid-word.
             tags: list[str] = []
             for candidate in group:
                 tag = candidate.entity_type.strip()
                 if tag and tag not in tags:
                     tags.append(tag)
-            # Append whole tags only within the 24-scalar budget. An
-            # over-long tag is skipped entirely (never cut mid-word) and
-            # later tags may still fit; if none fits, no tag is added.
             joined = ""
             for tag in tags:
                 candidate_tag = tag if not joined else f"{joined}/{tag}"
                 if len(candidate_tag) <= 24:
                     joined = candidate_tag
             if joined:
-                line += f" [{joined}]"
-        rendered_lines.append(line)
+                tags_text = f" [{joined}]"
+        gloss_text = ""
+        if ambiguous:
+            glosses: list[str] = []
+            for candidate in group:
+                compact = _compact_gloss(candidate.context_gloss, to_chinese=to_chinese)
+                if compact and compact not in glosses:
+                    glosses.append(compact)
+                if len(glosses) == 2:
+                    break
+            if glosses:
+                gloss_text = " — " + " / ".join(glosses)
+        with_optional = base_line + tags_text + gloss_text
+        without_gloss = base_line + tags_text
+        minimal = base_line
+        chosen = ""
+        for variant in (with_optional, without_gloss, minimal):
+            extra = len(variant) + (1 if rendered_lines else 0)
+            if used_chars + extra <= budget:
+                chosen = variant
+                break
+        if not chosen:
+            continue
+        rendered_lines.append(chosen)
+        used_chars += len(chosen) + (1 if len(rendered_lines) > 1 else 0)
+    if not rendered_lines:
+        return ""
     lines = "\n".join(rendered_lines)
     return templates.domain_knowledge + templates.domain_knowledge_header + lines + "\n"
 
@@ -2199,7 +2453,7 @@ def _render_domain_knowledge_block(
     locked_surfaces: Sequence[str] = (),
     reference_surfaces: Sequence[str] = (),
 ) -> str:
-    """Render soft read-only domain knowledge candidates as a JSON background section.
+    """Render soft read-only domain knowledge candidates as a compact section.
 
     Always re-validates ``lock_eligible is False``, lock/reference isolation,
     single-character ordinary-word gating, and scalar caps before rendering.
@@ -2217,6 +2471,7 @@ def _render_domain_knowledge_block(
         selected,
         to_chinese=to_chinese,
         templates=templates,
+        source_text=source_text,
     )
 
 
@@ -2276,6 +2531,335 @@ def non_official_entity_profiles(
             )
         )
     return tuple(kept)
+
+
+@dataclass(frozen=True, slots=True)
+class _PromptReferenceSelections:
+    coerced_refs: tuple[TermReference, ...]
+    global_refs: tuple[TermReference, ...]
+    scoped_refs: tuple[TermReference, ...]
+    renderable_refs: tuple[TermReference, ...]
+    scoped_lines: tuple[str, ...]
+    rendered_scoped_refs: tuple[TermReference, ...]
+    renderable_global_refs: tuple[TermReference, ...]
+    rendered_global_refs: tuple[TermReference, ...]
+    reference_lines: str
+    needs_scope: bool
+
+
+def _prompt_reference_selections(
+    locked_text: str,
+    locks: Sequence[tuple[str, str, str]],
+    references: Sequence[TermReference | tuple[str, str, str, str]],
+    *,
+    to_chinese: bool,
+) -> _PromptReferenceSelections:
+    coerced_refs = tuple(coerce_term_reference(item) for item in references)
+    partition = partition_references(locked_text, coerced_refs)
+    global_refs, scoped_refs = partition.global_refs, partition.scoped_refs
+    renderable_refs = renderable_references(coerced_refs, to_chinese=to_chinese)
+    scoped_lines = format_scoped_reference_lines(
+        locked_text,
+        coerced_refs,
+        to_chinese=to_chinese,
+        partition=partition,
+    )
+    rendered_scoped_pairs = _pair_rendered_scoped_references(
+        scoped_refs, scoped_lines, to_chinese=to_chinese
+    )
+    rendered_scoped_refs = tuple(ref for ref, _line in rendered_scoped_pairs)
+    renderable_global_refs = renderable_references(
+        global_refs, to_chinese=to_chinese
+    )
+    reference_lines = _format_reference_lines(
+        renderable_global_refs, to_chinese=to_chinese
+    )
+    rendered_global_refs = renderable_global_refs if reference_lines else ()
+    needs_scope = (
+        references_need_scope_instruction(renderable_refs) or bool(scoped_lines)
+    )
+    return _PromptReferenceSelections(
+        coerced_refs=coerced_refs,
+        global_refs=global_refs,
+        scoped_refs=scoped_refs,
+        renderable_refs=renderable_refs,
+        scoped_lines=tuple(scoped_lines),
+        rendered_scoped_refs=rendered_scoped_refs,
+        renderable_global_refs=renderable_global_refs,
+        rendered_global_refs=rendered_global_refs,
+        reference_lines=reference_lines,
+        needs_scope=needs_scope,
+    )
+
+
+def _find_surface_span(source: str, surface: str) -> tuple[int, int] | None:
+    if not source or not surface:
+        return None
+    start = source.find(surface)
+    if start >= 0:
+        return start, start + len(surface)
+    lowered = source.casefold()
+    needle = surface.casefold()
+    if len(lowered) == len(source):
+        start = lowered.find(needle)
+        if start >= 0:
+            return start, start + len(surface)
+    return None
+
+
+def _find_surface_spans(source: str, surface: str) -> tuple[tuple[int, int], ...]:
+    if not source or not surface:
+        return ()
+    spans: list[tuple[int, int]] = []
+    start = source.find(surface)
+    while start >= 0:
+        spans.append((start, start + len(surface)))
+        start = source.find(surface, start + len(surface))
+    if spans:
+        return tuple(spans)
+    span = _find_surface_span(source, surface)
+    return (span,) if span is not None else ()
+
+
+def _candidate_ledger_spans(
+    source: str, candidate: DomainKnowledgeCandidate
+) -> tuple[tuple[int, int], ...]:
+    valid: list[tuple[int, int]] = []
+    for start, end in candidate.matched_source_spans:
+        if 0 <= start < end <= len(source):
+            valid.append((start, end))
+    if valid:
+        return tuple(valid)
+    return _find_surface_spans(source, candidate.source_surface)
+
+
+def assemble_evidence_ledger(
+    *,
+    source_text: str,
+    prepared_text: str | None = None,
+    locked_text: str | None = None,
+    locks: Sequence[tuple[str, str, str]] = (),
+    references: Sequence[TermReference | tuple[str, str, str, str]] = (),
+    to_chinese: bool = False,
+    domain_knowledge_candidates: Sequence[object] = (),
+    context_domain_knowledge_candidates: Sequence[object] = (),
+    ambiguous: Sequence[AmbiguousMention] = (),
+    segment_offsets: Sequence[int] = (0,),
+) -> EvidenceLedger:
+    """Build the single evidence ledger for one translation plan.
+
+    Admission of the merged soft domain knowledge candidates happens exactly
+    once here; downstream prompt rendering, ``prompt_references`` and
+    post-verify consume this ledger read-only. Spans are always recorded in
+    raw ``source_text`` coordinates (with ``segment_offsets`` mapping the
+    protected path's per-segment occurrences).
+    """
+    view = CanonicalSourceView.from_source(source_text)
+    prepared = source_text if prepared_text is None else prepared_text
+    locked_source = prepared if locked_text is None else locked_text
+    selections = _prompt_reference_selections(
+        locked_source, locks, references, to_chinese=to_chinese
+    )
+    lock_source_index = 2 if to_chinese else 1
+    locked_surfaces = tuple(
+        lock[lock_source_index]
+        for lock in locks
+        if len(lock) > lock_source_index and lock[lock_source_index]
+    )
+    official_surfaces = official_source_surfaces(
+        locks, selections.coerced_refs, to_chinese=to_chinese
+    )
+    merged_kb: tuple[object, ...] = (
+        *context_domain_knowledge_candidates,
+        *domain_knowledge_candidates,
+    )
+    selected_kb = (
+        prepare_prompt_domain_knowledge_candidates(
+            prepared,
+            merged_kb,
+            locked_surfaces=locked_surfaces,
+            reference_surfaces=official_surfaces,
+        )
+        if merged_kb
+        else ()
+    )
+    renderable_kb = renderable_kb_candidates(selected_kb, to_chinese=to_chinese)
+    mentions: list[EvidenceMention] = []
+
+    def _add_mention(
+        *,
+        kind: str,
+        span: tuple[int, int],
+        sense: SenseCandidate,
+        decision: str,
+        decided_by: str,
+        obligation: str,
+        semantic_note: str | None = None,
+    ) -> None:
+        start, end = span
+        if not (0 <= start < end <= len(source_text)):
+            return
+        surface = source_text[start:end]
+        if not surface:
+            return
+        candidates = (sense,)
+        linked = sense if decision == "linked" else None
+        mentions.append(
+            EvidenceMention(
+                mention_id=f"{kind}:{len(mentions):04d}:{start}:{end}",
+                span=(start, end),
+                surface=surface,
+                script=_script_for_surface(surface),  # type: ignore[arg-type]
+                candidates=candidates,
+                linked_sense=linked,
+                decision=decision,  # type: ignore[arg-type]
+                decided_by=decided_by,  # type: ignore[arg-type]
+                obligation=obligation,  # type: ignore[arg-type]
+                semantic_note=semantic_note or None,
+            )
+        )
+
+    # Hard locks are required evidence even though their placeholders are
+    # restored before post-verify; record the first source occurrence.
+    for index, lock in enumerate(locks):
+        if len(lock) < 3:
+            continue
+        lock_source = lock[2] if to_chinese else lock[1]
+        span = _find_surface_span(source_text, lock_source)
+        if span is None:
+            continue
+        sense = SenseCandidate(
+            entity_id=f"locked_term:{index}:{lock_source}",
+            entity_type="locked_term",
+            field_role="glossary_term",
+            zh_hans=lock[1],
+            zh_hant=lock[1],
+            en=lock[2],
+            provenance_keys=tuple(
+                value
+                for value in (
+                    _meta_key_value("canonical_source", lock_source),
+                    _meta_key_value("lock_placeholder", lock[0]),
+                )
+                if value
+            ),
+        )
+        _add_mention(
+            kind="locked_term",
+            span=span,
+            sense=sense,
+            decision="linked",
+            decided_by="exact_official",
+            obligation=REFERENCE_OBLIGATION_REQUIRED,
+        )
+
+    # Only references that are actually rendered into the prompt become
+    # mention evidence; filtered identity/scoped rows never leak.
+    for reference in (*selections.rendered_global_refs, *selections.rendered_scoped_refs):
+        obligation = reference_obligation(reference.reason)
+        for occurrence in reference.occurrences:
+            segment_index = occurrence.segment_index
+            base = (
+                segment_offsets[segment_index]
+                if 0 <= segment_index < len(segment_offsets)
+                else 0
+            )
+            span = (base + occurrence.start, base + occurrence.end)
+            start, end = span
+            if not (0 <= start < end <= len(source_text)):
+                continue
+            surface = source_text[start:end]
+            if not surface:
+                continue
+            sense = SenseCandidate(
+                entity_id=f"dictionary:{reference.category}:{reference.source}",
+                entity_type=reference.category or "term",
+                field_role=_field_role_for_category(reference.category),  # type: ignore[arg-type]
+                zh_hans=reference.zh,
+                zh_hant=reference.zh,
+                en=reference.en,
+                provenance_keys=tuple(
+                    value
+                    for value in (
+                        _meta_key_value("canonical_source", reference.source),
+                        _meta_key_value("category", reference.category),
+                        _meta_key_value("reason", reference.reason),
+                        _meta_key_value("origin", reference.origin),
+                    )
+                    if value
+                ),
+            )
+            _add_mention(
+                kind="dictionary_reference",
+                span=span,
+                sense=sense,
+                decision="linked",
+                decided_by="exact_official",
+                obligation=obligation,
+            )
+
+    for candidate in renderable_kb:
+        spans = _candidate_ledger_spans(source_text, candidate)
+        if not spans:
+            continue
+        metadata = _domain_knowledge_metadata(candidate)
+        sense = SenseCandidate(
+            entity_id=candidate.entity_id,
+            entity_type=candidate.entity_type,
+            field_role=_field_role_for_category(candidate.entity_type),  # type: ignore[arg-type]
+            zh_hans=candidate.zh,
+            zh_hant=candidate.zh,
+            en=candidate.en,
+            provenance_keys=metadata,
+        )
+        _add_mention(
+            kind="domain_knowledge",
+            span=spans[0],
+            sense=sense,
+            decision="linked",
+            decided_by="exact_official",
+            obligation=REFERENCE_OBLIGATION_OPTIONAL,
+            semantic_note=candidate.context_gloss or None,
+        )
+
+    for mention in ambiguous:
+        occurrence = mention.occurrence
+        segment_index = occurrence.segment_index
+        base = (
+            segment_offsets[segment_index]
+            if 0 <= segment_index < len(segment_offsets)
+            else 0
+        )
+        span = (base + occurrence.start, base + occurrence.end)
+        start, end = span
+        if not (0 <= start < end <= len(source_text)):
+            continue
+        sense = SenseCandidate(
+            entity_id=f"ambiguous:{mention.category}:{mention.source}",
+            entity_type=mention.category or "term",
+            field_role=_field_role_for_category(mention.category),  # type: ignore[arg-type]
+            zh_hans=mention.zh,
+            zh_hant=mention.zh,
+            en=mention.en,
+            provenance_keys=tuple(
+                value
+                for value in (
+                    _meta_key_value("canonical_source", mention.source),
+                    _meta_key_value("category", mention.category),
+                )
+                if value
+            ),
+        )
+        _add_mention(
+            kind="ambiguous",
+            span=span,
+            sense=sense,
+            decision="ambiguous",
+            decided_by="exact_official",
+            obligation=REFERENCE_OBLIGATION_OPTIONAL,
+        )
+
+    return EvidenceLedger(source_view=view, mentions=tuple(mentions))
 
 
 def render_context_instruction(
@@ -2425,6 +3009,7 @@ def render_context_instruction(
             preselected_domain_knowledge_candidates,
             to_chinese=to_chinese,
             templates=templates,
+            source_text=source_text,
         )
     else:
         context_kb = tuple(getattr(context, "domain_knowledge_candidates", ()) or ())
@@ -2493,6 +3078,7 @@ class BuiltTranslationPrompt:
 
     messages: tuple[dict[str, str], ...]
     rendered_references: RenderedPromptReferences
+    evidence_ledger: EvidenceLedger | None = None
 
 
 def _kb_candidate_identity(
@@ -2708,36 +3294,22 @@ def build_translation_prompt(
         raise ValueError(
             f"unknown ambiguous_mention_exposure {ambiguous_mention_exposure!r}"
         )
-    coerced_refs = tuple(coerce_term_reference(item) for item in plan.references)
-    partition = partition_references(plan.locked_text, coerced_refs)
-    global_refs, scoped_refs = partition.global_refs, partition.scoped_refs
+    selections = _prompt_reference_selections(
+        plan.locked_text, plan.locks, plan.references, to_chinese=plan.to_chinese
+    )
+    coerced_refs = selections.coerced_refs
     # Identity pairs are never rendered, so they must not pull the scope block
     # in either; ``format_scoped_reference_lines`` validates ranges itself.
-    renderable_refs = renderable_references(coerced_refs, to_chinese=plan.to_chinese)
-    scoped_lines = format_scoped_reference_lines(
-        plan.locked_text,
-        coerced_refs,
-        to_chinese=plan.to_chinese,
-        partition=partition,
-    )
-    rendered_scoped_pairs = _pair_rendered_scoped_references(
-        scoped_refs, scoped_lines, to_chinese=plan.to_chinese
-    )
-    rendered_scoped_refs = tuple(ref for ref, _line in rendered_scoped_pairs)
-    needs_scope = (
-        references_need_scope_instruction(renderable_refs) or bool(scoped_lines)
-    )
+    renderable_refs = selections.renderable_refs
+    scoped_lines = selections.scoped_lines
+    rendered_scoped_refs = selections.rendered_scoped_refs
+    needs_scope = selections.needs_scope
     official_index = 1 if plan.to_chinese else 2
     lock_lines = "\n".join(
         f"{lock[0]} = {lock[official_index]}" for lock in plan.locks
     )
-    renderable_global_refs = renderable_references(
-        global_refs, to_chinese=plan.to_chinese
-    )
-    reference_lines = _format_reference_lines(
-        renderable_global_refs, to_chinese=plan.to_chinese
-    )
-    rendered_global_refs = renderable_global_refs if reference_lines else ()
+    reference_lines = selections.reference_lines
+    rendered_global_refs = selections.rendered_global_refs
     templates = plan.prompt_templates
     # Locks are placeholders, but source markup (inline tags, ``{0}``-style
     # templates) is a placeholder too even when nothing was locked.
@@ -2841,28 +3413,30 @@ def build_translation_prompt(
     official_surfaces = official_source_surfaces(
         plan.locks, coerced_refs, to_chinese=plan.to_chinese
     )
-    if plan.context is not None:
-        context_kb = tuple(
-            getattr(plan.context, "domain_knowledge_candidates", ()) or ()
+    ledger = plan.evidence_ledger
+    if ledger is None:
+        context_kb = (
+            tuple(getattr(plan.context, "domain_knowledge_candidates", ()) or ())
+            if plan.context is not None
+            else ()
         )
-        merged_kb: tuple[object, ...] = (
-            *context_kb,
-            *plan.domain_knowledge_candidates,
+        ledger = assemble_evidence_ledger(
+            source_text=plan.source_text,
+            prepared_text=plan.prepared_text,
+            locked_text=plan.locked_text,
+            locks=plan.locks,
+            references=coerced_refs,
+            to_chinese=plan.to_chinese,
+            domain_knowledge_candidates=plan.domain_knowledge_candidates,
+            context_domain_knowledge_candidates=context_kb,
+            ambiguous=plan.ambiguous,
         )
-    else:
-        merged_kb = plan.domain_knowledge_candidates
-    selected_kb: tuple[DomainKnowledgeCandidate, ...] = (
-        prepare_prompt_domain_knowledge_candidates(
-            plan.prepared_text,
-            merged_kb,
-            locked_surfaces=locked_source_surfaces,
-            reference_surfaces=official_surfaces,
-        )
-        if merged_kb
-        else ()
-    )
+    ledger_entries = ledger.prompt_reference_entries()
     # Candidates with missing or identical targets contribute neither a
-    # prompt item nor evidence for the call's KB revision.
+    # prompt item nor evidence for the call's KB revision. They are read back
+    # from the ledger projection so prompt bytes, prompt_references and
+    # post-verify cannot drift from one admission decision.
+    selected_kb = domain_knowledge_candidates_from_ledger_entries(ledger_entries)
     renderable_kb = renderable_kb_candidates(selected_kb, to_chinese=plan.to_chinese)
     if plan.context is not None:
         raw_glossary = tuple(
@@ -2894,6 +3468,7 @@ def build_translation_prompt(
                 renderable_kb,
                 to_chinese=plan.to_chinese,
                 templates=templates,
+                source_text=plan.prepared_text,
             )
             if kb_block:
                 system_content += "\n" + kb_block
@@ -2953,53 +3528,138 @@ def build_translation_prompt(
     if prompt_suffix:
         system_content += prompt_suffix
 
-    rendered_items: list[PromptReferenceRecord] = [
-        *(
-            PromptReferenceRecord(
-                kind="locked_term", source=lock[lock_source_index], zh=lock[1], en=lock[2]
+    def _ledger_metadata_records() -> tuple[
+        list[PromptReferenceRecord],
+        list[PromptReferenceRecord],
+        list[PromptReferenceRecord],
+    ]:
+        locked_records: list[PromptReferenceRecord] = []
+        ref_records: list[PromptReferenceRecord] = []
+        kb_records: list[PromptReferenceRecord] = []
+        for entry in ledger_entries:
+            kind = entry.mention_id.partition(":")[0]
+            meta = _ledger_metadata(entry.provenance_keys)
+            canonical = meta.get("canonical_source") or entry.source
+            if kind == "locked_term":
+                locked_records.append(
+                    PromptReferenceRecord(
+                        kind="locked_term",
+                        source=canonical,
+                        zh=entry.zh_hans,
+                        en=entry.en,
+                    )
+                )
+            elif kind == "dictionary_reference":
+                ref_records.append(
+                    PromptReferenceRecord(
+                        kind="dictionary_reference",
+                        source=canonical,
+                        zh=entry.zh_hans,
+                        en=entry.en,
+                        category=entry.entity_type or meta.get("category") or None,
+                    )
+                )
+            elif kind == "domain_knowledge":
+                kb_records.append(
+                    PromptReferenceRecord(
+                        kind="domain_knowledge",
+                        source=canonical,
+                        zh=entry.zh_hans,
+                        en=entry.en,
+                        entity_id=entry.entity_id,
+                        entity_type=entry.entity_type,
+                        trust_tier=meta.get("trust_tier"),  # type: ignore[arg-type]
+                        retrieval_channel=meta.get("retrieval_channel"),  # type: ignore[arg-type]
+                        gloss=entry.semantic_note or None,
+                    )
+                )
+        return locked_records, ref_records, kb_records
+
+    locked_ledger_records, ref_ledger_records, kb_ledger_records = (
+        _ledger_metadata_records()
+    )
+    rendered_items: list[PromptReferenceRecord] = []
+    locked_pos = 0
+    for lock in plan.locks:
+        source = lock[lock_source_index]
+        zh, en = lock[1], lock[2]
+        if locked_pos < len(locked_ledger_records) and (
+            locked_ledger_records[locked_pos].source,
+            locked_ledger_records[locked_pos].zh,
+            locked_ledger_records[locked_pos].en,
+        ) == (source, zh, en):
+            rendered_items.append(locked_ledger_records[locked_pos])
+        else:
+            rendered_items.append(
+                PromptReferenceRecord(kind="locked_term", source=source, zh=zh, en=en)
             )
-            for lock in plan.locks
-        ),
-        *(
-            PromptReferenceRecord(
-                kind="dictionary_reference",
-                source=ref.source, zh=ref.zh, en=ref.en, category=ref.category,
+        locked_pos += 1
+    ref_ledger_index: dict[tuple[str, str, str, str | None], PromptReferenceRecord] = {}
+    for record in ref_ledger_records:
+        ref_ledger_index.setdefault(
+            (record.source, record.zh, record.en, record.category), record
+        )
+    for ref in (*rendered_global_refs, *rendered_scoped_refs):
+        key = (ref.source, ref.zh, ref.en, ref.category)
+        ledger_record = ref_ledger_index.get(key)
+        if ledger_record is not None:
+            rendered_items.append(ledger_record)
+        else:
+            rendered_items.append(
+                PromptReferenceRecord(
+                    kind="dictionary_reference",
+                    source=ref.source,
+                    zh=ref.zh,
+                    en=ref.en,
+                    category=ref.category,
+                )
             )
-            for ref in (*rendered_global_refs, *rendered_scoped_refs)
-        ),
-        *(
-            PromptReferenceRecord(
-                kind="domain_knowledge",
-                source=cand.source_surface, zh=cand.zh, en=cand.en,
-                entity_id=cand.entity_id, entity_type=cand.entity_type,
-                trust_tier=cand.trust_tier, retrieval_channel=cand.retrieval_channel,
-                gloss=cand.context_gloss or None,
+    kb_ledger_index: dict[tuple[str, str, str, str | None], PromptReferenceRecord] = {}
+    for record in kb_ledger_records:
+        kb_ledger_index.setdefault(
+            (record.source, record.zh, record.en, record.entity_id), record
+        )
+    for cand in renderable_kb:
+        key = (cand.source_surface, cand.zh, cand.en, cand.entity_id)
+        ledger_record = kb_ledger_index.get(key)
+        if ledger_record is not None:
+            rendered_items.append(ledger_record)
+        else:
+            rendered_items.append(
+                PromptReferenceRecord(
+                    kind="domain_knowledge",
+                    source=cand.source_surface,
+                    zh=cand.zh,
+                    en=cand.en,
+                    entity_id=cand.entity_id,
+                    entity_type=cand.entity_type,
+                    trust_tier=cand.trust_tier,
+                    retrieval_channel=cand.retrieval_channel,
+                    gloss=cand.context_gloss or None,
+                )
             )
-            for cand in renderable_kb
-        ),
-        *(
-            PromptReferenceRecord(
-                kind="user_glossary",
-                source=ref.source,
-                zh=ref.target if plan.to_chinese else ref.source,
-                en=ref.source if plan.to_chinese else ref.target,
-                category=ref.kind,
-                entity_id=ref.id,
-                gloss=ref.note or None,
-            )
-            for ref in selected_user_glossary
-        ),
-        *(
-            PromptReferenceRecord(
-                kind="memory_reference",
-                source=mem.source,
-                zh=mem.target if plan.to_chinese else mem.source,
-                en=mem.source if plan.to_chinese else mem.target,
-                category=mem.match_kind,
-            )
-            for mem in selected_memory_refs
-        ),
-    ]
+    rendered_items.extend(
+        PromptReferenceRecord(
+            kind="user_glossary",
+            source=ref.source,
+            zh=ref.target if plan.to_chinese else ref.source,
+            en=ref.source if plan.to_chinese else ref.target,
+            category=ref.kind,
+            entity_id=ref.id,
+            gloss=ref.note or None,
+        )
+        for ref in selected_user_glossary
+    )
+    rendered_items.extend(
+        PromptReferenceRecord(
+            kind="memory_reference",
+            source=mem.source,
+            zh=mem.target if plan.to_chinese else mem.source,
+            en=mem.source if plan.to_chinese else mem.target,
+            category=mem.match_kind,
+        )
+        for mem in selected_memory_refs
+    )
 
     # A rendered passage alone establishes the call's KB revision, even
     # with empty v1 items. Passage text and keys stay out of the collector.
@@ -3029,6 +3689,7 @@ def build_translation_prompt(
             items=tuple(rendered_items),
             knowledge_revision=effective_kb_revision,
         ),
+        evidence_ledger=ledger,
     )
 
 

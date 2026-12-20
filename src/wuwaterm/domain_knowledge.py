@@ -72,6 +72,40 @@ KnowledgeDecisionReason = Literal[
 DEFAULT_MAX_CANDIDATES = 8
 DEFAULT_MAX_SCALARS = 400
 
+# Compact prompt knowledge block budget. The rendered lines (not the fixed
+# instruction/header) are capped to a hard fraction of the source text's
+# estimated tokens, with a small floor so a short sentence can still fit one
+# entry and the existing global scalar ceiling as the absolute cap.
+DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO = 0.15
+DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS = 120
+DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS = DEFAULT_MAX_SCALARS
+CHARS_PER_ESTIMATED_TOKEN = 4
+
+
+def estimate_prompt_tokens(text: str) -> int:
+    """Conservative character-based token estimate used only for prompt budgets."""
+    if not text:
+        return 0
+    return max(1, (len(text) + CHARS_PER_ESTIMATED_TOKEN - 1) // CHARS_PER_ESTIMATED_TOKEN)
+
+
+def domain_knowledge_prompt_char_budget(
+    source_text: str,
+    *,
+    token_ratio: float = DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
+    min_chars: int = DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS,
+    max_chars: int = DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS,
+) -> int:
+    """Hard character budget for the dynamic domain-knowledge prompt lines."""
+    if max_chars <= 0:
+        return 0
+    if not source_text:
+        return max_chars
+    tokens = estimate_prompt_tokens(source_text)
+    token_budget = max(1, int(tokens * token_ratio))
+    char_budget = token_budget * CHARS_PER_ESTIMATED_TOKEN
+    return min(max_chars, max(min_chars, char_budget))
+
 PARTIAL_SURFACE_MIN_CJK_CHARS = 3
 PARTIAL_SURFACE_MIN_LATIN_CHARS = 4
 PARTIAL_SURFACE_MIN_COVERAGE = 0.45
