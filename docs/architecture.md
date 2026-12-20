@@ -636,8 +636,12 @@ admission runs once, then `render_compact_domain_knowledge` returns the
 immutable `CompactDomainKnowledgeRender` whose `selected_candidates`, `lines`,
 `body`, `block` and `references` describe the exact same entries. Rendered
 lines stay within 15% of the source's estimated mixed-script tokens (a
-120-character floor for short sources, 400 characters overall), and the v6
-dossier/sense hints rank above the gloss but below the plain term pair. Prompt
+120-character floor for short sources; 400 characters for a source up to
+1,500 scalars, scaling with a longer one to 800), and the v6
+dossier/sense hints rank above the gloss but below the plain term pair. On a
+long source the background lines for locked entities render inside the budget
+left after reserving a share for the unlocked official KB lines, so optional
+dossier context cannot crowd out the terms the text actually uses. Prompt
 bytes, `prompt_references.items`, the call's `kb_revision` and post-verify all
 consume that one result, so a line dropped for budget cannot leave a reference
 or a revision behind. Already locked or referenced entities render their
