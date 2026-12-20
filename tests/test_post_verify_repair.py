@@ -209,16 +209,15 @@ def test_repair_that_introduces_a_new_structure_error_is_reverted(tmp_path):
         (draft, retry),
     )
 
-    locked = translator._lock_terms_with_references(
+    # Direct required request evidence: the draft's official-term loss is half
+    # of what the retry trades against, and its defect line names the target.
+    expected = _offered_expected_terms(
         source,
-        to_chinese=True,
-        allow_plural_inflection=True,
-        allow_nfkc_spelling=True,
-        single_newline_paragraphs=True,
+        (
+            _reference(source, "Jinhsi", "今汐"),
+            _reference(source, "Ciaccona", "夏空"),
+        ),
     )
-    # The same request evidence the production path prepares for this source:
-    # the draft's official-term loss is half of what the retry trades against.
-    expected = _offered_expected_terms(source, locked.references)
     assert expected
     baseline = translator._deterministic_translation_defects(
         source, draft, to_chinese=True, expected_terms=expected
@@ -228,13 +227,16 @@ def test_repair_that_introduces_a_new_structure_error_is_reverted(tmp_path):
     )
     assert len(after) < len(baseline)
     assert set(after) - set(baseline)
+    assert any("official: 夏空" in item.message for item in baseline)
 
     assert _translate(translator, source) == draft
     assert len(calls) == 2
-    # The corrective call carries no reference table, so the defect line has to
-    # name the official target itself.
+    # Under the ledger these contextual names are preferred review evidence;
+    # beside a hard number defect they stay out of the forced defect line and
+    # the retry is still rejected for inventing a template field.
     repair_system = calls[1]["messages"][0]["content"]
-    assert "official: 夏空" in repair_system
+    assert "number_missing" in repair_system
+    assert "They are guidance, not confirmed errors." not in repair_system
 
 
 def test_segment_spends_at_most_two_llm_calls(tmp_path):
