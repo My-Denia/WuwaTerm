@@ -1,0 +1,64 @@
+# Tag Integrity Rejection Audit and Shadow-Mode Classification (2026-12-20)
+
+- Status: Wave 1 audit complete (`tag_binding` and `classify_tag_integrity_failure` shipped in shadow mode; delivery gate unchanged).
+- Related: `src/wuwaterm/structural_checks.py`, `tests/test_structural_checks.py`, `docs/adr/0022-deterministic-structure-checks.md`.
+
+## Summary
+
+This report audits whether strict paired-tag rejection is causing legitimate translations to be dropped in production, evaluates the new shadow-mode `fatal_corruption` vs `display_only` classifier against repository fixtures and curated failure scenarios, and documents the cross-repository contract boundary that governs Telegram HTML reordering.
+
+## 1. Production 30-Day Observation
+
+Read-only inspection of the production `wuwaterm-api` service over the trailing 30-day window (sanitized; hostnames, IPs, paths, and user content omitted):
+
+| Metric / Log Event | Trailing 30-Day Count |
+| --- | ---: |
+| `wuwaterm_requests_server_error_total` | `0` |
+| `wuwaterm_requests_client_error_total` | `303` |
+| `invalid_response` log events | `0` |
+| `paired_tag_integrity` log events | `0` |
+| `protected_text_integrity` log events | `0` |
+| `post_verify` log events | `4` |
+
+No paired-tag or protected-text rejections were observed over the past 30 days on the production API host, and only 4 `post_verify` events occurred.
+
+## 2. Offline Shadow-Mode Replay
+
+`classify_tag_integrity_failure` and `check_tag_binding` were replayed offline across the committed structure fixtures and a curated 18-case tag-drift suite. (Note: the local replay environment lacked the compiled `_wuwaterm_text_kernel` wheel, so `attribute_signature` used a local read-only parity stub matching `crates/wuwaterm-text-kernel/src/structure_check/markup.rs`, and `check_segment_structure` returned empty findings unless explicitly supplied; exact CI execution with the native extension covers the unit tests in `tests/test_structural_checks.py`.)
+
+### 2.1 Committed Fixtures
+
+| Fixture | Total Cases | Cases With `<` | Genuine Tagged Pairs | `tag_binding` Hits | Shadow Classification |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `tests/fixtures/structure-numeric-facts.json` | 108 | 4 | 3 (`N42`, `N43`, `N62`) | 0 | 3 intact tagged pairs: `display_only` (no tag defect); `E15` (`Energy Regen < 150%`) is a comparison operator, not markup |
+| `tests/fixtures/structure-attribution.json` | 54 | 2 | 2 (`S11`, `C13`) | 0 | `S11`: `fatal_corruption` (`<color=Red>` dropped); `C13`: `display_only` (intact) |
+
+Key observations:
+- `0` false positives from `tag_binding` on all intact tagged fixture cases (`N42`, `N43`, `N62`, `C13`).
+- `S11` drops `<color=Red>` completely, so `classify_tag_integrity_failure` flags it as `fatal_corruption`; `tag_binding` intentionally stays silent on dropped tags because `placeholder_missing` / `paired_tag_integrity` already own tag deletion.
+- For `E15` (`共鸣效率≥150%` vs `Energy Regen < 150%`), no HTML tag is present; with real `check_segment_structure` findings enabled, `number_missing`/`number_unexpected` classify `E15` as `fatal_corruption`.
+
+### 2.2 Curated Tag-Drift Suite (18 Cases)
+
+| Category | Cases | Count | Classified `fatal_corruption` | Classified `display_only` | Accuracy |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Legal display-only drift | `D01` bold split, `D02` bold/italic re-nest, `D03` color split, `D04` italic split, `D05` gender-switch inside split bold | 5 | 0 | 5 | 5/5 |
+| Fatal corruption | `F01` empty, `F02` `{0}` loss, `F03` `%s` loss, `F04` unclosed `<b>`, `F05` crossed nesting, `F06` `href` mutated, `F07` unclosed `<a ...>`, `F08` tag dropped, `F09` `<color>` attr mutated, `F10` `5星` moved out of `<b>`, `F11` `<te>` split, `F12` `<te>` dropped, `F13` `5星` moved out of `<a href=...>` | 13 | 13 | 0 | 13/13 |
+| **Total** | | **18** | **13** | **5** | **18/18** |
+
+## 3. Cross-Repository Contract Boundary (Telegram Protected Path)
+
+The standalone Telegram bot consumer (`My-Denia/WuwaTerm-Telegram`) enforces strict structural order invariance on protected HTML segments:
+- `src/wuwaterm_telegram/telegram_html.py:137`
+- `core_backend.py:1420-1427`
+
+Both sites require `translated.structures == source.structures` in exact reading order. Relaxing protected-tag reordering is therefore a cross-repository contract change and cannot be done unilaterally inside Core; it is deferred to Wave 3.
+
+## 4. Wave 2 Recommendation
+
+**Do not relax the current normal-path delivery rejection gate in Wave 2 yet.**
+
+Basis:
+1. Trailing 30-day production telemetry shows `0` `paired_tag_integrity`, `0` `protected_text_integrity`, and `0` `invalid_response` rejections (`post_verify = 4`). There is no measured production false-rejection burden justifying a gate relaxation today.
+2. In Wave 1, `tag_binding` and `classify_tag_integrity_failure` remain strictly decoupled from `sentence.py` and `structure-check-v1` (preserving OpenAPI, Web BFF, and WASM contracts).
+3. Wave 2 should wire both helpers into offline/shadow telemetry first so real production tag failures (if any occur) accumulate classified `fatal_corruption` vs `display_only` counts. Revisit gate relaxation only if shadow data shows non-trivial `display_only` rejections of valid translations.

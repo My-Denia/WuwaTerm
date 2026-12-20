@@ -5,6 +5,15 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Added Layer-1 semantic tag-binding validation (`check_tag_binding` /
+  `TAG_BINDING_RULE_ID = "tag_binding"`) and the shadow-mode severity
+  classifier (`classify_tag_integrity_failure`: `fatal_corruption` vs
+  `display_only`) to `wuwaterm.structural_checks`. Both helpers stay outside
+  `STRUCTURE_RULES` (`structure-check-v1`) and do not alter delivery gating
+  in `sentence.py`, preserving OpenAPI, Web BFF, and WASM contracts. Added
+  unit tests and the trailing 30-day tag-rejection audit at
+  `docs/eval/tag-rejection-20261220.md`.
+
 - Translation prompts now show longer knowledge-base names beside matching
   fragments, for example `Energy (part of: Energy Hub=能源中心)` and
   `守岸 (part of: 守岸人=The Shorekeeper)`. Exact names and aliases outside
