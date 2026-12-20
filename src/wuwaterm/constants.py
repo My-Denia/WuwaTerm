@@ -91,9 +91,11 @@ ARIKATSU_REQUIRED_SOURCE_FILES: tuple[str, ...] = (
     "Textmaps/en/multi_text/MultiText.json",
     "Textmaps/ja/multi_text/MultiText.json",
     "Textmaps/ko/multi_text/MultiText.json",
-    # Bilingual targets of RedirectDbIndex=1 in the main TextMaps.
+    "Textmaps/zh-Hant/multi_text/MultiText.json",
+    # RedirectDbIndex=1 targets in the main TextMaps.
     "Textmaps/zh-Hans/multi_text_1sthalf/MultiText.json",
     "Textmaps/en/multi_text_1sthalf/MultiText.json",
+    "Textmaps/zh-Hant/multi_text_1sthalf/MultiText.json",
     "BinData/PhoneMsg/chatbg.json",
     "BinData/PhoneMsg/chatcharm.json",
     "BinData/PhoneMsg/chatdialog.json",
@@ -212,7 +214,13 @@ ITEM_TIER_BASE_SOURCE_PREFIX = "tier-base:"
 # Official localized surfaces stored beside the Chinese/English pair. The
 # files live under Textmaps/<lang>/multi_text/MultiText.json in the upstream
 # layout; a language the checkout does not carry stays absent (never guessed).
-LOCALIZED_TERM_LANGS: tuple[str, ...] = ("ja", "ko")
+LOCALIZED_TERM_LANGS: tuple[str, ...] = ("ja", "ko", "zh-Hant")
+# Languages that a full upstream build and ``verify_db.py --require-localized-terms``
+# always expect to be present. ``zh-Hant`` stays optional here so schema-3
+# databases built before native Traditional Chinese support and synthetic
+# fixtures without a zh-Hant TextMap continue to verify cleanly; when
+# ``zh-Hant`` rows are present, the verifier still checks the coverage floor.
+REQUIRED_LOCALIZED_TERM_LANGS: tuple[str, ...] = ("ja", "ko")
 # Metadata key carrying the content revision of the localized rows. It is a
 # separate identity from the Chinese/English dictionary revision on purpose:
 # Core's review basis, the knowledge binding and a personal translation memory
