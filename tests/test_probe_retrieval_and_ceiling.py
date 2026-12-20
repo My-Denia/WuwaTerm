@@ -829,6 +829,12 @@ def test_ceiling_review_budget_and_max_output_cap(tmp_path: Path) -> None:
         assert ceiling.estimate_semantic_review_prompt_tokens(
             docs[0], "knowledge " * 50, 64
         ) > ceiling.estimate_semantic_review_prompt_tokens(docs[0], "", 64)
+        lock_restore = ceiling.LockRestore(
+            (("__T__", "长术语", "very long restored term"),), to_en=True
+        )
+        assert ceiling.estimate_semantic_review_prompt_tokens(
+            docs[0], "", 64, lock_restore=lock_restore
+        ) > ceiling.estimate_semantic_review_prompt_tokens(docs[0], "", 64)
         with pytest.raises(ceiling.CeilingProbeError):
             ceiling.precheck_budget(
                 docs,
@@ -1211,6 +1217,66 @@ def test_ceiling_byte_upper_bound_reservation_and_unverified_usage(
     assert record["calls"][0]["usage_unverified"] is True
     assert budget2.total_tokens == bound + 64
     assert budget2.reserved_tokens == bound + 64
+
+
+def test_ceiling_post_send_failure_records_reserved_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doc = ceiling.CeilingDoc(id="d1", source="source", direction="zh->en")
+    arm = ceiling.ARM_SPECS["flash_direct"]
+    built = ceiling.BuiltPrompt(
+        messages=[{"role": "user", "content": "x" * 100}],
+        metadata={"assembly": "direct"},
+    )
+    prompts = _StaticPromptMatrix({arm.name: built})
+    endpoint = ceiling.ModelEndpoint("flash", "http://localhost:1/v1", "m")
+    bound = ceiling.upper_bound_messages_tokens(built.messages)
+    max_output_tokens = 64
+    expected = bound + max_output_tokens
+
+    for failure in (TimeoutError("timed out"), ValueError("response JSON parse failed")):
+        calls: list[int] = []
+
+        def failing_call(
+            endpoint_obj: ceiling.ModelEndpoint,
+            messages: list[dict[str, str]],
+            *,
+            timeout_seconds: float,
+            max_output_tokens: int,
+            _failure: BaseException = failure,
+        ) -> dict[str, object]:
+            calls.append(1)
+            raise _failure
+
+        monkeypatch.setattr(ceiling, "call_chat_completion", failing_call)
+        budget = ceiling.LiveBudget(max_requests=5, max_total_tokens=10000)
+        record = ceiling.execute_matrix(
+            docs=[doc],
+            arms=[arm],
+            prompts=prompts,
+            endpoints={"flash": endpoint},
+            budget=budget,
+            timeout_seconds=1.0,
+            max_retries=0,
+            max_output_tokens=max_output_tokens,
+            out_dir=tmp_path,
+        )[0]
+        assert len(calls) == 1
+        assert budget.requests == 1
+        assert budget.reserved_tokens == expected
+        assert budget.total_tokens == expected
+        assert record["failed"] is True
+        assert record["prompt_tokens"] == bound
+        assert record["completion_tokens"] == max_output_tokens
+        assert record["total_tokens"] == expected
+        assert record["usage_unverified"] is True
+        assert record["error_code"] == type(failure).__name__
+        assert record["error_detail"]
+        assert record["calls"][0]["total_tokens"] == expected
+        assert record["calls"][0]["prompt_tokens"] == bound
+        assert record["calls"][0]["completion_tokens"] == max_output_tokens
+        assert record["calls"][0]["usage_unverified"] is True
+        assert record["calls"][0]["error_code"] == type(failure).__name__
 
 
 def test_ceiling_call_chat_completion_sends_max_tokens(

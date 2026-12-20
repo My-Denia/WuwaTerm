@@ -26,14 +26,17 @@ The probe runs a small matrix of arms over the same corpus documents:
 Safety and budget
 ----------------
 Live HTTP calls require explicit ``--execute``, a positive
-``--max-estimated-tokens`` hard cap, a positive ``--max-output-tokens`` sent as
-``max_tokens``, and resolved OpenAI-compatible endpoints for every model role
-in the selected arms.  ``--dry-run`` never sends a request.  The worst-case
-call and token bounds are computed for all documents and arms before the first
-request, including the semantic-review prompt (source, knowledge block and
-worst-case draft); each live request reserves its prompt estimate plus output
-cap and counts its request before sending.  Exceeding ``--max-requests`` or
-``--max-estimated-tokens`` stops the run before anything is sent.
+``--max-estimated-tokens`` conservative budget cap, a positive
+``--max-output-tokens`` sent as ``max_tokens``, and resolved OpenAI-compatible
+endpoints for every model role in the selected arms.  ``--dry-run`` never
+sends a request.  Before the batch, the probe computes a conservative byte
+budget (UTF-8 message bytes + fixed frame margin + ``max_tokens``, with the
+semantic-review draft placeholder and restored lock-term byte delta); live
+requests reserve that budget before sending and count each request before it
+is sent.  This is a conservative engineering estimate, not a cross-provider
+exact tokenizer limit: absolute spend limits must also be configured on the
+provider account side.  Exceeding the precheck or live configured budget
+stops subsequent requests.
 
 G4 terminal placeholders are restored with Core's ``LockedSentence.restore``
 before semantic review and before any record or blind export leaves the probe;
@@ -97,7 +100,7 @@ class CeilingProbeError(RuntimeError):
 
 
 class BudgetError(CeilingProbeError):
-    """The precomputed worst-case bound exceeded the configured cap."""
+    """The precomputed conservative budget exceeded the configured cap."""
 
 
 @dataclass(frozen=True)
@@ -794,11 +797,12 @@ class PromptMatrix:
 
 
 def upper_bound_messages_tokens(messages: Sequence[dict[str, str]] | None) -> int:
-    """Provable input-token upper bound for any byte-level BPE tokenizer.
+    """Conservative byte-based input-token budget estimate.
 
-    A byte-level BPE tokenizer emits at most one token per UTF-8 byte, so
-    ``sum(len(role bytes) + len(content bytes) + 16) + 32`` includes a fixed
-    protocol-frame allowance per message and globally.
+    It assumes a byte-level BPE tokenizer emits at most one token per UTF-8
+    byte and adds fixed frame margins (16 per message, 32 globally).  This is
+    a conservative engineering budget, not an exact per-provider tokenizer
+    bound: real protocol framing and tokenizer behavior vary by provider.
     """
     if not messages:
         return 0
@@ -818,16 +822,32 @@ def arm_calls_per_doc(arm: ArmSpec, max_retries: int = 0) -> int:
 
 
 def estimate_semantic_review_prompt_tokens(
-    doc: CeilingDoc, knowledge_block: str, max_output_tokens: int
+    doc: CeilingDoc,
+    knowledge_block: str,
+    max_output_tokens: int,
+    lock_restore: "LockRestore | None" = None,
 ) -> int:
-    # Review input contains the source, knowledge block and the restored
-    # draft.  For precheck, reserve 8 UTF-8 bytes per allowed output token for
-    # the draft placeholder; live execution uses the byte upper bound of the
-    # actual restored draft in ``LiveBudget.reserve``.
+    # Conservative precheck budget for the review request: source, knowledge
+    # block, draft placeholder (8 UTF-8 bytes per allowed output token) and
+    # the extra bytes introduced by restoring locked terms into the draft.
+    # Live execution recomputes the conservative byte budget from the actual
+    # restored draft before reserving.
     draft_placeholder = "x" * (max(0, int(max_output_tokens)) * 8)
-    return upper_bound_messages_tokens(
+    budget = upper_bound_messages_tokens(
         build_semantic_review_messages(doc, draft_placeholder, knowledge_block)
     )
+    if lock_restore is not None:
+        extra_bytes = 0
+        for placeholder, zh, en in lock_restore.locks:
+            restored = en if lock_restore.to_en else zh
+            escaped_restored = json.dumps(restored, ensure_ascii=False)[1:-1]
+            extra_bytes += max(
+                0,
+                len(escaped_restored.encode("utf-8"))
+                - len(placeholder.encode("utf-8")),
+            )
+        budget += extra_bytes
+    return budget
 
 
 def precheck_budget(
@@ -872,7 +892,10 @@ def precheck_budget(
                 translation_prompt_tokens = upper_bound_messages_tokens(built.messages)
                 review_prompt_tokens = (
                     estimate_semantic_review_prompt_tokens(
-                        doc, block, max_output_tokens
+                        doc,
+                        block,
+                        max_output_tokens,
+                        lock_restore=built.lock_restore,
                     )
                     * review_calls
                 )
@@ -1105,7 +1128,7 @@ class LiveBudget:
             raise CeilingProbeError("--max-requests must be non-negative")
         if max_total_tokens <= 0:
             raise CeilingProbeError(
-                "--execute requires --max-estimated-tokens > 0 for a hard token cap"
+                "--execute requires --max-estimated-tokens > 0 for the conservative budget cap"
             )
         self.max_requests = max_requests
         self.max_total_tokens = max_total_tokens
@@ -1114,7 +1137,7 @@ class LiveBudget:
         self.total_tokens = 0
 
     def reserve(self, prompt_tokens_estimate: int, max_output_tokens: int) -> int:
-        """Reserve worst-case tokens and count the request before it is sent."""
+        """Reserve conservative budget tokens and count the request before sending."""
         if max_output_tokens <= 0:
             raise CeilingProbeError("max_output_tokens must be positive for live calls")
         if self.requests + 1 > self.max_requests:
@@ -1172,6 +1195,29 @@ def _lock_error_detail(exc: BaseException) -> str:
     if isinstance(detail, str) and detail:
         return detail[:120]
     return type(exc).__name__
+
+
+def _reserved_failure_call_entry(
+    kind: str,
+    attempt: int,
+    prompt_tokens: int,
+    completion_tokens: int,
+    reservation: int,
+    latency_ms: float,
+    response_model: str,
+    exc: BaseException,
+) -> dict[str, Any]:
+    return {
+        "kind": kind,
+        "attempt": attempt,
+        "prompt_tokens": int(prompt_tokens),
+        "completion_tokens": int(completion_tokens),
+        "total_tokens": int(reservation),
+        "latency_ms": latency_ms,
+        "response_model": response_model,
+        "usage_unverified": True,
+        "error_code": type(exc).__name__,
+    }
 
 
 def execute_matrix(
@@ -1239,14 +1285,43 @@ def execute_matrix(
             try:
                 for attempt in range(1 + max(0, max_retries)):
                     prompt_estimate = upper_bound_messages_tokens(built.messages)
-                    budget.reserve(prompt_estimate, max_output_tokens)
+                    reservation = budget.reserve(prompt_estimate, max_output_tokens)
                     attempted_calls += 1
-                    call = call_chat_completion(
-                        endpoint,
-                        built.messages,
-                        timeout_seconds=timeout_seconds,
-                        max_output_tokens=max_output_tokens,
-                    )
+                    call_started = time.perf_counter()
+                    try:
+                        call = call_chat_completion(
+                            endpoint,
+                            built.messages,
+                            timeout_seconds=timeout_seconds,
+                            max_output_tokens=max_output_tokens,
+                        )
+                    except BudgetError:
+                        raise
+                    except Exception as exc:
+                        call_latency_ms = round(
+                            (time.perf_counter() - call_started) * 1000.0, 3
+                        )
+                        record["calls"].append(
+                            _reserved_failure_call_entry(
+                                "translation",
+                                attempt,
+                                prompt_estimate,
+                                max_output_tokens,
+                                reservation,
+                                call_latency_ms,
+                                endpoint.model,
+                                exc,
+                            )
+                        )
+                        record["usage_unverified"] = True
+                        total_prompt += prompt_estimate
+                        total_completion += max_output_tokens
+                        total_tokens += reservation
+                        budget.record_actual(reservation)
+                        failed = True
+                        error_code = error_code or type(exc).__name__
+                        error_detail = sanitize_error_detail(exc)
+                        break
                     budget.record_actual(call["total_tokens"])
                     record["calls"].append(
                         {
@@ -1298,60 +1373,90 @@ def execute_matrix(
                 if not failed and arm.semantic_review:
                     review_messages = build_semantic_review_messages(doc, draft, block)
                     prompt_estimate = upper_bound_messages_tokens(review_messages)
-                    budget.reserve(prompt_estimate, max_output_tokens)
+                    reservation = budget.reserve(prompt_estimate, max_output_tokens)
                     attempted_calls += 1
-                    review = call_chat_completion(
-                        endpoint,
-                        review_messages,
-                        timeout_seconds=timeout_seconds,
-                        max_output_tokens=max_output_tokens,
-                    )
-                    budget.record_actual(review["total_tokens"])
-                    record["calls"].append(
-                        {
-                            "kind": "semantic_review",
-                            "attempt": 0,
-                            "prompt_tokens": review["prompt_tokens"],
-                            "completion_tokens": review["completion_tokens"],
-                            "total_tokens": review["total_tokens"],
-                            "latency_ms": review["latency_ms"],
-                            "response_model": review["response_model"],
-                            "usage_unverified": bool(review.get("usage_unverified")),
-                        }
-                    )
-                    if review.get("usage_unverified"):
-                        record["usage_unverified"] = True
-                    total_prompt += review["prompt_tokens"]
-                    total_completion += review["completion_tokens"]
-                    total_tokens += review["total_tokens"]
-                    if int(review["completion_tokens"]) > max_output_tokens:
-                        failed = True
-                        error_code = "output_token_cap_exceeded"
-                        error_detail = (
-                            f"completion_tokens={review['completion_tokens']} "
-                            f"max_output_tokens={max_output_tokens}"
+                    review_started = time.perf_counter()
+                    review: dict[str, Any] | None = None
+                    try:
+                        review = call_chat_completion(
+                            endpoint,
+                            review_messages,
+                            timeout_seconds=timeout_seconds,
+                            max_output_tokens=max_output_tokens,
                         )
-                    elif review["content"]:
-                        review_text = review["content"]
-                        if built.lock_restore is not None and any(
-                            placeholder in review_text
-                            for placeholder, _zh, _en in built.lock_restore.locks
-                        ):
-                            try:
-                                review_text = built.lock_restore.restore(review_text)
-                            except Exception as exc:
-                                failed = True
-                                error_code = "placeholder_restore_failed"
-                                error_detail = _lock_error_detail(exc)
-                                review_text = ""
-                        if not failed and "__WUWA_TERM_" in review_text:
+                    except BudgetError:
+                        raise
+                    except Exception as exc:
+                        review_latency_ms = round(
+                            (time.perf_counter() - review_started) * 1000.0, 3
+                        )
+                        record["calls"].append(
+                            _reserved_failure_call_entry(
+                                "semantic_review",
+                                0,
+                                prompt_estimate,
+                                max_output_tokens,
+                                reservation,
+                                review_latency_ms,
+                                endpoint.model,
+                                exc,
+                            )
+                        )
+                        record["usage_unverified"] = True
+                        total_prompt += prompt_estimate
+                        total_completion += max_output_tokens
+                        total_tokens += reservation
+                        budget.record_actual(reservation)
+                        failed = True
+                        error_code = error_code or type(exc).__name__
+                        error_detail = sanitize_error_detail(exc)
+                    if review is not None:
+                        budget.record_actual(review["total_tokens"])
+                        record["calls"].append(
+                            {
+                                "kind": "semantic_review",
+                                "attempt": 0,
+                                "prompt_tokens": review["prompt_tokens"],
+                                "completion_tokens": review["completion_tokens"],
+                                "total_tokens": review["total_tokens"],
+                                "latency_ms": review["latency_ms"],
+                                "response_model": review["response_model"],
+                                "usage_unverified": bool(review.get("usage_unverified")),
+                            }
+                        )
+                        if review.get("usage_unverified"):
+                            record["usage_unverified"] = True
+                        total_prompt += review["prompt_tokens"]
+                        total_completion += review["completion_tokens"]
+                        total_tokens += review["total_tokens"]
+                        if int(review["completion_tokens"]) > max_output_tokens:
                             failed = True
-                            error_code = "residual_placeholder_token"
-                            error_detail = "placeholder remained after semantic review"
-                        elif not failed:
-                            draft = review_text
-                    elif error_code is None:
-                        error_code = "review_empty_output"
+                            error_code = "output_token_cap_exceeded"
+                            error_detail = (
+                                f"completion_tokens={review['completion_tokens']} "
+                                f"max_output_tokens={max_output_tokens}"
+                            )
+                        elif review["content"]:
+                            review_text = review["content"]
+                            if built.lock_restore is not None and any(
+                                placeholder in review_text
+                                for placeholder, _zh, _en in built.lock_restore.locks
+                            ):
+                                try:
+                                    review_text = built.lock_restore.restore(review_text)
+                                except Exception as exc:
+                                    failed = True
+                                    error_code = "placeholder_restore_failed"
+                                    error_detail = _lock_error_detail(exc)
+                                    review_text = ""
+                            if not failed and "__WUWA_TERM_" in review_text:
+                                failed = True
+                                error_code = "residual_placeholder_token"
+                                error_detail = "placeholder remained after semantic review"
+                            elif not failed:
+                                draft = review_text
+                        elif error_code is None:
+                            error_code = "review_empty_output"
             except BudgetError:
                 raise
             except Exception as exc:
@@ -1869,7 +1974,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _write_json(budget_path, budget_report)
             if not budget_report["within_budget"]:
                 print(
-                    "error: worst-case bound exceeds the configured cap; no request was sent "
+                    "error: conservative budget precheck exceeds the configured cap; "
+                    "no request was sent "
                     f"(requests={budget_report['worst_case_requests']}/{args.max_requests}, "
                     f"tokens={budget_report['estimated_total_tokens']}/{args.max_estimated_tokens})",
                     file=sys.stderr,
@@ -1892,7 +1998,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if not budget_report.get("token_cap_enforced"):
                 raise CeilingProbeError(
                     "--execute requires --max-estimated-tokens > 0 so every request reserves "
-                    "against a hard token cap; no request was sent"
+                    "against a conservative client-side token budget cap; no request was sent"
                 )
             if args.terms_db is None or args.knowledge_db is None:
                 if any(arm.prompt_mode == "g4" for arm in arms):

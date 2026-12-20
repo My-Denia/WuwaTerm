@@ -33,30 +33,31 @@
 
 ## 预算预估、fail-closed 与本地实测
 
-`scheduler` 模式在任何请求前计算所有文档与臂的最坏情况界，并把每条请求的输出上限显式传给供应商：
+`scheduler` 模式在运行前按保守字节预算估算做整批预检，并把每条请求的输出上限显式传给供应商：
 
 ```
 翻译尝试数 / 文档 / 臂 = 1 + --max-retries
 复核调用数 / 文档 / 臂 = 1（仅 semantic_review 臂）
 请求数 = 文档数 × Σ (翻译尝试数 + 复核调用数)
 
-输入 token 上界 = Σ(len(role UTF-8 字节) + len(content UTF-8 字节) + 16) + 32
-                   （任何 byte-level BPE tokenizer 的 token 数不超过 UTF-8 字节数，
-                     另加每条消息 16、全局 32 的协议帧开销）
-提示上界 = 翻译输入上界 × 翻译尝试数 + 复核输入上界 × 复核调用数
-           复核输入上界包含复核系统提示、原文、知识块与初稿；
-           预检阶段初稿按每输出 token 8 UTF-8 字节占位，
-           实连时对实际还原初稿重新计算字节级上界
-完成上界 = 请求数 × --max-output-tokens
-每次实连请求硬预留 = 输入字节上界 + --max-output-tokens
+保守输入 token 预算 = Σ(len(role UTF-8 字节) + len(content UTF-8 字节) + 16) + 32
+                      （按字节级 BPE 每 token 至少 1 字节的保守假设估算，并加固定帧余量；
+                        这是保守工程预算，不是跨供应商精确 tokenizer 的硬数学上界）
+预计提示 token = 翻译输入预算 × 翻译尝试数 + 复核输入预算 × 复核调用数
+           复核输入预算包含复核系统提示、原文、知识块与初稿；
+           预检阶段初稿按每输出 token 8 UTF-8 字节占位，并额外计入已锁术语还原后的字节差；
+           运行中按实际已还原初稿重新计算保守字节预算
+预计完成 token = 请求数 × --max-output-tokens
+每次实连请求保守预留 = 输入字节预算 + --max-output-tokens
 每次实连请求 payload 带 max_tokens = --max-output-tokens
 ```
 
-- `--max-output-tokens`（默认 2,048）必须为正数，并写入每次 `/chat/completions` 请求的 `max_tokens`；否则拒执行。每次请求发送前按「输入 UTF-8 字节上界 + 协议帧开销 + `max_tokens`」做硬预留，而不是使用字符数启发式估算。
-- `--dry-run`：只组装提示、估算预算，绝不构造 HTTP 客户端；输出 `budget_precheck.json`（或 `--json-out`），含每臂与每文档的请求数、复核提示估算、提示/完成/总 token 估算、`max_output_tokens`、`token_cap_enforced` 与提示组装标签。
-- 超过 `--max-requests` 或（为正的）`--max-estimated-tokens` 时，退出码 2，且在第一个请求前停止；不会因为前面的文档正好装得下就发出部分请求。
-- 真实执行必须同时给 `--execute` 与 `--out-dir`；未给 `--execute` 时即使未带 `--dry-run` 也不会发出请求。真实执行还要求 `--max-estimated-tokens > 0`（否则无法保证硬 token 上限，直接 fail-closed 拒执行）；`--dry-run` 未给 token 上限时如实标记 `token_cap_enforced=false`。
-- **发送前预留**：每次请求发送前按「输入 UTF-8 字节上界 + 协议帧开销 + `--max-output-tokens`」预留可证明的最坏额度；若剩余 token 上限不足以覆盖该预留，立即停止且不发出请求；请求数在发送前即计入 `LiveBudget.requests`，HTTP 失败也保留本次请求计数。若供应商响应缺失或缺少完整 `usage`，按该请求的预留上界扣减并记录 `usage_unverified=true`，不再用偏低启发式估算回填。
+- `--max-output-tokens`（默认 2,048）必须为正数，并写入每次 `/chat/completions` 请求的 `max_tokens`；否则拒执行。每次请求发送前按「输入 UTF-8 字节预算 + 帧余量 + `max_tokens`」做保守预留，而不是使用字符数启发式估算。
+- `--dry-run`：只组装提示、按上述保守预算估算，绝不构造 HTTP 客户端；输出 `budget_precheck.json`（或 `--json-out`），含每臂与每文档的请求数、复核提示预算、提示/完成/总 token 预估、`max_output_tokens`、`token_cap_enforced` 与提示组装标签。
+- 当保守预算预检本身超过 `--max-requests` 或（为正的）`--max-estimated-tokens` 时，退出码 2，且在第一个请求前停止；不会因为前面的文档正好装得下就发出部分请求。这不等于对供应商实际 token 消耗的跨供应商精确保证。
+- 真实执行必须同时给 `--execute` 与 `--out-dir`；未给 `--execute` 时即使未带 `--dry-run` 也不会发出请求。真实执行还要求 `--max-estimated-tokens > 0`（否则无法在客户端维护保守预算上限，直接 fail-closed 拒执行）；`--dry-run` 未给 token 上限时如实标记 `token_cap_enforced=false`。
+- **发送前预留与运行中检查**：每次请求发送前按「输入 UTF-8 字节预算 + 帧余量 + `--max-output-tokens`」从剩余预算中预留，并将请求数在发送前计入 `LiveBudget.requests`；运行中按累计实测/预留额度检查剩余预算，超限即停止后续请求，HTTP 失败也保留本次请求计数。若供应商响应缺失或缺少完整 `usage`，或请求已发出后遇到超时、响应解析失败等异常，均按该请求预留额度记入调用明细与结果汇总，并记录 `usage_unverified=true`，不记 0，也不再使用偏低启发式估算回填。
+- **精度边界**：客户端无法单方提供跨供应商精确 tokenizer 硬上限；保守字节预算与运行中累计检查用于控制客户端侧预算，绝对硬消费上限仍须配合供应商账号侧限额/预算策略。
 - 所有臂使用的模型角色都必须解析到显式 base URL 与模型 ID（`--flash-*` / `--strong-*` 或现有 Pi provider registry）；非回环端点缺少 API key 时 fail-closed。API key 只从环境变量或 `auth.json` 读入内存，不写入结果或日志。
 - 失败记录的 `error_detail` 会脱敏：HTTP 状态错误只保留状态码，超时只记 `timeout`，其他异常消息中的 URL、凭据字段与 IPv4 地址会替换为占位符，不会把完整私密端点 URL 落盘。
 
@@ -65,20 +66,20 @@
 | 项目 | 实测 |
 | --- | ---: |
 | 文档 / 臂 | 2 / 7 |
-| 最坏情况请求数 | 16（语义复核臂多 1 次/文档） |
-| 输入 token 上界 | 51,796 |
-| 估算完成 token（硬上限） | 32,768（16 × 2,048） |
-| 总预留上界 | 84,564 |
+| 请求数预算 | 16（语义复核臂多 1 次/文档） |
+| 输入 token 保守预算 | 51,796 |
+| 完成 token 预算（按 max_tokens） | 32,768（16 × 2,048） |
+| 总保守预留预算 | 84,564 |
 | `max_output_tokens` | 2,048 |
 | `token_cap_enforced` | `true` |
 | 提示组装标签 | `direct+translation_plan_skeleton_fallback` |
-| `flash_direct` 输入上界 | 1,298 token |
-| `flash_g4` 输入上界 | 825 token |
-| `flash_g4_l1` 输入上界 | 1,781 token |
-| `flash_g4_l1_l3` 输入上界 | 3,225 token |
-| `flash_g4_l1_l3_semantic_review` 输入上界 | 39,669 token（含复核请求的原文、知识块与初稿上界） |
-| `strong_direct` 输入上界 | 1,298 token |
-| `strong_l1_l3` 输入上界 | 3,700 token |
+| `flash_direct` 输入预算 | 1,298 token |
+| `flash_g4` 输入预算 | 825 token |
+| `flash_g4_l1` 输入预算 | 1,781 token |
+| `flash_g4_l1_l3` 输入预算 | 3,225 token |
+| `flash_g4_l1_l3_semantic_review` 输入预算 | 39,669 token（含复核请求的原文、知识块与初稿预算） |
+| `strong_direct` 输入预算 | 1,298 token |
+| `strong_l1_l3` 输入预算 | 3,700 token |
 | 实际发出请求 | 0 |
 
 降低 `--max-requests` 到 1 或 `--max-estimated-tokens` 到 1 时预算门禁返回退出码 2 并写入 `within_budget=false`；带 `--execute` 但不带 `--max-estimated-tokens` 时直接退出码 2，未发送任何请求。
