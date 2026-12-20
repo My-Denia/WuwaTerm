@@ -716,7 +716,7 @@ def update_revision(
     """
     from .builder import build_database_atomic
     from .data_source import fetch_pinned_source_http, inspect_data_source
-    from .knowledge_builder import build_knowledge_database_atomic
+    from .knowledge_builder import build_knowledge_database
 
     profile = get_source_profile(profile_name)
 
@@ -800,7 +800,7 @@ def update_revision(
                 )
             check_cancelled()
             report("building_knowledge")
-            build_knowledge_database_atomic(
+            build_knowledge_database(
                 source,
                 knowledge_db,
                 terms_db_path=terms_db,

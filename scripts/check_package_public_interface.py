@@ -79,12 +79,10 @@ def main() -> None:
         os.environ["WUWATERM_OPENAI_API_KEY"] = "fixture"
         os.environ["WUWATERM_OPENAI_MODEL"] = "fixture"
         try:
-            # The production policy (G4) hands en->zh officials to the model as
-            # soft references; this smoke test checks the deterministic lock
-            # restore with an echo model, so it pins the pre-G4 switches.
-            translator = build_translator(
-                db_path, en_zh_soft_all=False, post_verify_repair=False
-            )
+            # G4 hands the official en->zh pair to the model as soft guidance,
+            # so the echo model returns the visible text and the structure
+            # restore is what this smoke pins end to end.
+            translator = build_translator(db_path)
             source = ProtectedText(
                 ("Use ", "Echo", " now."),
                 (ProtectedStructure("[open]"), ProtectedStructure("[close]")),
@@ -97,7 +95,7 @@ def main() -> None:
                 finally:
                     await translator.aclose()
 
-            assert asyncio.run(translate()) == "Use [open]声骸[close] now."
+            assert asyncio.run(translate()) == "Use [open]Echo[close] now."
             assert len(requests) == 1
             assert "[open]" not in requests[0]["messages"][1]["content"]
             assert "wuwaterm.telegram_html" not in sys.modules

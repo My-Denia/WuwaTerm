@@ -537,20 +537,22 @@ one-character resonator name may be rendered with the resonator name; set
 `WUWATERM_TRANSLATION_THINKING_ZH_EN=omit` to restore the previous behaviour.
 See [privacy-and-llm](privacy-and-llm.md#llm-configuration).
 
-All-soft `en->zh` term guidance and the deterministic post-verify repair are on
-by default (the `G4` policy). `WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL=off` restores
-the pre-G4 hard `en->zh` locks and `WUWATERM_TRANSLATION_POST_VERIFY_REPAIR=off`
-disables the corrective call; both are rollback switches that are removed after
-one stable minor release with no online missed-term rollback.
+All-soft `en->zh` term guidance and the deterministic post-verify repair are
+fixed policy (the `G4` decision); their one-step rollback switches were
+retired.
 
-**Bilingual examples are off by default pending acceptance on unseen articles.**
-For a comparison on the same version 5 `knowledge.db`, leave knowledge retrieval
-enabled and change only `WUWATERM_TRANSLATION_PARALLEL_EXAMPLES` from `off` to
-`on` in the deployment's `.env`. Recreate `wuwaterm-api` after each change.
+**Bilingual examples are off by default pending acceptance on unseen
+articles.** Their corpus is also opt-in at build time: `build-kb` omits the
+parallel TextMap tables unless it runs with `--with-corpus` (the builder
+entrypoint forwards it: `wuwaterm-builder build-kb --atomic --with-corpus`).
+To compare, build `knowledge.db` with the corpus, leave knowledge retrieval
+enabled, and change only `WUWATERM_TRANSLATION_PARALLEL_EXAMPLES` from `off`
+to `on` in the deployment's `.env`. Recreate `wuwaterm-api` after each change.
 Compose passes the setting through the service's `env_file`. The API reads it
-when constructing the translator. Setting it back to `off` keeps G4 term
-guidance and skips example queries. No database rebuild is needed between
-runs. See [the evaluation procedure](architecture.md#component-map-and-dependency-direction).
+when constructing the translator; when it is on but the database has no
+corpus, the runtime logs one warning and continues without examples. Setting
+it back to `off` keeps G4 term guidance and skips example queries. See
+[the evaluation procedure](architecture.md#component-map-and-dependency-direction).
 
 An OpenAI-compatible endpoint may reject provider-specific reasoning fields.
 An HTTP 400 with `error.code=unsupported_parameter` and `error.param` equal to
@@ -1161,11 +1163,11 @@ Reusing the old database with `--runtime-only` fails with
 
 On a managed VPS, run the full update (`sh deploy/vps-update.sh` from the
 current release) to rebuild and verify both databases together. For a manual
-upgrade, follow the candidate build and promotion steps below. The existing
-`build-kb` step now indexes aligned Chinese and English TextMap lines and
-local ShowTalk links from `BinData/flowState/flowstate.json` in
-`knowledge.db`. Keep raw game text and generated databases out of public
-distributions. [Model translation](privacy-and-llm.md#dictionary-first-boundary)
+upgrade, follow the candidate build and promotion steps below. `build-kb`
+indexes aligned Chinese and English TextMap lines and local ShowTalk links
+from `BinData/flowState/flowstate.json` in `knowledge.db` only when it runs
+with `--with-corpus`; the default build leaves them out. Keep raw game text
+and generated databases out of public distributions. [Model translation](privacy-and-llm.md#dictionary-first-boundary)
 may send selected examples to the configured provider only when enabled.
 
 Move the source first, on either path:

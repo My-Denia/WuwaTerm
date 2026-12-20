@@ -389,7 +389,7 @@ def test_fetch_pinned_source_http_writes_manifest_and_builds_non_git(
     monkeypatch.setattr(kb_mod, "is_ordinary_cjk_word", lambda _s: False)
     terms_db = tmp_path / "terms.db"
     assert builder_mod.build_database_atomic(dest, terms_db, profile_name="arikatsu") >= 2
-    kb_stats = kb_mod.build_knowledge_database_atomic(
+    kb_stats = kb_mod.build_knowledge_database(
         dest,
         tmp_path / "knowledge.db",
         terms_db_path=terms_db,

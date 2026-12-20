@@ -1669,7 +1669,6 @@ def prepare_term_segment(
     allow_plural_inflection: bool,
     nfkc_spellings: frozenset[str],
     placeholder_prefix: str,
-    en_zh_soft_all: bool = False,
     en_zh_soft_categories: Sequence[str] = (),
     placeholder_offset: int = 0,
     segment_index: int = 0,
@@ -1857,7 +1856,7 @@ def prepare_term_segment(
             decision == "lock"
             and to_chinese is True
             and bool(en)
-            and (en_zh_soft_all or category in en_zh_soft_categories)
+            and (not en_zh_soft_categories or category in en_zh_soft_categories)
         )
         if soft_reference:
             decision = "reference"
@@ -2045,7 +2044,6 @@ def prepare_protected_terms(
     to_chinese: bool | None,
     allow_plural_inflection: bool,
     placeholder_prefix: str,
-    en_zh_soft_all: bool = False,
     en_zh_soft_categories: Sequence[str] = (),
     reference_candidates: ReferenceCandidates | None = None,
     soft_sources: frozenset[str] | None = None,
@@ -2221,7 +2219,6 @@ def prepare_protected_terms(
             allow_plural_inflection=allow_plural_inflection,
             nfkc_spellings=nfkc_spellings,
             placeholder_prefix=placeholder_prefix,
-            en_zh_soft_all=en_zh_soft_all,
             en_zh_soft_categories=en_zh_soft_categories,
             placeholder_offset=len(locks),
             segment_index=segment_index,

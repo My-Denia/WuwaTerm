@@ -863,20 +863,7 @@ def test_probe_database_rate_limiter_translator_budgets_and_error_codes(tmp_path
     assert (translator.llm_timeout_seconds, translator.llm_max_concurrency) == (7.5, 3)
 
 
-def _g4_switches(monkeypatch: pytest.MonkeyPatch, *values: str | None) -> None:
-    names = (
-        "WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL",
-        "WUWATERM_TRANSLATION_POST_VERIFY_REPAIR",
-    )
-    for name, value in zip(names, values, strict=True):
-        if value is None:
-            monkeypatch.delenv(name, raising=False)
-        else:
-            monkeypatch.setenv(name, value)
-
-
-def test_build_translator_defaults_to_the_g4_translation_policy(monkeypatch, sample_db):
-    _g4_switches(monkeypatch, None, None)
+def test_build_translator_uses_the_g4_translation_policy(sample_db):
     translator = build_translator(sample_db)
     try:
         locked = translator._lock_terms_with_references(
@@ -887,45 +874,11 @@ def test_build_translator_defaults_to_the_g4_translation_policy(monkeypatch, sam
     # All-soft guidance: an official en->zh term is a reference, not a lock.
     assert locked.locks == ()
     assert [reference.source for reference in locked.references] == ["Echo"]
-    assert translator._post_verify_repair is True
 
 
-def test_build_translator_env_switches_roll_the_g4_policy_back(monkeypatch, sample_db):
-    _g4_switches(monkeypatch, "off", "off")
-    translator = build_translator(sample_db)
-    try:
-        locked = translator._lock_terms_with_references(
-            "Echo joins the team.", to_chinese=True
-        )
-    finally:
-        translator.close_knowledge_reader()
-    assert [english for _placeholder, _zh, english in locked.locks] == ["Echo"]
-    assert translator._post_verify_repair is False
-
-
-def test_build_translator_explicit_arguments_win_over_env_switches(
-    monkeypatch, sample_db
-):
-    _g4_switches(monkeypatch, "off", "off")
-    translator = build_translator(
-        sample_db, en_zh_soft_all=True, post_verify_repair=True
-    )
-    try:
-        locked = translator._lock_terms_with_references(
-            "Echo joins the team.", to_chinese=True
-        )
-    finally:
-        translator.close_knowledge_reader()
-    assert locked.locks == ()
-    assert translator._post_verify_repair is True
-
-
-def test_build_translator_with_explicit_llm_config_ignores_host_env_switches(
-    monkeypatch, sample_db
-):
+def test_build_translator_with_explicit_llm_config_keeps_soft_en_zh(sample_db):
     from wuwaterm.application import LlmRuntimeConfig
 
-    _g4_switches(monkeypatch, "off", "off")
     translator = build_translator(
         sample_db,
         llm_config=LlmRuntimeConfig(
@@ -935,8 +888,9 @@ def test_build_translator_with_explicit_llm_config_ignores_host_env_switches(
         ),
     )
     try:
-        assert translator._en_zh_soft_all is True
-        assert translator._post_verify_repair is True
+        assert translator._lock_terms_with_references(
+            "Echo joins the team.", to_chinese=True
+        ).locks == ()
     finally:
         translator.close_knowledge_reader()
 
@@ -971,13 +925,11 @@ def test_excluded_surfaces_count_as_dictionary_miss(monkeypatch, sample_db, excl
 
 @pytest.mark.parametrize(
     ("forced_to_chinese", "expected_locks", "expected_text", "expected_miss"),
-    [(True, [("共鸣者", "Resonator")], "共鸣者", False), (False, [], "Resonators", True)],
+    [(True, [], "共鸣者s", False), (False, [], "Resonators", True)],
 )
-def test_plural_lock_and_dictionary_miss_direction_contract(monkeypatch, sample_db, forced_to_chinese, expected_locks, expected_text, expected_miss):
+def test_plural_reference_and_dictionary_miss_direction_contract(monkeypatch, sample_db, forced_to_chinese, expected_locks, expected_text, expected_miss):
     add_terms(sample_db, [TermRecord("resonator", "fixture", "3", "3", "共鸣者", "Resonator")])
-    # The direction contract is about hard-lock placeholders, so this test pins
-    # the pre-G4 switch rather than the G4 production default.
-    service, translator = build_pair(sample_db, en_zh_soft_all=False)
+    service, translator = build_pair(sample_db)
     calls: list[tuple[str, object]] = []
     enable_mock_llm(monkeypatch, calls, lambda lt, _locks: lt)
     outcome = _run_job(service, translator, "Resonators", job_kwargs={"forced_to_chinese": forced_to_chinese})

@@ -412,7 +412,7 @@ def test_api_prompt_references_matches_system_prompt_and_preserves_defaults(
     expected_kb_rev = kb_runtime.status(app.state.term_service).knowledge_revision
     assert expected_kb_rev is not None
 
-    # 1. Default en->zh (locks Astrite, references Jinhsi, KB Glacio) -> exact 5 keys
+    # 1. Default en->zh (references Jinhsi and Astrite, KB Glacio) -> exact 5 keys
     text = "Jinhsi spent Astrite to boost Glacio."
     default_resp = post(app, "/v1/translations", {"text": text, "to": "zh"}, token=token)
     assert default_resp.status_code == 200, default_resp.text
@@ -432,15 +432,15 @@ def test_api_prompt_references_matches_system_prompt_and_preserves_defaults(
     pr = opt_body["prompt_references"]
     assert pr["truncated"] is False
     assert pr["knowledge_revisions"] == [expected_kb_rev]
-    assert pr["calls"] == [
-        {
-            "index": 0,
-            "attempt_kind": "initial",
-            "outcome": "response_received",
-            "knowledge_revision": expected_kb_rev,
-        }
+    # The dry draft misses an offered term, so one bounded repair follows the
+    # initial call; it carries no knowledge revision of its own.
+    assert [(c["index"], c["attempt_kind"], c["knowledge_revision"]) for c in pr["calls"]] == [
+        (0, "initial", expected_kb_rev),
+        (1, "paragraph_repair", None),
     ]
-    parsed = _extract_prompt_sections(seen_prompts[-1])
+    # The last prompt is the bounded repair, which carries no references;
+    # the initial request is the one the returned prompt_references describe.
+    parsed = _extract_prompt_sections(seen_prompts[0])
     raw_json = json.dumps(pr, ensure_ascii=False)
     assert "__WUWA_TERM_" not in raw_json
     assert "used_for_result" not in raw_json
@@ -449,7 +449,7 @@ def test_api_prompt_references_matches_system_prompt_and_preserves_defaults(
     assert "NOT at:" not in raw_json
 
     kinds = {item["kind"] for item in pr["items"]}
-    assert kinds == {"locked_term", "dictionary_reference", "domain_knowledge"}
+    assert kinds == {"dictionary_reference", "domain_knowledge"}
     assert len([i for i in pr["items"] if i["kind"] == "locked_term"]) == len(parsed["locks"])
     assert len([i for i in pr["items"] if i["kind"] == "dictionary_reference"]) == (
         len(parsed["global_refs"]) + len(parsed["scoped_refs"])

@@ -68,7 +68,6 @@ from .lookup import (
 from .models import TermEntry
 from .normalize import layout_text, normalize_prose_text, normalize_text
 from .protected_text import ProtectedText, ProtectedTextIntegrityError
-from .review import ReviewRequestError, review_pair as _review_pair
 from .semantic_review_contract import PRECEDENT_WORDING
 from .structural_checks import (
     StructureFinding,
@@ -947,15 +946,9 @@ def _has_en_zh_game_context(source: str, surface: str) -> bool:
 
 
 # The 2026-12-14 G4 decision: all-soft en->zh term guidance and the
-# deterministic post-verify repair are the production policy. The constructor
-# keeps them as explicit capabilities; composition (``application.build_translator``
-# and the CLI) turns them on. These variables are the one-step rollback, not a
-# second configuration surface: they retire after one stable minor release with
-# no online missed-term rollback.
-TRANSLATION_EN_ZH_SOFT_ALL_ENV = "WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL"
-TRANSLATION_POST_VERIFY_REPAIR_ENV = "WUWATERM_TRANSLATION_POST_VERIFY_REPAIR"
-DEFAULT_EN_ZH_SOFT_ALL = True
-DEFAULT_POST_VERIFY_REPAIR = True
+# deterministic post-verify repair are the production policy, fixed here after
+# their one-step rollback switches were retired. Bilingual example retrieval
+# stays an independent opt-in.
 DEFAULT_PARALLEL_EXAMPLES = False
 _ON_VALUES = frozenset({"1", "true", "yes", "on"})
 _OFF_VALUES = frozenset({"0", "false", "no", "off"})
@@ -975,21 +968,6 @@ def _env_switch(name: str, default: bool) -> bool:
 
 def resolve_parallel_examples_default() -> bool:
     return _env_switch("WUWATERM_TRANSLATION_PARALLEL_EXAMPLES", DEFAULT_PARALLEL_EXAMPLES)
-
-
-def resolve_translation_repair_defaults() -> tuple[bool, bool]:
-    """``(en_zh_soft_all, post_verify_repair)`` for a production translator.
-
-    ``WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL=off`` restores the pre-G4 hard
-    en->zh locks and ``WUWATERM_TRANSLATION_POST_VERIFY_REPAIR=off`` disables
-    the corrective call; both are rollback switches and are removed once a
-    stable minor release has run on the G4 policy without a missed-term
-    rollback.
-    """
-    return (
-        _env_switch(TRANSLATION_EN_ZH_SOFT_ALL_ENV, DEFAULT_EN_ZH_SOFT_ALL),
-        _env_switch(TRANSLATION_POST_VERIFY_REPAIR_ENV, DEFAULT_POST_VERIFY_REPAIR),
-    )
 
 
 @dataclass(frozen=True)
@@ -1022,20 +1000,23 @@ class SentenceTranslator:
         llm_transport: httpx.AsyncBaseTransport | None = None,
         en_zh_protocol: bool = False,
         en_zh_soft_reference_categories: Sequence[str] = (),
-        # Capability switches, explicit here. The 2026-12-14 G4 decision makes
-        # both the production policy at the composition layer
-        # (``application.build_translator`` / the CLI), where
-        # ``resolve_translation_repair_defaults`` also keeps the environment
-        # rollback; flipping the constructor default would silently change
-        # every library caller and the hard-lock tests that pin it.
-        en_zh_soft_all: bool = False,
-        post_verify_repair: bool = False,
+        # Retired G4 rollback arguments (#517). The G4 policy is fixed on, so
+        # only an explicit request for the retired behaviour is refused. They
+        # stay accepted until the offline evaluation scripts stop passing
+        # them; `application.build_translator` forwards them here.
+        en_zh_soft_all: bool | None = None,
+        post_verify_repair: bool | None = None,
         parallel_examples_enabled: bool = DEFAULT_PARALLEL_EXAMPLES,
         provider_profile: ProviderProfile | None = None,
         knowledge_db_path: str | Path | None = None,
         knowledge_runtime: KnowledgeRuntime | None = None,
         llm_config: LlmRuntimeConfig | None = None,
     ):
+        if en_zh_soft_all is False or post_verify_repair is False:
+            raise ValueError(
+                "en_zh_soft_all and post_verify_repair are retired: G4 "
+                "(all-soft en->zh guidance and post-verify repair) is always on"
+            )
         self.service = TermService(db_path) if service is None else service
         self._llm_config = llm_config
         resolved_timeout = resolve_effective_timeout_seconds(
@@ -1052,8 +1033,6 @@ class SentenceTranslator:
         self._en_zh_soft_reference_categories = normalize_soft_reference_categories(
             en_zh_soft_reference_categories
         )
-        self._en_zh_soft_all = en_zh_soft_all
-        self._post_verify_repair = post_verify_repair
         self._parallel_examples_enabled = parallel_examples_enabled
         self._provider_profile = (
             DEFAULT_PROVIDER_PROFILE
@@ -1249,8 +1228,6 @@ class SentenceTranslator:
             en_zh_protocol=self._en_zh_protocol,
             to_chinese=to_chinese,
             en_zh_soft_reference_categories=self._en_zh_soft_reference_categories,
-            en_zh_soft_all=self._en_zh_soft_all,
-            post_verify_repair=self._post_verify_repair,
             parallel_examples_enabled=self._parallel_examples_enabled,
             logger=LOGGER,
             **cfg_kwargs,
@@ -1559,7 +1536,6 @@ class SentenceTranslator:
             nfkc_spellings=nfkc_spellings,
             placeholder_prefix=placeholder_prefix or new_placeholder_prefix(text),
             placeholder_offset=placeholder_offset,
-            en_zh_soft_all=self._en_zh_soft_all,
             en_zh_soft_categories=self._en_zh_soft_reference_categories,
             reference_candidates=(
                 bundle.reference_candidates if to_chinese is not None else None
@@ -1628,7 +1604,6 @@ class SentenceTranslator:
             to_chinese=to_chinese,
             allow_plural_inflection=allow_plural_inflection,
             placeholder_prefix=new_placeholder_prefix(protected.for_model()),
-            en_zh_soft_all=self._en_zh_soft_all,
             en_zh_soft_categories=self._en_zh_soft_reference_categories,
             reference_candidates=(
                 bundle.reference_candidates if to_chinese is not None else None
@@ -1906,11 +1881,7 @@ class SentenceTranslator:
                 execution_budget=op_budget,
                 offered_names=kb_candidates,
                 expected_terms=(
-                    (
-                        _offered_expected_terms(text, locked.references)
-                        if self._en_zh_soft_all
-                        else None
-                    )
+                    _offered_expected_terms(text, locked.references)
                     if to_chinese
                     else ()
                 ),
@@ -2199,7 +2170,7 @@ class SentenceTranslator:
         target: str,
         *,
         to_chinese: bool,
-        expected_terms: Sequence[_ExpectedTerm] | None,
+        expected_terms: Sequence[_ExpectedTerm],
         offered_names: Sequence[DomainKnowledgeCandidate] = (),
         split_names: _FullTextTermEvidence | None = None,
     ) -> tuple[_AnswerDefect, ...]:
@@ -2212,21 +2183,19 @@ class SentenceTranslator:
 
         ``expected_terms`` is this request's own term evidence: the source
         spellings it offered the model, their official targets and their LF
-        spans. It is required so no caller can quietly fall back to a fresh
-        dictionary review; ``None`` is explicit and only a request with
-        ``WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL`` off passes it, keeping the
-        dictionary review and its 2,000-scalar cap. A term is a defect only when the surface is not an everyday
-        word or game homograph and none of its official targets already appears
-        in the answer, or when a multi-sense game word was left in English
-        inside a game context. A span that is entirely an inline tag token is
-        markup, not body prose, and a short surface inside a longer offered
-        official name whose translation is already in the answer is not
-        separately missing; ``offered_names`` carries this request's admitted
-        knowledge-base candidates, in the same source coordinates as
-        ``source``. ``split_names`` is the protected path's lazy match on the
-        joined visible text: per position, it may withdraw a cut fragment's
-        report when every complete name there conflicts with it or one of them
-        is already translated, and it never adds one.
+        spans. The post-verify path never re-reviews the dictionary; a request
+        with no terms passes ``()``. A term is a defect only when the surface
+        is not an everyday word or game homograph and none of its official
+        targets already appears in the answer, or when a multi-sense game word
+        was left in English inside a game context. A span that is entirely an
+        inline tag token is markup, not body prose, and a short surface inside
+        a longer offered official name whose translation is already in the
+        answer is not separately missing; ``offered_names`` carries this
+        request's admitted knowledge-base candidates, in the same source
+        coordinates as ``source``. ``split_names`` is the protected path's lazy
+        match on the joined visible text: per position, it may withdraw a cut
+        fragment's report when every complete name there conflicts with it or
+        one of them is already translated, and it never adds one.
 
         Each finding stays its own entry, carrying the span text and counts the
         repair prompt needs to act on it; two defects of one rule are two
@@ -2253,12 +2222,7 @@ class SentenceTranslator:
         tag_spans = _structural_checks.tag_spans(source)
         offered = _translated_offered_names(retrieved_source, offered_names, target)
         seen_term_defects: set[str] = set()
-        terms = (
-            self._reviewed_expected_terms(source, target)
-            if expected_terms is None
-            else expected_terms
-        )
-        for term in terms:
+        for term in expected_terms:
             surface = term.surface
             spans = [
                 (start, end)
@@ -2322,47 +2286,6 @@ class SentenceTranslator:
                 defects.append(defect)
         return tuple(defects)
 
-    def _reviewed_expected_terms(
-        self, source: str, target: str
-    ) -> tuple[_ExpectedTerm, ...]:
-        """Dictionary review of the pair, for the soft-all-off request path."""
-        try:
-            report = _review_pair(
-                self.service, source, target, "zh", review_version="review-v2"
-            )
-        except ReviewRequestError:
-            # A pair the reviewer refuses (too many scalars, a lone surrogate)
-            # is not a translation defect: keep the structure findings and skip
-            # term review rather than fail an otherwise valid answer.
-            return ()
-        terms: list[_ExpectedTerm] = []
-        for finding in report.findings:
-            if finding.verdict != "needs_review":
-                continue
-            span = finding.source_span
-            surface = span.text.strip()
-            if not surface:
-                continue
-            if (
-                finding.candidates
-                and not finding.candidates_truncated
-                and all(c.category == "speaker" for c in finding.candidates)
-            ):
-                # A speaker label is a dialogue attribution, not body prose.
-                # When every candidate for the surface is a speaker row there
-                # is no body term to be missing, and a body repair would only
-                # rewrite a correct name into the label (瑾 -> 矜).
-                continue
-            terms.append(
-                _ExpectedTerm(
-                    surface,
-                    tuple(dict.fromkeys(c.zh for c in finding.candidates if c.zh)),
-                    ((span.start, span.end),),
-                    targets_complete=not finding.candidates_truncated,
-                )
-            )
-        return tuple(terms)
-
     async def _post_verified_translation(
         self,
         prepared: str,
@@ -2377,7 +2300,7 @@ class SentenceTranslator:
         defect_source: str | None = None,
         defect_target: str | None = None,
         offered_names: Sequence[DomainKnowledgeCandidate] = (),
-        expected_terms: Sequence[_ExpectedTerm] | None,
+        expected_terms: Sequence[_ExpectedTerm],
         split_names: _FullTextTermEvidence | None = None,
         html_mode: bool = False,
         render: Callable[[str], str | None] | None = None,
@@ -2403,8 +2326,6 @@ class SentenceTranslator:
         returned string is the raw retry; the caller renders the accepted
         answer again.
         """
-        if not self._post_verify_repair:
-            return None
         review_source = prepared if defect_source is None else defect_source
         review_target = regrouped if defect_target is None else defect_target
         baseline = self._deterministic_translation_defects(
@@ -2441,15 +2362,11 @@ class SentenceTranslator:
         # Two identical defects read as one line; the acceptance check below
         # still counts every entry, so a partial fix is visible there.
         unique_messages = tuple(dict.fromkeys(item.message for item in baseline))
-        # The conditional term-review wording is for the one case the first
-        # request left open: every defect is an absent official name and the
-        # request's own term evidence is what judged it. A hard-lock fallback,
-        # a mixed defect set or the soft-all-off dictionary review keeps the
-        # original request byte for byte.
-        term_review = (
-            to_chinese
-            and expected_terms is not None
-            and all(item.rule_id == "missing_term" for item in baseline)
+        # The conditional term-review wording applies whenever every defect is
+        # an absent official name: the request's own term evidence judged it.
+        # A mixed defect set keeps the original request byte for byte.
+        term_review = to_chinese and all(
+            item.rule_id == "missing_term" for item in baseline
         )
         repair_template = (
             TERM_REVIEW_INSTRUCTION
@@ -2582,7 +2499,7 @@ class SentenceTranslator:
         execution_budget: OperationExecutionBudget | None,
         llm_config: LlmRuntimeConfig | None,
         offered_names: Sequence[DomainKnowledgeCandidate] = (),
-        expected_terms: Sequence[_ExpectedTerm] | None,
+        expected_terms: Sequence[_ExpectedTerm],
     ) -> ProtectedText | None:
         """The post-verify repair for the protected (HTML) path.
 
@@ -2602,7 +2519,7 @@ class SentenceTranslator:
         # term is actually reported, and can only withdraw that report.
         split_names = (
             _FullTextTermEvidence(self, source_visible, boundaries)
-            if to_chinese and expected_terms is not None and boundaries
+            if to_chinese and boundaries
             else None
         )
 
@@ -3077,15 +2994,11 @@ class SentenceTranslator:
             llm_config=llm_config,
             offered_names=kb_candidates,
             expected_terms=(
-                (
-                    _offered_expected_terms(
-                        visible_text,
-                        locked.references,
-                        _protected_segment_offsets(protected),
-                        kb_candidates,
-                    )
-                    if self._en_zh_soft_all
-                    else None
+                _offered_expected_terms(
+                    visible_text,
+                    locked.references,
+                    _protected_segment_offsets(protected),
+                    kb_candidates,
                 )
                 if to_chinese
                 else ()

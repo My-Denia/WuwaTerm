@@ -1433,13 +1433,10 @@ class RequestPolicy:
     )
     auto_high_min_timeout_seconds: float = AUTO_HIGH_MIN_TIMEOUT_SECONDS
     # Controlled A/B experiment switch (default empty/off). When non-empty on
-    # en->zh, locks in these categories are demoted to contextual references.
+    # en->zh, only locks in these categories are demoted to contextual
+    # references; empty means every en->zh official lock is soft (the G4
+    # policy).
     en_zh_soft_reference_categories: tuple[str, ...] = ()
-    # The 2026-12-14 G4 policy switches. Both change the en->zh prompt and the
-    # corrective-call behaviour, so they join the en->zh identity. Absent while
-    # false, so every pre-G4 policy hash stays unchanged.
-    en_zh_soft_all: bool = False
-    post_verify_repair: bool = False
     parallel_examples_enabled: bool = False
 
     def __post_init__(self) -> None:
@@ -1634,13 +1631,6 @@ class RequestPolicy:
             payload["en_zh_soft_reference_categories"] = list(
                 self.en_zh_soft_reference_categories
             )
-        if to_chinese is None or to_chinese is True:
-            # Same rule for the G4 switches: their absence is the pre-G4
-            # policy, so only a non-default value joins the identity.
-            if self.en_zh_soft_all:
-                payload["en_zh_soft_all"] = True
-            if self.post_verify_repair:
-                payload["post_verify_repair"] = True
         auto_active = (
             to_chinese is not False
             and self.configured_thinking_en_zh == TRANSLATION_THINKING_AUTO
@@ -1702,8 +1692,6 @@ def resolve_request_policy_from_env(
     en_zh_protocol: bool = False,
     to_chinese: bool | None = None,
     en_zh_soft_reference_categories: Sequence[str] = (),
-    en_zh_soft_all: bool = False,
-    post_verify_repair: bool = False,
     parallel_examples_enabled: bool = False,
     logger: logging.Logger | None = None,
     llm_config: llm_transport.LlmRuntimeConfig | None = None,
@@ -1744,8 +1732,6 @@ def resolve_request_policy_from_env(
         en_zh_protocol=en_zh_protocol,
         auto_reasoning_ceiling=ceiling,
         en_zh_soft_reference_categories=tuple(en_zh_soft_reference_categories),
-        en_zh_soft_all=en_zh_soft_all,
-        post_verify_repair=post_verify_repair,
         parallel_examples_enabled=parallel_examples_enabled,
     )
 
