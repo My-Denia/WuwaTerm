@@ -16,7 +16,7 @@ import sqlite3
 import stat
 import threading
 import time
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -29,6 +29,8 @@ from .domain_knowledge import (
     DEFAULT_MAX_SCALARS,
     DomainKnowledgeCandidate,
     KnowledgeDecisionReason as KnowledgeDecisionReason,
+    StructuredEntityFact,
+    is_homograph_risk_surface,
 )
 from .knowledge_db import (
     DEFAULT_MAX_CONTEXT_EN_SCALARS as DEFAULT_MAX_CONTEXT_EN_SCALARS,
@@ -137,6 +139,10 @@ class DomainKnowledgeCandidatesResult:
     candidates: tuple[DomainKnowledgeCandidate, ...] = ()
     knowledge_revision: str | None = None
     parallel_examples: tuple[ParallelExample, ...] = ()
+    # Bounded v6 archive/sense hints read in the same snapshot as the
+    # candidates. They never enter ``candidates`` and default to empty, so a
+    # v5 artifact or an old caller is unchanged.
+    structured_facts: tuple[StructuredEntityFact, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -325,6 +331,7 @@ _MAX_DOSSIERS_PER_ENTITY = 8
 _MAX_DOSSIER_FACTS = 3
 _MAX_HINT_CHARS = 64
 _MAX_SENSE_SURFACES = 6
+_MAX_ANCHOR_SURFACES = 8
 _MAX_PHRASE_CANDIDATES = 4
 _EN_PHRASE_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:['\u2019-][A-Za-z0-9]+)*")
 _CJK_START = "\u3400"
@@ -345,6 +352,7 @@ _DOSSIER_ROLE_LABELS: dict[str, tuple[str, str] | None] = {
     "geography": ("地点", "place"),
     "echo": ("声骸", "echo"),
     "monster": ("残象", "monster"),
+    "player_title": ("称号", "title"),
 }
 _DOSSIER_ROLE_PRIORITY: dict[str, int] = {
     "resonance_ability": 1,
@@ -360,17 +368,19 @@ _DOSSIER_ROLE_PRIORITY: dict[str, int] = {
 _DOSSIER_RELATION_LABELS: dict[str, tuple[str, str]] = {
     "pronoun_from_sex": ("性别", "pronoun"),
     "has_resonance_ability": ("共鸣能力", "ability"),
-    "has_combat_skill": ("技能", "skill"),
+    "has_outfit": ("衣装", "outfit"),
     "belongs_to_country": ("国家", "country"),
     "belongs_to_faction": ("阵营", "faction"),
+    "has_combat_skill": ("技能", "skill"),
     "references_term": ("相关", "ref"),
 }
 _DOSSIER_FACT_PRIORITY: dict[str, int] = {
     "pronoun_from_sex": 0,
     "has_resonance_ability": 1,
-    "belongs_to_country": 2,
-    "belongs_to_faction": 3,
-    "has_combat_skill": 4,
+    "has_outfit": 2,
+    "belongs_to_country": 3,
+    "belongs_to_faction": 4,
+    "has_combat_skill": 5,
     "references_term": 6,
 }
 
@@ -379,38 +389,44 @@ def _is_cjk_char(char: str) -> bool:
     return _CJK_START <= char <= _CJK_END
 
 
-def _bounded_hint(
-    facts: Iterable[str], *, max_facts: int = _MAX_DOSSIER_FACTS
-) -> str:
-    """Join deduplicated facts within the compact hint caps."""
-    parts: list[str] = []
-    used = 0
-    for fact in facts:
-        cleaned = " ".join(str(fact).split())
-        if not cleaned or cleaned in parts:
-            continue
-        extra = len(cleaned) + (2 if parts else 0)
-        if used + extra > _MAX_HINT_CHARS:
-            if parts:
-                break
-            cleaned = cleaned[:_MAX_HINT_CHARS].rstrip()
-            extra = len(cleaned)
-        parts.append(cleaned)
-        used += extra
-        if len(parts) >= max_facts:
-            break
-    return "; ".join(parts)
+def _kb_script_for_surface(surface: str) -> str | None:
+    """Stored script filter for a surface, or ``None`` for a two-way check.
+
+    Latin surfaces are only ever stored as ``Latn``. CJK has no cheap
+    Hans/Hant classifier here, and a shared spelling is stored under both
+    scripts, so every CJK script row is considered: the shield rules already
+    protect core official entities and well-linked surfaces.
+    """
+    if not surface:
+        return None
+    if any(_is_cjk_char(char) for char in surface):
+        return None
+    if any(char.isascii() and char.isalpha() for char in surface):
+        return "en"
+    return None
 
 
 def _dossier_facts(
     dossiers: Sequence[KnowledgeDossier],
     *,
     to_chinese: bool,
+    surface: str,
+    anchored: bool,
     skip_names: frozenset[str] = frozenset(),
-) -> str:
-    """Compact target-language facts from one entity's bounded dossier set."""
-    ranked: list[tuple[int, str]] = []
+) -> tuple[StructuredEntityFact, ...]:
+    """One fact per high-leverage dossier slot, already in the target language.
+
+    Only names and short relation labels are read -- never ``summary`` or story
+    semantics -- so a dossier can add a role, an ability, an outfit or a
+    pronoun without pasting plot text into the prompt.
+    """
+    root_zh = root_en = ""
+    root_type = "term"
+    ranked: list[tuple[int, str, str]] = []
     for dossier in dossiers:
+        if not root_zh and not root_en:
+            root_zh, root_en = dossier.zh, dossier.en
+            root_type = dossier.entity_type
         role_label = _DOSSIER_ROLE_LABELS.get(dossier.field_role)
         if role_label is not None:
             name = dossier.zh if to_chinese else dossier.en
@@ -419,6 +435,7 @@ def _dossier_facts(
                     (
                         _DOSSIER_ROLE_PRIORITY.get(dossier.field_role, 9),
                         f"{role_label[0] if to_chinese else role_label[1]}: {name}",
+                        dossier.field_role,
                     )
                 )
         for relation in dossier.relations:
@@ -439,10 +456,36 @@ def _dossier_facts(
                 (
                     _DOSSIER_FACT_PRIORITY.get(relation.relation_type, 7),
                     f"{labels[0] if to_chinese else labels[1]}: {value}",
+                    dossier.field_role,
                 )
             )
-    ranked.sort(key=lambda item: item[0])
-    return _bounded_hint(fact for _priority, fact in ranked)
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    entity_id = next(
+        (dossier.entity_id for dossier in dossiers if dossier.entity_id),
+        f"surface:{surface}",
+    )
+    facts: list[StructuredEntityFact] = []
+    seen: set[str] = set()
+    for priority, hint, field_role in ranked:
+        if hint in seen:
+            continue
+        seen.add(hint)
+        facts.append(
+            StructuredEntityFact(
+                entity_id=entity_id,
+                surface=surface,
+                hint=hint,
+                zh=root_zh,
+                en=root_en,
+                entity_type=root_type,
+                field_role=field_role,
+                anchored=anchored,
+                priority=priority,
+            )
+        )
+        if len(facts) >= _MAX_DOSSIER_FACTS:
+            break
+    return tuple(facts)
 
 
 def _sense_hint(senses: Sequence[KnowledgeSense], *, to_chinese: bool) -> str:
@@ -495,6 +538,13 @@ def _phrase_source_spans(text: str, surface: str) -> tuple[tuple[int, int], ...]
     return _latin_phrase_spans(text, surface)
 
 
+def _is_single_lowercase_latin_word(surface: str) -> bool:
+    stripped = surface.strip()
+    return bool(
+        stripped and stripped.isascii() and stripped.isalpha() and stripped.islower()
+    )
+
+
 def _official_phrase_candidates(
     reader: KnowledgeBaseReader,
     text: str,
@@ -506,8 +556,9 @@ def _official_phrase_candidates(
 
     Only the side that occurs in the source is offered, and only in its
     translation direction: an English source gets the English phrase mapped to
-    Chinese and a Chinese source the reverse. Direction-less callers keep the
-    plain lexical result.
+    Chinese and a Chinese source the reverse. Every phrase requires independent
+    domain context at admission, and a hard-shielded surface or an ordinary
+    lowercase English word never becomes a phrase candidate at all.
     """
     if to_chinese is None:
         return ()
@@ -553,11 +604,33 @@ def _official_phrase_candidates(
             for start, end in spans
         ):
             continue
-        kept_spans.extend(spans)
-        seen.add((phrase.phrase_zh, phrase.phrase_en.casefold()))
         # The line keeps the source's own casing (``Wind Guard Inspector``),
         # while the candidate's zh/en stay the official pair.
         source_as_written = text[spans[0][0] : spans[0][1]]
+        # An ordinary lowercase English word is not a title. The written form
+        # (not the table's stored lowercase) decides, so a capitalized mention
+        # of the same word still qualifies.
+        if to_chinese and _is_single_lowercase_latin_word(source_as_written):
+            continue
+        # A lowercase English target beside a single-character or ordinary
+        # Chinese source is the accidental-title shape; require real compound
+        # evidence on the Chinese side (domain context is still required by
+        # admission).
+        if (
+            not to_chinese
+            and _is_single_lowercase_latin_word(target)
+            and is_homograph_risk_surface(phrase.phrase_zh)
+        ):
+            continue
+        # CV names and other hard shields never become prompt evidence, even
+        # when a phrase row happens to contain them.
+        if reader.is_negative_shield(
+            source_as_written,
+            script=_kb_script_for_surface(source_as_written),
+        ) == "hard":
+            continue
+        kept_spans.extend(spans)
+        seen.add((phrase.phrase_zh, phrase.phrase_en.casefold()))
         added.append(
             DomainKnowledgeCandidate(
                 entity_id=f"official_phrase:{phrase.phrase_zh}:{phrase.phrase_en}",
@@ -575,11 +648,36 @@ def _official_phrase_candidates(
                 surface_coverage=1.0,
                 matched_char_len=len(source),
                 matched_probe_count=1,
+                requires_domain_context=True,
             )
         )
         if len(added) >= _MAX_PHRASE_CANDIDATES:
             break
     return tuple(added)
+
+
+def _anchor_entity_pairs(
+    reader: KnowledgeBaseReader, surfaces: Sequence[str]
+) -> tuple[tuple[str, str], ...]:
+    """Unambiguous ``(surface, entity_id)`` pairs for locked/referenced text.
+
+    Only a surface that resolves to exactly one entity is returned: with two
+    possible entities there is no defensible dossier to attach, and guessing
+    one would put another entity's facts into the prompt. The lookup is the
+    bounded indexed reader helper, never a scan.
+    """
+    if not surfaces:
+        return ()
+    grouped: dict[str, list[str]] = {}
+    for surface, entity_id in reader.resolve_entity_ids_for_surfaces(
+        surfaces, limit=_MAX_ANCHOR_SURFACES
+    ):
+        grouped.setdefault(surface, []).append(entity_id)
+    return tuple(
+        (surface, entity_ids[0])
+        for surface, entity_ids in grouped.items()
+        if len(entity_ids) == 1
+    )
 
 
 def _enrich_with_structured_evidence(
@@ -588,67 +686,129 @@ def _enrich_with_structured_evidence(
     text: str,
     *,
     to_chinese: bool | None,
-) -> tuple[DomainKnowledgeCandidate, ...]:
-    """Attach KB v6 dossier/sense hints and official phrases to one result.
+    locked_surfaces: Collection[str] = (),
+    reference_surfaces: Collection[str] = (),
+) -> tuple[tuple[DomainKnowledgeCandidate, ...], tuple[StructuredEntityFact, ...]]:
+    """Attach KB v6 facts and official phrases to one result.
 
     Runs inside the caller's single read session, so every row belongs to the
-    same ``knowledge_revision`` as the lexical candidates. All reads are
-    bounded by the module caps; nothing here changes admission, locks or
-    obligations.
+    same ``knowledge_revision`` as the lexical candidates. Facts are collected
+    for real entity-level exact hits and for locked/referenced official
+    surfaces resolved through the bounded indexed helper; all reads are capped
+    by the module limits. Nothing here changes admission, locks or obligations.
     """
-    enriched: list[DomainKnowledgeCandidate] = list(candidates)
+    facts: list[StructuredEntityFact] = []
+    # Only real entity-level exact hits may spend the structured quota. A
+    # partial or graph hit is not an official name, and a synthesized phrase
+    # id is not an entity at all.
+    exact = tuple(
+        candidate
+        for candidate in candidates
+        if candidate.evidence_tier in ("exact_surface", "exact_alias")
+        and not candidate.entity_id.startswith("official_phrase:")
+    )
     if to_chinese is not None:
         sense_surfaces: list[str] = []
-        for index, candidate in enumerate(enriched[:_MAX_STRUCTURED_ENRICH_CANDIDATES]):
+        for candidate in exact[:_MAX_STRUCTURED_ENRICH_CANDIDATES]:
             dossiers = reader.query_dossiers_for_entities(
                 (candidate.entity_id,),
                 max_hops=_MAX_DOSSIER_HOPS,
                 max_dossiers=_MAX_DOSSIERS_PER_ENTITY,
             )
-            # Facts belong to the candidate's own card: its relation targets
-            # are consumed as short labels below, never as another entity's
-            # dossier attached to this entity's line.
-            root_dossiers = tuple(
-                dossier
-                for dossier in dossiers
-                if dossier.entity_id == candidate.entity_id
-                or dossier.card_id == candidate.entity_id
-            )
-            dossier_hint = _dossier_facts(
-                root_dossiers,
-                to_chinese=to_chinese,
-                skip_names=frozenset(
-                    (candidate.zh, candidate.en, candidate.source_surface)
-                ),
-            )
-            sense_hint = ""
-            if not to_chinese:
-                for surface in (candidate.source_surface, candidate.zh):
-                    if (
-                        not surface
-                        or surface in sense_surfaces
-                        or len(sense_surfaces) >= _MAX_SENSE_SURFACES
-                    ):
-                        continue
-                    sense_surfaces.append(surface)
-                    sense_hint = _bounded_hint(
-                        (
-                            sense_hint,
-                            _sense_hint(
-                                reader.query_senses(surface), to_chinese=to_chinese
-                            ),
-                        )
-                    )
-            if dossier_hint or sense_hint:
-                enriched[index] = replace(
-                    candidate,
-                    dossier_hint=dossier_hint or candidate.dossier_hint,
-                    sense_hint=sense_hint or candidate.sense_hint,
+            facts.extend(
+                _dossier_facts(
+                    dossiers,
+                    to_chinese=to_chinese,
+                    surface=candidate.source_surface,
+                    anchored=False,
+                    skip_names=frozenset(
+                        (candidate.zh, candidate.en, candidate.source_surface)
+                    ),
                 )
+            )
+            if to_chinese:
+                continue
+            for surface in (candidate.source_surface, candidate.zh):
+                if (
+                    not surface
+                    or surface in sense_surfaces
+                    or len(sense_surfaces) >= _MAX_SENSE_SURFACES
+                ):
+                    continue
+                sense_surfaces.append(surface)
+                hint = _sense_hint(
+                    reader.query_senses(surface), to_chinese=to_chinese
+                )
+                if not hint:
+                    continue
+                facts.append(
+                    StructuredEntityFact(
+                        entity_id=candidate.entity_id,
+                        surface=candidate.source_surface,
+                        hint=hint,
+                        zh=candidate.zh,
+                        en=candidate.en,
+                        entity_type=candidate.entity_type,
+                        priority=5,
+                    )
+                )
+        for surface, entity_id in _anchor_entity_pairs(
+            reader, (*locked_surfaces, *reference_surfaces)
+        ):
+            dossiers = reader.query_dossiers_for_entities(
+                (entity_id,),
+                max_hops=_MAX_DOSSIER_HOPS,
+                max_dossiers=_MAX_DOSSIERS_PER_ENTITY,
+            )
+            facts.extend(
+                _dossier_facts(
+                    dossiers,
+                    to_chinese=to_chinese,
+                    surface=surface,
+                    anchored=True,
+                )
+            )
     return (
-        *enriched,
-        *_official_phrase_candidates(reader, text, enriched, to_chinese=to_chinese),
+        (
+            *candidates,
+            *_official_phrase_candidates(
+                reader, text, candidates, to_chinese=to_chinese
+            ),
+        ),
+        tuple(facts),
     )
+
+
+def _cap_domain_knowledge_candidates(
+    candidates: Sequence[DomainKnowledgeCandidate],
+    *,
+    max_candidates: int,
+    max_scalars: int,
+) -> tuple[DomainKnowledgeCandidate, ...]:
+    """Enforce the caller's count/scalar caps after the structured supplement.
+
+    Uses the same per-candidate cost as prompt admission (surface plus both
+    language fields plus the retained gloss), trimming a gloss that does not
+    fit and skipping a candidate whose base fields cannot fit at all.
+    """
+    if max_candidates <= 0 or max_scalars <= 0:
+        return ()
+    kept: list[DomainKnowledgeCandidate] = []
+    used = 0
+    for candidate in candidates:
+        if len(kept) >= max_candidates or used >= max_scalars:
+            break
+        base = len(candidate.source_surface) + len(candidate.zh) + len(candidate.en)
+        if base > max_scalars - used:
+            continue
+        allowed = max_scalars - used - base
+        if len(candidate.context_gloss) > allowed:
+            candidate = replace(
+                candidate, context_gloss=candidate.context_gloss[:allowed].rstrip()
+            )
+        kept.append(candidate)
+        used += base + len(candidate.context_gloss)
+    return tuple(kept)
 
 
 class KnowledgeRuntime:
@@ -1084,6 +1244,7 @@ class KnowledgeRuntime:
                 # same candidate set. Re-running the full gate here made a
                 # second, drifting copy of that decision.
                 candidates = raw
+                structured_facts: tuple[StructuredEntityFact, ...] = ()
                 # ``KnowledgeBaseReader`` always exposes the capability; a
                 # duck-typed alternate reader simply has no structured layer.
                 if getattr(reader, "has_structured_tables", False):
@@ -1091,11 +1252,15 @@ class KnowledgeRuntime:
                     # negative-shield decision to each matched surface, so a
                     # second shield pass here would only re-read the same rows.
                     try:
-                        candidates = _enrich_with_structured_evidence(
-                            reader,
-                            candidates,
-                            text,
-                            to_chinese=source_to_chinese,
+                        candidates, structured_facts = (
+                            _enrich_with_structured_evidence(
+                                reader,
+                                candidates,
+                                text,
+                                to_chinese=source_to_chinese,
+                                locked_surfaces=locked_surfaces,
+                                reference_surfaces=reference_surfaces,
+                            )
                         )
                     except (KnowledgeBaseError, sqlite3.Error):
                         # Structured evidence is optional enrichment: a failed
@@ -1162,12 +1327,25 @@ class KnowledgeRuntime:
             return DomainKnowledgeCandidatesResult()
         with self._lock:
             self._note_query_ok_locked(reader)
-        if not candidates and not examples:
+        # The caller's caps still hold after the structured supplement: the
+        # phrase rows and background facts are additional, never a way around
+        # ``max_candidates``/``max_scalars``.
+        capped = _cap_domain_knowledge_candidates(
+            candidates, max_candidates=max_candidates, max_scalars=max_scalars
+        )
+        kept_ids = {candidate.entity_id for candidate in capped}
+        structured_facts = tuple(
+            fact
+            for fact in structured_facts
+            if fact.anchored or fact.entity_id in kept_ids
+        )
+        if not capped and not examples and not structured_facts:
             return DomainKnowledgeCandidatesResult()
         return DomainKnowledgeCandidatesResult(
-            candidates=candidates,
+            candidates=capped,
             parallel_examples=examples,
             knowledge_revision=revision,
+            structured_facts=structured_facts,
         )
 
     def query_candidates(

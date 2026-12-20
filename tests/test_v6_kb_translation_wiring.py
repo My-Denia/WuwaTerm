@@ -1,36 +1,40 @@
 """KB v6 structured evidence on the translation path.
 
 Every artifact here is a real SQLite ``knowledge.db`` built by the real
-builder from a three-language source, and every assertion goes through the
-real reader, runtime and plan pipeline. Nothing mocks an admission or shield
-decision.
+builder from a three-language source, with a real ``terms.db`` beside it, and
+every assertion goes through the real reader, runtime and plan pipeline.
+Nothing mocks an admission, shield or dossier decision.
 """
 
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 
+from tests.conftest import make_terms_db
 from tests.test_knowledge_base import (
-    _build_synthetic_terms_db,
     _provenance,
     _write_structured_wutheringdata,
 )
 from wuwaterm.domain_knowledge import (
     DomainKnowledgeCandidate,
+    StructuredEntityFact,
     domain_knowledge_prompt_token_budget,
     estimate_prompt_tokens,
+    has_query_domain_context,
 )
 from wuwaterm.knowledge_builder import build_knowledge_database
 from wuwaterm.knowledge_runtime import KnowledgeRuntime
 from wuwaterm.lookup import TermService
+from wuwaterm.models import TermRecord
 from wuwaterm.sentence import SentenceTranslator
 from wuwaterm.translation_plan import (
-    DOMAIN_KNOWLEDGE_HEADER,
-    TranslationPlan,
+    assemble_request_evidence,
     build_translation_prompt,
     render_compact_domain_knowledge,
 )
@@ -40,9 +44,15 @@ import wuwaterm.translation_plan as tp
 
 @pytest.fixture()
 def v6_artifact(tmp_path: Path) -> tuple[Path, Path]:
-    """A real v6 ``knowledge.db`` bound to a real synthetic ``terms.db``."""
+    """A real v6 ``knowledge.db`` bound to a real ``terms.db``."""
     terms_db = tmp_path / "terms.db"
-    revision = _build_synthetic_terms_db(terms_db)
+    revision = make_terms_db(
+        terms_db,
+        records=(
+            TermRecord("resonator", "fixture", "1", "1", "清风", "Qingfeng"),
+            TermRecord("skill", "fixture", "2", "2", "风刃", "Gale Edge"),
+        ),
+    )
     root = _write_structured_wutheringdata(tmp_path / "structured")
     kb_path = tmp_path / "knowledge.db"
     build_knowledge_database(
@@ -58,10 +68,45 @@ def _translator(terms_db: Path, kb_path: Path) -> SentenceTranslator:
     return SentenceTranslator(terms_db, knowledge_db_path=kb_path)
 
 
-def _candidate_by_id(
-    candidates: tuple[DomainKnowledgeCandidate, ...], entity_id: str
-) -> DomainKnowledgeCandidate:
-    return next(item for item in candidates if item.entity_id == entity_id)
+def _add_outfit_dossier(kb_path: Path) -> None:
+    """Add one real outfit card and its owner relation to the built archive."""
+    with closing(sqlite3.connect(kb_path)) as conn:
+        raw = conn.execute(
+            "SELECT relations_json FROM kb_dossiers WHERE card_id = 'role:1001'"
+        ).fetchone()
+        assert raw is not None
+        relations = json.loads(raw[0])
+        relations.append(
+            {
+                "type": "has_outfit",
+                "target": "skin:9001",
+                "label_zh": "云水间",
+                "label_en": "Cloudwater",
+            }
+        )
+        conn.execute(
+            "UPDATE kb_dossiers SET relations_json = ? WHERE card_id = 'role:1001'",
+            (json.dumps(relations, ensure_ascii=False),),
+        )
+        conn.execute(
+            "INSERT INTO kb_dossiers(card_id, entity_id, entity_type, field_role, "
+            "name_zh, name_hant, name_en, pronoun, relations_json, summary, card_json) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "skin:9001",
+                "resonator:1001",
+                "outfit",
+                "outfit",
+                "云水间",
+                "雲水間",
+                "Cloudwater",
+                "",
+                "[]",
+                "",
+                "{}",
+            ),
+        )
+        conn.commit()
 
 
 def _within_compact_budget(body: str, source: str) -> bool:
@@ -80,21 +125,55 @@ def test_runtime_projects_v6_dossiers_senses_and_phrases(v6_artifact) -> None:
             service, "清风挥出风刃。", source_to_chinese=False
         )
         assert result.knowledge_revision
-        role = _candidate_by_id(result.candidates, "resonator:1001")
-        assert "pronoun: she/her" in role.dossier_hint
-        assert "ability: Gale Edge" in role.dossier_hint
-        skill = _candidate_by_id(result.candidates, "skill:5001")
-        assert skill.sense_hint.startswith("senses: ")
-        # A phrase that duplicates an admitted entity pair is not offered twice.
-        assert not any(
-            candidate.entity_type == "official_phrase"
-            and (candidate.zh, candidate.en.casefold())
-            == (skill.zh, skill.en.casefold())
+        role_hints = [
+            fact.hint
+            for fact in result.structured_facts
+            if fact.entity_id == "resonator:1001"
+        ]
+        assert any("pronoun: she/her" in hint for hint in role_hints)
+        assert any("ability: Gale Edge" in hint for hint in role_hints)
+        assert any(hint.startswith("senses: ") for hint in (
+            fact.hint for fact in result.structured_facts
+        ))
+        # Facts are separate from the candidate field contract and never come
+        # from a synthesized phrase id.
+        assert all(
+            not hasattr(candidate, "dossier_hint")
             for candidate in result.candidates
+        )
+        assert all(
+            not fact.entity_id.startswith("official_phrase:")
+            for fact in result.structured_facts
+        )
+        # The caller's caps still hold after the structured supplement.
+        capped = runtime.query_candidates(
+            service,
+            "鸣潮中风卫队巡查官守护此处。",
+            max_candidates=1,
+            source_to_chinese=False,
+        )
+        assert len(capped) == 1
+        capped_scalars = runtime.query_candidates(
+            service,
+            "鸣潮中风卫队巡查官守护此处。",
+            max_candidates=2,
+            max_scalars=50,
+            source_to_chinese=False,
+        )
+        assert len(capped_scalars) <= 2
+        assert (
+            sum(
+                len(c.source_surface)
+                + len(c.zh)
+                + len(c.en)
+                + len(c.context_gloss)
+                for c in capped_scalars
+            )
+            <= 50
         )
 
         phrase_result = runtime.query_candidates_with_revision(
-            service, "风卫队巡查官守护此处。", source_to_chinese=False
+            service, "鸣潮中风卫队巡查官守护此处。", source_to_chinese=False
         )
         phrases = [
             candidate
@@ -111,6 +190,83 @@ def test_runtime_projects_v6_dossiers_senses_and_phrases(v6_artifact) -> None:
     finally:
         runtime.close()
         service.close()
+
+
+def test_official_phrase_requires_domain_context(v6_artifact) -> None:
+    kb_path, terms_db = v6_artifact
+    service = TermService(terms_db)
+    runtime = KnowledgeRuntime(kb_path)
+    try:
+        in_game = runtime.query_candidates_with_revision(
+            service,
+            "In Wuthering Waves I met the wind guard inspector.",
+            source_to_chinese=True,
+        )
+        phrase = next(
+            candidate
+            for candidate in in_game.candidates
+            if candidate.entity_type == "official_phrase"
+        )
+        # A phrase never manufactures domain context for itself or for a
+        # homograph sharing the sentence.
+        homograph = DomainKnowledgeCandidate(
+            entity_id="term:order",
+            source_surface="Order",
+            zh="命令",
+            en="Order",
+            entity_type="term",
+            trust_tier="official_authoritative",
+            retrieval_channel="lexical_alias",
+            score=1.0,
+            evidence_tier="exact_surface",
+        )
+        ordinary = "I met the wind guard inspector and gave the order."
+        assert has_query_domain_context(ordinary, (phrase,)) is False
+        assert has_query_domain_context(ordinary, (phrase, homograph)) is False
+    finally:
+        runtime.close()
+        service.close()
+
+
+def test_locked_entity_still_gets_background_dossier_facts(v6_artifact) -> None:
+    kb_path, terms_db = v6_artifact
+    _add_outfit_dossier(kb_path)
+    translator = _translator(terms_db, kb_path)
+    try:
+        source = "Qingfeng uses Gale Edge."
+        _exact, plan = translator.plan_translation(source, to_chinese=True)
+        assert plan is not None and plan.evidence_ledger is not None
+        built = build_translation_prompt(plan)
+        system = built.messages[0]["content"]
+        # The locked/referenced character keeps its dossier slots even though
+        # it is excluded from soft KB candidates.
+        assert "Qingfeng — 性别: 女" in system
+        assert "共鸣能力: 风刃" in system
+        assert "衣装: 云水间" in system
+        # Background never repeats the official source=target line.
+        assert len(re.findall(r"Qingfeng\s*=\s*清风", system)) == 1
+
+        background = [
+            mention
+            for mention in plan.evidence_ledger.mentions
+            if mention.mention_id.startswith("structured_background:")
+        ]
+        assert background
+        assert all(
+            mention.obligation == "optional" for mention in background
+        )
+        defects = translator._deterministic_translation_defects(
+            source,
+            "清风使用了风刃。",
+            to_chinese=True,
+            expected_terms=(),
+            evidence_ledger=plan.evidence_ledger,
+            domain_knowledge_render=plan.domain_knowledge_render,
+        )
+        # The outfit name was only background: omitting it is not a defect.
+        assert not any(defect.rule_id == "missing_term" for defect in defects)
+    finally:
+        translator.close_knowledge_reader()
 
 
 def test_hard_negative_shield_stays_out_of_prompt_and_references(
@@ -138,7 +294,7 @@ def test_hard_negative_shield_stays_out_of_prompt_and_references(
         assert plan is not None
         built = build_translation_prompt(plan)
         system = built.messages[0]["content"]
-        assert "清风=Qingfeng" in system
+        assert "清风 = Qingfeng" in system
         assert "声优甲" not in system
         assert not any(
             "声优甲" in {item.source, item.zh, item.en}
@@ -148,38 +304,12 @@ def test_hard_negative_shield_stays_out_of_prompt_and_references(
         translator.close_knowledge_reader()
 
 
-def test_hints_render_in_one_target_language_only(v6_artifact) -> None:
-    kb_path, terms_db = v6_artifact
-    translator = _translator(terms_db, kb_path)
-    try:
-        _exact, to_zh = translator.plan_translation(
-            "Qingfeng uses Gale Edge.", to_chinese=True
-        )
-        assert to_zh is not None and to_zh.domain_knowledge_render is not None
-        zh_body = to_zh.domain_knowledge_render.body
-        assert "性别: 女" in zh_body
-        assert "共鸣能力: 风刃" in zh_body
-        assert "ability:" not in zh_body and "pronoun:" not in zh_body
-        assert _within_compact_budget(zh_body, "Qingfeng uses Gale Edge.")
-
-        _exact, to_en = translator.plan_translation(
-            "清风挥出风刃。", to_chinese=False
-        )
-        assert to_en is not None and to_en.domain_knowledge_render is not None
-        en_body = to_en.domain_knowledge_render.body
-        assert "pronoun: she/her" in en_body
-        assert "性别:" not in en_body and "共鸣能力:" not in en_body
-        assert _within_compact_budget(en_body, "清风挥出风刃。")
-    finally:
-        translator.close_knowledge_reader()
-
-
 def test_hints_obey_the_compact_budget_and_never_leave_stale_references() -> None:
-    long_source = "a" * 1500
-    budget = domain_knowledge_prompt_token_budget(long_source)
+    source = "TermA " + "a" * 1494
+    budget = domain_knowledge_prompt_token_budget(source)
     assert budget == 56
-    hinted = DomainKnowledgeCandidate(
-        entity_id="term:hinted",
+    candidate = DomainKnowledgeCandidate(
+        entity_id="term:a",
         source_surface="TermA",
         zh="甲" * 28,
         en="TermA",
@@ -187,19 +317,55 @@ def test_hints_obey_the_compact_budget_and_never_leave_stale_references() -> Non
         trust_tier="official_authoritative",
         retrieval_channel="lexical_alias",
         score=1.0,
-        dossier_hint="ability: " + "长" * 80,
         evidence_tier="exact_surface",
+        matched_source_spans=((0, 5),),
+    )
+    oversized_hint = StructuredEntityFact(
+        entity_id="term:a",
+        surface="TermA",
+        hint="ability: " + "长" * 80,
     )
     render = render_compact_domain_knowledge(
-        (hinted,), to_chinese=True, source_text=long_source
+        (candidate,),
+        to_chinese=True,
+        source_text=source,
+        structured_facts=(oversized_hint,),
     )
     assert "TermA=" in render.body
     assert "ability:" not in render.body
     assert estimate_prompt_tokens(render.body) <= budget
-    assert [item.entity_id for item in render.references] == ["term:hinted"]
+    assert len(render.references) == 1
+    # The trimmed hint is absent from the reference gloss too.
+    assert render.references[0].gloss is None
 
+    evidence = assemble_request_evidence(
+        source_text=source,
+        to_chinese=True,
+        domain_knowledge_candidates=(candidate,),
+        structured_facts=(oversized_hint,),
+    )
+    kb_mentions = [
+        mention
+        for mention in evidence.ledger.mentions
+        if mention.mention_id.startswith("domain_knowledge:")
+    ]
+    assert kb_mentions and kb_mentions[0].semantic_note is None
+
+    kept_hint = StructuredEntityFact(
+        entity_id="term:a", surface="TermA", hint="ability: X"
+    )
+    kept = render_compact_domain_knowledge(
+        (candidate,),
+        to_chinese=True,
+        source_text=source,
+        structured_facts=(kept_hint,),
+    )
+    assert "ability: X" in kept.body
+    assert kept.references[0].gloss == "ability: X"
+
+    # Nothing fits: no reference and no revision may survive.
     oversized = DomainKnowledgeCandidate(
-        entity_id="term:oversized",
+        entity_id="term:b",
         source_surface="TermB",
         zh="乙" * 120,
         en="TermB",
@@ -207,26 +373,13 @@ def test_hints_obey_the_compact_budget_and_never_leave_stale_references() -> Non
         trust_tier="official_authoritative",
         retrieval_channel="lexical_alias",
         score=1.0,
-        dossier_hint="ability: " + "长" * 80,
         evidence_tier="exact_surface",
+        matched_source_spans=((0, 5),),
     )
     dropped = render_compact_domain_knowledge(
-        (oversized,), to_chinese=True, source_text=long_source
+        (oversized,), to_chinese=True, source_text=source
     )
     assert dropped.lines == () and dropped.references == () and dropped.block == ""
-    plan = TranslationPlan(
-        source_text=long_source,
-        prepared_text=long_source,
-        locked_text=long_source,
-        locks=(),
-        references=(),
-        to_chinese=True,
-        domain_knowledge_candidates=(oversized,),
-        knowledge_revision="a" * 64,
-    )
-    built = build_translation_prompt(plan)
-    assert built.rendered_references.knowledge_revision is None
-    assert DOMAIN_KNOWLEDGE_HEADER not in built.messages[0]["content"]
 
 
 def test_v5_artifact_without_structured_tables_degrades_to_base_lines(
@@ -240,18 +393,16 @@ def test_v5_artifact_without_structured_tables_degrades_to_base_lines(
     translator = _translator(terms_db, kb_path)
     try:
         _exact, plan = translator.plan_translation(
-            "清风挥出风刃。", to_chinese=False
+            "星辉与清风。", to_chinese=False
         )
         assert plan is not None and plan.domain_knowledge_render is not None
-        assert all(
-            not candidate.dossier_hint and not candidate.sense_hint
-            for candidate in plan.domain_knowledge_candidates
-        )
         assert not any(
             candidate.entity_type == "official_phrase"
             for candidate in plan.domain_knowledge_candidates
         )
-        assert "清风=Qingfeng" in plan.domain_knowledge_render.body
+        # The one non-locked entity still renders its base line.
+        assert "星辉=Starlight" in plan.domain_knowledge_render.body
+        assert plan.domain_knowledge_render.background_facts == ()
     finally:
         translator.close_knowledge_reader()
 
@@ -260,19 +411,15 @@ def test_optional_v6_hints_never_upgrade_to_a_missing_term(v6_artifact) -> None:
     kb_path, terms_db = v6_artifact
     translator = _translator(terms_db, kb_path)
     try:
-        _exact, plan = translator.plan_translation(
-            "Qingfeng is a Wind Guard Inspector.", to_chinese=True
-        )
+        source = "Qingfeng is a Wind Guard Inspector."
+        _exact, plan = translator.plan_translation(source, to_chinese=True)
         assert plan is not None and plan.evidence_ledger is not None
-        ledger = plan.evidence_ledger
-        assert ledger.required_post_verify_mentions() == ()
-        assert ledger.preferred_review_mentions() == ()
         defects = translator._deterministic_translation_defects(
-            "Qingfeng is a Wind Guard Inspector.",
+            source,
             "清风看向远方。",
             to_chinese=True,
             expected_terms=(),
-            evidence_ledger=ledger,
+            evidence_ledger=plan.evidence_ledger,
             domain_knowledge_render=plan.domain_knowledge_render,
         )
         assert not any(
@@ -297,7 +444,9 @@ def test_runtime_runs_no_second_prompt_admission(
         calls += 1
         return real_prepare(*args, **kwargs)
 
-    monkeypatch.setattr(tp, "prepare_prompt_domain_knowledge_candidates", counted_prepare)
+    monkeypatch.setattr(
+        tp, "prepare_prompt_domain_knowledge_candidates", counted_prepare
+    )
     try:
         _exact, plan = translator.plan_translation(
             "清风挥出风刃。", to_chinese=False

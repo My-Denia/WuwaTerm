@@ -406,10 +406,13 @@ bounded bilingual `contexts`, and 1-hop `relations` within a 48 KiB wire
 budget; see [ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md)),
 and feeds both plain-text and `translate_protected_async` visible-text soft RAG
 retrieval through `application` and `sentence`. Inside one read session it also
-projects the v6 structured evidence onto that same candidate stream: compact
-target-language dossier facts and sense hints ride along on admitted
-candidates, source-side official compound phrases join as late soft
-candidates, and every structured read stays bounded. The mined surface priors
+projects the v6 structured evidence: bounded target-language dossier and sense
+facts are returned beside the candidates as a separate immutable structure
+(never as candidate fields) for real entity-level exact hits and for
+locked/referenced official surfaces resolved through indexed name/alias
+lookups, while source-side official compound phrases join as late soft
+candidates that require independent domain context and never supply it
+themselves. Every structured read stays bounded. The mined surface priors
 remain a shield signal in the reader's shared admission, not a second filter:
 a hard CV-name shield drops the candidate, a soft shield down-weights it,
 and core official entities or well-linked surfaces (`守岸人`, `残象`,
@@ -637,7 +640,11 @@ lines stay within 15% of the source's estimated mixed-script tokens (a
 dossier/sense hints rank above the gloss but below the plain term pair. Prompt
 bytes, `prompt_references.items`, the call's `kb_revision` and post-verify all
 consume that one result, so a line dropped for budget cannot leave a reference
-or a revision behind.
+or a revision behind. Already locked or referenced entities render their
+dossier slots as read-only background lines (`surface — facts`): never a
+second `source=target`, never a required obligation, and always `optional` in
+the ledger. A hint trimmed by the budget is absent from the reference gloss
+and from the ledger note at the same time.
 
 **Knowledge-base fragment surfaces.** The soft block groups candidates by
 surface. For English sources, a strict whole-word match inside a longer name

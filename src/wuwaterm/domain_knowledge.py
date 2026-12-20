@@ -295,14 +295,6 @@ class DomainKnowledgeCandidate:
     matched_probe_count: int = 0
     graph_anchor_count: int = 0
     requires_domain_context: bool = False
-    # Compact KB v6 hints, already projected into the request's target
-    # language by ``knowledge_runtime``. They are prompt-only soft context:
-    # the compact renderer appends them inside the same budget and the
-    # evidence ledger records them as an optional mention note, never as a
-    # term obligation. Empty strings keep v5 artifacts and direct callers
-    # byte-identical.
-    dossier_hint: str = ""
-    sense_hint: str = ""
 
     def __post_init__(self) -> None:
         if self.lock_eligible is not False:
@@ -342,6 +334,35 @@ class DomainKnowledgeCandidate:
         if self.context_gloss:
             payload["gloss"] = self.context_gloss
         return payload
+
+
+@dataclass(frozen=True)
+class StructuredEntityFact:
+    """One bounded, read-only KB v6 hint tied to one entity in the request.
+
+    ``hint`` is already projected into the request's target language by
+    ``knowledge_runtime``. ``anchored`` marks a fact for an entity the
+    request already names through a lock or dictionary reference: it renders as
+    background only, never as a second ``source=target`` line and never as a
+    term obligation. The structure is deliberately independent of
+    ``DomainKnowledgeCandidate`` so the candidate field contract stays fixed.
+    """
+
+    entity_id: str
+    surface: str
+    hint: str
+    zh: str = ""
+    en: str = ""
+    entity_type: str = "term"
+    field_role: str = "other"
+    anchored: bool = False
+    priority: int = 0
+
+    def __post_init__(self) -> None:
+        if not self.entity_id or not self.surface or not self.hint:
+            raise ValueError("entity_id, surface and hint must be non-empty")
+        if self.priority < 0:
+            raise ValueError("priority must be non-negative")
 
 
 @dataclass(frozen=True)
@@ -1081,7 +1102,7 @@ def candidate_needs_domain_context(candidate: DomainKnowledgeCandidate) -> bool:
     return (
         candidate.requires_domain_context
         or is_homograph_risk_surface(candidate.source_surface)
-        or candidate.entity_type == "exploration_tool"
+        or candidate.entity_type in ("exploration_tool", "official_phrase")
     )
 
 
