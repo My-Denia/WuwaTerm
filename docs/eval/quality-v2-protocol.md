@@ -55,12 +55,26 @@ $PY scripts/eval_quality_v2.py build-corpus \
 ```
 
 `corpus_manifest.json` records per-layer counts, directions, text classes,
-overlap bands, the source SHA-256, a SHA-256 of the full normalized sample
-input (split, direction, layer, glossary, memory and profile fields included),
-and one whole-corpus manifest SHA-256. The build fails closed if a Dev/Holdout shingle
-leak, a family overlap or an old fixture overlap is found. `run` verifies the
-full-input digest, so editing a direction or a memory reference cannot pass as
+overlap bands, script (`zh-Hans`/`zh-Hant`/`en`), the eight additive strata
+labels (`zh_long_article`, `en_guide`, `lore_commentary`,
+`mechanics_analysis`, `zh_hant_native`, `community_slang`,
+`structured_markup`, `dialogue_narration_mix`), the five source-path classes
+(`exact_lookup`, `verbatim_reuse`, `near_tm`, `domain_knowledge`,
+`unseen_generation`) overall and by layer/split, the source SHA-256, a SHA-256
+of the full normalized sample input (split, direction, layer, glossary,
+memory and profile fields included), one whole-corpus manifest SHA-256 and
+one SHA-256 pin per split (`dev` and `holdout`). The build fails closed if a
+Dev/Holdout shingle leak, a family/split-group or exact-source overlap, or an
+old fixture overlap is found. `run` re-verifies the manifest schema, every
+sample's source and full-input digest, both split pins and cross-split
+entity/shingle leaks, and exits non-zero fail-closed on any mismatch. Pass
+`--manifest-sha256`, `--dev-sha256` and `--holdout-sha256` to pin the frozen
+digests outside the manifest file; an explicit pin that disagrees is an error.
+Editing a direction, split, memory reference or derived metadata cannot pass as
 the same corpus.
+
+The full human-edit burden rubric, annotation schema, two-judge kappa gate and
+Holdout sealing procedure are in [burden-rubric.md](burden-rubric.md).
 
 ### Dev / Holdout
 
@@ -72,7 +86,14 @@ per layer go to **Dev** (diagnosis and ablations) and two thirds to
 when it spans layers, so a memory probe that reuses an official source cannot
 sit on the other side of the split from it. A layer with a single component is
 reported in `integrity.layers_without_dev_or_holdout` rather than silently
-splitting a family.
+splitting a family. Exact source reuse, shared family/split-group identities
+and near-duplicate shingles across splits are all counted and fail closed at
+both build and run time.
+
+The frozen Holdout acceptance slice is 24 documents and at least 40,000
+non-empty source scalars, sealed once after the candidate freezes and the
+rubric kappa gate passes on Dev/calibration. The steps and the ledger fields to
+record are in [burden-rubric.md](burden-rubric.md).
 
 ### Local database facts
 
@@ -123,12 +144,20 @@ transport and never constructs a real HTTP transport.
 $PY scripts/eval_quality_v2.py run \
   --corpus "$EVAL_SCRATCH/corpus/corpus.jsonl" \
   --manifest "$EVAL_SCRATCH/corpus/corpus_manifest.json" \
+  --manifest-sha256 "$MANIFEST_SHA" \
+  --dev-sha256 "$DEV_SHA" --holdout-sha256 "$HOLDOUT_SHA" \
   --out-dir "$EVAL_SCRATCH/run" \
   --terms-db "$TERMS_DB" --knowledge-db "$KNOWLEDGE_DB" \
   --terms-sha256 "$TERMS_SHA" --knowledge-sha256 "$KB_SHA" \
   --prod-src "$PROD_CHECKOUT" --prod-python "$PY" \
   --max-requests 800
 ```
+
+The manifest and split pins are recorded in the manifest itself and re-derived
+from its entries by `run`; the command-line pins above additionally bind the
+run to the frozen hashes held outside the file and fail on any disagreement.
+An old v1 manifest or a manifest without split pins is refused fail-closed;
+rebuild the corpus with this version of the script.
 
 `--dry-run` uses a local echo transport and needs no credentials. Credentials
 come from `WUWATERM_OPENAI_*` or from the Pi provider registry
@@ -174,6 +203,45 @@ Zero-LLM checks over a run, reported per arm, per layer and per direction:
 The objective score is a screen, not the final judge. It cannot decide natural
 style, and its number/negation regexes are deliberately simple.
 
+## Problem-level human-edit burden (`score-burden`)
+
+`score-burden` consumes JSONL problem-level annotations (one document/arm row
+or flat problem rows) and reports the core question: how much substantive
+human checking and editing a genuinely unseen article still needs. Each
+problem records `severity` (`must_fix`/`polish`), `root_cause_class` (one of
+`official_name`, `semantic_mechanics`, `relation_identity`,
+`attribution_reference`, `faithfulness`, `structure_tag`), `root_cause_id`,
+`occurrence_count`, `needs_lookup`, `minimal_edit_chars` and
+`comparison_outcome` (`improved`, `broken_regression`, `unchanged`,
+`new_error`). Duplicate root ids inside one judge/document/arm collapse to one
+independent root cause while preserving the summed raw occurrence count; a
+conflicting classification fails closed. The full rule anchors, class
+definitions, `needs_lookup` boundary and schema example live in
+[burden-rubric.md](burden-rubric.md).
+
+The report computes per arm, document-equal weight, paired 10,000-resample
+bootstrap 95% CI: document deliverable rates (zero `must_fix`, at most one
+`polish`, combined); `must_fix` density per 1,000 non-empty source scalars by
+independent root cause and by raw occurrence; net gain
+(`improved - broken_regression`) and destruction rate (`broken /
+improved`) both ways; `must_fix` lookup burden counts, density, outcome split
+and net change; minimal edit characters (labelled as edit distance, not work
+time); and tokens, LLM calls, latency p50/p95, failure, timeout and abstention
+rates from the run records. Tables cover overall, layer, direction, split and
+each stratum label. `minimal_edit_chars` is never converted into work time.
+
+```bash
+$PY scripts/eval_quality_v2.py score-burden \
+  --annotations "$EVAL_SCRATCH/blind/burden.jsonl" \
+  --runs "$EVAL_SCRATCH/run/runs.jsonl" \
+  --corpus "$EVAL_SCRATCH/corpus/corpus.jsonl" \
+  --out "$EVAL_SCRATCH/blind/burden.json"
+```
+
+When annotations are available, pass `--annotations` (and optionally
+`--judge-id`) to `aggregate`; the aggregate output carries the same burden
+report under `burden` alongside the preference tables.
+
 ## Blind judging and pre-registered aggregation
 
 `export-blind` maps the three arms onto anonymous `A/B/C` per document with a
@@ -182,7 +250,12 @@ source, the layer/direction, the blind ID and each candidate's final `output`.
 First answers, segment evidence and call metadata stay in private runs.
 Assess drafts separately from final-output judging.
 Judges receive packets with `--corpus` attached so the source is
-visible.
+visible. When `--terms-db`, `--knowledge-db` or `--fact-cards` is given (which
+requires `--corpus`), every packet also carries an objective `official_facts`
+card extracted from the source text and read-only reference data, independent
+of every arm's output; the key records its SHA-256 per packet. The card is
+bounded to 64 deterministic facts and gives all blind judges the same official
+evidence condition.
 
 Judge records (JSONL):
 
@@ -219,10 +292,33 @@ The pre-registered rules, applied by `aggregate`:
 ```bash
 $PY scripts/eval_quality_v2.py export-blind --runs "$EVAL_SCRATCH/run/runs.jsonl" \
   --corpus "$EVAL_SCRATCH/corpus/corpus.jsonl" --seed 20261214 \
+  --terms-db "$TERMS_DB" --knowledge-db "$KNOWLEDGE_DB" \
   --out "$EVAL_SCRATCH/blind/packets.jsonl" --key-out "$EVAL_SCRATCH/blind/key.json"
 $PY scripts/eval_quality_v2.py aggregate --key "$EVAL_SCRATCH/blind/key.json" \
   --judges "$EVAL_SCRATCH/blind/judges.jsonl" --runs "$EVAL_SCRATCH/run/runs.jsonl" \
-  --corpus "$EVAL_SCRATCH/corpus/corpus.jsonl" --out "$EVAL_SCRATCH/blind/aggregate.json"
+  --corpus "$EVAL_SCRATCH/corpus/corpus.jsonl" \
+  --annotations "$EVAL_SCRATCH/blind/burden.jsonl" \
+  --out "$EVAL_SCRATCH/blind/aggregate.json"
+```
+
+## Two-judge agreement and reconciliation (`score-agreement`)
+
+Before release, two independent judges annotate the same Dev/calibration
+items. `score-agreement` (alias `reconcile-judges`) matches their root causes
+and computes root-cause-level Cohen's kappa over `must_fix`/`polish`/`absent`
+labels, plus paired agreement rate, root-cause match rate and matched-only
+severity kappa. A kappa below `--min-kappa` (default **0.6**) writes the report
+and exits non-zero (3) with a message to calibrate the rubric before release.
+The report also reconciles every disagreement into four categories:
+`counting_unit_or_dedupe`, `severity_threshold`,
+`official_fact_check_difference` and `true_disagreement`, including a count
+difference table between the two judges and an optional explicit
+reconciliation JSONL override. See [burden-rubric.md](burden-rubric.md).
+
+```bash
+$PY scripts/eval_quality_v2.py score-agreement \
+  --annotations "$EVAL_SCRATCH/blind/burden.jsonl" \
+  --out "$EVAL_SCRATCH/blind/agreement.json"
 ```
 
 ## Limitations
@@ -231,8 +327,10 @@ $PY scripts/eval_quality_v2.py aggregate --key "$EVAL_SCRATCH/blind/key.json" \
   sources; they test context handling, not a real owner glossary file.
 - The Direct arm is one prompt. It is a strong baseline, not a proof that no
   prompt could do better.
-- Judge quality is outside the harness. The aggregation is only as good as the
-  two judges and the arbitration, which is why the raw verdicts stay separate
-  from the merged score.
+- Judge quality is gated by the two-judge root-cause kappa check and the four
+  divergence buckets, but the gate is only as good as the calibration set;
+  the raw verdicts and annotations stay separate from the merged score.
+- The burden rubric's `minimal_edit_chars` is a character edit-distance proxy,
+  not a measurement of human work time or labour cost.
 - `thinking=disabled` is pinned for all arms. A run that wants another budget
   must change the explicit policy, not the environment quietly.
