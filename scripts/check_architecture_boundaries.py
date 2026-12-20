@@ -4,7 +4,7 @@
 Intended layers (must stay aligned with docs/architecture.md):
 
   domain core:     attribution_candidates, corpus_retrieval, dialogue_corpus, domain_knowledge,
-                   entity_graph, fuzzy_index, knowledge_db, knowledge_probes,
+                   entity_graph, evidence, fuzzy_index, knowledge_db, knowledge_probes,
                    knowledge_runtime, lookup, normalize, models, review,
                    parallel_example, cjk_span, document_anchor,
                    protected_text, english_plural, segmentation,
@@ -19,7 +19,8 @@ Intended layers (must stay aligned with docs/architecture.md):
   local state:     logging_utils, request_trace
   storage:         db (lazy build_pinyin only inside write helpers)
   builder:         builder, data_source, build_pinyin, knowledge_builder,
-                   corpus_builder, cancellation
+                   corpus_builder, cancellation, knowledge_archive,
+                   knowledge_mining
   bootstrap:       cli, core_cli, local_data, web_component, workbench_archive
 """
 
@@ -45,6 +46,7 @@ DOMAIN_CORE = frozenset(
         "dialogue_corpus",
         "domain_knowledge",
         "entity_graph",
+        "evidence",
         "fuzzy_index",
         "knowledge_db",
         "knowledge_probes",
@@ -116,7 +118,16 @@ SHARED = frozenset({"translation_policy", "constants", "exclusion_metadata"})
 LOCAL_STATE = frozenset({"logging_utils", "request_trace"})
 STORAGE = frozenset({"db"})
 BUILDER = frozenset(
-    {"builder", "data_source", "build_pinyin", "knowledge_builder", "corpus_builder", "cancellation"}
+    {
+        "builder",
+        "data_source",
+        "build_pinyin",
+        "knowledge_builder",
+        "corpus_builder",
+        "cancellation",
+        "knowledge_archive",
+        "knowledge_mining",
+    }
 )
 BOOTSTRAP = frozenset(
     {"cli", "core_cli", "local_data", "web_component", "workbench_archive"}
