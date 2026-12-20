@@ -73,6 +73,7 @@ import contextvars
 from contextlib import ExitStack, contextmanager
 import hashlib
 import httpx
+import inspect
 import itertools
 import json
 import math
@@ -2192,6 +2193,24 @@ async def _run_direct_arm(
     }
 
 
+def _legacy_g4_options(translator_cls: type) -> dict[str, Any]:
+    """Explicit G4 switches for a production checkout that predates the fix.
+
+    The isolated ``prod`` checkout is pinned to a build whose ``en_zh_soft_all``
+    and ``post_verify_repair`` constructor defaults are ``False``. Omitting
+    them would silently run ``prod`` with softer ``en->zh`` guidance and no
+    post-verify repair, so the comparison against ``candidate`` would no longer
+    measure the policy the protocol pins. A checkout that already fixes the
+    policy on (or no longer accepts the arguments) gets nothing.
+    """
+    parameters = inspect.signature(translator_cls.__init__).parameters
+    return {
+        name: True
+        for name in ("en_zh_soft_all", "post_verify_repair")
+        if name in parameters and parameters[name].default is False
+    }
+
+
 async def _run_core_arm(
     doc: dict[str, Any],
     *,
@@ -2213,6 +2232,9 @@ async def _run_core_arm(
     candidate_options: dict[str, Any] = {}
     if arm == "candidate":
         candidate_options["parallel_examples_enabled"] = policy.parallel_examples_for(arm)
+    # The pinned prod build still defaults the retired G4 switches to off;
+    # the candidate checkout has the policy fixed on and gets no such argument.
+    prod_options = _legacy_g4_options(SentenceTranslator) if arm == "prod" else {}
     # Both checkouts enter translate_async once per actual core, including
     # exact dictionary hits. Counting HTTP calls would shift later segments.
     class RecordingTranslator(SentenceTranslator):
@@ -2230,6 +2252,7 @@ async def _run_core_arm(
         llm_transport=transport,
         llm_max_transient_retries=policy.max_retries,
         **candidate_options,
+        **prod_options,
     )
     kb_status = translator.knowledge_base_status()
     if not kb_status.available:

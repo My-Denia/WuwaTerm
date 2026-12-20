@@ -10,6 +10,7 @@ They do not call a model and do not need the native segmentation kernel.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import sqlite3
 import sys
@@ -614,6 +615,87 @@ def test_import_origin_rejects_a_foreign_tree(tmp_path: Path) -> None:
     assert ev.prod_checkout_root(ev.ROOT / "src") == ev.ROOT.resolve()
     with pytest.raises(ev.EvalError):
         ev.prod_checkout_root(tmp_path / "not-a-checkout")
+
+
+def test_prod_arm_keeps_legacy_g4_switches_explicit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The pinned prod build defaults both G4 switches to off. The harness must
+    # pass them explicitly for prod only; the candidate checkout fixes the
+    # policy on and must not receive the retired arguments.
+    import wuwaterm.application as application
+    import wuwaterm.sentence as sentence_module
+
+    terms_db, knowledge_db = ev._dry_run_databases(tmp_path)
+    passed: list[dict[str, object]] = []
+
+    class LegacyDefaults(sentence_module.SentenceTranslator):
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            passed.append(dict(kwargs))
+            # Record what the harness passed, then run the current build, which
+            # refuses an explicit False for the retired switches.
+            super().__init__(
+                *args, **{"en_zh_soft_all": True, "post_verify_repair": True, **kwargs}
+            )
+
+        def knowledge_base_status(self) -> SimpleNamespace:
+            return SimpleNamespace(available=True, reason="")
+
+        async def aclose(self) -> None:
+            return None
+
+    # Simulate the pre-retirement constructor signature the prod pin has.
+    legacy_signature = inspect.signature(sentence_module.SentenceTranslator.__init__)
+    setattr(
+        LegacyDefaults.__init__,
+        "__signature__",
+        legacy_signature.replace(
+            parameters=[
+                parameter.replace(default=False)
+                if parameter.name in {"en_zh_soft_all", "post_verify_repair"}
+                else parameter
+                for parameter in legacy_signature.parameters.values()
+            ]
+        ),
+    )
+
+    async def fake_translate(*args: object, **kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(text="ok", failed=False, error_code=None)
+
+    monkeypatch.setattr(sentence_module, "SentenceTranslator", LegacyDefaults)
+    monkeypatch.setattr(application, "translate_request_async", fake_translate)
+
+    doc = {
+        "id": "doc-1",
+        "layer": "unseen_real",
+        "direction": "zh->en",
+        "source": "今汐",
+        "split": "dev",
+    }
+    model_config = ev.ModelConfig(
+        base_url="https://dry.invalid/v1", model="m", api_key=ev.Secret("")
+    )
+    for arm in ("prod", "candidate"):
+        asyncio.run(
+            ev._run_core_arm(
+                doc,
+                arm=arm,
+                model_config=model_config,
+                policy=ev.RequestPolicyConfig(),
+                terms_db=terms_db,
+                knowledge_db=knowledge_db,
+                transport=ev.RecordingTransport(
+                    httpx.MockTransport(lambda request: httpx.Response(200)),
+                    max_requests=2,
+                ),
+                timeout_seconds=1.0,
+            )
+        )
+    prod, candidate = passed
+    assert prod["en_zh_soft_all"] is True
+    assert prod["post_verify_repair"] is True
+    assert "en_zh_soft_all" not in candidate
+    assert "post_verify_repair" not in candidate
 
 
 def test_dry_run_dispatch_shuffles_all_arms_and_never_uses_live_transport(
