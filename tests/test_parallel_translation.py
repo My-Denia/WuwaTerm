@@ -226,6 +226,9 @@ def test_only_opted_in_candidate_queries_examples_across_long_segments(tmp_path,
 
     from scripts import eval_quality_v2 as ev
 
+    # This test observes querying across at least two long-text segments; pin
+    # the previous execution window while the default is 4,500 scalars.
+    monkeypatch.setenv("WUWATERM_TRANSLATION_SEGMENT_LIMIT", "1800")
     terms, knowledge = ev._dry_run_databases(tmp_path)
     doc = {
         "id": "long", "layer": "unseen_real", "direction": "zh->en", "split": "dev",
