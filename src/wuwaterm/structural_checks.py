@@ -512,7 +512,7 @@ _ANCHOR_NUMBER_RE = re.compile(
 # uppercase abbreviations of length >= 2 (`HP`, `ATK`, `DEF`, `CRIT`).
 _ANCHOR_CODE_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9_]*"
-    r"(?:-(?!\d+(?:\.\d+)?[%％])[A-Za-z0-9_]+|::[A-Za-z0-9_\-]+)*"
+    r"(?:-(?!\d+(?:\.\d+)?[%％])[A-Za-z0-9_]+|::[A-Za-z0-9_]+)*"
     r"(?![A-Za-z0-9_])"
 )
 _GROUP_COMMA_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
