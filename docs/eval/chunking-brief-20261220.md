@@ -163,7 +163,7 @@ scripted replay in the dry run and the test:
 |---|---|---|---|---|
 | `legacy_tail` | 1 (`散华 → Shanhua`, wrong) | 1 | 0 | 88 |
 | `auto_off` | 0 | 0 | 0 | 0 |
-| `auto_advisory` | 0 | 1 hint | 1 | 0 |
+| `auto_advisory` | 0 | 0 | 1 (the same pair, hint only) | 0 |
 
 The second segment's correct `Sanhua` is a hard violation under the legacy
 policy precisely because the first segment's wrong guess became authority.

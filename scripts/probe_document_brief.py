@@ -77,6 +77,7 @@ BRIEF_MAX_GUARDRAIL_SCALARS = 100
 BRIEF_MAX_MARKER_SCALARS = 60
 BRIEF_MAX_INPUT_SCALARS = 32_000
 DEFAULT_MAX_PROMPT_TOKENS = 14_000
+DEFAULT_MAX_REQUESTS = 40
 DEFAULT_MAX_OUTPUT_TOKENS = BRIEF_MAX_TOKENS
 DEFAULT_TIMEOUT_SECONDS = 45.0
 
@@ -264,7 +265,12 @@ def collect_entity_candidates(
             continue
         add(token)
         add(token, token)
-    for source, target, _authority in glossary:
+    for source, target, authority in glossary:
+        # Only confirmed renderings may widen what a model is allowed to
+        # resolve. An automatic pair in --ledger must not become an attested
+        # target, or auto_off/auto_advisory would be bypassed through the brief.
+        if authority == AUTHORITY_AUTO:
+            continue
         if source and source in text:
             add(source, target)
     return tuple(
@@ -954,7 +960,7 @@ class DocLedger:
         self, previous_core: str = "", previous_target: str = ""
     ) -> SegmentContext:
         before = None
-        if self.tail_scalars:
+        if self.tail_scalars and (previous_core or previous_target):
             before = (
                 _tail(previous_core, self.tail_scalars),
                 _tail(previous_target, self.tail_scalars),
@@ -1082,7 +1088,8 @@ def run_ledger_simulation(
 @dataclass(frozen=True)
 class BriefProbeResult:
     document_id: str
-    requested: bool
+    mode: str
+    requested: bool = True
     latency_ms: float | None = None
     prompt_tokens: int | None = None
     output_tokens: int | None = None
@@ -1094,6 +1101,7 @@ class BriefProbeResult:
     def to_dict(self) -> dict[str, object]:
         return {
             "document_id": self.document_id,
+            "mode": self.mode,
             "requested": self.requested,
             "latency_ms": self.latency_ms,
             "prompt_tokens": self.prompt_tokens,
@@ -1105,27 +1113,102 @@ class BriefProbeResult:
         }
 
 
-async def _run_brief_document(
-    client: Any,
-    document: Document,
+@dataclass(frozen=True)
+class BriefRequestPlan:
+    """One validated request, built before anything is sent."""
+
+    document_id: str
+    mode: str
+    candidates: tuple[EntityCandidate, ...]
+    messages: tuple[dict[str, str], ...]
+    prompt_tokens: int
+    source_text: str
+
+
+def accepted_entry_count(brief: DocumentBrief) -> int:
+    """Accepted optional entries, not top-level keys.
+
+    ``genre``/``register``/``topic`` always exist, so counting top-level keys
+    would report the same number for an almost-empty brief and a rich one.
+    """
+    return (
+        len(brief.entity_resolutions)
+        + len(brief.knowledge_needs)
+        + len(brief.speaker_narration_map)
+        + len(brief.pronoun_and_gender_constraints)
+        + len(brief.semantic_guardrails)
+    )
+
+
+def plan_brief_requests(
+    documents: Sequence[Document],
     *,
-    mode: str,
+    modes: Sequence[str],
+    glossary: Sequence[tuple[str, str, str]],
     target_language: str,
+    max_prompt_tokens: int,
+    max_requests: int,
+    tail_scalars: int | None = None,
+) -> tuple[BriefRequestPlan, ...]:
+    """Build every live request and enforce both budgets before the first one.
+
+    A document that does not trigger the brief contributes nothing. A prompt
+    over the token budget or a plan over the request budget raises
+    ``SystemExit`` here, so no partial run can spend money first and discover
+    the limit later.
+    """
+    plans: list[BriefRequestPlan] = []
+    for document in documents:
+        if not needs_document_brief(document.source):
+            continue
+        candidates = collect_entity_candidates(document.source, glossary=glossary)
+        source_text = _visible_document(document.source)
+        for mode in modes:
+            ledger = DocLedger(mode, tail_scalars=tail_scalars)
+            for source, target, authority in glossary:
+                ledger.record(source, target, authority)
+            messages = build_brief_prompt(
+                document.source,
+                candidates,
+                ledger=ledger,
+                target_language=target_language,
+            )
+            prompt_tokens = estimate_tokens(
+                messages[0]["content"] + messages[1]["content"]
+            )
+            if prompt_tokens > max_prompt_tokens:
+                raise SystemExit(
+                    f"{document.id}/{mode}: brief prompt {prompt_tokens} tokens "
+                    f"exceeds the {max_prompt_tokens} budget; nothing was sent"
+                )
+            plans.append(
+                BriefRequestPlan(
+                    document_id=document.id,
+                    mode=mode,
+                    candidates=candidates,
+                    messages=tuple(messages),
+                    prompt_tokens=prompt_tokens,
+                    source_text=source_text,
+                )
+            )
+    if len(plans) > max_requests:
+        raise SystemExit(
+            f"{len(plans)} brief requests would exceed the {max_requests} "
+            "budget; nothing was sent"
+        )
+    return tuple(plans)
+
+
+async def _run_brief_plan(
+    client: Any,
+    plan: BriefRequestPlan,
+    *,
     max_output_tokens: int,
     timeout_seconds: float,
     max_brief_tokens: int,
-    glossary: Sequence[tuple[str, str, str]],
     model: str | None = None,
 ) -> BriefProbeResult:
-    if not needs_document_brief(document.source):
-        return BriefProbeResult(document.id, requested=False)
-    candidates = collect_entity_candidates(document.source, glossary=glossary)
-    ledger = DocLedger(mode)
-    for source, target, authority in glossary:
-        ledger.record(source, target, authority)
-    messages = build_brief_prompt(
-        document.source, candidates, ledger=ledger, target_language=target_language
-    )
+    messages = list(plan.messages)
     started = time.perf_counter()
     try:
         answer = await asyncio.wait_for(
@@ -1142,10 +1225,10 @@ async def _run_brief_document(
     except Exception as exc:  # noqa: BLE001 - a probe records, it does not retry
         latency = (time.perf_counter() - started) * 1000.0
         return BriefProbeResult(
-            document.id,
-            requested=True,
+            plan.document_id,
+            plan.mode,
             latency_ms=round(latency, 1),
-            prompt_tokens=estimate_tokens(messages[0]["content"] + messages[1]["content"]),
+            prompt_tokens=plan.prompt_tokens,
             error=f"{type(exc).__name__}: {exc}"[:300],
         )
     latency = (time.perf_counter() - started) * 1000.0
@@ -1153,26 +1236,26 @@ async def _run_brief_document(
         payload = parse_brief_json(answer)
     except BriefParseError as exc:
         return BriefProbeResult(
-            document.id,
-            requested=True,
+            plan.document_id,
+            plan.mode,
             latency_ms=round(latency, 1),
-            prompt_tokens=estimate_tokens(messages[0]["content"] + messages[1]["content"]),
+            prompt_tokens=plan.prompt_tokens,
             output_tokens=estimate_tokens(answer),
             error=f"BriefParseError: {exc}"[:300],
         )
     validation = validate_brief(
         payload,
-        candidates=candidates,
-        source_text=_visible_document(document.source),
+        candidates=plan.candidates,
+        source_text=plan.source_text,
         max_tokens=max_brief_tokens,
     )
     return BriefProbeResult(
-        document.id,
-        requested=True,
+        plan.document_id,
+        plan.mode,
         latency_ms=round(latency, 1),
-        prompt_tokens=estimate_tokens(messages[0]["content"] + messages[1]["content"]),
+        prompt_tokens=plan.prompt_tokens,
         output_tokens=estimate_tokens(answer),
-        accepted=len(validation.brief.to_dict()),
+        accepted=accepted_entry_count(validation.brief),
         rejected=validation.rejected_count,
         truncated=validation.truncated,
     )
@@ -1186,27 +1269,36 @@ async def run_brief_live(
     max_output_tokens: int,
     timeout_seconds: float,
     max_brief_tokens: int,
+    max_prompt_tokens: int,
+    max_requests: int,
     glossary: Sequence[tuple[str, str, str]],
     model: str | None = None,
+    tail_scalars: int | None = None,
 ) -> list[BriefProbeResult]:
     import httpx
 
+    plans = plan_brief_requests(
+        documents,
+        modes=modes,
+        glossary=glossary,
+        target_language=target_language,
+        max_prompt_tokens=max_prompt_tokens,
+        max_requests=max_requests,
+        tail_scalars=tail_scalars,
+    )
     results: list[BriefProbeResult] = []
     async with httpx.AsyncClient(timeout=timeout_seconds) as client:
-        for document in documents:
-            for mode in modes:
-                result = await _run_brief_document(
+        for plan in plans:
+            results.append(
+                await _run_brief_plan(
                     client,
-                    document,
-                    mode=mode,
-                    target_language=target_language,
+                    plan,
                     max_output_tokens=max_output_tokens,
                     timeout_seconds=timeout_seconds,
                     max_brief_tokens=max_brief_tokens,
-                    glossary=glossary,
                     model=model,
                 )
-                results.append(result)
+            )
     return results
 
 
@@ -1331,6 +1423,7 @@ def run_dry_run(
     glossary: Sequence[tuple[str, str, str]],
     max_prompt_tokens: int,
     max_brief_tokens: int,
+    tail_scalars: int | None = None,
 ) -> dict[str, object]:
     """Offline self-check: budget, parser, anti-hallucination, ledger isolation.
 
@@ -1343,7 +1436,7 @@ def run_dry_run(
     for document in documents:
         candidates = collect_entity_candidates(document.source, glossary=glossary)
         for mode in modes:
-            ledger = DocLedger(mode)
+            ledger = DocLedger(mode, tail_scalars=tail_scalars)
             for source, target, authority in glossary:
                 ledger.record(source, target, authority)
             messages = build_brief_prompt(
@@ -1386,7 +1479,10 @@ def run_dry_run(
     short_brief_requested = needs_document_brief(short_text)
     simulation_rows = [
         run_ledger_simulation(
-            SAMPLE_SEGMENT_SOURCES, SAMPLE_SEGMENT_TRANSLATIONS, mode=mode
+            SAMPLE_SEGMENT_SOURCES,
+            SAMPLE_SEGMENT_TRANSLATIONS,
+            mode=mode,
+            tail_scalars=tail_scalars,
         ).to_dict()
         for mode in modes
     ]
@@ -1440,6 +1536,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--max-prompt-tokens", type=int, default=DEFAULT_MAX_PROMPT_TOKENS
     )
+    parser.add_argument(
+        "--max-requests", type=int, default=DEFAULT_MAX_REQUESTS,
+        help="live request budget, checked before the first request",
+    )
+    parser.add_argument(
+        "--tail-scalars", type=int,
+        help="override the per-mode tail (0 disables it)",
+    )
     parser.add_argument("--json-out", type=Path, help="write the report here")
     parser.add_argument("--quiet", action="store_true", help="write no human summary")
     return parser
@@ -1486,8 +1590,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 max_output_tokens=args.max_output_tokens,
                 timeout_seconds=args.timeout_seconds,
                 max_brief_tokens=args.max_brief_tokens,
+                max_prompt_tokens=args.max_prompt_tokens,
+                max_requests=args.max_requests,
                 glossary=glossary,
                 model=args.model,
+                tail_scalars=args.tail_scalars,
             )
         )
         report: dict[str, object] = {
@@ -1501,6 +1608,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             glossary=glossary,
             max_prompt_tokens=args.max_prompt_tokens,
             max_brief_tokens=args.max_brief_tokens,
+            tail_scalars=args.tail_scalars,
         )
     rendered = json.dumps(report, ensure_ascii=False, indent=2)
     if args.json_out:

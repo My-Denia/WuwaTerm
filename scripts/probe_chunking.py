@@ -46,6 +46,8 @@ for candidate in (SCRIPT_DIR, ROOT / "src"):
 
 from probe_document_brief import (  # noqa: E402
     AUTHORITY_AUTO,
+    AUTHORITY_OFFICIAL,
+    AUTHORITY_USER,
     LEDGER_MODE_AUTO_OFF,
     LEDGER_MODES,
     DocLedger,
@@ -57,6 +59,7 @@ from probe_document_brief import (  # noqa: E402
     run_ledger_simulation,
 )
 from wuwaterm.document_anchor import (  # noqa: E402
+    MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS,
     DocumentAnchor,
     EstablishedRendering,
     extract_established_renderings,
@@ -354,10 +357,11 @@ def evaluate_window_gate(
     exists, and the overall status is then ``undecided`` -- never a pass.
     """
     timeout_ok = stats.timeouts == 0
+    errors_ok = stats.errors == 0
     p95_ok = stats.p95_ms is not None and stats.p95_ms <= timeout_seconds * 1000.0
     calls_ok = baseline_calls is None or calls <= baseline_calls
     quality_ok = None if quality_drop is None else quality_drop >= QUALITY_GATE_DROP
-    if not (timeout_ok and p95_ok and calls_ok) or quality_ok is False:
+    if not (timeout_ok and errors_ok and p95_ok and calls_ok) or quality_ok is False:
         status = "fail"
     elif quality_ok is None:
         status = "undecided"
@@ -368,6 +372,8 @@ def evaluate_window_gate(
         "status": status,
         "timeouts": stats.timeouts,
         "timeouts_ok": timeout_ok,
+        "errors": stats.errors,
+        "errors_ok": errors_ok,
         "p95_ms": stats.p95_ms,
         "p95_ok": p95_ok,
         "calls": calls,
@@ -402,7 +408,7 @@ def build_probe_context(
             "human" if entry.authority != AUTHORITY_AUTO else "auto",
         )
         for entry in (*context.authoritative, *context.advisory)
-    )
+    )[:MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS]
     anchor = DocumentAnchor(established_renderings=renderings) if renderings else None
     before = (
         None
@@ -479,7 +485,7 @@ async def run_live_window(
         "gate": evaluate_window_gate(
             window,
             stats,
-            calls=len(latencies),
+            calls=len(segments),
             baseline_calls=baseline_calls,
             timeout_seconds=timeout_seconds,
         ),
@@ -501,6 +507,7 @@ def build_offline_report(
     modes: Sequence[str] = LEDGER_MODES,
     confirmed: Sequence[tuple[str, str, str]] = (),
     to_chinese: bool = False,
+    tail_scalars: int | None = None,
 ) -> dict[str, object]:
     """Per-document window table plus the aggregated ledger comparison."""
     prompt_tokens = system_prompt_tokens(to_chinese=to_chinese)
@@ -534,6 +541,7 @@ def build_offline_report(
                     window=window,
                     modes=modes,
                     confirmed=confirmed,
+                    tail_scalars=tail_scalars,
                 )
                 skipped_pairs += int(not simulations)
                 mode_rows[str(window)] = {
@@ -643,6 +651,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--max-requests", type=int, default=DEFAULT_MAX_REQUESTS)
     parser.add_argument("--max-output-tokens", type=int)
+    parser.add_argument(
+        "--tail-scalars", type=int,
+        help="override the per-mode tail (0 disables it)",
+    )
     parser.add_argument("--ledger-mode", choices=LEDGER_MODES, default=LEDGER_MODE_AUTO_OFF)
     return parser
 
@@ -735,15 +747,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         texts=args.text, corpus=args.corpus, limit=args.limit
     )
     if not documents:
-        documents = load_documents(
-            corpus=ROOT / "data" / "eval-corpus" / "wuwaterm-real-manuscripts-20261110"
+        default_corpus = (
+            ROOT / "data" / "eval-corpus" / "wuwaterm-real-manuscripts-20261110"
         )
+        if default_corpus.is_dir():
+            documents = load_documents(corpus=default_corpus)
     if not documents:
         raise SystemExit(
             "no documents: pass --text/--corpus (the manuscript corpus is local scratch data)"
         )
     confirmed = (
-        load_rendering_rows(args.glossary) if args.glossary else ()
+        load_rendering_rows(
+            args.glossary,
+            allowed_authorities=(AUTHORITY_OFFICIAL, AUTHORITY_USER),
+        )
+        if args.glossary
+        else ()
     )
     if args.live:
         report = _live_report(documents, args, confirmed)
@@ -754,6 +773,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             modes=args.modes,
             confirmed=confirmed,
             to_chinese=args.to_chinese,
+            tail_scalars=args.tail_scalars,
         )
     rendered = json.dumps(report, ensure_ascii=False, indent=2)
     if args.json_out:

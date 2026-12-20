@@ -8,7 +8,6 @@ may not pay for a document pass. These tests pin exactly those.
 
 from __future__ import annotations
 
-import asyncio
 
 import pytest
 
@@ -71,6 +70,64 @@ def test_brief_validation_drops_invented_entities_and_unattested_targets() -> No
         "not_in_enum",
     } <= reasons
     assert validation.brief.token_estimate <= brief_probe.BRIEF_MAX_TOKENS
+
+
+def test_auto_ledger_rows_never_widen_brief_candidates() -> None:
+    text = "散华：「你好。」\n"
+    leaked = brief_probe.collect_entity_candidates(
+        text, glossary=(("散华", "Shanhua", "auto"),)
+    )
+    sanhua = next(item for item in leaked if item.source == "散华")
+    assert sanhua.allowed_targets == ()
+
+    payload = {
+        "genre": "story",
+        "register": "neutral",
+        "topic": "t",
+        "entity_resolutions": [
+            {"source": "散华", "target": "Shanhua", "status": "resolved"}
+        ],
+    }
+    rejected = brief_probe.validate_brief(
+        payload, candidates=leaked, source_text=text
+    )
+    assert rejected.brief.entity_resolutions == ()
+    assert [row.reason for row in rejected.rejected] == ["unattested_target"]
+
+    official = brief_probe.collect_entity_candidates(
+        text, glossary=(("散华", "Sanhua", "official"),)
+    )
+    accepted = brief_probe.validate_brief(
+        {**payload, "entity_resolutions": [
+            {"source": "散华", "target": "Sanhua", "status": "resolved"}
+        ]},
+        candidates=official,
+        source_text=text,
+    )
+    assert accepted.brief.entity_resolutions[0].target == "Sanhua"
+    assert brief_probe.accepted_entry_count(accepted.brief) == 1
+
+
+def test_legacy_tail_is_absent_without_a_previous_segment() -> None:
+    ledger = brief_probe.DocLedger("legacy_tail")
+    assert ledger.context_for_next().before is None
+    assert ledger.context_for_next("上一段", "previous segment").before is not None
+
+
+def test_probe_context_bounds_renderings_to_the_anchor_cap() -> None:
+    ledger = brief_probe.DocLedger("auto_advisory")
+    for index in range(12):
+        ledger.record(f"官方{index}", f"Official{index}", "official")
+    for index in range(8):
+        ledger.record(f"自动{index}", f"Auto{index}", "auto")
+    assert len(ledger.authoritative()) == 12
+    assert len(ledger.advisory()) == 8
+    context = probe_chunking.build_probe_context(ledger, "", "")
+    assert context.document_anchor is not None
+    assert (
+        len(context.document_anchor.established_renderings)
+        == probe_chunking.MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS
+    )
 
 
 def test_brief_parser_is_strict() -> None:
@@ -142,13 +199,6 @@ def test_official_rendering_beats_a_later_auto_one_in_every_mode() -> None:
 # ---------------------------------------------------------------------------
 
 
-class _NoCallClient:
-    """A client that fails the test if the probe touches the network."""
-
-    def __getattr__(self, name: str) -> object:
-        raise AssertionError(f"unexpected client access: {name}")
-
-
 def test_short_single_segment_text_needs_no_brief() -> None:
     text = "散华看了一眼。"
     assert len(segment_text(text)) == 1
@@ -156,20 +206,40 @@ def test_short_single_segment_text_needs_no_brief() -> None:
     assert brief_probe.needs_document_brief("字" * 1499) is False
     assert brief_probe.needs_document_brief("字" * 1501) is True
 
-    result = asyncio.run(
-        brief_probe._run_brief_document(
-            _NoCallClient(),
-            brief_probe.Document("short", text),
-            mode="auto_off",
-            target_language="English",
-            max_output_tokens=400,
-            timeout_seconds=45.0,
-            max_brief_tokens=400,
-            glossary=(),
-        )
+    # Planning is what happens before a request: no plan means no call.
+    plans = brief_probe.plan_brief_requests(
+        [brief_probe.Document("short", text)],
+        modes=["auto_off"],
+        glossary=(),
+        target_language="English",
+        max_prompt_tokens=14_000,
+        max_requests=40,
     )
-    assert result.requested is False
-    assert result.latency_ms is None
+    assert plans == ()
+
+
+def test_live_brief_budgets_fail_closed_before_a_request() -> None:
+    document = brief_probe.Document("long", "散华：" + "长文。" * 800)
+    common = {
+        "modes": ["auto_off", "auto_advisory"],
+        "glossary": (),
+        "target_language": "English",
+    }
+    with pytest.raises(SystemExit):
+        brief_probe.plan_brief_requests(
+            [document], max_prompt_tokens=100_000, max_requests=1, **common
+        )
+    with pytest.raises(SystemExit):
+        brief_probe.plan_brief_requests(
+            [document], max_prompt_tokens=1, max_requests=10, **common
+        )
+    plans = brief_probe.plan_brief_requests(
+        [document], modes=["auto_off"], glossary=(),
+        target_language="English", max_prompt_tokens=100_000, max_requests=1,
+    )
+    assert len(plans) == 1
+    assert plans[0].mode == "auto_off"
+    assert plans[0].prompt_tokens <= 100_000
 
 
 # ---------------------------------------------------------------------------
@@ -243,3 +313,11 @@ def test_window_gate_fails_a_timeout_and_stays_undecided_without_gold() -> None:
     )
     assert measured["status"] == "pass"
     assert measured["required_fix_drop_ok"] is True
+
+    errored = probe_chunking.summarize_latencies([1000.0], errors=1)
+    failed_on_error = probe_chunking.evaluate_window_gate(
+        3000, errored, calls=3, baseline_calls=3, quality_drop=0.5
+    )
+    assert failed_on_error["status"] == "fail"
+    assert failed_on_error["errors"] == 1
+    assert failed_on_error["errors_ok"] is False
