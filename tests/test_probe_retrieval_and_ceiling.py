@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -298,6 +299,53 @@ def test_external_vectors_change_rebuilds_cache(tmp_path: Path) -> None:
         assert index2._dense_vectors[resonator_idx] != old_blob
     finally:
         index2.close()
+
+
+def test_all_paradigms_dense_load_ms_excludes_sparse_queries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cards = _write_cards(tmp_path / "cards.jsonl")
+    cases = _cases(tmp_path / "cases.json")
+    values = iter(
+        [
+            0.0,  # start_load
+            0.1,  # load_ms_sparse
+            1.0, 1.1, 1.2, 1.3, 1.4, 1.5,  # P1 timed queries (sparse group)
+            2.0, 2.1, 2.2, 2.3, 2.4, 2.5,  # P2 timed queries (sparse group)
+            3.0,  # dense_load_started
+            3.1,  # dense load finished
+            4.0, 4.1, 4.2, 4.3, 4.4, 4.5,  # P3 timed queries
+            5.0, 5.1, 5.2, 5.3, 5.4, 5.5,  # P4 timed queries
+        ]
+    )
+    monkeypatch.setattr(
+        rp, "time", SimpleNamespace(perf_counter=lambda: next(values))
+    )
+    out = tmp_path / "all-load-ms.json"
+    rc = rp.main(
+        [
+            "--cases",
+            str(cases),
+            "--cards",
+            str(cards),
+            "--index-dir",
+            str(tmp_path / "index"),
+            "--paradigm",
+            "all",
+            "--iterations",
+            "1",
+            "--json-out",
+            str(out),
+        ]
+    )
+    assert rc == 0
+    report = json.loads(out.read_text(encoding="utf-8"))
+    by_name = {item["name"]: item for item in report["paradigms"]}
+    assert by_name["p1"]["performance"]["load_ms"] == 100.0
+    assert by_name["p2"]["performance"]["load_ms"] == 100.0
+    # Sparse load 100 ms + dense load 100 ms; P1/P2 query times are excluded.
+    assert by_name["p3"]["performance"]["load_ms"] == 200.0
+    assert by_name["p4"]["performance"]["load_ms"] == 200.0
 
 
 def test_metrics_and_vps_gate() -> None:
@@ -768,6 +816,16 @@ def test_ceiling_review_budget_and_max_output_cap(tmp_path: Path) -> None:
                 row["translation_prompt_tokens_estimate"]
                 + row["review_prompt_tokens_estimate"]
             )
+        direct_arm = arms[0]
+        direct_built, _ = prompts.build(docs[0], direct_arm)
+        direct_row = next(
+            row
+            for row in budget["per_document"]
+            if row["doc_id"] == "doc-1" and row["arm"] == direct_arm.name
+        )
+        assert direct_row["translation_prompt_tokens_estimate"] == ceiling.upper_bound_messages_tokens(
+            direct_built.messages
+        )
         assert ceiling.estimate_semantic_review_prompt_tokens(
             docs[0], "knowledge " * 50, 64
         ) > ceiling.estimate_semantic_review_prompt_tokens(docs[0], "", 64)
@@ -978,7 +1036,7 @@ def test_ceiling_request_accounting_and_sanitized_errors(
         }
 
     monkeypatch.setattr(ceiling, "call_chat_completion", good_call)
-    tight = ceiling.LiveBudget(max_requests=5, max_total_tokens=70)
+    tight = ceiling.LiveBudget(max_requests=5, max_total_tokens=200)
     with pytest.raises(ceiling.BudgetError):
         ceiling.execute_matrix(
             docs=[doc1, doc2],
@@ -993,6 +1051,166 @@ def test_ceiling_request_accounting_and_sanitized_errors(
         )
     assert len(calls) == 1
     assert tight.requests == 1
+
+
+def test_ceiling_byte_upper_bound_reservation_and_unverified_usage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    messages = [
+        {"role": "system", "content": "系统说明"},
+        {"role": "user", "content": "abc"},
+    ]
+    expected_bound = (
+        sum(
+            len(str(msg["role"]).encode("utf-8"))
+            + len(str(msg["content"]).encode("utf-8"))
+            + 16
+            for msg in messages
+        )
+        + 32
+    )
+    assert ceiling.upper_bound_messages_tokens(messages) == expected_bound
+    assert ceiling.upper_bound_messages_tokens([]) == 0
+
+    captured: dict[str, object] = {}
+
+    class NoUsageResponse:
+        status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, object]:
+            return {
+                "choices": [{"message": {"content": "ok"}}],
+                "model": "m",
+            }
+
+    class FakeClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> "FakeClient":
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+        def post(
+            self,
+            url: str,
+            headers: dict[str, str] | None = None,
+            json: dict[str, object] | None = None,
+        ) -> NoUsageResponse:
+            captured["payload"] = json
+            return NoUsageResponse()
+
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+    result = ceiling.call_chat_completion(
+        ceiling.ModelEndpoint("flash", "http://localhost:8080/v1", "m"),
+        messages,
+        timeout_seconds=1.0,
+        max_output_tokens=64,
+    )
+    assert result["usage_unverified"] is True
+    assert result["prompt_tokens"] == expected_bound
+    assert result["completion_tokens"] == 64
+    assert result["total_tokens"] == expected_bound + 64
+    payload = captured["payload"]
+    assert isinstance(payload, dict)
+    assert payload["max_tokens"] == 64
+
+    long_doc = ceiling.CeilingDoc(id="long", source="x" * 200, direction="zh->en")
+    arm = ceiling.ARM_SPECS["flash_direct"]
+    built = ceiling.BuiltPrompt(
+        messages=[
+            {"role": "user", "content": "x" * 200},
+        ],
+        metadata={"assembly": "direct"},
+    )
+    prompts = _StaticPromptMatrix({arm.name: built})
+    endpoint = ceiling.ModelEndpoint("flash", "http://localhost:1/v1", "m")
+    bound = ceiling.upper_bound_messages_tokens(built.messages)
+    assert bound == len("user") + 200 + 16 + 32
+    calls: list[dict[str, object]] = []
+
+    def good_call(
+        endpoint_obj: ceiling.ModelEndpoint,
+        request_messages: list[dict[str, str]],
+        *,
+        timeout_seconds: float,
+        max_output_tokens: int,
+    ) -> dict[str, object]:
+        calls.append(
+            {
+                "messages": request_messages,
+                "max_output_tokens": max_output_tokens,
+            }
+        )
+        return {
+            "content": "translated",
+            "prompt_tokens": 10,
+            "completion_tokens": 5,
+            "total_tokens": 15,
+            "latency_ms": 1.0,
+            "response_model": "m",
+            "usage_unverified": False,
+        }
+
+    monkeypatch.setattr(ceiling, "call_chat_completion", good_call)
+    tight = ceiling.LiveBudget(max_requests=5, max_total_tokens=500)
+    with pytest.raises(ceiling.BudgetError):
+        ceiling.execute_matrix(
+            docs=[long_doc, ceiling.CeilingDoc(id="long2", source="y", direction="zh->en")],
+            arms=[arm],
+            prompts=prompts,
+            endpoints={"flash": endpoint},
+            budget=tight,
+            timeout_seconds=1.0,
+            max_retries=0,
+            max_output_tokens=64,
+            out_dir=tmp_path,
+        )
+    assert len(calls) == 1
+    assert tight.requests == 1
+    assert tight.reserved_tokens == bound + 64
+    assert tight.total_tokens == 15
+
+    def unverified_call(
+        endpoint_obj: ceiling.ModelEndpoint,
+        request_messages: list[dict[str, str]],
+        *,
+        timeout_seconds: float,
+        max_output_tokens: int,
+    ) -> dict[str, object]:
+        return {
+            "content": "ok",
+            "prompt_tokens": bound,
+            "completion_tokens": 64,
+            "total_tokens": bound + 64,
+            "latency_ms": 1.0,
+            "response_model": "m",
+            "usage_unverified": True,
+        }
+
+    monkeypatch.setattr(ceiling, "call_chat_completion", unverified_call)
+    budget2 = ceiling.LiveBudget(max_requests=5, max_total_tokens=500)
+    record = ceiling.execute_matrix(
+        docs=[long_doc],
+        arms=[arm],
+        prompts=prompts,
+        endpoints={"flash": endpoint},
+        budget=budget2,
+        timeout_seconds=1.0,
+        max_retries=0,
+        max_output_tokens=64,
+        out_dir=tmp_path,
+    )[0]
+    assert record["usage_unverified"] is True
+    assert record["total_tokens"] == bound + 64
+    assert record["calls"][0]["usage_unverified"] is True
+    assert budget2.total_tokens == bound + 64
+    assert budget2.reserved_tokens == bound + 64
 
 
 def test_ceiling_call_chat_completion_sends_max_tokens(

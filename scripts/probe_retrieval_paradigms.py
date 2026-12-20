@@ -2848,8 +2848,12 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
             nonlocal dense_perf, dense_measured
             if dense_measured and dense_perf is not None:
                 return dense_perf
+            dense_load_started = time.perf_counter()
             index.ensure_dense_loaded()
-            load_ms_dense = (time.perf_counter() - start_load) * 1000.0
+            dense_load_ms = (time.perf_counter() - dense_load_started) * 1000.0
+            # Dense group load time is sparse load + dense load only; it must
+            # not include P1/P2 warmup or query time when --paradigm all runs.
+            load_ms_dense = load_ms_sparse + dense_load_ms
             gc.collect()
             dense_mem = read_proc_memory()
             dense_perf = {

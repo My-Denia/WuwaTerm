@@ -58,7 +58,6 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
-import math
 import os
 import re
 import sys
@@ -794,19 +793,24 @@ class PromptMatrix:
 # ---------------------------------------------------------------------------
 
 
-def estimate_tokens_text(text: str) -> int:
-    if not text:
-        return 0
-    cjk = sum(1 for ch in text if "\u3400" <= ch <= "\u9fff")
-    other = len(text) - cjk
-    # Conservative bilingual heuristic: CJK ~1 token/char, Latin ~4 chars/token.
-    return max(1, cjk + math.ceil(other / 4))
+def upper_bound_messages_tokens(messages: Sequence[dict[str, str]] | None) -> int:
+    """Provable input-token upper bound for any byte-level BPE tokenizer.
 
-
-def estimate_messages_tokens(messages: Sequence[dict[str, str]] | None) -> int:
+    A byte-level BPE tokenizer emits at most one token per UTF-8 byte, so
+    ``sum(len(role bytes) + len(content bytes) + 16) + 32`` includes a fixed
+    protocol-frame allowance per message and globally.
+    """
     if not messages:
         return 0
-    return sum(estimate_tokens_text(str(message.get("content") or "")) for message in messages)
+    return (
+        sum(
+            len(str(message.get("role") or "").encode("utf-8"))
+            + len(str(message.get("content") or "").encode("utf-8"))
+            + 16
+            for message in messages
+        )
+        + 32
+    )
 
 
 def arm_calls_per_doc(arm: ArmSpec, max_retries: int = 0) -> int:
@@ -816,11 +820,12 @@ def arm_calls_per_doc(arm: ArmSpec, max_retries: int = 0) -> int:
 def estimate_semantic_review_prompt_tokens(
     doc: CeilingDoc, knowledge_block: str, max_output_tokens: int
 ) -> int:
-    # The review request carries the source, knowledge block and the restored
-    # draft.  A draft can occupy at most max_output_tokens output tokens; a
-    # CJK placeholder of that length is a conservative token upper bound.
-    draft_placeholder = "字" * max(0, int(max_output_tokens))
-    return estimate_messages_tokens(
+    # Review input contains the source, knowledge block and the restored
+    # draft.  For precheck, reserve 8 UTF-8 bytes per allowed output token for
+    # the draft placeholder; live execution uses the byte upper bound of the
+    # actual restored draft in ``LiveBudget.reserve``.
+    draft_placeholder = "x" * (max(0, int(max_output_tokens)) * 8)
+    return upper_bound_messages_tokens(
         build_semantic_review_messages(doc, draft_placeholder, knowledge_block)
     )
 
@@ -864,7 +869,7 @@ def precheck_budget(
                 translation_attempts = 1 + max(0, max_retries)
                 review_calls = 1 if arm.semantic_review else 0
                 calls = translation_attempts + review_calls
-                translation_prompt_tokens = estimate_messages_tokens(built.messages)
+                translation_prompt_tokens = upper_bound_messages_tokens(built.messages)
                 review_prompt_tokens = (
                     estimate_semantic_review_prompt_tokens(
                         doc, block, max_output_tokens
@@ -1064,10 +1069,25 @@ def call_chat_completion(
         message = choices[0].get("message") or {}
         if isinstance(message, dict):
             content = str(message.get("content") or "")
-    usage = body.get("usage") or {}
-    prompt_tokens = int(usage.get("prompt_tokens") or estimate_messages_tokens(messages))
-    completion_tokens = int(usage.get("completion_tokens") or estimate_tokens_text(content))
-    total_tokens = int(usage.get("total_tokens") or prompt_tokens + completion_tokens)
+    prompt_upper_bound = upper_bound_messages_tokens(messages)
+    usage = body.get("usage")
+    usage_unverified = True
+    prompt_tokens = prompt_upper_bound
+    completion_tokens = int(max_output_tokens)
+    total_tokens = prompt_tokens + completion_tokens
+    if isinstance(usage, dict) and all(
+        key in usage for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+    ):
+        try:
+            prompt_tokens = int(usage["prompt_tokens"])
+            completion_tokens = int(usage["completion_tokens"])
+            total_tokens = int(usage["total_tokens"])
+            usage_unverified = False
+        except (TypeError, ValueError):
+            prompt_tokens = prompt_upper_bound
+            completion_tokens = int(max_output_tokens)
+            total_tokens = prompt_tokens + completion_tokens
+            usage_unverified = True
     return {
         "content": content.strip(),
         "prompt_tokens": prompt_tokens,
@@ -1075,6 +1095,7 @@ def call_chat_completion(
         "total_tokens": total_tokens,
         "latency_ms": latency_ms,
         "response_model": str(body.get("model") or endpoint.model),
+        "usage_unverified": usage_unverified,
     }
 
 
@@ -1197,6 +1218,7 @@ def execute_matrix(
                 "source": doc.source,
                 "calls": [],
                 "deterministic": built.messages is None,
+                "usage_unverified": False,
             }
             if built.messages is None:
                 record["deterministic_output"] = built.deterministic_output
@@ -1216,7 +1238,7 @@ def execute_matrix(
             total_prompt = total_completion = total_tokens = 0
             try:
                 for attempt in range(1 + max(0, max_retries)):
-                    prompt_estimate = estimate_messages_tokens(built.messages)
+                    prompt_estimate = upper_bound_messages_tokens(built.messages)
                     budget.reserve(prompt_estimate, max_output_tokens)
                     attempted_calls += 1
                     call = call_chat_completion(
@@ -1235,8 +1257,11 @@ def execute_matrix(
                             "total_tokens": call["total_tokens"],
                             "latency_ms": call["latency_ms"],
                             "response_model": call["response_model"],
+                            "usage_unverified": bool(call.get("usage_unverified")),
                         }
                     )
+                    if call.get("usage_unverified"):
+                        record["usage_unverified"] = True
                     total_prompt += call["prompt_tokens"]
                     total_completion += call["completion_tokens"]
                     total_tokens += call["total_tokens"]
@@ -1272,7 +1297,7 @@ def execute_matrix(
                         first_pass_output = draft
                 if not failed and arm.semantic_review:
                     review_messages = build_semantic_review_messages(doc, draft, block)
-                    prompt_estimate = estimate_messages_tokens(review_messages)
+                    prompt_estimate = upper_bound_messages_tokens(review_messages)
                     budget.reserve(prompt_estimate, max_output_tokens)
                     attempted_calls += 1
                     review = call_chat_completion(
@@ -1291,8 +1316,11 @@ def execute_matrix(
                             "total_tokens": review["total_tokens"],
                             "latency_ms": review["latency_ms"],
                             "response_model": review["response_model"],
+                            "usage_unverified": bool(review.get("usage_unverified")),
                         }
                     )
+                    if review.get("usage_unverified"):
+                        record["usage_unverified"] = True
                     total_prompt += review["prompt_tokens"]
                     total_completion += review["completion_tokens"]
                     total_tokens += review["total_tokens"]
@@ -1388,9 +1416,10 @@ def normalize_record(record: dict[str, Any]) -> dict[str, Any]:
         "calls_detail": calls,
         "deterministic": bool(record.get("deterministic")),
     }
-    for extra_key in ("must_fix_count", "score", "notes"):
+    for extra_key in ("must_fix_count", "score", "notes", "usage_unverified", "max_output_tokens"):
         if extra_key in record:
             normalized[extra_key] = record[extra_key]
+    normalized.setdefault("usage_unverified", bool(record.get("usage_unverified")))
     return normalized
 
 
