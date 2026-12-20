@@ -108,6 +108,13 @@ class TestCanonicalSourceView:
         assert view.to_lf_span(7, 10) == (7, 10)
         assert view.to_match_span(7, 10) == (7, 10)
 
+    def test_coordinate_maps_are_immutable(self) -> None:
+        view = CanonicalSourceView.from_source("ＡＢ  C\r\n今汐")
+        with pytest.raises(TypeError):
+            view._match_to_source[0] = 99  # type: ignore[index]
+        with pytest.raises(TypeError):
+            view._source_to_match[0] = 99  # type: ignore[index]
+
 
 class TestEvidenceInvariants:
     def test_span_validation(self) -> None:
@@ -138,6 +145,50 @@ class TestEvidenceInvariants:
                 decided_by="exact_official",
                 obligation="required",
             )
+
+    def test_linked_sense_must_belong_to_candidates(self) -> None:
+        other = _sense(entity_id="role:1205", zh_hans="长离", zh_hant="長離", en="Changli")
+        with pytest.raises(ValueError, match="belong to candidates"):
+            EvidenceMention(
+                mention_id="m1",
+                span=(0, 2),
+                surface="今汐",
+                script="zh-Hans",
+                candidates=(_sense(),),
+                linked_sense=other,
+                decision="linked",
+                decided_by="exact_official",
+                obligation="required",
+            )
+
+    @pytest.mark.parametrize("decision", ("ambiguous", "ordinary", "rejected"))
+    def test_non_linked_decision_rejects_linked_sense(self, decision: str) -> None:
+        sense = _sense()
+        with pytest.raises(ValueError, match="linked_sense=None"):
+            EvidenceMention(
+                mention_id="m1",
+                span=(0, 2),
+                surface="今汐",
+                script="zh-Hans",
+                candidates=(sense,),
+                linked_sense=sense,
+                decision=decision,  # type: ignore[arg-type]
+                decided_by="prior_local" if decision == "ambiguous" else "negative_shield",
+                obligation="optional" if decision == "ambiguous" else "none",
+            )
+
+    @pytest.mark.parametrize("field_role", ("role_nickname", "outfit_subtitle", "item_name"))
+    def test_archive_alias_field_roles_are_accepted(self, field_role: str) -> None:
+        sense = _sense(field_role=field_role)
+        assert sense.field_role == field_role
+        card = EntityCardRef(
+            card_id=f"c:{field_role}",
+            entity_id="e:1",
+            entity_type="item",
+            field_role=field_role,
+            names={"zh-Hans": "词条"},
+        )
+        assert card.field_role == field_role
 
     @pytest.mark.parametrize("decision", ("ordinary", "rejected"))
     @pytest.mark.parametrize("obligation", ("required", "preferred", "optional"))
@@ -307,9 +358,17 @@ class TestDocStateAndLedgerProjections:
             obligation="none",
         )
 
+        jinhsi_card = EntityCardRef(
+            card_id="role:1203",
+            entity_id="role:1203",
+            entity_type="resonator",
+            field_role="resonator",
+            names={"zh-Hans": "今汐", "en": "Jinhsi"},
+        )
         ledger = EvidenceLedger(
             source_view=view,
             mentions=(m_required, m_preferred, m_optional, m_ordinary, m_cv),
+            cards=(jinhsi_card,),
         )
 
         assert ledger.required_post_verify_mentions() == (m_required,)
@@ -324,6 +383,58 @@ class TestDocStateAndLedgerProjections:
         assert refs[1].entity_id is None
         assert refs[1].provenance_keys == ("kb:echo:1", "kb:term:9")
         assert refs[2].obligation == "optional"
+
+    def test_ledger_rejects_duplicate_ids_and_dangling_card_refs(self) -> None:
+        view = CanonicalSourceView.from_source("今汐")
+        card = EntityCardRef(
+            card_id="role:1203",
+            entity_id="role:1203",
+            entity_type="resonator",
+            field_role="resonator",
+            names={"zh-Hans": "今汐", "en": "Jinhsi"},
+        )
+        m1 = EvidenceMention(
+            mention_id="m_dup",
+            span=(0, 2),
+            surface="今汐",
+            script="zh-Hans",
+            candidates=(),
+            linked_sense=None,
+            decision="ordinary",
+            decided_by="negative_shield",
+            obligation="none",
+        )
+        m2 = EvidenceMention(
+            mention_id="m_dup",
+            span=(0, 2),
+            surface="今汐",
+            script="zh-Hans",
+            candidates=(),
+            linked_sense=None,
+            decision="ordinary",
+            decided_by="negative_shield",
+            obligation="none",
+        )
+        with pytest.raises(ValueError, match="Duplicate mention_id"):
+            EvidenceLedger(source_view=view, mentions=(m1, m2))
+
+        with pytest.raises(ValueError, match="Duplicate card_id"):
+            EvidenceLedger(source_view=view, cards=(card, card))
+
+        m_dangling = EvidenceMention(
+            mention_id="m_dang",
+            span=(0, 2),
+            surface="今汐",
+            script="zh-Hans",
+            candidates=(),
+            linked_sense=None,
+            decision="ordinary",
+            decided_by="negative_shield",
+            obligation="none",
+            card_refs=("role:missing",),
+        )
+        with pytest.raises(ValueError, match="missing card_id"):
+            EvidenceLedger(source_view=view, mentions=(m_dangling,), cards=(card,))
 
     def test_ledger_rejects_surface_mismatch(self) -> None:
         view = CanonicalSourceView.from_source("今汐")

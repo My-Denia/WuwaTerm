@@ -14,7 +14,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 import math
 from types import MappingProxyType
-from typing import Literal
+from typing import Literal, get_args
 
 from .normalize import layout_text, match_view
 
@@ -32,6 +32,7 @@ ScriptKind = Literal["zh-Hans", "zh-Hant", "en", "other"]
 DocAuthority = Literal["official", "user", "auto_unconfirmed"]
 FieldRole = Literal[
     "resonator",
+    "role_nickname",
     "resonance_ability",
     "combat_state",
     "combat_skill",
@@ -43,12 +44,14 @@ FieldRole = Literal[
     "favor_goods",
     "lore_item",
     "outfit",
+    "outfit_subtitle",
     "loading_tip",
     "geography",
     "echo",
     "monster",
     "animal",
     "handbook_item",
+    "item_name",
     "handbook_noun",
     "info_display",
     "player_title",
@@ -56,48 +59,14 @@ FieldRole = Literal[
     "other",
 ]
 
-_VALID_OBLIGATIONS = frozenset({"required", "preferred", "optional", "none"})
-_VALID_DECISIONS = frozenset({"linked", "ambiguous", "ordinary", "rejected"})
-_VALID_DECIDED_BY = frozenset(
-    {
-        "exact_official",
-        "prior_local",
-        "document_brief",
-        "user_glossary",
-        "negative_shield",
-    }
-)
-_VALID_SCRIPTS = frozenset({"zh-Hans", "zh-Hant", "en", "other"})
-_VALID_DOC_AUTHORITIES = frozenset({"official", "user", "auto_unconfirmed"})
-_AUTHORITATIVE_DOC_AUTHORITIES = frozenset({"official", "user"})
-_VALID_COORDINATE_SPACES = frozenset({"source", "lf", "match"})
-_VALID_FIELD_ROLES = frozenset(
-    {
-        "resonator",
-        "resonance_ability",
-        "combat_state",
-        "combat_skill",
-        "glossary_term",
-        "country",
-        "faction",
-        "cv_name",
-        "favor_story",
-        "favor_goods",
-        "lore_item",
-        "outfit",
-        "loading_tip",
-        "geography",
-        "echo",
-        "monster",
-        "animal",
-        "handbook_item",
-        "handbook_noun",
-        "info_display",
-        "player_title",
-        "plot_handbook",
-        "other",
-    }
-)
+_VALID_OBLIGATIONS: frozenset[str] = frozenset(get_args(ObligationLevel))
+_VALID_DECISIONS: frozenset[str] = frozenset(get_args(DecisionKind))
+_VALID_DECIDED_BY: frozenset[str] = frozenset(get_args(DecidedBy))
+_VALID_SCRIPTS: frozenset[str] = frozenset(get_args(ScriptKind))
+_VALID_DOC_AUTHORITIES: frozenset[str] = frozenset(get_args(DocAuthority))
+_AUTHORITATIVE_DOC_AUTHORITIES: frozenset[str] = frozenset({"official", "user"})
+_VALID_COORDINATE_SPACES: frozenset[str] = frozenset(get_args(CoordinateSpace))
+_VALID_FIELD_ROLES: frozenset[str] = frozenset(get_args(FieldRole))
 
 
 def _is_int(value: object) -> bool:
@@ -146,8 +115,8 @@ class CanonicalSourceView:
     normalize: bool = True
     lf: str = field(init=False)
     match_text: str = field(init=False)
-    _match_to_source: dict[int, int] = field(init=False, repr=False, compare=False)
-    _source_to_match: dict[int, int] = field(init=False, repr=False, compare=False)
+    _match_to_source: Mapping[int, int] = field(init=False, repr=False, compare=False)
+    _source_to_match: Mapping[int, int] = field(init=False, repr=False, compare=False)
     _crlf_starts: tuple[int, ...] = field(init=False, repr=False, compare=False)
     _crlf_lf_ends: tuple[int, ...] = field(init=False, repr=False, compare=False)
 
@@ -166,8 +135,8 @@ class CanonicalSourceView:
         crlf_lf_ends = tuple(start - idx + 1 for idx, start in enumerate(crlf_starts))
         object.__setattr__(self, "lf", lf)
         object.__setattr__(self, "match_text", raw_match)
-        object.__setattr__(self, "_match_to_source", match_to_source)
-        object.__setattr__(self, "_source_to_match", source_to_match)
+        object.__setattr__(self, "_match_to_source", MappingProxyType(match_to_source))
+        object.__setattr__(self, "_source_to_match", MappingProxyType(source_to_match))
         object.__setattr__(self, "_crlf_starts", crlf_starts)
         object.__setattr__(self, "_crlf_lf_ends", crlf_lf_ends)
 
@@ -350,15 +319,25 @@ class EvidenceMention:
             raise ValueError(f"Unsupported decided_by {self.decided_by!r}")
         if self.obligation not in _VALID_OBLIGATIONS:
             raise ValueError(f"Unsupported obligation {self.obligation!r}")
-        if self.decision == "linked" and self.linked_sense is None:
-            raise ValueError("decision='linked' requires a non-null linked_sense")
+        candidates_tuple = tuple(self.candidates)
+        if self.decision == "linked":
+            if self.linked_sense is None:
+                raise ValueError("decision='linked' requires a non-null linked_sense")
+            if self.linked_sense not in candidates_tuple:
+                raise ValueError(
+                    "decision='linked' requires linked_sense to belong to candidates"
+                )
+        elif self.linked_sense is not None:
+            raise ValueError(
+                f"decision={self.decision!r} requires linked_sense=None"
+            )
         if self.decision in ("ordinary", "rejected") and self.obligation != "none":
             raise ValueError(
                 f"decision={self.decision!r} requires obligation='none', got {self.obligation!r}"
             )
         if self.decision == "ambiguous" and self.obligation == "required":
             raise ValueError("decision='ambiguous' cannot have obligation='required'")
-        object.__setattr__(self, "candidates", tuple(self.candidates))
+        object.__setattr__(self, "candidates", candidates_tuple)
         object.__setattr__(self, "card_refs", tuple(self.card_refs))
 
 
@@ -439,15 +418,32 @@ class EvidenceLedger:
 
     def __post_init__(self) -> None:
         mentions_tuple = tuple(self.mentions)
+        cards_tuple = tuple(self.cards)
+        card_ids: set[str] = set()
+        for card in cards_tuple:
+            if card.card_id in card_ids:
+                raise ValueError(f"Duplicate card_id {card.card_id!r} in EvidenceLedger")
+            card_ids.add(card.card_id)
+        seen_mention_ids: set[str] = set()
         for mention in mentions_tuple:
+            if mention.mention_id in seen_mention_ids:
+                raise ValueError(
+                    f"Duplicate mention_id {mention.mention_id!r} in EvidenceLedger"
+                )
+            seen_mention_ids.add(mention.mention_id)
             sliced = self.source_view.slice_source(mention.span)
             if mention.surface != sliced:
                 raise ValueError(
                     f"mention {mention.mention_id!r} surface {mention.surface!r} does not "
                     f"match source slice {sliced!r} at {mention.span!r}"
                 )
+            for card_ref in mention.card_refs:
+                if card_ref not in card_ids:
+                    raise ValueError(
+                        f"mention {mention.mention_id!r} references missing card_id {card_ref!r}"
+                    )
         object.__setattr__(self, "mentions", mentions_tuple)
-        object.__setattr__(self, "cards", tuple(self.cards))
+        object.__setattr__(self, "cards", cards_tuple)
 
     def prompt_mentions(self) -> tuple[EvidenceMention, ...]:
         """Mentions eligible for prompt injection (excludes ``obligation == 'none'``)."""
