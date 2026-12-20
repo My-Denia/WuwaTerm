@@ -43,8 +43,10 @@ from wuwaterm.knowledge_db import (
     KnowledgeBaseError,
     KnowledgeBaseReader,
     KnowledgeBaseRevisionMismatchError,
+    SurfacePrior,
     compute_kb_feature_fingerprint,
     compute_terms_db_revision,
+    decide_surface_shield,
 )
 from wuwaterm.lookup import TermService
 from wuwaterm.models import TermRecord
@@ -3448,3 +3450,357 @@ def test_exploration_tool_exact_soft_path_and_generic_surface_gate(tmp_path: Pat
             for c in with_tools
             if c.entity_type != "exploration_tool"
         ] == base_pairs
+
+
+def _write_structured_wutheringdata(root: Path) -> Path:
+    """Write a small three-language source with archive tables and bilingual corpus."""
+    bin_root = root / "BinData"
+    _write_json(
+        bin_root / "role" / "roleinfo.json",
+        [
+            {
+                "Id": 1001,
+                "Name": "RoleInfo_1001_Name",
+                "NickName": "RoleInfo_1001_NickName",
+                "SkillId": 5001,
+                "RoleType": 1,
+                "QualityId": 5,
+                "ElementId": 1,
+                "WeaponType": 1,
+                "ParentId": 0,
+            }
+        ],
+    )
+    _write_json(
+        bin_root / "favor" / "favorroleinfo.json",
+        [
+            {
+                "Id": 1,
+                "RoleId": 1001,
+                "Birthday": "",
+                "Sex": "FavorRoleInfo_1001_Sex",
+                "Country": "FavorRoleInfo_1001_Country",
+                "Influence": "FavorRoleInfo_1001_Influence",
+                "Info": "FavorRoleInfo_1001_Info",
+                "TalentName": "FavorRoleInfo_1001_TalentName",
+                "TalentDoc": "FavorRoleInfo_1001_TalentDoc",
+                "TalentCertification": "FavorRoleInfo_1001_TalentCertification",
+                "CVNameCn": "FavorRoleInfo_1001_CN",
+                "CVNameJp": "FavorRoleInfo_1001_JP",
+                "CVNameKo": "FavorRoleInfo_1001_KO",
+                "CVNameEn": "",
+            }
+        ],
+    )
+    _write_json(
+        bin_root / "skill" / "skill.json",
+        [
+            {
+                "Id": 5001,
+                "SkillGroupId": 5001,
+                "SkillType": 1,
+                "SkillName": "Skill_5001_SkillName",
+                "SkillResume": "Skill_5001_SkillResume",
+                "SkillDescribe": "",
+            }
+        ],
+    )
+    _write_json(
+        bin_root / "Term" / "termconfig.json",
+        [{"Id": 850001, "Term": "星辉", "Placeholder": []}],
+    )
+    _write_json(
+        bin_root / "handbook" / "phantomhandbook.json",
+        [
+            {
+                "Id": 200,
+                "Name": "PhantomHandBook_200_Name",
+                "TypeDescrtption": "PhantomHandBook_200_Type",
+                "Place": "",
+                "Intensity": "",
+                "Descrtption1": "",
+                "Descrtption2": "",
+            }
+        ],
+    )
+
+    rows = [
+        ("RoleInfo_1001_Name", "清风", "清風", "Qingfeng"),
+        ("RoleInfo_1001_NickName", "风之翼", "風之翼", "Wind Wing"),
+        (
+            "FavorRoleInfo_1001_Info",
+            "清风是风卫队巡查官。",
+            "清風是風衛隊巡查官。",
+            "Qingfeng is a Wind Guard Inspector.",
+        ),
+        ("FavorRoleInfo_1001_Sex", "女", "女", "Female"),
+        ("FavorRoleInfo_1001_Country", "北境", "北境", "Northland"),
+        ("FavorRoleInfo_1001_Influence", "风卫队", "風衛隊", "Wind Guard"),
+        ("FavorRoleInfo_1001_TalentName", "风刃", "風刃", "Gale Edge"),
+        (
+            "FavorRoleInfo_1001_TalentDoc",
+            "记录风卫队巡查官的事迹。",
+            "記錄風衛隊巡查官的事跡。",
+            "Records of the Wind Guard Inspector.",
+        ),
+        (
+            "FavorRoleInfo_1001_TalentCertification",
+            "状态稳定。",
+            "狀態穩定。",
+            "Stable.",
+        ),
+        ("FavorRoleInfo_1001_CN", "声优甲", "聲優甲", "VA Alpha"),
+        ("FavorRoleInfo_1001_JP", "Rebecca Yeo", "Rebecca Yeo", "Rebecca Yeo"),
+        ("FavorRoleInfo_1001_KO", "石川由依", "石川由依", "石川由依"),
+        ("Skill_5001_SkillName", "风刃", "風刃", "Wind Blade"),
+        (
+            "Skill_5001_SkillResume",
+            "挥出风刃攻击敌人。",
+            "揮出風刃攻擊敵人。",
+            "Unleash Wind Blade on the enemy.",
+        ),
+        ("Term850001_Title", "星辉", "星輝", "Starlight"),
+        ("Term850001_Desc", "古老组织。", "古老組織。", "An ancient order."),
+        ("PhantomHandBook_200_Name", "风灵", "風靈", "Wind Sprite"),
+        ("PhantomHandBook_200_Type", "残象", "殘象", "Tacet Discord"),
+        ("Main_100_1", "清风是风卫队巡查官。", "清風是風衛隊巡查官。", "Qingfeng is a Wind Guard Inspector."),
+        ("Main_100_2", "清风驻守北境。", "清風駐守北境。", "Qingfeng guards Northland."),
+        (
+            "Main_100_3",
+            "风卫队巡查官与清风同行。",
+            "風衛隊巡查官與清風同行。",
+            "The Wind Guard Inspector travels with Qingfeng.",
+        ),
+        ("Main_100_4", "清风再次挥出风刃。", "清風再次揮出風刃。", "Qingfeng unleashes the Wind Blade again."),
+        ("Side_200_1", "风刃划过夜空。", "風刃劃過夜空。", "The wind edge cuts the night."),
+        (
+            "Side_200_2",
+            "风卫队巡查官记录风刃。",
+            "風衛隊巡查官記錄風刃。",
+            "The Wind Guard Inspector records the gale edge.",
+        ),
+        (
+            "Side_200_3",
+            "风刃与风卫队巡查官。",
+            "風刃與風衛隊巡查官。",
+            "The wind slash and the Wind Guard Inspector.",
+        ),
+    ]
+    # Enough aligned filler rows for the corpus-level PMI of a real compound to
+    # clear its production threshold on this tiny fixture.
+    rows.extend(
+        (f"Filler_{i}", f"无关文本{i}。", f"無關文本{i}。", f"Unrelated text {i}.")
+        for i in range(1, 161)
+    )
+    for idx, lang in enumerate(("zh-Hans", "zh-Hant", "en")):
+        _write_json(
+            root / "Textmaps" / lang / "multi_text" / "MultiText.json",
+            [
+                {"Id": row[0], "Content": row[idx + 1], "RedirectDbIndex": 0}
+                for row in rows
+            ],
+        )
+    return root
+
+
+def test_archive_mining_tables_and_reader_queries(tmp_path: Path):
+    root = _write_structured_wutheringdata(tmp_path / "structured")
+    kb_path = tmp_path / "structured.db"
+    stats = build_knowledge_database(
+        root,
+        kb_path,
+        terms_db_revision="a" * 64,
+        source_provenance=_provenance(),
+    )
+    assert stats.archive_cards > 0
+    assert stats.dossiers == stats.archive_cards
+    assert stats.zh_hant_aliases > 0
+    assert stats.surface_prior_rows > 0
+    assert stats.sense_rows > 0
+    assert stats.phrase_rows >= 1
+
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision="a" * 64) as reader:
+        assert reader.has_structured_tables is True
+        hans = reader.query_surface_prior("清风")
+        hant = reader.query_surface_prior("清風", script="zh-Hant")
+        assert hans and hans[0].script == "Hans"
+        assert hant and hant[0].script == "Hant"
+        assert any(row.field_family == "resonator" for row in hant)
+        assert reader.query_surface_prior("清风", script="Hant") == ()
+        # CV names are a hard shield; official core names never are.
+        assert reader.is_negative_shield("聲優甲") == "hard"
+        assert reader.is_negative_shield("清风") == "none"
+        # A pure-Latin CV name is Latn (not Hans) and matches case-insensitively.
+        latin = reader.query_surface_prior("Rebecca Yeo")
+        assert latin and {row.script for row in latin} == {"Latn"}
+        assert reader.is_negative_shield("rebecca yeo") == "hard"
+        assert reader.is_negative_shield("REBECCA YEO", script="en") == "hard"
+        # A shared simplified/traditional CJK spelling is stored under both scripts.
+        shared_hans = reader.query_surface_prior("石川由依", script="zh-Hans")
+        shared_hant = reader.query_surface_prior("石川由依", script="zh-Hant")
+        assert shared_hans and shared_hant
+        assert reader.is_negative_shield("石川由依", script="zh-Hant") == "hard"
+        # A traditional-only spelling is not served under the simplified script.
+        assert reader.query_surface_prior("清風", script="Hans") == ()
+        # Competing senses are preserved instead of collapsing to one.
+        senses = reader.query_senses("风刃")
+        assert len({sense.field_role for sense in senses}) >= 2
+        assert len({sense.en_norm for sense in senses}) >= 2
+        # Official compound phrase verified by the corpus.
+        phrases = reader.query_phrases("风卫队巡查官守护此处。")
+        assert any(phrase.phrase_zh == "风卫队巡查官" for phrase in phrases)
+        # Two-hop dossier expansion from an anchored entity.
+        dossiers = reader.query_dossiers_for_entities(["resonator:1001"], max_hops=2)
+        assert any(dossier.card_id == "role:1001" for dossier in dossiers)
+        assert len(dossiers) >= 3
+        capped = reader.query_dossiers_for_entities(
+            ["resonator:1001"], max_hops=2, max_dossiers=2
+        )
+        assert len(capped) == 2
+        # Native zh-Hant alias hit on the existing resonator entity.
+        assert any(candidate.entity_id == "resonator:1001" for candidate in reader.query("清風"))
+        # A CV name never surfaces as an entity candidate.
+        assert reader.query("聲優甲") == ()
+
+
+def test_legacy_v5_artifact_without_structured_tables_still_serves(tmp_path: Path):
+    root = _write_structured_wutheringdata(tmp_path / "structured")
+    kb_path = tmp_path / "structured.db"
+    build_knowledge_database(
+        root,
+        kb_path,
+        terms_db_revision="a" * 64,
+        source_provenance=_provenance(),
+    )
+    with closing(sqlite3.connect(kb_path)) as conn:
+        for table in ("kb_dossiers", "kb_surface_prior", "kb_senses", "kb_phrases"):
+            conn.execute(f"DROP TABLE {table}")
+        conn.commit()
+
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision="a" * 64) as reader:
+        assert reader.has_structured_tables is False
+        assert reader.query_surface_prior("清風") == ()
+        assert reader.is_negative_shield("聲優甲") == "none"
+        assert reader.query_senses("风刃") == ()
+        assert reader.query_phrases("风卫队巡查官") == ()
+        assert reader.query_dossiers_for_entities(["resonator:1001"]) == ()
+
+    # The metadata still claims the current builder, so verification must
+    # report the missing tables instead of silently accepting the artifact.
+    with pytest.raises(VerificationError, match="structured tables are missing"):
+        verify_knowledge_database(kb_path, expected_terms_db_revision="a" * 64)
+
+
+def _prior_row(
+    field_family: str,
+    linked_count: int,
+    total_count: int,
+    prior: float,
+    *,
+    script: str = "Hans",
+    entity_id: str = "card:1",
+) -> SurfacePrior:
+    return SurfacePrior(
+        surface="surface",
+        script=script,
+        entity_id=entity_id,
+        field_family=field_family,
+        linked_count=linked_count,
+        total_count=total_count,
+        prior=prior,
+    )
+
+
+def test_decide_surface_shield_never_suppresses_core_or_high_linked():
+    assert decide_surface_shield(()) == "none"
+    assert decide_surface_shield([_prior_row("cv_name", 0, 0, 0.0)]) == "hard"
+    # Core official families win even with a zero prior (Dev-16 false positives).
+    assert decide_surface_shield([_prior_row("monster", 2, 10, 0.0)]) == "none"
+    assert decide_surface_shield([_prior_row("resonator", 140, 406, 0.34)]) == "none"
+    assert decide_surface_shield([_prior_row("glossary_term", 786, 4088, 0.19)]) == "none"
+    # A well-linked non-core surface is protected as well.
+    assert decide_surface_shield([_prior_row("loading_tip", 242, 796, 0.30)]) == "none"
+    # Ordinary low-prior words are only soft-shielded.
+    assert decide_surface_shield([_prior_row("lore_story", 3, 20, 0.10)]) == "soft"
+    assert decide_surface_shield([_prior_row("lore_story", 3, 20, 0.50)]) == "none"
+    # A CV row still hard-shields an otherwise ordinary surface...
+    assert (
+        decide_surface_shield(
+            [_prior_row("cv_name", 0, 0, 0.0), _prior_row("lore_story", 3, 20, 0.1)]
+        )
+        == "hard"
+    )
+    # ...but never a core official entity.
+    assert (
+        decide_surface_shield(
+            [_prior_row("cv_name", 0, 0, 0.0), _prior_row("resonator", 10, 10, 0.9)]
+        )
+        == "none"
+    )
+
+
+def test_runtime_structured_queries_delegate_and_degrade(tmp_path: Path):
+    from wuwaterm.knowledge_runtime import KnowledgeRuntime
+    from wuwaterm.lookup import TermService
+
+    terms_db = tmp_path / "terms.db"
+    revision = _build_synthetic_terms_db(terms_db)
+    root = _write_structured_wutheringdata(tmp_path / "structured")
+    kb_path = tmp_path / "structured.db"
+    build_knowledge_database(
+        root,
+        kb_path,
+        terms_db_revision=revision,
+        source_provenance=_provenance(),
+    )
+
+    service = TermService(terms_db)
+    runtime = KnowledgeRuntime(kb_path)
+    try:
+        assert runtime.query_surface_prior(service, "清風", script="zh-Hant")
+        assert runtime.is_negative_shield(service, "聲優甲") == "hard"
+        assert runtime.query_senses(service, "风刃")
+        assert runtime.query_phrases(service, "风卫队巡查官守护此处。")
+        assert runtime.query_dossiers(service, ["resonator:1001"], max_hops=2)
+    finally:
+        runtime.close()
+
+    # An unconfigured runtime returns empty evidence instead of raising.
+    empty_runtime = KnowledgeRuntime()
+    try:
+        assert empty_runtime.query_senses(service, "风刃") == ()
+        assert empty_runtime.is_negative_shield(service, "聲優甲") == "none"
+        assert empty_runtime.query_dossiers(service, ["resonator:1001"]) == ()
+    finally:
+        empty_runtime.close()
+        service.close()
+
+
+def test_structured_tables_stay_empty_without_three_language_textmaps(tmp_path: Path):
+    from wuwaterm.knowledge_builder import extract_archive_and_mining
+
+    data_dir = _build_synthetic_wutheringdata(tmp_path / "wutheringdata")
+    assert extract_archive_and_mining(data_dir).status == "skipped_missing_textmaps"
+
+    kb_path = tmp_path / "knowledge.db"
+    stats = build_knowledge_database(
+        data_dir,
+        kb_path,
+        terms_db_revision="a" * 64,
+        source_provenance=_provenance(),
+    )
+    assert stats.archive_cards == 0
+    assert stats.dossiers == 0
+    assert stats.zh_hant_aliases == 0
+    assert stats.surface_prior_rows == 0
+    assert stats.sense_rows == 0
+    assert stats.phrase_rows == 0
+
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision="a" * 64) as reader:
+        # The tables exist (current schema) but carry no evidence.
+        assert reader.has_structured_tables is True
+        assert reader.query_surface_prior("任何") == ()
+        assert reader.is_negative_shield("任何") == "none"
+        assert reader.query_senses("任何") == ()
+        assert reader.query_phrases("任何文本") == ()
+        assert reader.query_dossiers_for_entities(["resonator:1603"]) == ()
