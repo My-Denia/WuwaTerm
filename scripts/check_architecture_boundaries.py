@@ -116,7 +116,16 @@ SHARED = frozenset({"translation_policy", "constants", "exclusion_metadata"})
 LOCAL_STATE = frozenset({"logging_utils", "request_trace"})
 STORAGE = frozenset({"db"})
 BUILDER = frozenset(
-    {"builder", "data_source", "build_pinyin", "knowledge_builder", "corpus_builder", "cancellation"}
+    {
+        "builder",
+        "data_source",
+        "build_pinyin",
+        "knowledge_builder",
+        "corpus_builder",
+        "cancellation",
+        "knowledge_archive",
+        "knowledge_mining",
+    }
 )
 BOOTSTRAP = frozenset(
     {"cli", "core_cli", "local_data", "web_component", "workbench_archive"}
