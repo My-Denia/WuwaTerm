@@ -318,7 +318,7 @@ knowledge_runtime (thread-safe revision-checked runtime + query)
 | Presentation (HTTP) | `wuwaterm_api.*` (in-process `wuwaterm_api.web` retired; standalone `WuwaTerm-Web`) | everything in `wuwaterm` except the six allowlisted modules below; the Telegram SDK |
 | Local state | `logging_utils`, `request_trace` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Storage | `db` | presentation / Telegram SDK; `build_pinyin` only inside write helpers (lazy) |
-| Builder | `builder`, `data_source`, `build_pinyin`, `knowledge_builder`, `corpus_builder`, `cancellation` | presentation / Telegram SDK |
+| Builder | `builder`, `data_source`, `build_pinyin`, `knowledge_builder`, `corpus_builder`, `cancellation`, `knowledge_archive`, `knowledge_mining` | presentation / Telegram SDK |
 | Bootstrap | `cli`, `core_cli`, `local_data`, `web_component`, `workbench_archive` | Telegram SDK; may wire both runtime and builder entrypoints |
 
 `corpus_builder` builds the optional parallel TextMap corpus offline.

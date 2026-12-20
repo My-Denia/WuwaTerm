@@ -19,7 +19,8 @@ Intended layers (must stay aligned with docs/architecture.md):
   local state:     logging_utils, request_trace
   storage:         db (lazy build_pinyin only inside write helpers)
   builder:         builder, data_source, build_pinyin, knowledge_builder,
-                   corpus_builder, cancellation
+                   corpus_builder, cancellation, knowledge_archive,
+                   knowledge_mining
   bootstrap:       cli, core_cli, local_data, web_component, workbench_archive
 """
 
@@ -116,7 +117,16 @@ SHARED = frozenset({"translation_policy", "constants", "exclusion_metadata"})
 LOCAL_STATE = frozenset({"logging_utils", "request_trace"})
 STORAGE = frozenset({"db"})
 BUILDER = frozenset(
-    {"builder", "data_source", "build_pinyin", "knowledge_builder", "corpus_builder", "cancellation"}
+    {
+        "builder",
+        "data_source",
+        "build_pinyin",
+        "knowledge_builder",
+        "corpus_builder",
+        "cancellation",
+        "knowledge_archive",
+        "knowledge_mining",
+    }
 )
 BOOTSTRAP = frozenset(
     {"cli", "core_cli", "local_data", "web_component", "workbench_archive"}
