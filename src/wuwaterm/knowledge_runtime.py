@@ -44,7 +44,12 @@ from .knowledge_db import (
     KnowledgeQueryHit as KnowledgeQueryHit,
     KnowledgeRelationDirection as KnowledgeRelationDirection,
     KnowledgeRelationEvidence as KnowledgeRelationEvidence,
+    KnowledgeSense as KnowledgeSense,
+    KnowledgePhrase as KnowledgePhrase,
+    KnowledgeDossier as KnowledgeDossier,
     KnowledgeSourceProvenance as KnowledgeSourceProvenance,
+    NegativeShield as NegativeShield,
+    SurfacePrior as SurfacePrior,
     kb_builder_identity_mismatches,
 )
 from .lookup import TermService
@@ -897,4 +902,86 @@ class KnowledgeRuntime:
             hits=outcome.hits,
             abstained=outcome.abstained,
             decision_reason=outcome.decision_reason,
+        )
+
+    def _read_structured(
+        self,
+        service: TermService,
+        read: Callable[[KnowledgeBaseReader], Any],
+    ) -> Any:
+        """Run one structured read, degrading to ``()`` like the prompt path.
+
+        These helpers feed prompt building and evidence enrichment, so an
+        unavailable or failed artifact must never break translation. A real
+        query failure still marks the artifact degraded and starts its
+        cooldown, exactly like :meth:`query_candidates_with_revision`.
+        """
+        if self._path is None:
+            return ()
+        try:
+            with self._query_session(service) as (reader, _revision):
+                try:
+                    result = read(reader)
+                except (KnowledgeBaseError, sqlite3.Error):
+                    with self._lock:
+                        degraded = self._mark_query_failed_locked(reader)
+                    if degraded:
+                        self._logger.warning(
+                            "companion knowledge database query failed; degrading to "
+                            "dictionary-only mode until a retry succeeds"
+                        )
+                    return ()
+        except KnowledgeUnavailableError:
+            return ()
+        with self._lock:
+            self._note_query_ok_locked(reader)
+        return result
+
+    def query_surface_prior(
+        self, service: TermService, surface: str, *, script: str | None = None
+    ) -> tuple[SurfacePrior, ...]:
+        """Read mined contextual priors for ``surface`` (empty when unavailable)."""
+        return self._read_structured(
+            service, lambda reader: reader.query_surface_prior(surface, script=script)
+        )
+
+    def is_negative_shield(
+        self, service: TermService, surface: str, *, script: str | None = None
+    ) -> NegativeShield:
+        """Classify ``surface`` as a hard/soft negative shield (``none`` when unavailable)."""
+        shield = self._read_structured(
+            service, lambda reader: reader.is_negative_shield(surface, script=script)
+        )
+        return shield if shield in ("hard", "soft", "none") else "none"
+
+    def query_senses(
+        self, service: TermService, surface: str
+    ) -> tuple[KnowledgeSense, ...]:
+        """Read every competing sense of ``surface`` (empty when unavailable)."""
+        return self._read_structured(
+            service, lambda reader: reader.query_senses(surface)
+        )
+
+    def query_phrases(
+        self, service: TermService, text: str
+    ) -> tuple[KnowledgePhrase, ...]:
+        """Read verified official compound phrases occurring in ``text``."""
+        return self._read_structured(
+            service, lambda reader: reader.query_phrases(text)
+        )
+
+    def query_dossiers(
+        self,
+        service: TermService,
+        entity_ids: Sequence[str],
+        *,
+        max_hops: int = 2,
+        max_dossiers: int = 64,
+    ) -> tuple[KnowledgeDossier, ...]:
+        """Read archive dossiers for anchored entities and bounded relation hops."""
+        return self._read_structured(
+            service,
+            lambda reader: reader.query_dossiers_for_entities(
+                entity_ids, max_hops=max_hops, max_dossiers=max_dossiers
+            ),
         )

@@ -1358,6 +1358,13 @@ def test_runtime_only_container_kb_probe_script_validates_hash_schema_and_revisi
         "import wuwaterm.knowledge_db as kb_module\n"
         "kb_module.__dict__.pop('KB_BUILDER_VERSION', None)\n"
         "kb_module.__dict__.pop('compute_kb_feature_fingerprint', None)\n"
+        # An older module also predates the structured tables in its
+        # EXPECTED_KB_ALL_TABLES; the probe must still accept the bound v6
+        # artifact by normalizing the optional tables away on both sides.
+        "kb_module.__dict__['EXPECTED_KB_ALL_TABLES'] = frozenset(\n"
+        "    name for name in kb_module.__dict__['EXPECTED_KB_ALL_TABLES']\n"
+        "    if name not in {'kb_dossiers', 'kb_surface_prior', 'kb_senses', 'kb_phrases'}\n"
+        ")\n"
         f"sys.argv = {probe_argv!r}\n"
         f"exec(compile({_CONTAINER_KB_PROBE_SCRIPT!r}, '<probe>', 'exec'))\n"
     )

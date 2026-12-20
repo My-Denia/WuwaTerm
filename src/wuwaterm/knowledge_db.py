@@ -80,7 +80,48 @@ KB_SCHEMA_VERSION = "1"
 # now opt-in at build time (`include_parallel_corpus`); an artifact without it
 # is the same builder contract, so the version does not change and a
 # runtime-only update accepts either table shape.
-KB_BUILDER_VERSION = "5"
+# v6 adds the structured archive dossiers, mined surface priors, senses and
+# phrases, and native zh-Hant aliases (kb_dossiers/kb_surface_prior/kb_senses/
+# kb_phrases). Those tables stay optional for the reader exactly like the
+# corpus, so a v5 artifact still opens and serves its existing evidence; the
+# builder identity below is what tells an operator to rebuild.
+KB_BUILDER_VERSION = "6"
+
+# Native scripts a mined surface can be written in. ``Hans``/``Hant`` are the
+# simplified/traditional Chinese surfaces of one MultiText key and ``Latn`` is
+# the English fallback of a CV name with no Chinese surface.
+KB_SCRIPT_HANS = "Hans"
+KB_SCRIPT_HANT = "Hant"
+KB_SCRIPT_LATN = "Latn"
+KB_CV_FIELD_FAMILY = "cv_name"
+KB_HIGH_LINKED_COUNT = 30
+KB_WEAK_PRIOR_THRESHOLD = 0.35
+KB_SOFT_SHIELD_FACTOR = 0.45
+# Official field families that name a world entity (character, echo, region,
+# term, ability...). A surface carrying one of these is never treated as a
+# negative shield, however low its contextual prior is: the Dev-16 probe saw
+# ordinary-looking high-frequency official names whose bare ``prior`` alone
+# would have suppressed them.
+KB_CORE_FIELD_FAMILIES = frozenset(
+    {
+        "resonator",
+        "resonance_ability",
+        "combat_skill",
+        "outfit",
+        "glossary_term",
+        "country",
+        "geography",
+        "monster",
+        "echo",
+        "animal",
+        "item",
+        "player_title",
+        "lore_term",
+        "handbook_noun",
+        "faction",
+    }
+)
+NegativeShield = Literal["hard", "soft", "none"]
 
 # ``kb_metadata`` marker naming whether the parallel corpus tables are part of
 # the artifact. Older artifacts have no marker; their table set is the answer.
@@ -178,16 +219,29 @@ EXPECTED_KB_PARALLEL_FTS_SHADOW_TABLES = frozenset(
         "parallel_fts_config",
     }
 )
+# The structured archive/mined tables are optional in the same way: a v5
+# artifact does not carry them and the reader keeps serving it.
+EXPECTED_KB_STRUCTURED_TABLES = frozenset(
+    {"kb_dossiers", "kb_surface_prior", "kb_senses", "kb_phrases"}
+)
 EXPECTED_KB_CORE_TABLES = EXPECTED_KB_LOGICAL_TABLES | EXPECTED_KB_FTS_SHADOW_TABLES
 EXPECTED_KB_CORPUS_TABLES = (
     {"dialogue_occurrence"}
     | EXPECTED_KB_PARALLEL_TABLES
     | EXPECTED_KB_PARALLEL_FTS_SHADOW_TABLES
 )
-EXPECTED_KB_ALL_TABLES = EXPECTED_KB_CORE_TABLES | EXPECTED_KB_CORPUS_TABLES
-# Both shapes are legal artifacts of the current builder: the corpus is opt-in.
+# The full v5 shape (core plus the opt-in corpus) and the current full shape.
+EXPECTED_KB_LEGACY_TABLES = EXPECTED_KB_CORE_TABLES | EXPECTED_KB_CORPUS_TABLES
+EXPECTED_KB_ALL_TABLES = EXPECTED_KB_LEGACY_TABLES | EXPECTED_KB_STRUCTURED_TABLES
+# Every legal artifact shape: the corpus is opt-in and an older artifact may
+# predate the structured tables.
 EXPECTED_KB_TABLE_SHAPES = frozenset(
-    {EXPECTED_KB_ALL_TABLES, EXPECTED_KB_CORE_TABLES}
+    {
+        EXPECTED_KB_ALL_TABLES,
+        EXPECTED_KB_CORE_TABLES | EXPECTED_KB_STRUCTURED_TABLES,
+        EXPECTED_KB_LEGACY_TABLES,
+        EXPECTED_KB_CORE_TABLES,
+    }
 )
 _TRUST_TIER_ORDER_SQL = (
     "CASE trust_tier "
@@ -326,7 +380,68 @@ CREATE VIRTUAL TABLE IF NOT EXISTS parallel_fts USING fts5(
 );
 """
 
-KB_SCHEMA = KB_CORE_SCHEMA + KB_PARALLEL_SCHEMA
+# The structured archive/mined tables. Every artifact built by the current
+# builder carries them; a v5 artifact does not, and the reader treats them as
+# optional so it keeps serving the older evidence.
+KB_STRUCTURED_SCHEMA = """
+CREATE TABLE IF NOT EXISTS kb_dossiers (
+  card_id TEXT PRIMARY KEY,
+  entity_id TEXT NOT NULL,
+  entity_type TEXT NOT NULL,
+  field_role TEXT NOT NULL,
+  name_zh TEXT NOT NULL DEFAULT '',
+  name_hant TEXT NOT NULL DEFAULT '',
+  name_en TEXT NOT NULL DEFAULT '',
+  pronoun TEXT NOT NULL DEFAULT '',
+  relations_json TEXT NOT NULL DEFAULT '[]',
+  summary TEXT NOT NULL DEFAULT '',
+  card_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_kb_dossiers_entity ON kb_dossiers(entity_id);
+CREATE INDEX IF NOT EXISTS idx_kb_dossiers_type_role ON kb_dossiers(entity_type, field_role);
+
+CREATE TABLE IF NOT EXISTS kb_surface_prior (
+  surface TEXT NOT NULL,
+  script TEXT NOT NULL CHECK(script IN ('Hans', 'Hant', 'Latn')),
+  entity_id TEXT NOT NULL,
+  field_family TEXT NOT NULL,
+  linked_count INTEGER NOT NULL CHECK(linked_count >= 0),
+  total_count INTEGER NOT NULL CHECK(total_count >= 0),
+  prior REAL NOT NULL CHECK(prior >= 0.0 AND prior <= 1.0),
+  PRIMARY KEY (surface, script, entity_id, field_family)
+);
+
+CREATE INDEX IF NOT EXISTS idx_kb_surface_prior_lookup
+  ON kb_surface_prior(surface, script);
+
+CREATE TABLE IF NOT EXISTS kb_senses (
+  surface_zh TEXT NOT NULL,
+  en_norm TEXT NOT NULL,
+  field_role TEXT NOT NULL,
+  key_family TEXT NOT NULL,
+  occurrence_count INTEGER NOT NULL CHECK(occurrence_count > 0),
+  is_multi_translation INTEGER NOT NULL CHECK(is_multi_translation IN (0, 1)),
+  is_multi_role INTEGER NOT NULL CHECK(is_multi_role IN (0, 1)),
+  example_key TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (surface_zh, en_norm, field_role, key_family)
+);
+
+CREATE INDEX IF NOT EXISTS idx_kb_senses_surface ON kb_senses(surface_zh);
+
+CREATE TABLE IF NOT EXISTS kb_phrases (
+  phrase_zh TEXT NOT NULL,
+  phrase_en TEXT NOT NULL,
+  support INTEGER NOT NULL CHECK(support > 0),
+  dice REAL NOT NULL,
+  pmi REAL NOT NULL,
+  PRIMARY KEY (phrase_zh, phrase_en)
+);
+
+CREATE INDEX IF NOT EXISTS idx_kb_phrases_zh ON kb_phrases(phrase_zh);
+"""
+
+KB_SCHEMA = KB_CORE_SCHEMA + KB_STRUCTURED_SCHEMA + KB_PARALLEL_SCHEMA
 
 
 class KnowledgeBaseError(RuntimeError):
@@ -346,6 +461,125 @@ class KnowledgeRelation:
     dst_entity_id: str
     source_file: str
     evidence_key: str
+
+
+@dataclass(frozen=True)
+class SurfacePrior:
+    """One mined contextual grounding row for a surface in one script."""
+
+    surface: str
+    script: str
+    entity_id: str
+    field_family: str
+    linked_count: int
+    total_count: int
+    prior: float
+
+
+@dataclass(frozen=True)
+class KnowledgeSense:
+    """One competing translation of a surface, kept instead of picking ``[0]``."""
+
+    surface: str
+    en_norm: str
+    field_role: str
+    key_family: str
+    occurrence_count: int
+    is_multi_translation: bool
+    is_multi_role: bool
+    example_key: str
+
+
+@dataclass(frozen=True)
+class KnowledgePhrase:
+    """One verified compound CJK/English phrase pair."""
+
+    phrase_zh: str
+    phrase_en: str
+    support: int
+    dice: float
+    pmi: float
+
+
+@dataclass(frozen=True)
+class KnowledgeDossierRelation:
+    """One typed L3 edge stored on a dossier card."""
+
+    relation_type: str
+    target: str
+    label_zh: str = ""
+    label_en: str = ""
+
+
+@dataclass(frozen=True)
+class KnowledgeDossier:
+    """Compact three-layer official archive card (L1 names, L2 semantics, L3 edges)."""
+
+    card_id: str
+    entity_id: str
+    entity_type: str
+    field_role: str
+    zh: str
+    zh_hant: str
+    en: str
+    pronoun: str
+    summary: str
+    relations: tuple[KnowledgeDossierRelation, ...] = ()
+    semantics: tuple[tuple[str, str, str], ...] = ()
+
+
+def normalize_kb_script(script: str | None) -> str | None:
+    """Return the stored script value for ``script`` or ``None`` for "any".
+
+    Accepts the stored short values and the language names used elsewhere
+    (``zh-Hans``/``zh-Hant``/``en``), case-insensitively. A shared simplified
+    spelling is stored as ``Hans``; traditional-only surfaces are ``Hant``.
+    """
+    if script is None:
+        return None
+    folded = script.strip().casefold().replace("_", "-")
+    if not folded:
+        return None
+    if folded in ("hans", "zh-hans", "simplified", "zh"):
+        return KB_SCRIPT_HANS
+    if folded in ("hant", "zh-hant", "traditional"):
+        return KB_SCRIPT_HANT
+    if folded in ("latn", "latin", "en", "english"):
+        return KB_SCRIPT_LATN
+    raise ValueError(f"unsupported knowledge script: {script!r}")
+
+
+def decide_surface_shield(rows: Sequence[SurfacePrior]) -> NegativeShield:
+    """Classify a surface's mined rows into ``hard``, ``soft`` or ``none``.
+
+    A CV name is a hard negative shield, but only when nothing stronger is
+    known about the same surface: a core official field family or a surface
+    that is contextually linked often enough (``KB_HIGH_LINKED_COUNT``) always
+    wins, so ``殘象``/``研究院``/``守岸人`` style official names are never
+    suppressed by a bare low prior. Ordinary non-core words with a low prior
+    and few contextual links are only soft-shielded (down-weighted).
+    """
+    if not rows:
+        return "none"
+    if any(
+        row.field_family in KB_CORE_FIELD_FAMILIES
+        or row.linked_count >= KB_HIGH_LINKED_COUNT
+        for row in rows
+    ):
+        return "none"
+    if any(
+        row.field_family == KB_CV_FIELD_FAMILY and row.prior <= 0.0
+        for row in rows
+    ):
+        return "hard"
+    if any(
+        row.field_family not in KB_CORE_FIELD_FAMILIES
+        and row.prior < KB_WEAK_PRIOR_THRESHOLD
+        and row.linked_count < KB_HIGH_LINKED_COUNT
+        for row in rows
+    ):
+        return "soft"
+    return "none"
 
 
 DEFAULT_MAX_CONTEXTS_PER_HIT = 2
@@ -536,6 +770,7 @@ _CHANNEL_WEIGHTS: dict[RetrievalChannel, float] = {
 }
 _SQL_IN_CHUNK = 200
 _EVIDENCE_UNION_CHUNK = 50
+_EN_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
 
 # Deterministic lightweight context-disambiguation cues & moderate score nudges.
 # All adjustments are additive ranking signals and never hard-filter candidates.
@@ -642,7 +877,9 @@ def initialize_knowledge_db(
     database without the corpus tables is a legal artifact the reader serves.
     """
     conn.executescript(
-        KB_CORE_SCHEMA + (KB_PARALLEL_SCHEMA + DIALOGUE_SCHEMA if include_parallel_corpus else "")
+        KB_CORE_SCHEMA
+        + KB_STRUCTURED_SCHEMA
+        + (KB_PARALLEL_SCHEMA + DIALOGUE_SCHEMA if include_parallel_corpus else "")
     )
 
 
@@ -808,6 +1045,16 @@ class KnowledgeBaseReader:
         self._skill_index: tuple[SkillDescriptions, tuple[RoleNames, RoleNames]] | None = None
         self._skill_lock = threading.Lock()
         self._has_parallel_corpus = False
+        self._has_structured_tables = False
+        self._phrase_index: (
+            tuple[
+                tuple[KnowledgePhrase, ...],
+                dict[str, tuple[int, ...]],
+                dict[str, tuple[int, ...]],
+                int,
+            ]
+            | None
+        ) = None
         try:
             with self.session():
                 self._metadata = self._load_and_validate_metadata()
@@ -899,6 +1146,7 @@ class KnowledgeBaseReader:
         self._entity_graph = None
         self._sonata_piece_by_entity = None
         self._entity_elements = None
+        self._phrase_index = None
         handles = self._live_handles_locked()
         self._handles.clear()
         self._thread_handle = threading.local()
@@ -975,12 +1223,24 @@ class KnowledgeBaseReader:
                     "with the knowledge database table set"
                 )
         self._has_parallel_corpus = has_parallel_tables
+        present_structured = EXPECTED_KB_STRUCTURED_TABLES & existing_tables
+        if present_structured and present_structured != EXPECTED_KB_STRUCTURED_TABLES:
+            raise KnowledgeBaseError(
+                "knowledge database has an incomplete structured table set: "
+                f"{sorted(EXPECTED_KB_STRUCTURED_TABLES - present_structured)!r} missing"
+            )
+        self._has_structured_tables = bool(present_structured)
         return metadata
 
     @property
     def has_parallel_corpus(self) -> bool:
         """Whether this artifact carries the optional parallel corpus tables."""
         return self._has_parallel_corpus
+
+    @property
+    def has_structured_tables(self) -> bool:
+        """Whether this artifact carries the optional archive/mined tables."""
+        return self._has_structured_tables
 
     @property
     def metadata(self) -> dict[str, str]:
@@ -1215,6 +1475,280 @@ class KnowledgeBaseReader:
             )
             for row in rows
         )
+
+    def query_surface_prior(
+        self, surface: str, *, script: str | None = None
+    ) -> tuple[SurfacePrior, ...]:
+        """Return the mined contextual prior rows for ``surface``.
+
+        ``script`` accepts the stored values (``Hans``/``Hant``/``Latn``) or
+        the language names used elsewhere (``zh-Hans``/``zh-Hant``/``en``);
+        ``None`` returns every script. A v5 artifact without the structured
+        tables returns ``()``.
+        """
+        if not self._has_structured_tables or not surface or not surface.strip():
+            return ()
+        cleaned = surface.strip()
+        return tuple(self._load_surface_priors({cleaned}, script=script).get(cleaned, ()))
+
+    def _load_surface_priors(
+        self, surfaces: Collection[str], *, script: str | None = None
+    ) -> dict[str, tuple[SurfacePrior, ...]]:
+        """Batch-load prior rows per surface in one bounded query per chunk."""
+        if not surfaces:
+            return {}
+        resolved_script = normalize_kb_script(script)
+        grouped: dict[str, list[SurfacePrior]] = {}
+        ordered = sorted({s for s in surfaces if s})
+        for chunk in _iter_chunks(ordered, _SQL_IN_CHUNK):
+            placeholders = ",".join("?" for _ in chunk)
+            script_clause = " AND script = ?" if resolved_script is not None else ""
+            params: list[object] = [*chunk]
+            if resolved_script is not None:
+                params.append(resolved_script)
+            rows = self._conn.execute(
+                "SELECT surface, script, entity_id, field_family, linked_count, "
+                "total_count, prior FROM kb_surface_prior "
+                f"WHERE surface IN ({placeholders}){script_clause} "
+                "ORDER BY surface, total_count DESC, prior DESC, field_family, entity_id",
+                params,
+            ).fetchall()
+            for row in rows:
+                grouped.setdefault(str(row["surface"]), []).append(
+                    SurfacePrior(
+                        surface=str(row["surface"]),
+                        script=str(row["script"]),
+                        entity_id=str(row["entity_id"]),
+                        field_family=str(row["field_family"]),
+                        linked_count=int(row["linked_count"]),
+                        total_count=int(row["total_count"]),
+                        prior=float(row["prior"]),
+                    )
+                )
+        return {surface: tuple(items) for surface, items in grouped.items()}
+
+    def is_negative_shield(
+        self, surface: str, *, script: str | None = None
+    ) -> NegativeShield:
+        """Classify ``surface`` as a ``hard``, ``soft`` or absent negative shield.
+
+        See :func:`decide_surface_shield` for the exact rule: a CV name is
+        hard-shielded, an ordinary non-core surface with a low prior and few
+        links is soft-shielded, and core official entities or well-linked
+        surfaces are never shielded.
+        """
+        return decide_surface_shield(self.query_surface_prior(surface, script=script))
+
+    def query_senses(self, surface: str) -> tuple[KnowledgeSense, ...]:
+        """Return every competing sense of ``surface``, strongest first.
+
+        Multiple translations and multiple ``field_role`` meanings are kept
+        side by side instead of collapsing to a single default.
+        """
+        if not self._has_structured_tables or not surface or not surface.strip():
+            return ()
+        rows = self._conn.execute(
+            "SELECT surface_zh, en_norm, field_role, key_family, occurrence_count, "
+            "is_multi_translation, is_multi_role, example_key "
+            "FROM kb_senses WHERE surface_zh = ? "
+            "ORDER BY occurrence_count DESC, en_norm, field_role, key_family",
+            (surface.strip(),),
+        ).fetchall()
+        return tuple(
+            KnowledgeSense(
+                surface=str(row["surface_zh"]),
+                en_norm=str(row["en_norm"]),
+                field_role=str(row["field_role"]),
+                key_family=str(row["key_family"]),
+                occurrence_count=int(row["occurrence_count"]),
+                is_multi_translation=bool(row["is_multi_translation"]),
+                is_multi_role=bool(row["is_multi_role"]),
+                example_key=str(row["example_key"]),
+            )
+            for row in rows
+        )
+
+    def _load_phrase_index(
+        self,
+    ) -> tuple[
+        tuple[KnowledgePhrase, ...],
+        dict[str, tuple[int, ...]],
+        dict[str, tuple[int, ...]],
+        int,
+    ]:
+        cached = self._phrase_index
+        if cached is not None:
+            return cached
+        rows = tuple(
+            KnowledgePhrase(
+                phrase_zh=str(row["phrase_zh"]),
+                phrase_en=str(row["phrase_en"]),
+                support=int(row["support"]),
+                dice=float(row["dice"]),
+                pmi=float(row["pmi"]),
+            )
+            for row in self._conn.execute(
+                "SELECT phrase_zh, phrase_en, support, dice, pmi FROM kb_phrases "
+                "ORDER BY phrase_zh, phrase_en"
+            )
+        )
+        zh_buckets: dict[str, list[int]] = {}
+        en_buckets: dict[str, list[int]] = {}
+        max_en_words = 1
+        for idx, phrase in enumerate(rows):
+            if len(phrase.phrase_zh) >= 2:
+                zh_buckets.setdefault(phrase.phrase_zh[:2], []).append(idx)
+            tokens = phrase.phrase_en.casefold().split()
+            if tokens:
+                en_buckets.setdefault(tokens[0], []).append(idx)
+                max_en_words = max(max_en_words, len(tokens))
+        index = (
+            rows,
+            {key: tuple(value) for key, value in zh_buckets.items()},
+            {key: tuple(value) for key, value in en_buckets.items()},
+            max_en_words,
+        )
+        self._phrase_index = index
+        return index
+
+    def query_phrases(self, text: str) -> tuple[KnowledgePhrase, ...]:
+        """Return verified official compound phrases that occur in ``text``.
+
+        Matches the Chinese phrase as a substring and the English phrase on
+        word boundaries, then orders the hits longest first so a maximal
+        compound wins over its fragments.
+        """
+        if not self._has_structured_tables or not text:
+            return ()
+        rows, zh_buckets, en_buckets, max_en_words = self._load_phrase_index()
+        if not rows:
+            return ()
+        matched: set[int] = set()
+        for start in range(len(text) - 1):
+            for idx in zh_buckets.get(text[start : start + 2], ()):
+                if text.startswith(rows[idx].phrase_zh, start):
+                    matched.add(idx)
+        tokens = [_tok.casefold() for _tok in _EN_TOKEN_RE.findall(text)]
+        if tokens:
+            for start in range(len(tokens)):
+                for width in range(1, min(max_en_words, len(tokens) - start) + 1):
+                    for idx in en_buckets.get(tokens[start], ()):
+                        if rows[idx].phrase_en.casefold() == " ".join(
+                            tokens[start : start + width]
+                        ):
+                            matched.add(idx)
+        hits = [rows[idx] for idx in matched]
+        hits.sort(
+            key=lambda row: (-len(row.phrase_zh), -row.support, row.phrase_zh, row.phrase_en)
+        )
+        return tuple(hits)
+
+    def _load_dossier_rows(self, keys: Collection[str]) -> list[sqlite3.Row]:
+        rows: list[sqlite3.Row] = []
+        ordered = sorted({key for key in keys if key})
+        for chunk in _iter_chunks(ordered, _SQL_IN_CHUNK):
+            placeholders = ",".join("?" for _ in chunk)
+            rows.extend(
+                self._conn.execute(
+                    "SELECT card_id, entity_id, entity_type, field_role, name_zh, "
+                    "name_hant, name_en, pronoun, relations_json, summary, card_json "
+                    f"FROM kb_dossiers WHERE card_id IN ({placeholders}) "
+                    f"OR entity_id IN ({placeholders}) ORDER BY card_id",
+                    [*chunk, *chunk],
+                ).fetchall()
+            )
+        return rows
+
+    @staticmethod
+    def _dossier_from_row(row: sqlite3.Row) -> KnowledgeDossier:
+        relations: list[KnowledgeDossierRelation] = []
+        try:
+            raw_relations = json.loads(str(row["relations_json"]))
+        except json.JSONDecodeError:
+            raw_relations = []
+        if isinstance(raw_relations, list):
+            for rel in raw_relations:
+                if not isinstance(rel, dict) or not rel.get("target"):
+                    continue
+                relations.append(
+                    KnowledgeDossierRelation(
+                        relation_type=str(rel.get("type", "")),
+                        target=str(rel["target"]),
+                        label_zh=str(rel.get("label_zh", "")),
+                        label_en=str(rel.get("label_en", "")),
+                    )
+                )
+        semantics: list[tuple[str, str, str]] = []
+        try:
+            card = json.loads(str(row["card_json"]))
+        except json.JSONDecodeError:
+            card = {}
+        if isinstance(card, dict) and isinstance(card.get("semantics"), list):
+            for sem in card["semantics"]:
+                if isinstance(sem, dict):
+                    semantics.append(
+                        (
+                            str(sem.get("field_role", "")),
+                            str(sem.get("zh-Hans", "")),
+                            str(sem.get("en", "")),
+                        )
+                    )
+        return KnowledgeDossier(
+            card_id=str(row["card_id"]),
+            entity_id=str(row["entity_id"]),
+            entity_type=str(row["entity_type"]),
+            field_role=str(row["field_role"]),
+            zh=str(row["name_zh"]),
+            zh_hant=str(row["name_hant"]),
+            en=str(row["name_en"]),
+            pronoun=str(row["pronoun"]),
+            summary=str(row["summary"]),
+            relations=tuple(relations),
+            semantics=tuple(semantics),
+        )
+
+    def query_dossiers_for_entities(
+        self,
+        entity_ids: Collection[str],
+        *,
+        max_hops: int = 2,
+        max_dossiers: int = 64,
+    ) -> tuple[KnowledgeDossier, ...]:
+        """Return archive dossiers for ``entity_ids`` and their bounded relation hops.
+
+        The first hop matches a dossier by ``entity_id`` or ``card_id``; each
+        further hop follows the card's L3 relation targets, so an anchored
+        entity expands to its ability/skill/term neighbours. ``max_hops=2``
+        (the default) is the supported two-hop expansion, and
+        ``max_dossiers`` bounds the whole result.
+        """
+        if not self._has_structured_tables or max_hops < 0 or max_dossiers <= 0:
+            return ()
+        frontier = sorted({eid for eid in entity_ids if eid})
+        if not frontier:
+            return ()
+        seen_cards: set[str] = set()
+        ordered: list[KnowledgeDossier] = []
+        for hop in range(max_hops + 1):
+            rows = self._load_dossier_rows(frontier)
+            next_frontier: set[str] = set()
+            for row in rows:
+                card_id = str(row["card_id"])
+                if card_id in seen_cards:
+                    continue
+                seen_cards.add(card_id)
+                dossier = self._dossier_from_row(row)
+                ordered.append(dossier)
+                if hop < max_hops:
+                    next_frontier.update(
+                        rel.target for rel in dossier.relations if rel.target
+                    )
+                if len(ordered) >= max_dossiers:
+                    return tuple(ordered)
+            frontier = sorted(next_frontier - seen_cards)
+            if not frontier:
+                break
+        return tuple(ordered)
 
     def _query_exact_aliases(
         self, text: str
@@ -1831,6 +2365,23 @@ class KnowledgeBaseReader:
                         acc.alias_kinds.add(hit.alias_kind)
             elif hit.channel == "short_ngram":
                 acc.has_short_ngram = True
+
+        # Stage 3b: safe negative-shield adjustment from the mined surface priors.
+        # A CV name is dropped (hard), an ordinary non-core word with a low prior
+        # and few links is down-weighted (soft), and core official entities or
+        # well-linked surfaces are never shielded. A v5 artifact has no priors.
+        if self._has_structured_tables and accums:
+            prior_rows = self._load_surface_priors({surface for _eid, surface in accums})
+            if prior_rows:
+                shielded_accums: dict[tuple[str, str], _KeyAccum] = {}
+                for key, acc in accums.items():
+                    shield = decide_surface_shield(prior_rows.get(key[1], ()))
+                    if shield == "hard":
+                        continue
+                    if shield == "soft":
+                        acc.score *= KB_SOFT_SHIELD_FACTOR
+                    shielded_accums[key] = acc
+                accums = shielded_accums
 
         # Stage 4: Build structured candidates with context disambiguation, 1-hop graph boost, and admission gate.
         entities = self._load_entities({eid for eid, _ in accums})

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sqlite3
 import sys
@@ -26,7 +27,7 @@ from wuwaterm.knowledge_builder import (  # noqa: E402
     validate_source_commit,
 )
 from wuwaterm.knowledge_db import (  # noqa: E402
-    EXPECTED_KB_ALL_TABLES,
+    EXPECTED_KB_STRUCTURED_TABLES,
     EXPECTED_KB_TABLE_SHAPES,
     KB_BUILDER_VERSION,
     KB_PARALLEL_CORPUS_ABSENT,
@@ -73,11 +74,14 @@ def _table_set_errors(conn: sqlite3.Connection) -> list[str]:
         )
     }
     if tables not in EXPECTED_KB_TABLE_SHAPES:
-        corpus_free = min(EXPECTED_KB_TABLE_SHAPES, key=len)
+        expected = " | ".join(
+            str(sorted(shape))
+            for shape in sorted(
+                EXPECTED_KB_TABLE_SHAPES, key=lambda shape: (len(shape), sorted(shape))
+            )
+        )
         return [
-            "table set mismatch: "
-            f"expected {sorted(EXPECTED_KB_ALL_TABLES)} or the corpus-free "
-            f"{sorted(corpus_free)}, got {sorted(tables)}"
+            f"table set mismatch: expected one of {expected}, got {sorted(tables)}"
         ]
     marker = conn.execute(
         "SELECT value FROM kb_metadata WHERE key = ?",
@@ -127,6 +131,78 @@ def _foreign_key_errors(conn: sqlite3.Connection) -> list[str]:
     if violations:
         return [f"foreign key check failed with {len(violations)} violation(s)"]
     return []
+
+
+def _structured_table_errors(
+    conn: sqlite3.Connection, metadata: dict[str, str]
+) -> list[str]:
+    """Validate the optional archive/mined tables when an artifact carries them.
+
+    A v5 artifact has none of them and stays a legal (if stale) artifact; a
+    partial set is a corrupt build. When present, the invariants the reader
+    relies on (bounded priors, CV hard-shield rows at zero, boolean sense
+    flags, JSON L3 relations) must hold.
+    """
+    tables = {
+        str(row["name"])
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    present = EXPECTED_KB_STRUCTURED_TABLES & tables
+    if not present:
+        if metadata.get("kb_builder_version") == KB_BUILDER_VERSION:
+            return [
+                "kb_builder_version is current but the structured tables are missing"
+            ]
+        return []
+    if present != EXPECTED_KB_STRUCTURED_TABLES:
+        return [
+            "incomplete structured table set: "
+            f"{sorted(EXPECTED_KB_STRUCTURED_TABLES - present)} missing"
+        ]
+    errors: list[str] = []
+    bad_prior = conn.execute(
+        "SELECT COUNT(*) AS count FROM kb_surface_prior "
+        "WHERE script NOT IN ('Hans', 'Hant', 'Latn') "
+        "OR prior < 0.0 OR prior > 1.0 "
+        "OR linked_count < 0 OR total_count < 0 OR linked_count > total_count "
+        "OR (field_family = 'cv_name' AND prior != 0.0)"
+    ).fetchone()
+    if bad_prior is not None and int(bad_prior["count"]):
+        errors.append(
+            f"kb_surface_prior has {int(bad_prior['count'])} invalid row(s) "
+            "(script, prior bounds, counts or a nonzero cv_name prior)"
+        )
+    bad_sense = conn.execute(
+        "SELECT COUNT(*) AS count FROM kb_senses "
+        "WHERE occurrence_count <= 0 "
+        "OR is_multi_translation NOT IN (0, 1) "
+        "OR is_multi_role NOT IN (0, 1)"
+    ).fetchone()
+    if bad_sense is not None and int(bad_sense["count"]):
+        errors.append(f"kb_senses has {int(bad_sense['count'])} invalid row(s)")
+    bad_phrase = conn.execute(
+        "SELECT COUNT(*) AS count FROM kb_phrases "
+        "WHERE support <= 0 OR dice < 0.0 OR dice > 1.0"
+    ).fetchone()
+    if bad_phrase is not None and int(bad_phrase["count"]):
+        errors.append(f"kb_phrases has {int(bad_phrase['count'])} invalid row(s)")
+    bad_dossier = 0
+    first_bad = ""
+    for row in conn.execute("SELECT card_id, relations_json FROM kb_dossiers"):
+        try:
+            relations = json.loads(str(row["relations_json"]))
+        except json.JSONDecodeError:
+            relations = None
+        if not str(row["card_id"]) or not isinstance(relations, list):
+            bad_dossier += 1
+            if not first_bad:
+                first_bad = str(row["card_id"])
+    if bad_dossier:
+        errors.append(
+            f"kb_dossiers has {bad_dossier} row(s) with an empty card_id or "
+            f"invalid relations JSON (first {first_bad!r})"
+        )
+    return errors
 
 
 def _is_legacy_builder_metadata(metadata: dict[str, str]) -> bool:
@@ -592,6 +668,7 @@ def verify_knowledge_database(
                 allow_legacy_builder=allow_legacy_builder,
             )
         )
+        errors.extend(_structured_table_errors(conn, metadata))
 
         counts = {
             str(row["entity_type"]): int(row["count"])

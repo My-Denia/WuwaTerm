@@ -28,8 +28,9 @@ from scripts import deployment_admission  # noqa: E402
 from wuwaterm.constants import get_source_profile  # noqa: E402
 from wuwaterm.db import LEGACY_SCHEMA_VERSIONS, SCHEMA_VERSION  # noqa: E402
 from wuwaterm.knowledge_db import (  # noqa: E402
-    EXPECTED_KB_ALL_TABLES,
-    EXPECTED_KB_TABLE_SHAPES,
+    EXPECTED_KB_CORE_TABLES,
+    EXPECTED_KB_LEGACY_TABLES,
+    EXPECTED_KB_STRUCTURED_TABLES,
     KB_BUILDER_VERSION,
     KB_PARALLEL_CORPUS_ABSENT,
     KB_PARALLEL_CORPUS_INCLUDED,
@@ -897,6 +898,25 @@ def resolve_knowledge_db_relpath(root: Path) -> str | None:
     return "data/knowledge.db"
 
 
+def _kb_table_shape_ok(tables: set[str], *, allow_v4: bool = False) -> bool:
+    """Whether ``tables`` is a legal companion knowledge table shape.
+
+    The parallel corpus is opt-in and the structured archive/mined tables are
+    one optional group: both may be absent (an older artifact) but never
+    partially present. ``allow_v4`` also recognizes the historical corpus
+    shape without ShowTalk occurrences, only so the caller can report the
+    rebuild it needs instead of a generic schema error.
+    """
+    present_structured = EXPECTED_KB_STRUCTURED_TABLES & tables
+    if present_structured not in (frozenset(), EXPECTED_KB_STRUCTURED_TABLES):
+        return False
+    base = tables - EXPECTED_KB_STRUCTURED_TABLES
+    allowed = {EXPECTED_KB_LEGACY_TABLES, EXPECTED_KB_CORE_TABLES}
+    if allow_v4:
+        allowed.add(EXPECTED_KB_LEGACY_TABLES - {"dialogue_occurrence"})
+    return base in allowed
+
+
 def read_knowledge_identity(
     root: Path, relpath: str, *, expected_terms_revision: str | None = None
 ) -> KnowledgeIdentity:
@@ -915,8 +935,7 @@ def read_knowledge_identity(
             # The parallel corpus is opt-in now, so both the full and the
             # corpus-free shape are current. A v4 artifact (corpus, no ShowTalk
             # occurrences) is recognized only to report the required rebuild.
-            v4_tables = EXPECTED_KB_ALL_TABLES - {"dialogue_occurrence"}
-            if tables not in EXPECTED_KB_TABLE_SHAPES and tables != v4_tables:
+            if not _kb_table_shape_ok(tables, allow_v4=True):
                 raise ManifestError("knowledge database table schema mismatch", code="knowledge_database_schema_mismatch")
             rows = conn.execute(
                 "SELECT key, value FROM kb_metadata WHERE key IN "
@@ -965,7 +984,16 @@ def read_knowledge_identity(
     # and never reads the stale one back through this function.
     actual_builder_version = metadata.get("kb_builder_version", "")
     actual_fingerprint = metadata.get("kb_feature_fingerprint", "")
-    if tables not in EXPECTED_KB_TABLE_SHAPES and actual_builder_version in ("", KB_BUILDER_VERSION):
+    if (
+        actual_builder_version == KB_BUILDER_VERSION
+        and "parallel_text" in tables
+        and "dialogue_occurrence" not in tables
+    ):
+        raise ManifestError(
+            "knowledge database parallel corpus is missing its dialogue occurrences",
+            code="knowledge_database_schema_mismatch",
+        )
+    if not _kb_table_shape_ok(tables) and actual_builder_version in ("", KB_BUILDER_VERSION):
         raise ManifestError("knowledge database table schema mismatch", code="knowledge_database_schema_mismatch")
     expected_fingerprint = compute_kb_feature_fingerprint()
     if actual_builder_version != KB_BUILDER_VERSION or actual_fingerprint != expected_fingerprint:
