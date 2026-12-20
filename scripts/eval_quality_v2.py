@@ -3524,15 +3524,15 @@ def normalize_burden_annotations(
             }
             by_judge[judge_id][key] = entry
         else:
-            for field in ("layer", "direction", "split", "strata", "source_chars"):
-                value = meta[field]
+            for name in ("layer", "direction", "split", "strata", "source_chars"):
+                value = meta[name]
                 if value is None:
                     continue
-                existing = entry.get(field)
+                existing = entry.get(name)
                 if existing is None:
-                    entry[field] = value
+                    entry[name] = value
                 elif existing != value:
-                    raise EvalError(f"{where}: annotation disagrees on {field} for {doc_id}/{arm}")
+                    raise EvalError(f"{where}: annotation disagrees on {name} for {doc_id}/{arm}")
         for raw_problem in raw_problems:
             problem = _annotation_problem(raw_problem, f"{where} ({doc_id}/{arm})")
             root_id = str(problem["root_cause_id"])
@@ -3540,16 +3540,16 @@ def normalize_burden_annotations(
             if existing is None:
                 entry["problems"][root_id] = problem
                 continue
-            for field in (
+            for name in (
                 "severity",
                 "root_cause_class",
                 "needs_lookup",
                 "comparison_outcome",
                 "divergence_category",
             ):
-                if existing[field] != problem[field]:
+                if existing[name] != problem[name]:
                     raise EvalError(
-                        f"{where}: conflicting {field} for duplicate root cause {root_id!r} "
+                        f"{where}: conflicting {name} for duplicate root cause {root_id!r} "
                         f"in {doc_id}/{arm}"
                     )
             existing["occurrence_count"] += int(problem["occurrence_count"])
@@ -3988,10 +3988,10 @@ def aggregate_burden(
                     f"missing runs={missing_runs[:5]})"
                 )
 
-    def _metadata_value(values: Sequence[Any], field: str, doc_id: str) -> Any:
+    def _metadata_value(values: Sequence[Any], meta_name: str, doc_id: str) -> Any:
         present = [value for value in values if value is not None]
         if len({repr(value) for value in present}) > 1:
-            raise EvalError(f"metadata disagree on {field} for document {doc_id}")
+            raise EvalError(f"metadata disagree on {meta_name} for document {doc_id}")
         return present[0] if present else None
 
     doc_meta: dict[str, dict[str, Any]] = {}
@@ -4556,7 +4556,7 @@ def load_fact_card_sources(
         for index, row in enumerate(rows, 1):
             if not isinstance(row, dict):
                 raise EvalError(f"fact card row {index} must be an object")
-            if not any(row.get(field) for field in _FACT_CARD_MATCH_FIELDS):
+            if not any(row.get(name) for name in _FACT_CARD_MATCH_FIELDS):
                 raise EvalError(
                     f"fact card row {index} needs one of {_FACT_CARD_MATCH_FIELDS}"
                 )
@@ -4612,7 +4612,7 @@ def build_fact_card(source: str, sources: dict[str, Any]) -> list[dict[str, Any]
             }
         )
     for row in sources.get("cards") or []:
-        if not any(_present(str(row.get(field) or ""), source) for field in _FACT_CARD_MATCH_FIELDS):
+        if not any(_present(str(row.get(name) or ""), source) for name in _FACT_CARD_MATCH_FIELDS):
             continue
         fact = {str(key): value for key, value in row.items()}
         fact.setdefault("kind", "card")
