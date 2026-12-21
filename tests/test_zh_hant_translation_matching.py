@@ -23,6 +23,7 @@ from wuwaterm.lookup import TermService, build_lockable_snapshot
 from wuwaterm.models import TermEntry, TermRecord
 from wuwaterm.normalize import normalize_text
 from wuwaterm.sentence import SentenceTranslator
+from wuwaterm.term_matching import TermSpanMatcher
 
 
 def _record(
@@ -353,3 +354,138 @@ def test_database_without_localization_table_still_reads(tmp_path: Path) -> None
         )
     finally:
         service.close()
+
+
+def test_matcher_treats_only_named_sources_as_official_equivalents() -> None:
+    lockable = (("熾霞", ("炽霞", "Chixia")),)
+    plain = TermSpanMatcher.build(lockable, include_plural=False)
+    assert plain.select_spans("DOT熾霞", "DOT熾霞", 0) == []
+    gated = TermSpanMatcher.build(
+        lockable,
+        include_plural=False,
+        official_equivalent_sources=frozenset({"熾霞"}),
+    )
+    assert [
+        (span.source, span.official)
+        for span in gated.select_spans("DOT熾霞", "DOT熾霞", 0)
+    ] == [("熾霞", ("炽霞", "Chixia"))]
+
+
+def test_zh_hant_surface_locks_between_latin_neighbours(tmp_path: Path) -> None:
+    db_path = make_terms_db(
+        tmp_path / "terms.db",
+        (
+            _record("炽霞", "Chixia", hant="熾霞", category="resonator", source_id="1"),
+            _record("维里奈", "Verina", hant="維里奈", category="resonator", source_id="2"),
+        ),
+    )
+    translator = SentenceTranslator(db_path)
+    try:
+        for text, hant, pair in (
+            ("DOT熾霞", "熾霞", ("炽霞", "Chixia")),
+            ("熾霞DOT", "熾霞", ("炽霞", "Chixia")),
+            ("DOT熾霞DOT", "熾霞", ("炽霞", "Chixia")),
+            ("A維里奈", "維里奈", ("维里奈", "Verina")),
+            ("維里奈A", "維里奈", ("维里奈", "Verina")),
+        ):
+            locked = translator.lock_terms(text)
+            # The lock keeps the canonical simplified/English pair; the
+            # traditional surface is only the matched text.
+            assert [(zh, en) for _, zh, en in locked.locks] == [pair]
+            assert locked.restore(locked.locked_text) == text.replace(hant, pair[1])
+    finally:
+        translator.service.close()
+
+
+def test_longest_zh_hant_surface_wins_next_to_latin(tmp_path: Path) -> None:
+    db_path = make_terms_db(
+        tmp_path / "terms.db",
+        (
+            _record("风蚀", "Aero Erosion", hant="風蝕", source_id="1"),
+            _record("风蚀效应", "Aero Erosion Effect", hant="風蝕效應", source_id="2"),
+        ),
+    )
+    translator = SentenceTranslator(db_path)
+    try:
+        # Before the official-equivalent gate the long surface was rejected by
+        # the following Latin word and the matcher fell back to its prefix.
+        locked = translator.lock_terms("風蝕效應DOT")
+        assert [(zh, en) for _, zh, en in locked.locks] == [
+            ("风蚀效应", "Aero Erosion Effect")
+        ]
+        assert locked.restore(locked.locked_text) == "Aero Erosion EffectDOT"
+    finally:
+        translator.service.close()
+
+
+def test_ambiguous_zh_hant_surface_next_to_latin_stays_a_reference(
+    tmp_path: Path,
+) -> None:
+    db_path = make_terms_db(
+        tmp_path / "terms.db",
+        (
+            _record("威严", "Dignity", hant="神威", source_id="20"),
+            _record("神武", "Awe", hant="神威", source_id="21"),
+        ),
+    )
+    translator = SentenceTranslator(db_path)
+    try:
+        # A multi-meaning traditional surface is still never hard-locked, and
+        # the Latin neighbour no longer hides it from the model as a reference.
+        locked = translator.lock_terms("DOT神威")
+        assert locked.locks == ()
+        assert locked.locked_text == "DOT神威"
+        references = translator._lock_terms_with_references(
+            "DOT神威", to_chinese=False
+        ).references
+        assert {(ref.zh, ref.en) for ref in references} == {
+            ("威严", "Dignity"),
+            ("神武", "Awe"),
+        }
+    finally:
+        translator.service.close()
+
+
+def test_non_official_alias_next_to_latin_still_rejects(tmp_path: Path) -> None:
+    db_path = make_terms_db(
+        tmp_path / "terms.db",
+        (_record("炽霞", "Chixia", category="resonator", source_id="1"),),
+    )
+    translator = SentenceTranslator(db_path)
+    try:
+        # The synthesized lowercase spelling is an ordinary alias, not an
+        # official surface: a glued Latin letter still rejects it, exactly as
+        # it did before the zh-Hant gate existed.
+        assert [(zh, en) for _, zh, en in translator.lock_terms("chixia").locks] == [
+            ("炽霞", "Chixia")
+        ]
+        assert translator.lock_terms("échixia").locks == ()
+        assert translator.lock_terms("chixiaé").locks == ()
+    finally:
+        translator.service.close()
+
+
+def test_zh_hant_gate_keeps_the_ordinary_lockable_landscape(
+    tmp_path: Path,
+) -> None:
+    db_path = make_terms_db(tmp_path / "terms.db", ARTICLE_RECORDS)
+    service = TermService(db_path)
+    try:
+        metadata = service.metadata()
+        entries = service.entries()
+        with_hant = service.snapshot().lockable_snapshot()
+    finally:
+        service.close()
+    without_hant = build_lockable_snapshot(metadata, entries)
+    assert with_hant.hant_official_sources
+    hant_rows = {
+        (source, pair)
+        for source, pair in with_hant.eligible_lockable
+        if source in with_hant.hant_official_sources
+    }
+    assert hant_rows
+    # Only the native traditional surfaces themselves join the lockable set;
+    # no other surface becomes a hard lock.
+    assert set(with_hant.eligible_lockable) - hant_rows == set(
+        without_hant.eligible_lockable
+    )
