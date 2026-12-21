@@ -185,6 +185,121 @@ def test_multi_sense_words_never_trigger_a_repair(tmp_path, source, draft):
     assert len(calls) == 1
 
 
+def test_polysemous_preferred_reference_is_judged_per_occurrence_context(tmp_path):
+    # The same surface appears in ordinary prose and in game prose. A game
+    # marker elsewhere in the document must not turn an untranslated proper-name
+    # use into a defect, and an already translated occurrence must not trigger
+    # a rewrite either.
+    rover = _record("漂泊者", "Rover", category="core_term")
+    no_repair_cases = [
+        (
+            "Resonators train at dawn.\n\nThe museum labels its model Rover.",
+            "共鸣者清晨训练。\n\n博物馆把它的模型命名为 Rover。",
+        ),
+        (
+            "Resonators train at dawn.\n\nThe museum labels its model Rover.\n\nRover nods.",
+            "共鸣者清晨训练。\n\n博物馆把它的模型命名为 Rover。\n\n漂泊者点点头。",
+        ),
+        ("The museum labels its model Rover.", "博物馆把它的模型命名为 Rover。"),
+        (
+            "Resonators train at dawn.\n\nRover nods.",
+            "共鸣者清晨训练。\n\n漂泊者点点头。",
+        ),
+        (
+            "Resonators train at dawn. The museum labels its model Rover.",
+            "共鸣者清晨训练。博物馆把它的模型命名为 Rover。",
+        ),
+        (
+            "The museum labels its model Rover. Resonators train at dawn.",
+            "博物馆把它的模型命名为 Rover。共鸣者清晨训练。",
+        ),
+        # Unequal sentence counts give no reliable alignment; the checker must
+        # not guess which source occurrence the Chinese belongs to.
+        (
+            "The Resonator Rover nods. The museum labels its model Rover.",
+            "共鸣者 Rover 和博物馆把它的模型命名为 漂泊者。",
+        ),
+    ]
+    for index, (source, draft) in enumerate(no_repair_cases):
+        translator, calls = _translator(
+            tmp_path,
+            (rover,),
+            (draft,),
+            name=f"polysemous-ordinary-{index}.db",
+        )
+        assert _translate(translator, source) == draft
+        assert len(calls) == 1
+
+    # A local game marker still repairs a missing game-name translation.
+    translator, calls = _translator(
+        tmp_path,
+        (rover,),
+        (
+            "共鸣者 Rover 点点头。",
+            "共鸣者漂泊者点点头。",
+        ),
+        name="polysemous-local-game.db",
+    )
+    assert _translate(translator, "The Resonator Rover nods.") == "共鸣者漂泊者点点头。"
+    assert len(calls) == 2
+    assert "untranslated game term Rover" in calls[1]["messages"][0]["content"]
+
+    # Two game-context occurrences with one translated repair the missing one.
+    source = (
+        "The Resonator Rover nods. Rover attacks in Jinzhou.\n\n"
+        "The museum labels its model Rover."
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (rover,),
+        (
+            "共鸣者漂泊者点点头。Rover 在锦州发起攻击。\n\n"
+            "博物馆把它的模型命名为 Rover。",
+            "共鸣者漂泊者点点头。漂泊者在锦州发起攻击。\n\n"
+            "博物馆把它的模型命名为 Rover。",
+        ),
+        name="polysemous-two-game-positions.db",
+    )
+    assert _translate(translator, source) == (
+        "共鸣者漂泊者点点头。漂泊者在锦州发起攻击。\n\n"
+        "博物馆把它的模型命名为 Rover。"
+    )
+    assert len(calls) == 2
+
+    # A malicious retry that translates the ordinary-name sentence instead of
+    # the still-missing game sentence must not be accepted by count reduction.
+    draft = (
+        "共鸣者漂泊者点点头。Rover 在锦州发起攻击。\n\n"
+        "博物馆把它的模型命名为 Rover。"
+    )
+    malicious_retry = (
+        "共鸣者漂泊者点点头。Rover 在锦州发起攻击。\n\n"
+        "博物馆把它的模型命名为 漂泊者。"
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (rover,),
+        (draft, malicious_retry),
+        name="polysemous-malicious-retry.db",
+    )
+    assert _translate(translator, source) == draft
+    assert len(calls) == 2
+
+    # The clearly alignable reverse mix is not accepted as protected prose:
+    # the game sentence still carries Latin Rover and must be repaired.
+    aligned_source = "The Resonator Rover nods. The museum labels its model Rover."
+    aligned_draft = "共鸣者 Rover 点点头。博物馆把它的模型命名为 漂泊者。"
+    aligned_retry = "共鸣者漂泊者点点头。博物馆把它的模型命名为 Rover。"
+    translator, calls = _translator(
+        tmp_path,
+        (rover,),
+        (aligned_draft, aligned_retry),
+        name="polysemous-aligned-reverse.db",
+    )
+    assert _translate(translator, aligned_source) == aligned_retry
+    assert len(calls) == 2
+
+
 def test_real_defect_triggers_one_repair_and_keeps_the_improved_answer(tmp_path):
     translator, calls = _translator(
         tmp_path,
