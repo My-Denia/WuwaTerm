@@ -639,3 +639,89 @@ def test_many_competing_mentions_stay_bounded(tmp_path):
 
     assert len(report.findings) == 60
     assert all(item.verdict == VERDICT_NOT_EVALUATED for item in report.findings)
+
+
+# --------------------------------------------------------------------------
+# Review findings: Hant attribution is per canonical candidate
+# --------------------------------------------------------------------------
+
+_SHARED_WRITING_RECORDS = (
+    TermRecord(
+        "item", "items.json", "reply", "reply", "回复", "Reply",
+        localizations=(("zh-Hant", "回復"),),
+    ),
+    TermRecord(
+        "item", "items.json", "recover", "recover", "回复", "Recover",
+        localizations=(("zh-Hant", "回復"),),
+    ),
+)
+
+_OWN_WRITING_RECORDS = (
+    TermRecord(
+        "item", "items.json", "reply", "reply", "回复", "Reply",
+        localizations=(("zh-Hant", "回復"),),
+    ),
+    TermRecord(
+        "item", "items.json", "recover", "recover", "回复", "Recover",
+        localizations=(("zh-Hant", "回覆"),),
+    ),
+)
+
+
+def test_shared_hant_writing_does_not_verify_another_sense(tmp_path):
+    service = _service(tmp_path, records=_SHARED_WRITING_RECORDS)
+    report = _pair(service, "Reply.", "回復。", "zh")
+
+    finding = _by_surface(report)["Reply"]
+    assert finding.verdict != VERDICT_VERIFIED
+    # The user still sees the competing meanings.
+    assert [candidate.en for candidate in finding.candidates] == ["Reply"]
+
+    context = {
+        "source_revision": report.source_revision,
+        "rule_version": report.rule_version,
+        "dictionary_revision": report.dictionary.revision,
+        "matcher_revision": report.matcher_revision,
+    }
+    resolved = _pair(
+        service,
+        "Reply.",
+        "回復。",
+        "zh",
+        resolutions=(
+            {
+                "mention_id": finding.id,
+                "choice": "official_pair",
+                "candidate_id": finding.candidates[0].candidate_id,
+            },
+        ),
+        resolution_context=context,
+    )
+    resolved_finding = next(item for item in resolved.findings if item.id == finding.id)
+    assert resolved_finding.verdict != VERDICT_VERIFIED
+
+
+def test_hant_source_pair_keeps_its_own_meaning(tmp_path):
+    service = _service(tmp_path, records=_OWN_WRITING_RECORDS)
+
+    own = _pair(service, "Reply.", "回復。", "zh")
+    other = _pair(service, "Reply.", "回覆。", "zh")
+
+    assert _by_surface(own)["Reply"].verdict == VERDICT_VERIFIED
+    assert _by_surface(other)["Reply"].verdict != VERDICT_VERIFIED
+
+
+def test_multi_sense_hant_asserts_only_unexcluded_owners(tmp_path):
+    service = _service(
+        tmp_path, records=_HANT_RECORDS, zh_exclusions=("威严",)
+    )
+
+    excluded = _pair(service, "神威。", "Dignity.", "en")
+    kept = _pair(service, "神威。", "Awe.", "en")
+
+    finding = _by_surface(excluded)["神威"]
+    # Every meaning stays offered for an explicit choice...
+    assert {candidate.en for candidate in finding.candidates} == {"Dignity", "Awe"}
+    # ...but the excluded owner is not asserted automatically.
+    assert finding.verdict == VERDICT_NEEDS_REVIEW
+    assert _by_surface(kept)["神威"].verdict == VERDICT_VERIFIED

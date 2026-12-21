@@ -479,25 +479,26 @@ class _TargetSurfaceLookup:
 def _zh_hant_variant_forms(
     owners_by_surface: Mapping[str, tuple[TermEntry, ...]],
     exact_surfaces: frozenset[str],
-) -> dict[str, tuple[str, ...]]:
-    """Simplified official form -> native ``zh-Hant`` spellings that mean it.
+) -> dict[tuple[str, str], tuple[str, ...]]:
+    """Canonical ``(zh, en)`` pair -> native ``zh-Hant`` spellings that mean it.
 
     Attribution follows translation locking: a Hant surface belongs to every
-    term row that carries it. It is offered as a variant of one form only when
-    all its owners share that Chinese form, so a surface meaning two different
-    terms never verifies either one. A surface an exact term row already owns
-    keeps that row's attribution and is not re-read as another form's alias.
-    Surfaces are sorted so occurrence order stays deterministic.
+    term row that carries it. It is offered as a variant only when all its
+    owners share one concrete canonical pair, so a surface that also means
+    another sense with the same simplified writing never verifies either one.
+    A surface an exact term row already owns keeps that row's attribution and
+    is not re-read as another pair's alias. Surfaces are sorted so occurrence
+    order stays deterministic.
     """
-    grouped: dict[str, set[str]] = {}
+    grouped: dict[tuple[str, str], set[str]] = {}
     for surface, owners in owners_by_surface.items():
         if surface in exact_surfaces:
             continue
-        simplified = {owner.zh for owner in owners}
-        if len(simplified) != 1:
+        pairs = {(owner.zh, owner.en) for owner in owners}
+        if len(pairs) != 1:
             continue
-        grouped.setdefault(next(iter(simplified)), set()).add(surface)
-    return {zh: tuple(sorted(surfaces)) for zh, surfaces in grouped.items()}
+        grouped.setdefault(next(iter(pairs)), set()).add(surface)
+    return {pair: tuple(sorted(surfaces)) for pair, surfaces in grouped.items()}
 
 
 def _build_review_patterns(
@@ -548,6 +549,7 @@ class _ReviewIndex:
         "target_lookup_zh",
         "zh_hant_owners",
         "zh_hant_variants",
+        "zh_hant_by_zh",
         "exact_surfaces",
         "_scanner",
         "_scanner_zh_hant",
@@ -565,7 +567,8 @@ class _ReviewIndex:
         target_lookup_en: _TargetSurfaceLookup,
         target_lookup_zh: _TargetSurfaceLookup,
         zh_hant_owners: Mapping[str, tuple[TermEntry, ...]],
-        zh_hant_variants: Mapping[str, tuple[str, ...]],
+        zh_hant_variants: Mapping[tuple[str, str], tuple[str, ...]],
+        zh_hant_by_zh: Mapping[str, tuple[str, ...]],
         exact_surfaces: frozenset[str],
         nfkc_spellings: frozenset[str],
         scanner: Any,
@@ -578,6 +581,7 @@ class _ReviewIndex:
         self.target_lookup_zh = target_lookup_zh
         self.zh_hant_owners = zh_hant_owners
         self.zh_hant_variants = zh_hant_variants
+        self.zh_hant_by_zh = zh_hant_by_zh
         self.exact_surfaces = exact_surfaces
         self._scanner = scanner
         # Built on the first v2 call that actually has native Hant surfaces:
@@ -615,22 +619,25 @@ class _ReviewIndex:
         # above stays byte-identical for review-v1; v2 may also scan these
         # surfaces on the source side and read them on the target side.
         zh_hant_owners = zh_hant_source_records(entries, zh_hant_surfaces)
-        exact_surfaces = frozenset(
-            surface
-            for entry in entries
-            if "\n" not in entry.zh and "\n" not in entry.en
-            for surface in (entry.zh, entry.en)
-            if surface
-        )
+        # _surface_index already drops newline rows and empty sides, so its
+        # keys are exactly the exact zh/English surfaces - read before merging.
+        exact_surfaces = frozenset(surfaces)
         zh_surfaces = [entry.zh for entry in entries if entry.zh]
         zh_surfaces.extend(zh_hant_owners)
         # The v2 source view adds a Hant surface only when no exact row owns
         # it, exactly like translation locking. Base keys keep their identical
         # candidate lists, so the frozen v1 path reads the same values.
         merged_surfaces = dict(surfaces)
+        zh_hant_by_zh: dict[str, list[str]] = {}
         for surface, owners in zh_hant_owners.items():
+            for zh in {owner.zh for owner in owners}:
+                zh_hant_by_zh.setdefault(zh, []).append(surface)
             if surface not in merged_surfaces:
                 merged_surfaces[surface] = list(owners)
+        hant_by_zh = {
+            zh: tuple(sorted(hant_surfaces))
+            for zh, hant_surfaces in zh_hant_by_zh.items()
+        }
 
         return cls(
             surfaces=merged_surfaces,
@@ -644,6 +651,7 @@ class _ReviewIndex:
             zh_hant_variants=_zh_hant_variant_forms(
                 zh_hant_owners, exact_surfaces
             ),
+            zh_hant_by_zh=hant_by_zh,
             exact_surfaces=exact_surfaces,
             nfkc_spellings=nfkc_spellings,
             scanner=scanner,
@@ -659,12 +667,17 @@ class _ReviewIndex:
         established term.
         """
         excluded_set = frozenset(excluded)
-        return frozenset(
-            surface
-            for surface, owners in self.zh_hant_owners.items()
-            if surface not in self.exact_surfaces
-            and all(owner.zh in excluded_set for owner in owners)
-        )
+        found: set[str] = set()
+        # Reverse index: only surfaces touching an excluded form are read, so
+        # a request never walks the whole Hant attribution again.
+        for zh in excluded_set:
+            for surface in self.zh_hant_by_zh.get(zh, ()):
+                if surface in found or surface in self.exact_surfaces:
+                    continue
+                owners = self.zh_hant_owners[surface]
+                if all(owner.zh in excluded_set for owner in owners):
+                    found.add(surface)
+        return frozenset(found)
 
     def _review_scanner(self, include_hant: bool) -> Any:
         """The base scanner, or the Hant-inclusive one built on first use.
@@ -779,6 +792,30 @@ def _review_matcher_revision(snapshot: ReviewSnapshot) -> str:
             cached = (zh_hant_revision, _compose_matcher_revision(zh_hant_revision))
             cache.matcher_revision = cached
         return cached[1]
+
+
+def _hant_exclusions_for(
+    snapshot: ReviewSnapshot,
+    review_index: _ReviewIndex,
+    base: frozenset[str],
+) -> frozenset[str]:
+    """Hant aliases inheriting the request-independent base exclusions.
+
+    The base set comes from snapshot metadata and derived-name sources, so it
+    is the same for every request on this snapshot; the expansion is cached
+    beside the review index instead of rescanning the Hant attribution twice
+    per request.
+    """
+    cache = snapshot.derived_cache
+    if cache is None:
+        return review_index.excluded_zh_hant(base)
+    cached = cache.hant_exclusions
+    if cached is not None and cached[0] == base:
+        return cached[1]
+    expanded = review_index.excluded_zh_hant(base)
+    with cache.lock:
+        cache.hant_exclusions = (base, expanded)
+    return expanded
 
 
 def _automatic_term_exclusions_for(snapshot: ReviewSnapshot) -> frozenset[str]:
@@ -1226,7 +1263,8 @@ def _target_occurrences(
     forms: Sequence[str],
     *,
     find: Callable[..., Sequence[tuple[int, int]]] = _find_occurrences_v2,
-    zh_hant_variants: Mapping[str, Sequence[str]] | None = None,
+    zh_hant_variants: Mapping[tuple[str, str], Sequence[str]] | None = None,
+    selected: ReviewCandidate | None = None,
 ) -> Callable[[str, str], list[tuple[int, int]]]:
     """Return the one qualified-occurrence finder review-v2 uses on a target.
 
@@ -1235,9 +1273,10 @@ def _target_occurrences(
     the forms being searched for: a bounded English plural or singular variant
     that is itself one of them stays exact. ``find`` is the raw occurrence
     scanner; the occurrence model passes its memoized one so a spelling is
-    located once per request. ``zh_hant_variants`` maps a simplified official
-    form to native Traditional spellings that mean it; only a Chinese target
-    reads it, so the English direction is unchanged.
+    located once per request. ``zh_hant_variants`` maps a canonical
+    ``(zh, en)`` pair to native Traditional spellings that mean it; only a
+    Chinese target reads it, so the English direction is unchanged. An
+    explicitly selected candidate restricts the variants to its own pair.
     """
     # Restrict compound qualification to actual one-character resonator
     # candidate forms, both automatic and selected and in elsewhere search.
@@ -1301,10 +1340,23 @@ def _target_occurrences(
         # Only the Chinese target direction reads it; English is unchanged.
         if direction == "zh" and zh_hant_variants:
             single_character = form in single_character_names
-            for variant in zh_hant_variants.get(form, ()):
-                found.extend(
-                    find(text, variant, single_character_name=single_character)
+            if selected is not None:
+                pairs: tuple[tuple[str, str], ...] = (
+                    ((selected.zh, selected.en),) if selected.zh == form else ()
                 )
+            else:
+                pairs = tuple(
+                    dict.fromkeys(
+                        (candidate.zh, candidate.en)
+                        for candidate in candidates
+                        if candidate.zh == form
+                    )
+                )
+            for pair in pairs:
+                for variant in zh_hant_variants.get(pair, ()):
+                    found.extend(
+                        find(text, variant, single_character_name=single_character)
+                    )
         # Running prose keeps an official leading "The" lowercase; only that article is relaxed.
         if direction == "en":
             for spelled in (form, *variants):
@@ -1315,16 +1367,38 @@ def _target_occurrences(
     return occurrences
 
 
+def _selected_candidate(
+    candidates: Sequence[ReviewCandidate], resolution: ReviewResolution | None
+) -> ReviewCandidate | None:
+    """The candidate an ``official_pair`` resolution names, if any."""
+    if resolution is None or resolution.choice != CHOICE_OFFICIAL_PAIR:
+        return None
+    selected = next(
+        (c for c in candidates if c.candidate_id == resolution.candidate_id), None
+    )
+    if selected is None:
+        raise ReviewRequestError(
+            "invalid_request",
+            "official_pair candidate_id is not current for this mention",
+        )
+    return selected
+
+
 def _asserted_forms(
     candidates: Sequence[ReviewCandidate],
     direction: str,
     resolution: ReviewResolution | None,
     automatic_term_excluded: bool,
+    *,
+    excluded_surfaces: frozenset[str] = frozenset(),
 ) -> tuple[str, ...]:
     """The official forms a mention asserts; see ``_OccurrenceModel``.
 
     An ``official_pair`` naming no current candidate asserts nothing here;
-    the judge rejects that request.
+    the judge rejects that request. Without an explicit resolution, a
+    candidate whose Chinese surface is an excluded ordinary word asserts
+    nothing, exactly as lookup drops it from the Hant pre-exclusion sources;
+    the candidate stays in the finding for the user to select.
     """
     if resolution is not None:
         if resolution.choice == CHOICE_NOT_A_TERM:
@@ -1336,7 +1410,12 @@ def _asserted_forms(
             return ()
     if automatic_term_excluded:
         return ()
-    return _candidate_forms(candidates, direction)
+    active = tuple(
+        candidate
+        for candidate in candidates
+        if candidate.zh not in excluded_surfaces
+    )
+    return _candidate_forms(active, direction)
 
 
 class _ContainmentIndex:
@@ -1405,7 +1484,7 @@ class _OccurrenceModel:
         reserving: Iterable[tuple[Sequence[ReviewCandidate], tuple[str, ...]]],
         *,
         dictionary_spans: frozenset[tuple[int, int]] = frozenset(),
-        zh_hant_variants: Mapping[str, Sequence[str]] | None = None,
+        zh_hant_variants: Mapping[tuple[str, str], Sequence[str]] | None = None,
     ) -> None:
         self._target = target
         self._direction = direction
@@ -1430,7 +1509,8 @@ class _OccurrenceModel:
         self._dictionary = _ContainmentIndex(dictionary_spans)
         self._own: dict[str, _ContainmentIndex] = {}
         self._cache: dict[
-            tuple[str, tuple[str, ...], str], list[tuple[int, int]]
+            tuple[str, tuple[str, ...], str, ReviewCandidate | None],
+            list[tuple[int, int]],
         ] = {}
 
     def _find(
@@ -1495,6 +1575,8 @@ class _OccurrenceModel:
         candidates: Sequence[ReviewCandidate],
         forms: Sequence[str],
         form: str,
+        *,
+        selected: ReviewCandidate | None = None,
     ) -> list[tuple[int, int]]:
         """Qualified occurrences of ``form`` under a mention's candidates."""
         finder = _target_occurrences(
@@ -1503,6 +1585,7 @@ class _OccurrenceModel:
             forms,
             find=self._find,
             zh_hant_variants=self._zh_hant_variants,
+            selected=selected,
         )
         return finder(self._target, form)
 
@@ -1511,6 +1594,8 @@ class _OccurrenceModel:
         surface: str,
         candidates: Sequence[ReviewCandidate],
         forms: tuple[str, ...],
+        *,
+        selected: ReviewCandidate | None = None,
     ) -> Callable[[str, str], list[tuple[int, int]]]:
         """Available occurrences of one of ``forms`` for a mention of surface."""
         qualified = _target_occurrences(
@@ -1519,12 +1604,13 @@ class _OccurrenceModel:
             forms,
             find=self._find,
             zh_hant_variants=self._zh_hant_variants,
+            selected=selected,
         )
 
         def available(text: str, form: str) -> list[tuple[int, int]]:
             if text is not self._target:
                 raise ValueError("the occurrence model reads only its own target")
-            key = (surface, forms, form)
+            key = (surface, forms, form, selected)
             found = self._cache.get(key)
             if found is None:
                 own = self._own_candidates(surface, candidates)
@@ -1980,6 +2066,7 @@ def _judge_mention_v2(
     occurrence_model: _OccurrenceModel,
     automatic_term_excluded: bool = False,
     ambiguous_repeat: bool = False,
+    excluded_surfaces: frozenset[str] = frozenset(),
 ) -> ReviewFinding:
     """Judge one mention against its mapped target range.
 
@@ -2006,22 +2093,21 @@ def _judge_mention_v2(
     if resolution is not None and resolution.choice == CHOICE_NOT_A_TERM:
         return finding(VERDICT_NOT_EVALUATED, reason=REASON_NOT_A_TERM)
 
-    selected: ReviewCandidate | None = None
-    if resolution is not None and resolution.choice == CHOICE_OFFICIAL_PAIR:
-        selected = next(
-            (c for c in candidates if c.candidate_id == resolution.candidate_id), None
-        )
-        if selected is None:
-            raise ReviewRequestError(
-                "invalid_request",
-                "official_pair candidate_id is not current for this mention",
-            )
+    selected = _selected_candidate(candidates, resolution)
 
     if resolution is None and automatic_term_excluded:
         return finding(VERDICT_NOT_EVALUATED, reason=REASON_ORDINARY_WORD)
 
-    forms = _asserted_forms(candidates, direction, resolution, automatic_term_excluded)
-    occurrences = occurrence_model.occurrences(mention.source, candidates, forms)
+    forms = _asserted_forms(
+        candidates,
+        direction,
+        resolution,
+        automatic_term_excluded,
+        excluded_surfaces=excluded_surfaces,
+    )
+    occurrences = occurrence_model.occurrences(
+        mention.source, candidates, forms, selected=selected
+    )
 
     if corresponding is None:
         return finding(VERDICT_NOT_EVALUATED, reason=REASON_NO_TARGET_REGION)
@@ -2045,7 +2131,9 @@ def _judge_mention_v2(
             return finding(VERDICT_NEEDS_REVIEW)
         qualified_spans = [
             span
-            for span in occurrence_model.qualified(candidates, forms, chosen_form)
+            for span in occurrence_model.qualified(
+                candidates, forms, chosen_form, selected=selected
+            )
             if lo <= span[0] and span[1] <= hi
         ]
         if qualified_spans:
@@ -2273,15 +2361,18 @@ def _review_pair_v2(
     # surface is usually an everyday word (教学楼, 能量袋) and no official row
     # pairs it in a context that tells the two apart. Review therefore treats
     # it like an ordinary-word exclusion instead of reporting a miss.
-    automatic_exclusions = (
+    base_exclusions = (
         _automatic_term_exclusions_for(snapshot)
         | review_index.reference_only_sources
     )
+    automatic_exclusions = base_exclusions
     if review_index.zh_hant_owners:
         # A native Hant alias inherits its simplified owner's ordinary-word or
-        # derived-name policy, exactly as translation locking decides it.
-        automatic_exclusions = automatic_exclusions | review_index.excluded_zh_hant(
-            automatic_exclusions
+        # derived-name policy, exactly as translation locking decides it. The
+        # base set is request-independent, so the expansion is cached per
+        # dictionary snapshot instead of walking every Hant row again.
+        automatic_exclusions = base_exclusions | _hant_exclusions_for(
+            snapshot, review_index, base_exclusions
         )
     mentions = review_index.collect_mentions(
         source,
@@ -2362,6 +2453,7 @@ def _review_pair_v2(
         _asserted_forms(
             candidates_by_surface[mention.source], direction, res,
             mention.source in automatic_exclusions,
+            excluded_surfaces=automatic_exclusions,
         )
         for mention, res in zip(mentions, mention_resolutions, strict=True)
     ]
@@ -2378,11 +2470,11 @@ def _review_pair_v2(
     target_lookup = (
         review_index.target_lookup_en if direction == "en" else review_index.target_lookup_zh
     )
-    if direction == "zh":
-        # A traditional alias inherits its simplified owner's exclusion so an
-        # ordinary-word surface cannot start reserving spans in review either.
+    if direction == "zh" and unasserted_forms:
+        # The fixed exclusions already carry their Hant aliases; a user's
+        # not-a-term choice only needs the reverse index for its own forms.
         excluded_dictionary_forms = set(excluded_dictionary_forms) | (
-            review_index.excluded_zh_hant(excluded_dictionary_forms)
+            review_index.excluded_zh_hant(unasserted_forms)
         )
     occurrence_model = _OccurrenceModel(
         target,
@@ -2428,8 +2520,14 @@ def _review_pair_v2(
             if index in ambiguous:
                 continue
             forms = asserted[index]
+            mention_candidates = candidates_by_surface[mentions[index].source]
             available = occurrence_model.occurrences(
-                mentions[index].source, candidates_by_surface[mentions[index].source], forms
+                mentions[index].source,
+                mention_candidates,
+                forms,
+                selected=_selected_candidate(
+                    mention_candidates, mention_resolutions[index]
+                ),
             )
             per_form = {
                 form: [span for span in available(target, form) if lo <= span[0] and span[1] <= hi]
@@ -2458,6 +2556,7 @@ def _review_pair_v2(
                 resolution=mention_resolution, occurrence_model=occurrence_model,
                 automatic_term_excluded=mention.source in automatic_exclusions,
                 ambiguous_repeat=index in ambiguous,
+                excluded_surfaces=automatic_exclusions,
             )
         )
 

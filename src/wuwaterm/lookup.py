@@ -139,6 +139,7 @@ class ReviewSnapshotCache:
         "review_index",
         "auto_exclusions_entry",
         "matcher_revision",
+        "hant_exclusions",
     )
 
     def __init__(self) -> None:
@@ -150,6 +151,8 @@ class ReviewSnapshotCache:
         ) = None
         # (Hant attribution revision, composed matcher revision).
         self.matcher_revision: tuple[str, str] | None = None
+        # (base exclusion set, Hant aliases inheriting it).
+        self.hant_exclusions: tuple[frozenset[str], frozenset[str]] | None = None
 
 
 @dataclass(frozen=True)

@@ -154,17 +154,21 @@ introducing a second notion of which term a Traditional surface belongs to.
 transaction as the entries, so one request can never mix dictionary revisions.
 
 - Review-v2 admits Hant surfaces on both sides. On a Chinese target
-  (`direction = "zh"`), a Hant spelling is an occurrence of the simplified
-  official form when every owner of that surface shares the form; a surface
-  shared by two meanings credits neither. On the source side, a Hant surface
-  joins the review scanner as an alias of its owners only when no exact row
-  already owns it, so its candidates stay the canonical `(zh, en)` pairs and
-  its span is the submitted position. One automaton still makes the longest
-  match win, a shared source surface keeps every owner, and a Hant alias
-  inherits its simplified owner's ordinary-word/derived-name exclusion unless
-  an exact row owns the surface. Hant surfaces also join the target surface
-  lookup. Japanese/Korean surfaces stay out. review-v1 keeps its frozen
-  simplified/English scanner and target reading, and has no matcher basis.
+  (`direction = "zh"`), a Hant spelling is an occurrence of its canonical
+  `(zh, en)` candidate only when every owner of that surface shares that one
+  pair; a surface shared by two senses credits neither, even when both write
+  the same simplified Chinese form, and an explicit `official_pair` selection
+  is restricted to the selected pair. On the source side, a Hant surface joins
+  the review scanner as an alias of its owners only when no exact row already
+  owns it, so its candidates stay the canonical `(zh, en)` pairs and its span
+  is the submitted position. One automaton still makes the longest match win,
+  a shared source surface keeps every owner selectable, and automatic
+  assertion withholds an owner excluded as an ordinary word while an explicit
+  choice may still select it. A Hant alias inherits its simplified owner's
+  exclusion unless an exact row owns the surface. Hant surfaces also join the
+  target surface lookup. Japanese/Korean surfaces stay out. review-v1 keeps
+  its frozen simplified/English scanner and target reading, and has no
+  matcher basis.
 - Review-v2's `matcher_revision` is exactly `MATCHER_REVISION` when the
   snapshot has no Hant rows, and otherwise a SHA-256 over the lexicon revision
   plus the Hant-only attribution revision. The attribution revision hashes
