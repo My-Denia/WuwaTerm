@@ -1608,4 +1608,4 @@ def test_hard_repair_skeleton_reuses_the_shared_format_scanners():
         "散华见到了桑华。"
     ) != _hard_repair_skeleton("桑华见到了散华。")
     # Ordinary comparison text is not a tag and stays part of the skeleton.
-    assert _hard_repair_skeleton("x < y") != _hard_repair_skeleton("x > y")
+    assert _hard_repair_skeleton("x < y > z") != _hard_repair_skeleton("x < w > z")
