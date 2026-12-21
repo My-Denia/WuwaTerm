@@ -636,7 +636,7 @@ def test_build_translation_prompt_shares_structured_references_without_changing_
             "冷凝",
             "Glacio",
             "element:glacio",
-            "Ice-aligned element.",
+            None,
         ),
     ]
 

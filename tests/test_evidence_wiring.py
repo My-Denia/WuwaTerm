@@ -24,6 +24,7 @@ from wuwaterm.domain_knowledge import (
     compact_domain_knowledge_char_cap,
     domain_knowledge_prompt_token_budget,
     estimate_prompt_tokens,
+    prepare_prompt_domain_knowledge_candidates,
 )
 from wuwaterm.evidence import (
     CanonicalSourceView,
@@ -349,6 +350,242 @@ def test_compact_knowledge_block_stays_within_mixed_token_budget(source_len: int
     assert len(body) <= compact_domain_knowledge_char_cap(source)
     assert len(body.splitlines()) >= 1
     assert all("=" in line for line in body.splitlines())
+
+
+def _motorbike_candidates(
+    source: str, alias_spans: tuple[tuple[int, int], ...]
+) -> tuple[DomainKnowledgeCandidate, DomainKnowledgeCandidate]:
+    complete_start = source.index("科考摩托")
+    weak_alias = DomainKnowledgeCandidate(
+        entity_id="echo_skill:280002",
+        source_surface="摩托",
+        zh="燎照之骑",
+        en="Inferno Rider",
+        entity_type="echo_skill",
+        trust_tier="community_curated",
+        retrieval_channel="lexical_alias",
+        score=0.99,
+        context_gloss="gloss!",
+        matched_source_spans=alias_spans,
+        evidence_tier="exact_alias",
+        requires_domain_context=True,
+    )
+    complete = DomainKnowledgeCandidate(
+        entity_id="loading_tip:201107",
+        source_surface="科考摩托",
+        zh="科考摩托",
+        en="Expedition Motorbike",
+        entity_type="loading_tip",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.95,
+        matched_source_spans=((complete_start, complete_start + 4),),
+        evidence_tier="exact_surface",
+    )
+    return weak_alias, complete
+
+
+def _kb_plan(
+    source: str,
+    candidates: tuple[DomainKnowledgeCandidate, ...],
+    *,
+    to_chinese: bool = False,
+) -> TranslationPlan:
+    return TranslationPlan(
+        source_text=source,
+        prepared_text=source,
+        locked_text=source,
+        locks=(),
+        references=(),
+        to_chinese=to_chinese,
+        domain_knowledge_candidates=candidates,
+    )
+
+
+def test_prompt_admission_drops_alias_covered_by_complete_official_pair() -> None:
+    source = "漂泊者驾驶科考摩托。"
+    covered_start = source.index("摩托")
+    weak_alias, complete = _motorbike_candidates(
+        source, ((covered_start, covered_start + 2),)
+    )
+    selected = prepare_prompt_domain_knowledge_candidates(
+        source, (weak_alias, complete)
+    )
+    assert [candidate.entity_id for candidate in selected] == ["loading_tip:201107"]
+    render = render_compact_domain_knowledge(
+        selected, to_chinese=False, source_text=source
+    )
+    assert "科考摩托=Expedition Motorbike" in render.body
+    assert "摩托=Inferno Rider" not in render.body
+    assert len(render.lines) == len(render.references) == 1
+
+
+def test_prompt_evidence_keeps_only_uncovered_alias_occurrence() -> None:
+    source = "漂泊者驾驶科考摩托，后来换成摩托。"
+    covered_start = source.index("摩托")
+    independent_start = source.index("摩托", covered_start + 2)
+    weak_alias, complete = _motorbike_candidates(
+        source,
+        (
+            (covered_start, covered_start + 2),
+            (independent_start, independent_start + 2),
+        ),
+    )
+    selected = prepare_prompt_domain_knowledge_candidates(
+        source, (weak_alias, complete)
+    )
+    by_id = {candidate.entity_id: candidate for candidate in selected}
+    assert by_id["echo_skill:280002"].matched_source_spans == (
+        (independent_start, independent_start + 2),
+    )
+
+    built = build_translation_prompt(_kb_plan(source, (weak_alias, complete)))
+    render = built.domain_knowledge_render
+    assert render is not None and built.evidence_ledger is not None
+    assert "科考摩托=Expedition Motorbike" in built.messages[0]["content"]
+    assert "摩托=Inferno Rider" in built.messages[0]["content"]
+    weak_mentions = [
+        mention
+        for mention in built.evidence_ledger.prompt_mentions()
+        if mention.mention_id.startswith("domain_knowledge:")
+        and mention.surface == "摩托"
+    ]
+    assert [m.span for m in weak_mentions] == [
+        (independent_start, independent_start + 2)
+    ]
+
+
+def test_kb_ledger_resolves_full_surface_span_from_truncated_probe_fragment() -> None:
+    source = "甲" * 112 + "科考摩托"
+    full_start = source.index("科考摩托")
+    for spans in (
+        ((full_start, full_start + 3), (full_start, full_start + 4)),
+        ((full_start, full_start + 3),),
+    ):
+        candidate = DomainKnowledgeCandidate(
+            entity_id="loading_tip:201107",
+            source_surface="科考摩托",
+            zh="科考摩托",
+            en="Expedition Motorbike",
+            entity_type="loading_tip",
+            trust_tier="official_authoritative",
+            retrieval_channel="lexical_alias",
+            score=0.95,
+            matched_source_spans=spans,
+            evidence_tier="exact_surface",
+        )
+        built = build_translation_prompt(_kb_plan(source, (candidate,)))
+        assert built.evidence_ledger is not None
+        kb_mentions = [
+            mention
+            for mention in built.evidence_ledger.prompt_mentions()
+            if mention.mention_id.startswith("domain_knowledge:")
+        ]
+        assert [mention.span for mention in kb_mentions] == [
+            (full_start, full_start + 4)
+        ]
+        assert kb_mentions[0].surface == "科考摩托"
+
+
+def test_compact_kb_budget_reserves_complete_pair_before_optional_gloss() -> None:
+    # Minimal synthetic 39-token counterexample: the earlier surface's long
+    # optional gloss used to render first and evict the later complete pair.
+    source = "源" * 260
+    assert domain_knowledge_prompt_token_budget(source) == 39
+    early = DomainKnowledgeCandidate(
+        entity_id="term:a",
+        source_surface="TermA",
+        zh="甲",
+        en="TermA",
+        entity_type="term",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.99,
+        context_gloss="释义" * 8,
+        evidence_tier="exact_surface",
+        requires_domain_context=True,
+    )
+    later = DomainKnowledgeCandidate(
+        entity_id="element:b",
+        source_surface="TermB",
+        zh="乙" * 30,
+        en="TermB",
+        entity_type="element",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.90,
+        evidence_tier="exact_surface",
+    )
+    render = render_compact_domain_knowledge(
+        (early, later), to_chinese=True, source_text=source
+    )
+    assert "TermB=" + "乙" * 30 in render.body
+    assert "释义" * 8 not in render.body
+    assert "[term]" in render.body
+    assert [c.entity_id for c in render.selected_candidates] == ["term:a", "element:b"]
+    assert estimate_prompt_tokens(render.body) <= 39
+
+
+def test_kb_reference_and_ledger_gloss_follow_rendered_text() -> None:
+    long_source = "鸣潮 TermA " + "a" * 1492
+    term_start = long_source.index("TermA")
+    omitted = DomainKnowledgeCandidate(
+        entity_id="term:omitted",
+        source_surface="TermA",
+        zh="甲",
+        en="TermA",
+        entity_type="term",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.9,
+        context_gloss="很长的释义" * 20,
+        matched_source_spans=((term_start, term_start + 5),),
+        evidence_tier="exact_surface",
+        requires_domain_context=True,
+    )
+    built = build_translation_prompt(
+        _kb_plan(long_source, (omitted,), to_chinese=True)
+    )
+    render = built.domain_knowledge_render
+    assert render is not None and built.evidence_ledger is not None
+    assert "TermA=甲" in render.body
+    assert "很长的释义" not in render.body
+    assert render.references and render.references[0].gloss is None
+    kb_mentions = [
+        mention
+        for mention in built.evidence_ledger.prompt_mentions()
+        if mention.mention_id.startswith("domain_knowledge:")
+    ]
+    assert kb_mentions and kb_mentions[0].semantic_note is None
+
+    short_source = "鸣潮 Focus 在此。"
+    focus_start = short_source.index("Focus")
+    focus = DomainKnowledgeCandidate(
+        entity_id="skill:focus",
+        source_surface="Focus",
+        zh="专注",
+        en="Focus",
+        entity_type="skill",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.9,
+        context_gloss="集中注意 | Focus attention",
+        matched_source_spans=((focus_start, focus_start + 5),),
+        evidence_tier="exact_surface",
+        requires_domain_context=True,
+    )
+    kept = build_translation_prompt(_kb_plan(short_source, (focus,), to_chinese=True))
+    kept_render = kept.domain_knowledge_render
+    assert kept_render is not None and kept.evidence_ledger is not None
+    assert "Focus=专注" in kept_render.body
+    assert "集中注意" in kept_render.body
+    assert kept_render.references and kept_render.references[0].gloss == "集中注意"
+    kept_mentions = [
+        mention
+        for mention in kept.evidence_ledger.prompt_mentions()
+        if mention.mention_id.startswith("domain_knowledge:")
+    ]
+    assert kept_mentions and kept_mentions[0].semantic_note == "集中注意"
 
 
 def test_long_source_scales_the_char_cap_and_shares_it_with_unlocked_kb_entities() -> None:

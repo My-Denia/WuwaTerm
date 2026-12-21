@@ -1455,6 +1455,27 @@ def evaluate_knowledge_admission(
         reference_surfaces=reference_surfaces,
     )
 
+    def full_surface_spans(
+        candidate: DomainKnowledgeCandidate,
+        resolved_spans: tuple[tuple[int, int], ...],
+    ) -> tuple[tuple[int, int], ...]:
+        surface_norm = normalize_text(candidate.source_surface)
+        full = tuple(
+            (start, end)
+            for start, end in resolved_spans
+            if 0 <= start < end <= len(text)
+            and normalize_text(text[start:end]) == surface_norm
+        )
+        if full:
+            return full
+        # Retrieval can carry a shorter FTS probe span for an exact surface;
+        # never let that fragment stand in for the full official occurrence.
+        return tuple(
+            span
+            for span in find_normalized_spans(norm_index, candidate.source_surface)
+            if not _is_span_covered(span, occupied)
+        )
+
     selected: list[DomainKnowledgeCandidate] = []
     seen_entities: set[str] = set()
     seen_pairs: set[tuple[str, str]] = set()
@@ -1467,15 +1488,17 @@ def evaluate_knowledge_admission(
     # Existing score order within each group; exploration tools always
     # evaluate after established evidence so they only spend leftover
     # budget and can never displace or re-order original candidates.
-    for candidate in sorted(
+    ordered_candidates = sorted(
         category_candidates,
         key=lambda item: (item.entity_type == "exploration_tool", _candidate_sort_key(item)),
-    ):
-        if len(selected) >= max_candidates or used_scalars >= max_scalars:
-            break
-        if candidate.entity_id in seen_entities:
-            continue
-
+    )
+    # Resolve lock/conflict-filtered uncovered spans and evidence admission
+    # once per candidate; aliases may only be trimmed by complete surfaces
+    # that survive this same validation.
+    validated: list[
+        tuple[DomainKnowledgeCandidate, bool, tuple[tuple[int, int], ...], tuple[str, str]]
+    ] = []
+    for candidate in ordered_candidates:
         is_exact_tier = candidate.evidence_tier in ("exact_surface", "exact_alias")
         is_plain_exact = is_exact_tier and not candidate_needs_domain_context(candidate)
         surface_norm = normalize_text(candidate.source_surface)
@@ -1524,7 +1547,72 @@ def evaluate_knowledge_admission(
             if tier_verdict == "homograph":
                 rejected_homograph = True
             continue
+        validated.append(
+            (candidate, is_exact_tier, tuple(uncovered_spans), (zh_norm, en_norm))
+        )
 
+    if prompt_injection:
+        reliable_complete: list[
+            tuple[DomainKnowledgeCandidate, tuple[tuple[int, int], ...]]
+        ] = []
+        for complete, _exact, spans, _pair in validated:
+            if (
+                complete.evidence_tier == "exact_surface"
+                and not candidate_needs_domain_context(complete)
+                and _TRUST_TIER_PRIORITY[complete.trust_tier]
+                <= _TRUST_TIER_PRIORITY["official_derived"]
+            ):
+                full_spans = full_surface_spans(complete, spans)
+                if full_spans:
+                    reliable_complete.append((complete, full_spans))
+        if reliable_complete:
+            filtered: list[
+                tuple[
+                    DomainKnowledgeCandidate,
+                    bool,
+                    tuple[tuple[int, int], ...],
+                    tuple[str, str],
+                ]
+            ] = []
+            for candidate, is_exact_tier, spans, pair_key in validated:
+                if candidate.evidence_tier == "exact_alias" and spans:
+                    alias_spans = full_surface_spans(candidate, spans)
+                    covering = [
+                        complete_spans
+                        for complete, complete_spans in reliable_complete
+                        if _TRUST_TIER_PRIORITY[candidate.trust_tier]
+                        >= _TRUST_TIER_PRIORITY[complete.trust_tier]
+                    ]
+                    if alias_spans and covering:
+                        remaining = tuple(
+                            span
+                            for span in alias_spans
+                            if not any(
+                                complete_start <= start
+                                and end <= complete_end
+                                and (complete_end - complete_start)
+                                > (end - start)
+                                for complete_spans in covering
+                                for complete_start, complete_end in complete_spans
+                            )
+                        )
+                        if not remaining:
+                            continue
+                        if remaining != candidate.matched_source_spans:
+                            candidate = replace(
+                                candidate, matched_source_spans=remaining
+                            )
+                        spans = remaining
+                filtered.append(
+                    (candidate, is_exact_tier, spans, pair_key)
+                )
+            validated = filtered
+
+    for candidate, is_exact_tier, uncovered_spans, pair_key in validated:
+        if len(selected) >= max_candidates or used_scalars >= max_scalars:
+            break
+        if candidate.entity_id in seen_entities:
+            continue
         if (
             candidate.evidence_tier == "partial_surface"
             and candidate.graph_anchor_count == 0
@@ -1536,11 +1624,8 @@ def evaluate_knowledge_admission(
             )
         ):
             continue
-
-        pair_key = (zh_norm, en_norm)
         if pair_key in seen_pairs:
             continue
-
         fitted = _fit_candidate_to_budget(candidate, max_scalars - used_scalars)
         if fitted is None:
             if is_exact_tier:
