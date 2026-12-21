@@ -244,6 +244,20 @@ def test_polysemous_preferred_reference_is_judged_per_occurrence_context(tmp_pat
     assert len(calls) == 2
     assert "untranslated game term Rover" in calls[1]["messages"][0]["content"]
 
+    # Semicolon-separated clauses follow the same clause boundary for both
+    # context checks and alignment: fixing only the game clause is accepted.
+    semicolon_source = "The Resonator Rover nods; the museum labels its model Rover."
+    semicolon_draft = "共鸣者 Rover 点点头；博物馆把它的模型命名为 Rover。"
+    semicolon_retry = "共鸣者漂泊者点点头；博物馆把它的模型命名为 Rover。"
+    translator, calls = _translator(
+        tmp_path,
+        (rover,),
+        (semicolon_draft, semicolon_retry),
+        name="polysemous-semicolon-clauses.db",
+    )
+    assert _translate(translator, semicolon_source) == semicolon_retry
+    assert len(calls) == 2
+
     # Two game-context occurrences with one translated repair the missing one.
     source = (
         "The Resonator Rover nods. Rover attacks in Jinzhou.\n\n"
@@ -296,10 +310,30 @@ def test_polysemous_preferred_reference_is_judged_per_occurrence_context(tmp_pat
         tmp_path,
         (rover,),
         (draft, merged_retry),
-        name="polysemous-merged-malicious-retry.db",
+        name="polysemous-merged-overwrite-retry.db",
     )
     assert _translate(translator, source) == draft
     assert len(calls) == 2
+
+    # An initial draft that already merged the first two sentences has lost
+    # alignment for the mixed contexts; whole-text counts must neither start a
+    # repair nor accept a retry that only translates the museum sentence.
+    merged_draft = (
+        "共鸣者漂泊者点点头，Rover 在锦州发起攻击。\n\n"
+        "博物馆把它的模型命名为 Rover。"
+    )
+    museum_only_retry = (
+        "共鸣者漂泊者点点头，Rover 在锦州发起攻击。\n\n"
+        "博物馆把它的模型命名为 漂泊者。"
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (rover,),
+        (merged_draft, museum_only_retry),
+        name="polysemous-merged-malicious-retry.db",
+    )
+    assert _translate(translator, source) == merged_draft
+    assert len(calls) == 1
 
     # The clearly alignable reverse mix is not accepted as protected prose:
     # the game sentence still carries Latin Rover and must be repaired.
