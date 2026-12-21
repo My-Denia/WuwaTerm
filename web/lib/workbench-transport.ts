@@ -1,4 +1,5 @@
 import { classifyFailure } from './semantic-run.js';
+import { retryAfterSeconds } from './wire-text.js';
 import { workbenchFetch } from './ui-runtime.ts';
 
 export const REVIEW_FEATURES = 'dense-128,reason-v1';
@@ -32,8 +33,16 @@ export async function postWorkbench(path: string, body: object, options: { signa
 /** Translate a failed response to the existing serial-run actions. */
 export function runFailure(response: Response, body: Record<string, unknown> | null) {
   const reason = typeof body?.reason === 'string' ? body.reason : 'fallback';
-  const header = Number(response.headers.get('retry-after'));
+  const rawHeader = response.headers.get('retry-after');
+  const header = Number(rawHeader);
   const retry = typeof body?.retry_after_seconds === 'number' ? body.retry_after_seconds : Number.isFinite(header) && header > 0 ? header : undefined;
   const requestId = typeof body?.request_id === 'string' && body.request_id ? body.request_id : undefined;
-  return { code: reason, ...(requestId ? { requestId } : {}), classification: classifyFailure({ status: response.status, reason, retryAfterSeconds: retry }) };
+  // An admitted refusal is advisory only. Never schedule it as a pool retry.
+  const retryAfter = response.status === 429 && reason === 'upstream_rate_limited' ? retryAfterSeconds(rawHeader) : undefined;
+  return {
+    code: reason,
+    ...(requestId ? { requestId } : {}),
+    ...(retryAfter !== undefined ? { retryAfter } : {}),
+    classification: classifyFailure({ status: response.status, reason, retryAfterSeconds: retry }),
+  };
 }

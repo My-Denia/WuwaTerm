@@ -1,5 +1,5 @@
 import { admitRequest, configuredUpstream, coreAuth, sensitiveToUpstream } from './hosted-core.js';
-import { boundedText, nonEmptyString } from './wire-text.js';
+import { boundedText, nonEmptyString, retryAfterSeconds } from './wire-text.js';
 export { configuredUpstream, runtimeEnvironment } from './hosted-core.js';
 import { MAX_CHOICES, MAX_V4_CHOICES, REASON_VALUES, REASON_VALUES_V5, validAlignments, validReport } from './manuscript.js';
 import { revisionOf } from './review-report.js';
@@ -531,7 +531,7 @@ function compatibleErrorStatus(code, status) {
   return allowed[status]?.includes(code) === true;
 }
 
-async function projectApiError(upstream, controller, configured, upstreamUrl) {
+async function projectApiError(upstream, controller, configured, upstreamUrl, endpoint = null) {
   const raw = await readBoundedBody(upstream, controller.signal);
   if (!raw.ok) return errorResponse(raw.reason);
   let body;
@@ -547,7 +547,14 @@ async function projectApiError(upstream, controller, configured, upstreamUrl) {
   if (sensitiveToUpstream({ status: 'unavailable', reason: projectedReason, request_id: body.request_id }, configured, upstreamUrl)) {
     return errorResponse('upstream_schema_mismatch');
   }
-  return errorResponse(projectedReason, body.request_id);
+  const response = errorResponse(projectedReason, body.request_id);
+  if (endpoint === 'v1/translations' && projectedReason === 'upstream_rate_limited') {
+    const seconds = retryAfterSeconds(upstream.headers.get('retry-after'));
+    if (seconds !== undefined && !sensitiveToUpstream({ seconds }, configured, upstreamUrl)) {
+      response.headers.set('retry-after', String(seconds));
+    }
+  }
+  return response;
 }
 
 // The generic read path: a Core route whose body the caller validates and projects, and whose errors stay coarse unless
@@ -639,7 +646,7 @@ async function upstreamJsonCall({
       if (!strictJsonContentType(upstream.headers.get('content-type') ?? '')) {
         return rejectUpstream(upstream, 'upstream_invalid_content_type');
       }
-      return await projectApiError(upstream, controller, configured, upstreamUrl);
+      return await projectApiError(upstream, controller, configured, upstreamUrl, endpoint);
     }
     if (upstream.status === 401) return rejectUpstream(upstream, 'upstream_unauthorized');
     if (upstream.status === 403) return rejectUpstream(upstream, 'upstream_forbidden');

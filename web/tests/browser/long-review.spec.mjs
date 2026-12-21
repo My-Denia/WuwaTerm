@@ -251,6 +251,54 @@ test('the term run shows waiting, retrying, paused and failed apart', async ({ p
   expect(await termStates(page)).toEqual(['current', 'current', 'pending', 'pending']);
 });
 
+test('an admitted translation rate limit advises a wait and only continues manually', async ({ page }, testInfo) => {
+  await page.clock.install();
+  // A translated title and three explicitly untranslated field notes keep the partial draft aligned.
+  const title = '北岸巡查记录';
+  const target = 'North Shore Patrol Log';
+  const sections = [
+    ['清晨，巡查队从旧码头出发。昨夜的潮水漫过了石阶，系船柱旁还挂着一缕水草。', 'At dawn the patrol left the old pier. The tide had covered the steps overnight, leaving a strand of weed on the mooring post.'],
+    ['午后，风向转北。我们绕过防波堤，在灯塔下找到了失踪的浮标。', 'The wind turned north in the afternoon. We rounded the breakwater and found the missing buoy below the lighthouse.'],
+    ['入夜前，渡船恢复通行。值班员在地图上标出浅滩，提醒明早的船只绕行。', 'Ferry service resumed before dark. The watch officer marked the shoal on the chart so the morning boats could steer clear.'],
+  ];
+  const paragraphs = [title, ...sections.map(([text]) => text)];
+  const source = paragraphs.join('\n\n');
+  const alignments = paragraphs.map((text, i) => {
+    const start = source.indexOf(text);
+    return { source: { start, end: start + text.length, text }, target: i === 0 ? { start: 0, end: target.length, text: target } : null };
+  });
+  const rec = await openWorkbench(page, {
+    capabilities: ['translation-context-v1'],
+    translateFailures: { 2: { ...failure(429, 'upstream_rate_limited', { request_id: 'synthetic-limit' }), headers: { 'retry-after': '37' } } },
+    translate: body => sections.find(([text]) => text === body.text)[1],
+  });
+  const file = serializeWorkfile({ source, target, direction: 'en', alignments, choices: [], history: [] });
+  await page.getByLabel('选择稿件文件').setInputFiles(asFile(file));
+  await expectEditorValue(page, '#review-source', source);
+  await page.getByRole('button', { name: S.translateResume, exact: true }).click();
+  const resume = page.getByRole('button', { name: S.resumeTranslate, exact: true });
+  await expect(status(page)).toHaveAttribute('data-run-state', 'failed');
+  const reason = fill(S.translationRateLimit, { n: 37, button: S.resumeTranslate });
+  await expect(status(page)).toHaveText(`${fill(S.phaseStopped, { reason })} ${fill(M.failure.requestId, { id: 'synthetic-limit' })}`);
+  const completed = [target, sections[0][1]].join('\n\n');
+  await expectEditorValue(page, '#review-target', completed);
+  await expect(page.locator('.mismatch-banner')).toHaveCount(0);
+  for (const [width, height] of [[390, 844], [1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    await status(page).evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await expect(status(page)).toBeInViewport({ ratio: 1 });
+    await expect(resume).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: testInfo.outputPath(`translation-rate-limit-${width}x${height}.png`) });
+  }
+  await page.clock.fastForward(60_000);
+  await expectEditorValue(page, '#review-target', completed);
+  expect(rec.translations).toHaveLength(2);
+  await resume.click();
+  await expect(status(page)).toHaveAttribute('data-run-state', 'done');
+  await expectEditorValue(page, '#review-target', [target, ...sections.map(([, text]) => text)].join('\n\n'));
+  expect(rec.translations.map(b => b.text)).toEqual([1, 2, 2, 3].map(i => paragraphs[i]));
+});
+
 test('the segment translation run shows waiting, retrying, paused and failed apart', async ({ page }, testInfo) => {
   let release;
   const held = new Promise(resolve => { release = resolve; });

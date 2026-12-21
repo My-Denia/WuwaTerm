@@ -103,7 +103,7 @@ export async function installRoutes(page, options = {}) {
       const n = rec.translations.length;
       if (translateHold[n]) await translateHold[n];
       const failed = translateFailures[n];
-      if (failed) return route.fulfill({ status: failed.status, json: failed.body });
+      if (failed) return route.fulfill({ status: failed.status, headers: failed.headers, json: failed.body });
       const text = translate ? translate(body, n) : `Translated ${n}.`;
       return route.fulfill({ json: { kind: 'exact', text, direction: body.to ?? 'en', dictionary_miss: false, request_id: 'synthetic-translation' } });
     }
