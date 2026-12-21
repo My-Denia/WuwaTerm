@@ -1041,3 +1041,112 @@ def test_protected_text_uses_the_nfkc_middle_dot_spelling(tmp_path):
         )
         assert [ref.source for ref in locked.references] == [surface]
         assert locked.references[0].occurrences[0].matched_text == raw
+
+
+def test_position_uncertain_name_is_not_preferred_and_keeps_its_span(tmp_path):
+    # A quoted spelling and a one-word name continued by an unknown capitalized
+    # word are only formal evidence. They keep their exact spans, are graded
+    # ambiguous/optional instead of preferred, and render as POSSIBLY at, never
+    # as a hard NOT at. The #635 retry check still sees them.
+    translator = _service(
+        tmp_path,
+        (_record("阿尔法", "Alpha"), _record("贝塔", "Beta")),
+    )
+    source = (
+        "Alpha greeted the team. "
+        "The exhibit labeled \u201cAlpha\u201d stood nearby. "
+        "Alpha Voss signed the sheet. "
+        "Alpha returned."
+    )
+    _answer, plan = translator.plan_translation(source, to_chinese=True)
+    assert plan is not None
+
+    by_surface = {
+        ref.source: [occ.position for occ in ref.occurrences]
+        for ref in plan.references
+    }
+    assert by_surface == {
+        "Alpha": ["admitted", "uncertain", "uncertain", "admitted"],
+    }
+
+    ledger = plan.evidence_ledger
+    assert ledger is not None
+    graded = [
+        (mention.decision, mention.obligation)
+        for mention in ledger.mentions
+        if mention.surface == "Alpha"
+    ]
+    assert sorted(graded) == sorted(
+        [
+            ("linked", "preferred"),
+            ("linked", "preferred"),
+            ("ambiguous", "optional"),
+            ("ambiguous", "optional"),
+        ]
+    )
+
+    prompt = _prompt(plan, to_chinese=True)
+    assert "Scoped term references:\n" in prompt
+    assert "At a 'POSSIBLY at:' context" in prompt
+    assert "Alpha = 阿尔法 (resonator) — ONLY at:" in prompt
+    assert "| POSSIBLY at:" in prompt
+    scoped_block = prompt.split("Scoped term references:\n", 1)[1]
+    assert "NOT at:" not in scoped_block
+
+    # A lone odd spelling is uncertain, not upgraded to the known character
+    # and not excluded either.
+    lone = _lock(translator, "The exhibit labeled \u201cAlpha\u201d rolled on.", to_chinese=True)
+    assert [
+        occ.position for ref in lone.references for occ in ref.occurrences
+    ] == ["uncertain"]
+
+    # Another known character and a game location in the same sentence are not
+    # evidence that the unknown full name's head is the known character.
+    same_sentence = _lock(
+        translator, "Alpha Voss interviewed Beta in Jinzhou.", to_chinese=True
+    )
+    alpha = next(ref for ref in same_sentence.references if ref.source == "Alpha")
+    assert [occ.position for occ in alpha.occurrences] == ["uncertain"]
+
+
+def test_formal_position_evidence_yields_to_context_and_titles(tmp_path):
+    # Quotation alone is not a label: a quoted name beside game context or in
+    # clause-initial emphasis stays attached. A capitalized continuation that
+    # reads as a title is not a two-word person name either.
+    translator = _service(tmp_path, (_record("阿尔法", "Alpha"),))
+
+    for text in (
+        "Alpha joined the team. \u201cAlpha\u201d is the Resonator I selected.",
+        "Alpha joined the team. \u201cAlpha\u201d nodded.",
+        "Alpha arrived. Alpha Build Guide.",
+    ):
+        locked = _lock(translator, text, to_chinese=True)
+        assert all(
+            occ.position == "admitted"
+            for ref in locked.references
+            for occ in ref.occurrences
+        ), text
+
+
+def test_official_full_name_and_explicit_alias_keep_their_references(tmp_path):
+    # The position rules never take a reference away from a name the
+    # dictionary states in full, nor from a quoted spelling the source itself
+    # introduces as an alias.
+    translator = _service(
+        tmp_path,
+        (
+            _record("阿尔法", "Alpha", table="short"),
+            _record("阿尔法·沃斯", "Alpha Voss", table="full"),
+        ),
+    )
+
+    full = _lock(translator, "Alpha Voss signed. Alpha waved.", to_chinese=True)
+    assert {ref.source for ref in full.references} == {"Alpha Voss", "Alpha"}
+    assert all(occ.admitted for ref in full.references for occ in ref.occurrences)
+
+    alias = _lock(
+        translator,
+        "The unit known as \u201cAlpha\u201d returned. Alpha waved.",
+        to_chinese=True,
+    )
+    assert all(occ.admitted for ref in alias.references for occ in ref.occurrences)

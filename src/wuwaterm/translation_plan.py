@@ -149,6 +149,7 @@ RETRY_BUDGET_HEADROOM_SECONDS = 2.0
 POSTPROCESS_POLICY_VERSION = (
     "paragraph-regroup-v2+restore-v2+tag-integrity-v1+mention-evidence-v2"
     "+term-review-v2+contextual-position-v1+kb-full-name-v2"
+    "+entity-position-v1"
 )
 PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE = (
     "\nThe source has exactly {paragraphs} paragraphs separated by "
@@ -230,7 +231,22 @@ SCOPED_REFERENCE_INSTRUCTION = (
     "(core_term) sense, use (speaker) only for a dialogue speaker label or a "
     "speaking person, never for an item or gameplay object.\n"
 )
+# Used instead of SCOPED_REFERENCE_INSTRUCTION only when a rendered reference
+# carries a POSSIBLY at context: the base sentence says "only in ONLY at",
+# which would contradict the POSSIBLY marker.
+SCOPED_REFERENCE_INSTRUCTION_WITH_POSSIBLY = (
+    "Several official pairs for one surface are alternatives: pick the sense "
+    "this occurrence supports and never enforce all. Casing is only a hint. "
+    "Apply a scoped reference in its 'ONLY at:' contexts (everywhere when "
+    "marked '(all occurrences in this text)'). At a 'POSSIBLY at:' context, "
+    "use it only when that occurrence clearly names the same thing; otherwise "
+    "translate its own meaning. Never apply it in 'NOT at:' contexts or to "
+    "other words. For a term with a (speaker) sense and an (item) or "
+    "(core_term) sense, use (speaker) only for a dialogue speaker label or a "
+    "speaking person, never for an item or gameplay object.\n"
+)
 SCOPED_REFERENCE_HEADER = "Scoped term references:\n"
+
 # Offline/experimental only (RequestPolicy.ambiguous_mention_exposure). Not a
 # PromptTemplates field: the default prompt bytes and template identity stay
 # exactly as they are while exposure is "off".
@@ -2905,6 +2921,7 @@ class _PromptReferenceSelections:
     rendered_global_refs: tuple[TermReference, ...]
     reference_lines: str
     needs_scope: bool
+    has_uncertain: bool
 
 
 def _prompt_reference_selections(
@@ -2938,6 +2955,11 @@ def _prompt_reference_selections(
     needs_scope = (
         references_need_scope_instruction(renderable_refs) or bool(scoped_lines)
     )
+    has_uncertain = any(
+        occ.uncertain
+        for reference in rendered_scoped_refs
+        for occ in reference.occurrences
+    )
     return _PromptReferenceSelections(
         coerced_refs=coerced_refs,
         global_refs=global_refs,
@@ -2949,6 +2971,7 @@ def _prompt_reference_selections(
         rendered_global_refs=rendered_global_refs,
         reference_lines=reference_lines,
         needs_scope=needs_scope,
+        has_uncertain=has_uncertain,
     )
 
 
@@ -3179,6 +3202,26 @@ def assemble_request_evidence(
                 zh_hant=reference.zh,
                 en=reference.en,
             )
+            if occurrence.uncertain:
+                # Formal position evidence (a quoted spelling, a one-word name
+                # continued by an unknown capitalized word) keeps the mention
+                # and its exact span, but grades it ``ambiguous``/``optional``:
+                # the official pair may or may not apply, so it is neither a
+                # prompt requirement nor a preferred obligation. The span
+                # stays available to the retry protection that must keep the
+                # preserved source name.
+                _add_mention(
+                    mention_id=(
+                        f"dictionary_uncertain:{reason_key}:"
+                        f"{len(mentions):04d}:{start}:{end}"
+                    ),
+                    span=span,
+                    sense=sense,
+                    decision="ambiguous",
+                    decided_by="negative_shield",
+                    obligation="optional",
+                )
+                continue
             _add_mention(
                 mention_id=(
                     f"dictionary_reference:{reason_key}:"
@@ -3835,7 +3878,11 @@ def build_translation_prompt(
         if not plan.to_chinese:
             system_content += ZH_EN_ARTICLE_HINT
         if needs_scope:
-            system_content += templates.scoped_reference
+            system_content += (
+                SCOPED_REFERENCE_INSTRUCTION_WITH_POSSIBLY
+                if selections.has_uncertain
+                else templates.scoped_reference
+            )
         if reference_lines:
             system_content += f"Dictionary term references:\n{reference_lines}"
         if scoped_lines:

@@ -21,6 +21,7 @@ from .cjk_span import (
 )
 from .domain_knowledge import has_query_domain_context
 from .normalize import LINE_BREAK_RE, LINE_BREAKS, match_view
+from .text_spans import clause_units
 from .protected_text import ProtectedText
 from .single_char_context import (
     ContextEntity,
@@ -111,6 +112,15 @@ class TermOccurrence:
     ``start`` and ``end`` index the visible segment at ``segment_index``.
     ``model_start`` and ``model_end`` index the final ``locked_text`` handed to
     the model (after term and structural placeholder substitution).
+
+    ``position`` is explainable evidence authority, not a second match:
+    ``admitted`` means the occurrence may name the entity here; ``uncertain``
+    means only formal shape (quotation, or a one-word name continued by an
+    unknown capitalized word) suggests another use, with no local context
+    that keeps it. An uncertain occurrence keeps its exact coordinates and the
+    dictionary pair, so the prompt can mark it ``POSSIBLY at:`` and later
+    position checks can protect the preserved source name; it is never a
+    hard ``NOT at:``.
     """
 
     start: int
@@ -119,6 +129,15 @@ class TermOccurrence:
     segment_index: int = 0
     model_start: int | None = None
     model_end: int | None = None
+    position: Literal["admitted", "uncertain"] = "admitted"
+
+    @property
+    def admitted(self) -> bool:
+        return self.position == "admitted"
+
+    @property
+    def uncertain(self) -> bool:
+        return self.position == "uncertain"
 
     def shifted_model(self, delta: int) -> TermOccurrence:
         if self.model_start is None or self.model_end is None:
@@ -130,6 +149,7 @@ class TermOccurrence:
             segment_index=self.segment_index,
             model_start=self.model_start + delta,
             model_end=self.model_end + delta,
+            position=self.position,
         )
 
 
@@ -214,14 +234,16 @@ def is_contextual_reference(category: str, *, to_chinese: bool) -> bool:
 def is_occurrence_scoped_reference(ref: TermReference) -> bool:
     """Return whether ``ref`` applies only to specific admitted occurrences.
 
-    Two mechanisms are unconditionally occurrence-scoped: single-character CJK
-    resonator/speaker mentions and bounded closed-class 2-character skill stems.
-    Legacy tuple references without occurrences remain global references.
+    Three mechanisms are unconditionally occurrence-scoped: single-character
+    CJK resonator/speaker mentions, bounded closed-class 2-character skill
+    stems, and a reference carrying a position-uncertain occurrence. Legacy
+    tuple references without occurrences remain global references.
     """
     return (
         ref.origin == "scoped_skill_stem"
         or ref.reason == "single_char_name_mention"
         or (len(ref.source) == 1 and is_cjk_character(ref.source) and bool(ref.occurrences))
+        or any(not occ.admitted for occ in ref.occurrences)
     )
 
 
@@ -298,6 +320,159 @@ def _is_strictly_enclosed(
     )
 
 
+# A known Latin surface can stand inside a longer unknown proper name
+# (``Aster Voss``) or as a quoted label (``the exhibit labeled
+# "Aster"``). Shape alone cannot say that occurrence is an ordinary word or a
+# different person, so it never produces a hard exclusion: it only marks the
+# occurrence uncertain. An official full name, an explicit alias frame, or
+# (for a quoted spelling) local game context keeps it admitted.
+_QUOTE_PAIRS: Mapping[str, str] = {
+    "\u201c": "\u201d",
+    "\u2018": "\u2019",
+    "\u300c": "\u300d",
+    "\u300e": "\u300f",
+    '"': '"',
+}
+# Capitalized grammar words are not the unknown second half of a proper name:
+# ``Aster The Brave`` is a title, not a different person named ``The``.
+_CAPITALIZED_FUNCTION_WORDS = frozenset(
+    {
+        "a", "an", "and", "as", "at", "but", "by", "for", "from", "he",
+        "her", "his", "i", "in", "is", "it", "its", "of", "on", "or",
+        "she", "that", "the", "their", "they", "this", "to", "was", "we",
+        "were", "with", "you",
+    }
+)
+# Syntax that states the quoted spelling is the entity's own other name.
+_EXPLICIT_ALIAS_MARKERS = ("known as", "aka", "a.k.a.", "alias", "aliased as")
+
+
+def _enclosing_quote(
+    text: str, start: int, end: int
+) -> tuple[int, int] | None:
+    """The quote pair that directly encloses ``text[start:end]``, if any."""
+    if start <= 0 or end >= len(text):
+        return None
+    if _QUOTE_PAIRS.get(text[start - 1]) != text[end]:
+        return None
+    return start - 1, end + 1
+
+
+def _states_explicit_alias(text: str, quote_start: int) -> bool:
+    """Whether the text right before a quote explicitly calls it an alias."""
+    prefix = text[:quote_start].rstrip().casefold()
+    return any(prefix.endswith(marker) for marker in _EXPLICIT_ALIAS_MARKERS)
+
+
+def _following_capitalized_token(
+    text: str, end: int
+) -> tuple[int, int] | None:
+    """The capitalized Latin word touching this span's right edge by spaces."""
+    right = re.match(r"[ \t]+([A-Z][A-Za-z'\u2019\-]*)", text[end:])
+    if right is None:
+        return None
+    return end + right.start(1), end + right.end(1)
+
+
+def _following_capitalized_run_length(text: str, start: int) -> int:
+    """How many more capitalized words continue the run after ``start``."""
+    count = 0
+    pos = start
+    while True:
+        match = re.match(r"[ \t]+([A-Z][A-Za-z'\u2019\-]*)", text[pos:])
+        if match is None:
+            return count
+        if match.group(1).casefold() in _CAPITALIZED_FUNCTION_WORDS:
+            return count
+        count += 1
+        pos += match.end()
+
+
+def _uncertain_latin_name_spans(
+    text: str, selected: Sequence[TermSpan]
+) -> frozenset[tuple[int, int]]:
+    """Selected Latin occurrences whose position evidence is only formal.
+
+    This is not a rejection. Two shapes raise doubt without settling it:
+
+    - a quoted spelling that is not clause-initial and carries no game
+      context (``the exhibit labeled "Aster"``), while a clause-initial
+      ``"Aster" nodded`` stays an ordinary emphasis/dialogue mention;
+    - a one-word name directly followed by one unknown capitalized word
+      (``Aster Voss``).
+
+    For a quoted spelling, local game context in the same clause keeps the
+    occurrence admitted. A selected official term covering the occurrence, an
+    explicit alias frame (``known as "Aster"``), or a longer capitalized
+    continuation (``Aster Build Guide`` is a title, not a two-word person)
+    keeps it admitted too. The fragment rule never reads clause context: a
+    known character elsewhere in the sentence does not vouch for an unknown
+    full name. A lone odd name is marked
+    uncertain instead of being upgraded to the known character, and nothing
+    here produces the hard ``NOT at:`` exclusion.
+
+    The authority order is: official full name and explicit alias first;
+    then local domain context; then formal shape, which can only lower the
+    obligation to uncertain. A multi-word capitalized continuation and a
+    left-hand compound (``Voss Aster``) are deliberately not judged.
+    """
+    if not selected:
+        return frozenset()
+    selected_spans = tuple((span.start, span.end) for span in selected)
+    latin = tuple(
+        (span.start, span.end, span.source)
+        for span in selected
+        if span.source and span.source.isascii() and any(ch.isalpha() for ch in span.source)
+    )
+    if not latin:
+        return frozenset()
+    units = clause_units(text)
+    uncertain: set[tuple[int, int]] = set()
+    for start, end, surface in latin:
+        if any(
+            other_start < start and end < other_end
+            for other_start, other_end in selected_spans
+        ):
+            continue
+        quote = _enclosing_quote(text, start, end)
+        if quote is not None:
+            unit = next(
+                (item for item in units if item[0] <= start and end <= item[1]),
+                None,
+            )
+            context = (
+                text[unit[0] : unit[1]] if unit is not None else text[start:end]
+            )
+            clause_initial = unit is not None and all(
+                ch.isspace() or ch in _QUOTE_PAIRS
+                for ch in text[unit[0] : start]
+            )
+            if (
+                not clause_initial
+                and not _states_explicit_alias(text, quote[0])
+                and not has_query_domain_context(context)
+            ):
+                uncertain.add((start, end))
+            continue
+        if len(surface.split()) != 1:
+            continue
+        token = _following_capitalized_token(text, end)
+        if token is None:
+            continue
+        token_start, token_end = token
+        if text[token_start:token_end].casefold() in _CAPITALIZED_FUNCTION_WORDS:
+            continue
+        if any(
+            other_start < token_end and token_start < other_end
+            for other_start, other_end in selected_spans
+        ):
+            continue
+        if _following_capitalized_run_length(text, token_end) > 0:
+            continue
+        uncertain.add((start, end))
+    return frozenset(uncertain)
+
+
 @dataclass(frozen=True)
 class ReferencePartition:
     """One prompt partition plus the scans it already paid for.
@@ -320,11 +495,16 @@ def partition_references(
     """Split references into global vs. occurrence-scoped prompt blocks.
 
     Unconditionally occurrence-scoped references (single-char CJK names and
-    ``scoped_skill_stem``) always enter the scoped block. Paragraph-gated
-    derived references (``derived_soft_casing`` and ``reference_only``) are
-    promoted to the scoped block whenever ``locked_text`` contains at least
-    one unadmitted occurrence not strictly enclosed by a global reference;
-    when all occurrences in ``locked_text`` are admitted they remain global.
+    ``scoped_skill_stem``) always enter the scoped block, and so does any
+    reference carrying a position-uncertain occurrence (a quoted spelling or
+    a one-word name continued by an unknown capitalized word), so its
+    admitted and uncertain positions can be told apart with ``ONLY at:`` /
+    ``POSSIBLY at:``.
+    Paragraph-gated derived references (``derived_soft_casing`` and
+    ``reference_only``) are promoted to the scoped block whenever
+    ``locked_text`` contains at least one unadmitted occurrence not strictly
+    enclosed by a global reference; when all occurrences in ``locked_text``
+    are admitted they remain global.
     """
     scoped_indices: set[int] = {
         idx
@@ -353,7 +533,9 @@ def partition_references(
             for idx, ref in enumerate(references)
             if idx not in scoped_indices
             for occ in ref.occurrences
-            if type(occ.model_start) is int and type(occ.model_end) is int
+            if occ.admitted
+            and type(occ.model_start) is int
+            and type(occ.model_end) is int
         )
 
         for idx, ref in enumerate(references):
@@ -367,7 +549,9 @@ def partition_references(
             admitted_set = {
                 (occ.model_start, occ.model_end)
                 for occ in ref.occurrences
-                if type(occ.model_start) is int and type(occ.model_end) is int
+                if occ.admitted
+                and type(occ.model_start) is int
+                and type(occ.model_end) is int
             }
             has_unadmitted = any(
                 span not in admitted_set
@@ -654,7 +838,9 @@ def format_scoped_reference_lines(
     (``raw_other_count == 0``, including occurrences covered by longer global
     terms). Whenever any other raw occurrence exists — even if covered by a
     longer global term — ``ONLY at:`` snippets are preserved without adding
-    global-term spans into ``NOT at:``.
+    global-term spans into ``NOT at:``. A position-uncertain occurrence is
+    rendered as ``POSSIBLY at:`` and never lets the compression claim every
+    occurrence is admitted.
 
     ``partition`` is the result a caller already computed for exactly this
     ``locked_text`` and ``references`` (``build_translation_prompt`` does); it
@@ -683,39 +869,109 @@ def format_scoped_reference_lines(
             {
                 (occ.model_start, occ.model_end)
                 for occ in ref.occurrences
-                if type(occ.model_start) is int and type(occ.model_end) is int
+                if occ.admitted
+                and type(occ.model_start) is int
+                and type(occ.model_end) is int
             }
         )
+        uncertain_spans = sorted(
+            {
+                (occ.model_start, occ.model_end)
+                for occ in ref.occurrences
+                if occ.uncertain
+                and type(occ.model_start) is int
+                and type(occ.model_end) is int
+            }
+        )
+        if not admitted_spans and not uncertain_spans:
+            continue
         admitted_set = set(admitted_spans)
-        raw_other_count = 0
-        not_at_spans: list[tuple[int, int]] = []
-        for span in partition.raw_spans[ref.source]:
-            if span in admitted_set:
-                continue
-            raw_other_count += 1
-            if not _is_strictly_enclosed(span, global_occ_spans):
-                not_at_spans.append(span)
+        uncertain_set = set(uncertain_spans)
+        other_spans: set[tuple[int, int]] = {
+            span
+            for span in partition.raw_spans[ref.source]
+            if span not in admitted_set and span not in uncertain_set
+        }
+        raw_other_count = len(other_spans)
+        not_at_spans: list[tuple[int, int]] = [
+            span
+            for span in sorted(other_spans)
+            if not _is_strictly_enclosed(span, global_occ_spans)
+        ]
 
         header = f"{ref.source} = {target} ({ref.category})"
-        if raw_other_count == 0 and len(admitted_spans) > compress_threshold:
+        if (
+            raw_other_count == 0
+            and not uncertain_spans
+            and len(admitted_spans) > compress_threshold
+        ):
             lines.append(f"{header} — (all occurrences in this text)")
-        elif not not_at_spans:
+            continue
+        only_snippets: list[str] = []
+        not_snippets: list[str] = []
+        if admitted_spans and not_at_spans:
+            only_snippets, not_snippets = _disambiguate_scoped_snippets(
+                locked_text, admitted_spans, not_at_spans, radius=radius
+            )
+        elif admitted_spans:
             only_snippets = list(
                 dict.fromkeys(
                     _local_context_snippet(locked_text, s, e, radius=radius)
                     for s, e in admitted_spans
                 )
             )
-            lines.append(f"{header} — ONLY at: {'; '.join(only_snippets)}")
-        else:
-            only_snippets, not_snippets = _disambiguate_scoped_snippets(
-                locked_text, admitted_spans, not_at_spans, radius=radius
+        possibly_snippets: list[str] = []
+        if uncertain_spans and not_at_spans and not admitted_spans:
+            possibly_snippets, not_snippets = _disambiguate_scoped_snippets(
+                locked_text, uncertain_spans, not_at_spans, radius=radius
             )
-            lines.append(
-                f"{header} — ONLY at: {'; '.join(only_snippets)}"
-                f" | NOT at: {'; '.join(not_snippets)}"
+        elif uncertain_spans:
+            possibly_snippets = _distinct_snippets(
+                locked_text,
+                uncertain_spans,
+                (*only_snippets, *not_snippets),
+                radius=radius,
             )
+        parts: list[str] = []
+        if only_snippets:
+            parts.append(f"ONLY at: {'; '.join(only_snippets)}")
+        if possibly_snippets:
+            parts.append(f"POSSIBLY at: {'; '.join(possibly_snippets)}")
+        if not_snippets:
+            parts.append(f"NOT at: {'; '.join(not_snippets)}")
+        if parts:
+            lines.append(f"{header} — " + " | ".join(parts))
     return tuple(lines)
+
+
+def _distinct_snippets(
+    locked_text: str,
+    spans: Sequence[tuple[int, int]],
+    taken: Sequence[str],
+    *,
+    radius: int = SCOPED_SNIPPET_RADIUS,
+) -> list[str]:
+    """Local snippets for ``spans`` that do not repeat any snippet in ``taken``.
+
+    Escalates through the same wider windows as ``_disambiguate_scoped_snippets``
+    and falls back to exact scalar coordinates, so a ``POSSIBLY at:`` context is
+    never confused with an adjacent ``ONLY at:`` or ``NOT at:`` one.
+    """
+    seen = set(taken)
+    snippets: list[str] = []
+    for span in spans:
+        snippet = _local_context_snippet(locked_text, *span, radius=radius)
+        for step in (12, 24, 48, 96, None):
+            if snippet not in seen:
+                break
+            if step is not None and step <= radius:
+                continue
+            snippet = _local_context_snippet(locked_text, *span, radius=step)
+        if snippet in seen:
+            snippet = f"{snippet} [{span[0]},{span[1]})"
+        seen.add(snippet)
+        snippets.append(snippet)
+    return list(dict.fromkeys(snippets))
 
 
 def _paragraph_spans(
@@ -1526,6 +1782,7 @@ def _lock_mixed_single_char_names_with_deltas(
                         segment_index=occ.segment_index,
                         model_start=occ.model_start + shift,
                         model_end=occ.model_end + shift,
+                        position=occ.position,
                     )
                 )
             else:
@@ -1827,6 +2084,11 @@ def prepare_term_segment(
             )
         ]
 
+    uncertain_name_spans = (
+        _uncertain_latin_name_spans(view.text, selected)
+        if to_chinese is True
+        else frozenset()
+    )
     parts: list[str] = []
     locks: list[Lock] = []
     references: list[TermReference] = []
@@ -1900,6 +2162,11 @@ def prepare_term_segment(
                     segment_index=segment_index,
                     model_start=output_length,
                     model_end=output_length + (end - start),
+                    position=(
+                        "uncertain"
+                        if (span.start, span.end) in uncertain_name_spans
+                        else "admitted"
+                    ),
                 )
                 for choice_zh, choice_en, choice_category in choices or (
                     (zh, en, category),

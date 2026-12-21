@@ -1341,3 +1341,46 @@ def test_the_protected_term_review_counts_an_unchanged_answer_as_retained(tmp_pa
     assert trace.post_verify_repair_attempts == 1
     assert trace.post_verify_repair_succeeded == 0
     assert trace.post_verify_repair_retained == 1
+
+
+def test_an_uncertain_name_position_is_protected_from_retry_overwrite(tmp_path):
+    # "Alpha" is a real name twice and a quoted spelling once. That position is
+    # only uncertain, not preferred, but its span stays in the position
+    # evidence: a corrective retry may fix the two real names and must keep the
+    # uncertain spelling as written, so the retry that translates it too is
+    # rejected.
+    alpha = _record("阿尔法", "Alpha", category="core_term")
+    source = (
+        "The Resonator Alpha nods. The exhibit labels its model \u201cAlpha\u201d. "
+        "Alpha attacks in Jinzhou."
+    )
+    draft = (
+        "共鸣者 Alpha 点点头。展览把它的模型命名为 \u201cAlpha\u201d。"
+        "Alpha 在锦州发起攻击。"
+    )
+    kept_retry = (
+        "共鸣者阿尔法点点头。展览把它的模型命名为 \u201cAlpha\u201d。"
+        "阿尔法在锦州发起攻击。"
+    )
+    overwrite_retry = (
+        "共鸣者阿尔法点点头。展览把它的模型命名为 \u201c阿尔法\u201d。"
+        "阿尔法在锦州发起攻击。"
+    )
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (draft, kept_retry),
+        name="uncertain-position-kept.db",
+    )
+    assert _translate(translator, source) == kept_retry
+    assert len(calls) == 2
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (draft, overwrite_retry),
+        name="uncertain-position-overwrite.db",
+    )
+    assert _translate(translator, source) == draft
+    assert len(calls) == 2

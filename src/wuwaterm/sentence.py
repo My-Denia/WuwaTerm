@@ -96,7 +96,7 @@ from .term_preparation import (
     prepare_protected_terms,
     prepare_term_segment,
 )
-from .text_spans import paragraph_ranges, segment_core, sentence_ranges_v2
+from .text_spans import clause_units, paragraph_ranges, segment_core
 from .translation_plan import (
     ANO_READING_INSTRUCTION,
     CONTEXT_RULES_INSTRUCTION,
@@ -735,13 +735,21 @@ def _lf_span(source: str, start: int, end: int) -> tuple[int, int]:
 
 @dataclass(frozen=True)
 class _ExpectedTerm:
-    """One source spelling whose official Chinese the answer should carry."""
+    """One source spelling whose official Chinese the answer should carry.
+
+    ``protected`` entries come from a position the request marked uncertain
+    (a quoted spelling or a one-word name continued by an unknown capitalized
+    word). They are never a missing-term requirement; they stay in the
+    position analysis so a retry cannot silently overwrite the preserved
+    source name with the official translation.
+    """
 
     surface: str
     targets: tuple[str, ...]
     spans: tuple[tuple[int, int], ...]
     targets_complete: bool = True
     obligation: str = "required"
+    protected: bool = False
 
 
 # Guidance the request itself marks as "may well be an ordinary word": the
@@ -798,10 +806,37 @@ def _expected_terms_from_ledger(
     source occurrence keeps its own position and obligation: identical surfaces
     at different places are never merged, so context and target checks judge
     each occurrence separately.
+
+    A ``dictionary_uncertain`` mention is the one ambiguous mention kept: its
+    position is formally doubtful but not settled against the official pair,
+    and it becomes a protected expected term so the #635 retry checks still
+    see the preserved name. It is never required or preferred.
     """
     alternatives: dict[tuple[int, int], dict[str, str]] = {}
     span_obligation: dict[tuple[int, int], str] = {}
+    protected_terms: list[_ExpectedTerm] = []
     for mention in ledger.mentions:
+        if mention.mention_id.startswith("dictionary_uncertain:"):
+            if len(mention.candidates) != 1:
+                continue
+            sense = mention.candidates[0]
+            start, end = mention.span
+            if not (0 <= start < end <= len(source)):
+                continue
+            surface = layout_text(source[start:end]).strip()
+            target = sense.zh_hans
+            if not surface or not target:
+                continue
+            protected_terms.append(
+                _ExpectedTerm(
+                    surface,
+                    (target,),
+                    (_lf_span(source, start, end),),
+                    obligation="optional",
+                    protected=True,
+                )
+            )
+            continue
         if mention.obligation not in ("required", "preferred"):
             continue
         if mention.decision != "linked" or mention.linked_sense is None:
@@ -821,7 +856,10 @@ def _expected_terms_from_ledger(
             span_obligation[(start, end)] = "required"
         else:
             span_obligation.setdefault((start, end), "preferred")
-    return _expected_terms_from_positions(source, alternatives, span_obligation)
+    return (
+        *protected_terms,
+        *_expected_terms_from_positions(source, alternatives, span_obligation),
+    )
 
 
 def _offered_expected_terms(
@@ -1133,25 +1171,6 @@ def _count_latin_word_occurrences(text: str, words: Sequence[str]) -> int:
     return _merged_span_count(spans)
 
 
-_CLAUSE_BREAK_RE = re.compile(r"[;；]")
-
-
-def _clause_units(text: str) -> tuple[tuple[int, int], ...]:
-    """Return non-empty sentences and semicolon clauses as trimmed ranges."""
-    units: list[tuple[int, int]] = []
-    for start, end in sentence_ranges_v2(text):
-        clause_start = start
-        for match in _CLAUSE_BREAK_RE.finditer(text, start, end):
-            core_start, core_end = segment_core(text, clause_start, match.start())
-            if core_start < core_end:
-                units.append((core_start, core_end))
-            clause_start = match.end()
-        core_start, core_end = segment_core(text, clause_start, end)
-        if core_start < core_end:
-            units.append((core_start, core_end))
-    return tuple(units)
-
-
 def _paragraph_units(text: str) -> tuple[tuple[int, int], ...]:
     """Return non-empty paragraphs as whitespace-trimmed ranges."""
     units: list[tuple[int, int]] = []
@@ -1178,7 +1197,7 @@ def _aligned_clause_units(
     """Pair source clauses with target clauses when their layout agrees."""
     if not source_units:
         return None
-    target_units = _clause_units(target)
+    target_units = clause_units(target)
     if len(target_units) != len(source_units):
         return None
     return tuple(zip(source_units, target_units, strict=True))
@@ -1246,7 +1265,13 @@ class ConfirmedOfficialTerms:
 
 @dataclass(frozen=True)
 class _ReferenceEntry:
-    """One expected term position with its shared position metadata."""
+    """One expected term position with its shared position metadata.
+
+    ``context_scoped`` marks the surfaces whose meaning the existing game
+    context has to judge (the multi-sense set). ``protected`` marks a position
+    the request left uncertain: it never counts as applicable, but it stays in
+    its group so retry protection can compare it.
+    """
 
     term: _ExpectedTerm
     span: tuple[int, int]
@@ -1257,6 +1282,8 @@ class _ReferenceEntry:
     multi_sense: bool
     unit_index: int | None
     in_game_context: bool
+    context_scoped: bool = False
+    protected: bool = False
 
 
 @dataclass(frozen=True)
@@ -1306,7 +1333,7 @@ def _analyze_reference_positions(
             ):
                 continue
             raw.append((term, span))
-    metadata: list[tuple[str, frozenset[str], str, bool, bool]] = []
+    metadata: list[tuple[str, frozenset[str], str, bool, bool, bool]] = []
     for term, _span in raw:
         # The dictionary lookup that produced a mention may have matched a
         # full-width spelling; the ordinary-word and homograph gates are
@@ -1318,28 +1345,43 @@ def _analyze_reference_positions(
             f" (official: {', '.join(term.targets)})" if term.targets else ""
         )
         preferred = term.obligation == "preferred"
-        multi_sense = bool(words & _POST_VERIFY_MULTI_SENSE_WORDS)
-        metadata.append((folded, words, official_note, preferred, multi_sense))
-    has_multi_sense = any(meta[4] for meta in metadata)
-    source_units = _clause_units(source) if has_multi_sense else ()
-    source_paragraphs = _paragraph_units(source) if has_multi_sense else ()
+        context_scoped = bool(words & _POST_VERIFY_MULTI_SENSE_WORDS)
+        metadata.append(
+            (folded, words, official_note, preferred, context_scoped, term.protected)
+        )
+    # An uncertain position keeps its surface's group alive even when the
+    # surface is not one of the multi-sense words: the group is the shared unit
+    # the #635 retry check already compares, and dropping the position would
+    # make an overwrite of the preserved name invisible.
+    position_keys = {
+        (meta[0], raw[index][0].targets)
+        for index, meta in enumerate(metadata)
+        if meta[4] or meta[5]
+    }
+    has_position_groups = bool(position_keys)
+    source_units = clause_units(source) if has_position_groups else ()
+    source_paragraphs = _paragraph_units(source) if has_position_groups else ()
     entries: list[_ReferenceEntry] = []
     buckets: dict[tuple[str, tuple[str, ...]], list[int]] = {}
     for index, ((term, span), meta) in enumerate(
         zip(raw, metadata, strict=True)
     ):
-        folded, words, official_note, preferred, multi_sense = meta
+        folded, words, official_note, preferred, context_scoped, protected = meta
+        key = (folded, term.targets)
+        grouped = key in position_keys
         unit_index: int | None = None
         in_game_context = False
-        if multi_sense:
+        if grouped or context_scoped:
             unit_index = _occurrence_clause_index(source_units, span)
+        if context_scoped:
             context = (
                 source[source_units[unit_index][0] : source_units[unit_index][1]]
                 if unit_index is not None
                 else source[span[0] : span[1]]
             )
             in_game_context = _has_en_zh_game_context(context, term.surface)
-            buckets.setdefault((folded, term.targets), []).append(index)
+        if grouped:
+            buckets.setdefault(key, []).append(index)
         entries.append(
             _ReferenceEntry(
                 term=term,
@@ -1348,9 +1390,11 @@ def _analyze_reference_positions(
                 words=words,
                 official_note=official_note,
                 preferred=preferred,
-                multi_sense=multi_sense,
+                multi_sense=context_scoped,
                 unit_index=unit_index,
                 in_game_context=in_game_context,
+                context_scoped=context_scoped,
+                protected=protected,
             )
         )
     groups = tuple(
@@ -1361,10 +1405,22 @@ def _analyze_reference_positions(
             ),
             entry_indices=tuple(indices),
             applicable_indices=tuple(
-                i for i in indices if entries[i].in_game_context
+                i
+                for i in indices
+                if not entries[i].protected
+                and (
+                    not entries[i].context_scoped
+                    or entries[i].in_game_context
+                )
             ),
             out_of_domain_indices=tuple(
-                i for i in indices if not entries[i].in_game_context
+                i
+                for i in indices
+                if entries[i].protected
+                or (
+                    entries[i].context_scoped
+                    and not entries[i].in_game_context
+                )
             ),
         )
         for (_folded, targets), indices in buckets.items()
@@ -2975,6 +3031,11 @@ class SentenceTranslator:
 
         for index, entry in enumerate(analysis.entries):
             term = entry.term
+            if term.protected:
+                # An uncertain position is never a missing-term
+                # requirement; it exists here only for the retry protection
+                # above.
+                continue
             if entry.multi_sense:
                 if index not in missing_multi:
                     continue
