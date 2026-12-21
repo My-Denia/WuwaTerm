@@ -13,6 +13,8 @@ from .constants import (
     LOCALIZED_TERM_LANGS,
     LOCALIZED_TERMS_REVISION_KEY,
     LOCALIZED_TERMS_REVISION_VERSION,
+    TERMS_BUILDER_VERSION,
+    TERMS_BUILDER_VERSION_KEY,
     SourceProfile,
 )
 from .data_source import SourceProvenance
@@ -114,6 +116,7 @@ def create_database(
             "source_changelist": source_provenance.changelist,
             # Compatibility key used by /about and /status.
             "wutheringdata_commit": source_provenance.commit,
+            TERMS_BUILDER_VERSION_KEY: TERMS_BUILDER_VERSION,
         }
         conn.executemany(
             "INSERT INTO metadata(key, value) VALUES (?, ?)",

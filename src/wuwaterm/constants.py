@@ -231,6 +231,12 @@ REQUIRED_LOCALIZED_TERM_LANGS: tuple[str, ...] = ("ja", "ko")
 # neither `schema_version` nor the dictionary revision and leaves them valid.
 LOCALIZED_TERMS_REVISION_KEY = "localized_terms_revision"
 LOCALIZED_TERMS_REVISION_VERSION = "wuwaterm-localized-terms-v1"
+# Terms-database builder contract recorded by ``create_database``. Databases
+# from before this flag existed are classified by their schema-3 localization
+# CHECK: DDL admitting ``zh-Hant`` is current, the older ja/ko-only CHECK
+# needs one rebuild. The flag does not enter either dictionary revision.
+TERMS_BUILDER_VERSION_KEY = "terms_builder_version"
+TERMS_BUILDER_VERSION = "1"
 
 # Official BinData tables imported strictly as contextual references
 # (term_classification.derived_reference_only_sources): never hard-locked on

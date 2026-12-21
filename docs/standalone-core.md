@@ -219,13 +219,13 @@ atomically, and it binds loopback only. It is not a replacement for the
 server deployment, and it never starts the Web page or a browser. A
 dictionary and its companion knowledge base built by an older Core
 release remain readable and keep serving after an upgrade, as long as
-this build still reads their schemas. To rebuild the knowledge base
-with the current builder, run an explicit update - `POST
-/v1/local/data/update` in managed mode, or the update action on the
-local workbench page: only a validated dictionary with the current
-terms schema from the same pinned source is reused, and the source
-tree is reused only when that active revision contains a valid local
-copy.
+this build still reads their schemas. To rebuild the knowledge base or
+upgrade a dictionary written by an older builder, run an explicit update
+- `POST /v1/local/data/update` in managed mode, or the update action on
+the local workbench page: only a validated dictionary with the current
+terms schema and builder contract from the same pinned source is
+reused, and the source tree is reused only when that active revision
+contains a valid local copy.
 
 ## Data licence
 

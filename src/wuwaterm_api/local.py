@@ -65,6 +65,7 @@ from wuwaterm.local_data import (
     pinned_source_commit,
     provider_profile_for_preset,
     source_failure_reason,
+    terms_database_is_current_build,
     update_revision,
 )
 
@@ -326,6 +327,12 @@ class CoreGeneration:
     knowledge_runtime: KnowledgeRuntime
     translator: SentenceTranslator
     terms_ready: bool
+    # True only when the dictionary is readable AND matches the current
+    # terms build shape. An older readable schema or an old schema-3
+    # dictionary without native zh-Hant stays readable (``terms_ready``) but
+    # is not current, so a plain update rebuilds it instead of reporting it
+    # up to date. Computed once per generation, never per request.
+    terms_builder_current: bool
     knowledge_ready: bool
     # True only when the knowledge base is readable and was built by the
     # current builder contract. A drifted artifact stays readable
@@ -442,6 +449,11 @@ class LocalRuntime:
         knowledge_runtime = build_knowledge_runtime(knowledge_db, logger=self._logger)
         try:
             terms_ready = probe_database(term_service)
+            terms_builder_current = False
+            if terms_ready and pointer is not None:
+                terms_builder_current = terms_database_is_current_build(
+                    terms_db, metadata=term_service.metadata()
+                )
             knowledge_ready = False
             # A drifted builder identity does not withdraw the artifact:
             # the old knowledge base stays readable and keeps serving. It
@@ -478,6 +490,7 @@ class LocalRuntime:
             knowledge_runtime=knowledge_runtime,
             translator=translator,
             terms_ready=terms_ready,
+            terms_builder_current=terms_builder_current,
             knowledge_ready=knowledge_ready,
             knowledge_builder_current=knowledge_builder_current,
             source_game_version=game_version,
@@ -812,19 +825,20 @@ class LocalRuntime:
                     if (
                         generation.revision == pointer.revision
                         and generation.terms_ready
+                        and generation.terms_builder_current
                         and generation.knowledge_ready
                         and generation.knowledge_builder_current
                     ):
                         # Already complete on the pinned source with the
-                        # current knowledge builder: report ready instead of
-                        # downloading the same tree again. A terms-only
-                        # generation falls through: the knowledge base is
-                        # still missing and update_revision reuses the
+                        # current terms and knowledge builders: report ready
+                        # instead of downloading the same tree again. A
+                        # terms-only generation falls through: the knowledge
+                        # base is still missing and update_revision reuses the
                         # validated dictionary instead of rebuilding it. A
-                        # readable knowledge base from an older builder
-                        # falls through as well: it keeps serving until the
-                        # rebuild publishes, but a plain update must not
-                        # report it as current.
+                        # readable dictionary or knowledge base from an older
+                        # builder falls through as well: it keeps serving
+                        # until the rebuild publishes, but a plain update must
+                        # not report it as current.
                         self._set_status(state="ready", error=None, progress=None)
                         return True
                     if (
@@ -989,14 +1003,18 @@ class LocalRuntime:
                         type(exc).__name__,
                     )
                 else:
-                    if adopted.knowledge_builder_current:
+                    if (
+                        adopted.terms_builder_current
+                        and adopted.knowledge_builder_current
+                    ):
                         return
                     # The adopted revision is readable but was built by an
-                    # older knowledge builder. Adoption must not report it
-                    # as up to date: fall through to the rebuild below,
-                    # which reuses its validated dictionary and source.
+                    # older terms or knowledge builder. Adoption must not
+                    # report it as up to date: fall through to the rebuild
+                    # below, which reuses its validated source and, when it is
+                    # still current, its dictionary.
                     self._logger.info(
-                        "adopted revision uses a stale knowledge builder; rebuilding it"
+                        "adopted revision uses a stale builder; rebuilding it"
                     )
             update_revision(
                 self.layout,
