@@ -371,19 +371,20 @@ def _states_explicit_alias(text: str, quote_start: int) -> bool:
 
 def name_position_anchor(
     text: str, start: int, end: int
-) -> tuple[bool, str | None]:
+) -> tuple[tuple[str, str] | None, str | None]:
     """Local anchor that keeps a doubtful name occurrence identifiable.
 
-    Returns ``(quoted, continuation)``: the occurrence is enclosed in a quote
-    pair, or a capitalized word follows it through spaces. A retry that keeps
-    the anchor but replaces the source spelling before it with the official
-    translation has overwritten the preserved name; one that translates an
-    unrelated occurrence of the same surface has not.
+    Returns ``(quote_pair, continuation)``: the occurrence is enclosed in a
+    quote pair, or a capitalized word follows it through spaces. A retry that
+    keeps the anchor but replaces the source spelling before it with the
+    official translation has overwritten the preserved name; one that
+    translates an unrelated occurrence of the same surface has not.
     """
-    if _enclosing_quote(text, start, end) is not None:
-        return True, None
+    quote = _enclosing_quote(text, start, end)
+    if quote is not None:
+        return (text[quote[0]], text[quote[1]]), None
     match = re.match(r"[ \t]+([A-Z][A-Za-z'\u2019\-]*)", text[end:])
-    return False, match.group(1) if match is not None else None
+    return None, match.group(1) if match is not None else None
 
 
 def _following_capitalized_tokens(
@@ -397,7 +398,7 @@ def _following_capitalized_tokens(
     tokens: list[tuple[int, int, str]] = []
     pos = start
     while len(tokens) < limit:
-        match = re.match(r"[ \t]+([A-Z][A-Za-z'\u2019\-]*)", text[pos:])
+        match = re.match(r"[ \t]+([A-Z][A-Za-z0-9'\u2019\-]*)", text[pos:])
         if match is None:
             break
         token = match.group(1)
@@ -405,6 +406,8 @@ def _following_capitalized_tokens(
             break
         token_start = pos + match.start(1)
         token_end = pos + match.end(1)
+        if not has_latin_word_boundaries(text, token_start, token_end):
+            break
         tokens.append((token_start, token_end, token))
         pos = token_end
     return tuple(tokens)
@@ -425,10 +428,57 @@ def _lowercase_latin_words(text: str) -> frozenset[str]:
     )
 
 
+_SHORT_TITLE_MAX_LEN = 40
+_SHORT_TITLE_EVIDENCE_WINDOW = 64
+_TITLE_SENTENCE_END = frozenset("。！？!?；;.…")
+
+
+def _line_bounds(text: str, pos: int) -> tuple[int, int]:
+    line_start = max(text.rfind(ch, 0, pos) for ch in LINE_BREAKS) + 1
+    following = LINE_BREAK_RE.search(text, pos)
+    line_end = following.start() if following is not None else len(text)
+    return line_start, line_end
+
+
+def _short_title_position(
+    text: str,
+    start: int,
+    end: int,
+    known_spans: Sequence[tuple[int, int]],
+) -> bool:
+    """Whether this fragment sits in a short title with independent evidence.
+
+    A title line continues with lowercase running words after the name
+    (``Aster Build in a Guide``), unlike a bare two-word name
+    (``Aster Voss``). It is also short, has no sentence punctuation, and the
+    next 64 characters carry at least two selected official spans. The check
+    never looks at the whole document or at same-name occurrences elsewhere.
+    """
+    line_start, line_end = _line_bounds(text, start)
+    line = text[line_start:line_end]
+    if not line or len(line) > _SHORT_TITLE_MAX_LEN:
+        return False
+    if any(ch in _TITLE_SENTENCE_END for ch in line):
+        return False
+    if (
+        re.search(r"(?<![A-Za-z0-9])[a-z][a-z0-9'\u2019\-]*", text[end:line_end])
+        is None
+    ):
+        return False
+    window_end = min(len(text), line_end + _SHORT_TITLE_EVIDENCE_WINDOW)
+    evidence = {
+        span
+        for span in known_spans
+        if line_end <= span[0] and span[1] <= window_end
+    }
+    return len(evidence) >= 2
+
+
 def _uncertain_latin_name_spans(
     text: str,
     selected: Sequence[TermSpan],
     categories: Mapping[str, str],
+    known_spans: Sequence[tuple[int, int]] | None = None,
 ) -> frozenset[tuple[int, int]]:
     """Selected Latin occurrences whose position evidence is only formal.
 
@@ -457,7 +507,9 @@ def _uncertain_latin_name_spans(
     """
     if not selected:
         return frozenset()
-    selected_spans = tuple((span.start, span.end) for span in selected)
+    selected_spans = tuple(
+        (span.start, span.end) for span in selected
+    ) if known_spans is None else tuple(known_spans)
     latin = tuple(
         (span.start, span.end, span.source)
         for span in selected
@@ -519,6 +571,10 @@ def _uncertain_latin_name_spans(
             continue
         folded = token_text.casefold()
         if {folded, *number_variants(folded)} & lowercase_words:
+            continue
+        if _short_title_position(
+            text, start, end, selected_spans
+        ):
             continue
         uncertain.add((start, end))
     return frozenset(uncertain)
@@ -1984,6 +2040,7 @@ def prepare_term_segment(
     match_view: _MatchView | None = None,
     preselected_spans: Sequence[TermSpan] | None = None,
     preselected_extended_spans: Sequence[TermSpan] | None = None,
+    position_spans: Sequence[tuple[int, int]] | None = None,
 ) -> PreparedTerms:
     """Prepare one visible segment; offsets refer to its full visible context.
 
@@ -2123,18 +2180,24 @@ def prepare_term_segment(
             )
         ]
 
+    mapped_selected = tuple(
+        replace(
+            span,
+            start=span.start + context_offset,
+            end=span.end + context_offset,
+        )
+        for span in selected
+    )
     uncertain_name_spans = (
         _uncertain_latin_name_spans(
             view.text,
-            tuple(
-                replace(
-                    span,
-                    start=span.start + context_offset,
-                    end=span.end + context_offset,
-                )
-                for span in selected
-            ),
+            mapped_selected,
             categories,
+            known_spans=(
+                position_spans
+                if position_spans is not None
+                else tuple((span.start, span.end) for span in mapped_selected)
+            ),
         )
         if to_chinese is True
         else frozenset()
@@ -2399,6 +2462,9 @@ def prepare_protected_terms(
         excluded=getattr(lockable, "excluded_sources", frozenset()),
     )
     query_context = view.text
+    segment_match_offsets = tuple(
+        view.segment(segment, start)[1] for segment, start in segment_pairs
+    )
 
     candidates = reference_candidates if (to_chinese is not None and reference_candidates) else {}
     single_char_sources: Sequence[tuple[str, tuple[str, str]]] = (
@@ -2410,11 +2476,12 @@ def prepare_protected_terms(
     # The case-relaxed channel needs the same one-per-request precomputation:
     # without it every visible segment re-derives the paragraph spans and the
     # official paragraphs for the whole context on its own.
-    soft_casing_hits = bool(
-        to_chinese is True
-        and soft_casing_index
-        and soft_casing_index.matches(query_context)
+    soft_casing_matches = (
+        soft_casing_index.matches(query_context)
+        if to_chinese is True and soft_casing_index
+        else ()
     )
+    soft_casing_hits = bool(soft_casing_matches)
     need_official_paragraphs = False
     if (
         to_chinese is not None and (candidates or context_gated_reference_only)
@@ -2521,6 +2588,28 @@ def prepare_protected_terms(
             for idx, spans in zip(soft_indices, extended_batch, strict=True):
                 segment_extended_spans[idx] = spans
 
+    # The position check reads the whole visible context, while selection runs
+    # per segment. Carry every segment's selected spans in context coordinates
+    # so a term in a following segment (or behind the next inline tag) is still
+    # recognized as a selected official word.
+    position_spans: tuple[tuple[int, int], ...] = tuple(
+        (
+            span.start + segment_match_offsets[index],
+            span.end + segment_match_offsets[index],
+        )
+        for index in range(len(segments))
+        for spans in (
+            segment_primary_spans[index],
+            segment_extended_spans[index] or (),
+        )
+        for span in spans
+    )
+    if context_primary:
+        position_spans += tuple((span.start, span.end) for span in context_primary)
+    position_spans += tuple(
+        (match.start, match.end) for match in soft_casing_matches
+    )
+
     locked_segments: list[str] = []
     locks: list[Lock] = []
     references: list[TermReference] = []
@@ -2558,6 +2647,7 @@ def prepare_protected_terms(
             match_view=view,
             preselected_spans=segment_primary_spans[segment_index],
             preselected_extended_spans=segment_extended_spans[segment_index],
+            position_spans=position_spans,
         )
         locked_segments.append(prepared.locked_text)
         locks.extend(prepared.locks)

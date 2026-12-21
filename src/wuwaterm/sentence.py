@@ -751,7 +751,7 @@ class _ExpectedTerm:
     targets_complete: bool = True
     obligation: str = "required"
     protected: bool = False
-    quoted: bool = False
+    quote_pair: tuple[str, str] | None = None
     continuation: str | None = None
 
 
@@ -830,7 +830,7 @@ def _expected_terms_from_ledger(
             target = sense.zh_hans
             if not surface or not target:
                 continue
-            quoted, continuation = name_position_anchor(source, start, end)
+            quote_pair, continuation = name_position_anchor(source, start, end)
             protected_terms.append(
                 _ExpectedTerm(
                     surface,
@@ -838,7 +838,7 @@ def _expected_terms_from_ledger(
                     (_lf_span(source, start, end),),
                     obligation="optional",
                     protected=True,
-                    quoted=quoted,
+                    quote_pair=quote_pair,
                     continuation=continuation,
                 )
             )
@@ -1289,6 +1289,7 @@ class _ReferenceEntry:
     in_game_context: bool
     context_scoped: bool = False
     protected: bool = False
+    anchor_ordinal: int = 0
 
 
 @dataclass(frozen=True)
@@ -1399,6 +1400,11 @@ def _analyze_reference_positions(
                 in_game_context=in_game_context,
                 context_scoped=context_scoped,
                 protected=protected,
+                anchor_ordinal=(
+                    _source_anchor_ordinal(source, span, term)
+                    if protected
+                    else 0
+                ),
             )
         )
     groups = tuple(
@@ -1525,8 +1531,79 @@ def _out_of_domain_reference_regressed(
     return retry_official > draft_official
 
 
-_QUOTE_OPEN_CHARS = "\u201c\u2018\u300c\u300e\""
-_QUOTE_CLOSE_CHARS = "\u201d\u2019\u300d\u300f\""
+
+
+def _quote_contents(text: str, pair: tuple[str, str]) -> tuple[str, ...]:
+    opener, closer = pair
+    return tuple(
+        match.group(1)
+        for match in re.finditer(
+            rf"{re.escape(opener)}([^{re.escape(closer)}]*)"
+            rf"{re.escape(closer)}",
+            text,
+        )
+    )
+
+
+def _token_positions(text: str, token: str) -> tuple[int, ...]:
+    return tuple(
+        match.start()
+        for match in re.finditer(
+            rf"(?<![A-Za-z0-9]){re.escape(token)}(?![A-Za-z0-9])",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _preceding_word(text: str, pos: int) -> str:
+    match = re.search(r"([A-Za-z\u3400-\u9fff\u00b7'\u2019\-]+)[ \t]+$", text[:pos])
+    return match.group(1) if match is not None else ""
+
+
+def _source_anchor_ordinal(
+    source: str, span: tuple[int, int], term: _ExpectedTerm
+) -> int:
+    """Which repeated anchor (quote pair or continuation) this position is."""
+    if term.quote_pair is not None:
+        opener, closer = term.quote_pair
+        for index, match in enumerate(
+            re.finditer(
+                rf"{re.escape(opener)}([^{re.escape(closer)}]*)"
+                rf"{re.escape(closer)}",
+                source,
+            )
+        ):
+            if match.start(1) <= span[0] and span[1] <= match.end(1):
+                return index
+        return 0
+    if term.continuation:
+        for index, pos in enumerate(_token_positions(source, term.continuation)):
+            if span[1] <= pos and not source[span[1] : pos].strip(" \t"):
+                return index
+    return 0
+
+
+def _anchored_counts(
+    text: str, term: _ExpectedTerm, ordinal: int
+) -> tuple[int, int] | None:
+    """Source-name and official-name counts inside one anchored range."""
+    if term.quote_pair is not None:
+        contents = _quote_contents(text, term.quote_pair)
+        if ordinal >= len(contents):
+            return None
+        content = contents[ordinal]
+    elif term.continuation:
+        positions = _token_positions(text, term.continuation)
+        if ordinal >= len(positions):
+            return None
+        content = _preceding_word(text, positions[ordinal])
+    else:
+        return None
+    return (
+        _count_latin_word_occurrences(content, (term.surface,)),
+        _count_term_occurrences(content, term.targets),
+    )
 
 
 def _protected_position_regressed(
@@ -1536,31 +1613,23 @@ def _protected_position_regressed(
 
     The check is anchored to the local evidence that made the position
     uncertain: the quote pair around the spelling, or the capitalized
-    continuation after it. It counts only that anchored spelling, so a retry
-    that translates an unrelated occurrence of the same surface does not look
-    like a loss, and a retry that turns the preserved spelling into the
-    official translation does. Other renderings inside the anchor (a different
-    quote style, a transliterated continuation) are not guaranteed.
+    continuation after it. It compares the source name and the official name
+    inside that same anchor, so a draft that already transliterated the name
+    still detects the official name appearing in the retry. It does not
+    require a Latin count first, and it never counts an unrelated occurrence of
+    the same surface elsewhere in the sentence.
     """
-    surface = entry.term.surface
-    if not surface:
+    draft_counts = _anchored_counts(
+        draft_text, entry.term, entry.anchor_ordinal
+    )
+    retry_counts = _anchored_counts(
+        retry_text, entry.term, entry.anchor_ordinal
+    )
+    if draft_counts is None or retry_counts is None:
         return False
-    forms = tuple(dict.fromkeys((surface, *plural_forms(surface))))
-    alternation = "|".join(re.escape(form) for form in forms)
-    if entry.term.quoted:
-        pattern = re.compile(
-            rf"[{_QUOTE_OPEN_CHARS}]\s*(?:{alternation})\s*[{_QUOTE_CLOSE_CHARS}]",
-            re.IGNORECASE,
-        )
-    elif entry.term.continuation:
-        pattern = re.compile(
-            rf"(?<![A-Za-z0-9])(?:{alternation})[ \t]+"
-            rf"{re.escape(entry.term.continuation)}(?![A-Za-z0-9])",
-            re.IGNORECASE,
-        )
-    else:
-        return False
-    return len(pattern.findall(retry_text)) < len(pattern.findall(draft_text))
+    draft_source, draft_official = draft_counts
+    retry_source, retry_official = retry_counts
+    return retry_source < draft_source or retry_official > draft_official
 
 
 def _out_of_domain_group_regressed(
@@ -1578,8 +1647,8 @@ def _out_of_domain_group_regressed(
     for index in protected:
         if _protected_position_regressed(draft, retry, analysis.entries[index]):
             return True
-    if protected and group.applicable_indices:
-        return False
+    # #635's whole-group check stays for unaligned non-term repairs: with no
+    # clause alignment there is no reliable position to exempt.
     return _out_of_domain_reference_regressed(draft, retry, group)
 
 
@@ -1614,7 +1683,7 @@ def _aligned_out_of_domain_regressed(
         ]
         for index in protected:
             if _protected_position_regressed(
-                draft_clause, retry_clause, analysis.entries[index]
+                draft, retry, analysis.entries[index]
             ):
                 return True
         has_applicable = any(

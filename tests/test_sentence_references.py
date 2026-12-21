@@ -1113,7 +1113,14 @@ def test_formal_position_evidence_yields_to_context_and_titles(tmp_path):
     # Quotation alone is not a label: a quoted name beside game context or in
     # clause-initial emphasis stays attached. A capitalized continuation that
     # reads as a title is not a two-word person name either.
-    translator = _service(tmp_path, (_record("阿尔法", "Alpha"),))
+    translator = _service(
+        tmp_path,
+        (
+            _record("阿尔法", "Alpha"),
+            _record("贝塔", "Beta"),
+            _record("伽马", "Gamma"),
+        ),
+    )
 
     for text in (
         "Alpha joined the team. \u201cAlpha\u201d is the Resonator I selected.",
@@ -1124,6 +1131,8 @@ def test_formal_position_evidence_yields_to_context_and_titles(tmp_path):
         "Alpha Rotations looked odd. The rotations were fast.",
         "Alpha DMG is high.",
         "Alpha Build. The build is done.",
+        "Alpha F2P rules.",
+        "Alpha Build in a Guide\nBeta Gamma",
     ):
         locked = _lock(translator, text, to_chinese=True)
         assert all(
@@ -1176,6 +1185,29 @@ def test_protected_segment_position_evidence_uses_full_context(tmp_path):
     )
     assert line.startswith("Alpha = 阿尔法 (resonator) — POSSIBLY at:")
     assert "Voss" in line
+
+    # A selected term in a following segment (or its plural) is still a
+    # selected term for the neighbour check: the segment-local span list alone
+    # would read it as an unknown capitalized word.
+    translator = _service(
+        tmp_path,
+        (
+            _record("阿尔法", "Alpha", table="a"),
+            _record("贝塔", "Beta", table="b"),
+            _record("伽马", "Gamma", table="g"),
+        ),
+    )
+    cross = ProtectedText(
+        ("Alpha ", "Beta", " Betas Gamma"),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    cross_locked = translator._lock_protected_terms_with_references(
+        cross, to_chinese=True
+    )
+    cross_beta = next(
+        ref for ref in cross_locked.references if ref.source == "Beta"
+    )
+    assert all(occ.position == "admitted" for occ in cross_beta.occurrences)
 
 
 def test_plural_reference_range_accepts_the_recorded_spelling(tmp_path):
