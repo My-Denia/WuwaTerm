@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import asyncio
@@ -82,6 +83,93 @@ KNOWLEDGE_ENTITIES = (
         en="Jinhsi",
     ),
 )
+
+
+def _localized_records(*, zh_hant: bool) -> tuple[TermRecord, ...]:
+    """The same two terms with old (ja/ko only) or current localizations."""
+    records = []
+    for record in RECORDS:
+        surfaces = (
+            ("ja", f"{record.zh}・日"),
+            ("ko", f"{record.en}・韓"),
+        )
+        if zh_hant:
+            surfaces += (("zh-Hant", f"{record.zh}・繁"),)
+        records.append(replace(record, localizations=surfaces))
+    return tuple(records)
+
+
+def _write_dictionary_db(
+    path: Path,
+    records: tuple[TermRecord, ...],
+    *,
+    profile=None,
+    commit: str | None = None,
+    game_version: str = "2.4",
+) -> Path:
+    source_profile = profile or get_source_profile()
+    create_database(
+        path,
+        records=records,
+        source_profile=source_profile,
+        source_provenance=provenance(
+            commit=commit or source_profile.pinned_commit,
+            game_version=game_version,
+        ),
+    )
+    return path
+
+
+def _legacy_localization_schema(db_path: Path) -> None:
+    """Give a schema-3 database the pre-zh-Hant table CHECK and no builder flag."""
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute(
+            "CREATE TABLE term_localizations_legacy ("
+            "term_id INTEGER NOT NULL REFERENCES terms(id) ON DELETE CASCADE, "
+            "lang TEXT NOT NULL CHECK (lang IN ('ja', 'ko')), "
+            "surface TEXT NOT NULL, normalized TEXT NOT NULL, "
+            "PRIMARY KEY (term_id, lang)) WITHOUT ROWID"
+        )
+        conn.execute(
+            "INSERT INTO term_localizations_legacy"
+            "(term_id, lang, surface, normalized) "
+            "SELECT term_id, lang, surface, normalized FROM term_localizations"
+        )
+        conn.execute("DROP TABLE term_localizations")
+        conn.execute(
+            "ALTER TABLE term_localizations_legacy RENAME TO term_localizations"
+        )
+        conn.execute(
+            "CREATE INDEX idx_localizations_lookup "
+            "ON term_localizations(lang, normalized)"
+        )
+        conn.execute("DELETE FROM metadata WHERE key = 'terms_builder_version'")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _strip_terms_builder_flag(db_path: Path) -> None:
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("DELETE FROM metadata WHERE key = 'terms_builder_version'")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _zh_hant_rows(db_path: Path) -> int:
+    conn = sqlite3.connect(db_path)
+    try:
+        return int(
+            conn.execute(
+                "SELECT COUNT(*) FROM term_localizations WHERE lang = 'zh-Hant'"
+            ).fetchone()[0]
+        )
+    finally:
+        conn.close()
 
 
 def _managed_app(
@@ -882,6 +970,91 @@ def _publish_drifted_complete_revision(
     return terms
 
 
+def _publish_localized_complete_revision(
+    layout: LocalDataLayout,
+    name: str,
+    *,
+    zh_hant: bool,
+    profile,
+    with_knowledge: bool,
+    legacy_schema: bool = False,
+) -> Path:
+    """Write a same-pin revision with a current or pre-zh-Hant schema-3 dictionary."""
+    layout.revision_dir(name).mkdir(parents=True)
+    terms = layout.terms_db_path(name)
+    _write_dictionary_db(
+        terms,
+        _localized_records(zh_hant=zh_hant),
+        profile=profile,
+    )
+    if legacy_schema:
+        _legacy_localization_schema(terms)
+    if with_knowledge:
+        make_knowledge_db(
+            layout.knowledge_db_path(name),
+            terms_db_revision=compute_terms_db_revision(terms),
+            entities=KNOWLEDGE_ENTITIES,
+            commit=profile.pinned_commit,
+        )
+    layout.source_dir(name).mkdir(exist_ok=True)
+    layout.write_active(
+        name,
+        terms=True,
+        knowledge=with_knowledge,
+        source_game_version="2.4",
+        pinned_commit=profile.pinned_commit,
+    )
+    return terms
+
+
+def _stub_dictionary_upgrade(
+    monkeypatch: pytest.MonkeyPatch, profile, *, fail_first: bool = False
+) -> list[tuple[Path, Path]]:
+    """Rebuild both databases from the reused source with current localizations."""
+    built: list[tuple[Path, Path]] = []
+    failures_left = [1 if fail_first else 0]
+    monkeypatch.setattr(
+        "wuwaterm.data_source.inspect_data_source", lambda *args, **kwargs: None
+    )
+
+    def must_not_download(*args, **kwargs):
+        raise AssertionError("the pinned source tree must be reused")
+
+    monkeypatch.setattr(
+        "wuwaterm.data_source.fetch_pinned_source_http", must_not_download
+    )
+
+    def fake_build_terms(source, db_path, *, profile_name, check_cancelled=None):
+        built.append((Path(source), Path(db_path)))
+        if failures_left[0]:
+            failures_left[0] -= 1
+            raise RuntimeError("synthetic terms build failure")
+        _write_dictionary_db(
+            Path(db_path),
+            _localized_records(zh_hant=True),
+            profile=profile,
+        )
+        return len(RECORDS)
+
+    monkeypatch.setattr("wuwaterm.builder.build_database_atomic", fake_build_terms)
+
+    def fake_build_knowledge(
+        source, knowledge_db, *, terms_db_path, profile_name, check_cancelled=None
+    ):
+        make_knowledge_db(
+            knowledge_db,
+            terms_db_revision=compute_terms_db_revision(terms_db_path),
+            entities=KNOWLEDGE_ENTITIES,
+            commit=profile.pinned_commit,
+        )
+
+    monkeypatch.setattr(
+        "wuwaterm.knowledge_builder.build_knowledge_database",
+        fake_build_knowledge,
+    )
+    return built
+
+
 def _stub_knowledge_rebuild(
     monkeypatch: pytest.MonkeyPatch, profile, *, fail_first: bool = False
 ) -> list[Path]:
@@ -986,11 +1159,18 @@ def test_update_cancellation_inside_build_keeps_the_active_revision(
 
 
 def test_update_adopts_a_complete_revision_another_instance_published(
-    tmp_path: Path, dictionary_db: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    runtime, _app = _managed_app(tmp_path, db_path=dictionary_db)
+    profile = get_source_profile()
+    current_db = _write_dictionary_db(
+        tmp_path / "current-terms.db",
+        RECORDS,
+        profile=profile,
+        commit="commit-v1",
+    )
+    runtime, _app = _managed_app(tmp_path, db_path=current_db)
     layout = runtime.layout
-    _publish_complete_revision(layout, "rev-two", dictionary_db)
+    _publish_complete_revision(layout, "rev-two", current_db)
     layout.write_active(
         "rev-two",
         terms=True,
@@ -1012,11 +1192,252 @@ def test_update_adopts_a_complete_revision_another_instance_published(
     runtime._update_thread.join(10.0)
     assert not runtime.is_updating()
     assert runtime.generation.revision == "rev-two"
+    assert runtime.generation.terms_builder_current is True
     assert runtime.generation.knowledge_ready is True
     status = runtime.status()
     assert status["state"] == "ready"
     assert status["revision"] == "rev-two"
     assert status["generation"] == 1
+
+
+@pytest.mark.parametrize(
+    "with_knowledge", [True, False], ids=["current-kb", "terms-only"]
+)
+def test_plain_update_rebuilds_an_old_localization_dictionary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    with_knowledge: bool,
+):
+    profile = get_source_profile()
+    data = tmp_path / "data"
+    layout = LocalDataLayout(data)
+    terms = _publish_localized_complete_revision(
+        layout,
+        "rev-old",
+        zh_hant=False,
+        profile=profile,
+        with_knowledge=with_knowledge,
+        legacy_schema=True,
+    )
+
+    runtime, _app = _managed_app(tmp_path, data_dir=data, db_path=terms)
+    # The old schema-3 dictionary stays readable and serving, but it is not the
+    # current build, so a plain update must not short-circuit.
+    assert runtime.generation.revision == "rev-old"
+    assert runtime.generation.terms_ready is True
+    assert runtime.generation.terms_builder_current is False
+    assert runtime.generation.knowledge_ready is with_knowledge
+    assert runtime.status()["state"] == (
+        "ready" if with_knowledge else "ready_terms_only"
+    )
+
+    built = _stub_dictionary_upgrade(monkeypatch, profile, fail_first=True)
+
+    def join_update() -> None:
+        assert runtime._update_thread is not None
+        runtime._update_thread.join(20.0)
+        assert not runtime.is_updating()
+
+    # A failed rebuild leaves the old generation serving and the pointer on it.
+    assert runtime.request_update(force=False) is True
+    join_update()
+    failed = runtime.status()
+    assert failed["state"] == "error"
+    assert failed["revision"] == "rev-old"
+    assert runtime.generation.revision == "rev-old"
+    assert layout.read_active() == ActiveRevision(
+        revision="rev-old",
+        terms=True,
+        knowledge=with_knowledge,
+        source_game_version="2.4",
+        pinned_commit=profile.pinned_commit,
+    )
+
+    # The retry rebuilds from the reused source and publishes the new build.
+    assert runtime.request_update(force=False) is True
+    join_update()
+    assert len(built) == 2
+    assert all(source == layout.source_dir("rev-old") for source, _ in built)
+    status = runtime.status()
+    assert status["state"] == "ready"
+    assert status["revision"] != "rev-old"
+    assert runtime.generation.terms_builder_current is True
+    active = layout.read_active()
+    assert active is not None and active.revision == status["revision"]
+    assert active.knowledge is True
+    assert _zh_hant_rows(layout.terms_db_path(active.revision)) > 0
+
+    # Once the dictionary is current, a plain update short-circuits again.
+    rebuilt_revision = status["revision"]
+    assert runtime.request_update(force=False) is True
+    assert not runtime.is_updating()
+    assert len(built) == 2
+    assert runtime.status()["revision"] == rebuilt_revision
+
+
+def test_plain_update_rebuilds_an_old_terms_revision_another_instance_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    profile = get_source_profile()
+    initial = _write_dictionary_db(
+        tmp_path / "initial.db", RECORDS, profile=profile, commit="commit-v1"
+    )
+    runtime, _app = _managed_app(tmp_path, db_path=initial)
+    layout = runtime.layout
+    _publish_localized_complete_revision(
+        layout,
+        "rev-two",
+        zh_hant=False,
+        profile=profile,
+        with_knowledge=True,
+        legacy_schema=True,
+    )
+    built = _stub_dictionary_upgrade(monkeypatch, profile)
+
+    assert runtime.request_update(force=False) is True
+    assert runtime._update_thread is not None
+    runtime._update_thread.join(20.0)
+    assert not runtime.is_updating()
+
+    # Adopting the published old-schema revision is not enough: it is readable
+    # but stale, so the update rebuilds it instead of reporting ready.
+    assert len(built) == 1
+    status = runtime.status()
+    assert status["state"] == "ready"
+    assert status["revision"] != "rev-two"
+    assert runtime.generation.terms_builder_current is True
+    active = layout.read_active()
+    assert active is not None and active.revision == status["revision"]
+    assert _zh_hant_rows(layout.terms_db_path(active.revision)) > 0
+
+
+@pytest.mark.parametrize(
+    ("records", "strip_flag"),
+    [
+        pytest.param(RECORDS, False, id="no-localization"),
+        pytest.param(
+            _localized_records(zh_hant=False), False, id="localized-subset"
+        ),
+        pytest.param(
+            _localized_records(zh_hant=False), True, id="preflag-current-schema"
+        ),
+    ],
+)
+def test_current_schema_partial_or_unflagged_dictionary_is_not_stale(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    records,
+    strip_flag: bool,
+):
+    profile = get_source_profile()
+    data = tmp_path / "data"
+    layout = LocalDataLayout(data)
+    layout.revision_dir("custom").mkdir(parents=True)
+    terms = layout.terms_db_path("custom")
+    _write_dictionary_db(terms, records, profile=profile)
+    if strip_flag:
+        _strip_terms_builder_flag(terms)
+    make_knowledge_db(
+        layout.knowledge_db_path("custom"),
+        terms_db_revision=compute_terms_db_revision(terms),
+        entities=KNOWLEDGE_ENTITIES,
+        commit=profile.pinned_commit,
+    )
+    layout.write_active(
+        "custom",
+        terms=True,
+        knowledge=True,
+        source_game_version="2.4",
+        pinned_commit=profile.pinned_commit,
+    )
+    runtime, _app = _managed_app(tmp_path, data_dir=data, db_path=terms)
+    assert runtime.generation.terms_builder_current is True
+    assert runtime.generation.knowledge_ready is True
+
+    def must_not_rebuild(*args, **kwargs):
+        raise AssertionError("a current schema dictionary must not rebuild")
+
+    monkeypatch.setattr("wuwaterm_api.local.update_revision", must_not_rebuild)
+    assert runtime.request_update(force=False) is True
+    assert not runtime.is_updating()
+    assert runtime._update_thread is None
+    assert runtime.status()["state"] == "ready"
+
+
+def test_import_switches_same_terms_with_different_localizations(tmp_path: Path):
+    profile = get_source_profile()
+    layout = LocalDataLayout(tmp_path / "data")
+    old_db = _write_dictionary_db(
+        tmp_path / "old.db", _localized_records(zh_hant=False), profile=profile
+    )
+    new_db = _write_dictionary_db(
+        tmp_path / "new.db", _localized_records(zh_hant=True), profile=profile
+    )
+    conn = sqlite3.connect(old_db)
+    try:
+        old_localized_revision = conn.execute(
+            "SELECT value FROM metadata WHERE key = 'localized_terms_revision'"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    # A stale derived metadata value must not hide the real localized change:
+    # imports compare the actual rows, not only the recorded digest.
+    conn = sqlite3.connect(new_db)
+    try:
+        conn.execute(
+            "UPDATE metadata SET value = ? WHERE key = 'localized_terms_revision'",
+            (old_localized_revision,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    first = import_terms_database(layout, old_db)
+    second = import_terms_database(layout, new_db)
+    assert dictionary_revision(new_db) == dictionary_revision(old_db)
+    assert first.revision == dictionary_revision(old_db)
+    assert second.revision != first.revision
+    active = layout.read_active()
+    assert active is not None and active.revision == second.revision
+    assert _zh_hant_rows(layout.terms_db_path(second.revision)) > 0
+    # The earlier revision was never overwritten by the mismatched import.
+    assert _zh_hant_rows(layout.terms_db_path(first.revision)) == 0
+
+    # Re-importing the same new content reuses that revision instead of
+    # accumulating duplicates.
+    before = {entry.name for entry in layout.revisions_dir.iterdir()}
+    repeated = import_terms_database(layout, new_db)
+    assert repeated.revision == second.revision
+    assert {entry.name for entry in layout.revisions_dir.iterdir()} == before
+
+    # Switching back reuses the old revision with its old localizations.
+    back = import_terms_database(layout, old_db)
+    assert back.revision == first.revision
+    assert _zh_hant_rows(layout.terms_db_path(first.revision)) == 0
+
+
+def test_import_switches_same_terms_when_result_metadata_differs(tmp_path: Path):
+    profile = get_source_profile()
+    layout = LocalDataLayout(tmp_path / "data")
+    first_db = _write_dictionary_db(
+        tmp_path / "first.db",
+        _localized_records(zh_hant=True),
+        profile=profile,
+        game_version="2.4",
+    )
+    changed_db = _write_dictionary_db(
+        tmp_path / "changed.db",
+        _localized_records(zh_hant=True),
+        profile=profile,
+        game_version="2.5",
+    )
+    first = import_terms_database(layout, first_db)
+    second = import_terms_database(layout, changed_db)
+    assert dictionary_revision(changed_db) == dictionary_revision(first_db)
+    assert second.revision != first.revision
+    active = layout.read_active()
+    assert active is not None and active.revision == second.revision
+    assert active.source_game_version == "2.5"
 
 
 def test_update_reuses_the_dictionary_when_only_knowledge_is_missing(
