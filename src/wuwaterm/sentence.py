@@ -1490,14 +1490,12 @@ def _retry_regresses_aligned_reference_context(
             for group in out_only_groups
         )
     for group in (*mixed_groups, *out_only_groups):
-        out_units = sorted(
-            {
-                analysis.entries[index].unit_index
-                for index in group.out_of_domain_indices
-                if analysis.entries[index].unit_index is not None
-            }
-        )
-        for unit_index in out_units:
+        out_units: set[int] = set()
+        for index in group.out_of_domain_indices:
+            unit_index = analysis.entries[index].unit_index
+            if unit_index is not None:
+                out_units.add(unit_index)
+        for unit_index in sorted(out_units):
             _source_unit, (draft_start, draft_end) = draft_aligned[unit_index]
             _source_unit, (retry_start, retry_end) = retry_aligned[unit_index]
             if _out_of_domain_reference_regressed(
@@ -1507,6 +1505,7 @@ def _retry_regresses_aligned_reference_context(
             ):
                 return True
     return False
+
 
 class SentenceTranslator:
     def __init__(
