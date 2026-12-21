@@ -162,11 +162,13 @@ transaction as the entries, so one request can never mix dictionary revisions.
   the review scanner as an alias of its owners only when no exact row already
   owns it, so its candidates stay the canonical `(zh, en)` pairs and its span
   is the submitted position. One automaton still makes the longest match win,
-  a shared source surface keeps every owner selectable, and automatic
-  assertion withholds an owner excluded as an ordinary word while an explicit
-  choice may still select it. A Hant alias inherits its simplified owner's
-  exclusion unless an exact row owns the surface. Hant surfaces also join the
-  target surface lookup. Japanese/Korean surfaces stay out. review-v1 keeps
+  and a shared source surface keeps every owner selectable. Only a Hant-only
+  alias inherits per-owner exclusions: automatic assertion withholds an owner
+  excluded as an ordinary word while an explicit choice may still select it,
+  and an exact surface keeps the original surface-level rule. A shared alias
+  is excluded only when every owner is covered by the union of the fixed
+  metadata exclusions and a user's not-a-term choice. Hant surfaces also join
+  the target surface lookup. Japanese/Korean surfaces stay out. review-v1 keeps
   its frozen simplified/English scanner and target reading, and has no
   matcher basis.
 - Review-v2's `matcher_revision` is exactly `MATCHER_REVISION` when the

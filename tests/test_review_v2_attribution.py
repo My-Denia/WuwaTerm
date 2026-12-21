@@ -725,3 +725,96 @@ def test_multi_sense_hant_asserts_only_unexcluded_owners(tmp_path):
     # ...but the excluded owner is not asserted automatically.
     assert finding.verdict == VERDICT_NEEDS_REVIEW
     assert _by_surface(kept)["神威"].verdict == VERDICT_VERIFIED
+
+    # An explicit choice still asserts the selected owner, excluded or not.
+    chosen = next(c for c in finding.candidates if c.en == "Dignity")
+    context = {
+        "source_revision": excluded.source_revision,
+        "rule_version": excluded.rule_version,
+        "dictionary_revision": excluded.dictionary.revision,
+        "matcher_revision": excluded.matcher_revision,
+    }
+    resolved = _pair(
+        service,
+        "神威。",
+        "Dignity.",
+        "en",
+        resolutions=(
+            {
+                "mention_id": finding.id,
+                "choice": "official_pair",
+                "candidate_id": chosen.candidate_id,
+            },
+        ),
+        resolution_context=context,
+    )
+    assert _by_surface(resolved)["神威"].verdict == VERDICT_VERIFIED
+
+
+_SINGLE_ECHO_RECORDS = (
+    TermRecord("item", "items.json", "echo", "echo", "声骸", "Echo"),
+)
+
+
+def test_excluded_owner_does_not_gate_an_exact_source(tmp_path):
+    service = _service(
+        tmp_path, records=_SINGLE_ECHO_RECORDS, zh_exclusions=("声骸",)
+    )
+
+    to_zh = _pair(service, "Echo.", "声骸。", "zh")
+    to_en = _pair(service, "声骸。", "Echo.", "en")
+
+    # The mention is the exact English surface; only a Hant alias inherits
+    # per-owner exclusions. The Chinese candidate being an ordinary word must
+    # not turn this into a miss.
+    assert _by_surface(to_zh)["Echo"].verdict == VERDICT_VERIFIED
+    # The exact Chinese surface keeps the original exclusion rule.
+    assert _by_surface(to_en)["声骸"].verdict == VERDICT_NOT_EVALUATED
+
+
+_OCCLUSION_RECORDS = (
+    TermRecord(
+        "item", "items.json", "echo", "echo", "声骸", "Echo",
+        localizations=(("zh-Hant", "聲骸"),),
+    ),
+    TermRecord(
+        "item", "items.json", "echo-set", "echo-set", "声骸套装", "Echo Set",
+        localizations=(("zh-Hant", "聲骸套裝"),),
+    ),
+    TermRecord(
+        "item", "items.json", "other", "other", "异响", "Other",
+        localizations=(("zh-Hant", "聲骸套裝"),),
+    ),
+)
+
+
+def test_shared_hant_alias_uses_the_union_of_both_exclusions(tmp_path):
+    service = _service(
+        tmp_path, records=_OCCLUSION_RECORDS, zh_exclusions=("声骸套装",)
+    )
+    base = _pair(service, "Echo and Other.", "聲骸套裝。", "zh")
+
+    # While Other still asserts its meaning, the long alias legitimately
+    # occludes the inner 聲骸.
+    assert _by_surface(base)["Echo"].verdict == VERDICT_NEEDS_REVIEW
+
+    other = _by_surface(base)["Other"]
+    context = {
+        "source_revision": base.source_revision,
+        "rule_version": base.rule_version,
+        "dictionary_revision": base.dictionary.revision,
+        "matcher_revision": base.matcher_revision,
+    }
+    resolved = _pair(
+        service,
+        "Echo and Other.",
+        "聲骸套裝。",
+        "zh",
+        resolutions=({"mention_id": other.id, "choice": "not_a_term"},),
+        resolution_context=context,
+    )
+    echo = _by_surface(resolved)["Echo"]
+    # One owner is fixed-excluded and the other was just dismissed, so the
+    # shared alias has to leave the target lookup and stop occluding.
+    assert echo.verdict == VERDICT_VERIFIED
+    assert echo.target_span is not None and echo.target_span.text == "聲骸"

@@ -658,19 +658,37 @@ class _ReviewIndex:
             has_patterns=bool(patterns),
         )
 
-    def excluded_zh_hant(self, excluded: Iterable[str]) -> frozenset[str]:
+    def is_zh_hant_alias(self, surface: str) -> bool:
+        """Whether ``surface`` is a Hant-only alias, not an exact dictionary row."""
+        return surface in self.zh_hant_owners and surface not in self.exact_surfaces
+
+    def excluded_zh_hant(
+        self,
+        excluded: Iterable[str],
+        *,
+        reachable_from: Iterable[str] | None = None,
+    ) -> frozenset[str]:
         """Hant surfaces that inherit an excluded simplified owner's policy.
 
         Mirrors translation locking: a surface an exact term row owns keeps
         that row's policy, and a traditional alias is withheld only when
         every owner is excluded, so one ordinary-word alias cannot withdraw an
         established term.
+
+        ``excluded`` is the complete policy set - a fixed metadata exclusion
+        and a user's not-a-term choice must be judged together, because a
+        shared alias can have one owner in each. ``reachable_from`` only
+        narrows which surfaces are visited (the reverse index of the newly
+        excluded forms) without changing that union test.
         """
         excluded_set = frozenset(excluded)
+        seeds = (
+            excluded_set if reachable_from is None else frozenset(reachable_from)
+        )
         found: set[str] = set()
-        # Reverse index: only surfaces touching an excluded form are read, so
-        # a request never walks the whole Hant attribution again.
-        for zh in excluded_set:
+        # Reverse index: only surfaces touching a seed form are read, so a
+        # request never walks the whole Hant attribution again.
+        for zh in seeds:
             for surface in self.zh_hant_by_zh.get(zh, ()):
                 if surface in found or surface in self.exact_surfaces:
                     continue
@@ -2449,13 +2467,24 @@ def _review_pair_v2(
     mention_resolutions = [
         by_id.get(_span_mention_id(source, m.start, m.end)) for m in mentions
     ]
+    # Only a Hant-only alias inherits per-owner exclusions. An exact source
+    # keeps the original surface-level rule, so excluding the Chinese 声骸
+    # never gates an English "Echo" mention.
+    owner_exclusions = tuple(
+        automatic_exclusions
+        if review_index.is_zh_hant_alias(mention.source)
+        else frozenset()
+        for mention in mentions
+    )
     asserted = [
         _asserted_forms(
             candidates_by_surface[mention.source], direction, res,
             mention.source in automatic_exclusions,
-            excluded_surfaces=automatic_exclusions,
+            excluded_surfaces=excluded,
         )
-        for mention, res in zip(mentions, mention_resolutions, strict=True)
+        for mention, res, excluded in zip(
+            mentions, mention_resolutions, owner_exclusions, strict=True
+        )
     ]
     unasserted_forms = {
         _official_form(candidate, direction)
@@ -2471,10 +2500,13 @@ def _review_pair_v2(
         review_index.target_lookup_en if direction == "en" else review_index.target_lookup_zh
     )
     if direction == "zh" and unasserted_forms:
-        # The fixed exclusions already carry their Hant aliases; a user's
-        # not-a-term choice only needs the reverse index for its own forms.
+        # A shared alias can have one owner in the fixed exclusions and another
+        # in the user's not-a-term choice, so `all` is judged against the union;
+        # only aliases the reverse index reaches from the new forms are read.
         excluded_dictionary_forms = set(excluded_dictionary_forms) | (
-            review_index.excluded_zh_hant(unasserted_forms)
+            review_index.excluded_zh_hant(
+                excluded_dictionary_forms, reachable_from=unasserted_forms
+            )
         )
     occurrence_model = _OccurrenceModel(
         target,
@@ -2556,7 +2588,7 @@ def _review_pair_v2(
                 resolution=mention_resolution, occurrence_model=occurrence_model,
                 automatic_term_excluded=mention.source in automatic_exclusions,
                 ambiguous_repeat=index in ambiguous,
-                excluded_surfaces=automatic_exclusions,
+                excluded_surfaces=owner_exclusions[index],
             )
         )
 
