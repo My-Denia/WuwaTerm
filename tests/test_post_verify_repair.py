@@ -372,6 +372,90 @@ def test_polysemous_preferred_reference_is_judged_per_occurrence_context(tmp_pat
                 )
                 assert len(calls) == 2
 
+    # Initial draft already merged for the pure out-of-domain source: the same
+    # independent name-loss/official-growth protection still applies, while a
+    # correct number repair is accepted.
+    for form_label, name_form in (
+        ("transliterated", "罗孚"),
+        ("verbatim", "Rover"),
+    ):
+        merged_draft = f"博物馆把模型命名为{name_form}，重达公斤。"
+        for outcome_label, retry, accepted in (
+            ("kept", f"博物馆把模型命名为{name_form}，重达350公斤。", True),
+            ("overwrite", "博物馆把模型命名为漂泊者，重达350公斤。", False),
+        ):
+            translator, calls = _translator(
+                tmp_path,
+                (rover,),
+                (merged_draft, retry),
+                name=(
+                    "polysemous-out-of-domain-initial-merged-"
+                    f"{form_label}-{outcome_label}.db"
+                ),
+            )
+            assert _translate(translator, weigh_source) == (
+                retry if accepted else merged_draft
+            )
+            assert len(calls) == 2
+
+    # Mixed context with a hard number defect: equivalent aligned/merged draft
+    # and retry combinations keep correct number repairs and reject overwrites.
+    mixed_source = (
+        "The Resonator Rover nods. The museum labels its model Rover. "
+        "It weighs 350 kg."
+    )
+    mixed_draft_aligned = "共鸣者 Rover 点点头。博物馆把模型命名为罗孚。它重达公斤。"
+    mixed_draft_merged = "共鸣者 Rover 点点头。博物馆把模型命名为罗孚，重达公斤。"
+    mixed_cases = (
+        (
+            "aligned-kept-aligned",
+            mixed_draft_aligned,
+            "共鸣者 Rover 点点头。博物馆把模型命名为罗孚。它重达350公斤。",
+            True,
+        ),
+        (
+            "aligned-kept-merged",
+            mixed_draft_aligned,
+            "共鸣者 Rover 点点头。博物馆把模型命名为罗孚，重达350公斤。",
+            True,
+        ),
+        (
+            "aligned-overwrite-aligned",
+            mixed_draft_aligned,
+            "共鸣者 Rover 点点头。博物馆把模型命名为漂泊者。它重达350公斤。",
+            False,
+        ),
+        (
+            "aligned-overwrite-merged",
+            mixed_draft_aligned,
+            "共鸣者 Rover 点点头。博物馆把模型命名为漂泊者，重达350公斤。",
+            False,
+        ),
+        (
+            "merged-kept-merged",
+            mixed_draft_merged,
+            "共鸣者 Rover 点点头。博物馆把模型命名为罗孚，重达350公斤。",
+            True,
+        ),
+        (
+            "merged-overwrite-merged",
+            mixed_draft_merged,
+            "共鸣者 Rover 点点头。博物馆把模型命名为漂泊者，重达350公斤。",
+            False,
+        ),
+    )
+    for label, draft, retry, accepted in mixed_cases:
+        translator, calls = _translator(
+            tmp_path,
+            (rover,),
+            (draft, retry),
+            name=f"polysemous-mixed-weigh-{label}.db",
+        )
+        assert _translate(translator, mixed_source) == (
+            retry if accepted else draft
+        )
+        assert len(calls) == 2
+
     # The clearly alignable reverse mix is not accepted as protected prose:
     # the game sentence still carries Latin Rover and must be repaired.
     aligned_source = "The Resonator Rover nods. The museum labels its model Rover."

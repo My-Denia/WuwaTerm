@@ -96,7 +96,7 @@ from .term_preparation import (
     prepare_protected_terms,
     prepare_term_segment,
 )
-from .text_spans import segment_core, sentence_ranges_v2
+from .text_spans import paragraph_ranges, segment_core, sentence_ranges_v2
 from .translation_plan import (
     ANO_READING_INSTRUCTION,
     CONTEXT_RULES_INSTRUCTION,
@@ -1152,6 +1152,16 @@ def _clause_units(text: str) -> tuple[tuple[int, int], ...]:
     return tuple(units)
 
 
+def _paragraph_units(text: str) -> tuple[tuple[int, int], ...]:
+    """Return non-empty paragraphs as whitespace-trimmed ranges."""
+    units: list[tuple[int, int]] = []
+    for start, end in paragraph_ranges(text):
+        core_start, core_end = segment_core(text, start, end)
+        if core_start < core_end:
+            units.append((core_start, core_end))
+    return tuple(units)
+
+
 def _occurrence_clause_index(
     units: Sequence[tuple[int, int]], span: tuple[int, int]
 ) -> int | None:
@@ -1275,6 +1285,7 @@ class _ReferencePositionAnalysis:
     entries: tuple[_ReferenceEntry, ...]
     source_units: tuple[tuple[int, int], ...]
     groups: tuple[_MultiSenseGroup, ...]
+    source_paragraphs: tuple[tuple[int, int], ...] = ()
 
 
 def _analyze_reference_positions(
@@ -1309,11 +1320,9 @@ def _analyze_reference_positions(
         preferred = term.obligation == "preferred"
         multi_sense = bool(words & _POST_VERIFY_MULTI_SENSE_WORDS)
         metadata.append((folded, words, official_note, preferred, multi_sense))
-    source_units = (
-        _clause_units(source)
-        if any(meta[4] for meta in metadata)
-        else ()
-    )
+    has_multi_sense = any(meta[4] for meta in metadata)
+    source_units = _clause_units(source) if has_multi_sense else ()
+    source_paragraphs = _paragraph_units(source) if has_multi_sense else ()
     entries: list[_ReferenceEntry] = []
     buckets: dict[tuple[str, tuple[str, ...]], list[int]] = {}
     for index, ((term, span), meta) in enumerate(
@@ -1361,7 +1370,10 @@ def _analyze_reference_positions(
         for (_folded, targets), indices in buckets.items()
     )
     return _ReferencePositionAnalysis(
-        entries=tuple(entries), source_units=source_units, groups=groups
+        entries=tuple(entries),
+        source_units=source_units,
+        groups=groups,
+        source_paragraphs=source_paragraphs,
     )
 
 
@@ -1453,24 +1465,97 @@ def _out_of_domain_reference_regressed(
     return retry_official > draft_official
 
 
-def _retry_regresses_aligned_reference_context(
-    analysis: _ReferencePositionAnalysis, draft: str, retry: str
+def _aligned_out_of_domain_regressed(
+    analysis: _ReferencePositionAnalysis,
+    group: _MultiSenseGroup,
+    draft: str,
+    retry: str,
+    draft_aligned: Sequence[tuple[tuple[int, int], tuple[int, int]]],
+    retry_aligned: Sequence[tuple[tuple[int, int], tuple[int, int]]],
 ) -> bool:
-    """Whether a retry loses aligned mixed context or regresses an out-of-domain name.
+    """Compare out-of-domain positions under shared clause alignment."""
+    out_units: set[int] = set()
+    for index in group.out_of_domain_indices:
+        unit_index = analysis.entries[index].unit_index
+        if unit_index is not None:
+            out_units.add(unit_index)
+    for unit_index in sorted(out_units):
+        _source_unit, (draft_start, draft_end) = draft_aligned[unit_index]
+        _source_unit, (retry_start, retry_end) = retry_aligned[unit_index]
+        if _out_of_domain_reference_regressed(
+            draft[draft_start:draft_end],
+            retry[retry_start:retry_end],
+            group,
+        ):
+            return True
+    return False
 
-    Pure out-of-domain groups do not fail merely because a retry changes clause
-    alignment while fixing an unrelated defect. They still reject a lost
-    source-name form or a newly added official translation, checked through the
-    same helper per clause when aligned and per group when alignment changes.
-    Only genuinely mixed contexts require alignment to accept.
+
+def _paragraph_out_of_domain_regressed(
+    analysis: _ReferencePositionAnalysis,
+    group: _MultiSenseGroup,
+    draft: str,
+    retry: str,
+) -> bool:
+    """Protect paragraph-isolated out-of-domain blocks when clause alignment is lost."""
+    source_paragraphs = analysis.source_paragraphs
+    if not source_paragraphs:
+        return False
+    draft_paragraphs = _paragraph_units(draft)
+    retry_paragraphs = _paragraph_units(retry)
+    if (
+        len(draft_paragraphs) != len(source_paragraphs)
+        or len(retry_paragraphs) != len(source_paragraphs)
+    ):
+        return False
+
+    def _paragraph_indices(indices: Sequence[int]) -> set[int]:
+        found: set[int] = set()
+        for index in indices:
+            span = analysis.entries[index].span
+            for paragraph_index, (start, end) in enumerate(source_paragraphs):
+                if start <= span[0] and span[1] <= end:
+                    found.add(paragraph_index)
+                    break
+        return found
+
+    applicable_paragraphs = _paragraph_indices(group.applicable_indices)
+    out_paragraphs = _paragraph_indices(group.out_of_domain_indices)
+    for paragraph_index in sorted(out_paragraphs - applicable_paragraphs):
+        draft_start, draft_end = draft_paragraphs[paragraph_index]
+        retry_start, retry_end = retry_paragraphs[paragraph_index]
+        if _out_of_domain_reference_regressed(
+            draft[draft_start:draft_end],
+            retry[retry_start:retry_end],
+            group,
+        ):
+            return True
+    return False
+
+
+def _retry_regresses_aligned_reference_context(
+    analysis: _ReferencePositionAnalysis,
+    draft: str,
+    retry: str,
+    *,
+    term_review: bool,
+) -> bool:
+    """Whether a retry regresses aligned mixed context or preserved out-of-domain names.
+
+    When both sides align at clause level, out-of-domain positions are compared
+    one by one. Otherwise pure out-of-domain groups compare whole-group counts
+    (every occurrence is outside game context). For mixed groups, paragraph
+    alignment is used only for paragraphs containing no in-domain occurrence;
+    a non-term retry may not introduce any net official translation or source
+    name loss for the mixed group, while a term retry never guesses a position
+    from whole-text counts.
     """
     if not analysis.groups:
         return False
     draft = layout_text(draft)
     retry = layout_text(retry)
     draft_aligned = _aligned_clause_units(analysis.source_units, draft)
-    if draft_aligned is None:
-        return False
+    retry_aligned = _aligned_clause_units(analysis.source_units, retry)
     mixed_groups = [
         group for group in analysis.groups if group.context_kind == "mixed"
     ]
@@ -1479,31 +1564,23 @@ def _retry_regresses_aligned_reference_context(
     ]
     if not mixed_groups and not out_only_groups:
         return False
-    retry_aligned = _aligned_clause_units(analysis.source_units, retry)
-    if retry_aligned is None:
-        if mixed_groups:
-            # The draft aligned genuinely mixed contexts; losing that alignment
-            # removes the positional evidence needed to accept the retry.
-            return True
-        return any(
-            _out_of_domain_reference_regressed(draft, retry, group)
-            for group in out_only_groups
-        )
-    for group in (*mixed_groups, *out_only_groups):
-        out_units: set[int] = set()
-        for index in group.out_of_domain_indices:
-            unit_index = analysis.entries[index].unit_index
-            if unit_index is not None:
-                out_units.add(unit_index)
-        for unit_index in sorted(out_units):
-            _source_unit, (draft_start, draft_end) = draft_aligned[unit_index]
-            _source_unit, (retry_start, retry_end) = retry_aligned[unit_index]
-            if _out_of_domain_reference_regressed(
-                draft[draft_start:draft_end],
-                retry[retry_start:retry_end],
-                group,
+    if draft_aligned is not None and retry_aligned is not None:
+        for group in (*out_only_groups, *mixed_groups):
+            if _aligned_out_of_domain_regressed(
+                analysis, group, draft, retry, draft_aligned, retry_aligned
             ):
                 return True
+        return False
+    for group in out_only_groups:
+        if _out_of_domain_reference_regressed(draft, retry, group):
+            return True
+    for group in mixed_groups:
+        if _paragraph_out_of_domain_regressed(analysis, group, draft, retry):
+            return True
+        if not term_review and _out_of_domain_reference_regressed(
+            draft, retry, group
+        ):
+            return True
     return False
 
 
@@ -3081,7 +3158,10 @@ class SentenceTranslator:
             request_trace.note_post_verify_repair_retained()
             return None
         if reference_analysis is not None and _retry_regresses_aligned_reference_context(
-            reference_analysis, review_target, rendered
+            reference_analysis,
+            review_target,
+            rendered,
+            term_review=term_review,
         ):
             request_trace.note_post_verify_repair(succeeded=False)
             return None
