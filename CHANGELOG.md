@@ -3,6 +3,31 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
+## 0.32.5 - 2026-12-22
+
+- When prose-translation retrieval fills its character budget with optional
+  context glosses that compact rendering omits, Core now reclaims that space
+  for additional validated, unambiguous standalone official names, then keeps
+  as much of the original gloss context as still fits. Short names and
+  uncertain title runs can still be missed. Standalone knowledge queries and
+  KB-off translation cache keys are unchanged.
+- Knowledge-enabled translation cache keys now carry the
+  `compact-pair-budget-v1` version marker so cached answers from earlier
+  builds are not reused after the retrieval budget change.
+- This release snapshot also carries the updated self-host installer default
+  for Web (`web-v0.18.6`, up from `web-v0.18.5` in the frozen `v0.32.4` tag),
+  with Telegram (`v0.16.0`) and Windows (`v0.23.1`) unchanged.
+
+### Release Preparation
+
+- Prepare Core `0.32.5`. Upgrade from Core `0.32.4` with a runtime update.
+  Both databases carry over, and the `/v1` API and local control protocols
+  are unchanged.
+- Core uses the same PyO3 `0.4.4` (`cp311-abi3`) and WASM `0.4.0` kernel
+  sources as `0.32.4`. Release artifacts rebuild the native wheels and images
+  at the `0.32.5` source commit. Clients that bundle Core need a separate
+  update to adopt `0.32.5`.
+
 ## 0.32.4 - 2026-12-22
 
 - Core and Web structure checks now treat `.5 seconds` and `0.5秒` as

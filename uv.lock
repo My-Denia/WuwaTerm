@@ -894,7 +894,7 @@ wheels = [
 
 [[package]]
 name = "wuwaterm"
-version = "0.32.4"
+version = "0.32.5"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
