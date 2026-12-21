@@ -12,17 +12,26 @@ release. That boundary has not moved.
 
 - Prospective release version: derive `v<project.version>` from
   `pyproject.toml` at the reviewed release commit; never copy the latest
-  published tag. The latest published Core release is `v0.32.5`; its GitHub
-  Release page and `## 0.32.5` in `CHANGELOG.md` carry the notes and upgrade
+  published tag. The latest published Core release is `v0.32.6`; its GitHub
+  Release page and `## 0.32.6` in `CHANGELOG.md` carry the notes and upgrade
   steps. The dated snapshot in `contracts/products.json` records Core
-  `v0.32.5`. Upgrade from `v0.32.4` with a runtime update: Core `v0.32.5`
-  reclaims unused optional gloss character budget in compact prose-translation
-  retrieval for additional validated standalone official names (`#660`), adds
-  the `compact-pair-budget-v1` cache key marker for knowledge-enabled
-  translations, and rebuilds PyO3 wheel `0.4.4` (`cp311-abi3`) and WASM
-  `0.4.0` from the same kernel sources as `v0.32.4` at the `v0.32.5` source
-  commit (`bfb32a75`); both databases carry over and `/v1` and `local-v1` are
-  unchanged. The preceding `v0.32.4` release upgraded from `v0.32.3` or `v0.32.2` with a runtime update and
+  `v0.32.6`. Upgrade from `v0.32.5` with a runtime update: Core `v0.32.6`
+  skips unnecessary `en->zh` `preferred_reference` soft reviews for a single
+  non-context-scoped fragment inside a quoted multi-word work title preserved
+  verbatim inside `《...》` in the paired paragraph with matching multiplicity
+  and no overlapping confirmed official term or game-domain marker (`#664`),
+  advances `POSTPROCESS_POLICY_VERSION` to `+term-review-v4`, and rebuilds
+  PyO3 wheel `0.4.4` (`cp311-abi3`) and WASM `0.4.0` from the same kernel
+  sources as `v0.32.5` at the `v0.32.6` source commit (`6e056ba8`); both
+  databases carry over and `/v1` and `local-v1` are unchanged. The preceding
+  `v0.32.5` release upgraded from `v0.32.4` with a runtime update: Core
+  `v0.32.5` reclaims unused optional gloss character budget in compact
+  prose-translation retrieval for additional validated standalone official
+  names (`#660`), adds the `compact-pair-budget-v1` cache key marker for
+  knowledge-enabled translations, and rebuilds PyO3 wheel `0.4.4`
+  (`cp311-abi3`) and WASM `0.4.0` from the same kernel sources as `v0.32.4` at
+  the `v0.32.5` source commit (`bfb32a75`); both databases carry over and
+  `/v1` and `local-v1` are unchanged. The preceding `v0.32.4` release upgraded from `v0.32.3` or `v0.32.2` with a runtime update and
   PyO3 wheel `0.4.4` for the leading-decimal structure-check fix (`v0.32.4`
   also avoids unnecessary `en->zh` reviews for embedded generic plurals, and
   `v0.32.3` preserves English prose during single-message tag-only retries
@@ -376,7 +385,7 @@ release. That boundary has not moved.
   `NEXT_VERSION` to the derived tag explicitly before any release command
   below.
 - `contracts/products.json` is a dated snapshot of releases that exist, not a
-  target-version file. Core `0.32.5` and its published asset hashes are recorded
+  target-version file. Core `0.32.6` and its published asset hashes are recorded
   there. For a future release, update `products.core.release` only after it is
   published, using its actual asset names and SHA-256 values; do not invent an
   asset name or SHA-256 for a release that does not exist yet. Leave the
@@ -390,7 +399,7 @@ release. That boundary has not moved.
   `products.telegram.release.tag` in `contracts/products.json`, falling back to
   `DEFAULT_TELEGRAM_VERSION` in `deploy/setup.sh` only when that file cannot be
   read. Before publishing, verify that recorded tag, that constant and
-  `docs/self-hosting.md` name the same published release: `main` uses `v0.16.1`
+  `docs/self-hosting.md` name the same published release: `main` and the `v0.32.6` tag use `v0.16.1`
   (embedded Core `v0.32.5` and native wheel `0.4.4`, runtime range
   `>=0.32.2,<1.0`, installer defaults to HTTP mode); the `v0.32.3`–`v0.32.5`
   tags use `v0.16.0` (embedded Core `v0.32.2`, installer defaults to HTTP
@@ -421,7 +430,7 @@ release. That boundary has not moved.
   `DEFAULT_WEB_VERSION` in `deploy/setup.sh` and the `Web vX 发布页` link in
   the top section of `docs/products.md` name one published release, and
   `test_release_defaults_match_the_recorded_snapshot_and_the_guide` fails when
-  they differ. `main` and the `v0.32.5` tag record and install Web `web-v0.18.6`. The `v0.32.3` and `v0.32.4` tags record and install Web `web-v0.18.5`; the `v0.32.2` tag installs `web-v0.18.4`; the `v0.31.1`, `v0.31.2`, `v0.32.0` and `v0.32.1` tags record and install Web `web-v0.18.3`; the `v0.31.0` tag records and installs Web `web-v0.18.2`; the `v0.29.0`, `v0.29.1` and `v0.30.0` tags record and install Web `v0.17.0`; the `v0.28.0` tag records and installs Web `v0.15.0`; the `v0.25.0`–`v0.27.0` tags record and install Web `v0.13.0`; the `v0.24.0` tag records and installs Web `v0.11.0`; the `v0.23.1` tag and the `v0.23.0` tag record and install Web `v0.11.0`; the `v0.21.0` and `v0.22.0` tags record and install Web `v0.10.0`, the `v0.20.0` tag records and installs Web `v0.9.2`, the `v0.19.0` and `v0.18.0` tags
+  they differ. `main` and the `v0.32.5` and `v0.32.6` tags record and install Web `web-v0.18.6`. The `v0.32.3` and `v0.32.4` tags record and install Web `web-v0.18.5`; the `v0.32.2` tag installs `web-v0.18.4`; the `v0.31.1`, `v0.31.2`, `v0.32.0` and `v0.32.1` tags record and install Web `web-v0.18.3`; the `v0.31.0` tag records and installs Web `web-v0.18.2`; the `v0.29.0`, `v0.29.1` and `v0.30.0` tags record and install Web `v0.17.0`; the `v0.28.0` tag records and installs Web `v0.15.0`; the `v0.25.0`–`v0.27.0` tags record and install Web `v0.13.0`; the `v0.24.0` tag records and installs Web `v0.11.0`; the `v0.23.1` tag and the `v0.23.0` tag record and install Web `v0.11.0`; the `v0.21.0` and `v0.22.0` tags record and install Web `v0.10.0`, the `v0.20.0` tag records and installs Web `v0.9.2`, the `v0.19.0` and `v0.18.0` tags
   record and install Web `v0.9.1`,
   the `v0.17.0` tag records and installs Web `v0.8.0`, the
   `v0.16.0` tag records and installs Web `v0.6.0`, the `v0.15.0` tag
