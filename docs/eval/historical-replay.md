@@ -143,6 +143,26 @@ report keeps names and counts only, never source or answer text. Small synthetic
 self-checks run before the replay and cover archive/KB exclusion, unpresented
 no-obligation, per-target old controls, lock verification and duplicate merge.
 
+Before scoring, `english_context` counts distinct historical English texts
+for each exact, word-bounded, capitalized plan surface at its source span.
+All input keys and copies of input texts are excluded. Case folding and
+whitespace collapsing deduplicate texts. Each text counts once per cue.
+The log separates global prompt presentation, the span ledger and the
+document-level answer outcome. Only the first 50 merged rows are detailed.
+
+- `surface_docs` measures spelling coverage, including unrelated senses.
+- `has_prefix` and `prefix_docs` show whether a capitalized word (optionally
+  ending in a period) immediately precedes the mention and how many texts
+  repeat that combination. Ordinary words can match as well as titles.
+- `neighbor_docs` counts each different capitalized plan surface within
+  100 characters of the mention edge in both texts. An empty map means
+  no such neighbor in the input. Zero means no historical pair was found.
+
+These are descriptive cues only. Even a repeated title or place cannot
+establish a particular old target. Missing overlap also occurs for known
+people. Identity stays undecidable, with no filtering or change to the
+plan. The answer may agree somewhere else in the document.
+
 `<te href=...>` anchors in the later answer are classified against the
 historical dictionary by id first, then surface. The numeric id comes only from
 an official `Term<n>_Title` row; numeric ids on other rows (speakers, items)
