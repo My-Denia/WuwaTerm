@@ -105,6 +105,10 @@ _PROSE_PATH_TIGHTENED_EXPECTATIONS: dict[tuple[str, str], tuple[str, ...]] = {
     # translation-prompt gate now keeps exact surface/alias evidence, so no
     # candidate reaches the prompt while standalone retrieval still ranks them.
     ("v1", "er-16"): (),
+    # v1:ns-18 relies only on the cross-game role marker 'sub-DPS' to authorize
+    # _ctx-gated aliases (Heron, Bell Turtle); the prompt-local gate excludes
+    # cross-game Latin markers while standalone retrieval keeps them.
+    ("v1", "ns-18"): (),
     # v2:amb-10 keeps only exact evidence after the exact-only prompt gate
     # (element:5, role_tag:28); the expected resonator:1501 came from a
     # non-exact tier that standalone retrieval still ranks.

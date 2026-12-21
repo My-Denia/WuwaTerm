@@ -3142,6 +3142,7 @@ def assemble_request_evidence(
     context_domain_knowledge_candidates: Sequence[object] = (),
     ambiguous: Sequence[AmbiguousMention] = (),
     segment_offsets: Sequence[int] = (0,),
+    single_newline_paragraphs: bool = False,
     templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
     max_chars: int | None = None,
     token_ratio: float = DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
@@ -3201,6 +3202,7 @@ def assemble_request_evidence(
             locked_surfaces=locked_surfaces,
             reference_surfaces=official_surfaces,
             confirmed_reference_spans=confirmed_reference_evidence,
+            single_newline_paragraphs=single_newline_paragraphs,
         )
         if merged_kb
         else ()
@@ -3456,6 +3458,7 @@ def assemble_evidence_ledger(
     context_domain_knowledge_candidates: Sequence[object] = (),
     ambiguous: Sequence[AmbiguousMention] = (),
     segment_offsets: Sequence[int] = (0,),
+    single_newline_paragraphs: bool = False,
 ) -> EvidenceLedger:
     """Compatibility wrapper returning only the ledger of the single assembly."""
     return assemble_request_evidence(
@@ -3469,6 +3472,7 @@ def assemble_evidence_ledger(
         context_domain_knowledge_candidates=context_domain_knowledge_candidates,
         ambiguous=ambiguous,
         segment_offsets=segment_offsets,
+        single_newline_paragraphs=single_newline_paragraphs,
     ).ledger
 
 def render_context_instruction(
@@ -4056,6 +4060,9 @@ def build_translation_prompt(
             domain_knowledge_candidates=plan.domain_knowledge_candidates,
             context_domain_knowledge_candidates=context_kb,
             ambiguous=plan.ambiguous,
+            single_newline_paragraphs=(
+                plan.context is None and not plan.html_mode
+            ),
             templates=templates,
         )
         ledger = assembly.ledger

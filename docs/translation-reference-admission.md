@@ -401,14 +401,23 @@ suppression and alias-trimming order for both `/v1/knowledge/query` and
 translation prompt preparation. The prompt path adds one validation pass after
 normal admission and alias trimming, before candidate-count and scalar-budget
 selection: a context-dependent knowledge candidate must carry independent
-evidence in every natural paragraph holding one of its boundary-valid,
-uncovered occurrences. That evidence is a curated domain marker in the
-paragraph, an actually admitted contextual dictionary occurrence (excluding
-generic speakers) or soft-referenced official weapon/sonata occurrence checked
-against the real source-text slice (not its bilingual table keys), a locked
-official surface, or another already-admitted context-free canonical official
-pair. The candidate's own surface never vouches for itself, and unadmitted
-partial-surface long names never cover shorter candidate positions.
+evidence in every paragraph holding one of its boundary-valid occurrences not
+covered by a confirmed locked/reference span or an admitted longer canonical
+official candidate. Paragraph boundaries match the request's own splitting
+policy (`single_newline_paragraphs=True` for plain requests without explicit
+context; `False` when explicit `TranslationContext` or protected markup is in
+use). That evidence is a prompt-only curated Wuthering Waves domain marker in
+the paragraph (excluding cross-game or generic English terms such as `Electro`,
+`Aero`, `Havoc`, `Gauntlets`, `Overworld`, `Energy Regen`, `Sub-DPS`,
+`Main DPS`, `Quickswap`, or capitalized generic words), an actually admitted
+contextual dictionary occurrence (excluding generic speakers and `#642`
+uncertain positions) or soft-referenced official weapon/sonata occurrence
+checked against the real source-text slice (not its bilingual table keys), a
+locked official surface, or another already-admitted context-free canonical
+official pair. The candidate's own surface never vouches for itself, and
+unconfirmed/uncertain scoped references or unadmitted partial-surface long
+names never cover shorter candidate positions (the global collision set stays
+only for deduplication).
 
 Global lines fail closed when they cannot be localized: if any valid occurrence
 lacks local evidence, the whole candidate line is dropped instead of being
@@ -418,8 +427,8 @@ is that generic official phrase pairs without local evidence are omitted — for
 example `普攻` / `basic attack`, `dealing damage` / `造成伤害`, and the complete
 `Fusion DMG` phrase in `Rover deals Fusion DMG.` where `Rover` and `Fusion` are
 only `core_term` `soft_reference` entries and the capitalized generic `Fusion`
-is not a strong marker. The query API, canonical work-name behavior and the
-existing prompt-reference paths remain unchanged.
+is not a prompt-only marker. The query API, canonical work-name behavior and
+the existing prompt-reference paths remain unchanged.
 
 ## Context fidelity
 

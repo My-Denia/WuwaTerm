@@ -509,6 +509,7 @@ def test_prompt_context_gate_uses_weak_and_strong_reference_positions() -> None:
         ("Guard. Speed and Counter are skills.", "Guard", "哨兵", "Guard", "speaker", "contextual", "admitted", []),
         ("Guard.\n\nThe bodyguard checks Speed.", "Guard", "哨兵", "Guard", "speaker", "contextual", "admitted", []),
         ("Limbus Company: Overclocking. Counter is a skill.", "Overclocking", "超频", "Overclocking", "core_term", "soft_reference", "admitted", []),
+        ("In Genshin Impact, Electro boosts Speed.", "Electro", "导电", "Electro", "core_term", "soft_reference", "admitted", []),
         ("Waveplate. Counter is a skill.", "Waveplate", "结晶波片", "Waveplate", "core_term", "contextual", "admitted", []),
         ("Speed. Counter is a skill.", "Speed", "迅捷", "Speed", "core_term", "contextual", "admitted", []),
         ("Discord boosts Counter.", "Discord", "异响空灵", "Discord", "weapon", "soft_reference", "admitted", []),
@@ -562,6 +563,82 @@ def test_prompt_context_gate_uses_weak_and_strong_reference_positions() -> None:
         render = built.domain_knowledge_render
         assert render is not None
         assert [item.source_surface for item in render.selected_candidates] == expected, source
+
+    # Plain requests without explicit context keep single-newline line boundaries
+    # (matching term_preparation), while explicit TranslationContext keeps single
+    # line breaks inside one paragraph.
+    from wuwaterm.application import TranslationContext
+
+    newline_source = "Wuthering Waves\nDevelopment\nThe director spoke."
+    dev_start = newline_source.index("Development")
+    dev_cand = DomainKnowledgeCandidate(
+        entity_id="official_phrase:天工:development",
+        source_surface="Development",
+        zh="天工",
+        en="development",
+        entity_type="official_phrase",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=-1.0,
+        matched_source_spans=((dev_start, dev_start + len("Development")),),
+        evidence_tier="exact_surface",
+        requires_domain_context=True,
+    )
+    plain_nl = build_translation_prompt(
+        _kb_plan(newline_source, (dev_cand,), to_chinese=True)
+    )
+    assert plain_nl.domain_knowledge_render is not None
+    assert plain_nl.domain_knowledge_render.selected_candidates == ()
+
+    ctx_source = "Wuthering Waves:\nCounter is a skill."
+    ctx_built = build_translation_prompt(
+        TranslationPlan(
+            source_text=ctx_source,
+            prepared_text=ctx_source,
+            locked_text=ctx_source,
+            locks=(),
+            references=(),
+            to_chinese=True,
+            context=TranslationContext(),
+            domain_knowledge_candidates=(counter_candidate(ctx_source),),
+        )
+    )
+    assert ctx_built.domain_knowledge_render is not None
+    assert [
+        item.source_surface
+        for item in ctx_built.domain_knowledge_render.selected_candidates
+    ] == ["Counter"]
+
+    # An unconfirmed/uncertain scoped reference in paragraph 2 must not mask
+    # that paragraph's Counter occurrence via the global collision set.
+    uncertain_cover_source = (
+        "Wuthering Waves: Counter deals damage.\n\nThe shop has a Counter Display."
+    )
+    uncertain_display_occ = dataclasses.replace(
+        _occurrence(uncertain_cover_source, "Counter Display"),
+        position="uncertain",
+    )
+    uncertain_display_ref = TermReference(
+        source="Counter Display",
+        zh="反伤显示",
+        en="Counter Display",
+        category="resonator",
+        occurrences=(uncertain_display_occ,),
+        reason="contextual",
+    )
+    uncertain_cover_built = build_translation_prompt(
+        TranslationPlan(
+            source_text=uncertain_cover_source,
+            prepared_text=uncertain_cover_source,
+            locked_text=uncertain_cover_source,
+            locks=(),
+            references=(uncertain_display_ref,),
+            to_chinese=True,
+            domain_knowledge_candidates=(counter_candidate(uncertain_cover_source),),
+        )
+    )
+    assert uncertain_cover_built.domain_knowledge_render is not None
+    assert uncertain_cover_built.domain_knowledge_render.selected_candidates == ()
 
 
 def test_kb_ledger_resolves_full_surface_span_from_truncated_probe_fragment() -> None:

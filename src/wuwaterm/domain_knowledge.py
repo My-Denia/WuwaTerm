@@ -222,6 +222,26 @@ _WUWA_DOMAIN_LATIN_UNAMBIGUOUS: frozenset[str] = frozenset(
 _WUWA_DOMAIN_LATIN_CAPITALIZED_ONLY: frozenset[str] = frozenset(
     {"fusion", "resonance", "forte", "liberation"}
 )
+# Prompt-only Latin markers that independently establish Wuthering Waves
+# context without relying on cross-game or everyday English terms (such as
+# Electro, Aero, Havoc, Gauntlets, Overworld, Sonata, Concerto, Rectifier,
+# Energy Regen, Sub-DPS, Main DPS, Quickswap, or capitalized generic words).
+# The standalone /v1/knowledge/query path keeps the broader query sets above.
+_PROMPT_WUWA_DOMAIN_LATIN_PHRASE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    r"resonance\s+skill|resonance\s+liberation|resonance\s+chain|"
+    r"echo\s+skill|tacet\s+discord|tacet\s+field|"
+    r"black\s+shores|wuthering\s+waves|solaris-3"
+    r")(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_PROMPT_WUWA_DOMAIN_LATIN_MARKERS: frozenset[str] = frozenset(
+    {
+        "resonator", "resonators", "broadblade", "broadblades",
+        "spectro", "glacio", "tacet", "wuwa",
+        "huanglong", "jinzhou", "rinascita", "ragunna",
+    }
+)
 
 _WEAPON_SUBTYPE_TOKEN_MAP: dict[str, str] = {
     "长刃": "broadblade",
@@ -730,24 +750,34 @@ def _is_domain_supporting_official_surface(surface: str) -> bool:
 
 
 def _text_has_wuwa_domain_marker(
-    text: str, *, allow_generic_capitalized: bool = True
+    text: str, *, prompt_only: bool = False
 ) -> bool:
     if not text:
         return False
     for marker in _WUWA_DOMAIN_CJK_TERMS:
         if marker in text:
             return True
-    if _WUWA_DOMAIN_LATIN_PHRASE_RE.search(text) is not None:
+    phrase_re = (
+        _PROMPT_WUWA_DOMAIN_LATIN_PHRASE_RE
+        if prompt_only
+        else _WUWA_DOMAIN_LATIN_PHRASE_RE
+    )
+    if phrase_re.search(text) is not None:
         return True
+    latin_markers = (
+        _PROMPT_WUWA_DOMAIN_LATIN_MARKERS
+        if prompt_only
+        else _WUWA_DOMAIN_LATIN_UNAMBIGUOUS
+    )
     for match in _LATIN_WORD_RE.finditer(text):
         token = match.group(0).strip("'")
         if not token:
             continue
         tok_cf = token.casefold()
-        if tok_cf in _WUWA_DOMAIN_LATIN_UNAMBIGUOUS:
+        if tok_cf in latin_markers:
             return True
         if (
-            allow_generic_capitalized
+            not prompt_only
             and tok_cf in _WUWA_DOMAIN_LATIN_CAPITALIZED_ONLY
             and any(ch.isupper() for ch in token)
         ):
@@ -825,37 +855,36 @@ def _prompt_candidate_has_domain_context(
     *,
     paragraphs: Sequence[tuple[int, int]],
     norm_index: NormalizedTextIndex,
-    occupied: list[tuple[int, int]],
+    confirmed_cover_spans: list[tuple[int, int]],
     known_evidence_spans: Sequence[tuple[int, int]],
     reliable_evidence: Sequence[tuple[str, str, tuple[tuple[int, int], ...]]],
 ) -> bool:
     """Verify independent domain evidence at every real candidate position.
 
-    Every boundary-valid occurrence not covered by an admitted longer official
-    span must sit in a paragraph with a curated domain marker, a confirmed
-    strong reference or another context-free canonical official candidate pair.
-    If any valid occurrence lacks local evidence, the whole global candidate
-    line is dropped rather than partially applied to one paragraph. The
-    candidate's own surface is blanked before marker scanning; own and weak
-    candidate surfaces never vouch for it.
+    Every boundary-valid occurrence not covered by a confirmed locked/reference
+    span or an admitted longer canonical official candidate must sit in a
+    paragraph with a prompt-only curated domain marker, a confirmed strong
+    reference or another context-free canonical official candidate pair.
+    Unconfirmed or uncertain scoped references from the global collision set
+    never mask positions here. If any valid occurrence lacks local evidence,
+    the whole global candidate line is dropped rather than partially applied
+    to one paragraph. The candidate's own surface is blanked before marker
+    scanning; own and weak candidate surfaces never vouch for it.
     """
     own_norm = normalize_text(candidate.source_surface)
     full_spans = _full_surface_variant_spans(
         text, norm_index, candidate.source_surface
     )
-    longer_cover = [
-        *known_evidence_spans,
-        *(
-            span
-            for _entity_id, _other_norm, spans in reliable_evidence
-            for span in spans
-        ),
+    reliable_spans = [
+        span
+        for _entity_id, _other_norm, spans in reliable_evidence
+        for span in spans
     ]
     valid_spans = tuple(
         span
         for span in full_spans
-        if not _is_span_covered(span, occupied)
-        and not _covered_by_longer_span(span, longer_cover)
+        if not _is_span_covered(span, confirmed_cover_spans)
+        and not _covered_by_longer_span(span, reliable_spans)
     )
     if not valid_spans:
         return False
@@ -869,17 +898,17 @@ def _prompt_candidate_has_domain_context(
     allow_self_marker = (
         _is_canonical_official_surface(candidate)
         and _text_has_wuwa_domain_marker(
-            candidate.source_surface, allow_generic_capitalized=False
+            candidate.source_surface, prompt_only=True
         )
     )
     for index in sorted(location_indices):
         paragraph = paragraphs[index]
         paragraph_start, paragraph_end = paragraph
         masked = _mask_paragraph_spans(text, paragraph, valid_spans)
-        if _text_has_wuwa_domain_marker(masked, allow_generic_capitalized=False):
+        if _text_has_wuwa_domain_marker(masked, prompt_only=True):
             continue
         if allow_self_marker and _text_has_wuwa_domain_marker(
-            text[paragraph_start:paragraph_end], allow_generic_capitalized=False
+            text[paragraph_start:paragraph_end], prompt_only=True
         ):
             continue
         if any(
@@ -1588,6 +1617,7 @@ def evaluate_knowledge_admission(
     locked_surfaces: Collection[str] = (),
     reference_surfaces: Collection[str] = (),
     confirmed_reference_spans: Collection[tuple[int, int]] | None = None,
+    single_newline_paragraphs: bool = False,
     categories: Collection[str] | None = None,
     max_candidates: int = DEFAULT_MAX_CANDIDATES,
     max_scalars: int = DEFAULT_MAX_SCALARS,
@@ -1851,14 +1881,18 @@ def evaluate_knowledge_admission(
             validated = filtered
 
     if prompt_injection and validated:
-        paragraph_spans_local = paragraph_spans(text)
+        paragraph_spans_local = paragraph_spans(
+            text, single_newline_paragraphs=single_newline_paragraphs
+        )
+        locked_cover_parts: list[tuple[int, int]] = []
         known_span_parts: list[tuple[int, int]] = []
         for surface in locked_surfaces:
-            if not _is_domain_supporting_official_surface(surface):
-                continue
-            known_span_parts.extend(
-                _full_surface_variant_spans(text, norm_index, surface)
+            spans_for_surface = _full_surface_variant_spans(
+                text, norm_index, surface
             )
+            locked_cover_parts.extend(spans_for_surface)
+            if _is_domain_supporting_official_surface(surface):
+                known_span_parts.extend(spans_for_surface)
         if confirmed_reference_spans:
             for span in confirmed_reference_spans:
                 start, end = span
@@ -1868,6 +1902,9 @@ def evaluate_knowledge_admission(
                     continue
                 known_span_parts.append((start, end))
         known_evidence_spans = tuple(dict.fromkeys(known_span_parts))
+        confirmed_cover_spans = list(
+            dict.fromkeys((*locked_cover_parts, *known_evidence_spans))
+        )
         reliable_evidence: list[
             tuple[str, str, tuple[tuple[int, int], ...]]
         ] = []
@@ -1915,7 +1952,7 @@ def evaluate_knowledge_admission(
                     candidate,
                     paragraphs=paragraph_spans_local,
                     norm_index=norm_index,
-                    occupied=occupied,
+                    confirmed_cover_spans=confirmed_cover_spans,
                     known_evidence_spans=known_evidence_spans,
                     reliable_evidence=reliable_evidence,
                 )
@@ -2202,6 +2239,7 @@ def prepare_prompt_domain_knowledge_candidates(
     locked_surfaces: Collection[str] = (),
     reference_surfaces: Collection[str] = (),
     confirmed_reference_spans: Collection[tuple[int, int]] | None = None,
+    single_newline_paragraphs: bool = False,
     max_candidates: int = DEFAULT_MAX_CANDIDATES,
     max_scalars: int = DEFAULT_MAX_SCALARS,
 ) -> tuple[DomainKnowledgeCandidate, ...]:
@@ -2227,6 +2265,7 @@ def prepare_prompt_domain_knowledge_candidates(
             locked_surfaces=locked_surfaces,
             reference_surfaces=reference_surfaces,
             confirmed_reference_spans=confirmed_reference_spans,
+            single_newline_paragraphs=single_newline_paragraphs,
             max_candidates=max_candidates,
             max_scalars=max_scalars,
             prose_translation=True,

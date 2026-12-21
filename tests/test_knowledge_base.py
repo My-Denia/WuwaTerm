@@ -2029,6 +2029,45 @@ def test_prompt_context_gate_checks_independent_evidence_at_location():
         )
         assert evaluate_knowledge_admission(query_text, [query]).candidates == (query,)
 
+    # Cross-game or generic English markers do not authorize prompt candidates,
+    # while the standalone query API keeps its original marker behavior.
+    for cross_text in (
+        "In Genshin Impact, Electro boosts Speed.",
+        "In another RPG, my sub-DPS boosts Speed.",
+        "Wuthering Heights: Speed is a skill.",
+    ):
+        cross_speed = cand(cross_text, "Speed", "迅捷", "term:853702")
+        assert prepare_prompt_domain_knowledge_candidates(cross_text, (cross_speed,)) == (), cross_text
+        assert evaluate_knowledge_admission(cross_text, [cross_speed]).candidates == (cross_speed,), cross_text
+
+    # Single-newline line splitting isolates non-context plain lines, while
+    # blank-line mode keeps intra-paragraph single line breaks together.
+    single_nl_source = "Wuthering Waves\nDevelopment\nThe director spoke."
+    single_nl_dev = cand(
+        single_nl_source,
+        "Development",
+        "天工",
+        "official_phrase:天工:development",
+        entity_type="official_phrase",
+        en="development",
+        score=-1.0,
+        evidence_tier="exact_surface",
+    )
+    assert prepare_prompt_domain_knowledge_candidates(
+        single_nl_source, (single_nl_dev,), single_newline_paragraphs=True
+    ) == ()
+    assert prepare_prompt_domain_knowledge_candidates(
+        single_nl_source, (single_nl_dev,), single_newline_paragraphs=False
+    ) == (single_nl_dev,)
+
+    # Unconfirmed reference_surfaces never cover an unbacked second occurrence
+    # during local validation (only confirmed spans or locks may cover).
+    assert prepare_prompt_domain_knowledge_candidates(
+        mixed_text,
+        (work, mixed_counter),
+        reference_surfaces=("Counter Display",),
+    ) == (work,)
+
     # max_candidates is applied after local validation: rejecting a high-score
     # cross-paragraph phrase still leaves budget for a low-score reliable pair.
     budget_text = "Wuthering Waves TermB.\n\nDevelopment"
