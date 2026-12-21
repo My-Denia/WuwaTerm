@@ -251,6 +251,29 @@ test('the term run shows waiting, retrying, paused and failed apart', async ({ p
   expect(await termStates(page)).toEqual(['current', 'current', 'pending', 'pending']);
 });
 
+test('an admitted translation rate limit advises a wait and only continues manually', async ({ page }, testInfo) => {
+  await page.clock.install();
+  const rec = await openWorkbench(page, {
+    capabilities: ['translation-context-v1'],
+    translateFailures: { 2: { ...failure(429, 'upstream_rate_limited', { request_id: 'synthetic-limit' }), headers: { 'retry-after': '37' } } },
+    translate: (_, n) => `T${n}.`,
+  });
+  await fillEditor(page, '#review-source', longPair(3).source);
+  await page.getByRole('button', { name: S.translateLong, exact: true }).click();
+  await expect(status(page)).toHaveAttribute('data-run-state', 'failed');
+  for (const line of [fill(M.failure.wait, { n: 37 }), M.failure.adviceTranslationRun, 'synthetic-limit']) {
+    await expect(status(page)).toContainText(line);
+  }
+  await page.locator('.segment-panel').screenshot({ path: testInfo.outputPath('translation-rate-limit.png') });
+  await page.clock.fastForward(60_000);
+  await expectEditorValue(page, '#review-target', 'T1.\n\n');
+  expect(rec.translations).toHaveLength(2);
+  await page.getByRole('button', { name: S.resumeTranslate, exact: true }).click();
+  await expect(status(page)).toHaveAttribute('data-run-state', 'done');
+  await expectEditorValue(page, '#review-target', 'T1.\n\nT3.\n\nT4.');
+  expect(rec.translations.map(b => b.text)).toEqual([1, 2, 2, 3].map(i => zhParagraph(i)));
+});
+
 test('the segment translation run shows waiting, retrying, paused and failed apart', async ({ page }, testInfo) => {
   let release;
   const held = new Promise(resolve => { release = resolve; });

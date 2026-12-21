@@ -323,6 +323,26 @@ test('all translation success kinds pass the strict shared schema', async () => 
   }
 });
 
+test('only a validated translation rate limit projects decimal Retry-After seconds', async () => {
+  for (const [header, expected, code = 'rate_limited'] of [
+    ['0037', '37'], ['0', null], ['-1', null], ['1.5', null], ['1e2', null], ['37, 42', null],
+    ['Wed, 21 Oct 2015 07:28:00 GMT', null], ['9007199254740992', null], ['37', null, 'internal'],
+  ]) {
+    const response = await proxyTranslationRequest({
+      environment: ENVIRONMENT,
+      input: { text: 'test' },
+      fetchImpl: async () => upstreamJson(429, {
+        error: { code, message: 'private detail' }, request_id: 'req-limit',
+      }, { 'retry-after': header, 'set-cookie': 'discard=1' }),
+    });
+    assertSafeResponse(response);
+    assert.equal(response.headers.get('retry-after'), expected);
+    assert.deepEqual(await response.json(), code === 'rate_limited'
+      ? { status: 'unavailable', reason: 'upstream_rate_limited', request_id: 'req-limit' }
+      : { status: 'unavailable', reason: 'upstream_schema_mismatch' });
+  }
+});
+
 test('VPS error status and code must be a documented compatible pair', async () => {
   const valid = [
     [400, 'invalid_request', 400, 'invalid_request'],
