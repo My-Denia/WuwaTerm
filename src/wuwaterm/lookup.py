@@ -138,6 +138,7 @@ class ReviewSnapshotCache:
         "derived_reference_only",
         "review_index",
         "auto_exclusions_entry",
+        "matcher_revision",
     )
 
     def __init__(self) -> None:
@@ -147,6 +148,8 @@ class ReviewSnapshotCache:
         self.auto_exclusions_entry: (
             tuple[tuple[str | None, str | None], frozenset[str]] | None
         ) = None
+        # (Hant attribution revision, composed matcher revision).
+        self.matcher_revision: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -156,6 +159,12 @@ class ReviewSnapshot:
     metadata: dict[str, str]
     entries: tuple[TermEntry, ...]
     revision: str | None = None
+    # Native zh-Hant rows read in the same transaction as the entries, and
+    # their Hant-only attribution digest. Empty/None on a schema-2 database or
+    # one built without Traditional Chinese surfaces, which keeps every
+    # existing review basis byte-identical.
+    zh_hant_surfaces: tuple[tuple[int, str, str], ...] = ()
+    zh_hant_revision: str | None = None
     derived_cache: ReviewSnapshotCache | None = field(
         default=None, repr=False, compare=False
     )
@@ -196,6 +205,52 @@ def dictionary_revision(entries: Sequence[TermEntry]) -> str:
     )
     payload = json.dumps(
         ("wuwaterm-review-dictionary-v1", rows),
+        ensure_ascii=False,
+        allow_nan=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def zh_hant_attribution_revision(
+    entries: Sequence[TermEntry],
+    zh_hant_surfaces: Sequence[tuple[int, str, str]],
+) -> str | None:
+    """SHA-256 of the native ``zh-Hant`` attribution, or ``None`` when absent.
+
+    One row per Hant surface with the stable identity of the term it belongs
+    to (never the volatile ``terms.id``), so renumbering the dictionary leaves
+    it unchanged while a surface, its owner or the set of owners moves it.
+    Japanese/Korean rows never enter: callers pass only ``lang = 'zh-Hant'``
+    rows, so localizing those languages cannot expire a review or a cached
+    translation.
+    """
+    if not zh_hant_surfaces:
+        return None
+    by_id = {entry.id: entry for entry in entries}
+    rows: list[tuple[str, str, str, str, str, str, str]] = []
+    for term_id, surface, _normalized in zh_hant_surfaces:
+        if not surface or "\n" in surface:
+            continue
+        entry = by_id.get(term_id)
+        if entry is None or not entry.zh or not entry.en:
+            continue
+        rows.append(
+            (
+                entry.category,
+                entry.source_file,
+                entry.source_id,
+                entry.text_key,
+                entry.zh,
+                entry.en,
+                surface,
+            )
+        )
+    if not rows:
+        return None
+    rows.sort()
+    payload = json.dumps(
+        ("wuwaterm-zh-hant-attribution-v1", rows),
         ensure_ascii=False,
         allow_nan=False,
         separators=(",", ":"),
@@ -311,7 +366,7 @@ def _exact_entry_order(entry: TermEntry) -> tuple[object, ...]:
     )
 
 
-def _zh_hant_source_records(
+def zh_hant_source_records(
     entries: Sequence[TermEntry],
     zh_hant_surfaces: Sequence[tuple[int, str, str]],
 ) -> dict[str, tuple[TermEntry, ...]]:
@@ -425,7 +480,7 @@ def build_lockable_snapshot(
     empty sequence keeps every existing caller's behavior unchanged.
     """
     exact_sources = exact_lockable_source_records(entries)
-    hant_owners = _zh_hant_source_records(entries, zh_hant_surfaces)
+    hant_owners = zh_hant_source_records(entries, zh_hant_surfaces)
     base_excluded = free_text_exclusions(
         metadata, logger=logger
     ) | generic_speaker_system_label_sources(entries)
@@ -657,6 +712,8 @@ class DictionarySnapshot:
         "_metadata",
         "_entries",
         "_zh_hant_surfaces",
+        "_zh_hant_revision",
+        "_zh_hant_revision_ready",
         "_localized_terms_available",
         "_derived_lock",
         "_dictionary_identity",
@@ -680,6 +737,8 @@ class DictionarySnapshot:
         self._metadata: Mapping[str, str] = MappingProxyType(dict(metadata))
         self._entries = entries
         self._zh_hant_surfaces = zh_hant_surfaces
+        self._zh_hant_revision: str | None = None
+        self._zh_hant_revision_ready = False
         # Read in the same transaction as everything else on this snapshot, so
         # one request can never see a table of one revision and terms of
         # another, and a transient read error is never cached past its read.
@@ -707,6 +766,28 @@ class DictionarySnapshot:
     @property
     def term_count(self) -> int:
         return len(self._entries)
+
+    @property
+    def zh_hant_surfaces(self) -> tuple[tuple[int, str, str], ...]:
+        """Native ``(term_id, surface, normalized)`` Traditional Chinese rows."""
+        return self._zh_hant_surfaces
+
+    @property
+    def zh_hant_revision(self) -> str | None:
+        """Hant-only attribution digest of this snapshot, or ``None`` without rows.
+
+        Japanese/Korean surfaces are deliberately absent, so localizing them
+        cannot expire a review basis or a cached translation. Computed at most
+        once per snapshot.
+        """
+        if not self._zh_hant_revision_ready:
+            with self._derived_lock:
+                if not self._zh_hant_revision_ready:
+                    self._zh_hant_revision = zh_hant_attribution_revision(
+                        self._entries, self._zh_hant_surfaces
+                    )
+                    self._zh_hant_revision_ready = True
+        return self._zh_hant_revision
 
     @property
     def localized_terms_available(self) -> bool:
@@ -749,6 +830,8 @@ class DictionarySnapshot:
             metadata=dict(self._metadata),
             entries=self._entries,
             revision=identity.revision,
+            zh_hant_surfaces=self._zh_hant_surfaces,
+            zh_hant_revision=self.zh_hant_revision,
             derived_cache=self._review_cache,
         )
 

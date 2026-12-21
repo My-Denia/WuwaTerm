@@ -145,3 +145,36 @@ by 0.94 MiB. Exact dictionary lookup (`TermService.lookup_exact` / `lookup` /
 canonical `zh_norm`/`en_norm` index misses; localized lookup keeps the strict
 `zh | en | ja | ko` wire contract unchanged and matches `zh-Hant` under
 `source_lang = "zh"` after canonical `zh-Hans` rows.
+
+## Amendment (2026-12-21): Review-side `zh-Hant` attribution and Hant-only bases
+
+Review-v2 reuses the same native attribution as translation locking instead of
+introducing a second notion of which term a Traditional surface belongs to.
+`ReviewSnapshot` carries the `lang = 'zh-Hant'` rows read in the same SQLite
+transaction as the entries, so one request can never mix dictionary revisions.
+
+- Review-v2 admits Hant surfaces on both sides. On a Chinese target
+  (`direction = "zh"`), a Hant spelling is an occurrence of the simplified
+  official form when every owner of that surface shares the form; a surface
+  shared by two meanings credits neither. On the source side, a Hant surface
+  joins the review scanner as an alias of its owners only when no exact row
+  already owns it, so its candidates stay the canonical `(zh, en)` pairs and
+  its span is the submitted position. One automaton still makes the longest
+  match win, a shared source surface keeps every owner, and a Hant alias
+  inherits its simplified owner's ordinary-word/derived-name exclusion unless
+  an exact row owns the surface. Hant surfaces also join the target surface
+  lookup. Japanese/Korean surfaces stay out. review-v1 keeps its frozen
+  simplified/English scanner and target reading, and has no matcher basis.
+- Review-v2's `matcher_revision` is exactly `MATCHER_REVISION` when the
+  snapshot has no Hant rows, and otherwise a SHA-256 over the lexicon revision
+  plus the Hant-only attribution revision. The attribution revision hashes
+  sorted `(stable term identity, surface)` rows, never `terms.id`, so
+  renumbering does not move it. A `zh-Hant` change expires stored resolution
+  contexts; Japanese/Korean changes do not. The `dictionary_revision`,
+  `terms_db_revision` and `localized_terms_revision` algorithms, and the
+  companion `knowledge.db` / personal translation memory bindings, are
+  unchanged.
+- The translation cache key (`SentenceTranslator.dictionary_identity_digest`)
+  appends the same Hant-only digest when it exists. A side-table-only change
+  that skipped a metadata refresh therefore cannot reuse a cached translation,
+  while Hant-free databases hash exactly the payload they always did.

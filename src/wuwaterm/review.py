@@ -12,6 +12,7 @@ import bisect
 import hashlib
 import json
 import logging
+import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -39,6 +40,7 @@ from .lookup import (
     TermService,
     derived_reference_only_sources,
     dictionary_revision,
+    zh_hant_source_records,
 )
 from .models import TermEntry
 from .native_kernel import build_review_scanner
@@ -474,6 +476,30 @@ class _TargetSurfaceLookup:
         return frozenset(found)
 
 
+def _zh_hant_variant_forms(
+    owners_by_surface: Mapping[str, tuple[TermEntry, ...]],
+    exact_surfaces: frozenset[str],
+) -> dict[str, tuple[str, ...]]:
+    """Simplified official form -> native ``zh-Hant`` spellings that mean it.
+
+    Attribution follows translation locking: a Hant surface belongs to every
+    term row that carries it. It is offered as a variant of one form only when
+    all its owners share that Chinese form, so a surface meaning two different
+    terms never verifies either one. A surface an exact term row already owns
+    keeps that row's attribution and is not re-read as another form's alias.
+    Surfaces are sorted so occurrence order stays deterministic.
+    """
+    grouped: dict[str, set[str]] = {}
+    for surface, owners in owners_by_surface.items():
+        if surface in exact_surfaces:
+            continue
+        simplified = {owner.zh for owner in owners}
+        if len(simplified) != 1:
+            continue
+        grouped.setdefault(next(iter(simplified)), set()).add(surface)
+    return {zh: tuple(sorted(surfaces)) for zh, surfaces in grouped.items()}
+
+
 def _build_review_patterns(
     surfaces: Mapping[str, Sequence[TermEntry]],
     nfkc_spellings: frozenset[str],
@@ -520,7 +546,13 @@ class _ReviewIndex:
         "single_char_resonators",
         "target_lookup_en",
         "target_lookup_zh",
+        "zh_hant_owners",
+        "zh_hant_variants",
+        "exact_surfaces",
         "_scanner",
+        "_scanner_zh_hant",
+        "_hant_scanner_lock",
+        "_nfkc_spellings",
         "_has_patterns",
     )
 
@@ -532,6 +564,10 @@ class _ReviewIndex:
         single_char_resonators: tuple[tuple[int, str, str], ...],
         target_lookup_en: _TargetSurfaceLookup,
         target_lookup_zh: _TargetSurfaceLookup,
+        zh_hant_owners: Mapping[str, tuple[TermEntry, ...]],
+        zh_hant_variants: Mapping[str, tuple[str, ...]],
+        exact_surfaces: frozenset[str],
+        nfkc_spellings: frozenset[str],
         scanner: Any,
         has_patterns: bool,
     ) -> None:
@@ -540,7 +576,16 @@ class _ReviewIndex:
         self.single_char_resonators = single_char_resonators
         self.target_lookup_en = target_lookup_en
         self.target_lookup_zh = target_lookup_zh
+        self.zh_hant_owners = zh_hant_owners
+        self.zh_hant_variants = zh_hant_variants
+        self.exact_surfaces = exact_surfaces
         self._scanner = scanner
+        # Built on the first v2 call that actually has native Hant surfaces:
+        # v1 keeps the exact scanner above, and a Hant-free database never
+        # pays for a second automaton.
+        self._scanner_zh_hant: Any = None
+        self._hant_scanner_lock = threading.Lock()
+        self._nfkc_spellings = nfkc_spellings
         self._has_patterns = has_patterns
 
     @classmethod
@@ -549,6 +594,7 @@ class _ReviewIndex:
         entries: Sequence[TermEntry],
         *,
         reference_only_sources: frozenset[str] | None = None,
+        zh_hant_surfaces: Sequence[tuple[int, str, str]] = (),
     ) -> _ReviewIndex:
         surfaces = _surface_index(entries)
         ref_only = (
@@ -564,20 +610,84 @@ class _ReviewIndex:
         )
         patterns, single_char = _build_review_patterns(surfaces, nfkc_spellings)
         scanner = build_review_scanner(patterns, native_lexicon_gate())
+        # The same native Hant attribution translation locking uses: one
+        # surface per owner row, grouped in exact-index order. The base scanner
+        # above stays byte-identical for review-v1; v2 may also scan these
+        # surfaces on the source side and read them on the target side.
+        zh_hant_owners = zh_hant_source_records(entries, zh_hant_surfaces)
+        exact_surfaces = frozenset(
+            surface
+            for entry in entries
+            if "\n" not in entry.zh and "\n" not in entry.en
+            for surface in (entry.zh, entry.en)
+            if surface
+        )
+        zh_surfaces = [entry.zh for entry in entries if entry.zh]
+        zh_surfaces.extend(zh_hant_owners)
+        # The v2 source view adds a Hant surface only when no exact row owns
+        # it, exactly like translation locking. Base keys keep their identical
+        # candidate lists, so the frozen v1 path reads the same values.
+        merged_surfaces = dict(surfaces)
+        for surface, owners in zh_hant_owners.items():
+            if surface not in merged_surfaces:
+                merged_surfaces[surface] = list(owners)
 
         return cls(
-            surfaces=surfaces,
+            surfaces=merged_surfaces,
             reference_only_sources=ref_only,
             single_char_resonators=tuple(single_char),
             target_lookup_en=_TargetSurfaceLookup.build(
                 entry.en for entry in entries if entry.en
             ),
-            target_lookup_zh=_TargetSurfaceLookup.build(
-                entry.zh for entry in entries if entry.zh
+            target_lookup_zh=_TargetSurfaceLookup.build(zh_surfaces),
+            zh_hant_owners=zh_hant_owners,
+            zh_hant_variants=_zh_hant_variant_forms(
+                zh_hant_owners, exact_surfaces
             ),
+            exact_surfaces=exact_surfaces,
+            nfkc_spellings=nfkc_spellings,
             scanner=scanner,
             has_patterns=bool(patterns),
         )
+
+    def excluded_zh_hant(self, excluded: Iterable[str]) -> frozenset[str]:
+        """Hant surfaces that inherit an excluded simplified owner's policy.
+
+        Mirrors translation locking: a surface an exact term row owns keeps
+        that row's policy, and a traditional alias is withheld only when
+        every owner is excluded, so one ordinary-word alias cannot withdraw an
+        established term.
+        """
+        excluded_set = frozenset(excluded)
+        return frozenset(
+            surface
+            for surface, owners in self.zh_hant_owners.items()
+            if surface not in self.exact_surfaces
+            and all(owner.zh in excluded_set for owner in owners)
+        )
+
+    def _review_scanner(self, include_hant: bool) -> Any:
+        """The base scanner, or the Hant-inclusive one built on first use.
+
+        One automaton selects globally, so a long Hant term still occludes a
+        shorter simplified one and equal-length overlaps keep the dictionary
+        order. v1 never asks for it and a Hant-free database falls back to
+        the base scanner unchanged.
+        """
+        if not include_hant or not self.zh_hant_owners:
+            return self._scanner
+        scanner = self._scanner_zh_hant
+        if scanner is not None:
+            return scanner
+        with self._hant_scanner_lock:
+            if self._scanner_zh_hant is None:
+                patterns, _single_char = _build_review_patterns(
+                    self.surfaces, self._nfkc_spellings
+                )
+                self._scanner_zh_hant = build_review_scanner(
+                    patterns, native_lexicon_gate()
+                )
+            return self._scanner_zh_hant
 
     def collect_mentions(
         self,
@@ -587,10 +697,11 @@ class _ReviewIndex:
         allow_plural_inflection: bool = False,
         allow_nfkc_spelling: bool = False,
         excluded_sources: frozenset[str] = frozenset(),
+        include_hant: bool = False,
     ) -> list[_TermSpan]:
         if not source or not self._has_patterns:
             return []
-        rows = self._scanner.collect_mentions(
+        rows = self._review_scanner(include_hant).collect_mentions(
             source,
             apply_v2_gates,
             allow_plural_inflection,
@@ -611,7 +722,9 @@ class _ReviewIndex:
 def _review_index_for(snapshot: ReviewSnapshot) -> _ReviewIndex:
     cache = snapshot.derived_cache
     if cache is None:
-        return _ReviewIndex.build(snapshot.entries)
+        return _ReviewIndex.build(
+            snapshot.entries, zh_hant_surfaces=snapshot.zh_hant_surfaces
+        )
     cached = cache.review_index
     if isinstance(cached, _ReviewIndex):
         return cached
@@ -624,10 +737,48 @@ def _review_index_for(snapshot: ReviewSnapshot) -> _ReviewIndex:
             ref_only = derived_reference_only_sources(snapshot.entries)
             cache.derived_reference_only = ref_only
         built = _ReviewIndex.build(
-            snapshot.entries, reference_only_sources=ref_only
+            snapshot.entries,
+            reference_only_sources=ref_only,
+            zh_hant_surfaces=snapshot.zh_hant_surfaces,
         )
         cache.review_index = built
         return built
+
+
+def _compose_matcher_revision(zh_hant_revision: str) -> str:
+    """review-v2 matcher basis carrying the snapshot's Hant attribution."""
+    return hashlib.sha256(
+        _canonical_json(
+            ("wuwaterm-review-matcher-v2", MATCHER_REVISION, zh_hant_revision)
+        )
+    ).hexdigest()
+
+
+def _review_matcher_revision(snapshot: ReviewSnapshot) -> str:
+    """The matcher revision review-v2 reports, validates, and hands to semantic review.
+
+    Without native ``zh-Hant`` rows this is exactly ``MATCHER_REVISION``, so a
+    schema-2 or Hant-free schema-3 database keeps every stored resolution
+    context valid. With them it is a digest of the lexicon revision and the
+    Hant-only attribution revision: a Traditional Chinese change invalidates
+    the basis, while Japanese/Korean surfaces never enter it. Computed once
+    per dictionary snapshot on its shared derived cache.
+    """
+    zh_hant_revision = snapshot.zh_hant_revision
+    if zh_hant_revision is None:
+        return MATCHER_REVISION
+    cache = snapshot.derived_cache
+    if cache is None:
+        return _compose_matcher_revision(zh_hant_revision)
+    cached = cache.matcher_revision
+    if cached is not None and cached[0] == zh_hant_revision:
+        return cached[1]
+    with cache.lock:
+        cached = cache.matcher_revision
+        if cached is None or cached[0] != zh_hant_revision:
+            cached = (zh_hant_revision, _compose_matcher_revision(zh_hant_revision))
+            cache.matcher_revision = cached
+        return cached[1]
 
 
 def _automatic_term_exclusions_for(snapshot: ReviewSnapshot) -> frozenset[str]:
@@ -1075,6 +1226,7 @@ def _target_occurrences(
     forms: Sequence[str],
     *,
     find: Callable[..., Sequence[tuple[int, int]]] = _find_occurrences_v2,
+    zh_hant_variants: Mapping[str, Sequence[str]] | None = None,
 ) -> Callable[[str, str], list[tuple[int, int]]]:
     """Return the one qualified-occurrence finder review-v2 uses on a target.
 
@@ -1083,7 +1235,9 @@ def _target_occurrences(
     the forms being searched for: a bounded English plural or singular variant
     that is itself one of them stays exact. ``find`` is the raw occurrence
     scanner; the occurrence model passes its memoized one so a spelling is
-    located once per request.
+    located once per request. ``zh_hant_variants`` maps a simplified official
+    form to native Traditional spellings that mean it; only a Chinese target
+    reads it, so the English direction is unchanged.
     """
     # Restrict compound qualification to actual one-character resonator
     # candidate forms, both automatic and selected and in elsewhere search.
@@ -1142,6 +1296,15 @@ def _target_occurrences(
         variants = plural_variants.get(form, ())
         for variant in variants:
             found.extend(find(text, variant))
+        # A native zh-Hant spelling is an occurrence of the same simplified
+        # form, qualified by the same word-boundary and one-character rules.
+        # Only the Chinese target direction reads it; English is unchanged.
+        if direction == "zh" and zh_hant_variants:
+            single_character = form in single_character_names
+            for variant in zh_hant_variants.get(form, ()):
+                found.extend(
+                    find(text, variant, single_character_name=single_character)
+                )
         # Running prose keeps an official leading "The" lowercase; only that article is relaxed.
         if direction == "en":
             for spelled in (form, *variants):
@@ -1225,6 +1388,11 @@ class _OccurrenceModel:
       (``_TargetSurfaceLookup.find_spans``). Ordinary-word exclusions and a
       dismissed term keep their surfaces out of that set: neither may create a
       reserved span out of a word the review already treats as prose.
+    - On a Chinese target, a native ``zh-Hant`` spelling is an occurrence of
+      the simplified form it unambiguously belongs to (same owners, same
+      form). It is found in the original target coordinates, so it competes,
+      claims and reserves exactly like the simplified spelling and the
+      longest-match rule still sees the longer Hant form.
 
     The judge, its elsewhere veto and the repeat guard all read occurrences
     here, so none of them can disagree about which spans a mention could take.
@@ -1237,9 +1405,11 @@ class _OccurrenceModel:
         reserving: Iterable[tuple[Sequence[ReviewCandidate], tuple[str, ...]]],
         *,
         dictionary_spans: frozenset[tuple[int, int]] = frozenset(),
+        zh_hant_variants: Mapping[str, Sequence[str]] | None = None,
     ) -> None:
         self._target = target
         self._direction = direction
+        self._zh_hant_variants = zh_hant_variants or {}
         # Every qualified occurrence located for this request, by spelling and
         # by whether the one-character name rule applied. The three readers
         # below ask for the same spellings repeatedly, so one scan per spelling
@@ -1248,7 +1418,11 @@ class _OccurrenceModel:
         asserted: set[tuple[int, int]] = set()
         for candidates, forms in reserving:
             finder = _target_occurrences(
-                candidates, direction, forms, find=self._find
+                candidates,
+                direction,
+                forms,
+                find=self._find,
+                zh_hant_variants=self._zh_hant_variants,
             )
             for form in forms:
                 asserted.update(finder(target, form))
@@ -1304,7 +1478,11 @@ class _OccurrenceModel:
         if index is None:
             forms = _candidate_forms(candidates, self._direction)
             finder = _target_occurrences(
-                candidates, self._direction, forms, find=self._find
+                candidates,
+                self._direction,
+                forms,
+                find=self._find,
+                zh_hant_variants=self._zh_hant_variants,
             )
             index = _ContainmentIndex(
                 span for form in forms for span in finder(self._target, form)
@@ -1320,7 +1498,11 @@ class _OccurrenceModel:
     ) -> list[tuple[int, int]]:
         """Qualified occurrences of ``form`` under a mention's candidates."""
         finder = _target_occurrences(
-            candidates, self._direction, forms, find=self._find
+            candidates,
+            self._direction,
+            forms,
+            find=self._find,
+            zh_hant_variants=self._zh_hant_variants,
         )
         return finder(self._target, form)
 
@@ -1332,7 +1514,11 @@ class _OccurrenceModel:
     ) -> Callable[[str, str], list[tuple[int, int]]]:
         """Available occurrences of one of ``forms`` for a mention of surface."""
         qualified = _target_occurrences(
-            candidates, self._direction, forms, find=self._find
+            candidates,
+            self._direction,
+            forms,
+            find=self._find,
+            zh_hant_variants=self._zh_hant_variants,
         )
 
         def available(text: str, form: str) -> list[tuple[int, int]]:
@@ -2060,6 +2246,7 @@ def _review_pair_v2(
         term_count=snapshot.term_count,
         revision=dictionary_revision,
     )
+    matcher_revision = _review_matcher_revision(snapshot)
     current_source_revision = text_revision(source)
     if parsed_resolutions:
         if resolution_context is None:
@@ -2073,7 +2260,7 @@ def _review_pair_v2(
             or context.dictionary_revision != dictionary_revision
             or (
                 (require_matcher_revision or context.matcher_revision is not None)
-                and context.matcher_revision != MATCHER_REVISION
+                and context.matcher_revision != matcher_revision
             )
         ):
             raise ReviewRequestError("invalid_request", "resolution_context is stale")
@@ -2090,6 +2277,12 @@ def _review_pair_v2(
         _automatic_term_exclusions_for(snapshot)
         | review_index.reference_only_sources
     )
+    if review_index.zh_hant_owners:
+        # A native Hant alias inherits its simplified owner's ordinary-word or
+        # derived-name policy, exactly as translation locking decides it.
+        automatic_exclusions = automatic_exclusions | review_index.excluded_zh_hant(
+            automatic_exclusions
+        )
     mentions = review_index.collect_mentions(
         source,
         apply_v2_gates=True,
@@ -2105,6 +2298,9 @@ def _review_pair_v2(
         # removes excluded surfaces before selecting spans, so a possessive
         # "Its" is never an "It" mention.
         excluded_sources=automatic_exclusions,
+        # review-v2 reads native zh-Hant source surfaces too; review-v1 keeps
+        # its frozen simplified/English scanner.
+        include_hant=True,
     )
     if alignments is None:
         source_sentences = _review_sentence_ranges_v2(source)
@@ -2182,6 +2378,12 @@ def _review_pair_v2(
     target_lookup = (
         review_index.target_lookup_en if direction == "en" else review_index.target_lookup_zh
     )
+    if direction == "zh":
+        # A traditional alias inherits its simplified owner's exclusion so an
+        # ordinary-word surface cannot start reserving spans in review either.
+        excluded_dictionary_forms = set(excluded_dictionary_forms) | (
+            review_index.excluded_zh_hant(excluded_dictionary_forms)
+        )
     occurrence_model = _OccurrenceModel(
         target,
         direction,
@@ -2191,6 +2393,9 @@ def _review_pair_v2(
             if forms
         ],
         dictionary_spans=target_lookup.find_spans(target, excluded_dictionary_forms),
+        zh_hant_variants=(
+            review_index.zh_hant_variants if direction == "zh" else None
+        ),
     )
 
     regions = [_mapped_target_range(mention, mappings) for mention in mentions]
@@ -2271,7 +2476,7 @@ def _review_pair_v2(
         source_revision=current_source_revision,
         target_revision=text_revision(target),
         rule_version=RULE_VERSION_V2,
-        matcher_revision=MATCHER_REVISION,
+        matcher_revision=matcher_revision,
         dictionary=dictionary,
         findings=findings,
         by_id=by_id,

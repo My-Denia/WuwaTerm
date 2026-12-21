@@ -28,6 +28,7 @@ from wuwaterm.application import (
     translate_request_async,
 )
 from wuwaterm.data_source import SourceProvenance
+from wuwaterm.db import connect
 from wuwaterm.knowledge_builder import EntitySpec
 from wuwaterm.knowledge_runtime import KnowledgeRuntime
 from wuwaterm.models import TermRecord
@@ -37,6 +38,7 @@ from wuwaterm.translation_cache import (
     TranslationCache,
     build_translation_cache_key,
 )
+from wuwaterm.translation_plan import canonical_json, sha256_bytes
 from wuwaterm_api.app import create_app
 from wuwaterm_api.auth import DeviceStore
 from tests.conftest import make_knowledge_db, make_terms_db, post, provenance
@@ -664,6 +666,70 @@ def test_cache_key_changes_with_dictionary_identity_and_matcher_revision(
     # A matcher label bump must invalidate keys cached under the previous label.
     monkeypatch.setattr("wuwaterm.translation_cache.MATCHER_REVISION", "0" * 64)
     assert key() != base_key
+
+
+def test_cache_key_tracks_zh_hant_without_a_metadata_refresh(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _configure_llm(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    _create_terms_db(db_path)
+    translator = SentenceTranslator(db_path, en_zh_protocol=True)
+    source = "今汐在测试繁中缓存键。"
+    prepared = translator.prepare_text(source)
+
+    def key() -> str:
+        return build_translation_cache_key(
+            translator,
+            request_kind="plain",
+            to_chinese=False,
+            retrieval_mode="off",
+            include_prompt_references=False,
+            source_text=source,
+            prepared_text=prepared,
+            context=None,
+        )
+
+    base_key = key()
+    snapshot = translator.service.snapshot()
+    # With no Hant rows the digest is exactly the pre-Hant payload, so every
+    # existing cache entry stays valid.
+    assert translator.dictionary_identity_digest() == sha256_bytes(
+        canonical_json(
+            {
+                "revision": snapshot.dictionary_identity.revision,
+                "metadata": tuple(sorted(snapshot.metadata.items())),
+            }
+        )
+    )
+    metadata = translator.service.metadata()
+    with connect(db_path) as writer:
+        term_id = writer.execute(
+            "SELECT id FROM terms WHERE zh = '声骸'"
+        ).fetchone()[0]
+        writer.execute(
+            "INSERT INTO term_localizations(term_id, lang, surface, normalized) "
+            "VALUES (?, 'zh-Hant', '聲骸', '聲骸')",
+            (term_id,),
+        )
+        writer.commit()
+
+    # The side table changed but no metadata row did: the Hant digest alone
+    # must separate the key, because 聲骸 now participates in term locking.
+    assert translator.service.metadata() == metadata
+    hant_key = key()
+    assert hant_key != base_key
+
+    # Japanese/Korean rows do not participate in locking, so they never move
+    # the key on their own.
+    with connect(db_path) as writer:
+        writer.execute(
+            "INSERT INTO term_localizations(term_id, lang, surface, normalized) "
+            "VALUES (?, 'ja', 'エコー', 'エコー')",
+            (term_id,),
+        )
+        writer.commit()
+    assert key() == hant_key
 
 
 def test_errors_fallbacks_markup_and_disabled_cache_never_cache(

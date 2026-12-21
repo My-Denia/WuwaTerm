@@ -1174,6 +1174,112 @@ def test_zh_hant_exact_index_tracks_snapshot_updates(tmp_path):
         service.close()
 
 
+def test_zh_hant_review_basis_is_hant_only(tmp_path):
+    """Review keeps the zh/en identity while its matcher basis tracks Hant only.
+
+    The Chinese/English revision is what the knowledge binding and personal
+    memory are keyed to, so adding Traditional Chinese surfaces must not move
+    it. The matcher basis does move - it is the review resolution basis - but
+    only for ``zh-Hant``: Japanese/Korean rows leave it alone.
+    """
+    from tests._product_test_helpers import resolution_context_for
+
+    from wuwaterm.application import review_pair
+    from wuwaterm.cjk_span import MATCHER_REVISION
+    from wuwaterm.review import VERDICT_VERIFIED, ReviewRequestError
+
+    with_hant = _build_zh_hant_db(tmp_path / "with", include_zh_hant=True)
+    without_hant = _build_zh_hant_db(tmp_path / "without", include_zh_hant=False)
+    hant_service = TermService(with_hant)
+    plain_service = TermService(without_hant)
+    try:
+        hant_snapshot = hant_service.snapshot()
+        plain_snapshot = plain_service.snapshot()
+        assert (
+            hant_snapshot.dictionary_identity.revision
+            == plain_snapshot.dictionary_identity.revision
+        )
+        assert plain_snapshot.zh_hant_revision is None
+        assert hant_snapshot.zh_hant_revision is not None
+
+        hant_report = review_pair(
+            hant_service, "Echo", "聲骸", "zh", review_version="review-v2"
+        )
+        plain_report = review_pair(
+            plain_service, "Echo", "声骸", "zh", review_version="review-v2"
+        )
+        assert hant_report.dictionary.revision == plain_report.dictionary.revision
+        assert plain_report.matcher_revision == MATCHER_REVISION
+        assert hant_report.matcher_revision != MATCHER_REVISION
+        assert hant_report.findings != plain_report.findings
+
+        # Japanese/Korean-only change: neither the Hant attribution nor the
+        # matcher basis moves.
+        with connect(with_hant) as writer:
+            writer.execute(
+                "UPDATE term_localizations SET surface = 'エコー', "
+                "normalized = 'エコー' WHERE lang = 'ja'"
+            )
+            writer.commit()
+        assert (
+            hant_service.snapshot().zh_hant_revision
+            == hant_snapshot.zh_hant_revision
+        )
+        assert (
+            review_pair(
+                hant_service, "Echo", "聲骸", "zh", review_version="review-v2"
+            ).matcher_revision
+            == hant_report.matcher_revision
+        )
+
+        # Response basis, resolution validation and semantic review read the
+        # same value: the Hant-aware basis is current, the lexicon-only one is
+        # stale.
+        finding = next(
+            item
+            for item in hant_report.findings
+            if any(candidate.en == "Echo" for candidate in item.candidates)
+        )
+        candidate = next(
+            candidate for candidate in finding.candidates if candidate.en == "Echo"
+        )
+        resolution = {
+            "mention_id": finding.id,
+            "choice": "official_pair",
+            "candidate_id": candidate.candidate_id,
+        }
+        context = resolution_context_for(hant_report)
+        resolved = review_pair(
+            hant_service,
+            "Echo",
+            "聲骸",
+            "zh",
+            (resolution,),
+            review_version="review-v2",
+            resolution_context=context,
+        )
+        assert (
+            next(item for item in resolved.findings if item.id == finding.id).verdict
+            == VERDICT_VERIFIED
+        )
+        with pytest.raises(ReviewRequestError, match="stale"):
+            review_pair(
+                hant_service,
+                "Echo",
+                "聲骸",
+                "zh",
+                (resolution,),
+                review_version="review-v2",
+                resolution_context={
+                    **context,
+                    "matcher_revision": MATCHER_REVISION,
+                },
+            )
+    finally:
+        hant_service.close()
+        plain_service.close()
+
+
 def test_http_fetch_downloads_zh_hant_and_builds_terms_db(tmp_path):
     import hashlib
 
