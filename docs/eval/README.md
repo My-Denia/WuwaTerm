@@ -20,9 +20,10 @@ Dated evaluation and research records for Core. The active same-model harness is
   rebuild `terms.db` and `knowledge.db` from a historical WutheringData pin with
   a historical Core commit's source profile, `CORE_TERM_KEYS` and
   `curated_aliases.json` installed in isolation, verify the terms/knowledge
-  pair, and score the frozen historical plan on text that first appeared in a
-  later data revision. It calls no model and makes no translation-quality
-  claim.
+  pair, score the frozen historical plan (including actual prompt presentation)
+  on text that first appeared in a later data revision, and on the default pin
+  check the old narrative positive controls. It calls no model and makes no
+  translation-quality claim.
 
 ## RAG player-query baselines
 
