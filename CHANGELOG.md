@@ -3,6 +3,36 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
+## 0.32.6 - 2026-12-22
+
+- For English-to-Chinese post-verify review, Core no longer triggers an
+  unnecessary `preferred_reference` soft review for a single non-context-scoped
+  occurrence that appears strictly as an internal fragment of a quoted
+  multi-word work title in the source when the Chinese draft preserves that
+  title verbatim inside `《...》` in the paired paragraph with matching title
+  multiplicity, provided no other confirmed official term or game-domain marker
+  overlaps the title. First-pass prompt supply and the evidence ledger are
+  unchanged; `required` terms, Layer-1 hard defects, multi-sense context-scoped
+  terms, short (one- or two-word) titles, full or partial known official names,
+  lowercase prose, Chinese quotes (`“...”`), bare copied English, occurrences
+  outside the title, and misaligned or mismatched-count titles remain reviewed.
+- `POSTPROCESS_POLICY_VERSION` advances from `+term-review-v3` to
+  `+term-review-v4` so translation cache keys refresh after the soft-review
+  change without invalidating `MATCHER_REVISION` or `review-v2`.
+- This release snapshot also carries the updated self-host installer defaults
+  for Telegram (`v0.16.1`, up from `v0.16.0` in the frozen `v0.32.5` tag) and
+  Windows (`v0.23.2`, up from `v0.23.1`), with Web (`web-v0.18.6`) unchanged.
+
+### Release Preparation
+
+- Prepare Core `0.32.6`. Upgrade from Core `0.32.5` with a runtime update.
+  Both databases carry over, and the `/v1` API and local control protocols
+  are unchanged.
+- Core uses the same PyO3 `0.4.4` (`cp311-abi3`) and WASM `0.4.0` kernel
+  sources as `0.32.5`. Release artifacts rebuild the native wheels and images
+  at the `0.32.6` source commit. Clients that bundle Core need a separate
+  update to adopt `0.32.6`.
+
 ## 0.32.5 - 2026-12-22
 
 - When prose-translation retrieval fills its character budget with optional
