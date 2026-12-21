@@ -423,9 +423,11 @@ distinct Latin content words are all supported as whole words by the entity's
 official description — with at least one word grounded in the official English
 name and at least one independent descriptive word from the description — may
 also pass for itself (never authorizing other candidates) when its paragraph
-carries existing game context; single-word aliases and truncated titles whose
-words are not independently grounded in the description (such as `Last Dance`)
-stay rejected. The candidate's own surface never vouches for
+carries an existing combat/role game phrase (`energy regen`, `sub-DPS`,
+`main DPS`, `quickswap`), without re-enabling broad query-side markers such as
+`sonata` or `electro`; single-word aliases and truncated titles whose words are
+not independently grounded in the description (such as `Last Dance`) stay
+rejected. The candidate's own surface never vouches for
 itself, and unconfirmed/uncertain scoped references or unadmitted
 partial-surface long names never cover shorter candidate positions (the global
 collision set stays only for deduplication).

@@ -2129,13 +2129,27 @@ def test_prompt_context_gate_checks_independent_evidence_at_location():
     ) == ()
 
     # Multi-word descriptive alias grounded in both official name and official
-    # gloss passes for itself alongside same-paragraph game context, never
-    # authorizing other candidates or surviving without game context; a
-    # truncated title (Last Dance) fails even if its gloss repeats the title.
+    # gloss passes for itself alongside a same-paragraph combat/role phrase,
+    # never authorizing other candidates or accepting broad query markers
+    # (e.g. sonata, electro); a truncated title (Last Dance) fails even when
+    # its gloss repeats the title.
     turtle_gloss = (
         "This enemy has a higher RES to Glacio DMG. "
         "A torpid snapping turtle in the frozen lake, carrying an ancient bell on its back."
     )
+
+    def turtle_cand(text: str) -> DomainKnowledgeCandidate:
+        return cand(
+            text,
+            "Bell Turtle",
+            "鸣钟之龟",
+            "monster:340000020",
+            entity_type="monster",
+            en="Bell-Borne Geochelone",
+            trust_tier="community_curated",
+            context_gloss=turtle_gloss,
+        )
+
     ns18_text = (
         "Should my sub-DPS hold Heron while the healer runs Bell Turtle for damage reduction?"
     )
@@ -2149,59 +2163,31 @@ def test_prompt_context_gate_checks_independent_evidence_at_location():
         trust_tier="community_curated",
         context_gloss="Impermanence Heron attacks enemies.",
     )
-    turtle_cand = cand(
-        ns18_text,
-        "Bell Turtle",
-        "鸣钟之龟",
-        "monster:340000020",
-        entity_type="monster",
-        en="Bell-Borne Geochelone",
-        trust_tier="community_curated",
-        context_gloss=turtle_gloss,
-    )
     assert [
         item.entity_id
         for item in prepare_prompt_domain_knowledge_candidates(
-            ns18_text, (heron_cand, turtle_cand)
+            ns18_text, (heron_cand, turtle_cand(ns18_text))
         )
     ] == ["monster:340000020"]
 
     turtle_speed_text = "Should my sub-DPS run Bell Turtle and Speed?"
-    turtle_only = cand(
-        turtle_speed_text,
-        "Bell Turtle",
-        "鸣钟之龟",
-        "monster:340000020",
-        entity_type="monster",
-        en="Bell-Borne Geochelone",
-        trust_tier="community_curated",
-        context_gloss=turtle_gloss,
-    )
-    turtle_speed = cand(turtle_speed_text, "Speed", "迅捷", "term:853702")
     assert [
         item.entity_id
         for item in prepare_prompt_domain_knowledge_candidates(
-            turtle_speed_text, (turtle_only, turtle_speed)
+            turtle_speed_text,
+            (turtle_cand(turtle_speed_text), cand(turtle_speed_text, "Speed", "迅捷", "term:853702")),
         )
     ] == ["monster:340000020"]
 
-    for no_game_text in (
+    for rejected_turtle_text in (
         "I saw a Bell Turtle at the zoo.",
+        "I saw a Bell Turtle at the zoo while listening to a piano sonata.",
+        "In Genshin Impact, Electro boosts Bell Turtle.",
         "My sub-DPS is ready.\n\nI saw a Bell Turtle at the zoo.",
     ):
-        zoo_turtle = cand(
-            no_game_text,
-            "Bell Turtle",
-            "鸣钟之龟",
-            "monster:340000020",
-            entity_type="monster",
-            en="Bell-Borne Geochelone",
-            trust_tier="community_curated",
-            context_gloss=turtle_gloss,
-        )
         assert prepare_prompt_domain_knowledge_candidates(
-            no_game_text, (zoo_turtle,)
-        ) == (), no_game_text
+            rejected_turtle_text, (turtle_cand(rejected_turtle_text),)
+        ) == (), rejected_turtle_text
 
     last_dance_text = "Should my sub-DPS run Last Dance?"
     for dance_gloss in (

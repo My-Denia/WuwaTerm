@@ -202,12 +202,29 @@ _WUWA_DOMAIN_CJK_TERMS: tuple[str, ...] = (
     "索拉里斯", "岁主", "鸣式", "悲鸣", "声痕", "令尹", "轮切", "速切",
     "协同攻击", "伤害加深",
 )
+_WUWA_EXCLUSIVE_LATIN_PHRASES: tuple[str, ...] = (
+    r"resonance\s+skill",
+    r"resonance\s+liberation",
+    r"resonance\s+chain",
+    r"echo\s+skill",
+    r"tacet\s+discord",
+    r"tacet\s+field",
+    r"black\s+shores",
+    r"wuthering\s+waves",
+)
+# Action-RPG combat/role phrases shared with the query path. They never
+# authorize general prompt candidates on their own; they only supply local game
+# framing for a gloss-grounded multi-word entity alias (self-admission only).
+_GAME_COMBAT_LATIN_PHRASES: tuple[str, ...] = (
+    r"energy\s+regen",
+    r"sub-dps",
+    r"main\s+dps",
+    r"quickswap",
+)
 _WUWA_DOMAIN_LATIN_PHRASE_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:"
-    r"resonance\s+skill|resonance\s+liberation|resonance\s+chain|"
-    r"echo\s+skill|energy\s+regen|tacet\s+discord|tacet\s+field|"
-    r"black\s+shores|wuthering\s+waves|sub-dps|main\s+dps|quickswap"
-    r")(?![A-Za-z0-9])",
+    + "|".join((*_WUWA_EXCLUSIVE_LATIN_PHRASES, *_GAME_COMBAT_LATIN_PHRASES))
+    + r")(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _WUWA_DOMAIN_LATIN_UNAMBIGUOUS: frozenset[str] = frozenset(
@@ -229,10 +246,14 @@ _WUWA_DOMAIN_LATIN_CAPITALIZED_ONLY: frozenset[str] = frozenset(
 # The standalone /v1/knowledge/query path keeps the broader query sets above.
 _PROMPT_WUWA_DOMAIN_LATIN_PHRASE_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:"
-    r"resonance\s+skill|resonance\s+liberation|resonance\s+chain|"
-    r"echo\s+skill|tacet\s+discord|tacet\s+field|"
-    r"black\s+shores|wuthering\s+waves|solaris-3"
-    r")(?![A-Za-z0-9])",
+    + "|".join((*_WUWA_EXCLUSIVE_LATIN_PHRASES, r"solaris-3"))
+    + r")(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_GAME_COMBAT_LATIN_PHRASE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    + "|".join(_GAME_COMBAT_LATIN_PHRASES)
+    + r")(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _PROMPT_WUWA_DOMAIN_LATIN_MARKERS: frozenset[str] = frozenset(
@@ -935,8 +956,9 @@ def _prompt_candidate_has_domain_context(
             text[paragraph_start:paragraph_end], prompt_only=True
         ):
             continue
-        if allow_gloss_grounded and _text_has_wuwa_domain_marker(
-            masked, prompt_only=False
+        if (
+            allow_gloss_grounded
+            and _GAME_COMBAT_LATIN_PHRASE_RE.search(masked) is not None
         ):
             continue
         if any(
