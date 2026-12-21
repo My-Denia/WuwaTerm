@@ -188,6 +188,18 @@ def test_tag_only_retry_cannot_rewrite_english_prose(tmp_path, action):
     assert llm.calls == 2
 
 
+@pytest.mark.parametrize("opener", ["<color=Red>", '<span class="red">'])
+def test_tag_only_retry_can_replace_mismatched_attributed_opener(tmp_path, opener):
+    retry = "At the <te href=1>old lighthouse</te>."
+    translator, llm = _translator(
+        tmp_path, (f"At the {opener}old lighthouse</te>.", retry)
+    )
+    assert _translate(
+        translator, "在<te href=1>旧灯塔</te>。", to_chinese=False
+    ) == retry
+    assert llm.calls == 2
+
+
 def test_tag_only_retry_distinguishes_extra_pairs_from_bracketed_prose():
     from wuwaterm.structural_checks import same_tag_repair_body
 
@@ -196,6 +208,11 @@ def test_tag_only_retry_distinguishes_extra_pairs_from_bracketed_prose():
     assert same_tag_repair_body(SOURCE_TAGGED, draft, retry)
     assert not same_tag_repair_body(
         SOURCE_TAGGED, draft, retry.replace("<Traveler>", "<Guide>")
+    )
+    assert not same_tag_repair_body(
+        SOURCE_TAGGED,
+        draft.replace("<Traveler>", "<the old guide>"),
+        retry.replace("<Traveler>", ""),
     )
 
 

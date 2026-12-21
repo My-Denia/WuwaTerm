@@ -326,9 +326,9 @@ def tag_spans(text: str) -> tuple[tuple[int, int], ...]:
 def same_tag_repair_body(source: str, draft: str, retry: str) -> bool:
     """Compare prose in order, allowing tag edits and whitespace regrouping.
 
-    A lone angle-bracket word can be prose (e.g. <Traveler>). Only strip
-    wrappers with a closer in the source or the answer being compared, so
-    missing closers can be repaired and extra pairs can be removed.
+    A lone angle-bracket word or phrase can be prose (e.g. <Traveler>).
+    A mismatched opener may lack its own closer, but an explicit attribute
+    assignment still identifies markup (e.g. <color=Red>text</te>).
     """
 
     def closing_names(text: str) -> set[str]:
@@ -338,10 +338,18 @@ def same_tag_repair_body(source: str, draft: str, retry: str) -> bool:
 
     def body(text: str) -> list[str]:
         names = source_names | closing_names(text)
-        return _TAG_RE.sub(
-            lambda m: "" if m[2] in names or m[0].endswith("/>") else m[0],
-            text,
-        ).split()
+
+        def keep_prose(match: re.Match[str]) -> str:
+            token = match[0]
+            if match[2] in names or token.endswith("/>"):
+                return ""
+            rest = token[1 + len(match[2]) : -1]
+            attrs = token[1:-1] if rest.startswith("=") else rest.lstrip()
+            if _ATTR_PAIR_RE.match(attrs):
+                return ""
+            return token
+
+        return _TAG_RE.sub(keep_prose, text).split()
 
     return body(draft) == body(retry)
 
