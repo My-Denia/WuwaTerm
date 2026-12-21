@@ -380,6 +380,7 @@ mod tests {
             ("5千瓦", "5000瓦"),
             ("5 kW", "5000 W"),
             ("5千瓦时", "5 kWh"),
+            ("5千瓦时", "5000 Wh"),
             ("提升5百分点", "Increase by 5 percentage points"),
             ("5 百分之10", "5, 10%"),
             ("2025 十一月", "November 2025"),
@@ -459,6 +460,16 @@ mod tests {
                 "5千瓦",
                 "5000秒",
                 &[("number_missing", "5千瓦"), ("number_unexpected", "5000秒")],
+            ),
+            (
+                "5 kWh",
+                "5000 W",
+                &[("number_missing", "5 kWh"), ("number_unexpected", "5000 W")],
+            ),
+            (
+                "5千瓦时",
+                "5千瓦",
+                &[("number_missing", "5千瓦时"), ("number_unexpected", "5千瓦")],
             ),
             ("5千克", "5 kg, 1000", &[("number_unexpected", "1000")]),
             (

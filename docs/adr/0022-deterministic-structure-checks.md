@@ -158,10 +158,11 @@ section records the rules a schema cannot express.
   - Units written on both sides agree: `秒`/`s`/`sec`, `分钟`/`min`,
     `小时`/`h`, `米`/`meter` (with `千米`/`公里`/`km`/`kilometer` normalized to
     metres ×1,000), `克`/`g`/`gram` (with `千克`/`公斤`/`kg`/`kilogram`
-    normalized to grams ×1,000), and `瓦`/`W`/`watt` (with `千瓦`/`kW`/`kilowatt`
-    normalized to watts ×1,000); a bare `m` reads as metres or minutes. `20秒`
-    does not match `20m`, `5千米` matches both `5 km` and `5000米`, and
-    `5千克` matches both `5 kg` and `5000克`.
+    normalized to grams ×1,000), `瓦`/`W`/`watt` (with `千瓦`/`kW`/`kilowatt`
+    normalized to watts ×1,000), and `瓦时`/`Wh` (with `千瓦时`/`kWh`
+    normalized to watt-hours ×1,000, distinct from watts); a bare `m` reads as
+    metres or minutes. `20秒` does not match `20m`, `5千米` matches both `5 km`
+    and `5000米`, and `5千克` matches both `5 kg` and `5000克`.
 
   A sign, unit or comparison written on one side only never decides
   anything: dropping `至少` or writing `+20%` for `提高20%` is a translation

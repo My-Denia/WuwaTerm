@@ -31,12 +31,13 @@ const MEASURE_PERCENT: u8 = 0b010;
 const MEASURE_MULTIPLIER: u8 = 0b100;
 const MEASURE_COUNT_OR_MULTIPLIER: u8 = MEASURE_PLAIN | MEASURE_MULTIPLIER;
 
-const UNIT_SECOND: u8 = 0b00_0001;
-const UNIT_MINUTE: u8 = 0b00_0010;
-const UNIT_HOUR: u8 = 0b00_0100;
-const UNIT_METER: u8 = 0b00_1000;
-const UNIT_GRAM: u8 = 0b01_0000;
-const UNIT_WATT: u8 = 0b10_0000;
+const UNIT_SECOND: u8 = 0b000_0001;
+const UNIT_MINUTE: u8 = 0b000_0010;
+const UNIT_HOUR: u8 = 0b000_0100;
+const UNIT_METER: u8 = 0b000_1000;
+const UNIT_GRAM: u8 = 0b001_0000;
+const UNIT_WATT: u8 = 0b010_0000;
+const UNIT_WATT_HOUR: u8 = 0b100_0000;
 const UNIT_METER_OR_MINUTE: u8 = UNIT_METER | UNIT_MINUTE;
 
 const SIGN_NONE: u8 = 0;
@@ -1037,18 +1038,18 @@ const UNIT_TABLE: &[(&str, UnitMatch, UnitFacet)] = &[
     ("grams", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_GRAM)),
     ("gram", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_GRAM)),
     ("g", UnitMatch::SymbolCaseSensitive, UnitFacet::Unit(UNIT_GRAM)),
-    // Power / energy (base: watt)
-    ("千瓦时", UnitMatch::Literal, UnitFacet::ScaledUnit(UNIT_WATT, 3)),
+    // Energy (base: watt-hour) & power (base: watt)
+    ("千瓦时", UnitMatch::Literal, UnitFacet::ScaledUnit(UNIT_WATT_HOUR, 3)),
     ("千瓦", UnitMatch::Literal, UnitFacet::ScaledUnit(UNIT_WATT, 3)),
-    ("瓦时", UnitMatch::Literal, UnitFacet::Unit(UNIT_WATT)),
+    ("瓦时", UnitMatch::Literal, UnitFacet::Unit(UNIT_WATT_HOUR)),
     ("瓦", UnitMatch::Literal, UnitFacet::Unit(UNIT_WATT)),
     ("kilowatts", UnitMatch::WordAsciiCi, UnitFacet::ScaledUnit(UNIT_WATT, 3)),
     ("kilowatt", UnitMatch::WordAsciiCi, UnitFacet::ScaledUnit(UNIT_WATT, 3)),
-    ("kwh", UnitMatch::SymbolAsciiCi, UnitFacet::ScaledUnit(UNIT_WATT, 3)),
+    ("kwh", UnitMatch::SymbolAsciiCi, UnitFacet::ScaledUnit(UNIT_WATT_HOUR, 3)),
     ("kw", UnitMatch::SymbolAsciiCi, UnitFacet::ScaledUnit(UNIT_WATT, 3)),
     ("watts", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_WATT)),
     ("watt", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_WATT)),
-    ("wh", UnitMatch::SymbolAsciiCi, UnitFacet::Unit(UNIT_WATT)),
+    ("wh", UnitMatch::SymbolAsciiCi, UnitFacet::Unit(UNIT_WATT_HOUR)),
     ("W", UnitMatch::SymbolCaseSensitive, UnitFacet::Unit(UNIT_WATT)),
 ];
 
