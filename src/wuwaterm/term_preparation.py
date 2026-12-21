@@ -21,6 +21,7 @@ from .cjk_span import (
 )
 from .domain_knowledge import has_query_domain_context
 from .english_plural import plural_forms
+from .knowledge_probes import iter_latin_token_spans
 from .normalize import LINE_BREAK_RE, LINE_BREAKS, match_view
 from .text_spans import clause_units
 from .protected_text import ProtectedText
@@ -386,6 +387,34 @@ def name_position_anchor(
         return (text[quote[0]], text[quote[1]]), None
     match = re.match(r"[ \t]+([A-Z][A-Za-z'\u2019\-]*)", text[end:])
     return None, match.group(1) if match is not None else None
+
+
+def modified_title_spans(
+    text: str, known_ends: set[int]
+) -> set[tuple[int, int]]:
+    """Index title words after an unknown modifier in running prose.
+
+    Require a lowercase lead-in so sentence-initial commands and headings
+    cannot vouch for a compound. Never cross punctuation or a connector
+    between the modifier and the matched word.
+    """
+    tokens = iter_latin_token_spans(text)
+    spans: set[tuple[int, int]] = set()
+    for index in range(2, len(tokens)):
+        word, start, end = tokens[index]
+        modifier, left, right = tokens[index - 1]
+        lead, _, before = tokens[index - 2]
+        if (
+            word.istitle()
+            and modifier.istitle()
+            and modifier.casefold() not in _CAPITALIZED_FUNCTION_WORDS
+            and right not in known_ends
+            and lead.islower()
+            and text[before:left].strip(" \t") == ""
+            and text[right:start].strip(" \t") == ""
+        ):
+            spans.add((start, end))
+    return spans
 
 
 def _following_capitalized_tokens(

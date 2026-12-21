@@ -34,7 +34,7 @@ from .constants import (
 )
 from .parallel_example import ParallelExample
 from .document_anchor import bounded_anchor_fields
-from .english_plural import plural_forms
+from .english_plural import number_variants, plural_forms
 from .domain_knowledge import (
     HOMOGRAPH_ENGLISH_WORDS,
     DomainKnowledgeCandidate,
@@ -116,6 +116,7 @@ from .translation_plan import (
     INLINE_TAG_INSTRUCTION,
     PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE,
     PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE,
+    POST_VERIFY_MULTI_SENSE_WORDS,
     RETRY_BUDGET_HEADROOM_SECONDS as RETRY_BUDGET_HEADROOM_SECONDS,
     SCOPED_REFERENCE_HEADER,
     SCOPED_REFERENCE_INSTRUCTION,
@@ -618,26 +619,6 @@ def _structure_defects(
 _POST_VERIFY_ORDINARY_SURFACES = (
     ORDINARY_WORD_OVERLAP_SURFACES | HOMOGRAPH_ENGLISH_WORDS
 )
-# Multi-sense game words: only an English leftover inside a game context is a
-# defect. "Encore!" and "Echoes in the valley" are ordinary English and must
-# never trigger a corrective call.
-_POST_VERIFY_MULTI_SENSE_WORDS = frozenset(
-    {
-        "echo",
-        "echoes",
-        "tuner",
-        "tuners",
-        "rover",
-        "encore",
-        "forte",
-        "intro",
-        "outro",
-        "liberation",
-        "resonance",
-        "resonator",
-        "resonators",
-    }
-)
 _POST_VERIFY_GAME_MARKERS: tuple[str, ...] = (
     "resonator",
     "resonators",
@@ -671,15 +652,11 @@ _POST_VERIFY_GAME_MARKERS: tuple[str, ...] = (
     "encore",
 )
 
-
-def _surface_stem(surface: str) -> str:
-    """Return the singular-ish stem used for the ordinary-word gate."""
-    key = surface.casefold()
-    if key.endswith("es") and len(key) > 4:
-        return key[:-2]
-    if key.endswith("s") and len(key) > 3:
-        return key[:-1]
-    return key
+# Reverse number variants are deliberately bounded. A forward match also
+# keeps a plural like Echoes from borrowing context from its own singular.
+_GAME_MARKER_FORMS = tuple(
+    (marker, (marker, *plural_forms(marker))) for marker in _POST_VERIFY_GAME_MARKERS
+)
 
 
 def _term_match_spans(value: str, text: str) -> tuple[tuple[int, int], ...]:
@@ -1210,12 +1187,12 @@ def _aligned_clause_units(
         return None
     return tuple(zip(source_units, target_units, strict=True))
 
-def _has_en_zh_game_context(source: str, surface: str) -> bool:
-    """Return whether ``source`` carries game-domain evidence besides ``surface``."""
+
+def _has_en_zh_game_context(source: str, words: frozenset[str]) -> bool:
+    """Return whether ``source`` carries game-domain evidence besides the matched word forms."""
     lowered = source.casefold()
-    key = surface.casefold()
-    for marker in _POST_VERIFY_GAME_MARKERS:
-        if marker == key or marker == _surface_stem(key):
+    for marker, forms in _GAME_MARKER_FORMS:
+        if not words.isdisjoint(forms):
             continue
         if (
             re.search(
@@ -1348,12 +1325,12 @@ def _analyze_reference_positions(
         # written in ASCII, so judge the normalized form and keep the
         # original surface for the message and the leftover check.
         folded = unicodedata.normalize("NFKC", term.surface).casefold()
-        words = frozenset({folded, _surface_stem(folded)})
+        words = frozenset((folded, *number_variants(folded)))
         official_note = (
             f" (official: {', '.join(term.targets)})" if term.targets else ""
         )
         preferred = term.obligation == "preferred"
-        context_scoped = bool(words & _POST_VERIFY_MULTI_SENSE_WORDS)
+        context_scoped = bool(words & POST_VERIFY_MULTI_SENSE_WORDS)
         metadata.append(
             (folded, words, official_note, preferred, context_scoped, term.protected)
         )
@@ -1387,7 +1364,7 @@ def _analyze_reference_positions(
                 if unit_index is not None
                 else source[span[0] : span[1]]
             )
-            in_game_context = _has_en_zh_game_context(context, term.surface)
+            in_game_context = _has_en_zh_game_context(context, words)
         if grouped:
             buckets.setdefault(key, []).append(index)
         entries.append(
