@@ -80,13 +80,27 @@ For each probe key, the English source is planned through the real
 knowledge base. **Every plan is frozen before the Chinese answer is read**, and
 the answer is used only for scoring. No model is called.
 
-Plan references are classified as:
+Plan references are then compared on the scoring side with an independent
+later-version name table: the official bilingual
+`RoleInfo_/Speaker_/FavorRoleInfo_<n>_Name` rows from the later MultiText. The
+English and Chinese values come from the same TextMap id, so a pair is
+bilingual co-occurrence, not a guess from one side. The English surface must
+appear word-bounded in the source text, and Chinese presence is a longest-name
+match in the answer, never a bare substring - `莉莉` inside `莉莉贝` does not
+count. Each reference gets one of:
 
-- `confirmed` - the historical reference's Chinese target appears in the later
-  answer;
-- `same_name_conflict` - the target does not appear, but another historical
-  Chinese name for the same English source does;
-- `unconfirmed` - neither.
+- `old_name_correct` (旧名正确供给) - the later table still gives the old
+  Chinese name for that English key and the answer uses it;
+- `old_candidate_wrong` (旧候选误供) - the later table gives a different
+  Chinese name for the same English key and the answer uses that one;
+- `no_candidate` (无候选) - a later name is bounded in the source and used in
+  the answer, but the old plan had no reference for that English key;
+- `undecidable` (无法判断) - no bounded source mention, no later-table
+  identity, or the answer uses several identities at once.
+
+`same_name_identities` groups English keys whose old and later Chinese targets
+differ, so a same-name new identity is visible without hardcoding any name. The
+report keeps names and counts only, never source or answer text.
 
 `<te href=...>` anchors in the later answer are classified against the
 historical dictionary by id first, then surface. The numeric id comes only from
@@ -114,8 +128,8 @@ an improvement/regression over any model.
 Limits worth keeping in mind:
 
 - one probe commit and two default keys - a spot check, not a corpus;
-- only anchored later-version names are classified; unanchored new names are
-  not claimed;
+- only names present in the later bilingual name table are classified;
+  other new names are not claimed;
 - the same-name classification is a heuristic over historical name variants and
   anchor ids, not proof that the later answer is wrong;
 - the historical inputs are only the three listed above, so a difference caused

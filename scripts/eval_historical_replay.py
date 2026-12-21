@@ -60,6 +60,9 @@ MAX_REPORT_DETAILS = 50
 # ``Term<n>_Title`` key; numeric ids on other rows (speakers, items) are not
 # term ids and must never resolve an anchor.
 TERM_TITLE_RE = re.compile(r"^Term(\d+)_Title$")
+# Official bilingual name rows used as the independent later-version name table.
+NAME_KEY_RE = re.compile(r"^(?:RoleInfo|Speaker|FavorRoleInfo)_\d+_Name$")
+NAME_MAX_CHARS = 120
 
 
 class ReplayError(RuntimeError):
@@ -546,6 +549,64 @@ def multitext_texts(
     return found
 
 
+@dataclass(frozen=True)
+class LaterName:
+    """One official later-version bilingual name pair."""
+
+    en: str
+    en_surface: str
+    zh: str
+
+
+def _multitext_names(data_dir: Path, rev: str, lang: str) -> dict[str, str]:
+    """Name-key rows only, so the later name table stays small."""
+    raw = _git_show(data_dir, rev, MULTITEXT_PATH.format(lang=lang))
+    try:
+        rows = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ReplayError(f"cannot parse MultiText {lang} at {rev[:12]}: {exc}") from exc
+    found = {
+        str(row["Id"]): row["Content"]
+        for row in rows
+        if isinstance(row, dict)
+        and isinstance(row.get("Id"), str)
+        and NAME_KEY_RE.fullmatch(row["Id"])
+        and isinstance(row.get("Content"), str)
+    }
+    del rows, raw
+    gc.collect()
+    return found
+
+
+def later_name_table(data_dir: Path, rev: str) -> tuple[LaterName, ...]:
+    """Official later-version name pairs, reused from the MultiText name keys.
+
+    This is read only on the scoring side, after every plan is frozen. The pair
+    comes from the same TextMap id in both languages, so it is bilingual
+    co-occurrence rather than a guess from one side.
+    """
+    from wuwaterm.normalize import normalize_text, strip_markup
+
+    en_rows = _multitext_names(data_dir, rev, "en")
+    zh_rows = _multitext_names(data_dir, rev, PROBE_LANG)
+    names: dict[tuple[str, str], LaterName] = {}
+    for key, en_raw in en_rows.items():
+        zh_raw = zh_rows.get(key)
+        if not isinstance(zh_raw, str):
+            continue
+        en_surface = strip_markup(en_raw)
+        zh_surface = strip_markup(zh_raw)
+        if not en_surface or not zh_surface:
+            continue
+        if len(en_surface) > NAME_MAX_CHARS or len(zh_surface) > NAME_MAX_CHARS:
+            continue
+        en = normalize_text(en_surface)
+        zh = normalize_text(zh_surface)
+        if en and zh:
+            names[(en, zh)] = LaterName(en=en, en_surface=en_surface, zh=zh)
+    return tuple(names[key] for key in sorted(names))
+
+
 def freeze_plan(plan: Any) -> dict[str, Any]:
     """Turn one TranslationPlan into plain data, frozen before the answer is read."""
     return {
@@ -622,26 +683,46 @@ def load_dictionary_index(terms_db: Path) -> DictionaryIndex:
 
     # Negative control: a numeric id that only belongs to a non-Term row must
     # not resolve as a term id. Colliding ids may resolve, but only to the
-    # Term-title pairs.
+    # Term-title pairs. A bilingual pair that is identical under another
+    # category is not a leak; only pairs the Term row does not carry are.
     unrelated = sorted(set(other_numeric_ids) - set(by_term_id))
     if not unrelated:
         raise ReplayError(
             "numeric term-id negative control did not run: no non-Term numeric id"
         )
-    leaked = {
-        term_id: sorted(str(pair) for pair in other_numeric_ids[term_id] & by_term_id.get(term_id, set()))
-        for term_id in sorted(set(other_numeric_ids) & set(by_term_id))
-        if other_numeric_ids[term_id] & by_term_id.get(term_id, set())
+    collisions = sorted(set(other_numeric_ids) & set(by_term_id))
+    identical_pair_collisions = sum(
+        len(other_numeric_ids[term_id] & by_term_id[term_id])
+        for term_id in collisions
+    )
+    distinct_pair_collisions = sum(
+        len(other_numeric_ids[term_id] - by_term_id[term_id])
+        for term_id in collisions
+    )
+    indexed_other_pairs = {
+        term_id: sorted(
+            str(pair)
+            for pair in (other_numeric_ids[term_id] - by_term_id[term_id])
+            & by_term_id[term_id]
+        )
+        for term_id in collisions
     }
-    if leaked:
-        raise ReplayError(f"numeric source ids leaked into the term-id index: {leaked}")
+    indexed_other_pairs = {
+        term_id: pairs for term_id, pairs in indexed_other_pairs.items() if pairs
+    }
+    if indexed_other_pairs:
+        raise ReplayError(
+            f"numeric source ids leaked into the term-id index: {indexed_other_pairs}"
+        )
     control = {
         "term_title_ids": len(by_term_id),
         "other_numeric_ids": len(other_numeric_ids),
-        "numeric_collisions": len(set(other_numeric_ids) & set(by_term_id)),
+        "numeric_collisions": len(collisions),
+        "identical_pair_collisions": identical_pair_collisions,
+        "distinct_pair_collisions": distinct_pair_collisions,
+        "indexed_other_pairs": 0,
         "negative_control_id": unrelated[0],
         "negative_control_resolved": unrelated[0] in by_term_id,
-        "leaked_pairs": 0,
     }
     if control["negative_control_resolved"]:
         raise ReplayError("an unrelated numeric id resolved as a term id")
@@ -687,27 +768,79 @@ def classify_answer_anchor(
     }
 
 
+def _bounded_en(text: str, surface: str) -> bool:
+    """Word-bounded English mention, so a name inside a longer word is not one."""
+    cleaned = surface.strip()
+    if not cleaned:
+        return False
+    return (
+        re.search(
+            rf"(?<![A-Za-z0-9]){re.escape(cleaned)}(?![A-Za-z0-9])",
+            text,
+            re.IGNORECASE,
+        )
+        is not None
+    )
+
+
+def _longest_matches(text: str, surfaces: frozenset[str], max_len: int) -> set[str]:
+    """Surfaces present as longest matches, so a name inside a longer name is not."""
+    hits: set[str] = set()
+    position = 0
+    while position < len(text):
+        for size in range(min(max_len, len(text) - position), 0, -1):
+            surface = text[position : position + size]
+            if surface in surfaces:
+                hits.add(surface)
+                position += size
+                break
+        else:
+            position += 1
+    return hits
+
+
 def classify_plan_reference(
-    reference: Mapping[str, Any], answer_norm: str, index: DictionaryIndex
+    reference: Mapping[str, Any],
+    source_text: str,
+    answer_hits: set[str],
+    index: DictionaryIndex,
+    later_by_en: Mapping[str, Sequence[LaterName]],
 ) -> dict[str, Any]:
+    """Compare one old reference with the independent later name table.
+
+    ``answer_hits`` are longest-name matches in the later answer, never a bare
+    substring. The old name counts as correctly supplied only when the later
+    table still gives it for the same English key and the answer uses it.
+    """
     from wuwaterm.normalize import normalize_text
 
-    target = normalize_text(str(reference.get("zh") or ""))
-    source = normalize_text(str(reference.get("en") or ""))
-    competitors = sorted(set(index.en_to_zh.get(source, ())) - {target})
-    competing_hits = [name for name in competitors if name and name in answer_norm]
-    if target and target in answer_norm:
-        klass = "confirmed"
-    elif competing_hits:
-        klass = "same_name_conflict"
+    en = normalize_text(str(reference.get("en") or ""))
+    old_zh = normalize_text(str(reference.get("zh") or ""))
+    source_bounded = _bounded_en(source_text, str(reference.get("source") or ""))
+    old_targets = sorted(set(index.en_to_zh.get(en, ())))
+    later_targets = sorted({row.zh for row in later_by_en.get(en, ())})
+    later_in_answer = [target for target in later_targets if target in answer_hits]
+    old_in_answer = bool(old_zh) and old_zh in answer_hits
+
+    if not source_bounded:
+        klass = "undecidable"
+    elif old_in_answer and old_zh in later_targets and later_in_answer == [old_zh]:
+        klass = "old_name_correct"
+    elif old_in_answer and len(later_in_answer) > 1:
+        klass = "undecidable"
+    elif [target for target in later_in_answer if target != old_zh]:
+        klass = "old_candidate_wrong"
     else:
-        klass = "unconfirmed"
+        klass = "undecidable"
     return {
         **dict(reference),
+        "en_key": en,
         "class": klass,
-        "answer_contains_target": bool(target) and target in answer_norm,
-        "competing_historical_names": competitors,
-        "competing_names_in_answer": competing_hits,
+        "source_bounded": source_bounded,
+        "old_targets": old_targets,
+        "later_targets": later_targets,
+        "later_targets_in_answer": later_in_answer,
+        "answer_uses_old_target": old_in_answer,
     }
 
 
@@ -732,21 +865,87 @@ def score_probe(
     frozen: Mapping[str, Any],
     answer: str,
     index: DictionaryIndex,
+    later_names: Sequence[LaterName],
     *,
-    source_chars: int,
+    source_text: str,
 ) -> dict[str, Any]:
     from wuwaterm.knowledge_builder import extract_te_anchors
     from wuwaterm.normalize import normalize_text, strip_markup
 
     answer_norm = normalize_text(strip_markup(answer))
+    later_by_en: dict[str, list[LaterName]] = {}
+    for row in later_names:
+        later_by_en.setdefault(row.en, []).append(row)
+    zh_names = frozenset(row.zh for row in later_names)
+    max_len = max((len(name) for name in zh_names), default=1)
+    answer_hits = _longest_matches(answer_norm, zh_names, max_len)
+
     anchor_rows = [
         classify_answer_anchor(term_id, surface, index)
         for term_id, surface in extract_te_anchors(answer)
     ]
     reference_rows = [
-        classify_plan_reference(reference, answer_norm, index)
+        classify_plan_reference(reference, source_text, answer_hits, index, later_by_en)
         for reference in frozen["references"]
     ]
+    referenced_en = {
+        normalize_text(str(reference.get("en") or ""))
+        for reference in frozen["references"]
+    }
+    no_candidate_rows: list[dict[str, str]] = []
+    seen_no_candidate: set[tuple[str, str]] = set()
+    for en, rows in sorted(later_by_en.items()):
+        if en in referenced_en:
+            continue
+        for name_row in rows:
+            if (
+                name_row.zh not in answer_hits
+                or not _bounded_en(source_text, name_row.en_surface)
+            ):
+                continue
+            if (en, name_row.zh) in seen_no_candidate:
+                continue
+            seen_no_candidate.add((en, name_row.zh))
+            no_candidate_rows.append({"name_key": en, "later_zh": name_row.zh})
+
+    outcomes = {
+        "old_name_correct": 0,
+        "old_candidate_wrong": 0,
+        "no_candidate": len(no_candidate_rows),
+        "undecidable": 0,
+    }
+    for outcome_row in reference_rows:
+        outcomes[outcome_row["class"]] += 1
+
+    groups: dict[str, dict[str, Any]] = {}
+    for reference_row in reference_rows:
+        if set(reference_row["old_targets"]) == set(reference_row["later_targets"]):
+            continue
+        group = groups.setdefault(
+            reference_row["en_key"],
+            {
+                "name_key": reference_row["en_key"],
+                "old_targets": set(),
+                "later_targets": set(),
+                "later_in_answer": set(),
+                "outcomes": set(),
+            },
+        )
+        group["old_targets"].update(reference_row["old_targets"])
+        group["later_targets"].update(reference_row["later_targets"])
+        group["later_in_answer"].update(reference_row["later_targets_in_answer"])
+        group["outcomes"].add(reference_row["class"])
+    same_name_rows = [
+        {
+            "name_key": name,
+            "old_targets": sorted(value["old_targets"]),
+            "later_targets": sorted(value["later_targets"]),
+            "later_in_answer": sorted(value["later_in_answer"]),
+            "outcomes": sorted(value["outcomes"]),
+        }
+        for name, value in sorted(groups.items())
+    ]
+
     kb_types: dict[str, int] = {}
     for candidate in frozen["knowledge_candidates"]:
         entity_type = str(candidate["entity_type"])
@@ -754,7 +953,7 @@ def score_probe(
 
     return {
         "probe_key": key,
-        "source_chars": source_chars,
+        "source_chars": len(source_text),
         "answer_chars": len(answer),
         "plan": {
             "locks": len(frozen["locks"]),
@@ -766,11 +965,13 @@ def score_probe(
             "knowledge_revision": frozen["knowledge_revision"],
             "context_supplied": frozen["context_supplied"],
         },
-        "plan_reference_classes": _count(reference_rows, "class"),
+        "reference_outcomes": outcomes,
+        "same_name_identities": _bounded(same_name_rows),
         "answer_anchor_classes": _count(anchor_rows, "class"),
         "details": {
             "plan_references": _bounded(reference_rows),
             "answer_anchors": _bounded(anchor_rows),
+            "no_candidate_names": _bounded(no_candidate_rows),
         },
     }
 
@@ -877,8 +1078,10 @@ def _print_probe(result: Mapping[str, Any]) -> None:
         f"  plan: {plan['references']} references, {plan['locks']} locks, "
         f"{plan['knowledge_candidates']} KB candidates"
     )
-    print(f"  reference classes: {result['plan_reference_classes']}")
+    print(f"  reference outcomes: {result['reference_outcomes']}")
     print(f"  answer anchors:    {result['answer_anchor_classes']}")
+    same_name = result.get("same_name_identities") or {}
+    print(f"  same-name groups:  {same_name.get('count', 0)}")
 
 
 def _run_probes(
@@ -938,10 +1141,11 @@ def _run_probes(
             frozen[key] = freeze_plan(plan)
     finally:
         asyncio.run(translator.aclose())
-    del probe_en
-    gc.collect()
 
+    # Scoring side only: read the answer and the independent later name table
+    # after every plan is frozen.
     probe_zh = multitext_texts(data_dir, probe_commit, PROBE_LANG, wanted)
+    later_names = later_name_table(data_dir, probe_commit)
     index = load_dictionary_index(terms_db)
     results: list[dict[str, Any]] = []
     for key in wanted:
@@ -953,7 +1157,8 @@ def _run_probes(
                     "source_sha256": source_hashes.get(key),
                     "deterministic_answer": key in exact_answers,
                     "plan": {},
-                    "plan_reference_classes": {},
+                    "reference_outcomes": {},
+                    "same_name_identities": {},
                     "answer_anchor_classes": {},
                     "details": {},
                 }
@@ -963,7 +1168,12 @@ def _run_probes(
         if answer is None:
             raise ReplayError(f"probe key {key} has no {PROBE_LANG} answer")
         result = score_probe(
-            key, frozen[key], answer, index, source_chars=source_chars[key]
+            key,
+            frozen[key],
+            answer,
+            index,
+            later_names,
+            source_text=probe_en[key],
         )
         result["source_sha256"] = source_hashes[key]
         result["deterministic_answer"] = False
