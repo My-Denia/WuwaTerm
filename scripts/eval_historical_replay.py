@@ -35,6 +35,7 @@ import asyncio
 import gc
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import time
@@ -55,6 +56,10 @@ DEFAULT_PROBE_KEYS = ("FavorStory_151205_Content", "FavorWord_151216_Content")
 MULTITEXT_PATH = "Textmaps/{lang}/multi_text/MultiText.json"
 PROBE_LANG = "zh-Hans"
 MAX_REPORT_DETAILS = 50
+# The numeric id an answer anchor refers to is the one in an official
+# ``Term<n>_Title`` key; numeric ids on other rows (speakers, items) are not
+# term ids and must never resolve an anchor.
+TERM_TITLE_RE = re.compile(r"^Term(\d+)_Title$")
 
 
 class ReplayError(RuntimeError):
@@ -180,6 +185,7 @@ def load_core_inputs(commit: str) -> CoreInputs:
 class Isolation:
     receipt: dict[str, Any]
     alias_reads: list[str]
+    recording: bool = True
 
 
 def install_isolation(historical: CoreInputs, current: CoreInputs) -> Isolation:
@@ -213,11 +219,11 @@ def install_isolation(historical: CoreInputs, current: CoreInputs) -> Isolation:
 
     import wuwaterm.knowledge_db as knowledge_db
 
-    alias_reads: list[str] = []
+    isolation = Isolation(receipt={}, alias_reads=[])
 
     def _read_historical_aliases() -> bytes:
-        digest = historical.curated_aliases_sha256
-        alias_reads.append(digest)
+        if isolation.recording:
+            isolation.alias_reads.append(historical.curated_aliases_sha256)
         return historical.curated_aliases_bytes
 
     # Patch the single packaged-resource reader. knowledge_builder binds it at
@@ -235,8 +241,11 @@ def install_isolation(historical: CoreInputs, current: CoreInputs) -> Isolation:
             "the historical curated_aliases.json did not load completely: "
             f"{len(loaded)} of {historical.curated_alias_entries} entries"
         )
-    if alias_reads[-1] != historical.curated_aliases_sha256:
+    if isolation.alias_reads[-1] != historical.curated_aliases_sha256:
         raise ReplayError("the builder did not read the historical curated aliases")
+    # The self-check above proves the patched reader works; clear it so the
+    # remaining reads can only come from the actual database build.
+    isolation.alias_reads.clear()
 
     import wuwaterm.builder as builder
 
@@ -282,7 +291,8 @@ def install_isolation(historical: CoreInputs, current: CoreInputs) -> Isolation:
                 f"the historical commit does not differ from the current tree in {name}; "
                 "nothing would be replayed"
             )
-    return Isolation(receipt=receipt, alias_reads=alias_reads)
+    isolation.receipt = receipt
+    return isolation
 
 
 def verify_isolation_after_build(
@@ -303,17 +313,28 @@ def verify_isolation_after_build(
             f"{applied_aliases} curated aliases, expected "
             f"{historical.curated_alias_entries}"
         )
-    reads = set(isolation.alias_reads)
+    reads = tuple(isolation.alias_reads)
+    # Stop recording before any verifier runs: only the build window counts.
+    isolation.recording = False
+    if not reads:
+        raise ReplayError(
+            "the database build never read curated aliases; isolation is unproven"
+        )
+    read_hashes = set(reads)
+    if read_hashes != {historical.curated_aliases_sha256}:
+        raise ReplayError(
+            "the database build read non-historical curated aliases: "
+            f"{sorted(read_hashes)}"
+        )
     return {
         "applied_data_pin": applied_pin,
         "applied_core_term_keys": len(constants.CORE_TERM_KEYS),
         "applied_curated_aliases": applied_aliases,
         "added_curated_aliases": stats.curated_aliases,
         "skipped_curated_aliases": stats.skipped_curated_aliases,
-        "curated_alias_read_sha256": sorted(reads),
-        "alias_reader_called": bool(isolation.alias_reads),
-        "build_used_only_historical_inputs": reads
-        == {historical.curated_aliases_sha256},
+        "curated_alias_read_sha256": sorted(read_hashes),
+        "curated_alias_reads": len(reads),
+        "build_used_only_historical_inputs": True,
     }
 
 
@@ -413,12 +434,17 @@ def verify_replayed_databases(
         profile_name="arikatsu",
         require_free_text_exclusions=True,
         require_free_text_zh_exclusions=True,
+        # The 3.7 checkout carries ja/ko TextMaps, so schema-3 localization
+        # coverage is a real check here, not a claim the document makes.
+        require_localized_terms=True,
     )
     kb_counts, kb_metadata = verify_knowledge_db.verify_knowledge_database(
         knowledge_db, terms_db_path=terms_db
     )
 
+    from wuwaterm.db import SCHEMA_VERSION
     from wuwaterm.knowledge_db import (
+        KB_BUILDER_VERSION,
         compute_terms_db_revision,
         connect_knowledge_db_read_only,
     )
@@ -447,10 +473,12 @@ def verify_replayed_databases(
         raise ReplayError("knowledge.db source_commit is not the historical pin")
     if kb_metadata.get("terms_db_revision") != terms_revision:
         raise ReplayError("knowledge.db is not paired with the replayed terms.db")
-    if term_metadata.get("schema_version") != "3":
-        raise ReplayError("the replayed terms.db is not schema 3")
-    if kb_metadata.get("kb_builder_version") != "6":
-        raise ReplayError("the replayed knowledge.db is not builder 6")
+    if term_metadata.get("schema_version") != SCHEMA_VERSION:
+        raise ReplayError(f"the replayed terms.db is not schema {SCHEMA_VERSION}")
+    if kb_metadata.get("kb_builder_version") != KB_BUILDER_VERSION:
+        raise ReplayError(
+            f"the replayed knowledge.db is not builder {KB_BUILDER_VERSION}"
+        )
     if kb_metadata.get("source_game_version") != str(
         historical.profile.expected_game_version
     ):
@@ -480,8 +508,8 @@ def verify_replayed_databases(
         "pairing": {
             "source_commit_matches": True,
             "terms_db_revision_matches": True,
-            "terms_schema": "3",
-            "knowledge_builder": "6",
+            "terms_schema": SCHEMA_VERSION,
+            "knowledge_builder": KB_BUILDER_VERSION,
         },
     }
 
@@ -563,6 +591,7 @@ class DictionaryIndex:
     en_to_zh: Mapping[str, tuple[str, ...]]
     by_term_id: Mapping[str, tuple[tuple[str, str], ...]]
     zh_surfaces: frozenset[str]
+    term_id_control: Mapping[str, Any]
 
 
 def load_dictionary_index(terms_db: Path) -> DictionaryIndex:
@@ -571,6 +600,7 @@ def load_dictionary_index(terms_db: Path) -> DictionaryIndex:
 
     en_to_zh: dict[str, set[str]] = {}
     by_term_id: dict[str, set[tuple[str, str]]] = {}
+    other_numeric_ids: dict[str, set[tuple[str, str]]] = {}
     zh_surfaces: set[str] = set()
     with connect(terms_db) as conn:
         rows = conn.execute(
@@ -584,13 +614,43 @@ def load_dictionary_index(terms_db: Path) -> DictionaryIndex:
             if en:
                 en_to_zh.setdefault(en, set()).add(zh)
         pair = (str(row["zh"] or ""), str(row["en"] or ""))
-        for term_id in (row["text_key"], row["source_id"]):
-            if term_id:
-                by_term_id.setdefault(str(term_id), set()).add(pair)
+        title = TERM_TITLE_RE.fullmatch(str(row["text_key"] or ""))
+        if title is not None:
+            by_term_id.setdefault(title.group(1), set()).add(pair)
+        elif str(row["source_id"] or "").isdigit():
+            other_numeric_ids.setdefault(str(row["source_id"]), set()).add(pair)
+
+    # Negative control: a numeric id that only belongs to a non-Term row must
+    # not resolve as a term id. Colliding ids may resolve, but only to the
+    # Term-title pairs.
+    unrelated = sorted(set(other_numeric_ids) - set(by_term_id))
+    if not unrelated:
+        raise ReplayError(
+            "numeric term-id negative control did not run: no non-Term numeric id"
+        )
+    leaked = {
+        term_id: sorted(str(pair) for pair in other_numeric_ids[term_id] & by_term_id.get(term_id, set()))
+        for term_id in sorted(set(other_numeric_ids) & set(by_term_id))
+        if other_numeric_ids[term_id] & by_term_id.get(term_id, set())
+    }
+    if leaked:
+        raise ReplayError(f"numeric source ids leaked into the term-id index: {leaked}")
+    control = {
+        "term_title_ids": len(by_term_id),
+        "other_numeric_ids": len(other_numeric_ids),
+        "numeric_collisions": len(set(other_numeric_ids) & set(by_term_id)),
+        "negative_control_id": unrelated[0],
+        "negative_control_resolved": unrelated[0] in by_term_id,
+        "leaked_pairs": 0,
+    }
+    if control["negative_control_resolved"]:
+        raise ReplayError("an unrelated numeric id resolved as a term id")
+
     return DictionaryIndex(
         en_to_zh={key: tuple(sorted(value)) for key, value in sorted(en_to_zh.items())},
         by_term_id={key: tuple(sorted(value)) for key, value in sorted(by_term_id.items())},
         zh_surfaces=frozenset(zh_surfaces),
+        term_id_control=control,
     )
 
 
@@ -830,11 +890,11 @@ def _run_probes(
     probe_keys: Sequence[str],
     *,
     fetch_probe: bool,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     ensure_commit(data_dir, probe_commit, fetch=fetch_probe)
     wanted = list(dict.fromkeys(probe_keys))
     if not wanted:
-        return []
+        return [], {}
 
     # One-way guard: the historical checkout must not already contain these
     # keys, so the probe is new entry text rather than a replay of an entry the
@@ -908,7 +968,7 @@ def _run_probes(
         result["source_sha256"] = source_hashes[key]
         result["deterministic_answer"] = False
         results.append(result)
-    return results
+    return results, dict(index.term_id_control)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -941,8 +1001,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     verification = verify_replayed_databases(terms_db, knowledge_db, historical)
 
     probes: list[dict[str, Any]] = []
+    probe_index_control: dict[str, Any] = {}
     if not args.skip_probes:
-        probes = _run_probes(
+        probes, probe_index_control = _run_probes(
             data_dir,
             terms_db,
             knowledge_db,
@@ -965,6 +1026,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "isolation_after_build": isolation_after,
         "verification": verification,
         "probes": probes,
+        "probe_index_control": probe_index_control,
         "probe_contract": {
             "ran": not args.skip_probes,
             "source_side_only": True,

@@ -6,9 +6,10 @@ name: Historical replay
 # optionally scores the frozen historical plan on text that first appeared in a
 # later data revision.
 #
-# Deliberately not wired to push, pull_request or a schedule: this is a
-# forensic/research tool, not a gate, and it downloads a full pinned game-data
-# checkout (about 1.2 GB) and builds both databases. It uses no secret, calls no
+# Not wired to pull_request or a schedule: this is a forensic/research tool,
+# not a gate, and it downloads a full pinned game-data checkout (about 1.2 GB)
+# and builds both databases. The push trigger below is a temporary rehearsal
+# for this branch and is removed before merge. It uses no secret, calls no
 # model, uploads no artifact and changes no production state.
 
 on:

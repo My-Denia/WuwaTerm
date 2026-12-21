@@ -45,9 +45,10 @@ release's database counts.
 
 Deliberately excluded, and asserted or documented rather than assumed:
 
-- **current aliases** - the build's alias reader is recorded; the entries it
-  returns hash to the historical file, and the applied plus skipped curated
-  entries equal the historical entry count;
+- **current aliases** - reads through the packaged-resource reader are
+  recorded only during the build window (the self-check is cleared first),
+  must be non-empty and must all hash to the historical file; the applied plus
+  skipped curated entries equal the historical entry count;
 - **translation cache** - no cache object is constructed; plan probing is an
   offline planning call;
 - **document anchors / established renderings** - the probe passes no document
@@ -57,9 +58,9 @@ Deliberately excluded, and asserted or documented rather than assumed:
 
 The replay's `terms.db` is checked with `scripts/verify_db.py` (schema,
 metadata against the replayed profile, categories, free-text exclusions,
-localized surfaces) and `knowledge.db` with `scripts/verify_knowledge_db.py`
-(structure, constraints, foreign keys, lexical indexes, builder fingerprint).
-On top of that the report records:
+localized surfaces with the coverage check enabled) and `knowledge.db` with
+`scripts/verify_knowledge_db.py` (structure, constraints, foreign keys, lexical
+indexes, builder fingerprint). On top of that the report records:
 
 - terms schema version, source commit, game version, term count and terms
   revision;
@@ -88,7 +89,9 @@ Plan references are classified as:
 - `unconfirmed` - neither.
 
 `<te href=...>` anchors in the later answer are classified against the
-historical dictionary by id first, then surface:
+historical dictionary by id first, then surface. The numeric id comes only from
+an official `Term<n>_Title` row; numeric ids on other rows (speakers, items)
+are a negative control and never resolve an anchor:
 
 - `known_correct` - the historical dictionary has this id with this name;
 - `later_mapping` - the id is historical but the later answer uses another
@@ -141,8 +144,8 @@ Remote (the manual workflow; no secret, no artifact, no production change):
 `workflow_dispatch` is only available once the workflow file exists on the
 default branch (GitHub does not list it before that), and no existing CI job
 checks out the game data or runs this replay. So the first manual dispatch is
-normally after merge. To see a real pre-merge run in this PR, temporarily add a
-branch-specific trigger to this workflow:
+normally after merge. Pre-merge rehearsal uses a branch-specific trigger in this
+workflow:
 
 ```yaml
 on:
@@ -151,11 +154,12 @@ on:
   workflow_dispatch:
 ```
 
-Push once, read the run, then remove the `push` block before merge - it is
-rehearsal-only and keeping it would be dead configuration. A label-gated
-`pull_request: types: [labeled]` trigger was evaluated and rejected: no such
-label exists yet and it would create a skipped run for every label event in the
-repository.
+A push carries no `inputs`, so the workflow omits the flags and the script's
+defaults apply - the same values as the dispatch form. The trigger stays only
+for the rehearsal and is removed before merge; keeping it would be dead
+configuration. A label-gated `pull_request: types: [labeled]` trigger was
+evaluated and rejected: no such label exists yet and it would create a skipped
+run for every label event in the repository.
 
 The workflow installs from source with the same locked CI resolution rather
 than pulling a container image. For the record, the
