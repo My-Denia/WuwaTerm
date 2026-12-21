@@ -383,7 +383,7 @@ release. That boundary has not moved.
   `products.telegram.release.tag` in `contracts/products.json`, falling back to
   `DEFAULT_TELEGRAM_VERSION` in `deploy/setup.sh` only when that file cannot be
   read. Before publishing, verify that recorded tag, that constant and
-  `docs/self-hosting.md` name the same published release: `main` and the `v0.32.3`–`v0.32.4` tags use `v0.16.0` (Core `v0.32.2` in HTTP mode). The `v0.32.0`–`v0.32.2` tags record and use `v0.15.0` (pinning Core `v0.31.2` with pure HTTP Core mode); the `v0.29.0`–`v0.31.2` tags record and use `v0.14.0` (pinning Core `v0.28.0` with pure HTTP Core
+  `docs/self-hosting.md` name the same published release: `main` and the `v0.32.3`–`v0.32.4` tags use `v0.16.0` (embedded Core `v0.32.2`, installer defaults to HTTP mode). The `v0.32.0`–`v0.32.2` tags record and use `v0.15.0` (pinning Core `v0.31.2` with pure HTTP Core mode); the `v0.29.0`–`v0.31.2` tags record and use `v0.14.0` (pinning Core `v0.28.0` with pure HTTP Core
   mode); the `v0.25.0`–`v0.28.0` tags record and use `v0.13.0` (pinning Core `v0.24.0` with pure HTTP Core mode); the `v0.24.0` tag records and uses `v0.12.0` (pinning Core `v0.23.1` with pure HTTP Core mode); the `v0.23.1` and `v0.23.0` tags record and use `v0.11.0` (pinning Core `v0.22.0` with pure HTTP Core mode); the `v0.21.0` and `v0.22.0` tags record and use `v0.10.0` (pinning Core `v0.20.0` with pure
   HTTP Core mode), the
   `v0.20.0`, `v0.19.0` and `v0.18.0` tags record and use `v0.8.0` (pinning Core `v0.16.0` with pure HTTP
