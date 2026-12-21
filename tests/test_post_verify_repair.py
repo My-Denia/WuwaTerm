@@ -335,6 +335,33 @@ def test_polysemous_preferred_reference_is_judged_per_occurrence_context(tmp_pat
     assert _translate(translator, source) == merged_draft
     assert len(calls) == 1
 
+    # A pure out-of-domain group must not block an unrelated number repair
+    # that merges clauses without losing the draft's name form.
+    weigh_source = "The museum labels its model Rover. It weighs 350 kg."
+    weigh_draft = "博物馆把模型命名为罗孚。它重达公斤。"
+    weigh_retry = "博物馆把模型命名为罗孚，重达350公斤。"
+    translator, calls = _translator(
+        tmp_path,
+        (rover,),
+        (weigh_draft, weigh_retry),
+        name="polysemous-out-of-domain-hard-fix.db",
+    )
+    assert _translate(translator, weigh_source) == weigh_retry
+    assert len(calls) == 2
+
+    # Pure out-of-domain still rejects an actual preserved-name overwrite even
+    # when the retry merges clauses while fixing the number.
+    preserved_draft = "博物馆把模型命名为 Rover。它重达公斤。"
+    overwrite_retry = "博物馆把模型命名为 漂泊者，重达350公斤。"
+    translator, calls = _translator(
+        tmp_path,
+        (rover,),
+        (preserved_draft, overwrite_retry),
+        name="polysemous-out-of-domain-overwrite.db",
+    )
+    assert _translate(translator, weigh_source) == preserved_draft
+    assert len(calls) == 2
+
     # The clearly alignable reverse mix is not accepted as protected prose:
     # the game sentence still carries Latin Rover and must be repaired.
     aligned_source = "The Resonator Rover nods. The museum labels its model Rover."

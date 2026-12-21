@@ -20,7 +20,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
@@ -1259,6 +1259,14 @@ class _MultiSenseGroup:
     applicable_indices: tuple[int, ...]
     out_of_domain_indices: tuple[int, ...]
 
+    @property
+    def context_kind(self) -> Literal["out_of_domain", "mixed", "in_domain"]:
+        if not self.applicable_indices:
+            return "out_of_domain"
+        if self.out_of_domain_indices:
+            return "mixed"
+        return "in_domain"
+
 
 @dataclass(frozen=True)
 class _ReferencePositionAnalysis:
@@ -1402,7 +1410,7 @@ def _missing_multi_sense_indices(
         applicable = group.applicable_indices
         if not applicable:
             continue
-        mixed_context = bool(group.out_of_domain_indices)
+        mixed_context = group.context_kind == "mixed"
         if aligned is None or any(
             analysis.entries[index].unit_index is None for index in applicable
         ):
@@ -1433,7 +1441,14 @@ def _missing_multi_sense_indices(
 def _retry_regresses_aligned_reference_context(
     analysis: _ReferencePositionAnalysis, draft: str, retry: str
 ) -> bool:
-    """Whether a retry loses an aligned mixed-context position or overwrites it."""
+    """Whether a retry loses aligned mixed context or overwrites a preserved name.
+
+    Pure out-of-domain groups do not fail merely because a retry changes clause
+    alignment while fixing an unrelated defect. They still reject an actual
+    loss of a preserved source name or an added official translation, using
+    per-clause comparison when aligned and whole-group counts when alignment
+    changes. Only genuinely mixed contexts require alignment to accept.
+    """
     if not analysis.groups:
         return False
     draft = layout_text(draft)
@@ -1442,16 +1457,31 @@ def _retry_regresses_aligned_reference_context(
     if draft_aligned is None:
         return False
     mixed_groups = [
-        group for group in analysis.groups if group.out_of_domain_indices
+        group for group in analysis.groups if group.context_kind == "mixed"
     ]
-    if not mixed_groups:
+    out_only_groups = [
+        group for group in analysis.groups if group.context_kind == "out_of_domain"
+    ]
+    if not mixed_groups and not out_only_groups:
         return False
     retry_aligned = _aligned_clause_units(analysis.source_units, retry)
     if retry_aligned is None:
-        # The draft was aligned for mixed contexts; losing that alignment
-        # removes the positional evidence needed to accept the retry.
-        return True
-    for group in mixed_groups:
+        if mixed_groups:
+            # The draft aligned genuinely mixed contexts; losing that alignment
+            # removes the positional evidence needed to accept the retry.
+            return True
+        for group in out_only_groups:
+            draft_latin = _count_latin_word_occurrences(draft, group.surfaces)
+            if draft_latin <= 0:
+                continue
+            draft_official = _count_term_occurrences(draft, group.targets)
+            if (
+                _count_latin_word_occurrences(retry, group.surfaces) < draft_latin
+                or _count_term_occurrences(retry, group.targets) > draft_official
+            ):
+                return True
+        return False
+    for group in (*mixed_groups, *out_only_groups):
         out_units = sorted(
             {
                 analysis.entries[index].unit_index
