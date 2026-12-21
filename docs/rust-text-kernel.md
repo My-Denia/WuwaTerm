@@ -20,7 +20,9 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 2. The Rust core ships Python 3.12's Unicode 15.0.0 `str.isdigit()` table. On a runtime with a different Unicode database (Python 3.11 reports 14.0.0) the adapter derives the delta from the running interpreter and installs it into the kernel once, so `is_py_isdigit`-dependent calls follow the running interpreter.
 3. Admission gates (ASCII/Latin word boundaries, plural rules, single-character name context, and the pinned CJK word boundary) run in Rust over a single immutable `fst::Set<Vec<u8>>` with zero-copy UTF-8 local windows. `GatedTermMatcher` exposes both `select_spans` and batch `select_spans_batch`, and `ReviewScanner` exposes batch source-side `collect_mentions` releasing the GIL once per call.
 
-The Python binding requires wheel 0.4.2 or newer with
+The Python loader checks for callable methods, not a package version.
+Wheel 0.4.2 passes this check but lacks the numeric scale fixes in 0.4.3.
+The required methods are
 `GatedTermMatcher.select_projected_spans_batch`, `paired_tag_integrity` and
 `attribute_signature`. Install the native wheel
 from the same Core release. If an older wheel is already installed, run

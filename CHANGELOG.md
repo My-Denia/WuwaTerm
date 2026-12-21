@@ -3,6 +3,27 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
+## 0.32.2 - 2026-12-21
+
+- Core and Web structure checks now distinguish a changed scale (for example,
+  5 million versus 5) from an equivalent quantity such as 5 km and 5000 m.
+  A trailing scale can apply to both ends of a range such as 550–600 million.
+- Corrective translation calls now respect the remaining document time.
+  A usable reflowed draft can survive a skipped layout retry, while missing
+  numbers still fail validation.
+- Translation prompts now check local context before including ambiguous
+  knowledge-base references. A game term in another paragraph alone cannot
+  justify a match. The knowledge query API is unchanged.
+
+### Release Preparation
+
+- Prepare Core `0.32.2` and Web `0.18.5`. Upgrading from Core `0.32.1`
+  reuses both databases and keeps the API and local control protocols unchanged.
+- Install the matching PyO3 wheel `0.4.3` with Core. Wheel `0.4.2` passes the
+  interface checks but lacks the numeric scale fixes. The Python ABI remains
+  `cp311-abi3` and the shared kernel and WASM workspace stay at `0.4.0`.
+  Web includes the updated WASM snapshot.
+
 ## 0.32.1 - 2026-12-21
 
 - Term translation and review now apply official references per occurrence
