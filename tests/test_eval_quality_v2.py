@@ -736,6 +736,165 @@ def test_prod_worker_job_forwards_dry_run_without_credentials(
     assert str((tmp_path / "prod" / "src").resolve()) in str(captured["env"]["PYTHONPATH"])
 
 
+def test_core_arms_propagate_request_timeout_and_classify_internal_timeout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    terms_db, knowledge_db = ev._dry_run_databases(tmp_path)
+    from wuwaterm import application as application_module
+    from wuwaterm.application import (
+        ERROR_LLM_UNAVAILABLE,
+        KIND_ERROR,
+        TranslationOutcome,
+    )
+    from wuwaterm.llm_transport import LLMFailureDiagnostic
+
+    doc = {
+        "id": "doc-1",
+        "layer": "unseen_real",
+        "direction": "zh->en",
+        "source": "今汐",
+        "split": "dev",
+    }
+    model_config = ev.ModelConfig(
+        base_url="https://dry.invalid/v1",
+        model="m",
+        api_key=ev.Secret("dry-run-key"),
+    )
+    policy = ev.RequestPolicyConfig()
+    outcome_reason = {"value": "timeout"}
+    seen_timeouts: list[float] = []
+
+    async def fake_translate_request(service, translator, job, **kwargs):
+        seen_timeouts.append(float(translator.llm_timeout_seconds))
+        return TranslationOutcome(
+            kind=KIND_ERROR,
+            text="unavailable",
+            error_code=ERROR_LLM_UNAVAILABLE,
+            llm_failure=LLMFailureDiagnostic(outcome_reason["value"]),
+        )
+
+    monkeypatch.setattr(application_module, "translate_request_async", fake_translate_request)
+
+    async def run_candidate(reason: str) -> dict:
+        outcome_reason["value"] = reason
+        return await ev._run_one_arm(
+            doc,
+            "candidate",
+            model_config=model_config,
+            policy=policy,
+            terms_db=terms_db,
+            knowledge_db=knowledge_db,
+            inner_transport=ev._echo_transport(),
+            timeout_seconds=7.5,
+            max_requests=4,
+        )
+
+    timed = asyncio.run(run_candidate("timeout"))
+    assert seen_timeouts[-1] == 7.5
+    assert timed["timeout"] is True
+    assert timed["failed"] is True
+    assert timed["error_code"] == "llm_unavailable"
+    assert timed["final_output"] == ""
+    assert timed["request_timeout_seconds"] == 7.5
+    assert timed["document_timeout_seconds"] == 7.5
+
+    ordinary = asyncio.run(run_candidate("request"))
+    assert ordinary["timeout"] is False
+    assert ordinary["failed"] is True
+    assert ordinary["error_code"] == "llm_unavailable"
+
+    outcome_reason["value"] = "timeout"
+    job = {
+        "doc": doc,
+        "terms_db": str(terms_db),
+        "knowledge_db": str(knowledge_db),
+        "model": "dry-model",
+        "base_url": "https://dry.invalid/v1",
+        "policy": policy.public(),
+        "timeout_seconds": 9.5,
+        "max_requests": 4,
+        "dry_run": True,
+        "arm": "prod",
+    }
+    job_path, out_path = tmp_path / "worker-job.json", tmp_path / "worker-out.json"
+    ev.write_json(job_path, job)
+    rc = ev.arm_worker_main(
+        SimpleNamespace(prod_src=str(ev.ROOT), job=str(job_path), out=str(out_path))
+    )
+    assert rc == 0
+    worker_record = ev.read_json(out_path)
+    assert seen_timeouts[-1] == 9.5
+    assert worker_record["timeout"] is True
+    assert worker_record["failed"] is True
+    assert worker_record["error_code"] == "llm_unavailable"
+    assert worker_record["request_timeout_seconds"] == 9.5
+    assert worker_record["document_timeout_seconds"] == 9.5
+
+
+def test_direct_arm_classifies_client_timeout_without_rewriting_error_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ev._ensure_candidate_src()
+    from wuwaterm.llm_transport import LLMTranslationError, TRANSLATION_UNAVAILABLE_NOTICE
+
+    doc = {
+        "id": "doc-1",
+        "layer": "unseen_real",
+        "direction": "zh->en",
+        "source": "今汐",
+        "split": "dev",
+    }
+
+    async def run_with_exception(factory) -> dict:
+        async def fail(*args, **kwargs):
+            raise factory()
+
+        monkeypatch.setattr("wuwaterm.llm_transport.post_chat_completion", fail)
+        return await ev._run_direct_arm(
+            doc,
+            model_config=ev.ModelConfig(
+                base_url="https://example.invalid/v1", model="m", api_key=ev.Secret("")
+            ),
+            policy=ev.RequestPolicyConfig(),
+            transport=ev.RecordingTransport(
+                httpx.MockTransport(lambda request: httpx.Response(200, json={"choices": []})),
+                max_requests=2,
+            ),
+            timeout_seconds=3.25,
+        )
+
+    timed = asyncio.run(
+        run_with_exception(
+            lambda: LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="timeout")
+        )
+    )
+    assert timed["timeout"] is True
+    assert timed["failed"] is True
+    assert timed["error_code"] == "LLMTranslationError"
+    assert timed["request_timeout_seconds"] == 3.25
+    assert timed["document_timeout_seconds"] is None
+
+    ordinary = asyncio.run(
+        run_with_exception(
+            lambda: LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="request")
+        )
+    )
+    assert ordinary["timeout"] is False
+    assert ordinary["failed"] is True
+    assert ordinary["error_code"] == "LLMTranslationError"
+
+    client_timeout = asyncio.run(
+        run_with_exception(
+            lambda: httpx.ReadTimeout(
+                "slow", request=httpx.Request("POST", "https://example.invalid/v1")
+            )
+        )
+    )
+    assert client_timeout["timeout"] is True
+    assert client_timeout["failed"] is True
+    assert client_timeout["error_code"] == "ReadTimeout"
+
+
 # ---------------------------------------------------------------------------
 # 8. De-identification next to CJK, and hashed families.
 # ---------------------------------------------------------------------------
