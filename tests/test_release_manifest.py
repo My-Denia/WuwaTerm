@@ -232,14 +232,17 @@ def _move_web_release(root: Path, version: str, tag: str, repository: str) -> No
     products_md = root / "docs" / "products.md"
     text = products_md.read_text(encoding="utf-8")
     text = text.replace(
-        f"[Web {old_tag} 发布页]({old_url})", f"[Web v{version} 发布页]({url})"
+        f"[Web {old_tag} 发布页]({old_url})", f"[Web v{version} 发布页]({url})", 1
     )
-    text = text.replace(f"[{old_tag}]({old_url})", f"[v{version}]({url})")
-    text = text.replace(
-        f"源码 `{old_version}`；`{old_tag}` 发布源",
-        f"源码 `{version}`；`v{version}` 发布源",
+    lines = text.splitlines(keepends=True)
+    (index,) = (i for i, line in enumerate(lines) if line.startswith("| Web |"))
+    row = lines[index]
+    source = f"源码 `{old_version}`"
+    assert source in row.split("|")[2], row
+    lines[index] = row.replace(source, f"源码 `{version}`", 1).replace(
+        f"[{old_tag}]({old_url})", f"[v{version}]({url})", 1
     )
-    products_md.write_text(text, encoding="utf-8")
+    products_md.write_text("".join(lines), encoding="utf-8")
 
 
 @pytest.mark.parametrize(
