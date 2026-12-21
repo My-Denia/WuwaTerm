@@ -44,6 +44,7 @@ from .exclusion_metadata import (
     parse_free_text_lock_exclusions as parse_free_text_lock_exclusions,
     parse_free_text_zh_lock_exclusions as parse_free_text_zh_lock_exclusions,
 )
+from .knowledge_probes import iter_latin_token_spans
 from .knowledge_runtime import (
     DomainKnowledgeCandidatesResult,
     KnowledgeBaseStatus,
@@ -1435,13 +1436,23 @@ def _mark_missing_multi_sense(
     subset: Sequence[int],
     target_text: str,
     missing: set[int],
+    *,
+    preserved_titles: _PreservedWorkTitles | None = None,
 ) -> None:
+    subset, masked_titles = _filter_preserved_title_indices(
+        analysis, subset, preserved_titles
+    )
     if not subset:
         return
     translated = _count_term_occurrences(target_text, group.targets)
     if translated >= len(subset):
         return
-    latin_leftover = _count_latin_word_occurrences(target_text, group.surfaces)
+    latin_target = (
+        _mask_preserved_book_titles(target_text, masked_titles)
+        if masked_titles
+        else target_text
+    )
+    latin_leftover = _count_latin_word_occurrences(latin_target, group.surfaces)
     if latin_leftover <= 0:
         return
     required_indices = [
@@ -1463,7 +1474,10 @@ def _mark_missing_multi_sense(
 
 
 def _missing_multi_sense_indices(
-    analysis: _ReferencePositionAnalysis, target: str
+    analysis: _ReferencePositionAnalysis,
+    target: str,
+    *,
+    preserved_titles: _PreservedWorkTitles | None = None,
 ) -> set[int]:
     """Return missing multi-sense positions using the shared alignment view."""
     if not analysis.groups:
@@ -1482,7 +1496,12 @@ def _missing_multi_sense_indices(
             # group; mixed contexts without alignment abstain.
             if not mixed_context:
                 _mark_missing_multi_sense(
-                    analysis, group, applicable, target, missing
+                    analysis,
+                    group,
+                    applicable,
+                    target,
+                    missing,
+                    preserved_titles=preserved_titles,
                 )
             continue
         by_unit: dict[int, list[int]] = {}
@@ -1498,6 +1517,7 @@ def _missing_multi_sense_indices(
                 subset,
                 target[target_start:target_end],
                 missing,
+                preserved_titles=preserved_titles,
             )
     return missing
 
@@ -1517,6 +1537,382 @@ def _out_of_domain_reference_regressed(
     return retry_official > draft_official
 
 
+
+
+_SOURCE_WORK_TITLE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(
+        rf"{re.escape(opener)}([^{re.escape(opener)}\n]+){re.escape(closer)}"
+        if opener == closer
+        else rf"{re.escape(opener)}([^{re.escape(opener)}{re.escape(closer)}\n]+){re.escape(closer)}"
+    )
+    for opener, closer in (*QUOTE_PAIRS.items(), ("《", "》"))
+)
+_TARGET_BOOK_TITLE_RE = re.compile(r"《([^《》\n]+)》")
+_WORK_TITLE_MAX_CHARS = 120
+_WORK_TITLE_MAX_WORDS = 16
+# English Title-Case minor words allowed in lowercase inside a multi-word work
+# title (articles, coordinating conjunctions, short prepositions).
+_WORK_TITLE_MINOR_WORDS = frozenset(
+    {
+        "a", "an", "and", "as", "at", "but", "by", "for", "from",
+        "in", "into", "nor", "of", "off", "on", "onto", "or", "out",
+        "over", "per", "so", "the", "to", "up", "via", "with", "yet",
+    }
+)
+# Words that alone beside an official term do not turn it into a distinct
+# multi-word work title ("The Rift", "My Rift", "Of the Rift").
+_WORK_TITLE_NON_SUBSTANTIVE_WORDS = _WORK_TITLE_MINOR_WORDS | frozenset(
+    {
+        "he", "her", "his", "i", "is", "it", "its", "me", "my",
+        "our", "she", "that", "their", "them", "these", "they",
+        "this", "those", "us", "was", "we", "were", "you", "your",
+    }
+)
+
+
+def _normalize_work_title(text: str) -> str:
+    """Normalize outer whitespace and curly apostrophe without shifting length."""
+    return text.strip().replace("\u2019", "'")
+
+
+def _source_delimited_spans(text: str) -> tuple[tuple[int, int], ...]:
+    """Linear non-nesting delimited spans in ``text`` for work-title matching."""
+    spans: set[tuple[int, int]] = set()
+    for pattern in _SOURCE_WORK_TITLE_PATTERNS:
+        for match in pattern.finditer(text):
+            spans.add((match.start(1), match.end(1)))
+    return tuple(sorted(spans))
+
+
+def _source_title_candidates(
+    text: str, raw_start: int, raw_end: int
+) -> tuple[tuple[int, int], ...]:
+    """Trimmed title span plus optional American trailing comma/period strip."""
+    raw = text[raw_start:raw_end]
+    ltrim = len(raw) - len(raw.lstrip())
+    rtrim = len(raw) - len(raw.rstrip())
+    t_start = raw_start + ltrim
+    t_end = raw_end - rtrim
+    if t_start >= t_end:
+        return ()
+    trimmed = text[t_start:t_end]
+    candidates = [(t_start, t_end)]
+    if len(trimmed) > 1 and trimmed[-1] in ",." and trimmed[-2] != ".":
+        stripped_end = t_end - 1
+        while stripped_end > t_start and text[stripped_end - 1].isspace():
+            stripped_end -= 1
+        if stripped_end > t_start:
+            candidates.append((t_start, stripped_end))
+    return tuple(candidates)
+
+
+def _mask_preserved_book_titles(
+    target_text: str, masked_titles: frozenset[str]
+) -> str:
+    """Blank verified preserved ``《...》`` titles before counting Latin leftovers."""
+    if not masked_titles or "《" not in target_text:
+        return target_text
+    return _TARGET_BOOK_TITLE_RE.sub(
+        lambda match: (
+            "《》"
+            if _normalize_work_title(match.group(1)) in masked_titles
+            else match.group(0)
+        ),
+        target_text,
+    )
+
+
+def _filter_preserved_title_indices(
+    analysis: _ReferencePositionAnalysis,
+    indices: Sequence[int],
+    preserved_titles: _PreservedWorkTitles | None,
+) -> tuple[tuple[int, ...], frozenset[str]]:
+    """Split multi-sense indices into active vs. verbatim preserved-title positions."""
+    if preserved_titles is None:
+        return tuple(indices), frozenset()
+    active: list[int] = []
+    masked: set[str] = set()
+    for index in indices:
+        entry = analysis.entries[index]
+        if entry.preferred:
+            title = preserved_titles.preserved_title_for(entry)
+            if title is not None:
+                masked.add(title)
+                continue
+        active.append(index)
+    return tuple(active), frozenset(masked)
+
+
+class _PreservedWorkTitles:
+    """Lazy per-position check for verbatim preserved multi-word work titles.
+
+    Applies only to ``preferred`` soft-review entries when the Chinese draft
+    preserves an explicit multi-word Title-Case source title verbatim inside
+    ``《...》`` at the aligned clause (or aligned paragraph when sentence counts
+    differ), with exact multiplicity and without covering a full known official
+    name, another official term, or a game-domain marker.
+    """
+
+    def __init__(
+        self,
+        source: str,
+        target: str,
+        analysis: _ReferencePositionAnalysis,
+        *,
+        retrieved_source: str,
+        evidence_ledger: EvidenceLedger | None,
+        offered_names: Sequence[DomainKnowledgeCandidate],
+    ) -> None:
+        self._source = source
+        self._target = target
+        self._analysis = analysis
+        self._retrieved_source = retrieved_source
+        self._evidence_ledger = evidence_ledger
+        self._offered_names = offered_names
+        self._para_pairs: (
+            tuple[tuple[tuple[int, int], tuple[int, int]], ...] | None
+        ) = None
+        self._para_pairs_ready = False
+        self._para_clauses: dict[
+            int, tuple[tuple[tuple[int, int], ...], tuple[tuple[int, int], ...]]
+        ] = {}
+        self._unit_cache: dict[
+            tuple[int, int | None],
+            tuple[
+                int,
+                str,
+                tuple[tuple[int, int], ...],
+                Counter[str],
+            ],
+        ] = {}
+        self._full_official_spans: frozenset[tuple[int, int]] | None = None
+        self._other_term_spans: tuple[tuple[int, int], ...] | None = None
+
+    def _aligned_paragraphs(
+        self,
+    ) -> tuple[tuple[tuple[int, int], tuple[int, int]], ...] | None:
+        if not self._para_pairs_ready:
+            self._para_pairs_ready = True
+            src_paras = (
+                self._analysis.source_paragraphs
+                if self._analysis.source_paragraphs
+                else _paragraph_units(self._source)
+            )
+            tgt_paras = _paragraph_units(self._target)
+            if src_paras and len(src_paras) == len(tgt_paras):
+                self._para_pairs = tuple(
+                    zip(src_paras, tgt_paras, strict=True)
+                )
+        return self._para_pairs
+
+    def _official_spans(
+        self,
+    ) -> tuple[frozenset[tuple[int, int]], tuple[tuple[int, int], ...]]:
+        if self._full_official_spans is None or self._other_term_spans is None:
+            has_crlf = "\r\n" in self._retrieved_source
+            full_spans: set[tuple[int, int]] = {
+                entry.span for entry in self._analysis.entries
+            }
+            if self._evidence_ledger is not None:
+                src_len = len(self._retrieved_source)
+                for mention in self._evidence_ledger.mentions:
+                    if mention.decision != "linked":
+                        continue
+                    start, end = mention.span
+                    if 0 <= start < end <= src_len:
+                        full_spans.add(
+                            _lf_span(self._retrieved_source, start, end)
+                            if has_crlf
+                            else (start, end)
+                        )
+            if self._offered_names:
+                src_len = len(self._retrieved_source)
+                for candidate in self._offered_names:
+                    if candidate.evidence_tier not in (
+                        "exact_surface",
+                        "exact_alias",
+                    ):
+                        continue
+                    surface = candidate.source_surface
+                    if not surface:
+                        continue
+                    for start, end in candidate.matched_source_spans:
+                        if (
+                            0 <= start < end <= src_len
+                            and self._retrieved_source[start:end] == surface
+                        ):
+                            full_spans.add(
+                                _lf_span(self._retrieved_source, start, end)
+                                if has_crlf
+                                else (start, end)
+                            )
+            self._full_official_spans = frozenset(full_spans)
+            self._other_term_spans = tuple(
+                entry.span
+                for entry in self._analysis.entries
+                if not entry.protected
+            )
+        return self._full_official_spans, self._other_term_spans
+
+    def _unit_view(
+        self, para_index: int, clause_index: int | None
+    ) -> tuple[int, str, tuple[tuple[int, int], ...], Counter[str]]:
+        key = (para_index, clause_index)
+        cached = self._unit_cache.get(key)
+        if cached is not None:
+            return cached
+        para_pairs = self._aligned_paragraphs()
+        assert para_pairs is not None
+        (src_p_start, src_p_end), (tgt_p_start, tgt_p_end) = para_pairs[para_index]
+        if clause_index is not None:
+            src_clauses, tgt_clauses = self._para_clauses[para_index]
+            sc_start, sc_end = src_clauses[clause_index]
+            tc_start, tc_end = tgt_clauses[clause_index]
+            unit_offset = src_p_start + sc_start
+            src_unit = self._source[unit_offset : src_p_start + sc_end]
+            tgt_unit = self._target[tgt_p_start + tc_start : tgt_p_start + tc_end]
+        else:
+            unit_offset = src_p_start
+            src_unit = self._source[src_p_start:src_p_end]
+            tgt_unit = self._target[tgt_p_start:tgt_p_end]
+        src_delimited = _source_delimited_spans(src_unit)
+        tgt_counts = Counter(
+            _normalize_work_title(match.group(1))
+            for match in _TARGET_BOOK_TITLE_RE.finditer(tgt_unit)
+            if match.group(1).strip()
+        )
+        result = (unit_offset, src_unit, src_delimited, tgt_counts)
+        self._unit_cache[key] = result
+        return result
+
+    def _is_valid_fragment_title(
+        self,
+        abs_start: int,
+        abs_end: int,
+        entry: _ReferenceEntry,
+    ) -> bool:
+        span_start, span_end = entry.span
+        if not (
+            abs_start <= span_start
+            and span_end <= abs_end
+            and (span_start, span_end) != (abs_start, abs_end)
+        ):
+            return False
+        title = self._source[abs_start:abs_end]
+        if not title or len(title) > _WORK_TITLE_MAX_CHARS or "\n" in title:
+            return False
+        full_spans, other_term_spans = self._official_spans()
+        if any(
+            k_start <= abs_start and abs_end <= k_end
+            for k_start, k_end in full_spans
+        ):
+            return False
+        if any(
+            abs_start <= k_start
+            and k_end <= abs_end
+            and (k_start, k_end) != entry.span
+            for k_start, k_end in other_term_spans
+        ):
+            return False
+        if _has_en_zh_game_context(title, entry.words):
+            return False
+        normalized_title = _normalize_work_title(title)
+        tokens = iter_latin_token_spans(normalized_title)
+        if not (2 <= len(tokens) <= _WORK_TITLE_MAX_WORDS):
+            return False
+        for tok_index, (token, _tok_start, _tok_end) in enumerate(tokens):
+            if not any(ch.isalpha() for ch in token):
+                continue
+            if token[0].isupper():
+                continue
+            if tok_index > 0 and token.casefold() in _WORK_TITLE_MINOR_WORDS:
+                continue
+            return False
+        overlapping_official = tuple(
+            (k_start, k_end)
+            for k_start, k_end in full_spans
+            if k_start < abs_end and abs_start < k_end
+        )
+        return any(
+            any(ch.isalpha() for ch in token)
+            and token.casefold() not in _WORK_TITLE_NON_SUBSTANTIVE_WORDS
+            and not any(
+                k_start < abs_start + tok_end
+                and abs_start + tok_start < k_end
+                for k_start, k_end in overlapping_official
+            )
+            for token, tok_start, tok_end in tokens
+        )
+
+    def preserved_title_for(self, entry: _ReferenceEntry) -> str | None:
+        """Return the normalized verbatim work title covering ``entry``, if any."""
+        if not entry.preferred:
+            return None
+        para_pairs = self._aligned_paragraphs()
+        if para_pairs is None:
+            return None
+        span_start, span_end = entry.span
+        para_index = _occurrence_clause_index(
+            tuple(src_para for src_para, _tgt_para in para_pairs), entry.span
+        )
+        if para_index is None:
+            return None
+        (src_p_start, src_p_end), (tgt_p_start, tgt_p_end) = para_pairs[para_index]
+        clauses = self._para_clauses.get(para_index)
+        if clauses is None:
+            clauses = (
+                clause_units(self._source[src_p_start:src_p_end]),
+                clause_units(self._target[tgt_p_start:tgt_p_end]),
+            )
+            self._para_clauses[para_index] = clauses
+        src_clauses, tgt_clauses = clauses
+        clause_index: int | None = None
+        if len(src_clauses) == len(tgt_clauses):
+            clause_index = _occurrence_clause_index(
+                src_clauses, (span_start - src_p_start, span_end - src_p_start)
+            )
+        unit_offset, src_unit, src_delimited, tgt_counts = self._unit_view(
+            para_index, clause_index
+        )
+        if not src_delimited or not tgt_counts:
+            return None
+        local_start = span_start - unit_offset
+        local_end = span_end - unit_offset
+        enclosing = sorted(
+            (
+                (raw_start, raw_end)
+                for raw_start, raw_end in src_delimited
+                if raw_start <= local_start and local_end <= raw_end
+            ),
+            key=lambda item: item[1] - item[0],
+        )
+        for raw_start, raw_end in enclosing:
+            for cand_start, cand_end in _source_title_candidates(
+                src_unit, raw_start, raw_end
+            ):
+                if not (cand_start <= local_start and local_end <= cand_end):
+                    continue
+                norm_title = _normalize_work_title(src_unit[cand_start:cand_end])
+                tgt_count = tgt_counts.get(norm_title, 0)
+                if tgt_count <= 0:
+                    continue
+                abs_start = unit_offset + cand_start
+                abs_end = unit_offset + cand_end
+                if not self._is_valid_fragment_title(abs_start, abs_end, entry):
+                    continue
+                src_count = sum(
+                    1
+                    for other_start, other_end in src_delimited
+                    if any(
+                        _normalize_work_title(src_unit[cs:ce]) == norm_title
+                        for cs, ce in _source_title_candidates(
+                            src_unit, other_start, other_end
+                        )
+                    )
+                )
+                if src_count == tgt_count:
+                    return norm_title
+        return None
 
 
 def _quote_spans(text: str) -> tuple[tuple[int, int], ...]:
@@ -3270,7 +3666,21 @@ class SentenceTranslator:
             if reference_analysis is not None
             else _analyze_reference_positions(source, expected_terms)
         )
-        missing_multi = _missing_multi_sense_indices(analysis, target)
+        preserved_titles = (
+            _PreservedWorkTitles(
+                source,
+                target,
+                analysis,
+                retrieved_source=retrieved_source,
+                evidence_ledger=evidence_ledger,
+                offered_names=offered_names,
+            )
+            if "《" in target and "》" in target
+            else None
+        )
+        missing_multi = _missing_multi_sense_indices(
+            analysis, target, preserved_titles=preserved_titles
+        )
         preferred_defects: list[_AnswerDefect] = []
         seen_term_defects: set[tuple[str, str]] = set()
 
@@ -3321,11 +3731,18 @@ class SentenceTranslator:
                 and split_names.covers(entry.span, term.targets, target)
             ):
                 continue
+            if (
+                entry.preferred
+                and preserved_titles is not None
+                and preserved_titles.preserved_title_for(entry) is not None
+            ):
+                continue
             record_term_defect(
                 term,
                 "preferred_reference" if entry.preferred else "missing_term",
                 f"missing official term {term.surface}{entry.official_note}",
-            )        # Preferred mentions stay conditional review wording only (their rule
+            )
+        # Preferred mentions stay conditional review wording only (their rule
         # id is ``preferred_reference``, never the hard ``missing_term`` id and
         # never an optional reference). When any structure/number/required
         # defect exists they are excluded instead of being elevated into a
