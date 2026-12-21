@@ -1574,12 +1574,15 @@ def _retry_regresses_aligned_reference_context(
     for group in out_only_groups:
         if _out_of_domain_reference_regressed(draft, retry, group):
             return True
+    if mixed_groups and term_review:
+        # A term-review retry on mixed contexts must keep the shared clause
+        # alignment; without it neither the missing game position nor the
+        # out-of-domain preservation can be verified.
+        return True
     for group in mixed_groups:
         if _paragraph_out_of_domain_regressed(analysis, group, draft, retry):
             return True
-        if not term_review and _out_of_domain_reference_regressed(
-            draft, retry, group
-        ):
+        if _out_of_domain_reference_regressed(draft, retry, group):
             return True
     return False
 

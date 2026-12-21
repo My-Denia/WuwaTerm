@@ -456,6 +456,41 @@ def test_polysemous_preferred_reference_is_judged_per_occurrence_context(tmp_pat
         )
         assert len(calls) == 2
 
+    # Same mixed context without a paragraph boundary: a term-review retry
+    # that merges clauses must be rejected instead of letting abstention accept
+    # an overwritten name or a still-missing game translation.
+    for label, tight_source, tight_draft, tight_retry in (
+        (
+            "tight-two-clauses",
+            "The Resonator Rover nods. The museum labels its model Rover.",
+            "共鸣者 Rover 点点头。博物馆把模型命名为罗孚。",
+            "共鸣者 Rover 点点头，博物馆把模型命名为漂泊者。",
+        ),
+        (
+            "tight-merged-game-clauses",
+            (
+                "The Resonator Rover nods. Rover attacks in Jinzhou. "
+                "The museum labels its model Rover."
+            ),
+            (
+                "共鸣者漂泊者点点头。Rover 在锦州发起攻击。"
+                "博物馆把它的模型命名为 Rover。"
+            ),
+            (
+                "共鸣者漂泊者点点头，Rover 在锦州发起攻击。"
+                "博物馆把它的模型命名为 漂泊者。"
+            ),
+        ),
+    ):
+        translator, calls = _translator(
+            tmp_path,
+            (rover,),
+            (tight_draft, tight_retry),
+            name=f"polysemous-{label}.db",
+        )
+        assert _translate(translator, tight_source) == tight_draft
+        assert len(calls) == 2
+
     # The clearly alignable reverse mix is not accepted as protected prose:
     # the game sentence still carries Latin Rover and must be repaired.
     aligned_source = "The Resonator Rover nods. The museum labels its model Rover."
