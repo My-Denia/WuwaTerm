@@ -3,6 +3,19 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
+## 0.32.4 - 2026-12-22
+
+- Core and Web structure checks now treat `.5 seconds` and `0.5秒` as
+  equivalent and flag a translation that changes the duration to `5秒`.
+
+### Release Preparation
+
+- Prepare Core `0.32.4` and Web `0.18.6`. Upgrading from Core `0.32.3`
+  reuses both databases and keeps the API and local control protocols unchanged.
+- Install the matching PyO3 wheel `0.4.4` with Core. The Python ABI remains
+  `cp311-abi3`. Web includes the updated WASM snapshot. The shared kernel
+  and WASM crates remain at `0.4.0`.
+
 ## 0.32.3 - 2026-12-21
 
 - For a single Chinese-to-English translation, Core now rejects a tag-only
