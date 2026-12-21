@@ -1667,76 +1667,36 @@ def evaluate_knowledge_admission(
                 )
             validated = filtered
 
-    def _selectable(
-        candidate: DomainKnowledgeCandidate,
-        uncovered_spans: tuple[tuple[int, int], ...],
-        pair_key: tuple[str, str],
-    ) -> bool:
+    for candidate, is_exact_tier, candidate_spans, pair_key in validated:
+        if len(selected) >= max_candidates or used_scalars >= max_scalars:
+            break
         if candidate.entity_id in seen_entities:
-            return False
+            continue
         if (
             candidate.evidence_tier == "partial_surface"
             and candidate.graph_anchor_count == 0
-            and uncovered_spans
+            and candidate_spans
             and dominated_exact_spans
             and all(
                 _is_span_covered(span, dominated_exact_spans)
-                for span in uncovered_spans
+                for span in candidate_spans
             )
         ):
-            return False
-        return pair_key not in seen_pairs
-
-    if prose_translation or prompt_injection:
-        # Translation prompts reserve every base pair first, then share the
-        # remaining scalar budget with optional glosses. The query API keeps
-        # its original single-pass gloss-inclusive order.
-        chosen: list[DomainKnowledgeCandidate] = []
-        reserved = 0
-        for candidate, is_exact_tier, uncovered_spans, pair_key in validated:
-            if len(chosen) >= max_candidates or reserved >= max_scalars:
-                break
-            if not _selectable(candidate, uncovered_spans, pair_key):
-                continue
-            base_cost = (
-                len(candidate.source_surface) + len(candidate.zh) + len(candidate.en)
-            )
-            if base_cost > max_scalars - reserved:
-                if is_exact_tier:
-                    rejected_non_homograph_exact = True
-                continue
-            chosen.append(candidate)
-            seen_entities.add(candidate.entity_id)
-            seen_pairs.add(pair_key)
-            if is_exact_tier and candidate.graph_anchor_count >= 1 and uncovered_spans:
-                dominated_exact_spans.extend(uncovered_spans)
-            reserved += base_cost
-        gloss_budget = max_scalars - reserved
-        for candidate in chosen:
-            gloss = candidate.context_gloss
-            if len(gloss) > gloss_budget:
-                gloss = gloss[:gloss_budget].rstrip() if gloss_budget > 0 else ""
-                candidate = replace(candidate, context_gloss=gloss)
-            gloss_budget -= len(gloss)
-            selected.append(candidate)
-    else:
-        for candidate, is_exact_tier, uncovered_spans, pair_key in validated:
-            if len(selected) >= max_candidates or used_scalars >= max_scalars:
-                break
-            if not _selectable(candidate, uncovered_spans, pair_key):
-                continue
-            fitted = _fit_candidate_to_budget(candidate, max_scalars - used_scalars)
-            if fitted is None:
-                if is_exact_tier:
-                    rejected_non_homograph_exact = True
-                continue
-            candidate, full_cost = fitted
-            selected.append(candidate)
-            seen_entities.add(candidate.entity_id)
-            seen_pairs.add(pair_key)
-            if is_exact_tier and candidate.graph_anchor_count >= 1 and uncovered_spans:
-                dominated_exact_spans.extend(uncovered_spans)
-            used_scalars += full_cost
+            continue
+        if pair_key in seen_pairs:
+            continue
+        fitted = _fit_candidate_to_budget(candidate, max_scalars - used_scalars)
+        if fitted is None:
+            if is_exact_tier:
+                rejected_non_homograph_exact = True
+            continue
+        candidate, full_cost = fitted
+        selected.append(candidate)
+        seen_entities.add(candidate.entity_id)
+        seen_pairs.add(pair_key)
+        if is_exact_tier and candidate.graph_anchor_count >= 1 and candidate_spans:
+            dominated_exact_spans.extend(candidate_spans)
+        used_scalars += full_cost
 
     if selected:
         return KnowledgeAdmissionResult(

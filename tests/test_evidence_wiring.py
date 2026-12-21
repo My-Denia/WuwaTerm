@@ -526,52 +526,52 @@ def test_compact_kb_budget_reserves_complete_pair_before_optional_gloss() -> Non
     assert estimate_prompt_tokens(render.body) <= 39
 
 
-def test_translation_prompt_keeps_late_complete_pairs_under_scalar_cap() -> None:
-    from wuwaterm.knowledge_runtime import _cap_domain_knowledge_candidates
-
-    surfaces = ["TermA", "TermB", "TermC", "TermD", "TermE"]
-    zh_chars = ["甲", "乙", "丙", "丁", "戊"]
-    source = " ".join(surfaces) + " " + "源" * 600
-    candidates = tuple(
-        DomainKnowledgeCandidate(
-            entity_id=f"term:cap{index}",
-            source_surface=surface,
-            zh=zh * 10,
-            en=surface,
-            entity_type="term",
-            trust_tier="official_authoritative",
-            retrieval_channel="lexical_alias",
-            score=1.0 - index * 0.01,
-            context_gloss="释" * 80,
-            matched_source_spans=(
-                (source.index(surface), source.index(surface) + len(surface)),
-            ),
-            evidence_tier="exact_surface",
-            requires_domain_context=index == 0,
-        )
-        for index, (surface, zh) in enumerate(zip(surfaces, zh_chars))
+def test_translation_prompt_render_budget_keeps_late_complete_pair() -> None:
+    # The upstream scalar cap admits both candidates; the render token budget
+    # must still keep both base pairs before keeping the earlier long gloss.
+    source = "TermA TermB " + "源" * 258
+    assert domain_knowledge_prompt_token_budget(source) == 39
+    early = DomainKnowledgeCandidate(
+        entity_id="term:a",
+        source_surface="TermA",
+        zh="甲",
+        en="TermA",
+        entity_type="term",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.99,
+        context_gloss="释义" * 8,
+        matched_source_spans=((0, 5),),
+        evidence_tier="exact_surface",
+        requires_domain_context=True,
     )
-    assert all(
-        len(c.source_surface) + len(c.zh) + len(c.en) == 20 for c in candidates
+    later = DomainKnowledgeCandidate(
+        entity_id="element:b",
+        source_surface="TermB",
+        zh="乙" * 30,
+        en="TermB",
+        entity_type="element",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.90,
+        matched_source_spans=((6, 11),),
+        evidence_tier="exact_surface",
     )
-    expected_ids = [f"term:cap{index}" for index in range(5)]
-    capped = _cap_domain_knowledge_candidates(
-        candidates, max_candidates=8, max_scalars=400
+    built = build_translation_prompt(
+        _kb_plan(source, (early, later), to_chinese=True)
     )
-    assert [c.entity_id for c in capped] == expected_ids
-    assert sum(
-        len(c.source_surface) + len(c.zh) + len(c.en) + len(c.context_gloss)
-        for c in capped
-    ) <= 400
-
-    built = build_translation_prompt(_kb_plan(source, candidates, to_chinese=True))
     render = built.domain_knowledge_render
     assert render is not None
-    assert [c.entity_id for c in render.selected_candidates] == expected_ids
+    assert [c.entity_id for c in render.selected_candidates] == [
+        "term:a",
+        "element:b",
+    ]
     system = built.messages[0]["content"]
-    for surface in surfaces:
-        assert f"{surface}=" in system
-    assert "[term]" in system
+    assert "TermA=甲" in system
+    assert "TermB=" + "乙" * 30 in system
+    assert "释义" * 8 not in render.body
+    assert "[term]" in render.body
+    assert estimate_prompt_tokens(render.body) <= 39
 
 
 def test_kb_reference_and_ledger_gloss_follow_rendered_text() -> None:

@@ -2623,8 +2623,8 @@ def render_compact_domain_knowledge(
         pending.append(
             (len(rendered_lines) - 1, source, hint_text, gloss_parts, variants)
         )
-    for line_index, source, hint_text, gloss_parts, variants in pending:
-        for variant, includes_hint, includes_gloss in variants[:-1]:
+    for line_index, source, hint_text, gloss_parts, pending_variants in pending:
+        for variant, includes_hint, includes_gloss in pending_variants[:-1]:
             if not variant or variant == rendered_lines[line_index]:
                 continue
             trial_body = "\n".join(
