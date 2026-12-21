@@ -526,6 +526,54 @@ def test_compact_kb_budget_reserves_complete_pair_before_optional_gloss() -> Non
     assert estimate_prompt_tokens(render.body) <= 39
 
 
+def test_translation_prompt_keeps_late_complete_pairs_under_scalar_cap() -> None:
+    from wuwaterm.knowledge_runtime import _cap_domain_knowledge_candidates
+
+    surfaces = ["TermA", "TermB", "TermC", "TermD", "TermE"]
+    zh_chars = ["甲", "乙", "丙", "丁", "戊"]
+    source = " ".join(surfaces) + " " + "源" * 600
+    candidates = tuple(
+        DomainKnowledgeCandidate(
+            entity_id=f"term:cap{index}",
+            source_surface=surface,
+            zh=zh * 10,
+            en=surface,
+            entity_type="term",
+            trust_tier="official_authoritative",
+            retrieval_channel="lexical_alias",
+            score=1.0 - index * 0.01,
+            context_gloss="释" * 80,
+            matched_source_spans=(
+                (source.index(surface), source.index(surface) + len(surface)),
+            ),
+            evidence_tier="exact_surface",
+            requires_domain_context=index == 0,
+        )
+        for index, (surface, zh) in enumerate(zip(surfaces, zh_chars))
+    )
+    assert all(
+        len(c.source_surface) + len(c.zh) + len(c.en) == 20 for c in candidates
+    )
+    expected_ids = [f"term:cap{index}" for index in range(5)]
+    capped = _cap_domain_knowledge_candidates(
+        candidates, max_candidates=8, max_scalars=400
+    )
+    assert [c.entity_id for c in capped] == expected_ids
+    assert sum(
+        len(c.source_surface) + len(c.zh) + len(c.en) + len(c.context_gloss)
+        for c in capped
+    ) <= 400
+
+    built = build_translation_prompt(_kb_plan(source, candidates, to_chinese=True))
+    render = built.domain_knowledge_render
+    assert render is not None
+    assert [c.entity_id for c in render.selected_candidates] == expected_ids
+    system = built.messages[0]["content"]
+    for surface in surfaces:
+        assert f"{surface}=" in system
+    assert "[term]" in system
+
+
 def test_kb_reference_and_ledger_gloss_follow_rendered_text() -> None:
     long_source = "鸣潮 TermA " + "a" * 1492
     term_start = long_source.index("TermA")

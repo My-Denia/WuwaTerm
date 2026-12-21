@@ -792,27 +792,31 @@ def _cap_domain_knowledge_candidates(
 ) -> tuple[DomainKnowledgeCandidate, ...]:
     """Enforce the caller's count/scalar caps after the structured supplement.
 
-    Uses the same per-candidate cost as prompt admission (surface plus both
-    language fields plus the retained gloss), trimming a gloss that does not
-    fit and skipping a candidate whose base fields cannot fit at all.
+    Translation prompts reserve each candidate's base fields first, then spend
+    whatever scalar budget remains on glosses in candidate order, so an
+    earlier gloss cannot crowd a later complete pair out of rendering.
     """
     if max_candidates <= 0 or max_scalars <= 0:
         return ()
-    kept: list[DomainKnowledgeCandidate] = []
-    used = 0
+    selected: list[DomainKnowledgeCandidate] = []
+    reserved = 0
     for candidate in candidates:
-        if len(kept) >= max_candidates or used >= max_scalars:
+        if len(selected) >= max_candidates or reserved >= max_scalars:
             break
         base = len(candidate.source_surface) + len(candidate.zh) + len(candidate.en)
-        if base > max_scalars - used:
+        if base > max_scalars - reserved:
             continue
-        allowed = max_scalars - used - base
-        if len(candidate.context_gloss) > allowed:
-            candidate = replace(
-                candidate, context_gloss=candidate.context_gloss[:allowed].rstrip()
-            )
+        selected.append(candidate)
+        reserved += base
+    gloss_budget = max_scalars - reserved
+    kept: list[DomainKnowledgeCandidate] = []
+    for candidate in selected:
+        gloss = candidate.context_gloss
+        if len(gloss) > gloss_budget:
+            gloss = gloss[:gloss_budget].rstrip() if gloss_budget > 0 else ""
+            candidate = replace(candidate, context_gloss=gloss)
+        gloss_budget -= len(gloss)
         kept.append(candidate)
-        used += base + len(candidate.context_gloss)
     return tuple(kept)
 
 

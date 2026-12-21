@@ -1585,8 +1585,8 @@ def evaluate_knowledge_admission(
                     ]
                     if alias_spans and covering:
                         remaining = tuple(
-                            span
-                            for span in alias_spans
+                            (start, end)
+                            for start, end in alias_spans
                             if not any(
                                 complete_start <= start
                                 and end <= complete_end
@@ -1598,21 +1598,82 @@ def evaluate_knowledge_admission(
                         )
                         if not remaining:
                             continue
-                        if remaining != candidate.matched_source_spans:
+                        if remaining != spans:
+                            narrowed = replace(
+                                candidate, matched_source_spans=remaining
+                            )
+                            revalidation_occupied = [
+                                *occupied,
+                                *(
+                                    span
+                                    for complete_spans in covering
+                                    for span in complete_spans
+                                ),
+                            ]
+                            span_status, uncovered_spans = (
+                                _resolve_candidate_uncovered_spans(
+                                    text,
+                                    narrowed,
+                                    norm_index=norm_index,
+                                    occupied=revalidation_occupied,
+                                    surface_norm=normalize_text(
+                                        candidate.source_surface
+                                    ),
+                                )
+                            )
+                            if span_status != "ok":
+                                if span_status == "homograph":
+                                    rejected_homograph = True
+                                continue
+                            embedded_only = False
+                            if (
+                                prompt_injection
+                                and is_exact_tier
+                                and _embedded_wordform_gate_scope(narrowed)
+                            ):
+                                embedded_only = _embedded_only_wordform_evidence(
+                                    narrowed,
+                                    _capitalized_wordform_index(
+                                        text, revalidation_occupied
+                                    ),
+                                )
+                            tier_verdict = _evaluate_tier_admission(
+                                text,
+                                narrowed,
+                                has_domain_context=domain_context,
+                                uncovered_spans=uncovered_spans,
+                                norm_index=norm_index,
+                                occupied=revalidation_occupied,
+                                corpus_size=corpus_size,
+                                prose_translation=prose_translation,
+                                prompt_injection=prompt_injection,
+                                embedded_only_wordform_evidence=embedded_only,
+                            )
+                            if tier_verdict != "admit":
+                                if tier_verdict == "homograph":
+                                    rejected_homograph = True
+                                continue
+                            candidate = replace(
+                                narrowed,
+                                matched_source_spans=tuple(uncovered_spans),
+                            )
+                            spans = tuple(uncovered_spans)
+                        elif remaining != candidate.matched_source_spans:
                             candidate = replace(
                                 candidate, matched_source_spans=remaining
                             )
-                        spans = remaining
                 filtered.append(
                     (candidate, is_exact_tier, spans, pair_key)
                 )
             validated = filtered
 
-    for candidate, is_exact_tier, uncovered_spans, pair_key in validated:
-        if len(selected) >= max_candidates or used_scalars >= max_scalars:
-            break
+    def _selectable(
+        candidate: DomainKnowledgeCandidate,
+        uncovered_spans: tuple[tuple[int, int], ...],
+        pair_key: tuple[str, str],
+    ) -> bool:
         if candidate.entity_id in seen_entities:
-            continue
+            return False
         if (
             candidate.evidence_tier == "partial_surface"
             and candidate.graph_anchor_count == 0
@@ -1623,21 +1684,59 @@ def evaluate_knowledge_admission(
                 for span in uncovered_spans
             )
         ):
-            continue
-        if pair_key in seen_pairs:
-            continue
-        fitted = _fit_candidate_to_budget(candidate, max_scalars - used_scalars)
-        if fitted is None:
-            if is_exact_tier:
-                rejected_non_homograph_exact = True
-            continue
-        candidate, full_cost = fitted
-        selected.append(candidate)
-        seen_entities.add(candidate.entity_id)
-        seen_pairs.add(pair_key)
-        if is_exact_tier and candidate.graph_anchor_count >= 1 and uncovered_spans:
-            dominated_exact_spans.extend(uncovered_spans)
-        used_scalars += full_cost
+            return False
+        return pair_key not in seen_pairs
+
+    if prose_translation or prompt_injection:
+        # Translation prompts reserve every base pair first, then share the
+        # remaining scalar budget with optional glosses. The query API keeps
+        # its original single-pass gloss-inclusive order.
+        chosen: list[DomainKnowledgeCandidate] = []
+        reserved = 0
+        for candidate, is_exact_tier, uncovered_spans, pair_key in validated:
+            if len(chosen) >= max_candidates or reserved >= max_scalars:
+                break
+            if not _selectable(candidate, uncovered_spans, pair_key):
+                continue
+            base_cost = (
+                len(candidate.source_surface) + len(candidate.zh) + len(candidate.en)
+            )
+            if base_cost > max_scalars - reserved:
+                if is_exact_tier:
+                    rejected_non_homograph_exact = True
+                continue
+            chosen.append(candidate)
+            seen_entities.add(candidate.entity_id)
+            seen_pairs.add(pair_key)
+            if is_exact_tier and candidate.graph_anchor_count >= 1 and uncovered_spans:
+                dominated_exact_spans.extend(uncovered_spans)
+            reserved += base_cost
+        gloss_budget = max_scalars - reserved
+        for candidate in chosen:
+            gloss = candidate.context_gloss
+            if len(gloss) > gloss_budget:
+                gloss = gloss[:gloss_budget].rstrip() if gloss_budget > 0 else ""
+                candidate = replace(candidate, context_gloss=gloss)
+            gloss_budget -= len(gloss)
+            selected.append(candidate)
+    else:
+        for candidate, is_exact_tier, uncovered_spans, pair_key in validated:
+            if len(selected) >= max_candidates or used_scalars >= max_scalars:
+                break
+            if not _selectable(candidate, uncovered_spans, pair_key):
+                continue
+            fitted = _fit_candidate_to_budget(candidate, max_scalars - used_scalars)
+            if fitted is None:
+                if is_exact_tier:
+                    rejected_non_homograph_exact = True
+                continue
+            candidate, full_cost = fitted
+            selected.append(candidate)
+            seen_entities.add(candidate.entity_id)
+            seen_pairs.add(pair_key)
+            if is_exact_tier and candidate.graph_anchor_count >= 1 and uncovered_spans:
+                dominated_exact_spans.extend(uncovered_spans)
+            used_scalars += full_cost
 
     if selected:
         return KnowledgeAdmissionResult(
