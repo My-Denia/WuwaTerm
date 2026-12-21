@@ -1395,6 +1395,7 @@ def test_uncertain_position_protection_is_anchored_to_the_preserved_name(tmp_pat
     draft = "Alpha 见到了 Alpha Voss。"
     kept_retry = "阿尔法见到了 Alpha Voss。"
     corrupt_retry = "Alpha 见到了 阿尔法 Voss。"
+    anchor_gone_retry = "Alpha 见到了阿尔法·沃斯。"
 
     translator, calls = _translator(
         tmp_path,
@@ -1405,14 +1406,18 @@ def test_uncertain_position_protection_is_anchored_to_the_preserved_name(tmp_pat
     assert _translate(translator, source) == kept_retry
     assert len(calls) == 2
 
-    translator, calls = _translator(
-        tmp_path,
-        (alpha,),
-        (draft, corrupt_retry),
-        name="anchored-protection-corrupt.db",
-    )
-    assert _translate(translator, source) == draft
-    assert len(calls) == 2
+    for label, retry in (
+        ("corrupt", corrupt_retry),
+        ("anchor-gone", anchor_gone_retry),
+    ):
+        translator, calls = _translator(
+            tmp_path,
+            (alpha,),
+            (draft, retry),
+            name=f"anchored-protection-{label}.db",
+        )
+        assert _translate(translator, source) == draft
+        assert len(calls) == 2
 
 
 def test_transliterated_uncertain_position_is_not_overwritten_by_the_official_name(tmp_path):
@@ -1425,6 +1430,8 @@ def test_transliterated_uncertain_position_is_not_overwritten_by_the_official_na
     draft = "展览把模型命名为\u201c阿尔伐\u201d。它重达公斤。"
     kept_retry = "展览把模型命名为\u201c阿尔伐\u201d。它重达350公斤。"
     overwrite_retry = "展览把模型命名为\u201c阿尔法\u201d。它重达350公斤。"
+    other_quotes_retry = "展览把模型命名为\u300c阿尔法\u300d。它重达350公斤。"
+    straight_quotes_retry = '展览把模型命名为"阿尔法"。它重达350公斤。'
 
     translator, calls = _translator(
         tmp_path,
@@ -1435,11 +1442,51 @@ def test_transliterated_uncertain_position_is_not_overwritten_by_the_official_na
     assert _translate(translator, source) == kept_retry
     assert len(calls) == 2
 
+    for label, retry in (
+        ("overwritten", overwrite_retry),
+        ("other-quotes", other_quotes_retry),
+        ("straight-quotes", straight_quotes_retry),
+    ):
+        translator, calls = _translator(
+            tmp_path,
+            (alpha,),
+            (draft, retry),
+            name=f"transliterated-position-{label}.db",
+        )
+        assert _translate(translator, source) == draft
+        assert len(calls) == 2
+
+
+def test_two_quoted_positions_are_paired_by_clause_order(tmp_path):
+    # Aggregating both quoted runs hides a swap: the first becomes source and
+    # the second becomes official while the totals stay equal. Pairing by
+    # position rejects the swap and accepts a retry that only fixes the first.
+    alpha = _record("阿尔法", "Alpha")
+    source = "Alpha inspected the model labeled \u201cAlpha\u201d. It weighs 350 kg."
+    draft = (
+        "\u201c阿尔法\u201d检查了标为\u201cAlpha\u201d的模型。它重达公斤。"
+    )
+    swapped_retry = (
+        "\u201cAlpha\u201d检查了标为\u201c阿尔法\u201d的模型。它重达350公斤。"
+    )
+    first_only_retry = (
+        "\u201c阿尔法\u201d检查了标为\u201cAlpha\u201d的模型。它重达350公斤。"
+    )
+
     translator, calls = _translator(
         tmp_path,
         (alpha,),
-        (draft, overwrite_retry),
-        name="transliterated-position-overwritten.db",
+        (draft, swapped_retry),
+        name="two-quotes-swapped.db",
     )
     assert _translate(translator, source) == draft
+    assert len(calls) == 2
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (draft, first_only_retry),
+        name="two-quotes-first-only.db",
+    )
+    assert _translate(translator, source) == first_only_retry
     assert len(calls) == 2

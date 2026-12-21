@@ -90,6 +90,7 @@ from .term_matching import (
 )
 from .term_preparation import (
     CONTEXTUAL_REFERENCE_CATEGORIES as CONTEXTUAL_REFERENCE_CATEGORIES,
+    QUOTE_PAIRS,
     TermOccurrence as TermOccurrence,
     TermReference as TermReference,
     name_position_anchor,
@@ -810,16 +811,17 @@ def _expected_terms_from_ledger(
     at different places are never merged, so context and target checks judge
     each occurrence separately.
 
-    A ``dictionary_uncertain`` mention is the one ambiguous mention kept: its
-    position is formally doubtful but not settled against the official pair,
-    and it becomes a protected expected term so the #635 retry checks still
-    see the preserved name. It is never required or preferred.
+    The one ambiguous mention kept is the one whose ``decided_by`` is
+    ``position_evidence``: its position is formally doubtful but not settled
+    against the official pair, and it becomes a protected expected term so the
+    #635 retry checks still see the preserved name. It is never required or
+    preferred.
     """
     alternatives: dict[tuple[int, int], dict[str, str]] = {}
     span_obligation: dict[tuple[int, int], str] = {}
     protected_terms: list[_ExpectedTerm] = []
     for mention in ledger.mentions:
-        if mention.mention_id.startswith("dictionary_uncertain:"):
+        if mention.decided_by == "position_evidence":
             if len(mention.candidates) != 1:
                 continue
             sense = mention.candidates[0]
@@ -1401,7 +1403,14 @@ def _analyze_reference_positions(
                 context_scoped=context_scoped,
                 protected=protected,
                 anchor_ordinal=(
-                    _source_anchor_ordinal(source, span, term)
+                    _source_anchor_ordinal(
+                        source,
+                        span,
+                        term,
+                        source_units[unit_index]
+                        if unit_index is not None
+                        else (span[0], span[1]),
+                    )
                     if protected
                     else 0
                 ),
@@ -1533,16 +1542,17 @@ def _out_of_domain_reference_regressed(
 
 
 
-def _quote_contents(text: str, pair: tuple[str, str]) -> tuple[str, ...]:
-    opener, closer = pair
-    return tuple(
-        match.group(1)
-        for match in re.finditer(
-            rf"{re.escape(opener)}([^{re.escape(closer)}]*)"
-            rf"{re.escape(closer)}",
-            text,
+def _quote_spans(text: str) -> tuple[tuple[int, int], ...]:
+    """Content spans of every quoted run, whatever quote pair was used."""
+    spans: list[tuple[int, int]] = []
+    for opener, closer in QUOTE_PAIRS.items():
+        spans.extend(
+            (match.start(1), match.end(1))
+            for match in re.finditer(
+                rf"{re.escape(opener)}(.*?){re.escape(closer)}", text
+            )
         )
-    )
+    return tuple(sorted(spans))
 
 
 def _token_positions(text: str, token: str) -> tuple[int, ...]:
@@ -1561,49 +1571,62 @@ def _preceding_word(text: str, pos: int) -> str:
     return match.group(1) if match is not None else ""
 
 
+def _name_slots(text: str, term: _ExpectedTerm) -> tuple[tuple[int, int], ...]:
+    """Quoted runs and unquoted known-name runs, in text order.
+
+    A quote is a slot whatever its content, so a transliterated name still has
+    a place. An unquoted occurrence of the source or an official target is a
+    slot too, which keeps an admitted name that the answer left bare in the
+    same ordinal space as a quoted one.
+    """
+    quote_spans = _quote_spans(text)
+    slots: set[tuple[int, int]] = set(quote_spans)
+    for surface in (term.surface, *plural_forms(term.surface), *term.targets):
+        if not surface:
+            continue
+        for pos in _token_positions(text, surface):
+            end = pos + len(surface)
+            if any(
+                quote_start <= pos and end <= quote_end
+                for quote_start, quote_end in quote_spans
+            ):
+                continue
+            slots.add((pos, end))
+    return tuple(sorted(slots))
+
+
 def _source_anchor_ordinal(
-    source: str, span: tuple[int, int], term: _ExpectedTerm
+    source: str,
+    span: tuple[int, int],
+    term: _ExpectedTerm,
+    unit: tuple[int, int],
 ) -> int:
-    """Which repeated anchor (quote pair or continuation) this position is."""
+    """Which slot inside this clause the protected position belongs to."""
+    unit_start, unit_end = unit
+    local_start = span[0] - unit_start
+    local_end = span[1] - unit_start
+    unit_text = source[unit_start:unit_end]
     if term.quote_pair is not None:
-        opener, closer = term.quote_pair
-        for index, match in enumerate(
-            re.finditer(
-                rf"{re.escape(opener)}([^{re.escape(closer)}]*)"
-                rf"{re.escape(closer)}",
-                source,
-            )
-        ):
-            if match.start(1) <= span[0] and span[1] <= match.end(1):
+        for index, (slot_start, slot_end) in enumerate(_name_slots(unit_text, term)):
+            if slot_start <= local_start and local_end <= slot_end:
                 return index
-        return 0
-    if term.continuation:
-        for index, pos in enumerate(_token_positions(source, term.continuation)):
-            if span[1] <= pos and not source[span[1] : pos].strip(" \t"):
+    elif term.continuation:
+        for index, pos in enumerate(_token_positions(unit_text, term.continuation)):
+            if local_end <= pos and not unit_text[local_end:pos].strip(" \t"):
                 return index
     return 0
 
 
-def _anchored_counts(
-    text: str, term: _ExpectedTerm, ordinal: int
-) -> tuple[int, int] | None:
-    """Source-name and official-name counts inside one anchored range."""
+def _anchored_slots(text: str, term: _ExpectedTerm) -> tuple[str, ...] | None:
+    """The local ranges this position can be compared through, in order."""
     if term.quote_pair is not None:
-        contents = _quote_contents(text, term.quote_pair)
-        if ordinal >= len(contents):
-            return None
-        content = contents[ordinal]
-    elif term.continuation:
-        positions = _token_positions(text, term.continuation)
-        if ordinal >= len(positions):
-            return None
-        content = _preceding_word(text, positions[ordinal])
-    else:
-        return None
-    return (
-        _count_latin_word_occurrences(content, (term.surface,)),
-        _count_term_occurrences(content, term.targets),
-    )
+        return tuple(text[start:end] for start, end in _name_slots(text, term))
+    if term.continuation:
+        return tuple(
+            _preceding_word(text, pos)
+            for pos in _token_positions(text, term.continuation)
+        )
+    return None
 
 
 def _protected_position_regressed(
@@ -1611,45 +1634,35 @@ def _protected_position_regressed(
 ) -> bool:
     """Whether a retry overwrote one preserved name that the draft still had.
 
-    The check is anchored to the local evidence that made the position
-    uncertain: the quote pair around the spelling, or the capitalized
-    continuation after it. It compares the source name and the official name
-    inside that same anchor, so a draft that already transliterated the name
-    still detects the official name appearing in the retry. It does not
-    require a Latin count first, and it never counts an unrelated occurrence of
-    the same surface elsewhere in the sentence.
+    Anchors are paired by their position in the clause, never summed: the
+    n-th quoted run (or the word before the n-th continuation) is compared
+    with the n-th one on the other side, and different quote characters are
+    equivalent. When either side has a different number of anchors, or the
+    recorded ordinal no longer exists, the position cannot be identified and
+    the preferred retry is not accepted. Inside one paired range the check
+    compares source-name loss and official-name addition, so a draft that
+    already transliterated the name still detects the official name in the
+    retry, without a Latin-count precondition.
     """
-    draft_counts = _anchored_counts(
-        draft_text, entry.term, entry.anchor_ordinal
-    )
-    retry_counts = _anchored_counts(
-        retry_text, entry.term, entry.anchor_ordinal
-    )
-    if draft_counts is None or retry_counts is None:
+    draft_slots = _anchored_slots(draft_text, entry.term)
+    retry_slots = _anchored_slots(retry_text, entry.term)
+    if draft_slots is None or retry_slots is None:
         return False
-    draft_source, draft_official = draft_counts
-    retry_source, retry_official = retry_counts
+    if len(draft_slots) != len(retry_slots):
+        return True
+    if entry.anchor_ordinal >= len(draft_slots):
+        return True
+    draft_content = draft_slots[entry.anchor_ordinal]
+    retry_content = retry_slots[entry.anchor_ordinal]
+    draft_source = _count_latin_word_occurrences(
+        draft_content, (entry.term.surface,)
+    )
+    retry_source = _count_latin_word_occurrences(
+        retry_content, (entry.term.surface,)
+    )
+    draft_official = _count_term_occurrences(draft_content, entry.term.targets)
+    retry_official = _count_term_occurrences(retry_content, entry.term.targets)
     return retry_source < draft_source or retry_official > draft_official
-
-
-def _out_of_domain_group_regressed(
-    analysis: _ReferencePositionAnalysis,
-    group: _MultiSenseGroup,
-    draft: str,
-    retry: str,
-) -> bool:
-    """Unaligned protection: anchored protected positions, then group counts."""
-    protected = [
-        index
-        for index in group.out_of_domain_indices
-        if analysis.entries[index].protected
-    ]
-    for index in protected:
-        if _protected_position_regressed(draft, retry, analysis.entries[index]):
-            return True
-    # #635's whole-group check stays for unaligned non-term repairs: with no
-    # clause alignment there is no reliable position to exempt.
-    return _out_of_domain_reference_regressed(draft, retry, group)
 
 
 def _aligned_out_of_domain_regressed(
@@ -1683,7 +1696,7 @@ def _aligned_out_of_domain_regressed(
         ]
         for index in protected:
             if _protected_position_regressed(
-                draft, retry, analysis.entries[index]
+                draft_clause, retry_clause, analysis.entries[index]
             ):
                 return True
         has_applicable = any(
@@ -1785,7 +1798,7 @@ def _retry_regresses_aligned_reference_context(
                 return True
         return False
     for group in out_only_groups:
-        if _out_of_domain_group_regressed(analysis, group, draft, retry):
+        if _out_of_domain_reference_regressed(draft, retry, group):
             return True
     if mixed_groups and term_review:
         # A term-review retry on mixed contexts must keep the shared clause
@@ -1795,7 +1808,7 @@ def _retry_regresses_aligned_reference_context(
     for group in mixed_groups:
         if _paragraph_out_of_domain_regressed(analysis, group, draft, retry):
             return True
-        if _out_of_domain_group_regressed(analysis, group, draft, retry):
+        if _out_of_domain_reference_regressed(draft, retry, group):
             return True
     return False
 

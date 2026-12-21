@@ -3282,7 +3282,7 @@ def assemble_request_evidence(
                     span=span,
                     sense=sense,
                     decision="ambiguous",
-                    decided_by="negative_shield",
+                    decided_by="position_evidence",
                     obligation="optional",
                 )
                 continue

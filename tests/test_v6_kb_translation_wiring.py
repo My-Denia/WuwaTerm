@@ -271,7 +271,7 @@ def test_locked_entity_still_gets_background_dossier_facts(v6_artifact) -> None:
         # An uncertain name position cannot authorize the dossier by itself;
         # the admitted occurrence in the text still can.
         _exact, uncertain_plan = translator.plan_translation(
-            "Qingfeng Xyrvale uses Gale Edge.", to_chinese=True
+            "Qingfeng Voss uses Gale Edge.", to_chinese=True
         )
         assert uncertain_plan is not None and uncertain_plan.evidence_ledger is not None
         assert not [

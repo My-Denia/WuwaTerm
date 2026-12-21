@@ -1126,18 +1126,33 @@ def test_formal_position_evidence_yields_to_context_and_titles(tmp_path):
         "Alpha joined the team. \u201cAlpha\u201d is the Resonator I selected.",
         "Alpha joined the team. \u201cAlpha\u201d nodded.",
         "Alpha arrived. Alpha Build Guide.",
-        # A capitalized continuation the request also writes lowercase is an
-        # ordinary word, and an acronym is not a surname.
-        "Alpha Rotations looked odd. The rotations were fast.",
-        "Alpha DMG is high.",
-        "Alpha Build. The build is done.",
-        "Alpha F2P rules.",
-        "Alpha Build in a Guide\nBeta Gamma",
+        "Alpha F2P Team.",
     ):
         locked = _lock(translator, text, to_chinese=True)
         assert all(
             occ.position == "admitted"
             for ref in locked.references
+            for occ in ref.occurrences
+        ), text
+
+    # Formal shape alone stays uncertain, even beside known words on the next
+    # line, a lowercase use of the same English word, or a punctuation change.
+    for text in (
+        "Alpha Rotations looked odd. The rotations were fast.",
+        "Alpha DMG is high.",
+        "Alpha Build. The build is done.",
+        "Alpha Build in a Guide\nBeta Gamma",
+        "Alpha Voss spoke today\nBeta Gamma",
+        "Alpha Voss arrived\nBeta Gamma",
+        "Alpha Voss arrived.\nBeta Gamma",
+        "Alpha Stone signed the report. The wall was made of stone.",
+    ):
+        locked = _lock(translator, text, to_chinese=True)
+        alpha_refs = [ref for ref in locked.references if ref.source == "Alpha"]
+        assert alpha_refs, text
+        assert all(
+            occ.position == "uncertain"
+            for ref in alpha_refs
             for occ in ref.occurrences
         ), text
 
@@ -1170,7 +1185,13 @@ def test_protected_segment_position_evidence_uses_full_context(tmp_path):
     # A protected segment indexes its text locally, while the shared context
     # spans every visible segment. Position evidence must be read in the full
     # context, otherwise the span is looked up at the wrong place.
-    translator = _service(tmp_path, (_record("阿尔法", "Alpha"),))
+    translator = _service(
+        tmp_path,
+        (
+            _record("阿尔法", "Alpha", table="a"),
+            _record("贝塔", "Beta", table="b"),
+        ),
+    )
     protected = ProtectedText(
         ("Earlier today, ", "Alpha Voss", "."),
         (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
@@ -1186,28 +1207,34 @@ def test_protected_segment_position_evidence_uses_full_context(tmp_path):
     assert line.startswith("Alpha = 阿尔法 (resonator) — POSSIBLY at:")
     assert "Voss" in line
 
-    # A selected term in a following segment (or its plural) is still a
-    # selected term for the neighbour check: the segment-local span list alone
-    # would read it as an unknown capitalized word.
-    translator = _service(
-        tmp_path,
-        (
-            _record("阿尔法", "Alpha", table="a"),
-            _record("贝塔", "Beta", table="b"),
-            _record("伽马", "Gamma", table="g"),
-        ),
-    )
-    cross = ProtectedText(
-        ("Alpha ", "Beta", " Betas Gamma"),
+    # A selected term in a following segment is still a selected term for the
+    # neighbour check: the segment-local span list alone would read it as an
+    # unknown capitalized word.
+    known = ProtectedText(
+        ("Alpha ", "Beta", " arrived."),
         (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
     )
-    cross_locked = translator._lock_protected_terms_with_references(
-        cross, to_chinese=True
+    known_locked = translator._lock_protected_terms_with_references(
+        known, to_chinese=True
     )
-    cross_beta = next(
-        ref for ref in cross_locked.references if ref.source == "Beta"
+    known_alpha = next(
+        ref for ref in known_locked.references if ref.source == "Alpha"
     )
-    assert all(occ.position == "admitted" for occ in cross_beta.occurrences)
+    assert [occ.position for occ in known_alpha.occurrences] == ["admitted"]
+
+    # The same shape with an unknown word stays uncertain; the known term is
+    # what admits the position, not the mere presence of another segment.
+    unknown = ProtectedText(
+        ("Alpha ", "Voss", " arrived."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    unknown_locked = translator._lock_protected_terms_with_references(
+        unknown, to_chinese=True
+    )
+    unknown_alpha = next(
+        ref for ref in unknown_locked.references if ref.source == "Alpha"
+    )
+    assert [occ.position for occ in unknown_alpha.occurrences] == ["uncertain"]
 
 
 def test_plural_reference_range_accepts_the_recorded_spelling(tmp_path):

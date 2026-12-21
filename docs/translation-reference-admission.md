@@ -307,12 +307,10 @@ The evidence authority, strongest first:
      dialogue mention);
    - a one-word person name directly followed by exactly one unknown
      capitalized word (`Aster Voss`). A longer capitalized continuation is
-     read as a title or descriptor (`Aster Build Guide`); a known term, an
-     acronym (`DMG`) or a word the request itself writes lowercase
-     (`Rotations` beside `rotations`) in that continuation also stops the
-     fragment reading. The fragment rule applies only to the name categories
-     (`resonator`/`speaker`) and does not consult clause domain context at
-     all.
+     read as a title or descriptor (`Aster Build Guide`), and a known term in
+     that continuation also stops the fragment reading. The fragment rule
+     applies only to the name categories (`resonator`/`speaker`) and does not
+     consult clause domain context at all.
 
 Nothing here produces a hard `NOT at:` exclusion for a Latin name. A lone odd
 name is marked `uncertain` instead of being upgraded to the known character;
@@ -321,11 +319,16 @@ admitted ones, and the ledger grades them `ambiguous` with obligation
 `optional`. They are neither prompt requirements nor preferred obligations, so
 a later knowledge candidate or corrective call cannot re-demand the official
 pair there, while the exact span still feeds ADR 0017/#635 retry protection as
-a position that must keep its source name. That protection compares the
-anchored spelling (the quote pair or the name before its capitalized
-continuation), not whole-sentence same-name counts. An uncertain position also
-cannot authorize a `structured_background` archive fact on its own; the same
-surface elsewhere in the text still can.
+a position that must keep its source name. That protection pairs anchors by
+their position in the clause (the n-th quoted run, or the word before the n-th
+continuation), never by their total, and different quote characters are
+equivalent. Inside one paired range it compares source-name loss and
+official-name addition, so an already transliterated name still catches the
+official name in the retry. When the anchor can no longer be identified, a
+preferred retry is not accepted; number and structure repairs keep their
+existing protection. An uncertain position also cannot authorize a
+`structured_background` archive fact on its own; the same surface elsewhere in
+the text still can.
 
 When any uncertain position renders, the scoped instruction is replaced by one
 consistent ONLY/POSSIBLY/NOT rule, so the base "only in ONLY at" sentence never
@@ -339,10 +342,11 @@ multi-token unknown continuation (`Aster Voss Smith`) or a middle-name form
 is not judged as a fragment; a quoted mention whose clause has no domain
 marker is only uncertain even when the wider document is about the game; a
 non-name category never gets the fragment reading, even when its surface is
-also a person; and a one-token continuation with no lowercase use in the
-request stays uncertain. The rules never use a word list of example names:
-they combine the selected official terms, the shared domain-context evidence
-and the request's own word usage.
+also a person; and a one-token continuation made only of ordinary English
+words is still uncertain. Multiple anchors are paired by order only while both
+sides keep the same number of them. The rules never use a word list of example
+names: they combine the selected official terms and the shared domain-context
+evidence.
 
 Deterministic locking, official `zh->en` references and the no-model path are
 unchanged.

@@ -20,7 +20,7 @@ from .cjk_span import (
     classify_single_character_mention,
 )
 from .domain_knowledge import has_query_domain_context
-from .english_plural import number_variants, plural_forms
+from .english_plural import plural_forms
 from .normalize import LINE_BREAK_RE, LINE_BREAKS, match_view
 from .text_spans import clause_units
 from .protected_text import ProtectedText
@@ -331,7 +331,7 @@ def _is_strictly_enclosed(
 # different person, so it never produces a hard exclusion: it only marks the
 # occurrence uncertain. An official full name, an explicit alias frame, or
 # (for a quoted spelling) local game context keeps it admitted.
-_QUOTE_PAIRS: Mapping[str, str] = {
+QUOTE_PAIRS: Mapping[str, str] = {
     "\u201c": "\u201d",
     "\u2018": "\u2019",
     "\u300c": "\u300d",
@@ -358,7 +358,7 @@ def _enclosing_quote(
     """The quote pair that directly encloses ``text[start:end]``, if any."""
     if start <= 0 or end >= len(text):
         return None
-    if _QUOTE_PAIRS.get(text[start - 1]) != text[end]:
+    if QUOTE_PAIRS.get(text[start - 1]) != text[end]:
         return None
     return start - 1, end + 1
 
@@ -413,67 +413,6 @@ def _following_capitalized_tokens(
     return tuple(tokens)
 
 
-def _lowercase_latin_words(text: str) -> frozenset[str]:
-    """Casefolded Latin words the request itself writes lowercase.
-
-    A capitalized continuation that also appears lowercase in the same request
-    is an ordinary word (a title, a stat, a topic), not the second half of a
-    person's name. This reads the request's own usage instead of an English
-    word list.
-    """
-    return frozenset(
-        match.group(0).casefold()
-        for match in re.finditer(r"[A-Za-z][A-Za-z'\u2019\-]*", text)
-        if match.group(0)[0].islower()
-    )
-
-
-_SHORT_TITLE_MAX_LEN = 40
-_SHORT_TITLE_EVIDENCE_WINDOW = 64
-_TITLE_SENTENCE_END = frozenset("。！？!?；;.…")
-
-
-def _line_bounds(text: str, pos: int) -> tuple[int, int]:
-    line_start = max(text.rfind(ch, 0, pos) for ch in LINE_BREAKS) + 1
-    following = LINE_BREAK_RE.search(text, pos)
-    line_end = following.start() if following is not None else len(text)
-    return line_start, line_end
-
-
-def _short_title_position(
-    text: str,
-    start: int,
-    end: int,
-    known_spans: Sequence[tuple[int, int]],
-) -> bool:
-    """Whether this fragment sits in a short title with independent evidence.
-
-    A title line continues with lowercase running words after the name
-    (``Aster Build in a Guide``), unlike a bare two-word name
-    (``Aster Voss``). It is also short, has no sentence punctuation, and the
-    next 64 characters carry at least two selected official spans. The check
-    never looks at the whole document or at same-name occurrences elsewhere.
-    """
-    line_start, line_end = _line_bounds(text, start)
-    line = text[line_start:line_end]
-    if not line or len(line) > _SHORT_TITLE_MAX_LEN:
-        return False
-    if any(ch in _TITLE_SENTENCE_END for ch in line):
-        return False
-    if (
-        re.search(r"(?<![A-Za-z0-9])[a-z][a-z0-9'\u2019\-]*", text[end:line_end])
-        is None
-    ):
-        return False
-    window_end = min(len(text), line_end + _SHORT_TITLE_EVIDENCE_WINDOW)
-    evidence = {
-        span
-        for span in known_spans
-        if line_end <= span[0] and span[1] <= window_end
-    }
-    return len(evidence) >= 2
-
-
 def _uncertain_latin_name_spans(
     text: str,
     selected: Sequence[TermSpan],
@@ -518,7 +457,6 @@ def _uncertain_latin_name_spans(
     if not latin:
         return frozenset()
     units = clause_units(text)
-    lowercase_words = _lowercase_latin_words(text)
     uncertain: set[tuple[int, int]] = set()
     for start, end, surface in latin:
         if any(
@@ -536,7 +474,7 @@ def _uncertain_latin_name_spans(
                 text[unit[0] : unit[1]] if unit is not None else text[start:end]
             )
             clause_initial = unit is not None and all(
-                ch.isspace() or ch in _QUOTE_PAIRS
+                ch.isspace() or ch in QUOTE_PAIRS
                 for ch in text[unit[0] : start]
             )
             if (
@@ -561,19 +499,9 @@ def _uncertain_latin_name_spans(
             # A multi-token continuation is a title or descriptor, not a
             # two-word person name.
             continue
-        if token_text.isupper() and len(token_text) > 1:
-            # Acronyms (DMG, ATK) are not surnames.
-            continue
         if any(
             other_start < token_end and token_start < other_end
             for other_start, other_end in selected_spans
-        ):
-            continue
-        folded = token_text.casefold()
-        if {folded, *number_variants(folded)} & lowercase_words:
-            continue
-        if _short_title_position(
-            text, start, end, selected_spans
         ):
             continue
         uncertain.add((start, end))
