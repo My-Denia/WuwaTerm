@@ -215,6 +215,9 @@ class LockableSnapshot:
     context_gated_reference_only_sources: frozenset[str]
     reference_candidates: ReferenceCandidates
     skill_references: tuple[SkillReference, ...]
+    # Native ``zh-Hant`` surfaces that the matcher gate treats as official
+    # even though they are neither canonical surface of their pair.
+    hant_official_sources: frozenset[str]
     matcher: TermSpanMatcher
     soft_sources: frozenset[str]
     extended_lockable: tuple[tuple[str, tuple[str, str]], ...]
@@ -258,6 +261,7 @@ class LockableSnapshot:
                         self.extended_lockable,
                         nfkc_spellings=self.nfkc_spellings,
                         include_plural=True,
+                        official_equivalent_sources=self.hant_official_sources,
                     )
                 )
             return self._extended_matcher_cache[0]
@@ -436,6 +440,7 @@ def build_lockable_snapshot(
         and all(owner.zh in base_excluded for owner in owners)
     }
     pre_exclusion_sources = dict(exact_sources)
+    hant_official: set[str] = set()
     for surface, owners in hant_owners.items():
         if surface in excluded:
             continue
@@ -445,7 +450,13 @@ def build_lockable_snapshot(
             pre_exclusion_sources.setdefault(
                 surface, (entry.zh, entry.en, entry.category)
             )
+            # A surface only the zh-Hant table owns is official for this pair
+            # although it is neither canonical surface. The matcher gate has to
+            # hear that; the selected span still reports the canonical pair.
+            if surface not in exact_sources:
+                hant_official.add(surface)
             break
+    hant_official_sources = frozenset(hant_official)
     sources = dict(pre_exclusion_sources)
     # Case variants come after every exact source, so an exact surface
     # always keeps its own record and wins equal-length overlaps. They are
@@ -534,6 +545,7 @@ def build_lockable_snapshot(
         eligible_lockable,
         nfkc_spellings=nfkc_spellings,
         include_plural=True,
+        official_equivalent_sources=hant_official_sources,
     )
     eligible_keys = {source for source, _official in eligible_lockable}
     soft_sources = frozenset(candidates.keys() - eligible_keys) if candidates else frozenset()
@@ -554,6 +566,7 @@ def build_lockable_snapshot(
         context_gated_reference_only_sources=context_gated,
         reference_candidates=candidates,
         skill_references=skills,
+        hant_official_sources=hant_official_sources,
         matcher=matcher,
         soft_sources=soft_sources,
         extended_lockable=extended_lockable,
