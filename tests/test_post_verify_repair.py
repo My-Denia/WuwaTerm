@@ -22,7 +22,11 @@ from wuwaterm.knowledge_runtime import DomainKnowledgeCandidatesResult
 from wuwaterm.models import TermRecord
 from wuwaterm.normalize import layout_text
 from wuwaterm.protected_text import ProtectedStructure, ProtectedText
-from wuwaterm.sentence import SentenceTranslator, _offered_expected_terms
+from wuwaterm.sentence import (
+    SentenceTranslator,
+    _hard_repair_skeleton,
+    _offered_expected_terms,
+)
 from wuwaterm.term_preparation import TermOccurrence, TermReference
 
 
@@ -1553,3 +1557,55 @@ def test_an_unidentifiable_name_position_keeps_number_repairs_only(tmp_path):
     )
     assert _translate(translator, swap_source) == number_retry
     assert len(calls) == 2
+
+    # Layout punctuation and a printf placeholder are hard-repair syntax, not
+    # name changes: a sentence break may become a comma and a space may move.
+    layout_retry = "阿尔法见到了阿尔伐·沃斯，它重达 350 公斤。"
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (swap_draft, layout_retry),
+        name="unidentifiable-position-layout.db",
+    )
+    assert _translate(translator, swap_source) == layout_retry
+    assert len(calls) == 2
+
+    percent_source = "Alpha Voss signed %s."
+    percent_draft = "阿尔伐·沃斯签了。"
+    percent_retry = "阿尔伐·沃斯签了%s。"
+    percent_overwrite = "阿尔法·沃斯签了%s。"
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (percent_draft, percent_retry),
+        name="unidentifiable-position-printf.db",
+    )
+    assert _translate(translator, percent_source) == percent_retry
+    assert len(calls) == 2
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (percent_draft, percent_overwrite),
+        name="unidentifiable-position-printf-name.db",
+    )
+    assert _translate(translator, percent_source) == percent_draft
+    assert len(calls) == 2
+
+
+def test_hard_repair_skeleton_reuses_the_shared_format_scanners():
+    assert _hard_repair_skeleton(
+        "阿尔法{{name}}见到<b>贝塔</b>。"
+    ) == _hard_repair_skeleton("阿尔法见到贝塔。")
+    assert _hard_repair_skeleton("阿尔法签了。") == _hard_repair_skeleton(
+        "阿尔法签了%s。"
+    )
+    assert _hard_repair_skeleton(
+        "散华见到了桑华。它重达公斤。"
+    ) == _hard_repair_skeleton("散华见到了桑华，它重达 350 公斤。")
+    assert _hard_repair_skeleton(
+        "散华见到了桑华。"
+    ) != _hard_repair_skeleton("桑华见到了散华。")
+    # Ordinary comparison text is not a tag and stays part of the skeleton.
+    assert _hard_repair_skeleton("x < y") != _hard_repair_skeleton("x > y")

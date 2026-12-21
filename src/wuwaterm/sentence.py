@@ -1558,25 +1558,58 @@ def _quote_spans(text: str) -> tuple[tuple[int, int], ...]:
 _QUOTE_TRANSLATION = str.maketrans(
     {ch: '"' for ch in (*QUOTE_PAIRS.keys(), *QUOTE_PAIRS.values())}
 )
-_HARD_REPAIR_TOKEN_RE = re.compile(
-    r"__WUWA_(?:TERM|HTML)_[0-9a-f]+_\d+__"
-    r"|<[^>\n]+>"
-    r"|\{[^{}\n]*\}"
-    r"|[0-9\uff10-\uff19]+(?:[,，.．][0-9\uff10-\uff19]+)*[%\uff05]?"
+# Punctuation and layout carry no name identity: a repair may change a
+# sentence break into a comma, a Chinese comma into an English one, or move a
+# space around a masked token. Names and their order are kept.
+_PUNCTUATION_TRANSLATION = str.maketrans(
+    {ch: " " for ch in "。，,；;！!？?.、：:"}
 )
 
 
 def _hard_repair_skeleton(text: str) -> str:
-    """Text with numbers, placeholders, tags and quote style made neutral.
+    """Text with format tokens, numbers and layout made neutral.
 
-    Two clauses with the same skeleton can differ only in ways the structure
-    checks already own (a number or a placeholder) or in quote characters, not
-    in names. That is the proof a hard repair needs when a protected name
-    position can no longer be located.
+    The markup and number scanners are the shared ones from
+    ``structural_checks``: internal placeholders, ``{0}``, ``{{name}}``,
+    ``%s``, legal inline tags and numeric anchors. Ordinary angle-bracket prose
+    is not a tag and stays. Two clauses with the same skeleton can differ only
+    in ways the structure checks already own, or in quote and clause
+    punctuation, not in names or their order.
     """
     normalized = text.translate(_QUOTE_TRANSLATION)
-    skeleton = _HARD_REPAIR_TOKEN_RE.sub("", normalized)
-    return " ".join(skeleton.split())
+    spans = [
+        match.span()
+        for pattern in (
+            _structural_checks._MARKUP_RE,
+            _structural_checks._ANCHOR_NUMBER_RE,
+        )
+        for match in pattern.finditer(normalized)
+    ]
+    masked: list[str] = []
+    cursor = 0
+    for start, end in sorted(spans):
+        if start < cursor:
+            continue
+        masked.append(normalized[cursor:start])
+        masked.append(" ")
+        cursor = end
+    masked.append(normalized[cursor:])
+    collapsed = " ".join(
+        "".join(masked).translate(_PUNCTUATION_TRANSLATION).split()
+    )
+    # A space between two CJK scalars is layout, not a word boundary; an
+    # English space stays significant.
+    return "".join(
+        ch
+        for index, ch in enumerate(collapsed)
+        if not (
+            ch == " "
+            and index > 0
+            and index + 1 < len(collapsed)
+            and is_cjk_character(collapsed[index - 1])
+            and is_cjk_character(collapsed[index + 1])
+        )
+    )
 
 
 def _token_positions(text: str, token: str) -> tuple[int, ...]:
