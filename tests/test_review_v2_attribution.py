@@ -30,6 +30,7 @@ from wuwaterm.review import (
     VERDICT_NEEDS_REVIEW,
     VERDICT_NOT_EVALUATED,
     VERDICT_VERIFIED,
+    _review_index_for,
     _review_sentence_ranges_v2,
     _sentence_ranges_v2,
     review_pair,
@@ -442,6 +443,191 @@ def test_two_mentions_each_get_their_own_occurrence(tmp_path):
     assert findings["声骸"].target_span.text == "Echo"
 
 
+# --------------------------------------------------------------------------
+# Native zh-Hant target attribution
+# --------------------------------------------------------------------------
+
+_HANT_RECORDS = (
+    TermRecord(
+        "item", "items.json", "hant-echo", "hant-echo", "声骸", "Echo",
+        localizations=(("zh-Hant", "聲骸"),),
+    ),
+    TermRecord(
+        "item", "items.json", "hant-echo-set", "hant-echo-set", "声骸套装",
+        "Echo Set", localizations=(("zh-Hant", "聲骸套裝"),),
+    ),
+    TermRecord(
+        "item", "items.json", "hant-dignity", "hant-dignity", "威严", "Dignity",
+        localizations=(("zh-Hant", "神威"),),
+    ),
+    TermRecord(
+        "item", "items.json", "hant-awe", "hant-awe", "神武", "Awe",
+        localizations=(("zh-Hant", "神威"),),
+    ),
+)
+
+
+def test_zh_hant_target_is_credited_to_its_simplified_term(tmp_path):
+    service = _service(tmp_path, records=_HANT_RECORDS)
+    report = _pair(service, "Echo.", "聲骸。", "zh")
+
+    finding = _by_surface(report)["Echo"]
+    assert finding.verdict == VERDICT_VERIFIED
+    assert finding.target_span is not None
+    # Reported on the submitted target's own coordinates, not a converted copy.
+    assert (finding.target_span.start, finding.target_span.end) == (0, 2)
+    assert finding.target_span.text == "聲骸"
+
+
+def test_zh_hant_long_form_still_occludes_the_shorter_term(tmp_path):
+    service = _service(tmp_path, records=_HANT_RECORDS)
+    report = _pair(service, "Echo.", "聲骸套裝。", "zh")
+
+    # 聲骸 is inside the longer official 聲骸套裝, so it is not an Echo hit.
+    assert _by_surface(report)["Echo"].verdict == VERDICT_NEEDS_REVIEW
+
+
+def test_zh_hant_long_form_is_credited_to_its_own_term(tmp_path):
+    service = _service(tmp_path, records=_HANT_RECORDS)
+    report = _pair(service, "Echo Set.", "聲骸套裝。", "zh")
+
+    finding = _by_surface(report)["Echo Set"]
+    assert finding.verdict == VERDICT_VERIFIED
+    assert finding.target_span is not None
+    assert finding.target_span.text == "聲骸套裝"
+
+
+def test_shared_zh_hant_surface_credits_neither_meaning(tmp_path):
+    service = _service(tmp_path, records=_HANT_RECORDS)
+    report = _pair(service, "Dignity.", "神威。", "zh")
+
+    # 神威 belongs to both 威严 and 神武; it must not settle either one.
+    assert _by_surface(report)["Dignity"].verdict == VERDICT_NEEDS_REVIEW
+
+
+def test_zh_hant_does_not_change_english_target_attribution(tmp_path):
+    service = _service(tmp_path, records=_HANT_RECORDS)
+    report = _pair(service, "声骸。", "Echo.", "en")
+
+    finding = _by_surface(report)["声骸"]
+    assert finding.verdict == VERDICT_VERIFIED
+    assert finding.target_span is not None and finding.target_span.text == "Echo"
+
+
+def test_review_v1_target_reading_is_unchanged_by_zh_hant(tmp_path):
+    service = _service(tmp_path, records=_HANT_RECORDS)
+    report = review_pair(service, "Echo.", "聲骸。", "zh")
+
+    assert report.rule_version == "review-v1"
+    assert report.matcher_revision is None
+    assert _by_surface(report)["Echo"].verdict == VERDICT_NEEDS_REVIEW
+
+
+def test_zh_hant_source_surface_uses_the_canonical_candidate(tmp_path):
+    service = _service(tmp_path, records=_HANT_RECORDS)
+    report = _pair(service, "聲骸。", "Echo.", "en")
+
+    finding = _by_surface(report)["聲骸"]
+    assert finding.verdict == VERDICT_VERIFIED
+    assert finding.target_span is not None and finding.target_span.text == "Echo"
+    # The mention is the real Hant span, the candidate is the canonical pair.
+    assert (finding.source_span.start, finding.source_span.end) == (0, 2)
+    assert [(c.zh, c.en) for c in finding.candidates] == [("声骸", "Echo")]
+
+    facts = term_facts(report, "聲骸。", "en")
+    assert len(facts) == 1
+    assert 'Source "聲骸"' in facts[0]
+    assert '"Echo"' in facts[0]
+
+
+def test_shared_zh_hant_source_keeps_every_meaning(tmp_path):
+    service = _service(tmp_path, records=_HANT_RECORDS)
+    report = _pair(service, "神威。", "Dignity and Awe.", "en")
+
+    finding = _by_surface(report)["神威"]
+    assert {candidate.en for candidate in finding.candidates} == {
+        "Dignity",
+        "Awe",
+    }
+    assert finding.verdict == VERDICT_NEEDS_REVIEW
+
+
+def test_zh_hant_source_inherits_an_excluded_owner(tmp_path):
+    service = _service(
+        tmp_path, records=_HANT_RECORDS, zh_exclusions=("声骸",)
+    )
+    report = _pair(service, "聲骸。", "Echo.", "en")
+
+    finding = _by_surface(report)["聲骸"]
+    assert finding.verdict == VERDICT_NOT_EVALUATED
+    assert finding.reason == REASON_ORDINARY_WORD
+
+
+def test_zh_hant_source_longest_match_wins(tmp_path):
+    service = _service(tmp_path, records=_HANT_RECORDS)
+    report = _pair(service, "聲骸套裝。", "Echo Set.", "en")
+
+    # If the inner 聲骸 won, Echo would be occluded by "Echo Set" and the
+    # finding would not be verified.
+    finding = _by_surface(report)["聲骸套裝"]
+    assert finding.verdict == VERDICT_VERIFIED
+    assert finding.target_span is not None
+    assert finding.target_span.text == "Echo Set"
+
+
+def test_review_v1_does_not_read_zh_hant_source_surfaces(tmp_path):
+    service = _service(tmp_path, records=_HANT_RECORDS)
+    report = review_pair(service, "聲骸。", "Echo.", "en")
+
+    assert report.rule_version == "review-v1"
+    assert report.findings == ()
+
+
+def test_zh_hant_source_resolution_round_trips(tmp_path):
+    service = _service(tmp_path, records=_HANT_RECORDS)
+    report = _pair(service, "聲骸。", "Echo.", "en")
+    finding = _by_surface(report)["聲骸"]
+    resolution = {
+        "mention_id": finding.id,
+        "choice": "official_pair",
+        "candidate_id": finding.candidates[0].candidate_id,
+    }
+    context = {
+        "source_revision": report.source_revision,
+        "rule_version": report.rule_version,
+        "dictionary_revision": report.dictionary.revision,
+        "matcher_revision": report.matcher_revision,
+    }
+
+    resolved = _pair(
+        service,
+        "聲骸。",
+        "Echo.",
+        "en",
+        resolutions=(resolution,),
+        resolution_context=context,
+    )
+    resolved_finding = next(
+        item for item in resolved.findings if item.id == finding.id
+    )
+    assert resolved_finding.verdict == VERDICT_VERIFIED
+    assert resolved_finding.target_span is not None
+    assert resolved_finding.target_span.text == "Echo"
+
+
+def test_zh_hant_alias_inherits_an_excluded_owner(tmp_path):
+    service = _service(
+        tmp_path, records=_HANT_RECORDS, zh_exclusions=("声骸",)
+    )
+    index = _review_index_for(service.review_snapshot())
+
+    assert "聲骸" in index.excluded_zh_hant({"声骸"})
+    # An exact simplified surface keeps its own policy and is never treated
+    # as a Hant-only alias.
+    assert "声骸" in index.exact_surfaces
+    assert "聲骸" not in index.exact_surfaces
+
+
 def test_many_competing_mentions_stay_bounded(tmp_path):
     # The allocation search must give up at its node budget instead of running
     # long: 60 mentions claim the same handful of occurrences.
@@ -453,3 +639,182 @@ def test_many_competing_mentions_stay_bounded(tmp_path):
 
     assert len(report.findings) == 60
     assert all(item.verdict == VERDICT_NOT_EVALUATED for item in report.findings)
+
+
+# --------------------------------------------------------------------------
+# Review findings: Hant attribution is per canonical candidate
+# --------------------------------------------------------------------------
+
+_SHARED_WRITING_RECORDS = (
+    TermRecord(
+        "item", "items.json", "reply", "reply", "回复", "Reply",
+        localizations=(("zh-Hant", "回復"),),
+    ),
+    TermRecord(
+        "item", "items.json", "recover", "recover", "回复", "Recover",
+        localizations=(("zh-Hant", "回復"),),
+    ),
+)
+
+_OWN_WRITING_RECORDS = (
+    TermRecord(
+        "item", "items.json", "reply", "reply", "回复", "Reply",
+        localizations=(("zh-Hant", "回復"),),
+    ),
+    TermRecord(
+        "item", "items.json", "recover", "recover", "回复", "Recover",
+        localizations=(("zh-Hant", "回覆"),),
+    ),
+)
+
+
+def test_shared_hant_writing_does_not_verify_another_sense(tmp_path):
+    service = _service(tmp_path, records=_SHARED_WRITING_RECORDS)
+    report = _pair(service, "Reply.", "回復。", "zh")
+
+    finding = _by_surface(report)["Reply"]
+    assert finding.verdict != VERDICT_VERIFIED
+    # The user still sees the competing meanings.
+    assert [candidate.en for candidate in finding.candidates] == ["Reply"]
+
+    context = {
+        "source_revision": report.source_revision,
+        "rule_version": report.rule_version,
+        "dictionary_revision": report.dictionary.revision,
+        "matcher_revision": report.matcher_revision,
+    }
+    resolved = _pair(
+        service,
+        "Reply.",
+        "回復。",
+        "zh",
+        resolutions=(
+            {
+                "mention_id": finding.id,
+                "choice": "official_pair",
+                "candidate_id": finding.candidates[0].candidate_id,
+            },
+        ),
+        resolution_context=context,
+    )
+    resolved_finding = next(item for item in resolved.findings if item.id == finding.id)
+    assert resolved_finding.verdict != VERDICT_VERIFIED
+
+
+def test_hant_source_pair_keeps_its_own_meaning(tmp_path):
+    service = _service(tmp_path, records=_OWN_WRITING_RECORDS)
+
+    own = _pair(service, "Reply.", "回復。", "zh")
+    other = _pair(service, "Reply.", "回覆。", "zh")
+
+    assert _by_surface(own)["Reply"].verdict == VERDICT_VERIFIED
+    assert _by_surface(other)["Reply"].verdict != VERDICT_VERIFIED
+
+
+def test_multi_sense_hant_asserts_only_unexcluded_owners(tmp_path):
+    service = _service(
+        tmp_path, records=_HANT_RECORDS, zh_exclusions=("威严",)
+    )
+
+    excluded = _pair(service, "神威。", "Dignity.", "en")
+    kept = _pair(service, "神威。", "Awe.", "en")
+
+    finding = _by_surface(excluded)["神威"]
+    # Every meaning stays offered for an explicit choice...
+    assert {candidate.en for candidate in finding.candidates} == {"Dignity", "Awe"}
+    # ...but the excluded owner is not asserted automatically.
+    assert finding.verdict == VERDICT_NEEDS_REVIEW
+    assert _by_surface(kept)["神威"].verdict == VERDICT_VERIFIED
+
+    # An explicit choice still asserts the selected owner, excluded or not.
+    chosen = next(c for c in finding.candidates if c.en == "Dignity")
+    context = {
+        "source_revision": excluded.source_revision,
+        "rule_version": excluded.rule_version,
+        "dictionary_revision": excluded.dictionary.revision,
+        "matcher_revision": excluded.matcher_revision,
+    }
+    resolved = _pair(
+        service,
+        "神威。",
+        "Dignity.",
+        "en",
+        resolutions=(
+            {
+                "mention_id": finding.id,
+                "choice": "official_pair",
+                "candidate_id": chosen.candidate_id,
+            },
+        ),
+        resolution_context=context,
+    )
+    assert _by_surface(resolved)["神威"].verdict == VERDICT_VERIFIED
+
+
+_SINGLE_ECHO_RECORDS = (
+    TermRecord("item", "items.json", "echo", "echo", "声骸", "Echo"),
+)
+
+
+def test_excluded_owner_does_not_gate_an_exact_source(tmp_path):
+    service = _service(
+        tmp_path, records=_SINGLE_ECHO_RECORDS, zh_exclusions=("声骸",)
+    )
+
+    to_zh = _pair(service, "Echo.", "声骸。", "zh")
+    to_en = _pair(service, "声骸。", "Echo.", "en")
+
+    # The mention is the exact English surface; only a Hant alias inherits
+    # per-owner exclusions. The Chinese candidate being an ordinary word must
+    # not turn this into a miss.
+    assert _by_surface(to_zh)["Echo"].verdict == VERDICT_VERIFIED
+    # The exact Chinese surface keeps the original exclusion rule.
+    assert _by_surface(to_en)["声骸"].verdict == VERDICT_NOT_EVALUATED
+
+
+_OCCLUSION_RECORDS = (
+    TermRecord(
+        "item", "items.json", "echo", "echo", "声骸", "Echo",
+        localizations=(("zh-Hant", "聲骸"),),
+    ),
+    TermRecord(
+        "item", "items.json", "echo-set", "echo-set", "声骸套装", "Echo Set",
+        localizations=(("zh-Hant", "聲骸套裝"),),
+    ),
+    TermRecord(
+        "item", "items.json", "other", "other", "异响", "Other",
+        localizations=(("zh-Hant", "聲骸套裝"),),
+    ),
+)
+
+
+def test_shared_hant_alias_uses_the_union_of_both_exclusions(tmp_path):
+    service = _service(
+        tmp_path, records=_OCCLUSION_RECORDS, zh_exclusions=("声骸套装",)
+    )
+    base = _pair(service, "Echo and Other.", "聲骸套裝。", "zh")
+
+    # While Other still asserts its meaning, the long alias legitimately
+    # occludes the inner 聲骸.
+    assert _by_surface(base)["Echo"].verdict == VERDICT_NEEDS_REVIEW
+
+    other = _by_surface(base)["Other"]
+    context = {
+        "source_revision": base.source_revision,
+        "rule_version": base.rule_version,
+        "dictionary_revision": base.dictionary.revision,
+        "matcher_revision": base.matcher_revision,
+    }
+    resolved = _pair(
+        service,
+        "Echo and Other.",
+        "聲骸套裝。",
+        "zh",
+        resolutions=({"mention_id": other.id, "choice": "not_a_term"},),
+        resolution_context=context,
+    )
+    echo = _by_surface(resolved)["Echo"]
+    # One owner is fixed-excluded and the other was just dismissed, so the
+    # shared alias has to leave the target lookup and stop occluding.
+    assert echo.verdict == VERDICT_VERIFIED
+    assert echo.target_span is not None and echo.target_span.text == "聲骸"

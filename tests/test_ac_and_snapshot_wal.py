@@ -486,6 +486,134 @@ def test_review_snapshot_metadata_mutation_does_not_pollute_cache(sample_db: Pat
     assert service.dictionary_identity().source_commit == original_commit
 
 
+def test_review_snapshot_reads_a_side_table_only_change(tmp_path: Path):
+    """A zh-Hant-only commit refreshes the snapshot without moving metadata."""
+    db_path = make_terms_db(
+        tmp_path / "terms.db",
+        (
+            TermRecord(
+                "item",
+                "fixture.json",
+                "echo",
+                "echo",
+                "声骸",
+                "Echo",
+                localizations=(("zh-Hant", "聲骸"), ("ja", "音骸")),
+            ),
+        ),
+    )
+    service = TermService(db_path)
+    try:
+        first = service.snapshot()
+        first_review = service.review_snapshot()
+        first_revision = first.zh_hant_revision
+        metadata = dict(first.metadata)
+        assert first_revision is not None
+        assert [row[1] for row in first_review.zh_hant_surfaces] == ["聲骸"]
+
+        with connect(db_path) as writer:
+            writer.execute(
+                "UPDATE term_localizations SET surface = '聲駭', "
+                "normalized = '聲駭' WHERE lang = 'zh-Hant'"
+            )
+            writer.commit()
+
+        second = service.snapshot()
+        second_review = service.review_snapshot()
+        assert second is not first
+        assert dict(second.metadata) == metadata
+        assert second.zh_hant_revision != first_revision
+        assert [row[1] for row in second_review.zh_hant_surfaces] == ["聲駭"]
+        # The snapshot a request already holds stays isolated.
+        assert first.zh_hant_revision == first_revision
+        assert [row[1] for row in first_review.zh_hant_surfaces] == ["聲骸"]
+
+        with connect(db_path) as writer:
+            writer.execute(
+                "UPDATE term_localizations SET surface = 'エコー', "
+                "normalized = 'エコー' WHERE lang = 'ja'"
+            )
+            writer.commit()
+        assert service.snapshot().zh_hant_revision == second.zh_hant_revision
+    finally:
+        service.close()
+
+
+def test_wal_side_table_only_change_is_visible_to_new_reads(tmp_path: Path):
+    """WAL readers see a new zh-Hant commit; the old snapshot does not move."""
+    db_path = make_terms_db(
+        tmp_path / "terms.db",
+        (
+            TermRecord(
+                "item",
+                "fixture.json",
+                "echo",
+                "echo",
+                "声骸",
+                "Echo",
+                localizations=(("zh-Hant", "聲骸"),),
+            ),
+        ),
+    )
+    wal_db = _copy_with_mode(db_path, tmp_path / "wal.db")
+    service = TermService(wal_db)
+    try:
+        first = service.snapshot()
+        first_revision = first.zh_hant_revision
+        assert first_revision is not None
+        with _wal_writer(wal_db) as writer:
+            writer.execute(
+                "UPDATE term_localizations SET surface = '聲駭', "
+                "normalized = '聲駭' WHERE lang = 'zh-Hant'"
+            )
+            writer.commit()
+        second = service.snapshot()
+        assert second.zh_hant_revision != first_revision
+        assert first.zh_hant_revision == first_revision
+    finally:
+        service.close()
+
+
+def test_atomic_replacement_refreshes_zh_hant_snapshot(tmp_path: Path):
+    """A replaced database file is a new inode: the Hant view follows it."""
+    db_path = make_terms_db(
+        tmp_path / "terms.db",
+        (
+            TermRecord(
+                "item",
+                "fixture.json",
+                "echo",
+                "echo",
+                "声骸",
+                "Echo",
+                localizations=(("zh-Hant", "聲骸"),),
+            ),
+        ),
+    )
+    service = TermService(db_path)
+    try:
+        first = service.snapshot()
+        first_revision = first.zh_hant_revision
+        assert first_revision is not None
+
+        replacement = tmp_path / "replacement.db"
+        shutil.copy2(db_path, replacement)
+        with connect(replacement) as writer:
+            writer.execute(
+                "UPDATE term_localizations SET surface = '聲駭', "
+                "normalized = '聲駭' WHERE lang = 'zh-Hant'"
+            )
+            writer.commit()
+        os.replace(replacement, db_path)
+
+        second = service.snapshot()
+        assert second is not first
+        assert second.zh_hant_revision != first_revision
+        assert first.zh_hant_revision == first_revision
+    finally:
+        service.close()
+
+
 def test_exact_lookup_tie_breaking_matches_sqlite_id_order_for_shared_en_surface(tmp_path: Path):
     """Tied exact candidates sharing English surface preserve SQLite id ASC order."""
     tie_db = tmp_path / "tie-order.db"

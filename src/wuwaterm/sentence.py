@@ -1822,12 +1822,25 @@ class SentenceTranslator:
         )
 
     def dictionary_identity_digest(self) -> str:
-        """Stable, path-free digest identifying the current dictionary snapshot."""
+        """Stable, path-free digest identifying the current dictionary snapshot.
+
+        The Chinese/English revision and metadata stay the identity every
+        existing consumer (knowledge binding, personal memory) is keyed to.
+        Native ``zh-Hant`` surfaces are added only when the snapshot has any:
+        they widen term locking without moving the Chinese/English revision,
+        so a side-table-only change that skipped a metadata refresh must still
+        miss the translation cache. Japanese/Korean rows never enter, and a
+        database without Traditional Chinese surfaces hashes exactly the
+        payload it always did.
+        """
         snapshot = self.service.snapshot()
         payload: dict[str, object] = {
             "revision": snapshot.dictionary_identity.revision,
             "metadata": tuple(sorted(snapshot.metadata.items())),
         }
+        zh_hant_revision = snapshot.zh_hant_revision
+        if zh_hant_revision is not None:
+            payload["zh_hant_revision"] = zh_hant_revision
         return sha256_bytes(canonical_json(payload))
 
     def llm_endpoint_digest(
