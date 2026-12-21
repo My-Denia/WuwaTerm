@@ -595,6 +595,73 @@ def test_translation_prompt_render_budget_keeps_late_complete_pair() -> None:
     assert weak_mentions[0].semantic_note == "释义" * 8
 
 
+def test_translation_prompt_render_priority_does_not_add_shorter_weak_item() -> None:
+    source = "TermA TermB TermC " + "源" * 256
+    assert domain_knowledge_prompt_token_budget(source) == 39
+    first = DomainKnowledgeCandidate(
+        entity_id="term:a",
+        source_surface="TermA",
+        zh="甲",
+        en="TermA",
+        entity_type="term",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.99,
+        context_gloss="释义" * 15,
+        matched_source_spans=((0, 5),),
+        evidence_tier="exact_surface",
+        requires_domain_context=True,
+    )
+    complete = DomainKnowledgeCandidate(
+        entity_id="element:b",
+        source_surface="TermB",
+        zh="译" * 20,
+        en="TermB",
+        entity_type="element",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.90,
+        matched_source_spans=((6, 11),),
+        evidence_tier="exact_surface",
+    )
+    weak = DomainKnowledgeCandidate(
+        entity_id="echo_skill:weak",
+        source_surface="TermC",
+        zh="弱" * 6,
+        en="TermC",
+        entity_type="echo_skill",
+        trust_tier="community_curated",
+        retrieval_channel="lexical_alias",
+        score=0.80,
+        matched_source_spans=((12, 17),),
+        evidence_tier="exact_alias",
+    )
+    built = build_translation_prompt(
+        _kb_plan(source, (first, complete, weak), to_chinese=True)
+    )
+    render = built.domain_knowledge_render
+    assert render is not None and built.evidence_ledger is not None
+    assert [c.entity_id for c in render.selected_candidates] == [
+        "term:a",
+        "element:b",
+    ]
+    system = built.messages[0]["content"]
+    assert "TermA=甲" in system
+    assert "TermB=" + "译" * 20 in system
+    assert "TermC=" not in system
+    assert "释义" * 15 not in render.body
+    assert estimate_prompt_tokens(render.body) <= 39
+    kb_mentions = [
+        mention
+        for mention in built.evidence_ledger.prompt_mentions()
+        if mention.mention_id.startswith("domain_knowledge:")
+    ]
+    assert {mention.linked_sense.entity_id for mention in kb_mentions if mention.linked_sense} == {
+        "term:a",
+        "element:b",
+    }
+
+
 def test_kb_reference_and_ledger_gloss_follow_rendered_text() -> None:
     long_source = "鸣潮 TermA " + "a" * 1492
     term_start = long_source.index("TermA")

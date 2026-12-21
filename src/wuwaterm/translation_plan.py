@@ -2627,68 +2627,97 @@ def render_compact_domain_knowledge(
             (source, base_line, hint_text, gloss_parts, variants, protected)
         )
 
-    planned: list[str | None] = [None] * len(entries)
-
-    def _fits_planned(
+    def _layout(
         *,
-        trial_index: int | None = None,
-        trial_line: str | None = None,
-    ) -> bool:
-        lines = [*background_lines]
-        for index, line in enumerate(planned):
-            if index == trial_index and trial_line is not None:
-                lines.append(trial_line)
-            elif line is not None:
-                lines.append(line)
-        return _fits_body("\n".join(lines))
+        reserve_protected: bool,
+        allowed: set[int] | None,
+    ) -> tuple[list[str | None], list[bool], list[bool]]:
+        planned: list[str | None] = [None] * len(entries)
+        hinted = [False] * len(entries)
+        glossed = [False] * len(entries)
 
-    reserved_protected: set[int] = set()
-    for index, (_, base_line, _, _, _, protected) in enumerate(entries):
-        if not protected:
-            continue
-        if _fits_planned(trial_index=index, trial_line=base_line):
-            planned[index] = base_line
-            reserved_protected.add(index)
+        def _fits_planned(
+            *,
+            trial_index: int | None = None,
+            trial_line: str | None = None,
+        ) -> bool:
+            lines = [*background_lines]
+            for index, line in enumerate(planned):
+                if index == trial_index and trial_line is not None:
+                    lines.append(trial_line)
+                elif line is not None:
+                    lines.append(line)
+            return _fits_body("\n".join(lines))
+
+        reserved: set[int] = set()
+        if reserve_protected:
+            for index, entry in enumerate(entries):
+                if allowed is not None and index not in allowed:
+                    continue
+                if not entry[5]:
+                    continue
+                base_line = entry[1]
+                if _fits_planned(trial_index=index, trial_line=base_line):
+                    planned[index] = base_line
+                    reserved.add(index)
+
+        for index, (
+            _source,
+            base_line,
+            _hint_text,
+            _gloss_parts,
+            variants,
+            _protected,
+        ) in enumerate(entries):
+            if allowed is not None and index not in allowed:
+                continue
+            if index in reserved:
+                for variant, includes_hint, includes_gloss in variants[:-1]:
+                    if not variant or variant == base_line:
+                        continue
+                    planned[index] = variant
+                    if _fits_planned():
+                        hinted[index] = includes_hint
+                        glossed[index] = includes_gloss
+                        break
+                    planned[index] = base_line
+                continue
+            for variant, includes_hint, includes_gloss in variants:
+                if not variant:
+                    continue
+                planned[index] = variant
+                if _fits_planned():
+                    hinted[index] = includes_hint
+                    glossed[index] = includes_gloss
+                    break
+                planned[index] = None
+            else:
+                planned[index] = None
+        return planned, hinted, glossed
+
+    baseline_planned, _, _ = _layout(reserve_protected=False, allowed=None)
+    baseline_kept = {
+        index for index, line in enumerate(baseline_planned) if line is not None
+    }
+    allowed = baseline_kept | {
+        index for index, entry in enumerate(entries) if entry[5]
+    }
+    planned, hinted_indices, glossed_indices = _layout(
+        reserve_protected=True, allowed=allowed
+    )
 
     kept_surface_order: list[str] = []
     rendered_hints: dict[str, str] = {}
     rendered_glosses: dict[str, tuple[str, ...]] = {}
-    for index, (
-        source,
-        base_line,
-        hint_text,
-        gloss_parts,
-        variants,
-        _protected,
-    ) in enumerate(entries):
-        if index in reserved_protected:
-            for variant, includes_hint, includes_gloss in variants[:-1]:
-                if not variant or variant == base_line:
-                    continue
-                planned[index] = variant
-                if _fits_planned():
-                    if includes_hint:
-                        rendered_hints[source] = hint_text
-                    if includes_gloss:
-                        rendered_glosses[source] = gloss_parts
-                    break
-                planned[index] = base_line
-            kept_surface_order.append(source)
+    for index, entry in enumerate(entries):
+        if planned[index] is None:
             continue
-        for variant, includes_hint, includes_gloss in variants:
-            if not variant:
-                continue
-            planned[index] = variant
-            if _fits_planned():
-                if includes_hint:
-                    rendered_hints[source] = hint_text
-                if includes_gloss:
-                    rendered_glosses[source] = gloss_parts
-                kept_surface_order.append(source)
-                break
-            planned[index] = None
-        else:
-            planned[index] = None
+        source, _base_line, hint_text, gloss_parts, _variants, _protected = entry
+        kept_surface_order.append(source)
+        if hinted_indices[index]:
+            rendered_hints[source] = hint_text
+        if glossed_indices[index]:
+            rendered_glosses[source] = gloss_parts
 
     rendered_lines = [
         *background_lines,
