@@ -394,6 +394,55 @@ same-line windows, full natural paragraph, `[P{n}]` paragraph prefixes, and
 occurrences of the surface exist anywhere in `locked_text` (including spans
 covered by longer global terms).
 
+## Prompt-local knowledge admission
+
+`evaluate_knowledge_admission` keeps its single admission flow, homograph
+suppression and alias-trimming order for both `/v1/knowledge/query` and
+translation prompt preparation. The prompt path adds one validation pass after
+normal admission and alias trimming, before candidate-count and scalar-budget
+selection: a context-dependent knowledge candidate must carry independent
+evidence in every paragraph holding one of its boundary-valid occurrences not
+covered by a confirmed locked/reference span or an admitted longer canonical
+official candidate. Paragraph boundaries match the request's own splitting
+policy (`single_newline_paragraphs=True` for plain requests without explicit
+context; `False` when explicit `TranslationContext` or protected markup is in
+use). That evidence is a prompt-only curated Wuthering Waves domain marker in
+the paragraph (excluding cross-game or generic English terms such as `Electro`,
+`Aero`, `Havoc`, `Gauntlets`, `Overworld`, `Energy Regen`, `Sub-DPS`,
+`Main DPS`, `Quickswap`, or capitalized generic words), an actually admitted
+contextual dictionary occurrence (excluding generic `speaker`, `item`, and
+`core_term` labels and `#642` uncertain positions) or soft-referenced official
+weapon/sonata occurrence checked against the real source-text slice (not its
+bilingual table keys), a locked official surface, or another already-admitted
+context-free canonical official pair (excluding generic `item`/`role_tag`/
+`term` entity types). All three channels share one prompt-authorizing surface
+check: cross-game or generic official terms such as `Electro` or `Overclocking`
+keep their own independent self-admission without authorizing other
+context-dependent KB candidates. A multi-word context-gated entity alias whose
+distinct Latin content words are all supported as whole words by the entity's
+official description — with at least one word grounded in the official English
+name and at least one independent descriptive word from the description — may
+also pass for itself (never authorizing other candidates) when its paragraph
+carries an existing combat/role game phrase (`energy regen`, `sub-DPS`,
+`main DPS`, `quickswap`), without re-enabling broad query-side markers such as
+`sonata` or `electro`; single-word aliases and truncated titles whose words are
+not independently grounded in the description (such as `Last Dance`) stay
+rejected. The candidate's own surface never vouches for
+itself, and unconfirmed/uncertain scoped references or unadmitted
+partial-surface long names never cover shorter candidate positions (the global
+collision set stays only for deduplication).
+
+Global lines fail closed when they cannot be localized: if any valid occurrence
+lacks local evidence, the whole candidate line is dropped instead of being
+applied to one paragraph. Official compound phrases still require independent
+domain context and never establish it themselves. The deliberate coverage cost
+is that generic official phrase pairs without local evidence are omitted — for
+example `普攻` / `basic attack`, `dealing damage` / `造成伤害`, and the complete
+`Fusion DMG` phrase in `Rover deals Fusion DMG.` where `Rover` and `Fusion` are
+only `core_term` `soft_reference` entries and the capitalized generic `Fusion`
+is not a prompt-only marker. The query API, canonical work-name behavior and
+the existing prompt-reference paths remain unchanged.
+
 ## Context fidelity
 
 When a request opts into `translation-context-v1` (`context is not None`), the

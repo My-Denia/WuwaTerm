@@ -2200,6 +2200,7 @@ class SentenceTranslator:
         kb_candidates: Sequence[DomainKnowledgeCandidate],
         structured_facts: Sequence[StructuredEntityFact] = (),
         segment_offsets: Sequence[int] = (0,),
+        single_newline_paragraphs: bool = False,
     ) -> RequestEvidence:
         """Build this request's single evidence ledger and final KB render."""
         context_kb = (
@@ -2218,6 +2219,7 @@ class SentenceTranslator:
             context_domain_knowledge_candidates=context_kb,
             structured_facts=structured_facts,
             segment_offsets=segment_offsets,
+            single_newline_paragraphs=single_newline_paragraphs,
             templates=current_prompt_templates(),
         )
 
@@ -2260,6 +2262,7 @@ class SentenceTranslator:
             context=context,
             kb_candidates=kb_result.candidates,
             structured_facts=kb_result.structured_facts,
+            single_newline_paragraphs=(context is None),
         )
         plan = TranslationPlan(
             source_text=text,
@@ -2749,6 +2752,7 @@ class SentenceTranslator:
             context=context,
             kb_candidates=kb_candidates,
             structured_facts=kb_result.structured_facts,
+            single_newline_paragraphs=(context is None),
         )
         ledger = evidence.ledger
         kb_render = evidence.domain_knowledge

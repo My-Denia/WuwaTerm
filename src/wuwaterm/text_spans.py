@@ -13,6 +13,7 @@ import re
 from typing import cast
 
 from . import native_kernel as _native_kernel
+from .normalize import LINE_BREAKS
 
 # Clause delimiters shared across pure matching helpers. An ASCII `.` or `,`
 # flanked by digits on both sides (`1.5`, `1,000`) is a decimal point or
@@ -86,3 +87,36 @@ def clause_units(text: str) -> tuple[tuple[int, int], ...]:
         if core_start < core_end:
             units.append((core_start, core_end))
     return tuple(units)
+
+
+def paragraph_spans(
+    text: str,
+    *,
+    single_newline_paragraphs: bool = False,
+) -> tuple[tuple[int, int], ...]:
+    """Group original line ranges, ignoring blank lines outside the body.
+
+    Plain text without context uses line-level admission only when no blank
+    line separates two non-empty lines. Context and protected requests keep
+    single line breaks inside the same paragraph.
+    """
+    lines: list[tuple[int, int]] = []
+    paragraphs: list[tuple[int, int]] = []
+    offset = 0
+    new_paragraph = True
+    for line in text.splitlines(keepends=True):
+        end = offset + len(line.rstrip(LINE_BREAKS))
+        if line.isspace():
+            new_paragraph = True
+        else:
+            if single_newline_paragraphs:
+                lines.append((offset, end))
+            if new_paragraph:
+                paragraphs.append((offset, end))
+            else:
+                paragraphs[-1] = (paragraphs[-1][0], end)
+            new_paragraph = False
+        offset += len(line)
+    if single_newline_paragraphs and len(paragraphs) == 1:
+        return tuple(lines)
+    return tuple(paragraphs) or ((0, len(text)),)
