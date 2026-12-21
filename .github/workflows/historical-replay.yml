@@ -13,9 +13,6 @@ name: Historical replay
 # model, uploads no artifact and changes no production state.
 
 on:
-  # Temporary rehearsal trigger for this branch only; removed before merge.
-  push:
-    branches: [chore/historical-knowledge-replay]
   workflow_dispatch:
     inputs:
       historical_core_commit:
