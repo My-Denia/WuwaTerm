@@ -1630,28 +1630,24 @@ def _anchored_slots(text: str, term: _ExpectedTerm) -> tuple[str, ...] | None:
 
 
 def _protected_position_regressed(
-    draft_text: str, retry_text: str, entry: _ReferenceEntry
-) -> bool:
-    """Whether a retry overwrote one preserved name that the draft still had.
+    draft_slots: tuple[str, ...] | None,
+    retry_slots: tuple[str, ...] | None,
+    entry: _ReferenceEntry,
+) -> bool | None:
+    """Judge one preserved position: True regressed, False clean, None unknown.
 
-    Anchors are paired by their position in the clause, never summed: the
-    n-th quoted run (or the word before the n-th continuation) is compared
-    with the n-th one on the other side, and different quote characters are
-    equivalent. When either side has a different number of anchors, or the
-    recorded ordinal no longer exists, the position cannot be identified and
-    the preferred retry is not accepted. Inside one paired range the check
-    compares source-name loss and official-name addition, so a draft that
-    already transliterated the name still detects the official name in the
-    retry, without a Latin-count precondition.
+    Slots are paired by their position in the clause (the n-th quoted run or
+    the word before the n-th continuation), never summed, and different quote
+    characters are equivalent. ``None`` means the position can no longer be
+    identified; the caller then decides from the repair kind, instead of
+    treating the ambiguity as a name change or as proof of correctness.
     """
-    draft_slots = _anchored_slots(draft_text, entry.term)
-    retry_slots = _anchored_slots(retry_text, entry.term)
     if draft_slots is None or retry_slots is None:
-        return False
+        return None
     if len(draft_slots) != len(retry_slots):
-        return True
+        return None
     if entry.anchor_ordinal >= len(draft_slots):
-        return True
+        return None
     draft_content = draft_slots[entry.anchor_ordinal]
     retry_content = retry_slots[entry.anchor_ordinal]
     draft_source = _count_latin_word_occurrences(
@@ -1672,8 +1668,17 @@ def _aligned_out_of_domain_regressed(
     retry: str,
     draft_aligned: Sequence[tuple[tuple[int, int], tuple[int, int]]],
     retry_aligned: Sequence[tuple[tuple[int, int], tuple[int, int]]],
+    *,
+    term_review: bool,
 ) -> bool:
-    """Compare out-of-domain positions under shared clause alignment."""
+    """Compare out-of-domain positions under shared clause alignment.
+
+    Identifiable protected positions are compared one by one. When one can no
+    longer be identified, a preferred-only retry is refused (there is no way
+    to prove the name was fixed at the right place), while a hard repair falls
+    back to #635's whole-clause source-name/official-name check so an
+    unchanged protected clause does not block a number or structure repair.
+    """
     out_units: set[int] = set()
     for index in group.out_of_domain_indices:
         unit_index = analysis.entries[index].unit_index
@@ -1684,34 +1689,48 @@ def _aligned_out_of_domain_regressed(
         _source_unit, (retry_start, retry_end) = retry_aligned[unit_index]
         draft_clause = draft[draft_start:draft_end]
         retry_clause = retry[retry_start:retry_end]
-        unit_indices = [
+        protected = [
             index
             for index in group.out_of_domain_indices
             if analysis.entries[index].unit_index == unit_index
+            and analysis.entries[index].protected
         ]
-        protected = [
-            index
-            for index in unit_indices
-            if analysis.entries[index].protected
-        ]
+        unidentifiable = False
+        slot_cache: dict[
+            tuple[str, tuple[str, ...], tuple[str, str] | None, str | None],
+            tuple[tuple[str, ...] | None, tuple[str, ...] | None],
+        ] = {}
         for index in protected:
-            if _protected_position_regressed(
-                draft_clause, retry_clause, analysis.entries[index]
+            term = analysis.entries[index].term
+            key = (term.surface, term.targets, term.quote_pair, term.continuation)
+            if key not in slot_cache:
+                slot_cache[key] = (
+                    _anchored_slots(draft_clause, term),
+                    _anchored_slots(retry_clause, term),
+                )
+            outcome = _protected_position_regressed(
+                *slot_cache[key], analysis.entries[index]
+            )
+            if outcome is True:
+                return True
+            if outcome is None:
+                unidentifiable = True
+        if unidentifiable:
+            if term_review:
+                return True
+            if _out_of_domain_reference_regressed(
+                draft_clause, retry_clause, group
             ):
                 return True
+            continue
         has_applicable = any(
             analysis.entries[index].unit_index == unit_index
             for index in group.applicable_indices
         )
         if protected and has_applicable:
-            # Whole-clause counts cannot separate the protected occurrence
-            # from the admitted ones, so only the anchored checks judge this
-            # clause.
             continue
         if _out_of_domain_reference_regressed(
-            draft_clause,
-            retry_clause,
-            group,
+            draft_clause, retry_clause, group
         ):
             return True
     return False
@@ -1793,7 +1812,13 @@ def _retry_regresses_aligned_reference_context(
     if draft_aligned is not None and retry_aligned is not None:
         for group in (*out_only_groups, *mixed_groups):
             if _aligned_out_of_domain_regressed(
-                analysis, group, draft, retry, draft_aligned, retry_aligned
+                analysis,
+                group,
+                draft,
+                retry,
+                draft_aligned,
+                retry_aligned,
+                term_review=term_review,
             ):
                 return True
         return False

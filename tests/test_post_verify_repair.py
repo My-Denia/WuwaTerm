@@ -1464,7 +1464,7 @@ def test_two_quoted_positions_are_paired_by_clause_order(tmp_path):
     alpha = _record("阿尔法", "Alpha")
     source = "Alpha inspected the model labeled \u201cAlpha\u201d. It weighs 350 kg."
     draft = (
-        "\u201c阿尔法\u201d检查了标为\u201cAlpha\u201d的模型。它重达公斤。"
+        "\u201cAlpha\u201d检查了标为\u201cAlpha\u201d的模型。它重达公斤。"
     )
     swapped_retry = (
         "\u201cAlpha\u201d检查了标为\u201c阿尔法\u201d的模型。它重达350公斤。"
@@ -1489,4 +1489,34 @@ def test_two_quoted_positions_are_paired_by_clause_order(tmp_path):
         name="two-quotes-first-only.db",
     )
     assert _translate(translator, source) == first_only_retry
+    assert len(calls) == 2
+
+
+def test_an_unidentifiable_name_position_keeps_number_repairs_only(tmp_path):
+    # The surname is transliterated on both sides, so the protected position
+    # cannot be located. A number-only repair leaves the protected clause
+    # unchanged and is accepted; adding the official name in the same retry is
+    # a name change #635 can still see and must reject.
+    alpha = _record("阿尔法", "Alpha")
+    source = "Alpha Voss signed the report. It weighs 350 kg."
+    draft = "阿尔伐·沃斯签了报告。它重达公斤。"
+    number_retry = "阿尔伐·沃斯签了报告。它重达350公斤。"
+    name_retry = "阿尔法·沃斯签了报告。它重达350公斤。"
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (draft, number_retry),
+        name="unidentifiable-position-number.db",
+    )
+    assert _translate(translator, source) == number_retry
+    assert len(calls) == 2
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (draft, name_retry),
+        name="unidentifiable-position-name.db",
+    )
+    assert _translate(translator, source) == draft
     assert len(calls) == 2
