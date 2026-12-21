@@ -171,7 +171,7 @@ def _system_prompt(**kwargs) -> str:
 # The pre-admission prompt, byte for byte: the four blocks every model request
 # already carried, with no scope explanation and no occurrence ranges.
 _PLAIN_PROMPT_ZH_EN = (
-    "Translate Wuthering Waves Chinese into English. "
+    "Translate Chinese into English. Unknown names may be translated naturally or kept as written. "
     + _UNTRUSTED_SOURCE_INSTRUCTION
     + "Return English only.\n"
     + "\n"
@@ -664,7 +664,7 @@ def test_plain_references_keep_the_prompt_without_the_speaker_label_rule(tmp_pat
 
     assert _SCOPED_REFERENCE_INSTRUCTION not in prompt
     assert prompt == (
-        "Translate Wuthering Waves Chinese into English. "
+        "Translate Chinese into English. Unknown names may be translated naturally or kept as written. "
         + _UNTRUSTED_SOURCE_INSTRUCTION
         + "Return English only.\n"
         + "\n"
@@ -840,7 +840,7 @@ def test_zh_en_locked_spans_carry_the_placeholder_protocol(tmp_path):
     assert _ZH_EN_PLACEHOLDER_PROTOCOL in prompt
     assert _PLAIN_PLACEHOLDER_SENTENCE not in prompt
     assert prompt.startswith(
-        "Translate Wuthering Waves Chinese into English. "
+        "Translate Chinese into English. Unknown names may be translated naturally or kept as written. "
         + _UNTRUSTED_SOURCE_INSTRUCTION
         + _ZH_EN_PLACEHOLDER_PROTOCOL
         + "Return English only.\n"
