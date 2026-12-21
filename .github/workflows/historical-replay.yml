@@ -61,14 +61,13 @@ jobs:
           uv sync --locked --python 3.11 --extra api --extra dev
       - name: Install the matching native text kernel
         env:
-          KERNEL_WHEEL: wuwaterm_text_kernel-0.4.2-cp311-abi3-manylinux_2_34_x86_64.whl
-          RELEASE_BASE: https://github.com/My-Denia/WuwaTerm/releases/download/v0.32.0
+          KERNEL_WHEEL: wuwaterm_text_kernel-0.4.3-cp311-abi3-manylinux_2_34_x86_64.whl
+          RELEASE_BASE: https://github.com/My-Denia/WuwaTerm/releases/download/v0.32.2
         run: |
           set -euo pipefail
           # uv sync does not install the native kernel: it is a separate
           # distribution built from crates/. Pin the published wheel that
-          # matches this engine source (update the release tag when the engine
-          # moves past v0.32.0), keep its real filename so uv can read the wheel
+          # matches crates/. Keep its real filename so uv can read the wheel
           # metadata, and check it against the release's official SHA256SUMS.
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/$KERNEL_WHEEL" "$RELEASE_BASE/$KERNEL_WHEEL"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/SHA256SUMS" "$RELEASE_BASE/SHA256SUMS"
