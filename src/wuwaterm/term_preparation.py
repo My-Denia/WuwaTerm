@@ -11,7 +11,7 @@ import bisect
 import re
 import secrets
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from .cjk_span import (
@@ -20,6 +20,7 @@ from .cjk_span import (
     classify_single_character_mention,
 )
 from .domain_knowledge import has_query_domain_context
+from .english_plural import number_variants, plural_forms
 from .normalize import LINE_BREAK_RE, LINE_BREAKS, match_view
 from .text_spans import clause_units
 from .protected_text import ProtectedText
@@ -129,7 +130,11 @@ class TermOccurrence:
     segment_index: int = 0
     model_start: int | None = None
     model_end: int | None = None
-    position: Literal["admitted", "uncertain"] = "admitted"
+    # Excluded from repr so existing snapshots of a default occurrence stay
+    # byte-identical; position is behavior, not presentation.
+    position: Literal["admitted", "uncertain"] = field(
+        default="admitted", repr=False
+    )
 
     @property
     def admitted(self) -> bool:
@@ -364,32 +369,66 @@ def _states_explicit_alias(text: str, quote_start: int) -> bool:
     return any(prefix.endswith(marker) for marker in _EXPLICIT_ALIAS_MARKERS)
 
 
-def _following_capitalized_token(
-    text: str, end: int
-) -> tuple[int, int] | None:
-    """The capitalized Latin word touching this span's right edge by spaces."""
-    right = re.match(r"[ \t]+([A-Z][A-Za-z'\u2019\-]*)", text[end:])
-    if right is None:
-        return None
-    return end + right.start(1), end + right.end(1)
+def name_position_anchor(
+    text: str, start: int, end: int
+) -> tuple[bool, str | None]:
+    """Local anchor that keeps a doubtful name occurrence identifiable.
+
+    Returns ``(quoted, continuation)``: the occurrence is enclosed in a quote
+    pair, or a capitalized word follows it through spaces. A retry that keeps
+    the anchor but replaces the source spelling before it with the official
+    translation has overwritten the preserved name; one that translates an
+    unrelated occurrence of the same surface has not.
+    """
+    if _enclosing_quote(text, start, end) is not None:
+        return True, None
+    match = re.match(r"[ \t]+([A-Z][A-Za-z'\u2019\-]*)", text[end:])
+    return False, match.group(1) if match is not None else None
 
 
-def _following_capitalized_run_length(text: str, start: int) -> int:
-    """How many more capitalized words continue the run after ``start``."""
-    count = 0
+def _following_capitalized_tokens(
+    text: str, start: int, *, limit: int = 2
+) -> tuple[tuple[int, int, str], ...]:
+    """Capitalized Latin words continuing the run after ``start``.
+
+    Only the first two are needed: one word can be a surname-like fragment,
+    a second word already makes the continuation a title or descriptor.
+    """
+    tokens: list[tuple[int, int, str]] = []
     pos = start
-    while True:
+    while len(tokens) < limit:
         match = re.match(r"[ \t]+([A-Z][A-Za-z'\u2019\-]*)", text[pos:])
         if match is None:
-            return count
-        if match.group(1).casefold() in _CAPITALIZED_FUNCTION_WORDS:
-            return count
-        count += 1
-        pos += match.end()
+            break
+        token = match.group(1)
+        if token.casefold() in _CAPITALIZED_FUNCTION_WORDS:
+            break
+        token_start = pos + match.start(1)
+        token_end = pos + match.end(1)
+        tokens.append((token_start, token_end, token))
+        pos = token_end
+    return tuple(tokens)
+
+
+def _lowercase_latin_words(text: str) -> frozenset[str]:
+    """Casefolded Latin words the request itself writes lowercase.
+
+    A capitalized continuation that also appears lowercase in the same request
+    is an ordinary word (a title, a stat, a topic), not the second half of a
+    person's name. This reads the request's own usage instead of an English
+    word list.
+    """
+    return frozenset(
+        match.group(0).casefold()
+        for match in re.finditer(r"[A-Za-z][A-Za-z'\u2019\-]*", text)
+        if match.group(0)[0].islower()
+    )
 
 
 def _uncertain_latin_name_spans(
-    text: str, selected: Sequence[TermSpan]
+    text: str,
+    selected: Sequence[TermSpan],
+    categories: Mapping[str, str],
 ) -> frozenset[tuple[int, int]]:
     """Selected Latin occurrences whose position evidence is only formal.
 
@@ -427,6 +466,7 @@ def _uncertain_latin_name_spans(
     if not latin:
         return frozenset()
     units = clause_units(text)
+    lowercase_words = _lowercase_latin_words(text)
     uncertain: set[tuple[int, int]] = set()
     for start, end, surface in latin:
         if any(
@@ -454,20 +494,31 @@ def _uncertain_latin_name_spans(
             ):
                 uncertain.add((start, end))
             continue
-        if len(surface.split()) != 1:
+        if (
+            len(surface.split()) != 1
+            or categories.get(surface, "") not in CONTEXTUAL_REFERENCE_CATEGORIES
+        ):
+            # A fragment reading is about person names. Element, item and
+            # location terms keep their reference beside a capitalized word.
             continue
-        token = _following_capitalized_token(text, end)
-        if token is None:
+        run = _following_capitalized_tokens(text, end)
+        if not run:
             continue
-        token_start, token_end = token
-        if text[token_start:token_end].casefold() in _CAPITALIZED_FUNCTION_WORDS:
+        token_start, token_end, token_text = run[0]
+        if len(run) > 1:
+            # A multi-token continuation is a title or descriptor, not a
+            # two-word person name.
+            continue
+        if token_text.isupper() and len(token_text) > 1:
+            # Acronyms (DMG, ATK) are not surnames.
             continue
         if any(
             other_start < token_end and token_start < other_end
             for other_start, other_end in selected_spans
         ):
             continue
-        if _following_capitalized_run_length(text, token_end) > 0:
+        folded = token_text.casefold()
+        if {folded, *number_variants(folded)} & lowercase_words:
             continue
         uncertain.add((start, end))
     return frozenset(uncertain)
@@ -644,11 +695,7 @@ def validated_reference_ranges(
                     text[start:end] == ref.source
                     or (
                         text[start:end] == occ.matched_text
-                        and (
-                            occ.matched_text in spelling_candidates(ref.source)
-                            or _MatchView(occ.matched_text).text
-                            in (ref.source, *spelling_candidates(ref.source))
-                        )
+                        and _recorded_spelling_supported(ref.source, occ.matched_text)
                     )
                 )
             ):
@@ -673,6 +720,27 @@ def validated_reference_ranges(
             entry["target"] = target
         payload.append(entry)
     return payload
+
+
+def _recorded_spelling_supported(source: str, matched_text: str) -> bool:
+    """Whether ``matched_text`` is a spelling the matcher may derive from ``source``.
+
+    The matcher locates the exact surface, its admissible NFKC spellings and a
+    bounded English plural of either. Validation accepts exactly that set: a
+    recorded ``matched_text`` alone never vouches for a range the matcher could
+    not have located.
+    """
+    actual = _MatchView(matched_text).text
+    actual_folded = actual.casefold()
+    for form in (source, *spelling_candidates(source)):
+        if actual == form:
+            return True
+        # The soft-casing channel is case-insensitive and adds a bounded
+        # plural, so ``echoes`` is a spelling of ``Echo`` as much as
+        # ``Echoes`` is.
+        if actual_folded in {plural.casefold() for plural in plural_forms(form)}:
+            return True
+    return False
 
 
 def _snap_out_of_markup(
@@ -738,50 +806,62 @@ def _local_context_snippet(
 
 def _disambiguate_scoped_snippets(
     locked_text: str,
-    admitted_spans: Sequence[tuple[int, int]],
-    not_at_spans: Sequence[tuple[int, int]],
+    groups: Mapping[str, Sequence[tuple[int, int]]],
     *,
     radius: int = SCOPED_SNIPPET_RADIUS,
-) -> tuple[list[str], list[str]]:
-    """Build ``ONLY at:`` and ``NOT at:`` snippets guaranteed never to collide.
+) -> dict[str, list[str]]:
+    """Build labelled snippets that never collide across labels.
 
-    Starts at ``radius`` on the same line. If any snippet appears in both sets,
-    escalates only colliding spans through:
+    One call serves every position class (`ONLY at`, `POSSIBLY at`, `NOT at`).
+    Repeating spans of the same label share one snippet, so a hundred equal
+    ``Alpha Voss`` positions stay one line instead of inflating to a hundred.
+    Only a snippet that appears under two different labels escalates, and every
+    span carrying it escalates together:
+
     1. wider same-line windows (12, 24, 48, 96, full line);
     2. full natural paragraph;
     3. 1-based paragraph prefix ``[P{n}]`` when colliding spans cross paragraphs;
     4. exact scalar range ``[start,end)`` when identical text recurs in one
        paragraph.
     """
-    only_map = {
-        span: _local_context_snippet(locked_text, *span, radius=radius)
-        for span in admitted_spans
-    }
-    not_map = {
-        span: _local_context_snippet(locked_text, *span, radius=radius)
-        for span in not_at_spans
+    maps: dict[str, dict[tuple[int, int], str]] = {
+        label: {
+            span: _local_context_snippet(locked_text, *span, radius=radius)
+            for span in spans
+        }
+        for label, spans in groups.items()
+        if spans
     }
 
-    collisions = set(only_map.values()) & set(not_map.values())
+    def cross_collisions() -> set[str]:
+        labels_by_value: dict[str, set[str]] = {}
+        for label, mapping in maps.items():
+            for value in set(mapping.values()):
+                labels_by_value.setdefault(value, set()).add(label)
+        return {
+            value for value, labels in labels_by_value.items() if len(labels) > 1
+        }
+
+    collisions = cross_collisions()
     if collisions:
         for step_radius in (12, 24, 48, 96, None):
             if step_radius is not None and step_radius <= radius:
                 continue
-            for mapping in (only_map, not_map):
-                for span, text_val in list(mapping.items()):
-                    if text_val in collisions:
+            for mapping in maps.values():
+                for span, value in list(mapping.items()):
+                    if value in collisions:
                         mapping[span] = _local_context_snippet(
                             locked_text, *span, radius=step_radius
                         )
-            collisions = set(only_map.values()) & set(not_map.values())
+            collisions = cross_collisions()
             if not collisions:
                 break
 
     if collisions:
         para_spans = _paragraph_spans(locked_text)
-        for mapping in (only_map, not_map):
-            for span, text_val in list(mapping.items()):
-                if text_val in collisions:
+        for mapping in maps.values():
+            for span, value in list(mapping.items()):
+                if value in collisions:
                     p_idx = _paragraph_index(para_spans, span[0])
                     mapping[span] = _local_context_snippet(
                         locked_text,
@@ -789,32 +869,34 @@ def _disambiguate_scoped_snippets(
                         radius=None,
                         window_bounds=para_spans[p_idx],
                     )
-        collisions = set(only_map.values()) & set(not_map.values())
-        for text_val in list(collisions):
-            only_matching = [s for s, v in only_map.items() if v == text_val]
-            not_matching = [s for s, v in not_map.items() if v == text_val]
+        collisions = cross_collisions()
+        for value in list(collisions):
+            matching = [
+                (label, span)
+                for label, mapping in maps.items()
+                for span, snippet in mapping.items()
+                if snippet == value
+            ]
             p_nums = {
-                _paragraph_index(para_spans, s[0]) + 1
-                for s in (*only_matching, *not_matching)
+                _paragraph_index(para_spans, span[0]) + 1 for _label, span in matching
             }
             if len(p_nums) > 1:
-                for span in only_matching:
+                for label, span in matching:
                     p_num = _paragraph_index(para_spans, span[0]) + 1
-                    only_map[span] = f"[P{p_num}] {only_map[span]}"
-                for span in not_matching:
-                    p_num = _paragraph_index(para_spans, span[0]) + 1
-                    not_map[span] = f"[P{p_num}] {not_map[span]}"
-        collisions = set(only_map.values()) & set(not_map.values())
+                    maps[label][span] = f"[P{p_num}] {maps[label][span]}"
+        collisions = cross_collisions()
 
     if collisions:
-        for mapping in (only_map, not_map):
-            for span, text_val in list(mapping.items()):
-                if text_val in collisions:
-                    mapping[span] = f"{text_val} [{span[0]},{span[1]})"
+        for mapping in maps.values():
+            for span, value in list(mapping.items()):
+                if value in collisions:
+                    mapping[span] = f"{value} [{span[0]},{span[1]})"
 
-    only_snippets = list(dict.fromkeys(only_map[span] for span in admitted_spans))
-    not_snippets = list(dict.fromkeys(not_map[span] for span in not_at_spans))
-    return only_snippets, not_snippets
+    return {
+        label: list(dict.fromkeys(maps[label][span] for span in spans))
+        for label, spans in groups.items()
+        if label in maps
+    }
 
 
 def format_scoped_reference_lines(
@@ -907,31 +989,18 @@ def format_scoped_reference_lines(
         ):
             lines.append(f"{header} — (all occurrences in this text)")
             continue
-        only_snippets: list[str] = []
-        not_snippets: list[str] = []
-        if admitted_spans and not_at_spans:
-            only_snippets, not_snippets = _disambiguate_scoped_snippets(
-                locked_text, admitted_spans, not_at_spans, radius=radius
-            )
-        elif admitted_spans:
-            only_snippets = list(
-                dict.fromkeys(
-                    _local_context_snippet(locked_text, s, e, radius=radius)
-                    for s, e in admitted_spans
-                )
-            )
-        possibly_snippets: list[str] = []
-        if uncertain_spans and not_at_spans and not admitted_spans:
-            possibly_snippets, not_snippets = _disambiguate_scoped_snippets(
-                locked_text, uncertain_spans, not_at_spans, radius=radius
-            )
-        elif uncertain_spans:
-            possibly_snippets = _distinct_snippets(
-                locked_text,
-                uncertain_spans,
-                (*only_snippets, *not_snippets),
-                radius=radius,
-            )
+        rendered = _disambiguate_scoped_snippets(
+            locked_text,
+            {
+                "only": admitted_spans,
+                "possibly": uncertain_spans,
+                "not": not_at_spans,
+            },
+            radius=radius,
+        )
+        only_snippets = rendered.get("only", [])
+        possibly_snippets = rendered.get("possibly", [])
+        not_snippets = rendered.get("not", [])
         parts: list[str] = []
         if only_snippets:
             parts.append(f"ONLY at: {'; '.join(only_snippets)}")
@@ -942,36 +1011,6 @@ def format_scoped_reference_lines(
         if parts:
             lines.append(f"{header} — " + " | ".join(parts))
     return tuple(lines)
-
-
-def _distinct_snippets(
-    locked_text: str,
-    spans: Sequence[tuple[int, int]],
-    taken: Sequence[str],
-    *,
-    radius: int = SCOPED_SNIPPET_RADIUS,
-) -> list[str]:
-    """Local snippets for ``spans`` that do not repeat any snippet in ``taken``.
-
-    Escalates through the same wider windows as ``_disambiguate_scoped_snippets``
-    and falls back to exact scalar coordinates, so a ``POSSIBLY at:`` context is
-    never confused with an adjacent ``ONLY at:`` or ``NOT at:`` one.
-    """
-    seen = set(taken)
-    snippets: list[str] = []
-    for span in spans:
-        snippet = _local_context_snippet(locked_text, *span, radius=radius)
-        for step in (12, 24, 48, 96, None):
-            if snippet not in seen:
-                break
-            if step is not None and step <= radius:
-                continue
-            snippet = _local_context_snippet(locked_text, *span, radius=step)
-        if snippet in seen:
-            snippet = f"{snippet} [{span[0]},{span[1]})"
-        seen.add(snippet)
-        snippets.append(snippet)
-    return list(dict.fromkeys(snippets))
 
 
 def _paragraph_spans(
@@ -2085,7 +2124,18 @@ def prepare_term_segment(
         ]
 
     uncertain_name_spans = (
-        _uncertain_latin_name_spans(view.text, selected)
+        _uncertain_latin_name_spans(
+            view.text,
+            tuple(
+                replace(
+                    span,
+                    start=span.start + context_offset,
+                    end=span.end + context_offset,
+                )
+                for span in selected
+            ),
+            categories,
+        )
         if to_chinese is True
         else frozenset()
     )
@@ -2164,7 +2214,11 @@ def prepare_term_segment(
                     model_end=output_length + (end - start),
                     position=(
                         "uncertain"
-                        if (span.start, span.end) in uncertain_name_spans
+                        if (
+                            span.start + context_offset,
+                            span.end + context_offset,
+                        )
+                        in uncertain_name_spans
                         else "admitted"
                     ),
                 )

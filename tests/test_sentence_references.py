@@ -1119,6 +1119,11 @@ def test_formal_position_evidence_yields_to_context_and_titles(tmp_path):
         "Alpha joined the team. \u201cAlpha\u201d is the Resonator I selected.",
         "Alpha joined the team. \u201cAlpha\u201d nodded.",
         "Alpha arrived. Alpha Build Guide.",
+        # A capitalized continuation the request also writes lowercase is an
+        # ordinary word, and an acronym is not a surname.
+        "Alpha Rotations looked odd. The rotations were fast.",
+        "Alpha DMG is high.",
+        "Alpha Build. The build is done.",
     ):
         locked = _lock(translator, text, to_chinese=True)
         assert all(
@@ -1150,3 +1155,54 @@ def test_official_full_name_and_explicit_alias_keep_their_references(tmp_path):
         to_chinese=True,
     )
     assert all(occ.admitted for ref in alias.references for occ in ref.occurrences)
+
+
+def test_protected_segment_position_evidence_uses_full_context(tmp_path):
+    # A protected segment indexes its text locally, while the shared context
+    # spans every visible segment. Position evidence must be read in the full
+    # context, otherwise the span is looked up at the wrong place.
+    translator = _service(tmp_path, (_record("阿尔法", "Alpha"),))
+    protected = ProtectedText(
+        ("Earlier today, ", "Alpha Voss", "."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    locked = translator._lock_protected_terms_with_references(
+        protected, to_chinese=True
+    )
+    [reference] = [ref for ref in locked.references if ref.source == "Alpha"]
+    assert [occ.position for occ in reference.occurrences] == ["uncertain"]
+    [line] = format_scoped_reference_lines(
+        locked.locked_text, locked.references, to_chinese=True
+    )
+    assert line.startswith("Alpha = 阿尔法 (resonator) — POSSIBLY at:")
+    assert "Voss" in line
+
+
+def test_plural_reference_range_accepts_the_recorded_spelling(tmp_path):
+    # A soft reference keeps the dictionary surface as ``source`` while the
+    # occurrence records the plural the matcher actually located. Range
+    # validation has to accept that same matcher-derived spelling instead of
+    # failing closed on a legitimate scoped reference.
+    translator = _service(
+        tmp_path, (_record("声骸", "Echo", category="core_term"),)
+    )
+    source = "Echoes in the valley. The horn played \u201cEchoes\u201d again."
+    locked = _lock(translator, source, to_chinese=True)
+    [line] = format_scoped_reference_lines(
+        locked.locked_text, locked.references, to_chinese=True
+    )
+    assert line.startswith("Echo = 声骸 (core_term) — ONLY at:")
+    assert "| POSSIBLY at:" in line
+
+
+def test_repeated_uncertain_positions_render_one_snippet(tmp_path):
+    # A hundred equal positions must stay one snippet per distinct context,
+    # never widen to a hundred copies of the full line.
+    translator = _service(tmp_path, (_record("阿尔法", "Alpha"),))
+    source = "Alpha waved. " + "Alpha Voss, " * 100
+    locked = _lock(translator, source, to_chinese=True)
+    [line] = format_scoped_reference_lines(
+        locked.locked_text, locked.references, to_chinese=True
+    )
+    assert line.count("POSSIBLY at:") == 1
+    assert len(line) < 250

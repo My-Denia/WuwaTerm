@@ -1384,3 +1384,62 @@ def test_an_uncertain_name_position_is_protected_from_retry_overwrite(tmp_path):
     )
     assert _translate(translator, source) == draft
     assert len(calls) == 2
+
+
+def test_uncertain_position_protection_is_anchored_to_the_preserved_name(tmp_path):
+    # Whole-sentence same-name counts cannot tell a repair of the real name
+    # from an overwrite of the preserved compound head. The protection counts
+    # only the anchored spelling (here the name before its continuation).
+    alpha = _record("阿尔法", "Alpha")
+    source = "Alpha met Alpha Voss."
+    draft = "Alpha 见到了 Alpha Voss。"
+    kept_retry = "阿尔法见到了 Alpha Voss。"
+    corrupt_retry = "Alpha 见到了 阿尔法 Voss。"
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (draft, kept_retry),
+        name="anchored-protection-kept.db",
+    )
+    assert _translate(translator, source) == kept_retry
+    assert len(calls) == 2
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (draft, corrupt_retry),
+        name="anchored-protection-corrupt.db",
+    )
+    assert _translate(translator, source) == draft
+    assert len(calls) == 2
+
+
+def test_transliterated_uncertain_position_is_not_overwritten_by_the_official_name(tmp_path):
+    # A pure out-of-domain clause has no admitted official sense to
+    # distinguish, so #635's whole-clause check still applies: keeping the
+    # transliteration while fixing the number is accepted, replacing it with
+    # the official name is not.
+    alpha = _record("阿尔法", "Alpha")
+    source = "The exhibit labels its model \u201cAlpha\u201d. It weighs 350 kg."
+    draft = "展览把模型命名为\u201c阿尔伐\u201d。它重达公斤。"
+    kept_retry = "展览把模型命名为\u201c阿尔伐\u201d。它重达350公斤。"
+    overwrite_retry = "展览把模型命名为\u201c阿尔法\u201d。它重达350公斤。"
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (draft, kept_retry),
+        name="transliterated-position-kept.db",
+    )
+    assert _translate(translator, source) == kept_retry
+    assert len(calls) == 2
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (draft, overwrite_retry),
+        name="transliterated-position-overwritten.db",
+    )
+    assert _translate(translator, source) == draft
+    assert len(calls) == 2

@@ -92,6 +92,7 @@ from .term_preparation import (
     CONTEXTUAL_REFERENCE_CATEGORIES as CONTEXTUAL_REFERENCE_CATEGORIES,
     TermOccurrence as TermOccurrence,
     TermReference as TermReference,
+    name_position_anchor,
     new_placeholder_prefix,
     prepare_protected_terms,
     prepare_term_segment,
@@ -750,6 +751,8 @@ class _ExpectedTerm:
     targets_complete: bool = True
     obligation: str = "required"
     protected: bool = False
+    quoted: bool = False
+    continuation: str | None = None
 
 
 # Guidance the request itself marks as "may well be an ordinary word": the
@@ -827,6 +830,7 @@ def _expected_terms_from_ledger(
             target = sense.zh_hans
             if not surface or not target:
                 continue
+            quoted, continuation = name_position_anchor(source, start, end)
             protected_terms.append(
                 _ExpectedTerm(
                     surface,
@@ -834,6 +838,8 @@ def _expected_terms_from_ledger(
                     (_lf_span(source, start, end),),
                     obligation="optional",
                     protected=True,
+                    quoted=quoted,
+                    continuation=continuation,
                 )
             )
             continue
@@ -1279,7 +1285,6 @@ class _ReferenceEntry:
     words: frozenset[str]
     official_note: str
     preferred: bool
-    multi_sense: bool
     unit_index: int | None
     in_game_context: bool
     context_scoped: bool = False
@@ -1390,7 +1395,6 @@ def _analyze_reference_positions(
                 words=words,
                 official_note=official_note,
                 preferred=preferred,
-                multi_sense=context_scoped,
                 unit_index=unit_index,
                 in_game_context=in_game_context,
                 context_scoped=context_scoped,
@@ -1521,6 +1525,64 @@ def _out_of_domain_reference_regressed(
     return retry_official > draft_official
 
 
+_QUOTE_OPEN_CHARS = "\u201c\u2018\u300c\u300e\""
+_QUOTE_CLOSE_CHARS = "\u201d\u2019\u300d\u300f\""
+
+
+def _protected_position_regressed(
+    draft_text: str, retry_text: str, entry: _ReferenceEntry
+) -> bool:
+    """Whether a retry overwrote one preserved name that the draft still had.
+
+    The check is anchored to the local evidence that made the position
+    uncertain: the quote pair around the spelling, or the capitalized
+    continuation after it. It counts only that anchored spelling, so a retry
+    that translates an unrelated occurrence of the same surface does not look
+    like a loss, and a retry that turns the preserved spelling into the
+    official translation does. Other renderings inside the anchor (a different
+    quote style, a transliterated continuation) are not guaranteed.
+    """
+    surface = entry.term.surface
+    if not surface:
+        return False
+    forms = tuple(dict.fromkeys((surface, *plural_forms(surface))))
+    alternation = "|".join(re.escape(form) for form in forms)
+    if entry.term.quoted:
+        pattern = re.compile(
+            rf"[{_QUOTE_OPEN_CHARS}]\s*(?:{alternation})\s*[{_QUOTE_CLOSE_CHARS}]",
+            re.IGNORECASE,
+        )
+    elif entry.term.continuation:
+        pattern = re.compile(
+            rf"(?<![A-Za-z0-9])(?:{alternation})[ \t]+"
+            rf"{re.escape(entry.term.continuation)}(?![A-Za-z0-9])",
+            re.IGNORECASE,
+        )
+    else:
+        return False
+    return len(pattern.findall(retry_text)) < len(pattern.findall(draft_text))
+
+
+def _out_of_domain_group_regressed(
+    analysis: _ReferencePositionAnalysis,
+    group: _MultiSenseGroup,
+    draft: str,
+    retry: str,
+) -> bool:
+    """Unaligned protection: anchored protected positions, then group counts."""
+    protected = [
+        index
+        for index in group.out_of_domain_indices
+        if analysis.entries[index].protected
+    ]
+    for index in protected:
+        if _protected_position_regressed(draft, retry, analysis.entries[index]):
+            return True
+    if protected and group.applicable_indices:
+        return False
+    return _out_of_domain_reference_regressed(draft, retry, group)
+
+
 def _aligned_out_of_domain_regressed(
     analysis: _ReferencePositionAnalysis,
     group: _MultiSenseGroup,
@@ -1538,9 +1600,35 @@ def _aligned_out_of_domain_regressed(
     for unit_index in sorted(out_units):
         _source_unit, (draft_start, draft_end) = draft_aligned[unit_index]
         _source_unit, (retry_start, retry_end) = retry_aligned[unit_index]
+        draft_clause = draft[draft_start:draft_end]
+        retry_clause = retry[retry_start:retry_end]
+        unit_indices = [
+            index
+            for index in group.out_of_domain_indices
+            if analysis.entries[index].unit_index == unit_index
+        ]
+        protected = [
+            index
+            for index in unit_indices
+            if analysis.entries[index].protected
+        ]
+        for index in protected:
+            if _protected_position_regressed(
+                draft_clause, retry_clause, analysis.entries[index]
+            ):
+                return True
+        has_applicable = any(
+            analysis.entries[index].unit_index == unit_index
+            for index in group.applicable_indices
+        )
+        if protected and has_applicable:
+            # Whole-clause counts cannot separate the protected occurrence
+            # from the admitted ones, so only the anchored checks judge this
+            # clause.
+            continue
         if _out_of_domain_reference_regressed(
-            draft[draft_start:draft_end],
-            retry[retry_start:retry_end],
+            draft_clause,
+            retry_clause,
             group,
         ):
             return True
@@ -1628,7 +1716,7 @@ def _retry_regresses_aligned_reference_context(
                 return True
         return False
     for group in out_only_groups:
-        if _out_of_domain_reference_regressed(draft, retry, group):
+        if _out_of_domain_group_regressed(analysis, group, draft, retry):
             return True
     if mixed_groups and term_review:
         # A term-review retry on mixed contexts must keep the shared clause
@@ -1638,7 +1726,7 @@ def _retry_regresses_aligned_reference_context(
     for group in mixed_groups:
         if _paragraph_out_of_domain_regressed(analysis, group, draft, retry):
             return True
-        if _out_of_domain_reference_regressed(draft, retry, group):
+        if _out_of_domain_group_regressed(analysis, group, draft, retry):
             return True
     return False
 
@@ -3036,7 +3124,7 @@ class SentenceTranslator:
                 # requirement; it exists here only for the retry protection
                 # above.
                 continue
-            if entry.multi_sense:
+            if entry.context_scoped:
                 if index not in missing_multi:
                     continue
                 record_term_defect(

@@ -305,11 +305,14 @@ The evidence authority, strongest first:
    - a quoted spelling that is not clause-initial and has no local domain
      context (a clause-initial `“Aster” nodded` stays an ordinary emphasis or
      dialogue mention);
-   - a one-word name directly followed by exactly one unknown capitalized
-     word (`Aster Voss`). A longer capitalized continuation is read as a
-     title or descriptor (`Aster Build Guide`), and a known term in that
-     continuation also stops the fragment reading. This fragment rule does
-     not consult clause domain context at all.
+   - a one-word person name directly followed by exactly one unknown
+     capitalized word (`Aster Voss`). A longer capitalized continuation is
+     read as a title or descriptor (`Aster Build Guide`); a known term, an
+     acronym (`DMG`) or a word the request itself writes lowercase
+     (`Rotations` beside `rotations`) in that continuation also stops the
+     fragment reading. The fragment rule applies only to the name categories
+     (`resonator`/`speaker`) and does not consult clause domain context at
+     all.
 
 Nothing here produces a hard `NOT at:` exclusion for a Latin name. A lone odd
 name is marked `uncertain` instead of being upgraded to the known character;
@@ -318,15 +321,29 @@ admitted ones, and the ledger grades them `ambiguous` with obligation
 `optional`. They are neither prompt requirements nor preferred obligations, so
 a later knowledge candidate or corrective call cannot re-demand the official
 pair there, while the exact span still feeds ADR 0017/#635 retry protection as
-a position that must keep its source name.
+a position that must keep its source name. That protection compares the
+anchored spelling (the quote pair or the name before its capitalized
+continuation), not whole-sentence same-name counts. An uncertain position also
+cannot authorize a `structured_background` archive fact on its own; the same
+surface elsewhere in the text still can.
+
+When any uncertain position renders, the scoped instruction is replaced by one
+consistent ONLY/POSSIBLY/NOT rule, so the base "only in ONLY at" sentence never
+contradicts a `POSSIBLY at:` marker. Range validation accepts the exact
+surface, its admissible NFKC spellings and the bounded plural the matcher can
+derive from them; a recorded spelling alone still never vouches for a range
+the matcher could not have located.
 
 Deliberately not guaranteed: a left-hand compound (`Voss Aster`), a
 multi-token unknown continuation (`Aster Voss Smith`) or a middle-name form
 is not judged as a fragment; a quoted mention whose clause has no domain
-marker is only uncertain even when the wider document is about the game. The
-rules never use a word list of example names: they combine the selected
-official terms, the shared domain-context evidence and the occurrence's own
-shape.
+marker is only uncertain even when the wider document is about the game; a
+non-name category never gets the fragment reading, even when its surface is
+also a person; and a one-token continuation with no lowercase use in the
+request stays uncertain. The rules never use a word list of example names:
+they combine the selected official terms, the shared domain-context evidence
+and the request's own word usage.
+
 Deterministic locking, official `zh->en` references and the no-model path are
 unchanged.
 

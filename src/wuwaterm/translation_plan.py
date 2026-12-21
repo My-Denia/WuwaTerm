@@ -3051,6 +3051,56 @@ def _candidate_ledger_spans(
     )
 
 
+def _confirmed_archive_spans(
+    source_text: str,
+    locks: Sequence[tuple[str, str, str]],
+    references: Sequence[TermReference],
+    *,
+    to_chinese: bool,
+    segment_offsets: Sequence[int],
+) -> dict[str, tuple[tuple[int, int], ...]]:
+    """Source spans where a surface is a confirmed lock or admitted reference.
+
+    An archive fact may only be anchored at one of these positions. A raw
+    substring that is merely not marked uncertain is not confirmation, so it
+    never enters this map. Spans keep source order, which is the order a
+    mixed request binds its background fact to.
+    """
+    by_surface: dict[str, set[tuple[int, int]]] = {}
+
+    def _add(surface: str, span: tuple[int, int]) -> None:
+        if surface and 0 <= span[0] < span[1] <= len(source_text):
+            by_surface.setdefault(surface, set()).add(span)
+
+    for reference in references:
+        for occurrence in reference.occurrences:
+            if not occurrence.admitted:
+                continue
+            base = (
+                segment_offsets[occurrence.segment_index]
+                if 0 <= occurrence.segment_index < len(segment_offsets)
+                else 0
+            )
+            span = (base + occurrence.start, base + occurrence.end)
+            for surface in (
+                reference.source,
+                reference.en,
+                reference.zh,
+                source_text[span[0] : span[1]],
+            ):
+                _add(surface, span)
+    for lock in locks:
+        if len(lock) < 3:
+            continue
+        lock_source = lock[2] if to_chinese else lock[1]
+        lock_span = _find_surface_span(source_text, lock_source)
+        if lock_span is not None:
+            _add(lock_source, lock_span)
+    return {
+        surface: tuple(sorted(spans)) for surface, spans in by_surface.items()
+    }
+
+
 def assemble_request_evidence(
     *,
     source_text: str,
@@ -3104,6 +3154,20 @@ def assemble_request_evidence(
         )
         if merged_kb
         else ()
+    )
+    archive_spans = _confirmed_archive_spans(
+        source_text,
+        locks,
+        selections.coerced_refs,
+        to_chinese=to_chinese,
+        segment_offsets=segment_offsets,
+    )
+    # A background fact is rendered only from a confirmed position. Filtering
+    # here keeps the model block, prompt references and ledger on one set.
+    structured_facts = tuple(
+        fact
+        for fact in structured_facts
+        if not fact.anchored or fact.surface in archive_spans
     )
     kb_render = render_compact_domain_knowledge(
         selected_kb,
@@ -3269,10 +3333,10 @@ def assemble_request_evidence(
     # Background facts for already locked/referenced entities are read-only
     # context: optional obligation, no placeholder, never a missing term.
     for fact in kb_render.background_facts:
-        spans = _find_surface_spans(source_text, fact.surface)
-        if not spans:
+        archive_positions = archive_spans.get(fact.surface)
+        if not archive_positions:
             continue
-        span = spans[0]
+        span = archive_positions[0]
         surface = source_text[span[0] : span[1]]
         sense = SenseCandidate(
             entity_id=fact.entity_id,
