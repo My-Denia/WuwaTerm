@@ -491,10 +491,15 @@ export function SemanticWorkbench(props: Props) {
     for (const item of run.items) map.set(item.key, item);
     return map;
   }, [run]);
+  const stopDetails = () => failureDetails(lang, {
+    kind: run.kind === 'translate' ? 'translation' : 'review', reason: run.stopCode,
+    requestId: run.stopRequestId, retryAfter: run.stopRetryAfter, inRun: true,
+  });
   const stopText = (code: string | null) => {
     if (!code) return s.stopGeneric;
     if (['llm_unavailable', 'semantic_review_unavailable', 'site_not_configured'].includes(code)) return run.kind === 'semantic' ? s.stopUnavailable : (m.rMsg as Record<string, string>)[code] ?? s.stopGeneric;
     if (code === 'translateTargetChanged') return s.notices.translateTargetChanged;
+    if (code === 'upstream_rate_limited' && run.stopRetryAfter) return m.tMsg.upstream_rate_limited;
     if (run.kind === 'translate') return `${(m.tMsg as Record<string, string>)[code] ?? s.stopGeneric} ${s.translateStopped}`;
     if (['upstream_rate_limited', 'rate_limited'].includes(code)) return `${(m.tMsg as Record<string, string>)[code] ?? s.stopGeneric} ${s.chargedNoResend}`;
     if ((classifyFailure({ reason: code }) as { action: string }).action === 'stop') return (m.tMsg as Record<string, string>)[code] ?? (m.rMsg as Record<string, string>)[code] ?? s.stopGeneric;
@@ -529,7 +534,7 @@ export function SemanticWorkbench(props: Props) {
       if (run.stopCode) {
         const failedItem = run.items.find(item => item.status === 'queued' && (item.attempt ?? 0) > 0);
         // The paused line already says that continuing resends the segment; the run advice would say it twice.
-        const details = failureDetails(lang, { kind: run.kind === 'translate' ? 'translation' : 'review', reason: run.stopCode, requestId: run.stopRequestId, inRun: true })
+        const details = stopDetails()
           .filter(line => line !== m.failure.adviceTranslationRun);
         return [fill(s.phasePausedFailed, { done, total, i: (failedItem?.index ?? 0) + 1, reason: stopText(run.stopCode) }), ...details].join(' ');
       }
@@ -537,7 +542,7 @@ export function SemanticWorkbench(props: Props) {
     }
     if (runState === 'failed') {
       if (run.phase !== 'stopped') return fill(s.phaseDoneFailed, { n: progress.failed });
-      const details = failureDetails(lang, { kind: run.kind === 'translate' ? 'translation' : 'review', reason: run.stopCode, requestId: run.stopRequestId, inRun: true });
+      const details = stopDetails();
       return [fill(s.phaseStopped, { reason: stopText(run.stopCode) }), ...details].join(' ');
     }
     if (run.kind === 'term') return needsRecheck > 0 ? fill(s.phaseTermDoneRecheck, { n: needsRecheck }) : s.phaseTermDone;
