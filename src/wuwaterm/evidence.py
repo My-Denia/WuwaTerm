@@ -27,6 +27,7 @@ DecidedBy = Literal[
     "document_brief",
     "user_glossary",
     "negative_shield",
+    "position_evidence",
 ]
 ScriptKind = Literal["zh-Hans", "zh-Hant", "en", "other"]
 DocAuthority = Literal["official", "user", "auto_unconfirmed"]

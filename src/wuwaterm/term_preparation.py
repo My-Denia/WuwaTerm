@@ -11,7 +11,7 @@ import bisect
 import re
 import secrets
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from .cjk_span import (
@@ -20,7 +20,9 @@ from .cjk_span import (
     classify_single_character_mention,
 )
 from .domain_knowledge import has_query_domain_context
+from .english_plural import plural_forms
 from .normalize import LINE_BREAK_RE, LINE_BREAKS, match_view
+from .text_spans import clause_units
 from .protected_text import ProtectedText
 from .single_char_context import (
     ContextEntity,
@@ -111,6 +113,15 @@ class TermOccurrence:
     ``start`` and ``end`` index the visible segment at ``segment_index``.
     ``model_start`` and ``model_end`` index the final ``locked_text`` handed to
     the model (after term and structural placeholder substitution).
+
+    ``position`` is explainable evidence authority, not a second match:
+    ``admitted`` means the occurrence may name the entity here; ``uncertain``
+    means only formal shape (quotation, or a one-word name continued by an
+    unknown capitalized word) suggests another use, with no local context
+    that keeps it. An uncertain occurrence keeps its exact coordinates and the
+    dictionary pair, so the prompt can mark it ``POSSIBLY at:`` and later
+    position checks can protect the preserved source name; it is never a
+    hard ``NOT at:``.
     """
 
     start: int
@@ -119,6 +130,19 @@ class TermOccurrence:
     segment_index: int = 0
     model_start: int | None = None
     model_end: int | None = None
+    # Excluded from repr so existing snapshots of a default occurrence stay
+    # byte-identical; position is behavior, not presentation.
+    position: Literal["admitted", "uncertain"] = field(
+        default="admitted", repr=False
+    )
+
+    @property
+    def admitted(self) -> bool:
+        return self.position == "admitted"
+
+    @property
+    def uncertain(self) -> bool:
+        return self.position == "uncertain"
 
     def shifted_model(self, delta: int) -> TermOccurrence:
         if self.model_start is None or self.model_end is None:
@@ -130,6 +154,7 @@ class TermOccurrence:
             segment_index=self.segment_index,
             model_start=self.model_start + delta,
             model_end=self.model_end + delta,
+            position=self.position,
         )
 
 
@@ -214,14 +239,16 @@ def is_contextual_reference(category: str, *, to_chinese: bool) -> bool:
 def is_occurrence_scoped_reference(ref: TermReference) -> bool:
     """Return whether ``ref`` applies only to specific admitted occurrences.
 
-    Two mechanisms are unconditionally occurrence-scoped: single-character CJK
-    resonator/speaker mentions and bounded closed-class 2-character skill stems.
-    Legacy tuple references without occurrences remain global references.
+    Three mechanisms are unconditionally occurrence-scoped: single-character
+    CJK resonator/speaker mentions, bounded closed-class 2-character skill
+    stems, and a reference carrying a position-uncertain occurrence. Legacy
+    tuple references without occurrences remain global references.
     """
     return (
         ref.origin == "scoped_skill_stem"
         or ref.reason == "single_char_name_mention"
         or (len(ref.source) == 1 and is_cjk_character(ref.source) and bool(ref.occurrences))
+        or any(not occ.admitted for occ in ref.occurrences)
     )
 
 
@@ -298,6 +325,189 @@ def _is_strictly_enclosed(
     )
 
 
+# A known Latin surface can stand inside a longer unknown proper name
+# (``Aster Voss``) or as a quoted label (``the exhibit labeled
+# "Aster"``). Shape alone cannot say that occurrence is an ordinary word or a
+# different person, so it never produces a hard exclusion: it only marks the
+# occurrence uncertain. An official full name, an explicit alias frame, or
+# (for a quoted spelling) local game context keeps it admitted.
+QUOTE_PAIRS: Mapping[str, str] = {
+    "\u201c": "\u201d",
+    "\u2018": "\u2019",
+    "\u300c": "\u300d",
+    "\u300e": "\u300f",
+    '"': '"',
+}
+# Capitalized grammar words are not the unknown second half of a proper name:
+# ``Aster The Brave`` is a title, not a different person named ``The``.
+_CAPITALIZED_FUNCTION_WORDS = frozenset(
+    {
+        "a", "an", "and", "as", "at", "but", "by", "for", "from", "he",
+        "her", "his", "i", "in", "is", "it", "its", "of", "on", "or",
+        "she", "that", "the", "their", "they", "this", "to", "was", "we",
+        "were", "with", "you",
+    }
+)
+# Syntax that states the quoted spelling is the entity's own other name.
+_EXPLICIT_ALIAS_MARKERS = ("known as", "aka", "a.k.a.", "alias", "aliased as")
+
+
+def _enclosing_quote(
+    text: str, start: int, end: int
+) -> tuple[int, int] | None:
+    """The quote pair that directly encloses ``text[start:end]``, if any."""
+    if start <= 0 or end >= len(text):
+        return None
+    if QUOTE_PAIRS.get(text[start - 1]) != text[end]:
+        return None
+    return start - 1, end + 1
+
+
+def _states_explicit_alias(text: str, quote_start: int) -> bool:
+    """Whether the text right before a quote explicitly calls it an alias."""
+    prefix = text[:quote_start].rstrip().casefold()
+    return any(prefix.endswith(marker) for marker in _EXPLICIT_ALIAS_MARKERS)
+
+
+def name_position_anchor(
+    text: str, start: int, end: int
+) -> tuple[tuple[str, str] | None, str | None]:
+    """Local anchor that keeps a doubtful name occurrence identifiable.
+
+    Returns ``(quote_pair, continuation)``: the occurrence is enclosed in a
+    quote pair, or a capitalized word follows it through spaces. A retry that
+    keeps the anchor but replaces the source spelling before it with the
+    official translation has overwritten the preserved name; one that
+    translates an unrelated occurrence of the same surface has not.
+    """
+    quote = _enclosing_quote(text, start, end)
+    if quote is not None:
+        return (text[quote[0]], text[quote[1]]), None
+    match = re.match(r"[ \t]+([A-Z][A-Za-z'\u2019\-]*)", text[end:])
+    return None, match.group(1) if match is not None else None
+
+
+def _following_capitalized_tokens(
+    text: str, start: int, *, limit: int = 2
+) -> tuple[tuple[int, int, str], ...]:
+    """Capitalized Latin words continuing the run after ``start``.
+
+    Only the first two are needed: one word can be a surname-like fragment,
+    a second word already makes the continuation a title or descriptor.
+    """
+    tokens: list[tuple[int, int, str]] = []
+    pos = start
+    while len(tokens) < limit:
+        match = re.match(r"[ \t]+([A-Z][A-Za-z0-9'\u2019\-]*)", text[pos:])
+        if match is None:
+            break
+        token = match.group(1)
+        if token.casefold() in _CAPITALIZED_FUNCTION_WORDS:
+            break
+        token_start = pos + match.start(1)
+        token_end = pos + match.end(1)
+        if not has_latin_word_boundaries(text, token_start, token_end):
+            break
+        tokens.append((token_start, token_end, token))
+        pos = token_end
+    return tuple(tokens)
+
+
+def _uncertain_latin_name_spans(
+    text: str,
+    selected: Sequence[TermSpan],
+    categories: Mapping[str, str],
+    known_spans: Sequence[tuple[int, int]] | None = None,
+) -> frozenset[tuple[int, int]]:
+    """Selected Latin occurrences whose position evidence is only formal.
+
+    This is not a rejection. Two shapes raise doubt without settling it:
+
+    - a quoted spelling that is not clause-initial and carries no game
+      context (``the exhibit labeled "Aster"``), while a clause-initial
+      ``"Aster" nodded`` stays an ordinary emphasis/dialogue mention;
+    - a one-word name directly followed by one unknown capitalized word
+      (``Aster Voss``).
+
+    For a quoted spelling, local game context in the same clause keeps the
+    occurrence admitted. A selected official term covering the occurrence, an
+    explicit alias frame (``known as "Aster"``), or a longer capitalized
+    continuation (``Aster Build Guide`` is a title, not a two-word person)
+    keeps it admitted too. The fragment rule never reads clause context: a
+    known character elsewhere in the sentence does not vouch for an unknown
+    full name. A lone odd name is marked
+    uncertain instead of being upgraded to the known character, and nothing
+    here produces the hard ``NOT at:`` exclusion.
+
+    The authority order is: official full name and explicit alias first;
+    then local domain context; then formal shape, which can only lower the
+    obligation to uncertain. A multi-word capitalized continuation and a
+    left-hand compound (``Voss Aster``) are deliberately not judged.
+    """
+    if not selected:
+        return frozenset()
+    selected_spans = tuple(
+        (span.start, span.end) for span in selected
+    ) if known_spans is None else tuple(known_spans)
+    latin = tuple(
+        (span.start, span.end, span.source)
+        for span in selected
+        if span.source and span.source.isascii() and any(ch.isalpha() for ch in span.source)
+    )
+    if not latin:
+        return frozenset()
+    units = clause_units(text)
+    uncertain: set[tuple[int, int]] = set()
+    for start, end, surface in latin:
+        if any(
+            other_start < start and end < other_end
+            for other_start, other_end in selected_spans
+        ):
+            continue
+        quote = _enclosing_quote(text, start, end)
+        if quote is not None:
+            unit = next(
+                (item for item in units if item[0] <= start and end <= item[1]),
+                None,
+            )
+            context = (
+                text[unit[0] : unit[1]] if unit is not None else text[start:end]
+            )
+            clause_initial = unit is not None and all(
+                ch.isspace() or ch in QUOTE_PAIRS
+                for ch in text[unit[0] : start]
+            )
+            if (
+                not clause_initial
+                and not _states_explicit_alias(text, quote[0])
+                and not has_query_domain_context(context)
+            ):
+                uncertain.add((start, end))
+            continue
+        if (
+            len(surface.split()) != 1
+            or categories.get(surface, "") not in CONTEXTUAL_REFERENCE_CATEGORIES
+        ):
+            # A fragment reading is about person names. Element, item and
+            # location terms keep their reference beside a capitalized word.
+            continue
+        run = _following_capitalized_tokens(text, end)
+        if not run:
+            continue
+        token_start, token_end, token_text = run[0]
+        if len(run) > 1:
+            # A multi-token continuation is a title or descriptor, not a
+            # two-word person name.
+            continue
+        if any(
+            other_start < token_end and token_start < other_end
+            for other_start, other_end in selected_spans
+        ):
+            continue
+        uncertain.add((start, end))
+    return frozenset(uncertain)
+
+
 @dataclass(frozen=True)
 class ReferencePartition:
     """One prompt partition plus the scans it already paid for.
@@ -320,11 +530,16 @@ def partition_references(
     """Split references into global vs. occurrence-scoped prompt blocks.
 
     Unconditionally occurrence-scoped references (single-char CJK names and
-    ``scoped_skill_stem``) always enter the scoped block. Paragraph-gated
-    derived references (``derived_soft_casing`` and ``reference_only``) are
-    promoted to the scoped block whenever ``locked_text`` contains at least
-    one unadmitted occurrence not strictly enclosed by a global reference;
-    when all occurrences in ``locked_text`` are admitted they remain global.
+    ``scoped_skill_stem``) always enter the scoped block, and so does any
+    reference carrying a position-uncertain occurrence (a quoted spelling or
+    a one-word name continued by an unknown capitalized word), so its
+    admitted and uncertain positions can be told apart with ``ONLY at:`` /
+    ``POSSIBLY at:``.
+    Paragraph-gated derived references (``derived_soft_casing`` and
+    ``reference_only``) are promoted to the scoped block whenever
+    ``locked_text`` contains at least one unadmitted occurrence not strictly
+    enclosed by a global reference; when all occurrences in ``locked_text``
+    are admitted they remain global.
     """
     scoped_indices: set[int] = {
         idx
@@ -353,7 +568,9 @@ def partition_references(
             for idx, ref in enumerate(references)
             if idx not in scoped_indices
             for occ in ref.occurrences
-            if type(occ.model_start) is int and type(occ.model_end) is int
+            if occ.admitted
+            and type(occ.model_start) is int
+            and type(occ.model_end) is int
         )
 
         for idx, ref in enumerate(references):
@@ -367,7 +584,9 @@ def partition_references(
             admitted_set = {
                 (occ.model_start, occ.model_end)
                 for occ in ref.occurrences
-                if type(occ.model_start) is int and type(occ.model_end) is int
+                if occ.admitted
+                and type(occ.model_start) is int
+                and type(occ.model_end) is int
             }
             has_unadmitted = any(
                 span not in admitted_set
@@ -460,11 +679,7 @@ def validated_reference_ranges(
                     text[start:end] == ref.source
                     or (
                         text[start:end] == occ.matched_text
-                        and (
-                            occ.matched_text in spelling_candidates(ref.source)
-                            or _MatchView(occ.matched_text).text
-                            in (ref.source, *spelling_candidates(ref.source))
-                        )
+                        and _recorded_spelling_supported(ref.source, occ.matched_text)
                     )
                 )
             ):
@@ -489,6 +704,27 @@ def validated_reference_ranges(
             entry["target"] = target
         payload.append(entry)
     return payload
+
+
+def _recorded_spelling_supported(source: str, matched_text: str) -> bool:
+    """Whether ``matched_text`` is a spelling the matcher may derive from ``source``.
+
+    The matcher locates the exact surface, its admissible NFKC spellings and a
+    bounded English plural of either. Validation accepts exactly that set: a
+    recorded ``matched_text`` alone never vouches for a range the matcher could
+    not have located.
+    """
+    actual = _MatchView(matched_text).text
+    actual_folded = actual.casefold()
+    for form in (source, *spelling_candidates(source)):
+        if actual == form:
+            return True
+        # The soft-casing channel is case-insensitive and adds a bounded
+        # plural, so ``echoes`` is a spelling of ``Echo`` as much as
+        # ``Echoes`` is.
+        if actual_folded in {plural.casefold() for plural in plural_forms(form)}:
+            return True
+    return False
 
 
 def _snap_out_of_markup(
@@ -554,50 +790,62 @@ def _local_context_snippet(
 
 def _disambiguate_scoped_snippets(
     locked_text: str,
-    admitted_spans: Sequence[tuple[int, int]],
-    not_at_spans: Sequence[tuple[int, int]],
+    groups: Mapping[str, Sequence[tuple[int, int]]],
     *,
     radius: int = SCOPED_SNIPPET_RADIUS,
-) -> tuple[list[str], list[str]]:
-    """Build ``ONLY at:`` and ``NOT at:`` snippets guaranteed never to collide.
+) -> dict[str, list[str]]:
+    """Build labelled snippets that never collide across labels.
 
-    Starts at ``radius`` on the same line. If any snippet appears in both sets,
-    escalates only colliding spans through:
+    One call serves every position class (`ONLY at`, `POSSIBLY at`, `NOT at`).
+    Repeating spans of the same label share one snippet, so a hundred equal
+    ``Alpha Voss`` positions stay one line instead of inflating to a hundred.
+    Only a snippet that appears under two different labels escalates, and every
+    span carrying it escalates together:
+
     1. wider same-line windows (12, 24, 48, 96, full line);
     2. full natural paragraph;
     3. 1-based paragraph prefix ``[P{n}]`` when colliding spans cross paragraphs;
     4. exact scalar range ``[start,end)`` when identical text recurs in one
        paragraph.
     """
-    only_map = {
-        span: _local_context_snippet(locked_text, *span, radius=radius)
-        for span in admitted_spans
-    }
-    not_map = {
-        span: _local_context_snippet(locked_text, *span, radius=radius)
-        for span in not_at_spans
+    maps: dict[str, dict[tuple[int, int], str]] = {
+        label: {
+            span: _local_context_snippet(locked_text, *span, radius=radius)
+            for span in spans
+        }
+        for label, spans in groups.items()
+        if spans
     }
 
-    collisions = set(only_map.values()) & set(not_map.values())
+    def cross_collisions() -> set[str]:
+        labels_by_value: dict[str, set[str]] = {}
+        for label, mapping in maps.items():
+            for value in set(mapping.values()):
+                labels_by_value.setdefault(value, set()).add(label)
+        return {
+            value for value, labels in labels_by_value.items() if len(labels) > 1
+        }
+
+    collisions = cross_collisions()
     if collisions:
         for step_radius in (12, 24, 48, 96, None):
             if step_radius is not None and step_radius <= radius:
                 continue
-            for mapping in (only_map, not_map):
-                for span, text_val in list(mapping.items()):
-                    if text_val in collisions:
+            for mapping in maps.values():
+                for span, value in list(mapping.items()):
+                    if value in collisions:
                         mapping[span] = _local_context_snippet(
                             locked_text, *span, radius=step_radius
                         )
-            collisions = set(only_map.values()) & set(not_map.values())
+            collisions = cross_collisions()
             if not collisions:
                 break
 
     if collisions:
         para_spans = _paragraph_spans(locked_text)
-        for mapping in (only_map, not_map):
-            for span, text_val in list(mapping.items()):
-                if text_val in collisions:
+        for mapping in maps.values():
+            for span, value in list(mapping.items()):
+                if value in collisions:
                     p_idx = _paragraph_index(para_spans, span[0])
                     mapping[span] = _local_context_snippet(
                         locked_text,
@@ -605,32 +853,34 @@ def _disambiguate_scoped_snippets(
                         radius=None,
                         window_bounds=para_spans[p_idx],
                     )
-        collisions = set(only_map.values()) & set(not_map.values())
-        for text_val in list(collisions):
-            only_matching = [s for s, v in only_map.items() if v == text_val]
-            not_matching = [s for s, v in not_map.items() if v == text_val]
+        collisions = cross_collisions()
+        for value in list(collisions):
+            matching = [
+                (label, span)
+                for label, mapping in maps.items()
+                for span, snippet in mapping.items()
+                if snippet == value
+            ]
             p_nums = {
-                _paragraph_index(para_spans, s[0]) + 1
-                for s in (*only_matching, *not_matching)
+                _paragraph_index(para_spans, span[0]) + 1 for _label, span in matching
             }
             if len(p_nums) > 1:
-                for span in only_matching:
+                for label, span in matching:
                     p_num = _paragraph_index(para_spans, span[0]) + 1
-                    only_map[span] = f"[P{p_num}] {only_map[span]}"
-                for span in not_matching:
-                    p_num = _paragraph_index(para_spans, span[0]) + 1
-                    not_map[span] = f"[P{p_num}] {not_map[span]}"
-        collisions = set(only_map.values()) & set(not_map.values())
+                    maps[label][span] = f"[P{p_num}] {maps[label][span]}"
+        collisions = cross_collisions()
 
     if collisions:
-        for mapping in (only_map, not_map):
-            for span, text_val in list(mapping.items()):
-                if text_val in collisions:
-                    mapping[span] = f"{text_val} [{span[0]},{span[1]})"
+        for mapping in maps.values():
+            for span, value in list(mapping.items()):
+                if value in collisions:
+                    mapping[span] = f"{value} [{span[0]},{span[1]})"
 
-    only_snippets = list(dict.fromkeys(only_map[span] for span in admitted_spans))
-    not_snippets = list(dict.fromkeys(not_map[span] for span in not_at_spans))
-    return only_snippets, not_snippets
+    return {
+        label: list(dict.fromkeys(maps[label][span] for span in spans))
+        for label, spans in groups.items()
+        if label in maps
+    }
 
 
 def format_scoped_reference_lines(
@@ -654,7 +904,9 @@ def format_scoped_reference_lines(
     (``raw_other_count == 0``, including occurrences covered by longer global
     terms). Whenever any other raw occurrence exists — even if covered by a
     longer global term — ``ONLY at:`` snippets are preserved without adding
-    global-term spans into ``NOT at:``.
+    global-term spans into ``NOT at:``. A position-uncertain occurrence is
+    rendered as ``POSSIBLY at:`` and never lets the compression claim every
+    occurrence is admitted.
 
     ``partition`` is the result a caller already computed for exactly this
     ``locked_text`` and ``references`` (``build_translation_prompt`` does); it
@@ -683,38 +935,65 @@ def format_scoped_reference_lines(
             {
                 (occ.model_start, occ.model_end)
                 for occ in ref.occurrences
-                if type(occ.model_start) is int and type(occ.model_end) is int
+                if occ.admitted
+                and type(occ.model_start) is int
+                and type(occ.model_end) is int
             }
         )
+        uncertain_spans = sorted(
+            {
+                (occ.model_start, occ.model_end)
+                for occ in ref.occurrences
+                if occ.uncertain
+                and type(occ.model_start) is int
+                and type(occ.model_end) is int
+            }
+        )
+        if not admitted_spans and not uncertain_spans:
+            continue
         admitted_set = set(admitted_spans)
-        raw_other_count = 0
-        not_at_spans: list[tuple[int, int]] = []
-        for span in partition.raw_spans[ref.source]:
-            if span in admitted_set:
-                continue
-            raw_other_count += 1
-            if not _is_strictly_enclosed(span, global_occ_spans):
-                not_at_spans.append(span)
+        uncertain_set = set(uncertain_spans)
+        other_spans: set[tuple[int, int]] = {
+            span
+            for span in partition.raw_spans[ref.source]
+            if span not in admitted_set and span not in uncertain_set
+        }
+        raw_other_count = len(other_spans)
+        not_at_spans: list[tuple[int, int]] = [
+            span
+            for span in sorted(other_spans)
+            if not _is_strictly_enclosed(span, global_occ_spans)
+        ]
 
         header = f"{ref.source} = {target} ({ref.category})"
-        if raw_other_count == 0 and len(admitted_spans) > compress_threshold:
+        if (
+            raw_other_count == 0
+            and not uncertain_spans
+            and len(admitted_spans) > compress_threshold
+        ):
             lines.append(f"{header} — (all occurrences in this text)")
-        elif not not_at_spans:
-            only_snippets = list(
-                dict.fromkeys(
-                    _local_context_snippet(locked_text, s, e, radius=radius)
-                    for s, e in admitted_spans
-                )
-            )
-            lines.append(f"{header} — ONLY at: {'; '.join(only_snippets)}")
-        else:
-            only_snippets, not_snippets = _disambiguate_scoped_snippets(
-                locked_text, admitted_spans, not_at_spans, radius=radius
-            )
-            lines.append(
-                f"{header} — ONLY at: {'; '.join(only_snippets)}"
-                f" | NOT at: {'; '.join(not_snippets)}"
-            )
+            continue
+        rendered = _disambiguate_scoped_snippets(
+            locked_text,
+            {
+                "only": admitted_spans,
+                "possibly": uncertain_spans,
+                "not": not_at_spans,
+            },
+            radius=radius,
+        )
+        only_snippets = rendered.get("only", [])
+        possibly_snippets = rendered.get("possibly", [])
+        not_snippets = rendered.get("not", [])
+        parts: list[str] = []
+        if only_snippets:
+            parts.append(f"ONLY at: {'; '.join(only_snippets)}")
+        if possibly_snippets:
+            parts.append(f"POSSIBLY at: {'; '.join(possibly_snippets)}")
+        if not_snippets:
+            parts.append(f"NOT at: {'; '.join(not_snippets)}")
+        if parts:
+            lines.append(f"{header} — " + " | ".join(parts))
     return tuple(lines)
 
 
@@ -1526,6 +1805,7 @@ def _lock_mixed_single_char_names_with_deltas(
                         segment_index=occ.segment_index,
                         model_start=occ.model_start + shift,
                         model_end=occ.model_end + shift,
+                        position=occ.position,
                     )
                 )
             else:
@@ -1688,6 +1968,7 @@ def prepare_term_segment(
     match_view: _MatchView | None = None,
     preselected_spans: Sequence[TermSpan] | None = None,
     preselected_extended_spans: Sequence[TermSpan] | None = None,
+    position_spans: Sequence[tuple[int, int]] | None = None,
 ) -> PreparedTerms:
     """Prepare one visible segment; offsets refer to its full visible context.
 
@@ -1827,6 +2108,28 @@ def prepare_term_segment(
             )
         ]
 
+    mapped_selected = tuple(
+        replace(
+            span,
+            start=span.start + context_offset,
+            end=span.end + context_offset,
+        )
+        for span in selected
+    )
+    uncertain_name_spans = (
+        _uncertain_latin_name_spans(
+            view.text,
+            mapped_selected,
+            categories,
+            known_spans=(
+                position_spans
+                if position_spans is not None
+                else tuple((span.start, span.end) for span in mapped_selected)
+            ),
+        )
+        if to_chinese is True
+        else frozenset()
+    )
     parts: list[str] = []
     locks: list[Lock] = []
     references: list[TermReference] = []
@@ -1900,6 +2203,15 @@ def prepare_term_segment(
                     segment_index=segment_index,
                     model_start=output_length,
                     model_end=output_length + (end - start),
+                    position=(
+                        "uncertain"
+                        if (
+                            span.start + context_offset,
+                            span.end + context_offset,
+                        )
+                        in uncertain_name_spans
+                        else "admitted"
+                    ),
                 )
                 for choice_zh, choice_en, choice_category in choices or (
                     (zh, en, category),
@@ -2078,6 +2390,9 @@ def prepare_protected_terms(
         excluded=getattr(lockable, "excluded_sources", frozenset()),
     )
     query_context = view.text
+    segment_match_offsets = tuple(
+        view.segment(segment, start)[1] for segment, start in segment_pairs
+    )
 
     candidates = reference_candidates if (to_chinese is not None and reference_candidates) else {}
     single_char_sources: Sequence[tuple[str, tuple[str, str]]] = (
@@ -2089,11 +2404,12 @@ def prepare_protected_terms(
     # The case-relaxed channel needs the same one-per-request precomputation:
     # without it every visible segment re-derives the paragraph spans and the
     # official paragraphs for the whole context on its own.
-    soft_casing_hits = bool(
-        to_chinese is True
-        and soft_casing_index
-        and soft_casing_index.matches(query_context)
+    soft_casing_matches = (
+        soft_casing_index.matches(query_context)
+        if to_chinese is True and soft_casing_index
+        else ()
     )
+    soft_casing_hits = bool(soft_casing_matches)
     need_official_paragraphs = False
     if (
         to_chinese is not None and (candidates or context_gated_reference_only)
@@ -2200,6 +2516,28 @@ def prepare_protected_terms(
             for idx, spans in zip(soft_indices, extended_batch, strict=True):
                 segment_extended_spans[idx] = spans
 
+    # The position check reads the whole visible context, while selection runs
+    # per segment. Carry every segment's selected spans in context coordinates
+    # so a term in a following segment (or behind the next inline tag) is still
+    # recognized as a selected official word.
+    position_spans: tuple[tuple[int, int], ...] = tuple(
+        (
+            span.start + segment_match_offsets[index],
+            span.end + segment_match_offsets[index],
+        )
+        for index in range(len(segments))
+        for spans in (
+            segment_primary_spans[index],
+            segment_extended_spans[index] or (),
+        )
+        for span in spans
+    )
+    if context_primary:
+        position_spans += tuple((span.start, span.end) for span in context_primary)
+    position_spans += tuple(
+        (match.start, match.end) for match in soft_casing_matches
+    )
+
     locked_segments: list[str] = []
     locks: list[Lock] = []
     references: list[TermReference] = []
@@ -2237,6 +2575,7 @@ def prepare_protected_terms(
             match_view=view,
             preselected_spans=segment_primary_spans[segment_index],
             preselected_extended_spans=segment_extended_spans[segment_index],
+            position_spans=position_spans,
         )
         locked_segments.append(prepared.locked_text)
         locks.extend(prepared.locks)

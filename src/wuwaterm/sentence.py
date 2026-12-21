@@ -90,13 +90,15 @@ from .term_matching import (
 )
 from .term_preparation import (
     CONTEXTUAL_REFERENCE_CATEGORIES as CONTEXTUAL_REFERENCE_CATEGORIES,
+    QUOTE_PAIRS,
     TermOccurrence as TermOccurrence,
     TermReference as TermReference,
+    name_position_anchor,
     new_placeholder_prefix,
     prepare_protected_terms,
     prepare_term_segment,
 )
-from .text_spans import paragraph_ranges, segment_core, sentence_ranges_v2
+from .text_spans import clause_units, paragraph_ranges, segment_core
 from .translation_plan import (
     ANO_READING_INSTRUCTION,
     CONTEXT_RULES_INSTRUCTION,
@@ -735,13 +737,23 @@ def _lf_span(source: str, start: int, end: int) -> tuple[int, int]:
 
 @dataclass(frozen=True)
 class _ExpectedTerm:
-    """One source spelling whose official Chinese the answer should carry."""
+    """One source spelling whose official Chinese the answer should carry.
+
+    ``protected`` entries come from a position the request marked uncertain
+    (a quoted spelling or a one-word name continued by an unknown capitalized
+    word). They are never a missing-term requirement; they stay in the
+    position analysis so a retry cannot silently overwrite the preserved
+    source name with the official translation.
+    """
 
     surface: str
     targets: tuple[str, ...]
     spans: tuple[tuple[int, int], ...]
     targets_complete: bool = True
     obligation: str = "required"
+    protected: bool = False
+    quote_pair: tuple[str, str] | None = None
+    continuation: str | None = None
 
 
 # Guidance the request itself marks as "may well be an ordinary word": the
@@ -798,10 +810,41 @@ def _expected_terms_from_ledger(
     source occurrence keeps its own position and obligation: identical surfaces
     at different places are never merged, so context and target checks judge
     each occurrence separately.
+
+    The one ambiguous mention kept is the one whose ``decided_by`` is
+    ``position_evidence``: its position is formally doubtful but not settled
+    against the official pair, and it becomes a protected expected term so the
+    #635 retry checks still see the preserved name. It is never required or
+    preferred.
     """
     alternatives: dict[tuple[int, int], dict[str, str]] = {}
     span_obligation: dict[tuple[int, int], str] = {}
+    protected_terms: list[_ExpectedTerm] = []
     for mention in ledger.mentions:
+        if mention.decided_by == "position_evidence":
+            if len(mention.candidates) != 1:
+                continue
+            sense = mention.candidates[0]
+            start, end = mention.span
+            if not (0 <= start < end <= len(source)):
+                continue
+            surface = layout_text(source[start:end]).strip()
+            target = sense.zh_hans
+            if not surface or not target:
+                continue
+            quote_pair, continuation = name_position_anchor(source, start, end)
+            protected_terms.append(
+                _ExpectedTerm(
+                    surface,
+                    (target,),
+                    (_lf_span(source, start, end),),
+                    obligation="optional",
+                    protected=True,
+                    quote_pair=quote_pair,
+                    continuation=continuation,
+                )
+            )
+            continue
         if mention.obligation not in ("required", "preferred"):
             continue
         if mention.decision != "linked" or mention.linked_sense is None:
@@ -821,7 +864,10 @@ def _expected_terms_from_ledger(
             span_obligation[(start, end)] = "required"
         else:
             span_obligation.setdefault((start, end), "preferred")
-    return _expected_terms_from_positions(source, alternatives, span_obligation)
+    return (
+        *protected_terms,
+        *_expected_terms_from_positions(source, alternatives, span_obligation),
+    )
 
 
 def _offered_expected_terms(
@@ -1133,25 +1179,6 @@ def _count_latin_word_occurrences(text: str, words: Sequence[str]) -> int:
     return _merged_span_count(spans)
 
 
-_CLAUSE_BREAK_RE = re.compile(r"[;；]")
-
-
-def _clause_units(text: str) -> tuple[tuple[int, int], ...]:
-    """Return non-empty sentences and semicolon clauses as trimmed ranges."""
-    units: list[tuple[int, int]] = []
-    for start, end in sentence_ranges_v2(text):
-        clause_start = start
-        for match in _CLAUSE_BREAK_RE.finditer(text, start, end):
-            core_start, core_end = segment_core(text, clause_start, match.start())
-            if core_start < core_end:
-                units.append((core_start, core_end))
-            clause_start = match.end()
-        core_start, core_end = segment_core(text, clause_start, end)
-        if core_start < core_end:
-            units.append((core_start, core_end))
-    return tuple(units)
-
-
 def _paragraph_units(text: str) -> tuple[tuple[int, int], ...]:
     """Return non-empty paragraphs as whitespace-trimmed ranges."""
     units: list[tuple[int, int]] = []
@@ -1178,7 +1205,7 @@ def _aligned_clause_units(
     """Pair source clauses with target clauses when their layout agrees."""
     if not source_units:
         return None
-    target_units = _clause_units(target)
+    target_units = clause_units(target)
     if len(target_units) != len(source_units):
         return None
     return tuple(zip(source_units, target_units, strict=True))
@@ -1246,7 +1273,13 @@ class ConfirmedOfficialTerms:
 
 @dataclass(frozen=True)
 class _ReferenceEntry:
-    """One expected term position with its shared position metadata."""
+    """One expected term position with its shared position metadata.
+
+    ``context_scoped`` marks the surfaces whose meaning the existing game
+    context has to judge (the multi-sense set). ``protected`` marks a position
+    the request left uncertain: it never counts as applicable, but it stays in
+    its group so retry protection can compare it.
+    """
 
     term: _ExpectedTerm
     span: tuple[int, int]
@@ -1254,9 +1287,11 @@ class _ReferenceEntry:
     words: frozenset[str]
     official_note: str
     preferred: bool
-    multi_sense: bool
     unit_index: int | None
     in_game_context: bool
+    context_scoped: bool = False
+    protected: bool = False
+    anchor_ordinal: int = 0
 
 
 @dataclass(frozen=True)
@@ -1306,7 +1341,7 @@ def _analyze_reference_positions(
             ):
                 continue
             raw.append((term, span))
-    metadata: list[tuple[str, frozenset[str], str, bool, bool]] = []
+    metadata: list[tuple[str, frozenset[str], str, bool, bool, bool]] = []
     for term, _span in raw:
         # The dictionary lookup that produced a mention may have matched a
         # full-width spelling; the ordinary-word and homograph gates are
@@ -1318,28 +1353,43 @@ def _analyze_reference_positions(
             f" (official: {', '.join(term.targets)})" if term.targets else ""
         )
         preferred = term.obligation == "preferred"
-        multi_sense = bool(words & _POST_VERIFY_MULTI_SENSE_WORDS)
-        metadata.append((folded, words, official_note, preferred, multi_sense))
-    has_multi_sense = any(meta[4] for meta in metadata)
-    source_units = _clause_units(source) if has_multi_sense else ()
-    source_paragraphs = _paragraph_units(source) if has_multi_sense else ()
+        context_scoped = bool(words & _POST_VERIFY_MULTI_SENSE_WORDS)
+        metadata.append(
+            (folded, words, official_note, preferred, context_scoped, term.protected)
+        )
+    # An uncertain position keeps its surface's group alive even when the
+    # surface is not one of the multi-sense words: the group is the shared unit
+    # the #635 retry check already compares, and dropping the position would
+    # make an overwrite of the preserved name invisible.
+    position_keys = {
+        (meta[0], raw[index][0].targets)
+        for index, meta in enumerate(metadata)
+        if meta[4] or meta[5]
+    }
+    has_position_groups = bool(position_keys)
+    source_units = clause_units(source) if has_position_groups else ()
+    source_paragraphs = _paragraph_units(source) if has_position_groups else ()
     entries: list[_ReferenceEntry] = []
     buckets: dict[tuple[str, tuple[str, ...]], list[int]] = {}
     for index, ((term, span), meta) in enumerate(
         zip(raw, metadata, strict=True)
     ):
-        folded, words, official_note, preferred, multi_sense = meta
+        folded, words, official_note, preferred, context_scoped, protected = meta
+        key = (folded, term.targets)
+        grouped = key in position_keys
         unit_index: int | None = None
         in_game_context = False
-        if multi_sense:
+        if grouped or context_scoped:
             unit_index = _occurrence_clause_index(source_units, span)
+        if context_scoped:
             context = (
                 source[source_units[unit_index][0] : source_units[unit_index][1]]
                 if unit_index is not None
                 else source[span[0] : span[1]]
             )
             in_game_context = _has_en_zh_game_context(context, term.surface)
-            buckets.setdefault((folded, term.targets), []).append(index)
+        if grouped:
+            buckets.setdefault(key, []).append(index)
         entries.append(
             _ReferenceEntry(
                 term=term,
@@ -1348,9 +1398,22 @@ def _analyze_reference_positions(
                 words=words,
                 official_note=official_note,
                 preferred=preferred,
-                multi_sense=multi_sense,
                 unit_index=unit_index,
                 in_game_context=in_game_context,
+                context_scoped=context_scoped,
+                protected=protected,
+                anchor_ordinal=(
+                    _source_anchor_ordinal(
+                        source,
+                        span,
+                        term,
+                        source_units[unit_index]
+                        if unit_index is not None
+                        else (span[0], span[1]),
+                    )
+                    if protected
+                    else 0
+                ),
             )
         )
     groups = tuple(
@@ -1361,10 +1424,22 @@ def _analyze_reference_positions(
             ),
             entry_indices=tuple(indices),
             applicable_indices=tuple(
-                i for i in indices if entries[i].in_game_context
+                i
+                for i in indices
+                if not entries[i].protected
+                and (
+                    not entries[i].context_scoped
+                    or entries[i].in_game_context
+                )
             ),
             out_of_domain_indices=tuple(
-                i for i in indices if not entries[i].in_game_context
+                i
+                for i in indices
+                if entries[i].protected
+                or (
+                    entries[i].context_scoped
+                    and not entries[i].in_game_context
+                )
             ),
         )
         for (_folded, targets), indices in buckets.items()
@@ -1465,6 +1540,184 @@ def _out_of_domain_reference_regressed(
     return retry_official > draft_official
 
 
+
+
+def _quote_spans(text: str) -> tuple[tuple[int, int], ...]:
+    """Content spans of every quoted run, whatever quote pair was used."""
+    spans: list[tuple[int, int]] = []
+    for opener, closer in QUOTE_PAIRS.items():
+        spans.extend(
+            (match.start(1), match.end(1))
+            for match in re.finditer(
+                rf"{re.escape(opener)}(.*?){re.escape(closer)}", text
+            )
+        )
+    return tuple(sorted(spans))
+
+
+_QUOTE_TRANSLATION = str.maketrans(
+    {ch: '"' for ch in (*QUOTE_PAIRS.keys(), *QUOTE_PAIRS.values())}
+)
+# Punctuation and layout carry no name identity: a repair may change a
+# sentence break into a comma, a Chinese comma into an English one, or move a
+# space around a masked token. Names and their order are kept.
+_PUNCTUATION_TRANSLATION = str.maketrans(
+    {ch: " " for ch in "。，,；;！!？?.、：:"}
+)
+
+
+def _hard_repair_skeleton(text: str) -> str:
+    """Text with format tokens, numbers and layout made neutral.
+
+    The markup and number scanners are the shared ones from
+    ``structural_checks``: internal placeholders, ``{0}``, ``{{name}}``,
+    ``%s``, legal inline tags and numeric anchors. Ordinary angle-bracket prose
+    is not a tag and stays. Two clauses with the same skeleton can differ only
+    in ways the structure checks already own, or in quote and clause
+    punctuation, not in names or their order.
+    """
+    normalized = text.translate(_QUOTE_TRANSLATION)
+    spans = [
+        match.span()
+        for pattern in (
+            _structural_checks._MARKUP_RE,
+            _structural_checks._ANCHOR_NUMBER_RE,
+        )
+        for match in pattern.finditer(normalized)
+    ]
+    masked: list[str] = []
+    cursor = 0
+    for start, end in sorted(spans):
+        if start < cursor:
+            continue
+        masked.append(normalized[cursor:start])
+        masked.append(" ")
+        cursor = end
+    masked.append(normalized[cursor:])
+    collapsed = " ".join(
+        "".join(masked).translate(_PUNCTUATION_TRANSLATION).split()
+    )
+    # A space between two CJK scalars is layout, not a word boundary; an
+    # English space stays significant.
+    return "".join(
+        ch
+        for index, ch in enumerate(collapsed)
+        if not (
+            ch == " "
+            and index > 0
+            and index + 1 < len(collapsed)
+            and is_cjk_character(collapsed[index - 1])
+            and is_cjk_character(collapsed[index + 1])
+        )
+    )
+
+
+def _token_positions(text: str, token: str) -> tuple[int, ...]:
+    return tuple(
+        match.start()
+        for match in re.finditer(
+            rf"(?<![A-Za-z0-9]){re.escape(token)}(?![A-Za-z0-9])",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _preceding_word(text: str, pos: int) -> str:
+    match = re.search(r"([A-Za-z\u3400-\u9fff\u00b7'\u2019\-]+)[ \t]+$", text[:pos])
+    return match.group(1) if match is not None else ""
+
+
+def _name_slots(text: str, term: _ExpectedTerm) -> tuple[tuple[int, int], ...]:
+    """Quoted runs and unquoted known-name runs, in text order.
+
+    A quote is a slot whatever its content, so a transliterated name still has
+    a place. An unquoted occurrence of the source or an official target is a
+    slot too, which keeps an admitted name that the answer left bare in the
+    same ordinal space as a quoted one.
+    """
+    quote_spans = _quote_spans(text)
+    slots: set[tuple[int, int]] = set(quote_spans)
+    for surface in (term.surface, *plural_forms(term.surface), *term.targets):
+        if not surface:
+            continue
+        for pos in _token_positions(text, surface):
+            end = pos + len(surface)
+            if any(
+                quote_start <= pos and end <= quote_end
+                for quote_start, quote_end in quote_spans
+            ):
+                continue
+            slots.add((pos, end))
+    return tuple(sorted(slots))
+
+
+def _source_anchor_ordinal(
+    source: str,
+    span: tuple[int, int],
+    term: _ExpectedTerm,
+    unit: tuple[int, int],
+) -> int:
+    """Which slot inside this clause the protected position belongs to."""
+    unit_start, unit_end = unit
+    local_start = span[0] - unit_start
+    local_end = span[1] - unit_start
+    unit_text = source[unit_start:unit_end]
+    if term.quote_pair is not None:
+        for index, (slot_start, slot_end) in enumerate(_name_slots(unit_text, term)):
+            if slot_start <= local_start and local_end <= slot_end:
+                return index
+    elif term.continuation:
+        for index, pos in enumerate(_token_positions(unit_text, term.continuation)):
+            if local_end <= pos and not unit_text[local_end:pos].strip(" \t"):
+                return index
+    return 0
+
+
+def _anchored_slots(text: str, term: _ExpectedTerm) -> tuple[str, ...] | None:
+    """The local ranges this position can be compared through, in order."""
+    if term.quote_pair is not None:
+        return tuple(text[start:end] for start, end in _name_slots(text, term))
+    if term.continuation:
+        return tuple(
+            _preceding_word(text, pos)
+            for pos in _token_positions(text, term.continuation)
+        )
+    return None
+
+
+def _protected_position_regressed(
+    draft_slots: tuple[str, ...] | None,
+    retry_slots: tuple[str, ...] | None,
+    entry: _ReferenceEntry,
+) -> bool | None:
+    """Judge one preserved position: True regressed, False clean, None unknown.
+
+    Slots are paired by their position in the clause (the n-th quoted run or
+    the word before the n-th continuation), never summed, and different quote
+    characters are equivalent. ``None`` means the position can no longer be
+    identified; the caller then decides from the repair kind, instead of
+    treating the ambiguity as a name change or as proof of correctness.
+    """
+    if draft_slots is None or retry_slots is None:
+        return None
+    if len(draft_slots) != len(retry_slots):
+        return None
+    if entry.anchor_ordinal >= len(draft_slots):
+        return None
+    draft_content = draft_slots[entry.anchor_ordinal]
+    retry_content = retry_slots[entry.anchor_ordinal]
+    draft_source = _count_latin_word_occurrences(
+        draft_content, (entry.term.surface,)
+    )
+    retry_source = _count_latin_word_occurrences(
+        retry_content, (entry.term.surface,)
+    )
+    draft_official = _count_term_occurrences(draft_content, entry.term.targets)
+    retry_official = _count_term_occurrences(retry_content, entry.term.targets)
+    return retry_source < draft_source or retry_official > draft_official
+
+
 def _aligned_out_of_domain_regressed(
     analysis: _ReferencePositionAnalysis,
     group: _MultiSenseGroup,
@@ -1472,8 +1725,17 @@ def _aligned_out_of_domain_regressed(
     retry: str,
     draft_aligned: Sequence[tuple[tuple[int, int], tuple[int, int]]],
     retry_aligned: Sequence[tuple[tuple[int, int], tuple[int, int]]],
+    *,
+    term_review: bool,
 ) -> bool:
-    """Compare out-of-domain positions under shared clause alignment."""
+    """Compare out-of-domain positions under shared clause alignment.
+
+    Identifiable protected positions are compared one by one. When one can no
+    longer be identified, a preferred-only retry is refused (there is no way
+    to prove the name was fixed at the right place), while a hard repair falls
+    back to #635's whole-clause source-name/official-name check so an
+    unchanged protected clause does not block a number or structure repair.
+    """
     out_units: set[int] = set()
     for index in group.out_of_domain_indices:
         unit_index = analysis.entries[index].unit_index
@@ -1482,10 +1744,53 @@ def _aligned_out_of_domain_regressed(
     for unit_index in sorted(out_units):
         _source_unit, (draft_start, draft_end) = draft_aligned[unit_index]
         _source_unit, (retry_start, retry_end) = retry_aligned[unit_index]
+        draft_clause = draft[draft_start:draft_end]
+        retry_clause = retry[retry_start:retry_end]
+        protected = [
+            index
+            for index in group.out_of_domain_indices
+            if analysis.entries[index].unit_index == unit_index
+            and analysis.entries[index].protected
+        ]
+        unidentifiable = False
+        slot_cache: dict[
+            tuple[str, tuple[str, ...], tuple[str, str] | None, str | None],
+            tuple[tuple[str, ...] | None, tuple[str, ...] | None],
+        ] = {}
+        for index in protected:
+            term = analysis.entries[index].term
+            key = (term.surface, term.targets, term.quote_pair, term.continuation)
+            if key not in slot_cache:
+                slot_cache[key] = (
+                    _anchored_slots(draft_clause, term),
+                    _anchored_slots(retry_clause, term),
+                )
+            outcome = _protected_position_regressed(
+                *slot_cache[key], analysis.entries[index]
+            )
+            if outcome is True:
+                return True
+            if outcome is None:
+                unidentifiable = True
+        if unidentifiable:
+            if term_review:
+                return True
+            if _hard_repair_skeleton(draft_clause) != _hard_repair_skeleton(
+                retry_clause
+            ):
+                # The clause changed beyond numbers, structure and quote
+                # style, and the name position cannot be located: do not
+                # accept the rewrite on equal totals.
+                return True
+            continue
+        has_applicable = any(
+            analysis.entries[index].unit_index == unit_index
+            for index in group.applicable_indices
+        )
+        if protected and has_applicable:
+            continue
         if _out_of_domain_reference_regressed(
-            draft[draft_start:draft_end],
-            retry[retry_start:retry_end],
-            group,
+            draft_clause, retry_clause, group
         ):
             return True
     return False
@@ -1533,6 +1838,28 @@ def _paragraph_out_of_domain_regressed(
     return False
 
 
+def _unaligned_out_of_domain_regressed(
+    analysis: _ReferencePositionAnalysis,
+    group: _MultiSenseGroup,
+    draft: str,
+    retry: str,
+) -> bool:
+    """Protect preserved names without clause alignment.
+
+    With no alignment a protected position cannot be checked item by item, so
+    only a change that is provably limited to numbers, structure and quote
+    style is allowed; any other change falls back to #635's whole-group check.
+    """
+    protected = [
+        index
+        for index in group.out_of_domain_indices
+        if analysis.entries[index].protected
+    ]
+    if protected and _hard_repair_skeleton(draft) != _hard_repair_skeleton(retry):
+        return True
+    return _out_of_domain_reference_regressed(draft, retry, group)
+
+
 def _retry_regresses_aligned_reference_context(
     analysis: _ReferencePositionAnalysis,
     draft: str,
@@ -1567,12 +1894,18 @@ def _retry_regresses_aligned_reference_context(
     if draft_aligned is not None and retry_aligned is not None:
         for group in (*out_only_groups, *mixed_groups):
             if _aligned_out_of_domain_regressed(
-                analysis, group, draft, retry, draft_aligned, retry_aligned
+                analysis,
+                group,
+                draft,
+                retry,
+                draft_aligned,
+                retry_aligned,
+                term_review=term_review,
             ):
                 return True
         return False
     for group in out_only_groups:
-        if _out_of_domain_reference_regressed(draft, retry, group):
+        if _unaligned_out_of_domain_regressed(analysis, group, draft, retry):
             return True
     if mixed_groups and term_review:
         # A term-review retry on mixed contexts must keep the shared clause
@@ -1582,7 +1915,7 @@ def _retry_regresses_aligned_reference_context(
     for group in mixed_groups:
         if _paragraph_out_of_domain_regressed(analysis, group, draft, retry):
             return True
-        if _out_of_domain_reference_regressed(draft, retry, group):
+        if _unaligned_out_of_domain_regressed(analysis, group, draft, retry):
             return True
     return False
 
@@ -2975,7 +3308,12 @@ class SentenceTranslator:
 
         for index, entry in enumerate(analysis.entries):
             term = entry.term
-            if entry.multi_sense:
+            if term.protected:
+                # An uncertain position is never a missing-term
+                # requirement; it exists here only for the retry protection
+                # above.
+                continue
+            if entry.context_scoped:
                 if index not in missing_multi:
                     continue
                 record_term_defect(

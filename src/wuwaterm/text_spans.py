@@ -62,3 +62,27 @@ def paragraph_ranges(text: str) -> list[tuple[int, int]]:
     return cast(
         list[tuple[int, int]], _native_kernel.require_native_module().paragraph_ranges(text)
     )
+
+
+_CLAUSE_BREAK_RE = re.compile(r"[;；]")
+
+
+def clause_units(text: str) -> tuple[tuple[int, int], ...]:
+    """Non-empty sentences and semicolon clauses as trimmed ranges.
+
+    The shared view of "one clause" used by contextual position checks: a
+    sentence from ``sentence_ranges_v2`` split again at ``;``/``；`` so a fix in
+    one semicolon clause is judged against that clause alone.
+    """
+    units: list[tuple[int, int]] = []
+    for start, end in sentence_ranges_v2(text):
+        clause_start = start
+        for match in _CLAUSE_BREAK_RE.finditer(text, start, end):
+            core_start, core_end = segment_core(text, clause_start, match.start())
+            if core_start < core_end:
+                units.append((core_start, core_end))
+            clause_start = match.end()
+        core_start, core_end = segment_core(text, clause_start, end)
+        if core_start < core_end:
+            units.append((core_start, core_end))
+    return tuple(units)
