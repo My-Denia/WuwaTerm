@@ -94,7 +94,9 @@ count. Each reference gets one of:
 - `old_candidate_wrong` (旧候选误供) - the later table gives a different
   Chinese name for the same English key and the answer uses that one;
 - `no_candidate` (无候选) - a later name is bounded in the source and used in
-  the answer, but the old plan had no reference for that English key;
+  the answer, but the old plan had no reference for that English key. Only
+  character-name tables (`RoleInfo`, `FavorRoleInfo`) count here; Speaker rows
+  that are roles, titles or pronouns are reported as unjudged, not as misses;
 - `undecidable` (无法判断) - no bounded source mention, no later-table
   identity, or the answer uses several identities at once.
 
@@ -115,7 +117,9 @@ are a negative control and never resolve an anchor:
 - `pure_new_name` - neither the id nor the name exists historically.
 
 The id wins when both signals exist, so a later rename is not reported as a
-new name.
+new name. `load_dictionary_index` is itself guarded by a synthetic minimal
+collision fixture that runs it for real: a non-Term numeric id must stay
+unresolved, and a colliding id must keep only the `Term<n>_Title` row.
 
 ## Reading the numbers
 
@@ -152,28 +156,6 @@ Remote (the manual workflow; no secret, no artifact, no production change):
    classes.
 3. Read the job log. The JSON report is written under the runner temp directory
    and is intentionally not uploaded.
-
-### Rehearsing before merge
-
-`workflow_dispatch` is only available once the workflow file exists on the
-default branch (GitHub does not list it before that), and no existing CI job
-checks out the game data or runs this replay. So the first manual dispatch is
-normally after merge. Pre-merge rehearsal uses a branch-specific trigger in this
-workflow:
-
-```yaml
-on:
-  push:
-    branches: [chore/historical-knowledge-replay]
-  workflow_dispatch:
-```
-
-A push carries no `inputs`, so the workflow omits the flags and the script's
-defaults apply - the same values as the dispatch form. The trigger stays only
-for the rehearsal and is removed before merge; keeping it would be dead
-configuration. A label-gated `pull_request: types: [labeled]` trigger was
-evaluated and rejected: no such label exists yet and it would create a skipped
-run for every label event in the repository.
 
 The workflow installs from source with the same locked CI resolution rather
 than pulling a container image. For the record, the

@@ -38,6 +38,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import types
 from contextlib import closing
@@ -63,6 +64,10 @@ TERM_TITLE_RE = re.compile(r"^Term(\d+)_Title$")
 # Official bilingual name rows used as the independent later-version name table.
 NAME_KEY_RE = re.compile(r"^(?:RoleInfo|Speaker|FavorRoleInfo)_\d+_Name$")
 NAME_MAX_CHARS = 120
+# Character-name tables whose rows are proper names. Speaker rows also carry
+# roles, titles and pronouns, so they are reported as unjudged for no-candidate.
+VERIFIED_NAME_FAMILIES = frozenset({"RoleInfo", "FavorRoleInfo"})
+COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
 class ReplayError(RuntimeError):
@@ -556,6 +561,7 @@ class LaterName:
     en: str
     en_surface: str
     zh: str
+    key_family: str
 
 
 def _multitext_names(data_dir: Path, rev: str, lang: str) -> dict[str, str]:
@@ -585,6 +591,7 @@ def later_name_table(data_dir: Path, rev: str) -> tuple[LaterName, ...]:
     comes from the same TextMap id in both languages, so it is bilingual
     co-occurrence rather than a guess from one side.
     """
+    from wuwaterm.builder import _PRONOUN_SPEAKERS, _clean_speaker_text
     from wuwaterm.normalize import normalize_text, strip_markup
 
     en_rows = _multitext_names(data_dir, rev, "en")
@@ -596,14 +603,22 @@ def later_name_table(data_dir: Path, rev: str) -> tuple[LaterName, ...]:
             continue
         en_surface = strip_markup(en_raw)
         zh_surface = strip_markup(zh_raw)
-        if not en_surface or not zh_surface:
+        # Same cleaning as the dictionary builder: "(Contacting)" and
+        # "（通讯中）" are communication state, not another identity.
+        zh_surface, en_surface = _clean_speaker_text(zh_surface, en_surface)
+        if not en_surface or not zh_surface or zh_surface in _PRONOUN_SPEAKERS:
             continue
         if len(en_surface) > NAME_MAX_CHARS or len(zh_surface) > NAME_MAX_CHARS:
             continue
         en = normalize_text(en_surface)
         zh = normalize_text(zh_surface)
         if en and zh:
-            names[(en, zh)] = LaterName(en=en, en_surface=en_surface, zh=zh)
+            names[(en, zh)] = LaterName(
+                en=en,
+                en_surface=en_surface,
+                zh=zh,
+                key_family=key.split("_", 1)[0],
+            )
     return tuple(names[key] for key in sorted(names))
 
 
@@ -663,7 +678,7 @@ def load_dictionary_index(terms_db: Path) -> DictionaryIndex:
     by_term_id: dict[str, set[tuple[str, str]]] = {}
     other_numeric_ids: dict[str, set[tuple[str, str]]] = {}
     zh_surfaces: set[str] = set()
-    with connect(terms_db) as conn:
+    with closing(connect(terms_db)) as conn:
         rows = conn.execute(
             "SELECT text_key, source_id, zh, en FROM terms ORDER BY id"
         ).fetchall()
@@ -681,51 +696,20 @@ def load_dictionary_index(terms_db: Path) -> DictionaryIndex:
         elif str(row["source_id"] or "").isdigit():
             other_numeric_ids.setdefault(str(row["source_id"]), set()).add(pair)
 
-    # Negative control: a numeric id that only belongs to a non-Term row must
-    # not resolve as a term id. Colliding ids may resolve, but only to the
-    # Term-title pairs. A bilingual pair that is identical under another
-    # category is not a leak; only pairs the Term row does not carry are.
-    unrelated = sorted(set(other_numeric_ids) - set(by_term_id))
-    if not unrelated:
-        raise ReplayError(
-            "numeric term-id negative control did not run: no non-Term numeric id"
-        )
     collisions = sorted(set(other_numeric_ids) & set(by_term_id))
-    identical_pair_collisions = sum(
-        len(other_numeric_ids[term_id] & by_term_id[term_id])
-        for term_id in collisions
-    )
-    distinct_pair_collisions = sum(
-        len(other_numeric_ids[term_id] - by_term_id[term_id])
-        for term_id in collisions
-    )
-    indexed_other_pairs = {
-        term_id: sorted(
-            str(pair)
-            for pair in (other_numeric_ids[term_id] - by_term_id[term_id])
-            & by_term_id[term_id]
-        )
-        for term_id in collisions
-    }
-    indexed_other_pairs = {
-        term_id: pairs for term_id, pairs in indexed_other_pairs.items() if pairs
-    }
-    if indexed_other_pairs:
-        raise ReplayError(
-            f"numeric source ids leaked into the term-id index: {indexed_other_pairs}"
-        )
     control = {
         "term_title_ids": len(by_term_id),
         "other_numeric_ids": len(other_numeric_ids),
         "numeric_collisions": len(collisions),
-        "identical_pair_collisions": identical_pair_collisions,
-        "distinct_pair_collisions": distinct_pair_collisions,
-        "indexed_other_pairs": 0,
-        "negative_control_id": unrelated[0],
-        "negative_control_resolved": unrelated[0] in by_term_id,
+        "identical_pair_collisions": sum(
+            len(other_numeric_ids[term_id] & by_term_id[term_id])
+            for term_id in collisions
+        ),
+        "distinct_pair_collisions": sum(
+            len(other_numeric_ids[term_id] - by_term_id[term_id])
+            for term_id in collisions
+        ),
     }
-    if control["negative_control_resolved"]:
-        raise ReplayError("an unrelated numeric id resolved as a term id")
 
     return DictionaryIndex(
         en_to_zh={key: tuple(sorted(value)) for key, value in sorted(en_to_zh.items())},
@@ -733,6 +717,45 @@ def load_dictionary_index(terms_db: Path) -> DictionaryIndex:
         zh_surfaces=frozenset(zh_surfaces),
         term_id_control=control,
     )
+
+
+def self_check_term_id_index() -> dict[str, Any]:
+    """Run the real index loader on a tiny collision fixture.
+
+    Guards the regression this replay hit once: indexing every numeric
+    ``source_id`` let an unrelated speaker row resolve an official term id.
+    A change that puts non-Term rows back into ``by_term_id`` fails here.
+    """
+    import sqlite3
+
+    with tempfile.TemporaryDirectory(prefix="wuwaterm-term-id-") as tmp:
+        path = Path(tmp) / "terms.db"
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute(
+                "CREATE TABLE terms (id INTEGER PRIMARY KEY, text_key TEXT, "
+                "source_id TEXT, zh TEXT, en TEXT)"
+            )
+            conn.executemany(
+                "INSERT INTO terms(text_key, source_id, zh, en) VALUES (?, ?, ?, ?)",
+                (
+                    ("Term850074_Title", "Term850074_Title", "鸣式", "Threnodian"),
+                    ("Speaker_850074_Name", "850074", "无关角色", "Unrelated"),
+                    ("ItemInfo_41400010_Name", "41400010", "道具", "Item"),
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        index = load_dictionary_index(path)
+    checks = {
+        "term_id_resolves_to_term_row": index.by_term_id.get("850074")
+        == (("鸣式", "Threnodian"),),
+        "unrelated_numeric_id_absent": "41400010" not in index.by_term_id,
+    }
+    if not all(checks.values()):
+        raise ReplayError(f"term-id index self-check failed: {checks}")
+    return {**checks, "fixture_rows": 3}
 
 
 def classify_answer_anchor(
@@ -812,13 +835,22 @@ def classify_plan_reference(
     substring. The old name counts as correctly supplied only when the later
     table still gives it for the same English key and the answer uses it.
     """
+    from wuwaterm.builder import _clean_speaker_text
     from wuwaterm.normalize import normalize_text
 
-    en = normalize_text(str(reference.get("en") or ""))
-    old_zh = normalize_text(str(reference.get("zh") or ""))
+    raw_en = str(reference.get("en") or "")
+    en = normalize_text(raw_en)
+    old_zh = normalize_text(_clean_speaker_text(str(reference.get("zh") or ""), raw_en)[0])
     source_bounded = _bounded_en(source_text, str(reference.get("source") or ""))
-    old_targets = sorted(set(index.en_to_zh.get(en, ())))
+    old_targets = sorted(
+        {
+            normalize_text(_clean_speaker_text(target, raw_en)[0])
+            for target in index.en_to_zh.get(en, ())
+        }
+        - {""}
+    )
     later_targets = sorted({row.zh for row in later_by_en.get(en, ())})
+    later_families = sorted({row.key_family for row in later_by_en.get(en, ())})
     later_in_answer = [target for target in later_targets if target in answer_hits]
     old_in_answer = bool(old_zh) and old_zh in answer_hits
 
@@ -839,6 +871,7 @@ def classify_plan_reference(
         "source_bounded": source_bounded,
         "old_targets": old_targets,
         "later_targets": later_targets,
+        "later_families": later_families,
         "later_targets_in_answer": later_in_answer,
         "answer_uses_old_target": old_in_answer,
     }
@@ -894,6 +927,7 @@ def score_probe(
     }
     no_candidate_rows: list[dict[str, str]] = []
     seen_no_candidate: set[tuple[str, str]] = set()
+    unjudged_name_mentions = 0
     for en, rows in sorted(later_by_en.items()):
         if en in referenced_en:
             continue
@@ -902,6 +936,12 @@ def score_probe(
                 name_row.zh not in answer_hits
                 or not _bounded_en(source_text, name_row.en_surface)
             ):
+                continue
+            # Speaker rows carry roles, titles and pronouns (Doctor, Girl, It,
+            # Students). Only character-name tables count as verified proper
+            # names for a no-candidate claim; the rest is reported unjudged.
+            if name_row.key_family not in VERIFIED_NAME_FAMILIES:
+                unjudged_name_mentions += 1
                 continue
             if (en, name_row.zh) in seen_no_candidate:
                 continue
@@ -919,7 +959,17 @@ def score_probe(
 
     groups: dict[str, dict[str, Any]] = {}
     for reference_row in reference_rows:
+        # A group needs a valid pair on both sides and the answer actually
+        # choosing a different later identity; an item missing from the later
+        # name table is not a same-name case.
+        if not reference_row["old_targets"] or not reference_row["later_targets"]:
+            continue
         if set(reference_row["old_targets"]) == set(reference_row["later_targets"]):
+            continue
+        if not any(
+            target != reference_row["zh"]
+            for target in reference_row["later_targets_in_answer"]
+        ):
             continue
         group = groups.setdefault(
             reference_row["en_key"],
@@ -927,12 +977,14 @@ def score_probe(
                 "name_key": reference_row["en_key"],
                 "old_targets": set(),
                 "later_targets": set(),
+                "later_families": set(),
                 "later_in_answer": set(),
                 "outcomes": set(),
             },
         )
         group["old_targets"].update(reference_row["old_targets"])
         group["later_targets"].update(reference_row["later_targets"])
+        group["later_families"].update(reference_row["later_families"])
         group["later_in_answer"].update(reference_row["later_targets_in_answer"])
         group["outcomes"].add(reference_row["class"])
     same_name_rows = [
@@ -940,6 +992,7 @@ def score_probe(
             "name_key": name,
             "old_targets": sorted(value["old_targets"]),
             "later_targets": sorted(value["later_targets"]),
+            "later_families": sorted(value["later_families"]),
             "later_in_answer": sorted(value["later_in_answer"]),
             "outcomes": sorted(value["outcomes"]),
         }
@@ -966,6 +1019,7 @@ def score_probe(
             "context_supplied": frozen["context_supplied"],
         },
         "reference_outcomes": outcomes,
+        "unjudged_name_mentions": unjudged_name_mentions,
         "same_name_identities": _bounded(same_name_rows),
         "answer_anchor_classes": _count(anchor_rows, "class"),
         "details": {
@@ -1140,7 +1194,10 @@ def _run_probes(
                 continue
             frozen[key] = freeze_plan(plan)
     finally:
-        asyncio.run(translator.aclose())
+        try:
+            asyncio.run(translator.aclose())
+        finally:
+            translator.service.close()
 
     # Scoring side only: read the answer and the independent later name table
     # after every plan is frozen.
@@ -1184,11 +1241,22 @@ def _run_probes(
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     started = time.time()
+    for label, value in (
+        ("--historical-core-commit", args.historical_core_commit),
+        ("--probe-data-commit", args.probe_data_commit),
+    ):
+        if not COMMIT_RE.fullmatch(value):
+            raise ReplayError(
+                f"{label} must be a full 40-character lowercase commit SHA, "
+                f"got {value!r}"
+            )
 
     historical = load_core_inputs(args.historical_core_commit)
     current = load_core_inputs("HEAD")
     isolation = install_isolation(historical, current)
+    term_id_self_check = self_check_term_id_index()
     _print_isolation(isolation.receipt)
+    print(f"term-id index self-check: {term_id_self_check}")
 
     if args.check_inputs:
         print(json.dumps(isolation.receipt, ensure_ascii=False, indent=2, sort_keys=True))
@@ -1234,6 +1302,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "runtime": {"native_kernel_available": native_kernel_available()},
         "isolation": isolation.receipt,
         "isolation_after_build": isolation_after,
+        "term_id_self_check": term_id_self_check,
         "verification": verification,
         "probes": probes,
         "probe_index_control": probe_index_control,
