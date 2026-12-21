@@ -763,9 +763,11 @@ def test_core_arms_propagate_request_timeout_and_classify_internal_timeout(
     policy = ev.RequestPolicyConfig()
     outcome_reason = {"value": "timeout"}
     seen_timeouts: list[float] = []
+    seen_budgets: list[object] = []
 
     async def fake_translate_request(service, translator, job, **kwargs):
         seen_timeouts.append(float(translator.llm_timeout_seconds))
+        seen_budgets.append(kwargs.get("execution_budget"))
         return TranslationOutcome(
             kind=KIND_ERROR,
             text="unavailable",
@@ -791,6 +793,7 @@ def test_core_arms_propagate_request_timeout_and_classify_internal_timeout(
 
     timed = asyncio.run(run_candidate("timeout"))
     assert seen_timeouts[-1] == 7.5
+    assert getattr(seen_budgets[-1], "timeout_seconds") == 7.5
     assert timed["timeout"] is True
     assert timed["failed"] is True
     assert timed["error_code"] == "llm_unavailable"
@@ -824,6 +827,7 @@ def test_core_arms_propagate_request_timeout_and_classify_internal_timeout(
     assert rc == 0
     worker_record = ev.read_json(out_path)
     assert seen_timeouts[-1] == 9.5
+    assert getattr(seen_budgets[-1], "timeout_seconds") == 9.5
     assert worker_record["timeout"] is True
     assert worker_record["failed"] is True
     assert worker_record["error_code"] == "llm_unavailable"

@@ -2029,17 +2029,19 @@ class SegmentExecutionBudget:
     )
 
     @property
+    def has_corrective_capacity(self) -> bool:
+        """Call counts only, independent of cancellation and the deadline."""
+        op = self.operation_budget
+        return self.corrective_calls_used < self.max_corrective_calls and (
+            op is None or (op.can_use_corrective_call and op.can_start_call)
+        )
+
+    @property
     def can_use_corrective_call(self) -> bool:
-        if self.corrective_calls_used >= self.max_corrective_calls:
-            return False
-        if self.operation_budget is not None:
-            return (
-                not self.operation_budget.is_cancelled
-                and not self.operation_budget.deadline_expired()
-                and self.operation_budget.can_use_corrective_call
-                and self.operation_budget.can_start_call
-            )
-        return True
+        op = self.operation_budget
+        return self.has_corrective_capacity and (
+            op is None or (not op.is_cancelled and not op.deadline_expired())
+        )
 
     def consume_corrective_call(self) -> None:
         if not self.can_use_corrective_call:
