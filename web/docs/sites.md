@@ -277,7 +277,9 @@ user continues, a timeout or server error marks the segment failed for a manual
 retry, and two consecutive identical failures stop the run. A used-up daily quota
 pauses the run with finished segments kept. Segment translation assembles the text
 in order, so it stops at any failed segment instead of skipping it. Within the same
-session it can continue from the failed segment. After a partially translated
+session it can continue from the failed segment. When Core returns a valid
+translation rate limit with positive safe-integer `Retry-After` seconds, the
+stopped run shows that delay and how to continue manually. After a partially translated
 manuscript is reopened (either with explicit untranslated `alignments` or as an
 unaligned partial prefix where translated paragraphs are fewer than source paragraphs),
 batch translation can resume the remaining segments in sequence while keeping finished

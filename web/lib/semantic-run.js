@@ -358,7 +358,7 @@ export function isQuotaPause(code) {
 }
 
 export function initialRun() {
-  return { kind: null, phase: 'idle', items: [], waitUntil: null, stopCode: null, stopRequestId: null, streak: { code: null, count: 0 } };
+  return { kind: null, phase: 'idle', items: [], waitUntil: null, stopCode: null, stopRequestId: null, stopRetryAfter: null, streak: { code: null, count: 0 } };
 }
 
 const patchItem = (state, key, patch) => state.items.map(item => (item.key === key ? { ...item, ...patch } : item));
@@ -400,14 +400,16 @@ export function runReducer(state, event) {
       if (action === 'pause_quota') return { ...state, items, phase: 'paused', waitUntil: null, stopCode: event.code, stopRequestId: requestId };
       // The user paused while this request was in flight: the run stays paused rather than turning into a stop, keeps the
       // failure for the paused line, and continuing resends the item.
-      if (state.phase === 'paused') return { ...state, items, waitUntil: null, stopCode: event.code, stopRequestId: requestId };
-      return { ...state, items, phase: 'stopped', waitUntil: null, stopCode: event.code, stopRequestId: requestId };
+      return {
+        ...state, items, phase: state.phase === 'paused' ? 'paused' : 'stopped', waitUntil: null,
+        stopCode: event.code, stopRequestId: requestId, stopRetryAfter: state.kind === 'translate' ? event.retryAfter ?? null : null,
+      };
     }
     case 'pause':
       return state.phase === 'running' || state.phase === 'waiting' ? { ...state, phase: 'paused', waitUntil: null } : state;
     case 'resume':
       return ['paused', 'waiting', 'stopped'].includes(state.phase)
-        ? settle({ ...state, phase: 'running', waitUntil: null, stopCode: null, stopRequestId: null, streak: { code: null, count: 0 } }) : state;
+        ? settle({ ...state, phase: 'running', waitUntil: null, stopCode: null, stopRequestId: null, stopRetryAfter: null, streak: { code: null, count: 0 } }) : state;
     case 'retry': {
       if (!item || item.status !== 'failed') return state;
       const next = { ...state, items: patchItem(state, event.key, { status: 'queued', code: null }) };

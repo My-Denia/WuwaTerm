@@ -23,7 +23,10 @@ and the dictionary is open whenever the service is translating.
 A revision name is a plain directory name. ``<pinned>-r<timestamp>-<rand>`` is
 used when a rebuild must coexist with an earlier database built from the same
 upstream commit with a different schema, while an imported database is named by
-its own dictionary identity. Nothing here trusts a name read from disk: the
+its own dictionary identity. A second import with the same Chinese/English
+dictionary identity but different localized rows, table contract or
+result-affecting metadata coexists under a unique name instead of reusing the
+earlier database's directory. Nothing here trusts a name read from disk: the
 pointer is validated against the revisions directory before it is followed.
 """
 
@@ -34,6 +37,7 @@ import errno
 import json
 import os
 import shutil
+import sqlite3
 import tempfile
 import threading
 import time
@@ -43,8 +47,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .constants import get_source_profile
-from .db import LEGACY_SCHEMA_VERSIONS, SCHEMA_VERSION
+from .constants import (
+    LOCALIZED_TERMS_REVISION_KEY,
+    TERMS_BUILDER_VERSION,
+    TERMS_BUILDER_VERSION_KEY,
+    get_source_profile,
+)
+from .db import (
+    LEGACY_SCHEMA_VERSIONS,
+    SCHEMA_VERSION,
+    compute_localized_terms_revision,
+)
 from .lookup import TermService
 
 ACTIVE_FILE_NAME = "active.json"
@@ -550,9 +563,9 @@ def validate_terms_database(terms_db: str | Path) -> dict[str, str]:
     if not path.is_file():
         raise LocalDataError("the dictionary path is not a regular file")
     try:
-        metadata = read_terms_metadata(path)
         service = TermService(path)
         try:
+            metadata = dict(service.metadata())
             count = service.term_count()
         finally:
             service.close()
@@ -565,6 +578,132 @@ def validate_terms_database(terms_db: str | Path) -> dict[str, str]:
     if count <= 0:
         raise LocalDataError("the dictionary contains no terms")
     return metadata
+
+
+def _readonly_connection(path: Path) -> sqlite3.Connection:
+    return sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+
+
+def terms_database_is_current_build(
+    terms_db: str | Path, *, metadata: Mapping[str, str] | None = None
+) -> bool:
+    """Whether a terms database was written by this terms build contract.
+
+    A database written by this build records ``terms_builder_version``. Older
+    schema-3 databases have no such flag: those created after native zh-Hant
+    support used the current DDL whose ``term_localizations`` CHECK admits
+    ``zh-Hant`` and stay current, while pre-zh-Hant schema-3 databases (CHECK
+    only ja/ko) are readable but need one rebuild. This follows the table
+    contract, not which localized rows happen to be present, so a legitimate
+    localized subset is not rebuilt forever. Callers pass already-read
+    metadata to avoid opening the database twice; without it this performs
+    only one small metadata/DDL lookup, never a table scan.
+    """
+    path = Path(terms_db)
+    if metadata is not None:
+        if metadata.get("schema_version") != TERMS_SCHEMA_VERSION:
+            return False
+        flag = metadata.get(TERMS_BUILDER_VERSION_KEY)
+        if flag is not None:
+            return flag == TERMS_BUILDER_VERSION
+    try:
+        with contextlib.closing(_readonly_connection(path)) as conn:
+            if metadata is None:
+                rows = {
+                    str(row[0]): str(row[1])
+                    for row in conn.execute(
+                        "SELECT key, value FROM metadata "
+                        "WHERE key IN ('schema_version', ?)",
+                        (TERMS_BUILDER_VERSION_KEY,),
+                    )
+                }
+                if rows.get("schema_version") != TERMS_SCHEMA_VERSION:
+                    return False
+                flag = rows.get(TERMS_BUILDER_VERSION_KEY)
+                if flag is not None:
+                    return flag == TERMS_BUILDER_VERSION
+            row = conn.execute(
+                "SELECT sql FROM sqlite_master "
+                "WHERE type = 'table' AND name = 'term_localizations'"
+            ).fetchone()
+            return row is not None and "zh-Hant" in str(row[0] or "")
+    except (OSError, sqlite3.Error):
+        return False
+
+
+def _localized_terms_content_revision(path: Path) -> str:
+    """Digest the actual localization rows instead of trusting metadata.
+
+    A database without the schema-3 side table has no localized content; a
+    distinct marker keeps that from colliding with the digest of an empty
+    table. Read-only, so an imported or stored database is never opened for
+    writing.
+    """
+    try:
+        with contextlib.closing(_readonly_connection(path)) as conn:
+            return compute_localized_terms_revision(conn)
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            return "absent"
+        raise
+
+
+def _terms_import_signature(
+    terms_db: str | Path,
+    *,
+    identity: str | None = None,
+    metadata: Mapping[str, str] | None = None,
+) -> tuple[str, str, bool, tuple[tuple[str, str], ...]]:
+    """Everything an import must match before an existing revision is reused.
+
+    The dictionary revision covers the Chinese/English terms, the computed
+    localization digest covers the actual side-table rows rather than only the
+    recorded metadata value, the build-contract result distinguishes old and
+    current schema-3 tables even when both lack a builder flag, and every
+    metadata key that can change a result - schema, source provenance,
+    builder-written lock exclusions - is kept. The derived
+    ``localized_terms_revision`` key is excluded because the rows it summarizes
+    are hashed directly above.
+    """
+    path = Path(terms_db)
+    if metadata is not None and identity is not None:
+        resolved_metadata = metadata
+        resolved_identity = identity
+    else:
+        service = TermService(path)
+        try:
+            resolved_metadata = (
+                metadata if metadata is not None else dict(service.metadata())
+            )
+            resolved_identity = (
+                identity
+                if identity is not None
+                else service.dictionary_identity().revision
+            )
+        finally:
+            service.close()
+    localized = _localized_terms_content_revision(path)
+    current_build = terms_database_is_current_build(
+        path, metadata=resolved_metadata
+    )
+    result_metadata = tuple(
+        sorted(
+            (key, value)
+            for key, value in resolved_metadata.items()
+            if key != LOCALIZED_TERMS_REVISION_KEY
+        )
+    )
+    return resolved_identity, localized, current_build, result_metadata
+
+
+def _matches_import_signature(
+    terms_db: Path,
+    signature: tuple[str, str, bool, tuple[tuple[str, str], ...]],
+) -> bool:
+    try:
+        return _terms_import_signature(terms_db) == signature
+    except Exception:  # noqa: BLE001 - an unreadable leftover is not a match
+        return False
 
 
 # --------------------------------------------------------------------------
@@ -595,16 +734,17 @@ def pinned_source_commit(profile_name: str | None = None) -> str:
     return get_source_profile(profile_name).pinned_commit
 
 
-def _reusable_active_revision(
+def _active_pinned_source_revision(
     layout: LocalDataLayout, pinned_commit: str, profile_name: str | None
-) -> ActiveRevision | None:
-    """The active revision when its dictionary can seed a rebuild.
+) -> tuple[ActiveRevision, dict[str, str]] | None:
+    """The active revision when its readable dictionary names the pinned source.
 
-    Only a dictionary built from the same pinned source and written by this
-    schema is reused: the knowledge base and the terms database then come
-    from one build. An older schema is rebuilt from source instead of mixing
-    an old dictionary with a new companion. The pointer's ``pinned_commit``
-    is not trusted alone: the dictionary's own metadata has to name the same
+    Source reuse and dictionary reuse are separate decisions. An older schema or
+    an old-builder dictionary is still readable, and its validated source tree
+    can seed a rebuild without downloading it again; whether its dictionary may
+    be copied as-is is decided by the caller with
+    :func:`terms_database_is_current_build`. The pointer's ``pinned_commit`` is
+    not trusted alone: the dictionary's own metadata has to name the same
     source commit (and profile, when it records one), or the knowledge build
     would fail on the mismatch instead of rebuilding.
     """
@@ -615,8 +755,6 @@ def _reusable_active_revision(
         metadata = validate_terms_database(layout.terms_db_path(active.revision))
     except LocalDataError:
         return None
-    if metadata.get("schema_version") != TERMS_SCHEMA_VERSION:
-        return None
     if metadata.get("source_commit") != pinned_commit:
         return None
     if profile_name is not None and metadata.get("source_profile") not in (
@@ -624,7 +762,7 @@ def _reusable_active_revision(
         profile_name,
     ):
         return None
-    return active
+    return active, metadata
 
 
 def _publish(
@@ -748,33 +886,43 @@ def update_revision(
         revision_dir.mkdir(parents=True, exist_ok=True)
         published = False
         try:
-            reusable = _reusable_active_revision(
+            pinned_result = _active_pinned_source_revision(
                 layout, profile.pinned_commit, profile.name
             )
+            pinned_active: ActiveRevision | None = None
+            reusable: ActiveRevision | None = None
+            if pinned_result is not None:
+                pinned_active, pinned_metadata = pinned_result
+                if terms_database_is_current_build(
+                    layout.terms_db_path(pinned_active.revision),
+                    metadata=pinned_metadata,
+                ):
+                    reusable = pinned_active
             # A forced rebuild of an already complete revision must not copy
             # the old dictionary; a terms-only revision keeps the fast path
-            # because only its knowledge base is missing. The validated source
-            # tree is reused either way.
+            # because only its knowledge base is missing. A dictionary from an
+            # old builder or schema is readable but not reusable: it is rebuilt
+            # from the validated source tree instead. The source tree itself is
+            # reused whenever the active revision names the same pinned source.
             reuse_terms = reusable is not None and (
                 not force or not reusable.knowledge
             )
             check_cancelled()
-            # A revision from the same pinned source already holds validated
-            # data: reuse its terms database and source tree, and build only
-            # what is missing (normally the knowledge base after an import).
             source: Path | None = None
             reused_terms = False
-            if reusable is not None:
-                candidate_source = layout.source_dir(reusable.revision)
+            if pinned_active is not None:
+                candidate_source = layout.source_dir(pinned_active.revision)
                 try:
                     inspect_data_source(candidate_source, profile.name)
                 except Exception:  # noqa: BLE001 - an unusable source is fetched again
                     pass
                 else:
                     source = candidate_source
-                if reuse_terms:
+                if reuse_terms and reusable is not None:
                     try:
-                        shutil.copyfile(layout.terms_db_path(reusable.revision), terms_db)
+                        shutil.copyfile(
+                            layout.terms_db_path(reusable.revision), terms_db
+                        )
                         validate_terms_database(terms_db)
                     except (OSError, LocalDataError):
                         with contextlib.suppress(OSError):
@@ -856,9 +1004,14 @@ def import_terms_database(
     The source file is opened read-only and never modified. The copy lands in a
     same-directory temporary file that is fsynced and then renamed, so the
     revision directory never holds a partially written database. An existing
-    readable revision with the same identity is reused instead of copied
-    again; a different database with the same identity (another schema, say)
-    gets the unique ``-r<timestamp>-<rand>`` name so both can coexist.
+    readable revision whose Chinese/English terms, actual localized rows,
+    build-contract state and result-affecting metadata all match is reused
+    instead of copied again; a database with the same dictionary identity but
+    different localizations, table contract or metadata (another schema or game
+    version, say) gets the unique ``-r<timestamp>-<rand>`` name so both can
+    coexist and the active pointer switches to the imported one. An existing
+    revision database is never overwritten when the signature does not match;
+    the copy always targets a fresh unoccupied revision path.
 
     Like an update, the import holds the one writer session and publishes
     through ``activate`` (see :func:`_publish`), so a failed activation leaves
@@ -873,26 +1026,52 @@ def import_terms_database(
     identity = dictionary_revision(path)
     if not safe_revision_name(identity):
         raise LocalDataError("the imported dictionary identity is not usable")
+    try:
+        source_signature = _terms_import_signature(
+            path, identity=identity, metadata=metadata
+        )
+    except Exception as exc:  # noqa: BLE001 - any read failure is not a dictionary
+        raise LocalDataError("the file is not a readable terms database") from exc
 
     with layout.write_session():
         existing = layout.terms_db_path(identity)
-        if existing.is_file():
-            try:
-                if dictionary_revision(existing) == identity:
-                    revision = identity
-                else:
-                    revision = unique_revision(identity)
-            except Exception:  # noqa: BLE001 - an unreadable leftover is replaced by a new name
+        revision = identity
+        reuse_existing = False
+        if existing.is_file() and _matches_import_signature(
+            existing, source_signature
+        ):
+            reuse_existing = True
+        elif existing.exists() or existing.is_symlink():
+            # The usual identity directory holds a different database (or an
+            # unreadable leftover). Never overwrite it: reuse a matching
+            # active import revision or allocate a fresh name and copy there.
+            active = layout.read_active()
+            if (
+                active is not None
+                and active.revision != identity
+                and not active.knowledge
+                and _matches_import_signature(
+                    layout.terms_db_path(active.revision), source_signature
+                )
+            ):
+                revision = active.revision
+                reuse_existing = True
+            else:
                 revision = unique_revision(identity)
-        else:
-            revision = identity
+                while (
+                    layout.revision_dir(revision).exists()
+                    or layout.revision_dir(revision).is_symlink()
+                ):
+                    revision = unique_revision(identity)
         target_dir = layout.revision_dir(revision)
         created_dir = not target_dir.exists()
         target_dir.mkdir(parents=True, exist_ok=True)
         target = layout.terms_db_path(revision)
         published = False
         try:
-            if not target.is_file() or dictionary_revision(target) != identity:
+            if not reuse_existing:
+                if target.exists() or target.is_symlink():
+                    raise LocalDataError("the imported revision already exists")
                 descriptor, temporary = tempfile.mkstemp(
                     prefix=f".{TERMS_DB_NAME}.", dir=target_dir
                 )

@@ -20,7 +20,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
@@ -96,7 +96,7 @@ from .term_preparation import (
     prepare_protected_terms,
     prepare_term_segment,
 )
-from .text_spans import segment_core
+from .text_spans import paragraph_ranges, segment_core, sentence_ranges_v2
 from .translation_plan import (
     ANO_READING_INSTRUCTION,
     CONTEXT_RULES_INSTRUCTION,
@@ -306,10 +306,13 @@ POST_VERIFY_REPAIR_INSTRUCTION = (
 # available; any other defect keeps the request above byte for byte.
 TERM_REVIEW_INSTRUCTION = (
     "\nThe draft does not use these dictionary references:\n{terms}\n"
-    "They are guidance, not confirmed errors. Correct the draft only where the "
-    "source word refers to that official game concept in this text and the "
-    "draft names it differently; where the word has its ordinary meaning, keep "
-    "the draft's wording.\n"
+    "They are guidance, not confirmed errors. The source text takes priority: "
+    "change the draft only where that occurrence means the official game "
+    "concept and the draft names it differently; decline inapplicable "
+    "references, ordinary meanings and different names. Protect known and "
+    "user-specified names; never merge different names into one person merely "
+    "because they look similar or share a reference or the same wording, and "
+    "preserve explicit aliases the source states.\n"
     "Draft: {draft}\n"
     "Return only the full translation of the source and change nothing else in "
     "the draft; if no reference applies, return the draft unchanged. Write "
@@ -677,22 +680,49 @@ def _surface_stem(surface: str) -> str:
     return key
 
 
+def _term_match_spans(value: str, text: str) -> tuple[tuple[int, int], ...]:
+    """Find ``value`` in ``text`` as a term, plural-tolerant for ASCII forms."""
+    if not value or not text:
+        return ()
+    if not value.isascii():
+        spans: list[tuple[int, int]] = []
+        start = text.find(value)
+        while start != -1:
+            spans.append((start, start + len(value)))
+            start = text.find(value, start + len(value))
+        return tuple(spans)
+    variants = tuple(dict.fromkeys((value, *plural_forms(value))))
+    pattern = re.compile(
+        rf"(?<![A-Za-z0-9])(?:{'|'.join(re.escape(variant) for variant in variants)})"
+        r"(?![A-Za-z0-9])",
+        flags=re.IGNORECASE,
+    )
+    return tuple(match.span() for match in pattern.finditer(text))
+
+
 def _contains_term(value: str, text: str) -> bool:
     """Return whether ``value`` appears in ``text`` as a term (plural-tolerant)."""
-    if not value or not text:
-        return False
-    if not value.isascii():
-        return value in text
-    variants = (value, *plural_forms(value))
-    return any(
-        re.search(
-            rf"(?<![A-Za-z0-9]){re.escape(variant)}(?![A-Za-z0-9])",
-            text,
-            flags=re.IGNORECASE,
-        )
-        is not None
-        for variant in variants
-    )
+    return bool(_term_match_spans(value, text))
+
+
+def _merged_span_count(spans: Sequence[tuple[int, int]]) -> int:
+    """Count distinct occurrences represented by possibly-overlapping spans."""
+    count = 0
+    end = -1
+    for start, stop in sorted(set(spans)):
+        if start >= end:
+            count += 1
+            end = stop
+        elif stop > end:
+            end = stop
+    return count
+
+
+def _count_term_occurrences(target: str, values: Sequence[str]) -> int:
+    spans: list[tuple[int, int]] = []
+    for value in values:
+        spans.extend(_term_match_spans(value, target))
+    return _merged_span_count(spans)
 
 
 def _lf_span(source: str, start: int, end: int) -> tuple[int, int]:
@@ -728,6 +758,33 @@ _OPTIONAL_REFERENCE_REASONS = frozenset(
 )
 
 
+def _expected_terms_from_positions(
+    source: str,
+    alternatives: dict[tuple[int, int], dict[str, str]],
+    span_obligation: dict[tuple[int, int], str],
+) -> tuple[_ExpectedTerm, ...]:
+    """Convert raw source positions into one expected term per occurrence."""
+    terms: list[_ExpectedTerm] = []
+    for (start, end), given in sorted(alternatives.items()):
+        if given and all(category == "speaker" for category in given.values()):
+            continue
+        surface = layout_text(source[start:end]).strip()
+        if not surface:
+            continue
+        targets = tuple(zh for zh in given if zh)
+        if not targets:
+            continue
+        terms.append(
+            _ExpectedTerm(
+                surface,
+                targets,
+                (_lf_span(source, start, end),),
+                obligation=span_obligation.get((start, end), "preferred"),
+            )
+        )
+    return tuple(terms)
+
+
 def _expected_terms_from_ledger(
     source: str, ledger: EvidenceLedger
 ) -> tuple[_ExpectedTerm, ...]:
@@ -737,7 +794,10 @@ def _expected_terms_from_ledger(
     hints, local-skill hints, companion KB background candidates and ambiguous
     mentions) are structurally excluded here, so they can never become a
     ``missing_term`` defect. Preferred mentions only feed the conditional
-    review wording downstream; required mentions are hard term evidence.
+    review wording downstream; required mentions are hard term evidence. Each
+    source occurrence keeps its own position and obligation: identical surfaces
+    at different places are never merged, so context and target checks judge
+    each occurrence separately.
     """
     alternatives: dict[tuple[int, int], dict[str, str]] = {}
     span_obligation: dict[tuple[int, int], str] = {}
@@ -761,39 +821,7 @@ def _expected_terms_from_ledger(
             span_obligation[(start, end)] = "required"
         else:
             span_obligation.setdefault((start, end), "preferred")
-    grouped: dict[tuple[str, tuple[str, ...], str], list[tuple[int, int]]] = {}
-    for (start, end), given in sorted(alternatives.items()):
-        if given and all(category == "speaker" for category in given.values()):
-            continue
-        surface = layout_text(source[start:end]).strip()
-        if not surface:
-            continue
-        key = (
-            surface,
-            tuple(zh for zh in given if zh),
-            span_obligation.get((start, end), "preferred"),
-        )
-        grouped.setdefault(key, []).append(_lf_span(source, start, end))
-    # One surface with several target alternatives stays one term; a required
-    # position makes the combined term required.
-    merged: dict[tuple[str, tuple[str, ...]], tuple[list[tuple[int, int]], str]] = {}
-    for (surface, targets, obligation), found in grouped.items():
-        base_key = (surface, targets)
-        if base_key not in merged:
-            merged[base_key] = ([], obligation)
-        spans, existing = merged[base_key]
-        spans.extend(found)
-        if obligation == "required" or existing == "required":
-            merged[base_key] = (spans, "required")
-    return tuple(
-        _ExpectedTerm(
-            surface,
-            targets,
-            tuple(dict.fromkeys(found)),
-            obligation=obligation,
-        )
-        for (surface, targets), (found, obligation) in merged.items()
-    )
+    return _expected_terms_from_positions(source, alternatives, span_obligation)
 
 
 def _offered_expected_terms(
@@ -821,7 +849,6 @@ def _offered_expected_terms(
         references = ()
     if ledger is not None:
         return _expected_terms_from_ledger(source, ledger)
-    # One raw source position -> every official translation offered for it.
     alternatives: dict[tuple[int, int], dict[str, str]] = {}
     span_obligation: dict[tuple[int, int], str] = {}
     for reference in renderable_references(references, to_chinese=True):
@@ -839,38 +866,7 @@ def _offered_expected_terms(
                 span_obligation[span] = "required"
             else:
                 span_obligation.setdefault(span, obligation)
-    grouped: dict[tuple[str, tuple[str, ...], str], list[tuple[int, int]]] = {}
-    for (start, end), given in sorted(alternatives.items()):
-        if given and all(category == "speaker" for category in given.values()):
-            continue
-        surface = layout_text(source[start:end]).strip()
-        if not surface:
-            continue
-        key = (
-            surface,
-            tuple(zh for zh in given if zh),
-            span_obligation.get((start, end), "preferred"),
-        )
-        grouped.setdefault(key, []).append(_lf_span(source, start, end))
-    merged: dict[tuple[str, tuple[str, ...]], tuple[list[tuple[int, int]], str]] = {}
-    for (surface, targets, obligation), found in grouped.items():
-        base_key = (surface, targets)
-        if base_key not in merged:
-            merged[base_key] = ([], obligation)
-        spans, existing = merged[base_key]
-        spans.extend(found)
-        if obligation == "required" or existing == "required":
-            merged[base_key] = (spans, "required")
-    return tuple(
-        _ExpectedTerm(
-            surface,
-            targets,
-            tuple(dict.fromkeys(found)),
-            obligation=obligation,
-        )
-        for (surface, targets), (found, obligation) in merged.items()
-    )
-
+    return _expected_terms_from_positions(source, alternatives, span_obligation)
 
 _AMBIGUOUS_LEDGER_REASONS = frozenset(
     {
@@ -1112,19 +1108,80 @@ def _translated_offered_names(
     return tuple(names)
 
 
-def _contains_latin_word(text: str, word: str) -> bool:
-    """Return whether the exact English ``word`` was left verbatim in ``text``."""
+def _latin_word_spans(text: str, word: str) -> tuple[tuple[int, int], ...]:
     if not word.isascii():
-        return False
-    return (
-        re.search(
+        return ()
+    return tuple(
+        match.span()
+        for match in re.finditer(
             rf"(?<![A-Za-z0-9]){re.escape(word)}(?![A-Za-z0-9])",
             text,
             flags=re.IGNORECASE,
         )
-        is not None
     )
 
+
+def _contains_latin_word(text: str, word: str) -> bool:
+    """Return whether the exact English ``word`` was left verbatim in ``text``."""
+    return bool(_latin_word_spans(text, word))
+
+
+def _count_latin_word_occurrences(text: str, words: Sequence[str]) -> int:
+    spans: list[tuple[int, int]] = []
+    for word in words:
+        spans.extend(_latin_word_spans(text, word))
+    return _merged_span_count(spans)
+
+
+_CLAUSE_BREAK_RE = re.compile(r"[;；]")
+
+
+def _clause_units(text: str) -> tuple[tuple[int, int], ...]:
+    """Return non-empty sentences and semicolon clauses as trimmed ranges."""
+    units: list[tuple[int, int]] = []
+    for start, end in sentence_ranges_v2(text):
+        clause_start = start
+        for match in _CLAUSE_BREAK_RE.finditer(text, start, end):
+            core_start, core_end = segment_core(text, clause_start, match.start())
+            if core_start < core_end:
+                units.append((core_start, core_end))
+            clause_start = match.end()
+        core_start, core_end = segment_core(text, clause_start, end)
+        if core_start < core_end:
+            units.append((core_start, core_end))
+    return tuple(units)
+
+
+def _paragraph_units(text: str) -> tuple[tuple[int, int], ...]:
+    """Return non-empty paragraphs as whitespace-trimmed ranges."""
+    units: list[tuple[int, int]] = []
+    for start, end in paragraph_ranges(text):
+        core_start, core_end = segment_core(text, start, end)
+        if core_start < core_end:
+            units.append((core_start, core_end))
+    return tuple(units)
+
+
+def _occurrence_clause_index(
+    units: Sequence[tuple[int, int]], span: tuple[int, int]
+) -> int | None:
+    start, end = span
+    for index, (unit_start, unit_end) in enumerate(units):
+        if unit_start <= start and end <= unit_end:
+            return index
+    return None
+
+
+def _aligned_clause_units(
+    source_units: Sequence[tuple[int, int]], target: str
+) -> tuple[tuple[tuple[int, int], tuple[int, int]], ...] | None:
+    """Pair source clauses with target clauses when their layout agrees."""
+    if not source_units:
+        return None
+    target_units = _clause_units(target)
+    if len(target_units) != len(source_units):
+        return None
+    return tuple(zip(source_units, target_units, strict=True))
 
 def _has_en_zh_game_context(source: str, surface: str) -> bool:
     """Return whether ``source`` carries game-domain evidence besides ``surface``."""
@@ -1185,6 +1242,349 @@ class ConfirmedOfficialTerms:
 
     context_sensitive: tuple[tuple[str, str], ...] = ()
     routine_surfaces: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _ReferenceEntry:
+    """One expected term position with its shared position metadata."""
+
+    term: _ExpectedTerm
+    span: tuple[int, int]
+    folded: str
+    words: frozenset[str]
+    official_note: str
+    preferred: bool
+    multi_sense: bool
+    unit_index: int | None
+    in_game_context: bool
+
+
+@dataclass(frozen=True)
+class _MultiSenseGroup:
+    """One multi-sense surface group over the expected request positions."""
+
+    targets: tuple[str, ...]
+    surfaces: tuple[str, ...]
+    entry_indices: tuple[int, ...]
+    applicable_indices: tuple[int, ...]
+    out_of_domain_indices: tuple[int, ...]
+
+    @property
+    def context_kind(self) -> Literal["out_of_domain", "mixed", "in_domain"]:
+        if not self.applicable_indices:
+            return "out_of_domain"
+        if self.out_of_domain_indices:
+            return "mixed"
+        return "in_domain"
+
+
+@dataclass(frozen=True)
+class _ReferencePositionAnalysis:
+    """Shared source-side positions, clause contexts, and alignment rules."""
+
+    entries: tuple[_ReferenceEntry, ...]
+    source_units: tuple[tuple[int, int], ...]
+    groups: tuple[_MultiSenseGroup, ...]
+    source_paragraphs: tuple[tuple[int, int], ...] = ()
+
+
+def _analyze_reference_positions(
+    source: str, expected_terms: Sequence[_ExpectedTerm]
+) -> _ReferencePositionAnalysis:
+    """Build one source-side view used by both trigger and retry checks."""
+    if not expected_terms:
+        return _ReferencePositionAnalysis((), (), ())
+    source = layout_text(source)
+    tag_spans = _structural_checks.tag_spans(source)
+    raw: list[tuple[_ExpectedTerm, tuple[int, int]]] = []
+    for term in expected_terms:
+        for span in term.spans:
+            start, end = span
+            if any(
+                tag_start <= start and end <= tag_end
+                for tag_start, tag_end in tag_spans
+            ):
+                continue
+            raw.append((term, span))
+    metadata: list[tuple[str, frozenset[str], str, bool, bool]] = []
+    for term, _span in raw:
+        # The dictionary lookup that produced a mention may have matched a
+        # full-width spelling; the ordinary-word and homograph gates are
+        # written in ASCII, so judge the normalized form and keep the
+        # original surface for the message and the leftover check.
+        folded = unicodedata.normalize("NFKC", term.surface).casefold()
+        words = frozenset({folded, _surface_stem(folded)})
+        official_note = (
+            f" (official: {', '.join(term.targets)})" if term.targets else ""
+        )
+        preferred = term.obligation == "preferred"
+        multi_sense = bool(words & _POST_VERIFY_MULTI_SENSE_WORDS)
+        metadata.append((folded, words, official_note, preferred, multi_sense))
+    has_multi_sense = any(meta[4] for meta in metadata)
+    source_units = _clause_units(source) if has_multi_sense else ()
+    source_paragraphs = _paragraph_units(source) if has_multi_sense else ()
+    entries: list[_ReferenceEntry] = []
+    buckets: dict[tuple[str, tuple[str, ...]], list[int]] = {}
+    for index, ((term, span), meta) in enumerate(
+        zip(raw, metadata, strict=True)
+    ):
+        folded, words, official_note, preferred, multi_sense = meta
+        unit_index: int | None = None
+        in_game_context = False
+        if multi_sense:
+            unit_index = _occurrence_clause_index(source_units, span)
+            context = (
+                source[source_units[unit_index][0] : source_units[unit_index][1]]
+                if unit_index is not None
+                else source[span[0] : span[1]]
+            )
+            in_game_context = _has_en_zh_game_context(context, term.surface)
+            buckets.setdefault((folded, term.targets), []).append(index)
+        entries.append(
+            _ReferenceEntry(
+                term=term,
+                span=span,
+                folded=folded,
+                words=words,
+                official_note=official_note,
+                preferred=preferred,
+                multi_sense=multi_sense,
+                unit_index=unit_index,
+                in_game_context=in_game_context,
+            )
+        )
+    groups = tuple(
+        _MultiSenseGroup(
+            targets=targets,
+            surfaces=tuple(
+                dict.fromkeys(entries[i].term.surface for i in indices)
+            ),
+            entry_indices=tuple(indices),
+            applicable_indices=tuple(
+                i for i in indices if entries[i].in_game_context
+            ),
+            out_of_domain_indices=tuple(
+                i for i in indices if not entries[i].in_game_context
+            ),
+        )
+        for (_folded, targets), indices in buckets.items()
+    )
+    return _ReferencePositionAnalysis(
+        entries=tuple(entries),
+        source_units=source_units,
+        groups=groups,
+        source_paragraphs=source_paragraphs,
+    )
+
+
+def _mark_missing_multi_sense(
+    analysis: _ReferencePositionAnalysis,
+    group: _MultiSenseGroup,
+    subset: Sequence[int],
+    target_text: str,
+    missing: set[int],
+) -> None:
+    if not subset:
+        return
+    translated = _count_term_occurrences(target_text, group.targets)
+    if translated >= len(subset):
+        return
+    latin_leftover = _count_latin_word_occurrences(target_text, group.surfaces)
+    if latin_leftover <= 0:
+        return
+    required_indices = [
+        index for index in subset if not analysis.entries[index].preferred
+    ]
+    preferred_indices = [
+        index for index in subset if analysis.entries[index].preferred
+    ]
+    required_satisfied = min(translated, len(required_indices))
+    preferred_satisfied = min(
+        len(preferred_indices), max(0, translated - len(required_indices))
+    )
+    missing_indices = (
+        required_indices[required_satisfied:]
+        + preferred_indices[preferred_satisfied:]
+    )
+    for index in missing_indices[:latin_leftover]:
+        missing.add(index)
+
+
+def _missing_multi_sense_indices(
+    analysis: _ReferencePositionAnalysis, target: str
+) -> set[int]:
+    """Return missing multi-sense positions using the shared alignment view."""
+    if not analysis.groups:
+        return set()
+    aligned = _aligned_clause_units(analysis.source_units, target)
+    missing: set[int] = set()
+    for group in analysis.groups:
+        applicable = group.applicable_indices
+        if not applicable:
+            continue
+        mixed_context = group.context_kind == "mixed"
+        if aligned is None or any(
+            analysis.entries[index].unit_index is None for index in applicable
+        ):
+            # Whole-target counts are reliable only for a uniform in-domain
+            # group; mixed contexts without alignment abstain.
+            if not mixed_context:
+                _mark_missing_multi_sense(
+                    analysis, group, applicable, target, missing
+                )
+            continue
+        by_unit: dict[int, list[int]] = {}
+        for index in applicable:
+            unit_index = analysis.entries[index].unit_index
+            if unit_index is not None:
+                by_unit.setdefault(unit_index, []).append(index)
+        for unit_index, subset in by_unit.items():
+            _source_unit, (target_start, target_end) = aligned[unit_index]
+            _mark_missing_multi_sense(
+                analysis,
+                group,
+                subset,
+                target[target_start:target_end],
+                missing,
+            )
+    return missing
+
+
+def _out_of_domain_reference_regressed(
+    draft_text: str,
+    retry_text: str,
+    group: _MultiSenseGroup,
+) -> bool:
+    """Whether a retry loses the draft's source-name form or adds an official one."""
+    draft_latin = _count_latin_word_occurrences(draft_text, group.surfaces)
+    retry_latin = _count_latin_word_occurrences(retry_text, group.surfaces)
+    if retry_latin < draft_latin:
+        return True
+    draft_official = _count_term_occurrences(draft_text, group.targets)
+    retry_official = _count_term_occurrences(retry_text, group.targets)
+    return retry_official > draft_official
+
+
+def _aligned_out_of_domain_regressed(
+    analysis: _ReferencePositionAnalysis,
+    group: _MultiSenseGroup,
+    draft: str,
+    retry: str,
+    draft_aligned: Sequence[tuple[tuple[int, int], tuple[int, int]]],
+    retry_aligned: Sequence[tuple[tuple[int, int], tuple[int, int]]],
+) -> bool:
+    """Compare out-of-domain positions under shared clause alignment."""
+    out_units: set[int] = set()
+    for index in group.out_of_domain_indices:
+        unit_index = analysis.entries[index].unit_index
+        if unit_index is not None:
+            out_units.add(unit_index)
+    for unit_index in sorted(out_units):
+        _source_unit, (draft_start, draft_end) = draft_aligned[unit_index]
+        _source_unit, (retry_start, retry_end) = retry_aligned[unit_index]
+        if _out_of_domain_reference_regressed(
+            draft[draft_start:draft_end],
+            retry[retry_start:retry_end],
+            group,
+        ):
+            return True
+    return False
+
+
+def _paragraph_out_of_domain_regressed(
+    analysis: _ReferencePositionAnalysis,
+    group: _MultiSenseGroup,
+    draft: str,
+    retry: str,
+) -> bool:
+    """Protect paragraph-isolated out-of-domain blocks when clause alignment is lost."""
+    source_paragraphs = analysis.source_paragraphs
+    if not source_paragraphs:
+        return False
+    draft_paragraphs = _paragraph_units(draft)
+    retry_paragraphs = _paragraph_units(retry)
+    if (
+        len(draft_paragraphs) != len(source_paragraphs)
+        or len(retry_paragraphs) != len(source_paragraphs)
+    ):
+        return False
+
+    def _paragraph_indices(indices: Sequence[int]) -> set[int]:
+        found: set[int] = set()
+        for index in indices:
+            span = analysis.entries[index].span
+            for paragraph_index, (start, end) in enumerate(source_paragraphs):
+                if start <= span[0] and span[1] <= end:
+                    found.add(paragraph_index)
+                    break
+        return found
+
+    applicable_paragraphs = _paragraph_indices(group.applicable_indices)
+    out_paragraphs = _paragraph_indices(group.out_of_domain_indices)
+    for paragraph_index in sorted(out_paragraphs - applicable_paragraphs):
+        draft_start, draft_end = draft_paragraphs[paragraph_index]
+        retry_start, retry_end = retry_paragraphs[paragraph_index]
+        if _out_of_domain_reference_regressed(
+            draft[draft_start:draft_end],
+            retry[retry_start:retry_end],
+            group,
+        ):
+            return True
+    return False
+
+
+def _retry_regresses_aligned_reference_context(
+    analysis: _ReferencePositionAnalysis,
+    draft: str,
+    retry: str,
+    *,
+    term_review: bool,
+) -> bool:
+    """Whether a retry regresses aligned mixed context or preserved out-of-domain names.
+
+    When both sides align at clause level, out-of-domain positions are compared
+    one by one. Otherwise pure out-of-domain groups compare whole-group counts
+    (every occurrence is outside game context). For mixed groups, paragraph
+    alignment is used only for paragraphs containing no in-domain occurrence;
+    a non-term retry may not introduce any net official translation or source
+    name loss for the mixed group, while a term retry never guesses a position
+    from whole-text counts.
+    """
+    if not analysis.groups:
+        return False
+    draft = layout_text(draft)
+    retry = layout_text(retry)
+    draft_aligned = _aligned_clause_units(analysis.source_units, draft)
+    retry_aligned = _aligned_clause_units(analysis.source_units, retry)
+    mixed_groups = [
+        group for group in analysis.groups if group.context_kind == "mixed"
+    ]
+    out_only_groups = [
+        group for group in analysis.groups if group.context_kind == "out_of_domain"
+    ]
+    if not mixed_groups and not out_only_groups:
+        return False
+    if draft_aligned is not None and retry_aligned is not None:
+        for group in (*out_only_groups, *mixed_groups):
+            if _aligned_out_of_domain_regressed(
+                analysis, group, draft, retry, draft_aligned, retry_aligned
+            ):
+                return True
+        return False
+    for group in out_only_groups:
+        if _out_of_domain_reference_regressed(draft, retry, group):
+            return True
+    if mixed_groups and term_review:
+        # A term-review retry on mixed contexts must keep the shared clause
+        # alignment; without it neither the missing game position nor the
+        # out-of-domain preservation can be verified.
+        return True
+    for group in mixed_groups:
+        if _paragraph_out_of_domain_regressed(analysis, group, draft, retry):
+            return True
+        if _out_of_domain_reference_regressed(draft, retry, group):
+            return True
+    return False
 
 
 class SentenceTranslator:
@@ -2471,6 +2871,7 @@ class SentenceTranslator:
         split_names: _FullTextTermEvidence | None = None,
         evidence_ledger: EvidenceLedger | None = None,
         domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
+        reference_analysis: _ReferencePositionAnalysis | None = None,
     ) -> tuple[_AnswerDefect, ...]:
         """Deterministic defects for one answer, by direction.
 
@@ -2535,75 +2936,63 @@ class SentenceTranslator:
         )
         if tag_defect is not None:
             hard_defects.append(tag_defect)
-        tag_spans = _structural_checks.tag_spans(source)
         offered = _translated_offered_names(retrieved_source, offered_names, target)
-        seen_term_defects: set[str] = set()
+        analysis = (
+            reference_analysis
+            if reference_analysis is not None
+            else _analyze_reference_positions(source, expected_terms)
+        )
+        missing_multi = _missing_multi_sense_indices(analysis, target)
         preferred_defects: list[_AnswerDefect] = []
-        for term in expected_terms:
-            surface = term.surface
-            spans = [
-                (start, end)
-                for start, end in term.spans
-                if not any(
-                    tag_start <= start and end <= tag_end
-                    for tag_start, tag_end in tag_spans
-                )
-            ]
-            if not spans:
-                continue
-            # The dictionary lookup that produced a mention may have matched a
-            # full-width spelling; the ordinary-word and homograph gates are
-            # written in ASCII, so judge the normalized form and keep the
-            # original surface for the message and the leftover check.
-            folded = unicodedata.normalize("NFKC", surface).casefold()
-            words = {folded, _surface_stem(folded)}
-            official_note = (
-                f" (official: {', '.join(term.targets)})" if term.targets else ""
+        seen_term_defects: set[tuple[str, str]] = set()
+
+        def record_term_defect(
+            term: _ExpectedTerm, rule_id: str, message: str
+        ) -> None:
+            key = (term.obligation, message)
+            if key in seen_term_defects:
+                return
+            seen_term_defects.add(key)
+            defects = (
+                preferred_defects
+                if term.obligation == "preferred"
+                else hard_defects
             )
-            preferred = term.obligation == "preferred"
-            if words & _POST_VERIFY_MULTI_SENSE_WORDS:
-                if not (
-                    _has_en_zh_game_context(source, surface)
-                    and _contains_latin_word(target, surface)
-                ):
+            defects.append(_AnswerDefect(rule_id, message))
+
+        for index, entry in enumerate(analysis.entries):
+            term = entry.term
+            if entry.multi_sense:
+                if index not in missing_multi:
                     continue
-                defect = _AnswerDefect(
-                    "preferred_reference" if preferred else "untranslated_term",
-                    f"untranslated game term {surface}{official_note}",
+                record_term_defect(
+                    term,
+                    "preferred_reference" if entry.preferred else "untranslated_term",
+                    f"untranslated game term {term.surface}{entry.official_note}",
                 )
-            elif words & _POST_VERIFY_ORDINARY_SURFACES or any(
+                continue
+            if entry.words & _POST_VERIFY_ORDINARY_SURFACES or any(
                 _contains_term(value, target) for value in term.targets
             ):
                 continue
             # A longer offered name whose Chinese the answer already carries
             # covers a short term strictly inside one of its recorded spans.
             # The short term's official list must be complete to check whether
-            # any of its translations is part of the longer name.
-            elif all(
-                (
-                    term.targets_complete
-                    and _offered_name_covers(offered, term.targets, span)
-                )
-                or (
-                    split_names is not None
-                    and split_names.covers(span, term.targets, target)
-                )
-                for span in spans
+            # any of its translations is part of the longer name. Both only
+            # withdraw; the full name is never demanded.
+            if (
+                term.targets_complete
+                and _offered_name_covers(offered, term.targets, entry.span)
+            ) or (
+                split_names is not None
+                and split_names.covers(entry.span, term.targets, target)
             ):
-                # Each position is judged on its own: a longer offered name or
-                # a complete name matched on the joined text may cover this
-                # one, and neither can excuse a different position of the same
-                # surface. Both only withdraw; the full name is never demanded.
                 continue
-            else:
-                defect = _AnswerDefect(
-                    "preferred_reference" if preferred else "missing_term",
-                    f"missing official term {surface}{official_note}",
-                )
-            if defect.message not in seen_term_defects:
-                seen_term_defects.add(defect.message)
-                (preferred_defects if preferred else hard_defects).append(defect)
-        # Preferred mentions stay conditional review wording only (their rule
+            record_term_defect(
+                term,
+                "preferred_reference" if entry.preferred else "missing_term",
+                f"missing official term {term.surface}{entry.official_note}",
+            )        # Preferred mentions stay conditional review wording only (their rule
         # id is ``preferred_reference``, never the hard ``missing_term`` id and
         # never an optional reference). When any structure/number/required
         # defect exists they are excluded instead of being elevated into a
@@ -2656,6 +3045,11 @@ class SentenceTranslator:
         """
         review_source = prepared if defect_source is None else defect_source
         review_target = regrouped if defect_target is None else defect_target
+        reference_analysis = (
+            _analyze_reference_positions(review_source, expected_terms)
+            if to_chinese
+            else None
+        )
         baseline = self._deterministic_translation_defects(
             review_source,
             review_target,
@@ -2665,6 +3059,7 @@ class SentenceTranslator:
             split_names=split_names,
             evidence_ledger=evidence_ledger,
             domain_knowledge_render=domain_knowledge_render,
+            reference_analysis=reference_analysis,
         )
         if not baseline:
             return None
@@ -2765,6 +3160,14 @@ class SentenceTranslator:
             # apart and deliver the draft already in hand.
             request_trace.note_post_verify_repair_retained()
             return None
+        if reference_analysis is not None and _retry_regresses_aligned_reference_context(
+            reference_analysis,
+            review_target,
+            rendered,
+            term_review=term_review,
+        ):
+            request_trace.note_post_verify_repair(succeeded=False)
+            return None
         after = self._deterministic_translation_defects(
             review_source,
             rendered,
@@ -2774,6 +3177,7 @@ class SentenceTranslator:
             split_names=split_names,
             evidence_ledger=evidence_ledger,
             domain_knowledge_render=domain_knowledge_render,
+            reference_analysis=reference_analysis,
         )
         # Rule totals alone let one fixed loss hide another: restoring two tags
         # and losing one native placeholder leaves placeholder_missing the

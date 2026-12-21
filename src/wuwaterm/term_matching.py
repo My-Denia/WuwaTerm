@@ -322,15 +322,33 @@ class TermSpanMatcher:
         *,
         nfkc_spellings: frozenset[str] = frozenset(),
         include_plural: bool = True,
+        official_equivalent_sources: frozenset[str] = frozenset(),
     ) -> TermSpanMatcher:
+        """Compile one matcher for ``lockable``.
+
+        ``official_equivalent_sources`` names lockable surfaces that are
+        official spellings of their canonical pair without being either
+        canonical surface; native ``zh-Hant`` rows are their only producer.
+        The native gate calls a pattern official when the matched text equals
+        one of its official surfaces, and only an official surface skips the
+        Latin-alias boundary rule. Naming such a source as its own Chinese
+        surface makes the gate answer official for it, while
+        :meth:`_rows_to_spans` still reports the canonical pair from
+        ``lockable``.
+        """
         patterns: list[tuple[str, _ACPattern]] = []
 
         for order, (source, official) in enumerate(lockable):
             if source:
+                gate_official = (
+                    (source, official[1])
+                    if source in official_equivalent_sources
+                    else official
+                )
                 patterns.append(
                     (
                         source,
-                        (_KIND_EXACT, order, len(source), source, official, source),
+                        (_KIND_EXACT, order, len(source), source, gate_official, source),
                     )
                 )
 
@@ -339,7 +357,17 @@ class TermSpanMatcher:
                 folded = _nfkc_spelling(source)
                 if folded != source:
                     patterns.append(
-                        (folded, (_KIND_PROJECTED, order, len(folded), source, official, folded))
+                        (
+                            folded,
+                            (
+                                _KIND_PROJECTED,
+                                order,
+                                len(folded),
+                                source,
+                                gate_official,
+                                folded,
+                            ),
+                        )
                     )
 
         if nfkc_spellings:

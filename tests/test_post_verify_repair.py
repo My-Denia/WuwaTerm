@@ -185,6 +185,327 @@ def test_multi_sense_words_never_trigger_a_repair(tmp_path, source, draft):
     assert len(calls) == 1
 
 
+def test_polysemous_preferred_reference_is_judged_per_occurrence_context(tmp_path):
+    # The same surface appears in ordinary prose and in game prose. A game
+    # marker elsewhere in the document must not turn an untranslated proper-name
+    # use into a defect, and an already translated occurrence must not trigger
+    # a rewrite either.
+    rover = _record("漂泊者", "Rover", category="core_term")
+    no_repair_cases = [
+        (
+            "Resonators train at dawn.\n\nThe museum labels its model Rover.",
+            "共鸣者清晨训练。\n\n博物馆把它的模型命名为 Rover。",
+        ),
+        (
+            "Resonators train at dawn.\n\nThe museum labels its model Rover.\n\nRover nods.",
+            "共鸣者清晨训练。\n\n博物馆把它的模型命名为 Rover。\n\n漂泊者点点头。",
+        ),
+        ("The museum labels its model Rover.", "博物馆把它的模型命名为 Rover。"),
+        (
+            "Resonators train at dawn.\n\nRover nods.",
+            "共鸣者清晨训练。\n\n漂泊者点点头。",
+        ),
+        (
+            "Resonators train at dawn. The museum labels its model Rover.",
+            "共鸣者清晨训练。博物馆把它的模型命名为 Rover。",
+        ),
+        (
+            "The museum labels its model Rover. Resonators train at dawn.",
+            "博物馆把它的模型命名为 Rover。共鸣者清晨训练。",
+        ),
+        # Unequal sentence counts give no reliable alignment; the checker must
+        # not guess which source occurrence the Chinese belongs to.
+        (
+            "The Resonator Rover nods. The museum labels its model Rover.",
+            "共鸣者 Rover 和博物馆把它的模型命名为 漂泊者。",
+        ),
+    ]
+    for index, (source, draft) in enumerate(no_repair_cases):
+        translator, calls = _translator(
+            tmp_path,
+            (rover,),
+            (draft,),
+            name=f"polysemous-ordinary-{index}.db",
+        )
+        assert _translate(translator, source) == draft
+        assert len(calls) == 1
+
+    # A local game marker still repairs a missing game-name translation.
+    translator, calls = _translator(
+        tmp_path,
+        (rover,),
+        (
+            "共鸣者 Rover 点点头。",
+            "共鸣者漂泊者点点头。",
+        ),
+        name="polysemous-local-game.db",
+    )
+    assert _translate(translator, "The Resonator Rover nods.") == "共鸣者漂泊者点点头。"
+    assert len(calls) == 2
+    assert "untranslated game term Rover" in calls[1]["messages"][0]["content"]
+
+    # Semicolon-separated clauses follow the same clause boundary for both
+    # context checks and alignment: fixing only the game clause is accepted.
+    semicolon_source = "The Resonator Rover nods; the museum labels its model Rover."
+    semicolon_draft = "共鸣者 Rover 点点头；博物馆把它的模型命名为 Rover。"
+    semicolon_retry = "共鸣者漂泊者点点头；博物馆把它的模型命名为 Rover。"
+    translator, calls = _translator(
+        tmp_path,
+        (rover,),
+        (semicolon_draft, semicolon_retry),
+        name="polysemous-semicolon-clauses.db",
+    )
+    assert _translate(translator, semicolon_source) == semicolon_retry
+    assert len(calls) == 2
+
+    # Two game-context occurrences with one translated repair the missing one.
+    source = (
+        "The Resonator Rover nods. Rover attacks in Jinzhou.\n\n"
+        "The museum labels its model Rover."
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (rover,),
+        (
+            "共鸣者漂泊者点点头。Rover 在锦州发起攻击。\n\n"
+            "博物馆把它的模型命名为 Rover。",
+            "共鸣者漂泊者点点头。漂泊者在锦州发起攻击。\n\n"
+            "博物馆把它的模型命名为 Rover。",
+        ),
+        name="polysemous-two-game-positions.db",
+    )
+    assert _translate(translator, source) == (
+        "共鸣者漂泊者点点头。漂泊者在锦州发起攻击。\n\n"
+        "博物馆把它的模型命名为 Rover。"
+    )
+    assert len(calls) == 2
+
+    # A malicious retry that fixes the missing game sentence while also
+    # translating the preserved ordinary-name sentence must be rejected.
+    draft = (
+        "共鸣者漂泊者点点头。Rover 在锦州发起攻击。\n\n"
+        "博物馆把它的模型命名为 Rover。"
+    )
+    malicious_retry = (
+        "共鸣者漂泊者点点头。漂泊者在锦州发起攻击。\n\n"
+        "博物馆把它的模型命名为 漂泊者。"
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (rover,),
+        (draft, malicious_retry),
+        name="polysemous-malicious-retry.db",
+    )
+    assert _translate(translator, source) == draft
+    assert len(calls) == 2
+
+    # The same overwrite after merging the first two sentences loses sentence
+    # alignment; the retry must still be rejected instead of using a whole-text
+    # count that mistakes the museum translation for a second game occurrence.
+    merged_retry = (
+        "共鸣者漂泊者点点头，Rover 在锦州发起攻击。\n\n"
+        "博物馆把它的模型命名为 漂泊者。"
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (rover,),
+        (draft, merged_retry),
+        name="polysemous-merged-overwrite-retry.db",
+    )
+    assert _translate(translator, source) == draft
+    assert len(calls) == 2
+
+    # An initial draft that already merged the first two sentences has lost
+    # alignment for the mixed contexts; whole-text counts must neither start a
+    # repair nor accept a retry that only translates the museum sentence.
+    merged_draft = (
+        "共鸣者漂泊者点点头，Rover 在锦州发起攻击。\n\n"
+        "博物馆把它的模型命名为 Rover。"
+    )
+    museum_only_retry = (
+        "共鸣者漂泊者点点头，Rover 在锦州发起攻击。\n\n"
+        "博物馆把它的模型命名为 漂泊者。"
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (rover,),
+        (merged_draft, museum_only_retry),
+        name="polysemous-merged-malicious-retry.db",
+    )
+    assert _translate(translator, source) == merged_draft
+    assert len(calls) == 1
+
+    # Pure out-of-domain matrix: transliterated/verbatim name forms with
+    # aligned/merged retries. Correct number repairs are accepted; lost source
+    # names and newly added official translations are judged independently.
+    weigh_source = "The museum labels its model Rover. It weighs 350 kg."
+    for form_label, name_form in (
+        ("transliterated", "罗孚"),
+        ("verbatim", "Rover"),
+    ):
+        for alignment_label, merged in (
+            ("aligned", False),
+            ("merged", True),
+        ):
+            draft = f"博物馆把模型命名为{name_form}。它重达公斤。"
+            if merged:
+                kept_retry = f"博物馆把模型命名为{name_form}，重达350公斤。"
+                overwrite_retry = "博物馆把模型命名为漂泊者，重达350公斤。"
+            else:
+                kept_retry = f"博物馆把模型命名为{name_form}。它重达350公斤。"
+                overwrite_retry = "博物馆把模型命名为漂泊者。它重达350公斤。"
+            for outcome_label, retry, accepted in (
+                ("kept", kept_retry, True),
+                ("overwrite", overwrite_retry, False),
+            ):
+                translator, calls = _translator(
+                    tmp_path,
+                    (rover,),
+                    (draft, retry),
+                    name=(
+                        "polysemous-out-of-domain-"
+                        f"{form_label}-{alignment_label}-{outcome_label}.db"
+                    ),
+                )
+                assert _translate(translator, weigh_source) == (
+                    retry if accepted else draft
+                )
+                assert len(calls) == 2
+
+    # Initial draft already merged for the pure out-of-domain source: the same
+    # independent name-loss/official-growth protection still applies, while a
+    # correct number repair is accepted.
+    for form_label, name_form in (
+        ("transliterated", "罗孚"),
+        ("verbatim", "Rover"),
+    ):
+        merged_draft = f"博物馆把模型命名为{name_form}，重达公斤。"
+        for outcome_label, retry, accepted in (
+            ("kept", f"博物馆把模型命名为{name_form}，重达350公斤。", True),
+            ("overwrite", "博物馆把模型命名为漂泊者，重达350公斤。", False),
+        ):
+            translator, calls = _translator(
+                tmp_path,
+                (rover,),
+                (merged_draft, retry),
+                name=(
+                    "polysemous-out-of-domain-initial-merged-"
+                    f"{form_label}-{outcome_label}.db"
+                ),
+            )
+            assert _translate(translator, weigh_source) == (
+                retry if accepted else merged_draft
+            )
+            assert len(calls) == 2
+
+    # Mixed context with a hard number defect: equivalent aligned/merged draft
+    # and retry combinations keep correct number repairs and reject overwrites.
+    mixed_source = (
+        "The Resonator Rover nods. The museum labels its model Rover. "
+        "It weighs 350 kg."
+    )
+    mixed_draft_aligned = "共鸣者 Rover 点点头。博物馆把模型命名为罗孚。它重达公斤。"
+    mixed_draft_merged = "共鸣者 Rover 点点头。博物馆把模型命名为罗孚，重达公斤。"
+    mixed_cases = (
+        (
+            "aligned-kept-aligned",
+            mixed_draft_aligned,
+            "共鸣者 Rover 点点头。博物馆把模型命名为罗孚。它重达350公斤。",
+            True,
+        ),
+        (
+            "aligned-kept-merged",
+            mixed_draft_aligned,
+            "共鸣者 Rover 点点头。博物馆把模型命名为罗孚，重达350公斤。",
+            True,
+        ),
+        (
+            "aligned-overwrite-aligned",
+            mixed_draft_aligned,
+            "共鸣者 Rover 点点头。博物馆把模型命名为漂泊者。它重达350公斤。",
+            False,
+        ),
+        (
+            "aligned-overwrite-merged",
+            mixed_draft_aligned,
+            "共鸣者 Rover 点点头。博物馆把模型命名为漂泊者，重达350公斤。",
+            False,
+        ),
+        (
+            "merged-kept-merged",
+            mixed_draft_merged,
+            "共鸣者 Rover 点点头。博物馆把模型命名为罗孚，重达350公斤。",
+            True,
+        ),
+        (
+            "merged-overwrite-merged",
+            mixed_draft_merged,
+            "共鸣者 Rover 点点头。博物馆把模型命名为漂泊者，重达350公斤。",
+            False,
+        ),
+    )
+    for label, draft, retry, accepted in mixed_cases:
+        translator, calls = _translator(
+            tmp_path,
+            (rover,),
+            (draft, retry),
+            name=f"polysemous-mixed-weigh-{label}.db",
+        )
+        assert _translate(translator, mixed_source) == (
+            retry if accepted else draft
+        )
+        assert len(calls) == 2
+
+    # Same mixed context without a paragraph boundary: a term-review retry
+    # that merges clauses must be rejected instead of letting abstention accept
+    # an overwritten name or a still-missing game translation.
+    for label, tight_source, tight_draft, tight_retry in (
+        (
+            "tight-two-clauses",
+            "The Resonator Rover nods. The museum labels its model Rover.",
+            "共鸣者 Rover 点点头。博物馆把模型命名为罗孚。",
+            "共鸣者 Rover 点点头，博物馆把模型命名为漂泊者。",
+        ),
+        (
+            "tight-merged-game-clauses",
+            (
+                "The Resonator Rover nods. Rover attacks in Jinzhou. "
+                "The museum labels its model Rover."
+            ),
+            (
+                "共鸣者漂泊者点点头。Rover 在锦州发起攻击。"
+                "博物馆把它的模型命名为 Rover。"
+            ),
+            (
+                "共鸣者漂泊者点点头，Rover 在锦州发起攻击。"
+                "博物馆把它的模型命名为 漂泊者。"
+            ),
+        ),
+    ):
+        translator, calls = _translator(
+            tmp_path,
+            (rover,),
+            (tight_draft, tight_retry),
+            name=f"polysemous-{label}.db",
+        )
+        assert _translate(translator, tight_source) == tight_draft
+        assert len(calls) == 2
+
+    # The clearly alignable reverse mix is not accepted as protected prose:
+    # the game sentence still carries Latin Rover and must be repaired.
+    aligned_source = "The Resonator Rover nods. The museum labels its model Rover."
+    aligned_draft = "共鸣者 Rover 点点头。博物馆把它的模型命名为 漂泊者。"
+    aligned_retry = "共鸣者漂泊者点点头。博物馆把它的模型命名为 Rover。"
+    translator, calls = _translator(
+        tmp_path,
+        (rover,),
+        (aligned_draft, aligned_retry),
+        name="polysemous-aligned-reverse.db",
+    )
+    assert _translate(translator, aligned_source) == aligned_retry
+    assert len(calls) == 2
+
+
 def test_real_defect_triggers_one_repair_and_keeps_the_improved_answer(tmp_path):
     translator, calls = _translator(
         tmp_path,
