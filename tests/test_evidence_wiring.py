@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import re
 from pathlib import Path
 
 import pytest
@@ -1267,6 +1268,30 @@ def test_ambiguous_preferred_pairs_never_bind_tags(tmp_path: Path) -> None:
             assert not any(defect.rule_id == "tag_binding" for defect in defects)
     finally:
         translator.close_knowledge_reader()
+
+
+def test_generic_plural_inside_a_name_is_guidance_only_at_that_position() -> None:
+    source = "We saw Silver Bells. Claim Bells now. We buy Bells and Keys. Silver Bell."
+    spans = [match.span() for match in re.finditer(r"\bBells?\b", source)]
+    reference = TermReference(
+        source="Bell",
+        en="Bell",
+        zh="钟",
+        category="core_term",
+        reason="soft_reference",
+        occurrences=tuple(
+            TermOccurrence(start, end, source[start:end]) for start, end in spans
+        ),
+    )
+    evidence = tp.assemble_request_evidence(
+        source_text=source, references=(reference,), to_chinese=True
+    )
+    assert [(m.span, m.obligation) for m in evidence.ledger.prompt_mentions()] == [
+        (spans[0], "optional"),
+        (spans[1], "preferred"),
+        (spans[2], "preferred"),
+        (spans[3], "preferred"),
+    ]
 
 
 def test_preferred_reference_is_not_forced_beside_hard_defects(tmp_path: Path) -> None:

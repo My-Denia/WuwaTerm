@@ -174,15 +174,20 @@ def test_number_repair_that_raises_a_layer1_count_is_reverted(tmp_path):
     [
         ("Encore!", "返场！"),
         ("Echoes in the valley.", "山谷中的回声。"),
+        ("Traces of rain remain.", "还残留着雨痕。"),
     ],
 )
 def test_multi_sense_words_never_trigger_a_repair(tmp_path, source, draft):
-    # Both surfaces are game terms and ordinary English at once. Without other
+    # These surfaces are game terms and ordinary English at once. Without other
     # game-domain evidence in the source, leaving them translated as ordinary
     # English is correct, so the checker must stay quiet: one call only.
     translator, calls = _translator(
         tmp_path,
-        (_record("安可", "Encore"), _record("声骸", "Echo", category="echo")),
+        (
+            _record("安可", "Encore"),
+            _record("声骸", "Echo", category="echo"),
+            _record("印象", "Trace", category="core_term"),
+        ),
         (draft,),
     )
 

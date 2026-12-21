@@ -94,6 +94,7 @@ from .term_preparation import (
     format_ambiguous_mention_lines,
     format_scoped_reference_lines,
     is_occurrence_scoped_reference,
+    modified_title_spans,
     partition_references,
     references_need_scope_instruction,
 )
@@ -148,7 +149,7 @@ TIMEOUT_FALLBACK_TIMEOUT_SECONDS = 20.0
 RETRY_BUDGET_HEADROOM_SECONDS = 2.0
 POSTPROCESS_POLICY_VERSION = (
     "paragraph-regroup-v2+restore-v2+tag-integrity-v2+mention-evidence-v2"
-    "+term-review-v2+contextual-position-v1+kb-full-name-v2"
+    "+term-review-v3+contextual-position-v1+kb-full-name-v2"
     "+entity-position-v1"
 )
 PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE = (
@@ -2185,6 +2186,27 @@ REFERENCE_OBLIGATION_REQUIRED = "required"
 REFERENCE_OBLIGATION_PREFERRED = "preferred"
 REFERENCE_OBLIGATION_OPTIONAL = "optional"
 
+# Multi-sense game words: only an English leftover inside a game context is a
+# defect. "Encore!" and "Echoes in the valley" are ordinary English and must
+# never trigger a corrective call.
+POST_VERIFY_MULTI_SENSE_WORDS = frozenset(
+    {
+        "echo",
+        "echoes",
+        "tuner",
+        "tuners",
+        "rover",
+        "encore",
+        "forte",
+        "intro",
+        "outro",
+        "liberation",
+        "resonance",
+        "resonator",
+        "resonators",
+    }
+)
+
 _PREFERRED_REFERENCE_REASONS = frozenset(
     {
         "soft_reference",
@@ -3295,6 +3317,7 @@ def assemble_request_evidence(
             obligation=REFERENCE_OBLIGATION_REQUIRED,
         )
 
+    title_spans: set[tuple[int, int]] | None = None
     # Only references that are actually rendered into the prompt become
     # mention evidence; filtered identity/scoped rows never leak.
     for reference in (*selections.rendered_global_refs, *selections.rendered_scoped_refs):
@@ -3342,6 +3365,24 @@ def assemble_request_evidence(
                     obligation="optional",
                 )
                 continue
+            # A generated plural inside a longer name is enough to offer
+            # a generic pair, not to demand its standalone meaning. Keep
+            # context-scoped leftovers on their separate clause check.
+            position_obligation = obligation
+            if (
+                to_chinese
+                and reason_key == "soft_reference"
+                and reference.category in _NON_AUTHORIZING_REFERENCE_CATEGORIES
+                and reference.en.casefold() not in POST_VERIFY_MULTI_SENSE_WORDS
+                and surface in plural_forms(reference.en)
+            ):
+                if title_spans is None:
+                    title_spans = modified_title_spans(
+                        source_text,
+                        {stop for spans in archive_spans.values() for _, stop in spans},
+                    )
+                if span in title_spans:
+                    position_obligation = REFERENCE_OBLIGATION_OPTIONAL
             _add_mention(
                 mention_id=(
                     f"dictionary_reference:{reason_key}:"
@@ -3351,7 +3392,7 @@ def assemble_request_evidence(
                 sense=sense,
                 decision="linked",
                 decided_by="exact_official",
-                obligation=obligation,
+                obligation=position_obligation,
             )
 
     # KB mentions exist only for entries whose compact line survived the
