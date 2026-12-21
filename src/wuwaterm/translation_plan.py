@@ -3103,6 +3103,37 @@ def _confirmed_archive_spans(
     }
 
 
+_DOMAIN_CONTEXT_SOFT_REFERENCE_CATEGORIES = frozenset(
+    {"weapon", "sonata_effect", "sonata_fetter"}
+)
+_NON_AUTHORIZING_REFERENCE_CATEGORIES = frozenset(
+    {"speaker", "item", "core_term"}
+)
+
+
+def _reference_can_establish_domain_context(reference: TermReference) -> bool:
+    """Whether a prompt reference supplies domain context, not only a pair.
+
+    Admitted contextual dictionary references (excluding generic speaker,
+    item, and core_term labels) and soft-referenced official weapon/sonata
+    names qualify; unified prompt-authorizing surface checks still run against
+    the real text slice. Other ``soft_reference`` categories, derived/soft-
+    casing rows, ambiguous alternatives and generic categories stay prompt
+    term pairs but never alone authorize a context-dependent KB candidate.
+    """
+    if reference.origin not in ("dictionary", ""):
+        return False
+    category = (reference.category or "").strip()
+    if category in _NON_AUTHORIZING_REFERENCE_CATEGORIES:
+        return False
+    if reference.reason in ("contextual", ""):
+        return True
+    return (
+        reference.reason == "soft_reference"
+        and category in _DOMAIN_CONTEXT_SOFT_REFERENCE_CATEGORIES
+    )
+
+
 def assemble_request_evidence(
     *,
     source_text: str,
@@ -3115,6 +3146,7 @@ def assemble_request_evidence(
     context_domain_knowledge_candidates: Sequence[object] = (),
     ambiguous: Sequence[AmbiguousMention] = (),
     segment_offsets: Sequence[int] = (0,),
+    single_newline_paragraphs: bool = False,
     templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
     max_chars: int | None = None,
     token_ratio: float = DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
@@ -3143,6 +3175,26 @@ def assemble_request_evidence(
     official_surfaces = official_source_surfaces(
         locks, selections.coerced_refs, to_chinese=to_chinese
     )
+    confirmed_reference_evidence = tuple(
+        dict.fromkeys(
+            span
+            for spans in _confirmed_archive_spans(
+                prepared,
+                (),
+                tuple(
+                    reference
+                    for reference in (
+                        *selections.rendered_global_refs,
+                        *selections.rendered_scoped_refs,
+                    )
+                    if _reference_can_establish_domain_context(reference)
+                ),
+                to_chinese=to_chinese,
+                segment_offsets=segment_offsets,
+            ).values()
+            for span in spans
+        )
+    )
     merged_kb: tuple[object, ...] = (
         *context_domain_knowledge_candidates,
         *domain_knowledge_candidates,
@@ -3153,6 +3205,8 @@ def assemble_request_evidence(
             merged_kb,
             locked_surfaces=locked_surfaces,
             reference_surfaces=official_surfaces,
+            confirmed_reference_spans=confirmed_reference_evidence,
+            single_newline_paragraphs=single_newline_paragraphs,
         )
         if merged_kb
         else ()
@@ -3408,6 +3462,7 @@ def assemble_evidence_ledger(
     context_domain_knowledge_candidates: Sequence[object] = (),
     ambiguous: Sequence[AmbiguousMention] = (),
     segment_offsets: Sequence[int] = (0,),
+    single_newline_paragraphs: bool = False,
 ) -> EvidenceLedger:
     """Compatibility wrapper returning only the ledger of the single assembly."""
     return assemble_request_evidence(
@@ -3421,6 +3476,7 @@ def assemble_evidence_ledger(
         context_domain_knowledge_candidates=context_domain_knowledge_candidates,
         ambiguous=ambiguous,
         segment_offsets=segment_offsets,
+        single_newline_paragraphs=single_newline_paragraphs,
     ).ledger
 
 def render_context_instruction(
@@ -4008,6 +4064,9 @@ def build_translation_prompt(
             domain_knowledge_candidates=plan.domain_knowledge_candidates,
             context_domain_knowledge_candidates=context_kb,
             ambiguous=plan.ambiguous,
+            single_newline_paragraphs=(
+                plan.context is None and not plan.html_mode
+            ),
             templates=templates,
         )
         ledger = assembly.ledger

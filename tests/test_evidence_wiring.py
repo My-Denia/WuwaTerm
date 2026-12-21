@@ -455,6 +455,247 @@ def test_prompt_evidence_keeps_only_uncovered_alias_occurrence() -> None:
     ]
 
 
+def test_prompt_context_gate_filters_before_render_and_ledger() -> None:
+    source = "Resonator.\n\nSpeed and Counter are skills."
+
+    def candidate(entity_id: str, surface: str, zh: str) -> DomainKnowledgeCandidate:
+        start = source.index(surface)
+        return DomainKnowledgeCandidate(
+            entity_id=entity_id,
+            source_surface=surface,
+            zh=zh,
+            en=surface,
+            entity_type="term",
+            trust_tier="official_authoritative",
+            retrieval_channel="lexical_alias",
+            score=0.9,
+            matched_source_spans=((start, start + len(surface)),),
+            evidence_tier="exact_alias",
+            requires_domain_context=True,
+        )
+    speed = candidate("term:853702", "Speed", "迅捷")
+    counter = candidate("term:853704", "Counter", "反伤")
+    built = build_translation_prompt(
+        _kb_plan(source, (speed, counter), to_chinese=True)
+    )
+    render = built.domain_knowledge_render
+    assert render is not None and built.evidence_ledger is not None
+    assert render.selected_candidates == ()
+    assert render.block == ""
+    assert not any(
+        mention.mention_id.startswith("domain_knowledge:")
+        for mention in built.evidence_ledger.prompt_mentions()
+    )
+
+
+def test_prompt_context_gate_uses_weak_and_strong_reference_positions() -> None:
+    def counter_candidate(source: str) -> DomainKnowledgeCandidate:
+        start = source.index("Counter")
+        return DomainKnowledgeCandidate(
+            entity_id="term:853704",
+            source_surface="Counter",
+            zh="反伤",
+            en="Counter",
+            entity_type="term",
+            trust_tier="official_authoritative",
+            retrieval_channel="lexical_alias",
+            score=0.9,
+            matched_source_spans=((start, start + len("Counter")),),
+            evidence_tier="exact_alias",
+            requires_domain_context=True,
+        )
+
+    cases = (
+        ("Guard. Speed and Counter are skills.", "Guard", "哨兵", "Guard", "speaker", "contextual", "admitted", []),
+        ("Guard.\n\nThe bodyguard checks Speed.", "Guard", "哨兵", "Guard", "speaker", "contextual", "admitted", []),
+        ("Limbus Company: Overclocking. Counter is a skill.", "Overclocking", "超频", "Overclocking", "core_term", "soft_reference", "admitted", []),
+        ("In Genshin Impact, Electro boosts Speed.", "Electro", "导电", "Electro", "core_term", "soft_reference", "admitted", []),
+        ("In Genshin Impact, Electro boosts Speed.", "Electro", "导电", "Electro", "core_term", "contextual", "admitted", []),
+        ("Waveplate. Counter is a skill.", "Waveplate", "结晶波片", "Waveplate", "core_term", "contextual", "admitted", []),
+        ("Speed. Counter is a skill.", "Speed", "迅捷", "Speed", "core_term", "contextual", "admitted", []),
+        ("Discord boosts Counter.", "Discord", "异响空灵", "Discord", "weapon", "soft_reference", "admitted", []),
+        ("Ages of Harvest.\n\nCounter is a skill.", "Ages of Harvest", "时和岁稔", "Ages of Harvest", "weapon", "soft_reference", "admitted", []),
+        ("Ages of Harvest boosts Counter.", "Ages of Harvest", "时和岁稔", "Ages of Harvest", "weapon", "soft_reference", "admitted", ["Counter"]),
+        ("Jinhsi Voss uses Counter.", "Jinhsi", "今汐", "Jinhsi", "resonator", "contextual", "uncertain", []),
+        ("Jinhsi. Counter is a skill.", "Jinhsi", "今汐", "Jinhsi", "resonator", "contextual", "admitted", ["Counter"]),
+    )
+    for source, surface, zh, en, category, reason, position, expected in cases:
+        occurrence = dataclasses.replace(
+            _occurrence(source, surface), position=position
+        )
+        reference = TermReference(
+            source=surface,
+            zh=zh,
+            en=en,
+            category=category,
+            occurrences=(occurrence,),
+            reason=reason,
+        )
+        candidates: list[DomainKnowledgeCandidate] = []
+        if "Speed" in source and surface != "Speed":
+            speed_start = source.index("Speed")
+            candidates.append(
+                DomainKnowledgeCandidate(
+                    entity_id="term:853702",
+                    source_surface="Speed",
+                    zh="迅捷",
+                    en="Speed",
+                    entity_type="term",
+                    trust_tier="official_authoritative",
+                    retrieval_channel="lexical_alias",
+                    score=0.9,
+                    matched_source_spans=((speed_start, speed_start + len("Speed")),),
+                    evidence_tier="exact_alias",
+                    requires_domain_context=True,
+                )
+            )
+        if "Counter" in source:
+            candidates.append(counter_candidate(source))
+        plan = TranslationPlan(
+            source_text=source,
+            prepared_text=source,
+            locked_text=source,
+            locks=(),
+            references=(reference,),
+            to_chinese=True,
+            domain_knowledge_candidates=tuple(candidates),
+        )
+        built = build_translation_prompt(plan)
+        render = built.domain_knowledge_render
+        assert render is not None
+        assert [item.source_surface for item in render.selected_candidates] == expected, source
+
+    # Plain requests without explicit context keep single-newline line boundaries
+    # (matching term_preparation), while explicit TranslationContext keeps single
+    # line breaks inside one paragraph.
+    from wuwaterm.application import TranslationContext
+
+    newline_source = "Wuthering Waves\nDevelopment\nThe director spoke."
+    dev_start = newline_source.index("Development")
+    dev_cand = DomainKnowledgeCandidate(
+        entity_id="official_phrase:天工:development",
+        source_surface="Development",
+        zh="天工",
+        en="development",
+        entity_type="official_phrase",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=-1.0,
+        matched_source_spans=((dev_start, dev_start + len("Development")),),
+        evidence_tier="exact_surface",
+        requires_domain_context=True,
+    )
+    plain_nl = build_translation_prompt(
+        _kb_plan(newline_source, (dev_cand,), to_chinese=True)
+    )
+    assert plain_nl.domain_knowledge_render is not None
+    assert plain_nl.domain_knowledge_render.selected_candidates == ()
+
+    ctx_source = "Wuthering Waves:\nCounter is a skill."
+    ctx_built = build_translation_prompt(
+        TranslationPlan(
+            source_text=ctx_source,
+            prepared_text=ctx_source,
+            locked_text=ctx_source,
+            locks=(),
+            references=(),
+            to_chinese=True,
+            context=TranslationContext(),
+            domain_knowledge_candidates=(counter_candidate(ctx_source),),
+        )
+    )
+    assert ctx_built.domain_knowledge_render is not None
+    assert [
+        item.source_surface
+        for item in ctx_built.domain_knowledge_render.selected_candidates
+    ] == ["Counter"]
+
+    # An unconfirmed/uncertain scoped reference in paragraph 2 must not mask
+    # that paragraph's Counter occurrence via the global collision set.
+    uncertain_cover_source = (
+        "Wuthering Waves: Counter deals damage.\n\nThe shop has a Counter Display."
+    )
+    uncertain_display_occ = dataclasses.replace(
+        _occurrence(uncertain_cover_source, "Counter Display"),
+        position="uncertain",
+    )
+    uncertain_display_ref = TermReference(
+        source="Counter Display",
+        zh="反伤显示",
+        en="Counter Display",
+        category="resonator",
+        occurrences=(uncertain_display_occ,),
+        reason="contextual",
+    )
+    uncertain_cover_built = build_translation_prompt(
+        TranslationPlan(
+            source_text=uncertain_cover_source,
+            prepared_text=uncertain_cover_source,
+            locked_text=uncertain_cover_source,
+            locks=(),
+            references=(uncertain_display_ref,),
+            to_chinese=True,
+            domain_knowledge_candidates=(counter_candidate(uncertain_cover_source),),
+        )
+    )
+    assert uncertain_cover_built.domain_knowledge_render is not None
+    assert uncertain_cover_built.domain_knowledge_render.selected_candidates == ()
+
+    # Gloss-grounded descriptive alias (Bell Turtle) renders for itself beside
+    # same-paragraph game context without authorizing other context-gated terms.
+    ns18_source = (
+        "Should my sub-DPS hold Heron while the healer runs Bell Turtle for damage reduction?"
+    )
+    heron_start = ns18_source.index("Heron")
+    turtle_start = ns18_source.index("Bell Turtle")
+    heron_item = DomainKnowledgeCandidate(
+        entity_id="monster:330000030",
+        source_surface="Heron",
+        zh="无常凶鹭",
+        en="Impermanence Heron",
+        entity_type="monster",
+        trust_tier="community_curated",
+        retrieval_channel="lexical_alias",
+        score=0.9,
+        context_gloss="Impermanence Heron attacks enemies.",
+        matched_source_spans=((heron_start, heron_start + len("Heron")),),
+        evidence_tier="exact_alias",
+        requires_domain_context=True,
+    )
+    turtle_item = DomainKnowledgeCandidate(
+        entity_id="monster:340000020",
+        source_surface="Bell Turtle",
+        zh="鸣钟之龟",
+        en="Bell-Borne Geochelone",
+        entity_type="monster",
+        trust_tier="community_curated",
+        retrieval_channel="lexical_alias",
+        score=0.9,
+        context_gloss=(
+            "A torpid snapping turtle in the frozen lake, carrying an ancient bell on its back."
+        ),
+        matched_source_spans=((turtle_start, turtle_start + len("Bell Turtle")),),
+        evidence_tier="exact_alias",
+        requires_domain_context=True,
+    )
+    ns18_built = build_translation_prompt(
+        _kb_plan(ns18_source, (heron_item, turtle_item), to_chinese=True)
+    )
+    assert ns18_built.domain_knowledge_render is not None
+    assert ns18_built.evidence_ledger is not None
+    assert [
+        item.entity_id
+        for item in ns18_built.domain_knowledge_render.selected_candidates
+    ] == ["monster:340000020"]
+    assert "Bell Turtle=鸣钟之龟" in ns18_built.domain_knowledge_render.body
+    assert "Heron=" not in ns18_built.domain_knowledge_render.body
+    assert [
+        mention.surface
+        for mention in ns18_built.evidence_ledger.prompt_mentions()
+        if mention.mention_id.startswith("domain_knowledge:")
+    ] == ["Bell Turtle"]
+
+
 def test_kb_ledger_resolves_full_surface_span_from_truncated_probe_fragment() -> None:
     source = "甲" * 112 + "科考摩托"
     full_start = source.index("科考摩托")
@@ -576,8 +817,23 @@ def test_translation_prompt_render_budget_keeps_late_complete_pair() -> None:
     weak_later = dataclasses.replace(
         later, evidence_tier="exact_alias", trust_tier="community_curated"
     )
-    weak_built = build_translation_prompt(
+    # Without domain evidence a weak alias cannot authorize the
+    # context-requiring earlier entry.
+    weak_only_built = build_translation_prompt(
         _kb_plan(source, (early, weak_later), to_chinese=True)
+    )
+    weak_only_render = weak_only_built.domain_knowledge_render
+    assert weak_only_render is not None
+    assert "term:a" not in {
+        candidate.entity_id for candidate in weak_only_render.selected_candidates
+    }
+
+    # With local game context the same two candidates still exercise render
+    # priority: the weak later alias is not protected and loses to the gloss.
+    marked_source = "TermA TermB " + "源" * 256 + " 鸣潮"
+    assert domain_knowledge_prompt_token_budget(marked_source) == 39
+    weak_built = build_translation_prompt(
+        _kb_plan(marked_source, (early, weak_later), to_chinese=True)
     )
     weak_render = weak_built.domain_knowledge_render
     assert weak_render is not None and weak_built.evidence_ledger is not None

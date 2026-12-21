@@ -31,6 +31,7 @@ from .single_char_context import (
     evaluate_ambiguous_mention,
 )
 from .skill_references import SkillReference, skill_occurrences
+from .text_spans import paragraph_spans
 from .term_matching import (
     ReferenceCandidates,
     SoftCasingMatch,
@@ -1002,32 +1003,10 @@ def _paragraph_spans(
     *,
     single_newline_paragraphs: bool = False,
 ) -> tuple[tuple[int, int], ...]:
-    """Group original line ranges, ignoring blank lines outside the body.
-
-    Plain text without context uses line-level admission only when no blank
-    line separates two non-empty lines. Context and protected requests keep
-    single line breaks inside the same paragraph.
-    """
-    lines: list[tuple[int, int]] = []
-    paragraphs: list[tuple[int, int]] = []
-    offset = 0
-    new_paragraph = True
-    for line in text.splitlines(keepends=True):
-        end = offset + len(line.rstrip(LINE_BREAKS))
-        if line.isspace():
-            new_paragraph = True
-        else:
-            if single_newline_paragraphs:
-                lines.append((offset, end))
-            if new_paragraph:
-                paragraphs.append((offset, end))
-            else:
-                paragraphs[-1] = (paragraphs[-1][0], end)
-            new_paragraph = False
-        offset += len(line)
-    if single_newline_paragraphs and len(paragraphs) == 1:
-        return tuple(lines)
-    return tuple(paragraphs) or ((0, len(text)),)
+    """Shared natural-paragraph ranges with original offsets."""
+    return paragraph_spans(
+        text, single_newline_paragraphs=single_newline_paragraphs
+    )
 
 
 def _paragraph_index(spans: Sequence[tuple[int, int]], offset: int) -> int:
