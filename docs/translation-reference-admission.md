@@ -418,7 +418,14 @@ context-free canonical official pair (excluding generic `item`/`role_tag`/
 `term` entity types). All three channels share one prompt-authorizing surface
 check: cross-game or generic official terms such as `Electro` or `Overclocking`
 keep their own independent self-admission without authorizing other
-context-dependent KB candidates. The candidate's own surface never vouches for
+context-dependent KB candidates. A multi-word context-gated entity alias whose
+distinct Latin content words are all supported as whole words by the entity's
+official description — with at least one word grounded in the official English
+name and at least one independent descriptive word from the description — may
+also pass for itself (never authorizing other candidates) when its paragraph
+carries existing game context; single-word aliases and truncated titles whose
+words are not independently grounded in the description (such as `Last Dance`)
+stay rejected. The candidate's own surface never vouches for
 itself, and unconfirmed/uncertain scoped references or unadmitted
 partial-surface long names never cover shorter candidate positions (the global
 collision set stays only for deduplication).

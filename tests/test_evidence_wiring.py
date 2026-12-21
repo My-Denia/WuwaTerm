@@ -641,6 +641,60 @@ def test_prompt_context_gate_uses_weak_and_strong_reference_positions() -> None:
     assert uncertain_cover_built.domain_knowledge_render is not None
     assert uncertain_cover_built.domain_knowledge_render.selected_candidates == ()
 
+    # Gloss-grounded descriptive alias (Bell Turtle) renders for itself beside
+    # same-paragraph game context without authorizing other context-gated terms.
+    ns18_source = (
+        "Should my sub-DPS hold Heron while the healer runs Bell Turtle for damage reduction?"
+    )
+    heron_start = ns18_source.index("Heron")
+    turtle_start = ns18_source.index("Bell Turtle")
+    heron_item = DomainKnowledgeCandidate(
+        entity_id="monster:330000030",
+        source_surface="Heron",
+        zh="无常凶鹭",
+        en="Impermanence Heron",
+        entity_type="monster",
+        trust_tier="community_curated",
+        retrieval_channel="lexical_alias",
+        score=0.9,
+        context_gloss="Impermanence Heron attacks enemies.",
+        matched_source_spans=((heron_start, heron_start + len("Heron")),),
+        evidence_tier="exact_alias",
+        requires_domain_context=True,
+    )
+    turtle_item = DomainKnowledgeCandidate(
+        entity_id="monster:340000020",
+        source_surface="Bell Turtle",
+        zh="鸣钟之龟",
+        en="Bell-Borne Geochelone",
+        entity_type="monster",
+        trust_tier="community_curated",
+        retrieval_channel="lexical_alias",
+        score=0.9,
+        context_gloss=(
+            "A torpid snapping turtle in the frozen lake, carrying an ancient bell on its back."
+        ),
+        matched_source_spans=((turtle_start, turtle_start + len("Bell Turtle")),),
+        evidence_tier="exact_alias",
+        requires_domain_context=True,
+    )
+    ns18_built = build_translation_prompt(
+        _kb_plan(ns18_source, (heron_item, turtle_item), to_chinese=True)
+    )
+    assert ns18_built.domain_knowledge_render is not None
+    assert ns18_built.evidence_ledger is not None
+    assert [
+        item.entity_id
+        for item in ns18_built.domain_knowledge_render.selected_candidates
+    ] == ["monster:340000020"]
+    assert "Bell Turtle=鸣钟之龟" in ns18_built.domain_knowledge_render.body
+    assert "Heron=" not in ns18_built.domain_knowledge_render.body
+    assert [
+        mention.surface
+        for mention in ns18_built.evidence_ledger.prompt_mentions()
+        if mention.mention_id.startswith("domain_knowledge:")
+    ] == ["Bell Turtle"]
+
 
 def test_kb_ledger_resolves_full_surface_span_from_truncated_probe_fragment() -> None:
     source = "甲" * 112 + "科考摩托"

@@ -2128,6 +2128,100 @@ def test_prompt_context_gate_checks_independent_evidence_at_location():
         weak_pair_text, (rider, sentry)
     ) == ()
 
+    # Multi-word descriptive alias grounded in both official name and official
+    # gloss passes for itself alongside same-paragraph game context, never
+    # authorizing other candidates or surviving without game context; a
+    # truncated title (Last Dance) fails even if its gloss repeats the title.
+    turtle_gloss = (
+        "This enemy has a higher RES to Glacio DMG. "
+        "A torpid snapping turtle in the frozen lake, carrying an ancient bell on its back."
+    )
+    ns18_text = (
+        "Should my sub-DPS hold Heron while the healer runs Bell Turtle for damage reduction?"
+    )
+    heron_cand = cand(
+        ns18_text,
+        "Heron",
+        "无常凶鹭",
+        "monster:330000030",
+        entity_type="monster",
+        en="Impermanence Heron",
+        trust_tier="community_curated",
+        context_gloss="Impermanence Heron attacks enemies.",
+    )
+    turtle_cand = cand(
+        ns18_text,
+        "Bell Turtle",
+        "鸣钟之龟",
+        "monster:340000020",
+        entity_type="monster",
+        en="Bell-Borne Geochelone",
+        trust_tier="community_curated",
+        context_gloss=turtle_gloss,
+    )
+    assert [
+        item.entity_id
+        for item in prepare_prompt_domain_knowledge_candidates(
+            ns18_text, (heron_cand, turtle_cand)
+        )
+    ] == ["monster:340000020"]
+
+    turtle_speed_text = "Should my sub-DPS run Bell Turtle and Speed?"
+    turtle_only = cand(
+        turtle_speed_text,
+        "Bell Turtle",
+        "鸣钟之龟",
+        "monster:340000020",
+        entity_type="monster",
+        en="Bell-Borne Geochelone",
+        trust_tier="community_curated",
+        context_gloss=turtle_gloss,
+    )
+    turtle_speed = cand(turtle_speed_text, "Speed", "迅捷", "term:853702")
+    assert [
+        item.entity_id
+        for item in prepare_prompt_domain_knowledge_candidates(
+            turtle_speed_text, (turtle_only, turtle_speed)
+        )
+    ] == ["monster:340000020"]
+
+    for no_game_text in (
+        "I saw a Bell Turtle at the zoo.",
+        "My sub-DPS is ready.\n\nI saw a Bell Turtle at the zoo.",
+    ):
+        zoo_turtle = cand(
+            no_game_text,
+            "Bell Turtle",
+            "鸣钟之龟",
+            "monster:340000020",
+            entity_type="monster",
+            en="Bell-Borne Geochelone",
+            trust_tier="community_curated",
+            context_gloss=turtle_gloss,
+        )
+        assert prepare_prompt_domain_knowledge_candidates(
+            no_game_text, (zoo_turtle,)
+        ) == (), no_game_text
+
+    last_dance_text = "Should my sub-DPS run Last Dance?"
+    for dance_gloss in (
+        "Increases ATK by 12%. Resonance Skill DMG Bonus increases.",
+        "The Last Dance increases ATK by 12%.",
+    ):
+        last_dance = cand(
+            last_dance_text,
+            "Last Dance",
+            "死与舞",
+            "weapon:21030016",
+            entity_type="weapon",
+            en="The Last Dance",
+            trust_tier="community_curated",
+            context_gloss=dance_gloss,
+        )
+        assert prepare_prompt_domain_knowledge_candidates(
+            last_dance_text, (last_dance,)
+        ) == (), dance_gloss
+
     # Single-newline line splitting isolates non-context plain lines, while
     # blank-line mode keeps intra-paragraph single line breaks together.
     single_nl_source = "Wuthering Waves\nDevelopment\nThe director spoke."

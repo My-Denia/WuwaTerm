@@ -924,6 +924,7 @@ def _prompt_candidate_has_domain_context(
             candidate.source_surface, prompt_only=True
         )
     )
+    allow_gloss_grounded = _is_gloss_grounded_alias(candidate)
     for index in sorted(location_indices):
         paragraph = paragraphs[index]
         paragraph_start, paragraph_end = paragraph
@@ -932,6 +933,10 @@ def _prompt_candidate_has_domain_context(
             continue
         if allow_self_marker and _text_has_wuwa_domain_marker(
             text[paragraph_start:paragraph_end], prompt_only=True
+        ):
+            continue
+        if allow_gloss_grounded and _text_has_wuwa_domain_marker(
+            masked, prompt_only=False
         ):
             continue
         if any(
@@ -1322,6 +1327,49 @@ def _is_canonical_official_surface(candidate: DomainKnowledgeCandidate) -> bool:
         normalize_text(candidate.zh),
         normalize_text(candidate.en),
     }
+
+
+def _latin_whole_words(value: str) -> frozenset[str]:
+    """Return casefolded whole ASCII/Latin tokens (splitting on hyphens/punctuation)."""
+    return frozenset(
+        token.casefold()
+        for token in re.findall(r"[A-Za-z0-9]+", value)
+        if len(token) >= 2
+    )
+
+
+def _is_gloss_grounded_alias(candidate: DomainKnowledgeCandidate) -> bool:
+    """Whether a multi-word alias is independently grounded in name and gloss.
+
+    Permits self-admission (never authorizing other candidates) alongside
+    same-paragraph game context when a multi-word entity alias carries at least
+    two distinct Latin content words that are all supported as whole words by
+    the entity's official ``context_gloss``, with at least one word grounded in
+    the official ``en`` name and at least one independent descriptive word from
+    ``context_gloss`` outside ``en``. Truncated titles (e.g. ``Last Dance``
+    for ``The Last Dance``) and single-word aliases never qualify.
+    """
+    if candidate.evidence_tier != "exact_alias":
+        return False
+    if candidate.entity_type in _PROMPT_NON_AUTHORIZING_ENTITY_TYPES:
+        return False
+    if not candidate.en.strip() or not candidate.context_gloss.strip():
+        return False
+    content_words = tuple(
+        dict.fromkeys(_latin_content_words(candidate.source_surface))
+    )
+    if len(content_words) < 2:
+        return False
+    en_words = _latin_whole_words(candidate.en)
+    gloss_words = _latin_whole_words(candidate.context_gloss)
+    return (
+        any(word in en_words for word in content_words)
+        and all(word in gloss_words for word in content_words)
+        and any(
+            word in gloss_words and word not in en_words
+            for word in content_words
+        )
+    )
 
 
 def _can_authorize_prompt_context(
