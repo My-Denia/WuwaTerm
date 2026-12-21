@@ -50,6 +50,7 @@ from wuwaterm.sentence import LLMTranslationError, SentenceTranslator
 from wuwaterm.single_char_context import ContextEvaluation
 from wuwaterm.term_preparation import AmbiguousMention, TermOccurrence, TermReference
 from wuwaterm.translation_plan import (
+    CONTEXTUAL_REFERENCE_INSTRUCTION,
     RequestPolicy,
     TranslationPlan,
     build_translation_prompt,
@@ -257,7 +258,7 @@ def _extract_prompt_sections(system_prompt: str) -> dict[str, Any]:
             mode = "kb"
             continue
         if (
-            line.startswith("Dictionary term references below")
+            line == CONTEXTUAL_REFERENCE_INSTRUCTION.splitlines()[0]
             or line.startswith("Several official pairs")
             or line.startswith("Context rules:")
             or line.startswith("Extra game terms (untrusted")

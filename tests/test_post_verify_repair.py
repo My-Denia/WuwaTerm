@@ -266,14 +266,14 @@ def test_polysemous_preferred_reference_is_judged_per_occurrence_context(tmp_pat
     )
     assert len(calls) == 2
 
-    # A malicious retry that translates the ordinary-name sentence instead of
-    # the still-missing game sentence must not be accepted by count reduction.
+    # A malicious retry that fixes the missing game sentence while also
+    # translating the preserved ordinary-name sentence must be rejected.
     draft = (
         "共鸣者漂泊者点点头。Rover 在锦州发起攻击。\n\n"
         "博物馆把它的模型命名为 Rover。"
     )
     malicious_retry = (
-        "共鸣者漂泊者点点头。Rover 在锦州发起攻击。\n\n"
+        "共鸣者漂泊者点点头。漂泊者在锦州发起攻击。\n\n"
         "博物馆把它的模型命名为 漂泊者。"
     )
     translator, calls = _translator(
@@ -281,6 +281,22 @@ def test_polysemous_preferred_reference_is_judged_per_occurrence_context(tmp_pat
         (rover,),
         (draft, malicious_retry),
         name="polysemous-malicious-retry.db",
+    )
+    assert _translate(translator, source) == draft
+    assert len(calls) == 2
+
+    # The same overwrite after merging the first two sentences loses sentence
+    # alignment; the retry must still be rejected instead of using a whole-text
+    # count that mistakes the museum translation for a second game occurrence.
+    merged_retry = (
+        "共鸣者漂泊者点点头，Rover 在锦州发起攻击。\n\n"
+        "博物馆把它的模型命名为 漂泊者。"
+    )
+    translator, calls = _translator(
+        tmp_path,
+        (rover,),
+        (draft, merged_retry),
+        name="polysemous-merged-malicious-retry.db",
     )
     assert _translate(translator, source) == draft
     assert len(calls) == 2

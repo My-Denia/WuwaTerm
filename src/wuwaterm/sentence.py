@@ -1235,6 +1235,89 @@ class ConfirmedOfficialTerms:
     routine_surfaces: tuple[str, ...] = ()
 
 
+def _retry_overwrites_aligned_out_of_domain_reference(
+    source: str,
+    draft: str,
+    retry: str,
+    expected_terms: Sequence[_ExpectedTerm],
+) -> bool:
+    """Whether a retry replaces a preserved out-of-domain source name.
+
+    Multi-sense references in an out-of-domain sentence can legitimately stay
+    as the source spelling. When the draft aligned that sentence and preserved
+    the spelling there, an accepted retry must not consume it as an official
+    translation, even if the retry changes sentence boundaries and loses the
+    alignment used to verify the rest of the draft.
+    """
+    source = layout_text(source)
+    draft = layout_text(draft)
+    retry = layout_text(retry)
+    tag_spans = _structural_checks.tag_spans(source)
+    groups: dict[
+        tuple[str, tuple[str, ...]], list[tuple[str, tuple[int, int]]]
+    ] = {}
+    for term in expected_terms:
+        folded = unicodedata.normalize("NFKC", term.surface).casefold()
+        if not (
+            frozenset({folded, _surface_stem(folded)})
+            & _POST_VERIFY_MULTI_SENSE_WORDS
+        ):
+            continue
+        for span in term.spans:
+            start, end = span
+            if any(
+                tag_start <= start and end <= tag_end
+                for tag_start, tag_end in tag_spans
+            ):
+                continue
+            groups.setdefault((folded, term.targets), []).append((term.surface, span))
+    if not groups:
+        return False
+    source_units = _sentence_units(source)
+    draft_units = _sentence_units(draft)
+    if not source_units or len(source_units) != len(draft_units):
+        return False
+    draft_aligned = tuple(zip(source_units, draft_units, strict=True))
+    retry_units = _sentence_units(retry)
+    retry_aligned = (
+        tuple(zip(source_units, retry_units, strict=True))
+        if len(source_units) == len(retry_units)
+        else None
+    )
+    for (_folded, targets), group_entries in groups.items():
+        surfaces = list(
+            dict.fromkeys(surface for surface, _span in group_entries)
+        )
+        out_units: set[int] = set()
+        for surface, span in group_entries:
+            unit_index = _occurrence_sentence_index(source_units, span)
+            if unit_index is None:
+                continue
+            if _has_en_zh_game_context(
+                _occurrence_unit_context(source, span, source_units[unit_index]),
+                surface,
+            ):
+                continue
+            out_units.add(unit_index)
+        for unit_index in out_units:
+            _source_unit, (draft_start, draft_end) = draft_aligned[unit_index]
+            draft_unit = draft[draft_start:draft_end]
+            draft_latin = _count_latin_word_occurrences(draft_unit, surfaces)
+            if draft_latin <= 0:
+                continue
+            draft_official = _count_term_occurrences(draft_unit, targets)
+            if retry_aligned is None:
+                return True
+            _source_unit, (retry_start, retry_end) = retry_aligned[unit_index]
+            retry_unit = retry[retry_start:retry_end]
+            if (
+                _count_latin_word_occurrences(retry_unit, surfaces) < draft_latin
+                or _count_term_occurrences(retry_unit, targets) > draft_official
+            ):
+                return True
+    return False
+
+
 class SentenceTranslator:
     def __init__(
         self,
@@ -2905,6 +2988,11 @@ class SentenceTranslator:
             # an unchanged answer is a retention, not a failed repair: count it
             # apart and deliver the draft already in hand.
             request_trace.note_post_verify_repair_retained()
+            return None
+        if _retry_overwrites_aligned_out_of_domain_reference(
+            review_source, review_target, rendered, expected_terms
+        ):
+            request_trace.note_post_verify_repair(succeeded=False)
             return None
         after = self._deterministic_translation_defects(
             review_source,

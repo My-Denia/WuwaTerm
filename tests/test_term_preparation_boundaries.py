@@ -19,6 +19,7 @@ from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.models import TermRecord
 from wuwaterm.protected_text import ProtectedStructure, ProtectedText
 from wuwaterm.sentence import SentenceTranslator
+from wuwaterm.translation_plan import CONTEXTUAL_REFERENCE_INSTRUCTION
 from wuwaterm.term_preparation import (
     _lock_mixed_single_char_names_with_deltas,
     _paragraph_index,
@@ -125,7 +126,7 @@ def test_protected_translation_numbers_locks_and_deduplicates_references(
     assert calls
     system, user = calls[0]["messages"]
     assert system["content"].split("Locked terms:\n", 1)[1].split(
-        "\nDictionary term references below", 1
+        "\n" + CONTEXTUAL_REFERENCE_INSTRUCTION, 1
     )[0] == (
         "__WUWA_TERM_0123456789abcdef_0000__ = 声骸\n"
         "__WUWA_TERM_0123456789abcdef_0001__ = 声骸\n"
