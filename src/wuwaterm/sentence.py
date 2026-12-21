@@ -34,7 +34,7 @@ from .constants import (
 )
 from .parallel_example import ParallelExample
 from .document_anchor import bounded_anchor_fields
-from .english_plural import plural_forms
+from .english_plural import number_variants, plural_forms
 from .domain_knowledge import (
     HOMOGRAPH_ENGLISH_WORDS,
     DomainKnowledgeCandidate,
@@ -652,15 +652,11 @@ _POST_VERIFY_GAME_MARKERS: tuple[str, ...] = (
     "encore",
 )
 
-
-def _surface_stem(surface: str) -> str:
-    """Return the singular-ish stem used for the ordinary-word gate."""
-    key = surface.casefold()
-    if key.endswith("es") and len(key) > 4:
-        return key[:-2]
-    if key.endswith("s") and len(key) > 3:
-        return key[:-1]
-    return key
+# Reverse number variants are deliberately bounded. A forward match also
+# keeps a plural like Echoes from borrowing context from its own singular.
+_GAME_MARKER_FORMS = tuple(
+    (marker, (marker, *plural_forms(marker))) for marker in _POST_VERIFY_GAME_MARKERS
+)
 
 
 def _term_match_spans(value: str, text: str) -> tuple[tuple[int, int], ...]:
@@ -1191,12 +1187,12 @@ def _aligned_clause_units(
         return None
     return tuple(zip(source_units, target_units, strict=True))
 
-def _has_en_zh_game_context(source: str, surface: str) -> bool:
-    """Return whether ``source`` carries game-domain evidence besides ``surface``."""
+
+def _has_en_zh_game_context(source: str, words: frozenset[str]) -> bool:
+    """Return whether ``source`` carries game-domain evidence besides the matched word forms."""
     lowered = source.casefold()
-    key = surface.casefold()
-    for marker in _POST_VERIFY_GAME_MARKERS:
-        if marker == key or marker == _surface_stem(key):
+    for marker, forms in _GAME_MARKER_FORMS:
+        if not words.isdisjoint(forms):
             continue
         if (
             re.search(
@@ -1329,7 +1325,7 @@ def _analyze_reference_positions(
         # written in ASCII, so judge the normalized form and keep the
         # original surface for the message and the leftover check.
         folded = unicodedata.normalize("NFKC", term.surface).casefold()
-        words = frozenset({folded, _surface_stem(folded)})
+        words = frozenset((folded, *number_variants(folded)))
         official_note = (
             f" (official: {', '.join(term.targets)})" if term.targets else ""
         )
@@ -1368,7 +1364,7 @@ def _analyze_reference_positions(
                 if unit_index is not None
                 else source[span[0] : span[1]]
             )
-            in_game_context = _has_en_zh_game_context(context, term.surface)
+            in_game_context = _has_en_zh_game_context(context, words)
         if grouped:
             buckets.setdefault(key, []).append(index)
         entries.append(

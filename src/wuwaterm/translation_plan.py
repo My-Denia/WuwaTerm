@@ -43,7 +43,6 @@ from .domain_knowledge import (
     DomainKnowledgeCandidate,
     StructuredEntityFact,
     candidate_needs_domain_context,
-    capitalized_phrase_tokens,
     compact_domain_knowledge_char_cap,
     domain_knowledge_prompt_token_budget,
     estimate_prompt_tokens,
@@ -95,6 +94,7 @@ from .term_preparation import (
     format_ambiguous_mention_lines,
     format_scoped_reference_lines,
     is_occurrence_scoped_reference,
+    modified_title_spans,
     partition_references,
     references_need_scope_instruction,
 )
@@ -3317,6 +3317,7 @@ def assemble_request_evidence(
             obligation=REFERENCE_OBLIGATION_REQUIRED,
         )
 
+    title_spans: set[tuple[int, int]] | None = None
     # Only references that are actually rendered into the prompt become
     # mention evidence; filtered identity/scoped rows never leak.
     for reference in (*selections.rendered_global_refs, *selections.rendered_scoped_refs):
@@ -3367,14 +3368,21 @@ def assemble_request_evidence(
             # A generated plural inside a longer name is enough to offer
             # a generic pair, not to demand its standalone meaning. Keep
             # context-scoped leftovers on their separate clause check.
-            embedded_plural = (
+            position_obligation = obligation
+            if (
                 to_chinese
                 and reason_key == "soft_reference"
                 and reference.category in _NON_AUTHORIZING_REFERENCE_CATEGORIES
                 and reference.en.casefold() not in POST_VERIFY_MULTI_SENSE_WORDS
                 and surface in plural_forms(reference.en)
-                and capitalized_phrase_tokens(source_text, (span,)) is not None
-            )
+            ):
+                if title_spans is None:
+                    title_spans = modified_title_spans(
+                        source_text,
+                        {stop for spans in archive_spans.values() for _, stop in spans},
+                    )
+                if span in title_spans:
+                    position_obligation = REFERENCE_OBLIGATION_OPTIONAL
             _add_mention(
                 mention_id=(
                     f"dictionary_reference:{reason_key}:"
@@ -3384,7 +3392,7 @@ def assemble_request_evidence(
                 sense=sense,
                 decision="linked",
                 decided_by="exact_official",
-                obligation=REFERENCE_OBLIGATION_OPTIONAL if embedded_plural else obligation,
+                obligation=position_obligation,
             )
 
     # KB mentions exist only for entries whose compact line survived the

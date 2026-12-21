@@ -354,15 +354,19 @@ unchanged.
 ## Generic plurals inside English names
 
 For English-to-Chinese review, a generic dictionary soft reference matched
-only through plural expansion can be part of a longer capitalized name.
-The ledger keeps the pair in the prompt and makes just that occurrence
-optional. For example, the standalone meaning of `Bell` need not apply to
-`Bells of the Dawn`. The same plural standing alone remains reviewable.
+only through plural expansion stays in the prompt but becomes optional
+when an unknown title-case modifier directly precedes it in running prose
+(`we heard Silver Bells`). The modifier must follow a lowercase word across
+spaces or tabs. A sentence-initial command (`Claim Bells`), a connector
+(`Bells and Keys`) or an already matched modifier provides no such evidence.
+The KB's broader phrase rules remain separate.
 
-This uses the KB's capitalized phrase boundaries. Exact spellings, full
-multi-word matches, and context-sensitive checks for untranslated game
-words keep their existing review rules. Capitalization is a heuristic and
-can also occur in headings or lists.
+The review checks use the shared English number variants for ordinary words
+and game context. Exact names, standalone plurals and context-sensitive
+game terms keep their own checks. A heading may still trigger review, and a
+title-cased command inside prose can resemble a modifier. Other repairs can
+still rewrite the segment. This rule does not align individual translated
+words with their source positions.
 
 ## On-demand request scope and local context snippets
 

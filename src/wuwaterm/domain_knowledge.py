@@ -1098,7 +1098,7 @@ def _is_capitalized_content_word(token: str) -> bool:
     )
 
 
-def capitalized_phrase_tokens(
+def _capitalized_phrase_tokens(
     text: str, spans: Collection[tuple[int, int]]
 ) -> tuple[tuple[str, int, int], ...] | None:
     """Return the capitalized Latin proper-noun phrase each span sits inside.
@@ -1305,7 +1305,7 @@ def _is_isolated_single_token_partial_mismatch(
     unmatched_content = {word for word in surface_content if word not in matched_words}
     if not unmatched_content:
         return False
-    phrase_tokens = capitalized_phrase_tokens(text, spans)
+    phrase_tokens = _capitalized_phrase_tokens(text, spans)
     if phrase_tokens is None:
         return False
     phrase_words = {

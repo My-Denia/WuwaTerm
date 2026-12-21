@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import re
 from pathlib import Path
 
 import pytest
@@ -1270,8 +1271,8 @@ def test_ambiguous_preferred_pairs_never_bind_tags(tmp_path: Path) -> None:
 
 
 def test_generic_plural_inside_a_name_is_guidance_only_at_that_position() -> None:
-    source = "Silver Bells and Bells of the Dawn. Bells ring. Silver Bell."
-    spans = [(7, 12), (17, 22), (36, 41), (55, 59)]
+    source = "We saw Silver Bells. Claim Bells now. We buy Bells and Keys. Silver Bell."
+    spans = [match.span() for match in re.finditer(r"\bBells?\b", source)]
     reference = TermReference(
         source="Bell",
         en="Bell",
@@ -1287,7 +1288,7 @@ def test_generic_plural_inside_a_name_is_guidance_only_at_that_position() -> Non
     )
     assert [(m.span, m.obligation) for m in evidence.ledger.prompt_mentions()] == [
         (spans[0], "optional"),
-        (spans[1], "optional"),
+        (spans[1], "preferred"),
         (spans[2], "preferred"),
         (spans[3], "preferred"),
     ]
