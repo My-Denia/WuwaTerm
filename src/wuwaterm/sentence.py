@@ -1555,6 +1555,30 @@ def _quote_spans(text: str) -> tuple[tuple[int, int], ...]:
     return tuple(sorted(spans))
 
 
+_QUOTE_TRANSLATION = str.maketrans(
+    {ch: '"' for ch in (*QUOTE_PAIRS.keys(), *QUOTE_PAIRS.values())}
+)
+_HARD_REPAIR_TOKEN_RE = re.compile(
+    r"__WUWA_(?:TERM|HTML)_[0-9a-f]+_\d+__"
+    r"|<[^>\n]+>"
+    r"|\{[^{}\n]*\}"
+    r"|[0-9\uff10-\uff19]+(?:[,，.．][0-9\uff10-\uff19]+)*[%\uff05]?"
+)
+
+
+def _hard_repair_skeleton(text: str) -> str:
+    """Text with numbers, placeholders, tags and quote style made neutral.
+
+    Two clauses with the same skeleton can differ only in ways the structure
+    checks already own (a number or a placeholder) or in quote characters, not
+    in names. That is the proof a hard repair needs when a protected name
+    position can no longer be located.
+    """
+    normalized = text.translate(_QUOTE_TRANSLATION)
+    skeleton = _HARD_REPAIR_TOKEN_RE.sub("", normalized)
+    return " ".join(skeleton.split())
+
+
 def _token_positions(text: str, token: str) -> tuple[int, ...]:
     return tuple(
         match.start()
@@ -1718,9 +1742,12 @@ def _aligned_out_of_domain_regressed(
         if unidentifiable:
             if term_review:
                 return True
-            if _out_of_domain_reference_regressed(
-                draft_clause, retry_clause, group
+            if _hard_repair_skeleton(draft_clause) != _hard_repair_skeleton(
+                retry_clause
             ):
+                # The clause changed beyond numbers, structure and quote
+                # style, and the name position cannot be located: do not
+                # accept the rewrite on equal totals.
                 return True
             continue
         has_applicable = any(
@@ -1778,6 +1805,28 @@ def _paragraph_out_of_domain_regressed(
     return False
 
 
+def _unaligned_out_of_domain_regressed(
+    analysis: _ReferencePositionAnalysis,
+    group: _MultiSenseGroup,
+    draft: str,
+    retry: str,
+) -> bool:
+    """Protect preserved names without clause alignment.
+
+    With no alignment a protected position cannot be checked item by item, so
+    only a change that is provably limited to numbers, structure and quote
+    style is allowed; any other change falls back to #635's whole-group check.
+    """
+    protected = [
+        index
+        for index in group.out_of_domain_indices
+        if analysis.entries[index].protected
+    ]
+    if protected and _hard_repair_skeleton(draft) != _hard_repair_skeleton(retry):
+        return True
+    return _out_of_domain_reference_regressed(draft, retry, group)
+
+
 def _retry_regresses_aligned_reference_context(
     analysis: _ReferencePositionAnalysis,
     draft: str,
@@ -1823,7 +1872,7 @@ def _retry_regresses_aligned_reference_context(
                 return True
         return False
     for group in out_only_groups:
-        if _out_of_domain_reference_regressed(draft, retry, group):
+        if _unaligned_out_of_domain_regressed(analysis, group, draft, retry):
             return True
     if mixed_groups and term_review:
         # A term-review retry on mixed contexts must keep the shared clause
@@ -1833,7 +1882,7 @@ def _retry_regresses_aligned_reference_context(
     for group in mixed_groups:
         if _paragraph_out_of_domain_regressed(analysis, group, draft, retry):
             return True
-        if _out_of_domain_reference_regressed(draft, retry, group):
+        if _unaligned_out_of_domain_regressed(analysis, group, draft, retry):
             return True
     return False
 

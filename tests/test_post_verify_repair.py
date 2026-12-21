@@ -1527,3 +1527,29 @@ def test_an_unidentifiable_name_position_keeps_number_repairs_only(tmp_path):
     )
     assert _translate(translator, source) == draft
     assert len(calls) == 2
+
+    # Same rule when the surname is transliterated on both sides: an identity
+    # swap keeps the official-name total equal, so only the clause skeleton
+    # can tell it apart from the pure number repair.
+    swap_source = "Alpha met Alpha Voss. It weighs 350 kg."
+    swap_draft = "阿尔法见到了阿尔伐·沃斯。它重达公斤。"
+    swapped_retry = "阿尔伐见到了阿尔法·沃斯。它重达350公斤。"
+    number_retry = "阿尔法见到了阿尔伐·沃斯。它重达350公斤。"
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (swap_draft, swapped_retry),
+        name="unidentifiable-position-swapped.db",
+    )
+    assert _translate(translator, swap_source) == swap_draft
+    assert len(calls) == 2
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (swap_draft, number_retry),
+        name="unidentifiable-position-number-same-clause.db",
+    )
+    assert _translate(translator, swap_source) == number_retry
+    assert len(calls) == 2
