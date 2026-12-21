@@ -14,13 +14,13 @@ release. That boundary has not moved.
   `pyproject.toml` at the reviewed release commit; never copy the latest
   published tag. The latest published Core release is `v0.32.0`; its GitHub
   Release page and `## 0.32.0` in `CHANGELOG.md` carry the notes and upgrade
-  steps, and the post-release snapshot records it in `contracts/products.json`.
-  The preceding `v0.31.2` release fixes Core delivery verification for the
-  standalone `wuwaterm-core` launcher. Upgrading from `v0.31.1` requires only a
-  runtime update. Both databases carry over. See `## 0.31.2` in `CHANGELOG.md`
-  for the release notes. The preceding `v0.31.1` release adds opt-in source
-  preservation during Telegram wrapper cleanup (#597); the `v0.31.0` release
-  adds the
+  steps. The dated snapshot in `contracts/products.json` still records Core
+  `v0.31.2`. The preceding `v0.31.2` release fixes Core delivery verification
+  for the standalone `wuwaterm-core` launcher. Upgrading from `v0.31.1`
+  requires only a runtime update. Both databases carry over. See `## 0.31.2`
+  in `CHANGELOG.md` for the release notes. The preceding `v0.31.1` release
+  adds opt-in source preservation during Telegram wrapper cleanup (#597); the
+  `v0.31.0` release adds the
   exploration-tool knowledge evidence, moves `KB_BUILDER_VERSION` to 3 (so a
   full deployment rebuilds `knowledge.db` while `terms.db` stays schema 3),
   keeps the submitted source text in plain translation, and fixes
