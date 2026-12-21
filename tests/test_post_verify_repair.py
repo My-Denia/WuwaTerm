@@ -1463,11 +1463,18 @@ def test_two_quoted_positions_are_paired_by_clause_order(tmp_path):
     # position rejects the swap and accepts a retry that only fixes the first.
     alpha = _record("阿尔法", "Alpha")
     source = "Alpha inspected the model labeled \u201cAlpha\u201d. It weighs 350 kg."
-    draft = (
-        "\u201cAlpha\u201d检查了标为\u201cAlpha\u201d的模型。它重达公斤。"
+    # The swap case starts from the first quoted run already official and the
+    # second still source, so the totals are unchanged when they trade places.
+    swap_draft = (
+        "\u201c阿尔法\u201d检查了标为\u201cAlpha\u201d的模型。它重达公斤。"
     )
     swapped_retry = (
         "\u201cAlpha\u201d检查了标为\u201c阿尔法\u201d的模型。它重达350公斤。"
+    )
+    # The accepted case starts from two source spellings and only fixes the
+    # first one.
+    first_only_draft = (
+        "\u201cAlpha\u201d检查了标为\u201cAlpha\u201d的模型。它重达公斤。"
     )
     first_only_retry = (
         "\u201c阿尔法\u201d检查了标为\u201cAlpha\u201d的模型。它重达350公斤。"
@@ -1476,16 +1483,16 @@ def test_two_quoted_positions_are_paired_by_clause_order(tmp_path):
     translator, calls = _translator(
         tmp_path,
         (alpha,),
-        (draft, swapped_retry),
+        (swap_draft, swapped_retry),
         name="two-quotes-swapped.db",
     )
-    assert _translate(translator, source) == draft
+    assert _translate(translator, source) == swap_draft
     assert len(calls) == 2
 
     translator, calls = _translator(
         tmp_path,
         (alpha,),
-        (draft, first_only_retry),
+        (first_only_draft, first_only_retry),
         name="two-quotes-first-only.db",
     )
     assert _translate(translator, source) == first_only_retry
