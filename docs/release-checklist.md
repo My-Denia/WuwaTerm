@@ -12,11 +12,17 @@ release. That boundary has not moved.
 
 - Prospective release version: derive `v<project.version>` from
   `pyproject.toml` at the reviewed release commit; never copy the latest
-  published tag. The latest published Core release is `v0.32.2`; its GitHub
-  Release page and `## 0.32.2` in `CHANGELOG.md` carry the notes and upgrade
+  published tag. The latest published Core release is `v0.32.4`; its GitHub
+  Release page and `## 0.32.4` in `CHANGELOG.md` carry the notes and upgrade
   steps. The dated snapshot in `contracts/products.json` records Core
-  `v0.32.2`. Upgrade from `v0.32.1` with a runtime update and PyO3 wheel
-  `0.4.3` for the numeric scale fixes. Both databases carry over. The `v0.32.0` release adds the wider 4,500-scalar
+  `v0.32.4`. Upgrade from `v0.32.3` or `v0.32.2` with a runtime update and
+  PyO3 wheel `0.4.4` for the leading-decimal structure-check fix (`v0.32.4`
+  also avoids unnecessary `en->zh` reviews for embedded generic plurals, and
+  `v0.32.3` preserves English prose during single-message tag-only retries
+  with PyO3 `0.4.3`). Both databases carry over. The preceding `v0.32.2`
+  release updated numeric scale checks with PyO3 wheel `0.4.3`, bounded
+  corrective calls by the remaining document time, and scoped ambiguous name
+  and knowledge references by local context. The `v0.32.0` release adds the wider 4,500-scalar
   long-document window, the opt-in default-off `DocumentBrief`, native
   Traditional Chinese (`zh-Hant`) term surfaces for lookup,
   the shared evidence ledger, the G4 policy cleanup and knowledge-builder
@@ -363,21 +369,21 @@ release. That boundary has not moved.
   `NEXT_VERSION` to the derived tag explicitly before any release command
   below.
 - `contracts/products.json` is a dated snapshot of releases that exist, not a
-  target-version file. Core `0.32.2` and its published asset hashes are recorded
+  target-version file. Core `0.32.4` and its published asset hashes are recorded
   there. For a future release, update `products.core.release` only after it is
   published, using its actual asset names and SHA-256 values; do not invent an
   asset name or SHA-256 for a release that does not exist yet. Leave the
   `products.telegram` entry on its published release.
   `products.telegram` records the published Telegram `v0.16.0`, because the
   installer takes its default Telegram release from that entry.
-  `products.web` records the published Web `web-v0.18.5`, because the installer
+  `products.web` records the published Web `web-v0.18.6`, because the installer
   takes its default Web release from that entry; `products.windows` records the
   published Windows `v0.23.1`.
 - The Telegram release a checkout of this tag prints comes from
   `products.telegram.release.tag` in `contracts/products.json`, falling back to
   `DEFAULT_TELEGRAM_VERSION` in `deploy/setup.sh` only when that file cannot be
   read. Before publishing, verify that recorded tag, that constant and
-  `docs/self-hosting.md` name the same published release: `main` uses `v0.16.0` (Core `v0.32.2` in HTTP mode). The `v0.32.0`–`v0.32.2` tags record and use `v0.15.0` (pinning Core `v0.31.2` with pure HTTP Core mode); the `v0.29.0`–`v0.31.2` tags record and use `v0.14.0` (pinning Core `v0.28.0` with pure HTTP Core
+  `docs/self-hosting.md` name the same published release: `main` and the `v0.32.3`–`v0.32.4` tags use `v0.16.0` (Core `v0.32.2` in HTTP mode). The `v0.32.0`–`v0.32.2` tags record and use `v0.15.0` (pinning Core `v0.31.2` with pure HTTP Core mode); the `v0.29.0`–`v0.31.2` tags record and use `v0.14.0` (pinning Core `v0.28.0` with pure HTTP Core
   mode); the `v0.25.0`–`v0.28.0` tags record and use `v0.13.0` (pinning Core `v0.24.0` with pure HTTP Core mode); the `v0.24.0` tag records and uses `v0.12.0` (pinning Core `v0.23.1` with pure HTTP Core mode); the `v0.23.1` and `v0.23.0` tags record and use `v0.11.0` (pinning Core `v0.22.0` with pure HTTP Core mode); the `v0.21.0` and `v0.22.0` tags record and use `v0.10.0` (pinning Core `v0.20.0` with pure
   HTTP Core mode), the
   `v0.20.0`, `v0.19.0` and `v0.18.0` tags record and use `v0.8.0` (pinning Core `v0.16.0` with pure HTTP
@@ -404,7 +410,7 @@ release. That boundary has not moved.
   `DEFAULT_WEB_VERSION` in `deploy/setup.sh` and the `Web vX 发布页` link in
   the top section of `docs/products.md` name one published release, and
   `test_release_defaults_match_the_recorded_snapshot_and_the_guide` fails when
-  they differ. `main` records and installs Web `web-v0.18.5`. The `v0.32.2` tag installs `web-v0.18.4`; the `v0.31.1`, `v0.31.2`, `v0.32.0` and `v0.32.1` tags record and install Web `web-v0.18.3`; the `v0.31.0` tag records and installs Web `web-v0.18.2`; the `v0.29.0`, `v0.29.1` and `v0.30.0` tags record and install Web `v0.17.0`; the `v0.28.0` tag records and installs Web `v0.15.0`; the `v0.25.0`–`v0.27.0` tags record and install Web `v0.13.0`; the `v0.24.0` tag records and installs Web `v0.11.0`; the `v0.23.1` tag and the `v0.23.0` tag record and install Web `v0.11.0`; the `v0.21.0` and `v0.22.0` tags record and install Web `v0.10.0`, the `v0.20.0` tag records and installs Web `v0.9.2`, the `v0.19.0` and `v0.18.0` tags
+  they differ. `main` records and installs Web `web-v0.18.6`. The `v0.32.3` and `v0.32.4` tags record and install Web `web-v0.18.5`; the `v0.32.2` tag installs `web-v0.18.4`; the `v0.31.1`, `v0.31.2`, `v0.32.0` and `v0.32.1` tags record and install Web `web-v0.18.3`; the `v0.31.0` tag records and installs Web `web-v0.18.2`; the `v0.29.0`, `v0.29.1` and `v0.30.0` tags record and install Web `v0.17.0`; the `v0.28.0` tag records and installs Web `v0.15.0`; the `v0.25.0`–`v0.27.0` tags record and install Web `v0.13.0`; the `v0.24.0` tag records and installs Web `v0.11.0`; the `v0.23.1` tag and the `v0.23.0` tag record and install Web `v0.11.0`; the `v0.21.0` and `v0.22.0` tags record and install Web `v0.10.0`, the `v0.20.0` tag records and installs Web `v0.9.2`, the `v0.19.0` and `v0.18.0` tags
   record and install Web `v0.9.1`,
   the `v0.17.0` tag records and installs Web `v0.8.0`, the
   `v0.16.0` tag records and installs Web `v0.6.0`, the `v0.15.0` tag
@@ -416,7 +422,7 @@ release. That boundary has not moved.
   `v0.10.2` tags' frozen snapshots record and install `v0.4.1`,
   so those tag checkouts need no Web override; the `v0.10.0` tag's frozen
   snapshot records `v0.3.1`, so an install from that tag passes
-  `WUWATERM_WEB_VERSION=web-v0.18.5` or runs from `main`. A clone of `v0.9.0`
+  `WUWATERM_WEB_VERSION=web-v0.18.6` or runs from `main`. A clone of `v0.9.0`
   records Web `v0.2.0`, which rejects manuscript v3 files, and needs
   `WUWATERM_WEB_VERSION=v0.3.1` to pair the tagged Core with a manuscript-v3
   Web. `docs/self-hosting.md` and `README.md` say the same.
@@ -624,11 +630,13 @@ The 0.8.0 capability checks still apply to this release:
   Windows `v0.22.0` (`8342e532843a3f510671ad5e11cbd0e588cdaf44`), the
   `v0.31.1`, `v0.31.2`, `v0.32.0` and `v0.32.1` tags pin Web `web-v0.18.3`
   (`3b108cf54a92b8d8c459b71ea917b70ca5918cc1`) and Windows `v0.23.0`
-  (`8589da7f57c2aa4064eb1657592330484e4f5532`), and `v0.32.2` pins Web
+  (`8589da7f57c2aa4064eb1657592330484e4f5532`), `v0.32.2` pins Web
   `web-v0.18.4` (`50507999b4a3f3382669850341903092da461a06`) and Windows
-  `v0.23.0` (`8589da7f57c2aa4064eb1657592330484e4f5532`). On `main`, Web is `web-v0.18.5`
-  (`2b0ebca3a2029d83577cc52067f2fa9036e2ba51`) and Windows is `v0.23.1`
-  (`118906cc1ffb94e41d47634695764d61ed4447f2`); the `v0.14.0`
+  `v0.23.0` (`8589da7f57c2aa4064eb1657592330484e4f5532`), and `v0.32.3` and
+  `v0.32.4` pin Web `web-v0.18.5` (`2b0ebca3a2029d83577cc52067f2fa9036e2ba51`)
+  and Windows `v0.23.1` (`118906cc1ffb94e41d47634695764d61ed4447f2`). On
+  `main`, Web is `web-v0.18.6` (`52e6842167b5df5b1e775129318b1d7e7757fac7`)
+  and Windows is `v0.23.1` (`118906cc1ffb94e41d47634695764d61ed4447f2`); the `v0.14.0`
   tag pins Web `v0.4.3` (`ba8d01b26e7dd7d0ca3c1e28a61a847d5dc5a131`) and Windows
   `v0.6.3` (`d0bd6c4b2b4c6e55315dc1b804d379c02aebb854`). `ci_pins` in
   `contracts/products.json` names the same Web and Windows revisions as
