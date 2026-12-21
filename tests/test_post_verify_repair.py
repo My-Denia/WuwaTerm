@@ -1729,3 +1729,266 @@ def test_hard_repair_skeleton_reuses_the_shared_format_scanners():
     ) != _hard_repair_skeleton("桑华见到了散华。")
     # Ordinary comparison text is not a tag and stays part of the skeleton.
     assert _hard_repair_skeleton("x < y > z") != _hard_repair_skeleton("x < w > z")
+
+
+def test_verbatim_book_title_fragment_skips_soft_review_while_keeping_first_pass_supply(
+    tmp_path,
+):
+    rift = _record("渊裂", "Rift", category="core_term")
+
+    for index, (source, draft) in enumerate(
+        (
+            (
+                'The anthology opens with "Ash Over Harbor, Rift", performed live.',
+                "合集以现场版《Ash Over Harbor, Rift》开场。",
+            ),
+            (
+                'Critics praised "Ash Over Harbor, Rift," for its pacing.',
+                "评论界称赞《Ash Over Harbor, Rift》的节奏。",
+            ),
+            # Sentence merge inside one aligned paragraph still matches the
+            # unique verbatim title in that paragraph.
+            (
+                'The album features "Ash Over Harbor, Rift". It topped charts.',
+                "专辑收录了《Ash Over Harbor, Rift》，并登上榜首。",
+            ),
+        )
+    ):
+        translator, calls = _translator(
+            tmp_path, (rift,), (draft,), name=f"work-title-ok-{index}.db"
+        )
+        assert _translate(translator, source) == draft
+        assert len(calls) == 1
+        assert "Rift = 渊裂" in calls[0]["messages"][0]["content"]
+
+
+def test_verbatim_book_title_exemption_rejects_weak_and_full_name_shapes(tmp_path):
+    rift = _record("渊裂", "Rift", category="core_term")
+    lantern = _record("寒灯", "Lantern", category="resonator")
+
+    cases = (
+        # Quotes or bare copied English in target are not book-title marks.
+        (
+            'The anthology opens with "Ash Over Harbor, Rift".',
+            "合集以“Ash Over Harbor, Rift”开场。",
+        ),
+        (
+            'The anthology opens with "Ash Over Harbor, Rift".',
+            "合集以 Ash Over Harbor, Rift 开场。",
+        ),
+        # Unquoted source prose cannot be exempted merely by target 《》.
+        (
+            "The anthology opens with Ash Over Harbor, Rift.",
+            "合集以《Ash Over Harbor, Rift》开场。",
+        ),
+        # Altered or case-changed titles are not verbatim matches.
+        (
+            'The anthology opens with "Ash Over Harbor, Rift".',
+            "合集以《Ash Over Harbor, Rift (Live)》开场。",
+        ),
+        (
+            'The anthology opens with "Ash Over Harbor, Rift".',
+            "合集以《ash over harbor, rift》开场。",
+        ),
+        # Single-word full titles and article-plus-term titles stay reviewed.
+        (
+            'The chapter is called "Rift".',
+            "这一章名为《Rift》。",
+        ),
+        (
+            'The chapter is called "The Rift".',
+            "这一章名为《The Rift》。",
+        ),
+        # Lowercase prose sentences wrapped in 《》 stay reviewed.
+        (
+            'She whispered, "We must seal the Rift now."',
+            "她低声说《We must seal the Rift now》。",
+        ),
+        # A title carrying another game marker or another official term stays reviewed.
+        (
+            'The trailer "Black Shores: Ash of Rift" premiered.',
+            "预告片《Black Shores: Ash of Rift》首播。",
+        ),
+        (
+            'The chronicle "Lantern and Silent Rift" premiered.',
+            "编年史《Lantern and Silent Rift》首播。",
+        ),
+    )
+    translator, _calls = _translator(
+        tmp_path, (rift, lantern), ("unused",), name="work-title-reject.db"
+    )
+    for source, draft in cases:
+        locked = translator._lock_terms_with_references(
+            source,
+            to_chinese=True,
+            allow_plural_inflection=True,
+            allow_nfkc_spelling=True,
+        )
+        expected = _offered_expected_terms(source, locked.references)
+        defects = translator._deterministic_translation_defects(
+            source, draft, to_chinese=True, expected_terms=expected
+        )
+        assert any(
+            d.rule_id == "preferred_reference" and "Rift" in d.message
+            for d in defects
+        ), (source, draft, defects)
+
+    # A known full official name or an internal official name offered only by
+    # KB must never be skipped even when kept verbatim inside 《》 (including
+    # CRLF inputs whose spans map into the LF review view).
+    full_source = 'The story "Ash Over Harbor, Rift" unlocked.'
+    full_draft = "故事《Ash Over Harbor, Rift》已解锁。"
+    locked = translator._lock_terms_with_references(
+        full_source,
+        to_chinese=True,
+        allow_plural_inflection=True,
+        allow_nfkc_spelling=True,
+    )
+    expected = _offered_expected_terms(full_source, locked.references)
+    for offered_kb in (
+        (
+            _offered(
+                full_source,
+                "Ash Over Harbor, Rift",
+                "港烬渊裂",
+                tier="exact_surface",
+                entity_id="story:ash_over_harbor_rift",
+            ),
+        ),
+        (
+            _offered(
+                full_source,
+                "Harbor",
+                "港湾",
+                tier="exact_alias",
+                entity_id="place:harbor",
+            ),
+        ),
+    ):
+        kb_defects = translator._deterministic_translation_defects(
+            full_source,
+            full_draft,
+            to_chinese=True,
+            expected_terms=expected,
+            offered_names=offered_kb,
+        )
+        assert [d.rule_id for d in kb_defects] == ["preferred_reference"]
+
+    crlf_source = 'Intro line.\r\n\r\nThe story "Ash Over Harbor, Rift" unlocked.'
+    crlf_draft = "引言行。\n\n故事《Ash Over Harbor, Rift》已解锁。"
+    crlf_locked = translator._lock_terms_with_references(
+        crlf_source,
+        to_chinese=True,
+        allow_plural_inflection=True,
+        allow_nfkc_spelling=True,
+    )
+    crlf_expected = _offered_expected_terms(crlf_source, crlf_locked.references)
+    crlf_defects = translator._deterministic_translation_defects(
+        crlf_source,
+        crlf_draft,
+        to_chinese=True,
+        expected_terms=crlf_expected,
+        offered_names=(
+            _offered(
+                crlf_source,
+                "Harbor",
+                "港湾",
+                tier="exact_alias",
+                entity_id="place:harbor",
+            ),
+        ),
+    )
+    assert [d.rule_id for d in crlf_defects] == ["preferred_reference"]
+
+
+def test_verbatim_book_title_exemption_stays_per_position_and_preserves_hard_defects(
+    tmp_path,
+):
+    rift = _record("渊裂", "Rift", category="core_term")
+
+    # Another occurrence of the same term outside the preserved title still
+    # triggers soft review and gets repaired.
+    mixed_source = (
+        'The soundtrack opens with "Ash Over Harbor, Rift".\n\n'
+        "Later, the Rift reshapes the valley."
+    )
+    mixed_draft = (
+        "原声带以《Ash Over Harbor, Rift》开场。\n\n"
+        "后来，裂痕重塑了山谷。"
+    )
+    mixed_retry = (
+        "原声带以《Ash Over Harbor, Rift》开场。\n\n"
+        "后来，渊裂重塑了山谷。"
+    )
+    translator, calls = _translator(
+        tmp_path, (rift,), (mixed_draft, mixed_retry), name="work-title-other-pos.db"
+    )
+    assert _translate(translator, mixed_source) == mixed_retry
+    assert len(calls) == 2
+
+    # Required obligation is never exempted even inside a verbatim 《》 title.
+    req_source = 'The soundtrack opens with "Ash Over Harbor, Rift".'
+    req_draft = "原声带以《Ash Over Harbor, Rift》开场。"
+    req_start = req_source.index("Rift")
+    req_expected = (
+        _offered_expected_terms(
+            req_source,
+            (
+                TermReference(
+                    source="Rift",
+                    zh="渊裂",
+                    en="Rift",
+                    category="core_term",
+                    occurrences=(TermOccurrence(req_start, req_start + 4, "Rift"),),
+                    reason="explicit",
+                ),
+            ),
+        )
+    )
+    req_defects = translator._deterministic_translation_defects(
+        req_source, req_draft, to_chinese=True, expected_terms=req_expected
+    )
+    assert [d.rule_id for d in req_defects] == ["missing_term"]
+
+    # Hard Layer-1 defects (missing numbers) beside a preserved title stay active.
+    num_source = 'The soundtrack "Ash Over Harbor, Rift" sold 42,000 copies.'
+    num_draft = "原声带《Ash Over Harbor, Rift》销量极佳。"
+    num_retry = "原声带《Ash Over Harbor, Rift》售出42,000份。"
+    translator, calls = _translator(
+        tmp_path, (rift,), (num_draft, num_retry), name="work-title-hard-defect.db"
+    )
+    assert _translate(translator, num_source) == num_retry
+    assert len(calls) == 2
+
+    # Misaligned clauses, cross-paragraph drift with equal total clause counts,
+    # and mismatched counts fail closed (still trigger review).
+    misaligned_cases = (
+        (
+            'Track one is "Ash Over Harbor, Rift". Track two is "Snow Over Cliff, Rift".',
+            "第一首是“港烬裂痕”。第二首是《Ash Over Harbor, Rift》。",
+        ),
+        (
+            'Intro. The song is "Ash Over Harbor, Rift".\n\nCredits.',
+            "这是简介。\n\n歌曲是《Ash Over Harbor, Rift》。以下是演职员表。",
+        ),
+        (
+            'Both "Ash Over Harbor, Rift" and "Ash Over Harbor, Rift" appear.',
+            "《Ash Over Harbor, Rift》和“港烬裂痕”都出现了。",
+        ),
+    )
+    for source, draft in misaligned_cases:
+        locked = translator._lock_terms_with_references(
+            source,
+            to_chinese=True,
+            allow_plural_inflection=True,
+            allow_nfkc_spelling=True,
+        )
+        expected = _offered_expected_terms(source, locked.references)
+        defects = translator._deterministic_translation_defects(
+            source, draft, to_chinese=True, expected_terms=expected
+        )
+        assert any(d.rule_id == "preferred_reference" for d in defects), (
+            source,
+            draft,
+            defects,
+        )
