@@ -19,7 +19,7 @@ import math
 import os
 import random
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -591,6 +591,27 @@ _ACTIVE_CALL_METADATA: contextvars.ContextVar[LlmCallMetadata | None] = (
 )
 
 
+@contextlib.asynccontextmanager
+async def corrective_timeout(
+    seconds: float | None, budget: ExecutionBudgetGuard | None
+) -> AsyncIterator[None]:
+    """Bound queue and transport together. Only translate our own expiry."""
+    if seconds is None:
+        yield
+        return
+    timer = asyncio.timeout(seconds)
+    try:
+        async with request_trace.corrective_timer(timer):
+            yield
+    except TimeoutError as exc:
+        if not timer.expired():
+            raise
+        if budget is not None and budget.is_cancelled:
+            request_trace.note_cancelled()
+            budget.check_can_continue()
+        raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="timeout") from exc
+
+
 def current_execution_budget() -> ExecutionBudgetGuard | None:
     """Return the active operation execution budget, if any."""
     return _ACTIVE_EXECUTION_BUDGET.get()
@@ -869,12 +890,12 @@ async def _post_chat_completion_once(
                     post_task.cancel()
                     with contextlib.suppress(BaseException):
                         await post_task
-                outcome = "cancelled"
-                cancelled = True
-                request_trace.note_cancelled()
                 current = asyncio.current_task()
                 outer_cancelling = current is not None and current.cancelling() > 0
                 if not outer_cancelling and active_budget.is_cancelled:
+                    outcome = "cancelled"
+                    cancelled = True
+                    request_trace.note_cancelled()
                     cancel_reason = _safe_cancel_reason(
                         getattr(active_budget, "cancel_reason", None)
                     )
@@ -895,18 +916,12 @@ async def _post_chat_completion_once(
                     TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
                 )
         else:
-            try:
-                response = await client.post(
-                    f"{base_url}/chat/completions",
-                    headers={"Authorization": f"Bearer {api_key}"},
-                    json=payload,
-                    **post_options,
-                )
-            except asyncio.CancelledError:
-                outcome = "cancelled"
-                cancelled = True
-                request_trace.note_cancelled()
-                raise
+            response = await client.post(
+                f"{base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                json=payload,
+                **post_options,
+            )
             if active_budget is not None and active_budget.is_cancelled:
                 outcome = "cancelled"
                 cancelled = True
@@ -948,6 +963,16 @@ async def _post_chat_completion_once(
             )
         outcome = "ok"
         return content
+    except asyncio.CancelledError:
+        if request_trace.corrective_timer_expired() and not (
+            active_budget is not None and active_budget.is_cancelled
+        ):
+            outcome = "timeout"
+        else:
+            outcome = "cancelled"
+            cancelled = True
+            request_trace.note_cancelled()
+        raise
     except LLMTranslationError as exc:
         if active_budget is not None and active_budget.is_cancelled:
             outcome = "cancelled"

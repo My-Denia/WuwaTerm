@@ -2309,9 +2309,12 @@ async def _run_core_arm(
         raise EvalError(f"{arm}: knowledge.db is not available/matching (reason={kb_status.reason})")
     context = _memory_context(doc)
     segments = segment_texts(str(doc["source"])) or [str(doc["source"])]
+    # Neither Core checkout has HTTP middleware to arm a request trace.
+    # Give both the same deadline as the outer document guard.
     budget = OperationExecutionBudget.for_segments(
         max(1, len(segments)),
         max_corrective_calls_per_segment=policy.max_corrective_calls_per_segment,
+        timeout_seconds=timeout_seconds,
     )
     started = time.perf_counter()
     token = _ACTIVE_CALL.set((arm, str(doc["id"])))
