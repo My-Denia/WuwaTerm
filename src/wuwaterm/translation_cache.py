@@ -303,6 +303,7 @@ def build_translation_cache_key(
             bool(kb_status.available),
             kb_status.knowledge_revision,
             kb_status.reason,
+            "compact-pair-budget-v1",
         ]
 
     cfg_kwargs: dict[str, Any] = (
