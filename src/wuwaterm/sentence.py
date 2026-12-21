@@ -3017,6 +3017,7 @@ class SentenceTranslator:
                 timeout_seconds=timeout_seconds,
                 attempt_kind="timeout_fallback",
                 execution_budget=op_budget,
+                policy=active_policy,
                 domain_knowledge_candidates=domain_knowledge_candidates,
                 kb_source_text=kb_source_text,
                 knowledge_revision=knowledge_revision,
@@ -3383,9 +3384,9 @@ class SentenceTranslator:
         and the defect list only -- no references or knowledge base -- and it is
         accepted only when the defect count strictly decreases, no Layer-1 rule
         fires more often than it did in the draft, and no paired-tag defect
-        remains. Every other outcome returns ``None`` and leaves the first
-        answer in place, so a valid draft is never turned into a failure here;
-        the delivery decision that may reject it runs after this method.
+        remains. A document timeout with unresolved structure findings
+        propagates. A term-only timeout leaves the draft for the final
+        delivery checks.
 
         The protected path passes its own visible text for the defect check
         (``defect_source`` / ``defect_target``), ``html_mode``, and ``render``:
@@ -3414,6 +3415,9 @@ class SentenceTranslator:
         )
         if not baseline:
             return None
+        # A document deadline may skip optional terminology advice. It is
+        # never evidence that a reported number or structure loss is safe.
+        structural = any(item.layer1 for item in baseline)
         if budget is not None and not budget.can_use_corrective_call:
             request_trace.note_budget_exhausted()
             return None
@@ -3434,6 +3438,8 @@ class SentenceTranslator:
             remaining
         )
         if not allowed:
+            if structural:
+                raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="timeout")
             return None
         # Two identical defects read as one line; the acceptance check below
         # still counts every entry, so a partial fix is visible there.
@@ -3486,6 +3492,7 @@ class SentenceTranslator:
                 timeout_seconds=timeout_seconds,
                 attempt_kind="paragraph_repair",
                 execution_budget=execution_budget,
+                policy=active_policy,
                 **request_cfg_kwargs,
             )
             retried = _require_nonblank_llm_output(retried)
@@ -3493,6 +3500,8 @@ class SentenceTranslator:
             if exc.reason == "cancelled":
                 raise
             request_trace.note_post_verify_repair(succeeded=False)
+            if structural and remaining is not None and exc.reason == "timeout":
+                raise
             return None
         rendered = render(retried) if render is not None else retried
         if rendered is None:
@@ -3786,6 +3795,7 @@ class SentenceTranslator:
                 timeout_seconds=timeout_seconds,
                 attempt_kind=attempt_kind,
                 execution_budget=op_budget,
+                policy=active_policy,
                 thinking_mode_resolver=_resolve_repair_mode,
                 domain_knowledge_candidates=domain_knowledge_candidates,
                 kb_source_text=kb_source_text,
@@ -4197,14 +4207,32 @@ class SentenceTranslator:
 
         ``thinking_mode`` and ``timeout_seconds`` are the two knobs a corrective
         call needs: the retry that turns thinking off, and the retry that has to
-        fit inside what is left of the request's budget. ``None`` keeps what the
-        environment and the translator's own timeout say, which is every ordinary
-        call. ``prompt_suffix`` appends one extra instruction to the system
-        prompt; empty keeps the prompt byte-for-byte what it was.
+        fit inside what is left of the request's budget. Corrective calls with a
+        document deadline include the queue and admission guard in that window.
         """
         op_budget = _resolve_operation_budget(execution_budget)
         if op_budget is not None:
             op_budget.check_can_continue()
+
+        def corrective_window() -> float | None:
+            if attempt_kind == "initial" or policy is None:
+                return None
+            remaining = (
+                op_budget.remaining_seconds()
+                if op_budget is not None
+                else request_trace.remaining_budget_seconds()
+            )
+            if remaining is None:
+                return None
+            if attempt_kind == "timeout_fallback":
+                window = policy.timeout_fallback_seconds(remaining)
+            else:
+                _, window = policy.paragraph_repair_timeout_seconds(remaining)
+            if window is None or window <= 0:
+                raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="timeout")
+            return window
+
+        window = corrective_window()
         # Recorded before the queue, not after it: a request refused at the time
         # budget while still waiting for a slot should still say which pair it
         # was translating. No-op outside an HTTP request (bot, channel, CLI).
@@ -4213,9 +4241,13 @@ class SentenceTranslator:
             if to_chinese
             else request_trace.DIRECTION_ZH_TO_EN
         )
-        async with request_trace.llm_slot(self._current_llm_slots()):
+        async with (
+            llm_transport.corrective_timeout(window, op_budget),
+            request_trace.llm_slot(self._current_llm_slots()),
+        ):
             if op_budget is not None:
                 op_budget.check_can_continue()
+            corrective_window()
             client = await self._current_llm_client()
             if before_llm_call is not None:
                 guarded = before_llm_call()
@@ -4226,6 +4258,9 @@ class SentenceTranslator:
                 if timeout_seconds is None
                 else timeout_seconds
             )
+            wall_remaining = corrective_window()
+            if wall_remaining is not None:
+                attempt_timeout = min(attempt_timeout, wall_remaining)
             if op_budget is not None:
                 own_rem = op_budget.own_remaining_seconds()
                 if own_rem is not None:
@@ -4299,7 +4334,7 @@ class SentenceTranslator:
                 extra_kb_kwargs["evidence_ledger"] = evidence_ledger
             if domain_knowledge_render is not None:
                 extra_kb_kwargs["domain_knowledge_render"] = domain_knowledge_render
-            if self.llm_max_transient_retries > 0:
+            if self.llm_max_transient_retries > 0 and window is None:
                 extra_kb_kwargs["max_transient_retries"] = self.llm_max_transient_retries
             effective_config = self._resolve_llm_config(llm_config)
             if effective_config is not None:

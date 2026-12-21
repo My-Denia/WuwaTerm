@@ -19,6 +19,7 @@ import pytest
 from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.domain_knowledge import DomainKnowledgeCandidate
 from wuwaterm.knowledge_runtime import DomainKnowledgeCandidatesResult
+from wuwaterm.llm_transport import LLMTranslationError
 from wuwaterm.models import TermRecord
 from wuwaterm.normalize import layout_text
 from wuwaterm.protected_text import ProtectedStructure, ProtectedText
@@ -28,6 +29,7 @@ from wuwaterm.sentence import (
     _offered_expected_terms,
 )
 from wuwaterm.term_preparation import TermOccurrence, TermReference
+from wuwaterm.translation_plan import OperationExecutionBudget
 
 
 @pytest.fixture(autouse=True)
@@ -1246,6 +1248,83 @@ def test_a_delivered_dictionary_name_withdraws_the_kb_alternative(tmp_path):
 
     assert "帮派成员" in _translate_protected(translator, source).render()
     assert len(calls) == 1
+
+
+def test_term_review_post_expiry_is_a_local_timeout(tmp_path, monkeypatch):
+    draft = "共鸣者出现了。"
+    translator, _ = _translator(tmp_path, (_record("今汐", "Jinhsi"),), (draft,))
+    translator.llm_timeout_seconds = 0.1
+    translator.llm_max_transient_retries = 2
+    budget = OperationExecutionBudget.for_segments(1, timeout_seconds=20)
+    calls = 0
+
+    async def handler(request):
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            await asyncio.Event().wait()
+        return httpx.Response(200, json={"choices": [{"message": {"content": draft}}]})
+
+    monkeypatch.setattr(translator, "_llm_transport", httpx.MockTransport(handler))
+    result, trace = _traced(
+        translator,
+        lambda: asyncio.wait_for(translator.translate_async(
+            "The Resonator Jinhsi appears.", to_chinese=True,
+            execution_budget=budget, propagate_errors=True,
+        ), 2),
+    )
+    assert result == draft
+    assert calls == 2
+    assert trace.llm_outcomes == {"ok": 1, "timeout": 1}
+    assert not trace.cancelled
+
+
+@pytest.mark.parametrize("case", ["queue", "short", "cancel", "number", "tag"])
+def test_document_deadline_only_preserves_a_complete_term_draft(tmp_path, monkeypatch, case):
+    source = "The Resonator Jinhsi appears."
+    if case == "number":
+        source = "Jinhsi dealt 350 damage."
+    elif case == "tag":
+        source = "The Resonator <te href=1>Jinhsi</te> appears."
+    draft = "共鸣者出现了。"
+    translator, calls = _translator(tmp_path, (_record("今汐", "Jinhsi"),), (draft,))
+    translator.llm_timeout_seconds = 0.1 if case != "cancel" else 45.0
+    now = [0.0]
+    budget = OperationExecutionBudget.for_segments(1, timeout_seconds=20, clock=lambda: now[0])
+    entered = asyncio.Event()
+
+    class Slots(asyncio.Semaphore):
+        async def acquire(self):
+            if calls:
+                entered.set()
+                if case == "short":
+                    now[0] = 6.0  # Below the 15 s admission minimum, still above headroom.
+                else:
+                    await asyncio.Event().wait()
+            return await super().acquire()
+
+    slots = Slots(1)
+    monkeypatch.setattr(translator, "_current_llm_slots", lambda: slots)
+
+    async def scenario():
+        task = asyncio.create_task(translator.translate_async(
+            source, to_chinese=True, execution_budget=budget, propagate_errors=True
+        ))
+        await asyncio.wait_for(entered.wait(), 2)
+        if case == "cancel":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        elif case in ("number", "tag"):
+            with pytest.raises(LLMTranslationError) as error:
+                await asyncio.wait_for(task, 2)
+            assert error.value.reason in ("timeout", "invalid_response")
+        else:
+            assert await asyncio.wait_for(task, 2) == draft
+
+    _traced(translator, scenario)
+    assert len(calls) == 1
+    assert budget.calls_used == 1
 
 
 def test_a_pure_missing_term_gets_the_conditional_review(tmp_path):

@@ -169,7 +169,13 @@ a key-shaped string.
 to `SentenceTranslator` as `llm_timeout_seconds` and `run` reads the effective
 value back after construction, so a core arm cannot silently keep the 45 s
 constructor default; the outer `wait_for` guard is the document budget for
-core arms and the per-call guard for Direct. `run_summary.json` records the
+core arms and the per-call guard for Direct. Both Core arms also receive
+the document limit through `OperationExecutionBudget.timeout_seconds`.
+The isolated production worker uses the correction policy from its own
+checkout. The candidate counts queue time against the correction window
+and preserves the policy's existing headroom. If only terminology guidance
+remains, a local correction timeout keeps the draft. It does not complete
+a document with outstanding segments. `run_summary.json` records the
 configured request and document budgets per arm, and each record carries the
 actual `request_timeout_seconds` and `document_timeout_seconds` (`null` for
 Direct, which has no whole-document guard).
