@@ -3,28 +3,78 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
-## Unreleased
+## 0.32.1 - 2026-12-21
 
-- Review-v2 now reads native `zh-Hant` surfaces on both sides: a Hant source
-  mention keeps its canonical candidates and real span, a Hant target spelling
-  counts as its simplified official form when unambiguous, and the existing
-  longest-match, multi-sense and ordinary-word exclusion rules still decide.
-  Its `matcher_revision` (and the semantic-review term basis) includes a
-  Hant-only attribution digest, so Traditional Chinese changes expire stored
-  resolutions while Japanese/Korean changes do not; review-v1 is unchanged.
-  The translation cache key carries the same Hant-only digest, so a
-  side-table-only change without a metadata refresh cannot reuse a cached
-  translation.
+- Term translation and review now apply official references per occurrence
+  using local sentence and clause context, and reject corrective retries that
+  overwrite a preserved out-of-domain name or add an official translation for
+  it. When sentence alignment is unavailable, mixed-context review stays
+  conservative instead of guessing whole-target counts. The contextual,
+  term-review and base prompts now ask the model to give the source text
+  priority, apply references only to the matching occurrence and allow
+  declining them, preserve known and user-specified names and explicit aliases,
+  and avoid merging distinct names solely because they look similar or share a
+  reference or wording; unknown names may be translated naturally or kept.
 
-- Local managed updates now rebuild a pre-zh-Hant schema-3 dictionary once,
-  while current schema-3 dictionaries with legitimate localization subsets
-  stay current instead of rebuilding repeatedly. Local imports compare the
-  actual localized rows, build-contract state and result-affecting metadata, so
-  a same-terms dictionary with different localizations or metadata switches
-  revisions
-  without overwriting an existing database. New dictionaries record
-  `terms_builder_version`; `terms_db_revision`, translation memory and the
-  companion knowledge binding are unchanged.
+- Web stopped segment translations now show the wait and manual resume
+  guidance when Core returns a valid translation rate limit (`429`
+  `upstream_rate_limited`) with positive whole-second `Retry-After`, keeping
+  completed translations. Only validated decimal seconds for
+  `/v1/translations` are forwarded; HTTP dates, combined headers and numeric
+  expressions are not, and an admitted rate limit never schedules an automatic
+  resend. Automatic waits remain limited to pre-admission pool refusals.
+
+- Knowledge-base prompt evidence now reserves complete, reliable official term
+  pairs before optional tags, hints and glosses within the existing prompt
+  budget, shows only gloss or hint text that actually rendered in prompt
+  references and mention notes, and records full source occurrences for term
+  mentions. Weak aliases fully covered by a longer reliable official pair are
+  omitted, and mixed mentions keep only uncovered spans; this priority applies
+  during prompt rendering only and does not change retrieval admission,
+  runtime scalar limits or query API behavior.
+
+- Native Traditional Chinese (`zh-Hant`) dictionary terms now match as official
+  terms when touching Latin letters or digits, with the longest term winning
+  over a shorter prefix. A dictionary without native `zh-Hant` rows is
+  unaffected, and existing compatibility, plural, case, single-character and
+  ordinary-alias boundary rules stay unchanged.
+
+- Local data updates rebuild a pre-`zh-Hant` schema-3 dictionary once, while
+  current schema-3 dictionaries with legitimate localization subsets stay
+  current; local imports compare actual localized rows and metadata and switch
+  to a new stored revision without overwriting an existing database. An older
+  readable dictionary keeps serving until an explicit update, and new
+  dictionaries record `terms_builder_version`; `terms_db_revision`, translation
+  memory and the companion knowledge binding are unchanged.
+
+- Review-v2 now recognizes native Traditional Chinese surfaces on both source
+  and target sides, keeping canonical `(zh, en)` candidates and the existing
+  longest-match, multi-sense and ordinary-word exclusion rules. A Traditional
+  spelling shared by multiple senses does not credit either sense when the pair
+  is ambiguous; review-v1 and English-target matching are unchanged.
+
+### Release Preparation
+
+- Bump the Core package to `0.32.1` in `pyproject.toml`, `uv.lock` and
+  `docs/api/openapi.json`, and prepare Web `0.18.4` in `web/package.json` and
+  the package-lock top-level and root versions. This preparation publishes
+  neither release, leaves `contracts/products.json`, `contracts/web-ref.txt`,
+  installer defaults and public Site records unchanged, and claims no
+  deployment.
+- Upgrading from `v0.32.0` needs only a runtime update: both databases carry
+  over, `terms.db` stays schema `3`, the knowledge builder stays at version
+  `6`, the `/v1` contract stays `v1`, and the local control protocol stays
+  `local-v1`. The shared text kernel and WebAssembly runtime stay `0.4.0`, and
+  the PyO3 native wheel stays `0.4.2`; an older native wheel is still rejected
+  when the extension loads.
+- Windows `v0.23.0` bundles Core `v0.31.0` with knowledge builder `3` and
+  cannot cross directly to a builder `6` data set. Wait for a new Windows
+  package that performs the full-package migration before using the
+  `v0.32.x` knowledge database.
+- Review-v2 refreshes stored resolutions once for dictionaries carrying native
+  `zh-Hant` rows and on later Traditional Chinese changes, while Japanese/Korean
+  changes do not; review-v1 is unchanged. The translation cache policy changed,
+  so cached answers from earlier builds are not reused.
 
 ## 0.32.0 - 2026-12-21
 
