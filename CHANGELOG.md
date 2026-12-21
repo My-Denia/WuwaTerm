@@ -3,7 +3,27 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
-## Unreleased
+## 0.32.0 - 2026-12-21
+
+- Long documents now run in one wider 4,500-scalar execution window
+  (`WUWATERM_TRANSLATION_SEGMENT_LIMIT`, validated to 400..12000), while the
+  cross-repository `segmentation-v1` unit stays 1,800. Automatic renderings no
+  longer propagate across segments: only `official` and `user` renderings
+  cross through the document state, so one wrong first guess cannot pollute
+  the rest of the document. An opt-in `DocumentBrief`
+  (`WUWATERM_TRANSLATION_DOCUMENT_BRIEF=on`, default `off`) makes one document
+  pass, validates a strict JSON brief, keeps only attested entity resolutions
+  and seeds the confirmed ledger; it stays off until the live latency/quality
+  gate measures it. See ADR 0029.
+
+- The document brief disables thinking and keeps a 2,048-token wire budget
+  while its answer is parsed and trimmed to 400 tokens, because a
+  reasoning-enabled gateway that ignores `thinking: disabled` can spend the
+  whole wire budget on hidden reasoning and return empty content at
+  `finish_reason=length`. A one-paragraph source with several lines now folds
+  interior blank lines deterministically before regrouping, with no extra
+  model call and every non-empty line (including lock placeholders) kept
+  verbatim.
 
 - Official native Traditional Chinese (`zh-Hant`) term surfaces are now
   extracted into schema-3 `term_localizations` directly by TextMap key (no
@@ -21,6 +41,15 @@ does not distribute generated game data or generated SQLite databases.
   snapshot-scoped `zh_hant_exact_index` after `exact_index` misses). See
   ADR 0027 and ADR 0028 amendments.
 
+- Translation locking now resolves native `zh-Hant` surfaces to their owner's
+  official `(zh, en)` pair, so `en->zh` still emits the simplified Chinese form
+  while a Traditional Chinese source can match the term. A shared surface
+  arrives as several owners ordered exactly like the exact index, and
+  exclusion policy is inherited from the simplified owner unless an exact row
+  already owns the surface: one ordinary-word alias cannot withdraw an
+  established lock, and one Traditional surface cannot silently change another
+  sense's policy.
+
 - Added Layer-1 semantic tag-binding validation (`check_tag_binding` /
   `TAG_BINDING_RULE_ID = "tag_binding"`) and the shadow-mode severity
   classifier (`classify_tag_integrity_failure`: `fatal_corruption` vs
@@ -29,6 +58,22 @@ does not distribute generated game data or generated SQLite databases.
   in `sentence.py`, preserving OpenAPI, Web BFF, and WASM contracts. Added
   unit tests and the trailing 30-day tag-rejection audit at
   `docs/eval/tag-rejection-20261220.md`.
+
+- A Latin CV (character voice) name is mined as a Latn shield surface even
+  when the same CV also has a Chinese spelling, rather than only when no
+  Chinese spelling exists.
+
+- `knowledge.db` builder version 6 adds the official archive and mined
+  tables: `kb_dossiers` (one row per official card with names in three
+  scripts, pronoun, relations and a bounded summary), `kb_senses` (competing
+  translations per surface and field role), `kb_phrases` (verified official
+  compound phrases with support, Dice and PMI), `kb_surface_prior` (how often
+  a surface was contextually linked to an entity) and native
+  `official_zh_hant` aliases. The surface prior is a negative-sample gate, not
+  a score: a CV name is hard-shielded only when no stronger evidence exists, a
+  core official field family or a heavily linked surface always wins, and an
+  ordinary non-core word with a low prior is only soft-shielded. The runtime
+  still opens a v5 artifact; the structured tables are optional evidence.
 
 - The official parallel TextMap corpus and ShowTalk occurrences are now
   opt-in at build time: `build-kb` skips them unless `--with-corpus` is given,
@@ -41,6 +86,34 @@ does not distribute generated game data or generated SQLite databases.
   removed (the builder was always atomic), and `build-kb --atomic` is accepted
   as a compatibility flag.
 
+- Translation requests now share one immutable evidence assembly.
+  `evidence.EvidenceLedger` records every mention of a request graded
+  `required`, `preferred`, `optional` or `none`; post-verify reads only
+  `required`, conditional review only `preferred`, and soft dictionary/KB
+  evidence stays `optional`. `translation_plan.assemble_request_evidence`
+  builds it once with the final knowledge block, and
+  `CompactDomainKnowledgeRender` is the immutable result: selected
+  candidates, lines, body, block and prompt references all describe the same
+  rendered entries, plus read-only background facts for already locked or
+  referenced official surfaces. Dynamic KB lines stay within 15% of the
+  source's estimated mixed-script tokens, with a 120-character floor for a
+  short source and the token ratio as the hard limit. Prompt bytes, prompt
+  references, the call's knowledge revision and post-verify all consume that
+  one render, so a line dropped for budget cannot leave a reference or a
+  revision behind. See ADR 0029.
+
+- Long sources scale the compact KB character cap (400 up to 1,500 source
+  scalars, then up to 800) while the 15% mixed-script token budget stays the
+  hard limit, and part of a long source's budget is reserved for unlocked
+  official KB lines so locked-entity dossier background cannot crowd them
+  out; every render artifact stays 1:1. Prompt rules now read a singular
+  `they/them/their` (including `themself`) as singular and keep file and media
+  identifiers intact in both directions, leaving ordinary prompt bytes
+  unchanged; media identifier matching stays strictly linear. The `ToA` alias
+  on `area:1301` is removed because it made `en->zh` render Tower of Adversity
+  gameplay as the map area name; the Chinese gameplay aliases for `zh->en`
+  stay.
+
 - The G4 translation policy is fixed: the
   `WUWATERM_TRANSLATION_EN_ZH_SOFT_ALL` and
   `WUWATERM_TRANSLATION_POST_VERIFY_REPAIR` rollback switches and the
@@ -48,6 +121,14 @@ does not distribute generated game data or generated SQLite databases.
   soft references, and the post-verify repair always judges the request's own
   term evidence instead of re-running a dictionary review; the cache-key
   policy fields for the retired switches are gone.
+
+- The retired G4 constructor arguments (`en_zh_soft_all`,
+  `post_verify_repair`) are gone from the translator and the model-ceiling
+  probe, which never accepted them. The offline harness reads the pinned
+  production checkout's signature instead and fills a legacy `False` default
+  only for that arm. ADR 0029 records the evidence ledger, the v6 structured
+  knowledge, the native `zh-Hant` surfaces, the long-document window and tag
+  binding.
 
 - Translation prompts now show longer knowledge-base names beside matching
   fragments, for example `Energy (part of: Energy Hub=能源中心)` and
@@ -61,10 +142,11 @@ does not distribute generated game data or generated SQLite databases.
   pairs per initial translation segment to the configured provider. With the
   switch off, G4 keeps its term guidance and skips example retrieval on the
   same database. The public API is unchanged. For existing companion databases,
-  [run a full update](docs/self-hosting.md#upgrade) to rebuild with KB
-  builder version 5. An adjacent source line can now distinguish competing
-  translations of the same dialogue. The runtime still reads version 4
-  examples and version 3 entities. Runtime-only deployment requires version 5.
+  [run a full update](docs/self-hosting.md#upgrade) to rebuild the companion
+  database with the current builder. An adjacent source line can now
+  distinguish competing translations of the same dialogue. The runtime still
+  reads version 4 examples and version 3 entities, and a runtime-only update
+  is refused while the builder identity differs (see Release Preparation).
 
 - Post-verify term repair now uses a conditional review when every defect is a
   missing official term and the request's own term evidence is available: the
@@ -103,6 +185,15 @@ does not distribute generated game data or generated SQLite databases.
   and a repair cannot trade tags for numbers, native placeholders or
   confirmed official names. This describes source behavior only; no
   deployment or release is implied.
+- The quality-v2 harness now scores problem-level human-edit burden with a
+  pre-registered kappa gate and strict corpus pins, and adds DocumentBrief and
+  four-window chunking, retrieval-paradigm and model-ceiling probes, with their
+  records under `docs/eval/`. The [unseen-v3 final evaluation](docs/eval/unseen-v3-holdout-20261221.md)
+  is the record behind the document-brief default. `scripts/eval_vs_direct.py`
+  and its test are retired because `eval_quality_v2.py` covers the same
+  Direct-versus-WuwaTerm comparison inside the three-arm protocol; the frozen
+  48-sample fixture stays as the overlap guard.
+
 - The PyO3 native wheel is `0.4.2`, which adds `paired_tag_integrity` and
   `attribute_signature`; an older wheel is rejected when the extension
   loads. The shared kernel and WebAssembly versions stay `0.4.0`.
@@ -113,6 +204,29 @@ does not distribute generated game data or generated SQLite databases.
   occurrences, partial or truncated candidates and untranslated longer names
   keep the requirement. The postprocess version that keys the translation
   cache is bumped, so answers cached under the old check are not reused.
+
+### Release Preparation
+
+- Bump the package to `0.32.0` in `pyproject.toml`, `uv.lock` and
+  `docs/api/openapi.json`. `contracts/products.json` is updated by a follow-up
+  snapshot PR that records this release and the products published around it;
+  this preparation publishes nothing and claims no deployment.
+- Server deployments with a companion database must rebuild `knowledge.db`
+  in a full update. `KB_BUILDER_VERSION` is `6`, and the builder identity is
+  part of the artifact identity, so `--runtime-only` is refused while builder
+  versions differ. An older readable database keeps serving with a warning,
+  but the structured dossiers, senses, phrases, priors and native
+  `official_zh_hant` aliases need the rebuild. Add `--with-corpus` only when
+  parallel examples are wanted; the official parallel corpus is opt-in now.
+- Rebuilding `terms.db` (still schema `3`) enables the native `zh-Hant` term
+  surfaces for translation locking and exact lookup. Existing schema-3
+  databases without them keep working. The pinned game data and the public
+  `/v1` contract are unchanged, and the API version stays `v1`.
+- The document brief stays off by default
+  (`WUWATERM_TRANSLATION_DOCUMENT_BRIEF=on` to opt in), and the 4,500-scalar
+  window is internal segmentation, so the `/v1` request and response shapes
+  are unchanged. Install native wheel `0.4.2` from the same Core release; an
+  older wheel is rejected when the extension loads.
 
 ## 0.31.2 - 2026-12-16
 
