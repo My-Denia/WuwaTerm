@@ -376,9 +376,10 @@ open a ``preferred_reference`` corrective call for one occurrence when that
 occurrence is strictly an internal fragment of a quoted multi-word work title
 (3 to 16 Latin tokens, at least two other capitalized words, and no lowercase
 interior word longer than three letters) in the source that the Chinese draft
-preserves verbatim inside ``《...》`` at the aligned clause (or aligned
-paragraph when clause counts differ), with equal title multiplicity on both
-sides.
+preserves verbatim inside ``《...》`` within the paired paragraph (requiring
+equal paragraph counts first, then aligning clauses within that paragraph and
+falling back only to that same paragraph when its clause counts differ), with
+equal title multiplicity on both sides.
 
 Any confirmed official span (non-protected dictionary mention, linked ledger
 mention, or exact-tier renderable KB candidate) overlapping the title other

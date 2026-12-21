@@ -1960,11 +1960,16 @@ def test_verbatim_book_title_exemption_stays_per_position_and_preserves_hard_def
     assert _translate(translator, num_source) == num_retry
     assert len(calls) == 2
 
-    # Misaligned clauses and mismatched counts fail closed (still trigger review).
+    # Misaligned clauses, cross-paragraph drift with equal total clause counts,
+    # and mismatched counts fail closed (still trigger review).
     misaligned_cases = (
         (
             'Track one is "Ash Over Harbor, Rift". Track two is "Snow Over Cliff, Rift".',
             "第一首是“港烬裂痕”。第二首是《Ash Over Harbor, Rift》。",
+        ),
+        (
+            'Intro. The song is "Ash Over Harbor, Rift".\n\nCredits.',
+            "这是简介。\n\n歌曲是《Ash Over Harbor, Rift》。以下是演职员表。",
         ),
         (
             'Both "Ash Over Harbor, Rift" and "Ash Over Harbor, Rift" appear.',

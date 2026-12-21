@@ -1624,26 +1624,51 @@ def _preserved_work_title_covers(
     target: str,
     entry: _ReferenceEntry,
     *,
-    aligned_units: tuple[tuple[tuple[int, int], tuple[int, int]], ...],
+    aligned_paragraphs: tuple[tuple[tuple[int, int], tuple[int, int]], ...],
     confirmed_spans: frozenset[tuple[int, int]],
 ) -> bool:
-    """Whether ``entry`` sits inside a quoted multi-word title kept verbatim in ``《...》``."""
-    src_units = tuple(src_unit for src_unit, _tgt_unit in aligned_units)
-    unit_index = _occurrence_clause_index(src_units, entry.span)
-    if unit_index is None:
+    """Whether ``entry`` sits inside a quoted multi-word title kept verbatim in ``《...》``.
+
+    Aligns paragraphs first (never crossing paragraph boundaries), then aligns
+    clauses inside the matched paragraph via ``_aligned_clause_units``, falling
+    back to that same paragraph only when its clause counts differ.
+    """
+    src_paras = tuple(src_para for src_para, _tgt_para in aligned_paragraphs)
+    para_index = _occurrence_clause_index(src_paras, entry.span)
+    if para_index is None:
         return False
-    (src_start, src_end), (tgt_start, tgt_end) = aligned_units[unit_index]
-    src_unit = source[src_start:src_end]
+    (src_p_start, src_p_end), (tgt_p_start, tgt_p_end) = aligned_paragraphs[
+        para_index
+    ]
+    src_para = source[src_p_start:src_p_end]
+    tgt_para = target[tgt_p_start:tgt_p_end]
+    src_clauses = clause_units(src_para)
+    aligned_clauses = _aligned_clause_units(src_clauses, tgt_para)
+    if aligned_clauses is not None:
+        clause_index = _occurrence_clause_index(
+            src_clauses,
+            (entry.span[0] - src_p_start, entry.span[1] - src_p_start),
+        )
+        if clause_index is None:
+            return False
+        (sc_start, sc_end), (tc_start, tc_end) = aligned_clauses[clause_index]
+        unit_offset = src_p_start + sc_start
+        src_unit = src_para[sc_start:sc_end]
+        tgt_unit = tgt_para[tc_start:tc_end]
+    else:
+        unit_offset = src_p_start
+        src_unit = src_para
+        tgt_unit = tgt_para
     tgt_counts = Counter(
         _normalize_work_title(match.group(1))
-        for match in _BOOK_TITLE_RE.finditer(target[tgt_start:tgt_end])
+        for match in _BOOK_TITLE_RE.finditer(tgt_unit)
         if match.group(1).strip()
     )
     if not tgt_counts:
         return False
     src_quotes = _quote_spans(src_unit)
-    local_start = entry.span[0] - src_start
-    local_end = entry.span[1] - src_start
+    local_start = entry.span[0] - unit_offset
+    local_end = entry.span[1] - unit_offset
     enclosing = sorted(
         (
             (q_start, q_end)
@@ -1662,8 +1687,8 @@ def _preserved_work_title_covers(
                 continue
             if not _is_multiword_verbatim_title_fragment(
                 source,
-                src_start + cand_start,
-                src_start + cand_end,
+                unit_offset + cand_start,
+                unit_offset + cand_end,
                 entry,
                 confirmed_spans,
             ):
@@ -3441,7 +3466,7 @@ class SentenceTranslator:
         )
         missing_multi = _missing_multi_sense_indices(analysis, target)
         title_check_ready = False
-        aligned_title_units: (
+        aligned_title_paragraphs: (
             tuple[tuple[tuple[int, int], tuple[int, int]], ...] | None
         ) = None
         confirmed_official: frozenset[tuple[int, int]] = frozenset()
@@ -3498,31 +3523,29 @@ class SentenceTranslator:
             if entry.preferred and "《" in target and "》" in target:
                 if not title_check_ready:
                     title_check_ready = True
-                    aligned_title_units = _aligned_clause_units(
-                        analysis.source_units or clause_units(source), target
+                    src_paras = analysis.source_paragraphs or _paragraph_units(
+                        source
                     )
-                    if aligned_title_units is None:
-                        src_paras = analysis.source_paragraphs or _paragraph_units(
-                            source
+                    tgt_paras = _paragraph_units(target)
+                    if src_paras and len(src_paras) == len(tgt_paras):
+                        aligned_title_paragraphs = tuple(
+                            zip(src_paras, tgt_paras, strict=True)
                         )
-                        tgt_paras = _paragraph_units(target)
-                        if src_paras and len(src_paras) == len(tgt_paras):
-                            aligned_title_units = tuple(
-                                zip(src_paras, tgt_paras, strict=True)
-                            )
-                    if aligned_title_units is not None:
                         confirmed_official = _confirmed_official_spans(
                             retrieved_source,
                             analysis,
                             evidence_ledger=evidence_ledger,
                             exact_offered=exact_offered,
                         )
-                if aligned_title_units is not None and _preserved_work_title_covers(
-                    source,
-                    target,
-                    entry,
-                    aligned_units=aligned_title_units,
-                    confirmed_spans=confirmed_official,
+                if (
+                    aligned_title_paragraphs is not None
+                    and _preserved_work_title_covers(
+                        source,
+                        target,
+                        entry,
+                        aligned_paragraphs=aligned_title_paragraphs,
+                        confirmed_spans=confirmed_official,
+                    )
                 ):
                     continue
             record_term_defect(
