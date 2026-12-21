@@ -54,6 +54,8 @@ sys.dont_write_bytecode = True
 DEFAULT_HISTORICAL_CORE_COMMIT = "e5ff365be41dd0b04d4654f30f6f05d6410172d8"
 DEFAULT_PROBE_DATA_COMMIT = "a96f6c6e87717d528a340de37374d9fc5a5ba563"
 DEFAULT_PROBE_KEYS = ("FavorStory_151205_Content", "FavorWord_151216_Content")
+DEFAULT_OLD_CONTROL_KEYS = ("POI_JINKU_14_4", "POI_JINKU_28_16")
+DEFAULT_OLD_CONTROL_PIN = "9218d612ad815e398e064e577e42aaf878899968"
 MULTITEXT_PATH = "Textmaps/{lang}/multi_text/MultiText.json"
 PROBE_LANG = "zh-Hans"
 MAX_REPORT_DETAILS = 50
@@ -622,21 +624,253 @@ def later_name_table(data_dir: Path, rev: str) -> tuple[LaterName, ...]:
     return tuple(names[key] for key in sorted(names))
 
 
+def _position_strength(entries: Sequence[Mapping[str, Any]]) -> str:
+    """Strength of one position from the matching ledger entries alone."""
+    if not entries:
+        return "not_in_ledger"
+    strengths = sorted(
+        {f"{entry['decision']}:{entry['obligation']}" for entry in entries}
+    )
+    return strengths[0] if len(strengths) == 1 else "mixed"
+
+
+def _presented_position_strength(
+    entries: Sequence[Mapping[str, Any]], presented: bool
+) -> str:
+    return _position_strength(entries) if presented else "not_presented"
+
+
+def _mention_sense(mention: Any) -> Any:
+    sense = mention.linked_sense
+    if sense is None and mention.candidates:
+        sense = mention.candidates[0]
+    return sense
+
+
+def _ledger_entry(mention: Any, sense: Any) -> dict[str, Any]:
+    return {
+        "decision": mention.decision,
+        "obligation": mention.obligation,
+        "entity_type": sense.entity_type if sense is not None else None,
+        "field_role": sense.field_role if sense is not None else None,
+        "official_zh": sense.zh_hans if sense is not None else None,
+        "official_en": sense.en if sense is not None else None,
+    }
+
+
+def _kb_entity_ids(plan: Any, built: Any) -> set[str]:
+    render = built.domain_knowledge_render or plan.domain_knowledge_render
+    ids = {
+        str(row.entity_id)
+        for row in plan.domain_knowledge_candidates
+        if getattr(row, "entity_id", None)
+    }
+    context = getattr(plan, "context", None)
+    if context is not None:
+        for row in getattr(context, "domain_knowledge_candidates", ()) or ():
+            entity_id = getattr(row, "entity_id", None)
+            if entity_id:
+                ids.add(str(entity_id))
+    if render is not None:
+        ids.update(str(row.entity_id) for row in render.selected_candidates)
+        ids.update(str(fact.entity_id) for fact in render.background_facts)
+    ids.discard("")
+    return ids
+
+
+def _reference_ledger_entries(
+    reference: Mapping[str, Any],
+    span: tuple[int, int] | None,
+    mentions: Sequence[Any],
+    kb_entity_ids: set[str],
+    *,
+    presented: bool,
+) -> list[dict[str, Any]]:
+    """Match one reference position by true channel, canonical pair and span.
+
+    Archive background facts and soft KB candidates can share the same span,
+    surface and official pair (for example Zani). They are different ledger
+    channels: only the dictionary-reference mention at this position and
+    canonical pair contributes its obligation to the reference row.
+    """
+    if not presented or span is None:
+        return []
+    from wuwaterm.translation_plan import _field_role_for_category
+
+    category = str(reference.get("category") or "")
+    expected_type = category or "term"
+    expected_role = _field_role_for_category(category)
+    zh = str(reference.get("zh") or "")
+    en = str(reference.get("en") or "")
+    entries: list[dict[str, Any]] = []
+    for mention in mentions:
+        if tuple(mention.span) != tuple(span):
+            continue
+        if mention.semantic_note is not None:
+            continue
+        sense = _mention_sense(mention)
+        if sense is None:
+            continue
+        if sense.entity_type == "locked_term":
+            continue
+        if str(sense.entity_id) in kb_entity_ids:
+            continue
+        if (sense.zh_hans, sense.en) != (zh, en):
+            continue
+        if sense.entity_type != expected_type or sense.field_role != expected_role:
+            continue
+        if mention.decided_by not in ("exact_official", "position_evidence"):
+            continue
+        if mention.decision == "ambiguous" and mention.decided_by != "position_evidence":
+            continue
+        entries.append(_ledger_entry(mention, sense))
+    return entries
+
+
+def _build_lock_rows(
+    plan: Any, rendered: Sequence[Any], mentions: Sequence[Any]
+) -> list[dict[str, Any]]:
+    """Build lock rows from the real locked_term delivery and required ledger position."""
+    lock_items = [item for item in rendered if item.kind == "locked_term"]
+    used_items: set[int] = set()
+    locked_mentions: list[tuple[Any, Any]] = []
+    for mention in mentions:
+        if mention.semantic_note is not None:
+            continue
+        sense = _mention_sense(mention)
+        if sense is None:
+            continue
+        if sense.entity_type != "locked_term" or sense.field_role != "glossary_term":
+            continue
+        if mention.decided_by != "exact_official":
+            continue
+        locked_mentions.append((mention, sense))
+    used_mentions: set[int] = set()
+    rows: list[dict[str, Any]] = []
+    for _placeholder, zh, en in plan.locks:
+        source = en if getattr(plan, "to_chinese", True) else zh
+        item_index = next(
+            (
+                index
+                for index, item in enumerate(lock_items)
+                if index not in used_items
+                and (item.source, item.zh, item.en) == (source, zh, en)
+            ),
+            None,
+        )
+        if item_index is None:
+            presented = False
+            delivery = "missing"
+        else:
+            used_items.add(item_index)
+            presented = True
+            delivery = "locked_term"
+            source = str(lock_items[item_index].source)
+        entries: list[dict[str, Any]] = []
+        span: list[int] | None = None
+        for index, (mention, sense) in enumerate(locked_mentions):
+            if index in used_mentions:
+                continue
+            if (
+                str(mention.surface).casefold(),
+                sense.zh_hans,
+                sense.en,
+            ) != (str(source).casefold(), zh, en):
+                continue
+            used_mentions.add(index)
+            span = list(mention.span)
+            if presented:
+                entries.append(_ledger_entry(mention, sense))
+            break
+        rows.append(
+            {
+                "source": str(source),
+                "zh": zh,
+                "en": en,
+                "category": "locked_term",
+                "origin": "lock",
+                "reason": "",
+                "span": span,
+                "model_span": None,
+                "presented": presented,
+                "delivery": delivery,
+                "ledger": entries,
+                "position_strength": _presented_position_strength(
+                    entries, presented
+                ),
+            }
+        )
+    return rows
+
+
 def freeze_plan(plan: Any) -> dict[str, Any]:
     """Turn one TranslationPlan into plain data, frozen before the answer is read."""
+    from wuwaterm.translation_plan import build_translation_prompt
+
+    built = build_translation_prompt(plan)
+    rendered = built.rendered_references.items
+    ledger = plan.evidence_ledger
+    mentions = tuple(ledger.mentions) if ledger is not None else ()
+    kb_render = built.domain_knowledge_render or plan.domain_knowledge_render
+    kb_entity_ids = _kb_entity_ids(plan, built)
+
+    def _reference_presentation(source: str, zh: str, en: str) -> dict[str, Any]:
+        for item in rendered:
+            if item.kind == "dictionary_reference" and (
+                item.source,
+                item.zh,
+                item.en,
+            ) == (source, zh, en):
+                return {"presented": True, "delivery": "dictionary_reference"}
+        return {"presented": False, "delivery": "missing"}
+
+    references: list[dict[str, Any]] = []
+    for row in plan.references:
+        occurrences = row.occurrences or (None,)
+        for occurrence in occurrences:
+            span = (
+                (occurrence.start, occurrence.end)
+                if occurrence is not None
+                else None
+            )
+            presentation = _reference_presentation(row.source, row.zh, row.en)
+            presented = bool(presentation["presented"])
+            entries = _reference_ledger_entries(
+                {
+                    "category": row.category,
+                    "zh": row.zh,
+                    "en": row.en,
+                },
+                span,
+                mentions,
+                kb_entity_ids,
+                presented=presented,
+            )
+            references.append(
+                {
+                    "source": row.source,
+                    "zh": row.zh,
+                    "en": row.en,
+                    "category": row.category,
+                    "origin": row.origin,
+                    "reason": row.reason,
+                    "span": list(span) if span is not None else None,
+                    "model_span": (
+                        [occurrence.model_start, occurrence.model_end]
+                        if occurrence is not None
+                        else None
+                    ),
+                    **presentation,
+                    "ledger": entries,
+                    "position_strength": _presented_position_strength(
+                        entries, presented
+                    ),
+                }
+            )
+    locks = _build_lock_rows(plan, rendered, mentions)
     return {
-        "locks": [{"zh": zh, "en": en} for _placeholder, zh, en in plan.locks],
-        "references": [
-            {
-                "source": row.source,
-                "zh": row.zh,
-                "en": row.en,
-                "category": row.category,
-                "origin": row.origin,
-                "reason": row.reason,
-            }
-            for row in plan.references
-        ],
+        "locks": locks,
+        "references": references,
         "knowledge_candidates": [
             {
                 "entity_id": row.entity_id,
@@ -651,6 +885,17 @@ def freeze_plan(plan: Any) -> dict[str, Any]:
             }
             for row in plan.domain_knowledge_candidates
         ],
+        "knowledge_render": {
+            "has_block": bool(kb_render is not None and kb_render.block),
+            "selected": [
+                r.source_surface
+                for r in (kb_render.selected_candidates if kb_render else ())
+            ],
+            "background_facts": [
+                {"surface": f.surface, "field_role": f.field_role}
+                for f in (kb_render.background_facts if kb_render else ())
+            ],
+        },
         "ambiguous_mentions": len(plan.ambiguous),
         "parallel_examples": len(plan.parallel_examples),
         "knowledge_revision": (
@@ -665,6 +910,7 @@ def freeze_plan(plan: Any) -> dict[str, Any]:
 @dataclass(frozen=True)
 class DictionaryIndex:
     en_to_zh: Mapping[str, tuple[str, ...]]
+    canonical_pairs: frozenset[tuple[str, str]]
     by_term_id: Mapping[str, tuple[tuple[str, str], ...]]
     zh_surfaces: frozenset[str]
     term_id_control: Mapping[str, Any]
@@ -675,6 +921,7 @@ def load_dictionary_index(terms_db: Path) -> DictionaryIndex:
     from wuwaterm.normalize import normalize_text
 
     en_to_zh: dict[str, set[str]] = {}
+    canonical_pairs: set[tuple[str, str]] = set()
     by_term_id: dict[str, set[tuple[str, str]]] = {}
     other_numeric_ids: dict[str, set[tuple[str, str]]] = {}
     zh_surfaces: set[str] = set()
@@ -689,6 +936,7 @@ def load_dictionary_index(terms_db: Path) -> DictionaryIndex:
             zh_surfaces.add(zh)
             if en:
                 en_to_zh.setdefault(en, set()).add(zh)
+                canonical_pairs.add((en, zh))
         pair = (str(row["zh"] or ""), str(row["en"] or ""))
         title = TERM_TITLE_RE.fullmatch(str(row["text_key"] or ""))
         if title is not None:
@@ -713,6 +961,7 @@ def load_dictionary_index(terms_db: Path) -> DictionaryIndex:
 
     return DictionaryIndex(
         en_to_zh={key: tuple(sorted(value)) for key, value in sorted(en_to_zh.items())},
+        canonical_pairs=frozenset(canonical_pairs),
         by_term_id={key: tuple(sorted(value)) for key, value in sorted(by_term_id.items())},
         zh_surfaces=frozenset(zh_surfaces),
         term_id_control=control,
@@ -842,20 +1091,17 @@ def classify_plan_reference(
     en = normalize_text(raw_en)
     old_zh = normalize_text(_clean_speaker_text(str(reference.get("zh") or ""), raw_en)[0])
     source_bounded = _bounded_en(source_text, str(reference.get("source") or ""))
-    old_targets = sorted(
-        {
-            normalize_text(_clean_speaker_text(target, raw_en)[0])
-            for target in index.en_to_zh.get(en, ())
-        }
-        - {""}
-    )
+    old_targets = _old_targets_for(index, en, raw_en)
     later_targets = sorted({row.zh for row in later_by_en.get(en, ())})
     later_families = sorted({row.key_family for row in later_by_en.get(en, ())})
     later_in_answer = [target for target in later_targets if target in answer_hits]
     old_in_answer = bool(old_zh) and old_zh in answer_hits
+    presented = bool(reference.get("presented", True))
 
     if not source_bounded:
         klass = "undecidable"
+    elif not presented:
+        klass = "not_presented"
     elif old_in_answer and old_zh in later_targets and later_in_answer == [old_zh]:
         klass = "old_name_correct"
     elif old_in_answer and len(later_in_answer) > 1:
@@ -870,6 +1116,7 @@ def classify_plan_reference(
         "class": klass,
         "source_bounded": source_bounded,
         "old_targets": old_targets,
+        "old_pair_canonical": bool(old_zh) and (en, old_zh) in index.canonical_pairs,
         "later_targets": later_targets,
         "later_families": later_families,
         "later_targets_in_answer": later_in_answer,
@@ -893,6 +1140,499 @@ def _bounded(values: Sequence[Any]) -> dict[str, Any]:
     }
 
 
+def _old_targets_for(index: DictionaryIndex, en_key: str, raw_en: str) -> list[str]:
+    """Historical Chinese names whose (English, Chinese) pair is canonical.
+
+    One English surface can own several old translations. They are separate
+    pairs, so a hit is only counted for the exact pair the dictionary stores,
+    never for every old translation of the same English key.
+    """
+    from wuwaterm.builder import _clean_speaker_text
+    from wuwaterm.normalize import normalize_text
+
+    targets = index.en_to_zh.get(en_key, ())
+    cleaned = {
+        normalize_text(_clean_speaker_text(target, raw_en)[0])
+        for target in targets
+    } - {""}
+    return sorted(
+        target for target in cleaned if (en_key, target) in index.canonical_pairs
+    )
+
+
+def _control_name_surface(surface: str) -> bool:
+    """Reject template placeholders and shared ordinary-word stopwords."""
+    from wuwaterm.knowledge_probes import _EN_FTS_STOPWORDS
+    from wuwaterm.structural_checks import extract_placeholders
+
+    cleaned = surface.strip()
+    if not cleaned or extract_placeholders(cleaned):
+        return False
+    return cleaned.casefold() not in _EN_FTS_STOPWORDS
+
+
+def _reference_target(row: Mapping[str, Any]) -> str:
+    from wuwaterm.builder import _clean_speaker_text
+    from wuwaterm.normalize import normalize_text
+
+    raw_en = str(row.get("en") or "")
+    return normalize_text(_clean_speaker_text(str(row.get("zh") or ""), raw_en)[0])
+
+
+def _name_delivery(
+    rows: Sequence[Mapping[str, Any]], en_key: str, target: str | None = None
+) -> dict[str, Any]:
+    """Per-position delivery of one name key (and optionally one old target)."""
+    refs = [
+        row
+        for row in rows
+        if row["en_key"] == en_key
+        and (target is None or _reference_target(row) == target)
+    ]
+    positions = []
+    for row in refs:
+        ledger = row.get("ledger") or ()
+        positions.append(
+            {
+                "span": row.get("span"),
+                "presented": bool(row.get("presented")),
+                "delivery": row.get("delivery"),
+                "position_strength": row.get("position_strength"),
+                "decisions": sorted(
+                    {entry["decision"] for entry in ledger if entry.get("decision")}
+                ),
+                "obligations": sorted(
+                    {
+                        entry["obligation"]
+                        for entry in ledger
+                        if entry.get("obligation")
+                    }
+                ),
+                "outcome": row.get("class"),
+            }
+        )
+    return {
+        "planned_positions": len(refs),
+        "presented_positions": sum(1 for item in positions if item["presented"]),
+        "missing_positions": sum(1 for item in positions if not item["presented"]),
+        "optional_positions": sum(
+            1 for item in positions if "optional" in item["obligations"]
+        ),
+        "required_positions": sum(
+            1 for item in positions if "required" in item["obligations"]
+        ),
+        "not_in_ledger_positions": sum(
+            1 for item in positions if item["position_strength"] == "not_in_ledger"
+        ),
+        "positions": positions[:MAX_REPORT_DETAILS],
+    }
+
+
+def _old_kb_identity_evidence(
+    knowledge_db: Path, en_key: str, old_targets: Sequence[str]
+) -> dict[str, Any]:
+    """Inventory of old KB rows for a name; it never confirms identity here.
+
+    A same-name entity row or any relation count only says the archive has
+    inventory for that spelling. It does not prove this occurrence is that
+    person, so the assessment stays ``not_verified_here``.
+    """
+    from wuwaterm.knowledge_db import connect_knowledge_db_read_only
+    from wuwaterm.normalize import normalize_text
+
+    norms = sorted(
+        {normalize_text(en_key), *(normalize_text(t) for t in old_targets if t)}
+    )
+    placeholders = ",".join("?" for _ in norms)
+    with closing(connect_knowledge_db_read_only(knowledge_db)) as conn:
+        rows = conn.execute(
+            f"SELECT entity_id FROM kb_entities "
+            f"WHERE en_norm IN ({placeholders}) OR zh_norm IN ({placeholders})",
+            (*norms, *norms),
+        ).fetchall()
+        ids = sorted({str(row[0]) for row in rows})
+        relations = 0
+        if ids:
+            id_placeholders = ",".join("?" for _ in ids)
+            relations = int(
+                conn.execute(
+                    f"SELECT COUNT(*) FROM kb_relations "
+                    f"WHERE src_entity_id IN ({id_placeholders}) "
+                    f"OR dst_entity_id IN ({id_placeholders})",
+                    (*ids, *ids),
+                ).fetchone()[0]
+            )
+    return {
+        "entities": len(ids),
+        "relations": relations,
+        "assessment": "not_verified_here",
+        "identity_confirmed": False,
+        "note": "inventory counts only; same name or relations do not prove identity",
+    }
+
+
+def _same_name_identities(
+    source_text: str,
+    index: DictionaryIndex,
+    later_by_en: Mapping[str, Sequence[LaterName]],
+    answer_hits: set[str],
+    rows: Sequence[Mapping[str, Any]],
+    knowledge_db: Path,
+) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    for en, names in sorted(later_by_en.items()):
+        eligible = [row for row in names if _control_name_surface(row.en_surface)]
+        if not eligible:
+            continue
+        old = _old_targets_for(index, en, eligible[0].en_surface)
+        later = sorted({row.zh for row in names})
+        if (
+            not old
+            or set(old) == set(later)
+            or not any(_bounded_en(source_text, row.en_surface) for row in eligible)
+        ):
+            continue
+        later_in_answer = [target for target in later if target in answer_hits]
+        if not any(target not in old for target in later_in_answer):
+            continue
+        evidence = _old_kb_identity_evidence(knowledge_db, en, old)
+        found.append(
+            {
+                "name_key": en,
+                "old_targets": old,
+                "later_targets": later,
+                "later_in_answer": later_in_answer,
+                "answer_uses_old_target": any(
+                    target in answer_hits for target in old
+                ),
+                **_name_delivery(rows, en),
+                "old_kb_inventory": evidence,
+                "identity_assessment": evidence["assessment"],
+            }
+        )
+    return found
+
+
+def _old_control_names(
+    key: str,
+    source_text: str,
+    index: DictionaryIndex,
+    name_table: Sequence[LaterName],
+    answer_hits: set[str],
+    rows: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Per-person, per-target status for a historical positive control.
+
+    There is no aggregate success flag: a hit for one character must not make
+    another character (for example Lily) look verified. Each canonical old
+    target reports presentation, optionality and whether it is still
+    undetermined on its own row.
+    """
+    by_en: dict[str, list[LaterName]] = {}
+    for row in name_table:
+        by_en.setdefault(row.en, []).append(row)
+    names: list[dict[str, Any]] = []
+    for en, later_names in sorted(by_en.items()):
+        eligible = [row for row in later_names if _control_name_surface(row.en_surface)]
+        surface = next(
+            (
+                row.en_surface
+                for row in eligible
+                if _bounded_en(source_text, row.en_surface)
+            ),
+            None,
+        )
+        if surface is None:
+            continue
+        later_targets = sorted({row.zh for row in later_names})
+        verified_family = bool(
+            {row.key_family for row in later_names} & VERIFIED_NAME_FAMILIES
+        )
+        targets = []
+        for target in _old_targets_for(index, en, surface):
+            in_answer = target in answer_hits
+            if not verified_family and not in_answer:
+                continue
+            delivery = _name_delivery(rows, en, target)
+            targets.append(
+                {
+                    "target": target,
+                    "canonical_pair": (en, target) in index.canonical_pairs,
+                    "is_later_target": target in later_targets,
+                    "in_answer": in_answer,
+                    "presented": delivery["presented_positions"] > 0,
+                    "optional": delivery["optional_positions"] > 0,
+                    "required": delivery["required_positions"] > 0,
+                    "undetermined": (
+                        delivery["presented_positions"] == 0
+                        and delivery["optional_positions"] == 0
+                    ),
+                    "delivery": delivery,
+                }
+            )
+        if not targets:
+            continue
+        names.append(
+            {
+                "name_key": en,
+                "en_surface": surface,
+                "later_targets": later_targets,
+                "targets": targets,
+            }
+        )
+    if not names:
+        raise ReplayError(f"old control {key} has no bounded character name")
+    return {
+        "verified": None,
+        "note": "per-name status only; no aggregate success",
+        "names": names[:MAX_REPORT_DETAILS],
+    }
+
+
+def _merge_scored_rows(
+    reference_rows: Sequence[Mapping[str, Any]],
+    lock_rows: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Merge lock and reference rows by exact occurrence without duplicates."""
+    rows: list[dict[str, Any]] = []
+    by_key: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for row in (*reference_rows, *lock_rows):
+        mutable = dict(row)
+        span = mutable.get("span")
+        key = (
+            mutable.get("source"),
+            mutable.get("zh"),
+            mutable.get("en"),
+            tuple(span) if span is not None else None,
+        )
+        existing = by_key.get(key)
+        if existing is None:
+            by_key[key] = mutable
+            rows.append(mutable)
+            continue
+        if mutable.get("presented") and not existing.get("presented"):
+            existing["presented"] = True
+            existing["delivery"] = mutable.get("delivery")
+        elif mutable.get("delivery") == "locked_term" and existing.get("presented"):
+            existing["delivery"] = "locked_term"
+        ledger = list(existing.get("ledger") or ())
+        for entry in mutable.get("ledger") or ():
+            if entry not in ledger:
+                ledger.append(entry)
+        existing["ledger"] = ledger
+        existing["position_strength"] = _presented_position_strength(
+            ledger, bool(existing.get("presented"))
+        )
+    return rows
+
+
+def self_check_scoring_controls() -> dict[str, Any]:
+    """Synthetic micro counterexamples for channel, target and lock scoring."""
+    from types import SimpleNamespace
+
+    def sense(entity_id: str, entity_type: str, field_role: str, zh: str, en: str) -> Any:
+        return SimpleNamespace(
+            entity_id=entity_id,
+            entity_type=entity_type,
+            field_role=field_role,
+            zh_hans=zh,
+            en=en,
+        )
+
+    def mention(
+        span: tuple[int, int],
+        sense_obj: Any,
+        *,
+        decision: str = "linked",
+        obligation: str = "preferred",
+        decided_by: str = "exact_official",
+        semantic_note: str | None = None,
+        surface: str = "",
+    ) -> Any:
+        return SimpleNamespace(
+            span=span,
+            linked_sense=sense_obj if decision == "linked" else None,
+            candidates=(sense_obj,),
+            decision=decision,
+            obligation=obligation,
+            decided_by=decided_by,
+            semantic_note=semantic_note,
+            surface=surface,
+        )
+
+    zani_ref = sense("dictionary:resonator:Zani", "resonator", "resonator", "赞妮", "Zani")
+    zani_archive = sense("resonator:1507", "resonator", "resonator", "赞妮", "Zani")
+    zani_kb = sense("resonator:1508", "resonator", "resonator", "赞妮", "Zani")
+    zani_lock = sense("locked_term:0:Zani", "locked_term", "glossary_term", "赞妮", "Zani")
+    mixed_mentions = [
+        mention((114, 118), zani_ref, obligation="preferred", surface="Zani"),
+        mention(
+            (114, 118),
+            zani_archive,
+            obligation="optional",
+            semantic_note="archive fact",
+            surface="Zani",
+        ),
+        mention((114, 118), zani_kb, obligation="optional", surface="Zani"),
+        mention((114, 118), zani_lock, obligation="required", surface="Zani"),
+    ]
+    reference = {"category": "resonator", "zh": "赞妮", "en": "Zani"}
+    entries = _reference_ledger_entries(
+        reference,
+        (114, 118),
+        mixed_mentions,
+        {"resonator:1507", "resonator:1508"},
+        presented=True,
+    )
+    checks: dict[str, bool] = {
+        "reference_channel_excludes_archive_kb_lock": (
+            [entry["obligation"] for entry in entries] == ["preferred"]
+            and _presented_position_strength(entries, True) == "linked:preferred"
+        ),
+        "unpresented_reference_has_no_obligation": (
+            _reference_ledger_entries(
+                reference,
+                (114, 118),
+                mixed_mentions,
+                set(),
+                presented=False,
+            )
+            == []
+            and _presented_position_strength([], False) == "not_presented"
+        ),
+    }
+
+    lock_plan = SimpleNamespace(
+        locks=(("__WUWA_TERM_x__", "赞妮", "Zani"),), to_chinese=True
+    )
+    rendered_lock = SimpleNamespace(kind="locked_term", source="Zani", zh="赞妮", en="Zani")
+    lock_ref = mention(
+        (114, 118), zani_lock, obligation="required", surface="Zani"
+    )
+    lock_rows = _build_lock_rows(lock_plan, [rendered_lock], [lock_ref])
+    missing_lock_rows = _build_lock_rows(lock_plan, [], [lock_ref])
+    optional_lock = mention(
+        (114, 118), zani_lock, obligation="optional", surface="Zani"
+    )
+    optional_lock_rows = _build_lock_rows(lock_plan, [rendered_lock], [optional_lock])
+    checks["lock_needs_rendered_item_and_required_position"] = (
+        len(lock_rows) == 1
+        and lock_rows[0]["presented"] is True
+        and lock_rows[0]["delivery"] == "locked_term"
+        and lock_rows[0]["position_strength"] == "linked:required"
+        and lock_rows[0]["ledger"][0]["obligation"] == "required"
+    )
+    checks["unpresented_lock_has_no_obligation"] = (
+        len(missing_lock_rows) == 1
+        and missing_lock_rows[0]["presented"] is False
+        and missing_lock_rows[0]["delivery"] == "missing"
+        and missing_lock_rows[0]["ledger"] == []
+        and missing_lock_rows[0]["position_strength"] == "not_presented"
+    )
+    checks["lock_position_not_hardcoded_required"] = (
+        len(optional_lock_rows) == 1
+        and optional_lock_rows[0]["position_strength"] == "linked:optional"
+    )
+    reference_row = {
+        "source": "Zani",
+        "zh": "赞妮",
+        "en": "Zani",
+        "span": [114, 118],
+        "presented": True,
+        "delivery": "dictionary_reference",
+        "ledger": entries,
+        "position_strength": "linked:preferred",
+        "en_key": "zani",
+        "class": "old_name_correct",
+    }
+    merged = _merge_scored_rows([reference_row], lock_rows)
+    checks["lock_reference_merge_no_duplicate_or_swallow"] = (
+        len(merged) == 1
+        and merged[0]["presented"] is True
+        and len(merged[0]["ledger"]) == 2
+        and len(_merge_scored_rows([], lock_rows)) == 1
+    )
+
+    index = DictionaryIndex(
+        en_to_zh={
+            "hero": ("甲", "乙"),
+            "lily": ("丽维",),
+            "speakeronly": ("某",),
+            "do": ("小哆",),
+            "will": ("韦尔",),
+            "{playername}": ("{playername}",),
+        },
+        canonical_pairs=frozenset(
+            {
+                ("hero", "甲"),
+                ("hero", "乙"),
+                ("lily", "丽维"),
+                ("speakeronly", "某"),
+                ("do", "小哆"),
+                ("will", "韦尔"),
+                ("{playername}", "{playername}"),
+            }
+        ),
+        by_term_id={},
+        zh_surfaces=frozenset(),
+        term_id_control={},
+    )
+    control_names = (
+        LaterName("hero", "Hero", "甲", "RoleInfo"),
+        LaterName("hero", "Hero", "乙", "RoleInfo"),
+        LaterName("lily", "Lily", "丽维", "Speaker"),
+        LaterName("speakeronly", "SpeakerOnly", "某", "Speaker"),
+        LaterName("do", "Do", "小哆", "Speaker"),
+        LaterName("will", "Will", "韦尔", "Speaker"),
+        LaterName("{playername}", "{PlayerName}", "{playername}", "Speaker"),
+    )
+    control_source = "Hero Do Will {PlayerName} Lily SpeakerOnly"
+    control_rows = [
+        {
+            "en_key": "hero",
+            "zh": "甲",
+            "en": "Hero",
+            "source": "Hero",
+            "span": [0, 4],
+            "presented": True,
+            "delivery": "dictionary_reference",
+            "position_strength": "linked:preferred",
+            "ledger": [{"decision": "linked", "obligation": "preferred"}],
+            "class": "old_name_correct",
+        },
+        {
+            "en_key": "lily",
+            "zh": "丽维",
+            "en": "Lily",
+            "source": "Lily",
+            "span": [27, 31],
+            "presented": True,
+            "delivery": "dictionary_reference",
+            "position_strength": "linked:preferred",
+            "ledger": [{"decision": "linked", "obligation": "preferred"}],
+            "class": "old_name_correct",
+        },
+    ]
+    control = _old_control_names(
+        "synthetic", control_source, index, control_names, {"甲", "丽维"}, control_rows
+    )
+    by_name = {item["name_key"]: item for item in control["names"]}
+    hero_targets = {
+        item["target"]: item for item in by_name.get("hero", {}).get("targets", [])
+    }
+    checks["old_control_per_target_delivery"] = (
+        hero_targets.get("甲", {}).get("presented") is True
+        and hero_targets.get("乙", {}).get("presented") is False
+        and hero_targets.get("乙", {}).get("in_answer") is False
+    )
+    checks["old_control_filters_placeholders_stopwords_and_unproven_speaker"] = (
+        set(by_name) == {"hero", "lily"}
+    )
+    if not all(checks.values()):
+        raise ReplayError(f"scoring control self-check failed: {checks}")
+    return checks
+
+
 def score_probe(
     key: str,
     frozen: Mapping[str, Any],
@@ -901,6 +1641,8 @@ def score_probe(
     later_names: Sequence[LaterName],
     *,
     source_text: str,
+    knowledge_db: Path,
+    old_control: bool = False,
 ) -> dict[str, Any]:
     from wuwaterm.knowledge_builder import extract_te_anchors
     from wuwaterm.normalize import normalize_text, strip_markup
@@ -921,9 +1663,34 @@ def score_probe(
         classify_plan_reference(reference, source_text, answer_hits, index, later_by_en)
         for reference in frozen["references"]
     ]
+    lock_rows = [
+        classify_plan_reference(
+            {
+                "source": str(lock.get("source") or ""),
+                "zh": str(lock.get("zh") or ""),
+                "en": str(lock.get("en") or ""),
+                "category": str(lock.get("category") or "locked_term"),
+                "origin": str(lock.get("origin") or "lock"),
+                "reason": str(lock.get("reason") or ""),
+                "span": lock.get("span"),
+                "model_span": lock.get("model_span"),
+                "presented": bool(lock.get("presented")),
+                "delivery": str(lock.get("delivery") or "missing"),
+                "ledger": list(lock.get("ledger") or ()),
+                "position_strength": str(
+                    lock.get("position_strength") or "not_in_ledger"
+                ),
+            },
+            source_text,
+            answer_hits,
+            index,
+            later_by_en,
+        )
+        for lock in frozen["locks"]
+    ]
+    delivery_rows = _merge_scored_rows(reference_rows, lock_rows)
     referenced_en = {
-        normalize_text(str(reference.get("en") or ""))
-        for reference in frozen["references"]
+        str(row["en_key"]) for row in delivery_rows if row.get("presented")
     }
     no_candidate_rows: list[dict[str, str]] = []
     seen_no_candidate: set[tuple[str, str]] = set()
@@ -952,57 +1719,50 @@ def score_probe(
         "old_name_correct": 0,
         "old_candidate_wrong": 0,
         "no_candidate": len(no_candidate_rows),
+        "not_presented": 0,
         "undecidable": 0,
     }
-    for outcome_row in reference_rows:
-        outcomes[outcome_row["class"]] += 1
+    for outcome_row in delivery_rows:
+        outcome_class = str(outcome_row["class"])
+        outcomes[outcome_class] = outcomes.get(outcome_class, 0) + 1
 
-    groups: dict[str, dict[str, Any]] = {}
-    for reference_row in reference_rows:
-        # A group needs a valid pair on both sides and the answer actually
-        # choosing a different later identity; an item missing from the later
-        # name table is not a same-name case.
-        if not reference_row["old_targets"] or not reference_row["later_targets"]:
-            continue
-        if set(reference_row["old_targets"]) == set(reference_row["later_targets"]):
-            continue
-        if not any(
-            target != reference_row["zh"]
-            for target in reference_row["later_targets_in_answer"]
-        ):
-            continue
-        group = groups.setdefault(
-            reference_row["en_key"],
-            {
-                "name_key": reference_row["en_key"],
-                "old_targets": set(),
-                "later_targets": set(),
-                "later_families": set(),
-                "later_in_answer": set(),
-                "outcomes": set(),
-            },
+    same_name_rows = _same_name_identities(
+        source_text, index, later_by_en, answer_hits, delivery_rows, knowledge_db
+    )
+    positive_control = (
+        _old_control_names(
+            key, source_text, index, later_names, answer_hits, delivery_rows
         )
-        group["old_targets"].update(reference_row["old_targets"])
-        group["later_targets"].update(reference_row["later_targets"])
-        group["later_families"].update(reference_row["later_families"])
-        group["later_in_answer"].update(reference_row["later_targets_in_answer"])
-        group["outcomes"].add(reference_row["class"])
-    same_name_rows = [
-        {
-            "name_key": name,
-            "old_targets": sorted(value["old_targets"]),
-            "later_targets": sorted(value["later_targets"]),
-            "later_families": sorted(value["later_families"]),
-            "later_in_answer": sorted(value["later_in_answer"]),
-            "outcomes": sorted(value["outcomes"]),
-        }
-        for name, value in sorted(groups.items())
-    ]
+        if old_control
+        else None
+    )
 
     kb_types: dict[str, int] = {}
     for candidate in frozen["knowledge_candidates"]:
         entity_type = str(candidate["entity_type"])
         kb_types[entity_type] = kb_types.get(entity_type, 0) + 1
+    kb_render = frozen.get("knowledge_render") or {}
+    presentation = {
+        "planned_positions": len(delivery_rows),
+        "presented_positions": sum(
+            1 for row in delivery_rows if row.get("presented")
+        ),
+        "missing_positions": sum(
+            1 for row in delivery_rows if not row.get("presented")
+        ),
+        "deliveries": _count(delivery_rows, "delivery"),
+        "position_strengths": _count(delivery_rows, "position_strength"),
+        "not_in_ledger_positions": sum(
+            1
+            for row in delivery_rows
+            if row.get("position_strength") == "not_in_ledger"
+        ),
+        "not_presented_positions": sum(
+            1
+            for row in delivery_rows
+            if row.get("position_strength") == "not_presented"
+        ),
+    }
 
     return {
         "probe_key": key,
@@ -1013,17 +1773,30 @@ def score_probe(
             "references": len(frozen["references"]),
             "knowledge_candidates": len(frozen["knowledge_candidates"]),
             "knowledge_candidate_types": dict(sorted(kb_types.items())),
+            "knowledge_candidates_rendered": len(kb_render.get("selected") or ()),
+            "kb_background_facts": len(kb_render.get("background_facts") or ()),
             "ambiguous_mentions": frozen["ambiguous_mentions"],
             "parallel_examples": frozen["parallel_examples"],
             "knowledge_revision": frozen["knowledge_revision"],
             "context_supplied": frozen["context_supplied"],
         },
+        "presentation": presentation,
+        "knowledge_render": {
+            "has_block": bool(kb_render.get("has_block")),
+            "channels": {
+                "soft_candidate": len(kb_render.get("selected") or ()),
+                "archive_background": len(kb_render.get("background_facts") or ()),
+            },
+            "selected": _bounded(kb_render.get("selected") or ()),
+            "background_facts": _bounded(kb_render.get("background_facts") or ()),
+        },
         "reference_outcomes": outcomes,
         "unjudged_name_mentions": unjudged_name_mentions,
         "same_name_identities": _bounded(same_name_rows),
+        "positive_control": positive_control,
         "answer_anchor_classes": _count(anchor_rows, "class"),
         "details": {
-            "plan_references": _bounded(reference_rows),
+            "plan_references": _bounded(delivery_rows),
             "answer_anchors": _bounded(anchor_rows),
             "no_candidate_names": _bounded(no_candidate_rows),
         },
@@ -1119,23 +1892,29 @@ def _print_isolation(receipt: Mapping[str, Any]) -> None:
     )
 
 
-def _print_probe(result: Mapping[str, Any]) -> None:
+def _print_probe(result: Mapping[str, Any], *, kind: str = "probe") -> None:
+    key = result["probe_key"]
     if result.get("deterministic_answer"):
-        print(
-            f"probe {result['probe_key']}: the historical dictionary answers it "
-            "exactly; no plan was built"
-        )
+        print(f"{kind} {key}: exact historical answer; no plan was built")
         return
-    plan = result["plan"]
-    print(f"probe {result['probe_key']} (answer {result['answer_chars']} chars)")
-    print(
-        f"  plan: {plan['references']} references, {plan['locks']} locks, "
-        f"{plan['knowledge_candidates']} KB candidates"
-    )
+    print(f"{kind} {key} (answer {result['answer_chars']} chars)")
+    print(f"  plan: {result['plan']}")
+    print(f"  presentation: {result.get('presentation')}")
+    print(f"  KB render: {result.get('knowledge_render')}")
     print(f"  reference outcomes: {result['reference_outcomes']}")
     print(f"  answer anchors:    {result['answer_anchor_classes']}")
-    same_name = result.get("same_name_identities") or {}
-    print(f"  same-name groups:  {same_name.get('count', 0)}")
+    details = result.get("details", {})
+    old_names = [
+        item
+        for item in details.get("plan_references", {}).get("items", [])
+        if item.get("class") in {"old_name_correct", "not_presented"}
+    ]
+    if old_names:
+        print(f"  old names: {old_names}")
+    print(f"  no candidate names: {details.get('no_candidate_names')}")
+    print(f"  same-name identities: {result.get('same_name_identities')}")
+    if result.get("positive_control"):
+        print(f"  positive control: {result['positive_control']}")
 
 
 def _run_probes(
@@ -1147,47 +1926,55 @@ def _run_probes(
     probe_keys: Sequence[str],
     *,
     fetch_probe: bool,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    ensure_commit(data_dir, probe_commit, fetch=fetch_probe)
+    old_control_keys: Sequence[str] = (),
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     wanted = list(dict.fromkeys(probe_keys))
-    if not wanted:
-        return [], {}
-
-    # One-way guard: the historical checkout must not already contain these
-    # keys, so the probe is new entry text rather than a replay of an entry the
-    # historical dictionary was built from.
-    historical_present = sorted(
-        set(multitext_texts(data_dir, historical.pinned_commit, "en", wanted))
-        | set(multitext_texts(data_dir, historical.pinned_commit, PROBE_LANG, wanted))
-    )
-    if historical_present:
-        raise ReplayError(
-            f"probe keys already exist at the historical pin: {historical_present}"
+    old_wanted = list(dict.fromkeys(old_control_keys))
+    if not wanted and not old_wanted:
+        return [], [], {}
+    if wanted:
+        ensure_commit(data_dir, probe_commit, fetch=fetch_probe)
+        # One-way guard: new probes must not exist at the historical pin.
+        historical_present = sorted(
+            set(multitext_texts(data_dir, historical.pinned_commit, "en", wanted))
+            | set(multitext_texts(data_dir, historical.pinned_commit, PROBE_LANG, wanted))
         )
+        if historical_present:
+            raise ReplayError(
+                f"probe keys already exist at the historical pin: {historical_present}"
+            )
 
-    # Read the source side only, freeze every plan, then read the answer.
-    probe_en = multitext_texts(data_dir, probe_commit, "en", wanted)
-    missing = [key for key in wanted if key not in probe_en]
-    if missing:
-        raise ReplayError(f"probe keys missing from {probe_commit} en: {missing}")
+    # Read only sources, freeze every plan, then read answers on the scoring side.
+    sources: dict[str, str] = {}
+    sections = (
+        (wanted, probe_commit, "probe"),
+        (old_wanted, historical.pinned_commit, "old control"),
+    )
+    for keys, rev, label in sections:
+        if not keys:
+            continue
+        texts = multitext_texts(data_dir, rev, "en", keys)
+        missing = [key for key in keys if key not in texts]
+        if missing:
+            raise ReplayError(f"{label} keys missing from {rev[:12]} en: {missing}")
+        sources.update(texts)
 
     from wuwaterm.application import build_translator
 
-    print(f"planning {len(wanted)} probe(s) with the replayed dictionary")
+    print(
+        f"planning {len(wanted)} probe(s) and {len(old_wanted)} "
+        "historical-pin control(s) with the replayed dictionary"
+    )
     translator = build_translator(
         terms_db, knowledge_db_path=knowledge_db, parallel_examples_enabled=False
     )
     frozen: dict[str, dict[str, Any]] = {}
     exact_answers: dict[str, str] = {}
-    source_chars: dict[str, int] = {}
     source_hashes: dict[str, str] = {}
     try:
-        for key in wanted:
-            source_chars[key] = len(probe_en[key])
-            source_hashes[key] = hashlib.sha256(
-                probe_en[key].encode("utf-8")
-            ).hexdigest()
-            exact, plan = translator.plan_translation(probe_en[key], to_chinese=True)
+        for key in (*wanted, *old_wanted):
+            source_hashes[key] = hashlib.sha256(sources[key].encode("utf-8")).hexdigest()
+            exact, plan = translator.plan_translation(sources[key], to_chinese=True)
             if plan is None:
                 if exact is not None:
                     exact_answers[key] = exact
@@ -1199,52 +1986,69 @@ def _run_probes(
         finally:
             translator.service.close()
 
-    # Scoring side only: read the answer and the independent later name table
-    # after every plan is frozen.
-    probe_zh = multitext_texts(data_dir, probe_commit, PROBE_LANG, wanted)
-    later_names = later_name_table(data_dir, probe_commit)
     index = load_dictionary_index(terms_db)
-    results: list[dict[str, Any]] = []
-    for key in wanted:
-        if key not in frozen:
-            results.append(
-                {
-                    "probe_key": key,
-                    "source_chars": source_chars.get(key),
-                    "source_sha256": source_hashes.get(key),
-                    "deterministic_answer": key in exact_answers,
-                    "plan": {},
-                    "reference_outcomes": {},
-                    "same_name_identities": {},
-                    "answer_anchor_classes": {},
-                    "details": {},
-                }
+
+    def _score_section(keys: Sequence[str], rev: str, old_control: bool) -> list[dict[str, Any]]:
+        if not keys:
+            return []
+        answers = multitext_texts(data_dir, rev, PROBE_LANG, keys)
+        names = later_name_table(data_dir, rev)
+        out: list[dict[str, Any]] = []
+        for key in keys:
+            if key not in frozen:
+                if old_control:
+                    raise ReplayError(f"old control {key} was answered deterministically")
+                out.append(
+                    {
+                        "probe_key": key,
+                        "source_sha256": source_hashes.get(key),
+                        "deterministic_answer": key in exact_answers,
+                        "plan": {},
+                        "presentation": {},
+                        "knowledge_render": {},
+                        "reference_outcomes": {},
+                        "same_name_identities": {},
+                        "positive_control": None,
+                        "answer_anchor_classes": {},
+                        "details": {},
+                    }
+                )
+                continue
+            answer = answers.get(key)
+            if answer is None:
+                raise ReplayError(f"{key} has no {PROBE_LANG} answer")
+            result = score_probe(
+                key,
+                frozen[key],
+                answer,
+                index,
+                names,
+                source_text=sources[key],
+                knowledge_db=knowledge_db,
+                old_control=old_control,
             )
-            continue
-        answer = probe_zh.get(key)
-        if answer is None:
-            raise ReplayError(f"probe key {key} has no {PROBE_LANG} answer")
-        result = score_probe(
-            key,
-            frozen[key],
-            answer,
-            index,
-            later_names,
-            source_text=probe_en[key],
-        )
-        result["source_sha256"] = source_hashes[key]
-        result["deterministic_answer"] = False
-        results.append(result)
-    return results, dict(index.term_id_control)
+            result["source_sha256"] = source_hashes[key]
+            result["deterministic_answer"] = False
+            out.append(result)
+        return out
+
+    results = _score_section(wanted, probe_commit, False)
+    old_results = _score_section(old_wanted, historical.pinned_commit, True)
+    return results, old_results, dict(index.term_id_control)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     started = time.time()
-    for label, value in (
-        ("--historical-core-commit", args.historical_core_commit),
-        ("--probe-data-commit", args.probe_data_commit),
-    ):
+    probe_keys = (
+        []
+        if args.skip_probes
+        else [key.strip() for key in args.probe_keys.split(",") if key.strip()]
+    )
+    checks = [("--historical-core-commit", args.historical_core_commit)]
+    if probe_keys:
+        checks.append(("--probe-data-commit", args.probe_data_commit))
+    for label, value in checks:
         if not COMMIT_RE.fullmatch(value):
             raise ReplayError(
                 f"{label} must be a full 40-character lowercase commit SHA, "
@@ -1255,8 +2059,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     current = load_core_inputs("HEAD")
     isolation = install_isolation(historical, current)
     term_id_self_check = self_check_term_id_index()
+    scoring_self_check = self_check_scoring_controls()
     _print_isolation(isolation.receipt)
     print(f"term-id index self-check: {term_id_self_check}")
+    print(f"scoring control self-check: {scoring_self_check}")
 
     if args.check_inputs:
         print(json.dumps(isolation.receipt, ensure_ascii=False, indent=2, sort_keys=True))
@@ -1279,16 +2085,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     verification = verify_replayed_databases(terms_db, knowledge_db, historical)
 
     probes: list[dict[str, Any]] = []
+    old_controls: list[dict[str, Any]] = []
     probe_index_control: dict[str, Any] = {}
-    if not args.skip_probes:
-        probes, probe_index_control = _run_probes(
+    old_control_keys = (
+        list(DEFAULT_OLD_CONTROL_KEYS)
+        if not args.skip_probes
+        and historical.pinned_commit == DEFAULT_OLD_CONTROL_PIN
+        else []
+    )
+    if probe_keys or old_control_keys:
+        probes, old_controls, probe_index_control = _run_probes(
             data_dir,
             terms_db,
             knowledge_db,
             historical,
             args.probe_data_commit,
-            [key.strip() for key in args.probe_keys.split(",") if key.strip()],
+            probe_keys,
             fetch_probe=args.fetch_probe,
+            old_control_keys=old_control_keys,
         )
 
     from wuwaterm.native_kernel import native_kernel_available
@@ -1298,13 +2112,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         "elapsed_seconds": round(time.time() - started, 3),
         "source_commit": str(_run_git(ROOT, ["rev-parse", "HEAD"]).strip()),
         "historical_core_commit": historical.commit,
-        "probe_data_commit": None if args.skip_probes else args.probe_data_commit,
+        "probe_data_commit": (
+            None if args.skip_probes or not probe_keys else args.probe_data_commit
+        ),
         "runtime": {"native_kernel_available": native_kernel_available()},
         "isolation": isolation.receipt,
         "isolation_after_build": isolation_after,
         "term_id_self_check": term_id_self_check,
+        "scoring_self_check": scoring_self_check,
         "verification": verification,
         "probes": probes,
+        "old_controls": old_controls,
         "probe_index_control": probe_index_control,
         "probe_contract": {
             "ran": not args.skip_probes,
@@ -1315,10 +2133,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             "model_called": False,
         },
         "limits": (
-            "Reference agreement only: no model was called, the later answer "
-            "was read after every plan was frozen, and the summary makes no "
-            "translation-quality claim. Only anchored later-version names are "
-            "classified; unanchored new names are not claimed."
+            "Reference agreement, actual prompt presentation and dictionary/"
+            "KB coverage only: no model was called, answers and name tables "
+            "were read after every plan was frozen, and the summary makes no "
+            "translation-quality claim. Old KB entity and relation counts are "
+            "inventory only and never confirm identity; unanchored new names "
+            "are not claimed."
         ),
     }
     report_path = work_dir / "historical-replay.json"
@@ -1341,10 +2161,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"  pairing:       {verification['pairing']}")
     for result in probes:
         _print_probe(result)
+    for result in old_controls:
+        _print_probe(result, kind="old control")
     print(f"report: {report_path}")
     print(
-        "This measures reference agreement and dictionary coverage, not "
-        "translation quality."
+        "This measures reference agreement, prompt presentation and "
+        "dictionary/KB coverage, not translation quality."
     )
     return 0
 
