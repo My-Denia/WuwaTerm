@@ -7,6 +7,10 @@ does not distribute generated game data or generated SQLite databases.
 
 - Core and Web structure checks now treat `.5 seconds` and `0.5秒` as
   equivalent and flag a translation that changes the duration to `5秒`.
+- English-to-Chinese translations now need fewer unnecessary reviews when
+  a generic plural such as `Bells` in “we heard Silver Bells” matches a
+  dictionary hint that may not apply to the name. Core still checks known
+  terms that appear on their own.
 
 ### Release Preparation
 
