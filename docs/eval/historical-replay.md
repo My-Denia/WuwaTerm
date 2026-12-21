@@ -1,0 +1,174 @@
+# Historical isolation replay
+
+`scripts/eval_historical_replay.py` (manual workflow
+[`historical-replay.yml`](../../.github/workflows/historical-replay.yml))
+rebuilds the dictionary and knowledge base from one **historical** WutheringData
+pin while the **current** engine runs, with the Core-curated inputs of a
+historical Core commit installed in isolation. It exists to answer one question
+with evidence instead of memory:
+
+> Given the inputs a past Core release actually used, does today's engine still
+> produce a coherent, correctly paired dictionary and knowledge base - and what
+> would that historical dictionary have planned for text it had never seen?
+
+## Inputs
+
+All inputs are public; nothing is read from production.
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `--historical-core-commit` | `e5ff365b` | A commit of this repository. Only three of its inputs are replayed. |
+| `--data-dir` | required | A WutheringData checkout at that commit's `arikatsu` pin (`9218d612` for the default). `--fetch-data` clones it when absent. |
+| `--probe-data-commit` | `a96f6c6e` | A later WutheringData commit. Only its en/zh-Hans MultiText entries for the probe keys are read. |
+| `--probe-keys` | `FavorStory_151205_Content,FavorWord_151216_Content` | TextMap keys that must be **absent** at the historical pin and present at the probe commit. |
+
+The default historical Core commit is the v0.18.0-era tree (three commits
+after the `v0.18.0` tag) whose `arikatsu` profile pins 3.7.0 (`9218d612`,
+resource 3.7.8, changelist 8975829). The default probe commit is the 3.8.0 data
+revision (`a96f6c6e`).
+
+## What is isolated
+
+Installed in process before the builder modules are imported; `src/` is never
+modified:
+
+- the `arikatsu` source profile: pinned commit and expected game/resource/
+  changelist versions;
+- `CORE_TERM_KEYS` (the same dict object is cleared and refilled, so modules
+  that already bound it see the historical values);
+- `curated_aliases.json`, through the builder's packaged-resource reader.
+
+Nothing else is replayed. The engine code, term extraction rules, knowledge
+builder and verifiers are the current tree's. This is an input replay, not a
+checkout of the old release, and its counts are not expected to equal the old
+release's database counts.
+
+Deliberately excluded, and asserted or documented rather than assumed:
+
+- **current aliases** - the build's alias reader is recorded; the entries it
+  returns hash to the historical file, and the applied plus skipped curated
+  entries equal the historical entry count;
+- **translation cache** - no cache object is constructed; plan probing is an
+  offline planning call;
+- **document anchors / established renderings** - the probe passes no document
+  context, so `plan.context` is `None` and no established rendering can enter.
+
+## What is verified
+
+The replay's `terms.db` is checked with `scripts/verify_db.py` (schema,
+metadata against the replayed profile, categories, free-text exclusions,
+localized surfaces) and `knowledge.db` with `scripts/verify_knowledge_db.py`
+(structure, constraints, foreign keys, lexical indexes, builder fingerprint).
+On top of that the report records:
+
+- terms schema version, source commit, game version, term count and terms
+  revision;
+- knowledge builder version, source commit, entity/alias/context/relation
+  counts and `terms_db_revision`;
+- pairing: `knowledge.db.source_commit == terms.db.source_commit` and
+  `knowledge.db.terms_db_revision == compute_terms_db_revision(terms.db)`.
+
+"No drift" here means the rebuilt pair is internally consistent and carries the
+historical provenance - not that it equals a historical production database
+hash, which this repository does not have.
+
+## Probe scoring
+
+For each probe key, the English source is planned through the real
+`SentenceTranslator.plan_translation` path with the replayed dictionary and
+knowledge base. **Every plan is frozen before the Chinese answer is read**, and
+the answer is used only for scoring. No model is called.
+
+Plan references are classified as:
+
+- `confirmed` - the historical reference's Chinese target appears in the later
+  answer;
+- `same_name_conflict` - the target does not appear, but another historical
+  Chinese name for the same English source does;
+- `unconfirmed` - neither.
+
+`<te href=...>` anchors in the later answer are classified against the
+historical dictionary by id first, then surface:
+
+- `known_correct` - the historical dictionary has this id with this name;
+- `later_mapping` - the id is historical but the later answer uses another
+  name for it (a later-version remap);
+- `same_name_conflict` - the id is unknown, but the name exists historically
+  under another id (same name, different referent);
+- `pure_new_name` - neither the id nor the name exists historically.
+
+The id wins when both signals exist, so a later rename is not reported as a
+new name.
+
+## Reading the numbers
+
+The report measures **reference agreement and dictionary coverage**. It is not
+a translation-quality measurement: no model was called, there is no output
+translation to judge, and a `confirmed` reference only means the later official
+answer happens to use the same name. Do not present the counts as accuracy or as
+an improvement/regression over any model.
+
+Limits worth keeping in mind:
+
+- one probe commit and two default keys - a spot check, not a corpus;
+- only anchored later-version names are classified; unanchored new names are
+  not claimed;
+- the same-name classification is a heuristic over historical name variants and
+  anchor ids, not proof that the later answer is wrong;
+- the historical inputs are only the three listed above, so a difference caused
+  by engine changes is not attributable to the historical release.
+
+## Running it
+
+Remote (the manual workflow; no secret, no artifact, no production change):
+
+1. Dispatch **Historical replay** with the inputs (defaults are the recorded
+   values above).
+2. It checks out this repository with full history and no persisted
+   credentials, installs the locked CI dependencies (the same
+   `uv sync --locked` as CI), and installs the matching native text-kernel
+   wheel anonymously (the locked sync does not install it because it is a
+   separate distribution built from `crates/`; empty `kernel_wheel_url` keeps
+   the Python fallback). It then clones the historical WutheringData pin into
+   the runner temp directory, fetches the probe commit, builds and verifies
+   both databases, and prints the isolation receipt, verification counts and
+   probe classes.
+3. Read the job log. The JSON report is written under the runner temp directory
+   and is intentionally not uploaded.
+
+The workflow installs from source with the same locked CI resolution rather
+than pulling a container image. For the record, the
+`ghcr.io/my-denia/wuwaterm-builder:v0.32.0` manifest was checked anonymously on
+2026-12-21 and is publicly pullable with digest
+`sha256:d8d110703fbb9c33d84878ad9c7abad2627464c8b97a07034b1bb12cfbbb045c`; an
+operator who already has that image can use it instead, but the workflow does
+not depend on it.
+
+Local:
+
+```bash
+# Input extraction and isolation only: no data checkout, no build.
+python scripts/eval_historical_replay.py --check-inputs
+
+# Full replay against an existing historical checkout.
+python scripts/eval_historical_replay.py \
+  --data-dir data/wutheringdata \
+  --work-dir /tmp/historical-replay
+```
+
+The full run builds both databases, which this repository's local rules leave
+to remote CI (see `CONTRIBUTING.md`). `--check-inputs` is the local static check.
+
+## Risks and rollback
+
+- The historical pin must remain available in the public WutheringData
+  repository; a rewritten upstream history fails the checkout validation loudly.
+- Current engine changes can legitimately change extraction counts; the gate is
+  schema, provenance and pairing, not a count copied from an old release.
+- Probe keys must stay absent at the historical pin. If upstream later adds
+  them there, the one-way guard refuses the probe instead of pretending it is
+  new text.
+- The job is read-only: it writes only to the runner temp directory, changes no
+  production state and publishes nothing. Rollback is deleting this patch
+  (the script, workflow and document); no data, deployment or database needs to
+  be restored.
