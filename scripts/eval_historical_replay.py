@@ -1189,7 +1189,7 @@ def _name_delivery(
         if row["en_key"] == en_key
         and (target is None or _reference_target(row) == target)
     ]
-    positions = []
+    positions: list[dict[str, Any]] = []
     for row in refs:
         ledger = row.get("ledger") or ()
         positions.append(
@@ -1209,6 +1209,7 @@ def _name_delivery(
                     }
                 ),
                 "outcome": row.get("class"),
+                "english_context": row.get("english_context"),
             }
         )
     return {
@@ -1426,6 +1427,76 @@ def _merge_scored_rows(
     return rows
 
 
+def _freeze_local_context(
+    sources: Mapping[str, str],
+    frozen: Mapping[str, dict[str, Any]],
+    historical_rows: Sequence[Mapping[str, Any]],
+) -> None:
+    """Count independent English contexts, never infer identity from their absence."""
+    from collections import Counter
+
+    surfaces = {
+        row["source"]
+        for plan in frozen.values()
+        for row in (*plan["references"], *plan["locks"])
+        if row["source"][:1].isupper()
+    }
+    if not surfaces:
+        return
+    pattern = re.compile(
+        r"(?<![A-Za-z0-9])(?:"
+        + "|".join(map(re.escape, sorted(surfaces, key=len, reverse=True)))
+        + r")(?![A-Za-z0-9])"
+    )
+
+    def contexts(text: str) -> dict[tuple[int, int], set[tuple[str, str, str]]]:
+        matches = list(pattern.finditer(text))
+        result = {}
+        for match in matches:
+            name = match.group()
+            cues = {(name, "surface", "")}
+            prefix = re.search(r"\b([A-Z][a-z]+\.?)\s+$", text[:match.start()])
+            if prefix and prefix[1] != name:
+                cues.add((name, "prefix", prefix[1]))
+            for other in matches:
+                gap = max(other.start() - match.end(), match.start() - other.end())
+                if other.group() != name and gap <= 100:
+                    cues.add((name, "neighbor", other.group()))
+            result[match.span()] = cues
+        return result
+
+    def fingerprint(text: str) -> str:
+        return " ".join(text.casefold().split())
+
+    seen = {fingerprint(text) for text in sources.values()}
+    counts: Counter[tuple[str, str, str]] = Counter()
+    for row in historical_rows:
+        text = row.get("Content")
+        if row.get("Id") in sources or not isinstance(text, str) or not pattern.search(text):
+            continue
+        signature = fingerprint(text)
+        if signature in seen:
+            continue
+        seen.add(signature)
+        counts.update({cue for cues in contexts(text).values() for cue in cues})
+
+    for key, plan in frozen.items():
+        local = contexts(sources[key])
+        for row in (*plan["references"], *plan["locks"]):
+            cues = local.get(tuple(row["span"] or ()), set())
+            if (row["source"], "surface", "") not in cues:
+                continue
+            row["english_context"] = {
+                "surface_docs": counts[row["source"], "surface", ""],
+                "has_prefix": any(c[1] == "prefix" for c in cues),
+                "prefix_docs": sum(counts[c] for c in cues if c[1] == "prefix"),
+                "neighbor_docs": {
+                    c[2]: counts[c] for c in sorted(cues) if c[1] == "neighbor"
+                },
+                "identity": "undecidable",
+            }
+
+
 def self_check_scoring_controls() -> dict[str, Any]:
     """Synthetic micro counterexamples for channel, target and lock scoring."""
     from types import SimpleNamespace
@@ -1628,6 +1699,30 @@ def self_check_scoring_controls() -> dict[str, Any]:
     checks["old_control_filters_placeholders_stopwords_and_unproven_speaker"] = (
         set(by_name) == {"hero", "lily"}
     )
+    sample = "Ms. Hero near City" + " " * 101 + "Hero"
+    refs: list[dict[str, Any]] = [
+        {"source": m.group(), "span": list(m.span())}
+        for m in re.finditer("Hero|City", sample)
+    ]
+    _freeze_local_context(
+        {"key": sample},
+        {"key": {"references": refs, "locks": []}},
+        [
+            {"Id": "key", "Content": "Ms. Hero in City"},
+            {"Content": sample},
+            {"Content": "Ms. Hero visits City"},
+            {"Content": "Ms. Hero  visits City"},
+            {"Content": "Ms. Heroes visit City"},
+        ],
+    )
+    first, last = refs[0]["english_context"], refs[-1]["english_context"]
+    checks["independent_local_context"] = (
+        first["surface_docs"] == first["prefix_docs"] == 1
+        and first["neighbor_docs"] == {"City": 1}
+        and last["prefix_docs"] == 0
+        and not last["neighbor_docs"]
+        and last["identity"] == "undecidable"
+    )
     if not all(checks.values()):
         raise ReplayError(f"scoring control self-check failed: {checks}")
     return checks
@@ -1672,6 +1767,7 @@ def score_probe(
                 "category": str(lock.get("category") or "locked_term"),
                 "origin": str(lock.get("origin") or "lock"),
                 "reason": str(lock.get("reason") or ""),
+                "english_context": lock.get("english_context"),
                 "span": lock.get("span"),
                 "model_span": lock.get("model_span"),
                 "presented": bool(lock.get("presented")),
@@ -1904,6 +2000,13 @@ def _print_probe(result: Mapping[str, Any], *, kind: str = "probe") -> None:
     print(f"  reference outcomes: {result['reference_outcomes']}")
     print(f"  answer anchors:    {result['answer_anchor_classes']}")
     details = result.get("details", {})
+    for row in details.get("plan_references", {}).get("items", []):
+        if row.get("english_context"):
+            print(
+                f"  {row['en_key']} {row['span']} global_presented={row['presented']} "
+                f"ledger={row['position_strength']} answer_document={row['class']} "
+                f"context={row['english_context']}"
+            )
     old_names = [
         item
         for item in details.get("plan_references", {}).get("items", [])
@@ -1986,6 +2089,14 @@ def _run_probes(
         finally:
             translator.service.close()
 
+    if frozen:
+        _freeze_local_context(
+            sources,
+            frozen,
+            json.loads(
+                _git_show(data_dir, historical.pinned_commit, MULTITEXT_PATH.format(lang="en"))
+            ),
+        )
     index = load_dictionary_index(terms_db)
 
     def _score_section(keys: Sequence[str], rev: str, old_control: bool) -> list[dict[str, Any]]:
