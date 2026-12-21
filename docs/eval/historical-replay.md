@@ -30,12 +30,14 @@ revision (`a96f6c6e`).
 On that default historical pin only, the replay also runs the two old narrative
 keys `POI_JINKU_14_4` and `POI_JINKU_28_16` as known-person controls in a
 separate `old_controls` report section (and a separate job-log block). Each
-control reports every word-bounded character name it contains separately: its
-canonical old targets, whether each target is presented, optional or still
-undetermined in the answer. There is no aggregate "verified" flag, so a hit for
-one person cannot make another person look successful. A control with no
-bounded character name fails. Other historical pins skip these fixed 3.7 keys
-rather than forcing them to exist.
+control reports every word-bounded character name separately, with delivery
+computed independently per `(English, old target)` pair and never reused across
+targets. Template placeholders and shared ordinary-word stopwords are excluded;
+name families outside `RoleInfo`/`FavorRoleInfo` count only with answer
+evidence. There is no aggregate "verified" flag, so a hit for one person cannot
+make another person look successful. A control with no bounded character name
+fails. Other historical pins skip these fixed 3.7 keys rather than forcing them
+to exist.
 
 ## What is isolated
 
@@ -91,20 +93,26 @@ knowledge base. **Every plan is frozen before the Chinese answer is read**, and
 the answer is used only for scoring. No model is called.
 
 Each frozen plan also carries what the real prompt builder would deliver: for
-every reference occurrence, whether it is actually presented (`locked_term`/
+every reference occurrence, whether it is actually presented (`locked_term` /
 `dictionary_reference`) or `missing`, and separately what the evidence ledger
-decided at that exact span (`decision` and `obligation`, summarised as a
-position strength). Locks are recorded on their own channel even when they
-never appear in `plan.references`, and the final KB render distinguishes soft
-selected candidates from archive background facts. Nothing is inferred from a
-mention id or from the reference reason alone. Plan references are then compared on
-the scoring side with an independent later-version name table: the official
-bilingual `RoleInfo_/Speaker_/FavorRoleInfo_<n>_Name` rows from the later
-MultiText. The English and Chinese values come from the same TextMap id, so a
-pair is bilingual co-occurrence, not a guess from one side. The English surface
-must appear word-bounded in the source text, and Chinese presence is a
-longest-name match in the answer, never a bare substring - `莉莉` inside `莉莉贝`
-does not count. Each reference gets one of:
+decided at its exact position (decision and obligation, summarised as a position
+strength). Ledger rows are matched to a reference only by true dictionary
+channel, canonical `(English, Chinese)` pair and exact span, so archive/KB
+entries at the same span (such as a dossier fact beside Zani) cannot mix in;
+an unpresented row is graded `not_presented` with no obligation. Locks are
+verified against an actual rendered `locked_term` and the ledger's required
+position instead of being hardcoded, then merged with references into the same
+classification and outcome counts without duplicate or dropped rows. The final
+KB render distinguishes soft selected candidates from archive background facts;
+KB counts are inventory only. Nothing is inferred from a mention id or from the
+reference reason alone. Plan references are then compared on the scoring side
+with an independent later-version name table: the official bilingual
+`RoleInfo_/Speaker_/FavorRoleInfo_<n>_Name` rows from the later MultiText. The
+English and Chinese values come from the same TextMap id, so a pair is bilingual
+co-occurrence, not a guess from one side. The English surface must appear
+word-bounded in the source text, and Chinese presence is a longest-name match in
+the answer, never a bare substring - `莉莉` inside `莉莉贝` does not count. Each
+reference gets one of:
 
 - `old_name_correct` (旧名正确供给) - it was presented, the later table still
   gives the old Chinese name for that English key and the answer uses it;
@@ -131,7 +139,9 @@ so one English surface with several old translations cannot count all of them
 as one hit. Rendered known names (`old_name_correct`) and missing role-table
 names (`no_candidate`) stay visible in the log/details (for example
 `Lucilla`), and old controls report each bounded character separately. The
-report keeps names and counts only, never source or answer text.
+report keeps names and counts only, never source or answer text. Small synthetic
+self-checks run before the replay and cover archive/KB exclusion, unpresented
+no-obligation, per-target old controls, lock verification and duplicate merge.
 
 `<te href=...>` anchors in the later answer are classified against the
 historical dictionary by id first, then surface. The numeric id comes only from
@@ -148,7 +158,9 @@ are a negative control and never resolve an anchor:
 The id wins when both signals exist, so a later rename is not reported as a
 new name. `load_dictionary_index` is itself guarded by a synthetic minimal
 collision fixture that runs it for real: a non-Term numeric id must stay
-unresolved, and a colliding id must keep only the `Term<n>_Title` row.
+unresolved, and a colliding id must keep only the `Term<n>_Title` row. The
+scoring-control self-check runs similar tiny counterexamples before any probe,
+and the report records its result.
 
 ## Reading the numbers
 
@@ -166,7 +178,7 @@ Limits worth keeping in mind:
   other new names are not claimed;
 - the same-name classification is a heuristic over historical name variants and
   anchor ids, not proof that the later answer is wrong; old KB identity is
-  never confirmed here, only reported as inventory;
+  never confirmed here, only reported as inventory counts;
 - old controls are a default-pin positive control, not a translation-quality
   score, and are skipped on other historical pins;
 - the historical inputs are only the three listed above, so a difference caused
