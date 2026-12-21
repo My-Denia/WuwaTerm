@@ -352,4 +352,157 @@ mod tests {
         assert_eq!(batch[0].findings.len(), 2);
         assert_eq!(batch[1].findings.len(), 2);
     }
+
+    #[test]
+    fn numeric_scale_identity_shared_ranges_and_boundaries_hold_bidirectionally() {
+        let equivalent = [
+            ("5 million and 5", "500万和5"),
+            ("5 and 5 million", "500万和5"),
+            ("600 million, 6", "6亿，6"),
+            ("4 billion, April", "40亿、4月"),
+            ("4 billion in April", "4月40亿"),
+            ("550–600 million", "5.5亿至6亿"),
+            ("$550–$600 million", "5.5亿至6亿美元"),
+            ("4 billion yuan", "40亿元人民币"),
+            ("5–6万", "5万至6万"),
+            ("5万-6万", "50,000–60,000"),
+            ("5百万", "5 million"),
+            ("距离5千米", "Distance 5 km"),
+            ("5千米", "5000米"),
+            ("5 km", "5000m"),
+            ("5公里", "5 km"),
+            ("5–10 km", "5至10千米"),
+            ("500米–10千米", "500m–10 km"),
+            ("5千克", "5 kg"),
+            ("5千克", "5000克"),
+            ("5 kg", "5000 g"),
+            ("5千瓦", "5 kW"),
+            ("5千瓦", "5000瓦"),
+            ("5 kW", "5000 W"),
+            ("5千瓦时", "5 kWh"),
+            ("5千瓦时", "5000 Wh"),
+            ("提升5百分点", "Increase by 5 percentage points"),
+            ("5 百分之10", "5, 10%"),
+            ("2025 十一月", "November 2025"),
+            ("中奖率1/10万", "1/100,000 chance"),
+            ("伤害8000–1.5万", "8,000–15,000 DMG"),
+            ("版本3.7.8-4 million", "Version 3.7.8 and 400万"),
+            ("编号1-2-3 million", "ID 1-2, 300万"),
+            ("1–2万–3万", "1–20000–30000"),
+            ("1/2–3 million", "1/2至300万"),
+        ];
+        for (left, right) in equivalent {
+            assert!(finding_pairs(left, right).is_empty(), "{left} -> {right}");
+            assert!(finding_pairs(right, left).is_empty(), "{right} -> {left}");
+        }
+
+        let mismatches: &[(&str, &str, &[(&str, &str)])] = &[
+            (
+                "5 million",
+                "5 billion",
+                &[
+                    ("number_missing", "5 million"),
+                    ("number_unexpected", "5 billion"),
+                ],
+            ),
+            (
+                "5万",
+                "5亿",
+                &[("number_missing", "5万"), ("number_unexpected", "5亿")],
+            ),
+            (
+                "5 million",
+                "50万",
+                &[
+                    ("number_missing", "5 million"),
+                    ("number_unexpected", "50万"),
+                ],
+            ),
+            (
+                "550–600 million",
+                "5.5亿至7亿",
+                &[
+                    ("number_missing", "600 million"),
+                    ("number_unexpected", "7亿"),
+                ],
+            ),
+            ("5 million, 5", "500万", &[("number_missing", "5")]),
+            (
+                "1 million",
+                "5 million",
+                &[
+                    ("number_missing", "1 million"),
+                    ("number_unexpected", "5 million"),
+                ],
+            ),
+            ("5万", "1万，5万", &[("number_unexpected", "1万")]),
+            (
+                "5千米",
+                "5米",
+                &[("number_missing", "5千米"), ("number_unexpected", "5米")],
+            ),
+            (
+                "5千米",
+                "5000秒",
+                &[("number_missing", "5千米"), ("number_unexpected", "5000秒")],
+            ),
+            (
+                "5–10 km",
+                "5000秒至10000米",
+                &[("number_missing", "5"), ("number_unexpected", "5000秒")],
+            ),
+            (
+                "5千克",
+                "5克",
+                &[("number_missing", "5千克"), ("number_unexpected", "5克")],
+            ),
+            (
+                "5千瓦",
+                "5000秒",
+                &[("number_missing", "5千瓦"), ("number_unexpected", "5000秒")],
+            ),
+            (
+                "5 kWh",
+                "5000 W",
+                &[("number_missing", "5 kWh"), ("number_unexpected", "5000 W")],
+            ),
+            (
+                "5千瓦时",
+                "5千瓦",
+                &[("number_missing", "5千瓦时"), ("number_unexpected", "5千瓦")],
+            ),
+            ("5千克", "5 kg, 1000", &[("number_unexpected", "1000")]),
+            (
+                "1,000 million",
+                "1、000",
+                &[
+                    ("number_missing", "1,000 million"),
+                    ("number_unexpected", "1"),
+                    ("number_unexpected", "000"),
+                ],
+            ),
+        ];
+        for &(left, right, expected) in mismatches {
+            let expected_vec: Vec<(&str, Option<String>)> = expected
+                .iter()
+                .map(|&(rule, text)| (rule, Some(text.to_string())))
+                .collect();
+            assert_eq!(finding_pairs(left, right), expected_vec, "{left} -> {right}");
+            let mut swapped_expected: Vec<(&str, Option<String>)> = expected
+                .iter()
+                .map(|&(rule, text)| {
+                    let flipped = if rule == "number_missing" {
+                        "number_unexpected"
+                    } else {
+                        "number_missing"
+                    };
+                    (flipped, Some(text.to_string()))
+                })
+                .collect();
+            swapped_expected.sort();
+            let mut swapped_actual = finding_pairs(right, left);
+            swapped_actual.sort();
+            assert_eq!(swapped_actual, swapped_expected, "{right} -> {left}");
+        }
+    }
 }

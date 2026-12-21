@@ -109,8 +109,25 @@ section records the rules a schema cannot express.
   space-containing `{Cus:…}` directives (all occurrences in the 3.7.8 corpus)
   are not treated as placeholders. `1,000` and `1000` are the same number,
   as are `1.50` and `1.5`. A digit number followed by `十百千万亿` or by
-  `thousand`, `million` or `billion` also reads as that multiple, so `1.5万`
-  matches `15,000`. A source number the target does not account for is
+  `thousand`, `million` or `billion` (including compound Chinese scales such as
+  `百万`, `千万` and `万亿`, while resolving unit words first so scaled units
+  `千米`/`公里`/`km`, `千克`/`公斤`/`kg`, and `千瓦`/`kW` normalize against
+  their base units and percentage/date markers such as `百分点`, `百分之`, and
+  `十一月` stay out of bare scaling) reads as that
+  multiple, and the scale is part of the number's value: `1.5万` matches
+  `15,000` and `5 million` matches `500万`, while `5 million`, `5 billion` and
+  `5` differ. A scale word or Chinese unit numeral bound to a digit number is
+  not also read as a standalone word excuse. A trailing scale and unit joined
+  to a preceding bare number by an unambiguous two-endpoint non-descending
+  range mark (`-`, `–`, `—`, `~`, `〜`, `至`, `到`, `to`, optionally repeating
+  a matching currency symbol such as `$550–$600 million`) with no adjacent
+  range/slash link on either side apply together to both numbers (without
+  overwriting an explicit unit or scale already on the left number), so
+  `550–600 million` matches `5.5亿至6亿`, `5–6万` matches `5万至6万`, and
+  `5–10 km` carries both `×1,000` and metres onto `5`; ratios (`1/10万`), comma
+  lists, dotted versions, multi-part chains (`1-2-3`, `1–2万–3万`), and
+  cross-scale ranges (`8000–1.5万`) do not share a scale. A source number the
+  target does not account for is
   `number_missing`; a target number the source does not account for is
   `number_unexpected`.
 - **Numeric facts.** Two numbers of one value only account for each other
@@ -138,9 +155,14 @@ section records the rules a schema cannot express.
     number even across markup tags (`3 turns and below 50%` and
     `3 turns and below <color=Red>50%</color>` both give `below` to `50%`). Strictness is not compared:
     `大于` matches `at least`.
-  - Time and distance units written on both sides agree: `秒`/`s`/`sec`,
-    `分钟`/`min`, `小时`/`h`, `米`/`meter`; a bare `m` reads as metres or
-    minutes. `20秒` does not match `20m`.
+  - Units written on both sides agree: `秒`/`s`/`sec`, `分钟`/`min`,
+    `小时`/`h`, `米`/`meter` (with `千米`/`公里`/`km`/`kilometer` normalized to
+    metres ×1,000), `克`/`g`/`gram` (with `千克`/`公斤`/`kg`/`kilogram`
+    normalized to grams ×1,000), `瓦`/`W`/`watt` (with `千瓦`/`kW`/`kilowatt`
+    normalized to watts ×1,000), and `瓦时`/`Wh` (with `千瓦时`/`kWh`
+    normalized to watt-hours ×1,000, distinct from watts); a bare `m` reads as
+    metres or minutes. `20秒` does not match `20m`, `5千米` matches both `5 km`
+    and `5000米`, and `5千克` matches both `5 kg` and `5000克`.
 
   A sign, unit or comparison written on one side only never decides
   anything: dropping `至少` or writing `+20%` for `提高20%` is a translation
@@ -157,11 +179,11 @@ section records the rules a schema cannot express.
   a marker only for chain 0 to 6 and refinement 1 to 5 standing alone, so
   `1+1=2`, `3+1+1`, `5+1倍`, `5+1x`, `5+1X` and `1+2×3` stay arithmetic.
 - **Spans of number findings.** A number finding's span covers the number as
-  written: an explicit sign, an attached percent sign, multiplier or unit,
-  and a comparison word, as far as they are contiguous text outside markup
-  (`+20%`, `大于 150%`, `less than 150%`, `S0R1`, `3+1`). A unit or
-  comparison read across a tag (`<color=Red>1.1</color>倍`) still counts but
-  stays out of the span.
+  written: an explicit sign, an attached scale suffix, percent sign, multiplier
+  or unit, and a comparison word, as far as they are contiguous text outside
+  markup (`+20%`, `5 million`, `5万`, `大于 150%`, `less than 150%`, `S0R1`,
+  `3+1`). A scale, unit or comparison read across a tag
+  (`<color=Red>1.1</color>倍`) still counts but stays out of the span.
 - **What is not checked.** Which number goes with which attribute: `攻击力
   20%，暴击率 10%` translated as `ATK 10%, CRIT Rate 20%` raises nothing.
   The two sides name attributes in different words and orders, and natural

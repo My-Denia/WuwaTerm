@@ -241,6 +241,16 @@ def test_structure_checks_report_breaks_in_a_fixed_order(source, target, expecte
         # Two units written on both sides that differ.
         ("持续20秒", "Lasts 20m", [("number_missing", "20秒"), ("number_unexpected", "20m")]),
         ("冷却2分钟", "Cooldown: 2s", [("number_missing", "2分钟"), ("number_unexpected", "2s")]),
+        # Scale identity through the PyO3 bridge (full matrix lives in Rust unit tests).
+        ("5 million", "5 billion", [("number_missing", "5 million"), ("number_unexpected", "5 billion")]),
+        ("5万", "5亿", [("number_missing", "5万"), ("number_unexpected", "5亿")]),
+        (
+            "550–600 million",
+            "5.5亿至7亿",
+            [("number_missing", "600 million"), ("number_unexpected", "7亿")],
+        ),
+        ("5 million, 5", "500万", [("number_missing", "5")]),
+        ("5–10 km", "5000秒至10000米", [("number_missing", "5"), ("number_unexpected", "5000秒")]),
     ],
 )
 def test_structure_checks_report_changed_numeric_facts(source, target, expected):
@@ -290,6 +300,16 @@ def test_structure_checks_report_changed_numeric_facts(source, target, expected)
         ("2025年5月22日", "2025-05-22"),
         ("4-3-3-1-1", "4-3-3-1-1"),
         ("Type-2无人机", "Type 2 drone"),
+        # Scale identity, shared ranges, and unit/chain boundaries through the PyO3 bridge.
+        ("5 million and 5", "500万和5"),
+        ("4 billion, April", "40亿、4月"),
+        ("550–600 million", "5.5亿至6亿"),
+        ("距离5千米", "Distance 5 km"),
+        ("5千米", "5000米"),
+        ("5千克", "5 kg"),
+        ("5千克", "5000克"),
+        ("5千瓦", "5000瓦"),
+        ("1–2万–3万", "1–20000–30000"),
         # Comparisons and units read across markup, never across placeholders.
         ("生命值低于<color=Red>50%</color>时", "When HP is <color=Red>below 50%</color>"),
         ("获得<color=Highlight>1.1</color>倍积分", "Yields <color=Highlight>1.1x</color> points"),
