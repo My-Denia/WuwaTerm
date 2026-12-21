@@ -874,7 +874,7 @@ fn scan_builds(fence: &str) -> Vec<(usize, usize, Option<u8>, Option<u8>)> {
     out
 }
 
-/// Exact linear scanner for `(?:[0-9]{1,3}(?:,[0-9]{3})+(?![0-9])|[0-9]+)(?:\.[0-9]+)*`.
+/// Scan grouped integers, decimals (including omitted integer parts), and dotted versions.
 fn scan_digit_numbers(view: &str) -> Vec<(usize, usize)> {
     let bytes = view.as_bytes();
     let mut out = Vec::new();
@@ -901,7 +901,19 @@ fn scan_digit_numbers(view: &str) -> Vec<(usize, usize)> {
         while bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_digit) {
             end = skip_bytes(view, end + 2, |b| b.is_ascii_digit());
         }
-        out.push((pos, end));
+        // Only a single digit run can be a fraction. Keep dots in identifiers
+        // and repeated punctuation outside the number, but allow adjacent Han text.
+        let start = if end == d0_end
+            && pos > 0
+            && bytes[pos - 1] == b'.'
+            && prev_char(view, pos - 1).is_none_or(|(_, c)| {
+                c != '.' && (!is_py_word_char(c) || ('\u{3400}'..='\u{9fff}').contains(&c))
+            }) {
+            pos - 1
+        } else {
+            pos
+        };
+        out.push((start, end));
         pos = end;
     }
     out
@@ -1620,4 +1632,24 @@ pub(super) fn number_tokens(
 
     excuses.retain(|vals| !vals.is_empty());
     (reportable, builds, excuses)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scan_digit_numbers;
+
+    #[test]
+    fn leading_decimal_boundaries() {
+        let view = ".25–.5 持续.5秒 End. 5 1. item v1.2.3 id.5 a_.5 1..5 .5.6";
+        let tokens: Vec<_> = scan_digit_numbers(view)
+            .into_iter()
+            .map(|(start, end)| &view[start..end])
+            .collect();
+        assert_eq!(
+            tokens,
+            [
+                ".25", ".5", ".5", "5", "1", "1.2.3", "5", "5", "1", "5", "5.6"
+            ]
+        );
+    }
 }
