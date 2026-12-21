@@ -24,10 +24,10 @@ A revision name is a plain directory name. ``<pinned>-r<timestamp>-<rand>`` is
 used when a rebuild must coexist with an earlier database built from the same
 upstream commit with a different schema, while an imported database is named by
 its own dictionary identity. A second import with the same Chinese/English
-dictionary identity but different localized rows or result-affecting metadata
-coexists under a unique name instead of reusing the earlier database's
-directory. Nothing here trusts a name read from disk: the pointer is validated
-against the revisions directory before it is followed.
+dictionary identity but different localized rows, table contract or
+result-affecting metadata coexists under a unique name instead of reusing the
+earlier database's directory. Nothing here trusts a name read from disk: the
+pointer is validated against the revisions directory before it is followed.
 """
 
 from __future__ import annotations
@@ -653,15 +653,17 @@ def _terms_import_signature(
     *,
     identity: str | None = None,
     metadata: Mapping[str, str] | None = None,
-) -> tuple[str, str, tuple[tuple[str, str], ...]]:
+) -> tuple[str, str, bool, tuple[tuple[str, str], ...]]:
     """Everything an import must match before an existing revision is reused.
 
     The dictionary revision covers the Chinese/English terms, the computed
     localization digest covers the actual side-table rows rather than only the
-    recorded metadata value, and every metadata key that can change a result -
-    schema, source provenance, builder-written lock exclusions - is kept. The
-    derived ``localized_terms_revision`` key is excluded because the rows it
-    summarizes are hashed directly above.
+    recorded metadata value, the build-contract result distinguishes old and
+    current schema-3 tables even when both lack a builder flag, and every
+    metadata key that can change a result - schema, source provenance,
+    builder-written lock exclusions - is kept. The derived
+    ``localized_terms_revision`` key is excluded because the rows it summarizes
+    are hashed directly above.
     """
     path = Path(terms_db)
     if metadata is not None and identity is not None:
@@ -681,6 +683,9 @@ def _terms_import_signature(
         finally:
             service.close()
     localized = _localized_terms_content_revision(path)
+    current_build = terms_database_is_current_build(
+        path, metadata=resolved_metadata
+    )
     result_metadata = tuple(
         sorted(
             (key, value)
@@ -688,12 +693,12 @@ def _terms_import_signature(
             if key != LOCALIZED_TERMS_REVISION_KEY
         )
     )
-    return resolved_identity, localized, result_metadata
+    return resolved_identity, localized, current_build, result_metadata
 
 
 def _matches_import_signature(
     terms_db: Path,
-    signature: tuple[str, str, tuple[tuple[str, str], ...]],
+    signature: tuple[str, str, bool, tuple[tuple[str, str], ...]],
 ) -> bool:
     try:
         return _terms_import_signature(terms_db) == signature
@@ -999,14 +1004,14 @@ def import_terms_database(
     The source file is opened read-only and never modified. The copy lands in a
     same-directory temporary file that is fsynced and then renamed, so the
     revision directory never holds a partially written database. An existing
-    readable revision whose Chinese/English terms, actual localized rows and
-    result-affecting metadata all match is reused instead of copied again; a
-    database with the same dictionary identity but different localizations or
-    metadata (another schema or game version, say) gets the unique
-    ``-r<timestamp>-<rand>`` name so both can coexist and the active pointer
-    switches to the imported one. An existing revision database is never
-    overwritten when the signature does not match; the copy always targets a
-    fresh unoccupied revision path.
+    readable revision whose Chinese/English terms, actual localized rows,
+    build-contract state and result-affecting metadata all match is reused
+    instead of copied again; a database with the same dictionary identity but
+    different localizations, table contract or metadata (another schema or game
+    version, say) gets the unique ``-r<timestamp>-<rand>`` name so both can
+    coexist and the active pointer switches to the imported one. An existing
+    revision database is never overwritten when the signature does not match;
+    the copy always targets a fresh unoccupied revision path.
 
     Like an update, the import holds the one writer session and publishes
     through ``activate`` (see :func:`_publish`), so a failed activation leaves

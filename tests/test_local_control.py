@@ -40,6 +40,7 @@ from wuwaterm.local_data import (
     UpdateCancelled,
     dictionary_revision,
     import_terms_database,
+    terms_database_is_current_build,
     unique_revision,
     update_revision,
 )
@@ -1414,6 +1415,45 @@ def test_import_switches_same_terms_with_different_localizations(tmp_path: Path)
     back = import_terms_database(layout, old_db)
     assert back.revision == first.revision
     assert _zh_hant_rows(layout.terms_db_path(first.revision)) == 0
+
+
+@pytest.mark.parametrize(
+    ("first_legacy", "second_legacy"),
+    [(True, False), (False, True)],
+    ids=["legacy-to-current-unflagged", "current-unflagged-to-legacy"],
+)
+def test_import_distinguishes_unflagged_schema3_localization_check(
+    tmp_path: Path, first_legacy: bool, second_legacy: bool
+):
+    profile = get_source_profile()
+    layout = LocalDataLayout(tmp_path / "data")
+    current_db = _write_dictionary_db(
+        tmp_path / "current.db",
+        _localized_records(zh_hant=False),
+        profile=profile,
+    )
+    _strip_terms_builder_flag(current_db)
+    legacy_db = _write_dictionary_db(
+        tmp_path / "legacy.db",
+        _localized_records(zh_hant=False),
+        profile=profile,
+    )
+    _legacy_localization_schema(legacy_db)
+
+    first_db = legacy_db if first_legacy else current_db
+    second_db = legacy_db if second_legacy else current_db
+    first = import_terms_database(layout, first_db)
+    second = import_terms_database(layout, second_db)
+    assert dictionary_revision(first_db) == dictionary_revision(second_db)
+    assert first.revision != second.revision
+    active = layout.read_active()
+    assert active is not None and active.revision == second.revision
+    assert terms_database_is_current_build(
+        layout.terms_db_path(second.revision)
+    ) is (not second_legacy)
+    assert terms_database_is_current_build(
+        layout.terms_db_path(first.revision)
+    ) is (not first_legacy)
 
 
 def test_import_switches_same_terms_when_result_metadata_differs(tmp_path: Path):

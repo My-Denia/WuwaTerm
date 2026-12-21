@@ -8,8 +8,9 @@ does not distribute generated game data or generated SQLite databases.
 - Local managed updates now rebuild a pre-zh-Hant schema-3 dictionary once,
   while current schema-3 dictionaries with legitimate localization subsets
   stay current instead of rebuilding repeatedly. Local imports compare the
-  actual localized rows and result-affecting metadata, so a same-terms
-  dictionary with different localizations or metadata switches revisions
+  actual localized rows, build-contract state and result-affecting metadata, so
+  a same-terms dictionary with different localizations or metadata switches
+  revisions
   without overwriting an existing database. New dictionaries record
   `terms_builder_version`; `terms_db_revision`, translation memory and the
   companion knowledge binding are unchanged.
