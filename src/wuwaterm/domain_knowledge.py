@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
@@ -1447,6 +1448,32 @@ def _candidate_sort_key(
     )
 
 
+def _independent_name_span(
+    text: str, span: tuple[int, int], covers: Sequence[tuple[int, int]]
+) -> bool:
+    """Use the same visible boundaries as full names, including in CJK prose."""
+    if not _span_has_full_boundaries(text, span) or _covered_by_longer_span(span, covers):
+        return False
+    start, end = span
+    name = text[start:end]
+    if has_cjk(name):
+        return len(name) >= 3
+    first = _LATIN_WORD_RE.match(text, start, end)
+    if not first or len(_latin_content_words(name)) < 2:
+        return False
+    # An unknown longer English title can combine several retrieved names.
+    # A single sentence-initial capital (e.g. an imperative) is inconclusive.
+    phrase = _capitalized_phrase_tokens(text, (first.span(),))
+    if not phrase:
+        return True
+    if phrase[-1][1] >= end:
+        return False
+    if phrase[0][1] == start:
+        return True
+    prefix = text[:phrase[0][1]].rstrip(" \t")
+    return phrase[1][1] == start and (not prefix or prefix[-1] in ".!?\n")
+
+
 def _fit_candidate_to_budget(
     candidate: DomainKnowledgeCandidate, remaining: int
 ) -> tuple[DomainKnowledgeCandidate, int] | None:
@@ -2089,6 +2116,67 @@ def evaluate_knowledge_admission(
         if is_exact_tier and candidate.graph_anchor_count >= 1 and candidate_spans:
             dominated_exact_spans.extend(candidate_spans)
         used_scalars += full_cost
+
+    # Freeze the normal selection first, including any clipped sense cues.
+    # Only translation can omit glosses of unambiguous complete names. Spend
+    # that space on other such names, never on weaker overflow evidence.
+    if prose_translation and not prompt_injection and 0 < len(selected) < min(
+        max_candidates, len(validated)
+    ):
+        counts = Counter(normalize_text(c.source_surface) for c in category_candidates)
+
+        def unambiguous(c: DomainKnowledgeCandidate) -> bool:
+            return (
+                is_reliable_complete_official_candidate(c)
+                and counts[normalize_text(c.source_surface)] == 1
+            )
+
+        optional = {
+            i: c.context_gloss for i, c in enumerate(selected)
+            if c.context_gloss and unambiguous(c)
+        }
+        available = max_scalars - used_scalars + sum(map(len, optional.values()))
+        covers = [span for _, exact, spans, _ in validated if exact for span in spans]
+        aliases = [
+            span for c, _, spans, _ in validated
+            if c.entity_id in seen_entities and c.evidence_tier == "exact_alias"
+            for span in spans
+        ]
+        for candidate, _, candidate_spans, pair_key in validated:
+            if not optional or len(selected) >= max_candidates:
+                break
+            surface = candidate.source_surface
+            if (
+                candidate.entity_id in seen_entities
+                or pair_key in seen_pairs
+                or candidate.trust_tier != "official_authoritative"
+                or not unambiguous(candidate)
+                or surface not in (candidate.en, candidate.zh)
+                or not _is_prompt_authorizing_surface(surface)
+                or not candidate.zh
+                or not candidate.en
+                or any(_covered_by_longer_span(span, candidate_spans) for span in aliases)
+                or not any(
+                    text[start:end] == surface
+                    and _independent_name_span(text, (start, end), covers)
+                    for start, end in candidate_spans
+                )
+            ):
+                continue
+            fitted = _fit_candidate_to_budget(replace(candidate, context_gloss=""), available)
+            if fitted is not None:
+                name, cost = fitted
+                selected.append(name)
+                available -= cost
+                seen_entities.add(name.entity_id)
+                seen_pairs.add(pair_key)
+
+        # Keep as much original context as fits after the names. Discarding
+        # it wholesale would let unrelated late phrase rows claim the savings.
+        for i, gloss in optional.items():
+            if available < len(gloss):
+                selected[i] = replace(selected[i], context_gloss=gloss[:available])
+            available = max(0, available - len(gloss))
 
     if selected:
         return KnowledgeAdmissionResult(
