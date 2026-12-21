@@ -241,8 +241,7 @@ def test_structure_checks_report_breaks_in_a_fixed_order(source, target, expecte
         # Two units written on both sides that differ.
         ("持续20秒", "Lasts 20m", [("number_missing", "20秒"), ("number_unexpected", "20m")]),
         ("冷却2分钟", "Cooldown: 2s", [("number_missing", "2分钟"), ("number_unexpected", "2s")]),
-        # A scale suffix sets the value; dropping or changing it is a change.
-        ("5 million", "50万", [("number_missing", "5 million"), ("number_unexpected", "50万")]),
+        # Scale identity through the PyO3 bridge (full matrix lives in Rust unit tests).
         ("5 million", "5 billion", [("number_missing", "5 million"), ("number_unexpected", "5 billion")]),
         ("5万", "5亿", [("number_missing", "5万"), ("number_unexpected", "5亿")]),
         (
@@ -251,8 +250,6 @@ def test_structure_checks_report_breaks_in_a_fixed_order(source, target, expecte
             [("number_missing", "600 million"), ("number_unexpected", "7亿")],
         ),
         ("5 million, 5", "500万", [("number_missing", "5")]),
-        ("1 million", "5 million", [("number_missing", "1 million"), ("number_unexpected", "5 million")]),
-        ("5万", "1万，5万", [("number_unexpected", "1万")]),
     ],
 )
 def test_structure_checks_report_changed_numeric_facts(source, target, expected):
@@ -302,23 +299,14 @@ def test_structure_checks_report_changed_numeric_facts(source, target, expected)
         ("2025年5月22日", "2025-05-22"),
         ("4-3-3-1-1", "4-3-3-1-1"),
         ("Type-2无人机", "Type 2 drone"),
-        # A scale is part of the value and is shared only across unambiguous ranges.
-        ("5 million", "500万"),
-        ("4 billion yuan", "40亿元人民币"),
+        # Scale identity, shared ranges, and unit/chain boundaries through the PyO3 bridge.
         ("5 million and 5", "500万和5"),
-        ("5 and 5 million", "500万和5"),
-        ("600 million, 6", "6亿，6"),
         ("4 billion, April", "40亿、4月"),
-        ("4 billion in April", "4月40亿"),
         ("550–600 million", "5.5亿至6亿"),
-        ("$550–$600 million", "5.5亿至6亿美元"),
-        ("5–6万", "5万至6万"),
-        ("提升5百分点", "Increase by 5 percentage points"),
-        ("2025 十一月", "November 2025"),
-        ("中奖率1/10万", "1/100,000 chance"),
-        ("伤害8000–1.5万", "8,000–15,000 DMG"),
-        ("版本3.7.8-4 million", "Version 3.7.8 and 400万"),
-        ("编号1-2-3 million", "ID 1-2, 300万"),
+        ("距离5千米", "Distance 5 km"),
+        ("5千米", "5000米"),
+        ("5千克", "5 kg"),
+        ("1–2万–3万", "1–20000–30000"),
         # Comparisons and units read across markup, never across placeholders.
         ("生命值低于<color=Red>50%</color>时", "When HP is <color=Red>below 50%</color>"),
         ("获得<color=Highlight>1.1</color>倍积分", "Yields <color=Highlight>1.1x</color> points"),

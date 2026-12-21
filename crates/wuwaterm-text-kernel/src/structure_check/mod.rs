@@ -367,6 +367,13 @@ mod tests {
             ("5–6万", "5万至6万"),
             ("5万-6万", "50,000–60,000"),
             ("5百万", "5 million"),
+            ("距离5千米", "Distance 5 km"),
+            ("5千米", "5000米"),
+            ("5 km", "5000m"),
+            ("5公里", "5 km"),
+            ("5–10 km", "5至10千米"),
+            ("5千克", "5 kg"),
+            ("5千瓦", "5 kW"),
             ("提升5百分点", "Increase by 5 percentage points"),
             ("5 百分之10", "5, 10%"),
             ("2025 十一月", "November 2025"),
@@ -374,6 +381,8 @@ mod tests {
             ("伤害8000–1.5万", "8,000–15,000 DMG"),
             ("版本3.7.8-4 million", "Version 3.7.8 and 400万"),
             ("编号1-2-3 million", "ID 1-2, 300万"),
+            ("1–2万–3万", "1–20000–30000"),
+            ("1/2–3 million", "1/2至300万"),
         ];
         for (left, right) in equivalent {
             assert!(finding_pairs(left, right).is_empty(), "{left} -> {right}");
@@ -420,6 +429,17 @@ mod tests {
                 ],
             ),
             ("5万", "1万，5万", &[("number_unexpected", "1万")]),
+            (
+                "5千米",
+                "5米",
+                &[("number_missing", "5千米"), ("number_unexpected", "5米")],
+            ),
+            (
+                "5千米",
+                "5000秒",
+                &[("number_missing", "5千米"), ("number_unexpected", "5000秒")],
+            ),
+            ("5千克", "5 kg, 1000", &[("number_unexpected", "1000")]),
             (
                 "1,000 million",
                 "1、000",

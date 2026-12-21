@@ -289,8 +289,8 @@ fn is_stat_abbrev(word: &str) -> bool {
 fn is_range_before_dash(c: char) -> bool {
     matches!(
         c,
-        '%' | '秒' | '米' | '倍' | '层' | '次' | '级' | '个' | '点' | '十' | '百' | '千' | '万'
-            | '萬' | '亿' | '億'
+        '%' | '秒' | '米' | '里' | '倍' | '层' | '次' | '级' | '个' | '点' | '十' | '百' | '千'
+            | '万' | '萬' | '亿' | '億'
     )
 }
 
@@ -329,6 +329,14 @@ fn is_scale_range_join(fence: &str, left_head: usize, left_tail: usize, right_he
         }
     }
     false
+}
+
+fn is_chain_link(fence: &str, left_head: usize, left_tail: usize, right_head: usize) -> bool {
+    if left_tail > right_head {
+        return false;
+    }
+    range_join_re().is_match(&fence[left_tail..right_head])
+        || is_scale_range_join(fence, left_head, left_tail, right_head)
 }
 
 fn ascii_word_before(text: &str, at: usize) -> &str {
@@ -896,13 +904,41 @@ fn scan_digit_numbers(view: &str) -> Vec<(usize, usize)> {
     out
 }
 
+/// Chinese unit or ratio compounds starting with `百`/`千` that must not be
+/// parsed as standalone scale multipliers (`5千克` ↔ `5 kg`, `5千瓦` ↔ `5 kW`,
+/// `1013百帕` ↔ `1013 hPa`, `5 百分之10`, `5千分之3`). Returns the byte length
+/// of the leading numeral char so it can be masked from word-number excuses.
+fn match_cn_unit_prefix_len(rest: &str) -> Option<usize> {
+    const PREFIXES: &[&str] = &[
+        "百分点",
+        "百分之",
+        "百分比",
+        "百帕",
+        "千克",
+        "千瓦",
+        "千伏",
+        "千赫",
+        "千卡",
+        "千焦",
+        "千帕",
+        "千字节",
+        "千兆",
+        "千安",
+        "千欧",
+        "千升",
+        "千分",
+    ];
+    for &word in PREFIXES {
+        if rest.starts_with(word) {
+            return Some(word.chars().next().unwrap().len_utf8());
+        }
+    }
+    None
+}
+
 fn match_cn_multiplier_after(fence: &str, pos: usize) -> Option<(usize, usize, usize)> {
     let start = skip_ascii_ws(fence, pos);
     let rest = &fence[start..];
-    // Keep percentage markers (`5百分点`, `5 百分之10`) out of `×100` scaling.
-    if rest.starts_with("百分点") || rest.starts_with("百分之") {
-        return None;
-    }
     let first = rest.chars().next()?;
     let shift1 = cn_multiplier_shift(first)?;
     let end1 = start + first.len_utf8();
@@ -953,14 +989,17 @@ fn is_list_label(view: &str, start: usize, end: usize, token: &str) -> bool {
 enum UnitFacet {
     Measure(u8),
     Unit(u8),
+    ScaledUnit(u8, usize),
 }
 
-fn match_unit_attached(fence: &str, pos: usize) -> Option<(UnitFacet, usize)> {
+fn match_unit_attached(fence: &str, pos: usize) -> Option<(UnitFacet, usize, usize)> {
     const LITERAL_UNITS: &[(&str, UnitFacet)] = &[
         ("%", UnitFacet::Measure(MEASURE_PERCENT)),
         ("个百分点", UnitFacet::Measure(MEASURE_PERCENT)),
         ("百分点", UnitFacet::Measure(MEASURE_PERCENT)),
         ("倍", UnitFacet::Measure(MEASURE_MULTIPLIER)),
+        ("千米", UnitFacet::ScaledUnit(UNIT_METER, 3)),
+        ("公里", UnitFacet::ScaledUnit(UNIT_METER, 3)),
         ("秒", UnitFacet::Unit(UNIT_SECOND)),
         ("分钟", UnitFacet::Unit(UNIT_MINUTE)),
         ("小时", UnitFacet::Unit(UNIT_HOUR)),
@@ -969,7 +1008,13 @@ fn match_unit_attached(fence: &str, pos: usize) -> Option<(UnitFacet, usize)> {
     let rest = &fence[pos..];
     for &(prefix, facet) in LITERAL_UNITS {
         if rest.starts_with(prefix) {
-            return Some((facet, pos + prefix.len()));
+            return Some((facet, pos, pos + prefix.len()));
+        }
+    }
+    if let Some(len) = match_ascii_ci_prefix(rest, "km") {
+        let after = pos + len;
+        if !alnum_after(fence, after) {
+            return Some((UnitFacet::ScaledUnit(UNIT_METER, 3), pos, after));
         }
     }
     let first = rest.chars().next()?;
@@ -981,10 +1026,16 @@ fn match_unit_attached(fence: &str, pos: usize) -> Option<(UnitFacet, usize)> {
         'm' => UnitFacet::Unit(UNIT_METER_OR_MINUTE),
         _ => return None,
     };
-    (!alnum_after(fence, after)).then_some((facet, after))
+    (!alnum_after(fence, after)).then_some((facet, pos, after))
 }
 
-fn match_unit_word(fence: &str, pos: usize) -> Option<(UnitFacet, usize)> {
+fn match_unit_word(fence: &str, pos: usize) -> Option<(UnitFacet, usize, usize)> {
+    const CN_SPACED_UNITS: &[(&str, UnitFacet)] = &[
+        ("个百分点", UnitFacet::Measure(MEASURE_PERCENT)),
+        ("百分点", UnitFacet::Measure(MEASURE_PERCENT)),
+        ("千米", UnitFacet::ScaledUnit(UNIT_METER, 3)),
+        ("公里", UnitFacet::ScaledUnit(UNIT_METER, 3)),
+    ];
     const GROUPS: &[(&[&str], UnitFacet)] = &[
         (
             &["%", "percentage points", "percentage point", "percent", "per cent", "pct"],
@@ -995,9 +1046,27 @@ fn match_unit_word(fence: &str, pos: usize) -> Option<(UnitFacet, usize)> {
         (&["secs", "sec", "seconds", "second"], UnitFacet::Unit(UNIT_SECOND)),
         (&["mins", "min", "minutes", "minute"], UnitFacet::Unit(UNIT_MINUTE)),
         (&["hrs", "hr", "hours", "hour"], UnitFacet::Unit(UNIT_HOUR)),
+        (
+            &["kilometers", "kilometer", "kilometres", "kilometre"],
+            UnitFacet::ScaledUnit(UNIT_METER, 3),
+        ),
         (&["meters", "meter", "metres", "metre"], UnitFacet::Unit(UNIT_METER)),
     ];
-    match_ci_groups(fence, skip_ascii_ws(fence, pos), GROUPS, is_py_ci_ascii_alpha)
+    let start = skip_ascii_ws(fence, pos);
+    let rest = &fence[start..];
+    for &(prefix, facet) in CN_SPACED_UNITS {
+        if rest.starts_with(prefix) {
+            return Some((facet, start, start + prefix.len()));
+        }
+    }
+    if let Some(len) = match_ascii_ci_prefix(rest, "km") {
+        let after = start + len;
+        if !alnum_after(fence, after) {
+            return Some((UnitFacet::ScaledUnit(UNIT_METER, 3), start, after));
+        }
+    }
+    match_ci_groups(fence, start, GROUPS, is_py_ci_ascii_alpha)
+        .map(|(facet, end)| (facet, start, end))
 }
 
 fn explicit_sign(fence: &str, at: usize) -> u8 {
@@ -1182,12 +1251,16 @@ fn merge_measure(current: u8, written: u8) -> u8 {
     }
 }
 
-fn read_facets(
-    fence: &str,
-    start: usize,
-    end: usize,
-    scale_allowed: bool,
-) -> (Facets, usize, usize, Option<(usize, usize, usize)>) {
+struct FacetRead {
+    facets: Facets,
+    head: usize,
+    tail: usize,
+    scale_shift: Option<usize>,
+    masked_ranges: [(usize, usize); 2],
+    masked_len: usize,
+}
+
+fn read_facets(fence: &str, start: usize, end: usize, scale_allowed: bool) -> FacetRead {
     let (mut measure, mut units, mut sign, mut head) = (MEASURE_PLAIN, 0u8, SIGN_NONE, start);
     if let Some((before_pos, before)) = prev_char(fence, start) {
         if matches!(before, '+' | '-' | '\u{2212}' | '\u{2013}') {
@@ -1210,32 +1283,85 @@ fn read_facets(
     let mut tail = end;
     let mut reach = past_tags(fence, end);
     let mut contiguous = reach == end;
+    let mut scale_shift: Option<usize> = None;
+    let mut masked_ranges = [(0usize, 0usize); 2];
+    let mut masked_len = 0usize;
 
-    let scale = if scale_allowed {
-        match_cn_multiplier_after(fence, reach).or_else(|| match_en_scale_after(fence, reach))
-    } else {
-        None
-    };
-    if let Some((_, _, scale_end)) = scale {
-        reach = scale_end;
-        if contiguous {
-            tail = reach;
+    let mut push_masked = |s: usize, e: usize| {
+        if masked_len < 2 && s < e {
+            masked_ranges[masked_len] = (s, e);
+            masked_len += 1;
         }
-        let after_scale = past_tags(fence, reach);
-        contiguous = contiguous && after_scale == reach;
-        reach = after_scale;
-    }
+    };
 
-    if let Some((facet, unit_end)) =
+    // Check unit words before bare scale multipliers so compound units such as
+    // `5千米`/`5 km` (distance ×1000) and `5百分点` (%) bind on unit boundaries
+    // instead of splitting off `千`/`百` as a standalone scale.
+    let mut matched_unit = false;
+    if let Some((facet, unit_start, unit_end)) =
         match_unit_attached(fence, reach).or_else(|| match_unit_word(fence, reach))
     {
+        matched_unit = true;
         match facet {
-            UnitFacet::Measure(written) => measure = merge_measure(measure, written),
+            UnitFacet::Measure(written) => {
+                measure = merge_measure(measure, written);
+                if fence[unit_start..unit_end].contains('百') {
+                    push_masked(unit_start, unit_end);
+                }
+            }
             UnitFacet::Unit(u) => units = u,
+            UnitFacet::ScaledUnit(u, shift) => {
+                units = u;
+                if scale_allowed {
+                    scale_shift = Some(shift);
+                }
+                if fence[unit_start..unit_end].contains('千') {
+                    push_masked(unit_start, unit_end);
+                }
+            }
         }
         reach = unit_end;
         if contiguous {
             tail = reach;
+        }
+    }
+
+    if !matched_unit && scale_allowed {
+        let ws_start = skip_ascii_ws(fence, reach);
+        if let Some(prefix_len) = match_cn_unit_prefix_len(&fence[ws_start..]) {
+            push_masked(ws_start, ws_start + prefix_len);
+        } else if let Some((shift, s_start, s_end)) =
+            match_cn_multiplier_after(fence, reach).or_else(|| match_en_scale_after(fence, reach))
+        {
+            scale_shift = Some(shift);
+            push_masked(s_start, s_end);
+            reach = s_end;
+            if contiguous {
+                tail = reach;
+            }
+            let after_scale = past_tags(fence, reach);
+            contiguous = contiguous && after_scale == reach;
+            reach = after_scale;
+
+            if let Some((facet, unit_start, unit_end)) =
+                match_unit_attached(fence, reach).or_else(|| match_unit_word(fence, reach))
+            {
+                match facet {
+                    UnitFacet::Measure(written) => measure = merge_measure(measure, written),
+                    UnitFacet::Unit(u) => units = u,
+                    UnitFacet::ScaledUnit(u, unit_shift) => {
+                        units = u;
+                        scale_shift = Some(shift + unit_shift);
+                        if fence[unit_start..unit_end].contains('千') {
+                            push_masked(unit_start, unit_end);
+                        }
+                    }
+                }
+                reach = unit_end;
+                if contiguous {
+                    tail = reach;
+                }
+            }
         }
     }
 
@@ -1250,7 +1376,14 @@ fn read_facets(
         }
     }
 
-    (Facets { measure, units, sign, polarity }, head, tail, scale)
+    FacetRead {
+        facets: Facets { measure, units, sign, polarity },
+        head,
+        tail,
+        scale_shift,
+        masked_ranges,
+        masked_len,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1312,28 +1445,27 @@ pub(super) fn number_tokens(
             excuses.push(vec![canonical]);
             continue;
         }
-        let (facets, head, tail, scale) =
-            read_facets(&nv.fence, start, end, single_plain.is_some());
-        let explicit_scale = scale.map(|(shift, s_start, s_end)| {
+        let fr = read_facets(&nv.fence, start, end, single_plain.is_some());
+        for &(s_start, s_end) in &fr.masked_ranges[..fr.masked_len] {
             consumed_scales.push((s_start, s_end));
-            shift
-        });
+        }
         read.push(ReadNumber {
-            head,
-            tail,
-            facets,
+            head: fr.head,
+            tail: fr.tail,
+            facets: fr.facets,
             canonical,
             scalable: single_plain.is_some(),
-            explicit_scale,
-            scale_shift: explicit_scale,
+            explicit_scale: fr.scale_shift,
+            scale_shift: fr.scale_shift,
             folded: token.to_string(),
         });
     }
 
     // Propagate an explicit trailing scale across unambiguous 2-endpoint
     // non-descending ranges (e.g. `550–600 million`, `$550–$600 million`,
-    // `5–6万`), excluding `/` ratios, 3+ part chains (dates/IDs), and
-    // cross-scale pairs such as `8000–1.5万`.
+    // `5–6万`, `5–10 km`), excluding `/` ratios, 3+ part chains on either
+    // side (`1–2–3 million`, `1–2万–3万`, `1/2–3 million`), and cross-scale
+    // pairs such as `8000–1.5万`.
     for idx in 0..read.len().saturating_sub(1) {
         let Some(following_scale) = read[idx + 1].explicit_scale else {
             continue;
@@ -1345,13 +1477,20 @@ pub(super) fn number_tokens(
         {
             continue;
         }
-        if idx > 0
-            && is_scale_range_join(
+        if (idx > 0
+            && is_chain_link(
                 &nv.fence,
                 read[idx - 1].head,
                 read[idx - 1].tail,
                 read[idx].head,
-            )
+            ))
+            || (idx + 2 < read.len()
+                && is_chain_link(
+                    &nv.fence,
+                    read[idx + 1].head,
+                    read[idx + 1].tail,
+                    read[idx + 2].head,
+                ))
         {
             continue;
         }
