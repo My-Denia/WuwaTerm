@@ -589,9 +589,6 @@ _ACTIVE_EXECUTION_BUDGET: contextvars.ContextVar[ExecutionBudgetGuard | None] = 
 _ACTIVE_CALL_METADATA: contextvars.ContextVar[LlmCallMetadata | None] = (
     contextvars.ContextVar("wuwaterm_llm_call_metadata", default=None)
 )
-_CORRECTIVE_TIMER: contextvars.ContextVar[asyncio.Timeout | None] = (
-    contextvars.ContextVar("corrective_timer", default=None)
-)
 
 
 @contextlib.asynccontextmanager
@@ -603,18 +600,16 @@ async def corrective_timeout(
         yield
         return
     timer = asyncio.timeout(seconds)
-    token = _CORRECTIVE_TIMER.set(timer)
     try:
-        async with timer:
+        async with request_trace.corrective_timer(timer):
             yield
     except TimeoutError as exc:
         if not timer.expired():
             raise
         if budget is not None and budget.is_cancelled:
+            request_trace.note_cancelled()
             budget.check_can_continue()
         raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="timeout") from exc
-    finally:
-        _CORRECTIVE_TIMER.reset(token)
 
 
 def current_execution_budget() -> ExecutionBudgetGuard | None:
@@ -969,8 +964,7 @@ async def _post_chat_completion_once(
         outcome = "ok"
         return content
     except asyncio.CancelledError:
-        timer = _CORRECTIVE_TIMER.get()
-        if timer is not None and timer.expired() and not (
+        if request_trace.corrective_timer_expired() and not (
             active_budget is not None and active_budget.is_cancelled
         ):
             outcome = "timeout"

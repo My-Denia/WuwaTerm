@@ -404,7 +404,11 @@ class RequestTrace:
         )
 
     def _note_cancellation(self) -> None:
-        if self._stop_stage is None and isinstance(sys.exc_info()[1], asyncio.CancelledError):
+        if (
+            self._stop_stage is None
+            and isinstance(sys.exc_info()[1], asyncio.CancelledError)
+            and not corrective_timer_expired()
+        ):
             self._stop_stage = self._stage
 
     def _push_stage(self, name: str) -> None:
@@ -429,6 +433,31 @@ class RequestTrace:
 _active: contextvars.ContextVar[RequestTrace | None] = contextvars.ContextVar(
     "wuwaterm_request_trace", default=None
 )
+
+
+_corrective_timer: contextvars.ContextVar[asyncio.Timeout | None] = (
+    contextvars.ContextVar("corrective_timer", default=None)
+)
+
+
+@asynccontextmanager
+async def corrective_timer(timer: asyncio.Timeout) -> AsyncIterator[None]:
+    """Distinguish a local repair timeout from cancellation of the request."""
+    token = _corrective_timer.set(timer)
+    try:
+        async with timer:
+            yield
+    finally:
+        _corrective_timer.reset(token)
+
+
+def corrective_timer_expired() -> bool:
+    timer = _corrective_timer.get()
+    if timer is None or not timer.expired():
+        return False
+    # A concurrent outer cancellation still owns the request's stop stage.
+    task = asyncio.current_task()
+    return task is not None and task.cancelling() == 1
 
 
 def start() -> RequestTrace:

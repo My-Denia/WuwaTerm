@@ -16,6 +16,7 @@ import re
 import httpx
 import pytest
 
+from wuwaterm import request_trace
 from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.domain_knowledge import DomainKnowledgeCandidate
 from wuwaterm.knowledge_runtime import DomainKnowledgeCandidatesResult
@@ -97,8 +98,6 @@ def _translate(translator, text: str, *, to_chinese: bool = True) -> str:
 
 def _traced(translator, call):
     """Run ``call`` inside one request trace and return ``(result, trace)``."""
-    from wuwaterm import request_trace
-
     async def run():
         trace = request_trace.start()
         try:
@@ -1277,6 +1276,40 @@ def test_term_review_post_expiry_is_a_local_timeout(tmp_path, monkeypatch):
     assert calls == 2
     assert trace.llm_outcomes == {"ok": 1, "timeout": 1}
     assert not trace.cancelled
+    assert trace.stage == request_trace.STAGE_INIT
+
+
+@pytest.mark.parametrize(
+    ("remaining", "calls_left", "cancelled", "reason"),
+    [
+        (20, 0, False, "operation_budget"),
+        (12, 1, False, "timeout"),
+        (0, 1, False, "timeout"),
+        (0, 0, True, "cancelled"),
+    ],
+)
+def test_post_verify_never_delivers_number_loss_on_budget_stop(
+    tmp_path, remaining, calls_left, cancelled, reason
+):
+    translator, calls = _translator(tmp_path, (), ())
+    budget = OperationExecutionBudget.for_segments(
+        1, timeout_seconds=remaining, max_corrective_calls=calls_left,
+    )
+    if cancelled:
+        budget.cancel()
+
+    async def verify_draft():
+        with pytest.raises(LLMTranslationError) as error:
+            await translator._post_verified_translation(
+                "Deal 350 damage.", "造成伤害。", to_chinese=True, before_llm_call=None,
+                expected_terms=(), budget=budget.segment_budget(), execution_budget=budget,
+            )
+        assert error.value.reason == reason
+
+    _, trace = _traced(translator, verify_draft)
+    assert trace.cancelled is cancelled
+    assert trace.budget_exhausted == int(reason == "operation_budget")
+    assert not calls
 
 
 @pytest.mark.parametrize("case", ["queue", "short", "cancel", "number", "tag"])
@@ -1322,7 +1355,10 @@ def test_document_deadline_only_preserves_a_complete_term_draft(tmp_path, monkey
         else:
             assert await asyncio.wait_for(task, 2) == draft
 
-    _traced(translator, scenario)
+    _, trace = _traced(translator, scenario)
+    assert trace.stage == (
+        request_trace.STAGE_LLM_SLOT_WAIT if case == "cancel" else request_trace.STAGE_INIT
+    )
     assert len(calls) == 1
     assert budget.calls_used == 1
 

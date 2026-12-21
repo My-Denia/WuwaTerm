@@ -500,9 +500,10 @@ total-call bounds at the HTTP choke point. HTTP requests get their deadline
 from `TimeoutMiddleware` through `request_trace`. In-process callers can pass
 `OperationExecutionBudget.timeout_seconds`. With a document deadline, the
 corrective window includes queueing and admission, reserves policy headroom,
-and allows no transient retries. A term-only review can expire locally and
-keep the draft. An unresolved structure finding in post-verification propagates
-the timeout. External cancellation still stops the operation.
+and allows no transient retries. When time or calls run out, post-verification
+can keep a draft with only terminology or line and paragraph layout findings.
+Missing numbers, damaged tags and other content defects still block this
+fallback. External cancellation stops the operation.
 
 Production identity boundary: `RequestIdentity` identifies the concrete wire
 request (messages, model, options, timeout), and the translation cache key in

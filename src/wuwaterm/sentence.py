@@ -2989,7 +2989,7 @@ class SentenceTranslator:
             raise failure
         if not _is_timeout_failure(failure):
             raise failure
-        if budget is not None and not budget.can_use_corrective_call:
+        if budget is not None and not budget.has_corrective_capacity:
             request_trace.note_budget_exhausted()
             raise failure
         remaining = (
@@ -3384,9 +3384,8 @@ class SentenceTranslator:
         and the defect list only -- no references or knowledge base -- and it is
         accepted only when the defect count strictly decreases, no Layer-1 rule
         fires more often than it did in the draft, and no paired-tag defect
-        remains. A document timeout with unresolved structure findings
-        propagates. A term-only timeout leaves the draft for the final
-        delivery checks.
+        remains. With a deadline, only terminology and layout findings can
+        keep the draft when the repair runs out of time or calls.
 
         The protected path passes its own visible text for the defect check
         (``defect_source`` / ``defect_target``), ``html_mode``, and ``render``:
@@ -3413,14 +3412,19 @@ class SentenceTranslator:
             domain_knowledge_render=domain_knowledge_render,
             reference_analysis=reference_analysis,
         )
+        op_budget = _resolve_operation_budget(execution_budget)
+        if op_budget is not None and op_budget.is_cancelled:
+            request_trace.note_cancelled()
+            op_budget.check_can_continue()
         if not baseline:
             return None
-        # A document deadline may skip optional terminology advice. It is
-        # never evidence that a reported number or structure loss is safe.
-        structural = any(item.layer1 for item in baseline)
-        if budget is not None and not budget.can_use_corrective_call:
-            request_trace.note_budget_exhausted()
-            return None
+        # Empty text ranks as layout damage for repair comparisons, but
+        # unlike reflow it cannot be delivered as a complete translation.
+        structural = any(
+            item.layer1
+            and (item.rule_id == "empty_target" or item.rule_id not in _LAYOUT_RULES)
+            for item in baseline
+        )
         request_cfg_kwargs: dict[str, Any] = (
             {"llm_config": llm_config} if llm_config is not None else {}
         )
@@ -3440,6 +3444,11 @@ class SentenceTranslator:
         if not allowed:
             if structural:
                 raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="timeout")
+            return None
+        if budget is not None and not budget.has_corrective_capacity:
+            request_trace.note_budget_exhausted()
+            if structural and remaining is not None:
+                raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="operation_budget")
             return None
         # Two identical defects read as one line; the acceptance check below
         # still counts every entry, so a partial fix is visible there.
@@ -3500,7 +3509,11 @@ class SentenceTranslator:
             if exc.reason == "cancelled":
                 raise
             request_trace.note_post_verify_repair(succeeded=False)
-            if structural and remaining is not None and exc.reason == "timeout":
+            if (
+                structural
+                and remaining is not None
+                and exc.reason in ("timeout", "operation_budget")
+            ):
                 raise
             return None
         rendered = render(retried) if render is not None else retried
@@ -3753,7 +3766,7 @@ class SentenceTranslator:
             if policy is None
             else policy
         )
-        if budget is not None and not budget.can_use_corrective_call:
+        if budget is not None and not budget.has_corrective_capacity:
             request_trace.note_budget_exhausted()
             return None
         remaining = (
