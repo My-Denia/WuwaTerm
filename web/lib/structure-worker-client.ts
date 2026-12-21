@@ -72,8 +72,8 @@ import {
 /** Pinned static asset path and manifest metadata for `wuwaterm_text_kernel_wasm.wasm`. */
 export const STRUCTURE_KERNEL_WASM_PATH = '/wasm/wuwaterm_text_kernel_wasm.wasm';
 export const STRUCTURE_KERNEL_VERSION = '0.4.0';
-export const STRUCTURE_KERNEL_SOURCE_COMMIT = 'b7031a8294c9c491e983dc0848c9744771aa0cd3';
-export const STRUCTURE_KERNEL_WASM_SHA256 = 'f2030bcd511972be77a179017a8eea1c8bc6fb7be89cd95c67f31f64085dae44';
+export const STRUCTURE_KERNEL_SOURCE_COMMIT = '451076cde6c80f2bf4b9fba8921e4a0b871fa023';
+export const STRUCTURE_KERNEL_WASM_SHA256 = '2fcb075d255e673a7f8be9fc4568098dfb33f3c7b95a016efb6a57a5b14914f6';
 export const STRUCTURE_KERNEL_TIMEOUT_MS = 10_000;
 
 export const TEXT_KERNEL_REQUIRED_CAPABILITIES = [
