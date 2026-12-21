@@ -11,6 +11,10 @@ does not distribute generated game data or generated SQLite databases.
 - Corrective translation calls now respect the remaining document time.
   A usable reflowed draft can survive a skipped layout retry, while missing
   numbers still fail validation.
+- For uncertain Latin-script names, such as a character name that may be
+  part of a longer name, prompts offer the official translation as an
+  optional hint for that occurrence. Term retries that replace a preserved
+  name there with the official translation are rejected.
 - Translation prompts now check local context before including ambiguous
   knowledge-base references. A game term in another paragraph alone cannot
   justify a match. The knowledge query API is unchanged.
