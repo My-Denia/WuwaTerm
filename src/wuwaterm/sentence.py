@@ -1438,16 +1438,31 @@ def _missing_multi_sense_indices(
     return missing
 
 
+def _out_of_domain_reference_regressed(
+    draft_text: str,
+    retry_text: str,
+    group: _MultiSenseGroup,
+) -> bool:
+    """Whether a retry loses the draft's source-name form or adds an official one."""
+    draft_latin = _count_latin_word_occurrences(draft_text, group.surfaces)
+    retry_latin = _count_latin_word_occurrences(retry_text, group.surfaces)
+    if retry_latin < draft_latin:
+        return True
+    draft_official = _count_term_occurrences(draft_text, group.targets)
+    retry_official = _count_term_occurrences(retry_text, group.targets)
+    return retry_official > draft_official
+
+
 def _retry_regresses_aligned_reference_context(
     analysis: _ReferencePositionAnalysis, draft: str, retry: str
 ) -> bool:
-    """Whether a retry loses aligned mixed context or overwrites a preserved name.
+    """Whether a retry loses aligned mixed context or regresses an out-of-domain name.
 
     Pure out-of-domain groups do not fail merely because a retry changes clause
-    alignment while fixing an unrelated defect. They still reject an actual
-    loss of a preserved source name or an added official translation, using
-    per-clause comparison when aligned and whole-group counts when alignment
-    changes. Only genuinely mixed contexts require alignment to accept.
+    alignment while fixing an unrelated defect. They still reject a lost
+    source-name form or a newly added official translation, checked through the
+    same helper per clause when aligned and per group when alignment changes.
+    Only genuinely mixed contexts require alignment to accept.
     """
     if not analysis.groups:
         return False
@@ -1470,17 +1485,10 @@ def _retry_regresses_aligned_reference_context(
             # The draft aligned genuinely mixed contexts; losing that alignment
             # removes the positional evidence needed to accept the retry.
             return True
-        for group in out_only_groups:
-            draft_latin = _count_latin_word_occurrences(draft, group.surfaces)
-            if draft_latin <= 0:
-                continue
-            draft_official = _count_term_occurrences(draft, group.targets)
-            if (
-                _count_latin_word_occurrences(retry, group.surfaces) < draft_latin
-                or _count_term_occurrences(retry, group.targets) > draft_official
-            ):
-                return True
-        return False
+        return any(
+            _out_of_domain_reference_regressed(draft, retry, group)
+            for group in out_only_groups
+        )
     for group in (*mixed_groups, *out_only_groups):
         out_units = sorted(
             {
@@ -1491,20 +1499,11 @@ def _retry_regresses_aligned_reference_context(
         )
         for unit_index in out_units:
             _source_unit, (draft_start, draft_end) = draft_aligned[unit_index]
-            draft_unit = draft[draft_start:draft_end]
-            draft_latin = _count_latin_word_occurrences(
-                draft_unit, group.surfaces
-            )
-            if draft_latin <= 0:
-                continue
-            draft_official = _count_term_occurrences(draft_unit, group.targets)
             _source_unit, (retry_start, retry_end) = retry_aligned[unit_index]
-            retry_unit = retry[retry_start:retry_end]
-            if (
-                _count_latin_word_occurrences(retry_unit, group.surfaces)
-                < draft_latin
-                or _count_term_occurrences(retry_unit, group.targets)
-                > draft_official
+            if _out_of_domain_reference_regressed(
+                draft[draft_start:draft_end],
+                retry[retry_start:retry_end],
+                group,
             ):
                 return True
     return False
