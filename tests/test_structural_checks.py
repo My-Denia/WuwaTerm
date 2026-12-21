@@ -238,6 +238,10 @@ def test_structure_checks_report_breaks_in_a_fixed_order(source, target, expecte
         ("S0R1即可", "S0 is enough", [("number_missing", "S0R1"), ("number_unexpected", "S0")]),
         ("推荐0+1", "S0 is recommended", [("number_missing", "0+1"), ("number_unexpected", "S0")]),
         ("S6R5", "R5", [("number_missing", "S6R5"), ("number_unexpected", "R5")]),
+        # Omitted integer parts still carry value, unit and multiplicity.
+        (".5 seconds", "5秒", [("number_missing", ".5 seconds"), ("number_unexpected", "5秒")]),
+        (".5秒", "0.5 minutes", [("number_missing", ".5秒"), ("number_unexpected", "0.5 minutes")]),
+        (".5秒，.5秒", "0.5s", [("number_missing", ".5秒")]),
         # Two units written on both sides that differ.
         ("持续20秒", "Lasts 20m", [("number_missing", "20秒"), ("number_unexpected", "20m")]),
         ("冷却2分钟", "Cooldown: 2s", [("number_missing", "2分钟"), ("number_unexpected", "2s")]),
@@ -287,6 +291,9 @@ def test_structure_checks_report_changed_numeric_facts(source, target, expected)
         ("10米内", "within 10m"),
         ("20分钟", "20m"),
         ("0.5秒", "0.5s"),
+        ("Wait .5 seconds", "等待0.5 秒"),
+        ("持续．０５秒", "Lasts 0.05s"),
+        (".25–.5 seconds", "0.25至0.5秒"),
         # Counts that English writes as `×N` or `N times`.
         ("获得100星声", "Obtain Astrite ×100"),
         ("攻击3次", "Attacks 3 times"),
