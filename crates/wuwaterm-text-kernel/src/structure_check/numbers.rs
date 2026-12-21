@@ -77,6 +77,18 @@ pub(super) struct NumberToken {
     pub(super) key: String,
     pub(super) folded: String,
     pub(super) facets: Facets,
+    pub(super) scaled: bool,
+}
+
+struct ReadNumber {
+    head: usize,
+    tail: usize,
+    facets: Facets,
+    canonical: String,
+    scalable: bool,
+    explicit_scale: Option<usize>,
+    scale_shift: Option<usize>,
+    folded: String,
 }
 
 #[derive(Clone, Debug)]
@@ -107,6 +119,10 @@ static_regex!(
 );
 static_regex!(en_word_re, r"[A-Za-z]+");
 static_regex!(range_join_re, r"\A(?:[ \t]*[-–—~〜至到/][ \t]*|[ \t]+to[ \t]+)\z");
+static_regex!(
+    scale_range_join_re,
+    r"\A(?:[ \t]*[-–—~〜至到][ \t]*|[ \t]+[Tt][Oo][ \t]+)\z"
+);
 
 struct PolarityBeforeMatcher {
     ac: AhoCorasick,
@@ -271,7 +287,48 @@ fn is_stat_abbrev(word: &str) -> bool {
 
 #[inline]
 fn is_range_before_dash(c: char) -> bool {
-    matches!(c, '%' | '秒' | '米' | '倍' | '层' | '次' | '级' | '个' | '点')
+    matches!(
+        c,
+        '%' | '秒' | '米' | '倍' | '层' | '次' | '级' | '个' | '点' | '十' | '百' | '千' | '万'
+            | '萬' | '亿' | '億'
+    )
+}
+
+#[inline]
+fn is_currency_symbol(c: char) -> bool {
+    matches!(c, '$' | '€' | '£' | '¥' | '￥' | '₩')
+}
+
+/// Exact `a <= b` comparison for canonical unsigned ASCII decimals produced by
+/// `canonical_decimal_shifted` (no leading zeros except `"0"`, no trailing
+/// fractional zeros, no trailing `'.'`).
+fn canonical_decimal_lte(a: &str, b: &str) -> bool {
+    let (ai, af) = a.split_once('.').unwrap_or((a, ""));
+    let (bi, bf) = b.split_once('.').unwrap_or((b, ""));
+    match ai.len().cmp(&bi.len()).then_with(|| ai.cmp(bi)) {
+        std::cmp::Ordering::Less => true,
+        std::cmp::Ordering::Greater => false,
+        std::cmp::Ordering::Equal => af <= bf,
+    }
+}
+
+fn is_scale_range_join(fence: &str, left_head: usize, left_tail: usize, right_head: usize) -> bool {
+    if left_tail > right_head {
+        return false;
+    }
+    let join_re = scale_range_join_re();
+    if join_re.is_match(&fence[left_tail..right_head]) {
+        return true;
+    }
+    if let Some((sym_pos, sym)) = prev_char(fence, right_head) {
+        if sym_pos >= left_tail
+            && is_currency_symbol(sym)
+            && prev_char(fence, left_head).is_some_and(|(_, left_sym)| left_sym == sym)
+        {
+            return join_re.is_match(&fence[left_tail..sym_pos]);
+        }
+    }
+    false
 }
 
 fn ascii_word_before(text: &str, at: usize) -> &str {
@@ -839,13 +896,38 @@ fn scan_digit_numbers(view: &str) -> Vec<(usize, usize)> {
     out
 }
 
-fn match_cn_multiplier_after(view: &str, pos: usize) -> Option<usize> {
-    cn_multiplier_shift(next_char(view, skip_ascii_ws(view, pos))?)
+fn match_cn_multiplier_after(fence: &str, pos: usize) -> Option<(usize, usize, usize)> {
+    let start = skip_ascii_ws(fence, pos);
+    let rest = &fence[start..];
+    // Keep percentage markers (`5百分点`, `5 百分之10`) out of `×100` scaling.
+    if rest.starts_with("百分点") || rest.starts_with("百分之") {
+        return None;
+    }
+    let first = rest.chars().next()?;
+    let shift1 = cn_multiplier_shift(first)?;
+    let end1 = start + first.len_utf8();
+    let after1 = next_char(fence, end1);
+    if let Some(second) = after1 {
+        if let Some(shift2) = cn_multiplier_shift(second) {
+            if (shift1 < 4 && shift2 == 4) || (shift1 <= 4 && shift2 == 8) {
+                return Some((shift1 + shift2, start, end1 + second.len_utf8()));
+            }
+        }
+    }
+    // Bare `十`/`拾` before a Chinese digit (`2025 十一月`) or `月`/`分`
+    // (`5 十月`, `5 十分`) opens a separate date or word, not `×10`.
+    if shift1 == 1
+        && after1.is_some_and(|c| is_cn_digit(c).is_some() || matches!(c, '月' | '分'))
+    {
+        return None;
+    }
+    Some((shift1, start, end1))
 }
 
-fn match_en_scale_after(view: &str, pos: usize) -> Option<usize> {
+fn match_en_scale_after(fence: &str, pos: usize) -> Option<(usize, usize, usize)> {
     const SCALES: &[(&[&str], usize)] = &[(&["thousand"], 3), (&["million"], 6), (&["billion"], 9)];
-    match_ci_groups(view, skip_ascii_ws(view, pos), SCALES, is_py_word_char).map(|(shift, _)| shift)
+    let start = skip_ascii_ws(fence, pos);
+    match_ci_groups(fence, start, SCALES, is_py_word_char).map(|(shift, end)| (shift, start, end))
 }
 
 fn is_list_label(view: &str, start: usize, end: usize, token: &str) -> bool {
@@ -1100,7 +1182,12 @@ fn merge_measure(current: u8, written: u8) -> u8 {
     }
 }
 
-fn read_facets(fence: &str, start: usize, end: usize) -> (Facets, usize, usize) {
+fn read_facets(
+    fence: &str,
+    start: usize,
+    end: usize,
+    scale_allowed: bool,
+) -> (Facets, usize, usize, Option<(usize, usize, usize)>) {
     let (mut measure, mut units, mut sign, mut head) = (MEASURE_PLAIN, 0u8, SIGN_NONE, start);
     if let Some((before_pos, before)) = prev_char(fence, start) {
         if matches!(before, '+' | '-' | '\u{2212}' | '\u{2013}') {
@@ -1123,6 +1210,21 @@ fn read_facets(fence: &str, start: usize, end: usize) -> (Facets, usize, usize) 
     let mut tail = end;
     let mut reach = past_tags(fence, end);
     let mut contiguous = reach == end;
+
+    let scale = if scale_allowed {
+        match_cn_multiplier_after(fence, reach).or_else(|| match_en_scale_after(fence, reach))
+    } else {
+        None
+    };
+    if let Some((_, _, scale_end)) = scale {
+        reach = scale_end;
+        if contiguous {
+            tail = reach;
+        }
+        let after_scale = past_tags(fence, reach);
+        contiguous = contiguous && after_scale == reach;
+        reach = after_scale;
+    }
 
     if let Some((facet, unit_end)) =
         match_unit_attached(fence, reach).or_else(|| match_unit_word(fence, reach))
@@ -1148,7 +1250,7 @@ fn read_facets(fence: &str, start: usize, end: usize) -> (Facets, usize, usize) 
         }
     }
 
-    (Facets { measure, units, sign, polarity }, head, tail)
+    (Facets { measure, units, sign, polarity }, head, tail, scale)
 }
 
 // ---------------------------------------------------------------------------
@@ -1172,7 +1274,8 @@ pub(super) fn number_tokens(
     }
 
     let mut excuses = std::mem::take(&mut nv.specials);
-    let mut read: Vec<(usize, usize, Facets, String, Vec<String>, String)> = Vec::new();
+    let mut read: Vec<ReadNumber> = Vec::new();
+    let mut consumed_scales: Vec<(usize, usize)> = Vec::new();
     let view_bytes = nv.view.as_bytes();
 
     for (start, end) in scan_digit_numbers(&nv.view) {
@@ -1181,17 +1284,6 @@ pub(super) fn number_tokens(
         }
         let token = &nv.view[start..end];
         let (canonical, single_plain) = digit_values(token);
-        let mut values = vec![canonical.clone()];
-        if let Some(ref plain) = single_plain {
-            if let Some(shift) = match_cn_multiplier_after(&nv.view, end) {
-                values.push(canonical_decimal_shifted(plain, shift));
-            }
-            if let Some(shift) = match_en_scale_after(&nv.view, end) {
-                values.push(canonical_decimal_shifted(plain, shift));
-            }
-        }
-        values.sort();
-        values.dedup();
 
         let label = is_list_label(&nv.view, start, end, token);
         let clock_zero =
@@ -1217,53 +1309,135 @@ pub(super) fn number_tokens(
             (glued_direct || glued_hyphen) && match_unit_attached(&nv.fence, end).is_none();
 
         if label || clock_zero || letter_glued {
-            excuses.push(values);
+            excuses.push(vec![canonical]);
             continue;
         }
-        let (facets, head, tail) = read_facets(&nv.fence, start, end);
-        read.push((head, tail, facets, canonical, values, token.to_string()));
+        let (facets, head, tail, scale) =
+            read_facets(&nv.fence, start, end, single_plain.is_some());
+        let explicit_scale = scale.map(|(shift, s_start, s_end)| {
+            consumed_scales.push((s_start, s_end));
+            shift
+        });
+        read.push(ReadNumber {
+            head,
+            tail,
+            facets,
+            canonical,
+            scalable: single_plain.is_some(),
+            explicit_scale,
+            scale_shift: explicit_scale,
+            folded: token.to_string(),
+        });
+    }
+
+    // Propagate an explicit trailing scale across unambiguous 2-endpoint
+    // non-descending ranges (e.g. `550–600 million`, `$550–$600 million`,
+    // `5–6万`), excluding `/` ratios, 3+ part chains (dates/IDs), and
+    // cross-scale pairs such as `8000–1.5万`.
+    for idx in 0..read.len().saturating_sub(1) {
+        let Some(following_scale) = read[idx + 1].explicit_scale else {
+            continue;
+        };
+        if !read[idx].scalable
+            || read[idx].scale_shift.is_some()
+            || read[idx].facets.measure != MEASURE_PLAIN
+            || read[idx].facets.units != 0
+        {
+            continue;
+        }
+        if idx > 0
+            && is_scale_range_join(
+                &nv.fence,
+                read[idx - 1].head,
+                read[idx - 1].tail,
+                read[idx].head,
+            )
+        {
+            continue;
+        }
+        let ascending = match (read[idx].facets.sign, read[idx + 1].facets.sign) {
+            (SIGN_MINUS, SIGN_MINUS) => {
+                canonical_decimal_lte(&read[idx + 1].canonical, &read[idx].canonical)
+            }
+            (SIGN_MINUS, _) => true,
+            (_, SIGN_MINUS) => false,
+            _ => canonical_decimal_lte(&read[idx].canonical, &read[idx + 1].canonical),
+        };
+        if ascending
+            && is_scale_range_join(
+                &nv.fence,
+                read[idx].head,
+                read[idx].tail,
+                read[idx + 1].head,
+            )
+        {
+            read[idx].scale_shift = Some(following_scale);
+        }
     }
 
     let join_re = range_join_re();
     for idx in (0..read.len().saturating_sub(1)).rev() {
-        let (following_head, following_measure) = (read[idx + 1].0, read[idx + 1].2.measure);
-        let tail = read[idx].1;
-        if read[idx].2.measure == MEASURE_PLAIN
+        let (following_head, following_measure) =
+            (read[idx + 1].head, read[idx + 1].facets.measure);
+        let tail = read[idx].tail;
+        if read[idx].facets.measure == MEASURE_PLAIN
             && matches!(following_measure, MEASURE_PERCENT | MEASURE_MULTIPLIER)
             && tail <= following_head
             && join_re.is_match(&nv.fence[tail..following_head])
         {
-            read[idx].2.measure = following_measure;
+            read[idx].facets.measure = following_measure;
         }
     }
 
     let reportable: Vec<NumberToken> = read
         .into_iter()
-        .map(|(head, tail, facets, canonical, values, folded)| NumberToken {
-            span: nv.orig_span(text, head, tail),
-            values,
-            key: canonical,
-            folded,
-            facets,
+        .map(|number| {
+            let scaled = number.scale_shift.is_some();
+            let value = match number.scale_shift {
+                Some(shift) => canonical_decimal_shifted(&number.canonical, shift),
+                None => number.canonical,
+            };
+            NumberToken {
+                span: nv.orig_span(text, number.head, number.tail),
+                values: vec![value.clone()],
+                key: value,
+                folded: number.folded,
+                facets: number.facets,
+                scaled,
+            }
         })
         .collect();
 
-    for m in cn_numeral_re().find_iter(&nv.view) {
+    // Scale words already bound to a digit number (`million` in `5 million`,
+    // `万` in `500万`) must not also be emitted as standalone word excuses
+    // (`1000000`, `10000`).
+    let excuse_view: Cow<'_, str> = if consumed_scales.is_empty() {
+        Cow::Borrowed(&nv.view)
+    } else {
+        let mut masked = nv.view.clone().into_bytes();
+        for (s_start, s_end) in consumed_scales {
+            masked[s_start..s_end].fill(b' ');
+        }
+        Cow::Owned(String::from_utf8(masked).expect("valid UTF-8 after ASCII space masking"))
+    };
+
+    for m in cn_numeral_re().find_iter(excuse_view.as_ref()) {
         if let Some(val) = chinese_numeral_value(m.as_str()) {
             excuses.push(vec![val]);
         }
     }
-    excuses.extend(english_number_runs(&nv.view).into_iter().map(|v| vec![v]));
+    excuses.extend(english_number_runs(excuse_view.as_ref()).into_iter().map(|v| vec![v]));
 
     // Scan maximal `[A-Za-z0-9]+` runs for standalone uppercase ASCII Roman numerals (1–39)
+    let excuse_bytes = excuse_view.as_bytes();
     let mut rpos = 0usize;
-    while rpos < view_bytes.len() {
-        if view_bytes[rpos].is_ascii_alphanumeric() {
+    while rpos < excuse_bytes.len() {
+        if excuse_bytes[rpos].is_ascii_alphanumeric() {
             let rstart = rpos;
-            rpos = skip_bytes(&nv.view, rpos + 1, |b| b.is_ascii_alphanumeric());
-            let run = &nv.view[rstart..rpos];
+            rpos = skip_bytes(excuse_view.as_ref(), rpos + 1, |b| b.is_ascii_alphanumeric());
+            let run = &excuse_view[rstart..rpos];
             if let Some(roman_val) = parse_ascii_roman_1_to_39(run) {
-                if !(run == "I" && pronoun_i_after(&nv.view, rpos)) {
+                if !(run == "I" && pronoun_i_after(excuse_view.as_ref(), rpos)) {
                     excuses.push(vec![roman_val.to_string()]);
                 }
             }

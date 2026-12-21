@@ -109,8 +109,20 @@ section records the rules a schema cannot express.
   space-containing `{Cus:…}` directives (all occurrences in the 3.7.8 corpus)
   are not treated as placeholders. `1,000` and `1000` are the same number,
   as are `1.50` and `1.5`. A digit number followed by `十百千万亿` or by
-  `thousand`, `million` or `billion` also reads as that multiple, so `1.5万`
-  matches `15,000`. A source number the target does not account for is
+  `thousand`, `million` or `billion` (including compound Chinese scales such as
+  `百万`, `千万` and `万亿`, while keeping percentage markers such as `百分点`
+  and `百分之` and dates/words such as `十一月` out of scaling) reads as that
+  multiple, and the scale is part of the number's value: `1.5万` matches
+  `15,000` and `5 million` matches `500万`, while `5 million`, `5 billion` and
+  `5` differ. A scale word bound to a digit number is not also read as a
+  standalone word excuse. A trailing scale joined to a preceding bare number by
+  an unambiguous two-endpoint non-descending range mark (`-`, `–`, `—`, `~`,
+  `〜`, `至`, `到`, `to`, optionally repeating a matching currency symbol such
+  as `$550–$600 million`) applies to both numbers, so `550–600 million` matches
+  `5.5亿至6亿` and `5–6万` matches `5万至6万`; ratios (`1/10万`), comma lists,
+  dotted versions, multi-part codes (`1-2-3`), and cross-scale ranges
+  (`8000–1.5万`) do not share a scale. A source number the target does not
+  account for is
   `number_missing`; a target number the source does not account for is
   `number_unexpected`.
 - **Numeric facts.** Two numbers of one value only account for each other
@@ -157,11 +169,11 @@ section records the rules a schema cannot express.
   a marker only for chain 0 to 6 and refinement 1 to 5 standing alone, so
   `1+1=2`, `3+1+1`, `5+1倍`, `5+1x`, `5+1X` and `1+2×3` stay arithmetic.
 - **Spans of number findings.** A number finding's span covers the number as
-  written: an explicit sign, an attached percent sign, multiplier or unit,
-  and a comparison word, as far as they are contiguous text outside markup
-  (`+20%`, `大于 150%`, `less than 150%`, `S0R1`, `3+1`). A unit or
-  comparison read across a tag (`<color=Red>1.1</color>倍`) still counts but
-  stays out of the span.
+  written: an explicit sign, an attached scale suffix, percent sign, multiplier
+  or unit, and a comparison word, as far as they are contiguous text outside
+  markup (`+20%`, `5 million`, `5万`, `大于 150%`, `less than 150%`, `S0R1`,
+  `3+1`). A scale, unit or comparison read across a tag
+  (`<color=Red>1.1</color>倍`) still counts but stays out of the span.
 - **What is not checked.** Which number goes with which attribute: `攻击力
   20%，暴击率 10%` translated as `ATK 10%, CRIT Rate 20%` raises nothing.
   The two sides name attributes in different words and orders, and natural
