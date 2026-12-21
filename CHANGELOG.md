@@ -5,6 +5,17 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Review-v2 now reads native `zh-Hant` surfaces on both sides: a Hant source
+  mention keeps its canonical candidates and real span, a Hant target spelling
+  counts as its simplified official form when unambiguous, and the existing
+  longest-match, multi-sense and ordinary-word exclusion rules still decide.
+  Its `matcher_revision` (and the semantic-review term basis) includes a
+  Hant-only attribution digest, so Traditional Chinese changes expire stored
+  resolutions while Japanese/Korean changes do not; review-v1 is unchanged.
+  The translation cache key carries the same Hant-only digest, so a
+  side-table-only change without a metadata refresh cannot reuse a cached
+  translation.
+
 - Local managed updates now rebuild a pre-zh-Hant schema-3 dictionary once,
   while current schema-3 dictionaries with legitimate localization subsets
   stay current instead of rebuilding repeatedly. Local imports compare the
