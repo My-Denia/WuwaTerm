@@ -375,7 +375,7 @@ def _motorbike_candidates(
         source_surface="科考摩托",
         zh="科考摩托",
         en="Expedition Motorbike",
-        entity_type="loading_tip",
+        entity_type="lore_tip",
         trust_tier="official_authoritative",
         retrieval_channel="lexical_alias",
         score=0.95,
@@ -572,6 +572,27 @@ def test_translation_prompt_render_budget_keeps_late_complete_pair() -> None:
     assert "释义" * 8 not in render.body
     assert "[term]" in render.body
     assert estimate_prompt_tokens(render.body) <= 39
+
+    weak_later = dataclasses.replace(
+        later, evidence_tier="exact_alias", trust_tier="community_curated"
+    )
+    weak_built = build_translation_prompt(
+        _kb_plan(source, (early, weak_later), to_chinese=True)
+    )
+    weak_render = weak_built.domain_knowledge_render
+    assert weak_render is not None and weak_built.evidence_ledger is not None
+    assert [c.entity_id for c in weak_render.selected_candidates] == ["term:a"]
+    weak_system = weak_built.messages[0]["content"]
+    assert "TermA=甲" in weak_system
+    assert "TermB=" not in weak_system
+    assert "释义" * 8 in weak_render.body
+    weak_mentions = [
+        mention
+        for mention in weak_built.evidence_ledger.prompt_mentions()
+        if mention.mention_id.startswith("domain_knowledge:")
+    ]
+    assert len(weak_mentions) == 1
+    assert weak_mentions[0].semantic_note == "释义" * 8
 
 
 def test_kb_reference_and_ledger_gloss_follow_rendered_text() -> None:

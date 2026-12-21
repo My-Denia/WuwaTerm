@@ -46,6 +46,7 @@ from .domain_knowledge import (
     compact_domain_knowledge_char_cap,
     domain_knowledge_prompt_token_budget,
     estimate_prompt_tokens,
+    is_reliable_complete_official_candidate,
     prepare_prompt_domain_knowledge_candidates,
 )
 from .evidence import (
@@ -2548,25 +2549,20 @@ def render_compact_domain_knowledge(
         rendered_lines.append(line)
         background_facts.append(replace(group_facts[0], hint=hint))
 
-    kept_surface_order: list[str] = []
-    rendered_hints: dict[str, str] = {}
-    rendered_glosses: dict[str, tuple[str, ...]] = {}
-    # First reserve every surface's complete base pair under the existing
-    # budget, then spend what remains on optional tags, hints and glosses in
-    # group order. An earlier line's optional gloss can no longer evict a
-    # later surface's complete pair.
-    pending: list[
+    background_lines = tuple(rendered_lines)
+    entries: list[
         tuple[
-            int,
+            str,
             str,
             str,
             tuple[str, ...],
             tuple[tuple[str, bool, bool], ...],
+            bool,
         ]
     ] = []
     for source, group in grouped.items():
         base_line, targets = _kb_group_line(group, to_chinese=to_chinese)
-        if not base_line or not _fits(base_line):
+        if not base_line:
             continue
         ambiguous = (
             len({c.entity_id for c in group}) > 1
@@ -2607,7 +2603,7 @@ def render_compact_domain_knowledge(
         # the fallback chain always leaves the plain term line.
         hint_text = _group_hint(group, facts_by_entity)
         hint_suffix = f"; {hint_text}" if hint_text else ""
-        variants = (
+        variants: tuple[tuple[str, bool, bool], ...] = (
             (
                 base_line + tags_text + hint_suffix + gloss_text,
                 bool(hint_text),
@@ -2618,30 +2614,85 @@ def render_compact_domain_knowledge(
             (base_line + tags_text, False, False),
             (base_line, False, False),
         )
-        rendered_lines.append(base_line)
-        kept_surface_order.append(source)
-        pending.append(
-            (len(rendered_lines) - 1, source, hint_text, gloss_parts, variants)
-        )
-    for line_index, source, hint_text, gloss_parts, pending_variants in pending:
-        for variant, includes_hint, includes_gloss in pending_variants[:-1]:
-            if not variant or variant == rendered_lines[line_index]:
-                continue
-            trial_body = "\n".join(
-                (
-                    *rendered_lines[:line_index],
-                    variant,
-                    *rendered_lines[line_index + 1 :],
-                )
+        protected = (
+            not ambiguous
+            and all(
+                is_reliable_complete_official_candidate(candidate)
+                and _kb_candidate_full_name(candidate, to_chinese=to_chinese) is None
+                for candidate in group
             )
-            if not _fits_body(trial_body):
+        )
+        entries.append(
+            (source, base_line, hint_text, gloss_parts, variants, protected)
+        )
+
+    planned: list[str | None] = [None] * len(entries)
+
+    def _fits_planned(
+        *,
+        trial_index: int | None = None,
+        trial_line: str | None = None,
+    ) -> bool:
+        lines = [*background_lines]
+        for index, line in enumerate(planned):
+            if index == trial_index and trial_line is not None:
+                lines.append(trial_line)
+            elif line is not None:
+                lines.append(line)
+        return _fits_body("\n".join(lines))
+
+    reserved_protected: set[int] = set()
+    for index, (_, base_line, _, _, _, protected) in enumerate(entries):
+        if not protected:
+            continue
+        if _fits_planned(trial_index=index, trial_line=base_line):
+            planned[index] = base_line
+            reserved_protected.add(index)
+
+    kept_surface_order: list[str] = []
+    rendered_hints: dict[str, str] = {}
+    rendered_glosses: dict[str, tuple[str, ...]] = {}
+    for index, (
+        source,
+        base_line,
+        hint_text,
+        gloss_parts,
+        variants,
+        _protected,
+    ) in enumerate(entries):
+        if index in reserved_protected:
+            for variant, includes_hint, includes_gloss in variants[:-1]:
+                if not variant or variant == base_line:
+                    continue
+                planned[index] = variant
+                if _fits_planned():
+                    if includes_hint:
+                        rendered_hints[source] = hint_text
+                    if includes_gloss:
+                        rendered_glosses[source] = gloss_parts
+                    break
+                planned[index] = base_line
+            kept_surface_order.append(source)
+            continue
+        for variant, includes_hint, includes_gloss in variants:
+            if not variant:
                 continue
-            rendered_lines[line_index] = variant
-            if includes_hint:
-                rendered_hints[source] = hint_text
-            if includes_gloss:
-                rendered_glosses[source] = gloss_parts
-            break
+            planned[index] = variant
+            if _fits_planned():
+                if includes_hint:
+                    rendered_hints[source] = hint_text
+                if includes_gloss:
+                    rendered_glosses[source] = gloss_parts
+                kept_surface_order.append(source)
+                break
+            planned[index] = None
+        else:
+            planned[index] = None
+
+    rendered_lines = [
+        *background_lines,
+        *(line for line in planned if line is not None),
+    ]
     if not rendered_lines:
         return CompactDomainKnowledgeRender()
     lines = tuple(rendered_lines)

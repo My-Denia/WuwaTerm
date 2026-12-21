@@ -1132,6 +1132,18 @@ def candidate_needs_domain_context(candidate: DomainKnowledgeCandidate) -> bool:
     )
 
 
+def is_reliable_complete_official_candidate(
+    candidate: DomainKnowledgeCandidate,
+) -> bool:
+    """True for a reliable official exact surface that needs no context."""
+    return (
+        candidate.evidence_tier == "exact_surface"
+        and not candidate_needs_domain_context(candidate)
+        and _TRUST_TIER_PRIORITY[candidate.trust_tier]
+        <= _TRUST_TIER_PRIORITY["official_derived"]
+    )
+
+
 def _candidate_sort_key(
     item: DomainKnowledgeCandidate,
 ) -> tuple[float, int, str, str]:
@@ -1556,12 +1568,7 @@ def evaluate_knowledge_admission(
             tuple[DomainKnowledgeCandidate, tuple[tuple[int, int], ...]]
         ] = []
         for complete, _exact, spans, _pair in validated:
-            if (
-                complete.evidence_tier == "exact_surface"
-                and not candidate_needs_domain_context(complete)
-                and _TRUST_TIER_PRIORITY[complete.trust_tier]
-                <= _TRUST_TIER_PRIORITY["official_derived"]
-            ):
+            if is_reliable_complete_official_candidate(complete):
                 full_spans = full_surface_spans(complete, spans)
                 if full_spans:
                     reliable_complete.append((complete, full_spans))
