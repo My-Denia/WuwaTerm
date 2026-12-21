@@ -3,6 +3,18 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
+## Unreleased
+
+- Local managed updates now rebuild a pre-zh-Hant schema-3 dictionary once,
+  while current schema-3 dictionaries with legitimate localization subsets
+  stay current instead of rebuilding repeatedly. Local imports compare the
+  actual localized rows, build-contract state and result-affecting metadata, so
+  a same-terms dictionary with different localizations or metadata switches
+  revisions
+  without overwriting an existing database. New dictionaries record
+  `terms_builder_version`; `terms_db_revision`, translation memory and the
+  companion knowledge binding are unchanged.
+
 ## 0.32.0 - 2026-12-21
 
 - Long documents now run in one wider 4,500-scalar execution window
