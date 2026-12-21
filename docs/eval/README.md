@@ -9,6 +9,10 @@ Dated evaluation and research records for Core. The active same-model harness is
 - [Same-model ablation `G1`–`G4` (`2026-12-13`)](same-model-ablation-deepseek-v4.1-flash-20261213.md): the same 48-sample dataset and model, measuring prompt compression plus exact-only knowledge injection, all-soft `en->zh` guidance, post-verify repair, and `en->zh` thinking `omit`/`low`/`disabled` against the `G0` baseline above.
 - [Same-model `G4` on real channel posts and long manuscripts (`2026-12-14`)](same-model-g4-channel-and-long-20261214.md): 16 de-identified channel posts plus 14 multi-paragraph manuscripts, five arms paired by thinking setting; it adopts `G4` as the production default and withdraws the single prompt-ratio veto of the previous ablation.
 
+## Unseen-v3 final evaluation
+
+- [Unseen-v3 final evaluation: Dev-16 development and Holdout-24 one-shot (`2026-12-21`)](unseen-v3-holdout-20261221.md): the frozen `0.32.0` candidate (`main @ 22f74aba`) against same-model `Direct`, legacy `Prod` (`v0.31.2`) and frontier `Strong Direct` on 40 unseen Wuthering Waves articles. `Dev-16` covers development, ablation and pre-freeze verification; the sealed `Holdout-24` is one rollout with no tuning, scored through objective checks and double-blind human-edit burden from two cross-family judges. It records the frozen corpus, database and candidate hashes, the pre-registered gates, and the honest limitations (single rollout, all holdout documents under 4,500 characters, modest sample for the `Prod` comparison).
+
 ## RAG player-query baselines
 
 - [RAG player queries v1](rag-player-queries-v1.md) and

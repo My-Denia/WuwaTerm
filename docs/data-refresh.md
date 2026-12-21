@@ -35,7 +35,8 @@ the updater downloads a fresh source tree if the cached manifest lacks these
 files, then rebuilds the knowledge database.
 
 WuwaTerm builds `terms.db` and `knowledge.db` locally. The knowledge database
-includes the parallel Chinese and English corpus. The source TextMaps and both
+includes the parallel Chinese and English corpus only when built with
+`--with-corpus`. The source TextMaps and both
 generated databases stay local and are excluded from Git and release packages.
 WuwaTerm does **not** redistribute Wuthering Waves game data. All
 Wuthering Waves game data and in-game terminology are © Kuro Games. The
