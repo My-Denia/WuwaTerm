@@ -227,8 +227,8 @@ than pulling a container image. For the record, the
 `ghcr.io/my-denia/wuwaterm-builder:v0.32.0` manifest was checked anonymously on
 2026-12-21 and is publicly pullable with digest
 `sha256:d8d110703fbb9c33d84878ad9c7abad2627464c8b97a07034b1bb12cfbbb045c`; an
-operator who already has that image can use it instead, but the workflow does
-not depend on it.
+operator using that image would miss the numeric scale fix in #648. The
+workflow does not depend on it.
 
 Local:
 
@@ -247,8 +247,9 @@ to remote CI (see `CONTRIBUTING.md`). `--check-inputs` is the local static check
 
 ## Risks and rollback
 
-- The pinned kernel wheel comes from the `v0.32.0` release; update the tag in
-  the workflow when the engine source moves past it.
+- The workflow pins the PyO3 `0.4.3` wheel from `v0.32.2` to include the
+  numeric scale fix in #648. When the kernel changes, update the release tag
+  and wheel filename together to match the source in `crates/`.
 - The historical pin must remain available in the public WutheringData
   repository; a rewritten upstream history fails the checkout validation loudly.
 - Current engine changes can legitimately change extraction counts; the gate is
