@@ -27,6 +27,16 @@ after the `v0.18.0` tag) whose `arikatsu` profile pins 3.7.0 (`9218d612`,
 resource 3.7.8, changelist 8975829). The default probe commit is the 3.8.0 data
 revision (`a96f6c6e`).
 
+On that default historical pin only, the replay also runs the two old narrative
+keys `POI_JINKU_14_4` and `POI_JINKU_28_16` as known-person controls in a
+separate `old_controls` report section (and a separate job-log block). Each
+control reports every word-bounded character name it contains separately: its
+canonical old targets, whether each target is presented, optional or still
+undetermined in the answer. There is no aggregate "verified" flag, so a hit for
+one person cannot make another person look successful. A control with no
+bounded character name fails. Other historical pins skip these fixed 3.7 keys
+rather than forcing them to exist.
+
 ## What is isolated
 
 Installed in process before the builder modules are imported; `src/` is never
@@ -80,28 +90,47 @@ For each probe key, the English source is planned through the real
 knowledge base. **Every plan is frozen before the Chinese answer is read**, and
 the answer is used only for scoring. No model is called.
 
-Plan references are then compared on the scoring side with an independent
-later-version name table: the official bilingual
-`RoleInfo_/Speaker_/FavorRoleInfo_<n>_Name` rows from the later MultiText. The
-English and Chinese values come from the same TextMap id, so a pair is
-bilingual co-occurrence, not a guess from one side. The English surface must
-appear word-bounded in the source text, and Chinese presence is a longest-name
-match in the answer, never a bare substring - `莉莉` inside `莉莉贝` does not
-count. Each reference gets one of:
+Each frozen plan also carries what the real prompt builder would deliver: for
+every reference occurrence, whether it is actually presented (`locked_term`/
+`dictionary_reference`) or `missing`, and separately what the evidence ledger
+decided at that exact span (`decision` and `obligation`, summarised as a
+position strength). Locks are recorded on their own channel even when they
+never appear in `plan.references`, and the final KB render distinguishes soft
+selected candidates from archive background facts. Nothing is inferred from a
+mention id or from the reference reason alone. Plan references are then compared on
+the scoring side with an independent later-version name table: the official
+bilingual `RoleInfo_/Speaker_/FavorRoleInfo_<n>_Name` rows from the later
+MultiText. The English and Chinese values come from the same TextMap id, so a
+pair is bilingual co-occurrence, not a guess from one side. The English surface
+must appear word-bounded in the source text, and Chinese presence is a
+longest-name match in the answer, never a bare substring - `莉莉` inside `莉莉贝`
+does not count. Each reference gets one of:
 
-- `old_name_correct` (旧名正确供给) - the later table still gives the old
-  Chinese name for that English key and the answer uses it;
-- `old_candidate_wrong` (旧候选误供) - the later table gives a different
-  Chinese name for the same English key and the answer uses that one;
+- `old_name_correct` (旧名正确供给) - it was presented, the later table still
+  gives the old Chinese name for that English key and the answer uses it;
+- `old_candidate_wrong` (旧候选误供) - it was presented, the later table gives a
+  different Chinese name for the same English key and the answer uses that one;
 - `no_candidate` (无候选) - a later name is bounded in the source and used in
-  the answer, but the old plan had no reference for that English key. Only
+  the answer, but no presented reference covered that English key. Only
   character-name tables (`RoleInfo`, `FavorRoleInfo`) count here; Speaker rows
   that are roles, titles or pronouns are reported as unjudged, not as misses;
+- `not_presented` (未实际呈现) - the plan carried the reference, but the prompt
+  builder did not present it;
 - `undecidable` (无法判断) - no bounded source mention, no later-table
   identity, or the answer uses several identities at once.
 
-`same_name_identities` groups English keys whose old and later Chinese targets
-differ, so a same-name new identity is visible without hardcoding any name. The
+`same_name_identities` collects same-name old candidates independently of
+`plan.references`, from the old dictionary, the independent name table, a
+word-bounded source mention and the answer choosing a different later target.
+It reports per-position presentation and obligation status. Old KB entity and
+relation counts are inventory only: the assessment is always
+`not_verified_here`, because a same-name row or any relation count does not
+prove that this occurrence is that person. Old translations are aligned by the
+canonical `(English, Chinese)` dictionary pair, not by the English key alone,
+so one English surface with several old translations cannot count all of them
+as one hit. Rendered known names (`old_name_correct`) and missing role-table
+names (`no_candidate`) stay visible in the log/details (for example
+`Lucilla`), and old controls report each bounded character separately. The
 report keeps names and counts only, never source or answer text.
 
 `<te href=...>` anchors in the later answer are classified against the
@@ -131,11 +160,15 @@ an improvement/regression over any model.
 
 Limits worth keeping in mind:
 
-- one probe commit and two default keys - a spot check, not a corpus;
+- one probe commit, two default new keys and two default old controls - a spot
+  check, not a corpus;
 - only names present in the later bilingual name table are classified;
   other new names are not claimed;
 - the same-name classification is a heuristic over historical name variants and
-  anchor ids, not proof that the later answer is wrong;
+  anchor ids, not proof that the later answer is wrong; old KB identity is
+  never confirmed here, only reported as inventory;
+- old controls are a default-pin positive control, not a translation-quality
+  score, and are skipped on other historical pins;
 - the historical inputs are only the three listed above, so a difference caused
   by engine changes is not attributable to the historical release.
 
