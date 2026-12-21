@@ -13,6 +13,17 @@ Dated evaluation and research records for Core. The active same-model harness is
 
 - [Unseen-v3 final evaluation: Dev-16 development and Holdout-24 one-shot (`2026-12-21`)](unseen-v3-holdout-20261221.md): the frozen `0.32.0` candidate (`main @ 22f74aba`) against same-model `Direct`, legacy `Prod` (`v0.31.2`) and frontier `Strong Direct` on 40 unseen Wuthering Waves articles. `Dev-16` covers development, ablation and pre-freeze verification; the sealed `Holdout-24` is one rollout with no tuning, scored through objective checks and double-blind human-edit burden from two cross-family judges. It records the frozen corpus, database and candidate hashes, the pre-registered gates, and the honest limitations (single rollout, all holdout documents under 4,500 characters, modest sample for the `Prod` comparison).
 
+## Historical isolation replay
+
+- [Historical isolation replay](historical-replay.md): the manual
+  `historical-replay.yml` workflow and `scripts/eval_historical_replay.py`
+  rebuild `terms.db` and `knowledge.db` from a historical WutheringData pin with
+  a historical Core commit's source profile, `CORE_TERM_KEYS` and
+  `curated_aliases.json` installed in isolation, verify the terms/knowledge
+  pair, and score the frozen historical plan on text that first appeared in a
+  later data revision. It calls no model and makes no translation-quality
+  claim.
+
 ## RAG player-query baselines
 
 - [RAG player queries v1](rag-player-queries-v1.md) and
