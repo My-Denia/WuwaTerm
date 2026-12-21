@@ -815,7 +815,11 @@ def test_ambiguous_encore_contexts_provide_non_locking_candidates_and_escalate_e
         assert meta_b2.has_ambiguous_candidates is True and meta_b2.guidance_mode == "contextual_candidates" and meta_b2.lock_candidate_collisions == ()
         spec_b2 = t.build_request_spec(explicit_candidate_plan)
         assert (spec_b2.thinking_mode, spec_b2.effective_effort) == ("high", "high")
-        assert "ordinary English word" in spec_b2.system_prompt and "encore = 安可" in spec_b2.system_prompt
+        assert (
+            "decline it where the occurrence is an ordinary word"
+            in spec_b2.system_prompt
+            and "encore = 安可" in spec_b2.system_prompt
+        )
         assert "__WUWA_TERM_" not in spec_b2.user_prompt
 
     _, records, _ = _run_with_translator(translator, scenario)

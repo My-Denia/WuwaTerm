@@ -411,7 +411,7 @@ def test_zero_prompt_byte_drift_without_new_context_fields():
     )
     built_none = build_translation_prompt(plan_none)
     expected_system = (
-        "Translate Wuthering Waves Chinese into English. "
+        "Translate Chinese into English. Unknown names may be translated naturally or kept as written. "
         + UNTRUSTED_SOURCE_INSTRUCTION
         + "Return English only.\n\n"
         + DEFAULT_PROMPT_TEMPLATES.contextual_reference
