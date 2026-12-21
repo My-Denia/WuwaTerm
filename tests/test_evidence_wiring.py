@@ -1269,6 +1269,30 @@ def test_ambiguous_preferred_pairs_never_bind_tags(tmp_path: Path) -> None:
         translator.close_knowledge_reader()
 
 
+def test_generic_plural_inside_a_name_is_guidance_only_at_that_position() -> None:
+    source = "Silver Bells and Bells of the Dawn. Bells ring. Silver Bell."
+    spans = [(7, 12), (17, 22), (36, 41), (55, 59)]
+    reference = TermReference(
+        source="Bell",
+        en="Bell",
+        zh="钟",
+        category="core_term",
+        reason="soft_reference",
+        occurrences=tuple(
+            TermOccurrence(start, end, source[start:end]) for start, end in spans
+        ),
+    )
+    evidence = tp.assemble_request_evidence(
+        source_text=source, references=(reference,), to_chinese=True
+    )
+    assert [(m.span, m.obligation) for m in evidence.ledger.prompt_mentions()] == [
+        (spans[0], "optional"),
+        (spans[1], "optional"),
+        (spans[2], "preferred"),
+        (spans[3], "preferred"),
+    ]
+
+
 def test_preferred_reference_is_not_forced_beside_hard_defects(tmp_path: Path) -> None:
     db_path = tmp_path / "terms.db"
     make_terms_db(db_path)

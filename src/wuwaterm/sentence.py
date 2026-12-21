@@ -116,6 +116,7 @@ from .translation_plan import (
     INLINE_TAG_INSTRUCTION,
     PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE,
     PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE,
+    POST_VERIFY_MULTI_SENSE_WORDS,
     RETRY_BUDGET_HEADROOM_SECONDS as RETRY_BUDGET_HEADROOM_SECONDS,
     SCOPED_REFERENCE_HEADER,
     SCOPED_REFERENCE_INSTRUCTION,
@@ -617,26 +618,6 @@ def _structure_defects(
 # review-v2 disagreement about one of them is not proof that a term is missing.
 _POST_VERIFY_ORDINARY_SURFACES = (
     ORDINARY_WORD_OVERLAP_SURFACES | HOMOGRAPH_ENGLISH_WORDS
-)
-# Multi-sense game words: only an English leftover inside a game context is a
-# defect. "Encore!" and "Echoes in the valley" are ordinary English and must
-# never trigger a corrective call.
-_POST_VERIFY_MULTI_SENSE_WORDS = frozenset(
-    {
-        "echo",
-        "echoes",
-        "tuner",
-        "tuners",
-        "rover",
-        "encore",
-        "forte",
-        "intro",
-        "outro",
-        "liberation",
-        "resonance",
-        "resonator",
-        "resonators",
-    }
 )
 _POST_VERIFY_GAME_MARKERS: tuple[str, ...] = (
     "resonator",
@@ -1353,7 +1334,7 @@ def _analyze_reference_positions(
             f" (official: {', '.join(term.targets)})" if term.targets else ""
         )
         preferred = term.obligation == "preferred"
-        context_scoped = bool(words & _POST_VERIFY_MULTI_SENSE_WORDS)
+        context_scoped = bool(words & POST_VERIFY_MULTI_SENSE_WORDS)
         metadata.append(
             (folded, words, official_note, preferred, context_scoped, term.protected)
         )

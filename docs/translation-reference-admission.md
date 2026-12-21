@@ -351,6 +351,19 @@ evidence.
 Deterministic locking, official `zh->en` references and the no-model path are
 unchanged.
 
+## Generic plurals inside English names
+
+For English-to-Chinese review, a generic dictionary soft reference matched
+only through plural expansion can be part of a longer capitalized name.
+The ledger keeps the pair in the prompt and makes just that occurrence
+optional. For example, the standalone meaning of `Bell` need not apply to
+`Bells of the Dawn`. The same plural standing alone remains reviewable.
+
+This uses the KB's capitalized phrase boundaries. Exact spellings, full
+multi-word matches, and context-sensitive checks for untranslated game
+words keep their existing review rules. Capitalization is a heuristic and
+can also occur in headings or lists.
+
 ## On-demand request scope and local context snippets
 
 The prompt is unchanged unless the request actually needs the extra
