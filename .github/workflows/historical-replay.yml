@@ -1,0 +1,97 @@
+name: Historical replay
+
+# Manual-only isolation replay. It rebuilds the dictionary and knowledge base
+# from one historical WutheringData pin with the historical Core-curated inputs
+# (source profile, CORE_TERM_KEYS, curated_aliases.json), verifies the pair, and
+# optionally scores the frozen historical plan on text that first appeared in a
+# later data revision.
+#
+# Manual-only: not wired to push, pull_request or a schedule. This is a
+# forensic/research tool, not a gate, and it downloads a full pinned game-data
+# checkout (about 1.2 GB) and builds both databases. It uses no secret, calls no
+# model, uploads no artifact and changes no production state.
+
+on:
+  workflow_dispatch:
+    inputs:
+      historical_core_commit:
+        description: Full 40-character Core commit whose isolated inputs are replayed
+        required: true
+        default: e5ff365be41dd0b04d4654f30f6f05d6410172d8
+        type: string
+      probe_data_commit:
+        description: Full 40-character WutheringData commit whose new text probes the plan
+        required: true
+        default: a96f6c6e87717d528a340de37374d9fc5a5ba563
+        type: string
+      probe_keys:
+        description: Comma-separated TextMap keys that first appear in the probe commit
+        required: true
+        default: FavorStory_151205_Content,FavorWord_151216_Content
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    name: historical isolation replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The replay reads the historical inputs out of this repository's own
+          # history, so the dispatched ref needs its ancestors.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install source dependencies
+        run: |
+          python -m pip install -U pip
+          python -m pip install uv==0.11.3
+          uv sync --locked --python 3.11 --extra api --extra dev
+      - name: Install the matching native text kernel
+        env:
+          KERNEL_WHEEL: wuwaterm_text_kernel-0.4.2-cp311-abi3-manylinux_2_34_x86_64.whl
+          RELEASE_BASE: https://github.com/My-Denia/WuwaTerm/releases/download/v0.32.0
+        run: |
+          set -euo pipefail
+          # uv sync does not install the native kernel: it is a separate
+          # distribution built from crates/. Pin the published wheel that
+          # matches this engine source (update the release tag when the engine
+          # moves past v0.32.0), keep its real filename so uv can read the wheel
+          # metadata, and check it against the release's official SHA256SUMS.
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$KERNEL_WHEEL" "$RELEASE_BASE/$KERNEL_WHEEL"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/SHA256SUMS" "$RELEASE_BASE/SHA256SUMS"
+          grep -F "  $KERNEL_WHEEL" "$RUNNER_TEMP/SHA256SUMS" > "$RUNNER_TEMP/kernel.sum"
+          (cd "$RUNNER_TEMP" && sha256sum -c kernel.sum)
+          uv pip install --python .venv/bin/python --no-deps "$RUNNER_TEMP/$KERNEL_WHEEL"
+          .venv/bin/python - <<'PY'
+          from wuwaterm.native_kernel import native_kernel_available
+          assert native_kernel_available(), "the installed kernel wheel did not load"
+          print("native text kernel available:", native_kernel_available())
+          PY
+      - name: Replay the historical pin in isolation
+        env:
+          HISTORICAL_CORE_COMMIT: ${{ inputs.historical_core_commit }}
+          PROBE_DATA_COMMIT: ${{ inputs.probe_data_commit }}
+          PROBE_KEYS: ${{ inputs.probe_keys }}
+        run: |
+          set -euo pipefail
+          .venv/bin/python scripts/eval_historical_replay.py \
+            --historical-core-commit "$HISTORICAL_CORE_COMMIT" \
+            --data-dir "$RUNNER_TEMP/wutheringdata" \
+            --fetch-data \
+            --probe-data-commit "$PROBE_DATA_COMMIT" \
+            --fetch-probe \
+            --probe-keys "$PROBE_KEYS" \
+            --work-dir "$RUNNER_TEMP/historical-replay"
