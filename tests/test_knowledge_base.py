@@ -841,6 +841,26 @@ def test_translation_recovers_only_standalone_names_without_displacing_evidence(
     ).candidates == original
 
 
+def test_translation_name_budget_in_running_prose():
+    # 12 base scalars + 374 gloss leave 14, short of the 27-scalar English pair.
+    donor = _cand("a", "Aster", zh="紫菀", en="Aster", context_gloss="x" * 374)
+    for text, surface in (
+        ("Ride Silver Comet today, Aster.", "Silver Comet"),
+        ("Aster, Silver Comet's engine.", "Silver Comet"),
+        ("Aster, Silver Comet-powered flight.", "Silver Comet"),
+        ("Aster，驾驶银彗星前往前线。", "银彗星"),
+        ("Aster，银彗星的引擎。", "银彗星"),
+    ):
+        name = _cand("b", surface, zh="银彗星", en="Silver Comet", score=0.8)
+        selected = evaluate_knowledge_admission(
+            text, [donor, name], prose_translation=True
+        ).candidates
+        assert [c.entity_id for c in selected] == ["a", "b"], text
+        assert sum(
+            len(c.source_surface + c.zh + c.en + c.context_gloss) for c in selected
+        ) == DEFAULT_MAX_SCALARS
+
+
 def test_verify_knowledge_db_cli_and_failure_modes(tmp_path: Path):
     data_dir, terms_db, kb_path, revision = _synthetic_kb(tmp_path)
 

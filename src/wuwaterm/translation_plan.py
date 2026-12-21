@@ -2528,10 +2528,8 @@ def render_compact_domain_knowledge(
         )
 
     grouped: dict[str, list[DomainKnowledgeCandidate]] = {}
-    supplements = [c for c in renderable if c.budget_supplement]
     for candidate in renderable:
-        if not candidate.budget_supplement:
-            grouped.setdefault(candidate.source_surface, []).append(candidate)
+        grouped.setdefault(candidate.source_surface, []).append(candidate)
     anchored_groups: dict[str, list[StructuredEntityFact]] = {}
     for fact in structured_facts:
         if fact.anchored:
@@ -2765,18 +2763,6 @@ def render_compact_domain_knowledge(
         *background_lines,
         *(line for line in planned if line is not None),
     ]
-    # Preserve the entire original layout, including background and sense
-    # cues. A recovered pair cannot reserve space or evict an existing line.
-    for candidate in supplements:
-        source = candidate.source_surface
-        if source in grouped:
-            continue
-        line = _kb_group_line([candidate], to_chinese=to_chinese)[0]
-        if line and _fits(line):
-            grouped[source] = [candidate]
-            kept_surface_order.append(source)
-            rendered_lines.append(line)
-
     if not rendered_lines:
         return CompactDomainKnowledgeRender()
     lines = tuple(rendered_lines)

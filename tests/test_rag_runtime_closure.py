@@ -1151,7 +1151,6 @@ def test_knowledge_query_evidence_spans_channels_gloss_and_direct_graph_anchors(
         "matched_probe_count",
         "graph_anchor_count",
         "requires_domain_context",
-        "budget_supplement",
     ]
 
     disable_llm(monkeypatch)
