@@ -208,7 +208,6 @@ def install_isolation(historical: CoreInputs, current: CoreInputs) -> Isolation:
     )
     constants.SOURCE_PROFILES["arikatsu"] = applied_profile
 
-    current_core_keys = dict(constants.CORE_TERM_KEYS)
     constants.CORE_TERM_KEYS.clear()
     constants.CORE_TERM_KEYS.update(historical.core_term_keys)
 
@@ -250,7 +249,7 @@ def install_isolation(historical: CoreInputs, current: CoreInputs) -> Isolation:
     if any(key in constants.CORE_TERM_KEYS for key in current_only_keys):
         raise ReplayError("current-only CORE_TERM_KEYS leaked into the replay")
 
-    receipt = {
+    receipt: dict[str, Any] = {
         "historical_core_commit": historical.commit,
         "current_core_commit": current.commit,
         "data_pin": {

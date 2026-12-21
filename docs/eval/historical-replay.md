@@ -126,15 +126,36 @@ Remote (the manual workflow; no secret, no artifact, no production change):
    values above).
 2. It checks out this repository with full history and no persisted
    credentials, installs the locked CI dependencies (the same
-   `uv sync --locked` as CI), and installs the matching native text-kernel
-   wheel anonymously (the locked sync does not install it because it is a
-   separate distribution built from `crates/`; empty `kernel_wheel_url` keeps
-   the Python fallback). It then clones the historical WutheringData pin into
-   the runner temp directory, fetches the probe commit, builds and verifies
-   both databases, and prints the isolation receipt, verification counts and
-   probe classes.
+   `uv sync --locked` as CI), and installs the pinned native text-kernel wheel
+   after checking it against the release's official `SHA256SUMS` (the locked
+   sync does not install it because it is a separate distribution built from
+   `crates/`). It then clones the historical WutheringData pin into the runner
+   temp directory, fetches the probe commit, builds and verifies both
+   databases, and prints the isolation receipt, verification counts and probe
+   classes.
 3. Read the job log. The JSON report is written under the runner temp directory
    and is intentionally not uploaded.
+
+### Rehearsing before merge
+
+`workflow_dispatch` is only available once the workflow file exists on the
+default branch (GitHub does not list it before that), and no existing CI job
+checks out the game data or runs this replay. So the first manual dispatch is
+normally after merge. To see a real pre-merge run in this PR, temporarily add a
+branch-specific trigger to this workflow:
+
+```yaml
+on:
+  push:
+    branches: [chore/historical-knowledge-replay]
+  workflow_dispatch:
+```
+
+Push once, read the run, then remove the `push` block before merge - it is
+rehearsal-only and keeping it would be dead configuration. A label-gated
+`pull_request: types: [labeled]` trigger was evaluated and rejected: no such
+label exists yet and it would create a skipped run for every label event in the
+repository.
 
 The workflow installs from source with the same locked CI resolution rather
 than pulling a container image. For the record, the
@@ -161,6 +182,8 @@ to remote CI (see `CONTRIBUTING.md`). `--check-inputs` is the local static check
 
 ## Risks and rollback
 
+- The pinned kernel wheel comes from the `v0.32.0` release; update the tag in
+  the workflow when the engine source moves past it.
 - The historical pin must remain available in the public WutheringData
   repository; a rewritten upstream history fails the checkout validation loudly.
 - Current engine changes can legitimately change extraction counts; the gate is

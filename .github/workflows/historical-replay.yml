@@ -12,6 +12,9 @@ name: Historical replay
 # model, uploads no artifact and changes no production state.
 
 on:
+  # Temporary rehearsal trigger for this branch only; removed before merge.
+  push:
+    branches: [chore/historical-knowledge-replay]
   workflow_dispatch:
     inputs:
       historical_core_commit:
@@ -28,15 +31,6 @@ on:
         description: Comma-separated TextMap keys that first appear in the probe commit
         required: true
         default: FavorStory_151205_Content,FavorWord_151216_Content
-        type: string
-      kernel_wheel_url:
-        description: >-
-          Native text-kernel wheel URL matching the engine source (update when
-          the engine moves past v0.32.0); leave empty to run on the Python
-          fallback
-        required: false
-        default: >-
-          https://github.com/My-Denia/WuwaTerm/releases/download/v0.32.0/wuwaterm_text_kernel-0.4.2-cp311-abi3-manylinux_2_34_x86_64.whl
         type: string
 
 concurrency:
@@ -70,24 +64,24 @@ jobs:
           uv sync --locked --python 3.11 --extra api --extra dev
       - name: Install the matching native text kernel
         env:
-          KERNEL_WHEEL_URL: ${{ inputs.kernel_wheel_url }}
+          KERNEL_WHEEL: wuwaterm_text_kernel-0.4.2-cp311-abi3-manylinux_2_34_x86_64.whl
+          RELEASE_BASE: https://github.com/My-Denia/WuwaTerm/releases/download/v0.32.0
         run: |
           set -euo pipefail
           # uv sync does not install the native kernel: it is a separate
-          # distribution built from crates/. The default input is the published
-          # v0.32.0 wheel, whose SOURCE_COMMIT is the engine source this branch
-          # is based on. An empty input keeps the Python fallback instead.
-          if [ -n "$KERNEL_WHEEL_URL" ]; then
-            curl -fsSL --retry 3 -o "$RUNNER_TEMP/text-kernel.whl" "$KERNEL_WHEEL_URL"
-            uv pip install --python .venv/bin/python --no-deps "$RUNNER_TEMP/text-kernel.whl"
-          fi
+          # distribution built from crates/. Pin the published wheel that
+          # matches this engine source (update the release tag when the engine
+          # moves past v0.32.0), keep its real filename so uv can read the wheel
+          # metadata, and check it against the release's official SHA256SUMS.
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$KERNEL_WHEEL" "$RELEASE_BASE/$KERNEL_WHEEL"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/SHA256SUMS" "$RELEASE_BASE/SHA256SUMS"
+          grep -F "  $KERNEL_WHEEL" "$RUNNER_TEMP/SHA256SUMS" > "$RUNNER_TEMP/kernel.sum"
+          (cd "$RUNNER_TEMP" && sha256sum -c kernel.sum)
+          uv pip install --python .venv/bin/python --no-deps "$RUNNER_TEMP/$KERNEL_WHEEL"
           .venv/bin/python - <<'PY'
-          import os
           from wuwaterm.native_kernel import native_kernel_available
-          available = native_kernel_available()
-          print("native text kernel available:", available)
-          if os.environ.get("KERNEL_WHEEL_URL") and not available:
-              raise SystemExit("the installed kernel wheel did not load")
+          assert native_kernel_available(), "the installed kernel wheel did not load"
+          print("native text kernel available:", native_kernel_available())
           PY
       - name: Replay the historical pin in isolation
         env:
@@ -96,11 +90,17 @@ jobs:
           PROBE_KEYS: ${{ inputs.probe_keys }}
         run: |
           set -euo pipefail
-          .venv/bin/python scripts/eval_historical_replay.py \
-            --historical-core-commit "$HISTORICAL_CORE_COMMIT" \
-            --data-dir "$RUNNER_TEMP/wutheringdata" \
-            --fetch-data \
-            --probe-data-commit "$PROBE_DATA_COMMIT" \
-            --fetch-probe \
-            --probe-keys "$PROBE_KEYS" \
-            --work-dir "$RUNNER_TEMP/historical-replay"
+          # A branch rehearsal push carries no inputs. Omitting the flags lets
+          # the script's defaults apply - the same values as the dispatch form.
+          args=(--data-dir "$RUNNER_TEMP/wutheringdata" --fetch-data --fetch-probe
+                --work-dir "$RUNNER_TEMP/historical-replay")
+          if [ -n "$HISTORICAL_CORE_COMMIT" ]; then
+            args+=(--historical-core-commit "$HISTORICAL_CORE_COMMIT")
+          fi
+          if [ -n "$PROBE_DATA_COMMIT" ]; then
+            args+=(--probe-data-commit "$PROBE_DATA_COMMIT")
+          fi
+          if [ -n "$PROBE_KEYS" ]; then
+            args+=(--probe-keys "$PROBE_KEYS")
+          fi
+          .venv/bin/python scripts/eval_historical_replay.py "${args[@]}"
