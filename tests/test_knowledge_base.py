@@ -1789,6 +1789,277 @@ def test_prompt_gate_abstains_only_embedded_capitalized_homograph_evidence():
         assert prepare_prompt_domain_knowledge_candidates(text, [cand], locked_surfaces=surfaces) == (() if drop else (cand,)), text
 
 
+def test_prompt_context_gate_checks_independent_evidence_at_location():
+    from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
+
+    def spans(text: str, needle: str) -> tuple[tuple[int, int], ...]:
+        start = text.index(needle)
+        return ((start, start + len(needle)),)
+
+    def cand(
+        text: str,
+        surface: str,
+        zh: str,
+        entity_id: str = "term:853704",
+        *,
+        entity_type: str = "term",
+        en: str | None = None,
+        score: float = 0.9,
+        evidence_tier: str = "exact_alias",
+        requires_context: bool = True,
+        **kwargs: object,
+    ) -> DomainKnowledgeCandidate:
+        return _cand(
+            entity_id,
+            surface,
+            zh=zh,
+            en=en or surface,
+            entity_type=entity_type,
+            retrieval_channel="lexical_alias",
+            score=score,
+            matched_source_spans=spans(text, surface),
+            evidence_tier=evidence_tier,
+            requires_domain_context=requires_context,
+            **kwargs,
+        )
+
+    # Cross-paragraph weak prefixes do not vouch; same-paragraph markers do.
+    for prefix in ("Guard.", "Overclocking.", "A Fixer left."):
+        text = f"{prefix}\n\nSpeed and Counter are skills."
+        candidates = (
+            cand(text, "Speed", "迅捷", "term:853702"),
+            cand(text, "Counter", "反伤"),
+        )
+        assert prepare_prompt_domain_knowledge_candidates(
+            text, candidates, reference_surfaces=("Guard", "Overclocking", "Fixer")
+        ) == ()
+    for text, surface, zh, entity_type in (
+        ("Wuthering Waves: Speed is a skill.", "Speed", "迅捷", "term"),
+        ("Wuthering Waves: Counter is a skill.", "Counter", "反伤", "term"),
+        ("Wuthering Waves: use the Motorbike.", "Motorbike", "摩托唤醒", "exploration_tool"),
+    ):
+        candidate = cand(
+            text,
+            surface,
+            zh,
+            "term:853702" if surface == "Speed" else "tool:9020" if surface == "Motorbike" else "term:853704",
+            entity_type=entity_type,
+            en="Expedition Motorbike" if surface == "Motorbike" else surface,
+            evidence_tier="exact_surface" if entity_type == "exploration_tool" else "exact_alias",
+        )
+        assert prepare_prompt_domain_knowledge_candidates(text, (candidate,)) == (candidate,)
+
+    # Literal official phrase still needs local context across paragraphs.
+    phrase_source = "Wuthering Waves.\n\nDevelopment\nThe director spoke."
+    development = cand(
+        phrase_source,
+        "Development",
+        "天工",
+        "official_phrase:天工:development",
+        entity_type="official_phrase",
+        en="development",
+        score=-1.0,
+        evidence_tier="exact_surface",
+    )
+    assert prepare_prompt_domain_knowledge_candidates(phrase_source, (development,)) == ()
+
+    # Self-marker cannot self-authorize in the prompt path; query keeps it.
+    marker_text = "Tacet"
+    self_marker = cand(
+        marker_text,
+        "Tacet",
+        "无音区",
+        "term:850003",
+        en="Tacet Field",
+    )
+    assert prepare_prompt_domain_knowledge_candidates(marker_text, (self_marker,)) == ()
+    assert evaluate_knowledge_admission(marker_text, [self_marker]).candidates == (self_marker,)
+
+    # Locked/known same-paragraph evidence works; split paragraph and boundary
+    # substrings do not. A blocked candidate cannot authorize another.
+    known_source = "Qingfeng uses Counter now."
+    known_counter = cand(known_source, "Counter", "反伤")
+    assert [
+        item.source_surface
+        for item in prepare_prompt_domain_knowledge_candidates(
+            known_source, (known_counter,), locked_surfaces=("Qingfeng",)
+        )
+    ] == ["Counter"]
+    for blocked_text, surface, locked in (
+        ("Qingfeng.\n\nCounter is a skill.", "Counter", ("Qingfeng",)),
+        ("Guard.\n\nThe bodyguard checks Speed.", "Speed", ("Guard",)),
+    ):
+        blocked_candidate = cand(blocked_text, surface, "迅捷" if surface == "Speed" else "反伤")
+        assert prepare_prompt_domain_knowledge_candidates(
+            blocked_text, (blocked_candidate,), locked_surfaces=locked
+        ) == ()
+    blocked_text = "TermA. Speed is a skill."
+    blocked_term = cand(
+        blocked_text,
+        "TermA",
+        "甲",
+        "term:blocked",
+        en="TermA",
+        evidence_tier="exact_surface",
+        requires_context=False,
+    )
+    blocked_speed = cand(blocked_text, "Speed", "迅捷", "term:853702")
+    assert prepare_prompt_domain_knowledge_candidates(
+        blocked_text, (blocked_term, blocked_speed), reference_surfaces=("TermA",)
+    ) == ()
+
+    # Context-free canonical pair authorizes; a distinct alias or out-of-KB
+    # system surface does not.
+    pair_text = "Ages of Harvest. Speed is a skill."
+    pair = cand(
+        pair_text,
+        "Ages of Harvest",
+        "时和岁稔",
+        "weapon:21010026",
+        entity_type="weapon",
+        en="Ages of Harvest",
+        evidence_tier="exact_surface",
+        requires_context=False,
+    )
+    pair_speed = cand(pair_text, "Speed", "迅捷", "term:853702")
+    assert {
+        item.source_surface
+        for item in prepare_prompt_domain_knowledge_candidates(pair_text, (pair, pair_speed))
+    } == {"Ages of Harvest", "Speed"}
+    alias_text = "AoH. Speed is a skill."
+    alias = cand(
+        alias_text,
+        "AoH",
+        "时和岁稔",
+        "weapon:21010026",
+        entity_type="weapon",
+        en="Ages of Harvest",
+        evidence_tier="exact_surface",
+        requires_context=False,
+    )
+    alias_speed = cand(alias_text, "Speed", "迅捷", "term:853702")
+    assert [
+        item.source_surface
+        for item in prepare_prompt_domain_knowledge_candidates(alias_text, (alias, alias_speed))
+    ] == ["AoH"]
+    system_text = "Waveplate. Speed is a skill."
+    system_pair = cand(
+        system_text,
+        "Waveplate",
+        "结晶波片",
+        "item:waveplate",
+        entity_type="item",
+        en="Waveplate",
+        evidence_tier="exact_surface",
+        requires_context=False,
+    )
+    system_speed = cand(system_text, "Speed", "迅捷", "term:853702")
+    assert [
+        item.source_surface
+        for item in prepare_prompt_domain_knowledge_candidates(
+            system_text, (system_pair, system_speed)
+        )
+    ] == ["Waveplate"]
+
+    # Graph anchor is prompt-ineligible but query-admitted.
+    anchor_text = "Speed is a skill."
+    anchored = cand(anchor_text, "Speed", "迅捷", "term:853702", graph_anchor_count=1)
+    assert prepare_prompt_domain_knowledge_candidates(anchor_text, (anchored,)) == ()
+    assert evaluate_knowledge_admission(anchor_text, [anchored]).candidates == (anchored,)
+
+    # Work name stays; a mixed ordinary Counter abstains globally even when an
+    # unadmitted partial long name overlaps its second position.
+    mixed_text = "Wuthering Waves: Counter deals damage.\n\nThe shop has a Counter Display."
+    work = cand(
+        mixed_text,
+        "Wuthering Waves",
+        "鸣潮",
+        "official_phrase:鸣潮:wuthering waves",
+        entity_type="official_phrase",
+        en="wuthering waves",
+        score=-1.0,
+        evidence_tier="exact_surface",
+    )
+    mixed_counter = cand(mixed_text, "Counter", "反伤")
+    partial = cand(
+        mixed_text,
+        "Counter Display",
+        "反伤显示",
+        "term:counter_display_probe",
+        en="Counter Display",
+        score=0.01,
+        evidence_tier="partial_surface",
+        requires_context=False,
+    )
+    selected = prepare_prompt_domain_knowledge_candidates(
+        mixed_text, (work, mixed_counter, partial)
+    )
+    assert [item.source_surface for item in selected] == ["Wuthering Waves"]
+    assert prepare_prompt_domain_knowledge_candidates("Wuthering Waves", (work,)) == (work,)
+
+    # Ordinary public-security prose is rejected, while the query API keeps its
+    # marker-based positive control.
+    for security_text, written in (
+        ("Public security is a shared responsibility.", "Public security"),
+        ("Police improve public security.", "public security"),
+    ):
+        security = cand(
+            security_text,
+            written,
+            "治安署",
+            "official_phrase:治安署:public security",
+            entity_type="official_phrase",
+            en="public security",
+            score=-1.0,
+            evidence_tier="exact_surface",
+        )
+        assert prepare_prompt_domain_knowledge_candidates(security_text, (security,)) == ()
+        query_text = f"Wuthering Waves: {security_text}"
+        query = _cand(
+            "official_phrase:治安署:public security",
+            written,
+            zh="治安署",
+            en="public security",
+            entity_type="official_phrase",
+            retrieval_channel="lexical_alias",
+            score=-1.0,
+            matched_source_spans=spans(query_text, written),
+            evidence_tier="exact_surface",
+            requires_domain_context=True,
+        )
+        assert evaluate_knowledge_admission(query_text, [query]).candidates == (query,)
+
+    # max_candidates is applied after local validation: rejecting a high-score
+    # cross-paragraph phrase still leaves budget for a low-score reliable pair.
+    budget_text = "Wuthering Waves TermB.\n\nDevelopment"
+    high_cross = cand(
+        budget_text,
+        "Development",
+        "天工",
+        "official_phrase:天工:development",
+        entity_type="official_phrase",
+        en="development",
+        score=100.0,
+        evidence_tier="exact_surface",
+    )
+    low_reliable = cand(
+        budget_text,
+        "TermB",
+        "乙",
+        "element:low",
+        en="TermB",
+        score=0.01,
+        evidence_tier="exact_surface",
+        requires_context=False,
+    )
+    assert [
+        item.entity_id
+        for item in prepare_prompt_domain_knowledge_candidates(
+            budget_text, (high_cross, low_reliable), max_candidates=1
+        )
+    ] == ["element:low"]
+
+
 def test_partial_surface_word_boundary_handles_casefold_expansion_and_cjk_adjacent_latin(tmp_path: Path):
     kb_path, rev = _create_kb(
         tmp_path,

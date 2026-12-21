@@ -455,6 +455,115 @@ def test_prompt_evidence_keeps_only_uncovered_alias_occurrence() -> None:
     ]
 
 
+def test_prompt_context_gate_filters_before_render_and_ledger() -> None:
+    source = "Resonator.\n\nSpeed and Counter are skills."
+
+    def candidate(entity_id: str, surface: str, zh: str) -> DomainKnowledgeCandidate:
+        start = source.index(surface)
+        return DomainKnowledgeCandidate(
+            entity_id=entity_id,
+            source_surface=surface,
+            zh=zh,
+            en=surface,
+            entity_type="term",
+            trust_tier="official_authoritative",
+            retrieval_channel="lexical_alias",
+            score=0.9,
+            matched_source_spans=((start, start + len(surface)),),
+            evidence_tier="exact_alias",
+            requires_domain_context=True,
+        )
+    speed = candidate("term:853702", "Speed", "迅捷")
+    counter = candidate("term:853704", "Counter", "反伤")
+    built = build_translation_prompt(
+        _kb_plan(source, (speed, counter), to_chinese=True)
+    )
+    render = built.domain_knowledge_render
+    assert render is not None and built.evidence_ledger is not None
+    assert render.selected_candidates == ()
+    assert render.block == ""
+    assert not any(
+        mention.mention_id.startswith("domain_knowledge:")
+        for mention in built.evidence_ledger.prompt_mentions()
+    )
+
+
+def test_prompt_context_gate_uses_weak_and_strong_reference_positions() -> None:
+    def counter_candidate(source: str) -> DomainKnowledgeCandidate:
+        start = source.index("Counter")
+        return DomainKnowledgeCandidate(
+            entity_id="term:853704",
+            source_surface="Counter",
+            zh="反伤",
+            en="Counter",
+            entity_type="term",
+            trust_tier="official_authoritative",
+            retrieval_channel="lexical_alias",
+            score=0.9,
+            matched_source_spans=((start, start + len("Counter")),),
+            evidence_tier="exact_alias",
+            requires_domain_context=True,
+        )
+
+    cases = (
+        ("Guard. Speed and Counter are skills.", "Guard", "哨兵", "Guard", "speaker", "contextual", "admitted", []),
+        ("Guard.\n\nThe bodyguard checks Speed.", "Guard", "哨兵", "Guard", "speaker", "contextual", "admitted", []),
+        ("Limbus Company: Overclocking. Counter is a skill.", "Overclocking", "超频", "Overclocking", "core_term", "soft_reference", "admitted", []),
+        ("Waveplate. Counter is a skill.", "Waveplate", "结晶波片", "Waveplate", "core_term", "contextual", "admitted", []),
+        ("Speed. Counter is a skill.", "Speed", "迅捷", "Speed", "core_term", "contextual", "admitted", []),
+        ("Discord boosts Counter.", "Discord", "异响空灵", "Discord", "weapon", "soft_reference", "admitted", []),
+        ("Ages of Harvest.\n\nCounter is a skill.", "Ages of Harvest", "时和岁稔", "Ages of Harvest", "weapon", "soft_reference", "admitted", []),
+        ("Ages of Harvest boosts Counter.", "Ages of Harvest", "时和岁稔", "Ages of Harvest", "weapon", "soft_reference", "admitted", ["Counter"]),
+        ("Jinhsi Voss uses Counter.", "Jinhsi", "今汐", "Jinhsi", "resonator", "contextual", "uncertain", []),
+        ("Jinhsi. Counter is a skill.", "Jinhsi", "今汐", "Jinhsi", "resonator", "contextual", "admitted", ["Counter"]),
+    )
+    for source, surface, zh, en, category, reason, position, expected in cases:
+        occurrence = dataclasses.replace(
+            _occurrence(source, surface), position=position
+        )
+        reference = TermReference(
+            source=surface,
+            zh=zh,
+            en=en,
+            category=category,
+            occurrences=(occurrence,),
+            reason=reason,
+        )
+        candidates: list[DomainKnowledgeCandidate] = []
+        if "Speed" in source and surface != "Speed":
+            speed_start = source.index("Speed")
+            candidates.append(
+                DomainKnowledgeCandidate(
+                    entity_id="term:853702",
+                    source_surface="Speed",
+                    zh="迅捷",
+                    en="Speed",
+                    entity_type="term",
+                    trust_tier="official_authoritative",
+                    retrieval_channel="lexical_alias",
+                    score=0.9,
+                    matched_source_spans=((speed_start, speed_start + len("Speed")),),
+                    evidence_tier="exact_alias",
+                    requires_domain_context=True,
+                )
+            )
+        if "Counter" in source:
+            candidates.append(counter_candidate(source))
+        plan = TranslationPlan(
+            source_text=source,
+            prepared_text=source,
+            locked_text=source,
+            locks=(),
+            references=(reference,),
+            to_chinese=True,
+            domain_knowledge_candidates=tuple(candidates),
+        )
+        built = build_translation_prompt(plan)
+        render = built.domain_knowledge_render
+        assert render is not None
+        assert [item.source_surface for item in render.selected_candidates] == expected, source
+
+
 def test_kb_ledger_resolves_full_surface_span_from_truncated_probe_fragment() -> None:
     source = "甲" * 112 + "科考摩托"
     full_start = source.index("科考摩托")
@@ -576,8 +685,23 @@ def test_translation_prompt_render_budget_keeps_late_complete_pair() -> None:
     weak_later = dataclasses.replace(
         later, evidence_tier="exact_alias", trust_tier="community_curated"
     )
-    weak_built = build_translation_prompt(
+    # Without domain evidence a weak alias cannot authorize the
+    # context-requiring earlier entry.
+    weak_only_built = build_translation_prompt(
         _kb_plan(source, (early, weak_later), to_chinese=True)
+    )
+    weak_only_render = weak_only_built.domain_knowledge_render
+    assert weak_only_render is not None
+    assert "term:a" not in {
+        candidate.entity_id for candidate in weak_only_render.selected_candidates
+    }
+
+    # With local game context the same two candidates still exercise render
+    # priority: the weak later alias is not protected and loses to the gloss.
+    marked_source = "TermA TermB " + "源" * 256 + " 鸣潮"
+    assert domain_knowledge_prompt_token_budget(marked_source) == 39
+    weak_built = build_translation_prompt(
+        _kb_plan(marked_source, (early, weak_later), to_chinese=True)
     )
     weak_render = weak_built.domain_knowledge_render
     assert weak_render is not None and weak_built.evidence_ledger is not None

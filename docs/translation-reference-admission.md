@@ -394,6 +394,33 @@ same-line windows, full natural paragraph, `[P{n}]` paragraph prefixes, and
 occurrences of the surface exist anywhere in `locked_text` (including spans
 covered by longer global terms).
 
+## Prompt-local knowledge admission
+
+`evaluate_knowledge_admission` keeps its single admission flow, homograph
+suppression and alias-trimming order for both `/v1/knowledge/query` and
+translation prompt preparation. The prompt path adds one validation pass after
+normal admission and alias trimming, before candidate-count and scalar-budget
+selection: a context-dependent knowledge candidate must carry independent
+evidence in every natural paragraph holding one of its boundary-valid,
+uncovered occurrences. That evidence is a curated domain marker in the
+paragraph, an actually admitted contextual dictionary occurrence (excluding
+generic speakers) or soft-referenced official weapon/sonata occurrence checked
+against the real source-text slice (not its bilingual table keys), a locked
+official surface, or another already-admitted context-free canonical official
+pair. The candidate's own surface never vouches for itself, and unadmitted
+partial-surface long names never cover shorter candidate positions.
+
+Global lines fail closed when they cannot be localized: if any valid occurrence
+lacks local evidence, the whole candidate line is dropped instead of being
+applied to one paragraph. Official compound phrases still require independent
+domain context and never establish it themselves. The deliberate coverage cost
+is that generic official phrase pairs without local evidence are omitted — for
+example `普攻` / `basic attack`, `dealing damage` / `造成伤害`, and the complete
+`Fusion DMG` phrase in `Rover deals Fusion DMG.` where `Rover` and `Fusion` are
+only `core_term` `soft_reference` entries and the capitalized generic `Fusion`
+is not a strong marker. The query API, canonical work-name behavior and the
+existing prompt-reference paths remain unchanged.
+
 ## Context fidelity
 
 When a request opts into `translation-context-v1` (`context is not None`), the

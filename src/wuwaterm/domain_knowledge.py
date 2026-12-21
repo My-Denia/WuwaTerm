@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
 
@@ -24,7 +24,9 @@ from .cjk_span import (
     span_inside_known_word,
 )
 from .knowledge_probes import iter_latin_token_spans
+from .english_plural import plural_forms
 from .normalize import LINE_BREAK_RE, SPACE_RE, has_cjk, normalize_text
+from .text_spans import paragraph_spans
 
 
 TrustTier = Literal[
@@ -727,7 +729,9 @@ def _is_domain_supporting_official_surface(surface: str) -> bool:
     return True
 
 
-def _text_has_wuwa_domain_marker(text: str) -> bool:
+def _text_has_wuwa_domain_marker(
+    text: str, *, allow_generic_capitalized: bool = True
+) -> bool:
     if not text:
         return False
     for marker in _WUWA_DOMAIN_CJK_TERMS:
@@ -742,8 +746,10 @@ def _text_has_wuwa_domain_marker(text: str) -> bool:
         tok_cf = token.casefold()
         if tok_cf in _WUWA_DOMAIN_LATIN_UNAMBIGUOUS:
             return True
-        if tok_cf in _WUWA_DOMAIN_LATIN_CAPITALIZED_ONLY and any(
-            ch.isupper() for ch in token
+        if (
+            allow_generic_capitalized
+            and tok_cf in _WUWA_DOMAIN_LATIN_CAPITALIZED_ONLY
+            and any(ch.isupper() for ch in token)
         ):
             return True
     return False
@@ -784,6 +790,117 @@ def has_query_domain_context(
             continue
         return True
     return False
+
+
+def _mask_paragraph_spans(
+    text: str,
+    paragraph: tuple[int, int],
+    spans: Sequence[tuple[int, int]],
+) -> str:
+    """Return one paragraph slice with ``spans`` blanked in place."""
+    start, end = paragraph
+    masked = list(text[start:end])
+    for span_start, span_end in spans:
+        lo = max(span_start, start) - start
+        hi = min(span_end, end) - start
+        if lo < hi:
+            masked[lo:hi] = [" "] * (hi - lo)
+    return "".join(masked)
+
+
+def _covered_by_longer_span(
+    span: tuple[int, int], covers: Sequence[tuple[int, int]]
+) -> bool:
+    start, end = span
+    width = end - start
+    return any(
+        cover_start <= start and end <= cover_end and (cover_end - cover_start) > width
+        for cover_start, cover_end in covers
+    )
+
+
+def _prompt_candidate_has_domain_context(
+    text: str,
+    candidate: DomainKnowledgeCandidate,
+    *,
+    paragraphs: Sequence[tuple[int, int]],
+    norm_index: NormalizedTextIndex,
+    occupied: list[tuple[int, int]],
+    known_evidence_spans: Sequence[tuple[int, int]],
+    reliable_evidence: Sequence[tuple[str, str, tuple[tuple[int, int], ...]]],
+) -> bool:
+    """Verify independent domain evidence at every real candidate position.
+
+    Every boundary-valid occurrence not covered by an admitted longer official
+    span must sit in a paragraph with a curated domain marker, a confirmed
+    strong reference or another context-free canonical official candidate pair.
+    If any valid occurrence lacks local evidence, the whole global candidate
+    line is dropped rather than partially applied to one paragraph. The
+    candidate's own surface is blanked before marker scanning; own and weak
+    candidate surfaces never vouch for it.
+    """
+    own_norm = normalize_text(candidate.source_surface)
+    full_spans = _full_surface_variant_spans(
+        text, norm_index, candidate.source_surface
+    )
+    longer_cover = [
+        *known_evidence_spans,
+        *(
+            span
+            for _entity_id, _other_norm, spans in reliable_evidence
+            for span in spans
+        ),
+    ]
+    valid_spans = tuple(
+        span
+        for span in full_spans
+        if not _is_span_covered(span, occupied)
+        and not _covered_by_longer_span(span, longer_cover)
+    )
+    if not valid_spans:
+        return False
+    location_indices: set[int] = set()
+    for span_start, span_end in valid_spans:
+        for index, (paragraph_start, paragraph_end) in enumerate(paragraphs):
+            if paragraph_start < span_end and span_start < paragraph_end:
+                location_indices.add(index)
+    if not location_indices:
+        return False
+    allow_self_marker = (
+        _is_canonical_official_surface(candidate)
+        and _text_has_wuwa_domain_marker(
+            candidate.source_surface, allow_generic_capitalized=False
+        )
+    )
+    for index in sorted(location_indices):
+        paragraph = paragraphs[index]
+        paragraph_start, paragraph_end = paragraph
+        masked = _mask_paragraph_spans(text, paragraph, valid_spans)
+        if _text_has_wuwa_domain_marker(masked, allow_generic_capitalized=False):
+            continue
+        if allow_self_marker and _text_has_wuwa_domain_marker(
+            text[paragraph_start:paragraph_end], allow_generic_capitalized=False
+        ):
+            continue
+        if any(
+            paragraph_start <= span_start
+            and span_end <= paragraph_end
+            for span_start, span_end in known_evidence_spans
+        ):
+            continue
+        if any(
+            entity_id != candidate.entity_id
+            and other_norm != own_norm
+            and any(
+                paragraph_start <= span_start
+                and span_end <= paragraph_end
+                for span_start, span_end in other_spans
+            )
+            for entity_id, other_norm, other_spans in reliable_evidence
+        ):
+            continue
+        return False
+    return True
 
 
 def _effective_gloss_bm25_ceiling(corpus_size: int | None) -> float:
@@ -1144,6 +1261,57 @@ def is_reliable_complete_official_candidate(
     )
 
 
+def _is_canonical_official_surface(candidate: DomainKnowledgeCandidate) -> bool:
+    """True when the candidate's surface is its own official pair side."""
+    if _TRUST_TIER_PRIORITY[candidate.trust_tier] > _TRUST_TIER_PRIORITY["official_derived"]:
+        return False
+    surface_norm = normalize_text(candidate.source_surface)
+    return bool(surface_norm) and surface_norm in {
+        normalize_text(candidate.zh),
+        normalize_text(candidate.en),
+    }
+
+
+def _is_context_free_official_pair(
+    candidate: DomainKnowledgeCandidate,
+) -> bool:
+    """True for a canonical official pair that needs no context.
+
+    A retrieval alias row duplicating the entity's own ``zh`` or ``en`` surface
+    can report ``exact_alias`` even though it is the complete official pair;
+    distinct aliases, generic or out-of-KB system surfaces, and
+    context-requiring candidates never qualify.
+    """
+    return (
+        candidate.evidence_tier in ("exact_surface", "exact_alias")
+        and not candidate_needs_domain_context(candidate)
+        and _is_canonical_official_surface(candidate)
+        and _is_domain_supporting_official_surface(candidate.source_surface)
+    )
+
+
+def _is_vetted_single_cjk_resonator(
+    text: str,
+    candidate: DomainKnowledgeCandidate,
+    *,
+    norm_index: NormalizedTextIndex,
+    occupied: list[tuple[int, int]],
+    spans: Collection[tuple[int, int]],
+) -> bool:
+    """Single-character CJK resonator vetted by strict name-grammar context."""
+    return (
+        is_single_cjk_char(candidate.source_surface)
+        and candidate.entity_type == "resonator"
+        and _has_uncovered_name_mention_single_cjk(
+            text,
+            norm_index,
+            candidate.source_surface,
+            occupied,
+            spans=spans,
+        )
+    )
+
+
 def _candidate_sort_key(
     item: DomainKnowledgeCandidate,
 ) -> tuple[float, int, str, str]:
@@ -1242,17 +1410,13 @@ def _evaluate_tier_admission(
         # name-grammar classifier (e.g. 欢迎椿来到, 心大人) remain admissible.
         if (
             has_domain_context
-            or has_anchor
-            or (
-                is_single_cjk_char(candidate.source_surface)
-                and candidate.entity_type == "resonator"
-                and _has_uncovered_name_mention_single_cjk(
-                    text,
-                    norm_index,
-                    candidate.source_surface,
-                    occupied,
-                    spans=uncovered_spans,
-                )
+            or (has_anchor and not prompt_injection)
+            or _is_vetted_single_cjk_resonator(
+                text,
+                candidate,
+                norm_index=norm_index,
+                occupied=occupied,
+                spans=uncovered_spans,
             )
         ):
             return "admit"
@@ -1423,6 +1587,7 @@ def evaluate_knowledge_admission(
     *,
     locked_surfaces: Collection[str] = (),
     reference_surfaces: Collection[str] = (),
+    confirmed_reference_spans: Collection[tuple[int, int]] | None = None,
     categories: Collection[str] | None = None,
     max_candidates: int = DEFAULT_MAX_CANDIDATES,
     max_scalars: int = DEFAULT_MAX_SCALARS,
@@ -1434,7 +1599,8 @@ def evaluate_knowledge_admission(
 
     Shared by both standalone ``/v1/knowledge/query`` retrieval and translation
     prompt preparation so both paths make identical admission decisions.
-    ``prompt_injection`` narrows the translation-prompt path to exact tiers;
+    ``prompt_injection`` narrows the translation-prompt path to exact tiers and
+    applies one post-validation local gate after the original alias trimming;
     the query endpoint never sets it.
     """
     allowed_categories = frozenset(categories) if categories is not None else None
@@ -1466,6 +1632,16 @@ def evaluate_knowledge_admission(
         locked_surfaces=locked_surfaces,
         reference_surfaces=reference_surfaces,
     )
+    if prompt_injection and not domain_context and confirmed_reference_spans:
+        for span in confirmed_reference_spans:
+            start, end = span
+            if (
+                0 <= start < end <= len(text)
+                and _span_has_full_boundaries(text, (start, end))
+                and _is_domain_supporting_official_surface(text[start:end])
+            ):
+                domain_context = True
+                break
 
     def full_surface_spans(
         candidate: DomainKnowledgeCandidate,
@@ -1674,6 +1850,83 @@ def evaluate_knowledge_admission(
                 )
             validated = filtered
 
+    if prompt_injection and validated:
+        paragraph_spans_local = paragraph_spans(text)
+        known_span_parts: list[tuple[int, int]] = []
+        for surface in locked_surfaces:
+            if not _is_domain_supporting_official_surface(surface):
+                continue
+            known_span_parts.extend(
+                _full_surface_variant_spans(text, norm_index, surface)
+            )
+        if confirmed_reference_spans:
+            for span in confirmed_reference_spans:
+                start, end = span
+                if not _span_has_full_boundaries(text, (start, end)):
+                    continue
+                if not _is_domain_supporting_official_surface(text[start:end]):
+                    continue
+                known_span_parts.append((start, end))
+        known_evidence_spans = tuple(dict.fromkeys(known_span_parts))
+        reliable_evidence: list[
+            tuple[str, str, tuple[tuple[int, int], ...]]
+        ] = []
+        for reliable, _exact, reliable_spans, _pair in validated:
+            if not _is_context_free_official_pair(reliable):
+                continue
+            boundary_spans = tuple(
+                span
+                for span in _full_surface_variant_spans(
+                    text, norm_index, reliable.source_surface
+                )
+                if any(
+                    span[0] < end and start < span[1]
+                    for start, end in reliable_spans
+                )
+            )
+            if boundary_spans:
+                reliable_evidence.append(
+                    (
+                        reliable.entity_id,
+                        normalize_text(reliable.source_surface),
+                        boundary_spans,
+                    )
+                )
+        locally_validated: list[
+            tuple[
+                DomainKnowledgeCandidate,
+                bool,
+                tuple[tuple[int, int], ...],
+                tuple[str, str],
+            ]
+        ] = []
+        for candidate, is_exact_tier, candidate_spans, pair_key in validated:
+            if (
+                not candidate_needs_domain_context(candidate)
+                or _is_vetted_single_cjk_resonator(
+                    text,
+                    candidate,
+                    norm_index=norm_index,
+                    occupied=occupied,
+                    spans=candidate_spans,
+                )
+                or _prompt_candidate_has_domain_context(
+                    text,
+                    candidate,
+                    paragraphs=paragraph_spans_local,
+                    norm_index=norm_index,
+                    occupied=occupied,
+                    known_evidence_spans=known_evidence_spans,
+                    reliable_evidence=reliable_evidence,
+                )
+            ):
+                locally_validated.append(
+                    (candidate, is_exact_tier, candidate_spans, pair_key)
+                )
+            else:
+                rejected_homograph = True
+        validated = locally_validated
+
     for candidate, is_exact_tier, candidate_spans, pair_key in validated:
         if len(selected) >= max_candidates or used_scalars >= max_scalars:
             break
@@ -1717,7 +1970,7 @@ def evaluate_knowledge_admission(
     return KnowledgeAdmissionResult(candidates=(), abstained=True, decision_reason=reason)
 
 
-def _exploration_tool_span_is_full_match(
+def _surface_span_is_full_match(
     text: str,
     surface: str,
     surface_index: NormalizedTextIndex,
@@ -1750,8 +2003,49 @@ def _exploration_tool_span_is_full_match(
                 return False
         elif text_gap:
             return False
-    first = surface_index.norm_text[0]
-    last = surface_index.norm_text[-1]
+    return _span_has_word_boundaries(text, start, end)
+
+
+def _full_surface_name_spans(
+    text: str, index: NormalizedTextIndex, surface: str
+) -> tuple[tuple[int, int], ...]:
+    surface_index = build_normalized_index(surface)
+    surf_norm = surface_index.norm_text
+    if not surf_norm or not index.norm_text:
+        return ()
+    spans: list[tuple[int, int]] = []
+    pos = index.norm_text.find(surf_norm)
+    while pos >= 0:
+        orig = index.orig_spans[pos : pos + len(surf_norm)]
+        span = (orig[0][0], orig[-1][1])
+        if _surface_span_is_full_match(
+            text, surface, surface_index, index, pos, span
+        ):
+            spans.append(span)
+        pos = index.norm_text.find(surf_norm, pos + 1)
+    return tuple(dict.fromkeys(spans))
+
+
+def _full_surface_variant_spans(
+    text: str, index: NormalizedTextIndex, surface: str
+) -> tuple[tuple[int, int], ...]:
+    """Boundary-valid full occurrences of a surface and its official plurals."""
+    if not surface.strip():
+        return ()
+    forms = tuple(dict.fromkeys((surface, *plural_forms(surface))))
+    spans: set[tuple[int, int]] = set()
+    for form in forms:
+        spans.update(_full_surface_name_spans(text, index, form))
+    return tuple(sorted(spans))
+
+
+def _span_has_word_boundaries(text: str, start: int, end: int) -> bool:
+    """Validate edge word boundaries for a located span in original text."""
+    if not (0 <= start < end <= len(text)):
+        return False
+    piece = text[start:end]
+    first = unicodedata.normalize("NFKC", piece[0])
+    last = unicodedata.normalize("NFKC", piece[-1])
 
     def _nfkc_is_ascii_alnum(ch: str) -> bool:
         normalized = unicodedata.normalize("NFKC", ch)
@@ -1780,24 +2074,15 @@ def _exploration_tool_span_is_full_match(
     return True
 
 
-def _exploration_tool_full_name_spans(
-    text: str, index: NormalizedTextIndex, surface: str
-) -> tuple[tuple[int, int], ...]:
-    surface_index = build_normalized_index(surface)
-    surf_norm = surface_index.norm_text
-    if not surf_norm or not index.norm_text:
-        return ()
-    spans: list[tuple[int, int]] = []
-    pos = index.norm_text.find(surf_norm)
-    while pos >= 0:
-        orig = index.orig_spans[pos : pos + len(surf_norm)]
-        span = (orig[0][0], orig[-1][1])
-        if _exploration_tool_span_is_full_match(
-            text, surface, surface_index, index, pos, span
-        ):
-            spans.append(span)
-        pos = index.norm_text.find(surf_norm, pos + 1)
-    return tuple(dict.fromkeys(spans))
+def _span_has_full_boundaries(text: str, span: tuple[int, int]) -> bool:
+    """Validate one already-located span against visible boundaries and breaks."""
+    start, end = span
+    if not (0 <= start < end <= len(text)):
+        return False
+    piece = text[start:end]
+    if not piece.strip() or LINE_BREAK_RE.search(piece):
+        return False
+    return _span_has_word_boundaries(text, start, end)
 
 
 def match_exploration_tool_candidates(
@@ -1830,7 +2115,7 @@ def match_exploration_tool_candidates(
         for surface, is_zh_surface in ((zh, True), (en, False)):
             if source_to_chinese is not None and is_zh_surface == source_to_chinese:
                 continue
-            spans = _exploration_tool_full_name_spans(text, index, surface)
+            spans = _full_surface_name_spans(text, index, surface)
             spans = tuple(
                 span for span in spans if not (occupied and _is_span_covered(span, occupied))
             )
@@ -1916,6 +2201,7 @@ def prepare_prompt_domain_knowledge_candidates(
     *,
     locked_surfaces: Collection[str] = (),
     reference_surfaces: Collection[str] = (),
+    confirmed_reference_spans: Collection[tuple[int, int]] | None = None,
     max_candidates: int = DEFAULT_MAX_CANDIDATES,
     max_scalars: int = DEFAULT_MAX_SCALARS,
 ) -> tuple[DomainKnowledgeCandidate, ...]:
@@ -1940,6 +2226,7 @@ def prepare_prompt_domain_knowledge_candidates(
             valid,
             locked_surfaces=locked_surfaces,
             reference_surfaces=reference_surfaces,
+            confirmed_reference_spans=confirmed_reference_spans,
             max_candidates=max_candidates,
             max_scalars=max_scalars,
             prose_translation=True,
@@ -1970,6 +2257,10 @@ def prepare_prompt_domain_knowledge_candidates(
         # Same exact-only rule as the text path: a soft prompt candidate that is
         # not an exact surface/alias hit is noise even without segment text.
         if candidate.evidence_tier not in ("exact_surface", "exact_alias"):
+            continue
+        # Without source text there is no location to verify independent
+        # context; only context-free official complete pairs survive here.
+        if candidate_needs_domain_context(candidate):
             continue
         surface_norm = normalize_text(candidate.source_surface)
         zh_norm = normalize_text(candidate.zh)
