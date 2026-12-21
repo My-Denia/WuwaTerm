@@ -323,6 +323,29 @@ def tag_spans(text: str) -> tuple[tuple[int, int], ...]:
     return tuple(match.span() for match in _TAG_RE.finditer(text))
 
 
+def same_tag_repair_body(source: str, draft: str, retry: str) -> bool:
+    """Compare prose in order, allowing tag edits and whitespace regrouping.
+
+    A lone angle-bracket word can be prose (e.g. <Traveler>). Only strip
+    wrappers with a closer in the source or the answer being compared, so
+    missing closers can be repaired and extra pairs can be removed.
+    """
+
+    def closing_names(text: str) -> set[str]:
+        return {m[2] for m in _TAG_RE.finditer(text) if m[1]}
+
+    source_names = closing_names(source)
+
+    def body(text: str) -> list[str]:
+        names = source_names | closing_names(text)
+        return _TAG_RE.sub(
+            lambda m: "" if m[2] in names or m[0].endswith("/>") else m[0],
+            text,
+        ).split()
+
+    return body(draft) == body(retry)
+
+
 def paired_tag_integrity(source: str, target: str) -> bool | None:
     """Whether ``target`` preserves the valid paired inline tags of ``source``.
 

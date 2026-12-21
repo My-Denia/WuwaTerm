@@ -571,7 +571,12 @@ re-parented a pair, and after every repair it is `invalid_response`: never
 delivered, never cached, and a long document fails as a whole instead of
 delivering half of itself. `en->zh` folds tags into its existing post-verify
 repair (one call, shared with the paragraph repair); `zh->en` spends its one
-corrective call on a confirmed tag defect only, never on terms or numbers. A
+corrective call on a confirmed tag defect only, never on terms or numbers.
+For this tag-only retry, the restored English prose must match the draft in
+order after removing inline wrappers and collapsing whitespace runs. Moving
+tags or reflowing lines is allowed. Even a plausible paraphrase, punctuation
+edit or changed word boundary discards the retry. The draft then faces the
+same delivery check, so a missing pair still fails the request. A
 valid draft with term or number defects still returns as before (#506 keeps
 the term trigger `en->zh`). Both directions and the paragraph repair compare
 structure damage before and after a retry by exact token and occurrence (a
