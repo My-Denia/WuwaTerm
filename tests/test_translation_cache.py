@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +12,7 @@ import httpx
 import pytest
 
 from tests.test_api import build_settings, issue_device
+from tests.test_local_control import AUTH, _managed_app
 from wuwaterm.application import (
     KIND_DICTIONARY_FALLBACK,
     KIND_ERROR,
@@ -84,6 +87,7 @@ def _create_kb_db(
     *,
     terms_db_revision: str,
     gloss_suffix: str = "",
+    english_name: str = "Glacio",
 ) -> None:
     make_knowledge_db(
         kb_path,
@@ -95,7 +99,7 @@ def _create_kb_db(
                 "BinData/element.json",
                 "1",
                 "冷凝",
-                "Glacio",
+                english_name,
                 "official_authoritative",
                 f"Ice-aligned Resonator damage attribute.{gloss_suffix}",
             ),
@@ -317,6 +321,56 @@ def test_prompt_references_replay_matches_initial_response(
     )
     assert out3 == out1
     assert llm_calls == 2
+
+
+def test_managed_cache_follows_knowledge_reload(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        prompt = request.content.decode()
+        (marker,) = [word for word in ("Frost", "Rime") if word in prompt]
+        calls.append(marker)
+        return _ok_json(f"Jinhsi deals {marker} damage.")
+
+    monkeypatch.setattr(
+        "wuwaterm.application.SentenceTranslator",
+        partial(SentenceTranslator, llm_transport=httpx.MockTransport(handler)),
+    )
+    runtime, app = _managed_app(tmp_path)
+    layout = runtime.layout
+    payload = {"text": "今汐造成冷凝伤害。", "include_prompt_references": True}
+    try:
+        runtime.update_llm_config(
+            {"base_url": "https://llm.invalid/v1", "model": "test", "api_key": "fixture"}
+        )
+        # Keep the dictionary byte-identical so it cannot mask stale KB evidence.
+        terms = tmp_path / "source.db"
+        revision = _create_terms_db(terms)
+        for name, marker in (("rev-a", "Frost"), ("rev-b", "Rime")):
+            layout.revision_dir(name).mkdir(parents=True)
+            shutil.copyfile(terms, layout.terms_db_path(name))
+            _create_kb_db(
+                layout.knowledge_db_path(name),
+                terms_db_revision=revision,
+                english_name=marker,
+            )
+            pointer = layout.write_active(name, terms=True, knowledge=True)
+            runtime.reload_from_disk(expected=pointer)
+
+            for _ in range(2):
+                response = post(app, "/v1/translations", payload, token=AUTH)
+                assert response.status_code == 200, response.text
+                body = response.json()
+                assert body["text"] == f"Jinhsi deals {marker} damage."
+                items = body["prompt_references"]["items"]
+                assert [
+                    item["en"] for item in items if item["kind"] == "domain_knowledge"
+                ] == [marker]
+    finally:
+        runtime.close()
+    assert calls == ["Frost", "Rime"]
 
 
 def test_cache_key_dimensions_and_privacy_invariants(
