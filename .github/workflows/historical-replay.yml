@@ -12,9 +12,6 @@ name: Historical replay
 # model, uploads no artifact and changes no production state.
 
 on:
-  # Temporary rehearsal trigger for one branch run; removed afterwards.
-  push:
-    branches: [chore/historical-knowledge-replay]
   workflow_dispatch:
     inputs:
       historical_core_commit:
@@ -90,17 +87,11 @@ jobs:
           PROBE_KEYS: ${{ inputs.probe_keys }}
         run: |
           set -euo pipefail
-          # A branch rehearsal push carries no inputs. Omitting the flags lets
-          # the script's defaults apply - the same values as the dispatch form.
-          args=(--data-dir "$RUNNER_TEMP/wutheringdata" --fetch-data --fetch-probe
-                --work-dir "$RUNNER_TEMP/historical-replay")
-          if [ -n "$HISTORICAL_CORE_COMMIT" ]; then
-            args+=(--historical-core-commit "$HISTORICAL_CORE_COMMIT")
-          fi
-          if [ -n "$PROBE_DATA_COMMIT" ]; then
-            args+=(--probe-data-commit "$PROBE_DATA_COMMIT")
-          fi
-          if [ -n "$PROBE_KEYS" ]; then
-            args+=(--probe-keys "$PROBE_KEYS")
-          fi
-          .venv/bin/python scripts/eval_historical_replay.py "${args[@]}"
+          .venv/bin/python scripts/eval_historical_replay.py \
+            --historical-core-commit "$HISTORICAL_CORE_COMMIT" \
+            --data-dir "$RUNNER_TEMP/wutheringdata" \
+            --fetch-data \
+            --probe-data-commit "$PROBE_DATA_COMMIT" \
+            --fetch-probe \
+            --probe-keys "$PROBE_KEYS" \
+            --work-dir "$RUNNER_TEMP/historical-replay"
