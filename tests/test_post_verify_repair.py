@@ -22,7 +22,11 @@ from wuwaterm.knowledge_runtime import DomainKnowledgeCandidatesResult
 from wuwaterm.models import TermRecord
 from wuwaterm.normalize import layout_text
 from wuwaterm.protected_text import ProtectedStructure, ProtectedText
-from wuwaterm.sentence import SentenceTranslator, _offered_expected_terms
+from wuwaterm.sentence import (
+    SentenceTranslator,
+    _hard_repair_skeleton,
+    _offered_expected_terms,
+)
 from wuwaterm.term_preparation import TermOccurrence, TermReference
 
 
@@ -1341,3 +1345,267 @@ def test_the_protected_term_review_counts_an_unchanged_answer_as_retained(tmp_pa
     assert trace.post_verify_repair_attempts == 1
     assert trace.post_verify_repair_succeeded == 0
     assert trace.post_verify_repair_retained == 1
+
+
+def test_an_uncertain_name_position_is_protected_from_retry_overwrite(tmp_path):
+    # "Alpha" is a real name twice and a quoted spelling once. That position is
+    # only uncertain, not preferred, but its span stays in the position
+    # evidence: a corrective retry may fix the two real names and must keep the
+    # uncertain spelling as written, so the retry that translates it too is
+    # rejected.
+    alpha = _record("阿尔法", "Alpha", category="core_term")
+    source = (
+        "The Resonator Alpha nods. The exhibit labels its model \u201cAlpha\u201d. "
+        "Alpha attacks in Jinzhou."
+    )
+    draft = (
+        "共鸣者 Alpha 点点头。展览把它的模型命名为 \u201cAlpha\u201d。"
+        "Alpha 在锦州发起攻击。"
+    )
+    kept_retry = (
+        "共鸣者阿尔法点点头。展览把它的模型命名为 \u201cAlpha\u201d。"
+        "阿尔法在锦州发起攻击。"
+    )
+    overwrite_retry = (
+        "共鸣者阿尔法点点头。展览把它的模型命名为 \u201c阿尔法\u201d。"
+        "阿尔法在锦州发起攻击。"
+    )
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (draft, kept_retry),
+        name="uncertain-position-kept.db",
+    )
+    assert _translate(translator, source) == kept_retry
+    assert len(calls) == 2
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (draft, overwrite_retry),
+        name="uncertain-position-overwrite.db",
+    )
+    assert _translate(translator, source) == draft
+    assert len(calls) == 2
+
+
+def test_uncertain_position_protection_is_anchored_to_the_preserved_name(tmp_path):
+    # Whole-sentence same-name counts cannot tell a repair of the real name
+    # from an overwrite of the preserved compound head. The protection counts
+    # only the anchored spelling (here the name before its continuation).
+    alpha = _record("阿尔法", "Alpha")
+    source = "Alpha met Alpha Voss."
+    draft = "Alpha 见到了 Alpha Voss。"
+    kept_retry = "阿尔法见到了 Alpha Voss。"
+    corrupt_retry = "Alpha 见到了 阿尔法 Voss。"
+    anchor_gone_retry = "Alpha 见到了阿尔法·沃斯。"
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (draft, kept_retry),
+        name="anchored-protection-kept.db",
+    )
+    assert _translate(translator, source) == kept_retry
+    assert len(calls) == 2
+
+    for label, retry in (
+        ("corrupt", corrupt_retry),
+        ("anchor-gone", anchor_gone_retry),
+    ):
+        translator, calls = _translator(
+            tmp_path,
+            (alpha,),
+            (draft, retry),
+            name=f"anchored-protection-{label}.db",
+        )
+        assert _translate(translator, source) == draft
+        assert len(calls) == 2
+
+
+def test_transliterated_uncertain_position_is_not_overwritten_by_the_official_name(tmp_path):
+    # A pure out-of-domain clause has no admitted official sense to
+    # distinguish, so #635's whole-clause check still applies: keeping the
+    # transliteration while fixing the number is accepted, replacing it with
+    # the official name is not.
+    alpha = _record("阿尔法", "Alpha")
+    source = "The exhibit labels its model \u201cAlpha\u201d. It weighs 350 kg."
+    draft = "展览把模型命名为\u201c阿尔伐\u201d。它重达公斤。"
+    kept_retry = "展览把模型命名为\u201c阿尔伐\u201d。它重达350公斤。"
+    overwrite_retry = "展览把模型命名为\u201c阿尔法\u201d。它重达350公斤。"
+    other_quotes_retry = "展览把模型命名为\u300c阿尔法\u300d。它重达350公斤。"
+    straight_quotes_retry = '展览把模型命名为"阿尔法"。它重达350公斤。'
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (draft, kept_retry),
+        name="transliterated-position-kept.db",
+    )
+    assert _translate(translator, source) == kept_retry
+    assert len(calls) == 2
+
+    for label, retry in (
+        ("overwritten", overwrite_retry),
+        ("other-quotes", other_quotes_retry),
+        ("straight-quotes", straight_quotes_retry),
+    ):
+        translator, calls = _translator(
+            tmp_path,
+            (alpha,),
+            (draft, retry),
+            name=f"transliterated-position-{label}.db",
+        )
+        assert _translate(translator, source) == draft
+        assert len(calls) == 2
+
+
+def test_two_quoted_positions_are_paired_by_clause_order(tmp_path):
+    # Aggregating both quoted runs hides a swap: the first becomes source and
+    # the second becomes official while the totals stay equal. Pairing by
+    # position rejects the swap and accepts a retry that only fixes the first.
+    alpha = _record("阿尔法", "Alpha")
+    source = "Alpha inspected the model labeled \u201cAlpha\u201d. It weighs 350 kg."
+    # The swap case starts from the first quoted run already official and the
+    # second still source, so the totals are unchanged when they trade places.
+    swap_draft = (
+        "\u201c阿尔法\u201d检查了标为\u201cAlpha\u201d的模型。它重达公斤。"
+    )
+    swapped_retry = (
+        "\u201cAlpha\u201d检查了标为\u201c阿尔法\u201d的模型。它重达350公斤。"
+    )
+    # The accepted case starts from two source spellings and only fixes the
+    # first one.
+    first_only_draft = (
+        "\u201cAlpha\u201d检查了标为\u201cAlpha\u201d的模型。它重达公斤。"
+    )
+    first_only_retry = (
+        "\u201c阿尔法\u201d检查了标为\u201cAlpha\u201d的模型。它重达350公斤。"
+    )
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (swap_draft, swapped_retry),
+        name="two-quotes-swapped.db",
+    )
+    assert _translate(translator, source) == swap_draft
+    assert len(calls) == 2
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (first_only_draft, first_only_retry),
+        name="two-quotes-first-only.db",
+    )
+    assert _translate(translator, source) == first_only_retry
+    assert len(calls) == 2
+
+
+def test_an_unidentifiable_name_position_keeps_number_repairs_only(tmp_path):
+    # The surname is transliterated on both sides, so the protected position
+    # cannot be located. A number-only repair leaves the protected clause
+    # unchanged and is accepted; adding the official name in the same retry is
+    # a name change #635 can still see and must reject.
+    alpha = _record("阿尔法", "Alpha")
+    source = "Alpha Voss signed the report. It weighs 350 kg."
+    draft = "阿尔伐·沃斯签了报告。它重达公斤。"
+    number_retry = "阿尔伐·沃斯签了报告。它重达350公斤。"
+    name_retry = "阿尔法·沃斯签了报告。它重达350公斤。"
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (draft, number_retry),
+        name="unidentifiable-position-number.db",
+    )
+    assert _translate(translator, source) == number_retry
+    assert len(calls) == 2
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (draft, name_retry),
+        name="unidentifiable-position-name.db",
+    )
+    assert _translate(translator, source) == draft
+    assert len(calls) == 2
+
+    # Same rule when the surname is transliterated on both sides: an identity
+    # swap keeps the official-name total equal, so only the clause skeleton
+    # can tell it apart from the pure number repair.
+    swap_source = "Alpha met Alpha Voss. It weighs 350 kg."
+    swap_draft = "阿尔法见到了阿尔伐·沃斯。它重达公斤。"
+    swapped_retry = "阿尔伐见到了阿尔法·沃斯。它重达350公斤。"
+    number_retry = "阿尔法见到了阿尔伐·沃斯。它重达350公斤。"
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (swap_draft, swapped_retry),
+        name="unidentifiable-position-swapped.db",
+    )
+    assert _translate(translator, swap_source) == swap_draft
+    assert len(calls) == 2
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (swap_draft, number_retry),
+        name="unidentifiable-position-number-same-clause.db",
+    )
+    assert _translate(translator, swap_source) == number_retry
+    assert len(calls) == 2
+
+    # Layout punctuation and a printf placeholder are hard-repair syntax, not
+    # name changes: a sentence break may become a comma and a space may move.
+    layout_retry = "阿尔法见到了阿尔伐·沃斯，它重达 350 公斤。"
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (swap_draft, layout_retry),
+        name="unidentifiable-position-layout.db",
+    )
+    assert _translate(translator, swap_source) == layout_retry
+    assert len(calls) == 2
+
+    percent_source = "Alpha Voss signed %s."
+    percent_draft = "阿尔伐·沃斯签了。"
+    percent_retry = "阿尔伐·沃斯签了%s。"
+    percent_overwrite = "阿尔法·沃斯签了%s。"
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (percent_draft, percent_retry),
+        name="unidentifiable-position-printf.db",
+    )
+    assert _translate(translator, percent_source) == percent_retry
+    assert len(calls) == 2
+
+    translator, calls = _translator(
+        tmp_path,
+        (alpha,),
+        (percent_draft, percent_overwrite),
+        name="unidentifiable-position-printf-name.db",
+    )
+    assert _translate(translator, percent_source) == percent_draft
+    assert len(calls) == 2
+
+
+def test_hard_repair_skeleton_reuses_the_shared_format_scanners():
+    assert _hard_repair_skeleton(
+        "阿尔法{{name}}见到<b>贝塔</b>。"
+    ) == _hard_repair_skeleton("阿尔法见到贝塔。")
+    assert _hard_repair_skeleton("阿尔法签了。") == _hard_repair_skeleton(
+        "阿尔法签了%s。"
+    )
+    assert _hard_repair_skeleton(
+        "散华见到了桑华。它重达公斤。"
+    ) == _hard_repair_skeleton("散华见到了桑华，它重达 350 公斤。")
+    assert _hard_repair_skeleton(
+        "散华见到了桑华。"
+    ) != _hard_repair_skeleton("桑华见到了散华。")
+    # Ordinary comparison text is not a tag and stays part of the skeleton.
+    assert _hard_repair_skeleton("x < y > z") != _hard_repair_skeleton("x < w > z")

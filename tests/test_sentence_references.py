@@ -1041,3 +1041,227 @@ def test_protected_text_uses_the_nfkc_middle_dot_spelling(tmp_path):
         )
         assert [ref.source for ref in locked.references] == [surface]
         assert locked.references[0].occurrences[0].matched_text == raw
+
+
+def test_position_uncertain_name_is_not_preferred_and_keeps_its_span(tmp_path):
+    # A quoted spelling and a one-word name continued by an unknown capitalized
+    # word are only formal evidence. They keep their exact spans, are graded
+    # ambiguous/optional instead of preferred, and render as POSSIBLY at, never
+    # as a hard NOT at. The #635 retry check still sees them.
+    translator = _service(
+        tmp_path,
+        (_record("阿尔法", "Alpha"), _record("贝塔", "Beta")),
+    )
+    source = (
+        "Alpha greeted the team. "
+        "The exhibit labeled \u201cAlpha\u201d stood nearby. "
+        "Alpha Voss signed the sheet. "
+        "Alpha returned."
+    )
+    _answer, plan = translator.plan_translation(source, to_chinese=True)
+    assert plan is not None
+
+    by_surface = {
+        ref.source: [occ.position for occ in ref.occurrences]
+        for ref in plan.references
+    }
+    assert by_surface == {
+        "Alpha": ["admitted", "uncertain", "uncertain", "admitted"],
+    }
+
+    ledger = plan.evidence_ledger
+    assert ledger is not None
+    graded = [
+        (mention.decision, mention.obligation)
+        for mention in ledger.mentions
+        if mention.surface == "Alpha"
+    ]
+    assert sorted(graded) == sorted(
+        [
+            ("linked", "preferred"),
+            ("linked", "preferred"),
+            ("ambiguous", "optional"),
+            ("ambiguous", "optional"),
+        ]
+    )
+
+    prompt = _prompt(plan, to_chinese=True)
+    assert "Scoped term references:\n" in prompt
+    assert "At a 'POSSIBLY at:' context" in prompt
+    assert "Alpha = 阿尔法 (resonator) — ONLY at:" in prompt
+    assert "| POSSIBLY at:" in prompt
+    scoped_block = prompt.split("Scoped term references:\n", 1)[1]
+    assert "NOT at:" not in scoped_block
+
+    # A lone odd spelling is uncertain, not upgraded to the known character
+    # and not excluded either.
+    lone = _lock(translator, "The exhibit labeled \u201cAlpha\u201d rolled on.", to_chinese=True)
+    assert [
+        occ.position for ref in lone.references for occ in ref.occurrences
+    ] == ["uncertain"]
+
+    # Another known character and a game location in the same sentence are not
+    # evidence that the unknown full name's head is the known character.
+    same_sentence = _lock(
+        translator, "Alpha Voss interviewed Beta in Jinzhou.", to_chinese=True
+    )
+    alpha = next(ref for ref in same_sentence.references if ref.source == "Alpha")
+    assert [occ.position for occ in alpha.occurrences] == ["uncertain"]
+
+
+def test_formal_position_evidence_yields_to_context_and_titles(tmp_path):
+    # Quotation alone is not a label: a quoted name beside game context or in
+    # clause-initial emphasis stays attached. A capitalized continuation that
+    # reads as a title is not a two-word person name either.
+    translator = _service(
+        tmp_path,
+        (
+            _record("阿尔法", "Alpha"),
+            _record("贝塔", "Beta"),
+            _record("伽马", "Gamma"),
+        ),
+    )
+
+    for text in (
+        "Alpha joined the team. \u201cAlpha\u201d is the Resonator I selected.",
+        "Alpha joined the team. \u201cAlpha\u201d nodded.",
+        "Alpha arrived. Alpha Build Guide.",
+        "Alpha F2P Team.",
+    ):
+        locked = _lock(translator, text, to_chinese=True)
+        assert all(
+            occ.position == "admitted"
+            for ref in locked.references
+            for occ in ref.occurrences
+        ), text
+
+    # Formal shape alone stays uncertain, even beside known words on the next
+    # line, a lowercase use of the same English word, or a punctuation change.
+    for text in (
+        "Alpha Rotations looked odd. The rotations were fast.",
+        "Alpha DMG is high.",
+        "Alpha Build. The build is done.",
+        "Alpha Build in a Guide\nBeta Gamma",
+        "Alpha Voss spoke today\nBeta Gamma",
+        "Alpha Voss arrived\nBeta Gamma",
+        "Alpha Voss arrived.\nBeta Gamma",
+        "Alpha Stone signed the report. The wall was made of stone.",
+    ):
+        locked = _lock(translator, text, to_chinese=True)
+        alpha_refs = [ref for ref in locked.references if ref.source == "Alpha"]
+        assert alpha_refs, text
+        assert all(
+            occ.position == "uncertain"
+            for ref in alpha_refs
+            for occ in ref.occurrences
+        ), text
+
+
+def test_official_full_name_and_explicit_alias_keep_their_references(tmp_path):
+    # The position rules never take a reference away from a name the
+    # dictionary states in full, nor from a quoted spelling the source itself
+    # introduces as an alias.
+    translator = _service(
+        tmp_path,
+        (
+            _record("阿尔法", "Alpha", table="short"),
+            _record("阿尔法·沃斯", "Alpha Voss", table="full"),
+        ),
+    )
+
+    full = _lock(translator, "Alpha Voss signed. Alpha waved.", to_chinese=True)
+    assert {ref.source for ref in full.references} == {"Alpha Voss", "Alpha"}
+    assert all(occ.admitted for ref in full.references for occ in ref.occurrences)
+
+    alias = _lock(
+        translator,
+        "The unit known as \u201cAlpha\u201d returned. Alpha waved.",
+        to_chinese=True,
+    )
+    assert all(occ.admitted for ref in alias.references for occ in ref.occurrences)
+
+
+def test_protected_segment_position_evidence_uses_full_context(tmp_path):
+    # A protected segment indexes its text locally, while the shared context
+    # spans every visible segment. Position evidence must be read in the full
+    # context, otherwise the span is looked up at the wrong place.
+    translator = _service(
+        tmp_path,
+        (
+            _record("阿尔法", "Alpha", table="a"),
+            _record("贝塔", "Beta", table="b"),
+        ),
+    )
+    protected = ProtectedText(
+        ("Earlier today, ", "Alpha Voss", "."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    locked = translator._lock_protected_terms_with_references(
+        protected, to_chinese=True
+    )
+    [reference] = [ref for ref in locked.references if ref.source == "Alpha"]
+    assert [occ.position for occ in reference.occurrences] == ["uncertain"]
+    [line] = format_scoped_reference_lines(
+        locked.locked_text, locked.references, to_chinese=True
+    )
+    assert line.startswith("Alpha = 阿尔法 (resonator) — POSSIBLY at:")
+    assert "Voss" in line
+
+    # A selected term in a following segment is still a selected term for the
+    # neighbour check: the segment-local span list alone would read it as an
+    # unknown capitalized word.
+    known = ProtectedText(
+        ("Alpha ", "Beta", " arrived."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    known_locked = translator._lock_protected_terms_with_references(
+        known, to_chinese=True
+    )
+    known_alpha = next(
+        ref for ref in known_locked.references if ref.source == "Alpha"
+    )
+    assert [occ.position for occ in known_alpha.occurrences] == ["admitted"]
+
+    # The same shape with an unknown word stays uncertain; the known term is
+    # what admits the position, not the mere presence of another segment.
+    unknown = ProtectedText(
+        ("Alpha ", "Voss", " arrived."),
+        (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+    )
+    unknown_locked = translator._lock_protected_terms_with_references(
+        unknown, to_chinese=True
+    )
+    unknown_alpha = next(
+        ref for ref in unknown_locked.references if ref.source == "Alpha"
+    )
+    assert [occ.position for occ in unknown_alpha.occurrences] == ["uncertain"]
+
+
+def test_plural_reference_range_accepts_the_recorded_spelling(tmp_path):
+    # A soft reference keeps the dictionary surface as ``source`` while the
+    # occurrence records the plural the matcher actually located. Range
+    # validation has to accept that same matcher-derived spelling instead of
+    # failing closed on a legitimate scoped reference.
+    translator = _service(
+        tmp_path, (_record("声骸", "Echo", category="core_term"),)
+    )
+    source = "Echoes in the valley. The horn played \u201cEchoes\u201d again."
+    locked = _lock(translator, source, to_chinese=True)
+    [line] = format_scoped_reference_lines(
+        locked.locked_text, locked.references, to_chinese=True
+    )
+    assert line.startswith("Echo = 声骸 (core_term) — ONLY at:")
+    assert "| POSSIBLY at:" in line
+
+
+def test_repeated_uncertain_positions_render_one_snippet(tmp_path):
+    # A hundred equal positions must stay one snippet per distinct context,
+    # never widen to a hundred copies of the full line.
+    translator = _service(tmp_path, (_record("阿尔法", "Alpha"),))
+    source = "Alpha waved. " + "Alpha Voss, " * 100
+    locked = _lock(translator, source, to_chinese=True)
+    [line] = format_scoped_reference_lines(
+        locked.locked_text, locked.references, to_chinese=True
+    )
+    assert line.count("POSSIBLY at:") == 1
+    assert len(line) < 250

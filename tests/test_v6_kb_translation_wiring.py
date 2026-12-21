@@ -268,6 +268,26 @@ def test_locked_entity_still_gets_background_dossier_facts(v6_artifact) -> None:
         # The outfit name was only background: omitting it is not a defect.
         assert not any(defect.rule_id == "missing_term" for defect in defects)
 
+        # An uncertain name position cannot authorize the dossier by itself;
+        # the admitted occurrence in the text still can.
+        _exact, uncertain_plan = translator.plan_translation(
+            "Qingfeng Voss uses Gale Edge.", to_chinese=True
+        )
+        assert uncertain_plan is not None and uncertain_plan.evidence_ledger is not None
+        assert not [
+            mention
+            for mention in uncertain_plan.evidence_ledger.mentions
+            if mention.mention_id.startswith("structured_background:")
+            and mention.surface == "Qingfeng"
+        ]
+        uncertain_built = build_translation_prompt(uncertain_plan)
+        assert "Qingfeng — 性别" not in uncertain_built.messages[0]["content"]
+        assert not [
+            item
+            for item in uncertain_built.rendered_references.items
+            if item.kind == "domain_knowledge" and item.source == "Qingfeng"
+        ]
+
         # The other direction keeps the same rule: on the hard-lock/placeholder
         # path the background facts are English only, and a locked skill never
         # echoes its own rendering back as a fact.

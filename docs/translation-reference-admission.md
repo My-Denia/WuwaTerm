@@ -273,6 +273,84 @@ Each admitted occurrence is carried as a `TermReference` with
 `TermOccurrence` coordinates (`model_start`, `model_end`) in the final model
 input. English-to-Chinese requests never invoke this rule.
 
+## Position-uncertain Latin name references (`en->zh`)
+
+An English surface can be a real name at one position and something else at
+another: `Aster` stands for the Resonator in one sentence, is a quoted
+spelling in the next, and `Aster Voss` is a full name whose head happens
+to be the dictionary `Aster`. Selection alone keeps every occurrence, so the
+first prompt used to offer the official pair everywhere.
+
+Preparation now records explainable position evidence on the occurrence
+itself (`TermOccurrence.position`). It is a two-state grade, never a second
+match:
+
+- `admitted` - the occurrence may name the entity.
+- `uncertain` - only formal shape raises doubt, with no local context that
+  keeps the occurrence.
+
+The evidence authority, strongest first:
+
+1. **Official full name.** An occurrence strictly inside a selected longer
+   official span is admitted; the longer term owns it.
+2. **Explicit alias.** A quoted spelling introduced by `known as`, `aka`,
+   `a.k.a.`, `alias` or `aliased as` is admitted.
+3. **Local domain context, for a quoted occurrence.** If the quoted
+   occurrence's clause carries the shared `has_query_domain_context` markers,
+   it is admitted. This keeps `“Aster” is the Resonator I selected` attached
+   to the character. Another known character in the same sentence is not
+   context for an unknown full name: `Aster Voss interviewed Beta in Jinzhou`
+   still leaves `Aster` uncertain.
+4. **Formal shape, which can only lower to uncertain:**
+   - a quoted spelling that is not clause-initial and has no local domain
+     context (a clause-initial `“Aster” nodded` stays an ordinary emphasis or
+     dialogue mention);
+   - a one-word person name directly followed by exactly one unknown
+     capitalized word (`Aster Voss`). A longer capitalized continuation is
+     read as a title or descriptor (`Aster Build Guide`), and a known term in
+     that continuation also stops the fragment reading. The fragment rule
+     applies only to the name categories (`resonator`/`speaker`) and does not
+     consult clause domain context at all.
+
+Nothing here produces a hard `NOT at:` exclusion for a Latin name. A lone odd
+name is marked `uncertain` instead of being upgraded to the known character;
+the prompt renders those positions as `POSSIBLY at:` beside `ONLY at:` for the
+admitted ones, and the ledger grades them `ambiguous` with obligation
+`optional`. They are neither prompt requirements nor preferred obligations, so
+a later knowledge candidate or corrective call cannot re-demand the official
+pair there, while the exact span still feeds ADR 0017/#635 retry protection as
+a position that must keep its source name. That protection pairs anchors by
+their position in the clause (the n-th quoted run, or the word before the n-th
+continuation), never by their total, and different quote characters are
+equivalent. Inside one paired range it compares source-name loss and
+official-name addition, so an already transliterated name still catches the
+official name in the retry. When the anchor can no longer be identified, a
+preferred retry is not accepted; number and structure repairs keep their
+existing protection. An uncertain position also cannot authorize a
+`structured_background` archive fact on its own; the same surface elsewhere in
+the text still can.
+
+When any uncertain position renders, the scoped instruction is replaced by one
+consistent ONLY/POSSIBLY/NOT rule, so the base "only in ONLY at" sentence never
+contradicts a `POSSIBLY at:` marker. Range validation accepts the exact
+surface, its admissible NFKC spellings and the bounded plural the matcher can
+derive from them; a recorded spelling alone still never vouches for a range
+the matcher could not have located.
+
+Deliberately not guaranteed: a left-hand compound (`Voss Aster`), a
+multi-token unknown continuation (`Aster Voss Smith`) or a middle-name form
+is not judged as a fragment; a quoted mention whose clause has no domain
+marker is only uncertain even when the wider document is about the game; a
+non-name category never gets the fragment reading, even when its surface is
+also a person; and a one-token continuation made only of ordinary English
+words is still uncertain. Multiple anchors are paired by order only while both
+sides keep the same number of them. The rules never use a word list of example
+names: they combine the selected official terms and the shared domain-context
+evidence.
+
+Deterministic locking, official `zh->en` references and the no-model path are
+unchanged.
+
 ## On-demand request scope and local context snippets
 
 The prompt is unchanged unless the request actually needs the extra
