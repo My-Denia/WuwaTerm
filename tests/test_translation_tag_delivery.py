@@ -160,6 +160,72 @@ def test_zh_en_tag_loss_gets_one_tag_only_repair(tmp_path):
     assert llm.calls == 2
 
 
+@pytest.mark.parametrize(
+    "action",
+    [
+        "Jinhsi handed the key to Jinhsi.",
+        "Lin Zhou handed the key to Jinhsi.",
+        "Jinhsi handed the key to the captain.",
+        "Jinhsi handed the key to him.",
+        "Jinhsi took the key from Lin Zhou.",
+        "Jinhsi handed the key to LinZhou.",
+    ],
+)
+def test_tag_only_retry_cannot_rewrite_english_prose(tmp_path, action):
+    translator, llm = _translator(
+        tmp_path,
+        (
+            "At the old lighthouse, Jinhsi handed the key to Lin Zhou.",
+            f"At the <te href=1>old lighthouse</te>, {action}",
+        ),
+        records=(TermRecord("resonator", "fixture", "1", "1", "今汐", "Jinhsi"),),
+    )
+    with pytest.raises(LLMTranslationError) as excinfo:
+        _translate(
+            translator, "在<te href=1>旧灯塔</te>，今汐把钥匙交给了林舟。", to_chinese=False
+        )
+    assert excinfo.value.reason == "invalid_response"
+    assert llm.calls == 2
+
+
+@pytest.mark.parametrize("opener", ["<color=Red>", '<span class="red">'])
+def test_tag_only_retry_can_replace_mismatched_attributed_opener(tmp_path, opener):
+    retry = "At the <te href=1>old lighthouse</te>."
+    translator, llm = _translator(
+        tmp_path, (f"At the {opener}old lighthouse</te>.", retry)
+    )
+    assert _translate(
+        translator, "在<te href=1>旧灯塔</te>。", to_chinese=False
+    ) == retry
+    assert llm.calls == 2
+
+
+def test_tag_only_retry_distinguishes_extra_pairs_from_bracketed_prose():
+    from wuwaterm.structural_checks import same_tag_repair_body
+
+    draft = "<b>Meet</b> <Traveler> at the <te href=123>lighthouse."
+    retry = "Meet <Traveler> at the <te href=123>lighthouse</te>."
+    assert same_tag_repair_body(SOURCE_TAGGED, draft, retry)
+    assert not same_tag_repair_body(
+        SOURCE_TAGGED, draft, retry.replace("<Traveler>", "<Guide>")
+    )
+    assert not same_tag_repair_body(
+        SOURCE_TAGGED,
+        draft.replace("<Traveler>", "<the old guide>"),
+        retry.replace("<Traveler>", ""),
+    )
+
+
+def test_tag_only_retry_preserves_pronouns_and_aliases_across_spacing(tmp_path):
+    retry = "At the <te href=1>old lighthouse</te>, she handed the key to the captain."
+    translator, _llm = _translator(tmp_path, (retry,))
+    assert _repair(
+        translator,
+        "在<te href=1>旧灯塔</te>，她把钥匙交给了队长。",
+        "At the old lighthouse,  she handed the key to the captain.",
+    ) == retry
+
+
 def test_zh_en_repair_that_leaves_tags_broken_is_not_delivered(tmp_path):
     translator, llm = _translator(
         tmp_path,

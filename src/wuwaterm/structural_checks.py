@@ -323,6 +323,37 @@ def tag_spans(text: str) -> tuple[tuple[int, int], ...]:
     return tuple(match.span() for match in _TAG_RE.finditer(text))
 
 
+def same_tag_repair_body(source: str, draft: str, retry: str) -> bool:
+    """Compare prose in order, allowing tag edits and whitespace regrouping.
+
+    A lone angle-bracket word or phrase can be prose (e.g. <Traveler>).
+    A mismatched opener may lack its own closer, but an explicit attribute
+    assignment still identifies markup (e.g. <color=Red>text</te>).
+    """
+
+    def closing_names(text: str) -> set[str]:
+        return {m[2] for m in _TAG_RE.finditer(text) if m[1]}
+
+    source_names = closing_names(source)
+
+    def body(text: str) -> list[str]:
+        names = source_names | closing_names(text)
+
+        def keep_prose(match: re.Match[str]) -> str:
+            token = match[0]
+            if match[2] in names or token.endswith("/>"):
+                return ""
+            rest = token[1 + len(match[2]) : -1]
+            attrs = token[1:-1] if rest.startswith("=") else rest.lstrip()
+            if _ATTR_PAIR_RE.match(attrs):
+                return ""
+            return token
+
+        return _TAG_RE.sub(keep_prose, text).split()
+
+    return body(draft) == body(retry)
+
+
 def paired_tag_integrity(source: str, target: str) -> bool | None:
     """Whether ``target`` preserves the valid paired inline tags of ``source``.
 

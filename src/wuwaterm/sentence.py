@@ -3626,12 +3626,16 @@ class SentenceTranslator:
             # total count dropped: the delivery decision would reject it.
             request_trace.note_post_verify_repair(succeeded=False)
             return None
-        if not to_chinese and not self._tag_repair_kept_official_names(
-            review_source, review_target, rendered
+        if not to_chinese and (
+            not _structural_checks.same_tag_repair_body(
+                review_source, review_target, rendered
+            )
+            or not self._tag_repair_kept_official_names(
+                review_source, review_target, rendered
+            )
         ):
-            # zh->en has no term or number trigger, so a retry that loses one
-            # while fixing tags is simply not accepted; the draft stays and
-            # the delivery decision still rejects its broken tags.
+            # A tag-only retry cannot rewrite the draft even when every
+            # official name survives. Delivery still checks the original tags.
             request_trace.note_post_verify_repair(succeeded=False)
             return None
         request_trace.note_post_verify_repair(succeeded=True)
