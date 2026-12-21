@@ -106,8 +106,9 @@ judge would ship.
 | `Candidate` | **36** | **0.49** | **27** | **0.37** | 15 | **10/24** | **10/24** | **692** |
 | `Strong Direct (gpt-6.3-astra)` | 71 | 0.97 | 69 | 0.95 | 1 | 10/24 | 10/24 | 980 |
 
-`Prod` lost two documents to the timeout in this rollout; both judges score
-the arms it delivered.
+`Prod` lost two documents to the 300 s timeout in this rollout. Their empty
+outputs are scored as `failed-empty-output` under the rubric rather than
+excluded: all 96 document-arms are scored, including the failed documents.
 
 **Paired comparisons (candidate against each arm)**
 

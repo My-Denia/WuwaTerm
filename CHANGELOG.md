@@ -59,8 +59,9 @@ does not distribute generated game data or generated SQLite databases.
   unit tests and the trailing 30-day tag-rejection audit at
   `docs/eval/tag-rejection-20261220.md`.
 
-- A Latin CV (character voice) name is a `Latn` surface even when the same CV
-  also has a Chinese spelling, instead of falling back to the Chinese surface.
+- A Latin CV (character voice) name is mined as a Latn shield surface even
+  when the same CV also has a Chinese spelling, rather than only when no
+  Chinese spelling exists.
 
 - `knowledge.db` builder version 6 adds the official archive and mined
   tables: `kb_dossiers` (one row per official card with names in three
