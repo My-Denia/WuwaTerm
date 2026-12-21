@@ -810,6 +810,37 @@ def test_pure_selection_gate_conflicts_and_budgets():
     assert scalar_length(tight[0]) <= 20
 
 
+def test_translation_recovers_only_standalone_names_without_displacing_evidence():
+    from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
+    from wuwaterm.translation_plan import render_compact_domain_knowledge
+
+    text = "Aster, Storm, Northern Research Institute, Silver Comet."
+    donor = _cand("a", "Aster", zh="紫菀", en="Aster", context_gloss="x" * 400)
+    pool = [
+        donor,
+        _cand("b", "Storm", zh="风暴", en="Storm", score=0.9),
+        _cand("c", "Research Institute", zh="研究院", en="Research Institute", score=0.8),
+        _cand("d", "Silver Comet", zh="银彗星", en="Silver Comet", score=0.7),
+    ]
+    original = evaluate_knowledge_admission(text, pool).candidates
+    assert len(original) == 1
+    selected = evaluate_knowledge_admission(text, pool, prose_translation=True).candidates
+    assert [c.entity_id for c in selected] == ["a", "d"]
+    assert len(original[0].context_gloss) - len(selected[0].context_gloss) == 27
+    prompt = prepare_prompt_domain_knowledge_candidates(text, selected)
+    assert render_compact_domain_knowledge(prompt, to_chinese=True).lines == (
+        "Aster=紫菀", "Silver Comet=银彗星",
+    )
+    tight = render_compact_domain_knowledge(prompt, to_chinese=True, max_chars=16)
+    assert tight.lines == ("Aster=紫菀",)
+    assert [ref.source for ref in tight.references] == ["Aster"]
+
+    conflict = _cand("e", "Aster", zh="星辰", en="Aster", score=0.95)
+    assert evaluate_knowledge_admission(
+        text, [*pool, conflict], prose_translation=True
+    ).candidates == original
+
+
 def test_verify_knowledge_db_cli_and_failure_modes(tmp_path: Path):
     data_dir, terms_db, kb_path, revision = _synthetic_kb(tmp_path)
 

@@ -710,6 +710,7 @@ def _enrich_with_structured_evidence(
         candidate
         for candidate in candidates
         if candidate.evidence_tier in ("exact_surface", "exact_alias")
+        and not candidate.budget_supplement
         and not candidate.entity_id.startswith("official_phrase:")
     )
     if to_chinese is not None:
@@ -1286,6 +1287,8 @@ class KnowledgeRuntime:
                         # never a second admission decision. A corpus failure
                         # must leave the existing KB path intact.
                         try:
+                            # Spare prompt lines cannot seed passages or skill effects.
+                            seeds = tuple(c for c in raw if not c.budget_supplement)
                             examples = reader.parallel_examples(
                                 text,
                                 before_source=before_source,
@@ -1293,7 +1296,7 @@ class KnowledgeRuntime:
                                 entity_ids=tuple(
                                     dict.fromkeys(
                                         item.entity_id
-                                        for item in raw
+                                        for item in seeds
                                         if item.evidence_tier
                                         in ("exact_surface", "exact_alias")
                                     )
@@ -1301,7 +1304,7 @@ class KnowledgeRuntime:
                                 limit=2,
                             )
                             pairs = official_pairs + tuple(
-                                (item.zh, item.en) for item in raw
+                                (item.zh, item.en) for item in seeds
                                 if item.evidence_tier == "exact_surface"
                             )
                             effect = reader.skill_effect(

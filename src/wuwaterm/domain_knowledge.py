@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
@@ -374,6 +375,8 @@ class DomainKnowledgeCandidate:
     matched_probe_count: int = 0
     graph_anchor_count: int = 0
     requires_domain_context: bool = False
+    # Spend only spare render space, never reserve it ahead of regular evidence.
+    budget_supplement: bool = False
 
     def __post_init__(self) -> None:
         if self.lock_eligible is not False:
@@ -856,7 +859,7 @@ def has_query_domain_context(
         # A candidate that itself needs domain context never supplies it: for
         # existing types this is the same field-or-homograph check as before,
         # and exploration-tool generic surfaces join it through the predicate.
-        if candidate_needs_domain_context(cand):
+        if cand.budget_supplement or candidate_needs_domain_context(cand):
             continue
         if is_rejected_lowercase_single_latin_candidate(
             text, cand, uncovered_spans=cand.matched_source_spans
@@ -1438,8 +1441,10 @@ def _is_vetted_single_cjk_resonator(
 
 def _candidate_sort_key(
     item: DomainKnowledgeCandidate,
-) -> tuple[float, int, str, str]:
+) -> tuple[bool, bool, float, int, str, str]:
     return (
+        item.budget_supplement,
+        item.entity_type == "exploration_tool",
         -float(item.score),
         _TRUST_TIER_PRIORITY[item.trust_tier],
         item.entity_id,
@@ -1447,10 +1452,39 @@ def _candidate_sort_key(
     )
 
 
+def _standalone_name(
+    text: str, candidate: DomainKnowledgeCandidate, spans: Sequence[tuple[int, int]]
+) -> bool:
+    """Require a literal delimited Chinese name or an entire English title run."""
+    surface = candidate.source_surface
+    if not candidate.zh or not candidate.en or surface not in (candidate.zh, candidate.en):
+        return False
+    for start, end in spans:
+        if text[start:end] != surface:
+            continue
+        edges = text[max(0, start - 1):start] + text[end:end + 1]
+        if any(ch.isalnum() or ch in "-_’'" for ch in edges):
+            continue
+        if surface == candidate.zh:
+            if has_cjk(surface) and len(surface) >= 3:
+                return True
+            continue
+        first = _LATIN_WORD_RE.match(text, start, end)
+        if first and first.end() < end:
+            phrase = _capitalized_phrase_tokens(text, (first.span(),))
+            if phrase and phrase[0][1] == start and phrase[-1][2] == end:
+                return True
+    return False
+
+
+def _pair_cost(candidate: DomainKnowledgeCandidate) -> int:
+    return len(candidate.source_surface) + len(candidate.zh) + len(candidate.en)
+
+
 def _fit_candidate_to_budget(
     candidate: DomainKnowledgeCandidate, remaining: int
 ) -> tuple[DomainKnowledgeCandidate, int] | None:
-    base_cost = len(candidate.source_surface) + len(candidate.zh) + len(candidate.en)
+    base_cost = _pair_cost(candidate)
     if base_cost > remaining:
         return None
     full_cost = base_cost + len(candidate.context_gloss)
@@ -1803,7 +1837,7 @@ def evaluate_knowledge_admission(
     # budget and can never displace or re-order original candidates.
     ordered_candidates = sorted(
         category_candidates,
-        key=lambda item: (item.entity_type == "exploration_tool", _candidate_sort_key(item)),
+        key=_candidate_sort_key,
     )
     # Resolve lock/conflict-filtered uncovered spans and evidence admission
     # once per candidate; aliases may only be trimmed by complete surfaces
@@ -1869,7 +1903,10 @@ def evaluate_knowledge_admission(
             tuple[DomainKnowledgeCandidate, tuple[tuple[int, int], ...]]
         ] = []
         for complete, _exact, spans, _pair in validated:
-            if is_reliable_complete_official_candidate(complete):
+            if (
+                not complete.budget_supplement
+                and is_reliable_complete_official_candidate(complete)
+            ):
                 full_spans = full_surface_spans(complete, spans)
                 if full_spans:
                     reliable_complete.append((complete, full_spans))
@@ -2004,7 +2041,7 @@ def evaluate_knowledge_admission(
             tuple[str, str, tuple[tuple[int, int], ...]]
         ] = []
         for reliable, _exact, reliable_spans, _pair in validated:
-            if not _can_authorize_prompt_context(reliable):
+            if reliable.budget_supplement or not _can_authorize_prompt_context(reliable):
                 continue
             boundary_spans = tuple(
                 span
@@ -2089,6 +2126,70 @@ def evaluate_knowledge_admission(
         if is_exact_tier and candidate.graph_anchor_count >= 1 and candidate_spans:
             dominated_exact_spans.extend(candidate_spans)
         used_scalars += full_cost
+
+    # Freeze the original allocation (including trimmed ambiguity cues). Only
+    # translation can borrow from glosses the compact renderer will never show.
+    # A later structured phrase needs at least one scalar in each of its
+    # three fields. Leave its normal opportunity intact whenever it could fit.
+    if (
+        prose_translation
+        and not prompt_injection
+        and max_scalars - used_scalars < 3
+        and 0 < len(selected) < min(max_candidates, len(validated))
+    ):
+        counts = Counter(normalize_text(c.source_surface) for c in category_candidates)
+
+        def uncontested(c: DomainKnowledgeCandidate) -> bool:
+            return (
+                is_reliable_complete_official_candidate(c)
+                and counts[normalize_text(c.source_surface)] == 1
+            )
+
+        donors = [
+            i for i, c in enumerate(selected)
+            if c.context_gloss and uncontested(c)
+        ]
+        # Never introduce a competing full name over an existing alias.
+        retained_spans = [
+            span for c, _, spans, _ in validated
+            if c.entity_id in seen_entities
+            for span in spans
+        ]
+        spare = max_scalars - used_scalars
+        for candidate, _, candidate_spans, pair_key in validated:
+            if not donors or len(selected) >= max_candidates:
+                break
+            if (
+                candidate.entity_id in seen_entities
+                or pair_key in seen_pairs
+                or candidate.trust_tier != "official_authoritative"
+                or not uncontested(candidate)
+                or not _is_prompt_authorizing_surface(candidate.source_surface)
+                or not _standalone_name(text, candidate, candidate_spans)
+                or any(
+                    left < end and start < right
+                    for start, end in candidate_spans
+                    for left, right in retained_spans
+                )
+            ):
+                continue
+            cost = _pair_cost(candidate)
+            if cost > spare + sum(len(selected[i].context_gloss) for i in donors):
+                continue
+            while spare < cost:
+                index = donors[-1]
+                donor = selected[index]
+                gloss = donor.context_gloss
+                shorter = gloss[:max(0, len(gloss) - (cost - spare))]
+                selected[index] = replace(donor, context_gloss=shorter)
+                spare += len(gloss) - len(shorter)
+                if not shorter:
+                    donors.pop()
+            selected.append(replace(candidate, context_gloss="", budget_supplement=True))
+            seen_entities.add(candidate.entity_id)
+            seen_pairs.add(pair_key)
+            retained_spans.extend(candidate_spans)
+            spare -= cost
 
     if selected:
         return KnowledgeAdmissionResult(
@@ -2380,7 +2481,7 @@ def prepare_prompt_domain_knowledge_candidates(
     used_scalars = 0
     for candidate in sorted(
         valid,
-        key=lambda item: (item.entity_type == "exploration_tool", _candidate_sort_key(item)),
+        key=_candidate_sort_key,
     ):
         if len(selected) >= max_candidates or used_scalars >= max_scalars:
             break
