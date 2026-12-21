@@ -3,6 +3,20 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
+## 0.32.3 - 2026-12-21
+
+- For a single Chinese-to-English translation, Core now rejects a tag-only
+  retry that also rewrites the English prose. If the original draft still
+  has broken tags, delivery can fail even when the retry fixed the tags.
+  This check leaves the first translation and paragraph retries unchanged.
+
+### Release Preparation
+
+- Upgrade from Core `0.32.2` with a runtime update. Both databases carry
+  over. The API and local control protocols are unchanged.
+- Core uses the same PyO3 `0.4.3` and WASM `0.4.0` sources as `0.32.2`.
+  Clients that bundle Core need to adopt `0.32.3` to get the fix.
+
 ## 0.32.2 - 2026-12-21
 
 - Core and Web structure checks now distinguish a changed scale (for example,
