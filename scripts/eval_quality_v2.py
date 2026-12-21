@@ -2116,6 +2116,39 @@ def _arm_order(doc_id: str, seed: int) -> list[str]:
     return order
 
 
+def _failure_reason(value: Any) -> str | None:
+    """Return a plain-string LLM failure reason, or ``None``."""
+    try:
+        reason = getattr(value, "reason", None)
+    except Exception:
+        return None
+    return reason if type(reason) is str else None
+
+
+def _is_timeout_exception(exc: BaseException) -> bool:
+    """Classify model/client/outer timeouts without equating every LLM error."""
+    if isinstance(exc, (asyncio.TimeoutError, httpx.TimeoutException)):
+        return True
+    if _failure_reason(exc) == "timeout":
+        return True
+    try:
+        diagnostic = getattr(exc, "diagnostic", None)
+    except Exception:
+        diagnostic = None
+    return _failure_reason(diagnostic) == "timeout"
+
+
+def _outcome_failure_reason(outcome: Any) -> str | None:
+    """The safe diagnostic reason on a Core outcome, when present."""
+    if outcome is None:
+        return None
+    try:
+        failure = getattr(outcome, "llm_failure", None)
+    except Exception:
+        return None
+    return _failure_reason(failure)
+
+
 async def _run_direct_arm(
     doc: dict[str, Any],
     *,
@@ -2134,6 +2167,7 @@ async def _run_direct_arm(
     outputs: list[str] = []
     failure: str | None = None
     failure_detail: str | None = None
+    timed_out = False
     started = time.perf_counter()
     token = _ACTIVE_CALL.set(("direct", str(doc["id"])))
     try:
@@ -2163,6 +2197,7 @@ async def _run_direct_arm(
                     )
                     segment["segment_output"] = outputs[-1].strip()
                 except (LLMTranslationError, asyncio.TimeoutError, Exception) as exc:  # one failed call ends the arm
+                    timed_out = _is_timeout_exception(exc)
                     failure = "timeout" if isinstance(exc, asyncio.TimeoutError) else type(exc).__name__
                     failure_detail = str(exc)[:300]
                     break
@@ -2181,9 +2216,11 @@ async def _run_direct_arm(
         "first_pass_output": transport.single_response(final),
         "segments": transport.segments,
         "failed": failure is not None or not final,
-        "timeout": failure == "timeout",
+        "timeout": failure == "timeout" or timed_out,
         "error_code": failure or (None if final else "empty_output"),
         "error_detail": failure_detail,
+        "request_timeout_seconds": float(timeout_seconds),
+        "document_timeout_seconds": None,
         "llm_calls": len(calls),
         "prompt_tokens": sum(int(call["prompt_tokens"]) for call in calls),
         "completion_tokens": sum(int(call["completion_tokens"]) for call in calls),
@@ -2251,9 +2288,21 @@ async def _run_core_arm(
         en_zh_protocol=True,
         llm_transport=transport,
         llm_max_transient_retries=policy.max_retries,
+        llm_timeout_seconds=timeout_seconds,
         **candidate_options,
         **prod_options,
     )
+    # Read back the effective value from the live translator so the run
+    # records the timeout the translator actually owns, and fail closed if it
+    # would silently keep the 45 s constructor default.
+    request_timeout_seconds = float(getattr(translator, "llm_timeout_seconds", 0.0))
+    expected_request_timeout = max(0.1, float(timeout_seconds))
+    if request_timeout_seconds != expected_request_timeout:
+        translator.close_knowledge_reader()
+        raise EvalError(
+            f"{arm}: translator request timeout {request_timeout_seconds} "
+            f"does not match --timeout {timeout_seconds}"
+        )
     kb_status = translator.knowledge_base_status()
     if not kb_status.available:
         translator.close_knowledge_reader()
@@ -2269,6 +2318,7 @@ async def _run_core_arm(
     outcome = None
     failure: str | None = None
     failure_detail: str | None = None
+    timed_out = False
     try:
         try:
             outcome = await asyncio.wait_for(
@@ -2287,11 +2337,14 @@ async def _run_core_arm(
                 ),
                 timeout=timeout_seconds,
             )
+            timed_out = _outcome_failure_reason(outcome) == "timeout"
         except asyncio.TimeoutError:
             failure = "timeout"
+            timed_out = True
         except Exception as exc:
             failure = type(exc).__name__
             failure_detail = str(exc)[:300]
+            timed_out = _is_timeout_exception(exc)
     finally:
         _ACTIVE_CALL.reset(token)
         await translator.aclose()
@@ -2303,9 +2356,11 @@ async def _run_core_arm(
         "first_pass_output": transport.single_response(final),
         "segments": transport.segments,
         "failed": failure is not None or outcome is None or outcome.failed,
-        "timeout": failure == "timeout",
+        "timeout": failure == "timeout" or timed_out,
         "error_code": failure or (outcome.error_code if outcome is not None else "no_outcome"),
         "error_detail": failure_detail,
+        "request_timeout_seconds": request_timeout_seconds,
+        "document_timeout_seconds": float(timeout_seconds),
         "llm_calls": len(calls),
         "prompt_tokens": sum(int(call["prompt_tokens"]) for call in calls),
         "completion_tokens": sum(int(call["completion_tokens"]) for call in calls),
@@ -2352,6 +2407,8 @@ def _record_from_result(
         "timeout": result["timeout"],
         "error_code": result["error_code"],
         "error_detail": result.get("error_detail"),
+        "request_timeout_seconds": result.get("request_timeout_seconds"),
+        "document_timeout_seconds": result.get("document_timeout_seconds"),
         "memory_context_available": bool(
             doc.get("user_glossary_references")
             or doc.get("memory_references")
@@ -2877,6 +2934,17 @@ def run_command(args: argparse.Namespace) -> int:
         "prod": {
             "isolated_subprocess": prod_root is not None,
             "prod_src": str(prod_root) if prod_root is not None else None,
+        },
+        "timeouts": {
+            arm: {
+                "request_seconds": (
+                    float(args.timeout)
+                    if arm == "direct"
+                    else max(0.1, float(args.timeout))
+                ),
+                "document_seconds": None if arm == "direct" else float(args.timeout),
+            }
+            for arm in ARMS
         },
         "budget": {key: budget[key] for key in ("max_requests", "worst_case_total", "within_budget", "per_arm", "per_layer", "segmentation")},
         "arms": {

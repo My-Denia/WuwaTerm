@@ -165,6 +165,23 @@ come from `WUWATERM_OPENAI_*` or from the Pi provider registry
 are read into memory only. Every result writer refuses to serialize the key or
 a key-shaped string.
 
+`--timeout` is the per-request model timeout for every arm. Core arms pass it
+to `SentenceTranslator` as `llm_timeout_seconds` and `run` reads the effective
+value back after construction, so a core arm cannot silently keep the 45 s
+constructor default; the outer `wait_for` guard is the document budget for
+core arms and the per-call guard for Direct. `run_summary.json` records the
+configured request and document budgets per arm, and each record carries the
+actual `request_timeout_seconds` and `document_timeout_seconds` (`null` for
+Direct, which has no whole-document guard).
+
+A record's `timeout` is true for an external `wait_for` timeout, a Direct
+client/model timeout (`httpx.TimeoutException` or an `LLMTranslationError` with
+reason `timeout`), and a core outcome whose safe `llm_failure.reason` is
+`timeout`. The original `error_code` and failure semantics are preserved: a
+core timeout that surfaces as `llm_unavailable` stays `llm_unavailable` with
+`failed=true` and `timeout=true`, while an ordinary `llm_unavailable` with a
+non-timeout reason stays `timeout=false`.
+
 Each record keeps `base_url`, `requested_model`, `response_models`,
 `final_output` (the delivered document), the
 effective policy switches, LLM call count, prompt/completion tokens, end-to-end
