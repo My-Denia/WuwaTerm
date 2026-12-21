@@ -1735,7 +1735,6 @@ def test_verbatim_book_title_fragment_skips_soft_review_while_keeping_first_pass
     tmp_path,
 ):
     rift = _record("渊裂", "Rift", category="core_term")
-    echo = _record("声骸", "Echo", category="echo")
 
     for index, (source, draft) in enumerate(
         (
@@ -1761,39 +1760,6 @@ def test_verbatim_book_title_fragment_skips_soft_review_while_keeping_first_pass
         assert _translate(translator, source) == draft
         assert len(calls) == 1
         assert "Rift = 渊裂" in calls[0]["messages"][0]["content"]
-
-    # Context-scoped multi-sense preferred term inside a preserved work title:
-    # the title fragment alone stays quiet, while an independent untranslated
-    # occurrence in the same clause is still flagged.
-    translator, calls = _translator(
-        tmp_path,
-        (echo,),
-        ("共鸣者听着《Echoes of Midnight》。",),
-        name="work-title-multi-sense-ok.db",
-    )
-    assert (
-        _translate(translator, 'The Resonator heard "Echoes of Midnight".')
-        == "共鸣者听着《Echoes of Midnight》。"
-    )
-    assert len(calls) == 1
-
-    translator, calls = _translator(
-        tmp_path,
-        (echo,),
-        (
-            "共鸣者听着《Echoes of Midnight》并装备了 Echo。",
-            "共鸣者听着《Echoes of Midnight》并装备了声骸。",
-        ),
-        name="work-title-multi-sense-mixed.db",
-    )
-    assert (
-        _translate(
-            translator,
-            'The Resonator heard "Echoes of Midnight" and equipped an Echo.',
-        )
-        == "共鸣者听着《Echoes of Midnight》并装备了声骸。"
-    )
-    assert len(calls) == 2
 
 
 def test_verbatim_book_title_exemption_rejects_weak_and_full_name_shapes(tmp_path):
@@ -1867,8 +1833,9 @@ def test_verbatim_book_title_exemption_rejects_weak_and_full_name_shapes(tmp_pat
             for d in defects
         ), (source, draft, defects)
 
-    # A known full official name offered by KB must never be skipped even when
-    # kept verbatim inside 《》.
+    # A known full official name or an internal official name offered only by
+    # KB must never be skipped even when kept verbatim inside 《》 (including
+    # CRLF inputs whose spans map into the LF review view).
     full_source = 'The story "Ash Over Harbor, Rift" unlocked.'
     full_draft = "故事《Ash Over Harbor, Rift》已解锁。"
     locked = translator._lock_terms_with_references(
@@ -1878,23 +1845,60 @@ def test_verbatim_book_title_exemption_rejects_weak_and_full_name_shapes(tmp_pat
         allow_nfkc_spelling=True,
     )
     expected = _offered_expected_terms(full_source, locked.references)
-    offered_full = (
-        _offered(
+    for offered_kb in (
+        (
+            _offered(
+                full_source,
+                "Ash Over Harbor, Rift",
+                "港烬渊裂",
+                tier="exact_surface",
+                entity_id="story:ash_over_harbor_rift",
+            ),
+        ),
+        (
+            _offered(
+                full_source,
+                "Harbor",
+                "港湾",
+                tier="exact_alias",
+                entity_id="place:harbor",
+            ),
+        ),
+    ):
+        kb_defects = translator._deterministic_translation_defects(
             full_source,
-            "Ash Over Harbor, Rift",
-            "港烬渊裂",
-            tier="exact_surface",
-            entity_id="story:ash_over_harbor_rift",
+            full_draft,
+            to_chinese=True,
+            expected_terms=expected,
+            offered_names=offered_kb,
+        )
+        assert [d.rule_id for d in kb_defects] == ["preferred_reference"]
+
+    crlf_source = 'Intro line.\r\n\r\nThe story "Ash Over Harbor, Rift" unlocked.'
+    crlf_draft = "引言行。\n\n故事《Ash Over Harbor, Rift》已解锁。"
+    crlf_locked = translator._lock_terms_with_references(
+        crlf_source,
+        to_chinese=True,
+        allow_plural_inflection=True,
+        allow_nfkc_spelling=True,
+    )
+    crlf_expected = _offered_expected_terms(crlf_source, crlf_locked.references)
+    crlf_defects = translator._deterministic_translation_defects(
+        crlf_source,
+        crlf_draft,
+        to_chinese=True,
+        expected_terms=crlf_expected,
+        offered_names=(
+            _offered(
+                crlf_source,
+                "Harbor",
+                "港湾",
+                tier="exact_alias",
+                entity_id="place:harbor",
+            ),
         ),
     )
-    full_defects = translator._deterministic_translation_defects(
-        full_source,
-        full_draft,
-        to_chinese=True,
-        expected_terms=expected,
-        offered_names=offered_full,
-    )
-    assert [d.rule_id for d in full_defects] == ["preferred_reference"]
+    assert [d.rule_id for d in crlf_defects] == ["preferred_reference"]
 
 
 def test_verbatim_book_title_exemption_stays_per_position_and_preserves_hard_defects(
