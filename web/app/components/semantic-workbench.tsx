@@ -493,13 +493,15 @@ export function SemanticWorkbench(props: Props) {
   }, [run]);
   const stopDetails = () => failureDetails(lang, {
     kind: run.kind === 'translate' ? 'translation' : 'review', reason: run.stopCode,
-    requestId: run.stopRequestId, retryAfter: run.stopRetryAfter, inRun: true,
+    requestId: run.stopRequestId, inRun: true,
   });
   const stopText = (code: string | null) => {
     if (!code) return s.stopGeneric;
     if (['llm_unavailable', 'semantic_review_unavailable', 'site_not_configured'].includes(code)) return run.kind === 'semantic' ? s.stopUnavailable : (m.rMsg as Record<string, string>)[code] ?? s.stopGeneric;
     if (code === 'translateTargetChanged') return s.notices.translateTargetChanged;
-    if (code === 'upstream_rate_limited' && run.stopRetryAfter) return m.tMsg.upstream_rate_limited;
+    if (code === 'upstream_rate_limited' && run.stopRetryAfter) {
+      return fill(s.translationRateLimit, { n: run.stopRetryAfter, button: s.resumeTranslate });
+    }
     if (run.kind === 'translate') return `${(m.tMsg as Record<string, string>)[code] ?? s.stopGeneric} ${s.translateStopped}`;
     if (['upstream_rate_limited', 'rate_limited'].includes(code)) return `${(m.tMsg as Record<string, string>)[code] ?? s.stopGeneric} ${s.chargedNoResend}`;
     if ((classifyFailure({ reason: code }) as { action: string }).action === 'stop') return (m.tMsg as Record<string, string>)[code] ?? (m.rMsg as Record<string, string>)[code] ?? s.stopGeneric;

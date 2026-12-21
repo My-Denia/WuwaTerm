@@ -2872,7 +2872,6 @@ export function failureDetails(lang: UiLanguage, { kind, reason, requestId, retr
     lines.push(kind === 'review' ? f.adviceReview : inRun ? f.adviceTranslationRun : short ? f.adviceReview : f.adviceTranslation);
   }
   if (typeof retryAfter === 'number' && Number.isFinite(retryAfter) && retryAfter > 0) lines.push(fill(f.wait, { n: Math.ceil(retryAfter) }));
-  if (kind === 'translation' && inRun && reason === 'upstream_rate_limited' && retryAfter) lines.push(f.adviceTranslationRun);
   if (requestId) lines.push(fill(f.requestId, { id: requestId }));
   return lines;
 }
