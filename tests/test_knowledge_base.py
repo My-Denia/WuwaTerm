@@ -945,6 +945,30 @@ def test_joint_single_char_and_locked_span_conflict_regression(tmp_path: Path):
     hsin_candidate = _cand("resonator:1699", "心", zh="心", en="Hsin", score=0.95)
     assert evaluate_knowledge_admission("心大人今天心情很好", [hsin_candidate], locked_surfaces=("心大人",)).candidates == ()
 
+    # The same single-char rule must apply to the remaining uncovered alias
+    # positions after a complete official surface trims the covered occurrence.
+    heart_alias = _cand(
+        "resonator:1699", "心", zh="心", en="Hsin", score=0.95,
+        retrieval_channel="lexical_alias",
+        evidence_tier="exact_alias",
+        matched_source_spans=((0, 1), (5, 6)),
+        requires_domain_context=True,
+    )
+    heart_adult = _cand(
+        "term:heart_adult", "心大人", zh="心大人", en="Heart Adult",
+        entity_type="term",
+        evidence_tier="exact_surface",
+        matched_source_spans=((0, 3),),
+    )
+    assert [
+        candidate.entity_id
+        for candidate in evaluate_knowledge_admission(
+            "心大人今天心情很好",
+            [heart_alias, heart_adult],
+            prompt_injection=True,
+        ).candidates
+    ] == ["term:heart_adult"]
+
     # Finding 1b: case/whitespace-normalized span coverage blocks "Iron Forge"
     forge_candidate = _cand("area:900", "Iron Forge", zh="铁砧炉", en="Iron Forge", entity_type="area", retrieval_channel="lexical_alias", score=0.9)
     assert evaluate_knowledge_admission("Ancient IRON FORGE", [forge_candidate], locked_surfaces=("Ancient IRON FORGE",)).candidates == ()

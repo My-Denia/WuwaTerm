@@ -46,6 +46,7 @@ from .domain_knowledge import (
     compact_domain_knowledge_char_cap,
     domain_knowledge_prompt_token_budget,
     estimate_prompt_tokens,
+    is_reliable_complete_official_candidate,
     prepare_prompt_domain_knowledge_candidates,
 )
 from .evidence import (
@@ -2331,14 +2332,14 @@ def _join_hints(hints: Iterable[str]) -> str:
     return "; ".join(parts)
 
 
-def _candidate_note(candidate: DomainKnowledgeCandidate, *, hint: str = "") -> str:
-    """Compact note for one KB candidate: its gloss plus any rendered hint.
+def _candidate_note(*, gloss: str = "", hint: str = "") -> str:
+    """Compact note for one KB candidate from text that actually rendered.
 
-    ``hint`` is the v6 background text that actually survived the budget for
-    this candidate's line. A hint dropped by the budget never reaches the
-    prompt-reference gloss or the ledger mention.
+    Both ``gloss`` and ``hint`` are the compact text that survived the budget
+    for this candidate's line. A gloss or hint dropped by the budget never
+    reaches the prompt-reference gloss or the ledger mention.
     """
-    return " · ".join(part for part in (candidate.context_gloss, hint) if part)
+    return " · ".join(part for part in (gloss, hint) if part)
 
 
 def _facts_by_entity(
@@ -2455,13 +2456,12 @@ def render_compact_domain_knowledge(
     )
     rendered_lines: list[str] = []
 
-    def _fits(
-        variant: str,
+    def _fits_body(
+        trial_body: str,
         *,
         char_limit: int | None = None,
         token_cap: int | None = None,
     ) -> bool:
-        trial_body = "\n".join((*rendered_lines, variant))
         if len(trial_body) > (char_cap if char_limit is None else char_limit):
             return False
         effective_token_limit = token_limit if token_cap is None else token_cap
@@ -2474,6 +2474,18 @@ def render_compact_domain_knowledge(
                 and len(trial_body) <= DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS
             )
         return True
+
+    def _fits(
+        variant: str,
+        *,
+        char_limit: int | None = None,
+        token_cap: int | None = None,
+    ) -> bool:
+        return _fits_body(
+            "\n".join((*rendered_lines, variant)),
+            char_limit=char_limit,
+            token_cap=token_cap,
+        )
 
     grouped: dict[str, list[DomainKnowledgeCandidate]] = {}
     for candidate in renderable:
@@ -2538,10 +2550,21 @@ def render_compact_domain_knowledge(
         rendered_lines.append(line)
         background_facts.append(replace(group_facts[0], hint=hint))
 
-    kept_surface_order: list[str] = []
-    rendered_hints: dict[str, str] = {}
+    background_lines = tuple(rendered_lines)
+    entries: list[
+        tuple[
+            str,
+            str,
+            str,
+            tuple[str, ...],
+            tuple[tuple[str, bool, bool], ...],
+            bool,
+        ]
+    ] = []
     for source, group in grouped.items():
         base_line, targets = _kb_group_line(group, to_chinese=to_chinese)
+        if not base_line:
+            continue
         ambiguous = (
             len({c.entity_id for c in group}) > 1
             or len(targets) > 1
@@ -2563,6 +2586,7 @@ def render_compact_domain_knowledge(
                     joined = candidate_tag
             if joined:
                 tags_text = f" [{joined}]"
+        gloss_parts: tuple[str, ...] = ()
         gloss_text = ""
         if ambiguous:
             glosses: list[str] = []
@@ -2572,34 +2596,133 @@ def render_compact_domain_knowledge(
                     glosses.append(compact)
                 if len(glosses) == 2:
                     break
-            if glosses:
-                gloss_text = " — " + " / ".join(glosses)
+            gloss_parts = tuple(glosses)
+            if gloss_parts:
+                gloss_text = " — " + " / ".join(gloss_parts)
         # The v6 hint ranks above the gloss (a dossier slot or a real sense
         # conflict is more useful than prose) but never above the base pair:
         # the fallback chain always leaves the plain term line.
         hint_text = _group_hint(group, facts_by_entity)
         hint_suffix = f"; {hint_text}" if hint_text else ""
-        variants = (
-            base_line + tags_text + hint_suffix + gloss_text,
-            base_line + tags_text + hint_suffix,
-            base_line + tags_text + gloss_text,
-            base_line + tags_text,
-            base_line,
+        variants: tuple[tuple[str, bool, bool], ...] = (
+            (
+                base_line + tags_text + hint_suffix + gloss_text,
+                bool(hint_text),
+                bool(gloss_parts),
+            ),
+            (base_line + tags_text + hint_suffix, bool(hint_text), False),
+            (base_line + tags_text + gloss_text, False, bool(gloss_parts)),
+            (base_line + tags_text, False, False),
+            (base_line, False, False),
         )
-        chosen = ""
-        chosen_hint = False
-        for index, variant in enumerate(variants):
-            if not variant or not _fits(variant):
+        protected = (
+            not ambiguous
+            and all(
+                is_reliable_complete_official_candidate(candidate)
+                and _kb_candidate_full_name(candidate, to_chinese=to_chinese) is None
+                for candidate in group
+            )
+        )
+        entries.append(
+            (source, base_line, hint_text, gloss_parts, variants, protected)
+        )
+
+    def _layout(
+        *,
+        reserve_protected: bool,
+        allowed: set[int] | None,
+    ) -> tuple[list[str | None], list[bool], list[bool]]:
+        planned: list[str | None] = [None] * len(entries)
+        hinted = [False] * len(entries)
+        glossed = [False] * len(entries)
+
+        def _fits_planned(
+            *,
+            trial_index: int | None = None,
+            trial_line: str | None = None,
+        ) -> bool:
+            lines = [*background_lines]
+            for index, line in enumerate(planned):
+                if index == trial_index and trial_line is not None:
+                    lines.append(trial_line)
+                elif line is not None:
+                    lines.append(line)
+            return _fits_body("\n".join(lines))
+
+        reserved: set[int] = set()
+        if reserve_protected:
+            for index, entry in enumerate(entries):
+                if allowed is not None and index not in allowed:
+                    continue
+                if not entry[5]:
+                    continue
+                base_line = entry[1]
+                if _fits_planned(trial_index=index, trial_line=base_line):
+                    planned[index] = base_line
+                    reserved.add(index)
+
+        for index, (
+            _source,
+            base_line,
+            _hint_text,
+            _gloss_parts,
+            variants,
+            _protected,
+        ) in enumerate(entries):
+            if allowed is not None and index not in allowed:
                 continue
-            chosen = variant
-            chosen_hint = bool(hint_text) and index < 2
-            break
-        if not chosen:
+            if index in reserved:
+                for variant, includes_hint, includes_gloss in variants[:-1]:
+                    if not variant or variant == base_line:
+                        continue
+                    planned[index] = variant
+                    if _fits_planned():
+                        hinted[index] = includes_hint
+                        glossed[index] = includes_gloss
+                        break
+                    planned[index] = base_line
+                continue
+            for variant, includes_hint, includes_gloss in variants:
+                if not variant:
+                    continue
+                planned[index] = variant
+                if _fits_planned():
+                    hinted[index] = includes_hint
+                    glossed[index] = includes_gloss
+                    break
+                planned[index] = None
+            else:
+                planned[index] = None
+        return planned, hinted, glossed
+
+    baseline_planned, _, _ = _layout(reserve_protected=False, allowed=None)
+    baseline_kept = {
+        index for index, line in enumerate(baseline_planned) if line is not None
+    }
+    allowed = baseline_kept | {
+        index for index, entry in enumerate(entries) if entry[5]
+    }
+    planned, hinted_indices, glossed_indices = _layout(
+        reserve_protected=True, allowed=allowed
+    )
+
+    kept_surface_order: list[str] = []
+    rendered_hints: dict[str, str] = {}
+    rendered_glosses: dict[str, tuple[str, ...]] = {}
+    for index, entry in enumerate(entries):
+        if planned[index] is None:
             continue
-        if chosen_hint:
-            rendered_hints[source] = hint_text
-        rendered_lines.append(chosen)
+        source, _base_line, hint_text, gloss_parts, _variants, _protected = entry
         kept_surface_order.append(source)
+        if hinted_indices[index]:
+            rendered_hints[source] = hint_text
+        if glossed_indices[index]:
+            rendered_glosses[source] = gloss_parts
+
+    rendered_lines = [
+        *background_lines,
+        *(line for line in planned if line is not None),
+    ]
     if not rendered_lines:
         return CompactDomainKnowledgeRender()
     lines = tuple(rendered_lines)
@@ -2629,6 +2752,13 @@ def render_compact_domain_knowledge(
         )
         for fact in background_facts
     ]
+
+    def _surviving_gloss(candidate: DomainKnowledgeCandidate) -> str:
+        compact = _compact_gloss(candidate.context_gloss, to_chinese=to_chinese)
+        if compact and compact in rendered_glosses.get(candidate.source_surface, ()):
+            return compact
+        return ""
+
     references.extend(
         PromptReferenceRecord(
             kind="domain_knowledge",
@@ -2640,7 +2770,7 @@ def render_compact_domain_knowledge(
             trust_tier=candidate.trust_tier,
             retrieval_channel=candidate.retrieval_channel,
             gloss=_candidate_note(
-                candidate,
+                gloss=_surviving_gloss(candidate),
                 hint=rendered_hints.get(candidate.source_surface, ""),
             )
             or None,
@@ -2876,13 +3006,26 @@ def _find_surface_spans(source: str, surface: str) -> tuple[tuple[int, int], ...
 def _candidate_ledger_spans(
     source: str, candidate: DomainKnowledgeCandidate
 ) -> tuple[tuple[int, int], ...]:
-    valid: list[tuple[int, int]] = []
-    for start, end in candidate.matched_source_spans:
-        if 0 <= start < end <= len(source):
-            valid.append((start, end))
+    surface_norm = normalize_text(candidate.source_surface)
+    if not surface_norm:
+        return ()
+    surface_spans = _find_surface_spans(source, candidate.source_surface)
+    valid = tuple(
+        (start, end)
+        for start, end in candidate.matched_source_spans
+        if 0 <= start < end <= len(source)
+        and (
+            (start, end) in surface_spans
+            or normalize_text(source[start:end]) == surface_norm
+        )
+    )
     if valid:
-        return tuple(valid)
-    return _find_surface_spans(source, candidate.source_surface)
+        return valid
+    # A shorter FTS probe span is not the official surface mention; resolve
+    # the full source occurrence instead of recording the truncated fragment.
+    return tuple(
+        span for span in surface_spans if 0 <= span[0] < span[1] <= len(source)
+    )
 
 
 def assemble_request_evidence(
