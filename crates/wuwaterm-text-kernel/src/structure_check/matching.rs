@@ -99,24 +99,14 @@ fn claim_builds(
     }
 }
 
-fn claim_tokens(
-    tokens: &[NumberToken],
-    used: &mut [bool],
-    pool: &mut Pool<'_>,
-    match_facets: bool,
-    mut other_used: Option<&mut [bool]>,
-) {
+fn claim_tokens(tokens: &[NumberToken], used: &mut [bool], pool: &mut Pool<'_>) {
     for (position, token) in tokens.iter().enumerate() {
         if used[position] {
             continue;
         }
-        let facets = match_facets.then_some(token.facets);
         for value in &token.values {
-            if let Some(m) = pool.take(value, facets, &[]) {
+            if let Some(m) = pool.take(value, None, &[]) {
                 pool.used[m] = true;
-                if let Some(ref mut other) = other_used {
-                    other[m] = true;
-                }
                 used[position] = true;
                 break;
             }
@@ -266,7 +256,9 @@ fn pair_comma_grouped(
 ) {
     let mut pool = Pool::new(other_used, other.iter().map(|t| (t.values.as_slice(), Some(t.facets))));
     for (position, token) in grouped.iter().enumerate() {
-        if grouped_used[position] || !token.folded.as_bytes().contains(&b',') {
+        // A scaled number's folded digits are only its mantissa; never split
+        // them as a comma list and drop the scale from the comparison.
+        if grouped_used[position] || token.scaled || !token.folded.as_bytes().contains(&b',') {
             continue;
         }
         let mut held = Vec::new();
@@ -294,10 +286,6 @@ fn pair_comma_grouped(
 fn pair_tokens(left: &[NumberToken], right: &[NumberToken]) -> (Vec<bool>, Vec<bool>) {
     let (mut left_used, mut right_used) = (vec![false; left.len()], vec![false; right.len()]);
     pair_same_values(left, right, &mut left_used, &mut right_used);
-
-    let mut pool = Pool::new(&right_used, right.iter().map(|t| (t.values.as_slice(), Some(t.facets))));
-    claim_tokens(left, &mut left_used, &mut pool, true, Some(&mut right_used));
-
     pair_comma_grouped(left, right, &mut left_used, &mut right_used);
     pair_comma_grouped(right, left, &mut right_used, &mut left_used);
     (left_used, right_used)
@@ -346,7 +334,7 @@ fn apply_excuses(
 ) {
     let empty_used = vec![false; excuses.len()];
     let mut pool = Pool::new(&empty_used, excuses.iter().map(|v| (v.as_slice(), None)));
-    claim_tokens(tokens, used, &mut pool, false, None);
+    claim_tokens(tokens, used, &mut pool);
     claim_builds(builds, built, &mut pool, None);
 }
 

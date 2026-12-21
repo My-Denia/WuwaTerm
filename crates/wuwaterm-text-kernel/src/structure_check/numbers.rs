@@ -31,10 +31,13 @@ const MEASURE_PERCENT: u8 = 0b010;
 const MEASURE_MULTIPLIER: u8 = 0b100;
 const MEASURE_COUNT_OR_MULTIPLIER: u8 = MEASURE_PLAIN | MEASURE_MULTIPLIER;
 
-const UNIT_SECOND: u8 = 0b0001;
-const UNIT_MINUTE: u8 = 0b0010;
-const UNIT_HOUR: u8 = 0b0100;
-const UNIT_METER: u8 = 0b1000;
+const UNIT_SECOND: u8 = 0b000_0001;
+const UNIT_MINUTE: u8 = 0b000_0010;
+const UNIT_HOUR: u8 = 0b000_0100;
+const UNIT_METER: u8 = 0b000_1000;
+const UNIT_GRAM: u8 = 0b001_0000;
+const UNIT_WATT: u8 = 0b010_0000;
+const UNIT_WATT_HOUR: u8 = 0b100_0000;
 const UNIT_METER_OR_MINUTE: u8 = UNIT_METER | UNIT_MINUTE;
 
 const SIGN_NONE: u8 = 0;
@@ -77,6 +80,18 @@ pub(super) struct NumberToken {
     pub(super) key: String,
     pub(super) folded: String,
     pub(super) facets: Facets,
+    pub(super) scaled: bool,
+}
+
+struct ReadNumber {
+    head: usize,
+    tail: usize,
+    facets: Facets,
+    canonical: String,
+    scalable: bool,
+    explicit_scale: Option<usize>,
+    scale_shift: Option<usize>,
+    folded: String,
 }
 
 #[derive(Clone, Debug)]
@@ -107,6 +122,10 @@ static_regex!(
 );
 static_regex!(en_word_re, r"[A-Za-z]+");
 static_regex!(range_join_re, r"\A(?:[ \t]*[-–—~〜至到/][ \t]*|[ \t]+to[ \t]+)\z");
+static_regex!(
+    scale_range_join_re,
+    r"\A(?:[ \t]*[-–—~〜至到][ \t]*|[ \t]+[Tt][Oo][ \t]+)\z"
+);
 
 struct PolarityBeforeMatcher {
     ac: AhoCorasick,
@@ -271,7 +290,56 @@ fn is_stat_abbrev(word: &str) -> bool {
 
 #[inline]
 fn is_range_before_dash(c: char) -> bool {
-    matches!(c, '%' | '秒' | '米' | '倍' | '层' | '次' | '级' | '个' | '点')
+    matches!(
+        c,
+        '%' | '秒' | '米' | '里' | '克' | '斤' | '瓦' | '时' | '倍' | '层' | '次' | '级' | '个'
+            | '点' | '十' | '百' | '千' | '万' | '萬' | '亿' | '億'
+    )
+}
+
+#[inline]
+fn is_currency_symbol(c: char) -> bool {
+    matches!(c, '$' | '€' | '£' | '¥' | '￥' | '₩')
+}
+
+/// Exact `a <= b` comparison for canonical unsigned ASCII decimals produced by
+/// `canonical_decimal_shifted` (no leading zeros except `"0"`, no trailing
+/// fractional zeros, no trailing `'.'`).
+fn canonical_decimal_lte(a: &str, b: &str) -> bool {
+    let (ai, af) = a.split_once('.').unwrap_or((a, ""));
+    let (bi, bf) = b.split_once('.').unwrap_or((b, ""));
+    match ai.len().cmp(&bi.len()).then_with(|| ai.cmp(bi)) {
+        std::cmp::Ordering::Less => true,
+        std::cmp::Ordering::Greater => false,
+        std::cmp::Ordering::Equal => af <= bf,
+    }
+}
+
+fn is_scale_range_join(fence: &str, left_head: usize, left_tail: usize, right_head: usize) -> bool {
+    if left_tail > right_head {
+        return false;
+    }
+    let join_re = scale_range_join_re();
+    if join_re.is_match(&fence[left_tail..right_head]) {
+        return true;
+    }
+    if let Some((sym_pos, sym)) = prev_char(fence, right_head) {
+        if sym_pos >= left_tail
+            && is_currency_symbol(sym)
+            && prev_char(fence, left_head).is_some_and(|(_, left_sym)| left_sym == sym)
+        {
+            return join_re.is_match(&fence[left_tail..sym_pos]);
+        }
+    }
+    false
+}
+
+fn is_chain_link(fence: &str, left_head: usize, left_tail: usize, right_head: usize) -> bool {
+    if left_tail > right_head {
+        return false;
+    }
+    range_join_re().is_match(&fence[left_tail..right_head])
+        || is_scale_range_join(fence, left_head, left_tail, right_head)
 }
 
 fn ascii_word_before(text: &str, at: usize) -> &str {
@@ -839,13 +907,38 @@ fn scan_digit_numbers(view: &str) -> Vec<(usize, usize)> {
     out
 }
 
-fn match_cn_multiplier_after(view: &str, pos: usize) -> Option<usize> {
-    cn_multiplier_shift(next_char(view, skip_ascii_ws(view, pos))?)
+fn match_cn_multiplier_after(fence: &str, pos: usize) -> Option<(usize, usize, usize)> {
+    let start = skip_ascii_ws(fence, pos);
+    let rest = &fence[start..];
+    // `百分之` opens the next number's percentage facet (`5 百分之10`), not `×100`.
+    if rest.starts_with("百分之") {
+        return None;
+    }
+    let first = rest.chars().next()?;
+    let shift1 = cn_multiplier_shift(first)?;
+    let end1 = start + first.len_utf8();
+    let after1 = next_char(fence, end1);
+    if let Some(second) = after1 {
+        if let Some(shift2) = cn_multiplier_shift(second) {
+            if (shift1 < 4 && shift2 == 4) || (shift1 <= 4 && shift2 == 8) {
+                return Some((shift1 + shift2, start, end1 + second.len_utf8()));
+            }
+        }
+    }
+    // Bare `十`/`拾` before a Chinese digit (`2025 十一月`) or `月`/`分`
+    // (`5 十月`, `5 十分`) opens a separate date or word, not `×10`.
+    if shift1 == 1
+        && after1.is_some_and(|c| is_cn_digit(c).is_some() || matches!(c, '月' | '分'))
+    {
+        return None;
+    }
+    Some((shift1, start, end1))
 }
 
-fn match_en_scale_after(view: &str, pos: usize) -> Option<usize> {
+fn match_en_scale_after(fence: &str, pos: usize) -> Option<(usize, usize, usize)> {
     const SCALES: &[(&[&str], usize)] = &[(&["thousand"], 3), (&["million"], 6), (&["billion"], 9)];
-    match_ci_groups(view, skip_ascii_ws(view, pos), SCALES, is_py_word_char).map(|(shift, _)| shift)
+    let start = skip_ascii_ws(fence, pos);
+    match_ci_groups(fence, start, SCALES, is_py_word_char).map(|(shift, end)| (shift, start, end))
 }
 
 fn is_list_label(view: &str, start: usize, end: usize, token: &str) -> bool {
@@ -871,51 +964,146 @@ fn is_list_label(view: &str, start: usize, end: usize, token: &str) -> bool {
 enum UnitFacet {
     Measure(u8),
     Unit(u8),
+    ScaledUnit(u8, usize),
 }
 
-fn match_unit_attached(fence: &str, pos: usize) -> Option<(UnitFacet, usize)> {
-    const LITERAL_UNITS: &[(&str, UnitFacet)] = &[
-        ("%", UnitFacet::Measure(MEASURE_PERCENT)),
-        ("个百分点", UnitFacet::Measure(MEASURE_PERCENT)),
-        ("百分点", UnitFacet::Measure(MEASURE_PERCENT)),
-        ("倍", UnitFacet::Measure(MEASURE_MULTIPLIER)),
-        ("秒", UnitFacet::Unit(UNIT_SECOND)),
-        ("分钟", UnitFacet::Unit(UNIT_MINUTE)),
-        ("小时", UnitFacet::Unit(UNIT_HOUR)),
-        ("米", UnitFacet::Unit(UNIT_METER)),
-    ];
-    let rest = &fence[pos..];
-    for &(prefix, facet) in LITERAL_UNITS {
-        if rest.starts_with(prefix) {
-            return Some((facet, pos + prefix.len()));
+#[derive(Clone, Copy)]
+enum UnitMatch {
+    Literal,
+    AttachedSymbol,
+    SymbolCaseSensitive,
+    SymbolAsciiCi,
+    WordAsciiCi,
+}
+
+/// Single unified unit table mapping each supported unit spelling to its base
+/// facet and decimal scale shift, shared by attached, spaced, and post-scale
+/// unit recognition. Longer prefixes precede shorter ones.
+const UNIT_TABLE: &[(&str, UnitMatch, UnitFacet)] = &[
+    // Percentages & multipliers
+    ("%", UnitMatch::Literal, UnitFacet::Measure(MEASURE_PERCENT)),
+    ("个百分点", UnitMatch::Literal, UnitFacet::Measure(MEASURE_PERCENT)),
+    ("百分点", UnitMatch::Literal, UnitFacet::Measure(MEASURE_PERCENT)),
+    ("percentage points", UnitMatch::WordAsciiCi, UnitFacet::Measure(MEASURE_PERCENT)),
+    ("percentage point", UnitMatch::WordAsciiCi, UnitFacet::Measure(MEASURE_PERCENT)),
+    ("percent", UnitMatch::WordAsciiCi, UnitFacet::Measure(MEASURE_PERCENT)),
+    ("per cent", UnitMatch::WordAsciiCi, UnitFacet::Measure(MEASURE_PERCENT)),
+    ("pct", UnitMatch::WordAsciiCi, UnitFacet::Measure(MEASURE_PERCENT)),
+    ("倍", UnitMatch::Literal, UnitFacet::Measure(MEASURE_MULTIPLIER)),
+    ("times", UnitMatch::WordAsciiCi, UnitFacet::Measure(MEASURE_COUNT_OR_MULTIPLIER)),
+    ("-fold", UnitMatch::WordAsciiCi, UnitFacet::Measure(MEASURE_MULTIPLIER)),
+    ("fold", UnitMatch::WordAsciiCi, UnitFacet::Measure(MEASURE_MULTIPLIER)),
+    ("x", UnitMatch::AttachedSymbol, UnitFacet::Measure(MEASURE_MULTIPLIER)),
+    ("X", UnitMatch::AttachedSymbol, UnitFacet::Measure(MEASURE_MULTIPLIER)),
+    ("×", UnitMatch::AttachedSymbol, UnitFacet::Measure(MEASURE_MULTIPLIER)),
+    // Time
+    ("秒", UnitMatch::Literal, UnitFacet::Unit(UNIT_SECOND)),
+    ("分钟", UnitMatch::Literal, UnitFacet::Unit(UNIT_MINUTE)),
+    ("小时", UnitMatch::Literal, UnitFacet::Unit(UNIT_HOUR)),
+    ("seconds", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_SECOND)),
+    ("second", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_SECOND)),
+    ("secs", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_SECOND)),
+    ("sec", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_SECOND)),
+    ("minutes", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_MINUTE)),
+    ("minute", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_MINUTE)),
+    ("mins", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_MINUTE)),
+    ("min", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_MINUTE)),
+    ("hours", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_HOUR)),
+    ("hour", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_HOUR)),
+    ("hrs", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_HOUR)),
+    ("hr", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_HOUR)),
+    ("s", UnitMatch::AttachedSymbol, UnitFacet::Unit(UNIT_SECOND)),
+    ("h", UnitMatch::AttachedSymbol, UnitFacet::Unit(UNIT_HOUR)),
+    // Distance (base: metre)
+    ("千米", UnitMatch::Literal, UnitFacet::ScaledUnit(UNIT_METER, 3)),
+    ("公里", UnitMatch::Literal, UnitFacet::ScaledUnit(UNIT_METER, 3)),
+    ("米", UnitMatch::Literal, UnitFacet::Unit(UNIT_METER)),
+    ("kilometers", UnitMatch::WordAsciiCi, UnitFacet::ScaledUnit(UNIT_METER, 3)),
+    ("kilometer", UnitMatch::WordAsciiCi, UnitFacet::ScaledUnit(UNIT_METER, 3)),
+    ("kilometres", UnitMatch::WordAsciiCi, UnitFacet::ScaledUnit(UNIT_METER, 3)),
+    ("kilometre", UnitMatch::WordAsciiCi, UnitFacet::ScaledUnit(UNIT_METER, 3)),
+    ("km", UnitMatch::SymbolAsciiCi, UnitFacet::ScaledUnit(UNIT_METER, 3)),
+    ("meters", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_METER)),
+    ("meter", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_METER)),
+    ("metres", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_METER)),
+    ("metre", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_METER)),
+    ("m", UnitMatch::AttachedSymbol, UnitFacet::Unit(UNIT_METER_OR_MINUTE)),
+    // Mass (base: gram)
+    ("千克", UnitMatch::Literal, UnitFacet::ScaledUnit(UNIT_GRAM, 3)),
+    ("公斤", UnitMatch::Literal, UnitFacet::ScaledUnit(UNIT_GRAM, 3)),
+    ("克", UnitMatch::Literal, UnitFacet::Unit(UNIT_GRAM)),
+    ("kilograms", UnitMatch::WordAsciiCi, UnitFacet::ScaledUnit(UNIT_GRAM, 3)),
+    ("kilogram", UnitMatch::WordAsciiCi, UnitFacet::ScaledUnit(UNIT_GRAM, 3)),
+    ("kg", UnitMatch::SymbolAsciiCi, UnitFacet::ScaledUnit(UNIT_GRAM, 3)),
+    ("grams", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_GRAM)),
+    ("gram", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_GRAM)),
+    ("g", UnitMatch::SymbolCaseSensitive, UnitFacet::Unit(UNIT_GRAM)),
+    // Energy (base: watt-hour) & power (base: watt)
+    ("千瓦时", UnitMatch::Literal, UnitFacet::ScaledUnit(UNIT_WATT_HOUR, 3)),
+    ("千瓦", UnitMatch::Literal, UnitFacet::ScaledUnit(UNIT_WATT, 3)),
+    ("瓦时", UnitMatch::Literal, UnitFacet::Unit(UNIT_WATT_HOUR)),
+    ("瓦", UnitMatch::Literal, UnitFacet::Unit(UNIT_WATT)),
+    ("kilowatts", UnitMatch::WordAsciiCi, UnitFacet::ScaledUnit(UNIT_WATT, 3)),
+    ("kilowatt", UnitMatch::WordAsciiCi, UnitFacet::ScaledUnit(UNIT_WATT, 3)),
+    ("kwh", UnitMatch::SymbolAsciiCi, UnitFacet::ScaledUnit(UNIT_WATT_HOUR, 3)),
+    ("kw", UnitMatch::SymbolAsciiCi, UnitFacet::ScaledUnit(UNIT_WATT, 3)),
+    ("watts", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_WATT)),
+    ("watt", UnitMatch::WordAsciiCi, UnitFacet::Unit(UNIT_WATT)),
+    ("wh", UnitMatch::SymbolAsciiCi, UnitFacet::Unit(UNIT_WATT_HOUR)),
+    ("W", UnitMatch::SymbolCaseSensitive, UnitFacet::Unit(UNIT_WATT)),
+];
+
+fn match_unit(fence: &str, pos: usize, allow_ws: bool) -> Option<(UnitFacet, usize, usize)> {
+    let start = if allow_ws { skip_ascii_ws(fence, pos) } else { pos };
+    let has_ws = start > pos;
+    let rest = &fence[start..];
+    if rest.is_empty() {
+        return None;
+    }
+    for &(pat, kind, facet) in UNIT_TABLE {
+        match kind {
+            UnitMatch::Literal => {
+                if rest.starts_with(pat) {
+                    return Some((facet, start, start + pat.len()));
+                }
+            }
+            UnitMatch::AttachedSymbol => {
+                if !has_ws && rest.starts_with(pat) {
+                    let end = start + pat.len();
+                    if !alnum_after(fence, end) {
+                        return Some((facet, start, end));
+                    }
+                }
+            }
+            UnitMatch::SymbolCaseSensitive => {
+                if rest.starts_with(pat) {
+                    let end = start + pat.len();
+                    if !alnum_after(fence, end) {
+                        return Some((facet, start, end));
+                    }
+                }
+            }
+            UnitMatch::SymbolAsciiCi => {
+                if let Some(len) = match_ascii_ci_prefix(rest, pat) {
+                    let end = start + len;
+                    if !alnum_after(fence, end) {
+                        return Some((facet, start, end));
+                    }
+                }
+            }
+            UnitMatch::WordAsciiCi => {
+                if allow_ws {
+                    if let Some(len) = match_ascii_ci_prefix(rest, pat) {
+                        let end = start + len;
+                        if !next_char(fence, end).is_some_and(is_py_ci_ascii_alpha) {
+                            return Some((facet, start, end));
+                        }
+                    }
+                }
+            }
         }
     }
-    let first = rest.chars().next()?;
-    let after = pos + first.len_utf8();
-    let facet = match first {
-        'x' | 'X' | '×' => UnitFacet::Measure(MEASURE_MULTIPLIER),
-        's' => UnitFacet::Unit(UNIT_SECOND),
-        'h' => UnitFacet::Unit(UNIT_HOUR),
-        'm' => UnitFacet::Unit(UNIT_METER_OR_MINUTE),
-        _ => return None,
-    };
-    (!alnum_after(fence, after)).then_some((facet, after))
-}
-
-fn match_unit_word(fence: &str, pos: usize) -> Option<(UnitFacet, usize)> {
-    const GROUPS: &[(&[&str], UnitFacet)] = &[
-        (
-            &["%", "percentage points", "percentage point", "percent", "per cent", "pct"],
-            UnitFacet::Measure(MEASURE_PERCENT),
-        ),
-        (&["times"], UnitFacet::Measure(MEASURE_COUNT_OR_MULTIPLIER)),
-        (&["-fold", "fold"], UnitFacet::Measure(MEASURE_MULTIPLIER)),
-        (&["secs", "sec", "seconds", "second"], UnitFacet::Unit(UNIT_SECOND)),
-        (&["mins", "min", "minutes", "minute"], UnitFacet::Unit(UNIT_MINUTE)),
-        (&["hrs", "hr", "hours", "hour"], UnitFacet::Unit(UNIT_HOUR)),
-        (&["meters", "meter", "metres", "metre"], UnitFacet::Unit(UNIT_METER)),
-    ];
-    match_ci_groups(fence, skip_ascii_ws(fence, pos), GROUPS, is_py_ci_ascii_alpha)
+    None
 }
 
 fn explicit_sign(fence: &str, at: usize) -> u8 {
@@ -1100,55 +1288,125 @@ fn merge_measure(current: u8, written: u8) -> u8 {
     }
 }
 
-fn read_facets(fence: &str, start: usize, end: usize) -> (Facets, usize, usize) {
-    let (mut measure, mut units, mut sign, mut head) = (MEASURE_PLAIN, 0u8, SIGN_NONE, start);
-    if let Some((before_pos, before)) = prev_char(fence, start) {
-        if matches!(before, '+' | '-' | '\u{2212}' | '\u{2013}') {
-            sign = explicit_sign(fence, before_pos);
-            if sign != SIGN_NONE {
-                head = before_pos;
-            }
-        } else if matches!(before, 'x' | 'X' | '×') && !alnum_before(fence, before_pos) {
-            measure = MEASURE_COUNT_OR_MULTIPLIER;
-            head = before_pos;
-        } else if fence[..start].ends_with("百分之") {
-            measure = MEASURE_PERCENT;
-            head = start - "百分之".len();
+struct FacetRead {
+    facets: Facets,
+    head: usize,
+    tail: usize,
+    scale_shift: Option<usize>,
+    masked_ranges: [(usize, usize); 2],
+    masked_len: usize,
+}
+
+impl FacetRead {
+    fn push_masked(&mut self, s: usize, e: usize) {
+        if self.masked_len < self.masked_ranges.len() && s < e {
+            self.masked_ranges[self.masked_len] = (s, e);
+            self.masked_len += 1;
         }
     }
 
-    let (mut polarity, new_head) = polarity_before(fence, head);
-    head = new_head;
+    fn apply_unit(
+        &mut self,
+        fence: &str,
+        facet: UnitFacet,
+        unit_start: usize,
+        unit_end: usize,
+        scale_allowed: bool,
+    ) {
+        match facet {
+            UnitFacet::Measure(written) => {
+                self.facets.measure = merge_measure(self.facets.measure, written);
+            }
+            UnitFacet::Unit(u) => self.facets.units = u,
+            UnitFacet::ScaledUnit(u, shift) => {
+                self.facets.units = u;
+                if scale_allowed {
+                    self.scale_shift = Some(self.scale_shift.map_or(shift, |prev| prev + shift));
+                }
+            }
+        }
+        if fence[unit_start..unit_end].contains(['百', '千']) {
+            self.push_masked(unit_start, unit_end);
+        }
+    }
+}
 
-    let mut tail = end;
+fn read_facets(fence: &str, start: usize, end: usize, scale_allowed: bool) -> FacetRead {
+    let mut out = FacetRead {
+        facets: PLAIN_FACETS,
+        head: start,
+        tail: end,
+        scale_shift: None,
+        masked_ranges: [(0, 0); 2],
+        masked_len: 0,
+    };
+    if let Some((before_pos, before)) = prev_char(fence, start) {
+        if matches!(before, '+' | '-' | '\u{2212}' | '\u{2013}') {
+            out.facets.sign = explicit_sign(fence, before_pos);
+            if out.facets.sign != SIGN_NONE {
+                out.head = before_pos;
+            }
+        } else if matches!(before, 'x' | 'X' | '×') && !alnum_before(fence, before_pos) {
+            out.facets.measure = MEASURE_COUNT_OR_MULTIPLIER;
+            out.head = before_pos;
+        } else if fence[..start].ends_with("百分之") {
+            out.facets.measure = MEASURE_PERCENT;
+            out.head = start - "百分之".len();
+        }
+    }
+
+    let (polarity, new_head) = polarity_before(fence, out.head);
+    out.facets.polarity = polarity;
+    out.head = new_head;
+
     let mut reach = past_tags(fence, end);
     let mut contiguous = reach == end;
 
-    if let Some((facet, unit_end)) =
-        match_unit_attached(fence, reach).or_else(|| match_unit_word(fence, reach))
-    {
-        match facet {
-            UnitFacet::Measure(written) => measure = merge_measure(measure, written),
-            UnitFacet::Unit(u) => units = u,
-        }
+    // Resolve unit words before bare scale multipliers so scaled units
+    // (`5千米`/`5 km`, `5千克`/`5 kg`, `5千瓦`/`5 kW`, `5百分点`) bind on
+    // unit boundaries using the single unified unit table.
+    if let Some((facet, unit_start, unit_end)) = match_unit(fence, reach, true) {
+        out.apply_unit(fence, facet, unit_start, unit_end, scale_allowed);
         reach = unit_end;
         if contiguous {
-            tail = reach;
+            out.tail = reach;
+        }
+    } else if scale_allowed {
+        if let Some((shift, s_start, s_end)) =
+            match_cn_multiplier_after(fence, reach).or_else(|| match_en_scale_after(fence, reach))
+        {
+            out.scale_shift = Some(shift);
+            out.push_masked(s_start, s_end);
+            reach = s_end;
+            if contiguous {
+                out.tail = reach;
+            }
+            let after_scale = past_tags(fence, reach);
+            contiguous = contiguous && after_scale == reach;
+            reach = after_scale;
+
+            if let Some((facet, unit_start, unit_end)) = match_unit(fence, reach, true) {
+                out.apply_unit(fence, facet, unit_start, unit_end, scale_allowed);
+                reach = unit_end;
+                if contiguous {
+                    out.tail = reach;
+                }
+            }
         }
     }
 
     let following = past_tags(fence, reach);
     contiguous = contiguous && following == reach;
     if let Some((after_pol, after_end)) = match_polarity_after(fence, following) {
-        if polarity == POLARITY_NONE {
-            polarity = after_pol;
+        if out.facets.polarity == POLARITY_NONE {
+            out.facets.polarity = after_pol;
         }
         if contiguous {
-            tail = after_end;
+            out.tail = after_end;
         }
     }
 
-    (Facets { measure, units, sign, polarity }, head, tail)
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1172,7 +1430,8 @@ pub(super) fn number_tokens(
     }
 
     let mut excuses = std::mem::take(&mut nv.specials);
-    let mut read: Vec<(usize, usize, Facets, String, Vec<String>, String)> = Vec::new();
+    let mut read: Vec<ReadNumber> = Vec::new();
+    let mut consumed_scales: Vec<(usize, usize)> = Vec::new();
     let view_bytes = nv.view.as_bytes();
 
     for (start, end) in scan_digit_numbers(&nv.view) {
@@ -1181,17 +1440,6 @@ pub(super) fn number_tokens(
         }
         let token = &nv.view[start..end];
         let (canonical, single_plain) = digit_values(token);
-        let mut values = vec![canonical.clone()];
-        if let Some(ref plain) = single_plain {
-            if let Some(shift) = match_cn_multiplier_after(&nv.view, end) {
-                values.push(canonical_decimal_shifted(plain, shift));
-            }
-            if let Some(shift) = match_en_scale_after(&nv.view, end) {
-                values.push(canonical_decimal_shifted(plain, shift));
-            }
-        }
-        values.sort();
-        values.dedup();
 
         let label = is_list_label(&nv.view, start, end, token);
         let clock_zero =
@@ -1214,56 +1462,154 @@ pub(super) fn number_tokens(
             && hyphen_word.as_bytes()[0].is_ascii_uppercase()
             && !is_stat_abbrev(hyphen_word);
         let letter_glued =
-            (glued_direct || glued_hyphen) && match_unit_attached(&nv.fence, end).is_none();
+            (glued_direct || glued_hyphen) && match_unit(&nv.fence, end, false).is_none();
 
         if label || clock_zero || letter_glued {
-            excuses.push(values);
+            excuses.push(vec![canonical]);
             continue;
         }
-        let (facets, head, tail) = read_facets(&nv.fence, start, end);
-        read.push((head, tail, facets, canonical, values, token.to_string()));
+        let fr = read_facets(&nv.fence, start, end, single_plain.is_some());
+        for &(s_start, s_end) in &fr.masked_ranges[..fr.masked_len] {
+            consumed_scales.push((s_start, s_end));
+        }
+        read.push(ReadNumber {
+            head: fr.head,
+            tail: fr.tail,
+            facets: fr.facets,
+            canonical,
+            scalable: single_plain.is_some(),
+            explicit_scale: fr.scale_shift,
+            scale_shift: fr.scale_shift,
+            folded: token.to_string(),
+        });
+    }
+
+    // Propagate an explicit trailing scale and unit together across unambiguous
+    // 2-endpoint non-descending ranges (e.g. `550–600 million`, `$550–$600 million`,
+    // `5–6万`, `5–10 km`, `5–10 kg`), without overwriting an existing explicit
+    // unit/scale on the left endpoint and excluding `/` ratios, 3+ part chains
+    // on either side (`1–2–3 million`, `1–2万–3万`, `1/2–3 million`), and
+    // cross-scale pairs such as `8000–1.5万`.
+    for idx in 0..read.len().saturating_sub(1) {
+        let following_scale = read[idx + 1].explicit_scale;
+        let following_units = read[idx + 1].facets.units;
+        if following_scale.is_none() && following_units == 0 {
+            continue;
+        }
+        if read[idx].scale_shift.is_some()
+            || read[idx].facets.measure != MEASURE_PLAIN
+            || read[idx].facets.units != 0
+        {
+            continue;
+        }
+        if following_scale.is_some() && !read[idx].scalable {
+            continue;
+        }
+        if (idx > 0
+            && is_chain_link(
+                &nv.fence,
+                read[idx - 1].head,
+                read[idx - 1].tail,
+                read[idx].head,
+            ))
+            || (idx + 2 < read.len()
+                && is_chain_link(
+                    &nv.fence,
+                    read[idx + 1].head,
+                    read[idx + 1].tail,
+                    read[idx + 2].head,
+                ))
+        {
+            continue;
+        }
+        let ascending = match (read[idx].facets.sign, read[idx + 1].facets.sign) {
+            (SIGN_MINUS, SIGN_MINUS) => {
+                canonical_decimal_lte(&read[idx + 1].canonical, &read[idx].canonical)
+            }
+            (SIGN_MINUS, _) => true,
+            (_, SIGN_MINUS) => false,
+            _ => canonical_decimal_lte(&read[idx].canonical, &read[idx + 1].canonical),
+        };
+        if ascending
+            && is_scale_range_join(
+                &nv.fence,
+                read[idx].head,
+                read[idx].tail,
+                read[idx + 1].head,
+            )
+        {
+            if let Some(shift) = following_scale {
+                read[idx].scale_shift = Some(shift);
+            }
+            if following_units != 0 {
+                read[idx].facets.units = following_units;
+            }
+        }
     }
 
     let join_re = range_join_re();
     for idx in (0..read.len().saturating_sub(1)).rev() {
-        let (following_head, following_measure) = (read[idx + 1].0, read[idx + 1].2.measure);
-        let tail = read[idx].1;
-        if read[idx].2.measure == MEASURE_PLAIN
+        let (following_head, following_measure) =
+            (read[idx + 1].head, read[idx + 1].facets.measure);
+        let tail = read[idx].tail;
+        if read[idx].facets.measure == MEASURE_PLAIN
             && matches!(following_measure, MEASURE_PERCENT | MEASURE_MULTIPLIER)
             && tail <= following_head
             && join_re.is_match(&nv.fence[tail..following_head])
         {
-            read[idx].2.measure = following_measure;
+            read[idx].facets.measure = following_measure;
         }
     }
 
     let reportable: Vec<NumberToken> = read
         .into_iter()
-        .map(|(head, tail, facets, canonical, values, folded)| NumberToken {
-            span: nv.orig_span(text, head, tail),
-            values,
-            key: canonical,
-            folded,
-            facets,
+        .map(|number| {
+            let scaled = number.scale_shift.is_some();
+            let value = match number.scale_shift {
+                Some(shift) => canonical_decimal_shifted(&number.canonical, shift),
+                None => number.canonical,
+            };
+            NumberToken {
+                span: nv.orig_span(text, number.head, number.tail),
+                values: vec![value.clone()],
+                key: value,
+                folded: number.folded,
+                facets: number.facets,
+                scaled,
+            }
         })
         .collect();
 
-    for m in cn_numeral_re().find_iter(&nv.view) {
+    // Scale words already bound to a digit number (`million` in `5 million`,
+    // `万` in `500万`) must not also be emitted as standalone word excuses
+    // (`1000000`, `10000`).
+    let excuse_view: Cow<'_, str> = if consumed_scales.is_empty() {
+        Cow::Borrowed(&nv.view)
+    } else {
+        let mut masked = nv.view.clone().into_bytes();
+        for (s_start, s_end) in consumed_scales {
+            masked[s_start..s_end].fill(b' ');
+        }
+        Cow::Owned(String::from_utf8(masked).expect("valid UTF-8 after ASCII space masking"))
+    };
+
+    for m in cn_numeral_re().find_iter(excuse_view.as_ref()) {
         if let Some(val) = chinese_numeral_value(m.as_str()) {
             excuses.push(vec![val]);
         }
     }
-    excuses.extend(english_number_runs(&nv.view).into_iter().map(|v| vec![v]));
+    excuses.extend(english_number_runs(excuse_view.as_ref()).into_iter().map(|v| vec![v]));
 
     // Scan maximal `[A-Za-z0-9]+` runs for standalone uppercase ASCII Roman numerals (1–39)
+    let excuse_bytes = excuse_view.as_bytes();
     let mut rpos = 0usize;
-    while rpos < view_bytes.len() {
-        if view_bytes[rpos].is_ascii_alphanumeric() {
+    while rpos < excuse_bytes.len() {
+        if excuse_bytes[rpos].is_ascii_alphanumeric() {
             let rstart = rpos;
-            rpos = skip_bytes(&nv.view, rpos + 1, |b| b.is_ascii_alphanumeric());
-            let run = &nv.view[rstart..rpos];
+            rpos = skip_bytes(excuse_view.as_ref(), rpos + 1, |b| b.is_ascii_alphanumeric());
+            let run = &excuse_view[rstart..rpos];
             if let Some(roman_val) = parse_ascii_roman_1_to_39(run) {
-                if !(run == "I" && pronoun_i_after(&nv.view, rpos)) {
+                if !(run == "I" && pronoun_i_after(excuse_view.as_ref(), rpos)) {
                     excuses.push(vec![roman_val.to_string()]);
                 }
             }
