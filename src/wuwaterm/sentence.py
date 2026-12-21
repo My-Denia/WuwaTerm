@@ -44,6 +44,7 @@ from .exclusion_metadata import (
     parse_free_text_lock_exclusions as parse_free_text_lock_exclusions,
     parse_free_text_zh_lock_exclusions as parse_free_text_zh_lock_exclusions,
 )
+from .knowledge_probes import iter_latin_token_spans
 from .knowledge_runtime import (
     DomainKnowledgeCandidatesResult,
     KnowledgeBaseStatus,
@@ -1083,39 +1084,34 @@ def _offered_name_covers(
     )
 
 
-def _translated_offered_names(
+def _exact_offered_name_spans(
     source: str,
     offered_names: Sequence[DomainKnowledgeCandidate],
-    target: str,
 ) -> tuple[tuple[str, tuple[tuple[int, int], ...]], ...]:
-    """Complete official names this request offered and the answer translated.
+    """Exact-tier renderable offered KB names with validated LF source spans.
 
-    ``source`` is the text as retrieved and ``target`` the LF view of the
-    answer. Only the two exact evidence tiers count, and only a recorded span
-    whose source slice is the candidate's complete surface: a partial hit, an
-    out-of-range span (a Python slice would silently truncate it) or an
-    untranslated name proves nothing about a short term inside it. The spans
-    are mapped into the LF view that review spans use by dropping the CRLF
-    characters before them; that mapping runs only for a name actually used,
-    and only when the source holds a CRLF at all, so an LF-only document pays
-    one check instead of a scan per occurrence.
+    ``source`` is the text as retrieved. Only the two exact evidence tiers
+    count, and only a recorded span whose source slice is the candidate's
+    complete surface: a partial hit or out-of-range span (a Python slice would
+    silently truncate it) proves nothing. Spans are mapped into the LF view
+    that review spans use by dropping the CRLF characters before them; an
+    LF-only document pays one check instead of a scan per occurrence.
     """
     if not offered_names:
         return ()
     has_crlf = "\r\n" in source
     names: list[tuple[str, tuple[tuple[int, int], ...]]] = []
     # The prompt drops names it cannot render (an identity line, an empty
-    # target); an unseen name is no evidence for the exemption either.
+    # target); an unseen name is no evidence either.
     for candidate in renderable_kb_candidates(offered_names, to_chinese=True):
-        # Only a full name can withdraw a requirement. Partial, gloss and
-        # graph tiers are source evidence, not an official name, and naming
-        # the two exact tiers here keeps a later retrieval widening from
-        # quietly widening this exemption.
+        # Only a full name counts. Partial, gloss and graph tiers are source
+        # evidence, not an official name, and naming the two exact tiers here
+        # keeps a later retrieval widening from quietly widening callers.
         if candidate.evidence_tier not in ("exact_surface", "exact_alias"):
             continue
         surface = candidate.source_surface
         zh = candidate.zh
-        if not surface or not zh or not _contains_term(zh, target):
+        if not surface or not zh:
             continue
         spans: list[tuple[int, int]] = []
         for start, end in candidate.matched_source_spans:
@@ -1517,6 +1513,199 @@ def _out_of_domain_reference_regressed(
     return retry_official > draft_official
 
 
+
+
+_BOOK_TITLE_RE = re.compile(r"《([^《》\n]+)》")
+
+
+def _normalize_work_title(text: str) -> str:
+    """Normalize outer whitespace and curly apostrophe without shifting length."""
+    return text.strip().replace("\u2019", "'")
+
+
+def _trim_quoted_title(
+    text: str, raw_start: int, raw_end: int
+) -> tuple[tuple[int, int], ...]:
+    """Trim outer whitespace, plus optional American trailing comma/period."""
+    raw = text[raw_start:raw_end]
+    start = raw_start + (len(raw) - len(raw.lstrip()))
+    end = raw_end - (len(raw) - len(raw.rstrip()))
+    if start >= end:
+        return ()
+    if end - start > 1 and text[end - 1] in ",." and text[end - 2] != ".":
+        stripped = end - 1
+        while stripped > start and text[stripped - 1].isspace():
+            stripped -= 1
+        if stripped > start:
+            return ((start, end), (start, stripped))
+    return ((start, end),)
+
+
+def _confirmed_official_spans(
+    retrieved_source: str,
+    analysis: _ReferencePositionAnalysis,
+    *,
+    evidence_ledger: EvidenceLedger | None,
+    exact_offered: Sequence[tuple[str, tuple[tuple[int, int], ...]]],
+) -> frozenset[tuple[int, int]]:
+    """Unified confirmed official spans in LF coordinates (excluding uncertain positions)."""
+    spans: set[tuple[int, int]] = {
+        entry.span for entry in analysis.entries if not entry.protected
+    }
+    has_crlf = "\r\n" in retrieved_source
+    if evidence_ledger is not None:
+        src_len = len(retrieved_source)
+        for mention in evidence_ledger.mentions:
+            if mention.decision != "linked":
+                continue
+            start, end = mention.span
+            if 0 <= start < end <= src_len:
+                spans.add(
+                    _lf_span(retrieved_source, start, end)
+                    if has_crlf
+                    else (start, end)
+                )
+    for _zh, cand_spans in exact_offered:
+        spans.update(cand_spans)
+    return frozenset(spans)
+
+
+def _is_multiword_verbatim_title_fragment(
+    source: str,
+    title_start: int,
+    title_end: int,
+    entry: _ReferenceEntry,
+    confirmed_spans: frozenset[tuple[int, int]],
+) -> bool:
+    """Whether ``source[title_start:title_end]`` is a clean multi-word title around ``entry``."""
+    span_start, span_end = entry.span
+    if not (
+        title_start <= span_start
+        and span_end <= title_end
+        and (span_start, span_end) != (title_start, title_end)
+    ):
+        return False
+    title = source[title_start:title_end]
+    if not title or len(title) > 120 or "\n" in title:
+        return False
+    # Reject any full known official title or title containing another confirmed
+    # official term (dictionary, ledger linked, or exact KB candidate).
+    if any(
+        k_start < title_end
+        and title_start < k_end
+        and (k_start, k_end) != entry.span
+        for k_start, k_end in confirmed_spans
+    ):
+        return False
+    if _has_en_zh_game_context(title, entry.words):
+        return False
+    tokens = iter_latin_token_spans(title.replace("\u2019", "'"))
+    if not (3 <= len(tokens) <= 16):
+        return False
+    other_capitalized = 0
+    for tok_index, (token, tok_start, tok_end) in enumerate(tokens):
+        if not any(ch.isalpha() for ch in token):
+            continue
+        if token[0].isupper():
+            if not (
+                title_start + tok_start < span_end
+                and span_start < title_start + tok_end
+            ):
+                other_capitalized += 1
+            continue
+        if tok_index > 0 and len(token) <= 3 and token.islower():
+            continue
+        return False
+    return other_capitalized >= 2
+
+
+def _preserved_work_title_covers(
+    source: str,
+    target: str,
+    entry: _ReferenceEntry,
+    *,
+    aligned_paragraphs: tuple[tuple[tuple[int, int], tuple[int, int]], ...],
+    confirmed_spans: frozenset[tuple[int, int]],
+) -> bool:
+    """Whether ``entry`` sits inside a quoted multi-word title kept verbatim in ``《...》``.
+
+    Aligns paragraphs first (never crossing paragraph boundaries), then aligns
+    clauses inside the matched paragraph via ``_aligned_clause_units``, falling
+    back to that same paragraph only when its clause counts differ.
+    """
+    src_paras = tuple(src_para for src_para, _tgt_para in aligned_paragraphs)
+    para_index = _occurrence_clause_index(src_paras, entry.span)
+    if para_index is None:
+        return False
+    (src_p_start, src_p_end), (tgt_p_start, tgt_p_end) = aligned_paragraphs[
+        para_index
+    ]
+    src_para = source[src_p_start:src_p_end]
+    tgt_para = target[tgt_p_start:tgt_p_end]
+    src_clauses = clause_units(src_para)
+    aligned_clauses = _aligned_clause_units(src_clauses, tgt_para)
+    if aligned_clauses is not None:
+        clause_index = _occurrence_clause_index(
+            src_clauses,
+            (entry.span[0] - src_p_start, entry.span[1] - src_p_start),
+        )
+        if clause_index is None:
+            return False
+        (sc_start, sc_end), (tc_start, tc_end) = aligned_clauses[clause_index]
+        unit_offset = src_p_start + sc_start
+        src_unit = src_para[sc_start:sc_end]
+        tgt_unit = tgt_para[tc_start:tc_end]
+    else:
+        unit_offset = src_p_start
+        src_unit = src_para
+        tgt_unit = tgt_para
+    tgt_counts = Counter(
+        _normalize_work_title(match.group(1))
+        for match in _BOOK_TITLE_RE.finditer(tgt_unit)
+        if match.group(1).strip()
+    )
+    if not tgt_counts:
+        return False
+    src_quotes = _quote_spans(src_unit)
+    local_start = entry.span[0] - unit_offset
+    local_end = entry.span[1] - unit_offset
+    enclosing = sorted(
+        (
+            (q_start, q_end)
+            for q_start, q_end in src_quotes
+            if q_start <= local_start and local_end <= q_end
+        ),
+        key=lambda item: item[1] - item[0],
+    )
+    for q_start, q_end in enclosing:
+        for cand_start, cand_end in _trim_quoted_title(src_unit, q_start, q_end):
+            if not (cand_start <= local_start and local_end <= cand_end):
+                continue
+            norm_title = _normalize_work_title(src_unit[cand_start:cand_end])
+            tgt_count = tgt_counts.get(norm_title, 0)
+            if tgt_count <= 0:
+                continue
+            if not _is_multiword_verbatim_title_fragment(
+                source,
+                unit_offset + cand_start,
+                unit_offset + cand_end,
+                entry,
+                confirmed_spans,
+            ):
+                continue
+            src_count = sum(
+                1
+                for other_start, other_end in src_quotes
+                if any(
+                    _normalize_work_title(src_unit[cs:ce]) == norm_title
+                    for cs, ce in _trim_quoted_title(
+                        src_unit, other_start, other_end
+                    )
+                )
+            )
+            if src_count == tgt_count:
+                return True
+    return False
 
 
 def _quote_spans(text: str) -> tuple[tuple[int, int], ...]:
@@ -3264,13 +3453,23 @@ class SentenceTranslator:
         )
         if tag_defect is not None:
             hard_defects.append(tag_defect)
-        offered = _translated_offered_names(retrieved_source, offered_names, target)
+        exact_offered = _exact_offered_name_spans(retrieved_source, offered_names)
+        offered = tuple(
+            (zh, spans)
+            for zh, spans in exact_offered
+            if _contains_term(zh, target)
+        )
         analysis = (
             reference_analysis
             if reference_analysis is not None
             else _analyze_reference_positions(source, expected_terms)
         )
         missing_multi = _missing_multi_sense_indices(analysis, target)
+        title_check_ready = False
+        aligned_title_paragraphs: (
+            tuple[tuple[tuple[int, int], tuple[int, int]], ...] | None
+        ) = None
+        confirmed_official: frozenset[tuple[int, int]] = frozenset()
         preferred_defects: list[_AnswerDefect] = []
         seen_term_defects: set[tuple[str, str]] = set()
 
@@ -3321,11 +3520,40 @@ class SentenceTranslator:
                 and split_names.covers(entry.span, term.targets, target)
             ):
                 continue
+            if entry.preferred and "《" in target and "》" in target:
+                if not title_check_ready:
+                    title_check_ready = True
+                    src_paras = analysis.source_paragraphs or _paragraph_units(
+                        source
+                    )
+                    tgt_paras = _paragraph_units(target)
+                    if src_paras and len(src_paras) == len(tgt_paras):
+                        aligned_title_paragraphs = tuple(
+                            zip(src_paras, tgt_paras, strict=True)
+                        )
+                        confirmed_official = _confirmed_official_spans(
+                            retrieved_source,
+                            analysis,
+                            evidence_ledger=evidence_ledger,
+                            exact_offered=exact_offered,
+                        )
+                if (
+                    aligned_title_paragraphs is not None
+                    and _preserved_work_title_covers(
+                        source,
+                        target,
+                        entry,
+                        aligned_paragraphs=aligned_title_paragraphs,
+                        confirmed_spans=confirmed_official,
+                    )
+                ):
+                    continue
             record_term_defect(
                 term,
                 "preferred_reference" if entry.preferred else "missing_term",
                 f"missing official term {term.surface}{entry.official_note}",
-            )        # Preferred mentions stay conditional review wording only (their rule
+            )
+        # Preferred mentions stay conditional review wording only (their rule
         # id is ``preferred_reference``, never the hard ``missing_term`` id and
         # never an optional reference). When any structure/number/required
         # defect exists they are excluded instead of being elevated into a

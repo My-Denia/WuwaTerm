@@ -368,6 +368,29 @@ title-cased command inside prose can resemble a modifier. Other repairs can
 still rewrite the segment. This rule does not align individual translated
 words with their source positions.
 
+## Verbatim preserved work titles in post-verify soft review
+
+For English-to-Chinese post-verify review, a non-context-scoped ``preferred``
+reference stays in the first-pass prompt and ledger unchanged, but does not
+open a ``preferred_reference`` corrective call for one occurrence when that
+occurrence is strictly an internal fragment of a quoted multi-word work title
+(3 to 16 Latin tokens, at least two other capitalized words, and no lowercase
+interior word longer than three letters) in the source that the Chinese draft
+preserves verbatim inside ``《...》`` within the paired paragraph (requiring
+equal paragraph counts first, then aligning clauses within that paragraph and
+falling back only to that same paragraph when its clause counts differ), with
+equal title multiplicity on both sides.
+
+Any confirmed official span (non-protected dictionary mention, linked ledger
+mention, or exact-tier renderable KB candidate) overlapping the title other
+than the occurrence itself, or any other game-domain marker inside the title,
+disqualifies the exemption. Single-word titles, two-word titles such as
+``"The Rift"``, lowercase prose sentences, full or partial known official
+names, multi-sense context-scoped terms, Chinese quotes (``“...”``), bare
+copied English, other occurrences of the same term outside the title,
+``required`` terms, Layer-1 defects, and misaligned or mismatched-count titles
+still trigger review.
+
 ## On-demand request scope and local context snippets
 
 The prompt is unchanged unless the request actually needs the extra
