@@ -3104,23 +3104,25 @@ def _confirmed_archive_spans(
 _DOMAIN_CONTEXT_SOFT_REFERENCE_CATEGORIES = frozenset(
     {"weapon", "sonata_effect", "sonata_fetter"}
 )
+_NON_AUTHORIZING_REFERENCE_CATEGORIES = frozenset(
+    {"speaker", "item", "core_term"}
+)
 
 
 def _reference_can_establish_domain_context(reference: TermReference) -> bool:
     """Whether a prompt reference supplies domain context, not only a pair.
 
-    Admitted contextual dictionary references (excluding generic speaker
-    labels) and soft-referenced official weapon/sonata names qualify; surface
-    homograph and out-of-KB system checks still run against the real text
-    slice. Other ``soft_reference`` categories (``core_term``, ``item``,
-    ``skill``, ``echo``, ``location``), derived/soft-casing rows, ambiguous
-    alternatives and generic speaker labels stay prompt term pairs but never
-    alone authorize a context-dependent KB candidate.
+    Admitted contextual dictionary references (excluding generic speaker,
+    item, and core_term labels) and soft-referenced official weapon/sonata
+    names qualify; unified prompt-authorizing surface checks still run against
+    the real text slice. Other ``soft_reference`` categories, derived/soft-
+    casing rows, ambiguous alternatives and generic categories stay prompt
+    term pairs but never alone authorize a context-dependent KB candidate.
     """
     if reference.origin not in ("dictionary", ""):
         return False
     category = (reference.category or "").strip()
-    if category == "speaker":
+    if category in _NON_AUTHORIZING_REFERENCE_CATEGORIES:
         return False
     if reference.reason in ("contextual", ""):
         return True

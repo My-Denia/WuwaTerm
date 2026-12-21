@@ -242,6 +242,16 @@ _PROMPT_WUWA_DOMAIN_LATIN_MARKERS: frozenset[str] = frozenset(
         "huanglong", "jinzhou", "rinascita", "ragunna",
     }
 )
+# Cross-game or generic Latin terms excluded from prompt-only markers also
+# never authorize *other* prompt KB candidates when supplied via locks,
+# references, or KB entries (their own self-admission is unchanged).
+_PROMPT_NON_AUTHORIZING_LATIN_SURFACES: frozenset[str] = (
+    (_WUWA_DOMAIN_LATIN_UNAMBIGUOUS - _PROMPT_WUWA_DOMAIN_LATIN_MARKERS)
+    | _WUWA_DOMAIN_LATIN_CAPITALIZED_ONLY
+)
+_PROMPT_NON_AUTHORIZING_ENTITY_TYPES: frozenset[str] = frozenset(
+    {"item", "role_tag", "term", "speaker", "exploration_tool", "official_phrase"}
+)
 
 _WEAPON_SUBTYPE_TOKEN_MAP: dict[str, str] = {
     "长刃": "broadblade",
@@ -747,6 +757,19 @@ def _is_domain_supporting_official_surface(surface: str) -> bool:
     if is_single_latin_word(stripped) and stripped.islower():
         return False
     return True
+
+
+def _is_prompt_authorizing_surface(surface: str) -> bool:
+    """Whether an official surface may authorize other prompt KB candidates.
+
+    Shared across locks, confirmed references, and KB pairs so cross-game or
+    generic Latin terms excluded from prompt markers cannot authorize another
+    context-dependent candidate while keeping their own self-admission.
+    """
+    return (
+        _is_domain_supporting_official_surface(surface)
+        and surface.strip().casefold() not in _PROMPT_NON_AUTHORIZING_LATIN_SURFACES
+    )
 
 
 def _text_has_wuwa_domain_marker(
@@ -1301,21 +1324,23 @@ def _is_canonical_official_surface(candidate: DomainKnowledgeCandidate) -> bool:
     }
 
 
-def _is_context_free_official_pair(
+def _can_authorize_prompt_context(
     candidate: DomainKnowledgeCandidate,
 ) -> bool:
-    """True for a canonical official pair that needs no context.
+    """Whether a validated KB candidate may authorize other prompt items.
 
-    A retrieval alias row duplicating the entity's own ``zh`` or ``en`` surface
-    can report ``exact_alias`` even though it is the complete official pair;
-    distinct aliases, generic or out-of-KB system surfaces, and
-    context-requiring candidates never qualify.
+    Distinct from self-admission: a context-free cross-game or generic entity
+    (such as ``Electro`` or ``Overclocking``) keeps its own admission, while
+    only canonical official non-generic pairs passing the unified
+    prompt-authorizing surface check may vouch for another context-dependent
+    candidate.
     """
     return (
         candidate.evidence_tier in ("exact_surface", "exact_alias")
+        and candidate.entity_type not in _PROMPT_NON_AUTHORIZING_ENTITY_TYPES
         and not candidate_needs_domain_context(candidate)
         and _is_canonical_official_surface(candidate)
-        and _is_domain_supporting_official_surface(candidate.source_surface)
+        and _is_prompt_authorizing_surface(candidate.source_surface)
     )
 
 
@@ -1668,7 +1693,7 @@ def evaluate_knowledge_admission(
             if (
                 0 <= start < end <= len(text)
                 and _span_has_full_boundaries(text, (start, end))
-                and _is_domain_supporting_official_surface(text[start:end])
+                and _is_prompt_authorizing_surface(text[start:end])
             ):
                 domain_context = True
                 break
@@ -1891,14 +1916,14 @@ def evaluate_knowledge_admission(
                 text, norm_index, surface
             )
             locked_cover_parts.extend(spans_for_surface)
-            if _is_domain_supporting_official_surface(surface):
+            if _is_prompt_authorizing_surface(surface):
                 known_span_parts.extend(spans_for_surface)
         if confirmed_reference_spans:
             for span in confirmed_reference_spans:
                 start, end = span
                 if not _span_has_full_boundaries(text, (start, end)):
                     continue
-                if not _is_domain_supporting_official_surface(text[start:end]):
+                if not _is_prompt_authorizing_surface(text[start:end]):
                     continue
                 known_span_parts.append((start, end))
         known_evidence_spans = tuple(dict.fromkeys(known_span_parts))
@@ -1909,7 +1934,7 @@ def evaluate_knowledge_admission(
             tuple[str, str, tuple[tuple[int, int], ...]]
         ] = []
         for reliable, _exact, reliable_spans, _pair in validated:
-            if not _is_context_free_official_pair(reliable):
+            if not _can_authorize_prompt_context(reliable):
                 continue
             boundary_spans = tuple(
                 span

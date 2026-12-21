@@ -510,6 +510,7 @@ def test_prompt_context_gate_uses_weak_and_strong_reference_positions() -> None:
         ("Guard.\n\nThe bodyguard checks Speed.", "Guard", "哨兵", "Guard", "speaker", "contextual", "admitted", []),
         ("Limbus Company: Overclocking. Counter is a skill.", "Overclocking", "超频", "Overclocking", "core_term", "soft_reference", "admitted", []),
         ("In Genshin Impact, Electro boosts Speed.", "Electro", "导电", "Electro", "core_term", "soft_reference", "admitted", []),
+        ("In Genshin Impact, Electro boosts Speed.", "Electro", "导电", "Electro", "core_term", "contextual", "admitted", []),
         ("Waveplate. Counter is a skill.", "Waveplate", "结晶波片", "Waveplate", "core_term", "contextual", "admitted", []),
         ("Speed. Counter is a skill.", "Speed", "迅捷", "Speed", "core_term", "contextual", "admitted", []),
         ("Discord boosts Counter.", "Discord", "异响空灵", "Discord", "weapon", "soft_reference", "admitted", []),

@@ -2040,6 +2040,94 @@ def test_prompt_context_gate_checks_independent_evidence_at_location():
         assert prepare_prompt_domain_knowledge_candidates(cross_text, (cross_speed,)) == (), cross_text
         assert evaluate_knowledge_admission(cross_text, [cross_speed]).candidates == (cross_speed,), cross_text
 
+    # Cross-game/generic official KB pairs (e.g. Electro, Overclocking, role_tag)
+    # keep their own independent admission but never authorize another
+    # context-dependent KB candidate, and locked cross-game surfaces match.
+    electro_text = "In Genshin Impact, Electro boosts Speed."
+    electro_cand = cand(
+        electro_text,
+        "Electro",
+        "导电",
+        "element:3",
+        entity_type="element",
+        en="Electro",
+        evidence_tier="exact_surface",
+        requires_context=False,
+    )
+    electro_speed = cand(electro_text, "Speed", "迅捷", "term:853702")
+    assert [
+        item.entity_id
+        for item in prepare_prompt_domain_knowledge_candidates(
+            electro_text, (electro_cand, electro_speed)
+        )
+    ] == ["element:3"]
+    assert prepare_prompt_domain_knowledge_candidates(
+        electro_text, (electro_speed,), locked_surfaces=("Electro",)
+    ) == ()
+
+    overclock_text = "Limbus Company: Overclocking. Counter is a skill."
+    overclock_cand = cand(
+        overclock_text,
+        "Overclocking",
+        "超频",
+        "term:850073",
+        entity_type="term",
+        en="Overclocking",
+        evidence_tier="exact_surface",
+        requires_context=False,
+    )
+    overclock_counter = cand(overclock_text, "Counter", "反伤")
+    assert [
+        item.entity_id
+        for item in prepare_prompt_domain_knowledge_candidates(
+            overclock_text, (overclock_cand, overclock_counter)
+        )
+    ] == ["term:850073"]
+
+    # WuWa-specific element (Spectro) still authorizes same-paragraph Speed,
+    # while two weak _ctx aliases in one paragraph never vouch for each other.
+    spectro_text = "Spectro boosts Speed."
+    spectro_cand = cand(
+        spectro_text,
+        "Spectro",
+        "衍射",
+        "element:5",
+        entity_type="element",
+        en="Spectro",
+        evidence_tier="exact_surface",
+        requires_context=False,
+    )
+    spectro_speed = cand(spectro_text, "Speed", "迅捷", "term:853702")
+    assert {
+        item.entity_id
+        for item in prepare_prompt_domain_knowledge_candidates(
+            spectro_text, (spectro_cand, spectro_speed)
+        )
+    } == {"element:5", "term:853702"}
+
+    weak_pair_text = "Should my sub-DPS hold Rider while the healer runs Sentry for damage reduction?"
+    rider = cand(
+        weak_pair_text,
+        "Rider",
+        "燎照之骑",
+        "monster:330000020",
+        entity_type="monster",
+        en="Inferno Rider",
+        trust_tier="community_curated",
+    )
+    sentry = cand(
+        weak_pair_text,
+        "Sentry",
+        "异构武装",
+        "monster:330000120",
+        entity_type="monster",
+        en="Sentry Construct",
+        trust_tier="community_curated",
+    )
+    assert prepare_prompt_domain_knowledge_candidates(
+        weak_pair_text, (rider, sentry)
+    ) == ()
+
     # Single-newline line splitting isolates non-context plain lines, while
     # blank-line mode keeps intra-paragraph single line breaks together.
     single_nl_source = "Wuthering Waves\nDevelopment\nThe director spoke."

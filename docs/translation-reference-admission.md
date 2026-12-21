@@ -410,14 +410,18 @@ use). That evidence is a prompt-only curated Wuthering Waves domain marker in
 the paragraph (excluding cross-game or generic English terms such as `Electro`,
 `Aero`, `Havoc`, `Gauntlets`, `Overworld`, `Energy Regen`, `Sub-DPS`,
 `Main DPS`, `Quickswap`, or capitalized generic words), an actually admitted
-contextual dictionary occurrence (excluding generic speakers and `#642`
-uncertain positions) or soft-referenced official weapon/sonata occurrence
-checked against the real source-text slice (not its bilingual table keys), a
-locked official surface, or another already-admitted context-free canonical
-official pair. The candidate's own surface never vouches for itself, and
-unconfirmed/uncertain scoped references or unadmitted partial-surface long
-names never cover shorter candidate positions (the global collision set stays
-only for deduplication).
+contextual dictionary occurrence (excluding generic `speaker`, `item`, and
+`core_term` labels and `#642` uncertain positions) or soft-referenced official
+weapon/sonata occurrence checked against the real source-text slice (not its
+bilingual table keys), a locked official surface, or another already-admitted
+context-free canonical official pair (excluding generic `item`/`role_tag`/
+`term` entity types). All three channels share one prompt-authorizing surface
+check: cross-game or generic official terms such as `Electro` or `Overclocking`
+keep their own independent self-admission without authorizing other
+context-dependent KB candidates. The candidate's own surface never vouches for
+itself, and unconfirmed/uncertain scoped references or unadmitted
+partial-surface long names never cover shorter candidate positions (the global
+collision set stays only for deduplication).
 
 Global lines fail closed when they cannot be localized: if any valid occurrence
 lacks local evidence, the whole candidate line is dropped instead of being
