@@ -250,6 +250,7 @@ def test_structure_checks_report_breaks_in_a_fixed_order(source, target, expecte
             [("number_missing", "600 million"), ("number_unexpected", "7亿")],
         ),
         ("5 million, 5", "500万", [("number_missing", "5")]),
+        ("5–10 km", "5000秒至10000米", [("number_missing", "5"), ("number_unexpected", "5000秒")]),
     ],
 )
 def test_structure_checks_report_changed_numeric_facts(source, target, expected):
@@ -306,6 +307,8 @@ def test_structure_checks_report_changed_numeric_facts(source, target, expected)
         ("距离5千米", "Distance 5 km"),
         ("5千米", "5000米"),
         ("5千克", "5 kg"),
+        ("5千克", "5000克"),
+        ("5千瓦", "5000瓦"),
         ("1–2万–3万", "1–20000–30000"),
         # Comparisons and units read across markup, never across placeholders.
         ("生命值低于<color=Red>50%</color>时", "When HP is <color=Red>below 50%</color>"),

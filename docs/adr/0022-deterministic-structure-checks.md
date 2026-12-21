@@ -110,22 +110,24 @@ section records the rules a schema cannot express.
   are not treated as placeholders. `1,000` and `1000` are the same number,
   as are `1.50` and `1.5`. A digit number followed by `十百千万亿` or by
   `thousand`, `million` or `billion` (including compound Chinese scales such as
-  `百万`, `千万` and `万亿`, while resolving unit compounds first so distance
-  kilometres `千米`/`公里`/`km` scale as metres, SI-prefixed units such as
-  `千克`/`千瓦`/`百帕`, percentage markers `百分点`/`百分之`, and dates/words
-  such as `十一月` stay out of bare scaling) reads as that
+  `百万`, `千万` and `万亿`, while resolving unit words first so scaled units
+  `千米`/`公里`/`km`, `千克`/`公斤`/`kg`, and `千瓦`/`kW` normalize against
+  their base units and percentage/date markers such as `百分点`, `百分之`, and
+  `十一月` stay out of bare scaling) reads as that
   multiple, and the scale is part of the number's value: `1.5万` matches
   `15,000` and `5 million` matches `500万`, while `5 million`, `5 billion` and
-  `5` differ. A scale word or unit prefix bound to a digit number is not also
-  read as a standalone word excuse. A trailing scale joined to a preceding bare
-  number by an unambiguous two-endpoint non-descending range mark (`-`, `–`,
-  `—`, `~`, `〜`, `至`, `到`, `to`, optionally repeating a matching currency
-  symbol such as `$550–$600 million`) with no adjacent range/slash link on
-  either side applies to both numbers, so `550–600 million` matches
-  `5.5亿至6亿` and `5–6万` matches `5万至6万`; ratios (`1/10万`), comma lists,
-  dotted versions, multi-part chains (`1-2-3`, `1–2万–3万`), and cross-scale
-  ranges (`8000–1.5万`) do not share a scale. A source number the target does
-  not account for is
+  `5` differ. A scale word or Chinese unit numeral bound to a digit number is
+  not also read as a standalone word excuse. A trailing scale and unit joined
+  to a preceding bare number by an unambiguous two-endpoint non-descending
+  range mark (`-`, `–`, `—`, `~`, `〜`, `至`, `到`, `to`, optionally repeating
+  a matching currency symbol such as `$550–$600 million`) with no adjacent
+  range/slash link on either side apply together to both numbers (without
+  overwriting an explicit unit or scale already on the left number), so
+  `550–600 million` matches `5.5亿至6亿`, `5–6万` matches `5万至6万`, and
+  `5–10 km` carries both `×1,000` and metres onto `5`; ratios (`1/10万`), comma
+  lists, dotted versions, multi-part chains (`1-2-3`, `1–2万–3万`), and
+  cross-scale ranges (`8000–1.5万`) do not share a scale. A source number the
+  target does not account for is
   `number_missing`; a target number the source does not account for is
   `number_unexpected`.
 - **Numeric facts.** Two numbers of one value only account for each other
@@ -153,10 +155,13 @@ section records the rules a schema cannot express.
     number even across markup tags (`3 turns and below 50%` and
     `3 turns and below <color=Red>50%</color>` both give `below` to `50%`). Strictness is not compared:
     `大于` matches `at least`.
-  - Time and distance units written on both sides agree: `秒`/`s`/`sec`,
-    `分钟`/`min`, `小时`/`h`, `米`/`meter`, and `千米`/`公里`/`km`/`kilometer`
-    (normalized to metres ×1,000, so `5千米` matches both `5 km` and `5000米`);
-    a bare `m` reads as metres or minutes. `20秒` does not match `20m`.
+  - Units written on both sides agree: `秒`/`s`/`sec`, `分钟`/`min`,
+    `小时`/`h`, `米`/`meter` (with `千米`/`公里`/`km`/`kilometer` normalized to
+    metres ×1,000), `克`/`g`/`gram` (with `千克`/`公斤`/`kg`/`kilogram`
+    normalized to grams ×1,000), and `瓦`/`W`/`watt` (with `千瓦`/`kW`/`kilowatt`
+    normalized to watts ×1,000); a bare `m` reads as metres or minutes. `20秒`
+    does not match `20m`, `5千米` matches both `5 km` and `5000米`, and
+    `5千克` matches both `5 kg` and `5000克`.
 
   A sign, unit or comparison written on one side only never decides
   anything: dropping `至少` or writing `+20%` for `提高20%` is a translation
