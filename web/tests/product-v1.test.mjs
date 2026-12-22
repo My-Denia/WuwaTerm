@@ -64,8 +64,6 @@ test('metadata projects the backend revision fields without exposing private con
     resource_version: null,
     changelist: null,
     term_count: 12_345,
-    llm_configured: true,
-    source_profile: 'official',
     request_id: 'req-meta',
   });
 });
@@ -96,8 +94,6 @@ test('metadata accepts the versioned meta shape and projects only the public fie
     resource_version: '3.7.8',
     changelist: '8975829',
     term_count: 11_329,
-    llm_configured: true,
-    source_profile: 'official',
     request_id: 'req-meta-new',
   });
 });

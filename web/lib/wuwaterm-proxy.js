@@ -727,8 +727,6 @@ export async function proxyMetaRequest({
       resource_version: Object.hasOwn(body, 'source_resource_version') ? body.source_resource_version : null,
       changelist: Object.hasOwn(body, 'source_changelist') ? body.source_changelist : null,
       term_count: body.term_count,
-      llm_configured: body.llm_configured,
-      source_profile: body.source_profile,
       request_id: body.request_id,
     }),
     fetchImpl,

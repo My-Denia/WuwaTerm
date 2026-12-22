@@ -707,28 +707,32 @@ export class WorkbenchController {
       nextSemantic = update(nextSemantic);
     }
     const extra = extraPatch ? extraPatch(nextSemantic, serial) : {};
-    const autoRemappedMachine = next && next !== before.draft && next.target !== before.draft.target && extra.untouchedMachineTargetSegments === undefined
-      ? {
-          untouchedMachineTargetSegments: remapUntouchedMachineTargetParagraphs(
-            before.draft.target,
-            next.target,
-            before.untouchedMachineTargetSegments,
-            {
-              splice: splices?.target ?? null,
-              markTouchedAsMachine: false,
-            },
-          ),
-        }
+    const remappedMachine = next && next !== before.draft && next.target !== before.draft.target && extra.untouchedMachineTargetSegments === undefined
+      ? remapUntouchedMachineTargetParagraphs(
+          before.draft.target,
+          next.target,
+          before.untouchedMachineTargetSegments,
+          {
+            splice: splices?.target ?? null,
+            markTouchedAsMachine: false,
+          },
+        )
+      : null;
+    const autoRemappedMachine = remappedMachine !== null
+      && (remappedMachine.length > 0 || before.untouchedMachineTargetSegments.length > 0)
+      ? { untouchedMachineTargetSegments: remappedMachine }
       : {};
-    const autoRemappedProtection = next && next !== before.draft && next.target !== before.draft.target && extra.paragraphProtection === undefined
-      ? {
-          paragraphProtection: remapParagraphProtection(
-            before.draft.target,
-            next.target,
-            before.paragraphProtection,
-            { splice: splices?.target ?? null, protectTouched: paragraphProtectionNeeded(before) },
-          ),
-        }
+    const remappedProtection = next && next !== before.draft && next.target !== before.draft.target && extra.paragraphProtection === undefined
+      ? remapParagraphProtection(
+          before.draft.target,
+          next.target,
+          before.paragraphProtection,
+          { splice: splices?.target ?? null, protectTouched: paragraphProtectionNeeded(before) },
+        )
+      : null;
+    const autoRemappedProtection = remappedProtection !== null
+      && (remappedProtection.length > 0 || before.paragraphProtection.length > 0)
+      ? { paragraphProtection: remappedProtection }
       : {};
     this.setState({
       history,

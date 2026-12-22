@@ -249,16 +249,14 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const highlightsReady = sourceHighlights !== null && targetHighlights !== null;
   const resolvedLegendVisible = (sourceHighlights?.length ?? 0) > 0 || (targetHighlights?.length ?? 0) > 0;
   useEffect(() => {
-    if (quick) {
-      setLegendState(prev => (!prev.visible && prev.resetSignal === snapshot.resetSignal
+    if (!quick && !highlightsReady) return;
+    const nextVisible = quick ? false : resolvedLegendVisible;
+    const frame = requestAnimationFrame(() => {
+      setLegendState(prev => (prev.resetSignal === snapshot.resetSignal && prev.visible === nextVisible
         ? prev
-        : { resetSignal: snapshot.resetSignal, visible: false }));
-      return;
-    }
-    if (!highlightsReady) return;
-    setLegendState(prev => (prev.resetSignal === snapshot.resetSignal && prev.visible === resolvedLegendVisible
-      ? prev
-      : { resetSignal: snapshot.resetSignal, visible: resolvedLegendVisible }));
+        : { resetSignal: snapshot.resetSignal, visible: nextVisible }));
+    });
+    return () => cancelAnimationFrame(frame);
   }, [quick, snapshot.resetSignal, highlightsReady, resolvedLegendVisible]);
   const cachedLegendVisible = legendState.resetSignal === snapshot.resetSignal ? legendState.visible : false;
   const showHighlightLegend = !quick && (highlightsReady ? resolvedLegendVisible : cachedLegendVisible);

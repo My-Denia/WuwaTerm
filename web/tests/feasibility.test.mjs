@@ -143,8 +143,6 @@ test('200 uses the fixed metadata path and strict server-owned request', async (
     resource_version: null,
     changelist: null,
     term_count: 12_345,
-    llm_configured: true,
-    source_profile: 'official',
     request_id: 'req-test-001',
   });
 });
@@ -474,8 +472,6 @@ test('the closed versioned meta shape projects reported values, nulls, and the u
     resource_version: '3.7.8',
     changelist: '8975829',
     term_count: 12_345,
-    llm_configured: true,
-    source_profile: 'official',
     request_id: 'req-test-001',
   });
 
@@ -494,8 +490,6 @@ test('the closed versioned meta shape projects reported values, nulls, and the u
     resource_version: null,
     changelist: null,
     term_count: 12_345,
-    llm_configured: true,
-    source_profile: 'official',
     request_id: 'req-test-001',
   });
 

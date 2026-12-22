@@ -179,7 +179,7 @@ test('semantic omitted_issues is surfaced explicitly in the semantic panel inste
     respond: req => ({
       ...semantic(req),
       truncated: true,
-      truncated_reason: 'issue_limit',
+      truncated_reason: 'byte_limit',
       omitted_issues: 4,
     }),
   });

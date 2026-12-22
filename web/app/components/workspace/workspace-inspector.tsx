@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useDeferredValue, useRef, useState, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from 'react';
+import { memo, useMemo, useRef, useState, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from 'react';
 import type { ConsistencyPropagationRequest, ConsistencyScanResult, OfficialTermIndex } from '../../../lib/consistency-lqa';
 import { fill, msg } from '../../../lib/messages';
 import type { PoolView } from '../../../lib/runtime-store';
@@ -12,10 +12,11 @@ import type { TmLexicalTermReference } from '../../../lib/tm-term-promote';
 import type { TmDirection, TmEntry } from '../../../lib/translation-memory';
 import type { UiLanguage } from '../../../lib/ui-language';
 import { isLocalCore } from '../../../lib/ui-runtime';
-import { useWorkbenchSelector } from '../../../lib/use-workbench-selector';
+import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
+import { selectInspectorState } from '../../../lib/workbench-selector';
 import { currentSubtitleQaView, type WorkbenchController, type WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { isRunActive } from '../../../lib/workbench-store';
-import type { Span } from '../../../lib/workbench-model';
+import type { Draft, Span } from '../../../lib/workbench-model';
 import type { SegmentRowSnapshotStamp, SegmentStatusRow } from '../../../lib/workbench-segment-filter';
 import {
   ConcordancePanel,
@@ -223,9 +224,17 @@ export function WorkspaceQuickSide({ tools }: { tools: SharedToolsProps }) {
   </div>;
 }
 
+export type InspectorReviewDraft = {
+  documentEpoch: number;
+  sourceRevision: number;
+  targetRevision: number;
+  draft: Draft;
+};
+
 type InspectorProps = {
   lang: UiLanguage;
   doc: WorkbenchController;
+  reviewDraft: InspectorReviewDraft;
   pool: PoolView;
   inspectorTab: 'review' | 'terms' | 'memory';
   onSelectTab: (tab: 'review' | 'terms' | 'memory') => void;
@@ -266,18 +275,56 @@ type InspectorProps = {
 };
 
 const INSPECTOR_TABS = ['review', 'terms', 'memory'] as const;
-const selectInspectorSnapshot = (s: WorkbenchSnapshot) => s;
+const selectPreviewSnapshot = (s: WorkbenchSnapshot) => s;
 
-export function WorkspaceInspector(props: InspectorProps) {
-  const liveSnapshot = useWorkbenchSelector(props.doc, selectInspectorSnapshot);
-  const deferredSnapshot = useDeferredValue(liveSnapshot);
-  return <WorkspaceInspectorBody {...props} snapshot={deferredSnapshot} />;
+function ConsistencyPreviewBridge({
+  doc,
+  lang,
+  request,
+  official,
+  scan,
+  scanError,
+  entries,
+  reviewDisabled,
+  pending,
+  onClose,
+  onRetry,
+}: {
+  doc: WorkbenchController;
+  lang: UiLanguage;
+  request: ConsistencyPropagationRequest;
+  official: OfficialTermIndex;
+  scan: ConsistencyScanResult | null;
+  scanError: boolean;
+  entries: readonly TermbaseEntry[];
+  reviewDisabled: boolean;
+  pending: boolean;
+  onClose: () => void;
+  onRetry: () => void;
+}) {
+  const liveSnapshot = useWorkbenchSelector(doc, selectPreviewSnapshot);
+  return (
+    <ConsistencyPreview
+      doc={doc}
+      snapshot={liveSnapshot}
+      lang={lang}
+      request={request}
+      official={official}
+      scan={scan}
+      scanError={scanError}
+      entries={entries}
+      reviewDisabled={reviewDisabled}
+      pending={pending}
+      onClose={onClose}
+      onRetry={onRetry}
+    />
+  );
 }
 
-const WorkspaceInspectorBody = memo(function WorkspaceInspectorBody({
+export const WorkspaceInspector = memo(function WorkspaceInspector({
   lang,
   doc,
-  snapshot,
+  reviewDraft,
   pool,
   inspectorTab,
   onSelectTab,
@@ -304,11 +351,20 @@ const WorkspaceInspectorBody = memo(function WorkspaceInspectorBody({
   onConfirmSegment,
   onBatchConfirmSegments,
   tools,
-}: InspectorProps & { snapshot: WorkbenchSnapshot }) {
+}: InspectorProps) {
   const m = msg(lang);
   const w = m.workspace;
   const sm = semanticMsg(lang);
-  const { choices, semantic, phase } = snapshot;
+  const inspectorSlice = useWorkbenchSelector(doc, selectInspectorState, shallowEqual);
+  const snapshot = useMemo<WorkbenchSnapshot>(() => ({
+    ...doc.getSnapshot(),
+    ...inspectorSlice,
+    draft: reviewDraft.draft,
+    documentEpoch: reviewDraft.documentEpoch,
+    sourceRevision: reviewDraft.sourceRevision,
+    targetRevision: reviewDraft.targetRevision,
+  }), [doc, inspectorSlice, reviewDraft]);
+  const { choices, semantic, phase } = inspectorSlice;
   const subtitleQaView = currentSubtitleQaView(snapshot);
   const isSrt = subtitleQaView.status !== 'hidden';
   const [preview, setPreview] = useState<{ request: ConsistencyPropagationRequest; key: number } | null>(null);
@@ -392,10 +448,10 @@ const WorkspaceInspectorBody = memo(function WorkspaceInspectorBody({
       className="inspector-panel"
       hidden={inspectorTab !== 'review'}
     >
-      {preview && <ConsistencyPreview key={preview.key} doc={doc} snapshot={snapshot} lang={lang}
+      {preview && <ConsistencyPreviewBridge key={preview.key} doc={doc} lang={lang}
         request={preview.request} official={tools.knownOfficialTerms} scan={scanReady ? consistencyScan : null}
         scanError={consistencyScanError} entries={tools.termbaseEntries}
-        reviewDisabled={snapshot.inFlight || snapshot.translating || isRunActive(snapshot.run, snapshot.pairTranslating)
+        reviewDisabled={inspectorSlice.inFlight || inspectorSlice.translating || isRunActive(inspectorSlice.run, inspectorSlice.pairTranslating)
           || (pool.kind === 'success' && pool.data.reviews.remaining === 0)}
         pending={[tools.lookupPersisted.terms, tools.lookupPersisted.localizedTerms].some(state => state?.kind === 'loading')}
         onClose={() => setPreview(null)} onRetry={() => { retryScan(); openPreview(preview.request); }} />}
@@ -417,8 +473,10 @@ const WorkspaceInspectorBody = memo(function WorkspaceInspectorBody({
       )}
       {choices.length > 0 && <div className="choice-records"><h3>{fill(m.review.choiceHeader, { ready: readyCount, pending: choices.length - readyCount })}</h3>
         {choices.map((choice, i) => {
-          const canConfirm = reconciled[i].status === 'pending' && reconciled[i].code !== 'duplicate_position' && doc.canConfirmChoice(i);
-          return <div className="choice-record" key={i}><p>{choice.candidate ? fill(m.review.choicePair, { span: choice.source_span.text, zh: choice.candidate.zh, en: choice.candidate.en }) : fill(m.review.choiceNotTerm, { span: choice.source_span.text })} — {reconciled[i].status === 'applicable' ? m.review.choiceApplicable : m.review.choicePending}</p><p>{reasonText(reconciled[i])}</p><div className="finding-actions">{canConfirm && <button type="button" className="text-button" disabled={phase === 'loading'} onClick={() => doc.confirmChoice(i)}>{m.review.choiceConfirm}</button>}<button type="button" className="text-button" onClick={() => doc.removeChoice(i)}>{m.review.choiceRemove}</button></div></div>;
+          const rec = reconciled[i];
+          if (!rec) return null;
+          const canConfirm = rec.status === 'pending' && rec.code !== 'duplicate_position' && doc.canConfirmChoice(i);
+          return <div className="choice-record" key={i}><p>{choice.candidate ? fill(m.review.choicePair, { span: choice.source_span.text, zh: choice.candidate.zh, en: choice.candidate.en }) : fill(m.review.choiceNotTerm, { span: choice.source_span.text })} — {rec.status === 'applicable' ? m.review.choiceApplicable : m.review.choicePending}</p><p>{reasonText(rec)}</p><div className="finding-actions">{canConfirm && <button type="button" className="text-button" disabled={phase === 'loading'} onClick={() => doc.confirmChoice(i)}>{m.review.choiceConfirm}</button>}<button type="button" className="text-button" onClick={() => doc.removeChoice(i)}>{m.review.choiceRemove}</button></div></div>;
         })}
       </div>}
       {(semanticOn || structureOn || consistencyScan.issues.length > 0 || isSrt) && <div className="issue-overview layer-overview" role="group" aria-label={sm.overviewAria}>

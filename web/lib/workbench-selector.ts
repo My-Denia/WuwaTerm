@@ -1,4 +1,5 @@
-// Pure, React-free shallow equality comparator for fine-grained workbench selector subscriptions.
+// Pure, React-free shallow equality comparator and narrow selectors for fine-grained workbench subscriptions.
+import type { WorkbenchSnapshot } from './workbench-controller.ts';
 
 export function shallowEqual<T>(a: T, b: T): boolean {
   if (Object.is(a, b)) return true;
@@ -22,4 +23,36 @@ export function shallowEqual<T>(a: T, b: T): boolean {
     }
   }
   return true;
+}
+
+/**
+ * Narrow inspector state slice that intentionally omits raw `draft.source`/`draft.target` text,
+ * text revisions, undo/redo stacks, and quick-translation ephemeral fields so keystrokes never
+ * trigger synchronous inspector re-renders when review/inspector state did not change.
+ */
+export function selectInspectorState(s: WorkbenchSnapshot) {
+  return {
+    choices: s.choices,
+    semantic: s.semantic,
+    structure: s.structure,
+    targetedReview: s.targetedReview,
+    basis: s.basis,
+    phase: s.phase,
+    inFlight: s.inFlight,
+    translating: s.translating,
+    tmPreparing: s.tmPreparing,
+    run: s.run,
+    pairTranslating: s.pairTranslating,
+    resetSignal: s.resetSignal,
+    entityProfiles: s.entityProfiles,
+    capabilities: s.capabilities,
+    structuredFormat: s.structuredFormat,
+    subtitleQa: s.subtitleQa,
+    subtitleQaPresetChoice: s.subtitleQaPresetChoice,
+    documentEpoch: s.documentEpoch,
+    paragraphProtection: s.paragraphProtection,
+    segmentPromptReferences: s.segmentPromptReferences,
+    direction: s.draft.direction,
+    alignments: s.draft.alignments,
+  };
 }
