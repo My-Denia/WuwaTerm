@@ -10,7 +10,8 @@ Intended layers (must stay aligned with docs/architecture.md):
                    protected_text, english_plural, segmentation,
                    semantic_review_contract, single_char_context,
                    skill_references, structural_checks, term_classification,
-                   term_matching, term_preparation, termbase, text_spans
+                   term_matching, term_preparation, termbase, text_spans,
+                   entity_scope, paragraph_patch
   domain+LLM:      sentence, prompt_references, provider_capabilities,
                    translation_cache, translation_plan, llm_transport,
                    semantic_review
@@ -72,6 +73,8 @@ DOMAIN_CORE = frozenset(
         "text_spans",
         "document_anchor",
         "document_brief",
+        "entity_scope",
+        "paragraph_patch",
     }
 )
 DOMAIN_LLM = frozenset(
