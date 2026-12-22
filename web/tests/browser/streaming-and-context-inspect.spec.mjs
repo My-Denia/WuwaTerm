@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { msg } from '../../lib/messages.ts';
 import { expectEditorValue, fillEditor, setEditorSelection } from '../helpers/editor.mjs';
-import { BASE, fillPair, openManuscript, poolBody } from '../helpers/semantic-routes.mjs';
+import { BASE, fillPair, openManuscript, poolBody, switchTo } from '../helpers/semantic-routes.mjs';
 import { dictionary, echo, FRESH_MATCHER_REVISION, hash } from '../fixtures/manuscript.mjs';
 
 const M = msg('zh');
@@ -218,6 +218,16 @@ for (const [label, viewport] of [
     await page.goto(BASE + '/');
     await expect(page.locator('.pool-strip')).toContainText('100', { timeout: 30_000 });
 
+    if (label === 'mobile') {
+      await expect(page.getByTestId('retrieval-mode-select')).toBeVisible();
+      for (const [language, name] of [['中文', '翻译整句'], ['English', 'Translate']]) {
+        await switchTo(page, language);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await expect(page.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 });
+      }
+      await switchTo(page, '中文');
+    }
+
     // Quick mode zero-LLM single term detection chip -> open ContextPopover for retrieval candidate -> adopt as user_confirmed!
     await page.locator('#review-source').fill('夜归');
     await expect(page.getByTestId('quick-term-inspect-bar')).toBeVisible();
@@ -229,7 +239,9 @@ for (const [label, viewport] of [
     await expect(page.getByTestId('context-examples-section')).toContainText('Midnight Rangers');
 
     // Adopt retrieval candidate -> recorded strictly as user_confirmed (never official_confirmed)!
+    await expect(page.getByTestId('context-dossiers-section')).toContainText('势力');
     await page.getByTestId('context-adopt-candidate').click();
+    await expect(page.getByTestId('context-adopt-candidate')).toBeDisabled();
     await expect(page.getByTestId('context-provenance-badge')).toHaveAttribute('data-provenance', 'user_confirmed');
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
     await expect(page.getByTestId('context-popover-close')).toBeVisible();
@@ -242,6 +254,7 @@ for (const [label, viewport] of [
     await page.getByRole('button', { name: M.review.checkIdle, exact: true }).click();
     const hl = page.locator('#review-source .cm-wt-hl-term-conflict').first();
     await expect(hl).toBeVisible();
+    await expect(page.locator('#inspector-panel-review')).toHaveJSProperty('scrollTop', 0);
     await hl.click();
 
     await expect(popover).toBeVisible();
@@ -253,6 +266,7 @@ for (const [label, viewport] of [
     await page.getByTestId('context-apply-toggle').click();
     await page.getByTestId('context-apply-preview').locator('input[type="text"]').first().fill('sound shell');
     await expect(page.getByTestId('context-apply-confirm')).toBeEnabled();
+    await expect(popover).toBeInViewport({ ratio: 1 });
     await page.getByTestId('context-apply-confirm').click();
     await expectEditorValue(page, '#review-target', 'Echo.');
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);

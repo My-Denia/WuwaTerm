@@ -1,7 +1,7 @@
 'use client';
 
 import { FormEvent, KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
-import { categoryLabel, labelJoiner } from '../../lib/dictionary-labels';
+import { entityTypeLabel, labelJoiner } from '../../lib/dictionary-labels';
 import {
   KNOWLEDGE_LIMITS,
   validKnowledgeQueryRequest,
@@ -378,7 +378,6 @@ export function KnowledgeLookup({
           <p className="field-hint">{k.hint}</p>
         </form>
 
-        {state.kind === 'idle' && <p className="lookup-empty">{k.emptyBody}</p>}
 
         {state.kind === 'loading' && (
           <p className="lookup-empty" role="status">{k.loading}</p>
@@ -458,7 +457,7 @@ export function KnowledgeLookup({
                     )}
                     <div>
                       <dt>{k.entityType}</dt>
-                      <dd>{categoryLabel(lang, hit.entity_type)}</dd>
+                      <dd>{entityTypeLabel(lang, hit.entity_type)}</dd>
                     </div>
                     <div>
                       <dt>{k.trustTier}</dt>
