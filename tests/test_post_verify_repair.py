@@ -110,18 +110,6 @@ def _traced(translator, call):
     return asyncio.run(run())
 
 
-@pytest.fixture
-def required_dictionary(monkeypatch):
-    """Exercise required-term retries independently of default soft admission."""
-    from wuwaterm import translation_plan
-
-    original = translation_plan.reference_obligation
-    monkeypatch.setattr(
-        translation_plan, "reference_obligation",
-        lambda reason: "required" if original(reason) == "preferred" else original(reason),
-    )
-
-
 @pytest.mark.parametrize(("source", "draft"), [
     ("Wait .5 seconds.", "等待0.5秒。"),
     ("The odds are 50/50.", "概率五五开。"),

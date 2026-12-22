@@ -853,32 +853,65 @@ def test_archive_scope_keeps_pronouns_across_work_switches(prefix, surface, allo
 
 
 def test_collision_references_need_document_evidence():
-    from wuwaterm.domain_knowledge import DomainKnowledgeCandidate
+    from wuwaterm.document_anchor import DocumentAnchor
+    from wuwaterm.domain_knowledge import DomainKnowledgeCandidate, StructuredEntityFact
+    from wuwaterm.termbase import UserGlossaryReference
     from wuwaterm.translation_plan import assemble_request_evidence
 
+    nasa = (
+        "NASA sent a Rover to the station on Mars. The vehicle took photographs of "
+        "the surrounding rocks and sent the results back to Earth."
+    )
     station = DomainKnowledgeCandidate(
         "area:station", "station", "天槎空间站", "SkyArk Space Station", "area",
         "official_authoritative", "lexical_alias", 0.9,
     )
     for source, allowed in (
-        ("NASA sent a Rover to the station on Mars.", False),
-        ("Jinhsi and Rover found an Echo at the station on Mars.", True),
+        (nasa, False),
+        ("Zenless Zone Zero: Rover arrives.", False),
+        ("Rover fights an Echo.", True),
+        (nasa + " Rover fights an Echo.", True),
+        (nasa + " Rover and Encore arrive.", True),
+        (nasa + " Jinhsi arrives.", True),
     ):
         refs = tuple(
-            TermReference(en, zh, en, "core_term")
-            for en, zh in (("Rover", "漂泊者"), ("Mars", "马尔斯"), ("Echo", "声骸"), ("Jinhsi", "今汐"))
+            TermReference(
+                en, zh, en, category,
+                occurrences=(TermOccurrence(source.index(en), source.index(en) + len(en), en),),
+            )
+            for en, zh, category in (
+                ("Rover", "漂泊者", "core_term"), ("Mars", "马尔斯", "speaker"),
+                ("Echo", "声骸", "core_term"), ("Encore", "安可", "resonator"),
+                ("Jinhsi", "今汐", "resonator"),
+            )
             if en in source
         )
         evidence = assemble_request_evidence(
             source_text=source, to_chinese=True, references=refs,
-            domain_knowledge_candidates=(station,),
+            domain_knowledge_candidates=(station,) if "station" in source else (),
+            structured_facts=(
+                StructuredEntityFact("role:1", "Rover", "性别: 女", anchored=True),
+            ),
         )
         spec = _spec(_plan(
             source, to_chinese=True, references=refs,
             domain_knowledge_render=evidence.domain_knowledge, evidence_ledger=evidence.ledger,
         ))
-        for term in ("漂泊者", "马尔斯", "声骸", "今汐"):
-            assert (term in spec.system_prompt) is allowed
+        for ref in refs:
+            assert (ref.zh in spec.system_prompt) is allowed
         if not allowed:
             assert "天槎空间站" not in spec.system_prompt
+            assert "性别: 女" not in spec.system_prompt
             assert not spec.rendered_prompt_references.items
+            assert not evidence.ledger.prompt_mentions()
+
+    rover = TermReference("Rover", "漂泊者", "Rover", "core_term")
+    for context in (
+        TranslationContext(document_anchor=DocumentAnchor(section_path=("Wuthering Waves",))),
+        TranslationContext(before=ContextBefore("Resonator training", "共鸣者训练")),
+        TranslationContext(user_glossary_references=(
+            UserGlossaryReference("1", "station", "基地", "zh", "preferred_term"),
+        )),
+    ):
+        spec = _spec(_plan(nasa, to_chinese=True, references=(rover,), context=context))
+        assert "Rover = 漂泊者" in spec.system_prompt

@@ -120,7 +120,7 @@ _COMMON_ENGLISH_WORDS: frozenset[str] = frozenset(
         "measure", "meet", "member", "mention", "message", "method", "middle",
         "might", "mile", "mind", "minute", "miss", "model", "modern", "moment",
         "money", "month", "more", "morning", "most", "mother", "move", "movie",
-        "mars", "much", "music", "must", "name", "nation", "nature", "near", "need",
+        "much", "music", "must", "name", "nation", "nature", "near", "need",
         "network", "never", "new", "news", "next", "nice", "night", "nine",
         "none", "north", "note", "nothing", "notice", "now", "number", "occur",
         "off", "offer", "office", "often", "oil", "old", "once", "one", "only",

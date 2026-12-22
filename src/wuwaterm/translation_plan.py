@@ -39,8 +39,10 @@ from .document_anchor import (
 from .entity_scope import (
     ArchiveFact,
     SurfaceScope,
-    document_wuwa_anchors,
+    WUWA_WORK,
     classify_surface,
+    declared_works,
+    document_wuwa_anchors,
     scope_archive_facts,
 )
 from .domain_knowledge import (
@@ -158,7 +160,7 @@ RETRY_BUDGET_HEADROOM_SECONDS = 2.0
 POSTPROCESS_POLICY_VERSION = (
     "paragraph-regroup-v2+restore-v2+tag-integrity-v2+mention-evidence-v2"
     "+term-review-v4+contextual-position-v1+kb-full-name-v2"
-    "+entity-position-v2+paragraph-patch-v1+hard-repair-v2+domain-scope-v2"
+    "+entity-position-v2+paragraph-patch-v1+hard-repair-v2+domain-scope-v3"
 )
 PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE = (
     "\nThe source has exactly {paragraphs} paragraphs separated by "
@@ -3168,17 +3170,14 @@ def _reference_can_establish_domain_context(reference: TermReference) -> bool:
 _WORK_SPECIFIC_HINTS = ("ability: ", "outfit: ", "共鸣能力: ", "衣装: ")
 
 
-def _scope_background(
-    facts: Sequence[StructuredEntityFact],
-    spans: dict[str, tuple[tuple[int, int], ...]],
-    source: str,
-    context: TranslationContextProtocol | None,
-    official: Sequence[str],
-    names: Sequence[tuple[str, str]],
-    single_newline: bool,
-) -> tuple[StructuredEntityFact, ...]:
-    if not facts:
-        return ()
+@dataclass(frozen=True)
+class _DocumentScope:
+    text: str
+    offset: int
+    confirmed: tuple[str, ...]
+
+
+def _document_scope(source: str, context: TranslationContextProtocol | None) -> _DocumentScope:
     document, offset = getattr(context, "archive_document", None) or (source, 0)
     anchor = getattr(context, "document_anchor", None)
     before = context.before if context and not offset else None
@@ -3191,9 +3190,62 @@ def _scope_background(
     confirmed = tuple(
         item.source for item in getattr(context, "user_glossary_references", ())
     )
+    return _DocumentScope(prefix + document, len(prefix) + offset, confirmed)
+
+
+_MULTI_SENTENCE_PROSE_MIN_CHARS = 120
+_DICTIONARY_ORIGINS = frozenset({"dictionary", "", "derived_soft_casing"})
+
+
+def _unanchored_prose(
+    document: _DocumentScope,
+    refs: Sequence[TermReference],
+    candidates: Sequence[object],
+    names: Sequence[tuple[str, str]],
+) -> bool:
+    """Require positive evidence of prose outside the game before withholding hints."""
+    text = document.text
+    if not declared_works(text) - {WUWA_WORK} and (
+        len(text) < _MULTI_SENTENCE_PROSE_MIN_CHARS or len(_SENTENCE_END_RE.findall(text)) < 2
+    ):
+        return False
+    dictionary = [r for r in refs if r.origin in _DICTIONARY_ORIGINS]
+    # Count concepts, not occurrences, spelling variants or speaker homonyms.
+    core = {
+        r.en.casefold() for r in dictionary
+        if r.category in ("core_term", "resonator", "echo") and r.en
+    }
+    if len(core) >= 2:
+        return False
+    folded = text.casefold()
+    # Dialogue labels alone do not identify the work. Only independently
+    # authorizing KB hits may establish context for other references.
+    return not document_wuwa_anchors(
+        text,
+        official_surfaces=(
+            *(r.source for r in dictionary if r.category != "speaker"),
+            *(en for en, _ in names if en.casefold() in folded),
+            *archive_anchor_surfaces(tuple(
+                c for c in candidates if isinstance(c, DomainKnowledgeCandidate)
+            )),
+        ),
+        confirmed_terms=document.confirmed,
+    )
+
+
+def _scope_background(
+    facts: Sequence[StructuredEntityFact],
+    spans: dict[str, tuple[tuple[int, int], ...]],
+    document: _DocumentScope,
+    official: Sequence[str],
+    names: Sequence[tuple[str, str]],
+    single_newline: bool,
+) -> tuple[StructuredEntityFact, ...]:
+    if not facts:
+        return ()
     scoped = {
         ArchiveFact(f.surface, f.entity_id, aliases=tuple(x for x in (f.en, f.zh) if x),
-                    position=len(prefix) + offset + start)
+                    position=document.offset + start)
         for f in facts if f.anchored and f.hint.startswith(_WORK_SPECIFIC_HINTS)
         for start, _ in spans.get(f.surface, ())
     }
@@ -3202,7 +3254,6 @@ def _scope_background(
     if scoped:
         # Prior segments can supply a different distinctive character.
         # A colliding name cannot vouch for itself via its other spelling.
-        text = prefix + document
         colliding = {
             form.casefold() for item in scoped
             if classify_surface(item.surface, aliases=item.aliases) is SurfaceScope.COLLIDING
@@ -3214,8 +3265,8 @@ def _scope_background(
                 if classify_surface(en, aliases=(zh,)) is SurfaceScope.DISTINCTIVE:
                     surfaces.update((en, zh))
         decision = scope_archive_facts(
-            text, tuple(scoped), official_surfaces=surfaces,
-            confirmed_terms=confirmed,
+            document.text, tuple(scoped), official_surfaces=surfaces,
+            confirmed_terms=document.confirmed,
             single_newline_paragraphs=single_newline,
         )
         denied = {drop.fact.entity_id for drop in decision.dropped}
@@ -3257,35 +3308,27 @@ def assemble_request_evidence(
     prepared = source_text if prepared_text is None else prepared_text
     locked_source = prepared if locked_text is None else locked_text
     refs = tuple(coerce_term_reference(item) for item in references)
+    merged_kb = (*context_domain_knowledge_candidates, *domain_knowledge_candidates)
+    document = _document_scope(source_text, context)
+    # Hard locks are already confirmed, even when the model input only has
+    # placeholders. Personal glossary references never enter this filter.
+    if to_chinese and not locks and (refs or merged_kb) and _unanchored_prose(
+        document, refs, merged_kb, official_names
+    ):
+        refs = tuple(r for r in refs if r.origin not in _DICTIONARY_ORIGINS)
+        # Keep independently reliable complete names eligible for ordinary
+        # prompt admission. An isolated alias cannot authorize its parent.
+        merged_kb = tuple(
+            c for c in merged_kb
+            if isinstance(c, DomainKnowledgeCandidate)
+            and is_reliable_complete_official_candidate(c)
+            and c.entity_type != "speaker"
+            and classify_surface(c.source_surface) is SurfaceScope.DISTINCTIVE
+            and c.source_surface.casefold() == c.en.casefold()
+        )
     archive_spans = _confirmed_archive_spans(
         source_text, locks, refs, to_chinese=to_chinese, segment_offsets=segment_offsets,
     )
-    merged_kb = (*context_domain_knowledge_candidates, *domain_knowledge_candidates)
-    document, _ = getattr(context, "archive_document", None) or (source_text, 0)
-    if to_chinese and (refs or merged_kb):
-        if context and context.before and not getattr(context, "archive_document", None):
-            document = context.before.source + "\n\n" + document
-        folded_document = document.casefold()
-        anchors = document_wuwa_anchors(
-            document,
-            official_surfaces=(
-                *(r.source for r in refs if r.origin in ("dictionary", "")),
-                *(lock[2] for lock in locks if len(lock) > 2),
-                *archive_anchor_surfaces(tuple(
-                    c for c in merged_kb if isinstance(c, DomainKnowledgeCandidate)
-                )),
-                *(en for en, _ in official_names if en.casefold() in folded_document),
-            ),
-        )
-        if not anchors:
-            refs = tuple(
-                r for r in refs if r.origin not in ("dictionary", "")
-                or classify_surface(r.source) is SurfaceScope.DISTINCTIVE
-            )
-            merged_kb = tuple(
-                c for c in merged_kb
-                if classify_surface(getattr(c, "source_surface", "")) is SurfaceScope.DISTINCTIVE
-            )
     selections = _prompt_reference_selections(
         locked_source, locks, refs, to_chinese=to_chinese
     )
@@ -3333,7 +3376,7 @@ def assemble_request_evidence(
     # A background fact is rendered only from a confirmed position. Filtering
     # here keeps the model block, prompt references and ledger on one set.
     structured_facts = _scope_background(
-        structured_facts, archive_spans, source_text, context,
+        structured_facts, archive_spans, document,
         (
             *locked_surfaces,
             *(ref.source for ref in (

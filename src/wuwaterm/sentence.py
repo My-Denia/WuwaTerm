@@ -3024,14 +3024,9 @@ class SentenceTranslator:
         damage: Counter[tuple[str, str]] = Counter()
         source_layout = layout_text(source)
         target_layout = layout_text(target)
-        # Compare fractional values with a canonical leading zero. Keep the
-        # original texts for tag binding and the manual checker.
         findings = [
             *_drop_localized_ano_findings(
-                check_segment_structure(
-                    re.sub(r"(?<![\d.])\.(?=\d)", "0.", source_layout),
-                    re.sub(r"(?<![\d.])\.(?=\d)", "0.", target_layout),
-                ).findings
+                check_segment_structure(source_layout, target_layout).findings
             ),
             *check_tag_binding(
                 source_layout, target_layout, entity_pairs=entity_pairs

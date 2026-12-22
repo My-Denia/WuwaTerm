@@ -377,9 +377,11 @@ uses a local patch first. Line reflow, extra paragraphs and numeric spelling
 differences remain visible to manual structure review without requesting
 a rewrite.
 
-English dictionary and knowledge references with collision-prone surfaces
-need a distinctive official surface or game marker in the document. Explicit
-locks and personal glossary entries remain independent of this filter.
+Short English queries retain disambiguation hints. An external work declaration
+or multi-sentence prose of at least 120 characters suppresses isolated dictionary
+and KB hints when the document lacks game evidence. Distinctive official
+anchors, two different core concepts, hard locks or matching confirmed terms
+preserve contextual admission. Speaker labels alone cannot establish the game.
 
 ## On-demand request scope and local context snippets
 

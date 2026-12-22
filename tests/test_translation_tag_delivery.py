@@ -390,13 +390,6 @@ def test_zh_en_tag_retry_that_loses_a_number_or_placeholder_is_rejected(
     assert llm.calls == 1
 
 
-def test_tag_retry_can_normalize_a_leading_decimal(tmp_path):
-    source = "<b>等待</b>.5秒。"
-    retry = "<b>Wait</b> 0.5 seconds."
-    translator, _ = _translator(tmp_path, (retry,))
-    assert _repair(translator, source, "Wait .5 seconds.") == retry
-
-
 def test_zh_en_tag_retry_keeps_a_confirmed_official_name(tmp_path):
     source = "暮色里，<te href=1>今汐</te>来了。"
     retry = "<te href=1>At dusk</te>, Jinhsi arrived."

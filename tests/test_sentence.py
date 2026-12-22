@@ -2508,6 +2508,7 @@ def test_protected_zh_to_en_keeps_a_space_after_a_closing_structure(monkeypatch,
     assert result.render() == "<b>[Announcement]</b> The new launcher"
 
 
+@pytest.mark.usefixtures("required_dictionary")
 def test_protected_en_zh_missing_term_gets_one_repair_and_keeps_it(monkeypatch, sample_db):
     enable_llm_env(monkeypatch)
     suffixes: list[str] = []
@@ -2532,6 +2533,7 @@ def test_protected_en_zh_missing_term_gets_one_repair_and_keeps_it(monkeypatch, 
     assert "- Jinhsi (official: 今汐)" in suffixes[1]
 
 
+@pytest.mark.usefixtures("required_dictionary")
 def test_protected_en_zh_repair_that_breaks_structure_keeps_the_draft(monkeypatch, sample_db):
     enable_llm_env(monkeypatch)
     answers = ["她出现了。", "今汐出现了。"]
@@ -2556,6 +2558,7 @@ def test_protected_en_zh_repair_that_breaks_structure_keeps_the_draft(monkeypatc
 
 
 
+@pytest.mark.usefixtures("required_dictionary")
 def test_protected_en_zh_hard_lock_repair_is_validated_without_term_placeholders(
     monkeypatch, sample_db
 ):
@@ -2596,7 +2599,7 @@ def test_protected_en_zh_hard_lock_repair_is_validated_without_term_placeholders
     )
     assert result.visible_segments == ("", "锚锁遇见了测试核心。", "")
     assert len(calls) == 2
-    # The request's own reference for the soft term judged the miss, so the
+    # This fixture makes the demoted reference required, so the
     # repair uses the conditional term-review wording.
     assert len(repair_suffixes) == 1
     assert "They are guidance, not confirmed errors." in repair_suffixes[0]
