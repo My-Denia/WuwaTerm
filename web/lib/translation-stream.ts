@@ -2,15 +2,10 @@
 // Handles arbitrary chunk splits, multi-byte UTF-8 boundaries, `: keepalive` comments,
 // zero-length protected segment spans (`0 <= start <= end`), and AbortSignal cancellation.
 
+import { decodeStreamFrame, FRAME_SEPARATOR, TranslationStreamParseError } from './translation-frame.js';
 import {
   projectTranslationStreamErrorEvent,
-  projectTranslationStreamProgressEvent,
-  projectTranslationStreamSegmentEvent,
-  projectTranslationStreamStartEvent,
   validTranslationStreamErrorEvent,
-  validTranslationStreamProgressEvent,
-  validTranslationStreamSegmentEvent,
-  validTranslationStreamStartEvent,
 } from './knowledge-inspect.js';
 
 export type TranslationStreamSpan = {
@@ -75,14 +70,7 @@ export type TranslationStreamEvent =
   | TranslationStreamCompleteEvent
   | TranslationStreamErrorEvent;
 
-export class TranslationStreamParseError extends Error {
-  readonly code: string;
-  constructor(code: string, message: string) {
-    super(message);
-    this.name = 'TranslationStreamParseError';
-    this.code = code;
-  }
-}
+export { TranslationStreamParseError };
 
 function validCompletePayload(value: unknown): value is Omit<TranslationStreamCompleteEvent, 'type'> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -97,60 +85,13 @@ function validCompletePayload(value: unknown): value is Omit<TranslationStreamCo
 }
 
 function parseEventBlock(rawBlock: string): TranslationStreamEvent | null {
-  const lines = rawBlock.split(/\r\n|\n|\r/u);
-  let eventName = '';
-  const dataLines: string[] = [];
-  for (const line of lines) {
-    if (!line || line.startsWith(':')) continue;
-    const colon = line.indexOf(':');
-    const field = colon === -1 ? line : line.slice(0, colon);
-    let value = colon === -1 ? '' : line.slice(colon + 1);
-    if (value.startsWith(' ')) value = value.slice(1);
-    if (field === 'event') eventName = value;
-    else if (field === 'data') dataLines.push(value);
-  }
-  if (!eventName && dataLines.length === 0) return null;
-  if (!eventName || dataLines.length === 0) {
-    throw new TranslationStreamParseError('malformed_frame', 'SSE frame missing event or data field');
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(dataLines.join('\n'));
-  } catch {
-    throw new TranslationStreamParseError('invalid_json', `Invalid JSON in SSE ${eventName} event`);
-  }
-  if (eventName === 'start') {
-    if (!validTranslationStreamStartEvent(parsed)) {
-      throw new TranslationStreamParseError('invalid_start', 'Invalid translation stream start event');
-    }
-    return {
-      type: 'start',
-      ...(projectTranslationStreamStartEvent(parsed as Record<string, unknown>) as Omit<TranslationStreamStartEvent, 'type'>),
-    };
-  }
-  if (eventName === 'segment') {
-    if (!validTranslationStreamSegmentEvent(parsed)) {
-      throw new TranslationStreamParseError('invalid_segment', 'Invalid translation stream segment event');
-    }
-    return {
-      type: 'segment',
-      ...(projectTranslationStreamSegmentEvent(parsed as Record<string, unknown>) as Omit<TranslationStreamSegmentEvent, 'type'>),
-    };
-  }
-  if (eventName === 'progress') {
-    if (!validTranslationStreamProgressEvent(parsed)) {
-      throw new TranslationStreamParseError('invalid_progress', 'Invalid translation stream progress event');
-    }
-    return {
-      type: 'progress',
-      ...(projectTranslationStreamProgressEvent(parsed as Record<string, unknown>) as Omit<TranslationStreamProgressEvent, 'type'>),
-    };
-  }
+  const { eventName, parsed } = decodeStreamFrame(rawBlock);
+  if (!eventName) return null;
   if (eventName === 'complete') {
     if (!validCompletePayload(parsed)) {
       throw new TranslationStreamParseError('invalid_complete', 'Invalid translation stream complete event');
     }
-    return { type: 'complete', ...parsed };
+    return { ...parsed, type: 'complete' };
   }
   if (eventName === 'error') {
     if (!validTranslationStreamErrorEvent(parsed)) {
@@ -161,7 +102,8 @@ function parseEventBlock(rawBlock: string): TranslationStreamEvent | null {
       ...(projectTranslationStreamErrorEvent(parsed as Record<string, unknown>) as Omit<TranslationStreamErrorEvent, 'type'>),
     };
   }
-  throw new TranslationStreamParseError('unknown_event', `Unsupported SSE event: ${eventName}`);
+  // Nonterminal payloads have already passed exact-key validation.
+  return { ...parsed, type: eventName };
 }
 
 export type TranslationStreamParser = {
@@ -180,7 +122,7 @@ export function createTranslationStreamParser(
 
   const drain = () => {
     while (true) {
-      const sep = /\r\n\r\n|\n\n|\r\r/u.exec(buffer);
+      const sep = FRAME_SEPARATOR.exec(buffer);
       if (!sep) break;
       const rawBlock = buffer.slice(0, sep.index);
       buffer = buffer.slice(sep.index + sep[0].length);
@@ -277,15 +219,13 @@ export async function consumeTranslationStream(
 }
 
 /**
- * Assemble arrived preview segments in ascending segment index order into readable, copyable text.
+ * The caller supplies the same index-ordered segments it publishes to the UI.
  * Preserves inter-segment source separators when spans have gaps, and handles zero-length spans cleanly.
  */
 export function assembleStreamPreview(
-  segments: readonly TranslationStreamSegmentEvent[],
+  ordered: readonly TranslationStreamSegmentEvent[],
   source?: string,
 ): string {
-  if (segments.length === 0) return '';
-  const ordered = [...segments].sort((a, b) => a.index - b.index);
   let out = '';
   let sourceChars: string[] | null = null;
   for (let i = 0; i < ordered.length; i += 1) {
