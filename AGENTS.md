@@ -104,8 +104,16 @@ Full validation runs on CI.
   `My-Denia/WuwaTerm-Telegram` owns the delivery side: capacity and transient
   failures go to its bounded recovery queue, and unknown deliveries stay
   owner-visible through `/status` instead of being silently dropped.
-- The Web workbench (maintained in `web/`) is intentionally simple; do not
-  over-invest in visual redesign.
+- Web (`web/`), Windows, Telegram, and Core UI/UX optimization is an active
+  parallel workstream alongside translation quality, domain semantics, and
+  long-document performance. Prioritize low-friction defaults, content-driven
+  contextual interaction, progressive long-document usability that preserves
+  user edits across updates, a clear distinction between official knowledge,
+  retrieval candidates, model guesses, and user confirmations,
+  platform-native strengths, and subtraction of redundant controls and
+  internal technical noise. Do not add speculative UI infrastructure: no
+  custom UI compiler, model-generated JSX/HTML runtime, separate UI DSL, or
+  extra LLM calls solely for UI generation.
 - CI and tests should catch real defects, not grow for volume. When CI is
   already red, fix it immediately.
 - After an authorized review-fix commit is on the PR, resolve the GitHub review
