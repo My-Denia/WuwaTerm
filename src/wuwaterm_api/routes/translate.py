@@ -20,6 +20,7 @@ from typing import Annotated, Any
 import anyio
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel
 
 from wuwaterm.application import (
     ERROR_INPUT_TOO_LONG,
@@ -239,7 +240,7 @@ _RETRYABLE_STREAM_ERROR_CODES = frozenset(
 )
 
 
-_STREAM_EVENT_MODELS = {
+_STREAM_EVENT_MODELS: dict[str, type[BaseModel]] = {
     "start": TranslationStreamStartEventBody,
     "segment": TranslationStreamSegmentEventBody,
     "progress": TranslationStreamProgressEventBody,
