@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   buildReplacementPreviews,
   extractContextExcerpt,
@@ -8,14 +8,14 @@ import {
   resolveFallbackInspectOutcome,
   resolveInspectDirection,
 } from '../../../lib/content-intent';
-import { categoryLabel } from '../../../lib/dictionary-labels';
+import { categoryLabel, entityTypeLabel } from '../../../lib/dictionary-labels';
 import {
   validKnowledgeInspectResponse,
 } from '../../../lib/knowledge-inspect.js';
 import { validKnowledgeQueryResponse } from '../../../lib/knowledge-query.js';
 import { fill, msg } from '../../../lib/messages';
 import { useRuntimeStore } from '../../../lib/runtime-provider';
-import type { PromoteResult, TermbaseDirection, TermbaseEntry, TermbaseKind } from '../../../lib/termbase';
+import { findMatchingTermbaseEntry, type PromoteResult, type TermbaseDirection, type TermbaseEntry, type TermbaseKind } from '../../../lib/termbase';
 import type { TmEntry } from '../../../lib/translation-memory';
 import type { UiLanguage } from '../../../lib/ui-language';
 import { workbenchFetch } from '../../../lib/ui-runtime';
@@ -523,20 +523,28 @@ export function ContextPopover({
     [replacementPreviews, uncheckedSpans],
   );
 
-  // Desktop floating anchor positioning (clamped cleanly inside viewport); ignored on mobile (<640px) via CSS !important bottom sheet.
-  const desktopStyle = useMemo<CSSProperties>(() => {
-    if (typeof window === 'undefined' || !trigger.anchorRect) return {};
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    if (vw < 640) return {};
-    const cardWidth = Math.min(420, vw - 24);
-    const left = Math.max(12, Math.min(trigger.anchorRect.left, vw - cardWidth - 12));
-    const preferBelow = trigger.anchorRect.bottom + 8;
-    const maxTop = Math.max(12, vh - 360);
-    const top = preferBelow <= maxTop
-      ? preferBelow
-      : Math.max(12, trigger.anchorRect.top - 320);
-    return { top: `${Math.round(top)}px`, left: `${Math.round(left)}px`, width: `${Math.round(cardWidth)}px` };
+  useLayoutEffect(() => {
+    const card = popoverRef.current;
+    if (!card) return;
+    const anchor = trigger.anchorRect;
+    const positionCard = () => {
+      const { clientWidth, clientHeight } = document.documentElement;
+      const { width, height } = card.getBoundingClientRect();
+      const below = anchor ? anchor.bottom + 8 : 84;
+      const above = anchor ? anchor.top - 8 - height : -1;
+      const top = below + height + 12 > clientHeight && above >= 12 ? above : below;
+      card.style.top = `${Math.max(12, Math.min(top, clientHeight - height - 12))}px`;
+      const left = anchor?.left ?? (clientWidth - width) / 2;
+      card.style.left = `${Math.max(12, Math.min(left, clientWidth - width - 12))}px`;
+    };
+    positionCard();
+    const observer = new ResizeObserver(positionCard);
+    observer.observe(card);
+    window.addEventListener('resize', positionCard);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', positionCard);
+    };
   }, [trigger.anchorRect]);
 
   async function copyValue(key: string, text: string) {
@@ -549,9 +557,29 @@ export function ContextPopover({
     }
   }
 
+  function termPair(zh: string, en: string): Pick<TermbaseEntry, 'source' | 'target' | 'direction'> {
+    return direction === 'en'
+      ? { source: zh, target: en, direction }
+      : { source: en, target: zh, direction };
+  }
+
+  function adoptionButton(zh: string, en: string, dossier: boolean) {
+    const adopted = !!findMatchingTermbaseEntry(termbaseEntries, termPair(zh, en));
+    return (
+      <button
+        type="button"
+        className={dossier ? 'chip-button' : 'text-button'}
+        data-testid={dossier ? 'context-adopt-candidate' : undefined}
+        disabled={adopted}
+        onClick={() => handleAdoptPairAsUser(zh, en)}
+      >
+        {adopted ? c.adopted : c.adoptCandidateAsUser}
+      </button>
+    );
+  }
+
   function handleAdoptPairAsUser(zh: string, en: string) {
-    const src = direction === 'en' ? zh : en;
-    const tgt = direction === 'en' ? en : zh;
+    const { source: src, target: tgt } = termPair(zh, en);
     if (!src.trim() || !tgt.trim()) return;
     const res = onPromoteToTermbase({
       source: src,
@@ -594,7 +622,6 @@ export function ContextPopover({
         aria-modal="false"
         aria-label={fill(c.dialogAria, { surface })}
         data-testid="context-popover"
-        style={desktopStyle}
       >
         <div className="context-popover-head">
           <div className="context-popover-title-block">
@@ -744,20 +771,13 @@ export function ContextPopover({
                         {d.zh && d.en && <span>{d.en}</span>}
                       </div>
                       <p className="context-meta-line">
-                        {categoryLabel(lang, d.entity_type)}
+                        {entityTypeLabel(lang, d.entity_type)}
                         {d.pronoun ? ` · ${d.pronoun}` : ''}
                       </p>
                       {d.summary && <p className="context-summary-text">{d.summary}</p>}
                       {d.zh && d.en && !state.data.official && (
                         <div className="term-actions">
-                          <button
-                            type="button"
-                            className="chip-button"
-                            data-testid="context-adopt-candidate"
-                            onClick={() => handleAdoptPairAsUser(d.zh, d.en)}
-                          >
-                            {c.adoptCandidateAsUser}
-                          </button>
+                          {adoptionButton(d.zh, d.en, true)}
                         </div>
                       )}
                     </article>
@@ -780,13 +800,7 @@ export function ContextPopover({
                           </small>
                         </div>
                         {s.surface && s.en_norm && !state.data.official && (
-                          <button
-                            type="button"
-                            className="text-button"
-                            onClick={() => handleAdoptPairAsUser(s.surface, s.en_norm)}
-                          >
-                            {c.adoptCandidateAsUser}
-                          </button>
+                          {adoptionButton(s.surface, s.en_norm, false)}
                         )}
                       </li>
                     ))}

@@ -378,7 +378,6 @@ export function KnowledgeLookup({
           <p className="field-hint">{k.hint}</p>
         </form>
 
-        {state.kind === 'idle' && <p className="lookup-empty">{k.emptyBody}</p>}
 
         {state.kind === 'loading' && (
           <p className="lookup-empty" role="status">{k.loading}</p>

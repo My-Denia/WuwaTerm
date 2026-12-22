@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { FormEvent, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   collectSessionOfficialTerms,
   scanConsistencyLqa,
@@ -608,10 +608,25 @@ export function DocumentWorkspace() {
       return nextActive !== null ? nextActive : prev;
     });
   }, [judged]);
-  useEffect(() => {
-    if (!activeFindingId) return;
-    document.querySelector(`[data-mention-id="${CSS.escape(activeFindingId)}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [activeFindingId]);
+  useLayoutEffect(() => {
+    if (latest) document.getElementById('inspector-panel-review')?.scrollTo(0, 0);
+  }, [latest]);
+
+  const selectFinding = useCallback((id: string) => {
+    setCanonicalFindingId(id);
+    const panel = document.getElementById('inspector-panel-review');
+    const row = panel?.querySelector(`[data-mention-id="${CSS.escape(id)}"]`);
+    if (!panel || !row) return;
+    if (panel.scrollHeight <= panel.clientHeight) {
+      row.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      return;
+    }
+    const bounds = panel.getBoundingClientRect();
+    const item = row.getBoundingClientRect();
+    if (item.top < bounds.top + 16 || item.bottom > bounds.bottom - 16) {
+      panel.scrollBy(0, item.top - bounds.top - 16);
+    }
+  }, []);
   useEffect(() => {
     if (pendingImport !== null) {
       if (!importDialog.current?.open) importDialog.current?.showModal();
@@ -1053,7 +1068,7 @@ export function DocumentWorkspace() {
     sourceLength={reviewTrackSourceLength} targetLength={reviewTrackTargetLength}
     sourceCompatible={sourceCompatible} phase={phase} verdictFilter={verdictFilter} onVerdictFilterChange={handleVerdictFilterChange}
     visibleFindings={visibleFindings} findingCounts={findingCounts} activeFindingId={activeFindingId}
-    activeVisibleIndex={activeVisibleIndex} onSelectFinding={setCanonicalFindingId} onJumpTo={jumpTo}
+    activeVisibleIndex={activeVisibleIndex} onSelectFinding={selectFinding} onJumpTo={jumpTo}
     onOpenRevision={rev.openRevision} termbaseEntries={termbase.termbaseEntries}
     onPromoteToTermbase={termbase.promoteToTermbase} longTerms={longTerms}
   />, [
@@ -1062,7 +1077,7 @@ export function DocumentWorkspace() {
     reviewTrackSourceLength, reviewTrackTargetLength,
     sourceCompatible, phase, verdictFilter, handleVerdictFilterChange,
     visibleFindings, findingCounts, activeFindingId, activeVisibleIndex,
-    jumpTo, rev.openRevision, termbase.termbaseEntries, termbase.promoteToTermbase,
+    selectFinding, jumpTo, rev.openRevision, termbase.termbaseEntries, termbase.promoteToTermbase,
   ]);
 
   return <section className="document-workspace" data-mode={workspaceMode} aria-labelledby="workspace-title">

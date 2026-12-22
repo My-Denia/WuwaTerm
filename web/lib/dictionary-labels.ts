@@ -17,6 +17,22 @@ const CATEGORY_LABELS: Record<string, Record<UiLanguage, string>> = {
   speaker: { zh: '角色', en: 'Speaker' },
 };
 
+const ENTITY_LABELS: Record<string, Record<UiLanguage, string>> = {
+  ...CATEGORY_LABELS,
+  concept: { zh: '概念', en: 'Concept' },
+  faction: { zh: '势力', en: 'Faction' },
+  character: { zh: '角色', en: 'Character' },
+  place: { zh: '地点', en: 'Place' },
+  organization: { zh: '组织', en: 'Organization' },
+  lore: { zh: '世界观', en: 'Lore' },
+  event: { zh: '事件', en: 'Event' },
+  npc: { zh: '非玩家角色', en: 'NPC' },
+  quest: { zh: '任务', en: 'Quest' },
+  enemy: { zh: '敌人', en: 'Enemy' },
+  boss: { zh: '首领', en: 'Boss' },
+  material: { zh: '材料', en: 'Material' },
+};
+
 const REASON_LABELS: Record<string, Record<UiLanguage, string>> = {
   exact: { zh: '精确', en: 'Exact' },
   pinyin: { zh: '拼音全拼', en: 'Full pinyin' },
@@ -37,6 +53,10 @@ function labeled(table: Record<string, Record<UiLanguage, string>>, lang: UiLang
 
 export function categoryLabel(lang: UiLanguage, value: string): string {
   return labeled(CATEGORY_LABELS, lang, value);
+}
+
+export function entityTypeLabel(lang: UiLanguage, value: string): string {
+  return labeled(ENTITY_LABELS, lang, value);
 }
 
 export function reasonLabel(lang: UiLanguage, value: string): string {
