@@ -17,6 +17,47 @@ const CATEGORY_LABELS: Record<string, Record<UiLanguage, string>> = {
   speaker: { zh: '角色', en: 'Speaker' },
 };
 
+const ENTITY_LABELS: Record<string, Record<UiLanguage, string>> = {
+  ...CATEGORY_LABELS,
+  term: { zh: '术语', en: 'Term' },
+  country: { zh: '国家', en: 'Country' },
+  area: { zh: '区域', en: 'Area' },
+  element: { zh: '属性', en: 'Attribute' },
+  influence: { zh: '势力', en: 'Faction' },
+  role_tag: { zh: '角色标签', en: 'Character tag' },
+  resonant_chain: { zh: '共鸣链', en: 'Resonance Chain' },
+  resonance_ability: { zh: '共鸣能力', en: 'Resonance ability' },
+  cv: { zh: '配音', en: 'Voice actor' },
+  combat_skill: { zh: '战斗技能', en: 'Combat skill' },
+  lore_story: { zh: '背景故事', en: 'Background story' },
+  lore_item: { zh: '背景物品', en: 'Lore item' },
+  lore_term: { zh: '世界观术语', en: 'Lore term' },
+  lore_doc: { zh: '文献', en: 'Lore document' },
+  lore_tip: { zh: '提示', en: 'Lore tip' },
+  outfit: { zh: '服饰', en: 'Outfit' },
+  geography: { zh: '地理', en: 'Geography' },
+  echo_skill: { zh: '声骸技能', en: 'Echo skill' },
+  sonata_fetter: { zh: '合鸣效果', en: 'Sonata effect' },
+  monster: { zh: '怪物', en: 'Monster' },
+  animal: { zh: '动物', en: 'Animal' },
+  player_title: { zh: '玩家称号', en: 'Player title' },
+  plot_quest: { zh: '剧情任务', en: 'Story quest' },
+  weapon_passive: { zh: '武器被动技能', en: 'Weapon passive' },
+  exploration_tool: { zh: '探索工具', en: 'Exploration tool' },
+  concept: { zh: '概念', en: 'Concept' },
+  faction: { zh: '势力', en: 'Faction' },
+  character: { zh: '角色', en: 'Character' },
+  place: { zh: '地点', en: 'Place' },
+  organization: { zh: '组织', en: 'Organization' },
+  lore: { zh: '世界观', en: 'Lore' },
+  event: { zh: '事件', en: 'Event' },
+  npc: { zh: '非玩家角色', en: 'NPC' },
+  quest: { zh: '任务', en: 'Quest' },
+  enemy: { zh: '敌人', en: 'Enemy' },
+  boss: { zh: '首领', en: 'Boss' },
+  material: { zh: '材料', en: 'Material' },
+};
+
 const REASON_LABELS: Record<string, Record<UiLanguage, string>> = {
   exact: { zh: '精确', en: 'Exact' },
   pinyin: { zh: '拼音全拼', en: 'Full pinyin' },
@@ -37,6 +78,10 @@ function labeled(table: Record<string, Record<UiLanguage, string>>, lang: UiLang
 
 export function categoryLabel(lang: UiLanguage, value: string): string {
   return labeled(CATEGORY_LABELS, lang, value);
+}
+
+export function entityTypeLabel(lang: UiLanguage, value: string): string {
+  return labeled(ENTITY_LABELS, lang, value);
 }
 
 export function reasonLabel(lang: UiLanguage, value: string): string {

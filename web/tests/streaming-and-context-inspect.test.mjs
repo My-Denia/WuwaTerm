@@ -9,6 +9,7 @@ import {
   buildReplacementPreviews,
   detectSingleTermCandidate,
   findSurfaceOccurrences,
+  isAdoptedPair,
   resolveFallbackInspectOutcome,
   resolveInspectDirection,
 } from '../lib/content-intent.ts';
@@ -613,6 +614,15 @@ test('controller streaming: cross-stream edit protection, no fallback after firs
   assert.equal(ctrlFallbackEdit.getSnapshot().draft.target, 'Hand edit during fallback');
   assert.equal(ctrlFallbackEdit.getSnapshot().translationStream?.status, 'ready_unapplied');
   assert.equal(ctrlFallbackEdit.getSnapshot().translationStream?.previewText, 'Jinhsi');
+});
+
+test('dossier adoption covers a folded sense only for the same pair and direction', () => {
+  const entries = [{ source: '夜归', target: 'Midnight Rangers', direction: 'en' }];
+  const sense = { source: '夜归', target: 'midnight rangers', direction: 'en' };
+  assert.equal(isAdoptedPair(entries, sense), true);
+  assert.equal(isAdoptedPair(entries, { ...sense, direction: 'zh' }), false);
+  assert.equal(isAdoptedPair(entries, { ...sense, target: 'Rangers' }), false);
+  assert.equal(isAdoptedPair([], sense), false);
 });
 
 test('content-intent: zero-LLM term detection, target-box direction flip, fallback provenance matrix, and selective replacement', () => {

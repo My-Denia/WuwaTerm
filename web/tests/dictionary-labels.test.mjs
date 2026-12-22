@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { categoryLabel, reasonLabel } from '../lib/dictionary-labels.ts';
+import { categoryLabel, entityTypeLabel, reasonLabel } from '../lib/dictionary-labels.ts';
 import { renderMarkdownReport, markdownStructure } from '../lib/markdown-report.ts';
 import { fixture } from './fixtures/manuscript.mjs';
 
@@ -66,4 +66,11 @@ test('Markdown labels known categories and still escapes unknown ones', () => {
   assert.equal(en.includes('Category: `Item`'), true);
   assert.equal(en.includes('`  item  `'), true);
   assert.equal(en.includes('类别：'), false);
+});
+
+test('dossier entities reuse dictionary labels and preserve unknown types', () => {
+  assert.equal(entityTypeLabel('zh', 'concept'), '概念');
+  assert.equal(entityTypeLabel('en', 'faction'), 'Faction');
+  assert.equal(entityTypeLabel('zh', 'echo'), categoryLabel('zh', 'echo'));
+  assert.equal(entityTypeLabel('zh', 'unknown_entity'), 'unknown_entity');
 });
