@@ -26,6 +26,16 @@ import {
   USER_MEMORY_CONTEXT_WIRE_KEYS,
 } from '../../lib/knowledge-query.js';
 import {
+  CAPABILITY_KNOWLEDGE_INSPECT,
+  KNOWLEDGE_INSPECT_DIRECTIONS,
+  KNOWLEDGE_INSPECT_EXAMPLE_MATCH_KINDS,
+  KNOWLEDGE_INSPECT_PROVENANCES,
+  KNOWLEDGE_INSPECT_RELATION_DIRECTIONS,
+  KNOWLEDGE_INSPECT_STATUSES,
+  KNOWLEDGE_INSPECT_TRUNCATED_REASONS,
+  KNOWLEDGE_INSPECT_WIRE_KEYS,
+} from '../../lib/knowledge-inspect.js';
+import {
   CAPABILITY_LOCALIZED_TERMS,
   CAPABILITY_LOCALIZED_TERMS_CANDIDATES,
   LOCALIZED_MATCH_KINDS,
@@ -113,6 +123,8 @@ test('Web wire key sets equal Core OpenAPI schemas', () => {
     && capabilitiesEnum.includes(CAPABILITY_LOCALIZED_TERMS_CANDIDATES);
   const hasOfficialCollisions = Array.isArray(capabilitiesEnum)
     && capabilitiesEnum.includes(CAPABILITY_OFFICIAL_TERM_COLLISIONS);
+  const hasKnowledgeInspect = Array.isArray(capabilitiesEnum)
+    && capabilitiesEnum.includes(CAPABILITY_KNOWLEDGE_INSPECT);
   const wireKeys = {
     ...SEMANTIC_WIRE_KEYS,
     ...STRUCTURE_WIRE_KEYS,
@@ -123,6 +135,7 @@ test('Web wire key sets equal Core OpenAPI schemas', () => {
     ...(hasLocalizedTerms ? LOCALIZED_TERMS_WIRE_KEYS : {}),
     ...(hasLocalizedTermsCandidates ? LOCALIZED_TERM_CANDIDATES_WIRE_KEYS : {}),
     ...(hasOfficialCollisions ? OFFICIAL_COLLISIONS_WIRE_KEYS : {}),
+    ...(hasKnowledgeInspect ? KNOWLEDGE_INSPECT_WIRE_KEYS : {}),
   };
   for (const [name, keys] of Object.entries(wireKeys)) {
     assert.ok(schemas[name], `${name} missing from Core OpenAPI`);
@@ -170,5 +183,19 @@ test('Web wire key sets equal Core OpenAPI schemas', () => {
     const matchParam = openapi.paths['/v1/terms/localized'].get.parameters.find(p => p.name === 'match');
     assert.ok(matchParam, 'match query parameter missing from GET /v1/terms/localized');
     assert.deepEqual([...LOCALIZED_MATCH_MODES], matchParam.schema.enum);
+  }
+  if (hasKnowledgeInspect) {
+    const dirEnum = schemas.KnowledgeInspectRequestBody.properties.direction.anyOf.find(s => Array.isArray(s.enum)).enum;
+    assert.deepEqual([...KNOWLEDGE_INSPECT_DIRECTIONS], dirEnum);
+    const provEnum = schemas.KnowledgeInspectResponseBody.properties.provenance.anyOf.find(s => Array.isArray(s.enum)).enum;
+    assert.deepEqual([...KNOWLEDGE_INSPECT_PROVENANCES], provEnum);
+    assert.deepEqual([...KNOWLEDGE_INSPECT_STATUSES], schemas.KnowledgeInspectResponseBody.properties.knowledge_status.enum);
+    assert.deepEqual([...KNOWLEDGE_INSPECT_RELATION_DIRECTIONS], schemas.InspectRelationBody.properties.direction.enum);
+    assert.deepEqual([...KNOWLEDGE_INSPECT_EXAMPLE_MATCH_KINDS], schemas.InspectExampleBody.properties.match_kind.enum);
+    const truncBranch = schemas.KnowledgeInspectResponseBody.properties.truncated_reason.anyOf.find(
+      s => Array.isArray(s.enum) || typeof s.const === 'string',
+    );
+    const truncEnum = Array.isArray(truncBranch?.enum) ? truncBranch.enum : [truncBranch?.const];
+    assert.deepEqual([...KNOWLEDGE_INSPECT_TRUNCATED_REASONS], truncEnum);
   }
 });

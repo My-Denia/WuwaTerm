@@ -15,7 +15,16 @@ import {
   validReport,
   validSpan,
 } from './manuscript.js';
+import { CAPABILITY_TRANSLATION_STREAM } from './knowledge-inspect.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
+import { applySelectedReplacements } from './content-intent.ts';
+import {
+  assembleStreamPreview,
+  consumeTranslationStream,
+  type TranslationStreamCompleteEvent,
+  type TranslationStreamErrorEvent,
+  type TranslationStreamSegmentEvent,
+} from './translation-stream.ts';
 import { highlightSegments, revisionOf } from './review-report.js';
 import { diffSplice, fitRequestBody } from './semantic-run.js';
 import { emptySemantic, freshSemantic, longHoldsWork, mapSemanticEdit } from './semantic-state.js';
@@ -50,16 +59,26 @@ import {
   resolvePromptReferences,
   translationRequestFlags,
   workPresent,
+  type PendingCompletedTranslation,
+  type TranslationStreamState,
   type UndoEntry,
   type WorkbenchHost,
   type WorkbenchSnapshot,
 } from './workbench-store.ts';
 import { REVIEW_REQUEST_LIMIT } from './workbench-transport.ts';
 
+function abortActiveStream(host: WorkbenchHost): void {
+  if (host.rt.activeStream) {
+    host.rt.activeStream.abort.abort();
+    host.rt.activeStream = null;
+  }
+}
+
 export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState = ''): void {
   const state = host.getState();
   const before = state.draft;
   const { history } = host.pushUndo();
+  abortActiveStream(host);
   host.rt.docAbort?.abort();
   host.rt.docAbort = null;
   host.rt.docGeneration += 1;
@@ -71,6 +90,7 @@ export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState
     history,
     phase: 'idle',
     translating: false,
+    translationStream: null,
     error: null,
     generation: host.rt.docGeneration,
     inFlight: false,
@@ -146,9 +166,18 @@ export function editText(
   }
   host.rt.future = [];
   host.rt.activeTypingTx = allowCoalesce && !composing && !open && !touched && deltaLen <= 1 ? { side, at: now, serial } : null;
-  host.rt.docAbort?.abort();
-  host.rt.docAbort = null;
-  host.rt.docGeneration += 1;
+  const activeStream = host.rt.activeStream;
+  const preserveTargetStream = side === 'target' && activeStream !== null && !activeStream.abort.signal.aborted;
+  if (preserveTargetStream) {
+    // Keep streaming translation alive when the user edits the target editor; late segment and
+    // complete events see `userEditedTarget: true` and never overwrite the user's manual edits.
+    activeStream.userEditedTarget = true;
+  } else {
+    abortActiveStream(host);
+    host.rt.docAbort?.abort();
+    host.rt.docAbort = null;
+    host.rt.docGeneration += 1;
+  }
   const fromBase = open !== null && open.mapped === state.semantic;
   const semanticBefore = fromBase ? open.base : before;
   const semanticSplice = fromBase ? diffSplice(open.base[side], value) : splice;
@@ -165,13 +194,19 @@ export function editText(
         splice,
       })
     : state.untouchedMachineTargetSegments;
+  const nextStreamState: TranslationStreamState | null = side === 'source'
+    ? null
+    : preserveTargetStream && state.translationStream
+      ? { ...state.translationStream, userEditedTarget: true }
+      : state.translationStream;
   host.setState({
     history,
-    phase: 'idle',
-    translating: false,
+    phase: preserveTargetStream ? state.phase : 'idle',
+    translating: preserveTargetStream ? state.translating : false,
+    translationStream: nextStreamState,
     error: null,
-    generation: host.rt.docGeneration,
-    inFlight: false,
+    generation: preserveTargetStream ? state.generation : host.rt.docGeneration,
+    inFlight: preserveTargetStream ? state.inFlight : false,
     draft: next,
     semantic: nextSemantic,
     untouchedMachineTargetSegments: nextUntouchedMachine,
@@ -483,6 +518,7 @@ function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step:
     host.replaceDocumentState(patch, step.semantic);
     return;
   }
+  abortActiveStream(host);
   host.rt.docAbort?.abort();
   host.rt.docAbort = null;
   host.rt.docGeneration += 1;
@@ -490,6 +526,7 @@ function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step:
     ...patch,
     phase: 'idle',
     translating: false,
+    translationStream: null,
     error: null,
     generation: host.rt.docGeneration,
     inFlight: false,
@@ -872,6 +909,109 @@ export async function checkDocument(host: WorkbenchHost, withChoices = true, opt
   }
 }
 
+function commitCompletedTranslation(host: WorkbenchHost, pending: PendingCompletedTranslation): void {
+  const { source, auto, alignments, promptRefsOn, reply } = pending;
+  const translated = reply.text;
+  const replied = reply.direction === 'en' || reply.direction === 'zh' ? reply.direction : null;
+  const current = host.getState();
+  const before = current.draft;
+  const nextDirection = auto && replied ? replied : before.direction;
+  const { history } = host.pushUndo();
+  const translatedDraft: Draft = { ...before, target: translated, direction: nextDirection, alignments: alignments === null ? null : [] };
+  const nextSemantic = mapSemanticEdit(current.semantic, before, translatedDraft) as SemanticState;
+  const kind = reply.kind;
+  const requestId = reply.request_id;
+  const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(current, translatedDraft);
+  const resolvedReferences = promptRefsOn ? resolvePromptReferences(reply.prompt_references, kind) : null;
+  const documentPromptReference: PromptReferenceRecord | null = promptRefsOn && resolvedReferences !== null ? {
+    scope: 'document',
+    segmentIndex: null,
+    entryKind: current.workspaceMode === 'quick' ? 'quick' : 'single',
+    translationKind: kind,
+    sourceText: source,
+    targetText: translated,
+    sourceRevision: nextSourceRevision,
+    targetRevision: nextTargetRevision,
+    references: resolvedReferences,
+    requestId,
+  } : null;
+  const tgtParas = segmentParagraphs(translated);
+  host.setState({
+    history,
+    draft: translatedDraft,
+    semantic: nextSemantic,
+    paragraphProtection: [],
+    untouchedMachineTargetSegments: Array.from({ length: tgtParas.length }, (_, i) => i),
+    translating: false,
+    translationStream: null,
+    inFlight: false,
+    sourceDirtyForTranslation: false,
+    notice: alignments !== null ? 'editedAlignments' : current.workspaceMode === 'quick' ? null : 'translatedInReview',
+    lastTranslation: {
+      source, text: translated, kind, direction: nextDirection,
+      dictionaryMiss: reply.dictionary_miss === true,
+      requestId,
+    },
+    ...(documentPromptReference ? { documentPromptReference } : {}),
+  });
+  const refItems = resolvedReferences?.items ?? null;
+  host.recordTranslationBaseline(nextDirection, source, {
+    targetText: translated,
+    promptReferences: refItems,
+    origin: 'machine',
+  });
+  const srcParas = segmentParagraphs(source);
+  if (srcParas.length > 1 && srcParas.length === tgtParas.length) {
+    for (let i = 0; i < srcParas.length; i += 1) {
+      host.recordTranslationBaseline(nextDirection, srcParas[i]!.text, {
+        targetText: tgtParas[i]!.text,
+        promptReferences: refItems,
+        origin: 'machine',
+      });
+    }
+  }
+}
+
+export function adoptPendingStreamTranslation(host: WorkbenchHost): boolean {
+  const state = host.getState();
+  const stream = state.translationStream;
+  if (!stream || stream.status !== 'ready_unapplied' || !stream.pendingComplete) return false;
+  if (stream.pendingComplete.source !== state.draft.source) {
+    host.setState({ translationStream: null });
+    return false;
+  }
+  commitCompletedTranslation(host, stream.pendingComplete);
+  return true;
+}
+
+export function dismissTranslationStream(host: WorkbenchHost): void {
+  abortActiveStream(host);
+  if (host.getState().translationStream !== null) {
+    host.setState({ translationStream: null });
+  }
+}
+
+export function applyTargetSpansReplacement(
+  host: WorkbenchHost,
+  spans: readonly Span[],
+  replacement: string,
+): { appliedCount: number; firstSpan: Span | null } {
+  const state = host.getState();
+  const applied = applySelectedReplacements(state.draft.target, spans, replacement);
+  if (!applied || applied.appliedCount === 0 || applied.nextText === state.draft.target) {
+    return { appliedCount: 0, firstSpan: null };
+  }
+  editText(host, 'target', applied.nextText, { coalesce: false });
+  return { appliedCount: applied.appliedCount, firstSpan: applied.firstSpan };
+}
+
+function isStreamFallbackReason(status: number, reason: string): boolean {
+  return status === 404
+    || status === 405
+    || reason === 'translation_stream_unavailable'
+    || reason === 'upstream_not_found';
+}
+
 export async function translateInReviewDocument(host: WorkbenchHost, options: { translationClosed?: boolean } = {}): Promise<void> {
   const state = host.getState();
   const { draft, phase, translating, tmPreparing, run, pairTranslating, sourceDirtyForTranslation } = state;
@@ -906,15 +1046,33 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
 
   host.discardInFlight();
   const mine = host.rt.docGeneration;
+  const startEpoch = host.rt.documentEpoch;
+  const startTargetRevision = host.getState().targetRevision;
   const abort = new AbortController();
   host.rt.docAbort = abort;
-  host.setState({ translating: true, notice: null, contextTrimmed: false, inFlight: true, tmReceipt: null });
+  // Register stream edit-protection BEFORE any async capability/context/stream request
+  // whenever streaming may be used, so manual target edits before SSE headers arrive never
+  // abort the in-flight translation and stay protected across stream and fallback paths.
+  const preCaps = host.getState().capabilities;
+  const activeStream = preCaps === null || preCaps.includes(CAPABILITY_TRANSLATION_STREAM)
+    ? {
+        abort,
+        generation: mine,
+        epoch: startEpoch,
+        source,
+        startTargetRevision,
+        userEditedTarget: false,
+        receivedAnySegment: false,
+      }
+    : null;
+  if (activeStream) host.rt.activeStream = activeStream;
+  host.setState({ translating: true, translationStream: null, notice: null, contextTrimmed: false, inFlight: true, tmReceipt: null });
   const startedAt = host.clock.now();
 
   const auto = host.getState().workspaceMode === 'quick' && host.getState().autoDirection;
   try {
     const known = host.getState().capabilities ?? await (host.rt.capabilitiesPromise ?? Promise.resolve([]));
-    if (host.rt.disposed || abort.signal.aborted || host.rt.docGeneration !== mine) return;
+    if (host.rt.disposed || abort.signal.aborted || host.rt.docGeneration !== mine || host.rt.documentEpoch !== startEpoch) return;
     const beforePost = host.getState();
     const { contextOn, retrievalOn, userMemoryContextOn, longDocLedgerOn, promptRefsOn } = translationRequestFlags(known, beforePost.includePromptReferences);
     const effectiveDirection = auto ? inferAutoTranslationDirection(source) : direction;
@@ -925,7 +1083,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
           longDocLedger: longDocLedgerOn,
         })
       : {};
-    if (host.rt.disposed || abort.signal.aborted || host.rt.docGeneration !== mine) return;
+    if (host.rt.disposed || abort.signal.aborted || host.rt.docGeneration !== mine || host.rt.documentEpoch !== startEpoch) return;
     const prePostState = host.getState();
     if (!prePostState.sendUserMemoryReferences) {
       delete userMemory.user_glossary_references;
@@ -955,8 +1113,229 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
     }
     if (fitted.contextTrimmed) host.setState({ contextTrimmed: true });
     const body = fitted.body;
+
+    // Progressive SSE streaming path when backend advertises `translation-stream-v1`.
+    if (known.includes(CAPABILITY_TRANSLATION_STREAM)) {
+      const streamTracker = activeStream ?? {
+        abort,
+        generation: mine,
+        epoch: startEpoch,
+        source,
+        startTargetRevision,
+        userEditedTarget: host.getState().targetRevision !== startTargetRevision,
+        receivedAnySegment: false,
+      };
+      host.rt.activeStream = streamTracker;
+      let shouldFallbackToSync = false;
+      let response: Response | null = null;
+      try {
+        response = await host.streamPost('/api/translations/stream', body, { signal: abort.signal });
+      } catch (cause) {
+        if (host.rt.disposed || abort.signal.aborted || host.rt.docGeneration !== mine || host.rt.documentEpoch !== startEpoch) return;
+        throw cause;
+      }
+      if (host.rt.disposed || abort.signal.aborted || host.rt.docGeneration !== mine || host.rt.documentEpoch !== startEpoch) return;
+
+      const contentType = (response.headers.get('content-type') ?? '').split(';', 1)[0]!.trim().toLowerCase();
+      if (!response.ok) {
+        let value: unknown = null;
+        try { value = await response.json(); } catch { value = null; }
+        const reason = value && typeof value === 'object' && 'reason' in value && typeof (value as { reason?: unknown }).reason === 'string'
+          ? String((value as { reason: string }).reason) : '';
+        if (isStreamFallbackReason(response.status, reason)) {
+          shouldFallbackToSync = true;
+        } else {
+          throw Object.assign(new Error(), { gahReason: reason, gahDetail: failureFields(response, value) });
+        }
+      } else if (contentType !== 'text/event-stream' || !response.body) {
+        shouldFallbackToSync = true;
+      }
+
+      if (!shouldFallbackToSync && response) {
+        const segmentMap = new Map<number, TranslationStreamSegmentEvent>();
+        let streamView: TranslationStreamState = {
+          status: 'streaming',
+          source,
+          direction: effectiveDirection,
+          totalSegments: 1,
+          completedSegments: 0,
+          stage: 'connecting',
+          spans: [],
+          segments: [],
+          previewText: '',
+          userEditedTarget: streamTracker.userEditedTarget || host.getState().targetRevision !== streamTracker.startTargetRevision,
+          errorCode: null,
+          errorMessage: null,
+          retryable: false,
+          requestId: null,
+          pendingComplete: null,
+        };
+        host.setState({ translationStream: streamView });
+
+        let completedEvent: TranslationStreamCompleteEvent | null = null;
+        let errorEvent: TranslationStreamErrorEvent | null = null;
+        let streamReadError = false;
+
+        try {
+          await consumeTranslationStream(response, {
+            signal: abort.signal,
+            onEvent: event => {
+              if (
+                host.rt.disposed
+                || abort.signal.aborted
+                || host.rt.docGeneration !== mine
+                || host.rt.documentEpoch !== startEpoch
+                || host.getState().draft.source !== source
+              ) return;
+              if (event.type === 'start') {
+                streamView = {
+                  ...streamView,
+                  direction: event.direction,
+                  totalSegments: event.total_segments,
+                  completedSegments: 0,
+                  stage: 'starting',
+                  spans: event.segments,
+                  requestId: event.request_id,
+                  userEditedTarget: streamTracker.userEditedTarget,
+                };
+                host.setState({ translationStream: streamView });
+              } else if (event.type === 'progress') {
+                streamView = {
+                  ...streamView,
+                  completedSegments: event.completed_segments,
+                  totalSegments: event.total_segments,
+                  stage: event.stage,
+                  userEditedTarget: streamTracker.userEditedTarget,
+                };
+                host.setState({ translationStream: streamView });
+              } else if (event.type === 'segment') {
+                streamTracker.receivedAnySegment = true;
+                segmentMap.set(event.index, event);
+                const ordered = [...segmentMap.values()].sort((a, b) => a.index - b.index);
+                streamView = {
+                  ...streamView,
+                  segments: ordered,
+                  completedSegments: Math.max(streamView.completedSegments, ordered.length),
+                  previewText: assembleStreamPreview(ordered, source),
+                  userEditedTarget: streamTracker.userEditedTarget,
+                };
+                host.setState({ translationStream: streamView });
+              } else if (event.type === 'complete') {
+                completedEvent = event;
+              } else if (event.type === 'error') {
+                errorEvent = event;
+              }
+            },
+          });
+        } catch {
+          streamReadError = true;
+        }
+
+        if (
+          host.rt.disposed
+          || abort.signal.aborted
+          || host.rt.docGeneration !== mine
+          || host.rt.documentEpoch !== startEpoch
+          || host.getState().draft.source !== source
+        ) {
+          return;
+        }
+
+        const terminalComplete = completedEvent as TranslationStreamCompleteEvent | null;
+        if (terminalComplete !== null) {
+          const kind = terminalComplete.kind === 'noop'
+            || terminalComplete.kind === 'exact'
+            || terminalComplete.kind === 'fuzzy'
+            || terminalComplete.kind === 'llm'
+            ? terminalComplete.kind
+            : null;
+          const pending: PendingCompletedTranslation = {
+            source,
+            direction: terminalComplete.direction,
+            auto,
+            alignments,
+            promptRefsOn,
+            reply: {
+              text: terminalComplete.text,
+              kind,
+              direction: terminalComplete.direction,
+              dictionary_miss: terminalComplete.dictionary_miss === true,
+              request_id: terminalComplete.request_id || streamView.requestId,
+              prompt_references: terminalComplete.prompt_references,
+            },
+          };
+          const live = host.getState();
+          const userEdited = streamTracker.userEditedTarget || live.targetRevision !== streamTracker.startTargetRevision;
+          if (!userEdited) {
+            commitCompletedTranslation(host, pending);
+          } else {
+            // Hard invariant: never silently overwrite manual target edits made during streaming.
+            host.setState({
+              translating: false,
+              inFlight: false,
+              translationStream: {
+                ...streamView,
+                status: 'ready_unapplied',
+                stage: 'complete',
+                completedSegments: streamView.totalSegments,
+                previewText: terminalComplete.text,
+                userEditedTarget: true,
+                requestId: pending.reply.request_id,
+                pendingComplete: pending,
+              },
+            });
+          }
+          host.onPoolRefresh();
+          return;
+        }
+
+        const terminalError = errorEvent as TranslationStreamErrorEvent | null;
+        if (streamTracker.receivedAnySegment) {
+          // Hard invariant: once the first segment has arrived, NEVER auto-fallback to /api/translations.
+          host.setState({
+            translating: false,
+            inFlight: false,
+            translationStream: {
+              ...streamView,
+              status: 'incomplete',
+              stage: 'error',
+              errorCode: terminalError?.code ?? (streamReadError ? 'stream_interrupted' : 'stream_incomplete'),
+              errorMessage: terminalError?.message ?? null,
+              retryable: terminalError?.retryable ?? true,
+              requestId: terminalError?.request_id ?? streamView.requestId,
+              pendingComplete: null,
+            },
+          });
+          host.onPoolRefresh();
+          return;
+        }
+
+        if (terminalError && terminalError.code === 'translation_stream_unavailable') {
+          shouldFallbackToSync = true;
+          host.setState({ translationStream: null });
+        } else {
+          const reason = terminalError?.code ?? '';
+          host.setState({
+            translating: false,
+            translationStream: null,
+            inFlight: false,
+            error: reason
+              ? {
+                  reason,
+                  kind: 'translation',
+                  ...(terminalError?.request_id ? { requestId: terminalError.request_id } : {}),
+                  waitedSeconds: Math.max(0, Math.round((host.clock.now() - startedAt) / 1000)),
+                }
+              : { code: 'requestFailed' },
+          });
+          host.onPoolRefresh();
+          return;
+        }
+      }
+    }
+
     const { response, value } = await host.post('/api/translations', body, { signal: abort.signal });
-    if (host.rt.disposed || abort.signal.aborted || host.rt.docGeneration !== mine) return;
+    if (host.rt.disposed || abort.signal.aborted || host.rt.docGeneration !== mine || host.rt.documentEpoch !== startEpoch) return;
     if (!response.ok || !value || typeof value !== 'object' || typeof (value as { text?: unknown }).text !== 'string') {
       const reason = value && typeof value === 'object' && 'reason' in value && typeof (value as { reason?: unknown }).reason === 'string'
         ? String((value as { reason: string }).reason) : '';
@@ -970,63 +1349,52 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
       request_id?: unknown;
       prompt_references?: unknown;
     };
-    const translated = reply.text;
     const replied = reply.direction === 'en' || reply.direction === 'zh' ? reply.direction : null;
-    const current = host.getState();
-    const before = current.draft;
-    const nextDirection = auto && replied ? replied : before.direction;
-    const { history } = host.pushUndo();
-    const translatedDraft: Draft = { ...before, target: translated, direction: nextDirection, alignments: alignments === null ? null : [] };
-    const nextSemantic = mapSemanticEdit(current.semantic, before, translatedDraft) as SemanticState;
     const kind = reply.kind === 'noop' || reply.kind === 'exact' || reply.kind === 'fuzzy' || reply.kind === 'llm' ? reply.kind : null;
     const requestId = typeof reply.request_id === 'string' && reply.request_id ? reply.request_id : null;
-    const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(current, translatedDraft);
-    const resolvedReferences = promptRefsOn ? resolvePromptReferences(reply.prompt_references, kind) : null;
-    const documentPromptReference: PromptReferenceRecord | null = promptRefsOn && resolvedReferences !== null ? {
-      scope: 'document',
-      segmentIndex: null,
-      entryKind: current.workspaceMode === 'quick' ? 'quick' : 'single',
-      translationKind: kind,
-      sourceText: source,
-      targetText: translated,
-      sourceRevision: nextSourceRevision,
-      targetRevision: nextTargetRevision,
-      references: resolvedReferences,
-      requestId,
-    } : null;
-    const tgtParas = segmentParagraphs(translated);
-    host.setState({
-      history,
-      draft: translatedDraft,
-      semantic: nextSemantic,
-      paragraphProtection: [],
-      untouchedMachineTargetSegments: Array.from({ length: tgtParas.length }, (_, i) => i),
-      translating: false,
-      inFlight: false,
-      sourceDirtyForTranslation: false,
-      notice: alignments !== null ? 'editedAlignments' : current.workspaceMode === 'quick' ? null : 'translatedInReview',
-      lastTranslation: {
-        source, text: translated, kind, direction: nextDirection,
-        dictionaryMiss: reply.dictionary_miss === true,
-        requestId,
+    const pending: PendingCompletedTranslation = {
+      source,
+      direction: replied ?? direction,
+      auto,
+      alignments,
+      promptRefsOn,
+      reply: {
+        text: reply.text,
+        kind,
+        direction: replied,
+        dictionary_miss: reply.dictionary_miss === true,
+        request_id: requestId,
+        prompt_references: reply.prompt_references,
       },
-      ...(documentPromptReference ? { documentPromptReference } : {}),
-    });
-    const refItems = resolvedReferences?.items ?? null;
-    host.recordTranslationBaseline(nextDirection, source, {
-      targetText: translated,
-      promptReferences: refItems,
-      origin: 'machine',
-    });
-    const srcParas = segmentParagraphs(source);
-    if (srcParas.length > 1 && srcParas.length === tgtParas.length) {
-      for (let i = 0; i < srcParas.length; i += 1) {
-        host.recordTranslationBaseline(nextDirection, srcParas[i]!.text, {
-          targetText: tgtParas[i]!.text,
-          promptReferences: refItems,
-          origin: 'machine',
-        });
-      }
+    };
+    const liveAfterSync = host.getState();
+    const userEditedDuringFallback = Boolean(
+      activeStream && (activeStream.userEditedTarget || liveAfterSync.targetRevision !== activeStream.startTargetRevision),
+    );
+    if (userEditedDuringFallback) {
+      host.setState({
+        translating: false,
+        inFlight: false,
+        translationStream: {
+          status: 'ready_unapplied',
+          source,
+          direction: pending.direction,
+          totalSegments: 1,
+          completedSegments: 1,
+          stage: 'complete',
+          spans: [{ index: 0, start: 0, end: chars(source).length }],
+          segments: [],
+          previewText: reply.text,
+          userEditedTarget: true,
+          errorCode: null,
+          errorMessage: null,
+          retryable: false,
+          requestId,
+          pendingComplete: pending,
+        },
+      });
+    } else {
+      commitCompletedTranslation(host, pending);
     }
     host.onPoolRefresh();
   } catch (cause) {
@@ -1035,10 +1403,11 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
         ? { reason: String((cause as Error & { gahReason?: unknown }).gahReason), kind: 'translation', ...detailOf(cause),
           waitedSeconds: Math.max(0, Math.round((host.clock.now() - startedAt) / 1000)) }
         : { code: 'requestFailed' };
-      host.setState({ translating: false, inFlight: false, error: nextError });
+      host.setState({ translating: false, translationStream: null, inFlight: false, error: nextError });
       host.onPoolRefresh();
     }
   } finally {
+    if (host.rt.activeStream && host.rt.activeStream.abort === abort) host.rt.activeStream = null;
     if (host.rt.docAbort === abort) host.rt.docAbort = null;
   }
 }
