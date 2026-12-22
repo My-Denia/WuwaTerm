@@ -17,7 +17,6 @@ Unified four-state provenance:
 
 from __future__ import annotations
 
-import json
 import re
 import sqlite3
 import sys
@@ -32,6 +31,7 @@ from .knowledge_db import (
     EXPECTED_KB_STRUCTURED_TABLES,
     KnowledgeBaseError,
     connect_knowledge_db_read_only,
+    parse_dossier_relations,
 )
 from .knowledge_probes import quote_fts5_phrase
 from .knowledge_runtime import KnowledgeRuntime
@@ -366,25 +366,17 @@ def _lookup_dossiers(
     ).fetchall()
     dossiers: list[InspectDossier] = []
     for row in rows:
-        rels: list[InspectDossierRelation] = []
-        try:
-            raw_rels = json.loads(str(row["relations_json"]))
-        except (TypeError, ValueError):
-            raw_rels = []
-        if isinstance(raw_rels, list):
-            for item in raw_rels:
-                if not isinstance(item, dict) or not item.get("target"):
-                    continue
-                rels.append(
-                    InspectDossierRelation(
-                        relation_type=str(item.get("type", "")),
-                        target=str(item["target"]),
-                        label_zh=str(item.get("label_zh", "")),
-                        label_en=str(item.get("label_en", "")),
-                    )
-                )
-                if len(rels) >= INSPECT_MAX_DOSSIER_RELATIONS:
-                    break
+        rels = tuple(
+            InspectDossierRelation(
+                relation_type=rel.relation_type,
+                target=rel.target,
+                label_zh=rel.label_zh,
+                label_en=rel.label_en,
+            )
+            for rel in parse_dossier_relations(
+                row["relations_json"], limit=INSPECT_MAX_DOSSIER_RELATIONS
+            )
+        )
         dossiers.append(
             InspectDossier(
                 card_id=str(row["card_id"]),
@@ -396,7 +388,7 @@ def _lookup_dossiers(
                 en=str(row["name_en"]),
                 pronoun=str(row["pronoun"]),
                 summary=_cap_text(str(row["summary"]), INSPECT_MAX_SUMMARY_SCALARS),
-                relations=tuple(rels),
+                relations=rels,
             )
         )
     return tuple(dossiers)
@@ -455,13 +447,9 @@ def _lookup_phrases(
         return ()
     seen: set[tuple[str, str]] = set()
     collected: list[InspectPhrase] = []
-    for key in keys:
-        exact_rows = conn.execute(
-            "SELECT phrase_zh, phrase_en, support, dice, pmi "
-            "FROM kb_phrases WHERE phrase_zh = ? LIMIT ?",
-            (key, _PHRASE_RANGE_LIMIT),
-        ).fetchall()
-        for row in exact_rows:
+
+    def _append_rows(rows: Sequence[sqlite3.Row]) -> None:
+        for row in rows:
             pair = (str(row["phrase_zh"]), str(row["phrase_en"]))
             if pair in seen:
                 continue
@@ -475,29 +463,26 @@ def _lookup_phrases(
                     pmi=float(row["pmi"]),
                 )
             )
+
+    for key in keys:
+        _append_rows(
+            conn.execute(
+                "SELECT phrase_zh, phrase_en, support, dice, pmi "
+                "FROM kb_phrases WHERE phrase_zh = ? LIMIT ?",
+                (key, _PHRASE_RANGE_LIMIT),
+            ).fetchall()
+        )
         if len(collected) >= INSPECT_MAX_PHRASES:
             continue
         upper = _prefix_upper_bound(key)
         if upper is not None:
-            range_rows = conn.execute(
-                "SELECT phrase_zh, phrase_en, support, dice, pmi "
-                "FROM kb_phrases WHERE phrase_zh >= ? AND phrase_zh < ? LIMIT ?",
-                (key, upper, _PHRASE_RANGE_LIMIT),
-            ).fetchall()
-            for row in range_rows:
-                pair = (str(row["phrase_zh"]), str(row["phrase_en"]))
-                if pair in seen:
-                    continue
-                seen.add(pair)
-                collected.append(
-                    InspectPhrase(
-                        phrase_zh=pair[0],
-                        phrase_en=pair[1],
-                        support=int(row["support"]),
-                        dice=float(row["dice"]),
-                        pmi=float(row["pmi"]),
-                    )
-                )
+            _append_rows(
+                conn.execute(
+                    "SELECT phrase_zh, phrase_en, support, dice, pmi "
+                    "FROM kb_phrases WHERE phrase_zh >= ? AND phrase_zh < ? LIMIT ?",
+                    (key, upper, _PHRASE_RANGE_LIMIT),
+                ).fetchall()
+            )
     collected.sort(key=lambda item: (-item.support, -item.dice, item.phrase_zh, item.phrase_en))
     return tuple(collected[:INSPECT_MAX_PHRASES])
 
@@ -875,7 +860,6 @@ def inspect_knowledge(
                         }
                         has_structured = EXPECTED_KB_STRUCTURED_TABLES <= tables
                         has_parallel = EXPECTED_KB_PARALLEL_TABLES <= tables
-                        has_fts = "parallel_fts" in tables and has_parallel
                         has_dialogue = "dialogue_occurrence" in tables and has_parallel
                         corpus_has_rows = False
                         if has_parallel:
@@ -901,7 +885,7 @@ def inspect_knowledge(
                                 conn,
                                 surfaces=lookup_surfaces,
                                 entity_ids=entity_ids,
-                                has_fts=has_fts,
+                                has_fts=has_parallel,
                                 has_dialogue=has_dialogue,
                                 context_excerpt=cleaned_excerpt,
                                 limit=limit,
