@@ -7,23 +7,18 @@ import {
   findSurfaceOccurrences,
   isAdoptedPair,
   normMatch,
-  resolveFallbackInspectOutcome,
   resolveInspectDirection,
 } from '../../../lib/content-intent';
 import { categoryLabel, entityTypeLabel } from '../../../lib/dictionary-labels';
-import {
-  validKnowledgeInspectResponse,
-} from '../../../lib/knowledge-inspect.js';
-import { validKnowledgeQueryResponse } from '../../../lib/knowledge-query.js';
+import type { InspectDisplay } from '../../../lib/inspect-contract';
+import { fetchContextInspect } from './context-inspect';
 import { fill, msg } from '../../../lib/messages';
 import { useRuntimeStore } from '../../../lib/runtime-provider';
 import type { PromoteResult, TermbaseDirection, TermbaseEntry, TermbaseKind } from '../../../lib/termbase';
 import type { TmEntry } from '../../../lib/translation-memory';
 import type { UiLanguage } from '../../../lib/ui-language';
-import { workbenchFetch } from '../../../lib/ui-runtime';
 import type { Span } from '../../../lib/workbench-model';
 import type { EditorAnchorRect } from '../editor-surface';
-import type { KnowledgeQueryResult } from '../knowledge-lookup';
 
 export type ContextInspectTrigger = {
   key: number;
@@ -33,108 +28,9 @@ export type ContextInspectTrigger = {
   anchorRect: EditorAnchorRect | null;
 };
 
-type InspectDictionaryMeta = {
-  revision: string;
-  schema_version: string | null;
-  source_commit: string | null;
-  source_game_version: string | null;
-};
-
-type InspectOfficialMatch = {
-  zh: string;
-  en: string;
-  ja: string | null;
-  ko: string | null;
-  category: string;
-  dictionary: InspectDictionaryMeta;
-};
-
-type InspectDossierRelation = {
-  relation_type: string;
-  target: string;
-  label_zh: string;
-  label_en: string;
-};
-
-type InspectDossier = {
-  card_id: string;
-  entity_id: string;
-  entity_type: string;
-  field_role: string;
-  zh: string;
-  zh_hant: string;
-  en: string;
-  pronoun: string;
-  summary: string;
-  relations: InspectDossierRelation[];
-};
-
-type InspectSense = {
-  surface: string;
-  en_norm: string;
-  field_role: string;
-  key_family: string;
-  occurrence_count: number;
-  is_multi_translation: boolean;
-  is_multi_role: boolean;
-};
-
-type InspectPhrase = {
-  phrase_zh: string;
-  phrase_en: string;
-  support: number;
-  dice: number;
-  pmi: number;
-};
-
-type InspectRelation = {
-  relation_type: string;
-  direction: 'outgoing' | 'incoming';
-  related_entity_id: string;
-  related_zh: string;
-  related_en: string;
-  source_file: string;
-};
-
-type InspectDialogueInfo = {
-  state_key: string;
-  speaker_zh: string | null;
-  speaker_en: string | null;
-  previous_zh: string | null;
-  previous_en: string | null;
-  following_zh: string | null;
-  following_en: string | null;
-};
-
-type InspectExample = {
-  text_key: string;
-  zh: string;
-  en: string;
-  match_kind: 'exact' | 'linked' | 'fts';
-  dialogue: InspectDialogueInfo | null;
-};
-
-export type KnowledgeInspectResponseData = {
-  request_id: string;
-  surface: string;
-  provenance: 'official_confirmed' | 'retrieval_candidate' | 'unrecorded_model' | null;
-  provenance_reason: string;
-  knowledge_status: 'available' | 'corpus_free' | 'unavailable';
-  knowledge_revision: string | null;
-  official: InspectOfficialMatch | null;
-  dossiers: InspectDossier[];
-  senses: InspectSense[];
-  phrases: InspectPhrase[];
-  relations: InspectRelation[];
-  examples: InspectExample[];
-  examples_available: boolean;
-  truncated: boolean;
-  truncated_reason: 'byte_limit' | null;
-};
-
 type FetchState =
   | { kind: 'loading' }
-  | { kind: 'ready'; data: KnowledgeInspectResponseData; usedFallback: boolean; dictionaryUnavailable: boolean }
+  | { kind: 'ready'; data: InspectDisplay; usedFallback: boolean; dictionaryUnavailable: boolean }
   | { kind: 'error'; message: string };
 
 type FourStateBadge =
@@ -167,162 +63,6 @@ type Props = {
   }) => PromoteResult;
   onApplyTargetSpans: (spans: readonly Span[], replacement: string) => { appliedCount: number; firstSpan: Span | null };
 };
-
-type FallbackInspectResult =
-  | { ok: true; data: KnowledgeInspectResponseData; dictionaryUnavailable: boolean }
-  | { ok: false; reason: string | null };
-
-async function fetchFallbackInspect(
-  surface: string,
-  inspectDirection: 'en' | 'zh',
-  knowledgeQueryOn: boolean,
-  signal: AbortSignal,
-): Promise<FallbackInspectResult> {
-  const termsPromise = workbenchFetch(`/api/terms?q=${encodeURIComponent(surface)}`, {
-    cache: 'no-store',
-    signal,
-  }).then(async (res): Promise<
-    | { ok: true; data: { request_id?: string; matches: Array<{ zh: string; en: string; category: string; score: number }> } }
-    | { ok: false; reason: string | null }
-  > => {
-    let parsed: unknown = null;
-    try { parsed = await res.json(); } catch { parsed = null; }
-    if (res.ok && parsed && typeof parsed === 'object' && Array.isArray((parsed as { matches?: unknown }).matches)) {
-      return { ok: true, data: parsed as { request_id?: string; matches: Array<{ zh: string; en: string; category: string; score: number }> } };
-    }
-    const reason = parsed && typeof parsed === 'object' && typeof (parsed as { reason?: unknown }).reason === 'string'
-      ? String((parsed as { reason: string }).reason)
-      : null;
-    return { ok: false, reason };
-  }).catch(() => ({ ok: false as const, reason: null }));
-
-  const kbPromise = knowledgeQueryOn
-    ? workbenchFetch('/api/knowledge/query', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        cache: 'no-store',
-        signal,
-        body: JSON.stringify({ query: surface, top_k: 3 }),
-      }).then(async (res): Promise<{ ok: true; data: KnowledgeQueryResult } | { ok: false }> => {
-        if (!res.ok) return { ok: false };
-        let parsed: unknown = null;
-        try { parsed = await res.json(); } catch { parsed = null; }
-        return validKnowledgeQueryResponse(parsed, { query: surface, top_k: 3 })
-          ? { ok: true, data: parsed as KnowledgeQueryResult }
-          : { ok: false };
-      }).catch(() => ({ ok: false as const }))
-    : Promise.resolve({ ok: false as const });
-
-  const [termsOutcome, kbOutcome] = await Promise.all([termsPromise, kbPromise]);
-  if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-
-  let official: InspectOfficialMatch | null = null;
-  let requestId = 'fallback';
-  if (termsOutcome.ok) {
-    const tr = termsOutcome.data;
-    if (typeof tr.request_id === 'string' && tr.request_id) requestId = tr.request_id;
-    const normSurface = normMatch(surface);
-    const exact = tr.matches.find(item => (
-      inspectDirection === 'en' ? normMatch(item.zh) === normSurface : normMatch(item.en) === normSurface
-    )) ?? tr.matches.find(item => normMatch(item.zh) === normSurface || normMatch(item.en) === normSurface);
-    if (exact) {
-      official = {
-        zh: exact.zh,
-        en: exact.en,
-        ja: null,
-        ko: null,
-        category: exact.category,
-        dictionary: {
-          revision: '0'.repeat(64),
-          schema_version: null,
-          source_commit: null,
-          source_game_version: null,
-        },
-      };
-    }
-  }
-
-  let knowledgeStatus: 'available' | 'corpus_free' | 'unavailable' = 'unavailable';
-  let knowledgeRevision: string | null = null;
-  const dossiers: InspectDossier[] = [];
-  const relations: InspectRelation[] = [];
-  const examples: InspectExample[] = [];
-  let examplesAvailable = false;
-
-  if (kbOutcome.ok) {
-    const kb = kbOutcome.data;
-    knowledgeStatus = 'available';
-    knowledgeRevision = kb.knowledge_revision;
-    if (kb.request_id) requestId = kb.request_id;
-    for (const hit of kb.hits.slice(0, 3)) {
-      dossiers.push({
-        card_id: hit.entity_id,
-        entity_id: hit.entity_id,
-        entity_type: hit.entity_type,
-        field_role: '',
-        zh: hit.zh,
-        zh_hant: '',
-        en: hit.en,
-        pronoun: '',
-        summary: hit.context_gloss,
-        relations: [],
-      });
-      for (const rel of (hit.relations ?? []).slice(0, 4)) {
-        relations.push({
-          relation_type: rel.relation_type,
-          direction: rel.direction,
-          related_entity_id: rel.related_entity_id,
-          related_zh: rel.related_zh,
-          related_en: rel.related_en,
-          source_file: rel.source_file,
-        });
-      }
-      for (const ctx of (hit.contexts ?? []).slice(0, 2)) {
-        examplesAvailable = true;
-        examples.push({
-          text_key: ctx.text_key,
-          zh: ctx.zh_text,
-          en: ctx.en_text,
-          match_kind: 'linked',
-          dialogue: null,
-        });
-      }
-    }
-  }
-
-  const hasKbEvidence = dossiers.length > 0 || relations.length > 0 || examples.length > 0;
-  const decision = resolveFallbackInspectOutcome({
-    termsOk: termsOutcome.ok,
-    hasOfficial: official !== null,
-    kbOk: kbOutcome.ok,
-    hasKbEvidence,
-  });
-  if (decision.error) {
-    return { ok: false, reason: termsOutcome.ok ? null : termsOutcome.reason };
-  }
-
-  return {
-    ok: true,
-    dictionaryUnavailable: decision.dictionaryUnavailable,
-    data: {
-      request_id: requestId,
-      surface,
-      provenance: decision.provenance,
-      provenance_reason: '',
-      knowledge_status: knowledgeStatus,
-      knowledge_revision: knowledgeRevision,
-      official,
-      dossiers,
-      senses: [],
-      phrases: [],
-      relations,
-      examples,
-      examples_available: examplesAvailable,
-      truncated: false,
-      truncated_reason: null,
-    },
-  };
-}
 
 export function ContextPopover({
   lang,
@@ -389,7 +129,7 @@ export function ContextPopover({
     };
   }, [onClose]);
 
-  // Fetch contextual knowledge evidence (primary `/api/knowledge/inspect`, fallback `/api/terms` + `/api/knowledge/query`).
+  // Ignore late results when the selection changes or the popover closes.
   useEffect(() => {
     if (!surface) return;
     const abort = new AbortController();
@@ -397,51 +137,21 @@ export function ContextPopover({
 
     const load = async () => {
       try {
-        if (knowledgeInspectOn) {
-          const response = await workbenchFetch('/api/knowledge/inspect', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            cache: 'no-store',
-            signal: abort.signal,
-            body: JSON.stringify({
-              surface,
-              direction: inspectDirection,
-              ...(initialContextExcerpt ? { context_excerpt: initialContextExcerpt } : {}),
-              include_examples: true,
-              limit: 3,
-            }),
-          });
-          if (!active || abort.signal.aborted) return;
-          let parsed: unknown = null;
-          try { parsed = await response.json(); } catch { parsed = null; }
-          if (response.ok && validKnowledgeInspectResponse(parsed, { limit: 3 })) {
-            const data = parsed as KnowledgeInspectResponseData;
-            setState({ kind: 'ready', data, usedFallback: false, dictionaryUnavailable: false });
-            runtime.schedulePoolRefresh();
-            return;
-          }
-          const reason = parsed && typeof parsed === 'object' && 'reason' in parsed
-            ? String((parsed as { reason?: unknown }).reason ?? '')
-            : '';
-          if (response.status !== 404 && reason !== 'knowledge_inspect_unavailable' && reason !== 'upstream_not_found') {
-            setState({ kind: 'error', message: (m.tMsg as Record<string, string>)[reason] ?? c.errorFallback });
-            runtime.schedulePoolRefresh();
-            return;
-          }
-        }
-        const fallback = await fetchFallbackInspect(surface, inspectDirection, knowledgeQueryOn, abort.signal);
+        const result = await fetchContextInspect({
+          surface, inspectDirection, initialContextExcerpt, knowledgeInspectOn, knowledgeQueryOn, signal: abort.signal,
+        });
         if (!active || abort.signal.aborted) return;
-        if (!fallback.ok) {
+        if (result.ok) {
           setState({
-            kind: 'error',
-            message: (fallback.reason && (m.tMsg as Record<string, string>)[fallback.reason]) || c.errorFallback,
+            kind: 'ready',
+            data: result.data,
+            usedFallback: result.usedFallback,
+            dictionaryUnavailable: result.dictionaryUnavailable,
           });
         } else {
           setState({
-            kind: 'ready',
-            data: fallback.data,
-            usedFallback: true,
-            dictionaryUnavailable: fallback.dictionaryUnavailable,
+            kind: 'error',
+            message: (result.reason && (m.tMsg as Record<string, string>)[result.reason]) || c.errorFallback,
           });
         }
         runtime.schedulePoolRefresh();
@@ -474,13 +184,10 @@ export function ContextPopover({
 
   const badgeState: FourStateBadge = useMemo(() => {
     if (state.kind !== 'ready') return 'unrecorded_model';
-    const data = state.data;
-    if (data.official !== null || data.provenance === 'official_confirmed') return 'official_confirmed';
+    const { provenance } = state.data;
+    if (provenance === 'official_confirmed') return provenance;
     if (hasUserConfirmed) return 'user_confirmed';
-    if (data.provenance === 'retrieval_candidate') return 'retrieval_candidate';
-    if (state.dictionaryUnavailable) return 'dictionary_unavailable';
-    if (data.provenance === null && data.knowledge_status === 'unavailable') return 'unverified_kb_down';
-    return 'unrecorded_model';
+    return provenance ?? (state.dictionaryUnavailable ? 'dictionary_unavailable' : 'unverified_kb_down');
   }, [state, hasUserConfirmed]);
 
   // Preferred target rendering suggestion for the "Apply in document" preview tool.
@@ -711,8 +418,8 @@ export function ContextPopover({
                   </dl>
                   <p className="context-meta-line">
                     {c.categoryLabel}: {categoryLabel(lang, state.data.official.category)}
-                    {state.data.official.dictionary.source_game_version
-                      ? ` · ${c.versionLabel}: ${state.data.official.dictionary.source_game_version}`
+                    {state.data.official.dictionary?.source_game_version
+                      ? ` · ${c.versionLabel}: ${state.data.official.dictionary?.source_game_version}`
                       : ''}
                   </p>
                   {hasUserConfirmed && <p className="context-meta-line">{c.officialPrecedence}</p>}

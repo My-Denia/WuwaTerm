@@ -325,7 +325,7 @@ continuation), never by their total, and different quote characters are
 equivalent. Inside one paired range it compares source-name loss and
 official-name addition, so an already transliterated name still catches the
 official name in the retry. When the anchor can no longer be identified, a
-preferred retry is not accepted; number and structure repairs keep their
+term retry is rejected. Structure repairs keep their
 existing protection. An uncertain position also cannot authorize a
 `structured_background` archive fact on its own; the same surface elsewhere in
 the text still can.
@@ -368,28 +368,20 @@ title-cased command inside prose can resemble a modifier. Other repairs can
 still rewrite the segment. This rule does not align individual translated
 words with their source positions.
 
-## Verbatim preserved work titles in post-verify soft review
+## Automatic corrective calls
 
-For English-to-Chinese post-verify review, a non-context-scoped ``preferred``
-reference stays in the first-pass prompt and ledger unchanged, but does not
-open a ``preferred_reference`` corrective call for one occurrence when that
-occurrence is strictly an internal fragment of a quoted multi-word work title
-(3 to 16 Latin tokens, at least two other capitalized words, and no lowercase
-interior word longer than three letters) in the source that the Chinese draft
-preserves verbatim inside ``《...》`` within the paired paragraph (requiring
-equal paragraph counts first, then aligning clauses within that paragraph and
-falling back only to that same paragraph when its clause counts differ), with
-equal title multiplicity on both sides.
+Preferred terms guide the first translation. Only required term omissions,
+missing paragraphs, empty translations, and markup or placeholder defects
+can trigger correction. A single missing paragraph in eligible plain text
+uses a local patch first. Line reflow, extra paragraphs and numeric spelling
+differences remain visible to manual structure review without requesting
+a rewrite.
 
-Any confirmed official span (non-protected dictionary mention, linked ledger
-mention, or exact-tier renderable KB candidate) overlapping the title other
-than the occurrence itself, or any other game-domain marker inside the title,
-disqualifies the exemption. Single-word titles, two-word titles such as
-``"The Rift"``, lowercase prose sentences, full or partial known official
-names, multi-sense context-scoped terms, Chinese quotes (``“...”``), bare
-copied English, other occurrences of the same term outside the title,
-``required`` terms, Layer-1 defects, and misaligned or mismatched-count titles
-still trigger review.
+Short English queries retain disambiguation hints. An external work declaration
+or multi-sentence prose of at least 120 characters suppresses isolated dictionary
+and KB hints when the document lacks game evidence. Distinctive official
+anchors, two different core concepts, hard locks or matching confirmed terms
+preserve contextual admission. Speaker labels alone cannot establish the game.
 
 ## On-demand request scope and local context snippets
 

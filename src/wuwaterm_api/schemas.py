@@ -1773,7 +1773,7 @@ class KnowledgeInspectRequestBody(BaseModel):
 
 
 class InspectDictionaryMetaBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
     revision: str = Field(pattern=_HEX64_PATTERN)
     schema_version: str | None
     source_commit: str | None
@@ -1781,7 +1781,7 @@ class InspectDictionaryMetaBody(BaseModel):
 
 
 class InspectOfficialMatchBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
     zh: str
     en: str
     ja: str | None
@@ -1791,7 +1791,7 @@ class InspectOfficialMatchBody(BaseModel):
 
 
 class InspectDossierRelationBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
     relation_type: str
     target: str
     label_zh: str
@@ -1799,7 +1799,7 @@ class InspectDossierRelationBody(BaseModel):
 
 
 class InspectDossierBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
     card_id: str
     entity_id: str
     entity_type: str
@@ -1813,7 +1813,7 @@ class InspectDossierBody(BaseModel):
 
 
 class InspectSenseBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
     surface: str
     en_norm: str
     field_role: str
@@ -1824,7 +1824,7 @@ class InspectSenseBody(BaseModel):
 
 
 class InspectPhraseBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
     phrase_zh: str
     phrase_en: str
     support: int = Field(ge=0)
@@ -1833,7 +1833,7 @@ class InspectPhraseBody(BaseModel):
 
 
 class InspectRelationBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
     relation_type: str
     direction: Literal["outgoing", "incoming"]
     related_entity_id: str
@@ -1843,7 +1843,7 @@ class InspectRelationBody(BaseModel):
 
 
 class InspectDialogueInfoBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
     state_key: str
     speaker_zh: str | None = None
     speaker_en: str | None = None
@@ -1854,7 +1854,7 @@ class InspectDialogueInfoBody(BaseModel):
 
 
 class InspectExampleBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
     text_key: str
     zh: str
     en: str
@@ -1919,22 +1919,6 @@ def _build_bounded_knowledge_inspect_response(
     ``truncated=True`` with ``truncated_reason="byte_limit"`` whenever anything
     is removed.
     """
-    official_body: InspectOfficialMatchBody | None = None
-    if result.official is not None:
-        dmeta = result.official.dictionary
-        official_body = InspectOfficialMatchBody(
-            zh=result.official.zh,
-            en=result.official.en,
-            ja=result.official.ja,
-            ko=result.official.ko,
-            category=result.official.category,
-            dictionary=InspectDictionaryMetaBody(
-                revision=dmeta.revision,
-                schema_version=dmeta.schema_version,
-                source_commit=dmeta.source_commit,
-                source_game_version=dmeta.source_game_version,
-            ),
-        )
     response = KnowledgeInspectResponseBody(
         request_id=request_id,
         surface=result.surface,
@@ -1942,83 +1926,31 @@ def _build_bounded_knowledge_inspect_response(
         provenance_reason=result.provenance_reason,
         knowledge_status=result.knowledge_status,
         knowledge_revision=result.knowledge_revision,
-        official=official_body,
-        dossiers=[
-            InspectDossierBody(
-                card_id=d.card_id,
-                entity_id=d.entity_id,
-                entity_type=d.entity_type,
-                field_role=d.field_role,
-                zh=d.zh,
-                zh_hant=d.zh_hant,
-                en=d.en,
-                pronoun=d.pronoun,
-                summary=d.summary,
-                relations=[
-                    InspectDossierRelationBody(
-                        relation_type=r.relation_type,
-                        target=r.target,
-                        label_zh=r.label_zh,
-                        label_en=r.label_en,
-                    )
-                    for r in d.relations
-                ],
+        official=(
+            InspectOfficialMatchBody.model_validate(
+                result.official, from_attributes=True
             )
+            if result.official is not None
+            else None
+        ),
+        dossiers=[
+            InspectDossierBody.model_validate(d, from_attributes=True)
             for d in result.dossiers
         ],
         senses=[
-            InspectSenseBody(
-                surface=s.surface,
-                en_norm=s.en_norm,
-                field_role=s.field_role,
-                key_family=s.key_family,
-                occurrence_count=s.occurrence_count,
-                is_multi_translation=s.is_multi_translation,
-                is_multi_role=s.is_multi_role,
-            )
+            InspectSenseBody.model_validate(s, from_attributes=True)
             for s in result.senses
         ],
         phrases=[
-            InspectPhraseBody(
-                phrase_zh=p.phrase_zh,
-                phrase_en=p.phrase_en,
-                support=p.support,
-                dice=p.dice,
-                pmi=p.pmi,
-            )
+            InspectPhraseBody.model_validate(p, from_attributes=True)
             for p in result.phrases
         ],
         relations=[
-            InspectRelationBody(
-                relation_type=r.relation_type,
-                direction=r.direction,
-                related_entity_id=r.related_entity_id,
-                related_zh=r.related_zh,
-                related_en=r.related_en,
-                source_file=r.source_file,
-            )
+            InspectRelationBody.model_validate(r, from_attributes=True)
             for r in result.relations
         ],
         examples=[
-            InspectExampleBody(
-                text_key=ex.text_key,
-                zh=ex.zh,
-                en=ex.en,
-                match_kind=ex.match_kind,
-                dialogue=(
-                    InspectDialogueInfoBody(
-                        state_key=ex.dialogue.state_key,
-                        speaker_zh=ex.dialogue.speaker_zh,
-                        speaker_en=ex.dialogue.speaker_en,
-                        previous_zh=ex.dialogue.previous_zh,
-                        previous_en=ex.dialogue.previous_en,
-                        following_zh=ex.dialogue.following_zh,
-                        following_en=ex.dialogue.following_en,
-                    )
-                    if ex.dialogue is not None
-                    else None
-                ),
-            )
+            InspectExampleBody.model_validate(ex, from_attributes=True)
             for ex in result.examples
         ],
         examples_available=result.examples_available,
