@@ -325,9 +325,11 @@ def test_existing_review_endpoints_and_capabilities_are_unchanged(tmp_path, samp
         "ambiguous-mention-v1",
         "dictionary-fallback-v1",
         "dictionary-identity-v1",
+        "knowledge-inspect-v1",
         "official-term-collisions-v1",
         "prompt-references-v1",
         "structure-check-v1",
         "targeted-repair-v1",
         "targeted-review-v1",
+        "translation-stream-v1",
     ]

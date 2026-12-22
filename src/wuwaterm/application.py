@@ -32,6 +32,7 @@ HTTP error envelopes) stays in the adapter; this layer returns a stable
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
@@ -139,6 +140,27 @@ from .document_brief import (
 from .domain_knowledge import DomainKnowledgeCandidate as DomainKnowledgeCandidate
 from .evidence import DocLedgerEntry as DocLedgerEntry
 from .evidence import DocState as DocState
+from .knowledge_inspect import (
+    INSPECT_DEFAULT_EXAMPLES as INSPECT_DEFAULT_EXAMPLES,
+    INSPECT_MAX_CONTEXT_EXCERPT_SCALARS as INSPECT_MAX_CONTEXT_EXCERPT_SCALARS,
+    INSPECT_MAX_EXAMPLES as INSPECT_MAX_EXAMPLES,
+    INSPECT_MAX_RESPONSE_BYTES as INSPECT_MAX_RESPONSE_BYTES,
+    INSPECT_MAX_SURFACE_SCALARS as INSPECT_MAX_SURFACE_SCALARS,
+    INSPECT_MIN_EXAMPLES as INSPECT_MIN_EXAMPLES,
+    InspectDialogueInfo as InspectDialogueInfo,
+    InspectDictionaryMeta as InspectDictionaryMeta,
+    InspectDossier as InspectDossier,
+    InspectDossierRelation as InspectDossierRelation,
+    InspectExample as InspectExample,
+    InspectOfficialMatch as InspectOfficialMatch,
+    InspectPhrase as InspectPhrase,
+    InspectRelation as InspectRelation,
+    InspectSense as InspectSense,
+    KnowledgeInspectResult as KnowledgeInspectResult,
+    KnowledgeInspectStatus as KnowledgeInspectStatus,
+    KnowledgeProvenance as KnowledgeProvenance,
+    inspect_knowledge as inspect_knowledge,
+)
 from .knowledge_runtime import (
     DEFAULT_MAX_CONTEXT_EN_SCALARS as DEFAULT_MAX_CONTEXT_EN_SCALARS,
     DEFAULT_MAX_CONTEXT_ZH_SCALARS as DEFAULT_MAX_CONTEXT_ZH_SCALARS,
@@ -256,6 +278,7 @@ ServiceCapability = Literal[
     "dictionary-fallback-v1",
     "dictionary-identity-v1",
     "hybrid-rag-v1",
+    "knowledge-inspect-v1",
     "knowledge-retrieval-v1",
     "localized-terms-candidates-v1",
     "localized-terms-v1",
@@ -269,6 +292,7 @@ ServiceCapability = Literal[
     "targeted-repair-v1",
     "targeted-review-v1",
     "translation-context-v1",
+    "translation-stream-v1",
     "unified-snapshot-v1",
     "user-memory-context-v1",
 ]
@@ -1254,7 +1278,8 @@ async def _translate_long_plain_text(
     to_chinese: bool,
     context: TranslationContext | None = None,
     before_llm_call: LlmCallGuard | None = None,
-    on_segment: Callable[[object, str], None] | None = None,
+    on_segment: Callable[[object, str], None | Awaitable[None]] | None = None,
+    should_cancel: Callable[[], bool] | None = None,
     execution_budget: OperationExecutionBudget | None = None,
     retrieval_mode: KnowledgeRetrievalMode = "auto",
     llm_config: LlmRuntimeConfig | None = None,
@@ -1364,9 +1389,16 @@ async def _translate_long_plain_text(
                     entry.source_surface, entry.target_rendering, entry.authority
                 )
         for index, segment in enumerate(segments):
+            if should_cancel is not None and should_cancel():
+                raise asyncio.CancelledError()
             core = segment_cores[index]
             if not core:
-                pieces.append(text[segment.start : segment.end])
+                raw_ws = text[segment.start : segment.end]
+                if on_segment is not None:
+                    maybe_ws = on_segment(segment, raw_ws)
+                    if inspect.isawaitable(maybe_ws):
+                        await maybe_ws
+                pieces.append(raw_ws)
                 continue
             document_anchor: DocumentAnchor | None
             if derive_document_anchor and index > 0:
@@ -1480,7 +1512,9 @@ async def _translate_long_plain_text(
                         key = entry.source_surface.casefold()
                         rendering_support[key] = rendering_support.get(key, 0) + 1
             if on_segment is not None:
-                on_segment(segment, translated)
+                maybe_seg = on_segment(segment, translated)
+                if inspect.isawaitable(maybe_seg):
+                    await maybe_seg
             pieces.append(
                 text[segment.start : segment.core_start]
                 + translated
@@ -1546,6 +1580,92 @@ async def _translate_plain_async(
     )
 
 
+TRANSLATION_STREAM_PROTOCOL_VERSION = 1
+
+
+def resolve_translation_direction(
+    text: str, *, forced_to_chinese: bool | None = None
+) -> TranslationDirection:
+    """Resolve the canonical target direction (`en` or `zh`) for ``text``."""
+    return "zh" if _resolve_to_chinese(normalize_prose_text(text), forced_to_chinese) else "en"
+
+
+@dataclass(frozen=True)
+class TranslationStreamPreflight:
+    """Pre-stream result deciding whether to reject with JSON or open SSE."""
+
+    to_chinese: bool
+    is_long_plain: bool
+    segments: tuple[object, ...]
+    outcome: TranslationOutcome | None = None
+
+
+def plan_translation_stream_segments(
+    text: str, *, segment_limit: int | None = None
+) -> tuple[object, ...]:
+    """Segment boundaries using the exact window `_translate_long_plain_text` uses."""
+    return tuple(
+        _segment_text(text, limit=resolve_translation_segment_limit(segment_limit))
+    )
+
+
+async def preflight_translation_stream(
+    service: TermService,
+    translator: SentenceTranslator,
+    request: TranslationJob,
+    *,
+    input_limit: int = LLM_INPUT_CHAR_LIMIT,
+    offload: Offload | None = None,
+    retrieval_mode: KnowledgeRetrievalMode = "auto",
+    llm_config: LlmRuntimeConfig | None = None,
+) -> TranslationStreamPreflight:
+    """Run dictionary/size/mode checks before committing HTTP 200 SSE headers."""
+    effective_llm_config = _effective_llm_config(translator, llm_config)
+    effective_mode = _effective_retrieval_mode(retrieval_mode, request.context)
+    mode_error = await _retrieval_mode_failure(translator, effective_mode, offload)
+    if mode_error is not None:
+        return TranslationStreamPreflight(
+            to_chinese=bool(request.forced_to_chinese),
+            is_long_plain=False,
+            segments=(),
+            outcome=TranslationOutcome(
+                kind=KIND_ERROR,
+                text=mode_error,
+                to_chinese=bool(request.forced_to_chinese),
+                error_code=ERROR_INVALID_REQUEST,
+            ),
+        )
+    model_configured = _is_llm_configured(effective_llm_config)
+    stage: _DictionaryStage = await _offloaded(
+        offload,
+        _dictionary_stage,
+        service,
+        translator,
+        request,
+        input_limit,
+        model_configured,
+    )
+    if stage.outcome is not None:
+        return TranslationStreamPreflight(
+            to_chinese=stage.to_chinese,
+            is_long_plain=False,
+            segments=(),
+            outcome=stage.outcome,
+        )
+    is_long_plain = (
+        len(request.text if model_configured else stage.prepared) > LLM_INPUT_CHAR_LIMIT
+    )
+    segments = (
+        plan_translation_stream_segments(request.text) if is_long_plain else ()
+    )
+    return TranslationStreamPreflight(
+        to_chinese=stage.to_chinese,
+        is_long_plain=is_long_plain,
+        segments=segments,
+        outcome=None,
+    )
+
+
 async def translate_request_async(
     service: TermService,
     translator: SentenceTranslator,
@@ -1555,6 +1675,8 @@ async def translate_request_async(
     markup_translator: MarkupTranslator | None = None,
     splitter: TextSplitter | None = None,
     before_llm_call: LlmCallGuard | None = None,
+    on_segment: Callable[[object, str], None | Awaitable[None]] | None = None,
+    should_cancel: Callable[[], bool] | None = None,
     offload: Offload | None = None,
     execution_budget: OperationExecutionBudget | None = None,
     allow_dictionary_fallback: bool = False,
@@ -1629,6 +1751,8 @@ async def translate_request_async(
             to_chinese=to_chinese,
             context=request.context,
             before_llm_call=before_llm_call,
+            on_segment=on_segment,
+            should_cancel=should_cancel,
             execution_budget=execution_budget,
             retrieval_mode=effective_mode,
             knowledge_scope=scope,
@@ -2468,6 +2592,7 @@ CAPABILITY_LOCALIZED_TERMS_CANDIDATES: Literal["localized-terms-candidates-v1"] 
 CAPABILITY_LONG_TEXT_TRANSLATION: Literal["long-text-translation-v1"] = "long-text-translation-v1"
 CAPABILITY_PROTECTED_TRANSLATION: Literal["protected-translation-v1"] = "protected-translation-v1"
 CAPABILITY_UNIFIED_SNAPSHOT: Literal["unified-snapshot-v1"] = "unified-snapshot-v1"
+CAPABILITY_KNOWLEDGE_INSPECT: Literal["knowledge-inspect-v1"] = "knowledge-inspect-v1"
 CAPABILITY_KNOWLEDGE_RETRIEVAL: Literal["knowledge-retrieval-v1"] = "knowledge-retrieval-v1"
 CAPABILITY_HYBRID_RAG: Literal["hybrid-rag-v1"] = "hybrid-rag-v1"
 CAPABILITY_PROMPT_REFERENCES: Literal["prompt-references-v1"] = "prompt-references-v1"
@@ -2475,6 +2600,9 @@ CAPABILITY_USER_MEMORY_CONTEXT: Literal["user-memory-context-v1"] = "user-memory
 CAPABILITY_LONG_DOC_LEDGER: Literal["long-doc-ledger-v1"] = "long-doc-ledger-v1"
 CAPABILITY_OFFICIAL_TERM_COLLISIONS: Literal["official-term-collisions-v1"] = (
     "official-term-collisions-v1"
+)
+CAPABILITY_TRANSLATION_STREAM: Literal["translation-stream-v1"] = (
+    "translation-stream-v1"
 )
 
 
@@ -2566,11 +2694,13 @@ def service_capabilities(
         REVIEW_FEATURE_AMBIGUOUS_MENTION,
         CAPABILITY_DICTIONARY_FALLBACK,
         CAPABILITY_DICTIONARY_IDENTITY,
+        CAPABILITY_KNOWLEDGE_INSPECT,
         CAPABILITY_OFFICIAL_TERM_COLLISIONS,
         CAPABILITY_PROMPT_REFERENCES,
         CAPABILITY_STRUCTURE_CHECK,
         CAPABILITY_TARGETED_REPAIR,
         CAPABILITY_TARGETED_REVIEW,
+        CAPABILITY_TRANSLATION_STREAM,
     ]
     if knowledge_retrieval_available:
         capabilities.append(CAPABILITY_KNOWLEDGE_RETRIEVAL)

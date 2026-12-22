@@ -31,6 +31,7 @@ from wuwaterm.application import (
     LocalizedTermMatch,
     LocalizedTermsUnavailableError,
     dictionary_identity,
+    inspect_knowledge,
     llm_configured,
     lookup_localized_term_candidates,
     lookup_localized_terms,
@@ -64,6 +65,8 @@ from ..schemas import (
     LOCALIZED_TERMS_ERROR_RESPONSES,
     CapabilitiesResponseBody,
     DictionaryIdentityResponseBody,
+    KnowledgeInspectRequestBody,
+    KnowledgeInspectResponseBody,
     KnowledgeQueryRequestBody,
     KnowledgeQueryResponseBody,
     LocalizedTermCandidateMatchBody,
@@ -76,6 +79,7 @@ from ..schemas import (
     OfficialCollisionsResponseBody,
     TermMatchBody,
     TermsResponseBody,
+    _build_bounded_knowledge_inspect_response,
     _build_bounded_knowledge_query_response,
 )
 
@@ -428,3 +432,47 @@ async def create_knowledge_query(
             request_id(request),
         )
     return _build_bounded_knowledge_query_response(request_id(request), result)
+
+
+@router.post(
+    "/knowledge/inspect",
+    response_model=KnowledgeInspectResponseBody,
+    tags=["knowledge"],
+    responses=ERROR_RESPONSES,
+)
+async def create_knowledge_inspect(
+    request: Request,
+    body: KnowledgeInspectRequestBody,
+    device: Annotated[Device, Depends(require_scope(SCOPE_META))],
+) -> KnowledgeInspectResponseBody:
+    """Zero-LLM contextual inspection over terms.db and companion knowledge.db (`knowledge-inspect-v1`).
+
+    Requires the `meta` scope. Uses only indexed SQLite lookups with no extra
+    in-memory caches and gracefully returns `200 OK` with `examples: []`,
+    `examples_available: false`, and `knowledge_status: "corpus_free"` or
+    `"unavailable"` when the companion knowledge base lacks a corpus or is not
+    installed.
+    """
+    async with active_device_window(request, device):
+        try:
+            result = await asyncio.to_thread(
+                inspect_knowledge,
+                request.app.state.term_service,
+                request.app.state.knowledge_runtime,
+                body.surface,
+                direction=body.direction,
+                context_excerpt=body.context_excerpt,
+                include_examples=body.include_examples,
+                limit=body.limit,
+            )
+        except ValueError as exc:
+            raise ApiError(ERROR_INVALID_REQUEST, str(exc))
+        LOGGER.info(
+            "knowledge inspect device=%s status=%s provenance=%s examples=%s request_id=%s",
+            redact_id(device.device_id),
+            result.knowledge_status,
+            result.provenance or "none",
+            len(result.examples),
+            request_id(request),
+        )
+    return _build_bounded_knowledge_inspect_response(request_id(request), result)
