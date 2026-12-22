@@ -359,3 +359,21 @@ def test_stream_disconnect_cancels_producer_under_shield(tmp_path: Path, monkeyp
     run(_run_disconnect())
     assert cleanup_finished.is_set()
     assert call_count == 1
+
+
+def test_stream_first_window_preserves_offsets_and_bounds_extra_segments():
+    from wuwaterm.application import plan_translation_stream_segments
+    from wuwaterm.segmentation import segment_text
+
+    text = ("潮" * 777 + "\r\n\r\n") * 12
+    regular = segment_text(text, limit=4500)
+    stream = plan_translation_stream_segments(text, segment_limit=4500)
+    assert 600 <= stream[0].core_end <= stream[0].end <= 1800
+    assert stream[0].end == 781
+    assert len(stream) <= len(regular) + 1
+    assert "".join(text[s.start:s.end] for s in stream) == text
+    assert stream[1].core_end - stream[1].core_start > 1800
+    unbroken = "潮" * 5000
+    assert plan_translation_stream_segments(unbroken, segment_limit=4500) == tuple(
+        segment_text(unbroken, limit=4500)
+    )

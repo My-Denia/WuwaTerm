@@ -420,3 +420,19 @@ def test_single_line_chapter_switch_isolates_archive_facts(line_mode: bool) -> N
     )
     assert decision.kept == ()
     assert decision.dropped[0].reason is ArchiveDropReason.OTHER_WORK
+
+
+def test_near_names_skip_character_parts_contractions_and_covered_terms() -> None:
+    roster = tuple(
+        OfficialName(name, name) for name in
+        ("Luuk Herssen", "Xiangli Yao", "Lupa", "Lucy", "Youhu", "Lucilla")
+    )
+    source = "Luuk Herssen met Xiangli. You’ll win. You'll win. Lucky Draw, Lunar and Lucielle."
+    start = source.index("Lucky Draw")
+    guard = build_near_name_guard(
+        source, roster, covered_spans=((start, start + len("Lucky Draw")),),
+        dictionary_keys={"lunar"},
+    )
+    assert [(m.candidate, m.official.surface) for m in guard.matches] == [
+        ("lucielle", "Lucilla")
+    ]
