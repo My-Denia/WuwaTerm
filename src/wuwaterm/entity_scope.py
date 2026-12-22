@@ -925,10 +925,3 @@ def build_near_name_guard(
     return NearNameGuard(
         matches=tuple(best[key] for key in sorted(best))
     )
-
-
-def guard_near_name_output(
-    guard: NearNameGuard, answer: str
-) -> tuple[NearNameAlert, ...]:
-    """Convenience wrapper for :meth:`NearNameGuard.check`."""
-    return guard.check(answer)

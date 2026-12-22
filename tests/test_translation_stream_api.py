@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -196,13 +197,20 @@ def test_stream_long_text_tag_failure_and_protected(tmp_path: Path, monkeypatch)
     assert start_payload["total_segments"] >= 2
     seg_events = [payload for name, payload in events if name == "segment"]
     assert len(seg_events) == start_payload["total_segments"]
+    segment_spans = start_payload["segments"]
+    assert seg_events
+    assert all(
+        any(ev["start"] == span["start"] and ev["end"] == span["end"] for span in segment_spans)
+        for ev in seg_events
+    )
     assert all(ev["preview"] is True for ev in seg_events)
     assert events[-1][0] == "complete"
     assert events[-1][1]["kind"] == "llm"
     assert len(translator.calls) >= 2
     first_call_count = len(translator.calls)
 
-    # Repeating the same long text hits translation_cache and still emits a segment + full progress.
+    # Repeating the same long text hits translation_cache: no segment callback
+    # fires, so no segment event may be invented across the declared spans.
     cached_resp = post(
         app,
         "/v1/translations/stream",
@@ -211,16 +219,13 @@ def test_stream_long_text_tag_failure_and_protected(tmp_path: Path, monkeypatch)
     )
     assert cached_resp.status_code == 200, cached_resp.text
     cached_events = _parse_sse(cached_resp.text)
+    cached_start = dict(cached_events)["start"]
     cached_segs = [payload for name, payload in cached_events if name == "segment"]
-    assert len(cached_segs) == 1
-    assert cached_segs[0]["index"] == 0
-    assert cached_segs[0]["start"] == 0
-    assert cached_segs[0]["end"] == len(long_text)
-    assert cached_segs[0]["preview"] is True
+    assert cached_segs == []
     final_progress = [
         payload for name, payload in cached_events if name == "progress"
     ][-1]
-    assert final_progress["completed_segments"] == final_progress["total_segments"]
+    assert final_progress["completed_segments"] == cached_start["total_segments"]
     assert final_progress["stage"] == "finalizing"
     assert cached_events[-1][0] == "complete"
     assert cached_events[-1][1]["text"] == events[-1][1]["text"]
@@ -377,3 +382,60 @@ def test_stream_first_window_preserves_offsets_and_bounds_extra_segments():
     assert plan_translation_stream_segments(unbroken, segment_limit=4500) == tuple(
         segment_text(unbroken, limit=4500)
     )
+
+
+def test_sse_frames_escape_unicode_line_boundaries() -> None:
+    """A raw U+2028/2029/0085 would split one data line for splitlines() clients."""
+    from wuwaterm_api.routes.translate import _format_sse_event
+
+    text = "a\u2028b\u2029c\u0085d"
+    frame = _format_sse_event(
+        "segment",
+        {
+            "index": 0,
+            "start": 0,
+            "end": len(text),
+            "text": text,
+            "kind": "llm",
+            "dictionary_miss": False,
+            "preview": True,
+        },
+    )
+    lines = frame.splitlines()
+    assert lines[0] == "event: segment"
+    data_lines = [line for line in lines if line.startswith("data:")]
+    assert len(data_lines) == 1
+    assert json.loads(data_lines[0][len("data:") :].strip())["text"] == text
+    assert "\\u2028" in frame
+    assert "\\u2029" in frame
+    assert "\\u0085" in frame
+
+
+def test_stream_unexpected_failure_logs_only_the_error_type(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:
+    """An exception message can carry source text; production logs get the type."""
+    enable_llm_env(monkeypatch, api_key="test-key")
+    secret = "secret source text 机密原文"
+
+    async def explode(text: str, **kwargs: Any) -> str:
+        raise RuntimeError(secret)
+
+    app, token = _make_app(tmp_path, translator=_FakeStreamTranslator(handler=explode))
+    with caplog.at_level(logging.ERROR, logger="wuwaterm_api"):
+        resp = post(
+            app,
+            "/v1/translations/stream",
+            {"text": "Unmatched prose sentence.", "to": "zh"},
+            token=token,
+        )
+    assert resp.status_code == 200, resp.text
+    events = _parse_sse(resp.text)
+    assert events[-1][0] == "error"
+    assert events[-1][1]["code"] == "internal"
+    assert any(
+        "error_type=RuntimeError" in record.getMessage()
+        for record in caplog.records
+    )
+    assert all(record.exc_info is None for record in caplog.records)
+    assert secret not in caplog.text

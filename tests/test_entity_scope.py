@@ -22,7 +22,6 @@ from wuwaterm.entity_scope import (
     chapter_work_states,
     classify_surface,
     document_wuwa_anchors,
-    guard_near_name_output,
     near_name_distance,
     scope_archive_facts,
 )
@@ -194,7 +193,6 @@ def test_near_name_guard_reports_usurpation_without_rewriting() -> None:
     assert [(alert.start, alert.end) for alert in alerts] == [(0, 3), (9, 12)]
     assert {alert.rule for alert in alerts} == {"near_name_usurpation"}
     assert {alert.rendering for alert in alerts} == {"洛瑟菈"}
-    assert guard_near_name_output(guard, answer) == alerts
 
 
 def test_near_name_guard_ignores_a_real_mention_and_inflections() -> None:

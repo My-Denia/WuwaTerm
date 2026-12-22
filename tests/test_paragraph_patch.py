@@ -388,6 +388,72 @@ def test_paragraphs_ignores_blank_blocks_and_normalizes_line_endings() -> None:
     assert paragraphs("a\r\n\r\n \r\n\r\nb\n\n\nc") == ("a", "b", "c")
 
 
+@pytest.mark.parametrize(
+    ("source", "draft", "key", "value", "expected"),
+    [
+        # Insert between two paragraphs: the four-newline run before the next
+        # paragraph and both indents stay verbatim.
+        (
+            "A\n\nB middle\n\nC",
+            "  A\n\n\n\n  C",
+            "B middle",
+            "乙中。",
+            "  A\n\n\n\n乙中。\n\n  C",
+        ),
+        # An odd separator run is one break, not a break plus a stray newline.
+        (
+            "A\n\nB middle\n\nC",
+            "  A\n\n\n  C",
+            "B middle",
+            "乙中。",
+            "  A\n\n\n乙中。\n\n  C",
+        ),
+        # Insert first: the existing text keeps its layout after the value,
+        # including a leading odd separator run.
+        (
+            "B\n\nA\n\nC",
+            "\n\n\n  A\n\n  C",
+            "B",
+            "乙。",
+            "\n\n\n乙。\n\n  A\n\n  C",
+        ),
+        # Insert last: the draft is kept whole and one separator is appended.
+        (
+            "A\n\nC\n\nB",
+            "  A\n\n  C",
+            "B",
+            "乙。",
+            "  A\n\n  C\n\n乙。",
+        ),
+        # A trailing single newline is part of the last span; it stays a suffix.
+        (
+            "A\n\nC\n\nB",
+            "  A\n\n  C\n",
+            "B",
+            "乙。",
+            "  A\n\n  C\n\n乙。\n",
+        ),
+        # A trailing separator run is after the last span; it stays a suffix.
+        (
+            "A\n\nC\n\nB",
+            "  A\n\n  C\n\n",
+            "B",
+            "乙。",
+            "  A\n\n  C\n\n乙。\n\n",
+        ),
+    ],
+)
+def test_insert_keeps_the_layout_of_untouched_paragraphs(
+    source: str, draft: str, key: str, value: str, expected: str
+) -> None:
+    decision = decide_patch(
+        ParagraphPatchRequest(source=source, draft=draft),
+        ["insert", key, value],
+    )
+    assert decision.accepted
+    assert decision.output == expected
+
+
 def test_split_replaces_the_whole_paragraph_not_an_inside_occurrence() -> None:
     """A draft paragraph that is also a prefix of an earlier longer paragraph."""
     draft = "他说禁止进入，在外等候。\n\n禁止进入，在外等候。"
