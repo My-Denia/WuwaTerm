@@ -199,7 +199,6 @@ class KnowledgeInspectResult:
     knowledge_status: KnowledgeInspectStatus
     knowledge_revision: str | None
     official: InspectOfficialMatch | None
-    entity_ids: tuple[str, ...] = ()
     dossiers: tuple[InspectDossier, ...] = ()
     senses: tuple[InspectSense, ...] = ()
     phrases: tuple[InspectPhrase, ...] = ()
@@ -858,7 +857,6 @@ def inspect_knowledge(
     if knowledge_runtime is not None and knowledge_runtime.path is not None:
         kb_status = knowledge_runtime.status(service)
         if kb_status.available:
-            knowledge_revision = kb_status.knowledge_revision
             try:
                 with closing(connect_knowledge_db_read_only(knowledge_runtime.path)) as conn:
                     meta_row = conn.execute(
@@ -868,6 +866,7 @@ def inspect_knowledge(
                         meta_row is not None
                         and str(meta_row["value"]) == identity.revision
                     ):
+                        knowledge_revision = kb_status.knowledge_revision
                         tables = {
                             str(row["name"])
                             for row in conn.execute(

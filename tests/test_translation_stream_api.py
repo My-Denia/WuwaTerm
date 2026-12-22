@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from tests._product_test_helpers import clear_llm_env, enable_llm_env
-from tests.conftest import build_settings, make_terms_db, post
+from tests.conftest import build_settings, make_terms_db, post, run
 from tests.test_api import issue_device
-from wuwaterm.application import CAPABILITY_TRANSLATION_STREAM, service_capabilities
+from wuwaterm.application import (
+    CAPABILITY_TRANSLATION_STREAM,
+    DEFAULT_PROVIDER_PROFILE,
+    KnowledgeBaseStatus,
+    service_capabilities,
+)
 from wuwaterm.models import TermRecord
 from wuwaterm.protected_text import ProtectedText
 from wuwaterm_api.app import TimeoutMiddleware, create_app
@@ -40,6 +47,24 @@ class _FakeStreamTranslator:
         self.calls: list[str] = []
         self._handler = handler
         self.knowledge_runtime = None
+        self.provider_profile = DEFAULT_PROVIDER_PROFILE
+
+    def knowledge_base_status(self) -> KnowledgeBaseStatus:
+        return KnowledgeBaseStatus(available=False, reason="unconfigured")
+
+    def request_policy(self, *, to_chinese: bool, **kwargs: Any) -> Any:
+        return SimpleNamespace(
+            to_identity_dict=lambda *, to_chinese=to_chinese: {
+                "direction": "zh" if to_chinese else "en",
+                "fake": True,
+            }
+        )
+
+    def dictionary_identity_digest(self) -> str:
+        return "0" * 64
+
+    def llm_endpoint_digest(self, **kwargs: Any) -> str:
+        return "1" * 64
 
     def prepare_text(self, text: str) -> str:
         return text.strip()
@@ -105,7 +130,12 @@ def test_stream_exact_hit_and_prestream_errors(tmp_path: Path, monkeypatch):
     assert CAPABILITY_TRANSLATION_STREAM in service_capabilities()
 
     # Exact hit streams SSE even without an LLM configured.
-    resp = post(app, "/v1/translations/stream", {"text": "Jinhsi", "to": "zh"}, token=token)
+    resp = post(
+        app,
+        "/v1/translations/stream",
+        {"text": "Jinhsi", "to": "zh", "include_prompt_references": True},
+        token=token,
+    )
     assert resp.status_code == 200, resp.text
     assert resp.headers["content-type"].startswith("text/event-stream")
     assert resp.headers["cache-control"] == "no-store"
@@ -119,6 +149,12 @@ def test_stream_exact_hit_and_prestream_errors(tmp_path: Path, monkeypatch):
     assert events[2][1]["text"] == "今汐"
     assert events[-1][1]["kind"] == "exact"
     assert events[-1][1]["text"] == "今汐"
+    assert events[-1][1]["prompt_references"] == {
+        "calls": [],
+        "items": [],
+        "knowledge_revisions": [],
+        "truncated": False,
+    }
 
     # Pre-stream 503 when LLM is unconfigured and dictionary misses.
     miss = post(app, "/v1/translations/stream", {"text": "Unmatched prose sentence.", "to": "zh"}, token=token)
@@ -164,6 +200,31 @@ def test_stream_long_text_tag_failure_and_protected(tmp_path: Path, monkeypatch)
     assert events[-1][0] == "complete"
     assert events[-1][1]["kind"] == "llm"
     assert len(translator.calls) >= 2
+    first_call_count = len(translator.calls)
+
+    # Repeating the same long text hits translation_cache and still emits a segment + full progress.
+    cached_resp = post(
+        app,
+        "/v1/translations/stream",
+        {"text": long_text, "to": "zh", "allow_long_text": True},
+        token=token,
+    )
+    assert cached_resp.status_code == 200, cached_resp.text
+    cached_events = _parse_sse(cached_resp.text)
+    cached_segs = [payload for name, payload in cached_events if name == "segment"]
+    assert len(cached_segs) == 1
+    assert cached_segs[0]["index"] == 0
+    assert cached_segs[0]["start"] == 0
+    assert cached_segs[0]["end"] == len(long_text)
+    assert cached_segs[0]["preview"] is True
+    final_progress = [
+        payload for name, payload in cached_events if name == "progress"
+    ][-1]
+    assert final_progress["completed_segments"] == final_progress["total_segments"]
+    assert final_progress["stage"] == "finalizing"
+    assert cached_events[-1][0] == "complete"
+    assert cached_events[-1][1]["text"] == events[-1][1]["text"]
+    assert len(translator.calls) == first_call_count
 
     # Cross-segment paired tag failure emits preview segment(s) then error (never complete).
     async def break_tags(text: str, **kwargs: Any) -> str:
@@ -221,3 +282,80 @@ def test_stream_long_text_tag_failure_and_protected(tmp_path: Path, monkeypatch)
     mw = TimeoutMiddleware(app, timeout_seconds=90.0)
     assert mw.stream_timeout_seconds > mw.timeout_seconds
     assert mw.stream_timeout_seconds <= 600.0
+
+
+def test_stream_disconnect_cancels_producer_under_shield(tmp_path: Path, monkeypatch):
+    enable_llm_env(monkeypatch, api_key="test-key")
+    seg_a = ("Alpha sentence. " * 220).strip()
+    seg_b = ("Beta sentence. " * 140).strip()
+    long_text = f"{seg_a}\n\n{seg_b}"
+
+    first_started = asyncio.Event()
+    cleanup_finished = asyncio.Event()
+    call_count = 0
+
+    async def slow_handler(text: str, **kwargs: Any) -> str:
+        nonlocal call_count
+        call_count += 1
+        first_started.set()
+        try:
+            await asyncio.sleep(5.0)
+        finally:
+            cleanup_finished.set()
+        return f"ZH:{text}"
+
+    translator = _FakeStreamTranslator(handler=slow_handler)
+    app, token = _make_app(
+        tmp_path,
+        translator=translator,
+        long_text_input_limit=8000,
+        max_body_bytes=64 * 1024,
+    )
+
+    async def _run_disconnect() -> None:
+        payload = json.dumps(
+            {"text": long_text, "to": "zh", "allow_long_text": True}
+        ).encode("utf-8")
+        request_sent = False
+        disconnect = asyncio.Event()
+        status_codes: list[int] = []
+
+        async def receive() -> dict[str, Any]:
+            nonlocal request_sent
+            if not request_sent:
+                request_sent = True
+                return {"type": "http.request", "body": payload, "more_body": False}
+            await disconnect.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                status_codes.append(int(message["status"]))
+            elif message["type"] == "http.response.body":
+                body = message.get("body", b"")
+                if b"event: start" in body and not disconnect.is_set():
+                    await asyncio.wait_for(first_started.wait(), timeout=2.0)
+                    disconnect.set()
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/v1/translations/stream",
+            "raw_path": b"/v1/translations/stream",
+            "query_string": b"",
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"authorization", f"Bearer {token}".encode("ascii")),
+            ],
+            "client": ("127.0.0.1", 12345),
+            "server": ("127.0.0.1", 80),
+        }
+        await asyncio.wait_for(app(scope, receive, send), timeout=2.0)
+        assert status_codes == [200]
+
+    run(_run_disconnect())
+    assert cleanup_finished.is_set()
+    assert call_count == 1

@@ -17,6 +17,7 @@ import logging
 import time
 from typing import Annotated, Any
 
+import anyio
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -26,6 +27,7 @@ from wuwaterm.application import (
     ERROR_LLM_BUDGET_EXHAUSTED,
     ERROR_LLM_UNAVAILABLE,
     ERROR_RATE_LIMITED,
+    KIND_DICTIONARY_FALLBACK,
     KIND_ERROR,
     KIND_LLM,
     KIND_NOOP,
@@ -66,6 +68,11 @@ from ..schemas import (
     ERROR_RESPONSES,
     TranslationRequestBody,
     TranslationResponseBody,
+    TranslationStreamCompleteEventBody,
+    TranslationStreamErrorEventBody,
+    TranslationStreamProgressEventBody,
+    TranslationStreamSegmentEventBody,
+    TranslationStreamStartEventBody,
     _translation_context,
 )
 
@@ -232,7 +239,19 @@ _RETRYABLE_STREAM_ERROR_CODES = frozenset(
 )
 
 
+_STREAM_EVENT_MODELS = {
+    "start": TranslationStreamStartEventBody,
+    "segment": TranslationStreamSegmentEventBody,
+    "progress": TranslationStreamProgressEventBody,
+    "complete": TranslationStreamCompleteEventBody,
+    "error": TranslationStreamErrorEventBody,
+}
+
+
 def _format_sse_event(event: str, payload: dict[str, Any]) -> str:
+    model_cls = _STREAM_EVENT_MODELS.get(event)
+    if model_cls is not None:
+        model_cls.model_validate(payload)
     data = json.dumps(
         payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")
     )
@@ -435,6 +454,10 @@ async def create_translation_stream(
                 )
             )
             if not is_protected and preflight_outcome is not None:
+                preflight_prompt_snapshot = None
+                if body.include_prompt_references:
+                    with collect_prompt_references() as preflight_collector:
+                        preflight_prompt_snapshot = preflight_collector.snapshot()
                 await enqueue(
                     _format_sse_event(
                         "segment",
@@ -469,7 +492,7 @@ async def create_translation_stream(
                             is_protected=False,
                             is_compat=False,
                             allow_long_text=body.allow_long_text,
-                            prompt_snapshot=None,
+                            prompt_snapshot=preflight_prompt_snapshot,
                         ),
                     )
                 )
@@ -540,7 +563,11 @@ async def create_translation_stream(
                             if core_start != core_end
                             else translated_core
                         )
-                        seg_kind = KIND_NOOP if core_start == core_end else KIND_LLM
+                        seg_kind = (
+                            KIND_NOOP
+                            if core_start == core_end
+                            else (KIND_LLM if model_ready else KIND_DICTIONARY_FALLBACK)
+                        )
                         await enqueue(
                             _format_sse_event(
                                 "segment",
@@ -603,14 +630,18 @@ async def create_translation_stream(
                     await emit_error(ERROR_LLM_UNAVAILABLE, completed_segments)
                     return
 
-            if not is_long_plain:
+            if not is_long_plain or completed_segments == 0:
                 await enqueue(
                     _format_sse_event(
                         "segment",
                         {
                             "index": 0,
                             "start": segment_spans[0]["start"],
-                            "end": segment_spans[0]["end"],
+                            "end": (
+                                segment_spans[-1]["end"]
+                                if is_long_plain
+                                else segment_spans[0]["end"]
+                            ),
                             "text": outcome.text,
                             "kind": outcome.kind,
                             "dictionary_miss": outcome.dictionary_miss,
@@ -618,7 +649,7 @@ async def create_translation_stream(
                         },
                     )
                 )
-                completed_segments = 1
+                completed_segments = total_segments if is_long_plain else 1
 
             await enqueue(
                 _format_sse_event(
@@ -685,8 +716,9 @@ async def create_translation_stream(
             cancelled.set()
             if not task.done():
                 task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+            with anyio.CancelScope(shield=True):
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
 
     return StreamingResponse(
         event_stream(),
