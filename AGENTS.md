@@ -114,6 +114,15 @@ Full validation runs on CI.
   internal technical noise. Do not add speculative UI infrastructure: no
   custom UI compiler, model-generated JSX/HTML runtime, separate UI DSL, or
   extra LLM calls solely for UI generation.
+- Stop layering guard rules and exception patches around existing
+  architectural limits. Redesign the translation engine, domain semantics, and
+  product around future product capability, grounded in professional
+  machine-translation research, verifiable open-source implementations, and
+  mature product practice: re-evaluate the existing technology and data
+  assets, keep or restructure what creates real user value, and retire what
+  does not. Judge the result by real translation quality on unfamiliar text
+  and by user experience, not by the number of local rules or an isolated
+  offline metric.
 - CI and tests should catch real defects, not grow for volume. When CI is
   already red, fix it immediately.
 - After an authorized review-fix commit is on the PR, resolve the GitHub review
