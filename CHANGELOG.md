@@ -8,31 +8,46 @@ does not distribute generated game data or generated SQLite databases.
 - Core adds `POST /v1/translations/stream`, a Server-Sent Events translation
   stream (`translation-stream-v1`), and `POST /v1/knowledge/inspect`, a
   zero-LLM contextual inspection over `terms.db` and the companion
-  `knowledge.db` (`knowledge-inspect-v1`), and declares both capabilities in
-  the capability list (#668).
-- A bounded local paragraph patch (`paragraph_patch.py`) now repairs one
-  missing or merged paragraph without retranslating the whole segment, and
-  entity, surface-form and context evidence are isolated in three layers with
-  a `NearNameGuard` that keeps a near name from borrowing an official entity's
-  dossier (`entity_scope.py`) (#669). Both are wired into translation, and the
-  streaming path sizes its first segment from complete paragraphs so the first
-  translated segment arrives sooner (#671).
+  `knowledge.db` (`knowledge-inspect-v1`), declaring both capabilities in the
+  capability list (#668). Ordinary translation and the streaming path now
+  share one execution path, and a stream pre-check no longer prepares the
+  dictionary twice (#679). The knowledge inspect API narrows its response to
+  one explicit whitelist projection and reuses the knowledge-base row parsers
+  (#677).
+- The streaming path sizes its first segment from complete paragraphs
+  (`plan_translation_stream_segments`) so the first translated segment arrives
+  sooner, and a bounded local paragraph patch (`paragraph_patch.py`) repairs
+  one missing or merged paragraph without retranslating the whole segment.
+  Paragraph-patch insertions are spliced into the original draft so untouched
+  paragraphs keep their indentation and consecutive blank lines. Entity,
+  surface-form and context evidence are isolated in three layers
+  (`entity_scope.py`) so a name from another work cannot borrow a Wuthering
+  Waves dossier (#669, #671, #675).
 - Streaming keeps its SSE framing intact for line-splitting clients: JSON line
   separators `U+2028`, `U+2029` and `U+0085` are escaped, a long-text cache hit
   reports the declared `start` segments as done without a fabricated
   cross-segment event, and an unexpected stream failure logs only
-  `error_type`. Paragraph-patch insertions are spliced into the original draft
-  so untouched paragraphs keep their indentation and consecutive blank lines,
-  and the `--with-corpus` help names `/v1/knowledge/inspect` (#675).
+  `error_type` (#675).
+- Core retires the near-name guess guard, which measured a net loss, and the
+  low-value automatic whole-segment retranslation triggers:
+  `line_count_mismatch`, `number_missing`/`number_unexpected`, a pure
+  `preferred_reference` review and a `paragraph_count_mismatch` that is not a
+  missing paragraph (#680). When long prose, or a document about another
+  work, has no Wuthering Waves anchor, collision dictionary entries and
+  knowledge-base candidates are no longer injected as context.
+  `POSTPROCESS_POLICY_VERSION` advances to `+domain-scope-v3`; the
+  `POST /v1/structure-checks` review contract is unchanged.
 - Web `0.19.0` optimizes workbench rendering with fine-grained subscriptions,
   simplifies the interface, fixes mobile layouts and completes the
   `/api/terms/official-collisions` BFF (#670). The workbench adds streaming
   paragraph-by-paragraph translation that protects manual edits, clickable
   highlights and a four-state contextual knowledge card (#672), keeps the
-  primary action on the mobile first screen, clamps the desktop verification
-  popover to the viewport, resets the review bar scroll and localizes Chinese
-  entity types (#673). The Web BFF bounds each SSE frame by the complete event
-  frame and its UTF-8 byte length (#674).
+  primary action on the mobile first screen for an empty draft, clamps the
+  desktop verification popover to the viewport, resets the review bar scroll
+  and localizes Chinese entity types (#673). The Web BFF bounds each SSE frame
+  by the complete event frame and its UTF-8 byte length (#674), and the BFF and
+  the browser share one SSE frame decoder and one set of knowledge inspect
+  contract types, with the old Core compatibility adapter removed (#678).
 
 ### Release Preparation
 
