@@ -375,8 +375,28 @@ test('translation-stream BFF: SSE passthrough headers, kill switch, capability g
 });
 
 test('translation-stream BFF: SSE frame size limit counts UTF-8 bytes of one event frame, not the whole chunk', async () => {
+  const FRAME_LIMIT = 131_072;
+  const encoder = new TextEncoder();
   const bigAscii = 'a'.repeat(60_000);
   const bigCjk = '中'.repeat(60_000);
+  const startFrame = `event: start\ndata: ${JSON.stringify({ request_id: 'req-limit', protocol_version: 1, direction: 'en', total_segments: 1, segments: [{ index: 0, start: 0, end: 2 }] })}\n\n`;
+  const completeFrame = `event: complete\ndata: ${JSON.stringify({ kind: 'llm', text: 'done', direction: 'en', dictionary_miss: false, request_id: 'req-limit' })}\n\n`;
+  // A schema-valid segment frame (raw block, without the event separator) whose UTF-8 size is exactly FRAME_LIMIT + extraBytes.
+  const segmentFrame = extraBytes => {
+    const build = text => `event: segment\ndata: ${JSON.stringify({ index: 0, start: 0, end: 2, text, kind: 'llm', dictionary_miss: false, preview: true })}`;
+    const padding = FRAME_LIMIT - encoder.encode(build('')).byteLength + extraBytes;
+    return build('中'.repeat(Math.floor(padding / 3)) + 'a'.repeat(padding % 3));
+  };
+  const sseResponseSplitAt = (payload, offset) => {
+    const bytes = encoder.encode(payload);
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytes.slice(0, offset));
+        controller.enqueue(bytes.slice(offset));
+        controller.close();
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
+  };
 
   // 1. One network chunk carries several individually valid frames whose UTF-8 sum is over the frame limit: all pass through.
   await withPool(async (DB, environment) => {
@@ -429,10 +449,93 @@ test('translation-stream BFF: SSE frame size limit counts UTF-8 bytes of one eve
     assert.equal(events.at(-1).retryable, false);
   });
 
-  // 3. A separator-free remainder over the limit in UTF-8 bytes is rejected instead of growing the buffer.
+  // 3. A frame of exactly the limit is accepted when the separator is split across reads; one extra byte is rejected.
+  for (const separator of ['\n\n', '\r\n\r\n']) {
+    await withPool(async (_DB, environment) => {
+      const frame = segmentFrame(0);
+      assert.equal(encoder.encode(frame).byteLength, FRAME_LIMIT);
+      const splitAt = encoder.encode(startFrame + frame + separator.slice(0, separator.length / 2)).byteLength;
+      const up = makeUpstream({ stream: () => sseResponseSplitAt(startFrame + frame + separator + completeFrame + '\n\n', splitAt) });
+      const res = await proxyTranslationStreamRequest({
+        environment,
+        input: { text: '今汐', to: 'en' },
+        fetchImpl: up.fetchImpl,
+      });
+      assert.equal(res.status, 200);
+      const events = [];
+      const { sawComplete, sawError } = await consumeTranslationStream(res, { onEvent: e => events.push(e) });
+      assert.equal(sawError, false);
+      assert.equal(sawComplete, true);
+      assert.deepEqual(events.map(e => e.type), ['start', 'segment', 'complete']);
+    });
+    await withPool(async (_DB, environment) => {
+      const frame = segmentFrame(1);
+      assert.equal(encoder.encode(frame).byteLength, FRAME_LIMIT + 1);
+      const splitAt = encoder.encode(startFrame + frame + separator.slice(0, separator.length / 2)).byteLength;
+      const up = makeUpstream({ stream: () => sseResponseSplitAt(startFrame + frame + separator, splitAt) });
+      const res = await proxyTranslationStreamRequest({
+        environment,
+        input: { text: '今汐', to: 'en' },
+        fetchImpl: up.fetchImpl,
+      });
+      assert.equal(res.status, 200);
+      const events = [];
+      const { sawError } = await consumeTranslationStream(res, { onEvent: e => events.push(e) });
+      assert.equal(sawError, true);
+      assert.deepEqual(events.map(e => e.type), ['start', 'error']);
+      assert.equal(events.at(-1).message, 'Upstream stream frame exceeded size limit.');
+    });
+  }
+
+  // 4. An oversized whitespace-only block is rejected too, not skipped as an empty block.
   await withPool(async (_DB, environment) => {
+    const up = makeUpstream({ stream: () => sseResponse([' '.repeat(FRAME_LIMIT + 1) + '\n\n']) });
+    const res = await proxyTranslationStreamRequest({
+      environment,
+      input: { text: '今汐', to: 'en' },
+      fetchImpl: up.fetchImpl,
+    });
+    assert.equal(res.status, 200);
+    const events = [];
+    const { sawError } = await consumeTranslationStream(res, { onEvent: e => events.push(e) });
+    assert.equal(sawError, true);
+    assert.deepEqual(events.map(e => e.type), ['error']);
+    assert.equal(events[0].message, 'Upstream stream frame exceeded size limit.');
+  });
+
+  // 4b. At EOF the raw remainder is judged before trimming: a whitespace block plus a dangling separator prefix is rejected.
+  await withPool(async (_DB, environment) => {
+    const up = makeUpstream({ stream: () => sseResponse([' '.repeat(FRAME_LIMIT) + '\n']) });
+    const res = await proxyTranslationStreamRequest({
+      environment,
+      input: { text: '今汐', to: 'en' },
+      fetchImpl: up.fetchImpl,
+    });
+    assert.equal(res.status, 200);
+    const events = [];
+    const { sawError } = await consumeTranslationStream(res, { onEvent: e => events.push(e) });
+    assert.equal(sawError, true);
+    assert.deepEqual(events.map(e => e.type), ['error']);
+    assert.equal(events[0].message, 'Upstream stream frame exceeded size limit.');
+  });
+
+  // 5. An unclosed remainder over the limit is rejected before EOF, and the upstream reader is cancelled while it is still open.
+  await withPool(async (_DB, environment) => {
+    let upstreamCancelled = false;
+    let guard;
+    const upstreamBody = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(bigCjk));
+        // Safety net only: if the proxy neither rejects nor cancels, the test fails on upstreamCancelled instead of hanging.
+        guard = setTimeout(() => controller.close(), 2_000);
+      },
+      cancel() {
+        upstreamCancelled = true;
+        clearTimeout(guard);
+      },
+    });
     const up = makeUpstream({
-      stream: () => sseResponse([bigCjk]),
+      stream: () => new Response(upstreamBody, { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8' } }),
     });
     const res = await proxyTranslationStreamRequest({
       environment,
@@ -443,6 +546,7 @@ test('translation-stream BFF: SSE frame size limit counts UTF-8 bytes of one eve
     const events = [];
     const { sawError } = await consumeTranslationStream(res, { onEvent: e => events.push(e) });
     assert.equal(sawError, true);
+    assert.equal(upstreamCancelled, true);
     assert.deepEqual(events.map(e => e.type), ['error']);
     assert.equal(events[0].message, 'Upstream stream frame exceeded size limit.');
   });

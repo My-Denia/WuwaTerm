@@ -1220,6 +1220,14 @@ export async function proxyTranslationStreamRequest({
   // One SSE event frame is limited by its UTF-8 byte size, not by UTF-16 code units: CJK text is one
   // code unit per character but three UTF-8 bytes. Checked per complete frame and on the unclosed remainder.
   const frameBytes = text => encoder.encode(text).byteLength;
+  // A read can end inside an event separator; that suffix belongs to the separator, not to the unclosed frame,
+  // so hold back the longest legal separator prefix before measuring the remainder.
+  const pendingSeparatorLength = text => {
+    for (const prefix of ['\r\n\r', '\r\n', '\n', '\r']) {
+      if (text.endsWith(prefix)) return prefix.length;
+    }
+    return 0;
+  };
   const rejectOversizeFrame = streamController => {
     closed = true;
     cancelWithoutWaiting(upstreamReader);
@@ -1241,12 +1249,13 @@ export async function proxyTranslationStreamRequest({
           const { done, value } = await upstreamReader.read();
           if (done) {
             buffer += decoder.decode();
-            const trailing = buffer.trim();
-            buffer = '';
-            if (trailing && frameBytes(trailing) > MAX_SSE_FRAME_BYTES) {
+            // The raw remainder, including any whitespace or dangling separator prefix, must fit the frame limit.
+            if (frameBytes(buffer) > MAX_SSE_FRAME_BYTES) {
               rejectOversizeFrame(streamController);
               return;
             }
+            const trailing = buffer.trim();
+            buffer = '';
             if (trailing) {
               const projected = projectStreamFrame(trailing, {
                 configured,
@@ -1285,12 +1294,13 @@ export async function proxyTranslationStreamRequest({
             if (!match) break;
             const rawBlock = buffer.slice(0, match.index);
             buffer = buffer.slice(match.index + match[0].length);
-            if (!rawBlock.trim()) continue;
             // Several individually valid events may share one network chunk; only a single event frame over the limit is rejected.
+            // The size check precedes the emptiness check so an oversized whitespace block cannot slip through.
             if (frameBytes(rawBlock) > MAX_SSE_FRAME_BYTES) {
               rejectOversizeFrame(streamController);
               return;
             }
+            if (!rawBlock.trim()) continue;
             const projected = projectStreamFrame(rawBlock, {
               configured,
               upstreamUrl,
@@ -1325,7 +1335,9 @@ export async function proxyTranslationStreamRequest({
             }
           }
           // The unclosed remainder is at most one event frame: bound it too, so a separator-free stream cannot grow the buffer.
-          if (frameBytes(buffer) > MAX_SSE_FRAME_BYTES) {
+          // A trailing partial separator is excluded here and judged again on the next read or at EOF.
+          const pendingSeparator = pendingSeparatorLength(buffer);
+          if (frameBytes(buffer.slice(0, buffer.length - pendingSeparator)) > MAX_SSE_FRAME_BYTES) {
             rejectOversizeFrame(streamController);
             return;
           }
