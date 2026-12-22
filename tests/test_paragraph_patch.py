@@ -1,6 +1,6 @@
 """Frozen counterexample matrix for the bounded paragraph patch.
 
-The 16 cases are the ones recorded in the MY-776 offline diagnostic
+The 16 cases come from the offline paragraph-repair diagnostic
 (``repair-counterexamples/freeze.md``), re-expressed against this module's
 decision instead of the old splices. The tally is fixed: four bad patches that
 the old code accepted must be refused, four good patches must still be
@@ -20,7 +20,6 @@ from wuwaterm.paragraph_patch import (
     PatchRejectionCode,
     build_patch_instruction,
     decide_patch,
-    paired_tag_defect,
     paragraphs,
     parse_patch,
     split_is_well_placed,
@@ -273,11 +272,15 @@ def test_entry_order_reports_locked_input_before_a_malformed_patch() -> None:
     assert decision.code is PatchRejectionCode.LOCKED_INPUT
 
 
-def test_paired_tag_defect_compares_counts_and_nesting() -> None:
-    assert paired_tag_defect("<b>x</b>", "<b>y</b>") is None
-    assert paired_tag_defect("<b>x</b>", "<b>y") == "tag_count_mismatch"
-    assert paired_tag_defect("plain", "<b>y</b>") == "unexpected_tag"
-    assert paired_tag_defect("<b><i>x</i></b>", "<b><i>y</b></i>") == "tag_nesting"
+def test_paired_tags_are_judged_on_the_spliced_candidate() -> None:
+    decision = decide_patch(
+        ParagraphPatchRequest(
+            source="Setting\n\n<b>The city fell.</b>",
+            draft="<b>城市陷落了。</b>",
+        ),
+        '["insert", "Setting", "<b>设定"]',
+    )
+    assert decision.code is PatchRejectionCode.TAG_DAMAGE
 
 
 @pytest.mark.parametrize(
@@ -300,24 +303,62 @@ def test_split_boundary_requires_a_clause_or_sentence_edge(
 
 
 def test_inserted_number_may_be_written_in_chinese() -> None:
+    """A draft that really lost the number is exactly what the repair fixes."""
     decision = decide_patch(
         ParagraphPatchRequest(
             source="Chapter 2\n\nThe city fell.",
-            draft="城市陷落了，见第2章。",
+            draft="城市陷落了。",
         ),
         '["insert", "Chapter 2", "第二章"]',
     )
     assert decision.accepted
-    assert decision.output == "第二章\n\n城市陷落了，见第2章。"
+    assert decision.output == "第二章\n\n城市陷落了。"
 
 
-def test_lost_placeholder_in_the_draft_is_refused_at_the_entry() -> None:
+def test_lost_placeholder_in_the_draft_is_refused_after_the_splice() -> None:
     source = "The gate __WUWA_HTML_00000000000000aa_0001__ closed.\n\nWait outside."
     decision = decide_patch(
         ParagraphPatchRequest(source=source, draft="大门关闭了。"),
         '["insert", "Wait outside.", "在外等候。"]',
     )
-    assert decision.code is PatchRejectionCode.PLACEHOLDER_DAMAGE
+    assert decision.code is PatchRejectionCode.STRUCTURE_DAMAGE
+
+
+def test_copied_source_script_is_refused_for_a_chinese_target() -> None:
+    decision = decide_patch(
+        ParagraphPatchRequest(source="Setting\n\nThe city fell.", draft="城市陷落了。"),
+        '["insert", "Setting", "Setting"]',
+    )
+    assert decision.code is PatchRejectionCode.DIRECTION_MISMATCH
+
+
+def test_a_one_line_source_paragraph_gets_a_one_line_value() -> None:
+    decision = decide_patch(
+        ParagraphPatchRequest(source="Setting\n\nThe city fell.", draft="城市陷落了。"),
+        '["insert", "Setting", "设定\\n第二行"]',
+    )
+    assert decision.code is PatchRejectionCode.LINE_COUNT_MISMATCH
+
+
+def test_split_replaces_a_paragraph_in_a_crlf_draft() -> None:
+    decision = decide_patch(
+        ParagraphPatchRequest(
+            source="A.\n\nB.\n\nC.",
+            draft="甲。\r\n\r\n乙，丙。",
+        ),
+        '["split", "乙，丙。", "乙，"]',
+    )
+    assert decision.accepted
+    assert decision.output == "甲。\n\n乙，\n\n丙。"
+
+
+def test_split_replaces_a_paragraph_after_a_padded_blank_line() -> None:
+    decision = decide_patch(
+        ParagraphPatchRequest(source="A.\n\nB.\n\nC.", draft="甲。\n  \n乙，丙。"),
+        '["split", "乙，丙。", "乙，"]',
+    )
+    assert decision.accepted
+    assert decision.output == "甲。\n  \n乙，\n\n丙。"
 
 
 def test_instruction_names_both_inventories_and_stays_bounded() -> None:
@@ -369,3 +410,83 @@ def test_chinese_numeral_inside_a_word_is_not_a_lost_number() -> None:
     )
     assert decision.accepted
     assert decision.output == "A traveler.\n\n在外等候。"
+
+
+def test_self_closing_break_tag_is_not_tag_damage() -> None:
+    decision = decide_patch(
+        ParagraphPatchRequest(
+            source="Setting\n\nLine one<br/>line two",
+            draft="第一行<br/>第二行",
+        ),
+        '["insert", "Setting", "设定"]',
+    )
+    assert decision.accepted
+    assert decision.output == "设定\n\n第一行<br/>第二行"
+
+
+def test_positive_idioms_are_not_negations() -> None:
+    """not only / no wonder are positive, so the insert need not be negative."""
+    decision = decide_patch(
+        ParagraphPatchRequest(
+            source="Not only the gate fell.\n\nWait outside.",
+            draft="城门关闭了。",
+        ),
+        '["insert", "Not only the gate fell.", "不仅是城门倒塌了。"]',
+    )
+    assert decision.accepted
+    decision = decide_patch(
+        ParagraphPatchRequest(
+            source="No wonder he left.\n\nWait outside.",
+            draft="城门关闭了。",
+        ),
+        '["insert", "No wonder he left.", "难怪他离开了。"]',
+    )
+    assert decision.accepted
+
+
+@pytest.mark.parametrize("value", ["进入无音区。", "城市沉没了。", "告别吧，旅人。"])
+def test_chinese_words_containing_negation_scalars_are_not_negations(value: str) -> None:
+    decision = decide_patch(
+        ParagraphPatchRequest(
+            source="The city fell.\n\nWait outside.",
+            draft="城市陷落了。",
+        ),
+        '["insert", "Wait outside.", "' + value + '"]',
+    )
+    assert decision.accepted
+
+
+def test_was_not_is_still_a_negation() -> None:
+    decision = decide_patch(
+        ParagraphPatchRequest(
+            source="The gate wasn't open.\n\nWait outside.",
+            draft="城门关闭了。",
+        ),
+        '["insert", "The gate wasn\'t open.", "大门未开启。"]',
+    )
+    assert decision.accepted
+
+
+def test_fused_title_only_inspects_the_paragraph_at_the_gap() -> None:
+    """An earlier inline title belongs to other content and must not reject."""
+    decision = decide_patch(
+        ParagraphPatchRequest(
+            source="A title\n\nB middle\n\nC tail.",
+            draft="世界观：甲。\n\n丙尾。",
+        ),
+        '["insert", "B middle", "乙中。"]',
+    )
+    assert decision.accepted
+    assert decision.output == "世界观：甲。\n\n乙中。\n\n丙尾。"
+
+
+def test_fused_title_holds_when_the_next_source_paragraph_has_a_title() -> None:
+    decision = decide_patch(
+        ParagraphPatchRequest(
+            source="Intro\n\nSub: detail",
+            draft="副：详情。",
+        ),
+        '["insert", "Intro", "引言"]',
+    )
+    assert decision.accepted
+    assert decision.output == "引言\n\n副：详情。"

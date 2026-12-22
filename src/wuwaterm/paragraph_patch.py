@@ -31,15 +31,15 @@ leaves the first answer in place; a wrong patch does not.
 
 from __future__ import annotations
 
-from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 import json
 import re
 import unicodedata
 
-from .normalize import normalize_text
+from .normalize import layout_text, normalize_text
+from .structural_checks import check_segment_structure, paired_tag_integrity
 
 PARAGRAPH_SEPARATOR = "\n\n"
 # The value is one paragraph of a translated segment, not a document. The bound
@@ -59,6 +59,9 @@ class PatchRejectionCode(str, Enum):
     TAG_DAMAGE = "tag_damage"
     MALFORMED_PATCH = "malformed_patch"
     ABSTAINED = "abstained"
+    STRUCTURE_DAMAGE = "structure_damage"
+    DIRECTION_MISMATCH = "direction_mismatch"
+    LINE_COUNT_MISMATCH = "line_count_mismatch"
     EXACT_DUPLICATE = "exact_duplicate"
     SOURCE_PARAGRAPH_MISSING = "source_paragraph_missing"
     SOURCE_PARAGRAPH_AMBIGUOUS = "source_paragraph_ambiguous"
@@ -175,41 +178,36 @@ def decide_patch(
 ) -> PatchDecision:
     """Audit one patch against the segment and return the spliced output or a code.
 
-    The entry checks run first and in this order: locked input, broken inline
-    tags, malformed shape, abstain, lost numbers/placeholders. They are the
-    cases where asking the model was the mistake, so the production path never
-    spends a call on them.
+    The entry checks run first: locked input, inline-tag damage in the original
+    draft, malformed shape, abstain. The single-gap premise is the next gate,
+    and only the candidate the patch produces is judged on structure. Numbers
+    and placeholders are not scanned at the entry: a draft that lost one is
+    exactly what this repair exists for, and the spliced candidate is where
+    the real kernel decides whether the patch restored them.
     """
     locked_text = request.source if request.locked_text is None else request.locked_text
     if request.locks or locked_text != request.source:
         return _reject(PatchRejectionCode.LOCKED_INPUT, "plain single-gap arm only")
-    tag_defect = paired_tag_defect(request.source, request.draft)
-    if tag_defect is not None:
-        return _reject(PatchRejectionCode.TAG_DAMAGE, tag_defect)
+    if paired_tag_integrity(request.source, request.draft) is False:
+        return _reject(PatchRejectionCode.TAG_DAMAGE, "draft broke inline tags")
     try:
         patch = parse_patch(raw)
     except ValueError as exc:
         return _reject(PatchRejectionCode.MALFORMED_PATCH, str(exc))
     if patch is None:
         return _reject(PatchRejectionCode.ABSTAINED, "model declined the edit")
-    number_detail = _lost_source_tokens(
-        request.source, request.draft, _digit_tokens
-    )
-    if number_detail:
-        return _reject(PatchRejectionCode.NUMBER_DAMAGE, number_detail)
-    placeholder_detail = _lost_source_tokens(
-        request.source, request.draft, _placeholder_tokens
-    )
-    if placeholder_detail:
-        return _reject(PatchRejectionCode.PLACEHOLDER_DAMAGE, placeholder_detail)
 
     source_paragraphs = paragraphs(request.source)
     draft_paragraphs = paragraphs(request.draft)
     if not source_paragraphs or not draft_paragraphs:
         return _reject(PatchRejectionCode.MALFORMED_PATCH, "empty source or draft")
     if patch.kind == "insert":
-        return _decide_insert(request, patch, source_paragraphs, draft_paragraphs)
-    return _decide_split(request, patch, source_paragraphs, draft_paragraphs)
+        decision = _decide_insert(request, patch, source_paragraphs, draft_paragraphs)
+    else:
+        decision = _decide_split(request, patch, source_paragraphs, draft_paragraphs)
+    if not decision.accepted or decision.output is None:
+        return decision
+    return _accept_after_structure(decision, request.source)
 
 
 def build_patch_instruction(
@@ -247,20 +245,49 @@ def build_patch_instruction(
     ]
     fixed_chars = len("\n".join(lines))
     labels = len("Source paragraphs:") + len("Draft paragraphs:")
-    total = len(source_paragraphs) + len(draft_paragraphs)
-    room = max_chars - fixed_chars - labels - 2 * total
-    per_paragraph = max(40, room // max(1, total))
-    lines.append("Source paragraphs:")
-    lines.extend(
-        f"  {index}: {_bounded(paragraph, per_paragraph)}"
-        for index, paragraph in enumerate(source_paragraphs)
+    if fixed_chars + labels + 4 > max_chars:
+        # The rules prose gives way before the inventories: the model can still
+        # act on the paragraph lists, but not on a list it never saw.
+        lines_text = "\n".join(lines)[: max(0, max_chars - labels - 4)]
+        fixed_chars = len(lines_text)
+    else:
+        lines_text = "\n".join(lines)
+    budget = max(0, max_chars - fixed_chars - labels - 4)
+    # Reserve half for the draft: it is the side the model edits, so it is the
+    # side that must never be the one truncated away.
+    draft_floor = min(budget, max(12 * len(draft_paragraphs), budget // 2))
+    source_section = _bounded_inventory(source_paragraphs, budget - draft_floor)
+    draft_section = _bounded_inventory(
+        draft_paragraphs, budget - len(source_section)
     )
-    lines.append("Draft paragraphs:")
-    lines.extend(
-        f"  {index}: {_bounded(paragraph, per_paragraph)}"
-        for index, paragraph in enumerate(draft_paragraphs)
-    )
-    return "\n".join(lines)[:max_chars]
+    return (
+        f"{lines_text}\nSource paragraphs:\n{source_section}"
+        f"\nDraft paragraphs:\n{draft_section}"
+    )[:max_chars]
+
+
+def _bounded_inventory(items: Sequence[str], budget: int) -> str:
+    """Numbered paragraph lines that together fit ``budget`` scalars.
+
+    Each line is bounded first, then whole lines are kept while they fit, so a
+    section is never cut in the middle of a paragraph it started to show.
+    """
+    if not items or budget <= 0:
+        return ""
+    per_line = max(12, budget // len(items) - 6)
+    rendered = [
+        f"  {index}: {_bounded(paragraph, per_line)}"
+        for index, paragraph in enumerate(items)
+    ]
+    kept: list[str] = []
+    used = 0
+    for line in rendered:
+        cost = len(line) + (1 if kept else 0)
+        if used + cost > budget:
+            break
+        kept.append(line)
+        used += cost
+    return "\n".join(kept)
 
 
 def split_is_well_placed(left: str, right: str, *, to_chinese: bool) -> bool:
@@ -334,10 +361,20 @@ def _decide_insert(
             PatchRejectionCode.NEAR_DUPLICATE,
             "value nearly repeats text the draft already has",
         )
-    if _fused_title_reinsert(patch.key, draft_paragraphs, index):
+    if _fused_title_reinsert(
+        patch.key, source_paragraphs, draft_paragraphs, index
+    ):
         return _reject(
             PatchRejectionCode.FUSED_TITLE_REINSERT,
             "draft already fused a title at the gap",
+        )
+    direction = _direction_defect(patch.key, value, to_chinese=request.to_chinese)
+    if direction is not None:
+        return _reject(PatchRejectionCode.DIRECTION_MISMATCH, direction)
+    if not _line_count_fits(patch.key, value):
+        return _reject(
+            PatchRejectionCode.LINE_COUNT_MISMATCH,
+            "value has more lines than the source paragraph it replaces",
         )
     source_numbers = _number_tokens(patch.key)
     if not _tokens_covered(source_numbers, _number_tokens(value)):
@@ -409,14 +446,17 @@ def _replace_paragraph(draft: str, key: str, replacement: str) -> str | None:
 
     ``str.replace`` would edit the first textual occurrence even when it sits
     inside a longer paragraph; the paragraph edges (blank line or text edge,
-    ignoring the spaces the paragraph split strips) decide instead.
+    ignoring the spaces the paragraph split strips) decide instead. Line
+    endings are normalized first, and a blank separator may hold spaces, so a
+    CRLF draft and a padded blank line behave like a plain one.
     """
-    for match in re.finditer(re.escape(key), draft):
+    text = draft.replace("\r\n", "\n").replace("\r", "\n")
+    for match in re.finditer(re.escape(key), text):
         start, end = match.span()
-        before = draft[:start]
-        after = draft[end:]
-        starts_block = not before or before.rstrip(" \t").endswith("\n\n")
-        ends_block = not after or after.lstrip(" \t").startswith("\n\n")
+        before = text[:start]
+        after = text[end:]
+        starts_block = not before or re.search(r"\n[ \t]*\n\Z", before) is not None
+        ends_block = not after or re.match(r"[ \t]*\n[ \t]*\n", after) is not None
         if starts_block and ends_block:
             return before + replacement + after
     return None
@@ -439,44 +479,92 @@ def _core_scalars(text: str) -> int:
     return sum(1 for char in text if char.isalnum())
 
 
-# --- inline tags -----------------------------------------------------------
+# --- final structure acceptance -------------------------------------------
 
-_TAG_RE = re.compile(r"<\s*(/?)\s*([A-Za-z][A-Za-z0-9]*)\b[^<>]*>")
-
-
-def _tag_counts(text: str) -> Counter[str]:
-    return Counter(match.group(2).casefold() for match in _TAG_RE.finditer(text))
+# Kernel number rules report the unmatched side with its span. A number that
+# the translation wrote in the other script (2 -> 二) is not a loss.
+_NUMBER_RULE_IDS = frozenset({"number_missing", "number_unexpected"})
 
 
-def _tags_are_balanced(text: str) -> bool:
-    stack: list[str] = []
-    for match in _TAG_RE.finditer(text):
-        name = match.group(2).casefold()
-        if match.group(1):
-            if not stack or stack[-1] != name:
-                return False
-            stack.pop()
-        else:
-            stack.append(name)
-    return not stack
+def _accept_after_structure(
+    decision: PatchDecision, source: str
+) -> PatchDecision:
+    """Judge the spliced candidate with the shared structure checks.
 
-
-def paired_tag_defect(source: str, target: str) -> str | None:
-    """Fixed-vocabulary tag defect between source and target, or ``None``.
-
-    Counts are compared as a multiset, so a repeated tag cannot hide behind one
-    restored pair, and the target must nest correctly. The detail string names
-    the defect class only, never source text.
+    Entry only proves the original draft was not already broken. The patch is
+    the change under test, so its candidate goes through the same two checks
+    the translation path uses: paired inline tags, then the Layer-1 structure
+    report. Number findings whose value survives in another spelling are
+    dropped; everything else is a refusal.
     """
-    source_counts = _tag_counts(source)
-    target_counts = _tag_counts(target)
-    if not source_counts:
-        return "unexpected_tag" if target_counts else None
-    if target_counts != source_counts:
-        return "tag_count_mismatch"
-    if not _tags_are_balanced(target):
-        return "tag_nesting"
+    target = decision.output
+    assert target is not None
+    if paired_tag_integrity(source, target) is False:
+        return _reject(
+            PatchRejectionCode.TAG_DAMAGE, "spliced candidate broke inline tags"
+        )
+    report = check_segment_structure(layout_text(source), layout_text(target))
+    damaged = sorted(
+        {
+            finding.rule_id
+            for finding in report.findings
+            if not _number_finding_is_localized(finding, target)
+        }
+    )
+    if damaged:
+        return _reject(
+            PatchRejectionCode.STRUCTURE_DAMAGE,
+            "spliced candidate damaged: " + ",".join(damaged),
+        )
+    return decision
+
+
+def _number_finding_is_localized(finding: object, target: str) -> bool:
+    """Whether a kernel number finding has an equivalent spelling in ``target``."""
+    rule_id = getattr(finding, "rule_id", "")
+    if rule_id not in _NUMBER_RULE_IDS:
+        return False
+    span = (
+        getattr(finding, "source_span", None)
+        if rule_id == "number_missing"
+        else getattr(finding, "target_span", None)
+    )
+    text = getattr(span, "text", "") if span is not None else ""
+    if not text:
+        return False
+    return bool(_number_tokens(text) & _number_tokens(target))
+
+
+# --- direction and layout --------------------------------------------------
+
+_CJK_CHAR_RE = re.compile(r"[\u3400-\u9fff]")
+_LATIN_CHAR_RE = re.compile(r"[A-Za-z]")
+
+
+def _direction_defect(
+    source_paragraph: str, value: str, *, to_chinese: bool
+) -> str | None:
+    """Whether the value is written in the target's script at all.
+
+    A model that answers ``Setting`` for a Chinese direction has not
+    translated; a proper noun or a pure-number paragraph is exempt because
+    there is nothing to translate in it.
+    """
+    if not _LATIN_CHAR_RE.search(source_paragraph) and not _CJK_CHAR_RE.search(
+        source_paragraph
+    ):
+        return None
+    if to_chinese:
+        if _CJK_CHAR_RE.search(value) is None:
+            return "value has no Chinese while the target is Chinese"
+    elif _LATIN_CHAR_RE.search(value) is None:
+        return "value has no Latin while the target is English"
     return None
+
+
+def _line_count_fits(source_paragraph: str, value: str) -> bool:
+    """A one-line source paragraph gets a one-line translation."""
+    return value.count("\n") <= source_paragraph.count("\n")
 
 
 # --- numbers and placeholders ---------------------------------------------
@@ -499,18 +587,25 @@ _CN_VALUES = {
 }
 
 
-def _digit_tokens(text: str) -> frozenset[str]:
-    """ASCII digit groups only, placeholders masked.
 
-    The entry check compares the source with the draft, and there a bare
-    Chinese numeral character is usually a word (一个, 一天), not a number.
-    The insert-value check below uses the wider :func:`_number_tokens` forms
-    instead, because it compares one source paragraph with its translation.
-    """
-    return frozenset(
-        match.group(0)
-        for match in _NUMBER_RE.finditer(_PLACEHOLDER_RE.sub(" ", text))
-    )
+# --- numbers and placeholders ---------------------------------------------
+
+_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
+_CN_NUMERAL_RE = re.compile(r"[零一二三四五六七八九十百千]+")
+_PLACEHOLDER_RE = re.compile(r"__WUWA_[A-Z]+_[0-9a-f]{16}_[0-9]+__")
+_CN_DIGITS = "零一二三四五六七八九"
+_CN_VALUES = {
+    "零": 0,
+    "一": 1,
+    "二": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
 
 
 def _number_tokens(text: str) -> frozenset[str]:
@@ -594,23 +689,6 @@ def _placeholder_tokens(text: str) -> frozenset[str]:
 
 def _tokens_covered(required: frozenset[str], available: frozenset[str]) -> bool:
     return required <= available
-
-
-def _lost_source_tokens(
-    source: str,
-    target: str,
-    extract: Callable[[str], frozenset[str]],
-) -> str:
-    """Detail for a token class the target dropped, or ``""``.
-
-    ``extract`` is one of the two token readers above. Every spelling that the
-    source carries must still appear somewhere in the target; the check is per
-    token class so the caller can report the class it lost.
-    """
-    missing = extract(source) - extract(target)
-    if not missing:
-        return ""
-    return f"missing {len(missing)} token(s)"
 
 
 # --- duplicate and re-insertion checks -------------------------------------
@@ -702,6 +780,7 @@ def _looks_like_heading(paragraph: str) -> bool:
 
 def _fused_title_reinsert(
     source_paragraph: str,
+    source_paragraphs: Sequence[str],
     draft_paragraphs: Sequence[str],
     index: int,
 ) -> bool:
@@ -710,18 +789,24 @@ def _fused_title_reinsert(
     The observed case: the draft fused ``Setting`` into ``世界观：城市陷落了。``
     and the patch re-inserts ``设定``. The inline title is a synonym, so the
     check cannot compare the heading itself; it checks the shape -- a short
-    unpunctuated source paragraph plus a neighbouring draft paragraph that
-    opens with ``title:`` or ``title --``. A false positive only costs an
-    abstain, which leaves the draft alone.
+    unpunctuated source paragraph, the draft paragraph at the gap opening with
+    ``title:`` or ``title --``, and the next source paragraph not being an
+    inline-title line itself. Only the paragraph at the gap is inspected: an
+    earlier one belongs to different source content. A false positive only
+    costs an abstain, which leaves the draft alone.
     """
     if not _looks_like_heading(source_paragraph):
         return False
-    neighbours = []
-    if index > 0:
-        neighbours.append(draft_paragraphs[index - 1])
-    if index < len(draft_paragraphs):
-        neighbours.append(draft_paragraphs[index])
-    return any(_INLINE_TITLE_RE.match(paragraph) for paragraph in neighbours)
+    if index >= len(draft_paragraphs):
+        return False
+    if not _INLINE_TITLE_RE.match(draft_paragraphs[index]):
+        return False
+    following = (
+        source_paragraphs[index + 1]
+        if index + 1 < len(source_paragraphs)
+        else ""
+    )
+    return not _INLINE_TITLE_RE.match(following)
 
 
 # --- split boundary --------------------------------------------------------
@@ -817,18 +902,22 @@ def _ends_with_dangling_prefix(left: str) -> bool:
 # --- polarity and length ---------------------------------------------------
 
 _NEGATION_EN_RE = re.compile(
-    r"(?i)(?<![A-Za-z])(?:not|no|never|none|nobody|nothing|nowhere|neither|nor|"
-    r"without|forbid(?:den)?|prohibit(?:ed)?|den(?:y|ied)|cannot|can't|don't|"
-    r"doesn't|didn't|mustn't|shouldn't|won't|refuse[sd]?)(?![A-Za-z])"
+    r"(?i)(?<![A-Za-z])(?:"
+    r"not(?!\s+(?:only|long|to\s+mention))|"
+    r"no(?!\s+wonder|\s+matter|\.\s*\d)|"
+    r"never|none|nobody|nothing|nowhere|neither|nor|without|"
+    r"forbid(?:den)?|prohibit(?:ed)?|den(?:y|ied)|banned|"
+    r"cannot|can't|don't|doesn't|didn't|mustn't|shouldn't|won't|"
+    r"wasn't|weren't|isn't|aren't|hasn't|haven't|hadn't|couldn't|"
+    r"wouldn't|refuse[sd]?"
+    r")(?![A-Za-z])"
 )
-# Negation markers, used only to catch a flipped insert. The Chinese set
-# leaves out characters that are far more often part of a positive word or a
-# name (非 in 非常, 莫 in 莫宁, bare 别 in 特别, 未 in 未来): a false marker would
-# reject a good patch, and a missed marker only costs an abstain.
+# Chinese negation phrases, never a lone scalar: 无音区, 沉没 and 告别 contain
+# 无, 没 and 别 but are not negations, and a false marker rejects a good patch.
 _NEGATION_ZH_RE = re.compile(
-    r"不(?!久|仅|但|过)|没(?:有|了)?|无法|无需|无效|无疑|"
-    r"无(?![论数比辜敌])|未(?!来)|禁止|严禁|切勿|勿|"
-    r"(?<!特)别(?![人的])|并非|绝不|从未|拒绝|不得|不能|不可"
+    r"不是|不会|不要|不能|不可|不得|不准|不许|不该|不应|不再|不曾|"
+    r"并未|并不|绝不|从不|毫不|没有|未能|尚未|从未|并非|无法|无需|"
+    r"无效|无疑|未(?!来)|禁止|严禁|切勿|拒绝|勿"
 )
 
 
