@@ -686,6 +686,12 @@ test('controller streaming: cross-stream edit protection, no fallback after firs
   pushFrame(`event: segment\ndata: ${JSON.stringify({
     index: 0, start: 0, end: 4, text: 'First paragraph.', kind: 'llm', dictionary_miss: false, preview: true,
   })}\n\n`);
+  await new Promise(resolve => setImmediate(resolve));
+  const preview = ctrl.getSnapshot().translationStream;
+  assert.equal(preview?.status, 'streaming');
+  assert.deepEqual(preview.segments.map(segment => segment.index), [0, 1]);
+  assert.equal(preview.previewText, 'First paragraph.\n\nSecond paragraph.');
+
   pushFrame(`event: complete\ndata: ${JSON.stringify({
     kind: 'llm', text: 'First paragraph.\n\nSecond paragraph.', direction: 'en', dictionary_miss: false, request_id: 'req-edit-protect',
   })}\n\n`);
