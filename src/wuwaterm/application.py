@@ -692,7 +692,14 @@ def split_plain_text(text: str, limit: int = LLM_INPUT_CHAR_LIMIT) -> list[str]:
 
 
 @dataclass(frozen=True)
-class _DictionaryStage:
+class TranslationPreparation:
+    """Everything the dictionary stage resolved before a model call.
+
+    One request runs the stage once in stream preflight and hands the same
+    object to delivery. It is request-scoped state: never cache or reuse it
+    for another request, since it embeds that request's prepared text.
+    """
+
     prepared: str
     to_chinese: bool
     outcome: TranslationOutcome | None
@@ -704,12 +711,12 @@ def _dictionary_stage(
     request: TranslationJob,
     input_limit: int,
     model_configured: bool,
-) -> _DictionaryStage:
+) -> TranslationPreparation:
     """Everything before the LLM: prepare, direction, dictionary, size gate."""
     normalized_input = normalize_prose_text(request.text)
     prepared = translator.prepare_text(request.text)
     if not prepared:
-        return _DictionaryStage(
+        return TranslationPreparation(
             "", False, TranslationOutcome(kind=KIND_NOOP, text=EMPTY_INPUT_MESSAGE)
         )
     # Direction is auto-detected from the normalized user text before speaker
@@ -720,7 +727,7 @@ def _dictionary_stage(
     if exact is not None:
         official = exact.zh if to_chinese else exact.en
         if official:
-            return _DictionaryStage(
+            return TranslationPreparation(
                 prepared,
                 to_chinese,
                 TranslationOutcome(
@@ -729,13 +736,13 @@ def _dictionary_stage(
             )
     fuzzy_answer = fuzzy_dictionary_answer(service, prepared, to_chinese=to_chinese)
     if fuzzy_answer:
-        return _DictionaryStage(
+        return TranslationPreparation(
             prepared,
             to_chinese,
             TranslationOutcome(kind=KIND_FUZZY, text=fuzzy_answer, to_chinese=to_chinese),
         )
     if len(request.text if model_configured else prepared) > input_limit:
-        return _DictionaryStage(
+        return TranslationPreparation(
             prepared,
             to_chinese,
             TranslationOutcome(
@@ -745,7 +752,7 @@ def _dictionary_stage(
                 error_code=ERROR_INPUT_TOO_LONG,
             ),
         )
-    return _DictionaryStage(prepared, to_chinese, None)
+    return TranslationPreparation(prepared, to_chinese, None)
 
 
 def _llm_failure_outcome(
@@ -1599,12 +1606,19 @@ def resolve_translation_direction(
 
 @dataclass(frozen=True)
 class TranslationStreamPreflight:
-    """Pre-stream result deciding whether to reject with JSON or open SSE."""
+    """Pre-stream result deciding whether to reject with JSON or open SSE.
+
+    ``dictionary_preparation`` is the dictionary stage this preflight already
+    ran for the same request. Delivery may consume it once so the request does
+    not repeat the lookup; it is single-request state and must never be cached
+    or shared with another request.
+    """
 
     to_chinese: bool
     is_long_plain: bool
     segments: tuple[object, ...]
     outcome: TranslationOutcome | None = None
+    dictionary_preparation: TranslationPreparation | None = None
 
 
 def plan_translation_stream_segments(
@@ -1661,7 +1675,7 @@ async def preflight_translation_stream(
             ),
         )
     model_configured = _is_llm_configured(effective_llm_config)
-    stage: _DictionaryStage = await _offloaded(
+    stage: TranslationPreparation = await _offloaded(
         offload,
         _dictionary_stage,
         service,
@@ -1688,6 +1702,7 @@ async def preflight_translation_stream(
         is_long_plain=is_long_plain,
         segments=segments,
         outcome=None,
+        dictionary_preparation=stage,
     )
 
 
@@ -1708,8 +1723,15 @@ async def translate_request_async(
     retrieval_mode: KnowledgeRetrievalMode = "auto",
     translation_cache: TranslationCache | None = None,
     llm_config: LlmRuntimeConfig | None = None,
+    dictionary_preparation: TranslationPreparation | None = None,
 ) -> TranslationOutcome:
-    """Run the shared dictionary-first pipeline for one job."""
+    """Run the shared dictionary-first pipeline for one job.
+
+    ``dictionary_preparation`` is the dictionary stage from this same
+    request's :func:`preflight_translation_stream` result. Passing it skips one
+    redundant lookup; it is never cached across requests and must match this
+    job's text, ``input_limit`` and LLM configuration.
+    """
     effective_llm_config = _effective_llm_config(translator, llm_config)
     cfg_kwargs: dict[str, Any] = (
         {"llm_config": llm_config} if llm_config is not None else {}
@@ -1724,9 +1746,11 @@ async def translate_request_async(
             error_code=ERROR_INVALID_REQUEST,
         )
     model_configured = _is_llm_configured(effective_llm_config)
-    stage: _DictionaryStage = await _offloaded(
-        offload, _dictionary_stage, service, translator, request, input_limit, model_configured
-    )
+    stage = dictionary_preparation
+    if stage is None:
+        stage = await _offloaded(
+            offload, _dictionary_stage, service, translator, request, input_limit, model_configured
+        )
     if stage.outcome is not None:
         return stage.outcome
     prepared, to_chinese = stage.prepared, stage.to_chinese

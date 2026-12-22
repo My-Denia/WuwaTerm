@@ -15,6 +15,8 @@ import contextlib
 import json
 import logging
 import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Annotated, Any
 
 import anyio
@@ -37,7 +39,9 @@ from wuwaterm.application import (
     TRANSLATION_STREAM_PROTOCOL_VERSION,
     ProtectedStructure,
     ProtectedTranslationJob,
+    TranslationContext,
     TranslationJob,
+    TranslationPreparation,
     collect_prompt_references,
     llm_configured,
     preflight_translation_stream,
@@ -57,7 +61,6 @@ from ..dependencies import (
     check_retrieval_mode_capabilities,
     device_llm_guard,
     finish_llm_stage,
-    log_llm_failure_diagnostic,
     raise_if_llm_error,
     require_active_device,
     require_scope,
@@ -67,6 +70,8 @@ from ..local import effective_llm_config
 from ..request_record import request_id
 from ..schemas import (
     ERROR_RESPONSES,
+    ProtectedTextCompatRequestBody,
+    ProtectedTextRequestBody,
     TranslationRequestBody,
     TranslationResponseBody,
     TranslationStreamCompleteEventBody,
@@ -83,6 +88,170 @@ LOGGER = logging.getLogger("wuwaterm_api")
 router = APIRouter(prefix=f"/{API_VERSION}")
 
 
+@dataclass(frozen=True)
+class _TranslationInput:
+    """One HTTP request's assembled pipeline input, shared by both routes."""
+
+    is_protected: bool
+    is_compat: bool
+    protected_payload: ProtectedTextRequestBody | ProtectedTextCompatRequestBody | None
+    forced_to_chinese: bool | None
+    context: TranslationContext | None
+    use_dictionary_fallback: bool
+    input_limit: int
+
+    @classmethod
+    def from_body(
+        cls, body: TranslationRequestBody, *, long_text_input_limit: int
+    ) -> "_TranslationInput":
+        is_protected = body.protected is not None or body.protected_text is not None
+        is_compat = body.protected_text is not None
+        return cls(
+            is_protected=is_protected,
+            is_compat=is_compat,
+            protected_payload=(
+                (body.protected_text if is_compat else body.protected)
+                if is_protected
+                else None
+            ),
+            forced_to_chinese=None if body.to is None else body.to == "zh",
+            context=_translation_context(body.context),
+            use_dictionary_fallback=(
+                body.fallback == "dictionary" or body.dictionary_fallback is True
+            ),
+            input_limit=(
+                long_text_input_limit if body.allow_long_text else LLM_INPUT_CHAR_LIMIT
+            ),
+        )
+
+    def plain_job(self, body: TranslationRequestBody) -> TranslationJob:
+        assert body.text is not None
+        return TranslationJob(
+            text=body.text,
+            forced_to_chinese=self.forced_to_chinese,
+            context=self.context,
+        )
+
+    def protected_job(self, body: TranslationRequestBody) -> ProtectedTranslationJob:
+        assert self.protected_payload is not None
+        return ProtectedTranslationJob(
+            visible_segments=tuple(self.protected_payload.visible_segments),
+            structures=tuple(
+                ProtectedStructure(original="", visible_context=item.visible_context)
+                for item in self.protected_payload.structures
+            ),
+            forced_to_chinese=self.forced_to_chinese,
+            context=self.context,
+            fallback_text=body.text,
+            fallback_to_plain=self.protected_payload.fallback_to_plain,
+        )
+
+
+def _build_translation_terminal_payload(
+    *,
+    req_id: str,
+    outcome: Any,
+    is_protected: bool,
+    is_compat: bool,
+    allow_long_text: bool,
+    prompt_snapshot: Any,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "kind": outcome.kind,
+        "text": outcome.text,
+        "direction": outcome.direction,
+        "dictionary_miss": outcome.dictionary_miss,
+        "request_id": req_id,
+    }
+    if is_protected:
+        payload["protected_used"] = outcome.protected_used
+        payload["visible_segments" if is_compat else "translated_segments"] = list(
+            outcome.translated_segments
+        )
+    if prompt_snapshot is not None:
+        if is_protected or allow_long_text:
+            payload["prompt_references"] = project_prompt_references(
+                prompt_snapshot,
+                max_attachment_bytes=PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES,
+            )
+        else:
+            payload["prompt_references"] = project_prompt_references(
+                prompt_snapshot,
+                base_response=payload,
+                max_response_bytes=PROMPT_REFERENCES_MAX_RESPONSE_BYTES,
+            )
+    return payload
+
+
+async def _execute_translation(
+    request: Request,
+    device: Device,
+    body: TranslationRequestBody,
+    translation_input: _TranslationInput,
+    *,
+    on_segment: Callable[[object, str], Awaitable[None]] | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+    dictionary_preparation: TranslationPreparation | None = None,
+) -> tuple[Any, Any]:
+    """Run one assembled job inside the device window.
+
+    Returns the outcome and the prompt-reference snapshot. A failed outcome is
+    raised as ``ApiError`` so each route maps it to its own transport: the JSON
+    route to the error envelope, the SSE producer to an ``error`` event.
+    """
+    state = request.app.state
+    async with active_device_window(request, device):
+        set_stage(STAGE_PREPARE_TERMS)
+        collector_cm = (
+            collect_prompt_references()
+            if body.include_prompt_references
+            else contextlib.nullcontext()
+        )
+        with collector_cm as prompt_ref_collector:
+            if translation_input.is_protected:
+                outcome: Any = await translate_protected_request_async(
+                    state.term_service,
+                    state.translator,
+                    translation_input.protected_job(body),
+                    before_llm_call=device_llm_guard(request, device),
+                    offload=asyncio.to_thread,
+                    translation_cache=state.translation_cache,
+                )
+            else:
+                outcome = await translate_request_async(
+                    state.term_service,
+                    state.translator,
+                    translation_input.plain_job(body),
+                    input_limit=translation_input.input_limit,
+                    before_llm_call=device_llm_guard(request, device),
+                    on_segment=on_segment,
+                    should_cancel=should_cancel,
+                    offload=asyncio.to_thread,
+                    allow_dictionary_fallback=translation_input.use_dictionary_fallback,
+                    translation_cache=state.translation_cache,
+                    dictionary_preparation=dictionary_preparation,
+                )
+            prompt_snapshot = (
+                prompt_ref_collector.snapshot()
+                if prompt_ref_collector is not None
+                else None
+            )
+        await finish_llm_stage(outcome, is_error=outcome.kind == KIND_ERROR)
+        if outcome.kind == KIND_ERROR:
+            raise_if_llm_error(request, outcome, outcome.error_code)
+        if (
+            not translation_input.is_protected
+            and outcome.kind == KIND_LLM
+            and not llm_configured(llm_config=effective_llm_config(request.app))
+        ):
+            LOGGER.info(
+                "translation refused: no model configured request_id=%s",
+                request_id(request),
+            )
+            raise ApiError(ERROR_LLM_UNAVAILABLE, "no translation model is configured")
+    return outcome, prompt_snapshot
+
+
 @router.post(
     "/translations",
     response_model=TranslationResponseBody,
@@ -96,131 +265,38 @@ async def create_translation(
 ) -> JSONResponse:
     """Translate plain text or protected visible segments through the shared pipeline."""
     state = request.app.state
-    forced_to_chinese = None if body.to is None else body.to == "zh"
     await check_retrieval_mode_capabilities(
         request, body.context.retrieval_mode if body.context is not None else None
     )
-
-    async with active_device_window(request, device):
-        set_stage(STAGE_PREPARE_TERMS)
-        collector_cm = (
-            collect_prompt_references()
-            if body.include_prompt_references
-            else contextlib.nullcontext()
+    translation_input = _TranslationInput.from_body(
+        body, long_text_input_limit=state.settings.long_text_input_limit
+    )
+    outcome, prompt_snapshot = await _execute_translation(
+        request, device, body, translation_input
+    )
+    if translation_input.is_protected:
+        LOGGER.info(
+            "translation device=%s kind=%s direction=%s context=%s protected=%s request_id=%s",
+            redact_id(device.device_id), outcome.kind, outcome.direction,
+            "off" if body.context is None else "on",
+            "on" if outcome.protected_used else "fallback", request_id(request),
         )
-        is_protected = body.protected is not None or body.protected_text is not None
-        is_compat = body.protected_text is not None
-        if is_protected:
-            protected_payload = (
-                body.protected_text if is_compat else body.protected
-            )
-            assert protected_payload is not None
-            structures = tuple(
-                ProtectedStructure(original="", visible_context=item.visible_context)
-                for item in protected_payload.structures
-            )
-            with collector_cm as prompt_ref_collector:
-                outcome: Any = await translate_protected_request_async(
-                    state.term_service,
-                    state.translator,
-                    ProtectedTranslationJob(
-                        visible_segments=tuple(protected_payload.visible_segments),
-                        structures=structures,
-                        forced_to_chinese=forced_to_chinese,
-                        context=_translation_context(body.context),
-                        fallback_text=body.text,
-                        fallback_to_plain=protected_payload.fallback_to_plain,
-                    ),
-                    before_llm_call=device_llm_guard(request, device),
-                    offload=asyncio.to_thread,
-                    translation_cache=state.translation_cache,
-                )
-                prompt_snapshot = (
-                    prompt_ref_collector.snapshot()
-                    if prompt_ref_collector is not None
-                    else None
-                )
-        else:
-            assert body.text is not None
-            use_dictionary_fallback = (
-                body.fallback == "dictionary" or body.dictionary_fallback is True
-            )
-            input_limit = (
-                state.settings.long_text_input_limit
-                if body.allow_long_text
-                else LLM_INPUT_CHAR_LIMIT
-            )
-            with collector_cm as prompt_ref_collector:
-                outcome = await translate_request_async(
-                    state.term_service,
-                    state.translator,
-                    TranslationJob(
-                        text=body.text,
-                        forced_to_chinese=forced_to_chinese,
-                        context=_translation_context(body.context),
-                    ),
-                    input_limit=input_limit,
-                    before_llm_call=device_llm_guard(request, device),
-                    offload=asyncio.to_thread,
-                    allow_dictionary_fallback=use_dictionary_fallback,
-                    translation_cache=state.translation_cache,
-                )
-                prompt_snapshot = (
-                    prompt_ref_collector.snapshot()
-                    if prompt_ref_collector is not None
-                    else None
-                )
-
-        await finish_llm_stage(outcome, is_error=outcome.kind == KIND_ERROR)
-        if is_protected:
-            LOGGER.info(
-                "translation device=%s kind=%s direction=%s context=%s protected=%s request_id=%s",
-                redact_id(device.device_id), outcome.kind, outcome.direction,
-                "off" if body.context is None else "on",
-                "on" if outcome.protected_used else "fallback", request_id(request),
-            )
-        else:
-            LOGGER.info(
-                "translation device=%s kind=%s direction=%s context=%s request_id=%s",
-                redact_id(device.device_id), outcome.kind, outcome.direction,
-                "off" if body.context is None else "on", request_id(request),
-            )
-        if outcome.kind == KIND_ERROR:
-            raise_if_llm_error(request, outcome, outcome.error_code)
-        if not is_protected and outcome.kind == KIND_LLM and not llm_configured(
-            llm_config=effective_llm_config(request.app)
-        ):
-            LOGGER.info(
-                "translation refused: no model configured request_id=%s",
-                request_id(request),
-            )
-            raise ApiError(ERROR_LLM_UNAVAILABLE, "no translation model is configured")
-
-    payload: dict[str, Any] = {
-        "kind": outcome.kind,
-        "text": outcome.text,
-        "direction": outcome.direction,
-        "dictionary_miss": outcome.dictionary_miss,
-        "request_id": request_id(request),
-    }
-    if is_protected:
-        payload["protected_used"] = outcome.protected_used
-        payload["visible_segments" if is_compat else "translated_segments"] = list(
-            outcome.translated_segments
+    else:
+        LOGGER.info(
+            "translation device=%s kind=%s direction=%s context=%s request_id=%s",
+            redact_id(device.device_id), outcome.kind, outcome.direction,
+            "off" if body.context is None else "on", request_id(request),
         )
-    if prompt_snapshot is not None:
-        if is_protected or body.allow_long_text:
-            payload["prompt_references"] = project_prompt_references(
-                prompt_snapshot,
-                max_attachment_bytes=PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES,
-            )
-        else:
-            payload["prompt_references"] = project_prompt_references(
-                prompt_snapshot,
-                base_response=payload,
-                max_response_bytes=PROMPT_REFERENCES_MAX_RESPONSE_BYTES,
-            )
-    return JSONResponse(content=payload)
+    return JSONResponse(
+        content=_build_translation_terminal_payload(
+            req_id=request_id(request),
+            outcome=outcome,
+            is_protected=translation_input.is_protected,
+            is_compat=translation_input.is_compat,
+            allow_long_text=body.allow_long_text,
+            prompt_snapshot=prompt_snapshot,
+        )
+    )
 
 
 # --------------------------------------------------------------------------
@@ -268,42 +344,6 @@ def _format_sse_event(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {data}\n\n"
 
 
-def _build_translation_terminal_payload(
-    *,
-    req_id: str,
-    outcome: Any,
-    is_protected: bool,
-    is_compat: bool,
-    allow_long_text: bool,
-    prompt_snapshot: Any,
-) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "kind": outcome.kind,
-        "text": outcome.text,
-        "direction": outcome.direction,
-        "dictionary_miss": outcome.dictionary_miss,
-        "request_id": req_id,
-    }
-    if is_protected:
-        payload["protected_used"] = outcome.protected_used
-        payload["visible_segments" if is_compat else "translated_segments"] = list(
-            outcome.translated_segments
-        )
-    if prompt_snapshot is not None:
-        if is_protected or allow_long_text:
-            payload["prompt_references"] = project_prompt_references(
-                prompt_snapshot,
-                max_attachment_bytes=PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES,
-            )
-        else:
-            payload["prompt_references"] = project_prompt_references(
-                prompt_snapshot,
-                base_response=payload,
-                max_response_bytes=PROMPT_REFERENCES_MAX_RESPONSE_BYTES,
-            )
-    return payload
-
-
 @router.post(
     "/translations/stream",
     tags=["translation"],
@@ -332,26 +372,21 @@ async def create_translation_stream(
     """Stream segment-level translation previews followed by validated completion."""
     state = request.app.state
     req_id = request_id(request)
-    forced_to_chinese = None if body.to is None else body.to == "zh"
     await check_retrieval_mode_capabilities(
         request, body.context.retrieval_mode if body.context is not None else None
     )
     await require_active_device(request, device)
 
-    is_protected = body.protected is not None or body.protected_text is not None
-    is_compat = body.protected_text is not None
+    translation_input = _TranslationInput.from_body(
+        body, long_text_input_limit=state.settings.long_text_input_limit
+    )
+    is_protected = translation_input.is_protected
+    is_compat = translation_input.is_compat
     model_ready = llm_configured(llm_config=effective_llm_config(request.app))
-    use_dictionary_fallback = (
-        body.fallback == "dictionary" or body.dictionary_fallback is True
-    )
-    input_limit = (
-        state.settings.long_text_input_limit
-        if body.allow_long_text
-        else LLM_INPUT_CHAR_LIMIT
-    )
+    dictionary_preparation: TranslationPreparation | None = None
 
     if is_protected:
-        protected_payload = body.protected_text if is_compat else body.protected
+        protected_payload = translation_input.protected_payload
         assert protected_payload is not None
         if (
             sum(len(seg) for seg in protected_payload.visible_segments)
@@ -373,7 +408,7 @@ async def create_translation_stream(
             body.to
             if body.to is not None
             else resolve_translation_direction(
-                combined_visible, forced_to_chinese=forced_to_chinese
+                combined_visible, forced_to_chinese=translation_input.forced_to_chinese
             )
         )
         segment_spans = [{"index": 0, "start": 0, "end": len(combined_visible)}]
@@ -384,17 +419,17 @@ async def create_translation_stream(
         preflight = await preflight_translation_stream(
             state.term_service,
             state.translator,
-            TranslationJob(
-                text=body.text,
-                forced_to_chinese=forced_to_chinese,
-                context=_translation_context(body.context),
-            ),
-            input_limit=input_limit,
+            translation_input.plain_job(body),
+            input_limit=translation_input.input_limit,
             offload=asyncio.to_thread,
         )
         if preflight.outcome is not None and preflight.outcome.kind == KIND_ERROR:
             raise_if_llm_error(request, preflight.outcome, preflight.outcome.error_code)
-        if preflight.outcome is None and not use_dictionary_fallback and not model_ready:
+        if (
+            preflight.outcome is None
+            and not translation_input.use_dictionary_fallback
+            and not model_ready
+        ):
             raise ApiError(ERROR_LLM_UNAVAILABLE, "no translation model is configured")
         direction = (
             preflight.outcome.direction
@@ -403,6 +438,7 @@ async def create_translation_stream(
         )
         is_long_plain = preflight.is_long_plain
         preflight_outcome = preflight.outcome
+        dictionary_preparation = preflight.dictionary_preparation
         if is_long_plain and preflight.segments:
             segment_spans = [
                 {"index": idx, "start": seg.start, "end": seg.end}  # type: ignore[attr-defined]
@@ -508,137 +544,75 @@ async def create_translation_stream(
                 )
                 return
 
-            async with active_device_window(request, device):
-                set_stage(STAGE_PREPARE_TERMS)
-                collector_cm = (
-                    collect_prompt_references()
-                    if body.include_prompt_references
-                    else contextlib.nullcontext()
-                )
-                if is_protected:
-                    protected_payload = (
-                        body.protected_text if is_compat else body.protected
+            on_segment: Callable[[object, str], Awaitable[None]] | None = None
+            if not is_protected and is_long_plain:
+                source_text = body.text
+                assert source_text is not None
+                emitted_indexes: set[int] = set()
+
+                async def _emit_segment(segment: object, translated_core: str) -> None:
+                    nonlocal completed_segments
+                    if cancelled.is_set():
+                        raise asyncio.CancelledError()
+                    seg_start = int(getattr(segment, "start"))
+                    seg_end = int(getattr(segment, "end"))
+                    core_start = int(getattr(segment, "core_start"))
+                    core_end = int(getattr(segment, "core_end"))
+                    seg_index = span_index_by_bounds.get(
+                        (seg_start, seg_end), completed_segments
                     )
-                    assert protected_payload is not None
-                    structures = tuple(
-                        ProtectedStructure(
-                            original="", visible_context=item.visible_context
-                        )
-                        for item in protected_payload.structures
+                    if seg_index in emitted_indexes:
+                        return
+                    emitted_indexes.add(seg_index)
+                    seg_text = (
+                        source_text[seg_start:core_start]
+                        + translated_core
+                        + source_text[core_end:seg_end]
+                        if core_start != core_end
+                        else translated_core
                     )
-                    with collector_cm as prompt_ref_collector:
-                        outcome: Any = await translate_protected_request_async(
-                            state.term_service,
-                            state.translator,
-                            ProtectedTranslationJob(
-                                visible_segments=tuple(protected_payload.visible_segments),
-                                structures=structures,
-                                forced_to_chinese=forced_to_chinese,
-                                context=_translation_context(body.context),
-                                fallback_text=body.text,
-                                fallback_to_plain=protected_payload.fallback_to_plain,
-                            ),
-                            before_llm_call=device_llm_guard(request, device),
-                            offload=asyncio.to_thread,
-                            translation_cache=state.translation_cache,
+                    seg_kind = (
+                        KIND_NOOP
+                        if core_start == core_end
+                        else (KIND_LLM if model_ready else KIND_DICTIONARY_FALLBACK)
+                    )
+                    await enqueue(
+                        _format_sse_event(
+                            "segment",
+                            {
+                                "index": seg_index,
+                                "start": seg_start,
+                                "end": seg_end,
+                                "text": seg_text,
+                                "kind": seg_kind,
+                                "dictionary_miss": False,
+                                "preview": True,
+                            },
                         )
-                        prompt_snapshot = (
-                            prompt_ref_collector.snapshot()
-                            if prompt_ref_collector is not None
-                            else None
+                    )
+                    completed_segments += 1
+                    await enqueue(
+                        _format_sse_event(
+                            "progress",
+                            {
+                                "completed_segments": completed_segments,
+                                "total_segments": total_segments,
+                                "stage": "translating",
+                            },
                         )
-                else:
-                    assert body.text is not None
-                    source_text = body.text
-                    emitted_indexes: set[int] = set()
+                    )
 
-                    async def on_segment(segment: object, translated_core: str) -> None:
-                        nonlocal completed_segments
-                        if cancelled.is_set():
-                            raise asyncio.CancelledError()
-                        seg_start = int(getattr(segment, "start"))
-                        seg_end = int(getattr(segment, "end"))
-                        core_start = int(getattr(segment, "core_start"))
-                        core_end = int(getattr(segment, "core_end"))
-                        seg_index = span_index_by_bounds.get(
-                            (seg_start, seg_end), completed_segments
-                        )
-                        if seg_index in emitted_indexes:
-                            return
-                        emitted_indexes.add(seg_index)
-                        seg_text = (
-                            source_text[seg_start:core_start]
-                            + translated_core
-                            + source_text[core_end:seg_end]
-                            if core_start != core_end
-                            else translated_core
-                        )
-                        seg_kind = (
-                            KIND_NOOP
-                            if core_start == core_end
-                            else (KIND_LLM if model_ready else KIND_DICTIONARY_FALLBACK)
-                        )
-                        await enqueue(
-                            _format_sse_event(
-                                "segment",
-                                {
-                                    "index": seg_index,
-                                    "start": seg_start,
-                                    "end": seg_end,
-                                    "text": seg_text,
-                                    "kind": seg_kind,
-                                    "dictionary_miss": False,
-                                    "preview": True,
-                                },
-                            )
-                        )
-                        completed_segments += 1
-                        await enqueue(
-                            _format_sse_event(
-                                "progress",
-                                {
-                                    "completed_segments": completed_segments,
-                                    "total_segments": total_segments,
-                                    "stage": "translating",
-                                },
-                            )
-                        )
+                on_segment = _emit_segment
 
-                    with collector_cm as prompt_ref_collector:
-                        outcome = await translate_request_async(
-                            state.term_service,
-                            state.translator,
-                            TranslationJob(
-                                text=source_text,
-                                forced_to_chinese=forced_to_chinese,
-                                context=_translation_context(body.context),
-                            ),
-                            input_limit=input_limit,
-                            before_llm_call=device_llm_guard(request, device),
-                            on_segment=on_segment if is_long_plain else None,
-                            should_cancel=cancelled.is_set,
-                            offload=asyncio.to_thread,
-                            allow_dictionary_fallback=use_dictionary_fallback,
-                            translation_cache=state.translation_cache,
-                        )
-                        prompt_snapshot = (
-                            prompt_ref_collector.snapshot()
-                            if prompt_ref_collector is not None
-                            else None
-                        )
-
-                await finish_llm_stage(outcome, is_error=outcome.kind == KIND_ERROR)
-                if outcome.kind == KIND_ERROR:
-                    log_llm_failure_diagnostic(request, outcome)
-                    await emit_error(outcome.error_code or ERROR_INTERNAL, completed_segments)
-                    return
-                if (
-                    not is_protected
-                    and outcome.kind == KIND_LLM
-                    and not llm_configured(llm_config=effective_llm_config(request.app))
-                ):
-                    await emit_error(ERROR_LLM_UNAVAILABLE, completed_segments)
-                    return
+            outcome, prompt_snapshot = await _execute_translation(
+                request,
+                device,
+                body,
+                translation_input,
+                on_segment=on_segment,
+                should_cancel=cancelled.is_set,
+                dictionary_preparation=dictionary_preparation,
+            )
 
             if not is_long_plain:
                 await enqueue(
