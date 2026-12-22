@@ -110,63 +110,17 @@ def _traced(translator, call):
     return asyncio.run(run())
 
 
-def test_number_defects_name_the_value_and_excess(tmp_path):
-    # The event-announcement shape: the source states each rarity once, the
-    # draft restates it before and inside the list. Layer 1 flags one extra
-    # occurrence per value, and each stays its own defect (not one deduped
-    # "number_unexpected" line), so fixing only one of them is still a strict
-    # decrease and the partial fix is kept.
-    source = "5-Star Resonator and 4-Star Resonator: available now."
-    draft = "5星共鸣者及4星共鸣者的5星共鸣者，4星共鸣者"
-    retry = "5星共鸣者及4星共鸣者的4星共鸣者"
-    translator, calls = _translator(tmp_path, (), (draft, retry))
-
-    baseline = translator._deterministic_translation_defects(
-        source, draft, to_chinese=True, expected_terms=()
-    )
-    after = translator._deterministic_translation_defects(
-        source, retry, to_chinese=True, expected_terms=()
-    )
-    assert [item.rule_id for item in baseline] == [
-        "number_unexpected",
-        "number_unexpected",
-    ]
-    assert len(after) == 1
-
-    assert _translate(translator, source) == retry
-    assert len(calls) == 2
-    repair_system = calls[1]["messages"][0]["content"]
-    # The repair line names the number and the kernel's exact excess instead
-    # of only the rule id, and it never claims a total it cannot know.
-    assert "number_unexpected" in repair_system
-    assert "「5」 appears 1 time more in the draft than in the source" in repair_system
-    assert "「4」 appears 1 time more in the draft than in the source" in repair_system
-
-
-def test_number_repair_that_raises_a_layer1_count_is_reverted(tmp_path):
-    # Fewer defects overall, but one Layer-1 rule now fires more often: the
-    # retry restored two missing numbers and duplicated the extra one. The
-    # rule id was already present, so only the per-rule count guard can reject
-    # it; both a plain total-count check and the old rule-id set check keep it.
-    source = "Deal 350 damage, gain 20% ATK, and restore 15 HP."
-    draft = "造成伤害，获得攻击力，恢复15点生命，15点。"
-    retry = "造成350点伤害，获得20%攻击力，恢复15点生命，15点，15点。"
-    translator, calls = _translator(tmp_path, (), (draft, retry))
-
-    baseline = translator._deterministic_translation_defects(
-        source, draft, to_chinese=True, expected_terms=()
-    )
-    after = translator._deterministic_translation_defects(
-        source, retry, to_chinese=True, expected_terms=()
-    )
-    assert (len(baseline), len(after)) == (3, 2)
-    assert (
-        sum(item.rule_id == "number_unexpected" for item in baseline),
-        sum(item.rule_id == "number_unexpected" for item in after),
-    ) == (1, 2)
-
+@pytest.mark.parametrize(("source", "draft"), [
+    ("Wait .5 seconds.", "等待0.5秒。"),
+    ("The odds are 50/50.", "概率五五开。"),
+    ("Abby\n: Hello.", "阿布：你好。"),
+    ("Hello. Goodbye.", "你好。\n\n再见。"),
+    ("Jinhsi appears.", "她出现了。"),
+])
+def test_review_only_findings_do_not_retranslate(tmp_path, source, draft):
+    translator, calls = _translator(tmp_path, (_record("今汐", "Jinhsi"),), (draft,))
     assert _translate(translator, source) == draft
-    assert len(calls) == 2
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize(
@@ -195,7 +149,8 @@ def test_multi_sense_words_never_trigger_a_repair(tmp_path, source, draft):
     assert len(calls) == 1
 
 
-def test_polysemous_preferred_reference_is_judged_per_occurrence_context(tmp_path):
+@pytest.mark.usefixtures("required_dictionary")
+def test_polysemous_required_reference_is_judged_per_occurrence_context(tmp_path):
     # The same surface appears in ordinary prose and in game prose. A game
     # marker elsewhere in the document must not turn an untranslated proper-name
     # use into a defect, and an already translated occurrence must not trigger
@@ -345,74 +300,11 @@ def test_polysemous_preferred_reference_is_judged_per_occurrence_context(tmp_pat
     assert _translate(translator, source) == merged_draft
     assert len(calls) == 1
 
-    # Pure out-of-domain matrix: transliterated/verbatim name forms with
-    # aligned/merged retries. Correct number repairs are accepted; lost source
-    # names and newly added official translations are judged independently.
-    weigh_source = "The museum labels its model Rover. It weighs 350 kg."
-    for form_label, name_form in (
-        ("transliterated", "罗孚"),
-        ("verbatim", "Rover"),
-    ):
-        for alignment_label, merged in (
-            ("aligned", False),
-            ("merged", True),
-        ):
-            draft = f"博物馆把模型命名为{name_form}。它重达公斤。"
-            if merged:
-                kept_retry = f"博物馆把模型命名为{name_form}，重达350公斤。"
-                overwrite_retry = "博物馆把模型命名为漂泊者，重达350公斤。"
-            else:
-                kept_retry = f"博物馆把模型命名为{name_form}。它重达350公斤。"
-                overwrite_retry = "博物馆把模型命名为漂泊者。它重达350公斤。"
-            for outcome_label, retry, accepted in (
-                ("kept", kept_retry, True),
-                ("overwrite", overwrite_retry, False),
-            ):
-                translator, calls = _translator(
-                    tmp_path,
-                    (rover,),
-                    (draft, retry),
-                    name=(
-                        "polysemous-out-of-domain-"
-                        f"{form_label}-{alignment_label}-{outcome_label}.db"
-                    ),
-                )
-                assert _translate(translator, weigh_source) == (
-                    retry if accepted else draft
-                )
-                assert len(calls) == 2
-
-    # Initial draft already merged for the pure out-of-domain source: the same
-    # independent name-loss/official-growth protection still applies, while a
-    # correct number repair is accepted.
-    for form_label, name_form in (
-        ("transliterated", "罗孚"),
-        ("verbatim", "Rover"),
-    ):
-        merged_draft = f"博物馆把模型命名为{name_form}，重达公斤。"
-        for outcome_label, retry, accepted in (
-            ("kept", f"博物馆把模型命名为{name_form}，重达350公斤。", True),
-            ("overwrite", "博物馆把模型命名为漂泊者，重达350公斤。", False),
-        ):
-            translator, calls = _translator(
-                tmp_path,
-                (rover,),
-                (merged_draft, retry),
-                name=(
-                    "polysemous-out-of-domain-initial-merged-"
-                    f"{form_label}-{outcome_label}.db"
-                ),
-            )
-            assert _translate(translator, weigh_source) == (
-                retry if accepted else merged_draft
-            )
-            assert len(calls) == 2
-
-    # Mixed context with a hard number defect: equivalent aligned/merged draft
-    # and retry combinations keep correct number repairs and reject overwrites.
+    # Mixed context with a hard placeholder defect: equivalent aligned/merged draft
+    # and retry combinations keep correct placeholder repairs and reject overwrites.
     mixed_source = (
         "The Resonator Rover nods. The museum labels its model Rover. "
-        "It weighs 350 kg."
+        "It weighs %s kg."
     )
     mixed_draft_aligned = "共鸣者 Rover 点点头。博物馆把模型命名为罗孚。它重达公斤。"
     mixed_draft_merged = "共鸣者 Rover 点点头。博物馆把模型命名为罗孚，重达公斤。"
@@ -420,37 +312,37 @@ def test_polysemous_preferred_reference_is_judged_per_occurrence_context(tmp_pat
         (
             "aligned-kept-aligned",
             mixed_draft_aligned,
-            "共鸣者 Rover 点点头。博物馆把模型命名为罗孚。它重达350公斤。",
+            "共鸣者 Rover 点点头。博物馆把模型命名为罗孚。它重达%s公斤。",
             True,
         ),
         (
             "aligned-kept-merged",
             mixed_draft_aligned,
-            "共鸣者 Rover 点点头。博物馆把模型命名为罗孚，重达350公斤。",
+            "共鸣者 Rover 点点头。博物馆把模型命名为罗孚，重达%s公斤。",
             True,
         ),
         (
             "aligned-overwrite-aligned",
             mixed_draft_aligned,
-            "共鸣者 Rover 点点头。博物馆把模型命名为漂泊者。它重达350公斤。",
+            "共鸣者 Rover 点点头。博物馆把模型命名为漂泊者。它重达%s公斤。",
             False,
         ),
         (
             "aligned-overwrite-merged",
             mixed_draft_aligned,
-            "共鸣者 Rover 点点头。博物馆把模型命名为漂泊者，重达350公斤。",
+            "共鸣者 Rover 点点头。博物馆把模型命名为漂泊者，重达%s公斤。",
             False,
         ),
         (
             "merged-kept-merged",
             mixed_draft_merged,
-            "共鸣者 Rover 点点头。博物馆把模型命名为罗孚，重达350公斤。",
+            "共鸣者 Rover 点点头。博物馆把模型命名为罗孚，重达%s公斤。",
             True,
         ),
         (
             "merged-overwrite-merged",
             mixed_draft_merged,
-            "共鸣者 Rover 点点头。博物馆把模型命名为漂泊者，重达350公斤。",
+            "共鸣者 Rover 点点头。博物馆把模型命名为漂泊者，重达%s公斤。",
             False,
         ),
     )
@@ -516,6 +408,7 @@ def test_polysemous_preferred_reference_is_judged_per_occurrence_context(tmp_pat
     assert len(calls) == 2
 
 
+@pytest.mark.usefixtures("required_dictionary")
 def test_real_defect_triggers_one_repair_and_keeps_the_improved_answer(tmp_path):
     translator, calls = _translator(
         tmp_path,
@@ -528,12 +421,9 @@ def test_real_defect_triggers_one_repair_and_keeps_the_improved_answer(tmp_path)
 
 
 def test_repair_that_introduces_a_new_structure_error_is_reverted(tmp_path):
-    # The draft loses a number and an official term; the retry fixes both but
-    # invents a template field. The defect count strictly drops, so only the
-    # new Layer-1 error can reject it. The draft stays.
-    source = "Jinhsi dealt 350 damage to Ciaccona."
+    source = "Jinhsi dealt %s damage to Ciaccona."
     draft = "今汐造成了伤害。"
-    retry = "今汐对夏空造成了 350 点伤害{0}。"
+    retry = "今汐对夏空造成了 %s 点伤害{0}。"
     translator, calls = _translator(
         tmp_path,
         (_record("今汐", "Jinhsi"), _record("夏空", "Ciaccona")),
@@ -562,14 +452,12 @@ def test_repair_that_introduces_a_new_structure_error_is_reverted(tmp_path):
 
     assert _translate(translator, source) == draft
     assert len(calls) == 2
-    # Under the ledger these contextual names are preferred review evidence;
-    # beside a hard number defect they stay out of the forced defect line and
-    # the retry is still rejected for inventing a template field.
     repair_system = calls[1]["messages"][0]["content"]
-    assert "number_missing" in repair_system
+    assert "placeholder_missing" in repair_system
     assert "They are guidance, not confirmed errors." not in repair_system
 
 
+@pytest.mark.usefixtures("required_dictionary")
 def test_segment_spends_at_most_two_llm_calls(tmp_path):
     # A retry that is just as defective is dropped, and it earns no second
     # retry either: the shared segment budget is one corrective call on top of
@@ -594,10 +482,11 @@ def test_a_speaker_only_term_never_triggers_a_body_repair(tmp_path):
         ("瑾出现了。", "矜出现了。"),
     )
 
-    assert _translate(translator, "Jin appears.") == "瑾出现了。"
+    assert _translate(translator, "The Resonator Jin appears.") == "瑾出现了。"
     assert len(calls) == 1
 
 
+@pytest.mark.usefixtures("required_dictionary")
 def test_a_speaker_term_with_a_body_sense_still_reports_a_real_miss(tmp_path):
     # The same surface is also a body term: only an all-speaker candidate set
     # is exempt, so a genuinely missing official form still earns one repair.
@@ -607,7 +496,7 @@ def test_a_speaker_term_with_a_body_sense_still_reports_a_real_miss(tmp_path):
         ("金出现了。", "瑾出现了。"),
     )
 
-    assert _translate(translator, "Jin appears.") == "瑾出现了。"
+    assert _translate(translator, "The Resonator Jin appears.") == "瑾出现了。"
     assert len(calls) == 2
 
 
@@ -936,12 +825,13 @@ def test_an_entity_split_name_withdraws_a_conflicting_fragment(tmp_path):
     assert len(calls) == 1
 
 
+@pytest.mark.usefixtures("required_dictionary")
 def test_a_split_full_name_does_not_hide_an_independent_occurrence(tmp_path):
     # The first Fusion is a fragment of the split Fusion Cube and is withdrawn;
     # the last one is independent and untranslated, so it is still reported
     # and repaired.
     source = ProtectedText(
-        ("The ", "Fusion", " Cube boosts Fusion."),
+        ("Resonator: The ", "Fusion", " Cube boosts Fusion."),
         (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
     )
     placeholders = re.findall(
@@ -986,9 +876,7 @@ def _translate_protected(translator, source: ProtectedText) -> ProtectedText:
 
 
 def test_the_offered_name_reaches_the_plain_post_verify_path(tmp_path):
-    # Without the filter the review's plural rule flags Prisms as missing 棱镜
-    # and spends the corrective call, so the one-call assertion fails exactly
-    # when the candidates are not wired through to the checker.
+    # The offered full name is compatible with delivering the first draft.
     translator, calls = _translator(
         tmp_path,
         (_record("棱镜", "Prism", category="weapon"),),
@@ -998,25 +886,6 @@ def test_the_offered_name_reaches_the_plain_post_verify_path(tmp_path):
 
     assert _translate(translator, "The Prisms of Fate are safe.") == "宿镜安然无恙。"
     assert len(calls) == 1
-
-    # An independent short occurrence is repaired: the repair prompt names it,
-    # so the one call above is the exemption and not a silent no-op.
-    translator, calls = _translator(
-        tmp_path,
-        (_record("棱镜", "Prism", category="weapon"),),
-        ("宿镜安然无恙。给我一面镜子。", "宿镜安然无恙。给我一面棱镜。"),
-        name="post-verify-independent.db",
-    )
-    _offer_kb(translator, "Prisms of Fate", "宿镜")
-
-    assert (
-        _translate(translator, "The Prisms of Fate are safe. Bring me a Prism.")
-        == "宿镜安然无恙。给我一面棱镜。"
-    )
-    assert len(calls) == 2
-    repair_system = calls[1]["messages"][0]["content"]
-    assert "- Prism (official: 棱镜)" in repair_system
-    assert "- Prisms (official:" not in repair_system
 
 
 def test_the_offered_name_reaches_the_protected_post_verify_path(tmp_path):
@@ -1165,12 +1034,13 @@ def test_a_delivered_complete_name_is_not_forced_to_change(tmp_path):
     assert len(calls) == 1
 
 
+@pytest.mark.usefixtures("required_dictionary")
 def test_a_compatible_complete_name_keeps_the_fragment_requirement(tmp_path):
     # Not every complete name conflicts with the fragment (热熔方块 contains
     # 热熔), and none is delivered: the fragment stays a requirement and the
     # repair may still add it.
     source = ProtectedText(
-        ("News: ", "Fusion", " Cube."),
+        ("Resonator news: ", "Fusion", " Cube."),
         (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
     )
     placeholders = re.findall(
@@ -1254,6 +1124,7 @@ def test_a_delivered_dictionary_name_withdraws_the_kb_alternative(tmp_path):
     assert len(calls) == 1
 
 
+@pytest.mark.usefixtures("required_dictionary")
 def test_term_review_post_expiry_is_a_local_timeout(tmp_path, monkeypatch):
     draft = "共鸣者出现了。"
     translator, _ = _translator(tmp_path, (_record("今汐", "Jinhsi"),), (draft,))
@@ -1293,7 +1164,7 @@ def test_term_review_post_expiry_is_a_local_timeout(tmp_path, monkeypatch):
         (0, 0, True, "cancelled"),
     ],
 )
-def test_post_verify_never_delivers_number_loss_on_budget_stop(
+def test_post_verify_never_delivers_placeholder_loss_on_budget_stop(
     tmp_path, remaining, calls_left, cancelled, reason
 ):
     translator, calls = _translator(tmp_path, (), ())
@@ -1306,7 +1177,7 @@ def test_post_verify_never_delivers_number_loss_on_budget_stop(
     async def verify_draft():
         with pytest.raises(LLMTranslationError) as error:
             await translator._post_verified_translation(
-                "Deal 350 damage.", "造成伤害。", to_chinese=True, before_llm_call=None,
+                "Deal %s damage.", "造成伤害。", to_chinese=True, before_llm_call=None,
                 expected_terms=(), budget=budget.segment_budget(), execution_budget=budget,
             )
         assert error.value.reason == reason
@@ -1317,11 +1188,12 @@ def test_post_verify_never_delivers_number_loss_on_budget_stop(
     assert not calls
 
 
-@pytest.mark.parametrize("case", ["queue", "short", "cancel", "number", "tag"])
+@pytest.mark.parametrize("case", ["queue", "short", "cancel", "placeholder", "tag"])
+@pytest.mark.usefixtures("required_dictionary")
 def test_document_deadline_only_preserves_a_complete_term_draft(tmp_path, monkeypatch, case):
     source = "The Resonator Jinhsi appears."
-    if case == "number":
-        source = "Jinhsi dealt 350 damage."
+    if case == "placeholder":
+        source = "Jinhsi dealt %s damage."
     elif case == "tag":
         source = "The Resonator <te href=1>Jinhsi</te> appears."
     draft = "共鸣者出现了。"
@@ -1353,7 +1225,7 @@ def test_document_deadline_only_preserves_a_complete_term_draft(tmp_path, monkey
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
-        elif case in ("number", "tag"):
+        elif case in ("placeholder", "tag"):
             with pytest.raises(LLMTranslationError) as error:
                 await asyncio.wait_for(task, 2)
             assert error.value.reason in ("timeout", "invalid_response")
@@ -1368,6 +1240,7 @@ def test_document_deadline_only_preserves_a_complete_term_draft(tmp_path, monkey
     assert budget.calls_used == 1
 
 
+@pytest.mark.usefixtures("required_dictionary")
 def test_a_pure_missing_term_gets_the_conditional_review(tmp_path):
     translator, calls = _translator(
         tmp_path,
@@ -1383,29 +1256,7 @@ def test_a_pure_missing_term_gets_the_conditional_review(tmp_path):
     assert "A deterministic checker flagged these defects" not in repair_system
 
 
-def test_the_term_review_keeps_an_ordinary_meaning_and_counts_it_retained(tmp_path):
-    draft = "架子上的那面镜子落灰了。"
-    translator, calls = _translator(
-        tmp_path,
-        (_record("棱镜", "Prism", category="weapon"),),
-        (draft,),
-    )
-
-    result, trace = _traced(
-        translator,
-        lambda: translator.translate_async(
-            "The Prism on the shelf is dusty.", to_chinese=True
-        ),
-    )
-
-    assert result == draft
-    assert len(calls) == 2
-    assert "They are guidance, not confirmed errors." in calls[1]["messages"][0]["content"]
-    assert trace.post_verify_repair_attempts == 1
-    assert trace.post_verify_repair_succeeded == 0
-    assert trace.post_verify_repair_retained == 1
-
-
+@pytest.mark.usefixtures("required_dictionary")
 def test_a_term_review_without_a_strict_improvement_falls_back_to_the_draft(tmp_path):
     translator, calls = _translator(
         tmp_path,
@@ -1429,16 +1280,17 @@ def test_a_mixed_defect_set_keeps_the_original_repair_request(tmp_path):
     translator, calls = _translator(
         tmp_path,
         (_record("今汐", "Jinhsi"),),
-        ("她造成了伤害。", "今汐造成了 350 点伤害。"),
+        ("她造成了伤害。", "今汐造成了 %s 点伤害。"),
     )
 
-    assert _translate(translator, "Jinhsi dealt 350 damage.") == "今汐造成了 350 点伤害。"
+    assert _translate(translator, "Jinhsi dealt %s damage.") == "今汐造成了 %s 点伤害。"
     assert len(calls) == 2
     repair_system = calls[1]["messages"][0]["content"]
     assert "A deterministic checker flagged these defects" in repair_system
     assert "They are guidance, not confirmed errors." not in repair_system
 
 
+@pytest.mark.usefixtures("required_dictionary")
 def test_the_protected_term_review_counts_an_unchanged_answer_as_retained(tmp_path):
     source = ProtectedText(
         ("", "Jinhsi appears.", ""),
@@ -1467,6 +1319,7 @@ def test_the_protected_term_review_counts_an_unchanged_answer_as_retained(tmp_pa
     assert trace.post_verify_repair_retained == 1
 
 
+@pytest.mark.usefixtures("required_dictionary")
 def test_an_uncertain_name_position_is_protected_from_retry_overwrite(tmp_path):
     # "Alpha" is a real name twice and a quoted spelling once. That position is
     # only uncertain, not preferred, but its span stays in the position
@@ -1510,6 +1363,7 @@ def test_an_uncertain_name_position_is_protected_from_retry_overwrite(tmp_path):
     assert len(calls) == 2
 
 
+@pytest.mark.usefixtures("required_dictionary")
 def test_uncertain_position_protection_is_anchored_to_the_preserved_name(tmp_path):
     # Whole-sentence same-name counts cannot tell a repair of the real name
     # from an overwrite of the preserved compound head. The protection counts
@@ -1547,15 +1401,15 @@ def test_uncertain_position_protection_is_anchored_to_the_preserved_name(tmp_pat
 def test_transliterated_uncertain_position_is_not_overwritten_by_the_official_name(tmp_path):
     # A pure out-of-domain clause has no admitted official sense to
     # distinguish, so #635's whole-clause check still applies: keeping the
-    # transliteration while fixing the number is accepted, replacing it with
+    # transliteration while fixing the placeholder is accepted, replacing it with
     # the official name is not.
     alpha = _record("阿尔法", "Alpha")
-    source = "The exhibit labels its model \u201cAlpha\u201d. It weighs 350 kg."
+    source = "The exhibit labels its model \u201cAlpha\u201d. It weighs %s kg."
     draft = "展览把模型命名为\u201c阿尔伐\u201d。它重达公斤。"
-    kept_retry = "展览把模型命名为\u201c阿尔伐\u201d。它重达350公斤。"
-    overwrite_retry = "展览把模型命名为\u201c阿尔法\u201d。它重达350公斤。"
-    other_quotes_retry = "展览把模型命名为\u300c阿尔法\u300d。它重达350公斤。"
-    straight_quotes_retry = '展览把模型命名为"阿尔法"。它重达350公斤。'
+    kept_retry = "展览把模型命名为\u201c阿尔伐\u201d。它重达%s公斤。"
+    overwrite_retry = "展览把模型命名为\u201c阿尔法\u201d。它重达%s公斤。"
+    other_quotes_retry = "展览把模型命名为\u300c阿尔法\u300d。它重达%s公斤。"
+    straight_quotes_retry = '展览把模型命名为"阿尔法"。它重达%s公斤。'
 
     translator, calls = _translator(
         tmp_path,
@@ -1586,14 +1440,14 @@ def test_two_quoted_positions_are_paired_by_clause_order(tmp_path):
     # the second becomes official while the totals stay equal. Pairing by
     # position rejects the swap and accepts a retry that only fixes the first.
     alpha = _record("阿尔法", "Alpha")
-    source = "Alpha inspected the model labeled \u201cAlpha\u201d. It weighs 350 kg."
+    source = "Alpha inspected the model labeled \u201cAlpha\u201d. It weighs %s kg."
     # The swap case starts from the first quoted run already official and the
     # second still source, so the totals are unchanged when they trade places.
     swap_draft = (
         "\u201c阿尔法\u201d检查了标为\u201cAlpha\u201d的模型。它重达公斤。"
     )
     swapped_retry = (
-        "\u201cAlpha\u201d检查了标为\u201c阿尔法\u201d的模型。它重达350公斤。"
+        "\u201cAlpha\u201d检查了标为\u201c阿尔法\u201d的模型。它重达%s公斤。"
     )
     # The accepted case starts from two source spellings and only fixes the
     # first one.
@@ -1601,7 +1455,7 @@ def test_two_quoted_positions_are_paired_by_clause_order(tmp_path):
         "\u201cAlpha\u201d检查了标为\u201cAlpha\u201d的模型。它重达公斤。"
     )
     first_only_retry = (
-        "\u201c阿尔法\u201d检查了标为\u201cAlpha\u201d的模型。它重达350公斤。"
+        "\u201c阿尔法\u201d检查了标为\u201cAlpha\u201d的模型。它重达%s公斤。"
     )
 
     translator, calls = _translator(
@@ -1623,24 +1477,24 @@ def test_two_quoted_positions_are_paired_by_clause_order(tmp_path):
     assert len(calls) == 2
 
 
-def test_an_unidentifiable_name_position_keeps_number_repairs_only(tmp_path):
+def test_an_unidentifiable_name_position_keeps_placeholder_repairs_only(tmp_path):
     # The surname is transliterated on both sides, so the protected position
-    # cannot be located. A number-only repair leaves the protected clause
+    # cannot be located. A placeholder-only repair leaves the protected clause
     # unchanged and is accepted; adding the official name in the same retry is
     # a name change #635 can still see and must reject.
     alpha = _record("阿尔法", "Alpha")
-    source = "Alpha Voss signed the report. It weighs 350 kg."
+    source = "Alpha Voss signed the report. It weighs %s kg."
     draft = "阿尔伐·沃斯签了报告。它重达公斤。"
-    number_retry = "阿尔伐·沃斯签了报告。它重达350公斤。"
-    name_retry = "阿尔法·沃斯签了报告。它重达350公斤。"
+    placeholder_retry = "阿尔伐·沃斯签了报告。它重达%s公斤。"
+    name_retry = "阿尔法·沃斯签了报告。它重达%s公斤。"
 
     translator, calls = _translator(
         tmp_path,
         (alpha,),
-        (draft, number_retry),
-        name="unidentifiable-position-number.db",
+        (draft, placeholder_retry),
+        name="unidentifiable-position-placeholder.db",
     )
-    assert _translate(translator, source) == number_retry
+    assert _translate(translator, source) == placeholder_retry
     assert len(calls) == 2
 
     translator, calls = _translator(
@@ -1654,11 +1508,11 @@ def test_an_unidentifiable_name_position_keeps_number_repairs_only(tmp_path):
 
     # Same rule when the surname is transliterated on both sides: an identity
     # swap keeps the official-name total equal, so only the clause skeleton
-    # can tell it apart from the pure number repair.
-    swap_source = "Alpha met Alpha Voss. It weighs 350 kg."
+    # can tell it apart from the pure placeholder repair.
+    swap_source = "Alpha met Alpha Voss. It weighs %s kg."
     swap_draft = "阿尔法见到了阿尔伐·沃斯。它重达公斤。"
-    swapped_retry = "阿尔伐见到了阿尔法·沃斯。它重达350公斤。"
-    number_retry = "阿尔法见到了阿尔伐·沃斯。它重达350公斤。"
+    swapped_retry = "阿尔伐见到了阿尔法·沃斯。它重达%s公斤。"
+    placeholder_retry = "阿尔法见到了阿尔伐·沃斯。它重达%s公斤。"
 
     translator, calls = _translator(
         tmp_path,
@@ -1672,15 +1526,15 @@ def test_an_unidentifiable_name_position_keeps_number_repairs_only(tmp_path):
     translator, calls = _translator(
         tmp_path,
         (alpha,),
-        (swap_draft, number_retry),
-        name="unidentifiable-position-number-same-clause.db",
+        (swap_draft, placeholder_retry),
+        name="unidentifiable-position-placeholder-same-clause.db",
     )
-    assert _translate(translator, swap_source) == number_retry
+    assert _translate(translator, swap_source) == placeholder_retry
     assert len(calls) == 2
 
     # Layout punctuation and a printf placeholder are hard-repair syntax, not
     # name changes: a sentence break may become a comma and a space may move.
-    layout_retry = "阿尔法见到了阿尔伐·沃斯，它重达 350 公斤。"
+    layout_retry = "阿尔法见到了阿尔伐·沃斯，它重达 %s 公斤。"
     translator, calls = _translator(
         tmp_path,
         (alpha,),
@@ -1762,170 +1616,8 @@ def test_verbatim_book_title_fragment_skips_soft_review_while_keeping_first_pass
         assert "Rift = 渊裂" in calls[0]["messages"][0]["content"]
 
 
-def test_verbatim_book_title_exemption_rejects_weak_and_full_name_shapes(tmp_path):
-    rift = _record("渊裂", "Rift", category="core_term")
-    lantern = _record("寒灯", "Lantern", category="resonator")
-
-    cases = (
-        # Quotes or bare copied English in target are not book-title marks.
-        (
-            'The anthology opens with "Ash Over Harbor, Rift".',
-            "合集以“Ash Over Harbor, Rift”开场。",
-        ),
-        (
-            'The anthology opens with "Ash Over Harbor, Rift".',
-            "合集以 Ash Over Harbor, Rift 开场。",
-        ),
-        # Unquoted source prose cannot be exempted merely by target 《》.
-        (
-            "The anthology opens with Ash Over Harbor, Rift.",
-            "合集以《Ash Over Harbor, Rift》开场。",
-        ),
-        # Altered or case-changed titles are not verbatim matches.
-        (
-            'The anthology opens with "Ash Over Harbor, Rift".',
-            "合集以《Ash Over Harbor, Rift (Live)》开场。",
-        ),
-        (
-            'The anthology opens with "Ash Over Harbor, Rift".',
-            "合集以《ash over harbor, rift》开场。",
-        ),
-        # Single-word full titles and article-plus-term titles stay reviewed.
-        (
-            'The chapter is called "Rift".',
-            "这一章名为《Rift》。",
-        ),
-        (
-            'The chapter is called "The Rift".',
-            "这一章名为《The Rift》。",
-        ),
-        # Lowercase prose sentences wrapped in 《》 stay reviewed.
-        (
-            'She whispered, "We must seal the Rift now."',
-            "她低声说《We must seal the Rift now》。",
-        ),
-        # A title carrying another game marker or another official term stays reviewed.
-        (
-            'The trailer "Black Shores: Ash of Rift" premiered.',
-            "预告片《Black Shores: Ash of Rift》首播。",
-        ),
-        (
-            'The chronicle "Lantern and Silent Rift" premiered.',
-            "编年史《Lantern and Silent Rift》首播。",
-        ),
-    )
-    translator, _calls = _translator(
-        tmp_path, (rift, lantern), ("unused",), name="work-title-reject.db"
-    )
-    for source, draft in cases:
-        locked = translator._lock_terms_with_references(
-            source,
-            to_chinese=True,
-            allow_plural_inflection=True,
-            allow_nfkc_spelling=True,
-        )
-        expected = _offered_expected_terms(source, locked.references)
-        defects = translator._deterministic_translation_defects(
-            source, draft, to_chinese=True, expected_terms=expected
-        )
-        assert any(
-            d.rule_id == "preferred_reference" and "Rift" in d.message
-            for d in defects
-        ), (source, draft, defects)
-
-    # A known full official name or an internal official name offered only by
-    # KB must never be skipped even when kept verbatim inside 《》 (including
-    # CRLF inputs whose spans map into the LF review view).
-    full_source = 'The story "Ash Over Harbor, Rift" unlocked.'
-    full_draft = "故事《Ash Over Harbor, Rift》已解锁。"
-    locked = translator._lock_terms_with_references(
-        full_source,
-        to_chinese=True,
-        allow_plural_inflection=True,
-        allow_nfkc_spelling=True,
-    )
-    expected = _offered_expected_terms(full_source, locked.references)
-    for offered_kb in (
-        (
-            _offered(
-                full_source,
-                "Ash Over Harbor, Rift",
-                "港烬渊裂",
-                tier="exact_surface",
-                entity_id="story:ash_over_harbor_rift",
-            ),
-        ),
-        (
-            _offered(
-                full_source,
-                "Harbor",
-                "港湾",
-                tier="exact_alias",
-                entity_id="place:harbor",
-            ),
-        ),
-    ):
-        kb_defects = translator._deterministic_translation_defects(
-            full_source,
-            full_draft,
-            to_chinese=True,
-            expected_terms=expected,
-            offered_names=offered_kb,
-        )
-        assert [d.rule_id for d in kb_defects] == ["preferred_reference"]
-
-    crlf_source = 'Intro line.\r\n\r\nThe story "Ash Over Harbor, Rift" unlocked.'
-    crlf_draft = "引言行。\n\n故事《Ash Over Harbor, Rift》已解锁。"
-    crlf_locked = translator._lock_terms_with_references(
-        crlf_source,
-        to_chinese=True,
-        allow_plural_inflection=True,
-        allow_nfkc_spelling=True,
-    )
-    crlf_expected = _offered_expected_terms(crlf_source, crlf_locked.references)
-    crlf_defects = translator._deterministic_translation_defects(
-        crlf_source,
-        crlf_draft,
-        to_chinese=True,
-        expected_terms=crlf_expected,
-        offered_names=(
-            _offered(
-                crlf_source,
-                "Harbor",
-                "港湾",
-                tier="exact_alias",
-                entity_id="place:harbor",
-            ),
-        ),
-    )
-    assert [d.rule_id for d in crlf_defects] == ["preferred_reference"]
-
-
-def test_verbatim_book_title_exemption_stays_per_position_and_preserves_hard_defects(
-    tmp_path,
-):
-    rift = _record("渊裂", "Rift", category="core_term")
-
-    # Another occurrence of the same term outside the preserved title still
-    # triggers soft review and gets repaired.
-    mixed_source = (
-        'The soundtrack opens with "Ash Over Harbor, Rift".\n\n'
-        "Later, the Rift reshapes the valley."
-    )
-    mixed_draft = (
-        "原声带以《Ash Over Harbor, Rift》开场。\n\n"
-        "后来，裂痕重塑了山谷。"
-    )
-    mixed_retry = (
-        "原声带以《Ash Over Harbor, Rift》开场。\n\n"
-        "后来，渊裂重塑了山谷。"
-    )
-    translator, calls = _translator(
-        tmp_path, (rift,), (mixed_draft, mixed_retry), name="work-title-other-pos.db"
-    )
-    assert _translate(translator, mixed_source) == mixed_retry
-    assert len(calls) == 2
-
+def test_required_term_in_a_verbatim_title_still_triggers_review(tmp_path):
+    translator, _ = _translator(tmp_path, (), ())
     # Required obligation is never exempted even inside a verbatim 《》 title.
     req_source = 'The soundtrack opens with "Ash Over Harbor, Rift".'
     req_draft = "原声带以《Ash Over Harbor, Rift》开场。"
@@ -1950,54 +1642,11 @@ def test_verbatim_book_title_exemption_stays_per_position_and_preserves_hard_def
     )
     assert [d.rule_id for d in req_defects] == ["missing_term"]
 
-    # Hard Layer-1 defects (missing numbers) beside a preserved title stay active.
-    num_source = 'The soundtrack "Ash Over Harbor, Rift" sold 42,000 copies.'
-    num_draft = "原声带《Ash Over Harbor, Rift》销量极佳。"
-    num_retry = "原声带《Ash Over Harbor, Rift》售出42,000份。"
-    translator, calls = _translator(
-        tmp_path, (rift,), (num_draft, num_retry), name="work-title-hard-defect.db"
-    )
-    assert _translate(translator, num_source) == num_retry
-    assert len(calls) == 2
 
-    # Misaligned clauses, cross-paragraph drift with equal total clause counts,
-    # and mismatched counts fail closed (still trigger review).
-    misaligned_cases = (
-        (
-            'Track one is "Ash Over Harbor, Rift". Track two is "Snow Over Cliff, Rift".',
-            "第一首是“港烬裂痕”。第二首是《Ash Over Harbor, Rift》。",
-        ),
-        (
-            'Intro. The song is "Ash Over Harbor, Rift".\n\nCredits.',
-            "这是简介。\n\n歌曲是《Ash Over Harbor, Rift》。以下是演职员表。",
-        ),
-        (
-            'Both "Ash Over Harbor, Rift" and "Ash Over Harbor, Rift" appear.',
-            "《Ash Over Harbor, Rift》和“港烬裂痕”都出现了。",
-        ),
-    )
-    for source, draft in misaligned_cases:
-        locked = translator._lock_terms_with_references(
-            source,
-            to_chinese=True,
-            allow_plural_inflection=True,
-            allow_nfkc_spelling=True,
-        )
-        expected = _offered_expected_terms(source, locked.references)
-        defects = translator._deterministic_translation_defects(
-            source, draft, to_chinese=True, expected_terms=expected
-        )
-        assert any(d.rule_id == "preferred_reference" for d in defects), (
-            source,
-            draft,
-            defects,
-        )
-
-
-def test_multiple_missing_paragraphs_still_repair_a_lost_number(tmp_path):
+def test_multiple_missing_paragraphs_still_trigger_repair(tmp_path):
     source = "Start.\n\nCollect 27 stones.\n\nFinish."
     retry = "开始。\n\n收集27块石头。\n\n结束。"
     translator, calls = _translator(tmp_path, (), ("开始。", retry))
     assert _translate(translator, source) == retry
     assert len(calls) == 2
-    assert "number_missing" in calls[1]["messages"][0]["content"]
+    assert "paragraph_count_mismatch" in calls[1]["messages"][0]["content"]

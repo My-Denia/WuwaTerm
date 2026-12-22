@@ -1299,7 +1299,7 @@ def test_preferred_reference_is_not_forced_beside_hard_defects(tmp_path: Path) -
     make_terms_db(db_path)
     translator = SentenceTranslator(db_path)
     try:
-        mixed_source = "Jinhsi dealt 350 damage."
+        mixed_source = "Jinhsi dealt %s damage."
         preferred_ledger = _ledger_with_mention(
             mixed_source,
             "Jinhsi",
@@ -1314,14 +1314,13 @@ def test_preferred_reference_is_not_forced_beside_hard_defects(tmp_path: Path) -
             expected_terms=(),
             evidence_ledger=preferred_ledger,
         )
-        assert [d.rule_id for d in mixed_defects] == ["number_missing"]
+        assert [d.rule_id for d in mixed_defects] == ["placeholder_missing"]
         assert not any(
             d.rule_id in ("missing_term", "untranslated_term", "preferred_reference")
             for d in mixed_defects
         )
 
-        # Without a hard defect the same preferred mention still earns the
-        # separate conditional review wording.
+        # A preferred mention alone cannot start a corrective call.
         pure_source = "Jinhsi appears."
         pure_ledger = _ledger_with_mention(
             pure_source,
@@ -1337,7 +1336,7 @@ def test_preferred_reference_is_not_forced_beside_hard_defects(tmp_path: Path) -
             expected_terms=(),
             evidence_ledger=pure_ledger,
         )
-        assert [d.rule_id for d in pure_defects] == ["preferred_reference"]
+        assert not pure_defects
     finally:
         translator.close_knowledge_reader()
 
@@ -1379,18 +1378,18 @@ def test_hard_defect_fix_is_accepted_even_when_preferred_reappears(
         db_path,
         records=(TermRecord("resonator", "fixture", "1", "1", "今汐", "Jinhsi"),),
     )
-    llm = ScriptedLlm("她造成了伤害。", "她造成了350点伤害。")
+    llm = ScriptedLlm("她造成了伤害。", "她造成了%s点伤害。")
     translator = SentenceTranslator(db_path, llm_transport=llm.transport)
 
     async def run() -> str:
         try:
             return await translator.translate_async(
-                "Jinhsi dealt 350 damage.", to_chinese=True, propagate_errors=True
+                "Jinhsi dealt %s damage.", to_chinese=True, propagate_errors=True
             )
         finally:
             await translator.aclose()
 
     result = asyncio.run(run())
-    assert result == "她造成了350点伤害。"
+    assert result == "她造成了%s点伤害。"
     assert llm.calls == 2
-    assert "number_missing" in llm.system(1)
+    assert "placeholder_missing" in llm.system(1)
