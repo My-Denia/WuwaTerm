@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  parseOfficialCollisionsRequest,
   parseReviewRequest,
   parseTermsRequest,
   parseTranslationRequest,
   proxyMetaRequest,
+  proxyOfficialCollisionsRequest,
   proxyReviewRequest,
   proxyTermsRequest,
   proxyTranslationRequest,
@@ -665,4 +667,145 @@ test('oversized or invalid review requests never reach upstream', async () => {
   });
   assert.equal(tooLong.status, 400);
   assert.equal(calls, 0);
+});
+
+test('translation proxy accepts optional protected_used, translated_segments, and visible_segments fields', async () => {
+  const response = await proxyTranslationRequest({
+    environment: ENVIRONMENT,
+    input: { text: '今汐。', to: 'en' },
+    fetchImpl: async () => upstreamJson(200, {
+      kind: 'llm',
+      text: 'Jinhsi.',
+      direction: 'en',
+      dictionary_miss: false,
+      request_id: 'req-protected',
+      protected_used: true,
+      translated_segments: ['Jinhsi.'],
+    }),
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    kind: 'llm',
+    text: 'Jinhsi.',
+    direction: 'en',
+    dictionary_miss: false,
+    request_id: 'req-protected',
+    protected_used: true,
+    translated_segments: ['Jinhsi.'],
+  });
+
+  const compat = await proxyTranslationRequest({
+    environment: ENVIRONMENT,
+    input: { text: '今汐。', to: 'en' },
+    fetchImpl: async () => upstreamJson(200, {
+      kind: 'llm',
+      text: 'Jinhsi.',
+      direction: 'en',
+      dictionary_miss: false,
+      request_id: 'req-protected-compat',
+      protected_used: false,
+      visible_segments: ['Jinhsi.'],
+    }),
+  });
+  assert.equal(compat.status, 200);
+  assert.deepEqual(await compat.json(), {
+    kind: 'llm',
+    text: 'Jinhsi.',
+    direction: 'en',
+    dictionary_miss: false,
+    request_id: 'req-protected-compat',
+    protected_used: false,
+    visible_segments: ['Jinhsi.'],
+  });
+
+  const badType = await proxyTranslationRequest({
+    environment: ENVIRONMENT,
+    input: { text: '今汐。', to: 'en' },
+    fetchImpl: async () => upstreamJson(200, {
+      kind: 'llm',
+      text: 'Jinhsi.',
+      direction: 'en',
+      dictionary_miss: false,
+      request_id: 'req-bad-protected',
+      protected_used: 'yes',
+    }),
+  });
+  assert.equal(badType.status, 502);
+});
+
+test('official-collisions proxy enforces capability gate, strict validation, and whitelist projection', async () => {
+  const env = { ...ENVIRONMENT, DB: createPool() };
+  const parsedBad = await parseOfficialCollisionsRequest(new Request('https://site.invalid/api/terms/official-collisions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ direction: 'auto', sources: ['今汐'] }),
+  }));
+  assert.equal(parsedBad.ok, false);
+
+  const parsedGood = await parseOfficialCollisionsRequest(new Request('https://site.invalid/api/terms/official-collisions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ direction: 'zh_to_en', sources: ['今汐', '声骸'] }),
+  }));
+  assert.equal(parsedGood.ok, true);
+
+  // Absent capability -> 503 official_collisions_unavailable without calling /v1/terms/official-collisions.
+  let hitCollisions = 0;
+  const unsupported = await proxyOfficialCollisionsRequest({
+    environment: { ...ENVIRONMENT, DB: createPool() },
+    input: parsedGood.input,
+    fetchImpl: async (url) => {
+      if (url.toString().includes('/v1/capabilities')) {
+        return upstreamJson(200, { api_version: 'v1', capabilities: [], request_id: 'req-caps-none' });
+      }
+      hitCollisions += 1;
+      return upstreamJson(200, {});
+    },
+  });
+  assert.equal(unsupported.status, 503);
+  assert.equal((await unsupported.json()).reason, 'official_collisions_unavailable');
+  assert.equal(hitCollisions, 0);
+
+  // Enabled capability -> 200 with strict whitelisted body.
+  const ok = await proxyOfficialCollisionsRequest({
+    environment: env,
+    input: parsedGood.input,
+    fetchImpl: async (url, init) => {
+      if (url.toString().includes('/v1/capabilities')) {
+        return upstreamJson(200, { api_version: 'v1', capabilities: ['official-term-collisions-v1'], request_id: 'req-caps-ok' });
+      }
+      assert.equal(url.toString(), `${BASE_URL}v1/terms/official-collisions`);
+      assert.equal(init.method, 'POST');
+      assert.deepEqual(JSON.parse(init.body), { direction: 'zh_to_en', sources: ['今汐', '声骸'] });
+      return upstreamJson(200, {
+        direction: 'zh_to_en',
+        matches: [{ source: '今汐', zh: '今汐', en: 'Jinhsi', direction: 'zh' }],
+        request_id: 'req-collisions-1',
+      });
+    },
+  });
+  assert.equal(ok.status, 200);
+  assertSafeResponse(ok);
+  assert.deepEqual(await ok.json(), {
+    direction: 'zh_to_en',
+    matches: [{ source: '今汐', zh: '今汐', en: 'Jinhsi', direction: 'zh' }],
+    request_id: 'req-collisions-1',
+  });
+
+  // Upstream side mismatch -> 502 upstream_schema_mismatch.
+  const mismatch = await proxyOfficialCollisionsRequest({
+    environment: { ...ENVIRONMENT, DB: createPool() },
+    input: parsedGood.input,
+    fetchImpl: async (url) => {
+      if (url.toString().includes('/v1/capabilities')) {
+        return upstreamJson(200, { api_version: 'v1', capabilities: ['official-term-collisions-v1'], request_id: 'req-caps-bad' });
+      }
+      return upstreamJson(200, {
+        direction: 'zh_to_en',
+        matches: [{ source: '今汐', zh: '今汐', en: 'Jinhsi', direction: 'en' }],
+        request_id: 'req-collisions-bad',
+      });
+    },
+  });
+  assert.equal(mismatch.status, 502);
 });

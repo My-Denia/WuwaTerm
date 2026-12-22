@@ -297,7 +297,7 @@ export function remapParagraphProtection(
 ): ParagraphProtectionEntry[] {
   const protectTouched = options.protectTouched === true;
   if (beforeTarget === afterTarget) return normalized(entries);
-  if (entries.length === 0 && !protectTouched) return [];
+  if (entries.length === 0 && !protectTouched) return entries as ParagraphProtectionEntry[];
   const beforeParagraphs = segmentParagraphs(beforeTarget);
   const afterParagraphs = segmentParagraphs(afterTarget);
   const splice = options.splice !== undefined && options.splice !== null

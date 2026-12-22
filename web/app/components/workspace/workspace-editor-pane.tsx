@@ -1,12 +1,13 @@
 'use client';
 
-import { useRef, useState, type FormEvent, type RefObject } from 'react';
+import { memo, useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { fill, msg } from '../../../lib/messages';
 import type { PoolView } from '../../../lib/runtime-store';
 import type { ProofsheetDelimiter } from '../../../lib/structured-formats';
 import type { TmActiveSegment } from '../../../lib/tm-segment';
 import type { UiLanguage } from '../../../lib/ui-language';
 import { isLocalCore } from '../../../lib/ui-runtime';
+import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
 import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { translationRequestFlags } from '../../../lib/workbench-store';
 import type { CompatibleCopyTarget, ScalarOffset } from '../../../lib/workbench-model';
@@ -14,11 +15,40 @@ import { EditorSurfaceAdapter, type EditorEdit, type EditorHighlight, type Edito
 import type { TermbaseExternalFeedback } from '../my-terms';
 import { PromptReferencesPanel, RetrievalModeControl } from '../prompt-references-panel';
 import { RequestId } from '../request-feedback';
+import { WORKSPACE_HIGHLIGHT_CAP } from './workspace-highlights';
+
+const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
+  capabilities: s.capabilities,
+  includePromptReferences: s.includePromptReferences,
+  sendUserMemoryReferences: s.sendUserMemoryReferences,
+  retrievalMode: s.retrievalMode,
+  draft: s.draft,
+  choices: s.choices,
+  reports: s.reports,
+  historyLength: s.history.length,
+  documentCheckpoint: s.documentCheckpoint,
+  phase: s.phase,
+  translating: s.translating,
+  tmPreparing: s.tmPreparing,
+  sourceDirtyForTranslation: s.sourceDirtyForTranslation,
+  error: s.error,
+  autoDirection: s.autoDirection,
+  lastTranslation: s.lastTranslation,
+  redoCount: s.redoCount,
+  structuredFormat: s.structuredFormat,
+  lastAutoPropagate: s.lastAutoPropagate,
+  resetSignal: s.resetSignal,
+  sourceRevision: s.sourceRevision,
+  targetRevision: s.targetRevision,
+  documentPromptReference: s.documentPromptReference,
+  formatEnvelope: s.formatEnvelope,
+  paragraphProtection: s.paragraphProtection,
+  entityProfiles: s.entityProfiles,
+});
 
 type Props = {
   lang: UiLanguage;
   doc: WorkbenchController;
-  snapshot: WorkbenchSnapshot;
   pool: PoolView;
   quick: boolean;
   knowledgeOn: boolean;
@@ -53,6 +83,7 @@ type Props = {
   activeTmSegment: TmActiveSegment;
   sourceHighlights: readonly EditorHighlight[] | null | undefined;
   targetHighlights: readonly EditorHighlight[] | null | undefined;
+  omittedHighlights?: number;
   sourceEditor: RefObject<EditorSurfaceHandle | null>;
   targetEditor: RefObject<EditorSurfaceHandle | null>;
   fileBox: RefObject<HTMLInputElement | null>;
@@ -79,10 +110,9 @@ type Props = {
   onExportMarkdown: () => void;
 };
 
-export function WorkspaceEditorPane({
+export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   lang,
   doc,
-  snapshot,
   pool,
   quick,
   knowledgeOn,
@@ -117,6 +147,7 @@ export function WorkspaceEditorPane({
   activeTmSegment,
   sourceHighlights,
   targetHighlights,
+  omittedHighlights = 0,
   sourceEditor,
   targetEditor,
   fileBox,
@@ -144,9 +175,10 @@ export function WorkspaceEditorPane({
 }: Props) {
   const m = msg(lang);
   const w = m.workspace;
+  const snapshot = useWorkbenchSelector(doc, selectEditorPaneSnapshot, shallowEqual);
   const { userMemoryContextOn } = translationRequestFlags(snapshot.capabilities, snapshot.includePromptReferences);
   const {
-    draft, choices, reports, history, documentCheckpoint,
+    draft, choices, reports, historyLength, documentCheckpoint,
     phase, translating, sourceDirtyForTranslation, error,
     autoDirection, lastTranslation, redoCount, structuredFormat, lastAutoPropagate,
   } = snapshot;
@@ -216,16 +248,18 @@ export function WorkspaceEditorPane({
   });
   const highlightsReady = sourceHighlights !== null && targetHighlights !== null;
   const resolvedLegendVisible = (sourceHighlights?.length ?? 0) > 0 || (targetHighlights?.length ?? 0) > 0;
-  if (quick) {
-    if (legendState.visible || legendState.resetSignal !== snapshot.resetSignal) {
-      setLegendState({ resetSignal: snapshot.resetSignal, visible: false });
-    }
-  } else if (legendState.resetSignal !== snapshot.resetSignal) {
-    setLegendState({ resetSignal: snapshot.resetSignal, visible: highlightsReady ? resolvedLegendVisible : false });
-  } else if (highlightsReady && legendState.visible !== resolvedLegendVisible) {
-    setLegendState({ resetSignal: snapshot.resetSignal, visible: resolvedLegendVisible });
-  }
-  const showHighlightLegend = !quick && (highlightsReady ? resolvedLegendVisible : legendState.visible);
+  useEffect(() => {
+    if (!quick && !highlightsReady) return;
+    const nextVisible = quick ? false : resolvedLegendVisible;
+    const frame = requestAnimationFrame(() => {
+      setLegendState(prev => (prev.resetSignal === snapshot.resetSignal && prev.visible === nextVisible
+        ? prev
+        : { resetSignal: snapshot.resetSignal, visible: nextVisible }));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [quick, snapshot.resetSignal, highlightsReady, resolvedLegendVisible]);
+  const cachedLegendVisible = legendState.resetSignal === snapshot.resetSignal ? legendState.visible : false;
+  const showHighlightLegend = !quick && (highlightsReady ? resolvedLegendVisible : cachedLegendVisible);
 
   const lastSide = useRef<'source' | 'target'>('source');
   const localQuick = quick && isLocalCore();
@@ -308,6 +342,11 @@ export function WorkspaceEditorPane({
           <span className="legend-dot legend-conflict">{w.highlightLegendConflict}</span>
           <span className="legend-dot legend-structure">{w.highlightLegendStructure}</span>
           <span className="legend-dot legend-semantic">{w.highlightLegendSemantic}</span>
+          {omittedHighlights > 0 && (
+            <span className="highlight-cap-notice" data-testid="highlight-cap-notice">
+              {fill(w.highlightCapNotice, { cap: WORKSPACE_HIGHLIGHT_CAP, n: omittedHighlights })}
+            </span>
+          )}
         </div>
       )}
       {localQuick && userMemoryContextOn && snapshot.sendUserMemoryReferences && (
@@ -445,7 +484,7 @@ export function WorkspaceEditorPane({
           {((!!source.trim() && (!target.trim() || sourceDirtyForTranslation)) || translating) && <button className={translatePrimary && !longInput ? undefined : 'secondary-button'} type="button" disabled={!source.trim() || sourceLength > 2000 || phase === 'loading' || translating || semanticRunActive || snapshot.tmPreparing || translationClosed} onClick={onTranslateInReview}>{translating || snapshot.tmPreparing ? m.review.translateLoading : target.trim() ? m.review.translateUpdate : m.review.translateIdle}</button>}
           {(phase === 'loading' || translating) && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.review.cancelWait}</button>}
         </>}
-        <button className="secondary-button" type="button" onClick={() => doc.undo()} disabled={!history.length}>{m.review.undo}</button>
+        <button className="secondary-button" type="button" onClick={() => doc.undo()} disabled={historyLength === 0}>{m.review.undo}</button>
         <button className="secondary-button" type="button" onClick={() => doc.redo()} disabled={redoCount === 0}>{w.redo}</button>
       </div>
     </form>
@@ -485,11 +524,16 @@ export function WorkspaceEditorPane({
         <div className="draft-primary-actions">
           <button type="button" className="secondary-button" onClick={onClearDraft} disabled={!holdsWork}>{m.review.clearDraft}</button>
           <button type="button" className="secondary-button" onClick={onSave}>{m.review.save}</button>
-          {snapshot.entityProfiles.length > 0 && (snapshot.formatEnvelope || snapshot.paragraphProtection.length > 0) && (
-            <button type="button" className="secondary-button" onClick={() => onSaveCompatible('v6')} title={m.review.saveCompatibleV6Hint}>{m.review.saveCompatibleV6}</button>
-          )}
           {(snapshot.formatEnvelope || snapshot.paragraphProtection.length > 0 || snapshot.entityProfiles.length > 0) && (
-            <button type="button" className="secondary-button" onClick={() => onSaveCompatible('v5')} title={m.review.saveCompatibleHint}>{m.review.saveCompatible}</button>
+            <details className="compatible-copy-menu" data-testid="compatible-copy-menu">
+              <summary className="secondary-button">{m.review.saveCompatibleMenu}</summary>
+              <div className="compatible-copy-list">
+                {snapshot.entityProfiles.length > 0 && (snapshot.formatEnvelope || snapshot.paragraphProtection.length > 0) && (
+                  <button type="button" className="secondary-button" onClick={() => onSaveCompatible('v6')} title={m.review.saveCompatibleV6Hint}>{m.review.saveCompatibleV6}</button>
+                )}
+                <button type="button" className="secondary-button" onClick={() => onSaveCompatible('v5')} title={m.review.saveCompatibleHint}>{m.review.saveCompatible}</button>
+              </div>
+            </details>
           )}
           <button type="button" className="secondary-button" onClick={() => fileBox.current?.click()}>{m.review.import}</button>
           {documentCheckpoint && <button type="button" className="secondary-button" onClick={() => doc.restoreDocumentCheckpoint()}>{m.review.restoreCheckpoint}</button>}
@@ -596,4 +640,4 @@ export function WorkspaceEditorPane({
     {!quick && phase === 'loading' && <p role="status">{m.review.loadingStatus}</p>}
     {!quick && basisChanged && <p className="review-stale">{m.review.staleBasis}</p>}
   </div>;
-}
+});

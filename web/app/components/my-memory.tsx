@@ -100,6 +100,8 @@ type Props = {
   persistence?: TmPersistenceAdapter;
   entries: TmEntry[];
   setEntries: Dispatch<SetStateAction<TmEntry[]>>;
+  /** Called with the exact entries snapshot after a clean file replace import or export (public-mode leave guard). */
+  onSavedBaseline?: (entries: readonly TmEntry[]) => void;
   onApplySuggestion: (targetText: string) => ApplySuggestionOutcome | boolean | void;
   onSelectSegment?: (index: number) => void;
   open?: boolean;
@@ -161,6 +163,7 @@ export function MyMemory({
   persistence,
   entries,
   setEntries,
+  onSavedBaseline,
   onApplySuggestion,
   onSelectSegment,
   open: controlledOpen,
@@ -322,6 +325,7 @@ export function MyMemory({
       return;
     }
     setEntries(file.entries);
+    onSavedBaseline?.(file.entries);
     setPending(null);
     notice(fill(t.notices.imported, { n: file.entries.length }));
   }
@@ -395,6 +399,7 @@ export function MyMemory({
         entries,
       });
       downloadFile('wuwaterm-tm.json', text);
+      onSavedBaseline?.(entries);
       notice(fill(t.notices.exported, { n: entries.length }));
     } catch (error) {
       failure(errorText(error, t.errors.exportFailed));
@@ -795,6 +800,7 @@ export function MyMemory({
           <label className="inline-check my-memory-auto-propagate" title={m.segmentFilter.autoPropagateHint}>
             <input
               type="checkbox"
+              data-testid="auto-propagate-toggle"
               checked={autoPropagateOnConfirm !== false}
               onChange={event => onAutoPropagateOnConfirmChange(event.target.checked)}
             />

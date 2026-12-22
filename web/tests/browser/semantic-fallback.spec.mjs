@@ -63,7 +63,7 @@ test('a long manuscript keeps its segment panel, per-segment term check and manu
 test.describe('390px phone viewport', () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
-  test('the issue list is a bottom drawer that opens and closes, with no horizontal scroll', async ({ page }, testInfo) => {
+  test('the issue list is an in-flow collapsible panel that opens and closes without fixed-bottom obstruction or horizontal scroll', async ({ page }, testInfo) => {
     await openWorkbench(page, { respond: trioResponse() });
     await fillPair(page, TRIO.source, TRIO.target);
     await page.getByRole('button', { name: S.start, exact: true }).click();
@@ -73,9 +73,10 @@ test.describe('390px phone viewport', () => {
     const noOverflow = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
     await expect(toggle).toHaveText('疑点列表 · 3');
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    // Docked to the bottom edge, with the list itself collapsed.
+    // In-flow collapsible panel (never position: fixed covering the editors on 390x844).
+    const position = await list.evaluate(el => getComputedStyle(el).position);
+    expect(position).not.toBe('fixed');
     const box = await list.boundingBox();
-    expect(Math.round(box.y + box.height)).toBe(844);
     await expect(list.locator('.semantic-items')).toBeHidden();
     expect(await noOverflow()).toBe(true);
     const closed = await page.screenshot({ path: testInfo.outputPath('semantic-drawer-closed.png') });
@@ -87,7 +88,6 @@ test.describe('390px phone viewport', () => {
     await expect(list.locator('.semantic-items')).toBeVisible();
     const opened = await list.boundingBox();
     expect(opened.height).toBeGreaterThan(box.height);
-    expect(Math.round(opened.y + opened.height)).toBe(844);
     expect(await noOverflow()).toBe(true);
     const open = await page.screenshot({ path: testInfo.outputPath('semantic-drawer-open.png') });
     await testInfo.attach('semantic-drawer-open', { body: open, contentType: 'image/png' });

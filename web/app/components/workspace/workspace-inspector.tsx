@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
+import { memo, useMemo, useRef, useState, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from 'react';
 import type { ConsistencyPropagationRequest, ConsistencyScanResult, OfficialTermIndex } from '../../../lib/consistency-lqa';
 import { fill, msg } from '../../../lib/messages';
 import type { PoolView } from '../../../lib/runtime-store';
@@ -12,9 +12,11 @@ import type { TmLexicalTermReference } from '../../../lib/tm-term-promote';
 import type { TmDirection, TmEntry } from '../../../lib/translation-memory';
 import type { UiLanguage } from '../../../lib/ui-language';
 import { isLocalCore } from '../../../lib/ui-runtime';
+import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
+import { selectInspectorState } from '../../../lib/workbench-selector';
 import { currentSubtitleQaView, type WorkbenchController, type WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { isRunActive } from '../../../lib/workbench-store';
-import type { Span } from '../../../lib/workbench-model';
+import type { Draft, Span } from '../../../lib/workbench-model';
 import type { SegmentRowSnapshotStamp, SegmentStatusRow } from '../../../lib/workbench-segment-filter';
 import {
   ConcordancePanel,
@@ -26,7 +28,7 @@ import { KnowledgeLookup, type KnowledgeLookupPersisted, type KnowledgeLookupReq
 import { MyMemory, type ApplySuggestionOutcome, type TmDictionaryStatusView, type TmPersistenceAdapter } from '../my-memory';
 import { MyTerms, type MyTermsPersisted, type TermbaseDraftSeed, type TermbaseExternalFeedback } from '../my-terms';
 import { QuickTermLookup, type TermSeed, type QuickTermLookupPersisted, type QuickTermLookupRequestManager } from '../quick-term-lookup';
-import { ConsistencyLqaLayer, StructureLayer, StyleLayer, SubtitleQaLayer, TargetedReviewLayer } from '../review-layers';
+import { ConsistencyLqaLayer, StructureLayer, SubtitleQaLayer, TargetedReviewLayer } from '../review-layers';
 import { SemanticWorkbench } from '../semantic-workbench';
 import { EntityProfilesCard } from './entity-profiles-card';
 import { ConsistencyPreview } from './consistency-preview';
@@ -50,6 +52,7 @@ export type SharedToolsProps = {
   onMoveQueryToSource: (text: string) => void;
   termbaseEntries: TermbaseEntry[];
   onTermbaseEntriesChange: Dispatch<SetStateAction<TermbaseEntry[]>>;
+  onTermbaseSavedBaseline?: (entries: readonly TermbaseEntry[]) => void;
   termbaseOpen: boolean;
   onTermbaseOpenChange: Dispatch<SetStateAction<boolean>>;
   termbaseDraftSeed: TermbaseDraftSeed | null;
@@ -70,6 +73,7 @@ export type SharedToolsProps = {
   tmPersistence?: TmPersistenceAdapter;
   tmEntries: TmEntry[];
   onTmEntriesChange: Dispatch<SetStateAction<TmEntry[]>>;
+  onTmSavedBaseline?: (entries: readonly TmEntry[]) => void;
   onApplyMemorySuggestion: (text: string) => ApplySuggestionOutcome | boolean | void;
   onSelectTmSegment: (index: number) => void;
   tmOpen: boolean;
@@ -146,6 +150,7 @@ function TermsPanel({ tools, onPreview }: { tools: SharedToolsProps; onPreview?:
     externalFeedback={tools.termbaseFeedback}
     persisted={tools.myTermsPersisted}
     onPersistedChange={tools.onMyTermsPersistedChange}
+    onSavedBaseline={tools.onTermbaseSavedBaseline}
     knownOfficialTerms={tools.knownOfficialTerms}
   />;
 }
@@ -172,6 +177,7 @@ function MemoryPanel({ tools, showPreview }: { tools: SharedToolsProps; showPrev
     persistence={tools.tmPersistence}
     entries={tools.tmEntries}
     setEntries={tools.onTmEntriesChange}
+    onSavedBaseline={tools.onTmSavedBaseline}
     onApplySuggestion={tools.onApplyMemorySuggestion}
     onSelectSegment={tools.onSelectTmSegment}
     open={tools.tmOpen}
@@ -218,10 +224,17 @@ export function WorkspaceQuickSide({ tools }: { tools: SharedToolsProps }) {
   </div>;
 }
 
+export type InspectorReviewDraft = {
+  documentEpoch: number;
+  sourceRevision: number;
+  targetRevision: number;
+  draft: Draft;
+};
+
 type InspectorProps = {
   lang: UiLanguage;
   doc: WorkbenchController;
-  snapshot: WorkbenchSnapshot;
+  reviewDraft: InspectorReviewDraft;
   pool: PoolView;
   inspectorTab: 'review' | 'terms' | 'memory';
   onSelectTab: (tab: 'review' | 'terms' | 'memory') => void;
@@ -239,8 +252,6 @@ type InspectorProps = {
   layer2: { listed: number; pending: number; high: number; medium: number; low: number; covered: number };
   termTotal: number;
   ambiguousTotal: number;
-  styleOn: boolean;
-  onStyleChange: (on: boolean) => void;
   onJumpTo: (side: 'source' | 'target', span: Span) => void;
   termTrack: (longTerms: ReactNode) => ReactNode;
   onPromoteToTermbase: (item: { source: string; target: string; direction?: TermbaseDirection }) => void;
@@ -263,10 +274,57 @@ type InspectorProps = {
   tools: SharedToolsProps;
 };
 
-export function WorkspaceInspector({
+const INSPECTOR_TABS = ['review', 'terms', 'memory'] as const;
+const selectPreviewSnapshot = (s: WorkbenchSnapshot) => s;
+
+function ConsistencyPreviewBridge({
+  doc,
+  lang,
+  request,
+  official,
+  scan,
+  scanError,
+  entries,
+  reviewDisabled,
+  pending,
+  onClose,
+  onRetry,
+}: {
+  doc: WorkbenchController;
+  lang: UiLanguage;
+  request: ConsistencyPropagationRequest;
+  official: OfficialTermIndex;
+  scan: ConsistencyScanResult | null;
+  scanError: boolean;
+  entries: readonly TermbaseEntry[];
+  reviewDisabled: boolean;
+  pending: boolean;
+  onClose: () => void;
+  onRetry: () => void;
+}) {
+  const liveSnapshot = useWorkbenchSelector(doc, selectPreviewSnapshot);
+  return (
+    <ConsistencyPreview
+      doc={doc}
+      snapshot={liveSnapshot}
+      lang={lang}
+      request={request}
+      official={official}
+      scan={scan}
+      scanError={scanError}
+      entries={entries}
+      reviewDisabled={reviewDisabled}
+      pending={pending}
+      onClose={onClose}
+      onRetry={onRetry}
+    />
+  );
+}
+
+export const WorkspaceInspector = memo(function WorkspaceInspector({
   lang,
   doc,
-  snapshot,
+  reviewDraft,
   pool,
   inspectorTab,
   onSelectTab,
@@ -282,8 +340,6 @@ export function WorkspaceInspector({
   layer2,
   termTotal,
   ambiguousTotal,
-  styleOn,
-  onStyleChange,
   onJumpTo,
   termTrack,
   onPromoteToTermbase,
@@ -299,13 +355,39 @@ export function WorkspaceInspector({
   const m = msg(lang);
   const w = m.workspace;
   const sm = semanticMsg(lang);
-  const { choices, semantic, phase } = snapshot;
+  const inspectorSlice = useWorkbenchSelector(doc, selectInspectorState, shallowEqual);
+  const snapshot = useMemo<WorkbenchSnapshot>(() => ({
+    ...doc.getSnapshot(),
+    ...inspectorSlice,
+    draft: reviewDraft.draft,
+    documentEpoch: reviewDraft.documentEpoch,
+    sourceRevision: reviewDraft.sourceRevision,
+    targetRevision: reviewDraft.targetRevision,
+  }), [doc, inspectorSlice, reviewDraft]);
+  const { choices, semantic, phase } = inspectorSlice;
   const subtitleQaView = currentSubtitleQaView(snapshot);
   const isSrt = subtitleQaView.status !== 'hidden';
   const [preview, setPreview] = useState<{ request: ConsistencyPropagationRequest; key: number } | null>(null);
+  const tabRefs = useRef<Record<'review' | 'terms' | 'memory', HTMLButtonElement | null>>({
+    review: null,
+    terms: null,
+    memory: null,
+  });
   function openPreview(request: ConsistencyPropagationRequest) {
     setPreview(prev => ({ request, key: (prev?.key ?? 0) + 1 }));
     onSelectTab('review');
+  }
+  function handleTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const idx = INSPECTOR_TABS.indexOf(inspectorTab);
+    let nextTab: 'review' | 'terms' | 'memory' | null = null;
+    if (event.key === 'ArrowRight') nextTab = INSPECTOR_TABS[(idx + 1) % INSPECTOR_TABS.length]!;
+    else if (event.key === 'ArrowLeft') nextTab = INSPECTOR_TABS[(idx - 1 + INSPECTOR_TABS.length) % INSPECTOR_TABS.length]!;
+    else if (event.key === 'Home') nextTab = INSPECTOR_TABS[0];
+    else if (event.key === 'End') nextTab = INSPECTOR_TABS[INSPECTOR_TABS.length - 1]!;
+    if (!nextTab) return;
+    event.preventDefault();
+    onSelectTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
   }
   const reviewActive = inspectorTab === 'review';
   const reasonText = (item: { reason: string; code?: string }) =>
@@ -313,11 +395,13 @@ export function WorkspaceInspector({
   const scrollTo = (selector: string) => document.querySelector(selector)?.scrollIntoView({ block: 'start' });
 
   return <aside className="manuscript-review-pane workspace-inspector" aria-label={w.inspectorAria}>
-    <div className="inspector-tabs" role="tablist" aria-label={w.inspectorAria} data-testid="inspector-tabs">
+    <div className="inspector-tabs" role="tablist" aria-label={w.inspectorAria} data-testid="inspector-tabs" onKeyDown={handleTabKeyDown}>
       <button
+        ref={el => { tabRefs.current.review = el; }}
         type="button"
         role="tab"
         id="inspector-tab-review"
+        tabIndex={inspectorTab === 'review' ? 0 : -1}
         aria-selected={inspectorTab === 'review'}
         aria-controls="inspector-panel-review"
         data-inspector-tab="review"
@@ -327,9 +411,11 @@ export function WorkspaceInspector({
         {reviewBadgeCount > 0 && <span className="inspector-badge">{reviewBadgeCount}</span>}
       </button>
       <button
+        ref={el => { tabRefs.current.terms = el; }}
         type="button"
         role="tab"
         id="inspector-tab-terms"
+        tabIndex={inspectorTab === 'terms' ? 0 : -1}
         aria-selected={inspectorTab === 'terms'}
         aria-controls="inspector-panel-terms"
         data-inspector-tab="terms"
@@ -341,9 +427,11 @@ export function WorkspaceInspector({
         )}
       </button>
       <button
+        ref={el => { tabRefs.current.memory = el; }}
         type="button"
         role="tab"
         id="inspector-tab-memory"
+        tabIndex={inspectorTab === 'memory' ? 0 : -1}
         aria-selected={inspectorTab === 'memory'}
         aria-controls="inspector-panel-memory"
         data-inspector-tab="memory"
@@ -360,10 +448,10 @@ export function WorkspaceInspector({
       className="inspector-panel"
       hidden={inspectorTab !== 'review'}
     >
-      {preview && <ConsistencyPreview key={preview.key} doc={doc} snapshot={snapshot} lang={lang}
+      {preview && <ConsistencyPreviewBridge key={preview.key} doc={doc} lang={lang}
         request={preview.request} official={tools.knownOfficialTerms} scan={scanReady ? consistencyScan : null}
         scanError={consistencyScanError} entries={tools.termbaseEntries}
-        reviewDisabled={snapshot.inFlight || snapshot.translating || isRunActive(snapshot.run, snapshot.pairTranslating)
+        reviewDisabled={inspectorSlice.inFlight || inspectorSlice.translating || isRunActive(inspectorSlice.run, inspectorSlice.pairTranslating)
           || (pool.kind === 'success' && pool.data.reviews.remaining === 0)}
         pending={[tools.lookupPersisted.terms, tools.lookupPersisted.localizedTerms].some(state => state?.kind === 'loading')}
         onClose={() => setPreview(null)} onRetry={() => { retryScan(); openPreview(preview.request); }} />}
@@ -375,8 +463,6 @@ export function WorkspaceInspector({
           stale={segmentRowsStale}
           activeSegmentIndex={tools.activeTmSegment.index}
           resetSignal={snapshot.resetSignal}
-          autoPropagateOnConfirm={tools.autoPropagateOnConfirm}
-          onAutoPropagateOnConfirmChange={tools.onAutoPropagateOnConfirmChange}
           tmBusy={tmBatchBusy}
           tmStorageUnavailable={tools.selfHosted && tools.tmStorageState !== 'ready'}
           onJumpTo={onJumpTo}
@@ -387,8 +473,10 @@ export function WorkspaceInspector({
       )}
       {choices.length > 0 && <div className="choice-records"><h3>{fill(m.review.choiceHeader, { ready: readyCount, pending: choices.length - readyCount })}</h3>
         {choices.map((choice, i) => {
-          const canConfirm = reconciled[i].status === 'pending' && reconciled[i].code !== 'duplicate_position' && doc.canConfirmChoice(i);
-          return <div className="choice-record" key={i}><p>{choice.candidate ? fill(m.review.choicePair, { span: choice.source_span.text, zh: choice.candidate.zh, en: choice.candidate.en }) : fill(m.review.choiceNotTerm, { span: choice.source_span.text })} — {reconciled[i].status === 'applicable' ? m.review.choiceApplicable : m.review.choicePending}</p><p>{reasonText(reconciled[i])}</p><div className="finding-actions">{canConfirm && <button type="button" className="text-button" disabled={phase === 'loading'} onClick={() => doc.confirmChoice(i)}>{m.review.choiceConfirm}</button>}<button type="button" className="text-button" onClick={() => doc.removeChoice(i)}>{m.review.choiceRemove}</button></div></div>;
+          const rec = reconciled[i];
+          if (!rec) return null;
+          const canConfirm = rec.status === 'pending' && rec.code !== 'duplicate_position' && doc.canConfirmChoice(i);
+          return <div className="choice-record" key={i}><p>{choice.candidate ? fill(m.review.choicePair, { span: choice.source_span.text, zh: choice.candidate.zh, en: choice.candidate.en }) : fill(m.review.choiceNotTerm, { span: choice.source_span.text })} — {rec.status === 'applicable' ? m.review.choiceApplicable : m.review.choicePending}</p><p>{reasonText(rec)}</p><div className="finding-actions">{canConfirm && <button type="button" className="text-button" disabled={phase === 'loading'} onClick={() => doc.confirmChoice(i)}>{m.review.choiceConfirm}</button>}<button type="button" className="text-button" onClick={() => doc.removeChoice(i)}>{m.review.choiceRemove}</button></div></div>;
         })}
       </div>}
       {(semanticOn || structureOn || consistencyScan.issues.length > 0 || isSrt) && <div className="issue-overview layer-overview" role="group" aria-label={sm.overviewAria}>
@@ -411,7 +499,6 @@ export function WorkspaceInspector({
         {semanticOn && layer2.high + layer2.medium > 0 && <span className="overview-note" data-buckets={`${layer2.high}:${layer2.medium}`}>{fill(sm.layers.ovBuckets, { high: layer2.high, medium: layer2.medium })}</span>}
         {semanticOn && layer2.low > 0 && <span className="overview-note" data-low={layer2.low}>{fill(sm.layers.ovLow, { n: layer2.low })}</span>}
         {semanticOn && layer2.covered > 0 && <span className="overview-note" data-covered={layer2.covered}>{fill(sm.layers.ovCovered, { n: layer2.covered })}</span>}
-        <button type="button" className="secondary-button" data-layer="3" data-on={styleOn ? 'true' : 'false'} onClick={() => scrollTo('#layer3-title')}>{styleOn ? sm.layers.ovL3On : sm.layers.ovL3Off}</button>
       </div>}
       <SubtitleQaLayer
         doc={doc}
@@ -442,7 +529,6 @@ export function WorkspaceInspector({
         onActiveSemanticChange={onActiveSemanticChange}
         active={reviewActive}
       />
-      <StyleLayer lang={lang} on={styleOn} setOn={onStyleChange} />
     </div>
     <div
       id="inspector-panel-terms"
@@ -480,4 +566,4 @@ export function WorkspaceInspector({
       <MemoryPanel tools={tools} />
     </div>
   </aside>;
-}
+});

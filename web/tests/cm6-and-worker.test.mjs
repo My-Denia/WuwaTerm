@@ -653,14 +653,15 @@ test('buildWorkspaceHighlights distinguishes null (deferred stale/out-of-order) 
 
   // Deferred snapshot lagging behind currentSource or currentTarget (including out-of-order older text) returns null, never [].
   const staleSource = buildWorkspaceHighlights(baseSnap, false, '今汐在今州！', baseDraft.target, labels);
-  assert.deepEqual(staleSource, { sourceHighlights: null, targetHighlights: null });
+  assert.deepEqual(staleSource, { sourceHighlights: null, targetHighlights: null, omittedHighlights: 0 });
   const staleTarget = buildWorkspaceHighlights(baseSnap, false, baseDraft.source, 'Jinhsi in Jinzhou!', labels);
-  assert.deepEqual(staleTarget, { sourceHighlights: null, targetHighlights: null });
+  assert.deepEqual(staleTarget, { sourceHighlights: null, targetHighlights: null, omittedHighlights: 0 });
 
   // Quick mode always returns [] (even when deferred text lags).
   assert.deepEqual(buildWorkspaceHighlights(baseSnap, true, 'changed', baseDraft.target, labels), {
     sourceHighlights: [],
     targetHighlights: [],
+    omittedHighlights: 0,
   });
 
   // Genuinely empty (matching text, no highlights) returns [], never null.
@@ -668,6 +669,7 @@ test('buildWorkspaceHighlights distinguishes null (deferred stale/out-of-order) 
   assert.deepEqual(buildWorkspaceHighlights(emptySnap, false, baseDraft.source, baseDraft.target, labels), {
     sourceHighlights: [],
     targetHighlights: [],
+    omittedHighlights: 0,
   });
 });
 

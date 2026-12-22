@@ -17,6 +17,7 @@ import type {
   Span,
 } from '../../../lib/workbench-model';
 import { Excerpt } from './workspace-excerpt';
+import type { SidebarUnsavedState } from './use-canonical-guard';
 
 export type RevisionIntent = {
   snapshot: Snapshot;
@@ -44,7 +45,9 @@ type Props = {
   target: string;
   phase: DocumentPhase;
   translating: boolean;
+  holdsWork: boolean;
   saveView: string;
+  sidebarUnsaved?: SidebarUnsavedState;
   error: ErrorState | null;
   errorTextValue: string;
   revision: RevisionIntent | null;
@@ -73,7 +76,9 @@ export function WorkspaceDialogs({
   target,
   phase,
   translating,
+  holdsWork,
   saveView,
+  sidebarUnsaved,
   error,
   errorTextValue,
   revision,
@@ -100,6 +105,11 @@ export function WorkspaceDialogs({
   const occurrences: Span[] = revision ? fragmentOccurrences(target, revision.fragment) : [];
   const revisionReplacement = revision ? (direction === 'en' ? revision.candidate.en : revision.candidate.zh) : '';
   const revisionPreview = revision?.selected ? spliceOccurrence(target, revision.fragment, revision.selected, revisionReplacement) : null;
+  const sidebarItems: string[] = [];
+  if (sidebarUnsaved?.termbase) sidebarItems.push(m.review.leaveSidebarTermbase);
+  if (sidebarUnsaved?.memory) sidebarItems.push(m.review.leaveSidebarMemory);
+  if (sidebarUnsaved?.pendingReview) sidebarItems.push(m.review.leaveSidebarPendingReview);
+  const hasManuscriptLeaveWarning = saveView !== 'empty' && saveView !== 'matches-import';
 
   return <>
     <dialog className="handoff-dialog revision-dialog" ref={revisionDialog} aria-labelledby="revision-title" aria-describedby="revision-description" onCancel={onCancelRevision}>
@@ -132,13 +142,20 @@ export function WorkspaceDialogs({
       <h3 id="leave-title">{m.review.leaveTitle}</h3>
       <div id="leave-description">
         {(phase === 'loading' || translating) && <p>{m.review.leaveInFlight}</p>}
-        <p>{saveView === 'matches-download' ? m.review.leaveDownload : m.review.leaveUnsaved}</p>
+        {hasManuscriptLeaveWarning && (
+          <p>{saveView === 'matches-download' ? m.review.leaveDownload : m.review.leaveUnsaved}</p>
+        )}
+        {sidebarItems.length > 0 && (
+          <p data-testid="leave-sidebar-unsaved">
+            {fill(m.review.leaveSidebarUnsaved, { items: sidebarItems.join(lang === 'en' ? ', ' : '、') })}
+          </p>
+        )}
       </div>
       {error && <p role="alert">{errorTextValue}</p>}
       {error?.saveConflict && <div className="actions save-conflict-actions"><button type="button" className="secondary-button" onClick={onResolveConflictsAndSave}>{m.review.resolveConflictsAndSave}</button><button type="button" className="secondary-button" onClick={onExportProseTxt}>{m.review.exportProseTxt}</button></div>}
       <div className="actions">
         <button ref={stayLeaveButton} type="button" className="primary-button" onClick={onDismissLeave}>{m.review.leaveStay}</button>
-        <button type="button" className="secondary-button" onClick={onSave}>{m.review.leaveSaveStay}</button>
+        {holdsWork && <button type="button" className="secondary-button" onClick={onSave}>{m.review.leaveSaveStay}</button>}
         <button type="button" className="secondary-button" onClick={onLeaveAnyway}>{m.review.leaveAnyway}</button>
       </div>
     </dialog>

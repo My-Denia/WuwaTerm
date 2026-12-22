@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { TERMBASE_LIMITS } from '../../../lib/generated/termbase-contract';
 import { localizedTermPair } from '../../../lib/localized-terms';
 import type { TermSeed } from '../quick-term-lookup';
@@ -18,6 +18,10 @@ import type { WorkbenchController } from '../../../lib/workbench-controller';
 import type { Span } from '../../../lib/workbench-model';
 import type { TermbaseDraftSeed, TermbaseExternalFeedback } from '../my-terms';
 
+function termbaseFingerprint(entries: readonly TermbaseEntry[]): string {
+  return JSON.stringify(entries.map(e => [e.id, e.source, e.target, e.direction, e.kind, e.note]));
+}
+
 export function useTermbaseWorkspace(options: {
   doc: WorkbenchController;
   lang: UiLanguage;
@@ -29,10 +33,20 @@ export function useTermbaseWorkspace(options: {
 }) {
   const { doc, lang, quick, autoDirection, source, direction, onOpenTermsInspector } = options;
   const [termbaseEntries, setTermbaseEntries] = useState<TermbaseEntry[]>([]);
+  const [termbaseSavedBaseline, setTermbaseSavedBaseline] = useState<string | null>(null);
   const [termbaseOpen, setTermbaseOpen] = useState(false);
   const [termbaseDraftSeed, setTermbaseDraftSeed] = useState<TermbaseDraftSeed | null>(null);
   const [termbaseFeedback, setTermbaseFeedback] = useState<TermbaseExternalFeedback | null>(null);
   const termbaseSeq = useRef(0);
+
+  const markTermbaseSaved = useCallback((entries: readonly TermbaseEntry[]) => {
+    setTermbaseSavedBaseline(entries.length === 0 ? null : termbaseFingerprint(entries));
+  }, []);
+
+  const termbaseDirty = useMemo(
+    () => termbaseEntries.length > 0 && termbaseFingerprint(termbaseEntries) !== termbaseSavedBaseline,
+    [termbaseEntries, termbaseSavedBaseline],
+  );
 
   useEffect(() => {
     doc.setTermbaseEntries(termbaseEntries);
@@ -160,6 +174,8 @@ export function useTermbaseWorkspace(options: {
   return {
     termbaseEntries,
     setTermbaseEntries,
+    termbaseDirty,
+    markTermbaseSaved,
     termbaseOpen,
     setTermbaseOpen,
     termbaseDraftSeed,

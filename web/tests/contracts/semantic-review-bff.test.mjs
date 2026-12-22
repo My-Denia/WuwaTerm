@@ -34,6 +34,10 @@ import {
   LOCALIZED_TERM_CANDIDATES_WIRE_KEYS,
   LOCALIZED_TERMS_WIRE_KEYS,
 } from '../../lib/localized-terms.js';
+import {
+  CAPABILITY_OFFICIAL_TERM_COLLISIONS,
+  OFFICIAL_COLLISIONS_WIRE_KEYS,
+} from '../../lib/official-collisions.js';
 import { STRUCTURE_RULES, STRUCTURE_CHECKS, STRUCTURE_WIRE_KEYS } from '../../lib/structure-check.js';
 import {
   REPAIR_TERM_EFFECTS,
@@ -107,6 +111,8 @@ test('Web wire key sets equal Core OpenAPI schemas', () => {
   const hasLocalizedTerms = Array.isArray(capabilitiesEnum) && capabilitiesEnum.includes(CAPABILITY_LOCALIZED_TERMS);
   const hasLocalizedTermsCandidates = Array.isArray(capabilitiesEnum)
     && capabilitiesEnum.includes(CAPABILITY_LOCALIZED_TERMS_CANDIDATES);
+  const hasOfficialCollisions = Array.isArray(capabilitiesEnum)
+    && capabilitiesEnum.includes(CAPABILITY_OFFICIAL_TERM_COLLISIONS);
   const wireKeys = {
     ...SEMANTIC_WIRE_KEYS,
     ...STRUCTURE_WIRE_KEYS,
@@ -116,6 +122,7 @@ test('Web wire key sets equal Core OpenAPI schemas', () => {
     ...(hasLongDocLedger ? LONG_DOC_LEDGER_WIRE_KEYS : {}),
     ...(hasLocalizedTerms ? LOCALIZED_TERMS_WIRE_KEYS : {}),
     ...(hasLocalizedTermsCandidates ? LOCALIZED_TERM_CANDIDATES_WIRE_KEYS : {}),
+    ...(hasOfficialCollisions ? OFFICIAL_COLLISIONS_WIRE_KEYS : {}),
   };
   for (const [name, keys] of Object.entries(wireKeys)) {
     assert.ok(schemas[name], `${name} missing from Core OpenAPI`);

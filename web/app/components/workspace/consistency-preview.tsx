@@ -20,7 +20,7 @@ export function ConsistencyPreview({ doc, snapshot, lang, request, official, sca
   request: ConsistencyPropagationRequest;
   official: OfficialTermIndex;
   scan: ConsistencyScanResult | null;
-  entries: TermbaseEntry[];
+  entries: readonly TermbaseEntry[];
   scanError: boolean;
   pending: boolean;
   reviewDisabled: boolean;

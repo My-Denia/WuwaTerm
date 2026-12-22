@@ -148,11 +148,47 @@ export function SemanticWorkbench(props: Props) {
   const [statusFilter, setStatusFilter] = useState<'pending' | 'handled' | 'reconfirm' | 'all'>('pending');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [segmentFilter, setSegmentFilter] = useState<number | 'all'>('all');
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const [scopedView, setScopedView] = useState<{
+    resetSignal: number;
+    activeId: string | null;
+    localSegment: number | null;
+    splitOpen: number | null;
+    revising: { key: string; index: number; base: string; text: string; draft: Draft; record: LongState['records'][number] | undefined; stale?: boolean } | null;
+  }>({ resetSignal, activeId: null, localSegment: null, splitOpen: null, revising: null });
+  const currentScoped = scopedView.resetSignal === resetSignal
+    ? scopedView
+    : { resetSignal, activeId: null, localSegment: null, splitOpen: null, revising: null };
+  const { activeId, localSegment, splitOpen, revising } = currentScoped;
+  const setActiveId = useCallback((next: string | null) => {
+    setScopedView(prev => ({
+      ...(prev.resetSignal === resetSignal ? prev : { resetSignal, activeId: null, localSegment: null, splitOpen: null, revising: null }),
+      activeId: next,
+    }));
+  }, [resetSignal]);
+  const setLocalSegment = useCallback((next: number | null) => {
+    setScopedView(prev => ({
+      ...(prev.resetSignal === resetSignal ? prev : { resetSignal, activeId: null, localSegment: null, splitOpen: null, revising: null }),
+      localSegment: next,
+    }));
+  }, [resetSignal]);
+  const setSplitOpen = useCallback((next: number | null) => {
+    setScopedView(prev => ({
+      ...(prev.resetSignal === resetSignal ? prev : { resetSignal, activeId: null, localSegment: null, splitOpen: null, revising: null }),
+      splitOpen: next,
+    }));
+  }, [resetSignal]);
+  const setRevising = useCallback((next:
+    | { key: string; index: number; base: string; text: string; draft: Draft; record: LongState['records'][number] | undefined; stale?: boolean }
+    | null
+    | ((prev: { key: string; index: number; base: string; text: string; draft: Draft; record: LongState['records'][number] | undefined; stale?: boolean } | null) => { key: string; index: number; base: string; text: string; draft: Draft; record: LongState['records'][number] | undefined; stale?: boolean } | null),
+  ) => {
+    setScopedView(prev => {
+      const base = prev.resetSignal === resetSignal ? prev : { resetSignal, activeId: null, localSegment: null, splitOpen: null, revising: null };
+      return { ...base, revising: typeof next === 'function' ? next(base.revising) : next };
+    });
+  }, [resetSignal]);
   const [choiceState, setChoiceState] = useState<{ id: string | null; value: 'suggestion' | 'alternative' }>({ id: null, value: 'suggestion' });
   const [adjusting, setAdjusting] = useState<{ placedId: string; text: string } | null>(null);
-  const [localSegment, setLocalSegment] = useState<number | null>(null);
-  const [splitOpen, setSplitOpen] = useState<number | null>(null);
   const [pendingCut, setPendingCut] = useState<{ side: 'source' | 'target'; offset: number; label: string; draft: Draft } | null>(null);
   const activePendingCut = pendingCut && pendingCut.draft === draft ? pendingCut : null;
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -161,7 +197,6 @@ export function SemanticWorkbench(props: Props) {
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(() => new Set());
   const setGroupFilter = (id: GroupFilter) => { setGroupFilterState(id); setOpenGroups(new Set()); };
   const toggleGroup = (key: string) => setOpenGroups(prev => { const next = new Set(prev); if (!next.delete(key)) next.add(key); return next; });
-  const [revising, setRevising] = useState<{ key: string; index: number; base: string; text: string; draft: Draft; record: LongState['records'][number] | undefined; stale?: boolean } | null>(null);
   const [lowOpen, setLowOpen] = useState(false);
   const splitRef = useRef<HTMLDivElement | null>(null);
   const activeMark = useRef<HTMLElement | null>(null);
@@ -216,7 +251,7 @@ export function SemanticWorkbench(props: Props) {
     if (isLong(live.draft)) doc.selectLongSegment(index);
     else setLocalSegment(index);
     return true;
-  }, [doc, deferredDraft]);
+  }, [doc, deferredDraft, setLocalSegment]);
   const runActive = isRunActive(run);
 
   const viewSummary = useMemo(() => {
@@ -271,13 +306,6 @@ export function SemanticWorkbench(props: Props) {
   }, [views, long, semanticOn]);
   const { ready, pendingViews, manualViews, longChoices, termCounts, reviewedCount, needsRecheck, uncheckedSegments, estimateChars, hasNonReady } = viewSummary;
 
-  // Import, clear or a received draft replaces the manuscript: clear local view selections.
-  const [resetSeen, setResetSeen] = useState(resetSignal);
-  if (resetSeen !== resetSignal) {
-    setResetSeen(resetSignal);
-    setActiveId(null); setLocalSegment(null); setSplitOpen(null); setRevising(null);
-  }
-
   // ---- issue list ----
   const segmentOfPlaced = (p: Placed) => {
     const span = p.live.source_span ?? p.live.target_span;
@@ -311,7 +339,15 @@ export function SemanticWorkbench(props: Props) {
   const activeIndex = visible.findIndex(r => r.placed.id === activeId);
   const active = activeIndex >= 0 ? visible[activeIndex] : visible[0] ?? null;
   const activeView = active ? segmentOfPlaced(active.placed) : null;
-  if (!isDeferred && active && active.placed.id !== activeId) setActiveId(active.placed.id);
+  const omittedSemanticIssues = useMemo(() => {
+    let total = 0;
+    for (const res of deferredSemantic.results) {
+      if (segmentFilter !== 'all' && res.index !== segmentFilter) continue;
+      const omitted = (res.report as { omitted_issues?: unknown } | null)?.omitted_issues;
+      if (typeof omitted === 'number' && omitted > 0) total += omitted;
+    }
+    return total;
+  }, [deferredSemantic.results, segmentFilter]);
   const choice = active && choiceState.id === active.placed.id ? choiceState.value : 'suggestion';
   const setChoice = (value: 'suggestion' | 'alternative') => setChoiceState({ id: active?.placed.id ?? null, value });
   useEffect(() => {
@@ -371,7 +407,7 @@ export function SemanticWorkbench(props: Props) {
     }
     setLocalSegment(null);
     doc.startSemanticRun([liveView], lang);
-  }, [doc, lang, deferredDraft]);
+  }, [doc, lang, deferredDraft, setLocalSegment]);
 
   const translateSegment = useCallback((expectedView: PairView) => {
     const live = doc.getSnapshot();
@@ -984,6 +1020,11 @@ export function SemanticWorkbench(props: Props) {
         <p className="track-note">{s.semanticTrackNote}</p>
         <p className="layer-note">{s.layers.l2Note}</p>
         {coveredCount > 0 && <p className="layer-note layer-covered" data-covered={coveredCount}>{fill(s.layers.l2Covered, { n: coveredCount })}</p>}
+        {omittedSemanticIssues > 0 && (
+          <p className="review-stale semantic-omitted-notice" role="status" data-testid="semantic-omitted-notice" data-omitted-issues={omittedSemanticIssues}>
+            {fill(s.layers.l2Omitted, { n: omittedSemanticIssues })}
+          </p>
+        )}
       </div>
       {<>
         {pendingViews.length > 0 && !runActive && <p className="run-estimate">{fill(s.estimate, { n: pendingViews.length, chars: estimateChars.toLocaleString(locale) })}

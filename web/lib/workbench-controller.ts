@@ -136,6 +136,7 @@ import {
   remapUntouchedMachineTargetParagraphs,
   type SegmentRowSnapshotStamp,
 } from './workbench-segment-filter.ts';
+import { shallowEqual } from './workbench-selector.ts';
 import { paragraphProtectionNeeded, remapParagraphProtection } from './workbench-protection.ts';
 import {
   hasResumableTranslate as tmHasResumableTranslate,
@@ -176,6 +177,7 @@ export {
   isRunActive,
   liveSegmentMatchesView,
   manuscriptBody,
+  shallowEqual,
   snapshotMatchesDocument,
   workPresent,
 };
@@ -382,6 +384,28 @@ export class WorkbenchController {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
   };
+
+  /**
+   * Fine-grained slice subscription: only invokes `listener` when `selector(snapshot)`
+   * changes according to `isEqual` (default `Object.is`), preventing unrelated state
+   * updates (such as keystrokes) from notifying unaffected inspector panels.
+   */
+  subscribeSelector<T>(
+    selector: (snapshot: WorkbenchSnapshot) => T,
+    listener: (next: T, prev: T) => void,
+    isEqual: (a: T, b: T) => boolean = Object.is,
+  ): () => void {
+    let current = selector(this.state);
+    const wrapped = () => {
+      const next = selector(this.state);
+      if (isEqual(current, next)) return;
+      const prev = current;
+      current = next;
+      listener(next, prev);
+    };
+    this.listeners.add(wrapped);
+    return () => { this.listeners.delete(wrapped); };
+  }
 
   /** Re-enable after a prior dispose() (used by React StrictMode double-effects). */
   activate(): void {
@@ -683,28 +707,32 @@ export class WorkbenchController {
       nextSemantic = update(nextSemantic);
     }
     const extra = extraPatch ? extraPatch(nextSemantic, serial) : {};
-    const autoRemappedMachine = next && next !== before.draft && next.target !== before.draft.target && extra.untouchedMachineTargetSegments === undefined
-      ? {
-          untouchedMachineTargetSegments: remapUntouchedMachineTargetParagraphs(
-            before.draft.target,
-            next.target,
-            before.untouchedMachineTargetSegments,
-            {
-              splice: splices?.target ?? null,
-              markTouchedAsMachine: false,
-            },
-          ),
-        }
+    const remappedMachine = next && next !== before.draft && next.target !== before.draft.target && extra.untouchedMachineTargetSegments === undefined
+      ? remapUntouchedMachineTargetParagraphs(
+          before.draft.target,
+          next.target,
+          before.untouchedMachineTargetSegments,
+          {
+            splice: splices?.target ?? null,
+            markTouchedAsMachine: false,
+          },
+        )
+      : null;
+    const autoRemappedMachine = remappedMachine !== null
+      && (remappedMachine.length > 0 || before.untouchedMachineTargetSegments.length > 0)
+      ? { untouchedMachineTargetSegments: remappedMachine }
       : {};
-    const autoRemappedProtection = next && next !== before.draft && next.target !== before.draft.target && extra.paragraphProtection === undefined
-      ? {
-          paragraphProtection: remapParagraphProtection(
-            before.draft.target,
-            next.target,
-            before.paragraphProtection,
-            { splice: splices?.target ?? null, protectTouched: paragraphProtectionNeeded(before) },
-          ),
-        }
+    const remappedProtection = next && next !== before.draft && next.target !== before.draft.target && extra.paragraphProtection === undefined
+      ? remapParagraphProtection(
+          before.draft.target,
+          next.target,
+          before.paragraphProtection,
+          { splice: splices?.target ?? null, protectTouched: paragraphProtectionNeeded(before) },
+        )
+      : null;
+    const autoRemappedProtection = remappedProtection !== null
+      && (remappedProtection.length > 0 || before.paragraphProtection.length > 0)
+      ? { paragraphProtection: remappedProtection }
       : {};
     this.setState({
       history,

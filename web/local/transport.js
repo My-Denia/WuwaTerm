@@ -7,6 +7,7 @@ const routes = new Map([
   ['GET /api/dictionary', [api.proxyDictionaryRequest]],
   ['GET /api/terms', [api.proxyTermsRequest, api.parseTermsRequest]],
   ['GET /api/terms/localized', [api.proxyLocalizedTermsRequest, api.parseLocalizedTermsRequest]],
+  ['POST /api/terms/official-collisions', [api.proxyOfficialCollisionsRequest, api.parseOfficialCollisionsRequest]],
   ['POST /api/knowledge/query', [api.proxyKnowledgeQueryRequest, api.parseKnowledgeQueryRequest]],
   ['POST /api/translations', [api.proxyTranslationRequest, api.parseTranslationRequest]],
   ['POST /api/reviews', [api.proxyReviewRequest, api.parseReviewRequest]],
