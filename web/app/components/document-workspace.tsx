@@ -581,16 +581,22 @@ export function DocumentWorkspace() {
     s => s.reports.at(-1) ?? null,
     nextLatest => {
       const nextJudged = nextLatest ? judgedReport(nextLatest.report) : null;
-      const nextVisible = nextJudged ? filterFindings(nextJudged.report.findings, verdictFilterRef.current) : EMPTY_FINDINGS;
-      setCanonicalFindingId(prev => reconcileActiveId(prev, nextVisible));
+      const allFindings = nextJudged?.report.findings ?? EMPTY_FINDINGS;
+      const nextVisible = nextJudged ? filterFindings(allFindings, verdictFilterRef.current) : EMPTY_FINDINGS;
+      setCanonicalFindingId(prev => {
+        const nextActive = reconcileActiveId(prev, nextVisible);
+        if (nextActive !== null) return nextActive;
+        return prev !== null && allFindings.some(f => f.id === prev) ? prev : null;
+      });
     },
   ), [doc]);
   const handleVerdictFilterChange = useCallback((nextFilter: (typeof FILTERS)[number]['id']) => {
     setVerdictFilter(nextFilter);
-    setCanonicalFindingId(prev => reconcileActiveId(
-      prev,
-      judged ? filterFindings(judged.report.findings, nextFilter) : EMPTY_FINDINGS,
-    ));
+    setCanonicalFindingId(prev => {
+      const nextVisible = judged ? filterFindings(judged.report.findings, nextFilter) : EMPTY_FINDINGS;
+      const nextActive = reconcileActiveId(prev, nextVisible);
+      return nextActive !== null ? nextActive : prev;
+    });
   }, [judged]);
   useEffect(() => {
     if (!activeFindingId) return;
@@ -866,7 +872,6 @@ export function DocumentWorkspace() {
     };
   }, [quick, selectInspectorTab]);
 
-  const toolsSource = quick ? deferred.draft.source : effectiveReviewDraft.draft.source;
   const onReturnToSelection = useMemo(() => (lookupOrigin?.draft === draft ? () => {
     lookupRequestManager.set(null);
     setLookupPersisted(prev => ({ ...prev, terms: prev.terms.kind === 'loading' ? { kind: 'idle' } : prev.terms,
@@ -889,7 +894,7 @@ export function DocumentWorkspace() {
   );
 
   const sharedTools = useMemo<SharedToolsProps>(() => ({
-    source: toolsSource,
+    source,
     effectiveTermbaseDirection: termbase.effectiveTermbaseDirection,
     localizedTermsOn, localizedTermsCandidatesOn,
     lookupPersisted, onLookupPersistedChange: updateLookup, lookupRequestManager,
@@ -925,7 +930,7 @@ export function DocumentWorkspace() {
     onAutoPropagateOnConfirmChange,
     onPromoteTerm: termbase.promoteToTermbase,
   }), [
-    toolsSource,
+    source,
     termbase.effectiveTermbaseDirection,
     localizedTermsOn, localizedTermsCandidatesOn,
     lookupPersisted, updateLookup, lookupRequestManager,

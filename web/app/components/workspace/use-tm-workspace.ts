@@ -345,13 +345,13 @@ export function useTmWorkspace(options: {
     };
   }, [selfHosted]);
 
-  function applyMemorySuggestion(suggestionText: string) {
+  const applyMemorySuggestion = useCallback((suggestionText: string) => {
     const outcome = doc.applyMemorySuggestion(activeTmSegment.index, suggestionText);
     if (!outcome.applied) return outcome;
     setTmCursor({ kind: 'index', index: activeTmSegment.index });
     onFocusTarget();
     return outcome;
-  }
+  }, [doc, activeTmSegment.index, setTmCursor, onFocusTarget]);
 
   const getTermPromoteContext = useCallback((direction: TmDirection, segmentSource: string): {
     beforeTarget: string | null;
