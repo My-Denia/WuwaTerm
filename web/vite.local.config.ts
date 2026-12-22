@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import tailwindcss from '@tailwindcss/postcss';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 
@@ -41,7 +40,6 @@ export default defineConfig({
   publicDir: path('./public'),
   build: { outDir: path('./dist-local'), emptyOutDir: true },
   plugins: [react(), workbenchManifest()],
-  css: { postcss: { plugins: [tailwindcss()] } },
   resolve: { alias: { './hosted-core.js': path('./local/core.js'), '@': path('.') } },
   define: {
     'process.env.NEXT_PUBLIC_WUWATERM_SELFHOST': '""',

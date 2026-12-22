@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useRuntime, useRuntimeStore } from '../../../lib/runtime-provider';
 import { DICTIONARY_FRESH_TTL_MS, META_FRESH_TTL_MS } from '../../../lib/runtime-store';
 import {
@@ -38,6 +38,12 @@ import type { WorkbenchController } from '../../../lib/workbench-controller';
 import type { Alignment, Snapshot } from '../../../lib/workbench-model';
 import type { TmDictionaryStatusView, TmPersistenceAdapter } from '../my-memory';
 
+function tmFingerprint(entries: readonly TmEntry[]): string {
+  return JSON.stringify(entries.map(e => [
+    e.direction, e.source_text, e.target_text, e.prev_source_hash, e.next_source_hash, e.use_count, e.note,
+  ]));
+}
+
 export function useTmWorkspace(options: {
   doc: WorkbenchController;
   source: string;
@@ -53,27 +59,56 @@ export function useTmWorkspace(options: {
   const { meta, dictionary } = useRuntime();
 
   const [tmEntries, setTmEntries] = useState<TmEntry[]>([]);
+  const [tmSavedBaseline, setTmSavedBaseline] = useState<string | null>(null);
   const tmEntriesRef = useRef<TmEntry[]>(tmEntries);
   const [tmStorageState, setTmStorageState] = useState<'idle' | 'loading' | 'ready' | 'error'>(selfHosted ? 'loading' : 'ready');
   const [tmBatchBusy, setTmBatchBusy] = useState(false);
   const tmStorageVersionRef = useRef<string | null>(null);
   const [tmOpen, setTmOpen] = useState(false);
-  const [tmCursor, setTmCursor] = useState<TmSegmentCursor | null>(null);
+  const [tmCursorState, setTmCursorState] = useState<{ resetSignal: number; cursor: TmSegmentCursor | null }>({
+    resetSignal,
+    cursor: null,
+  });
   const [, setTmTtlVersion] = useState(0);
-  const [tmResetSeen, setTmResetSeen] = useState(resetSignal);
 
-  if (tmResetSeen !== resetSignal) {
-    setTmResetSeen(resetSignal);
-    setTmCursor(null);
-  }
+  const tmCursor = tmCursorState.resetSignal === resetSignal ? tmCursorState.cursor : null;
+  const setTmCursor = useCallback((next: TmSegmentCursor | null | ((prev: TmSegmentCursor | null) => TmSegmentCursor | null)) => {
+    setTmCursorState(prev => {
+      const current = prev.resetSignal === resetSignal ? prev.cursor : null;
+      const resolved = typeof next === 'function' ? next(current) : next;
+      if (prev.resetSignal === resetSignal && prev.cursor === resolved) return prev;
+      return { resetSignal, cursor: resolved };
+    });
+  }, [resetSignal]);
 
+  const markTmSaved = useCallback((entries: readonly TmEntry[]) => {
+    setTmSavedBaseline(entries.length === 0 ? null : tmFingerprint(entries));
+  }, []);
+
+  const tmDirty = useMemo(
+    () => !selfHosted && tmEntries.length > 0 && tmFingerprint(tmEntries) !== tmSavedBaseline,
+    [selfHosted, tmEntries, tmSavedBaseline],
+  );
+
+  const tmSegmentInput = useMemo(() => ({ source, target, tmCursor, alignments }), [source, target, tmCursor, alignments]);
+  const deferredTmSegmentInput = useDeferredValue(tmSegmentInput);
   const activeTmSegment = useMemo(
-    () => resolveActiveSegment(source, target, tmCursor, alignments),
-    [source, target, tmCursor, alignments],
+    () => resolveActiveSegment(
+      deferredTmSegmentInput.source,
+      deferredTmSegmentInput.target,
+      deferredTmSegmentInput.tmCursor,
+      deferredTmSegmentInput.alignments,
+    ),
+    [deferredTmSegmentInput],
   );
   const tmAlignmentStatus = useMemo(
-    () => describeTmSegmentAlignment(source, target, activeTmSegment, alignments),
-    [source, target, activeTmSegment, alignments],
+    () => describeTmSegmentAlignment(
+      deferredTmSegmentInput.source,
+      deferredTmSegmentInput.target,
+      activeTmSegment,
+      deferredTmSegmentInput.alignments,
+    ),
+    [deferredTmSegmentInput, activeTmSegment],
   );
 
   // Self-hosted instances load persisted confirmed TM entries from private `/api/tm` on mount;
@@ -557,6 +592,8 @@ export function useTmWorkspace(options: {
   return {
     tmEntries,
     setTmEntries,
+    tmDirty,
+    markTmSaved,
     tmStorageState,
     tmBatchBusy,
     tmOpen,

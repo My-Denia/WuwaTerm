@@ -54,6 +54,19 @@ export function DictionaryProvenance() {
               <div className="provenance-row"><dt>{m.provenance.requestId}</dt><dd>{meta.data.request_id}</dd></div>
             </dl>
           )}
+          {meta.kind === 'success' && (meta.data.source_profile !== undefined || meta.data.llm_configured !== undefined) && (
+            <details className="diagnostic-details" data-testid="provenance-diagnostics">
+              <summary>{m.provenance.diagnosticsSummary}</summary>
+              <dl>
+                {meta.data.source_profile !== undefined && (
+                  <div className="provenance-row"><dt>{m.provenance.sourceProfile}</dt><dd>{plain(meta.data.source_profile)}</dd></div>
+                )}
+                {meta.data.llm_configured !== undefined && (
+                  <div className="provenance-row"><dt>{m.provenance.llmConfigured}</dt><dd>{meta.data.llm_configured ? m.provenance.llmYes : m.provenance.llmNo}</dd></div>
+                )}
+              </dl>
+            </details>
+          )}
           <div className="provenance-actions">
             <button className="secondary-button" type="button" disabled={meta.kind === 'loading'} onClick={() => load(true)}>{m.provenance.reread}</button>
             <button className="secondary-button" type="button" onClick={() => setOpen(false)}>{m.provenance.collapse}</button>

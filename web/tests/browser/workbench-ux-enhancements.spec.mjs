@@ -385,3 +385,43 @@ test('short-manuscript conflict highlights clear when translation is fixed, and 
     await expectEditorValue(page, '#review-source', 'Alpha');
   }
 });
+
+test('inspector tablist supports ArrowLeft/ArrowRight/Home/End keyboard navigation and #terms-title skip-link reveals terms tab in manuscript mode', async ({ page }) => {
+  await openQuick(page);
+  await openManuscript(page);
+
+  const reviewTab = page.locator('#inspector-tab-review');
+  const termsTab = page.locator('#inspector-tab-terms');
+  const memoryTab = page.locator('#inspector-tab-memory');
+
+  await reviewTab.focus();
+  await expect(reviewTab).toHaveAttribute('tabindex', '0');
+  await expect(termsTab).toHaveAttribute('tabindex', '-1');
+
+  await page.keyboard.press('ArrowRight');
+  await expect(termsTab).toHaveAttribute('aria-selected', 'true');
+  await expect(termsTab).toBeFocused();
+
+  await page.keyboard.press('ArrowRight');
+  await expect(memoryTab).toHaveAttribute('aria-selected', 'true');
+  await expect(memoryTab).toBeFocused();
+
+  await page.keyboard.press('ArrowRight');
+  await expect(reviewTab).toHaveAttribute('aria-selected', 'true');
+  await expect(reviewTab).toBeFocused();
+
+  await page.keyboard.press('End');
+  await expect(memoryTab).toHaveAttribute('aria-selected', 'true');
+  await expect(memoryTab).toBeFocused();
+
+  await page.keyboard.press('Home');
+  await expect(reviewTab).toHaveAttribute('aria-selected', 'true');
+  await expect(reviewTab).toBeFocused();
+
+  // While on Review tab in manuscript mode, activating #terms-title skip link switches to Terms tab and focuses #terms-title.
+  await page.locator('.skip-link').focus();
+  await page.locator('.skip-link').press('Enter');
+  await expect(termsTab).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('#terms-title')).toBeVisible();
+  await expect(page.locator('#terms-title')).toBeFocused();
+});

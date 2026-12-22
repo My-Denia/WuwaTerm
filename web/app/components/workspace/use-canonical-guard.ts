@@ -16,6 +16,12 @@ function unloadUrl(anchor: HTMLAnchorElement): string | null {
   return url.href;
 }
 
+export type SidebarUnsavedState = {
+  termbase: boolean;
+  memory: boolean;
+  pendingReview: boolean;
+};
+
 export function useCanonicalAndLeaveGuard(options: {
   holdsWork: boolean;
   draft: Draft;
@@ -30,11 +36,15 @@ export function useCanonicalAndLeaveGuard(options: {
   downloadedCanonical: string | null;
   resetSignal: number;
   checkInFlight: boolean;
+  sidebarUnsaved?: SidebarUnsavedState;
 }) {
   const {
     holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, paragraphProtection, entityProfiles,
-    importedCanonical, downloadedCanonical, resetSignal, checkInFlight,
+    importedCanonical, downloadedCanonical, resetSignal, checkInFlight, sidebarUnsaved,
   } = options;
+  const hasSidebarUnsaved = Boolean(
+    sidebarUnsaved?.termbase || sidebarUnsaved?.memory || sidebarUnsaved?.pendingReview,
+  );
 
   const [pendingLeaveUrl, setPendingLeaveUrl] = useState<string | null>(null);
   const leaveDialog = useRef<HTMLDialogElement>(null);
@@ -151,10 +161,12 @@ export function useCanonicalAndLeaveGuard(options: {
     : !canonicalMatchesCurrent
       ? (importedCanonical !== null || downloadedCanonical !== null ? 'diverged' : 'page-only')
       : manuscriptSaveView({ holdsWork, canonical, importedCanonical, downloadedCanonical });
-  const guard = leaveGuardActive({ view: saveView, checkInFlight });
+  const manuscriptGuard = leaveGuardActive({ view: saveView, checkInFlight });
+  const guard = manuscriptGuard || hasSidebarUnsaved;
   const liveLeaveGuardRef = useRef(() => guard);
   useEffect(() => {
     liveLeaveGuardRef.current = () => {
+      if (hasSidebarUnsaved) return true;
       if (!trackSaveState) return checkInFlight;
       const latestCanonical = !canonicalMatchesCurrent || canonicalPendingRef.current
         ? (canonicalComputerRef.current ?? createCanonicalComputer({ disableWorker: true })).computeSync({ draft, choices, reports, semantic, basis, formatEnvelope, paragraphProtection, entityProfiles })

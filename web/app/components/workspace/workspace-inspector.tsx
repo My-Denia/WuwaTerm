@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
+import { memo, useDeferredValue, useRef, useState, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from 'react';
 import type { ConsistencyPropagationRequest, ConsistencyScanResult, OfficialTermIndex } from '../../../lib/consistency-lqa';
 import { fill, msg } from '../../../lib/messages';
 import type { PoolView } from '../../../lib/runtime-store';
@@ -12,6 +12,7 @@ import type { TmLexicalTermReference } from '../../../lib/tm-term-promote';
 import type { TmDirection, TmEntry } from '../../../lib/translation-memory';
 import type { UiLanguage } from '../../../lib/ui-language';
 import { isLocalCore } from '../../../lib/ui-runtime';
+import { useWorkbenchSelector } from '../../../lib/use-workbench-selector';
 import { currentSubtitleQaView, type WorkbenchController, type WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { isRunActive } from '../../../lib/workbench-store';
 import type { Span } from '../../../lib/workbench-model';
@@ -26,7 +27,7 @@ import { KnowledgeLookup, type KnowledgeLookupPersisted, type KnowledgeLookupReq
 import { MyMemory, type ApplySuggestionOutcome, type TmDictionaryStatusView, type TmPersistenceAdapter } from '../my-memory';
 import { MyTerms, type MyTermsPersisted, type TermbaseDraftSeed, type TermbaseExternalFeedback } from '../my-terms';
 import { QuickTermLookup, type TermSeed, type QuickTermLookupPersisted, type QuickTermLookupRequestManager } from '../quick-term-lookup';
-import { ConsistencyLqaLayer, StructureLayer, StyleLayer, SubtitleQaLayer, TargetedReviewLayer } from '../review-layers';
+import { ConsistencyLqaLayer, StructureLayer, SubtitleQaLayer, TargetedReviewLayer } from '../review-layers';
 import { SemanticWorkbench } from '../semantic-workbench';
 import { EntityProfilesCard } from './entity-profiles-card';
 import { ConsistencyPreview } from './consistency-preview';
@@ -50,6 +51,7 @@ export type SharedToolsProps = {
   onMoveQueryToSource: (text: string) => void;
   termbaseEntries: TermbaseEntry[];
   onTermbaseEntriesChange: Dispatch<SetStateAction<TermbaseEntry[]>>;
+  onTermbaseSavedBaseline?: (entries: readonly TermbaseEntry[]) => void;
   termbaseOpen: boolean;
   onTermbaseOpenChange: Dispatch<SetStateAction<boolean>>;
   termbaseDraftSeed: TermbaseDraftSeed | null;
@@ -70,6 +72,7 @@ export type SharedToolsProps = {
   tmPersistence?: TmPersistenceAdapter;
   tmEntries: TmEntry[];
   onTmEntriesChange: Dispatch<SetStateAction<TmEntry[]>>;
+  onTmSavedBaseline?: (entries: readonly TmEntry[]) => void;
   onApplyMemorySuggestion: (text: string) => ApplySuggestionOutcome | boolean | void;
   onSelectTmSegment: (index: number) => void;
   tmOpen: boolean;
@@ -146,6 +149,7 @@ function TermsPanel({ tools, onPreview }: { tools: SharedToolsProps; onPreview?:
     externalFeedback={tools.termbaseFeedback}
     persisted={tools.myTermsPersisted}
     onPersistedChange={tools.onMyTermsPersistedChange}
+    onSavedBaseline={tools.onTermbaseSavedBaseline}
     knownOfficialTerms={tools.knownOfficialTerms}
   />;
 }
@@ -172,6 +176,7 @@ function MemoryPanel({ tools, showPreview }: { tools: SharedToolsProps; showPrev
     persistence={tools.tmPersistence}
     entries={tools.tmEntries}
     setEntries={tools.onTmEntriesChange}
+    onSavedBaseline={tools.onTmSavedBaseline}
     onApplySuggestion={tools.onApplyMemorySuggestion}
     onSelectSegment={tools.onSelectTmSegment}
     open={tools.tmOpen}
@@ -221,7 +226,6 @@ export function WorkspaceQuickSide({ tools }: { tools: SharedToolsProps }) {
 type InspectorProps = {
   lang: UiLanguage;
   doc: WorkbenchController;
-  snapshot: WorkbenchSnapshot;
   pool: PoolView;
   inspectorTab: 'review' | 'terms' | 'memory';
   onSelectTab: (tab: 'review' | 'terms' | 'memory') => void;
@@ -239,8 +243,6 @@ type InspectorProps = {
   layer2: { listed: number; pending: number; high: number; medium: number; low: number; covered: number };
   termTotal: number;
   ambiguousTotal: number;
-  styleOn: boolean;
-  onStyleChange: (on: boolean) => void;
   onJumpTo: (side: 'source' | 'target', span: Span) => void;
   termTrack: (longTerms: ReactNode) => ReactNode;
   onPromoteToTermbase: (item: { source: string; target: string; direction?: TermbaseDirection }) => void;
@@ -263,7 +265,16 @@ type InspectorProps = {
   tools: SharedToolsProps;
 };
 
-export function WorkspaceInspector({
+const INSPECTOR_TABS = ['review', 'terms', 'memory'] as const;
+const selectInspectorSnapshot = (s: WorkbenchSnapshot) => s;
+
+export function WorkspaceInspector(props: InspectorProps) {
+  const liveSnapshot = useWorkbenchSelector(props.doc, selectInspectorSnapshot);
+  const deferredSnapshot = useDeferredValue(liveSnapshot);
+  return <WorkspaceInspectorBody {...props} snapshot={deferredSnapshot} />;
+}
+
+const WorkspaceInspectorBody = memo(function WorkspaceInspectorBody({
   lang,
   doc,
   snapshot,
@@ -282,8 +293,6 @@ export function WorkspaceInspector({
   layer2,
   termTotal,
   ambiguousTotal,
-  styleOn,
-  onStyleChange,
   onJumpTo,
   termTrack,
   onPromoteToTermbase,
@@ -295,7 +304,7 @@ export function WorkspaceInspector({
   onConfirmSegment,
   onBatchConfirmSegments,
   tools,
-}: InspectorProps) {
+}: InspectorProps & { snapshot: WorkbenchSnapshot }) {
   const m = msg(lang);
   const w = m.workspace;
   const sm = semanticMsg(lang);
@@ -303,9 +312,26 @@ export function WorkspaceInspector({
   const subtitleQaView = currentSubtitleQaView(snapshot);
   const isSrt = subtitleQaView.status !== 'hidden';
   const [preview, setPreview] = useState<{ request: ConsistencyPropagationRequest; key: number } | null>(null);
+  const tabRefs = useRef<Record<'review' | 'terms' | 'memory', HTMLButtonElement | null>>({
+    review: null,
+    terms: null,
+    memory: null,
+  });
   function openPreview(request: ConsistencyPropagationRequest) {
     setPreview(prev => ({ request, key: (prev?.key ?? 0) + 1 }));
     onSelectTab('review');
+  }
+  function handleTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const idx = INSPECTOR_TABS.indexOf(inspectorTab);
+    let nextTab: 'review' | 'terms' | 'memory' | null = null;
+    if (event.key === 'ArrowRight') nextTab = INSPECTOR_TABS[(idx + 1) % INSPECTOR_TABS.length]!;
+    else if (event.key === 'ArrowLeft') nextTab = INSPECTOR_TABS[(idx - 1 + INSPECTOR_TABS.length) % INSPECTOR_TABS.length]!;
+    else if (event.key === 'Home') nextTab = INSPECTOR_TABS[0];
+    else if (event.key === 'End') nextTab = INSPECTOR_TABS[INSPECTOR_TABS.length - 1]!;
+    if (!nextTab) return;
+    event.preventDefault();
+    onSelectTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
   }
   const reviewActive = inspectorTab === 'review';
   const reasonText = (item: { reason: string; code?: string }) =>
@@ -313,11 +339,13 @@ export function WorkspaceInspector({
   const scrollTo = (selector: string) => document.querySelector(selector)?.scrollIntoView({ block: 'start' });
 
   return <aside className="manuscript-review-pane workspace-inspector" aria-label={w.inspectorAria}>
-    <div className="inspector-tabs" role="tablist" aria-label={w.inspectorAria} data-testid="inspector-tabs">
+    <div className="inspector-tabs" role="tablist" aria-label={w.inspectorAria} data-testid="inspector-tabs" onKeyDown={handleTabKeyDown}>
       <button
+        ref={el => { tabRefs.current.review = el; }}
         type="button"
         role="tab"
         id="inspector-tab-review"
+        tabIndex={inspectorTab === 'review' ? 0 : -1}
         aria-selected={inspectorTab === 'review'}
         aria-controls="inspector-panel-review"
         data-inspector-tab="review"
@@ -327,9 +355,11 @@ export function WorkspaceInspector({
         {reviewBadgeCount > 0 && <span className="inspector-badge">{reviewBadgeCount}</span>}
       </button>
       <button
+        ref={el => { tabRefs.current.terms = el; }}
         type="button"
         role="tab"
         id="inspector-tab-terms"
+        tabIndex={inspectorTab === 'terms' ? 0 : -1}
         aria-selected={inspectorTab === 'terms'}
         aria-controls="inspector-panel-terms"
         data-inspector-tab="terms"
@@ -341,9 +371,11 @@ export function WorkspaceInspector({
         )}
       </button>
       <button
+        ref={el => { tabRefs.current.memory = el; }}
         type="button"
         role="tab"
         id="inspector-tab-memory"
+        tabIndex={inspectorTab === 'memory' ? 0 : -1}
         aria-selected={inspectorTab === 'memory'}
         aria-controls="inspector-panel-memory"
         data-inspector-tab="memory"
@@ -375,8 +407,6 @@ export function WorkspaceInspector({
           stale={segmentRowsStale}
           activeSegmentIndex={tools.activeTmSegment.index}
           resetSignal={snapshot.resetSignal}
-          autoPropagateOnConfirm={tools.autoPropagateOnConfirm}
-          onAutoPropagateOnConfirmChange={tools.onAutoPropagateOnConfirmChange}
           tmBusy={tmBatchBusy}
           tmStorageUnavailable={tools.selfHosted && tools.tmStorageState !== 'ready'}
           onJumpTo={onJumpTo}
@@ -411,7 +441,6 @@ export function WorkspaceInspector({
         {semanticOn && layer2.high + layer2.medium > 0 && <span className="overview-note" data-buckets={`${layer2.high}:${layer2.medium}`}>{fill(sm.layers.ovBuckets, { high: layer2.high, medium: layer2.medium })}</span>}
         {semanticOn && layer2.low > 0 && <span className="overview-note" data-low={layer2.low}>{fill(sm.layers.ovLow, { n: layer2.low })}</span>}
         {semanticOn && layer2.covered > 0 && <span className="overview-note" data-covered={layer2.covered}>{fill(sm.layers.ovCovered, { n: layer2.covered })}</span>}
-        <button type="button" className="secondary-button" data-layer="3" data-on={styleOn ? 'true' : 'false'} onClick={() => scrollTo('#layer3-title')}>{styleOn ? sm.layers.ovL3On : sm.layers.ovL3Off}</button>
       </div>}
       <SubtitleQaLayer
         doc={doc}
@@ -442,7 +471,6 @@ export function WorkspaceInspector({
         onActiveSemanticChange={onActiveSemanticChange}
         active={reviewActive}
       />
-      <StyleLayer lang={lang} on={styleOn} setOn={onStyleChange} />
     </div>
     <div
       id="inspector-panel-terms"
@@ -480,4 +508,4 @@ export function WorkspaceInspector({
       <MemoryPanel tools={tools} />
     </div>
   </aside>;
-}
+});

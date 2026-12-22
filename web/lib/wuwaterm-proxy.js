@@ -43,6 +43,13 @@ import {
   validLocalizedTermsBody,
 } from './localized-terms.js';
 import {
+  CAPABILITY_OFFICIAL_TERM_COLLISIONS,
+  OFFICIAL_COLLISION_LIMITS,
+  projectOfficialCollisionsResponse,
+  validOfficialCollisionsRequest,
+  validOfficialCollisionsResponse,
+} from './official-collisions.js';
+import {
   CAPABILITY_STRUCTURE_CHECK,
   STRUCTURE_LIMITS,
   projectStructureCheckResponse,
@@ -107,6 +114,7 @@ const ERROR_STATUSES = Object.freeze({
   dictionary_identity_unavailable: 503,
   knowledge_unavailable: 503,
   localized_terms_unavailable: 503,
+  official_collisions_unavailable: 503,
   semantic_review_unavailable: 503,
   structure_check_unavailable: 503,
   targeted_review_unavailable: 503,
@@ -251,11 +259,31 @@ function validTranslationBody(value, { expectPromptReferences = false, allowUser
     || typeof value.dictionary_miss !== 'boolean'
     || !boundedText(value.request_id)
   ) return false;
-  if (!expectPromptReferences) {
-    return exactKeys(value, ['dictionary_miss', 'direction', 'kind', 'request_id', 'text']);
+  const keys = ['dictionary_miss', 'direction', 'kind', 'request_id', 'text'];
+  if (expectPromptReferences) keys.push('prompt_references');
+  if (Object.hasOwn(value, 'protected_used')) {
+    if (value.protected_used !== null && typeof value.protected_used !== 'boolean') return false;
+    keys.push('protected_used');
   }
-  return exactKeys(value, ['dictionary_miss', 'direction', 'kind', 'prompt_references', 'request_id', 'text'])
-    && validPromptReferences(value.prompt_references, { allowUserMemoryKinds: allowUserMemoryPromptReferences });
+  if (Object.hasOwn(value, 'translated_segments')) {
+    if (value.translated_segments !== null
+      && (!Array.isArray(value.translated_segments) || !value.translated_segments.every(plainOutputText))) {
+      return false;
+    }
+    keys.push('translated_segments');
+  }
+  if (Object.hasOwn(value, 'visible_segments')) {
+    if (value.visible_segments !== null
+      && (!Array.isArray(value.visible_segments) || !value.visible_segments.every(plainOutputText))) {
+      return false;
+    }
+    keys.push('visible_segments');
+  }
+  if (!exactKeys(value, keys)) return false;
+  if (expectPromptReferences) {
+    return validPromptReferences(value.prompt_references, { allowUserMemoryKinds: allowUserMemoryPromptReferences });
+  }
+  return true;
 }
 
 function validReviewSpan(value, haystack) {
@@ -699,6 +727,8 @@ export async function proxyMetaRequest({
       resource_version: Object.hasOwn(body, 'source_resource_version') ? body.source_resource_version : null,
       changelist: Object.hasOwn(body, 'source_changelist') ? body.source_changelist : null,
       term_count: body.term_count,
+      llm_configured: body.llm_configured,
+      source_profile: body.source_profile,
       request_id: body.request_id,
     }),
     fetchImpl,
@@ -954,22 +984,17 @@ export async function proxyTranslationRequest({
     method: 'POST',
     body,
     validator: (result) => validTranslationBody(result, { expectPromptReferences, allowUserMemoryPromptReferences }),
-    projector: (result) => (expectPromptReferences
-      ? {
-          kind: result.kind,
-          text: result.text,
-          direction: result.direction,
-          dictionary_miss: result.dictionary_miss,
-          request_id: result.request_id,
-          prompt_references: projectPromptReferences(result.prompt_references),
-        }
-      : {
-          kind: result.kind,
-          text: result.text,
-          direction: result.direction,
-          dictionary_miss: result.dictionary_miss,
-          request_id: result.request_id,
-        }),
+    projector: (result) => ({
+      kind: result.kind,
+      text: result.text,
+      direction: result.direction,
+      dictionary_miss: result.dictionary_miss,
+      request_id: result.request_id,
+      ...(typeof result.protected_used === 'boolean' ? { protected_used: result.protected_used } : {}),
+      ...(Array.isArray(result.translated_segments) ? { translated_segments: result.translated_segments } : {}),
+      ...(Array.isArray(result.visible_segments) ? { visible_segments: result.visible_segments } : {}),
+      ...(expectPromptReferences ? { prompt_references: projectPromptReferences(result.prompt_references) } : {}),
+    }),
     fetchImpl,
     timeoutMs,
     projectErrors: true,
@@ -1517,6 +1542,63 @@ export async function proxyKnowledgeQueryRequest({
 export async function parseKnowledgeQueryRequest(request) {
   return parseTypedRequest(request, KNOWLEDGE_LIMITS.requestBytes,
     (value) => (validKnowledgeQueryRequest(value) ? { input: value } : null));
+}
+
+/**
+ * Batch exact official-term collision check (`POST /v1/terms/official-collisions`, capability
+ * `official-term-collisions-v1`). Checks capability before debiting the shared `terms` pool,
+ * validates the response strictly against the requested direction and source count, and projects
+ * only whitelisted fields.
+ * @param {{
+ *   environment?: Record<string, unknown>,
+ *   input?: { direction: 'en_to_zh' | 'zh_to_en', sources: string[] },
+ *   fetchImpl?: typeof globalThis.fetch,
+ *   timeoutMs?: number,
+ *   now?: () => number,
+ * }} [options]
+ * @returns {Promise<Response>}
+ */
+export async function proxyOfficialCollisionsRequest({
+  environment,
+  input,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 8_000,
+  now = Date.now,
+} = {}) {
+  if (!validOfficialCollisionsRequest(input)) return errorResponse('site_invalid_request');
+  const configured = configuredUpstream(environment);
+  if (!configured || typeof fetchImpl !== 'function') return errorResponse('site_not_configured');
+  const found = await lookupCapabilities({ environment, fetchImpl, timeoutMs, now });
+  if (!found.ok) return found.response;
+  if (!found.capabilities.includes(CAPABILITY_OFFICIAL_TERM_COLLISIONS)) {
+    return errorResponse('official_collisions_unavailable');
+  }
+  const admission = await admitRequest(environment, 'terms', 0);
+  if (!admission.ok) return admission.response;
+  return upstreamJsonCall({
+    fetchImpl,
+    configured,
+    endpoint: 'v1/terms/official-collisions',
+    method: 'POST',
+    body: JSON.stringify(input),
+    timeoutMs,
+    projectErrors: true,
+    responseLimit: OFFICIAL_COLLISION_LIMITS.responseBytes,
+    settle: (upstreamBody, { upstreamUrl }) => (
+      !validOfficialCollisionsResponse(upstreamBody, input) || sensitiveToUpstream(upstreamBody, configured, upstreamUrl)
+        ? errorResponse('upstream_schema_mismatch')
+        : jsonResponse(200, projectOfficialCollisionsResponse(upstreamBody))),
+  });
+}
+
+/**
+ * Parse a client `POST /api/terms/official-collisions` request.
+ * @param {Request} request
+ * @returns {Promise<{ok: true, input: { direction: 'en_to_zh' | 'zh_to_en', sources: string[] }} | {ok: false, response: Response}>}
+ */
+export async function parseOfficialCollisionsRequest(request) {
+  return parseTypedRequest(request, OFFICIAL_COLLISION_LIMITS.requestBytes,
+    (value) => (validOfficialCollisionsRequest(value) ? { input: value } : null));
 }
 
 /**

@@ -54,7 +54,7 @@ const semantic = request => semanticResponse(request, [
 
 const open = page => openWorkbench(page, { capabilities: CAPS, reviewReport, structure, respond: semantic });
 
-test('three layers: structure findings first, semantic issues bucketed and deduplicated, style reserved and off', async ({ page }) => {
+test('layered review: structure findings first, semantic issues bucketed and deduplicated, no empty Layer 3 shell', async ({ page }) => {
   const rec = await open(page);
   await fillPair(page, SOURCE, TARGET);
   const layer1 = page.locator('.layer-structure');
@@ -87,17 +87,8 @@ test('three layers: structure findings first, semantic issues bucketed and dedup
   await expect(overview.locator('[data-buckets]')).toHaveText(fill(L.ovBuckets, { high: 0, medium: 1 }));
   await expect(overview.locator('[data-low]')).toHaveText(fill(L.ovLow, { n: 1 }));
   await expect(overview.locator('[data-covered]')).toHaveText(fill(L.ovCovered, { n: 1 }));
-  await expect(overview.locator('[data-layer="3"]')).toHaveText(L.ovL3Off);
-
-  const layer3 = page.locator('.layer-style');
-  const toggle = layer3.getByRole('checkbox', { name: L.l3Toggle });
-  await expect(toggle).not.toBeChecked();
-  await expect(layer3).toContainText(L.l3Off);
-  const before = rec.semantic.length + rec.reviews.length + rec.structure.length + rec.translations.length;
-  await toggle.check();
-  await expect(layer3).toContainText(L.l3On);
-  await expect(overview.locator('[data-layer="3"]')).toHaveText(L.ovL3On);
-  expect(rec.semantic.length + rec.reviews.length + rec.structure.length + rec.translations.length).toBe(before);
+  await expect(overview.locator('[data-layer="3"]')).toHaveCount(0);
+  await expect(page.locator('.layer-style')).toHaveCount(0);
 });
 
 test('an ambiguous single character is folded after the judged findings, not counted, and can be adopted or ignored', async ({ page }) => {
@@ -148,7 +139,7 @@ test('without the capabilities the layers stay out of the way: no layer 1 panel,
   } });
   await fillPair(page, SOURCE, TARGET);
   await expect(page.locator('.layer-structure')).toHaveCount(0);
-  await expect(page.locator('.layer-style')).toBeVisible();
+  await expect(page.locator('.layer-style')).toHaveCount(0);
   await page.getByRole('button', { name: M.review.checkIdle, exact: true }).click();
   await expect.poll(() => rec.reviews.length).toBe(1);
   expect(rec.reviewHeaders[0]['x-wuwaterm-review-features']).toBe('dense-128,reason-v1');
@@ -172,13 +163,32 @@ test('the layered review keeps nothing in browser storage', async ({ page }) => 
   await fillPair(page, SOURCE, TARGET);
   await page.locator('.layer-structure').getByRole('button', { name: fill(L.l1Run, { n: 1 }), exact: true }).click();
   await expect(page.locator('.structure-finding')).toHaveCount(1);
-  await page.locator('.layer-style').getByRole('checkbox', { name: L.l3Toggle }).check();
   const stored = await page.evaluate(async () => ({
     local: Object.keys(localStorage).length,
     session: Object.keys(sessionStorage).length,
     databases: typeof indexedDB.databases === 'function' ? (await indexedDB.databases()).length : 0,
   }));
   expect(stored).toEqual({ local: 0, session: 0, databases: 0 });
+});
+
+test('semantic omitted_issues is surfaced explicitly in the semantic panel instead of dropped silently', async ({ page }) => {
+  await openWorkbench(page, {
+    capabilities: CAPS,
+    reviewReport,
+    structure,
+    respond: req => ({
+      ...semantic(req),
+      truncated: true,
+      truncated_reason: 'issue_limit',
+      omitted_issues: 4,
+    }),
+  });
+  await fillPair(page, SOURCE, TARGET);
+  await page.getByRole('button', { name: S.start, exact: true }).click();
+  const notice = page.getByTestId('semantic-omitted-notice');
+  await expect(notice).toBeVisible();
+  await expect(notice).toHaveAttribute('data-omitted-issues', '4');
+  await expect(notice).toContainText('4');
 });
 
 test.describe('390px phone viewport', () => {

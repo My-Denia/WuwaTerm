@@ -283,3 +283,54 @@ test('the in-page home link does not open the leave dialog', async ({ page }) =>
   await expect(leaveDialog(page)).toHaveCount(0);
   await expectEditorValue(page, '#review-source', '只在此页。');
 });
+
+test('unexported personal termbase, public TM, and review-later queue guard leaving with zero browser storage', async ({ page }) => {
+  await page.route('**/api/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/capabilities') {
+      return route.fulfill({ json: { capabilities: ['localized-terms-v1'], request_id: 'synthetic' } });
+    }
+    if (path === '/api/pool') return route.fulfill({ json: POOL });
+    if (path === '/api/terms/localized') {
+      const url = new URL(route.request().url());
+      return route.fulfill({
+        json: { query: url.searchParams.get('q'), source_lang: url.searchParams.get('source_lang'), matches: [], request_id: 'req-loc' },
+      });
+    }
+    throw new Error(`Unexpected API request: ${path}`);
+  });
+  await page.goto(BASE + '/');
+  await expect(page.locator('.pool-strip')).toContainText('100', { timeout: 30_000 });
+
+  // 1) Adding a personal term triggers the leave dialog; exporting clears its dirty flag.
+  const myTerms = page.locator('.my-terms');
+  await myTerms.getByRole('button', { name: '展开', exact: true }).click();
+  await myTerms.locator('#my-terms-source').fill('共鸣回路');
+  await myTerms.locator('#my-terms-target').fill('Forte Circuit');
+  await myTerms.getByRole('button', { name: '添加条目', exact: true }).click();
+  await page.getByRole('link', { name: '隐私说明' }).first().click();
+  await expect(leaveDialog(page)).toBeVisible();
+  await expect(leaveDialog(page).getByTestId('leave-sidebar-unsaved')).toContainText('个人术语表');
+  await page.getByRole('button', { name: '留在此页', exact: true }).click();
+  const dlTermbase = page.waitForEvent('download');
+  await myTerms.getByRole('button', { name: '导出术语表', exact: true }).click();
+  await dlTermbase;
+
+  // 2) Adding an item to the four-language review-later queue also triggers the leave guard.
+  await page.getByTestId('term-mode-localized').click();
+  await page.locator('#term-query').fill('未收录词条');
+  await page.locator('.term-lookup').getByRole('button', { name: '查术语', exact: true }).click();
+  await page.getByTestId('localized-review-later').click();
+  await page.getByRole('link', { name: '隐私说明' }).first().click();
+  await expect(leaveDialog(page)).toBeVisible();
+  await expect(leaveDialog(page).getByTestId('leave-sidebar-unsaved')).toContainText('四语待核对队列');
+  await page.getByRole('button', { name: '留在此页', exact: true }).click();
+
+  // Verify ADR 0023: zero browser storage written.
+  const stored = await page.evaluate(async () => ({
+    local: localStorage.length,
+    session: sessionStorage.length,
+    idb: typeof indexedDB?.databases === 'function' ? (await indexedDB.databases()).length : 0,
+  }));
+  expect(stored).toEqual({ local: 0, session: 0, idb: 0 });
+});

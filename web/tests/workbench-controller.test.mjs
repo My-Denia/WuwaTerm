@@ -1289,3 +1289,33 @@ test('editText remaps confirmed alignments, keeps emptied targets as null and em
   assert.equal(doc.getSnapshot().notice, 'editedAlignments');
   doc.dispose();
 });
+
+test('subscribeSelector notifies only when the selected slice changes under isEqual', () => {
+  const doc = createWorkbenchController({ clock: makeClock(), onPoolRefresh: () => {}, fetchCapabilities: async () => [] });
+  let modeCalls = 0;
+  let draftCalls = 0;
+  const unsubMode = doc.subscribeSelector(
+    s => ({ mode: s.workspaceMode, auto: s.autoDirection }),
+    () => { modeCalls += 1; },
+    (a, b) => a.mode === b.mode && a.auto === b.auto,
+  );
+  const unsubDraft = doc.subscribeSelector(
+    s => s.draft.source,
+    () => { draftCalls += 1; },
+  );
+
+  doc.editText('source', '今汐。');
+  doc.editText('source', '今汐和声骸。');
+  assert.equal(draftCalls, 2);
+  assert.equal(modeCalls, 0, 'unrelated draft edits must not notify mode selector');
+
+  doc.setWorkspaceMode('manuscript');
+  assert.equal(modeCalls, 1);
+  assert.equal(draftCalls, 2, 'mode switch must not notify draft.source selector');
+
+  unsubMode();
+  unsubDraft();
+  doc.editText('source', '已退订');
+  assert.equal(draftCalls, 2);
+  doc.dispose();
+});

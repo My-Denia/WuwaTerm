@@ -15,6 +15,8 @@ export type Provenance = {
   resource_version: string | null;
   changelist: string | null;
   term_count: number;
+  llm_configured?: boolean;
+  source_profile?: string | null;
   request_id: string;
 };
 
@@ -60,10 +62,11 @@ export type RuntimeSnapshot = {
 
 export type RuntimeFetch = (path: string, init: RequestInit) => Promise<Response>;
 
-const PROVENANCE_KEYS = [
+const PROVENANCE_REQUIRED_KEYS = [
   'changelist', 'game_version', 'request_id', 'resource_version',
   'schema_version', 'source_commit', 'term_count',
 ];
+const PROVENANCE_OPTIONAL_KEYS = ['llm_configured', 'source_profile'];
 const DICTIONARY_KEYS = [
   'game_version', 'request_id', 'revision', 'schema_version', 'source_commit', 'term_count',
 ];
@@ -76,7 +79,11 @@ function nullable(value: unknown): value is string | null {
 export function isProvenance(value: unknown): value is Provenance {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
-  if (Object.keys(record).sort().join('\u0000') !== [...PROVENANCE_KEYS].sort().join('\u0000')) return false;
+  const keys = Object.keys(record);
+  if (!PROVENANCE_REQUIRED_KEYS.every(key => Object.hasOwn(record, key))) return false;
+  if (!keys.every(key => PROVENANCE_REQUIRED_KEYS.includes(key) || PROVENANCE_OPTIONAL_KEYS.includes(key))) return false;
+  if (Object.hasOwn(record, 'llm_configured') && typeof record.llm_configured !== 'boolean') return false;
+  if (Object.hasOwn(record, 'source_profile') && !nullable(record.source_profile)) return false;
   return nullable(record.schema_version)
     && nullable(record.source_commit)
     && nullable(record.game_version)
