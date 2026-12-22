@@ -9,6 +9,7 @@ import {
   buildReplacementPreviews,
   detectSingleTermCandidate,
   findSurfaceOccurrences,
+  resolveFallbackInspectOutcome,
   resolveInspectDirection,
 } from '../lib/content-intent.ts';
 import {
@@ -19,7 +20,7 @@ import {
   validKnowledgeInspectRequest,
   validKnowledgeInspectResponse,
 } from '../lib/knowledge-inspect.js';
-import { NODE_ENVIRONMENT } from '../lib/runtime/node.js';
+import { NODE_ENVIRONMENT, createNodeEnvironment } from '../lib/runtime/node.js';
 import { KNOWN_CAPABILITIES, projectCapabilities } from '../lib/semantic-review.js';
 import { POOL_LIMITS } from '../lib/shared-pool.js';
 import {
@@ -563,9 +564,58 @@ test('controller streaming: cross-stream edit protection, no fallback after firs
   assert.equal(syncFallbackCount, 1);
   assert.equal(ctrlFallback.getSnapshot().draft.target, 'Jinhsi');
   assert.equal(ctrlFallback.getSnapshot().translationStream, null);
+
+  // 4. Pre-header manual target edit does NOT cancel stream or fallback translation and preserves user's edit.
+  let releaseHeaders;
+  const headersGate = new Promise(resolve => { releaseHeaders = resolve; });
+  let preHeaderAborted = false;
+  const ctrlPreHeader = createWorkbenchController({
+    initialCapabilities: [CAPABILITY_TRANSLATION_STREAM],
+    streamPost: async (_path, _body, opts) => {
+      opts?.signal?.addEventListener('abort', () => { preHeaderAborted = true; });
+      await headersGate;
+      return sseResponse([
+        `event: start\ndata: ${JSON.stringify({ request_id: 'req-pre', protocol_version: 1, direction: 'en', total_segments: 1, segments: [{ index: 0, start: 0, end: 2 }] })}\n\n`,
+        `event: segment\ndata: ${JSON.stringify({ index: 0, start: 0, end: 2, text: 'Jinhsi', kind: 'exact', dictionary_miss: false, preview: true })}\n\n`,
+        `event: complete\ndata: ${JSON.stringify({ kind: 'exact', text: 'Jinhsi', direction: 'en', dictionary_miss: false, request_id: 'req-pre' })}\n\n`,
+      ]);
+    },
+  });
+  ctrlPreHeader.editText('source', '今汐');
+  const preHeaderPromise = ctrlPreHeader.translateInReview();
+  // Edit target BEFORE stream headers resolve!
+  ctrlPreHeader.editText('target', 'Hand edit before headers');
+  assert.equal(preHeaderAborted, false);
+  releaseHeaders();
+  await preHeaderPromise;
+  assert.equal(preHeaderAborted, false);
+  assert.equal(ctrlPreHeader.getSnapshot().draft.target, 'Hand edit before headers');
+  assert.equal(ctrlPreHeader.getSnapshot().translationStream?.status, 'ready_unapplied');
+  assert.equal(ctrlPreHeader.getSnapshot().translationStream?.previewText, 'Jinhsi');
+
+  // 5. Fallback path (503 translation_stream_unavailable -> /api/translations) also preserves manual target edits.
+  let releaseFallback;
+  const fallbackGate = new Promise(resolve => { releaseFallback = resolve; });
+  const ctrlFallbackEdit = createWorkbenchController({
+    initialCapabilities: [CAPABILITY_TRANSLATION_STREAM],
+    streamPost: async () => json({ status: 'unavailable', reason: 'translation_stream_unavailable' }, 503),
+    post: async () => {
+      await fallbackGate;
+      const body = { kind: 'exact', text: 'Jinhsi', direction: 'en', dictionary_miss: false, request_id: 'req-fb-edit' };
+      return { response: json(body), value: body };
+    },
+  });
+  ctrlFallbackEdit.editText('source', '今汐');
+  const fbPromise = ctrlFallbackEdit.translateInReview();
+  ctrlFallbackEdit.editText('target', 'Hand edit during fallback');
+  releaseFallback();
+  await fbPromise;
+  assert.equal(ctrlFallbackEdit.getSnapshot().draft.target, 'Hand edit during fallback');
+  assert.equal(ctrlFallbackEdit.getSnapshot().translationStream?.status, 'ready_unapplied');
+  assert.equal(ctrlFallbackEdit.getSnapshot().translationStream?.previewText, 'Jinhsi');
 });
 
-test('content-intent: zero-LLM term detection, target-box direction flip, occurrences, and selective replacement', () => {
+test('content-intent: zero-LLM term detection, target-box direction flip, fallback provenance matrix, and selective replacement', () => {
   assert.equal(detectSingleTermCandidate('今汐').isTermCandidate, true);
   assert.equal(detectSingleTermCandidate('Midnight Rangers').isTermCandidate, true);
   assert.equal(detectSingleTermCandidate('今汐抵达了今州城。').isTermCandidate, false);
@@ -577,6 +627,28 @@ test('content-intent: zero-LLM term detection, target-box direction flip, occurr
   assert.equal(resolveInspectDirection('source', 'zh', false, 'Jinhsi'), 'zh');
   assert.equal(resolveInspectDirection('target', 'zh', false, '今汐'), 'en');
 
+  // Fallback provenance matrix: failed dictionary must NEVER be mislabeled as unrecorded_model!
+  assert.deepEqual(
+    resolveFallbackInspectOutcome({ termsOk: false, hasOfficial: false, kbOk: true, hasKbEvidence: false }),
+    { error: false, dictionaryUnavailable: true, provenance: null },
+  );
+  assert.deepEqual(
+    resolveFallbackInspectOutcome({ termsOk: false, hasOfficial: false, kbOk: true, hasKbEvidence: true }),
+    { error: false, dictionaryUnavailable: true, provenance: 'retrieval_candidate' },
+  );
+  assert.deepEqual(
+    resolveFallbackInspectOutcome({ termsOk: false, hasOfficial: false, kbOk: false, hasKbEvidence: false }),
+    { error: true, dictionaryUnavailable: true, provenance: null },
+  );
+  assert.deepEqual(
+    resolveFallbackInspectOutcome({ termsOk: true, hasOfficial: false, kbOk: true, hasKbEvidence: false }),
+    { error: false, dictionaryUnavailable: false, provenance: 'unrecorded_model' },
+  );
+  assert.deepEqual(
+    resolveFallbackInspectOutcome({ termsOk: true, hasOfficial: false, kbOk: false, hasKbEvidence: false }),
+    { error: false, dictionaryUnavailable: false, provenance: null },
+  );
+
   const occ = findSurfaceOccurrences('Echo and echo in Echoes.', 'Echo');
   assert.equal(occ.length, 2);
   assert.deepEqual(occ.map(o => o.text), ['Echo', 'echo']);
@@ -587,4 +659,32 @@ test('content-intent: zero-LLM term detection, target-box direction flip, occurr
   const applied = applySelectedReplacements('Sound shell and Sound shell.', [previews[0].span], 'Echo');
   assert.equal(applied?.appliedCount, 1);
   assert.equal(applied?.nextText, 'Echo and Sound shell.');
+});
+
+test('selfhost createNodeEnvironment forwards WUWATERM_DISABLE_STREAM_PROXY', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'wuwaterm-node-stream-flag-'));
+  try {
+    const env = createNodeEnvironment({
+      WUWATERM_RUNTIME_MODE: 'selfhost',
+      WUWATERM_TRANSLATION_ENABLED: 'true',
+      WUWATERM_API_BASE_URL: 'http://127.0.0.1:8788/',
+      WUWATERM_SITE_DEVICE_TOKEN: 'SYNTHETIC_TOKEN_1234',
+      WUWATERM_LOCAL_DB_PATH: join(dir, 'pool.sqlite3'),
+      WUWATERM_DISABLE_STREAM_PROXY: '1',
+    });
+    try {
+      assert.equal(env.WUWATERM_DISABLE_STREAM_PROXY, '1');
+      const res = await proxyTranslationStreamRequest({ environment: env, input: { text: '今汐' } });
+      assert.equal(res.status, 503);
+      assert.deepEqual(await res.json(), { status: 'unavailable', reason: 'translation_stream_unavailable' });
+    } finally {
+      env.DB.close();
+      env.TM_DB.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

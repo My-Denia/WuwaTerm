@@ -1047,8 +1047,25 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
   host.discardInFlight();
   const mine = host.rt.docGeneration;
   const startEpoch = host.rt.documentEpoch;
+  const startTargetRevision = host.getState().targetRevision;
   const abort = new AbortController();
   host.rt.docAbort = abort;
+  // Register stream edit-protection BEFORE any async capability/context/stream request
+  // whenever streaming may be used, so manual target edits before SSE headers arrive never
+  // abort the in-flight translation and stay protected across stream and fallback paths.
+  const preCaps = host.getState().capabilities;
+  const activeStream = preCaps === null || preCaps.includes(CAPABILITY_TRANSLATION_STREAM)
+    ? {
+        abort,
+        generation: mine,
+        epoch: startEpoch,
+        source,
+        startTargetRevision,
+        userEditedTarget: false,
+        receivedAnySegment: false,
+      }
+    : null;
+  if (activeStream) host.rt.activeStream = activeStream;
   host.setState({ translating: true, translationStream: null, notice: null, contextTrimmed: false, inFlight: true, tmReceipt: null });
   const startedAt = host.clock.now();
 
@@ -1099,8 +1116,16 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
 
     // Progressive SSE streaming path when backend advertises `translation-stream-v1`.
     if (known.includes(CAPABILITY_TRANSLATION_STREAM)) {
-      const streamAttemptState = host.getState();
-      const startTargetRevision = streamAttemptState.targetRevision;
+      const streamTracker = activeStream ?? {
+        abort,
+        generation: mine,
+        epoch: startEpoch,
+        source,
+        startTargetRevision,
+        userEditedTarget: host.getState().targetRevision !== startTargetRevision,
+        receivedAnySegment: false,
+      };
+      host.rt.activeStream = streamTracker;
       let shouldFallbackToSync = false;
       let response: Response | null = null;
       try {
@@ -1127,16 +1152,6 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
       }
 
       if (!shouldFallbackToSync && response) {
-        const activeStream = {
-          abort,
-          generation: mine,
-          epoch: startEpoch,
-          source,
-          startTargetRevision,
-          userEditedTarget: false,
-          receivedAnySegment: false,
-        };
-        host.rt.activeStream = activeStream;
         const segmentMap = new Map<number, TranslationStreamSegmentEvent>();
         let streamView: TranslationStreamState = {
           status: 'streaming',
@@ -1148,7 +1163,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
           spans: [],
           segments: [],
           previewText: '',
-          userEditedTarget: false,
+          userEditedTarget: streamTracker.userEditedTarget || host.getState().targetRevision !== streamTracker.startTargetRevision,
           errorCode: null,
           errorMessage: null,
           retryable: false,
@@ -1181,7 +1196,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
                   stage: 'starting',
                   spans: event.segments,
                   requestId: event.request_id,
-                  userEditedTarget: activeStream.userEditedTarget,
+                  userEditedTarget: streamTracker.userEditedTarget,
                 };
                 host.setState({ translationStream: streamView });
               } else if (event.type === 'progress') {
@@ -1190,11 +1205,11 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
                   completedSegments: event.completed_segments,
                   totalSegments: event.total_segments,
                   stage: event.stage,
-                  userEditedTarget: activeStream.userEditedTarget,
+                  userEditedTarget: streamTracker.userEditedTarget,
                 };
                 host.setState({ translationStream: streamView });
               } else if (event.type === 'segment') {
-                activeStream.receivedAnySegment = true;
+                streamTracker.receivedAnySegment = true;
                 segmentMap.set(event.index, event);
                 const ordered = [...segmentMap.values()].sort((a, b) => a.index - b.index);
                 streamView = {
@@ -1202,7 +1217,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
                   segments: ordered,
                   completedSegments: Math.max(streamView.completedSegments, ordered.length),
                   previewText: assembleStreamPreview(ordered, source),
-                  userEditedTarget: activeStream.userEditedTarget,
+                  userEditedTarget: streamTracker.userEditedTarget,
                 };
                 host.setState({ translationStream: streamView });
               } else if (event.type === 'complete') {
@@ -1214,10 +1229,6 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
           });
         } catch {
           streamReadError = true;
-        } finally {
-          if (host.rt.activeStream === activeStream) {
-            host.rt.activeStream = null;
-          }
         }
 
         if (
@@ -1254,7 +1265,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
             },
           };
           const live = host.getState();
-          const userEdited = activeStream.userEditedTarget || live.targetRevision !== activeStream.startTargetRevision;
+          const userEdited = streamTracker.userEditedTarget || live.targetRevision !== streamTracker.startTargetRevision;
           if (!userEdited) {
             commitCompletedTranslation(host, pending);
           } else {
@@ -1279,7 +1290,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
         }
 
         const terminalError = errorEvent as TranslationStreamErrorEvent | null;
-        if (activeStream.receivedAnySegment) {
+        if (streamTracker.receivedAnySegment) {
           // Hard invariant: once the first segment has arrived, NEVER auto-fallback to /api/translations.
           host.setState({
             translating: false,
@@ -1341,7 +1352,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
     const replied = reply.direction === 'en' || reply.direction === 'zh' ? reply.direction : null;
     const kind = reply.kind === 'noop' || reply.kind === 'exact' || reply.kind === 'fuzzy' || reply.kind === 'llm' ? reply.kind : null;
     const requestId = typeof reply.request_id === 'string' && reply.request_id ? reply.request_id : null;
-    commitCompletedTranslation(host, {
+    const pending: PendingCompletedTranslation = {
       source,
       direction: replied ?? direction,
       auto,
@@ -1355,7 +1366,36 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
         request_id: requestId,
         prompt_references: reply.prompt_references,
       },
-    });
+    };
+    const liveAfterSync = host.getState();
+    const userEditedDuringFallback = Boolean(
+      activeStream && (activeStream.userEditedTarget || liveAfterSync.targetRevision !== activeStream.startTargetRevision),
+    );
+    if (userEditedDuringFallback) {
+      host.setState({
+        translating: false,
+        inFlight: false,
+        translationStream: {
+          status: 'ready_unapplied',
+          source,
+          direction: pending.direction,
+          totalSegments: 1,
+          completedSegments: 1,
+          stage: 'complete',
+          spans: [{ index: 0, start: 0, end: chars(source).length }],
+          segments: [],
+          previewText: reply.text,
+          userEditedTarget: true,
+          errorCode: null,
+          errorMessage: null,
+          retryable: false,
+          requestId,
+          pendingComplete: pending,
+        },
+      });
+    } else {
+      commitCompletedTranslation(host, pending);
+    }
     host.onPoolRefresh();
   } catch (cause) {
     if (!host.rt.disposed && !abort.signal.aborted && host.rt.docGeneration === mine) {
@@ -1367,6 +1407,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
       host.onPoolRefresh();
     }
   } finally {
+    if (host.rt.activeStream && host.rt.activeStream.abort === abort) host.rt.activeStream = null;
     if (host.rt.docAbort === abort) host.rt.docAbort = null;
   }
 }

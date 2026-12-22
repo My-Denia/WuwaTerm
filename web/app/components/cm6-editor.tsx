@@ -429,7 +429,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
           click(event, view) {
             const callback = onHighlightClickRef.current;
             if (!callback) return false;
-            const target = event.target instanceof Element ? event.target.closest('.cm-wt-hl[data-hl-index]') : null;
+            const target = event.target instanceof Element ? event.target.closest('.cm-wt-hl-clickable[data-hl-index]') : null;
             if (!target) return false;
             const idxRaw = target.getAttribute('data-hl-index');
             const idx = idxRaw !== null ? Number(idxRaw) : -1;

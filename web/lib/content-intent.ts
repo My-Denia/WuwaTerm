@@ -268,3 +268,42 @@ export function extractWordAtCaret(text: string, caretScalar: ScalarOffset): Spa
   const end = Math.min(chars.length, at + 2);
   return { start: scalarOffset(at), end: scalarOffset(end), text: chars.slice(at, end).join('') };
 }
+
+export type FallbackInspectProvenanceDecision = {
+  error: boolean;
+  dictionaryUnavailable: boolean;
+  provenance: 'official_confirmed' | 'retrieval_candidate' | 'unrecorded_model' | null;
+};
+
+/**
+ * Derive fallback provenance from independent dictionary (/api/terms) and knowledge
+ * (/api/knowledge/query) outcomes so a failed/timed-out dictionary lookup is never
+ * mislabeled as `unrecorded_model`.
+ */
+export function resolveFallbackInspectOutcome(input: {
+  termsOk: boolean;
+  hasOfficial: boolean;
+  kbOk: boolean;
+  hasKbEvidence: boolean;
+}): FallbackInspectProvenanceDecision {
+  if (!input.termsOk && !input.kbOk) {
+    return { error: true, dictionaryUnavailable: true, provenance: null };
+  }
+  if (!input.termsOk) {
+    return {
+      error: false,
+      dictionaryUnavailable: true,
+      provenance: input.hasKbEvidence ? 'retrieval_candidate' : null,
+    };
+  }
+  if (input.hasOfficial) {
+    return { error: false, dictionaryUnavailable: false, provenance: 'official_confirmed' };
+  }
+  if (input.hasKbEvidence) {
+    return { error: false, dictionaryUnavailable: false, provenance: 'retrieval_candidate' };
+  }
+  if (!input.kbOk) {
+    return { error: false, dictionaryUnavailable: false, provenance: null };
+  }
+  return { error: false, dictionaryUnavailable: false, provenance: 'unrecorded_model' };
+}

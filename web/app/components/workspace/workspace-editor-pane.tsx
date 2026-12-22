@@ -198,7 +198,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   } = snapshot;
   const [streamReadyOpenKey, setStreamReadyOpenKey] = useState<string | null>(null);
   const [streamCopyState, setStreamCopyState] = useState<string | null>(null);
-  const singleTerm = quick ? detectSingleTermCandidate(source) : null;
+  const singleTerm = quick ? detectSingleTermCandidate(draft.source) : null;
   const streamReadyKey = translationStream?.status === 'ready_unapplied'
     ? `${translationStream.requestId ?? ''}:${translationStream.previewText.length}`
     : null;

@@ -5,6 +5,7 @@ import {
   buildReplacementPreviews,
   extractContextExcerpt,
   findSurfaceOccurrences,
+  resolveFallbackInspectOutcome,
   resolveInspectDirection,
 } from '../../../lib/content-intent';
 import { categoryLabel } from '../../../lib/dictionary-labels';
@@ -131,7 +132,7 @@ export type KnowledgeInspectResponseData = {
 
 type FetchState =
   | { kind: 'loading' }
-  | { kind: 'ready'; data: KnowledgeInspectResponseData; usedFallback: boolean }
+  | { kind: 'ready'; data: KnowledgeInspectResponseData; usedFallback: boolean; dictionaryUnavailable: boolean }
   | { kind: 'error'; message: string };
 
 type FourStateBadge =
@@ -139,7 +140,8 @@ type FourStateBadge =
   | 'user_confirmed'
   | 'retrieval_candidate'
   | 'unrecorded_model'
-  | 'unverified_kb_down';
+  | 'unverified_kb_down'
+  | 'dictionary_unavailable';
 
 type Props = {
   lang: UiLanguage;
@@ -168,16 +170,33 @@ function normMatch(value: string): string {
   return value.trim().toLowerCase();
 }
 
+type FallbackInspectResult =
+  | { ok: true; data: KnowledgeInspectResponseData; dictionaryUnavailable: boolean }
+  | { ok: false; reason: string | null };
+
 async function fetchFallbackInspect(
   surface: string,
   inspectDirection: 'en' | 'zh',
   knowledgeQueryOn: boolean,
   signal: AbortSignal,
-): Promise<KnowledgeInspectResponseData> {
+): Promise<FallbackInspectResult> {
   const termsPromise = workbenchFetch(`/api/terms?q=${encodeURIComponent(surface)}`, {
     cache: 'no-store',
     signal,
-  }).then(async res => (res.ok ? await res.json() : null)).catch(() => null);
+  }).then(async (res): Promise<
+    | { ok: true; data: { request_id?: string; matches: Array<{ zh: string; en: string; category: string; score: number }> } }
+    | { ok: false; reason: string | null }
+  > => {
+    let parsed: unknown = null;
+    try { parsed = await res.json(); } catch { parsed = null; }
+    if (res.ok && parsed && typeof parsed === 'object' && Array.isArray((parsed as { matches?: unknown }).matches)) {
+      return { ok: true, data: parsed as { request_id?: string; matches: Array<{ zh: string; en: string; category: string; score: number }> } };
+    }
+    const reason = parsed && typeof parsed === 'object' && typeof (parsed as { reason?: unknown }).reason === 'string'
+      ? String((parsed as { reason: string }).reason)
+      : null;
+    return { ok: false, reason };
+  }).catch(() => ({ ok: false as const, reason: null }));
 
   const kbPromise = knowledgeQueryOn
     ? workbenchFetch('/api/knowledge/query', {
@@ -186,16 +205,23 @@ async function fetchFallbackInspect(
         cache: 'no-store',
         signal,
         body: JSON.stringify({ query: surface, top_k: 3 }),
-      }).then(async res => (res.ok ? await res.json() : null)).catch(() => null)
-    : Promise.resolve(null);
+      }).then(async (res): Promise<{ ok: true; data: KnowledgeQueryResult } | { ok: false }> => {
+        if (!res.ok) return { ok: false };
+        let parsed: unknown = null;
+        try { parsed = await res.json(); } catch { parsed = null; }
+        return validKnowledgeQueryResponse(parsed, { query: surface, top_k: 3 })
+          ? { ok: true, data: parsed as KnowledgeQueryResult }
+          : { ok: false };
+      }).catch(() => ({ ok: false as const }))
+    : Promise.resolve({ ok: false as const });
 
-  const [termsRaw, kbRaw] = await Promise.all([termsPromise, kbPromise]);
+  const [termsOutcome, kbOutcome] = await Promise.all([termsPromise, kbPromise]);
   if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
 
   let official: InspectOfficialMatch | null = null;
   let requestId = 'fallback';
-  if (termsRaw && typeof termsRaw === 'object' && Array.isArray((termsRaw as { matches?: unknown }).matches)) {
-    const tr = termsRaw as { request_id?: string; matches: Array<{ zh: string; en: string; category: string; score: number }> };
+  if (termsOutcome.ok) {
+    const tr = termsOutcome.data;
     if (typeof tr.request_id === 'string' && tr.request_id) requestId = tr.request_id;
     const normSurface = normMatch(surface);
     const exact = tr.matches.find(item => (
@@ -225,8 +251,8 @@ async function fetchFallbackInspect(
   const examples: InspectExample[] = [];
   let examplesAvailable = false;
 
-  if (kbRaw && validKnowledgeQueryResponse(kbRaw, { query: surface, top_k: 3 })) {
-    const kb = kbRaw as KnowledgeQueryResult;
+  if (kbOutcome.ok) {
+    const kb = kbOutcome.data;
     knowledgeStatus = 'available';
     knowledgeRevision = kb.knowledge_revision;
     if (kb.request_id) requestId = kb.request_id;
@@ -267,30 +293,36 @@ async function fetchFallbackInspect(
   }
 
   const hasKbEvidence = dossiers.length > 0 || relations.length > 0 || examples.length > 0;
-  const provenance: KnowledgeInspectResponseData['provenance'] = official
-    ? 'official_confirmed'
-    : hasKbEvidence
-      ? 'retrieval_candidate'
-      : knowledgeStatus === 'unavailable'
-        ? null
-        : 'unrecorded_model';
+  const decision = resolveFallbackInspectOutcome({
+    termsOk: termsOutcome.ok,
+    hasOfficial: official !== null,
+    kbOk: kbOutcome.ok,
+    hasKbEvidence,
+  });
+  if (decision.error) {
+    return { ok: false, reason: termsOutcome.ok ? null : termsOutcome.reason };
+  }
 
   return {
-    request_id: requestId,
-    surface,
-    provenance,
-    provenance_reason: '',
-    knowledge_status: knowledgeStatus,
-    knowledge_revision: knowledgeRevision,
-    official,
-    dossiers,
-    senses: [],
-    phrases: [],
-    relations,
-    examples,
-    examples_available: examplesAvailable,
-    truncated: false,
-    truncated_reason: null,
+    ok: true,
+    dictionaryUnavailable: decision.dictionaryUnavailable,
+    data: {
+      request_id: requestId,
+      surface,
+      provenance: decision.provenance,
+      provenance_reason: '',
+      knowledge_status: knowledgeStatus,
+      knowledge_revision: knowledgeRevision,
+      official,
+      dossiers,
+      senses: [],
+      phrases: [],
+      relations,
+      examples,
+      examples_available: examplesAvailable,
+      truncated: false,
+      truncated_reason: null,
+    },
   };
 }
 
@@ -386,7 +418,7 @@ export function ContextPopover({
           try { parsed = await response.json(); } catch { parsed = null; }
           if (response.ok && validKnowledgeInspectResponse(parsed, { limit: 3 })) {
             const data = parsed as KnowledgeInspectResponseData;
-            setState({ kind: 'ready', data, usedFallback: false });
+            setState({ kind: 'ready', data, usedFallback: false, dictionaryUnavailable: false });
             runtime.schedulePoolRefresh();
             return;
           }
@@ -399,9 +431,21 @@ export function ContextPopover({
             return;
           }
         }
-        const fallbackData = await fetchFallbackInspect(surface, inspectDirection, knowledgeQueryOn, abort.signal);
+        const fallback = await fetchFallbackInspect(surface, inspectDirection, knowledgeQueryOn, abort.signal);
         if (!active || abort.signal.aborted) return;
-        setState({ kind: 'ready', data: fallbackData, usedFallback: true });
+        if (!fallback.ok) {
+          setState({
+            kind: 'error',
+            message: (fallback.reason && (m.tMsg as Record<string, string>)[fallback.reason]) || c.errorFallback,
+          });
+        } else {
+          setState({
+            kind: 'ready',
+            data: fallback.data,
+            usedFallback: true,
+            dictionaryUnavailable: fallback.dictionaryUnavailable,
+          });
+        }
         runtime.schedulePoolRefresh();
       } catch {
         if (!active || abort.signal.aborted) return;
@@ -436,6 +480,7 @@ export function ContextPopover({
     if (data.official !== null || data.provenance === 'official_confirmed') return 'official_confirmed';
     if (hasUserConfirmed) return 'user_confirmed';
     if (data.provenance === 'retrieval_candidate') return 'retrieval_candidate';
+    if (state.dictionaryUnavailable) return 'dictionary_unavailable';
     if (data.provenance === null && data.knowledge_status === 'unavailable') return 'unverified_kb_down';
     return 'unrecorded_model';
   }, [state, hasUserConfirmed]);
@@ -607,6 +652,11 @@ export function ContextPopover({
               <div className="context-status-pills">
                 {state.usedFallback && (
                   <span className="context-status-pill" data-testid="context-fallback-note">{c.fallbackNote}</span>
+                )}
+                {state.dictionaryUnavailable && (
+                  <span className="context-status-pill context-status-warn" data-testid="context-dict-unavailable">
+                    {c.dictUnavailable}
+                  </span>
                 )}
                 {state.data.knowledge_status === 'unavailable' && (
                   <span className="context-status-pill context-status-warn" data-testid="context-kb-unavailable">

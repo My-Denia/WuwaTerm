@@ -122,6 +122,10 @@ function openPool(filename) {
 export function createNodeEnvironment(source = process.env) {
   if (source.WUWATERM_RUNTIME_MODE !== 'selfhost'
     || !['true', 'false'].includes(source.WUWATERM_TRANSLATION_ENABLED)) throw invalidConfiguration();
+  const disableStreamProxy = source.WUWATERM_DISABLE_STREAM_PROXY;
+  if (disableStreamProxy !== undefined && !['0', '1', 'true', 'false'].includes(disableStreamProxy)) {
+    throw invalidConfiguration();
+  }
   const result = {
     WUWATERM_RUNTIME_MODE: 'selfhost',
     WUWATERM_TRANSLATION_ENABLED: source.WUWATERM_TRANSLATION_ENABLED,
@@ -129,6 +133,7 @@ export function createNodeEnvironment(source = process.env) {
     WUWATERM_API_ALLOWED_HOST: source.WUWATERM_API_ALLOWED_HOST,
     WUWATERM_SITE_DEVICE_TOKEN: source.WUWATERM_SITE_DEVICE_TOKEN,
     WUWATERM_LOCAL_LIMITS: localLimits(source),
+    ...(disableStreamProxy !== undefined ? { WUWATERM_DISABLE_STREAM_PROXY: disableStreamProxy } : {}),
   };
   if (!configuredUpstream(result)) throw invalidConfiguration();
   const db = openPool(source.WUWATERM_LOCAL_DB_PATH);
