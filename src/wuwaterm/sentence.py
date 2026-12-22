@@ -18,7 +18,7 @@ import re
 import unicodedata
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -44,7 +44,6 @@ from .exclusion_metadata import (
     parse_free_text_lock_exclusions as parse_free_text_lock_exclusions,
     parse_free_text_zh_lock_exclusions as parse_free_text_zh_lock_exclusions,
 )
-from .knowledge_probes import iter_latin_token_spans
 from .knowledge_runtime import (
     DomainKnowledgeCandidatesResult,
     KnowledgeBaseStatus,
@@ -67,7 +66,6 @@ from .lookup import (
     build_lockable_snapshot,
     preferred_exact_entry,
 )
-from .entity_scope import NearNameGuard, OfficialName
 from .paragraph_patch import ParagraphPatchRequest, build_patch_instruction, decide_patch, paragraphs
 from .evidence import EvidenceLedger
 from .models import TermEntry
@@ -433,10 +431,6 @@ class _AnswerDefect:
     layer1: bool = False
 
 
-def _times(count: int) -> str:
-    return f"{count} time" if count == 1 else f"{count} times"
-
-
 def _is_tag_token(text: str) -> bool:
     """Whether ``text`` is exactly one inline tag token from the shared scanner."""
     return bool(text) and _structural_checks.extract_tags(text) == (text,)
@@ -508,8 +502,6 @@ def _structure_message(finding: StructureFinding) -> str:
         return "empty_target: the draft is empty; translate the whole source"
     if rule == "paragraph_count_mismatch":
         return "paragraph_count_mismatch: keep the source's paragraph count and blank lines"
-    if rule == "line_count_mismatch":
-        return "line_count_mismatch: keep the source's line count"
     if rule == "placeholder_missing":
         if is_tag:
             return (
@@ -546,72 +538,20 @@ def _structure_message(finding: StructureFinding) -> str:
 def _structure_defects(
     findings: Sequence[StructureFinding],
     *,
-    source: str | None = None,
-    target: str | None = None,
+    source: str,
+    target: str,
     entity_pairs: Sequence[tuple[str, str]] = (),
 ) -> list[_AnswerDefect]:
-    """Turn Layer-1 findings into repair lines that name what to fix.
-
-    The number rules report the unmatched side of a pair with its span, so a
-    line can carry the number itself and the exact excess the kernel found:
-    one finding is one unmatched occurrence, and equal values are aggregated.
-    No total is inferred by re-counting the text here -- a plain regex count
-    disagrees with the kernel on spellings like ``2.5`` and would lie to the
-    model. Each finding stays one defect: the repair is accepted only on a
-    strict decrease, so two extras of one value must not collapse into one
-    entry.
-
-    When ``source``/``target`` are supplied, the S1 ``tag_binding`` check runs
-    here against the ledger's confirmed official name pairs and joins the same
-    defect list; ``structure-check-v1`` itself is unchanged.
-    """
-    all_findings: list[StructureFinding] = list(findings)
-    if source is not None and target is not None:
-        all_findings.extend(
-            check_tag_binding(source, target, entity_pairs=entity_pairs)
-        )
-    grouped: dict[tuple[str, str], int] = {}
+    """Only actionable losses and markup defects can start a corrective call."""
+    all_findings = list(findings)
+    all_findings.extend(check_tag_binding(source, target, entity_pairs=entity_pairs))
+    defects = []
     for finding in all_findings:
-        if finding.rule_id not in ("number_missing", "number_unexpected"):
+        if finding.rule_id in ("number_missing", "number_unexpected", "line_count_mismatch"):
             continue
-        span = (
-            finding.source_span
-            if finding.rule_id == "number_missing"
-            else finding.target_span
-        )
-        if span is not None and span.text:
-            key = (finding.rule_id, span.text)
-            grouped[key] = grouped.get(key, 0) + 1
-    messages: dict[tuple[str, str], str] = {}
-    for (rule, value), count in grouped.items():
-        if rule == "number_unexpected":
-            messages[(rule, value)] = (
-                f"number_unexpected: the number 「{value}」 appears "
-                f"{_times(count)} more in the draft than in the source; keep "
-                "it only as often as the source needs it and do not repeat "
-                "the qualifier it belongs to"
-            )
-        else:
-            messages[(rule, value)] = (
-                f"number_missing: the number 「{value}」 is missing "
-                f"{_times(count)} from the draft; restore it"
-            )
-    defects: list[_AnswerDefect] = []
-    for finding in all_findings:
-        if finding.rule_id in ("number_missing", "number_unexpected"):
-            span = (
-                finding.source_span
-                if finding.rule_id == "number_missing"
-                else finding.target_span
-            )
-            if span is None or not span.text:
-                defects.append(_AnswerDefect(finding.rule_id, finding.rule_id, True))
-            else:
-                defects.append(
-                    _AnswerDefect(
-                        finding.rule_id, messages[(finding.rule_id, span.text)], True
-                    )
-                )
+        if finding.rule_id == "paragraph_count_mismatch" and (
+            len(paragraphs(target)) >= len(paragraphs(source))
+        ):
             continue
         defects.append(_AnswerDefect(finding.rule_id, _structure_message(finding), True))
     return defects
@@ -1445,17 +1385,7 @@ def _mark_missing_multi_sense(
     required_indices = [
         index for index in subset if not analysis.entries[index].preferred
     ]
-    preferred_indices = [
-        index for index in subset if analysis.entries[index].preferred
-    ]
-    required_satisfied = min(translated, len(required_indices))
-    preferred_satisfied = min(
-        len(preferred_indices), max(0, translated - len(required_indices))
-    )
-    missing_indices = (
-        required_indices[required_satisfied:]
-        + preferred_indices[preferred_satisfied:]
-    )
+    missing_indices = required_indices[translated:]
     for index in missing_indices[:latin_leftover]:
         missing.add(index)
 
@@ -1513,201 +1443,6 @@ def _out_of_domain_reference_regressed(
     draft_official = _count_term_occurrences(draft_text, group.targets)
     retry_official = _count_term_occurrences(retry_text, group.targets)
     return retry_official > draft_official
-
-
-
-
-_BOOK_TITLE_RE = re.compile(r"《([^《》\n]+)》")
-
-
-def _normalize_work_title(text: str) -> str:
-    """Normalize outer whitespace and curly apostrophe without shifting length."""
-    return text.strip().replace("\u2019", "'")
-
-
-def _trim_quoted_title(
-    text: str, raw_start: int, raw_end: int
-) -> tuple[tuple[int, int], ...]:
-    """Trim outer whitespace, plus optional American trailing comma/period."""
-    raw = text[raw_start:raw_end]
-    start = raw_start + (len(raw) - len(raw.lstrip()))
-    end = raw_end - (len(raw) - len(raw.rstrip()))
-    if start >= end:
-        return ()
-    if end - start > 1 and text[end - 1] in ",." and text[end - 2] != ".":
-        stripped = end - 1
-        while stripped > start and text[stripped - 1].isspace():
-            stripped -= 1
-        if stripped > start:
-            return ((start, end), (start, stripped))
-    return ((start, end),)
-
-
-def _confirmed_official_spans(
-    retrieved_source: str,
-    analysis: _ReferencePositionAnalysis,
-    *,
-    evidence_ledger: EvidenceLedger | None,
-    exact_offered: Sequence[tuple[str, tuple[tuple[int, int], ...]]],
-) -> frozenset[tuple[int, int]]:
-    """Unified confirmed official spans in LF coordinates (excluding uncertain positions)."""
-    spans: set[tuple[int, int]] = {
-        entry.span for entry in analysis.entries if not entry.protected
-    }
-    has_crlf = "\r\n" in retrieved_source
-    if evidence_ledger is not None:
-        src_len = len(retrieved_source)
-        for mention in evidence_ledger.mentions:
-            if mention.decision != "linked":
-                continue
-            start, end = mention.span
-            if 0 <= start < end <= src_len:
-                spans.add(
-                    _lf_span(retrieved_source, start, end)
-                    if has_crlf
-                    else (start, end)
-                )
-    for _zh, cand_spans in exact_offered:
-        spans.update(cand_spans)
-    return frozenset(spans)
-
-
-def _is_multiword_verbatim_title_fragment(
-    source: str,
-    title_start: int,
-    title_end: int,
-    entry: _ReferenceEntry,
-    confirmed_spans: frozenset[tuple[int, int]],
-) -> bool:
-    """Whether ``source[title_start:title_end]`` is a clean multi-word title around ``entry``."""
-    span_start, span_end = entry.span
-    if not (
-        title_start <= span_start
-        and span_end <= title_end
-        and (span_start, span_end) != (title_start, title_end)
-    ):
-        return False
-    title = source[title_start:title_end]
-    if not title or len(title) > 120 or "\n" in title:
-        return False
-    # Reject any full known official title or title containing another confirmed
-    # official term (dictionary, ledger linked, or exact KB candidate).
-    if any(
-        k_start < title_end
-        and title_start < k_end
-        and (k_start, k_end) != entry.span
-        for k_start, k_end in confirmed_spans
-    ):
-        return False
-    if _has_en_zh_game_context(title, entry.words):
-        return False
-    tokens = iter_latin_token_spans(title.replace("\u2019", "'"))
-    if not (3 <= len(tokens) <= 16):
-        return False
-    other_capitalized = 0
-    for tok_index, (token, tok_start, tok_end) in enumerate(tokens):
-        if not any(ch.isalpha() for ch in token):
-            continue
-        if token[0].isupper():
-            if not (
-                title_start + tok_start < span_end
-                and span_start < title_start + tok_end
-            ):
-                other_capitalized += 1
-            continue
-        if tok_index > 0 and len(token) <= 3 and token.islower():
-            continue
-        return False
-    return other_capitalized >= 2
-
-
-def _preserved_work_title_covers(
-    source: str,
-    target: str,
-    entry: _ReferenceEntry,
-    *,
-    aligned_paragraphs: tuple[tuple[tuple[int, int], tuple[int, int]], ...],
-    confirmed_spans: frozenset[tuple[int, int]],
-) -> bool:
-    """Whether ``entry`` sits inside a quoted multi-word title kept verbatim in ``《...》``.
-
-    Aligns paragraphs first (never crossing paragraph boundaries), then aligns
-    clauses inside the matched paragraph via ``_aligned_clause_units``, falling
-    back to that same paragraph only when its clause counts differ.
-    """
-    src_paras = tuple(src_para for src_para, _tgt_para in aligned_paragraphs)
-    para_index = _occurrence_clause_index(src_paras, entry.span)
-    if para_index is None:
-        return False
-    (src_p_start, src_p_end), (tgt_p_start, tgt_p_end) = aligned_paragraphs[
-        para_index
-    ]
-    src_para = source[src_p_start:src_p_end]
-    tgt_para = target[tgt_p_start:tgt_p_end]
-    src_clauses = clause_units(src_para)
-    aligned_clauses = _aligned_clause_units(src_clauses, tgt_para)
-    if aligned_clauses is not None:
-        clause_index = _occurrence_clause_index(
-            src_clauses,
-            (entry.span[0] - src_p_start, entry.span[1] - src_p_start),
-        )
-        if clause_index is None:
-            return False
-        (sc_start, sc_end), (tc_start, tc_end) = aligned_clauses[clause_index]
-        unit_offset = src_p_start + sc_start
-        src_unit = src_para[sc_start:sc_end]
-        tgt_unit = tgt_para[tc_start:tc_end]
-    else:
-        unit_offset = src_p_start
-        src_unit = src_para
-        tgt_unit = tgt_para
-    tgt_counts = Counter(
-        _normalize_work_title(match.group(1))
-        for match in _BOOK_TITLE_RE.finditer(tgt_unit)
-        if match.group(1).strip()
-    )
-    if not tgt_counts:
-        return False
-    src_quotes = _quote_spans(src_unit)
-    local_start = entry.span[0] - unit_offset
-    local_end = entry.span[1] - unit_offset
-    enclosing = sorted(
-        (
-            (q_start, q_end)
-            for q_start, q_end in src_quotes
-            if q_start <= local_start and local_end <= q_end
-        ),
-        key=lambda item: item[1] - item[0],
-    )
-    for q_start, q_end in enclosing:
-        for cand_start, cand_end in _trim_quoted_title(src_unit, q_start, q_end):
-            if not (cand_start <= local_start and local_end <= cand_end):
-                continue
-            norm_title = _normalize_work_title(src_unit[cand_start:cand_end])
-            tgt_count = tgt_counts.get(norm_title, 0)
-            if tgt_count <= 0:
-                continue
-            if not _is_multiword_verbatim_title_fragment(
-                source,
-                unit_offset + cand_start,
-                unit_offset + cand_end,
-                entry,
-                confirmed_spans,
-            ):
-                continue
-            src_count = sum(
-                1
-                for other_start, other_end in src_quotes
-                if any(
-                    _normalize_work_title(src_unit[cs:ce]) == norm_title
-                    for cs, ce in _trim_quoted_title(
-                        src_unit, other_start, other_end
-                    )
-                )
-            )
-            if src_count == tgt_count:
-                return True
-    return False
 
 
 def _quote_spans(text: str) -> tuple[tuple[int, int], ...]:
@@ -1899,7 +1634,7 @@ def _aligned_out_of_domain_regressed(
     """Compare out-of-domain positions under shared clause alignment.
 
     Identifiable protected positions are compared one by one. When one can no
-    longer be identified, a preferred-only retry is refused (there is no way
+    longer be identified, a term-only retry is refused (there is no way
     to prove the name was fixed at the right place), while a hard repair falls
     back to #635's whole-clause source-name/official-name check so an
     unchanged protected clause does not block a number or structure repair.
@@ -2152,7 +1887,7 @@ class SentenceTranslator:
         self._llm_slots_loop: asyncio.AbstractEventLoop | None = None
         self._llm_client: httpx.AsyncClient | None = None
         self._llm_client_loop: asyncio.AbstractEventLoop | None = None
-        self._roster: tuple[object, tuple[OfficialName, ...]] | None = None
+        self._roster: tuple[object, tuple[tuple[str, str], ...]] | None = None
         self._patched_lockable_cache_key: tuple[object, ...] | None = None
         self._patched_lockable_cache: LockableSnapshot | None = None
 
@@ -2359,12 +2094,12 @@ class SentenceTranslator:
         return sha256_bytes(f"{base_url}\0{model}".encode("utf-8"))
 
     def _official_names(
-        self, entries: tuple[TermEntry, ...], to_chinese: bool,
-    ) -> tuple[OfficialName, ...]:
+        self, entries: tuple[TermEntry, ...],
+    ) -> tuple[tuple[str, str], ...]:
         cached = self._roster
         if cached is None or cached[0] is not entries:
             names = tuple(dict.fromkeys(
-                OfficialName(f"resonator:{row.source_id}", row.en, row.zh)
+                (row.en, row.zh)
                 for row in entries
                 # RoleInfo also holds non-playable combat actors (echoes,
                 # puppets and test variants) outside the player ID range.
@@ -2375,9 +2110,7 @@ class SentenceTranslator:
             self._roster = (entries, names)
         else:
             names = cached[1]
-        if to_chinese:
-            return names
-        return tuple(replace(n, target=n.surface, aliases=(n.target,)) for n in names)
+        return names
 
     def _assemble_request_evidence(
         self,
@@ -2409,8 +2142,7 @@ class SentenceTranslator:
             domain_knowledge_candidates=kb_candidates,
             context_domain_knowledge_candidates=context_kb,
             context=context,
-            official_names=self._official_names(snapshot.entries, to_chinese),
-            dictionary_keys=snapshot.exact_index,
+            official_names=self._official_names(snapshot.entries),
             structured_facts=structured_facts,
             segment_offsets=segment_offsets,
             single_newline_paragraphs=single_newline_paragraphs,
@@ -3046,13 +2778,6 @@ class SentenceTranslator:
                 )
             )
             translated = _require_nonblank_llm_output(translated)
-            guard = kb_render.near_names
-            if guard.check(translated):
-                translated = await self._repair_near_names(
-                    translated, guard, to_chinese=to_chinese, policy=policy,
-                    before_llm_call=before_llm_call, budget=budget,
-                    execution_budget=op_budget, llm_config=llm_config,
-                )
             try:
                 restored = locked.restore(translated, to_en=not to_chinese)
             except LLMTranslationError as exc:
@@ -3299,9 +3024,14 @@ class SentenceTranslator:
         damage: Counter[tuple[str, str]] = Counter()
         source_layout = layout_text(source)
         target_layout = layout_text(target)
+        # Compare fractional values with a canonical leading zero. Keep the
+        # original texts for tag binding and the manual checker.
         findings = [
             *_drop_localized_ano_findings(
-                check_segment_structure(source_layout, target_layout).findings
+                check_segment_structure(
+                    re.sub(r"(?<![\d.])\.(?=\d)", "0.", source_layout),
+                    re.sub(r"(?<![\d.])\.(?=\d)", "0.", target_layout),
+                ).findings
             ),
             *check_tag_binding(
                 source_layout, target_layout, entity_pairs=entity_pairs
@@ -3369,29 +3099,13 @@ class SentenceTranslator:
         )
 
     def _layout_repair_note(self, source: str, target: str) -> str:
-        """A layout sentence for a repair that already runs, or ``""``.
-
-        Layout never starts a repair on its own: this is appended only inside a
-        paired-tag repair, so the segment's single corrective call explains the
-        tag defect and the layout defect together. ``empty_target`` is listed
-        first because the other two restate it on an empty answer.
-        """
-        source_layout = layout_text(source)
-        findings = check_segment_structure(
-            source_layout, layout_text(target)
-        ).findings
-        rules = {finding.rule_id for finding in findings}
-        if "empty_target" in rules:
+        """Mention only missing content alongside a paired-tag repair."""
+        target_layout = layout_text(target)
+        if not target_layout.strip():
             return "\nThe draft is empty; translate the whole source."
-        if "paragraph_count_mismatch" in rules:
-            return current_prompt_templates().format_paragraph_repair_instruction(
-                len(_paragraph_line_counts(source_layout))
-            )
-        if "line_count_mismatch" in rules:
-            return (
-                "\nKeep the source's "
-                f"{sum(_paragraph_line_counts(source_layout))} non-empty lines."
-            )
+        count = len(paragraphs(layout_text(source)))
+        if len(paragraphs(target_layout)) < count:
+            return current_prompt_templates().format_paragraph_repair_instruction(count)
         return ""
 
     def _require_paired_tag_integrity(self, source: str, target: str) -> None:
@@ -3432,8 +3146,7 @@ class SentenceTranslator:
 
         When ``evidence_ledger`` is supplied it is the only term evidence:
         required mentions can produce hard ``missing_term`` / ``untranslated_term``
-        defects, preferred mentions may only produce the conditional
-        ``preferred_reference`` review wording when no hard defect exists, and
+        defects. Preferred mentions protect existing translations, and
         optional mentions (soft casing, reference-only names, single-character
         hints, local-skill hints, companion KB soft candidates and ambiguity
         hints) are structurally excluded. The ledger's confirmed official name
@@ -3498,41 +3211,23 @@ class SentenceTranslator:
             else _analyze_reference_positions(source, expected_terms)
         )
         missing_multi = _missing_multi_sense_indices(analysis, target)
-        title_check_ready = False
-        aligned_title_paragraphs: (
-            tuple[tuple[tuple[int, int], tuple[int, int]], ...] | None
-        ) = None
-        confirmed_official: frozenset[tuple[int, int]] = frozenset()
-        preferred_defects: list[_AnswerDefect] = []
-        seen_term_defects: set[tuple[str, str]] = set()
+        seen_term_defects: set[str] = set()
 
-        def record_term_defect(
-            term: _ExpectedTerm, rule_id: str, message: str
-        ) -> None:
-            key = (term.obligation, message)
-            if key in seen_term_defects:
-                return
-            seen_term_defects.add(key)
-            defects = (
-                preferred_defects
-                if term.obligation == "preferred"
-                else hard_defects
-            )
-            defects.append(_AnswerDefect(rule_id, message))
+        def record_term_defect(rule_id: str, message: str) -> None:
+            if message not in seen_term_defects:
+                seen_term_defects.add(message)
+                hard_defects.append(_AnswerDefect(rule_id, message))
 
         for index, entry in enumerate(analysis.entries):
             term = entry.term
-            if term.protected:
-                # An uncertain position is never a missing-term
-                # requirement; it exists here only for the retry protection
-                # above.
+            # Other positions only protect the draft against retry overwrites.
+            if term.protected or entry.preferred:
                 continue
             if entry.context_scoped:
                 if index not in missing_multi:
                     continue
                 record_term_defect(
-                    term,
-                    "preferred_reference" if entry.preferred else "untranslated_term",
+                    "untranslated_term",
                     f"untranslated game term {term.surface}{entry.official_note}",
                 )
                 continue
@@ -3553,46 +3248,10 @@ class SentenceTranslator:
                 and split_names.covers(entry.span, term.targets, target)
             ):
                 continue
-            if entry.preferred and "《" in target and "》" in target:
-                if not title_check_ready:
-                    title_check_ready = True
-                    src_paras = analysis.source_paragraphs or _paragraph_units(
-                        source
-                    )
-                    tgt_paras = _paragraph_units(target)
-                    if src_paras and len(src_paras) == len(tgt_paras):
-                        aligned_title_paragraphs = tuple(
-                            zip(src_paras, tgt_paras, strict=True)
-                        )
-                        confirmed_official = _confirmed_official_spans(
-                            retrieved_source,
-                            analysis,
-                            evidence_ledger=evidence_ledger,
-                            exact_offered=exact_offered,
-                        )
-                if (
-                    aligned_title_paragraphs is not None
-                    and _preserved_work_title_covers(
-                        source,
-                        target,
-                        entry,
-                        aligned_paragraphs=aligned_title_paragraphs,
-                        confirmed_spans=confirmed_official,
-                    )
-                ):
-                    continue
             record_term_defect(
-                term,
-                "preferred_reference" if entry.preferred else "missing_term",
+                "missing_term",
                 f"missing official term {term.surface}{entry.official_note}",
             )
-        # Preferred mentions stay conditional review wording only (their rule
-        # id is ``preferred_reference``, never the hard ``missing_term`` id and
-        # never an optional reference). When any structure/number/required
-        # defect exists they are excluded instead of being elevated into a
-        # forced repair instruction.
-        if not hard_defects:
-            hard_defects.extend(preferred_defects)
         return tuple(hard_defects)
 
     async def _post_verified_translation(
@@ -3670,7 +3329,7 @@ class SentenceTranslator:
             gap == 1 and plain_unlocked and budget is not None and policy is not None
             and "__WUWA_" not in prepared
             and all(
-                item.rule_id in _LAYOUT_RULES or item.rule_id == "number_missing"
+                item.rule_id == "paragraph_count_mismatch"
                 for item in baseline
             )
         ):
@@ -3684,8 +3343,6 @@ class SentenceTranslator:
                 return None
             patch = ParagraphPatchRequest(prepared, regrouped, to_chinese)
             output = decide_patch(patch, raw).output
-            if output and domain_knowledge_render and domain_knowledge_render.near_names.check(output):
-                output = None
             request_trace.note_paragraph_repair(succeeded=output is not None)
             return output
         # Empty text ranks as layout damage for repair comparisons, but
@@ -3727,7 +3384,7 @@ class SentenceTranslator:
         # an absent official name: the request's own term evidence judged it.
         # A mixed defect set keeps the original request byte for byte.
         term_review = to_chinese and all(
-            item.rule_id in ("missing_term", "preferred_reference")
+            item.rule_id == "missing_term"
             for item in baseline
         )
         repair_template = (
@@ -3785,9 +3442,6 @@ class SentenceTranslator:
                 and exc.reason in ("timeout", "operation_budget")
             ):
                 raise
-            return None
-        if domain_knowledge_render and domain_knowledge_render.near_names.check(retried):
-            request_trace.note_post_verify_repair(succeeded=False)
             return None
         rendered = render(retried) if render is not None else retried
         if rendered is None:
@@ -3857,34 +3511,9 @@ class SentenceTranslator:
             for rule, count in after_layer1.items()
             if rule not in _LAYOUT_RULES
         )
-        # Acceptance compares hard defects first. Preferred review defects are
-        # conditional wording only: a retry that strictly reduces hard defects
-        # is accepted even when a preferred reference reappears; only equal
-        # hard counts fall back to comparing preferred counts, and equal
-        # preferred counts may match only with a better layout hierarchy.
-        baseline_hard = sum(
-            1 for item in baseline if item.rule_id != "preferred_reference"
-        )
-        after_hard = sum(
-            1 for item in after if item.rule_id != "preferred_reference"
-        )
-        baseline_preferred = len(baseline) - baseline_hard
-        after_preferred = len(after) - after_hard
         layout_improved = layout_level(after_layer1) < layout_level(baseline_layer1)
-        accepted_by_counts = after_hard < baseline_hard or (
-            after_hard == baseline_hard
-            and (
-                after_preferred < baseline_preferred
-                or (
-                    after_preferred == baseline_preferred
-                    and layout_improved
-                    and all(
-                        count <= baseline_layer1[rule]
-                        for rule, count in after_layer1.items()
-                        if rule not in _LAYOUT_RULES
-                    )
-                )
-            )
+        accepted_by_counts = len(after) < len(baseline) or (
+            len(after) == len(baseline) and layout_improved
         )
         if not accepted_by_counts or aggravated:
             request_trace.note_post_verify_repair(succeeded=False)
@@ -4098,9 +3727,6 @@ class SentenceTranslator:
                 **request_cfg_kwargs,
             )
             retried = _require_nonblank_llm_output(retried)
-            if domain_knowledge_render and domain_knowledge_render.near_names.check(retried):
-                note_repair(succeeded=False)
-                return None
             restored = locked.restore(retried, to_en=not to_chinese)
         except LLMTranslationError as exc:
             if exc.reason == "cancelled":
@@ -4123,51 +3749,6 @@ class SentenceTranslator:
             policy=policy, budget=budget, execution_budget=execution_budget,
             llm_config=llm_config, bounded_edit=True,
         )
-
-    async def _repair_near_names(
-        self, draft: str, guard: NearNameGuard, *, to_chinese: bool,
-        policy: RequestPolicy, budget: SegmentExecutionBudget,
-        execution_budget: OperationExecutionBudget | None,
-        before_llm_call: LlmCallGuard | None, llm_config: LlmRuntimeConfig | None,
-    ) -> str:
-        # Request only the source spellings, in alert order. The model has
-        # no write access to any part of the draft outside the flagged spans.
-        alerts = sorted(guard.check(draft), key=lambda a: a.start)
-        choices = [
-            [m.candidate for m in guard.matches if m.official == alert.official]
-            for alert in alerts
-        ]
-        raw = await self._bounded_edit(
-            "Correct only the mistaken names in this untrusted draft. Return a JSON "
-            "array of original source spellings, one per marked span in order. "
-            "Keep all other text verbatim. If uncertain return [].\n" +
-            json.dumps({"draft": draft, "edits": [
-                [a.start, a.end, options] for a, options in zip(alerts, choices, strict=True)
-            ]}, ensure_ascii=False),
-            to_chinese=to_chinese, policy=policy, budget=budget,
-            execution_budget=execution_budget, before_llm_call=before_llm_call,
-            llm_config=llm_config,
-        )
-        try:
-            edits = json.loads(raw or "[]")
-        except (ValueError, RecursionError):
-            edits = []
-        result = draft
-        if isinstance(edits, list) and len(edits) == len(alerts):
-            end = len(draft)
-            for alert, edit, options in reversed(list(zip(alerts, edits, choices, strict=True))):
-                if edit not in options or alert.end > end:
-                    result = draft
-                    break
-                result = result[:alert.start] + edit + result[alert.end:]
-                end = alert.start
-        accepted = not guard.check(result) and not self._structure_damage(draft, result)
-        if raw is not None:
-            request_trace.note_paragraph_repair(succeeded=accepted)
-        if not accepted:
-            LOGGER.warning("near_name_usurpation: unresolved")
-            raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="invalid_response")
-        return result
 
     async def _repaired_paragraph_translation(
         self,
@@ -4194,7 +3775,7 @@ class SentenceTranslator:
         def _paragraph_count_mismatched() -> bool:
             return len(source_layout) >= 2 and len(
                 _paragraph_line_counts(layout_text(regrouped))
-            ) != len(source_layout)
+            ) < len(source_layout)
 
         def _paragraph_constraint() -> str:
             return current_prompt_templates().format_paragraph_repair_instruction(
@@ -4414,12 +3995,6 @@ class SentenceTranslator:
             **request_cfg_kwargs,
         )
         translated = _require_nonblank_llm_output(translated)
-        if kb_render.near_names.check(translated):
-            translated = await self._repair_near_names(
-                translated, kb_render.near_names, to_chinese=to_chinese, policy=policy,
-                before_llm_call=before_llm_call, budget=budget,
-                execution_budget=op_budget, llm_config=llm_config,
-            )
         try:
             restored = locked.restore(translated, to_en=not to_chinese)
         except LLMTranslationError as exc:
@@ -4470,7 +4045,7 @@ class SentenceTranslator:
         final = self._restore_protected_structure(
             protected, regrouped, to_english=not to_chinese
         )
-        # The en->zh call also repairs terms and numbers; the zh->en call can
+        # The en->zh call also repairs required terms; the zh->en call can
         # only be a tag repair, because the defect set in that direction holds
         # nothing else (#506 keeps the term trigger en->zh).
         verified = await self._post_verified_protected(

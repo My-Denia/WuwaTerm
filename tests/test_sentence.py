@@ -2198,15 +2198,6 @@ def test_single_gap_only_accepts_a_bounded_patch(monkeypatch, sample_db):
         assert posts[1]["max_tokens"] == 512
 
 
-def test_near_name_isolated_and_repaired_before_restore(monkeypatch, sample_db):
-    add_terms(sample_db, [TermRecord("resonator", "fixture", "1711", "1711", "洛瑟菈", "Lucilla")])
-    translator, posts = _thinking_llm(monkeypatch, sample_db, ["洛瑟菈来了。", '["Lucielle"]'])
-    assert _translate_opt(translator, "Lucielle arrived.", None, to_chinese=True) == "Lucielle来了。"
-    assert len(posts) == 2
-    assert "Lucielle" in posts[0]["system"]
-    assert "Lucilla" not in posts[0]["system"] and "洛瑟菈" not in posts[0]["system"]
-    assert "洛瑟菈来了。" in posts[1]["user"]
-
 
 @pytest.mark.parametrize(
     ("source", "context", "script", "expected_out", "expected_posts"),
@@ -2215,7 +2206,7 @@ def test_near_name_isolated_and_repaired_before_restore(monkeypatch, sample_db):
         ("Ｔitle.\r\rFirst.\r\nSecond.", _empty_context(), [MERGED_ANSWER, '["insert","Ｔitle.","标题行"]'], REPAIRED_ANSWER, 2),
         (SMALL_SOURCE, _empty_context(), [MERGED_ANSWER, INSERT_TITLE], REPAIRED_ANSWER, 2),
         (SMALL_SOURCE, None, [MERGED_ANSWER], MERGED_ANSWER, 2),
-        ("One paragraph only.", _empty_context(), [MERGED_ANSWER], MERGED_ANSWER, 2),
+        ("One paragraph only.", _empty_context(), [MERGED_ANSWER], MERGED_ANSWER, 1),
         (SMALL_SOURCE, _empty_context(), [MERGED_ANSWER, "还是\n两行而已"], MERGED_ANSWER, 2),
         (SMALL_SOURCE, _empty_context(), [MERGED_ANSWER, httpx.ReadTimeout("slow")], MERGED_ANSWER, 2),
         (SMALL_SOURCE, _empty_context(), [MERGED_ANSWER, LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="upstream")], MERGED_ANSWER, 2),

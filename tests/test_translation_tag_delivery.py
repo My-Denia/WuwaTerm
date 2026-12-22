@@ -390,6 +390,13 @@ def test_zh_en_tag_retry_that_loses_a_number_or_placeholder_is_rejected(
     assert llm.calls == 1
 
 
+def test_tag_retry_can_normalize_a_leading_decimal(tmp_path):
+    source = "<b>等待</b>.5秒。"
+    retry = "<b>Wait</b> 0.5 seconds."
+    translator, _ = _translator(tmp_path, (retry,))
+    assert _repair(translator, source, "Wait .5 seconds.") == retry
+
+
 def test_zh_en_tag_retry_keeps_a_confirmed_official_name(tmp_path):
     source = "暮色里，<te href=1>今汐</te>来了。"
     retry = "<te href=1>At dusk</te>, Jinhsi arrived."
@@ -434,7 +441,7 @@ def test_en_zh_tag_damage_joins_the_post_verify_repair(tmp_path):
     assert llm.calls == 2
 
 
-def test_en_zh_valid_draft_with_a_term_defect_is_not_killed(tmp_path):
+def test_en_zh_valid_draft_with_a_preferred_reference_is_delivered(tmp_path):
     translator, llm = _translator(
         tmp_path,
         ("<b>共鸣者出现了。</b>", "<b>共鸣者又出现了。</b>"),
@@ -444,7 +451,7 @@ def test_en_zh_valid_draft_with_a_term_defect_is_not_killed(tmp_path):
     assert _translate(
         translator, "<b>The Resonator Jinhsi appears.</b>", to_chinese=True
     ) == "<b>共鸣者出现了。</b>"
-    assert llm.calls == 2
+    assert llm.calls == 1
 
 
 # --------------------------------------------------------------------------

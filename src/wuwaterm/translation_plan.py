@@ -21,7 +21,7 @@ import threading
 import time
 import unicodedata
 from collections import deque
-from collections.abc import Callable, Container, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, fields, replace
 from typing import Any, Literal, Protocol
@@ -38,10 +38,8 @@ from .document_anchor import (
 )
 from .entity_scope import (
     ArchiveFact,
-    NearNameGuard,
-    OfficialName,
     SurfaceScope,
-    build_near_name_guard,
+    document_wuwa_anchors,
     classify_surface,
     scope_archive_facts,
 )
@@ -160,7 +158,7 @@ RETRY_BUDGET_HEADROOM_SECONDS = 2.0
 POSTPROCESS_POLICY_VERSION = (
     "paragraph-regroup-v2+restore-v2+tag-integrity-v2+mention-evidence-v2"
     "+term-review-v4+contextual-position-v1+kb-full-name-v2"
-    "+entity-position-v2+paragraph-patch-v1"
+    "+entity-position-v2+paragraph-patch-v1+hard-repair-v2+domain-scope-v2"
 )
 PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE = (
     "\nThe source has exactly {paragraphs} paragraphs separated by "
@@ -2087,7 +2085,7 @@ class CompactDomainKnowledgeRender:
     # their line survived the same budget. They never duplicate a locked
     # ``source=target`` line and never carry a term obligation.
     background_facts: tuple[StructuredEntityFact, ...] = ()
-    near_names: NearNameGuard = NearNameGuard(())
+    admitted_references: tuple[TermReference, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -3167,17 +3165,6 @@ def _reference_can_establish_domain_context(reference: TermReference) -> bool:
     )
 
 
-def _visible_references(
-    references: Sequence[TermReference | tuple[str, str, str, str]],
-    guard: NearNameGuard,
-) -> tuple[TermReference, ...]:
-    blocked = {m.official.surface.casefold() for m in guard.matches}
-    return tuple(
-        ref for item in references
-        if (ref := coerce_term_reference(item)).en.casefold() not in blocked
-    )
-
-
 _WORK_SPECIFIC_HINTS = ("ability: ", "outfit: ", "共鸣能力: ", "衣装: ")
 
 
@@ -3187,8 +3174,7 @@ def _scope_background(
     source: str,
     context: TranslationContextProtocol | None,
     official: Sequence[str],
-    names: Sequence[OfficialName],
-    guard: NearNameGuard,
+    names: Sequence[tuple[str, str]],
     single_newline: bool,
 ) -> tuple[StructuredEntityFact, ...]:
     if not facts:
@@ -3224,21 +3210,17 @@ def _scope_background(
         }
         surfaces = {name for name in official if name.casefold() not in colliding}
         if colliding:
-            for name in names:
-                forms = (name.surface, name.target, *name.aliases)
-                if classify_surface(name.surface, aliases=forms[1:]) is SurfaceScope.DISTINCTIVE:
-                    surfaces.update(forms)
+            for en, zh in names:
+                if classify_surface(en, aliases=(zh,)) is SurfaceScope.DISTINCTIVE:
+                    surfaces.update((en, zh))
         decision = scope_archive_facts(
             text, tuple(scoped), official_surfaces=surfaces,
-            confirmed_terms=confirmed, near_name_guard=guard,
+            confirmed_terms=confirmed,
             single_newline_paragraphs=single_newline,
         )
         denied = {drop.fact.entity_id for drop in decision.dropped}
-    blocked = {m.official.surface.casefold() for m in guard.matches}
-    blocked_ids = set(guard.blocked_entity_ids())
     return tuple(
-        f for f in facts if f.en.casefold() not in blocked and f.entity_id not in blocked_ids
-        and (not f.anchored or f.surface in spans)
+        f for f in facts if (not f.anchored or f.surface in spans)
         and not (f.anchored and f.entity_id in denied and f.hint.startswith(_WORK_SPECIFIC_HINTS))
     )
 
@@ -3261,8 +3243,7 @@ def assemble_request_evidence(
     token_ratio: float = DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
     structured_facts: Sequence[StructuredEntityFact] = (),
     context: TranslationContextProtocol | None = None,
-    official_names: Sequence[OfficialName] = (),
-    dictionary_keys: Container[str] = (),
+    official_names: Sequence[tuple[str, str]] = (),
 ) -> RequestEvidence:
     """Assemble one request's evidence ledger and final compact KB render once.
 
@@ -3279,22 +3260,34 @@ def assemble_request_evidence(
     archive_spans = _confirmed_archive_spans(
         source_text, locks, refs, to_chinese=to_chinese, segment_offsets=segment_offsets,
     )
-    guard = build_near_name_guard(
-        source_text, official_names, dictionary_keys=dictionary_keys,
-        covered_spans={span for spans in archive_spans.values() for span in spans},
-    )
-    if guard.matches:
-        # The matcher returns case-folded keys. Keep the actual source spelling.
-        spellings = {
-            "".join(c for c in word.casefold() if c.isalnum()): word
-            for word in re.findall(r"[A-Z][A-Za-z’'-]+", source_text)
-        }
-        guard = NearNameGuard(tuple(
-            replace(m, candidate=spellings.get(m.candidate, m.candidate))
-            for m in guard.matches if m.candidate.isascii() == to_chinese
-        ))
+    merged_kb = (*context_domain_knowledge_candidates, *domain_knowledge_candidates)
+    document, _ = getattr(context, "archive_document", None) or (source_text, 0)
+    if to_chinese and (refs or merged_kb):
+        if context and context.before and not getattr(context, "archive_document", None):
+            document = context.before.source + "\n\n" + document
+        folded_document = document.casefold()
+        anchors = document_wuwa_anchors(
+            document,
+            official_surfaces=(
+                *(r.source for r in refs if r.origin in ("dictionary", "")),
+                *(lock[2] for lock in locks if len(lock) > 2),
+                *archive_anchor_surfaces(tuple(
+                    c for c in merged_kb if isinstance(c, DomainKnowledgeCandidate)
+                )),
+                *(en for en, _ in official_names if en.casefold() in folded_document),
+            ),
+        )
+        if not anchors:
+            refs = tuple(
+                r for r in refs if r.origin not in ("dictionary", "")
+                or classify_surface(r.source) is SurfaceScope.DISTINCTIVE
+            )
+            merged_kb = tuple(
+                c for c in merged_kb
+                if classify_surface(getattr(c, "source_surface", "")) is SurfaceScope.DISTINCTIVE
+            )
     selections = _prompt_reference_selections(
-        locked_source, locks, _visible_references(references, guard), to_chinese=to_chinese
+        locked_source, locks, refs, to_chinese=to_chinese
     )
     lock_source_index = 2 if to_chinese else 1
     locked_surfaces = tuple(
@@ -3325,17 +3318,6 @@ def assemble_request_evidence(
             for span in spans
         )
     )
-    merged_kb: tuple[object, ...] = (
-        *context_domain_knowledge_candidates,
-        *domain_knowledge_candidates,
-    )
-    if guard.matches:
-        blocked = {m.official.surface.casefold() for m in guard.matches}
-        blocked_ids = set(guard.blocked_entity_ids())
-        merged_kb = tuple(
-            c for c in merged_kb if getattr(c, "en", "").casefold() not in blocked
-            and getattr(c, "entity_id", "") not in blocked_ids
-        )
     selected_kb = (
         prepare_prompt_domain_knowledge_candidates(
             prepared,
@@ -3360,7 +3342,7 @@ def assemble_request_evidence(
               and ref.category not in _NON_AUTHORIZING_REFERENCE_CATEGORIES),
             *archive_anchor_surfaces(selected_kb),
         ),
-        official_names, guard, single_newline_paragraphs,
+        official_names, single_newline_paragraphs,
     )
     kb_render = render_compact_domain_knowledge(
         selected_kb,
@@ -3371,7 +3353,7 @@ def assemble_request_evidence(
         token_ratio=token_ratio,
         structured_facts=structured_facts,
     )
-    kb_render = replace(kb_render, near_names=guard)
+    kb_render = replace(kb_render, admitted_references=refs)
     mentions: list[EvidenceMention] = []
 
     def _add_mention(
@@ -4072,11 +4054,47 @@ def build_translation_prompt(
         raise ValueError(
             f"unknown ambiguous_mention_exposure {ambiguous_mention_exposure!r}"
         )
+    ledger = plan.evidence_ledger
+    kb_render = plan.domain_knowledge_render
+    if ledger is None:
+        context_kb = (
+            tuple(getattr(plan.context, "domain_knowledge_candidates", ()) or ())
+            if plan.context is not None
+            else ()
+        )
+        assembly = assemble_request_evidence(
+            source_text=plan.source_text,
+            prepared_text=plan.prepared_text,
+            locked_text=plan.locked_text,
+            locks=plan.locks,
+            references=plan.references,
+            to_chinese=plan.to_chinese,
+            domain_knowledge_candidates=plan.domain_knowledge_candidates,
+            context_domain_knowledge_candidates=context_kb,
+            ambiguous=plan.ambiguous,
+            context=plan.context,
+            single_newline_paragraphs=(
+                plan.context is None and not plan.html_mode
+            ),
+            templates=plan.prompt_templates,
+        )
+        ledger = assembly.ledger
+        kb_render = assembly.domain_knowledge
+    elif kb_render is None:
+        # A manually supplied ledger without its final render is rendered from
+        # its already-trimmed KB mentions without re-running admission.
+        kb_render = render_compact_domain_knowledge(
+            domain_knowledge_candidates_from_ledger(
+                ledger, to_chinese=plan.to_chinese
+            ),
+            to_chinese=plan.to_chinese,
+            templates=plan.prompt_templates,
+            source_text=plan.source_text,
+        )
     selections = _prompt_reference_selections(
         plan.locked_text, plan.locks,
-        _visible_references(plan.references, plan.domain_knowledge_render.near_names)
-        if plan.domain_knowledge_render else plan.references,
-        to_chinese=plan.to_chinese
+        kb_render.admitted_references if kb_render.admitted_references is not None else plan.references,
+        to_chinese=plan.to_chinese,
     )
     coerced_refs = selections.coerced_refs
     # Identity pairs are never rendered, so they must not pull the scope block
@@ -4206,49 +4224,6 @@ def build_translation_prompt(
     official_surfaces = official_source_surfaces(
         plan.locks, coerced_refs, to_chinese=plan.to_chinese
     )
-    ledger = plan.evidence_ledger
-    kb_render = plan.domain_knowledge_render
-    if ledger is None:
-        context_kb = (
-            tuple(getattr(plan.context, "domain_knowledge_candidates", ()) or ())
-            if plan.context is not None
-            else ()
-        )
-        assembly = assemble_request_evidence(
-            source_text=plan.source_text,
-            prepared_text=plan.prepared_text,
-            locked_text=plan.locked_text,
-            locks=plan.locks,
-            references=coerced_refs,
-            to_chinese=plan.to_chinese,
-            domain_knowledge_candidates=plan.domain_knowledge_candidates,
-            context_domain_knowledge_candidates=context_kb,
-            ambiguous=plan.ambiguous,
-            context=plan.context,
-            single_newline_paragraphs=(
-                plan.context is None and not plan.html_mode
-            ),
-            templates=templates,
-        )
-        ledger = assembly.ledger
-        kb_render = assembly.domain_knowledge
-    elif kb_render is None:
-        # A manually supplied ledger without its final render is rendered from
-        # its already-trimmed KB mentions without re-running admission.
-        kb_render = render_compact_domain_knowledge(
-            domain_knowledge_candidates_from_ledger(
-                ledger, to_chinese=plan.to_chinese
-            ),
-            to_chinese=plan.to_chinese,
-            templates=templates,
-            source_text=plan.source_text,
-        )
-    if kb_render.near_names.matches:
-        names = tuple(dict.fromkeys(m.candidate for m in kb_render.near_names.matches))
-        system_content += (
-            "\nKeep or transliterate these unlisted names as written, never substitute "
-            "a similar official character or its translation: " + ", ".join(names)
-        )
     renderable_kb = kb_render.selected_candidates
     if plan.context is not None:
         raw_glossary = tuple(
@@ -4328,12 +4303,6 @@ def build_translation_prompt(
                 + "\n"
             )
     passages = _parallel_passages(plan.parallel_examples)
-    if passages and any(
-        m.official.surface.casefold() in passages.casefold()
-        or (m.official.target and m.official.target in passages)
-        for m in kb_render.near_names.matches
-    ):
-        passages = ""
     if passages:
         system_content += templates.parallel_text + passages + "\n"
     if prompt_suffix:

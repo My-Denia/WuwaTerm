@@ -1,7 +1,5 @@
 """Document- and occurrence-scoped entity evidence for one translation request.
 
-Two failures motivate this module, and they pull in opposite directions.
-
 A name that also belongs to another work (``Lucy`` exists in both Wuthering
 Waves and Zenless Zone Zero) must not drag Wuthering Waves dossier facts into a
 document about the other game. But the same name inside a real Wuthering Waves
@@ -19,19 +17,11 @@ only from document-level evidence: a non-self distinctive Wuwa anchor anywhere
 in the document, an explicit work declaration, or a user-confirmed term -- and
 never inside a chapter that has switched to another work. A name can never
 prove its own document is Wuthering Waves, so a bare ``Lucy`` proves nothing.
-
-The second failure is the near name: an unrecorded proper name (``Lucielle``)
-that is one or two edits from an official entity (``Lucilla``). Injecting the
-official dossier there invites the model to substitute the known character.
-:class:`NearNameGuard` therefore blocks those official entity ids from soft
-reference/archive injection, and after generation reports (never rewrites) an
-answer that produced the official rendering even though the source never named
-it. Not knowing is allowed; usurping is not.
 """
 
 from __future__ import annotations
 
-from collections.abc import Container, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 import re
@@ -85,11 +75,7 @@ _COMMON_ENGLISH_GIVEN_NAMES: frozenset[str] = frozenset(
         "thomas", "victor", "victoria", "william", "zoe",
     }
 )
-# Ordinary English words that a sentence can capitalize. Near-name matching
-# compares capitalized Latin tokens, so without this filter a sentence-initial
-# "Role" would sit two edits from "Rover". Generic vocabulary, not a roster;
-# the list errs toward containing too much (a filtered word only costs a
-# missed block, while an unfiltered one raises a false guard).
+# Common vocabulary cannot independently establish a game context.
 _COMMON_ENGLISH_WORDS: frozenset[str] = frozenset(
     {
         "ability", "about", "above", "accept", "across", "action", "add",
@@ -134,7 +120,7 @@ _COMMON_ENGLISH_WORDS: frozenset[str] = frozenset(
         "measure", "meet", "member", "mention", "message", "method", "middle",
         "might", "mile", "mind", "minute", "miss", "model", "modern", "moment",
         "money", "month", "more", "morning", "most", "mother", "move", "movie",
-        "much", "music", "must", "name", "nation", "nature", "near", "need",
+        "mars", "much", "music", "must", "name", "nation", "nature", "near", "need",
         "network", "never", "new", "news", "next", "nice", "night", "nine",
         "none", "north", "note", "nothing", "notice", "now", "number", "occur",
         "off", "offer", "office", "often", "oil", "old", "once", "one", "only",
@@ -449,7 +435,6 @@ def _has_non_self_anchor(anchors: Sequence[str], surface: str) -> bool:
 
 
 class ArchiveDropReason(str, Enum):
-    NEAR_NAME = "near_name"
     OTHER_WORK = "other_work"
     NO_WUWA_CONTEXT = "no_wuwa_context"
 
@@ -499,7 +484,6 @@ def scope_archive_facts(
     *,
     official_surfaces: Iterable[str] = (),
     confirmed_terms: Iterable[str] = (),
-    near_name_guard: NearNameGuard | None = None,
     work_states: Sequence[ChapterWorkState] | None = None,
     single_newline_paragraphs: bool = False,
 ) -> ArchiveScopeDecision:
@@ -510,9 +494,7 @@ def scope_archive_facts(
     so it is not filtered out as self-referential. Otherwise an anchored fact
     passes when its surface is distinctive, or when the document holds a
     non-self Wuwa anchor and the paragraph it occurs in has not switched to
-    another work. A near-name block wins over both: an unrecorded name close
-    to an official one must not receive that official's dossier even in a Wuwa
-    document.
+    another work.
     """
     confirmed_terms = tuple(confirmed_terms)
     confirmed_here = tuple(
@@ -531,21 +513,11 @@ def scope_archive_facts(
             single_newline_paragraphs=single_newline_paragraphs
             or len(declared_works(source_text)) > 1,
         )
-    blocked = (
-        frozenset(near_name_guard.blocked_entity_ids())
-        if near_name_guard is not None
-        else frozenset()
-    )
     kept: list[ArchiveFact] = []
     dropped: list[DroppedArchiveFact] = []
     for fact in facts:
         if not fact.anchored:
             kept.append(fact)
-            continue
-        if fact.entity_id in blocked:
-            dropped.append(
-                DroppedArchiveFact(fact, ArchiveDropReason.NEAR_NAME)
-            )
             continue
         position = fact.position
         if position is None:
@@ -578,350 +550,4 @@ def scope_archive_facts(
         )
     return ArchiveScopeDecision(
         kept=tuple(kept), dropped=tuple(dropped), anchors=anchors
-    )
-
-
-# --- near-name isolation --------------------------------------------------
-
-
-@dataclass(frozen=True)
-class OfficialName:
-    """One official record's source surface and (optional) target rendering."""
-
-    entity_id: str
-    surface: str
-    target: str = ""
-    aliases: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class NearNameMatch:
-    candidate: str
-    official: OfficialName
-    distance: int
-
-
-@dataclass(frozen=True)
-class NearNameAlert:
-    """A first answer that produced an official rendering the source never named."""
-
-    official: OfficialName
-    rendering: str
-    start: int
-    end: int
-    rule: str = "near_name_usurpation"
-
-
-# An edit budget of two covers a one- or two-character slip in ordinary names.
-# Longer names get one more edit of slack only when the normalized similarity
-# still reads as the same name (Lucielle/Lucilla: three edits over eight
-# scalars); the prefix requirement keeps unrelated names apart.
-_NEAR_MAX_DISTANCE = 2
-_NEAR_LONG_NAME_DISTANCE = 3
-_NEAR_LONG_NAME_MIN_LENGTH = 8
-_NEAR_LONG_NAME_SIMILARITY = 0.6
-# A Latin candidate needs four scalars to be a name at all; two CJK scalars
-# can be a deletion from a longer name, but never fuzz a two-scalar official.
-_NEAR_MIN_LATIN_LENGTH = 4
-_NEAR_MIN_CJK_LENGTH = 2
-_NEAR_MIN_LENGTH_RATIO = 0.6
-_NEAR_MIN_LATIN_PREFIX = 2
-_LATIN_CANDIDATE_RE = re.compile(r"[A-Z][A-Za-z'’\-]+")
-_CJK_RUN_RE = re.compile(r"[\u3400-\u9fff]+")
-# Bound on the windows one official name may probe. The first-scalar prefilter
-# below already cuts the scan by an order of magnitude; this cap keeps a long
-# document with many official names from turning the guard into a quadratic
-# pass. A skipped window can only cost a missed block, never a wrong one.
-_MAX_NEAR_WINDOWS_PER_NAME = 4000
-
-
-def _damerau_levenshtein(left: str, right: str) -> int:
-    """Optimal-string-alignment distance: insert, delete, substitute, transpose."""
-    if left == right:
-        return 0
-    if not left:
-        return len(right)
-    if not right:
-        return len(left)
-    rows = [[0] * (len(right) + 1) for _ in range(len(left) + 1)]
-    for i in range(len(left) + 1):
-        rows[i][0] = i
-    for j in range(len(right) + 1):
-        rows[0][j] = j
-    for i in range(1, len(left) + 1):
-        for j in range(1, len(right) + 1):
-            cost = 0 if left[i - 1] == right[j - 1] else 1
-            rows[i][j] = min(
-                rows[i - 1][j] + 1,
-                rows[i][j - 1] + 1,
-                rows[i - 1][j - 1] + cost,
-            )
-            if (
-                i > 1
-                and j > 1
-                and left[i - 1] == right[j - 2]
-                and left[i - 2] == right[j - 1]
-            ):
-                rows[i][j] = min(rows[i][j], rows[i - 2][j - 2] + 1)
-    return rows[len(left)][len(right)]
-
-
-def near_name_distance(candidate: str, official: str) -> int | None:
-    """Edit distance when the two read as one name, else ``None``.
-
-    Both sides are already normalized keys. Exact equality is not a near name
-    (that is a real mention), and the length/prefix bounds keep an unrelated
-    short word from matching a long name by edit budget alone.
-    """
-    if candidate == official:
-        return None
-    min_length = (
-        _NEAR_MIN_LATIN_LENGTH if candidate.isascii() else _NEAR_MIN_CJK_LENGTH
-    )
-    if len(candidate) < min_length:
-        return None
-    shorter, longer = sorted((len(candidate), len(official)))
-    if shorter / longer < _NEAR_MIN_LENGTH_RATIO:
-        return None
-    if _CJK_RE.search(official):
-        if len(official) < 3 or is_ordinary_cjk_word(candidate):
-            return None
-        if len(set(_CJK_RE.findall(candidate)).intersection(official)) < 2:
-            return None
-        limit = 1 if len(official) == 3 else _NEAR_MAX_DISTANCE
-        if abs(len(candidate) - len(official)) > limit:
-            return None
-        distance = _damerau_levenshtein(candidate, official)
-        return distance if distance <= limit else None
-    if not candidate.isascii() or not official.isascii():
-        return None
-    prefix = 0
-    for left_char, right_char in zip(candidate, official):
-        if left_char != right_char:
-            break
-        prefix += 1
-    if prefix < _NEAR_MIN_LATIN_PREFIX:
-        return None
-    distance = _damerau_levenshtein(candidate, official)
-    if distance <= _NEAR_MAX_DISTANCE:
-        return distance
-    if (
-        max(len(candidate), len(official)) >= _NEAR_LONG_NAME_MIN_LENGTH
-        and distance <= _NEAR_LONG_NAME_DISTANCE
-        and 1.0 - distance / max(len(candidate), len(official))
-        >= _NEAR_LONG_NAME_SIMILARITY
-    ):
-        return distance
-    return None
-
-
-def _mentions(text: str, surface: str) -> bool:
-    """Whether ``surface`` occurs as a whole name, tolerating regular inflection.
-
-    Latin names are matched with word boundaries, so ``Scar`` is not found
-    inside ``Scared`` and ``Lucilla`` not inside ``Lucillana``; the optional
-    ``'s``/``s``/``es`` suffix keeps a plural or possessive a real mention. CJK
-    names have no word boundaries and are matched exactly.
-    """
-    surface = surface.strip()
-    if not surface:
-        return False
-    if _CJK_RE.search(surface):
-        return surface in text
-    pattern = re.compile(
-        r"(?<![A-Za-z0-9])" + re.escape(surface) + r"(?:['’]s|es|s)?(?![A-Za-z0-9])",
-        re.IGNORECASE,
-    )
-    return pattern.search(text) is not None
-
-
-def _rendering_spans(answer: str, rendering: str) -> tuple[tuple[int, int], ...]:
-    """Exact occurrence spans of an official rendering in the answer.
-
-    A Latin rendering is matched as a whole word so ``Scar`` does not hit
-    ``Scared`` or ``Scarlet``; a CJK rendering has no word boundaries and is
-    matched literally.
-    """
-    if _CJK_RE.search(rendering):
-        spans: list[tuple[int, int]] = []
-        start = 0
-        while True:
-            position = answer.find(rendering, start)
-            if position < 0:
-                return tuple(spans)
-            spans.append((position, position + len(rendering)))
-            start = position + len(rendering)
-    pattern = re.compile(
-        r"(?<![A-Za-z0-9])" + re.escape(rendering) + r"(?![A-Za-z0-9])"
-    )
-    return tuple((match.start(), match.end()) for match in pattern.finditer(answer))
-
-
-def _candidate_windows(
-    source_text: str, official_key: str
-) -> tuple[str, ...]:
-    """Source substrings worth comparing with this official name.
-
-    Only windows that start with the official name's first scalar are kept:
-    a near name that changes the opening character is not the same name, and
-    the prefilter keeps the scan linear in practice.
-    """
-    windows: list[str] = []
-    first = official_key[:1]
-    if official_key.isascii():
-        for match in _LATIN_CANDIDATE_RE.finditer(source_text):
-            token = match.group(0)
-            parts = re.split("['’]", token, maxsplit=1)
-            if len(parts) == 2 and (
-                parts[0].casefold() in _COMMON_ENGLISH_WORDS
-                or parts[1].casefold() in {"ll", "re", "ve", "m", "d", "t"}
-            ):
-                continue
-            window = _name_key(token)
-            if window[:1] == first:
-                windows.append(window)
-    else:
-        width = len(official_key)
-        if width < 3:
-            return ()
-        for match in _CJK_RUN_RE.finditer(source_text):
-            run = match.group(0)
-            for size in range(max(_NEAR_MIN_CJK_LENGTH, width - 2), min(len(run), width + 2) + 1):
-                for start in range(len(run) - size + 1):
-                    if run[start] != first:
-                        continue
-                    windows.append(_name_key(run[start : start + size]))
-                    if len(windows) >= _MAX_NEAR_WINDOWS_PER_NAME:
-                        return tuple(
-                            dict.fromkeys(window for window in windows if window)
-                        )
-    return tuple(dict.fromkeys(window for window in windows if window))
-
-
-@dataclass(frozen=True)
-class NearNameGuard:
-    """What the near-name check found, and the output rule that follows.
-
-    ``matches`` is the list of unrecorded candidates close to an official
-    name. It blocks those official ids from soft reference/archive injection
-    and seeds :meth:`check`, which reports an official rendering in the answer
-    only when the source never named that official. It never replaces text.
-    """
-
-    matches: tuple[NearNameMatch, ...]
-
-    def blocked_entity_ids(self) -> tuple[str, ...]:
-        return tuple(
-            dict.fromkeys(match.official.entity_id for match in self.matches)
-        )
-
-    def check(self, answer: str) -> tuple[NearNameAlert, ...]:
-        alerts: list[NearNameAlert] = []
-        seen: set[tuple[str, int, int]] = set()
-        for match in self.matches:
-            rendering = match.official.target.strip()
-            if not rendering:
-                continue
-            for start, end in _rendering_spans(answer, rendering):
-                key = (match.official.entity_id, start, end)
-                if key in seen:
-                    continue
-                seen.add(key)
-                alerts.append(
-                    NearNameAlert(
-                        official=match.official,
-                        rendering=rendering,
-                        start=start,
-                        end=end,
-                    )
-                )
-        return tuple(sorted(alerts, key=lambda alert: (alert.start, alert.end)))
-
-
-def _is_ordinary_latin_candidate(candidate: str, source_text: str) -> bool:
-    """Whether a capitalized Latin window is just ordinary English.
-
-    Covers the shared homograph set, common given names, a compact frequent-word
-    set, and any word that also appears lowercase in the same text (a
-    sentence-initial capital is not a name).
-    """
-    if candidate in HOMOGRAPH_ENGLISH_WORDS:
-        return True
-    if candidate in _COMMON_ENGLISH_GIVEN_NAMES or candidate in _COMMON_ENGLISH_WORDS:
-        return True
-    return (
-        re.search(
-            rf"(?<![A-Za-z]){re.escape(candidate)}(?![A-Za-z])", source_text
-        )
-        is not None
-    )
-
-
-def build_near_name_guard(
-    source_text: str,
-    official_names: Sequence[OfficialName],
-    *,
-    covered_spans: Iterable[tuple[int, int]] = (),
-    dictionary_keys: Container[str] = (),
-) -> NearNameGuard:
-    """Find unrecorded names that sit too close to an official entity.
-
-    An official name that the source really mentions (including a plural or
-    possessive) is never a near name, and neither is a window that is itself a
-    mentioned official name: ``Lumi`` next to ``Lupa`` is a real mention, not a
-    typo. Ordinary English windows are filtered for the same reason (``Role``
-    is not a misspelling of ``Rover``). The closest official wins per candidate.
-    """
-    present_keys = {
-        _name_key(value)
-        for official in official_names
-        for value in (official.surface, official.target, *official.aliases)
-        if value.strip() and _mentions(source_text, value)
-    }
-    # Keep real mentions visible to the exact-name check above, but never
-    # mine a known term for a different character's near spelling.
-    uncovered = list(source_text)
-    for start, end in covered_spans:
-        if 0 <= start < end <= len(uncovered):
-            uncovered[start:end] = " " * (end - start)
-    candidate_text = "".join(uncovered)
-    components = {
-        _name_key(word)
-        for name in official_names
-        for surface in (name.surface, *name.aliases)
-        for word in _LATIN_TOKEN_RE.findall(surface)
-    }
-    best: dict[str, NearNameMatch] = {}
-    for official in official_names:
-        variants = tuple(
-            dict.fromkeys(
-                _name_key(value)
-                for value in (official.surface, official.target, *official.aliases)
-                if value.strip()
-            )
-        )
-        if not variants or any(variant in present_keys for variant in variants):
-            continue
-        for variant in variants:
-            for candidate in _candidate_windows(candidate_text, variant):
-                # Some official names (notably ordinary speaker labels)
-                # deliberately never become prompt references.
-                if candidate in present_keys or candidate in components or candidate in dictionary_keys:
-                    continue
-                if candidate.isascii() and _is_ordinary_latin_candidate(
-                    candidate, source_text
-                ):
-                    continue
-                distance = near_name_distance(candidate, variant)
-                if distance is None:
-                    continue
-                current = best.get(candidate)
-                if current is None or distance < current.distance:
-                    best[candidate] = NearNameMatch(
-                        candidate=candidate,
-                        official=official,
-                        distance=distance,
-                    )
-    return NearNameGuard(
-        matches=tuple(best[key] for key in sorted(best))
     )

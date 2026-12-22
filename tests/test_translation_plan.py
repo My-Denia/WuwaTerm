@@ -852,20 +852,33 @@ def test_archive_scope_keeps_pronouns_across_work_switches(prefix, surface, allo
     assert ("衣装:" in evidence.domain_knowledge.body) is allowed
 
 
-def test_unlisted_name_excludes_a_competing_soft_reference():
-    from wuwaterm.entity_scope import OfficialName
+def test_collision_references_need_document_evidence():
+    from wuwaterm.domain_knowledge import DomainKnowledgeCandidate
     from wuwaterm.translation_plan import assemble_request_evidence
 
-    source = "Lucielle arrived."
-    references = (TermReference("Lucielle", "洛瑟菈", "Lucilla", "resonator"),)
-    evidence = assemble_request_evidence(
-        source_text=source, to_chinese=True, references=references,
-        official_names=(OfficialName("resonator:1", "Lucilla", "洛瑟菈"),),
+    station = DomainKnowledgeCandidate(
+        "area:station", "station", "天槎空间站", "SkyArk Space Station", "area",
+        "official_authoritative", "lexical_alias", 0.9,
     )
-    spec = _spec(_plan(
-        source, to_chinese=True, references=references,
-        domain_knowledge_render=evidence.domain_knowledge, evidence_ledger=evidence.ledger,
-    ))
-    assert "Lucielle" in spec.system_prompt
-    assert "Lucilla" not in spec.system_prompt and "洛瑟菈" not in spec.system_prompt
-    assert not spec.rendered_prompt_references.items
+    for source, allowed in (
+        ("NASA sent a Rover to the station on Mars.", False),
+        ("Jinhsi and Rover found an Echo at the station on Mars.", True),
+    ):
+        refs = tuple(
+            TermReference(en, zh, en, "core_term")
+            for en, zh in (("Rover", "漂泊者"), ("Mars", "马尔斯"), ("Echo", "声骸"), ("Jinhsi", "今汐"))
+            if en in source
+        )
+        evidence = assemble_request_evidence(
+            source_text=source, to_chinese=True, references=refs,
+            domain_knowledge_candidates=(station,),
+        )
+        spec = _spec(_plan(
+            source, to_chinese=True, references=refs,
+            domain_knowledge_render=evidence.domain_knowledge, evidence_ledger=evidence.ledger,
+        ))
+        for term in ("漂泊者", "马尔斯", "声骸", "今汐"):
+            assert (term in spec.system_prompt) is allowed
+        if not allowed:
+            assert "天槎空间站" not in spec.system_prompt
+            assert not spec.rendered_prompt_references.items
