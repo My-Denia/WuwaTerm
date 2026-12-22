@@ -583,7 +583,7 @@ def test_corrective_attempt_kinds_and_prompt_template_identity(
         if len(repair_calls) == 1:
             return httpx.Response(200, json={"choices": [{"message": {"content": "一段话。"}}]})
         return httpx.Response(
-            200, json={"choices": [{"message": {"content": "第一段。\n\n第二段。"}}]}
+            200, json={"choices": [{"message": {"content": "<te href=1>第一段。</te>\n\n第二段。"}}]}
         )
 
     t_repair = SentenceTranslator(
@@ -592,9 +592,9 @@ def test_corrective_attempt_kinds_and_prompt_template_identity(
     try:
         ctx = TranslationContext(before=ContextBefore(source="Prev", target="前文"))
         out = asyncio.run(
-            t_repair.translate_async("Para one.\n\nPara two.", to_chinese=True, context=ctx)
+            t_repair.translate_async("<te href=1>Para one.</te>\n\nPara two.", to_chinese=True, context=ctx)
         )
-        assert out == "第一段。\n\n第二段。"
+        assert out == "<te href=1>第一段。</te>\n\n第二段。"
         assert [kind for kind, _ in recorded_specs] == ["initial", "paragraph_repair"]
         assert "Do not merge them." in repair_calls[1]["messages"][0]["content"]
     finally:
@@ -820,3 +820,52 @@ def test_en_zh_naturalness_boundary_and_soft_reference_categories(
         assert "Echo" in captured[0]["messages"][1]["content"]
     finally:
         asyncio.run(soft_translator.aclose())
+
+
+@pytest.mark.parametrize(
+    ("prefix", "surface", "allowed"),
+    [
+        ("Zenless Zone Zero", "Lucy", False),
+        ("Wuthering Waves\n\nZZZ", "Lucy", False),
+        ("Wuthering Waves", "Lucy", True),
+        ("", "Lucy", False),
+        ("", "Mornye", True),
+    ],
+)
+def test_archive_scope_keeps_pronouns_across_work_switches(prefix, surface, allowed):
+    from wuwaterm.domain_knowledge import StructuredEntityFact
+    from wuwaterm.translation_plan import assemble_request_evidence
+
+    source = f"{surface} uses her ability."
+    zh = "露西" if surface == "Lucy" else "莫宁"
+    facts = tuple(
+        StructuredEntityFact("resonator:1", surface, hint, zh=zh, en=surface, anchored=True)
+        for hint in ("性别: 女", "共鸣能力: 能力名", "衣装: 服装名")
+    )
+    context = TranslationContext(before=ContextBefore(prefix, "前文")) if prefix else None
+    evidence = assemble_request_evidence(
+        source_text=source, to_chinese=True, context=context,
+        locks=(("placeholder", zh, surface),), structured_facts=facts,
+    )
+    assert "性别: 女" in evidence.domain_knowledge.body
+    assert ("共鸣能力:" in evidence.domain_knowledge.body) is allowed
+    assert ("衣装:" in evidence.domain_knowledge.body) is allowed
+
+
+def test_unlisted_name_excludes_a_competing_soft_reference():
+    from wuwaterm.entity_scope import OfficialName
+    from wuwaterm.translation_plan import assemble_request_evidence
+
+    source = "Lucielle arrived."
+    references = (TermReference("Lucielle", "洛瑟菈", "Lucilla", "resonator"),)
+    evidence = assemble_request_evidence(
+        source_text=source, to_chinese=True, references=references,
+        official_names=(OfficialName("resonator:1", "Lucilla", "洛瑟菈"),),
+    )
+    spec = _spec(_plan(
+        source, to_chinese=True, references=references,
+        domain_knowledge_render=evidence.domain_knowledge, evidence_ledger=evidence.ledger,
+    ))
+    assert "Lucielle" in spec.system_prompt
+    assert "Lucilla" not in spec.system_prompt and "洛瑟菈" not in spec.system_prompt
+    assert not spec.rendered_prompt_references.items
