@@ -435,6 +435,33 @@ CREATE TABLE IF NOT EXISTS kb_phrases (
 KB_SCHEMA = KB_CORE_SCHEMA + KB_STRUCTURED_SCHEMA + KB_PARALLEL_SCHEMA
 
 
+def parse_dossier_relations(
+    raw_json: object, *, limit: int | None = None
+) -> tuple[KnowledgeDossierRelation, ...]:
+    """Decode ``kb_dossiers.relations_json`` into typed L3 relation edges."""
+    try:
+        raw_relations = json.loads(str(raw_json))
+    except (TypeError, ValueError):
+        return ()
+    if not isinstance(raw_relations, list):
+        return ()
+    relations: list[KnowledgeDossierRelation] = []
+    for rel in raw_relations:
+        if not isinstance(rel, dict) or not rel.get("target"):
+            continue
+        relations.append(
+            KnowledgeDossierRelation(
+                relation_type=str(rel.get("type", "")),
+                target=str(rel["target"]),
+                label_zh=str(rel.get("label_zh", "")),
+                label_en=str(rel.get("label_en", "")),
+            )
+        )
+        if limit is not None and len(relations) >= limit:
+            break
+    return tuple(relations)
+
+
 class KnowledgeBaseError(RuntimeError):
     """Base error raised when opening or reading ``knowledge.db`` fails."""
 
@@ -1652,23 +1679,7 @@ class KnowledgeBaseReader:
 
     @staticmethod
     def _dossier_from_row(row: sqlite3.Row) -> KnowledgeDossier:
-        relations: list[KnowledgeDossierRelation] = []
-        try:
-            raw_relations = json.loads(str(row["relations_json"]))
-        except json.JSONDecodeError:
-            raw_relations = []
-        if isinstance(raw_relations, list):
-            for rel in raw_relations:
-                if not isinstance(rel, dict) or not rel.get("target"):
-                    continue
-                relations.append(
-                    KnowledgeDossierRelation(
-                        relation_type=str(rel.get("type", "")),
-                        target=str(rel["target"]),
-                        label_zh=str(rel.get("label_zh", "")),
-                        label_en=str(rel.get("label_en", "")),
-                    )
-                )
+        relations = parse_dossier_relations(row["relations_json"])
         semantics: list[tuple[str, str, str]] = []
         try:
             card = json.loads(str(row["card_json"]))
@@ -1694,7 +1705,7 @@ class KnowledgeBaseReader:
             en=str(row["name_en"]),
             pronoun=str(row["pronoun"]),
             summary=str(row["summary"]),
-            relations=tuple(relations),
+            relations=relations,
             semantics=tuple(semantics),
         )
 
