@@ -820,6 +820,7 @@ footer div { display:flex; gap:20px; }
 @media(max-width:639px) {
   .document-workspace[data-mode="quick"] .editor-pane textarea:placeholder-shown { min-height:84px; height:84px; padding-block:8px; }
   .document-workspace[data-mode="quick"] .translation-knowledge-bar { padding:0; border:0; background:none; }
+  .document-workspace[data-mode="quick"] .retrieval-mode-control label { flex:1 1 0; min-width:0; }
   .document-workspace[data-mode="quick"] .retrieval-mode-control :is(label,select) { font-size:14px; }
 }
 

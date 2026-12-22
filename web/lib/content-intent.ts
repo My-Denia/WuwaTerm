@@ -2,12 +2,27 @@
 // and safe previewed replacement helpers for contextual knowledge inspection.
 
 import { scalarToUtf16 } from './review-report.js';
+import type { TermbaseEntry } from './termbase.ts';
 import { scalarOffset, type ScalarOffset, type Span } from './workbench-model.ts';
 
 const CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/u;
 const KANA_OR_HANGUL_RE = /[\u3040-\u30ff\uac00-\ud7af]/u;
 const SENTENCE_PUNCT_RE = /[。！？!?；;：:\n\r]/u;
 const LATIN_WORD_RE = /[A-Za-z0-9]/u;
+
+export function normMatch(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+type TermPair = Pick<TermbaseEntry, 'source' | 'target' | 'direction'>;
+
+// Sense rows carry folded English names while dossiers retain display casing.
+export function isAdoptedPair(entries: readonly TermPair[], pair: TermPair): boolean {
+  const source = normMatch(pair.source);
+  const target = normMatch(pair.target);
+  return entries.some(entry => entry.direction === pair.direction
+    && normMatch(entry.source) === source && normMatch(entry.target) === target);
+}
 
 export type SingleTermDetection = {
   isTermCandidate: boolean;

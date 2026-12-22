@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { msg } from '../../lib/messages.ts';
 import { expectEditorValue, fillEditor, setEditorSelection } from '../helpers/editor.mjs';
-import { BASE, fillPair, openManuscript, poolBody } from '../helpers/semantic-routes.mjs';
+import { BASE, fillPair, openManuscript, poolBody, switchTo } from '../helpers/semantic-routes.mjs';
 import { dictionary, echo, FRESH_MATCHER_REVISION, hash } from '../fixtures/manuscript.mjs';
 
 const M = msg('zh');
@@ -220,7 +220,12 @@ for (const [label, viewport] of [
 
     if (label === 'mobile') {
       await expect(page.getByTestId('retrieval-mode-select')).toBeVisible();
-      await expect(page.getByRole('button', { name: '翻译整句', exact: true })).toBeInViewport({ ratio: 1 });
+      for (const [language, name] of [['中文', '翻译整句'], ['English', 'Translate']]) {
+        await switchTo(page, language);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await expect(page.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 });
+      }
+      await switchTo(page, '中文');
     }
 
     // Quick mode zero-LLM single term detection chip -> open ContextPopover for retrieval candidate -> adopt as user_confirmed!

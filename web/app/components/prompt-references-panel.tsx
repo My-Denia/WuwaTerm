@@ -1,7 +1,7 @@
 'use client';
 
 import { useId, useState } from 'react';
-import { categoryLabel, labelJoiner } from '../../lib/dictionary-labels';
+import { categoryLabel, entityTypeLabel, labelJoiner } from '../../lib/dictionary-labels';
 import { fill, msg } from '../../lib/messages';
 import type {
   PromptReferenceCall,
@@ -260,7 +260,7 @@ export function PromptReferencesPanel({
                               const label = itemCategoryLabel(item);
                               return label ? ` · ${fill(p.itemCategory, { category: label })}` : '';
                             })()}
-                            {item.entity_type ? ` · ${fill(p.itemEntityType, { type: categoryLabel(lang, item.entity_type) })}` : ''}
+                            {item.entity_type ? ` · ${fill(p.itemEntityType, { type: entityTypeLabel(lang, item.entity_type) })}` : ''}
                             {item.trust_tier ? ` · ${fill(p.itemTrustTier, { tier: k.trustTiers[item.trust_tier] ?? item.trust_tier })}` : ''}
                             {item.retrieval_channel ? ` · ${fill(p.itemChannel, { channel: k.channels[item.retrieval_channel] ?? item.retrieval_channel })}` : ''}
                             {` · ${fill(p.itemCalls, { calls: item.call_indexes.map(ci => `#${ci + 1}`).join(', ') })}`}

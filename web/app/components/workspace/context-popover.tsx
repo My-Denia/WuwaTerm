@@ -5,6 +5,8 @@ import {
   buildReplacementPreviews,
   extractContextExcerpt,
   findSurfaceOccurrences,
+  isAdoptedPair,
+  normMatch,
   resolveFallbackInspectOutcome,
   resolveInspectDirection,
 } from '../../../lib/content-intent';
@@ -15,7 +17,7 @@ import {
 import { validKnowledgeQueryResponse } from '../../../lib/knowledge-query.js';
 import { fill, msg } from '../../../lib/messages';
 import { useRuntimeStore } from '../../../lib/runtime-provider';
-import { findMatchingTermbaseEntry, type PromoteResult, type TermbaseDirection, type TermbaseEntry, type TermbaseKind } from '../../../lib/termbase';
+import type { PromoteResult, TermbaseDirection, TermbaseEntry, TermbaseKind } from '../../../lib/termbase';
 import type { TmEntry } from '../../../lib/translation-memory';
 import type { UiLanguage } from '../../../lib/ui-language';
 import { workbenchFetch } from '../../../lib/ui-runtime';
@@ -165,10 +167,6 @@ type Props = {
   }) => PromoteResult;
   onApplyTargetSpans: (spans: readonly Span[], replacement: string) => { appliedCount: number; firstSpan: Span | null };
 };
-
-function normMatch(value: string): string {
-  return value.trim().toLowerCase();
-}
 
 type FallbackInspectResult =
   | { ok: true; data: KnowledgeInspectResponseData; dictionaryUnavailable: boolean }
@@ -564,7 +562,7 @@ export function ContextPopover({
   }
 
   function adoptionButton(zh: string, en: string, dossier: boolean) {
-    const adopted = !!findMatchingTermbaseEntry(termbaseEntries, termPair(zh, en));
+    const adopted = isAdoptedPair(termbaseEntries, termPair(zh, en));
     return (
       <button
         type="button"
@@ -799,9 +797,7 @@ export function ContextPopover({
                             {s.is_multi_role ? ` · ${c.senseMultiRole}` : ''}
                           </small>
                         </div>
-                        {s.surface && s.en_norm && !state.data.official && (
-                          {adoptionButton(s.surface, s.en_norm, false)}
-                        )}
+                        {s.surface && s.en_norm && !state.data.official && adoptionButton(s.surface, s.en_norm, false)}
                       </li>
                     ))}
                   </ul>

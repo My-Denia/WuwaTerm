@@ -1,7 +1,7 @@
 'use client';
 
 import { FormEvent, KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
-import { categoryLabel, labelJoiner } from '../../lib/dictionary-labels';
+import { entityTypeLabel, labelJoiner } from '../../lib/dictionary-labels';
 import {
   KNOWLEDGE_LIMITS,
   validKnowledgeQueryRequest,
@@ -457,7 +457,7 @@ export function KnowledgeLookup({
                     )}
                     <div>
                       <dt>{k.entityType}</dt>
-                      <dd>{categoryLabel(lang, hit.entity_type)}</dd>
+                      <dd>{entityTypeLabel(lang, hit.entity_type)}</dd>
                     </div>
                     <div>
                       <dt>{k.trustTier}</dt>
