@@ -400,13 +400,22 @@ def test_paragraphs_ignores_blank_blocks_and_normalizes_line_endings() -> None:
             "乙中。",
             "  A\n\n\n\n乙中。\n\n  C",
         ),
-        # Insert first: the existing text keeps its layout after the value.
+        # An odd separator run is one break, not a break plus a stray newline.
+        (
+            "A\n\nB middle\n\nC",
+            "  A\n\n\n  C",
+            "B middle",
+            "乙中。",
+            "  A\n\n\n乙中。\n\n  C",
+        ),
+        # Insert first: the existing text keeps its layout after the value,
+        # including a leading odd separator run.
         (
             "B\n\nA\n\nC",
-            "  A\n\n  C",
+            "\n\n\n  A\n\n  C",
             "B",
             "乙。",
-            "乙。\n\n  A\n\n  C",
+            "\n\n\n乙。\n\n  A\n\n  C",
         ),
         # Insert last: the draft is kept whole and one separator is appended.
         (
@@ -415,6 +424,22 @@ def test_paragraphs_ignores_blank_blocks_and_normalizes_line_endings() -> None:
             "B",
             "乙。",
             "  A\n\n  C\n\n乙。",
+        ),
+        # A trailing single newline is part of the last span; it stays a suffix.
+        (
+            "A\n\nC\n\nB",
+            "  A\n\n  C\n",
+            "B",
+            "乙。",
+            "  A\n\n  C\n\n乙。\n",
+        ),
+        # A trailing separator run is after the last span; it stays a suffix.
+        (
+            "A\n\nC\n\nB",
+            "  A\n\n  C\n\n",
+            "B",
+            "乙。",
+            "  A\n\n  C\n\n乙。\n\n",
         ),
     ],
 )

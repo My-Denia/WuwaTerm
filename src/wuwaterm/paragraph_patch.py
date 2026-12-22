@@ -126,7 +126,7 @@ class PatchDecision:
         return None if self.rejection is None else self.rejection.code
 
 
-_PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n")
+_PARAGRAPH_BREAK_RE = re.compile(r"\n(?:[ \t]*\n)+")
 
 
 def _normalize_line_endings(text: str) -> str:
@@ -418,7 +418,13 @@ def _decide_insert(
     draft = _normalize_line_endings(request.draft)
     spans = _paragraph_spans(draft)
     if index == len(spans):
-        output = draft + PARAGRAPH_SEPARATOR + value
+        # Keep the draft's trailing line endings as a suffix: the span of the
+        # last paragraph stops at the final separator, and a lone trailing
+        # newline is inside the span, so trim it before splicing.
+        end = spans[-1][1]
+        while end > spans[-1][0] and draft[end - 1] == "\n":
+            end -= 1
+        output = draft[:end] + PARAGRAPH_SEPARATOR + value + draft[end:]
     else:
         insert_at = spans[index][0]
         output = draft[:insert_at] + value + PARAGRAPH_SEPARATOR + draft[insert_at:]
