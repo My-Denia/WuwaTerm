@@ -176,8 +176,8 @@ test('semantic omitted_issues is surfaced explicitly in the semantic panel inste
     capabilities: CAPS,
     reviewReport,
     structure,
-    respond: req => ({
-      ...semantic(req),
+    respond: async req => ({
+      ...(await semantic(req)),
       truncated: true,
       truncated_reason: 'byte_limit',
       omitted_issues: 4,
