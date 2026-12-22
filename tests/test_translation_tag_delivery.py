@@ -333,9 +333,9 @@ def test_zh_en_line_mismatch_after_fixed_paragraphs_is_not_new_damage(tmp_path):
 
 
 def test_en_zh_line_mismatch_after_fixed_paragraphs_is_not_aggravated(tmp_path):
-    source = "The Resonator Jinhsi appears.\n\nAnother line."
+    source = "<te href=1>The Resonator Jinhsi appears.</te>\n\nAnother line."
     draft = "共鸣者出现了。另一行。"
-    retry = "今汐出现了。\n\n另一行\n再多一行。"
+    retry = "<te href=1>今汐出现了。</te>\n\n另一行\n再多一行。"
     translator, _llm = _translator(
         tmp_path,
         (draft, retry),

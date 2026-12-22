@@ -82,6 +82,8 @@ from .review import (
 )
 from . import request_trace
 from . import semantic_review_contract as _semantic_contract
+from .text_spans import paragraph_spans
+from .segmentation import Segment
 from .segmentation import WHITESPACE as _SEGMENT_WHITESPACE
 from .segmentation import segment_text as _segment_text
 from .semantic_review import (
@@ -436,6 +438,8 @@ class TranslationContext:
     # part of the translation-cache context identity when present.
     register: str | None = None
     doc_state: DocState | None = None
+    # Internal source coordinates only. Never serialized into the prompt.
+    archive_document: tuple[str, int] | None = field(default=None, repr=False)
 
 
 PROTECTED_MAX_STRUCTURES = 256
@@ -1309,8 +1313,10 @@ async def _translate_long_plain_text(
     pre-analysis runs first and its validated ``DocState`` is attached to
     every segment context.
     """
-    segments = _segment_text(
-        text, limit=resolve_translation_segment_limit(segment_limit)
+    segments = (
+        plan_translation_stream_segments(text, segment_limit=segment_limit)
+        if on_segment is not None
+        else tuple(_segment_text(text, limit=resolve_translation_segment_limit(segment_limit)))
     )
     segment_cores = [text[s.core_start : s.core_end] for s in segments]
     non_empty_segments = sum(1 for core in segment_cores if core)
@@ -1485,6 +1491,7 @@ async def _translate_long_plain_text(
                             document=document_register,
                         ),
                         doc_state=document_state,
+                        archive_document=(text, segment.core_start),
                     ),
                     execution_budget=op_budget,
                     **cfg_kwargs,
@@ -1602,11 +1609,29 @@ class TranslationStreamPreflight:
 
 def plan_translation_stream_segments(
     text: str, *, segment_limit: int | None = None
-) -> tuple[object, ...]:
-    """Segment boundaries using the exact window `_translate_long_plain_text` uses."""
-    return tuple(
-        _segment_text(text, limit=resolve_translation_segment_limit(segment_limit))
-    )
+) -> tuple[Segment, ...]:
+    """Share exact offsets between SSE preflight and delivery."""
+    limit = resolve_translation_segment_limit(segment_limit)
+    regular = tuple(_segment_text(text, limit=limit))
+    if len(text) <= limit or not regular or regular[0].end <= 1800:
+        return regular
+    # Keep the first complete paragraph group. Repack the tail with the
+    # usual window, retaining native whitespace ownership and hard cuts.
+    spans = paragraph_spans(text, single_newline_paragraphs=True)
+    for (_, end), (cut, _) in zip(spans, spans[1:]):
+        if cut > 1800:
+            break
+        if end - regular[0].core_start < 600:
+            continue
+        tail = _segment_text(text[cut:], limit=limit)
+        if len(tail) > len(regular):
+            return regular
+        return (
+            *_segment_text(text[:cut], limit=limit),
+            *(Segment(s.start + cut, s.end + cut, s.core_start + cut,
+                      s.core_end + cut, s.hard_cut) for s in tail),
+        )
+    return regular
 
 
 async def preflight_translation_stream(
@@ -1715,6 +1740,7 @@ async def translate_request_async(
         # this request kind so plain/protected keys stay unchanged.
         cache_scope_kwargs = {
             "long_text_segment_limit": resolve_translation_segment_limit(),
+            "stream_first_window": on_segment is not None,
             "document_brief_enabled": document_brief_enabled(),
         }
     cache_key, collector, cached = await _lookup_translation_cache(

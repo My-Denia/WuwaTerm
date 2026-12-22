@@ -498,3 +498,31 @@ preference line, never as a `TermReference` or a `__WUWA_TERM_...__` placeholder
 and it is dropped when the segment's own official locks or references already
 own the same source surface — so an official pair always wins, and no user entry
 can reach `POST /v1/reviews`.
+
+## Character evidence and bounded corrections
+
+An admitted name still supplies its dictionary rendering and generic facts
+such as pronouns. Ability and outfit facts require a distinctive name, an
+independent Wuthering Waves anchor in the document, or a confirmed glossary
+entry. A chapter that switches to another work withholds these facts until
+the document switches back. The planner checks source offsets, including
+earlier sections and read-only source context. A background line applies to
+the whole request, so every confirmed occurrence must qualify.
+
+An unlisted name close to a dictionary character suppresses the competing
+soft reference and dossier. Only those requests receive a name-specific
+instruction. Before placeholder restoration, an answer using the absent
+character's rendering can spend the segment's one correction on the flagged
+spans. Only original source spellings are accepted there. Unresolved
+substitution fails closed.
+
+For a single missing paragraph in unlocked plain text, the same correction
+budget permits one JSON insertion or split, capped at 512 output tokens.
+The validator checks the resulting text. An abstention or rejection keeps
+the draft. Broken paired tags retain the separate integrity repair and
+delivery check. No correction can claim a second slot.
+
+Long streaming requests can start at a natural paragraph boundary between
+600 and 1,800 Unicode scalars. The remaining text uses the configured window
+and the document gains at most one segment. Synchronous translation keeps
+its usual segmentation and a separate long-text cache key.

@@ -18,7 +18,7 @@ from wuwaterm_api.settings import ApiSettings
 
 TEST_SECRET = "metrics-test-secret-0123456789abcdef"
 SMALL_PARAGRAPH_SOURCE = "The title line.\n\nFirst body line.\nSecond body line."
-MERGED_PARAGRAPH_ANSWER = "标题行 第一行 合并了\n第二行"
+MERGED_PARAGRAPH_ANSWER = "第一行\n第二行"
 REPAIRED_PARAGRAPH_ANSWER = "标题行\n\n第一行\n第二行"
 REGROUP_ZH_SOURCE = "标题行\n\n第二行"
 REGROUP_EN_UNGROUPED = "Title line\nSecond line"
@@ -90,7 +90,7 @@ def test_api_runtime_metrics_and_strategy_summary_end_to_end(
         httpx.ReadTimeout("slow"),
         "短句已回退。",
         MERGED_PARAGRAPH_ANSWER,
-        REPAIRED_PARAGRAPH_ANSWER,
+        '["insert","The title line.","标题行"]',
         REGROUP_EN_UNGROUPED,
     ]
     call_idx = 0

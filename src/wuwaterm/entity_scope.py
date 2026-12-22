@@ -31,7 +31,7 @@ it. Not knowing is allowed; usurping is not.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Container, Iterable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 import re
@@ -770,7 +770,14 @@ def _candidate_windows(
     first = official_key[:1]
     if official_key.isascii():
         for match in _LATIN_CANDIDATE_RE.finditer(source_text):
-            window = _name_key(match.group(0))
+            token = match.group(0)
+            parts = re.split("['’]", token, maxsplit=1)
+            if len(parts) == 2 and (
+                parts[0].casefold() in _COMMON_ENGLISH_WORDS
+                or parts[1].casefold() in {"ll", "re", "ve", "m", "d", "t"}
+            ):
+                continue
+            window = _name_key(token)
             if window[:1] == first:
                 windows.append(window)
     else:
@@ -853,6 +860,9 @@ def _is_ordinary_latin_candidate(candidate: str, source_text: str) -> bool:
 def build_near_name_guard(
     source_text: str,
     official_names: Sequence[OfficialName],
+    *,
+    covered_spans: Iterable[tuple[int, int]] = (),
+    dictionary_keys: Container[str] = (),
 ) -> NearNameGuard:
     """Find unrecorded names that sit too close to an official entity.
 
@@ -868,6 +878,19 @@ def build_near_name_guard(
         for value in (official.surface, official.target, *official.aliases)
         if value.strip() and _mentions(source_text, value)
     }
+    # Keep real mentions visible to the exact-name check above, but never
+    # mine a known term for a different character's near spelling.
+    uncovered = list(source_text)
+    for start, end in covered_spans:
+        if 0 <= start < end <= len(uncovered):
+            uncovered[start:end] = " " * (end - start)
+    candidate_text = "".join(uncovered)
+    components = {
+        _name_key(word)
+        for name in official_names
+        for surface in (name.surface, *name.aliases)
+        for word in _LATIN_TOKEN_RE.findall(surface)
+    }
     best: dict[str, NearNameMatch] = {}
     for official in official_names:
         variants = tuple(
@@ -880,8 +903,10 @@ def build_near_name_guard(
         if not variants or any(variant in present_keys for variant in variants):
             continue
         for variant in variants:
-            for candidate in _candidate_windows(source_text, variant):
-                if candidate in present_keys:
+            for candidate in _candidate_windows(candidate_text, variant):
+                # Some official names (notably ordinary speaker labels)
+                # deliberately never become prompt references.
+                if candidate in present_keys or candidate in components or candidate in dictionary_keys:
                     continue
                 if candidate.isascii() and _is_ordinary_latin_candidate(
                     candidate, source_text

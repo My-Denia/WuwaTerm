@@ -963,16 +963,16 @@ def test_paragraph_repair_downgrades_high_to_low_when_remaining_window_is_tight(
         if idx == 0:
             now[0] = 125.0
             return "观众要求返场，他们鼓掌了。"
-        return "观众要求返场。\n\n他们鼓掌了。"
+        return "<te href=1>观众要求返场。</te>\n\n他们鼓掌了。"
 
     llm = ScriptedLlm(responder=responder)
     translator = SentenceTranslator(_make_encore_db(tmp_path), llm_timeout_seconds=45.0, llm_transport=llm.transport)
     out, records, _ = _run_with_translator(
         translator,
-        lambda t: t.translate_async("The audience shouted Encore after the show.\n\nThey clapped loudly.", to_chinese=True, context=TranslationContext(), execution_budget=budget),
+        lambda t: t.translate_async("<te href=1>The audience shouted Encore after the show.</te>\n\nThey clapped loudly.", to_chinese=True, context=TranslationContext(), execution_budget=budget),
     )
 
-    assert out == "观众要求返场。\n\n他们鼓掌了。" and llm.calls == 2
+    assert out == "<te href=1>观众要求返场。</te>\n\n他们鼓掌了。" and llm.calls == 2
     assert (llm.body(0)["reasoning_effort"], llm.body(1)["reasoning_effort"]) == ("high", "low")
     assert llm.read_timeouts[1] == pytest.approx(18.0)
     assert (records[0].attempt_kind, records[0].requested_effort) == ("initial", "high")

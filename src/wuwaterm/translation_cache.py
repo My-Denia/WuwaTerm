@@ -287,6 +287,7 @@ def build_translation_cache_key(
     llm_config: Any = None,
     knowledge_scope: KnowledgeReadScope | None = None,
     long_text_segment_limit: int | None = None,
+    stream_first_window: bool = False,
     document_brief_enabled: bool = False,
 ) -> str:
     """Build a 64-character SHA-256 cache key covering all output-affecting dimensions.
@@ -353,5 +354,7 @@ def build_translation_cache_key(
         # prompts sent and calls made. Only this request kind adds the fields,
         # so plain/protected keys stay byte-identical for the same inputs.
         key_payload["long_text_segment_limit"] = long_text_segment_limit
+        if stream_first_window:
+            key_payload["stream_first_window"] = True
         key_payload["document_brief_enabled"] = bool(document_brief_enabled)
     return sha256_bytes(canonical_json(key_payload))

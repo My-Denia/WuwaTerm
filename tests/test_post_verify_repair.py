@@ -1992,3 +1992,12 @@ def test_verbatim_book_title_exemption_stays_per_position_and_preserves_hard_def
             draft,
             defects,
         )
+
+
+def test_multiple_missing_paragraphs_still_repair_a_lost_number(tmp_path):
+    source = "Start.\n\nCollect 27 stones.\n\nFinish."
+    retry = "开始。\n\n收集27块石头。\n\n结束。"
+    translator, calls = _translator(tmp_path, (), ("开始。", retry))
+    assert _translate(translator, source) == retry
+    assert len(calls) == 2
+    assert "number_missing" in calls[1]["messages"][0]["content"]
