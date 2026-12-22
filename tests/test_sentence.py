@@ -2199,7 +2199,7 @@ def test_single_gap_only_accepts_a_bounded_patch(monkeypatch, sample_db):
 
 
 def test_near_name_isolated_and_repaired_before_restore(monkeypatch, sample_db):
-    add_terms(sample_db, [TermRecord("resonator", "fixture", "711", "711", "洛瑟菈", "Lucilla")])
+    add_terms(sample_db, [TermRecord("resonator", "fixture", "1711", "1711", "洛瑟菈", "Lucilla")])
     translator, posts = _thinking_llm(monkeypatch, sample_db, ["洛瑟菈来了。", '["Lucielle"]'])
     assert _translate_opt(translator, "Lucielle arrived.", None, to_chinese=True) == "Lucielle来了。"
     assert len(posts) == 2
@@ -2262,7 +2262,10 @@ def test_the_repair_steps_thinking_up_when_the_first_attempt_had_none(monkeypatc
 
     source = "\n\n".join(f"Line {i}." for i in range(25))
     merged = "\n\n".join(f"译文{i}。" for i in range(24))
-    repaired = "\n\n".join(f"第{i}行。" for i in range(25))
+    source = source.replace("Line 0.", "<te href=1>Line 0.</te>")
+    repaired = "\n\n".join(f"第{i}行。" for i in range(25)).replace(
+        "第0行。", "<te href=1>第0行。</te>"
+    )
     translator, posts = _thinking_llm(monkeypatch, sample_db, [merged, repaired], thinking_en_zh="auto")
     out = _translate_opt(translator, source, _empty_context(), to_chinese=True)
     assert len(_paragraph_line_counts(out)) == len(_paragraph_line_counts(source)) == 25

@@ -1415,6 +1415,16 @@ def _can_authorize_prompt_context(
     )
 
 
+def archive_anchor_surfaces(
+    candidates: Sequence[DomainKnowledgeCandidate],
+) -> tuple[str, ...]:
+    """Only independently authorizing official entities can anchor a dossier."""
+    return tuple(
+        c.source_surface for c in candidates
+        if c.entity_type != "official_phrase" and _can_authorize_prompt_context(c)
+    )
+
+
 def _is_vetted_single_cjk_resonator(
     text: str,
     candidate: DomainKnowledgeCandidate,

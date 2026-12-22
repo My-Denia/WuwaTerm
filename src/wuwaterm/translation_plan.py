@@ -21,7 +21,7 @@ import threading
 import time
 import unicodedata
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Container, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, fields, replace
 from typing import Any, Literal, Protocol
@@ -51,6 +51,7 @@ from .domain_knowledge import (
     DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
     DomainKnowledgeCandidate,
     StructuredEntityFact,
+    archive_anchor_surfaces,
     candidate_needs_domain_context,
     compact_domain_knowledge_char_cap,
     domain_knowledge_prompt_token_budget,
@@ -3261,6 +3262,7 @@ def assemble_request_evidence(
     structured_facts: Sequence[StructuredEntityFact] = (),
     context: TranslationContextProtocol | None = None,
     official_names: Sequence[OfficialName] = (),
+    dictionary_keys: Container[str] = (),
 ) -> RequestEvidence:
     """Assemble one request's evidence ledger and final compact KB render once.
 
@@ -3273,7 +3275,14 @@ def assemble_request_evidence(
     view = CanonicalSourceView.from_source(source_text)
     prepared = source_text if prepared_text is None else prepared_text
     locked_source = prepared if locked_text is None else locked_text
-    guard = build_near_name_guard(source_text, official_names)
+    refs = tuple(coerce_term_reference(item) for item in references)
+    archive_spans = _confirmed_archive_spans(
+        source_text, locks, refs, to_chinese=to_chinese, segment_offsets=segment_offsets,
+    )
+    guard = build_near_name_guard(
+        source_text, official_names, dictionary_keys=dictionary_keys,
+        covered_spans={span for spans in archive_spans.values() for span in spans},
+    )
     if guard.matches:
         # The matcher returns case-folded keys. Keep the actual source spelling.
         spellings = {
@@ -3339,19 +3348,18 @@ def assemble_request_evidence(
         if merged_kb
         else ()
     )
-    archive_spans = _confirmed_archive_spans(
-        source_text,
-        locks,
-        selections.coerced_refs,
-        to_chinese=to_chinese,
-        segment_offsets=segment_offsets,
-    )
     # A background fact is rendered only from a confirmed position. Filtering
     # here keeps the model block, prompt references and ledger on one set.
     structured_facts = _scope_background(
         structured_facts, archive_spans, source_text, context,
-        (*locked_surfaces, *(prepared[a:b] for a, b in confirmed_reference_evidence),
-         *(c.source_surface for c in selected_kb if c.entity_type == "resonator")),
+        (
+            *locked_surfaces,
+            *(ref.source for ref in (
+                *selections.rendered_global_refs, *selections.rendered_scoped_refs,
+            ) if ref.origin in ("dictionary", "")
+              and ref.category not in _NON_AUTHORIZING_REFERENCE_CATEGORIES),
+            *archive_anchor_surfaces(selected_kb),
+        ),
         official_names, guard, single_newline_paragraphs,
     )
     kb_render = render_compact_domain_knowledge(
@@ -4321,7 +4329,8 @@ def build_translation_prompt(
             )
     passages = _parallel_passages(plan.parallel_examples)
     if passages and any(
-        m.official.surface.casefold() in passages.casefold() or m.official.target in passages
+        m.official.surface.casefold() in passages.casefold()
+        or (m.official.target and m.official.target in passages)
         for m in kb_render.near_names.matches
     ):
         passages = ""

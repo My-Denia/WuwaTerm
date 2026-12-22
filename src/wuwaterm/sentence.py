@@ -2358,16 +2358,21 @@ class SentenceTranslator:
             base_url, _api_key, model = llm_transport.resolve_llm_config()
         return sha256_bytes(f"{base_url}\0{model}".encode("utf-8"))
 
-    def _official_names(self, to_chinese: bool) -> tuple[OfficialName, ...]:
-        snapshot = self.service.snapshot()
+    def _official_names(
+        self, entries: tuple[TermEntry, ...], to_chinese: bool,
+    ) -> tuple[OfficialName, ...]:
         cached = self._roster
-        if cached is None or cached[0] is not snapshot.entries:
+        if cached is None or cached[0] is not entries:
             names = tuple(dict.fromkeys(
                 OfficialName(f"resonator:{row.source_id}", row.en, row.zh)
-                for row in snapshot.entries
+                for row in entries
+                # RoleInfo also holds non-playable combat actors (echoes,
+                # puppets and test variants) outside the player ID range.
                 if row.category == "resonator" and row.en and row.zh
+                and row.source_id.isdecimal() and 1000 <= int(row.source_id) < 2000
+                and ":" not in row.en
             ))
-            self._roster = (snapshot.entries, names)
+            self._roster = (entries, names)
         else:
             names = cached[1]
         if to_chinese:
@@ -2393,6 +2398,7 @@ class SentenceTranslator:
             if context is not None
             else ()
         )
+        snapshot = self.service.snapshot()
         return assemble_request_evidence(
             source_text=source_text,
             prepared_text=prepared_text,
@@ -2403,7 +2409,8 @@ class SentenceTranslator:
             domain_knowledge_candidates=kb_candidates,
             context_domain_knowledge_candidates=context_kb,
             context=context,
-            official_names=self._official_names(to_chinese),
+            official_names=self._official_names(snapshot.entries, to_chinese),
+            dictionary_keys=snapshot.exact_index,
             structured_facts=structured_facts,
             segment_offsets=segment_offsets,
             single_newline_paragraphs=single_newline_paragraphs,
@@ -3652,20 +3659,21 @@ class SentenceTranslator:
         if op_budget is not None and op_budget.is_cancelled:
             request_trace.note_cancelled()
             op_budget.check_can_continue()
+        if not baseline:
+            return None
         # Only a pure gap enters the patch protocol. Other defects retain
         # their own checks, including tag binding and required terminology.
         gap = 0
         if not html_mode and ("\n" in prepared or "\r" in prepared):
             gap = len(paragraphs(prepared)) - len(paragraphs(regrouped))
-        if gap > 0 and all(
-            item.rule_id in _LAYOUT_RULES or item.rule_id == "number_missing"
-            for item in baseline
+        if (
+            gap == 1 and plain_unlocked and budget is not None and policy is not None
+            and "__WUWA_" not in prepared
+            and all(
+                item.rule_id in _LAYOUT_RULES or item.rule_id == "number_missing"
+                for item in baseline
+            )
         ):
-            if (
-                gap != 1 or not plain_unlocked or budget is None or policy is None
-                or "__WUWA_" in prepared
-            ):
-                return None
             raw = await self._bounded_edit(
                 build_patch_instruction(prepared, regrouped, to_chinese=to_chinese),
                 to_chinese=to_chinese, policy=policy, budget=budget,
@@ -3680,8 +3688,6 @@ class SentenceTranslator:
                 output = None
             request_trace.note_paragraph_repair(succeeded=output is not None)
             return output
-        if not baseline:
-            return None
         # Empty text ranks as layout damage for repair comparisons, but
         # unlike reflow it cannot be delivered as a complete translation.
         structural = any(
