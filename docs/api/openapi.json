@@ -16,6 +16,7 @@
                 "dictionary-fallback-v1",
                 "dictionary-identity-v1",
                 "hybrid-rag-v1",
+                "knowledge-inspect-v1",
                 "knowledge-retrieval-v1",
                 "localized-terms-candidates-v1",
                 "localized-terms-v1",
@@ -28,6 +29,7 @@
                 "targeted-repair-v1",
                 "targeted-review-v1",
                 "translation-context-v1",
+                "translation-stream-v1",
                 "unified-snapshot-v1",
                 "user-memory-context-v1"
               ],
@@ -318,6 +320,447 @@
         "title": "HealthResponseBody",
         "type": "object"
       },
+      "InspectDialogueInfoBody": {
+        "additionalProperties": false,
+        "properties": {
+          "following_en": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Following En"
+          },
+          "following_zh": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Following Zh"
+          },
+          "previous_en": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous En"
+          },
+          "previous_zh": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Zh"
+          },
+          "speaker_en": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Speaker En"
+          },
+          "speaker_zh": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Speaker Zh"
+          },
+          "state_key": {
+            "title": "State Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state_key"
+        ],
+        "title": "InspectDialogueInfoBody",
+        "type": "object"
+      },
+      "InspectDictionaryMetaBody": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision",
+            "type": "string"
+          },
+          "schema_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema Version"
+          },
+          "source_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Commit"
+          },
+          "source_game_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Game Version"
+          }
+        },
+        "required": [
+          "revision",
+          "schema_version",
+          "source_commit",
+          "source_game_version"
+        ],
+        "title": "InspectDictionaryMetaBody",
+        "type": "object"
+      },
+      "InspectDossierBody": {
+        "additionalProperties": false,
+        "properties": {
+          "card_id": {
+            "title": "Card Id",
+            "type": "string"
+          },
+          "en": {
+            "title": "En",
+            "type": "string"
+          },
+          "entity_id": {
+            "title": "Entity Id",
+            "type": "string"
+          },
+          "entity_type": {
+            "title": "Entity Type",
+            "type": "string"
+          },
+          "field_role": {
+            "title": "Field Role",
+            "type": "string"
+          },
+          "pronoun": {
+            "title": "Pronoun",
+            "type": "string"
+          },
+          "relations": {
+            "items": {
+              "$ref": "#/components/schemas/InspectDossierRelationBody"
+            },
+            "title": "Relations",
+            "type": "array"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "zh": {
+            "title": "Zh",
+            "type": "string"
+          },
+          "zh_hant": {
+            "title": "Zh Hant",
+            "type": "string"
+          }
+        },
+        "required": [
+          "card_id",
+          "entity_id",
+          "entity_type",
+          "field_role",
+          "zh",
+          "zh_hant",
+          "en",
+          "pronoun",
+          "summary",
+          "relations"
+        ],
+        "title": "InspectDossierBody",
+        "type": "object"
+      },
+      "InspectDossierRelationBody": {
+        "additionalProperties": false,
+        "properties": {
+          "label_en": {
+            "title": "Label En",
+            "type": "string"
+          },
+          "label_zh": {
+            "title": "Label Zh",
+            "type": "string"
+          },
+          "relation_type": {
+            "title": "Relation Type",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "relation_type",
+          "target",
+          "label_zh",
+          "label_en"
+        ],
+        "title": "InspectDossierRelationBody",
+        "type": "object"
+      },
+      "InspectExampleBody": {
+        "additionalProperties": false,
+        "properties": {
+          "dialogue": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InspectDialogueInfoBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "en": {
+            "title": "En",
+            "type": "string"
+          },
+          "match_kind": {
+            "enum": [
+              "exact",
+              "linked",
+              "fts"
+            ],
+            "title": "Match Kind",
+            "type": "string"
+          },
+          "text_key": {
+            "title": "Text Key",
+            "type": "string"
+          },
+          "zh": {
+            "title": "Zh",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text_key",
+          "zh",
+          "en",
+          "match_kind"
+        ],
+        "title": "InspectExampleBody",
+        "type": "object"
+      },
+      "InspectOfficialMatchBody": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "dictionary": {
+            "$ref": "#/components/schemas/InspectDictionaryMetaBody"
+          },
+          "en": {
+            "title": "En",
+            "type": "string"
+          },
+          "ja": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ja"
+          },
+          "ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ko"
+          },
+          "zh": {
+            "title": "Zh",
+            "type": "string"
+          }
+        },
+        "required": [
+          "zh",
+          "en",
+          "ja",
+          "ko",
+          "category",
+          "dictionary"
+        ],
+        "title": "InspectOfficialMatchBody",
+        "type": "object"
+      },
+      "InspectPhraseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "dice": {
+            "title": "Dice",
+            "type": "number"
+          },
+          "phrase_en": {
+            "title": "Phrase En",
+            "type": "string"
+          },
+          "phrase_zh": {
+            "title": "Phrase Zh",
+            "type": "string"
+          },
+          "pmi": {
+            "title": "Pmi",
+            "type": "number"
+          },
+          "support": {
+            "minimum": 0.0,
+            "title": "Support",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "phrase_zh",
+          "phrase_en",
+          "support",
+          "dice",
+          "pmi"
+        ],
+        "title": "InspectPhraseBody",
+        "type": "object"
+      },
+      "InspectRelationBody": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "enum": [
+              "outgoing",
+              "incoming"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "related_en": {
+            "title": "Related En",
+            "type": "string"
+          },
+          "related_entity_id": {
+            "title": "Related Entity Id",
+            "type": "string"
+          },
+          "related_zh": {
+            "title": "Related Zh",
+            "type": "string"
+          },
+          "relation_type": {
+            "title": "Relation Type",
+            "type": "string"
+          },
+          "source_file": {
+            "title": "Source File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "relation_type",
+          "direction",
+          "related_entity_id",
+          "related_zh",
+          "related_en",
+          "source_file"
+        ],
+        "title": "InspectRelationBody",
+        "type": "object"
+      },
+      "InspectSenseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "en_norm": {
+            "title": "En Norm",
+            "type": "string"
+          },
+          "field_role": {
+            "title": "Field Role",
+            "type": "string"
+          },
+          "is_multi_role": {
+            "title": "Is Multi Role",
+            "type": "boolean"
+          },
+          "is_multi_translation": {
+            "title": "Is Multi Translation",
+            "type": "boolean"
+          },
+          "key_family": {
+            "title": "Key Family",
+            "type": "string"
+          },
+          "occurrence_count": {
+            "minimum": 0.0,
+            "title": "Occurrence Count",
+            "type": "integer"
+          },
+          "surface": {
+            "title": "Surface",
+            "type": "string"
+          }
+        },
+        "required": [
+          "surface",
+          "en_norm",
+          "field_role",
+          "key_family",
+          "occurrence_count",
+          "is_multi_translation",
+          "is_multi_role"
+        ],
+        "title": "InspectSenseBody",
+        "type": "object"
+      },
       "KnowledgeContextBody": {
         "additionalProperties": false,
         "properties": {
@@ -507,6 +950,204 @@
           "relations"
         ],
         "title": "KnowledgeHitBody",
+        "type": "object"
+      },
+      "KnowledgeInspectRequestBody": {
+        "additionalProperties": false,
+        "properties": {
+          "context_excerpt": {
+            "anyOf": [
+              {
+                "maxLength": 400,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional surrounding context excerpt (at most 400 characters) used to rank examples.",
+            "title": "Context Excerpt"
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "enum": [
+                  "en",
+                  "zh"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional target direction (`en` for zh->en lookup, `zh` for en->zh lookup). Omit to inspect across available languages.",
+            "title": "Direction"
+          },
+          "include_examples": {
+            "default": true,
+            "description": "Include official bilingual examples from parallel_text when available.",
+            "title": "Include Examples",
+            "type": "boolean"
+          },
+          "limit": {
+            "default": 3,
+            "description": "Maximum number of official bilingual examples to return (1..5).",
+            "maximum": 5.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "surface": {
+            "description": "Surface form to inspect without calling any LLM (1..200 characters).",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Surface",
+            "type": "string"
+          }
+        },
+        "required": [
+          "surface"
+        ],
+        "title": "KnowledgeInspectRequestBody",
+        "type": "object"
+      },
+      "KnowledgeInspectResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "dossiers": {
+            "items": {
+              "$ref": "#/components/schemas/InspectDossierBody"
+            },
+            "title": "Dossiers",
+            "type": "array"
+          },
+          "examples": {
+            "items": {
+              "$ref": "#/components/schemas/InspectExampleBody"
+            },
+            "title": "Examples",
+            "type": "array"
+          },
+          "examples_available": {
+            "title": "Examples Available",
+            "type": "boolean"
+          },
+          "knowledge_revision": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Knowledge Revision"
+          },
+          "knowledge_status": {
+            "description": "Companion knowledge base status: `available` (with parallel corpus rows), `corpus_free` (KB loaded without parallel corpus rows), or `unavailable` (unconfigured, missing, mismatched, or unreadable).",
+            "enum": [
+              "available",
+              "corpus_free",
+              "unavailable"
+            ],
+            "title": "Knowledge Status",
+            "type": "string"
+          },
+          "official": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InspectOfficialMatchBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "phrases": {
+            "items": {
+              "$ref": "#/components/schemas/InspectPhraseBody"
+            },
+            "title": "Phrases",
+            "type": "array"
+          },
+          "provenance": {
+            "anyOf": [
+              {
+                "enum": [
+                  "official_confirmed",
+                  "retrieval_candidate",
+                  "unrecorded_model"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Unified four-state provenance model. Core produces `official_confirmed`, `retrieval_candidate`, or `unrecorded_model`, or `null` when there is no exact official match and the companion knowledge base is unavailable. Clients may overlay the fourth state, `user_confirmed`, from local user confirmations.",
+            "title": "Provenance"
+          },
+          "provenance_reason": {
+            "title": "Provenance Reason",
+            "type": "string"
+          },
+          "relations": {
+            "items": {
+              "$ref": "#/components/schemas/InspectRelationBody"
+            },
+            "title": "Relations",
+            "type": "array"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "senses": {
+            "items": {
+              "$ref": "#/components/schemas/InspectSenseBody"
+            },
+            "title": "Senses",
+            "type": "array"
+          },
+          "surface": {
+            "title": "Surface",
+            "type": "string"
+          },
+          "truncated": {
+            "default": false,
+            "title": "Truncated",
+            "type": "boolean"
+          },
+          "truncated_reason": {
+            "anyOf": [
+              {
+                "const": "byte_limit",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Truncated Reason"
+          }
+        },
+        "required": [
+          "request_id",
+          "surface",
+          "provenance",
+          "provenance_reason",
+          "knowledge_status",
+          "official",
+          "dossiers",
+          "senses",
+          "phrases",
+          "relations",
+          "examples",
+          "examples_available"
+        ],
+        "title": "KnowledgeInspectResponseBody",
         "type": "object"
       },
       "KnowledgeMatchReasonBody": {
@@ -3875,7 +4516,7 @@
   "info": {
     "description": "Read-only translation surface for the Wuthering Waves terminology service.\n\nThis API is the Core HTTP surface consumed by independent clients in their\nown repositories (Web, Windows desktop, and the standalone Telegram bot):\nofficial dictionary hit first, then a trusted pinyin hit, then a\ndictionary-guided model call with official terms supplied as contextual\nreferences. Linked-channel auto-translation has specialized channel\norchestration and is not part of this API contract. Responses are plain\ntext; rich-text markup is never part of this\ncontract.\n\nAuthentication is a bearer device token issued by the operator. There is no\nregistration endpoint: tokens are created out of band and can be revoked.",
     "title": "wuwaterm API",
-    "version": "0.32.6"
+    "version": "0.20.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -4390,6 +5031,133 @@
         "summary": "Read Dictionary",
         "tags": [
           "dictionary"
+        ]
+      }
+    },
+    "/v1/knowledge/inspect": {
+      "post": {
+        "description": "Zero-LLM contextual inspection over terms.db and companion knowledge.db (`knowledge-inspect-v1`).\n\nRequires the `meta` scope. Uses only indexed SQLite lookups with no extra\nin-memory caches and gracefully returns `200 OK` with `examples: []`,\n`examples_available: false`, and `knowledge_status: \"corpus_free\"` or\n`\"unavailable\"` when the companion knowledge base lacks a corpus or is not\ninstalled.",
+        "operationId": "create_knowledge_inspect_v1_knowledge_inspect_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KnowledgeInspectRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeInspectResponseBody"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Scope not granted"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Body too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Input rejected"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Rate limited"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Internal error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "A dependency this request needs is temporarily unavailable: the translation model, the credential store, or the post-admission device re-check. Classified as `llm_unavailable` or `internal`; the 503 status is what distinguishes it from a genuine 500. Retryable."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Request exceeded the server time budget. Classified as `internal`: the enumerated code set is closed, so the HTTP status is what distinguishes a timeout from a genuine 500."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Knowledge Inspect",
+        "tags": [
+          "knowledge"
         ]
       }
     },
@@ -5838,6 +6606,136 @@
           }
         ],
         "summary": "Create Translation",
+        "tags": [
+          "translation"
+        ]
+      }
+    },
+    "/v1/translations/stream": {
+      "post": {
+        "description": "Stream segment-level translation previews followed by validated completion.",
+        "operationId": "create_translation_stream_v1_translations_stream_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TranslationRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Server-Sent Events stream (`translation-stream-v1`). Emits `start`, `segment` (`preview: true`), `progress`, and terminal `complete` or `error` events with Unicode scalar half-open `[start, end)` offsets."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Scope not granted"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Body too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Input rejected"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Rate limited"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Internal error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "A dependency this request needs is temporarily unavailable: the translation model, the credential store, or the post-admission device re-check. Classified as `llm_unavailable` or `internal`; the 503 status is what distinguishes it from a genuine 500. Retryable."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Request exceeded the server time budget. Classified as `internal`: the enumerated code set is closed, so the HTTP status is what distinguishes a timeout from a genuine 500."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Translation Stream",
         "tags": [
           "translation"
         ]
