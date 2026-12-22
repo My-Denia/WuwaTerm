@@ -1,3 +1,4 @@
+import { decodeStreamFrame, FRAME_SEPARATOR } from './translation-frame.js';
 import { admitRequest, configuredUpstream, coreAuth, sensitiveToUpstream } from './hosted-core.js';
 import { boundedText, nonEmptyString, retryAfterSeconds } from './wire-text.js';
 export { configuredUpstream, runtimeEnvironment } from './hosted-core.js';
@@ -42,9 +43,6 @@ import {
   validKnowledgeInspectRequest,
   validKnowledgeInspectResponse,
   validTranslationStreamErrorEvent,
-  validTranslationStreamProgressEvent,
-  validTranslationStreamSegmentEvent,
-  validTranslationStreamStartEvent,
 } from './knowledge-inspect.js';
 import {
   CAPABILITY_LOCALIZED_TERMS,
@@ -1055,44 +1053,22 @@ function projectStreamFrame(rawBlock, {
   expectPromptReferences,
   allowUserMemoryPromptReferences,
 }) {
-  const lines = rawBlock.split(/\r\n|\n|\r/u);
-  let eventName = '';
-  const dataLines = [];
-  let hasComment = false;
-  for (const line of lines) {
-    if (!line) continue;
-    if (line.startsWith(':')) {
-      hasComment = true;
-      continue;
-    }
-    const colon = line.indexOf(':');
-    const field = colon === -1 ? line : line.slice(0, colon);
-    let value = colon === -1 ? '' : line.slice(colon + 1);
-    if (value.startsWith(' ')) value = value.slice(1);
-    if (field === 'event') eventName = value;
-    else if (field === 'data') dataLines.push(value);
-  }
-  if (!eventName && dataLines.length === 0) {
-    return hasComment ? { ok: true, frame: ': keepalive\n\n', terminal: false } : { ok: true, frame: null, terminal: false };
-  }
-  if (!eventName || dataLines.length === 0) return { ok: false };
-  let parsed;
+  let decoded;
   try {
-    parsed = JSON.parse(dataLines.join('\n'));
+    decoded = decodeStreamFrame(rawBlock);
   } catch {
     return { ok: false };
   }
+  const { eventName, parsed, hasComment } = decoded;
+  if (!eventName) return { ok: true, frame: hasComment ? ': keepalive\n\n' : null, terminal: false };
   if (sensitiveToUpstream(parsed, configured, upstreamUrl)) return { ok: false };
   if (eventName === 'start') {
-    if (!validTranslationStreamStartEvent(parsed)) return { ok: false };
     return { ok: true, frame: formatProjectedSseFrame('start', projectTranslationStreamStartEvent(parsed)), terminal: false };
   }
   if (eventName === 'segment') {
-    if (!validTranslationStreamSegmentEvent(parsed)) return { ok: false };
     return { ok: true, frame: formatProjectedSseFrame('segment', projectTranslationStreamSegmentEvent(parsed)), terminal: false, isSegment: true };
   }
   if (eventName === 'progress') {
-    if (!validTranslationStreamProgressEvent(parsed)) return { ok: false };
     return { ok: true, frame: formatProjectedSseFrame('progress', projectTranslationStreamProgressEvent(parsed)), terminal: false };
   }
   if (eventName === 'complete') {
@@ -1290,7 +1266,7 @@ export async function proxyTranslationStreamRequest({
           buffer += decoder.decode(value, { stream: true });
           let emitted = false;
           while (true) {
-            const match = /\r\n\r\n|\n\n|\r\r/u.exec(buffer);
+            const match = FRAME_SEPARATOR.exec(buffer);
             if (!match) break;
             const rawBlock = buffer.slice(0, match.index);
             buffer = buffer.slice(match.index + match[0].length);
