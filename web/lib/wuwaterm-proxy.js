@@ -1217,6 +1217,31 @@ export async function proxyTranslationStreamRequest({
   let completedSegments = 0;
   let closed = false;
 
+  // One SSE event frame is limited by its UTF-8 byte size, not by UTF-16 code units: CJK text is one
+  // code unit per character but three UTF-8 bytes. Checked per complete frame and on the unclosed remainder.
+  const frameBytes = text => encoder.encode(text).byteLength;
+  // A read can end inside an event separator; that suffix belongs to the separator, not to the unclosed frame,
+  // so hold back the longest legal separator prefix before measuring the remainder.
+  const pendingSeparatorLength = text => {
+    for (const prefix of ['\r\n\r', '\r\n', '\n', '\r']) {
+      if (text.endsWith(prefix)) return prefix.length;
+    }
+    return 0;
+  };
+  const rejectOversizeFrame = streamController => {
+    closed = true;
+    cancelWithoutWaiting(upstreamReader);
+    cleanupSignals();
+    streamController.enqueue(encoder.encode(formatProjectedSseFrame('error', {
+      request_id: 'proxy',
+      code: 'internal',
+      message: 'Upstream stream frame exceeded size limit.',
+      completed_segments: completedSegments,
+      retryable: false,
+    })));
+    streamController.close();
+  };
+
   const stream = new ReadableStream({
     async pull(streamController) {
       try {
@@ -1224,6 +1249,11 @@ export async function proxyTranslationStreamRequest({
           const { done, value } = await upstreamReader.read();
           if (done) {
             buffer += decoder.decode();
+            // The raw remainder, including any whitespace or dangling separator prefix, must fit the frame limit.
+            if (frameBytes(buffer) > MAX_SSE_FRAME_BYTES) {
+              rejectOversizeFrame(streamController);
+              return;
+            }
             const trailing = buffer.trim();
             buffer = '';
             if (trailing) {
@@ -1258,26 +1288,18 @@ export async function proxyTranslationStreamRequest({
             return;
           }
           buffer += decoder.decode(value, { stream: true });
-          if (buffer.length > MAX_SSE_FRAME_BYTES) {
-            closed = true;
-            cancelWithoutWaiting(upstreamReader);
-            cleanupSignals();
-            streamController.enqueue(encoder.encode(formatProjectedSseFrame('error', {
-              request_id: 'proxy',
-              code: 'internal',
-              message: 'Upstream stream frame exceeded size limit.',
-              completed_segments: completedSegments,
-              retryable: false,
-            })));
-            streamController.close();
-            return;
-          }
           let emitted = false;
           while (true) {
             const match = /\r\n\r\n|\n\n|\r\r/u.exec(buffer);
             if (!match) break;
             const rawBlock = buffer.slice(0, match.index);
             buffer = buffer.slice(match.index + match[0].length);
+            // Several individually valid events may share one network chunk; only a single event frame over the limit is rejected.
+            // The size check precedes the emptiness check so an oversized whitespace block cannot slip through.
+            if (frameBytes(rawBlock) > MAX_SSE_FRAME_BYTES) {
+              rejectOversizeFrame(streamController);
+              return;
+            }
             if (!rawBlock.trim()) continue;
             const projected = projectStreamFrame(rawBlock, {
               configured,
@@ -1311,6 +1333,13 @@ export async function proxyTranslationStreamRequest({
               streamController.close();
               return;
             }
+          }
+          // The unclosed remainder is at most one event frame: bound it too, so a separator-free stream cannot grow the buffer.
+          // A trailing partial separator is excluded here and judged again on the next read or at EOF.
+          const pendingSeparator = pendingSeparatorLength(buffer);
+          if (frameBytes(buffer.slice(0, buffer.length - pendingSeparator)) > MAX_SSE_FRAME_BYTES) {
+            rejectOversizeFrame(streamController);
+            return;
           }
           if (emitted) return;
         }
