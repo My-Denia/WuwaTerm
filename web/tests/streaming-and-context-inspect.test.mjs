@@ -22,7 +22,7 @@ import {
   validKnowledgeInspectResponse,
 } from '../lib/knowledge-inspect.js';
 import { NODE_ENVIRONMENT, createNodeEnvironment } from '../lib/runtime/node.js';
-import { KNOWN_CAPABILITIES, projectCapabilities } from '../lib/semantic-review.js';
+import { projectCapabilities } from '../lib/semantic-review.js';
 import { POOL_LIMITS } from '../lib/shared-pool.js';
 import {
   assembleStreamPreview,
@@ -181,8 +181,6 @@ async function withPool(run) {
 }
 
 test('capabilities whitelist includes knowledge-inspect-v1 and translation-stream-v1', () => {
-  assert.ok(KNOWN_CAPABILITIES.includes(CAPABILITY_KNOWLEDGE_INSPECT));
-  assert.ok(KNOWN_CAPABILITIES.includes(CAPABILITY_TRANSLATION_STREAM));
   assert.deepEqual(
     projectCapabilities({
       capabilities: [CAPABILITY_KNOWLEDGE_INSPECT, CAPABILITY_TRANSLATION_STREAM, 'unknown-v99'],
@@ -666,15 +664,15 @@ test('controller streaming: cross-stream edit protection, no fallback after firs
 
   pushFrame(`event: start\ndata: ${JSON.stringify({
     request_id: 'req-edit-protect', protocol_version: 1, direction: 'en', total_segments: 2,
-    segments: [{ index: 0, start: 0, end: 6 }, { index: 1, start: 6, end: 10 }],
+    segments: [{ index: 0, start: 0, end: 4 }, { index: 1, start: 6, end: 10 }],
   })}\n\n`);
   pushFrame(`event: segment\ndata: ${JSON.stringify({
-    index: 0, start: 0, end: 6, text: 'First paragraph.\n\n', kind: 'llm', dictionary_miss: false, preview: true,
+    index: 1, start: 6, end: 10, text: 'Second paragraph.', kind: 'llm', dictionary_miss: false, preview: true,
   })}\n\n`);
   await new Promise(resolve => setTimeout(resolve, 10));
 
   assert.equal(ctrl.getSnapshot().translationStream?.status, 'streaming');
-  assert.equal(ctrl.getSnapshot().translationStream?.previewText, 'First paragraph.\n\n');
+  assert.equal(ctrl.getSnapshot().translationStream?.previewText, 'Second paragraph.');
   // Hard invariant 1: preview segment did not mutate draft.target or record a baseline.
   assert.equal(ctrl.getSnapshot().draft.target, '');
   assert.equal(ctrl.getTranslationBaseline('en', '第一段。\n\n第二段。'), null);
@@ -684,9 +682,9 @@ test('controller streaming: cross-stream edit protection, no fallback after firs
   assert.equal(ctrl.getSnapshot().draft.target, 'My hand-crafted translation.');
   assert.equal(ctrl.getSnapshot().translationStream?.userEditedTarget, true);
 
-  // Late segment + complete arrive.
+  // The first segment arrives last. Restore the paragraph gap from the source.
   pushFrame(`event: segment\ndata: ${JSON.stringify({
-    index: 1, start: 6, end: 10, text: 'Second paragraph.', kind: 'llm', dictionary_miss: false, preview: true,
+    index: 0, start: 0, end: 4, text: 'First paragraph.', kind: 'llm', dictionary_miss: false, preview: true,
   })}\n\n`);
   pushFrame(`event: complete\ndata: ${JSON.stringify({
     kind: 'llm', text: 'First paragraph.\n\nSecond paragraph.', direction: 'en', dictionary_miss: false, request_id: 'req-edit-protect',
