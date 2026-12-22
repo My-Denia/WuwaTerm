@@ -31,6 +31,7 @@ leaves the first answer in place; a wrong patch does not.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -39,7 +40,7 @@ import re
 import unicodedata
 
 from .normalize import layout_text, normalize_text
-from .structural_checks import check_segment_structure, paired_tag_integrity
+from .structural_checks import StructureFinding, check_segment_structure, paired_tag_integrity
 
 PARAGRAPH_SEPARATOR = "\n\n"
 # The value is one paragraph of a translated segment, not a document. The bound
@@ -144,7 +145,7 @@ def parse_patch(raw: str | Sequence[object]) -> ParagraphPatch | None:
     if isinstance(raw, str):
         try:
             decoded = json.loads(raw)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, RecursionError) as exc:
             raise ValueError("patch is not JSON") from exc
     else:
         decoded = raw
@@ -165,7 +166,7 @@ def parse_patch(raw: str | Sequence[object]) -> ParagraphPatch | None:
         raise ValueError("patch key and value must be non-empty")
     if len(value) > MAX_PATCH_VALUE_CHARS:
         raise ValueError("patch value is too long")
-    if PARAGRAPH_SEPARATOR in value.replace("\r\n", "\n"):
+    if len(paragraphs(value)) != 1:
         raise ValueError("patch value must be one paragraph")
     if _has_control_char(value):
         raise ValueError("patch value holds a control character")
@@ -243,20 +244,14 @@ def build_patch_instruction(
         "text the draft already contains; keep every number, placeholder and "
         "inline tag; when no safe edit exists, reply [].",
     ]
-    fixed_chars = len("\n".join(lines))
-    labels = len("Source paragraphs:") + len("Draft paragraphs:")
-    if fixed_chars + labels + 4 > max_chars:
-        # The rules prose gives way before the inventories: the model can still
-        # act on the paragraph lists, but not on a list it never saw.
-        lines_text = "\n".join(lines)[: max(0, max_chars - labels - 4)]
-        fixed_chars = len(lines_text)
-    else:
-        lines_text = "\n".join(lines)
-    budget = max(0, max_chars - fixed_chars - labels - 4)
-    # Reserve half for the draft: it is the side the model edits, so it is the
-    # side that must never be the one truncated away.
-    draft_floor = min(budget, max(12 * len(draft_paragraphs), budget // 2))
-    source_section = _bounded_inventory(source_paragraphs, budget - draft_floor)
+    if max_chars <= 0:
+        return ""
+    # Leave space for at least one numbered excerpt per side before prose.
+    overhead = len("\nSource paragraphs:\n\nDraft paragraphs:\n")
+    lines_text = "\n".join(lines)[: max(0, max_chars - overhead - 34)]
+    budget = max(0, max_chars - len(lines_text) - overhead)
+    source_budget = budget // 2
+    source_section = _bounded_inventory(source_paragraphs, source_budget)
     draft_section = _bounded_inventory(
         draft_paragraphs, budget - len(source_section)
     )
@@ -287,7 +282,7 @@ def _bounded_inventory(items: Sequence[str], budget: int) -> str:
             break
         kept.append(line)
         used += cost
-    return "\n".join(kept)
+    return "\n".join(kept) if kept else _bounded(items[0], budget)
 
 
 def split_is_well_placed(left: str, right: str, *, to_chinese: bool) -> bool:
@@ -377,10 +372,10 @@ def _decide_insert(
             "value has more lines than the source paragraph it replaces",
         )
     source_numbers = _number_tokens(patch.key)
-    if not _tokens_covered(source_numbers, _number_tokens(value)):
+    if not source_numbers <= _number_tokens(value):
         return _reject(PatchRejectionCode.NUMBER_DAMAGE, "inserted value lost a number")
     source_placeholders = _placeholder_tokens(patch.key)
-    if not _tokens_covered(source_placeholders, _placeholder_tokens(value)):
+    if not source_placeholders <= _placeholder_tokens(value):
         return _reject(
             PatchRejectionCode.PLACEHOLDER_DAMAGE,
             "inserted value lost a placeholder",
@@ -472,7 +467,7 @@ def _bounded(text: str, limit: int = 300) -> str:
 
 
 def _has_control_char(text: str) -> bool:
-    return any(unicodedata.category(char) == "Cc" and char not in "\n\t" for char in text)
+    return any(unicodedata.category(char) in {"Cc", "Cs", "Zl", "Zp"} and char not in "\n\t" for char in text)
 
 
 def _core_scalars(text: str) -> int:
@@ -504,11 +499,13 @@ def _accept_after_structure(
             PatchRejectionCode.TAG_DAMAGE, "spliced candidate broke inline tags"
         )
     report = check_segment_structure(layout_text(source), layout_text(target))
+    source_numbers = _number_tokens(source) if report.findings else Counter()
+    target_numbers = _number_tokens(target) if report.findings else Counter()
     damaged = sorted(
         {
             finding.rule_id
             for finding in report.findings
-            if not _number_finding_is_localized(finding, target)
+            if not _number_finding_is_localized(finding, source_numbers, target_numbers)
         }
     )
     if damaged:
@@ -519,20 +516,22 @@ def _accept_after_structure(
     return decision
 
 
-def _number_finding_is_localized(finding: object, target: str) -> bool:
-    """Whether a kernel number finding has an equivalent spelling in ``target``."""
-    rule_id = getattr(finding, "rule_id", "")
-    if rule_id not in _NUMBER_RULE_IDS:
+def _number_finding_is_localized(
+    finding: StructureFinding, source: Counter[str], target: Counter[str]
+) -> bool:
+    """Only excuse equivalent readings with matching occurrence counts."""
+    if finding.rule_id not in _NUMBER_RULE_IDS:
         return False
-    span = (
-        getattr(finding, "source_span", None)
-        if rule_id == "number_missing"
-        else getattr(finding, "target_span", None)
+    if finding.rule_id == "number_missing":
+        span, opposite = finding.source_span, target
+    else:
+        span, opposite = finding.target_span, source
+    if span is None:
+        return False
+    values = _number_tokens(span.text)
+    return bool(values) and all(
+        opposite[value] and source[value] == target[value] for value in values
     )
-    text = getattr(span, "text", "") if span is not None else ""
-    if not text:
-        return False
-    return bool(_number_tokens(text) & _number_tokens(target))
 
 
 # --- direction and layout --------------------------------------------------
@@ -572,73 +571,25 @@ def _line_count_fits(source_paragraph: str, value: str) -> bool:
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
 _CN_NUMERAL_RE = re.compile(r"[零一二三四五六七八九十百千]+")
 _PLACEHOLDER_RE = re.compile(r"__WUWA_[A-Z]+_[0-9a-f]{16}_[0-9]+__")
-_CN_DIGITS = "零一二三四五六七八九"
-_CN_VALUES = {
-    "零": 0,
-    "一": 1,
-    "二": 2,
-    "三": 3,
-    "四": 4,
-    "五": 5,
-    "六": 6,
-    "七": 7,
-    "八": 8,
-    "九": 9,
-}
+_CN_VALUES = {char: value for value, char in enumerate("零一二三四五六七八九")}
 
 
-
-# --- numbers and placeholders ---------------------------------------------
-
-_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
-_CN_NUMERAL_RE = re.compile(r"[零一二三四五六七八九十百千]+")
-_PLACEHOLDER_RE = re.compile(r"__WUWA_[A-Z]+_[0-9a-f]{16}_[0-9]+__")
-_CN_DIGITS = "零一二三四五六七八九"
-_CN_VALUES = {
-    "零": 0,
-    "一": 1,
-    "二": 2,
-    "三": 3,
-    "四": 4,
-    "五": 5,
-    "六": 6,
-    "七": 7,
-    "八": 8,
-    "九": 9,
-}
-
-
-def _number_tokens(text: str) -> frozenset[str]:
-    """Every number spelling a reader could consider the same number.
-
-    A digit string and its Chinese reading are the same number: ``2`` and
-    ``二`` must not read as a loss when the direction is into Chinese. The
-    digit-by-digit reading is included because years are written that way.
-    Internal placeholders are masked first: their nonces are not numbers.
-    """
+def _number_tokens(text: str) -> Counter[str]:
+    """Compare complete numeric values, including years read digit by digit."""
     text = _PLACEHOLDER_RE.sub(" ", text)
-    forms: set[str] = set()
-    for match in _NUMBER_RE.finditer(text):
-        token = match.group(0)
-        forms.add(token)
-        integer = token.replace(",", "").split(".")[0]
-        if integer.isdigit():
-            reading = _chinese_numeral(integer)
-            if reading:
-                forms.add(reading)
-            if len(integer) > 1:
-                forms.add("".join(_CN_DIGITS[int(digit)] for digit in integer))
+    values = Counter(match[0] for match in _NUMBER_RE.finditer(text))
     for match in _CN_NUMERAL_RE.finditer(text):
-        token = match.group(0)
-        forms.add(token)
-        value = _chinese_value(token)
-        if value is not None:
-            forms.add(str(value))
-    return frozenset(forms)
+        token = match[0]
+        if all(char in _CN_VALUES for char in token):
+            value = "".join(str(_CN_VALUES[char]) for char in token)
+        else:
+            value = str(_chinese_value(token))
+        values[value] += 1
+    return values
 
 
-def _chinese_value(text: str) -> int | None:
-    """Read a plain Chinese numeral (up to the thousands), or ``None``."""
+def _chinese_value(text: str) -> int:
+    """Read a Chinese numeral containing place units up to thousands."""
     total = 0
     current = 0
     for char in text:
@@ -653,42 +604,11 @@ def _chinese_value(text: str) -> int | None:
         elif char == "千":
             total += (current or 1) * 1000
             current = 0
-        else:
-            return None
     return total + current
-
-
-def _chinese_numeral(digits: str) -> str | None:
-    if not digits.isdigit() or len(digits) > 4:
-        return None
-    value = int(digits)
-    if value == 0:
-        return _CN_DIGITS[0]
-    if value < 10:
-        return _CN_DIGITS[value]
-    if value < 20:
-        return "十" + (_CN_DIGITS[value % 10] if value % 10 else "")
-    if value < 100:
-        return _CN_DIGITS[value // 10] + "十" + (
-            _CN_DIGITS[value % 10] if value % 10 else ""
-        )
-    if value < 1000:
-        hundreds, rest = divmod(value, 100)
-        head = _CN_DIGITS[hundreds] + "百"
-        if rest == 0:
-            return head
-        if rest < 10:
-            return head + "零" + _CN_DIGITS[rest]
-        return head + (_chinese_numeral(str(rest)) or "")
-    return None
 
 
 def _placeholder_tokens(text: str) -> frozenset[str]:
     return frozenset(match.group(0) for match in _PLACEHOLDER_RE.finditer(text))
-
-
-def _tokens_covered(required: frozenset[str], available: frozenset[str]) -> bool:
-    return required <= available
 
 
 # --- duplicate and re-insertion checks -------------------------------------
@@ -912,18 +832,20 @@ _NEGATION_EN_RE = re.compile(
     r"wouldn't|refuse[sd]?"
     r")(?![A-Za-z])"
 )
-# Chinese negation phrases, never a lone scalar: 无音区, 沉没 and 告别 contain
-# 无, 没 and 别 but are not negations, and a false marker rejects a good patch.
+# Negators take open-ended complements. Exclude lexical uses such as
+# 无音区, 未知 and 沉没 without restricting which verbs may follow a negator.
 _NEGATION_ZH_RE = re.compile(
-    r"不是|不会|不要|不能|不可|不得|不准|不许|不该|不应|不再|不曾|"
-    r"并未|并不|绝不|从不|毫不|没有|未能|尚未|从未|并非|无法|无需|"
-    r"无效|无疑|未(?!来)|禁止|严禁|切勿|拒绝|勿"
+    r"不(?!久|仅|但|过|错|断|停|同|愧|妨|屈|朽)"
+    r"|(?<![淹沉埋出湮])没(?!收)"
+    r"|未(?!来|知|定|果)"
+    r"|无(?!音|论|需|妨|疑|畏|限|尽|穷|双|数)"
+    r"|并非|禁止|严禁|拒绝|勿"
 )
 
 
 def _has_negation(text: str, *, to_chinese: bool) -> bool:
     pattern = _NEGATION_ZH_RE if to_chinese else _NEGATION_EN_RE
-    return pattern.search(text) is not None
+    return pattern.search(text.replace("’", "'")) is not None
 
 
 def _polarity_defect(source_paragraph: str, value: str, *, to_chinese: bool) -> str | None:

@@ -394,3 +394,29 @@ def test_rendering_match_uses_word_boundaries() -> None:
     assert [(alert.start, alert.end) for alert in guard.check("Scar arrived.")] == [
         (0, 4)
     ]
+
+
+def test_ordinary_chinese_prose_does_not_block_official_names() -> None:
+    names = ("长离", "莫宁", "安可", "白芷", "爱弥斯", "洛瑟菈")
+    guard = build_near_name_guard(
+        "长时间运行后，白天莫名其妙出现了安全问题，洛阳的爱好者纷纷反馈。",
+        tuple(OfficialName(name, name, name) for name in names),
+    )
+    assert guard.blocked_entity_ids() == ()
+    assert guard.check("、".join(names)) == ()
+
+
+@pytest.mark.parametrize("phrase", ["Resonance Skill", "Resonance Liberation", "Resonance Chain 6"])
+def test_exclusive_phrases_authorize_lucy(phrase: str) -> None:
+    fact = ArchiveFact("Lucy", "lucy", True)
+    assert scope_archive_facts(f"Lucy uses {phrase}.", (fact,)).kept == (fact,)
+
+
+@pytest.mark.parametrize("line_mode", [False, True])
+def test_single_line_chapter_switch_isolates_archive_facts(line_mode: bool) -> None:
+    text = "鸣潮角色档案\n莫宁的档案。\n绝区零角色档案\nLucy的档案。"
+    decision = scope_archive_facts(
+        text, (ArchiveFact("Lucy", "lucy", True),), single_newline_paragraphs=line_mode
+    )
+    assert decision.kept == ()
+    assert decision.dropped[0].reason is ArchiveDropReason.OTHER_WORK

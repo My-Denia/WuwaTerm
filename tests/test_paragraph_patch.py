@@ -380,7 +380,8 @@ def test_instruction_is_bounded_for_a_long_segment() -> None:
     draft = "\n\n".join(f"Draft paragraph {index}. " * 40 for index in range(19))
     instruction = build_patch_instruction(source, draft, max_chars=900)
     assert len(instruction) <= 900
-    assert "Source paragraphs:" in instruction
+    assert "Source paragraphs:\n  0: Source" in instruction
+    assert "Draft paragraphs:\n  0: Draft" in instruction
 
 
 def test_paragraphs_ignores_blank_blocks_and_normalizes_line_endings() -> None:
@@ -444,16 +445,37 @@ def test_positive_idioms_are_not_negations() -> None:
     assert decision.accepted
 
 
-@pytest.mark.parametrize("value", ["进入无音区。", "城市沉没了。", "告别吧，旅人。"])
-def test_chinese_words_containing_negation_scalars_are_not_negations(value: str) -> None:
+@pytest.mark.parametrize(
+    ("source", "value"),
+    [
+        ("He did not know.", "他不知道。"),
+        ("Entry is not allowed.", "不允许进入。"),
+        ("He did not go.", "他没去。"),
+        ("He didn’t go.", "他没去。"),
+        ("An unknown foe appeared.", "未知敌人出现了。"),
+        ("Enter the Tacet Field.", "进入无音区。"),
+        ("The city sank.", "城市沉没了。"),
+        ("Farewell, traveler.", "告别吧，旅人。"),
+    ],
+)
+def test_insert_preserves_polarity(source: str, value: str) -> None:
     decision = decide_patch(
-        ParagraphPatchRequest(
-            source="The city fell.\n\nWait outside.",
-            draft="城市陷落了。",
-        ),
-        '["insert", "Wait outside.", "' + value + '"]',
+        ParagraphPatchRequest(source=source + "\n\nWait outside.", draft="在外等候。"),
+        ["insert", source, value],
     )
     assert decision.accepted
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("Setting", "设定 9999"), ("Level 2", "等级 2 2"), ("Level 2.3", "等级 2.3 和 2.4")],
+)
+def test_splice_rejects_extra_numbers(key: str, value: str) -> None:
+    decision = decide_patch(
+        ParagraphPatchRequest(source=key + "\n\nThe city fell.", draft="城市陷落了。"),
+        ["insert", key, value],
+    )
+    assert decision.code is PatchRejectionCode.STRUCTURE_DAMAGE
 
 
 def test_was_not_is_still_a_negation() -> None:

@@ -9,8 +9,8 @@ document must keep its dossier even when the domain marker sits in a different
 paragraph. The resolution is three separated layers:
 
 * **entity** -- which official record a surface names,
-* **surface form** -- how distinctive that spelling is (``莫宁`` and ``Lucy``
-  collide with other games and ordinary English; ``爱弥斯`` or
+* **surface form** -- how distinctive that spelling is (``白芷`` and ``Lucy``
+  overlap with ordinary words or names in other games; ``爱弥斯`` or
   ``Xeno-Domain Hacking`` do not),
 * **context scope** -- where in the document the evidence holds.
 
@@ -361,6 +361,12 @@ def active_work_at(
 # --- document-level evidence ----------------------------------------------
 
 
+# Protect exclusive phrases containing otherwise generic combat terms.
+_RESONANCE_PHRASE_RE = re.compile(
+    r"(?<![A-Za-z0-9])resonance\s+(?:skill|liberation|chain)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+
 # Latin terms the full query marker set accepts but the prompt-only set
 # deliberately excludes: shared with other action games or generic English.
 # ``domain_knowledge`` has no public prompt-only entry point and this change
@@ -377,23 +383,27 @@ _CROSS_GAME_LATIN_RE = re.compile(
 
 def _has_prompt_wuwa_marker(text: str) -> bool:
     """Wuwa domain marker under the prompt-only (not general query) set."""
-    if not has_query_domain_context(text):
-        return False
+    if _RESONANCE_PHRASE_RE.search(text):
+        return True
     return has_query_domain_context(_CROSS_GAME_LATIN_RE.sub(" ", text))
 
 
-def _surface_occurs(text: str, surface: str) -> bool:
+def _surface_match(text: str, surface: str) -> re.Match[str] | None:
     """Whole-surface occurrence: word boundaries for Latin, plain for CJK."""
     surface = surface.strip()
     if not surface:
-        return False
+        return None
     if _CJK_RE.search(surface):
-        return surface in text
+        return re.search(re.escape(surface), text)
     pattern = re.compile(
         r"(?<![A-Za-z0-9])" + re.escape(surface) + r"(?![A-Za-z0-9])",
         re.IGNORECASE,
     )
-    return pattern.search(text) is not None
+    return pattern.search(text)
+
+
+def _surface_occurs(text: str, surface: str) -> bool:
+    return _surface_match(text, surface) is not None
 
 
 def document_wuwa_anchors(
@@ -491,6 +501,7 @@ def scope_archive_facts(
     confirmed_terms: Iterable[str] = (),
     near_name_guard: NearNameGuard | None = None,
     work_states: Sequence[ChapterWorkState] | None = None,
+    single_newline_paragraphs: bool = False,
 ) -> ArchiveScopeDecision:
     """Keep only the dossier facts this document and chapter authorize.
 
@@ -512,7 +523,14 @@ def scope_archive_facts(
         official_surfaces=official_surfaces,
         confirmed_terms=confirmed_terms,
     )
-    states = chapter_work_states(source_text) if work_states is None else work_states
+    states = work_states
+    if states is None:
+        # The shared splitter preserves blank-line blocks even in line mode.
+        states = chapter_work_states(
+            source_text,
+            single_newline_paragraphs=single_newline_paragraphs
+            or len(declared_works(source_text)) > 1,
+        )
     blocked = (
         frozenset(near_name_guard.blocked_entity_ids())
         if near_name_guard is not None
@@ -529,11 +547,10 @@ def scope_archive_facts(
                 DroppedArchiveFact(fact, ArchiveDropReason.NEAR_NAME)
             )
             continue
-        position = (
-            fact.position
-            if fact.position is not None
-            else source_text.find(fact.surface)
-        )
+        position = fact.position
+        if position is None:
+            occurrence = _surface_match(source_text, fact.surface)
+            position = occurrence.start() if occurrence else 0
         work = active_work_at(
             source_text, position if position >= 0 else 0, states
         )
@@ -603,8 +620,8 @@ _NEAR_MAX_DISTANCE = 2
 _NEAR_LONG_NAME_DISTANCE = 3
 _NEAR_LONG_NAME_MIN_LENGTH = 8
 _NEAR_LONG_NAME_SIMILARITY = 0.6
-# A Latin candidate needs four scalars to be a name at all; a CJK window of two
-# already is one (洛瑟拉 against 洛瑟菈).
+# A Latin candidate needs four scalars to be a name at all; two CJK scalars
+# can be a deletion from a longer name, but never fuzz a two-scalar official.
 _NEAR_MIN_LATIN_LENGTH = 4
 _NEAR_MIN_CJK_LENGTH = 2
 _NEAR_MIN_LENGTH_RATIO = 0.6
@@ -666,13 +683,24 @@ def near_name_distance(candidate: str, official: str) -> int | None:
     shorter, longer = sorted((len(candidate), len(official)))
     if shorter / longer < _NEAR_MIN_LENGTH_RATIO:
         return None
-    both_latin = candidate.isascii()
+    if _CJK_RE.search(official):
+        if len(official) < 3 or is_ordinary_cjk_word(candidate):
+            return None
+        if len(set(_CJK_RE.findall(candidate)).intersection(official)) < 2:
+            return None
+        limit = 1 if len(official) == 3 else _NEAR_MAX_DISTANCE
+        if abs(len(candidate) - len(official)) > limit:
+            return None
+        distance = _damerau_levenshtein(candidate, official)
+        return distance if distance <= limit else None
+    if not candidate.isascii() or not official.isascii():
+        return None
     prefix = 0
     for left_char, right_char in zip(candidate, official):
         if left_char != right_char:
             break
         prefix += 1
-    if both_latin and prefix < _NEAR_MIN_LATIN_PREFIX:
+    if prefix < _NEAR_MIN_LATIN_PREFIX:
         return None
     distance = _damerau_levenshtein(candidate, official)
     if distance <= _NEAR_MAX_DISTANCE:
@@ -747,10 +775,12 @@ def _candidate_windows(
                 windows.append(window)
     else:
         width = len(official_key)
+        if width < 3:
+            return ()
         for match in _CJK_RUN_RE.finditer(source_text):
             run = match.group(0)
-            for size in range(max(1, width - 2), width + 3):
-                for start in range(0, max(0, len(run) - size) + 1):
+            for size in range(max(_NEAR_MIN_CJK_LENGTH, width - 2), min(len(run), width + 2) + 1):
+                for start in range(len(run) - size + 1):
                     if run[start] != first:
                         continue
                     windows.append(_name_key(run[start : start + size]))
