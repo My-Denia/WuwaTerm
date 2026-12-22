@@ -84,7 +84,16 @@ from wuwaterm.application import (
     EntityProfile,
     EstablishedRendering,
     project_knowledge_query_result,
+    INSPECT_DEFAULT_EXAMPLES,
+    INSPECT_MAX_CONTEXT_EXCERPT_SCALARS,
+    INSPECT_MAX_EXAMPLES,
+    INSPECT_MAX_RESPONSE_BYTES,
+    INSPECT_MAX_SURFACE_SCALARS,
+    INSPECT_MIN_EXAMPLES,
     KnowledgeDecisionReason,
+    KnowledgeInspectResult,
+    KnowledgeInspectStatus,
+    KnowledgeProvenance,
     LocalizedMatchKind,
     LocalizedSourceLang,
     MemoryReference,
@@ -784,6 +793,7 @@ CapabilityName = Literal[
     "dictionary-fallback-v1",
     "dictionary-identity-v1",
     "hybrid-rag-v1",
+    "knowledge-inspect-v1",
     "knowledge-retrieval-v1",
     "localized-terms-candidates-v1",
     "localized-terms-v1",
@@ -796,6 +806,7 @@ CapabilityName = Literal[
     "targeted-repair-v1",
     "targeted-review-v1",
     "translation-context-v1",
+    "translation-stream-v1",
     "unified-snapshot-v1",
     "user-memory-context-v1",
 ]
@@ -1636,6 +1647,406 @@ def _build_bounded_knowledge_query_response(
         hit.zh = _cap(hit.zh, 120, 360)
         hit.en = _cap(hit.en, 200, 360)
         hit.entity_type = _cap(hit.entity_type, 48, 96)
+
+    return response
+
+
+# --------------------------------------------------------------------------
+# Streaming translation SSE event contracts (translation-stream-v1)
+# --------------------------------------------------------------------------
+
+
+class TranslationStreamSegmentSpanBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    index: int = Field(ge=0)
+    start: int = Field(
+        ge=0,
+        description="Half-open start offset in Unicode scalars into the source text.",
+    )
+    end: int = Field(
+        ge=0,
+        description="Half-open end offset in Unicode scalars into the source text.",
+    )
+
+
+class TranslationStreamStartEventBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: str
+    protocol_version: Literal[1] = 1
+    direction: Literal["en", "zh"]
+    total_segments: int = Field(ge=1)
+    segments: list[TranslationStreamSegmentSpanBody]
+
+
+class TranslationStreamSegmentEventBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    index: int = Field(ge=0)
+    start: int = Field(
+        ge=0,
+        description="Half-open start offset in Unicode scalars into the source text.",
+    )
+    end: int = Field(
+        ge=0,
+        description="Half-open end offset in Unicode scalars into the source text.",
+    )
+    text: str
+    kind: Literal["noop", "exact", "fuzzy", "llm", "dictionary_fallback"]
+    dictionary_miss: bool
+    preview: Literal[True] = Field(
+        default=True,
+        description=(
+            "Preview segment only. Clients must not auto-commit preview segments "
+            "to translation memory until `event: complete` arrives."
+        ),
+    )
+
+
+class TranslationStreamProgressEventBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    completed_segments: int = Field(ge=0)
+    total_segments: int = Field(ge=1)
+    stage: str
+
+
+class TranslationStreamCompleteEventBody(TranslationResponseBody):
+    """Terminal SSE event mirroring POST /v1/translations after full validation."""
+
+
+class TranslationStreamErrorEventBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: str
+    code: ErrorCode
+    message: str
+    completed_segments: int = Field(ge=0)
+    retryable: bool
+
+
+# --------------------------------------------------------------------------
+# Zero-LLM contextual knowledge inspect (knowledge-inspect-v1)
+# --------------------------------------------------------------------------
+
+KNOWLEDGE_INSPECT_MAX_RESPONSE_BYTES = INSPECT_MAX_RESPONSE_BYTES
+
+
+class KnowledgeInspectRequestBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    surface: str = Field(
+        min_length=1,
+        max_length=INSPECT_MAX_SURFACE_SCALARS,
+        description="Surface form to inspect without calling any LLM (1..200 characters).",
+    )
+    direction: Literal["en", "zh"] | None = Field(
+        default=None,
+        description=(
+            "Optional target direction (`en` for zh->en lookup, `zh` for en->zh "
+            "lookup). Omit to inspect across available languages."
+        ),
+    )
+    context_excerpt: str | None = Field(
+        default=None,
+        max_length=INSPECT_MAX_CONTEXT_EXCERPT_SCALARS,
+        description="Optional surrounding context excerpt (at most 400 characters) used to rank examples.",
+    )
+    include_examples: bool = Field(
+        default=True,
+        description="Include official bilingual examples from parallel_text when available.",
+    )
+    limit: int = Field(
+        default=INSPECT_DEFAULT_EXAMPLES,
+        ge=INSPECT_MIN_EXAMPLES,
+        le=INSPECT_MAX_EXAMPLES,
+        description="Maximum number of official bilingual examples to return (1..5).",
+    )
+
+    @model_validator(mode="after")
+    def validate_inspect_payload(self) -> "KnowledgeInspectRequestBody":
+        if not self.surface.strip():
+            raise ValueError("surface must not be blank")
+        if _has_isolated_surrogate(self.surface) or _has_control_nul(self.surface):
+            raise ValueError("surface contains an isolated surrogate or NUL")
+        if self.context_excerpt is not None and (
+            _has_isolated_surrogate(self.context_excerpt)
+            or _has_control_nul(self.context_excerpt)
+        ):
+            raise ValueError("context_excerpt contains an isolated surrogate or NUL")
+        return self
+
+
+class InspectDictionaryMetaBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: str = Field(pattern=_HEX64_PATTERN)
+    schema_version: str | None
+    source_commit: str | None
+    source_game_version: str | None
+
+
+class InspectOfficialMatchBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    zh: str
+    en: str
+    ja: str | None
+    ko: str | None
+    category: str
+    dictionary: InspectDictionaryMetaBody
+
+
+class InspectDossierRelationBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    relation_type: str
+    target: str
+    label_zh: str
+    label_en: str
+
+
+class InspectDossierBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    card_id: str
+    entity_id: str
+    entity_type: str
+    field_role: str
+    zh: str
+    zh_hant: str
+    en: str
+    pronoun: str
+    summary: str
+    relations: list[InspectDossierRelationBody]
+
+
+class InspectSenseBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    surface: str
+    en_norm: str
+    field_role: str
+    key_family: str
+    occurrence_count: int = Field(ge=0)
+    is_multi_translation: bool
+    is_multi_role: bool
+
+
+class InspectPhraseBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    phrase_zh: str
+    phrase_en: str
+    support: int = Field(ge=0)
+    dice: float
+    pmi: float
+
+
+class InspectRelationBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    relation_type: str
+    direction: Literal["outgoing", "incoming"]
+    related_entity_id: str
+    related_zh: str
+    related_en: str
+    source_file: str
+
+
+class InspectDialogueInfoBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    state_key: str
+    speaker_zh: str | None = None
+    speaker_en: str | None = None
+    previous_zh: str | None = None
+    previous_en: str | None = None
+    following_zh: str | None = None
+    following_en: str | None = None
+
+
+class InspectExampleBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text_key: str
+    zh: str
+    en: str
+    match_kind: Literal["exact", "linked", "fts"]
+    dialogue: InspectDialogueInfoBody | None = None
+
+
+class KnowledgeInspectResponseBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: str
+    surface: str
+    provenance: KnowledgeProvenance | None = Field(
+        description=(
+            "Unified four-state provenance model. Core produces "
+            "`official_confirmed`, `retrieval_candidate`, or "
+            "`unrecorded_model`, or `null` when there is no exact official "
+            "match and the companion knowledge base is unavailable. Clients "
+            "may overlay the fourth state, `user_confirmed`, from local user "
+            "confirmations."
+        )
+    )
+    provenance_reason: str
+    knowledge_status: KnowledgeInspectStatus = Field(
+        description=(
+            "Companion knowledge base status: `available` (with parallel corpus "
+            "rows), `corpus_free` (KB loaded without parallel corpus rows), or "
+            "`unavailable` (unconfigured, missing, mismatched, or unreadable)."
+        )
+    )
+    knowledge_revision: str | None = Field(default=None, pattern=_HEX64_PATTERN)
+    official: InspectOfficialMatchBody | None
+    dossiers: list[InspectDossierBody]
+    senses: list[InspectSenseBody]
+    phrases: list[InspectPhraseBody]
+    relations: list[InspectRelationBody]
+    examples: list[InspectExampleBody]
+    examples_available: bool
+    truncated: bool = False
+    truncated_reason: Literal["byte_limit"] | None = None
+
+
+def _inspect_response_wire_bytes(body: KnowledgeInspectResponseBody) -> int:
+    return len(
+        json.dumps(
+            body.model_dump(mode="json"),
+            ensure_ascii=False,
+            allow_nan=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    )
+
+
+def _build_bounded_knowledge_inspect_response(
+    request_id: str,
+    result: KnowledgeInspectResult,
+    *,
+    max_response_bytes: int = KNOWLEDGE_INSPECT_MAX_RESPONSE_BYTES,
+) -> KnowledgeInspectResponseBody:
+    """Build a ``KnowledgeInspectResponseBody`` strictly bounded to 16 KiB UTF-8.
+
+    Trims lists progressively from lowest priority upward and marks
+    ``truncated=True`` with ``truncated_reason="byte_limit"`` whenever anything
+    is removed.
+    """
+    official_body: InspectOfficialMatchBody | None = None
+    if result.official is not None:
+        dmeta = result.official.dictionary
+        official_body = InspectOfficialMatchBody(
+            zh=result.official.zh,
+            en=result.official.en,
+            ja=result.official.ja,
+            ko=result.official.ko,
+            category=result.official.category,
+            dictionary=InspectDictionaryMetaBody(
+                revision=dmeta.revision,
+                schema_version=dmeta.schema_version,
+                source_commit=dmeta.source_commit,
+                source_game_version=dmeta.source_game_version,
+            ),
+        )
+    response = KnowledgeInspectResponseBody(
+        request_id=request_id,
+        surface=result.surface,
+        provenance=result.provenance,
+        provenance_reason=result.provenance_reason,
+        knowledge_status=result.knowledge_status,
+        knowledge_revision=result.knowledge_revision,
+        official=official_body,
+        dossiers=[
+            InspectDossierBody(
+                card_id=d.card_id,
+                entity_id=d.entity_id,
+                entity_type=d.entity_type,
+                field_role=d.field_role,
+                zh=d.zh,
+                zh_hant=d.zh_hant,
+                en=d.en,
+                pronoun=d.pronoun,
+                summary=d.summary,
+                relations=[
+                    InspectDossierRelationBody(
+                        relation_type=r.relation_type,
+                        target=r.target,
+                        label_zh=r.label_zh,
+                        label_en=r.label_en,
+                    )
+                    for r in d.relations
+                ],
+            )
+            for d in result.dossiers
+        ],
+        senses=[
+            InspectSenseBody(
+                surface=s.surface,
+                en_norm=s.en_norm,
+                field_role=s.field_role,
+                key_family=s.key_family,
+                occurrence_count=s.occurrence_count,
+                is_multi_translation=s.is_multi_translation,
+                is_multi_role=s.is_multi_role,
+            )
+            for s in result.senses
+        ],
+        phrases=[
+            InspectPhraseBody(
+                phrase_zh=p.phrase_zh,
+                phrase_en=p.phrase_en,
+                support=p.support,
+                dice=p.dice,
+                pmi=p.pmi,
+            )
+            for p in result.phrases
+        ],
+        relations=[
+            InspectRelationBody(
+                relation_type=r.relation_type,
+                direction=r.direction,
+                related_entity_id=r.related_entity_id,
+                related_zh=r.related_zh,
+                related_en=r.related_en,
+                source_file=r.source_file,
+            )
+            for r in result.relations
+        ],
+        examples=[
+            InspectExampleBody(
+                text_key=ex.text_key,
+                zh=ex.zh,
+                en=ex.en,
+                match_kind=ex.match_kind,
+                dialogue=(
+                    InspectDialogueInfoBody(
+                        state_key=ex.dialogue.state_key,
+                        speaker_zh=ex.dialogue.speaker_zh,
+                        speaker_en=ex.dialogue.speaker_en,
+                        previous_zh=ex.dialogue.previous_zh,
+                        previous_en=ex.dialogue.previous_en,
+                        following_zh=ex.dialogue.following_zh,
+                        following_en=ex.dialogue.following_en,
+                    )
+                    if ex.dialogue is not None
+                    else None
+                ),
+            )
+            for ex in result.examples
+        ],
+        examples_available=result.examples_available,
+        truncated=False,
+        truncated_reason=None,
+    )
+
+    if _inspect_response_wire_bytes(response) <= max_response_bytes:
+        return response
+
+    response.truncated = True
+    response.truncated_reason = "byte_limit"
+
+    # Trim lower-priority collections progressively until within 16 KiB.
+    for attr in ("examples", "relations", "phrases", "senses", "dossiers"):
+        items = getattr(response, attr)
+        while items and _inspect_response_wire_bytes(response) > max_response_bytes:
+            items.pop()
+        if _inspect_response_wire_bytes(response) <= max_response_bytes:
+            return response
+
+    if response.official is not None and _inspect_response_wire_bytes(response) > max_response_bytes:
+        response.official.zh = _cap(response.official.zh, 120, 360)
+        response.official.en = _cap(response.official.en, 200, 360)
+        if response.official.ja is not None:
+            response.official.ja = _cap(response.official.ja, 120, 360)
+        if response.official.ko is not None:
+            response.official.ko = _cap(response.official.ko, 120, 360)
 
     return response
 

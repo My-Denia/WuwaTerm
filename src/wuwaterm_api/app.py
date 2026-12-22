@@ -126,6 +126,12 @@ REQUEST_ID_HEADER = "X-Request-Id"
 # any client receives: it is what the record says instead of the seeded 500.
 CLIENT_GONE_STATUS = 499
 
+# Hard wall-clock ceiling for the SSE streaming translation endpoint. Heartbeat
+# keepalives run inside this cancel scope and never extend this deadline.
+TRANSLATION_STREAM_PATH = f"/{API_VERSION}/translations/stream"
+DEFAULT_STREAM_TIMEOUT_SECONDS = 300.0
+MAX_STREAM_TIMEOUT_SECONDS = 600.0
+
 
 def service_version() -> str:
     try:
@@ -507,9 +513,23 @@ class TimeoutMiddleware:
       future one cannot corrupt the protocol.
     """
 
-    def __init__(self, app: ASGIApp, timeout_seconds: float):
+    def __init__(
+        self,
+        app: ASGIApp,
+        timeout_seconds: float,
+        *,
+        stream_timeout_seconds: float | None = None,
+    ):
         self.app = app
         self.timeout_seconds = timeout_seconds
+        self.stream_timeout_seconds = (
+            stream_timeout_seconds
+            if stream_timeout_seconds is not None
+            else min(
+                max(timeout_seconds * 4.0, DEFAULT_STREAM_TIMEOUT_SECONDS),
+                MAX_STREAM_TIMEOUT_SECONDS,
+            )
+        )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -517,13 +537,19 @@ class TimeoutMiddleware:
             return
 
         request = Request(scope, receive)
+        effective_timeout = (
+            self.stream_timeout_seconds
+            if scope.get("method") == "POST"
+            and scope.get("path") == TRANSLATION_STREAM_PATH
+            else self.timeout_seconds
+        )
         # The guard the transport reads: from here on, no model POST for THIS
         # request may start once the budget is spent, whatever happens to the
         # cancellation chain in between.
-        set_deadline(self.timeout_seconds)
+        set_deadline(effective_timeout)
         exchange = _ResponseExchange(send)
         with anyio.CancelScope(
-            deadline=anyio.current_time() + self.timeout_seconds
+            deadline=anyio.current_time() + effective_timeout
         ) as cancel_scope:
             token = ACTIVE_REQUEST_TIMEOUT_SCOPE.set(cancel_scope)
             try:
