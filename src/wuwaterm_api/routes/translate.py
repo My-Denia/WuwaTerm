@@ -249,13 +249,22 @@ _STREAM_EVENT_MODELS: dict[str, type[BaseModel]] = {
 }
 
 
+# JSON leaves these scalars raw inside strings (``ensure_ascii=False``), but
+# an SSE client that splits lines with Python's ``str.splitlines`` treats them
+# as line breaks and cuts one ``data:`` line in half. Escaping them keeps one
+# data line per event; a JSON parser restores the original scalar.
+_SSE_LINE_BREAK_ESCAPES = str.maketrans(
+    {"\u0085": r"\u0085", "\u2028": r"\u2028", "\u2029": r"\u2029"}
+)
+
+
 def _format_sse_event(event: str, payload: dict[str, Any]) -> str:
     model_cls = _STREAM_EVENT_MODELS.get(event)
     if model_cls is not None:
         model_cls.model_validate(payload)
     data = json.dumps(
         payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")
-    )
+    ).translate(_SSE_LINE_BREAK_ESCAPES)
     return f"event: {event}\ndata: {data}\n\n"
 
 
@@ -631,18 +640,14 @@ async def create_translation_stream(
                     await emit_error(ERROR_LLM_UNAVAILABLE, completed_segments)
                     return
 
-            if not is_long_plain or completed_segments == 0:
+            if not is_long_plain:
                 await enqueue(
                     _format_sse_event(
                         "segment",
                         {
                             "index": 0,
                             "start": segment_spans[0]["start"],
-                            "end": (
-                                segment_spans[-1]["end"]
-                                if is_long_plain
-                                else segment_spans[0]["end"]
-                            ),
+                            "end": segment_spans[0]["end"],
                             "text": outcome.text,
                             "kind": outcome.kind,
                             "dictionary_miss": outcome.dictionary_miss,
@@ -650,7 +655,14 @@ async def create_translation_stream(
                         },
                     )
                 )
-                completed_segments = total_segments if is_long_plain else 1
+                completed_segments = 1
+            elif completed_segments == 0:
+                # A whole-document result without any segment callback (a
+                # translation-cache hit) cannot be reported as one segment:
+                # the start event already declared several bounds, and a
+                # single cross-segment event would contradict them. Mark the
+                # declared segments done; the complete event carries the text.
+                completed_segments = total_segments
 
             await enqueue(
                 _format_sse_event(
@@ -680,8 +692,14 @@ async def create_translation_stream(
         except ApiError as exc:
             if not cancelled.is_set():
                 await emit_error(exc.code, completed_segments)
-        except Exception:
-            LOGGER.exception("streaming translation failed request_id=%s", req_id)
+        except Exception as exc:
+            # The message and traceback can carry source text or internal
+            # paths; only the error type is safe for production logs.
+            LOGGER.error(
+                "streaming translation failed request_id=%s error_type=%s",
+                req_id,
+                type(exc).__name__,
+            )
             if not cancelled.is_set():
                 await emit_error(ERROR_INTERNAL, completed_segments)
         finally:

@@ -126,12 +126,38 @@ class PatchDecision:
         return None if self.rejection is None else self.rejection.code
 
 
+_PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n")
+
+
+def _normalize_line_endings(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _paragraph_spans(text: str) -> tuple[tuple[int, int], ...]:
+    """Half-open spans of the non-empty paragraphs in ``text``.
+
+    ``text`` must already use ``\\n`` line endings (see
+    :func:`_normalize_line_endings`). A span runs from a paragraph's first
+    character -- including its indentation -- to the start of the blank-line
+    run that ends it, so the text between two spans is exactly the separator
+    between them. The spans line up one-to-one with :func:`paragraphs`.
+    """
+    spans: list[tuple[int, int]] = []
+    start = 0
+    for match in _PARAGRAPH_BREAK_RE.finditer(text):
+        if text[start : match.start()].strip():
+            spans.append((start, match.start()))
+        start = match.end()
+    if text[start:].strip():
+        spans.append((start, len(text)))
+    return tuple(spans)
+
+
 def paragraphs(text: str) -> tuple[str, ...]:
     """Non-empty paragraphs in reading order, stripped at their edges."""
+    normalized = _normalize_line_endings(text)
     return tuple(
-        block.strip()
-        for block in re.split(r"\n[ \t]*\n", text.replace("\r\n", "\n").replace("\r", "\n"))
-        if block.strip()
+        normalized[start:end].strip() for start, end in _paragraph_spans(normalized)
     )
 
 
@@ -385,9 +411,17 @@ def _decide_insert(
         return _reject(PatchRejectionCode.POLARITY_INVERSION, polarity)
     if not _length_ratio_ok(patch.key, value, to_chinese=request.to_chinese):
         return _reject(PatchRejectionCode.LENGTH_ANOMALY, "value is far from one paragraph")
-    output = PARAGRAPH_SEPARATOR.join(
-        (*draft_paragraphs[:index], value, *draft_paragraphs[index:])
-    )
+    # Splice into the original text instead of re-joining stripped paragraphs:
+    # every paragraph the patch does not touch keeps its indentation and the
+    # blank-line run around it. The inserted paragraph is placed right before
+    # the next paragraph's span (or after the last one) with one separator.
+    draft = _normalize_line_endings(request.draft)
+    spans = _paragraph_spans(draft)
+    if index == len(spans):
+        output = draft + PARAGRAPH_SEPARATOR + value
+    else:
+        insert_at = spans[index][0]
+        output = draft[:insert_at] + value + PARAGRAPH_SEPARATOR + draft[insert_at:]
     return PatchDecision(patch=patch, output=output, rejection=None)
 
 
