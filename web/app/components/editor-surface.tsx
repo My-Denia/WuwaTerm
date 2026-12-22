@@ -39,8 +39,7 @@ export type EditorHighlightKind =
   | 'term-review'
   | 'structure'
   | 'semantic'
-  | 'semantic-active'
-  | 'termbase';
+  | 'semantic-active';
 
 export type EditorHighlight = {
   start: ScalarOffset;

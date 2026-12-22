@@ -1,6 +1,6 @@
 'use client';
 
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import { categoryLabel, labelJoiner } from '../../../lib/dictionary-labels';
 import type { compareReports } from '../../../lib/manuscript.js';
 import { fill, msg, summarySentence } from '../../../lib/messages';
@@ -44,7 +44,7 @@ type Props = {
   longTerms: ReactNode;
 };
 
-export function WorkspaceTermTrack({
+export const WorkspaceTermTrack = memo(function WorkspaceTermTrack({
   lang,
   doc,
   latest,
@@ -84,7 +84,16 @@ export function WorkspaceTermTrack({
       <div className="review-summary" aria-live="polite">
         {summaryParts ? <p>{summarySentence(summaryParts, lang)}</p> : <p>{m.summary.detailMissing}</p>}
         {current ? <p className="review-current">{m.review.summaryCurrent}</p> : <p className="review-stale">{latest.trusted ? m.review.summaryStale : m.review.summaryImported}</p>}
-        <p>{fill(m.review.ruleLine, { rule: latest.report.rule_version, commit: latest.report.dictionary.source_commit?.slice(0, 12) ?? m.review.dictUnknown })}</p>
+        <details className="diagnostic-details" data-testid="review-diagnostic-details">
+          <summary>{m.review.diagnosticsSummary}</summary>
+          <p>{fill(m.review.ruleLine, { rule: latest.report.rule_version, commit: latest.report.dictionary.source_commit?.slice(0, 12) ?? m.review.dictUnknown })}</p>
+          {'matcher_revision' in latest.report && typeof latest.report.matcher_revision === 'string' && (
+            <p>{fill(m.review.diagnosticsMatcher, { rev: latest.report.matcher_revision.slice(0, 12) })}</p>
+          )}
+          {latest.report.request_id && (
+            <p>{fill(m.review.diagnosticsRequestId, { id: latest.report.request_id })}</p>
+          )}
+        </details>
         {latest.report.truncated && <p className="review-stale review-truncated-note">{m.review.truncatedNote}</p>}
       </div>
       {comparison && <details className="report-changes" open><summary>{m.review.comparisonTitle}{current ? '' : m.review.comparisonSuffix}</summary>
@@ -168,4 +177,4 @@ export function WorkspaceTermTrack({
     </> : sourceLength > 2000 || targetLength > 2000 ? null : <p className="translation-placeholder">{m.review.placeholder}</p>}
     {longTerms}
   </section>;
-}
+});

@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { FormEvent, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   collectSessionOfficialTerms,
   scanConsistencyLqa,
@@ -47,7 +47,9 @@ import {
   isRunActive,
   snapshotMatchesDocument,
   workPresent,
+  type WorkbenchSnapshot,
 } from '../../lib/workbench-controller';
+import { shallowEqual, useWorkbenchSelector } from '../../lib/use-workbench-selector';
 import { buildSegmentStatusRows, isSegmentRowSnapshotCurrent, type SegmentRowSnapshotStamp, type SegmentStatusRow } from '../../lib/workbench-segment-filter';
 import { scalarOffset, type Draft, type Finding, type PairView, type PendingStructuredImport, type PendingWorkfile, type Resolution, type ScalarOffset, type Span } from '../../lib/workbench-model';
 import {
@@ -81,6 +83,47 @@ const EMPTY_RECONCILED: ReturnType<typeof reconcileChoices> = [];
 const EMPTY_READY: Resolution[] = [];
 const EMPTY_PAIR_VIEWS: PairView[] = [];
 const EMPTY_SEGMENT_STATUS_ROWS: SegmentStatusRow[] = [];
+const LARGE_DOC_CHAR_THRESHOLD = 20_000;
+
+const selectWorkspaceCore = (s: WorkbenchSnapshot) => ({
+  draft: s.draft,
+  workspaceMode: s.workspaceMode,
+  autoDirection: s.autoDirection,
+  sourceRevision: s.sourceRevision,
+  targetRevision: s.targetRevision,
+  resetSignal: s.resetSignal,
+  documentEpoch: s.documentEpoch,
+  generation: s.generation,
+  phase: s.phase,
+  translating: s.translating,
+  inFlight: s.inFlight,
+  notice: s.notice,
+  contextTrimmed: s.contextTrimmed,
+  error: s.error,
+});
+
+const selectWorkspaceReview = (s: WorkbenchSnapshot) => ({
+  choices: s.choices,
+  imported: s.imported,
+  reports: s.reports,
+  semantic: s.semantic,
+  basis: s.basis,
+  capabilities: s.capabilities,
+  structure: s.structure,
+  run: s.run,
+  pairTranslating: s.pairTranslating,
+  importedCanonical: s.importedCanonical,
+  downloadedCanonical: s.downloadedCanonical,
+  formatEnvelope: s.formatEnvelope,
+  paragraphProtection: s.paragraphProtection,
+  entityProfiles: s.entityProfiles,
+  structuredFormat: s.structuredFormat,
+  documentPromptReference: s.documentPromptReference,
+  segmentPromptReferences: s.segmentPromptReferences,
+  autoPropagateOnConfirm: s.autoPropagateOnConfirm,
+  subtitleQa: s.subtitleQa,
+  subtitleQaPresetChoice: s.subtitleQaPresetChoice,
+});
 
 /**
  * The one document workspace. A single controller holds the draft, history, reports and semantic state; quick translation
@@ -102,19 +145,24 @@ export function DocumentWorkspace() {
       return tmDisplayMatchBasis(live.dictionary, live.meta, liveLatest);
     },
   }));
-  const snapshot = useSyncExternalStore(doc.subscribe, doc.getSnapshot, doc.getSnapshot);
+  const core = useWorkbenchSelector(doc, selectWorkspaceCore, shallowEqual);
+  const review = useWorkbenchSelector(doc, selectWorkspaceReview, shallowEqual);
   const {
-    draft, choices, imported, reports, semantic, basis, capabilities,
-    phase, translating, notice, contextTrimmed, error, importedCanonical, downloadedCanonical,
-    run, pairTranslating, generation, inFlight, workspaceMode, autoDirection,
-    formatEnvelope, paragraphProtection, entityProfiles,
-  } = snapshot;
+    draft, workspaceMode, autoDirection, sourceRevision, targetRevision, resetSignal,
+    documentEpoch, generation, phase, translating, inFlight, notice, contextTrimmed, error,
+  } = core;
+  const {
+    choices, imported, reports, semantic, basis, capabilities, structure,
+    run, pairTranslating, importedCanonical, downloadedCanonical,
+    formatEnvelope, paragraphProtection, entityProfiles, structuredFormat,
+    documentPromptReference, segmentPromptReferences, autoPropagateOnConfirm,
+    subtitleQa, subtitleQaPresetChoice,
+  } = review;
   const { source, target, direction, alignments } = draft;
   const quick = workspaceMode === 'quick';
 
   const [pendingImport, setPendingImport] = useState<PendingReplacement | null>(null);
-  const [styleOn, setStyleOn] = useState(false);
-  const subtitleQaPreset = effectiveSubtitleQaPreset(snapshot);
+  const subtitleQaPreset = effectiveSubtitleQaPreset({ draft, subtitleQaPresetChoice });
   const [waitTick, setWaitTick] = useState<{ since: number; now: number } | null>(null);
   useEffect(() => {
     if (!translating) return;
@@ -160,7 +208,7 @@ export function DocumentWorkspace() {
     clearIfCurrent(controller) { if (concordanceControllerRef.current === controller) concordanceControllerRef.current = null; },
   }), []);
   const lastTargetCaretRef = useRef<ScalarOffset | null>(null);
-  useEffect(() => { lastTargetCaretRef.current = null; }, [snapshot.resetSignal]);
+  useEffect(() => { lastTargetCaretRef.current = null; }, [resetSignal]);
   useEffect(() => () => {
     lookupControllerRef.current?.abort();
     lookupControllerRef.current = null;
@@ -198,17 +246,23 @@ export function DocumentWorkspace() {
 
   const latest = reports.at(-1) ?? null;
   const previous = reports.at(-2) ?? null;
+  const focusTargetEditor = useCallback(() => { targetEditor.current?.focus(); }, []);
+  const openTermsInspector = useCallback(() => { setInspectorTab('terms'); }, []);
+  const revealTargetSpan = useCallback((span: Span) => {
+    suspendScrollSync();
+    targetEditor.current?.reveal(span);
+  }, [suspendScrollSync]);
   const tm = useTmWorkspace({
-    doc, source, target, alignments, resetSignal: snapshot.resetSignal, latest, selfHosted,
-    onFocusTarget: () => targetEditor.current?.focus(),
+    doc, source, target, alignments, resetSignal, latest, selfHosted,
+    onFocusTarget: focusTargetEditor,
   });
   const termbase = useTermbaseWorkspace({
     doc, lang, quick, autoDirection, source, direction,
-    onOpenTermsInspector: () => setInspectorTab('terms'),
+    onOpenTermsInspector: openTermsInspector,
   });
   const rev = useRevisionDialog({
     doc, draft, choices, imported, reports, generation, inFlight,
-    onRevealTarget: span => { suspendScrollSync(); targetEditor.current?.reveal(span); },
+    onRevealTarget: revealTargetSpan,
   });
 
   const reviewFeatures = useMemo(() => sessionReviewFeatures(capabilities), [capabilities]);
@@ -222,7 +276,6 @@ export function DocumentWorkspace() {
     [judged],
   );
   const activeFindingId = reconcileActiveId(canonicalFindingId, visibleFindings);
-  if (activeFindingId !== null && activeFindingId !== canonicalFindingId) setCanonicalFindingId(activeFindingId);
   const activeVisibleIndex = visibleFindings.findIndex(finding => finding.id === activeFindingId);
 
   const reconciled = useMemo(
@@ -262,7 +315,7 @@ export function DocumentWorkspace() {
   // Retain only dictionary pairs, never the query or Japanese/Korean surfaces. Clearing
   // the search field must not allow an already known official source to be overridden.
   const [lookupMatches, setLookupMatches] = useState<OfficialTermIndex['terms']>([]);
-  function updateLookup(next: QuickTermLookupPersisted) {
+  const updateLookup = useCallback((next: QuickTermLookupPersisted) => {
     setLookupPersisted(next);
     const matches = next.mode === 'localized'
       ? next.localizedTerms?.kind === 'success' && !next.localizedTerms.stale
@@ -272,21 +325,21 @@ export function DocumentWorkspace() {
       const combined = collectSessionOfficialTerms({ lookupMatches: [...previous, ...matches] }).terms;
       return combined.length === previous.length ? previous : combined;
     });
-  }
+  }, []);
   const knownOfficialTerms = useMemo(
     () => collectSessionOfficialTerms({
       reports,
       longRecords: semantic.long.records,
-      documentPromptReference: snapshot.documentPromptReference,
-      segmentPromptReferences: snapshot.segmentPromptReferences,
+      documentPromptReference,
+      segmentPromptReferences,
       lookupMatches,
     }),
-    [reports, semantic.long.records, snapshot.documentPromptReference, snapshot.segmentPromptReferences, lookupMatches],
+    [reports, semantic.long.records, documentPromptReference, segmentPromptReferences, lookupMatches],
   );
 
   const deferredInput = useMemo(() => ({
     draft,
-    structure: snapshot.structure,
+    structure,
     semantic,
     basis,
     reviewFeatures,
@@ -295,12 +348,47 @@ export function DocumentWorkspace() {
     latest,
     longDocument,
     activeSemanticId,
-    segmentPromptReferences: snapshot.segmentPromptReferences,
-    documentEpoch: snapshot.documentEpoch,
-    sourceRevision: snapshot.sourceRevision,
-    targetRevision: snapshot.targetRevision,
-  }), [draft, snapshot.structure, semantic, basis, reviewFeatures, current, judged, latest, longDocument, activeSemanticId, snapshot.segmentPromptReferences, snapshot.documentEpoch, snapshot.sourceRevision, snapshot.targetRevision]);
+    segmentPromptReferences,
+    documentEpoch,
+    sourceRevision,
+    targetRevision,
+  }), [draft, structure, semantic, basis, reviewFeatures, current, judged, latest, longDocument, activeSemanticId, segmentPromptReferences, documentEpoch, sourceRevision, targetRevision]);
   const deferred = useDeferredValue(deferredInput);
+  const reviewTabActive = !quick && inspectorTab === 'review';
+  const isLargeDraft = source.length > LARGE_DOC_CHAR_THRESHOLD || target.length > LARGE_DOC_CHAR_THRESHOLD;
+  const [settledReviewDraft, setSettledReviewDraft] = useState<{
+    documentEpoch: number;
+    sourceRevision: number;
+    targetRevision: number;
+    draft: Draft;
+  }>({ documentEpoch, sourceRevision, targetRevision, draft });
+  useEffect(() => {
+    if (!reviewTabActive) return;
+    const delayMs = isLargeDraft ? 150 : 0;
+    const timer = setTimeout(() => {
+      setSettledReviewDraft(prev => (
+        prev.documentEpoch === deferred.documentEpoch
+        && prev.sourceRevision === deferred.sourceRevision
+        && prev.targetRevision === deferred.targetRevision
+        && prev.draft === deferred.draft
+          ? prev
+          : {
+              documentEpoch: deferred.documentEpoch,
+              sourceRevision: deferred.sourceRevision,
+              targetRevision: deferred.targetRevision,
+              draft: deferred.draft,
+            }
+      ));
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [reviewTabActive, isLargeDraft, deferred.documentEpoch, deferred.sourceRevision, deferred.targetRevision, deferred.draft]);
+  const deferredReviewDraft = useMemo(() => ({
+    documentEpoch: deferred.documentEpoch,
+    sourceRevision: deferred.sourceRevision,
+    targetRevision: deferred.targetRevision,
+    draft: deferred.draft,
+  }), [deferred.documentEpoch, deferred.sourceRevision, deferred.targetRevision, deferred.draft]);
+  const effectiveReviewDraft = isLargeDraft || !reviewTabActive ? settledReviewDraft : deferredReviewDraft;
   const layer1 = useMemo(
     () => (quick ? EMPTY_LAYER1 : structureViews(deferred.draft, deferred.structure)),
     [quick, deferred.draft, deferred.structure],
@@ -333,17 +421,19 @@ export function DocumentWorkspace() {
     | null
   >(null);
   const [scanRetry, setScanRetry] = useState(0);
+  const retryScan = useCallback(() => { setScanRetry(n => n + 1); }, []);
   const consistencySeqRef = useRef(0);
-  const canRunConsistency = !quick && Boolean(deferred.draft.source.trim() && deferred.draft.target.trim());
+  const hasConsistencyContent = !quick && Boolean(draft.source.trim() && draft.target.trim());
+  const shouldScheduleConsistency = reviewTabActive && Boolean(effectiveReviewDraft.draft.source.trim() && effectiveReviewDraft.draft.target.trim());
 
   useEffect(() => {
-    if (!quick && (snapshot.structuredFormat !== null || deferred.longDocument)) {
+    if (!quick && (structuredFormat !== null || deferred.longDocument)) {
       warmupTextKernel();
     }
-  }, [quick, snapshot.structuredFormat, deferred.longDocument]);
+  }, [quick, structuredFormat, deferred.longDocument]);
 
   useEffect(() => {
-    if (quick || snapshot.structuredFormat?.kind !== 'srt') return;
+    if (quick || structuredFormat?.kind !== 'srt') return;
     const abort = new AbortController();
     void doc.runSubtitleQa({ signal: abort.signal });
     return () => {
@@ -352,21 +442,21 @@ export function DocumentWorkspace() {
   }, [
     quick,
     doc,
-    snapshot.structuredFormat,
-    snapshot.documentEpoch,
+    structuredFormat,
+    documentEpoch,
     deferred.draft,
     subtitleQaPreset,
   ]);
 
   useEffect(() => {
-    if (!canRunConsistency) return;
+    if (!shouldScheduleConsistency) return;
     const seq = ++consistencySeqRef.current;
     const abort = new AbortController();
     const scanKey = {
-      documentEpoch: deferred.documentEpoch,
-      sourceRevision: deferred.sourceRevision,
-      targetRevision: deferred.targetRevision,
-      draft: deferred.draft,
+      documentEpoch: effectiveReviewDraft.documentEpoch,
+      sourceRevision: effectiveReviewDraft.sourceRevision,
+      targetRevision: effectiveReviewDraft.targetRevision,
+      draft: effectiveReviewDraft.draft,
       scanRetry, protection: paragraphProtection,
       termbaseEntries: termbase.termbaseEntries,
       officialTerms: knownOfficialTerms,
@@ -387,30 +477,32 @@ export function DocumentWorkspace() {
       abort.abort();
     };
   }, [
-    canRunConsistency,
+    shouldScheduleConsistency,
     paragraphProtection,
     scanRetry,
-    deferred.documentEpoch,
-    deferred.sourceRevision,
-    deferred.targetRevision,
-    deferred.draft,
+    effectiveReviewDraft.documentEpoch,
+    effectiveReviewDraft.sourceRevision,
+    effectiveReviewDraft.targetRevision,
+    effectiveReviewDraft.draft,
     termbase.termbaseEntries,
     knownOfficialTerms,
   ]);
 
-  const consistencyMatches = consistencyState !== null
-    && consistencyState.documentEpoch === deferred.documentEpoch
-    && consistencyState.sourceRevision === deferred.sourceRevision
-    && consistencyState.targetRevision === deferred.targetRevision
-    && consistencyState.draft === deferred.draft
+  const consistencyMatchesLive = consistencyState !== null
+    && hasConsistencyContent
+    && consistencyState.documentEpoch === documentEpoch
+    && consistencyState.sourceRevision === sourceRevision
+    && consistencyState.targetRevision === targetRevision
+    && consistencyState.draft === draft
     && consistencyState.scanRetry === scanRetry
     && consistencyState.protection === paragraphProtection
     && consistencyState.termbaseEntries === termbase.termbaseEntries
     && consistencyState.officialTerms === knownOfficialTerms;
-  const consistencyScan = canRunConsistency && consistencyMatches && consistencyState.status === 'ready'
+  const consistencyScan = consistencyMatchesLive && consistencyState.status === 'ready'
     ? consistencyState.result
     : EMPTY_CONSISTENCY;
-  const consistencyScanError = canRunConsistency && consistencyMatches && consistencyState.status === 'error';
+  const consistencyScanError = consistencyMatchesLive && consistencyState.status === 'error';
+  const consistencyScanReady = consistencyMatchesLive && consistencyState.status === 'ready';
   const deferredPairViews = useMemo(() => {
     if (quick) return EMPTY_PAIR_VIEWS;
     if (
@@ -433,10 +525,10 @@ export function DocumentWorkspace() {
     return layerTwoCounts(layerTwoRows(deferred.semantic, deferredPairViews, layer1));
   }, [quick, deferred.semantic, deferredPairViews, layer1]);
   const segmentStatusRows = useMemo(
-    () => (quick
+    () => (!reviewTabActive
       ? EMPTY_SEGMENT_STATUS_ROWS
       : buildSegmentStatusRows({
-          draft: deferred.draft,
+          draft: effectiveReviewDraft.draft,
           layer1,
           consistencyScan,
           latestReport: deferred.latest,
@@ -444,23 +536,32 @@ export function DocumentWorkspace() {
           pairViews: deferredPairViews,
           tmEntries: tm.tmEntries,
         })),
-    [quick, deferred.draft, layer1, consistencyScan, deferred.latest, deferred.semantic, deferredPairViews, tm.tmEntries],
+    [reviewTabActive, effectiveReviewDraft.draft, layer1, consistencyScan, deferred.latest, deferred.semantic, deferredPairViews, tm.tmEntries],
   );
   const segmentRowStamp = useMemo<SegmentRowSnapshotStamp>(
     () => ({
-      documentEpoch: deferred.documentEpoch,
-      sourceRevision: deferred.sourceRevision,
-      targetRevision: deferred.targetRevision,
-      direction: deferred.draft.direction,
-      alignments: deferred.draft.alignments,
+      documentEpoch: effectiveReviewDraft.documentEpoch,
+      sourceRevision: effectiveReviewDraft.sourceRevision,
+      targetRevision: effectiveReviewDraft.targetRevision,
+      direction: effectiveReviewDraft.draft.direction,
+      alignments: effectiveReviewDraft.draft.alignments,
     }),
-    [deferred.documentEpoch, deferred.sourceRevision, deferred.targetRevision, deferred.draft.direction, deferred.draft.alignments],
+    [effectiveReviewDraft],
   );
-  const segmentRowsStale = !isSegmentRowSnapshotCurrent(snapshot, segmentRowStamp);
+  const segmentRowsStale = !isSegmentRowSnapshotCurrent(
+    { documentEpoch, sourceRevision, targetRevision, draft },
+    segmentRowStamp,
+  );
+
+  const sidebarUnsaved = useMemo(() => ({
+    termbase: termbase.termbaseDirty,
+    memory: tm.tmDirty,
+    pendingReview: (lookupPersisted.pendingReview?.length ?? 0) > 0,
+  }), [termbase.termbaseDirty, tm.tmDirty, lookupPersisted.pendingReview]);
 
   const { saveView, guard, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
     holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, paragraphProtection, entityProfiles,
-    importedCanonical, downloadedCanonical, resetSignal: snapshot.resetSignal, checkInFlight,
+    importedCanonical, downloadedCanonical, resetSignal, checkInFlight, sidebarUnsaved,
   });
 
   const m = msg(lang);
@@ -474,6 +575,29 @@ export function DocumentWorkspace() {
     lang, saveView, notice, contextTrimmed, error, sourceLength,
   });
 
+  const verdictFilterRef = useRef(verdictFilter);
+  useEffect(() => { verdictFilterRef.current = verdictFilter; }, [verdictFilter]);
+  useEffect(() => doc.subscribeSelector(
+    s => s.reports.at(-1) ?? null,
+    nextLatest => {
+      const nextJudged = nextLatest ? judgedReport(nextLatest.report) : null;
+      const allFindings = nextJudged?.report.findings ?? EMPTY_FINDINGS;
+      const nextVisible = nextJudged ? filterFindings(allFindings, verdictFilterRef.current) : EMPTY_FINDINGS;
+      setCanonicalFindingId(prev => {
+        const nextActive = reconcileActiveId(prev, nextVisible);
+        if (nextActive !== null) return nextActive;
+        return prev !== null && allFindings.some(f => f.id === prev) ? prev : null;
+      });
+    },
+  ), [doc]);
+  const handleVerdictFilterChange = useCallback((nextFilter: (typeof FILTERS)[number]['id']) => {
+    setVerdictFilter(nextFilter);
+    setCanonicalFindingId(prev => {
+      const nextVisible = judged ? filterFindings(judged.report.findings, nextFilter) : EMPTY_FINDINGS;
+      const nextActive = reconcileActiveId(prev, nextVisible);
+      return nextActive !== null ? nextActive : prev;
+    });
+  }, [judged]);
   useEffect(() => {
     if (!activeFindingId) return;
     document.querySelector(`[data-mention-id="${CSS.escape(activeFindingId)}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -494,8 +618,9 @@ export function DocumentWorkspace() {
       if (targetRatio !== null) targetEditor.current?.setScrollRatio(targetRatio);
     });
   }
-  function jumpTo(side: 'source' | 'target', span: Span) {
-    tm.setTmCursor({ kind: 'offset', side, offset: span.start });
+  const { setTmCursor } = tm;
+  const jumpTo = useCallback((side: 'source' | 'target', span: Span) => {
+    setTmCursor({ kind: 'offset', side, offset: span.start });
     suspendScrollSync();
     if (markdownPreview) {
       setMarkdownPreview(false);
@@ -506,7 +631,7 @@ export function DocumentWorkspace() {
       return;
     }
     (side === 'source' ? sourceEditor : targetEditor).current?.reveal(span);
-  }
+  }, [setTmCursor, suspendScrollSync, markdownPreview]);
   const editSide = (side: 'source' | 'target') => (value: string, edit: EditorEdit) =>
     doc.editText(side, value, {
       ...(edit.composing ? { composing: true } : {}),
@@ -515,11 +640,11 @@ export function DocumentWorkspace() {
   function addAlignment(omit = false, whole = false) {
     doc.recordAlignment(whole ? null : sourceEditor.current?.selection() ?? null, omit || whole ? null : targetEditor.current?.selection() ?? null, omit, whole);
   }
-  function insertTerm(text: string) {
+  const insertTerm = useCallback((text: string) => {
     const cur = doc.getSnapshot().draft.source;
     doc.editText('source', cur ? cur + ' ' + text : text);
     sourceEditor.current?.focus();
-  }
+  }, [doc]);
   const insertConcordanceTarget = useCallback((snippet: string) => {
     if (!snippet) return;
     const cur = doc.getSnapshot().draft.target;
@@ -623,12 +748,12 @@ export function DocumentWorkspace() {
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [openConcordanceFromSelection]);
-  function moveQueryToSource(text: string) {
+  const moveQueryToSource = useCallback((text: string) => {
     if (!text.trim()) return;
     if (doc.replacementNeedsConfirm()) { setPendingImport({ kind: 'query', text }); return; }
     doc.replaceWithText(text, 'movedQuery');
     sourceEditor.current?.focus();
-  }
+  }, [doc]);
   function replaceWithText(text: string, noticeValue?: string) {
     importDialog.current?.close(); setPendingImport(null); doc.replaceWithText(text, noticeValue);
   }
@@ -676,7 +801,7 @@ export function DocumentWorkspace() {
     return { ambiguousTotal: ambiguous, termTotal: terms };
   }, [judged, semantic.long.records]);
 
-  const { sourceHighlights, targetHighlights } = useMemo(
+  const { sourceHighlights, targetHighlights, omittedHighlights } = useMemo(
     () => buildWorkspaceHighlights({
       source: deferred.draft.source,
       target: deferred.draft.target,
@@ -695,34 +820,90 @@ export function DocumentWorkspace() {
     [quick, deferred, layer1, source, target, sm.layers.rules, sm.categories],
   );
 
-  const subtitleQaView = quick ? { status: 'hidden' as const } : currentSubtitleQaView(snapshot);
+  const subtitleQaView = quick
+    ? { status: 'hidden' as const }
+    : currentSubtitleQaView({
+        structuredFormat,
+        documentEpoch,
+        sourceRevision,
+        targetRevision,
+        draft,
+        subtitleQa,
+        subtitleQaPresetChoice,
+      });
   const reviewBadgeCount = (subtitleQaView.status === 'ready' ? subtitleQaView.data.findings.length : 0)
     + (layer1Summary.findings + layer1Summary.omitted)
     + consistencyScan.issues.length
     + (longDocument ? termTotal : findingCounts.actionable)
     + layer2.pending;
-  const selectInspectorTab = (tab: 'review' | 'terms' | 'memory') => {
+  const { setTermbaseOpen } = termbase;
+  const { setTmOpen } = tm;
+  const selectInspectorTab = useCallback((tab: 'review' | 'terms' | 'memory') => {
     setInspectorTab(tab);
-    if (tab === 'terms') termbase.setTermbaseOpen(true);
-    if (tab === 'memory') tm.setTmOpen(true);
-  };
+    if (tab === 'terms') setTermbaseOpen(true);
+    if (tab === 'memory') setTmOpen(true);
+  }, [setTermbaseOpen, setTmOpen]);
 
-  const sharedTools: SharedToolsProps = {
+  // Ensure skip-link and topbar `#terms-title` jumps always reveal and focus `#terms-title`
+  // even in manuscript mode when `#inspector-panel-terms` is hidden behind another tab.
+  useEffect(() => {
+    const focusTermsTitle = () => {
+      if (!quick) selectInspectorTab('terms');
+      requestAnimationFrame(() => {
+        const heading = document.getElementById('terms-title');
+        heading?.scrollIntoView({ block: 'start', inline: 'nearest' });
+        heading?.focus({ preventScroll: true });
+      });
+    };
+    const onHashChange = () => {
+      if (window.location.hash === '#terms-title') focusTermsTitle();
+    };
+    const onAnchorClick = (event: MouseEvent) => {
+      if (!(event.target instanceof Element)) return;
+      const anchor = event.target.closest('a[href="#terms-title"]');
+      if (!anchor) return;
+      focusTermsTitle();
+    };
+    window.addEventListener('hashchange', onHashChange);
+    document.addEventListener('click', onAnchorClick);
+    return () => {
+      window.removeEventListener('hashchange', onHashChange);
+      document.removeEventListener('click', onAnchorClick);
+    };
+  }, [quick, selectInspectorTab]);
+
+  const onReturnToSelection = useMemo(() => (lookupOrigin?.draft === draft ? () => {
+    lookupRequestManager.set(null);
+    setLookupPersisted(prev => ({ ...prev, terms: prev.terms.kind === 'loading' ? { kind: 'idle' } : prev.terms,
+      localizedTerms: prev.localizedTerms?.kind === 'loading' ? { kind: 'idle' } : prev.localizedTerms }));
+    jumpTo(lookupOrigin.side, lookupOrigin.span);
+    setLookupOrigin(null);
+  } : undefined), [lookupOrigin, draft, lookupRequestManager, jumpTo]);
+  const { loadSelfhostTm } = tm;
+  const onRetryLoadTm = useMemo(
+    () => (selfHosted ? () => { void loadSelfhostTm(); } : undefined),
+    [selfHosted, loadSelfhostTm],
+  );
+  const onSelectTmSegment = useCallback(
+    (index: number) => { setTmCursor({ kind: 'index', index }); },
+    [setTmCursor],
+  );
+  const onAutoPropagateOnConfirmChange = useCallback(
+    (enabled: boolean) => { doc.setAutoPropagateOnConfirm(enabled); },
+    [doc],
+  );
+
+  const sharedTools = useMemo<SharedToolsProps>(() => ({
     source,
     effectiveTermbaseDirection: termbase.effectiveTermbaseDirection,
     localizedTermsOn, localizedTermsCandidatesOn,
     lookupPersisted, onLookupPersistedChange: updateLookup, lookupRequestManager,
-    onReturnToSelection: lookupOrigin?.draft === draft ? () => {
-      lookupRequestManager.set(null);
-      setLookupPersisted(prev => ({ ...prev, terms: prev.terms.kind === 'loading' ? { kind: 'idle' } : prev.terms,
-        localizedTerms: prev.localizedTerms?.kind === 'loading' ? { kind: 'idle' } : prev.localizedTerms }));
-      jumpTo(lookupOrigin.side, lookupOrigin.span);
-      setLookupOrigin(null);
-    } : undefined,
+    onReturnToSelection,
     onSeedLocalizedTermbase: termbase.seedLocalizedTermbaseDraft,
     knowledgeOn, knowledgePersisted, onKnowledgePersistedChange: setKnowledgePersisted, knowledgeRequestManager,
     onInsertTerm: insertTerm, onMoveQueryToSource: moveQueryToSource,
     termbaseEntries: termbase.termbaseEntries, onTermbaseEntriesChange: termbase.setTermbaseEntries,
+    onTermbaseSavedBaseline: termbase.markTermbaseSaved,
     termbaseOpen: termbase.termbaseOpen, onTermbaseOpenChange: termbase.setTermbaseOpen,
     termbaseDraftSeed: termbase.termbaseDraftSeed, termbaseFeedback: termbase.termbaseFeedback,
     myTermsPersisted, onMyTermsPersistedChange: setMyTermsPersisted,
@@ -731,38 +912,92 @@ export function DocumentWorkspace() {
     currentTermsDbRevision: tm.tmDisplayBasis.currentTermsDbRevision, currentGameVersion: tm.tmDisplayBasis.currentGameVersion,
     getDisplayTmBasis: tm.getDisplayTmBasis, getConfirmTmBasis: tm.getConfirmTmBasis,
     tmDictionaryStatus: tm.tmDictionaryStatus, selfHosted, tmStorageState: tm.tmStorageState,
-    onRetryLoadTm: selfHosted ? () => void tm.loadSelfhostTm() : undefined,
+    onRetryLoadTm,
     tmPersistence: tm.tmPersistence, tmEntries: tm.tmEntries, onTmEntriesChange: tm.setTmEntries,
-    onApplyMemorySuggestion: tm.applyMemorySuggestion, onSelectTmSegment: index => tm.setTmCursor({ kind: 'index', index }),
+    onTmSavedBaseline: tm.markTmSaved,
+    onApplyMemorySuggestion: tm.applyMemorySuggestion, onSelectTmSegment,
     tmOpen: tm.tmOpen, onTmOpenChange: tm.setTmOpen,
     concordanceOpen, onConcordanceOpenChange: setConcordanceOpen,
     concordanceSeed, concordancePersisted, onConcordancePersistedChange: setConcordancePersisted,
     concordanceRequestManager, onInsertConcordanceTarget: insertConcordanceTarget,
-    documentEpoch: snapshot.documentEpoch,
+    documentEpoch,
     getDocumentEpoch: tm.getDocumentEpoch,
     getSnapshotStamp: tm.getSnapshotStamp,
     getTermPromoteContext: tm.getTermPromoteContext,
     onConfirmedTmBaseline: tm.recordConfirmedTmBaseline,
     onConfirmedTmSegment: tm.handleConfirmedSegment,
-    autoPropagateOnConfirm: snapshot.autoPropagateOnConfirm,
-    onAutoPropagateOnConfirmChange: enabled => doc.setAutoPropagateOnConfirm(enabled),
+    autoPropagateOnConfirm,
+    onAutoPropagateOnConfirmChange,
     onPromoteTerm: termbase.promoteToTermbase,
-  };
+  }), [
+    source,
+    termbase.effectiveTermbaseDirection,
+    localizedTermsOn, localizedTermsCandidatesOn,
+    lookupPersisted, updateLookup, lookupRequestManager,
+    onReturnToSelection,
+    termbase.seedLocalizedTermbaseDraft,
+    knowledgeOn, knowledgePersisted, knowledgeRequestManager,
+    insertTerm, moveQueryToSource,
+    termbase.termbaseEntries, termbase.setTermbaseEntries,
+    termbase.markTermbaseSaved,
+    termbase.termbaseOpen, termbase.setTermbaseOpen,
+    termbase.termbaseDraftSeed, termbase.termbaseFeedback,
+    myTermsPersisted,
+    knownOfficialTerms,
+    tm.activeTmSegment, tm.tmAlignmentStatus,
+    tm.tmDisplayBasis.currentTermsDbRevision, tm.tmDisplayBasis.currentGameVersion,
+    tm.getDisplayTmBasis, tm.getConfirmTmBasis,
+    tm.tmDictionaryStatus, selfHosted, tm.tmStorageState,
+    onRetryLoadTm,
+    tm.tmPersistence, tm.tmEntries, tm.setTmEntries,
+    tm.markTmSaved,
+    tm.applyMemorySuggestion, onSelectTmSegment,
+    tm.tmOpen, tm.setTmOpen,
+    concordanceOpen,
+    concordanceSeed, concordancePersisted,
+    concordanceRequestManager, insertConcordanceTarget,
+    documentEpoch,
+    tm.getDocumentEpoch,
+    tm.getSnapshotStamp,
+    tm.getTermPromoteContext,
+    tm.recordConfirmedTmBaseline,
+    tm.handleConfirmedSegment,
+    autoPropagateOnConfirm,
+    onAutoPropagateOnConfirmChange,
+    termbase.promoteToTermbase,
+  ]);
 
-  const termTrack = (longTerms: ReactNode): ReactNode => <WorkspaceTermTrack
+  const reviewTrackSourceLength = useMemo(
+    () => scalarLength(effectiveReviewDraft.draft.source),
+    [effectiveReviewDraft.draft.source],
+  );
+  const reviewTrackTargetLength = useMemo(
+    () => scalarLength(effectiveReviewDraft.draft.target),
+    [effectiveReviewDraft.draft.target],
+  );
+  const termTrack = useCallback((longTerms: ReactNode): ReactNode => <WorkspaceTermTrack
     lang={lang} doc={doc} latest={latest} judged={judged} summaryParts={summaryParts} comparison={comparison}
-    current={current} source={source} target={target} direction={direction} sourceLength={sourceLength} targetLength={targetLength}
-    sourceCompatible={sourceCompatible} phase={phase} verdictFilter={verdictFilter} onVerdictFilterChange={setVerdictFilter}
+    current={current} source={effectiveReviewDraft.draft.source} target={effectiveReviewDraft.draft.target}
+    direction={effectiveReviewDraft.draft.direction}
+    sourceLength={reviewTrackSourceLength} targetLength={reviewTrackTargetLength}
+    sourceCompatible={sourceCompatible} phase={phase} verdictFilter={verdictFilter} onVerdictFilterChange={handleVerdictFilterChange}
     visibleFindings={visibleFindings} findingCounts={findingCounts} activeFindingId={activeFindingId}
     activeVisibleIndex={activeVisibleIndex} onSelectFinding={setCanonicalFindingId} onJumpTo={jumpTo}
     onOpenRevision={rev.openRevision} termbaseEntries={termbase.termbaseEntries}
     onPromoteToTermbase={termbase.promoteToTermbase} longTerms={longTerms}
-  />;
+  />, [
+    lang, doc, latest, judged, summaryParts, comparison, current,
+    effectiveReviewDraft.draft.source, effectiveReviewDraft.draft.target, effectiveReviewDraft.draft.direction,
+    reviewTrackSourceLength, reviewTrackTargetLength,
+    sourceCompatible, phase, verdictFilter, handleVerdictFilterChange,
+    visibleFindings, findingCounts, activeFindingId, activeVisibleIndex,
+    jumpTo, rev.openRevision, termbase.termbaseEntries, termbase.promoteToTermbase,
+  ]);
 
   return <section className="document-workspace" data-mode={workspaceMode} aria-labelledby="workspace-title">
     <WorkspaceDialogs
       lang={lang} direction={direction} target={target} phase={phase} translating={translating}
-      saveView={saveView} error={error} errorTextValue={errorTextValue}
+      holdsWork={holdsWork} saveView={saveView} sidebarUnsaved={sidebarUnsaved} error={error} errorTextValue={errorTextValue}
       revision={rev.revision} revisionDialog={rev.revisionDialog} fragmentBox={rev.fragmentBox}
       onUpdateRevision={rev.updateRevision} onCancelRevision={() => rev.cancelRevision()} onConfirmRevision={rev.confirmRevision}
       leaveDialog={leaveDialog} stayLeaveButton={stayLeaveButton} onDismissLeave={() => setPendingLeaveUrl(null)}
@@ -789,7 +1024,7 @@ export function DocumentWorkspace() {
     <div className="workspace-grid">
       <div className="manuscript-workspace">
         <WorkspaceEditorPane
-          lang={lang} doc={doc} snapshot={snapshot} pool={pool} quick={quick}
+          lang={lang} doc={doc} pool={pool} quick={quick}
           knowledgeOn={knowledgeOn} promptRefsOn={promptRefsOn} contextOn={contextOn}
           sourceLength={sourceLength} targetLength={targetLength} charCountText={charCountText}
           validInput={validInput} reviewsClosed={reviewsClosed} translationClosed={translationClosed}
@@ -803,7 +1038,7 @@ export function DocumentWorkspace() {
           onLookupSelection={lookupSelection}
           onPromoteSelection={() => termbase.promoteSelectionToTermbase(() => sourceEditor.current?.selection() ?? null, () => targetEditor.current?.selection() ?? null)}
           onConcordanceSelection={openConcordanceFromSelection}
-          activeTmSegment={tm.activeTmSegment} sourceHighlights={sourceHighlights} targetHighlights={targetHighlights}
+          activeTmSegment={tm.activeTmSegment} sourceHighlights={sourceHighlights} targetHighlights={targetHighlights} omittedHighlights={omittedHighlights}
           sourceEditor={sourceEditor} targetEditor={targetEditor} fileBox={fileBox}
           onSubmit={(e: FormEvent) => { e.preventDefault(); void doc.check(true, { reviewsClosed }); }}
           onTranslateQuick={(e: FormEvent) => { e.preventDefault(); setCopied(null); void doc.translateInReview({ translationClosed }); }}
@@ -825,13 +1060,26 @@ export function DocumentWorkspace() {
             });
           }}
           onExportProofsheet={delimiter => {
+            const proofsheetStamp: SegmentRowSnapshotStamp = consistencyMatchesLive && consistencyState !== null
+              ? {
+                  documentEpoch: consistencyState.documentEpoch,
+                  sourceRevision: consistencyState.sourceRevision,
+                  targetRevision: consistencyState.targetRevision,
+                  direction: consistencyState.draft.direction,
+                  alignments: consistencyState.draft.alignments,
+                }
+              : segmentRowStamp;
+            const proofsheetStale = !isSegmentRowSnapshotCurrent(
+              { documentEpoch, sourceRevision, targetRevision, draft },
+              proofsheetStamp,
+            ) || (hasConsistencyContent && !consistencyMatchesLive);
             void doc.exportProofsheet({
               delimiter: delimiter ?? ',',
               headerLocale: lang === 'zh' ? 'zh' : 'en',
               consistencyScan,
               layer1,
-              notesStale: segmentRowsStale,
-              notesStamp: segmentRowStamp,
+              notesStale: proofsheetStale,
+              notesStamp: proofsheetStamp,
               lang,
             }).then(out => {
               if (out) downloadFile(out.filename, out.content, out.mimeType);
@@ -848,14 +1096,14 @@ export function DocumentWorkspace() {
           onExportMarkdown={() => { const out = doc.exportMarkdown(lang); downloadFile(out.filename, out.content, out.mimeType); }}
         />
         {!quick && <WorkspaceInspector
-          lang={lang} doc={doc} snapshot={snapshot} pool={pool} inspectorTab={inspectorTab}
+          lang={lang} doc={doc} reviewDraft={effectiveReviewDraft} pool={pool} inspectorTab={inspectorTab}
           onSelectTab={selectInspectorTab} reviewBadgeCount={reviewBadgeCount} reconciled={reconciled}
           readyCount={ready.length} structureOn={structureOn} semanticOn={semanticOn} longDocLedgerOn={longDocLedgerOn}
           layer1Summary={layer1Summary}
-          scanReady={consistencyScan !== EMPTY_CONSISTENCY && draft === deferred.draft}
-          retryScan={() => setScanRetry(n => n + 1)}
+          scanReady={consistencyScanReady}
+          retryScan={retryScan}
           consistencyScan={consistencyScan} consistencyScanError={consistencyScanError} layer2={layer2} termTotal={termTotal} ambiguousTotal={ambiguousTotal}
-          styleOn={styleOn} onStyleChange={setStyleOn} onJumpTo={jumpTo} termTrack={termTrack}
+          onJumpTo={jumpTo} termTrack={termTrack}
           onPromoteToTermbase={termbase.promoteToTermbase} onActiveSemanticChange={setActiveSemanticId}
           segmentStatusRows={segmentStatusRows} segmentRowStamp={segmentRowStamp} segmentRowsStale={segmentRowsStale}
           tmBatchBusy={tm.tmBatchBusy}

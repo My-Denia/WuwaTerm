@@ -32,10 +32,14 @@ type HighlightMessages = {
   categories: Record<string, string>;
 };
 
+export const WORKSPACE_HIGHLIGHT_CAP = 400;
+
 export type WorkspaceHighlights = {
   /** `null` while deferred highlight computation lags behind current text; `[]` when genuinely empty. */
   sourceHighlights: EditorHighlight[] | null;
   targetHighlights: EditorHighlight[] | null;
+  /** Number of verified highlights omitted because the per-side cap (400) was reached. */
+  omittedHighlights: number;
 };
 
 export function buildWorkspaceHighlights(
@@ -45,31 +49,38 @@ export function buildWorkspaceHighlights(
   currentTarget: string,
   labels: HighlightMessages,
 ): WorkspaceHighlights {
-  if (quick) return { sourceHighlights: [], targetHighlights: [] };
+  if (quick) return { sourceHighlights: [], targetHighlights: [], omittedHighlights: 0 };
   // Never paint deferred highlights computed for a previous text onto freshly edited text.
   // Return `null` (pending) rather than `[]` so CM6 preserves its locally mapped highlights
   // until the deferred snapshot catches up to the current text.
   if (snap.source !== currentSource || snap.target !== currentTarget) {
-    return { sourceHighlights: null, targetHighlights: null };
+    return { sourceHighlights: null, targetHighlights: null, omittedHighlights: 0 };
   }
-  const CAP = 400;
+  const CAP = WORKSPACE_HIGHLIGHT_CAP;
   const src: EditorHighlight[] = [];
   const tgt: EditorHighlight[] = [];
+  let omitted = 0;
   let srcMapper: RawTextMapper | null = null;
   let tgtMapper: RawTextMapper | null = null;
   const pushSrc = (h: EditorHighlight) => {
-    if (src.length >= CAP) return;
     if (h.expectedText !== undefined) {
       srcMapper ??= createRawTextMapper(snap.source);
       if (!srcMapper.matchesSpan(h.start, h.end, h.expectedText)) return;
     }
+    if (src.length >= CAP) {
+      omitted += 1;
+      return;
+    }
     src.push(h);
   };
   const pushTgt = (h: EditorHighlight) => {
-    if (tgt.length >= CAP) return;
     if (h.expectedText !== undefined) {
       tgtMapper ??= createRawTextMapper(snap.target);
       if (!tgtMapper.matchesSpan(h.start, h.end, h.expectedText)) return;
+    }
+    if (tgt.length >= CAP) {
+      omitted += 1;
+      return;
     }
     tgt.push(h);
   };
@@ -136,5 +147,5 @@ export function buildWorkspaceHighlights(
     }
   }
 
-  return { sourceHighlights: src, targetHighlights: tgt };
+  return { sourceHighlights: src, targetHighlights: tgt, omittedHighlights: omitted };
 }

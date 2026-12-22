@@ -1413,6 +1413,9 @@ export function reconcileLong(
     splices: { source: splice as Splice | null, target: targetSplice as Splice | null },
   });
   if (!isLongNow) {
+    if (long.records.length === 0 && long.progress.current === null && long.progress.completed.length === 0) {
+      return long;
+    }
     for (const r of long.records) for (const c of r.choices) history.push(historyEntry(c, r.source_hash));
     return { records: [], history, progress: { current: null, completed: [] } };
   }

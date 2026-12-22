@@ -4,6 +4,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { MAX_UNDO, canonicalOf, createWorkbenchController, isRunActive } from '../lib/workbench-controller.ts';
+import { selectInspectorState, shallowEqual } from '../lib/workbench-selector.ts';
 import { recordView } from '../lib/long-review.ts';
 import {
   makeChoice, remapAlignmentsForTargetFill, remapAlignmentsForTargetSplice, remapForSplice, remapForTargetFill, sanitizeDuplicateChoices, serializeWorkfile,
@@ -1287,5 +1288,63 @@ test('editText remaps confirmed alignments, keeps emptied targets as null and em
   doc.editText('source', 'AlphXeta');
   assert.deepEqual(doc.getSnapshot().draft.alignments, []);
   assert.equal(doc.getSnapshot().notice, 'editedAlignments');
+  doc.dispose();
+});
+
+test('subscribeSelector notifies only when the selected slice changes under isEqual', () => {
+  const doc = createWorkbenchController({ clock: makeClock(), onPoolRefresh: () => {}, fetchCapabilities: async () => [] });
+  let modeCalls = 0;
+  let draftCalls = 0;
+  const unsubMode = doc.subscribeSelector(
+    s => ({ mode: s.workspaceMode, auto: s.autoDirection }),
+    () => { modeCalls += 1; },
+    (a, b) => a.mode === b.mode && a.auto === b.auto,
+  );
+  const unsubDraft = doc.subscribeSelector(
+    s => s.draft.source,
+    () => { draftCalls += 1; },
+  );
+
+  doc.editText('source', '今汐。');
+  doc.editText('source', '今汐和声骸。');
+  assert.equal(draftCalls, 2);
+  assert.equal(modeCalls, 0, 'unrelated draft edits must not notify mode selector');
+
+  doc.setWorkspaceMode('manuscript');
+  assert.equal(modeCalls, 1);
+  assert.equal(draftCalls, 2, 'mode switch must not notify draft.source selector');
+
+  unsubMode();
+  unsubDraft();
+  doc.editText('source', '已退订');
+  assert.equal(draftCalls, 2);
+  doc.dispose();
+});
+
+test('selectInspectorState ignores pure draft.target and draft.source typing edits while reacting to inspector state changes', () => {
+  const doc = createWorkbenchController({ clock: makeClock(), onPoolRefresh: () => {}, fetchCapabilities: async () => [] });
+  doc.setWorkspaceMode('manuscript');
+  doc.editText('source', '今汐和声骸。');
+  doc.editText('target', 'Jinhsi and Echo.');
+
+  let inspectorCalls = 0;
+  const unsub = doc.subscribeSelector(
+    selectInspectorState,
+    () => { inspectorCalls += 1; },
+    shallowEqual,
+  );
+
+  doc.editText('target', 'Jinhsi and Echoes.');
+  doc.editText('target', 'Jinhsi and Echoes in Jinzhou.');
+  doc.editText('source', '今汐、今州与声骸。');
+  assert.equal(inspectorCalls, 0, 'pure typing edits must not notify selectInspectorState subscribers');
+
+  assert.equal(doc.upsertEntityProfile({ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' }).ok, true);
+  assert.equal(inspectorCalls, 1, 'entity profile updates must notify selectInspectorState');
+
+  doc.setSubtitleQaPreset('zh_42');
+  assert.equal(inspectorCalls, 2, 'subtitle QA preset changes must notify selectInspectorState');
+
+  unsub();
   doc.dispose();
 });

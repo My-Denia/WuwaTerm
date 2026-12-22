@@ -80,6 +80,8 @@ type Props = {
   /** Optional parent-owned state so unsaved form drafts survive quick <-> manuscript layout switches. */
   persisted?: MyTermsPersisted;
   onPersistedChange?: Dispatch<SetStateAction<MyTermsPersisted>>;
+  /** Called with the exact entries snapshot after a clean file import or export (in-memory leave guard). */
+  onSavedBaseline?: (entries: readonly TermbaseEntry[]) => void;
   /** Known official dictionary terms already observed in the current session (zero extra network requests). */
   knownOfficialTerms?: OfficialTermIndex | readonly KnownOfficialTerm[];
 };
@@ -94,7 +96,7 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
  * explicit opt-in and only to a backend that supports personal references.
  * Matches follow the current source text and direction. Import and export are explicit file actions.
  */
-export function MyTerms({ onPreview, source, direction, entries, setEntries, open: controlledOpen, onOpenChange, draftSeed, externalFeedback, persisted, onPersistedChange, knownOfficialTerms }: Props) {
+export function MyTerms({ onPreview, source, direction, entries, setEntries, open: controlledOpen, onOpenChange, draftSeed, externalFeedback, persisted, onPersistedChange, onSavedBaseline, knownOfficialTerms }: Props) {
   const { lang } = useUiLanguage();
   const t = msg(lang).termbase;
   const [localOpen, setLocalOpen] = useState(false);
@@ -286,6 +288,7 @@ export function MyTerms({ onPreview, source, direction, entries, setEntries, ope
   function applyImport(termbase: Termbase) {
     entriesRef.current = termbase.entries;
     setEntries(termbase.entries);
+    onSavedBaseline?.(termbase.entries);
     setState(prev => ({ ...prev, editing: null, draft: BLANK, pending: null, pendingSeed: null }));
     notice(fill(t.notices.imported, { n: termbase.entries.length }));
   }
@@ -360,6 +363,7 @@ export function MyTerms({ onPreview, source, direction, entries, setEntries, ope
     try {
       const text = serializeTermbase({ format: TERMBASE_FORMAT, schema_version: 1, updated_at: termbaseNow(), entries });
       downloadFile('wuwaterm-termbase.json', text);
+      onSavedBaseline?.(entries);
       notice(fill(t.notices.exported, { n: entries.length }));
     } catch (error) {
       failure(errorText(error));
@@ -372,6 +376,7 @@ export function MyTerms({ onPreview, source, direction, entries, setEntries, ope
       const text = await serializeTermbaseCsv(snapshotEntries);
       if (!mountedRef.current) return;
       downloadFile('wuwaterm-termbase.csv', text, 'text/csv;charset=utf-8');
+      onSavedBaseline?.(snapshotEntries);
       notice(fill(t.notices.exportedCsv, { n: snapshotEntries.length }));
     } catch (error) {
       if (!mountedRef.current) return;

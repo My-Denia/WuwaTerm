@@ -142,7 +142,9 @@ export function mapSemanticEdit(state, before, after, splices) {
   const long = state.long && full(before) && full(after) ? reconcileLong(state.long, before, after, splices) : state.long;
   const s = splices && 'source' in splices ? (splices.source ?? null) : diffSplice(before.source, after.source);
   const t = splices && 'target' in splices ? (splices.target ?? null) : diffSplice(before.target, after.target);
-  if (!s && !t) return long === state.long ? state : { ...state, long };
+  if ((!s && !t) || (state.results.length === 0 && state.placed.length === 0)) {
+    return long === state.long ? state : { ...state, long };
+  }
   const results = state.results.map(r => ({
     ...r,
     region: {

@@ -1,9 +1,8 @@
 'use client';
 
-// Layer 1 (deterministic structure checks) and layer 3 (reserved style suggestions) of the layered review. Layer 2 is the semantic
-// track in semantic-workbench.tsx. Nothing here is saved: the structure results live in the controller's session state, and the
-// layer 3 switch is component state only (no browser storage).
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+// Layer 1 (deterministic structure checks) and targeted review layers. Layer 2 is the semantic
+// track in semantic-workbench.tsx. Nothing here is saved: results live in the controller's session state only (no browser storage).
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ConsistencyIssue,
   ConsistencyPropagationRequest,
@@ -155,7 +154,7 @@ function formatSubtitleQaFindingMessage(finding: SrtQaFinding, lang: UiLanguage)
  * single-line green pass summary when zero findings exist, never exposing
  * internal rule codes.
  */
-export function SubtitleQaLayer({
+export const SubtitleQaLayer = memo(function SubtitleQaLayer({
   doc,
   snapshot,
   lang,
@@ -352,9 +351,9 @@ export function SubtitleQaLayer({
       )}
     </>}
   </section>;
-}
+});
 
-export function StructureLayer({ doc, snapshot, lang, locate, active = true }: {
+export const StructureLayer = memo(function StructureLayer({ doc, snapshot, lang, locate, active = true }: {
   doc: WorkbenchController;
   snapshot: WorkbenchSnapshot;
   lang: UiLanguage;
@@ -364,6 +363,7 @@ export function StructureLayer({ doc, snapshot, lang, locate, active = true }: {
   const { draft, structure, capabilities } = snapshot;
   const l = semanticMsg(lang).layers;
   const m = msg(lang);
+  const [collapsed, setCollapsed] = useState(false);
   const enabled = Boolean(capabilities?.includes(CAPABILITY_STRUCTURE_CHECK));
   const layerInput = useMemo(() => ({ draft, structure }), [draft, structure]);
   const deferred = useDeferredValue(layerInput);
@@ -383,6 +383,7 @@ export function StructureLayer({ doc, snapshot, lang, locate, active = true }: {
   );
   if (!enabled) return null;
   const running = structure.phase === 'running';
+  const issueTotal = summary.findings + summary.omitted;
   const shown = flagged.slice(0, SEGMENTS_SHOWN);
   const reason = structure.error ? ((m.rMsg as Record<string, string>)[structure.error.reason] ?? (m.tMsg as Record<string, string>)[structure.error.reason] ?? m.rMsg.fallback) : '';
   const details = structure.error ? failureDetails(lang, { kind: 'review', reason: structure.error.reason, requestId: structure.error.requestId }) : [];
@@ -412,33 +413,41 @@ export function StructureLayer({ doc, snapshot, lang, locate, active = true }: {
     </article>;
   };
   return <section className="layer-panel layer-structure" aria-labelledby="layer1-title" data-layer="1" data-phase={structure.phase}>
-    <div className="track-head">
-      <h3 id="layer1-title">{l.l1Title}</h3>
-      <p className="track-note">{l.l1Note}</p>
-    </div>
-    {plan.items.length === 0 ? <p className="track-note">{l.l1None}</p> : <>
-      <p className="run-estimate">{fill(l.l1Cost, { n: plan.batches.length })}</p>
-      <div className="actions">
-        <button type="button" className="secondary-button" disabled={running || plan.batches.length === 0} onClick={() => void doc.runStructureChecks()}>
-          {running ? l.l1Running : fill(summary.checked ? l.l1Rerun : l.l1Run, { n: plan.items.length - plan.skipped.length })}
-        </button>
+    <div className="track-head layer-card-head">
+      <div className="layer-card-title-row">
+        <h3 id="layer1-title">{l.l1Title}</h3>
+        {summary.checked > 0 && <span className="layer-count-pill" data-has-issues={issueTotal > 0 ? 'true' : 'false'}>{issueTotal}</span>}
       </div>
-    </>}
-    <div className="structure-status" role="status" aria-live="polite">
-      {structure.phase === 'failed' && <p className="review-stale">{fill(l.l1Failed, { reason })}{details.length ? ` ${details.join(' ')}` : ''}</p>}
-      {summary.checked > 0 && (summary.findings === 0 && summary.omitted === 0
-        ? <p className="review-current">{fill(l.l1Clean, { checked: summary.checked })}</p>
-        : <p>{fill(l.l1Summary, { checked: summary.checked, segments: summary.withFindings, n: summary.findings + summary.omitted })}</p>)}
-      {summary.checked > 0 && summary.unchecked > 0 && <p className="track-note">{fill(l.l1Unchecked, { n: summary.unchecked })}</p>}
-      {plan.skipped.length > 0 && <p className="track-note">{fill(l.l1Skipped, { n: plan.skipped.length })}</p>}
+      <button type="button" className="text-button layer-toggle-btn" aria-expanded={!collapsed} onClick={() => setCollapsed(prev => !prev)}>
+        {collapsed ? l.expand : l.collapse}
+      </button>
     </div>
-    {shown.map(renderView)}
-    {flagged.length > shown.length && <p className="track-note">{fill(semanticMsg(lang).longTermsMore, { n: flagged.length - shown.length })}</p>}
+    {!collapsed && <>
+      <p className="track-note">{l.l1Note}</p>
+      {plan.items.length === 0 ? <p className="track-note">{l.l1None}</p> : <>
+        <p className="run-estimate">{fill(l.l1Cost, { n: plan.batches.length })}</p>
+        <div className="actions">
+          <button type="button" className="secondary-button" disabled={running || plan.batches.length === 0} onClick={() => void doc.runStructureChecks()}>
+            {running ? l.l1Running : fill(summary.checked ? l.l1Rerun : l.l1Run, { n: plan.items.length - plan.skipped.length })}
+          </button>
+        </div>
+      </>}
+      <div className="structure-status" role="status" aria-live="polite">
+        {structure.phase === 'failed' && <p className="review-stale">{fill(l.l1Failed, { reason })}{details.length ? ` ${details.join(' ')}` : ''}</p>}
+        {summary.checked > 0 && (summary.findings === 0 && summary.omitted === 0
+          ? <p className="review-current">{fill(l.l1Clean, { checked: summary.checked })}</p>
+          : <p>{fill(l.l1Summary, { checked: summary.checked, segments: summary.withFindings, n: issueTotal })}</p>)}
+        {summary.checked > 0 && summary.unchecked > 0 && <p className="track-note">{fill(l.l1Unchecked, { n: summary.unchecked })}</p>}
+        {plan.skipped.length > 0 && <p className="track-note">{fill(l.l1Skipped, { n: plan.skipped.length })}</p>}
+      </div>
+      {shown.map(renderView)}
+      {flagged.length > shown.length && <p className="track-note">{fill(semanticMsg(lang).longTermsMore, { n: flagged.length - shown.length })}</p>}
+    </>}
   </section>;
-}
+});
 
 /** Targeted review prioritization (`targeted-review-v1`): deterministic focus list for multi-segment review. Session-only. */
-export function TargetedReviewLayer({ doc, snapshot, lang, pool, locate, active = true }: {
+export const TargetedReviewLayer = memo(function TargetedReviewLayer({ doc, snapshot, lang, pool, locate, active = true }: {
   doc: WorkbenchController;
   snapshot: WorkbenchSnapshot;
   lang: UiLanguage;
@@ -450,6 +459,7 @@ export function TargetedReviewLayer({ doc, snapshot, lang, pool, locate, active 
   const l = semanticMsg(lang).layers;
   const sm = semanticMsg(lang);
   const m = msg(lang);
+  const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
   const enabled = hasTargetedReviewCapability(capabilities);
   const semanticOn = Boolean(capabilities?.includes(CAPABILITY_SEMANTIC_REVIEW));
   const reviewFeatures = useMemo(() => sessionReviewFeatures(capabilities), [capabilities]);
@@ -484,6 +494,7 @@ export function TargetedReviewLayer({ doc, snapshot, lang, pool, locate, active 
   if (!enabled) return null;
 
   const running = targetedReview.phase === 'running';
+  const expanded = userExpanded ?? (running || summary.flagged.length > 0 || targetedReview.phase === 'failed');
   const runActive = isRunActive(run, pairTranslating);
   const poolData = pool.kind === 'success' ? pool.data : null;
   const reviewsClosed = poolData !== null && poolData.reviews.remaining === 0;
@@ -524,61 +535,69 @@ export function TargetedReviewLayer({ doc, snapshot, lang, pool, locate, active 
   }
 
   return <section className="layer-panel layer-targeted" aria-labelledby="targeted-review-title" data-layer="targeted" data-phase={targetedReview.phase}>
-    <div className="track-head">
-      <h3 id="targeted-review-title">{l.trTitle}</h3>
-      <p className="track-note">{l.trNote}</p>
-    </div>
-    {plan.items.length === 0 ? <p className="track-note">{l.trNone}</p> : <>
-      <p className="run-estimate">{fill(l.trCost, { n: plan.batches.length })}</p>
-      <div className="actions">
-        <button type="button" className="secondary-button" disabled={running || reviewsClosed || plan.batches.length === 0} onClick={() => void doc.runTargetedReview()}>
-          {running ? l.trRunning : fill(summary.checked ? l.trRerun : l.trRun, { n: plan.items.length - plan.skipped.length })}
-        </button>
-        {long && focusedTermIndices.length > 0 && (
-          <button type="button" className="secondary-button" disabled={runActive || reviewsClosed} onClick={startFocusedTermRun}>
-            {fill(l.trFocusTerm, { n: focusedTermIndices.length })}
-          </button>
-        )}
-        {semanticOn && focusedSemanticViews.length > 0 && (
-          <button type="button" className="secondary-button" disabled={runActive || translationClosed} onClick={startFocusedSemanticRun}>
-            {fill(l.trFocusSemantic, { n: focusedSemanticViews.length })}
-          </button>
-        )}
+    <div className="track-head layer-card-head">
+      <div className="layer-card-title-row">
+        <h3 id="targeted-review-title">{l.trTitle}</h3>
+        {summary.checked > 0 && <span className="layer-count-pill" data-has-issues={summary.flagged.length > 0 ? 'true' : 'false'}>{summary.flagged.length}</span>}
       </div>
-    </>}
-    <div className="targeted-status" role="status" aria-live="polite">
-      {targetedReview.phase === 'failed' && <p className="review-stale">{fill(l.trFailed, { reason })}{details.length ? ` ${details.join(' ')}` : ''}</p>}
-      {summary.checked > 0 && (summary.flagged.length === 0
-        ? <p className="review-current">{fill(l.trClean, { checked: summary.checked })}</p>
-        : <p>{fill(l.trSummary, { checked: summary.checked, n: summary.flagged.length })}</p>)}
-      {summary.checked > 0 && summary.unchecked > 0 && <p className="track-note">{fill(l.trUnchecked, { n: summary.unchecked })}</p>}
-      {plan.skipped.length > 0 && <p className="track-note">{fill(l.trSkipped, { n: plan.skipped.length })}</p>}
+      <button type="button" className="text-button layer-toggle-btn" aria-expanded={expanded} onClick={() => setUserExpanded(!expanded)}>
+        {expanded ? l.collapse : l.expand}
+      </button>
     </div>
-    {shown.map(flag => {
-      const span: Span = {
-        start: flag.sourceStart,
-        end: flag.sourceEnd,
-        text: sliceSource(flag.sourceStart, flag.sourceEnd),
-      };
-      return <article className="structure-segment targeted-segment" key={flag.index} data-segment={flag.index} data-priority={flag.priority}>
-        <p className="result-summary">
-          <strong>{fill(sm.segmentLabel, { n: flag.index + 1 })}</strong>
-          {' · '}
-          <span className="rule-badge" data-priority={flag.priority}>{fill(l.trPriority, { p: flag.priority })}</span>
-          {' '}
-          {flag.reasons.map(code => (
-            <span key={code} className="rule-badge" data-reason={code}>{l.trReasons[code] ?? code}</span>
-          ))}
-        </p>
-        <div className="finding-actions">
-          <button type="button" className="text-button" onClick={() => locate('source', span)}>{m.review.jumpSource}</button>
-          {long && <button type="button" className="text-button" onClick={() => { if (doc.getSnapshot().draft === deferred.draft) doc.selectLongSegment(flag.index); }}>{l.trSelectSegment}</button>}
+    {expanded && <>
+      <p className="track-note">{l.trNote}</p>
+      {plan.items.length === 0 ? <p className="track-note">{l.trNone}</p> : <>
+        <p className="run-estimate">{fill(l.trCost, { n: plan.batches.length })}</p>
+        <div className="actions">
+          <button type="button" className="secondary-button" disabled={running || reviewsClosed || plan.batches.length === 0} onClick={() => void doc.runTargetedReview()}>
+            {running ? l.trRunning : fill(summary.checked ? l.trRerun : l.trRun, { n: plan.items.length - plan.skipped.length })}
+          </button>
+          {long && focusedTermIndices.length > 0 && (
+            <button type="button" className="secondary-button" disabled={runActive || reviewsClosed} onClick={startFocusedTermRun}>
+              {fill(l.trFocusTerm, { n: focusedTermIndices.length })}
+            </button>
+          )}
+          {semanticOn && focusedSemanticViews.length > 0 && (
+            <button type="button" className="secondary-button" disabled={runActive || translationClosed} onClick={startFocusedSemanticRun}>
+              {fill(l.trFocusSemantic, { n: focusedSemanticViews.length })}
+            </button>
+          )}
         </div>
-      </article>;
-    })}
-    {summary.flagged.length > shown.length && <p className="track-note">{fill(sm.longTermsMore, { n: summary.flagged.length - shown.length })}</p>}
+      </>}
+      <div className="targeted-status" role="status" aria-live="polite">
+        {targetedReview.phase === 'failed' && <p className="review-stale">{fill(l.trFailed, { reason })}{details.length ? ` ${details.join(' ')}` : ''}</p>}
+        {summary.checked > 0 && (summary.flagged.length === 0
+          ? <p className="review-current">{fill(l.trClean, { checked: summary.checked })}</p>
+          : <p>{fill(l.trSummary, { checked: summary.checked, n: summary.flagged.length })}</p>)}
+        {summary.checked > 0 && summary.unchecked > 0 && <p className="track-note">{fill(l.trUnchecked, { n: summary.unchecked })}</p>}
+        {plan.skipped.length > 0 && <p className="track-note">{fill(l.trSkipped, { n: plan.skipped.length })}</p>}
+      </div>
+      {shown.map(flag => {
+        const span: Span = {
+          start: flag.sourceStart,
+          end: flag.sourceEnd,
+          text: sliceSource(flag.sourceStart, flag.sourceEnd),
+        };
+        return <article className="structure-segment targeted-segment" key={flag.index} data-segment={flag.index} data-priority={flag.priority}>
+          <p className="result-summary">
+            <strong>{fill(sm.segmentLabel, { n: flag.index + 1 })}</strong>
+            {' · '}
+            <span className="rule-badge" data-priority={flag.priority}>{fill(l.trPriority, { p: flag.priority })}</span>
+            {' '}
+            {flag.reasons.map(code => (
+              <span key={code} className="rule-badge" data-reason={code}>{l.trReasons[code] ?? code}</span>
+            ))}
+          </p>
+          <div className="finding-actions">
+            <button type="button" className="text-button" onClick={() => locate('source', span)}>{m.review.jumpSource}</button>
+            {long && <button type="button" className="text-button" onClick={() => { if (doc.getSnapshot().draft === deferred.draft) doc.selectLongSegment(flag.index); }}>{l.trSelectSegment}</button>}
+          </div>
+        </article>;
+      })}
+      {summary.flagged.length > shown.length && <p className="track-note">{fill(sm.longTermsMore, { n: summary.flagged.length - shown.length })}</p>}
+    </>}
   </section>;
-}
+});
 
 /**
  * Constrained repair preview (`targeted-repair-v1`): calls `/api/reviews/repair-preview`, displays `safe_to_apply`,
@@ -712,18 +731,6 @@ export function RepairPreviewBox({ doc, snapshot, lang, pool, segmentIndex, targ
   </div>;
 }
 
-/** Layer 3: a reserved place for style suggestions. Off by default; switching it on sends nothing and stores nothing. */
-export function StyleLayer({ lang, on, setOn }: { lang: UiLanguage; on: boolean; setOn: (on: boolean) => void }) {
-  const l = semanticMsg(lang).layers;
-  return <section className="layer-panel layer-style" aria-labelledby="layer3-title" data-layer="3" data-on={on ? 'true' : 'false'}>
-    <div className="track-head">
-      <h3 id="layer3-title">{l.l3Title}</h3>
-    </div>
-    <label className="inline-check"><input type="checkbox" checked={on} onChange={e => setOn(e.target.checked)} />{l.l3Toggle}</label>
-    <p className="track-note">{on ? l.l3On : l.l3Off}</p>
-  </section>;
-}
-
 const CONSISTENCY_SHOWN = 40;
 const CONSISTENCY_JUMPS_SHOWN = 6;
 
@@ -731,7 +738,7 @@ const CONSISTENCY_JUMPS_SHOWN = 6;
  * Pure client-side 0-LLM cross-segment consistency LQA panel with single-step undoable
  * selective propagation. Stays completely silent (`null`) when there are no conflicts.
  */
-export function ConsistencyLqaLayer({
+export const ConsistencyLqaLayer = memo(function ConsistencyLqaLayer({
   lang,
   locate,
   scan,
@@ -858,4 +865,4 @@ export function ConsistencyLqaLayer({
       <p className="track-note">{fill(c.moreIssues, { shown: shown.length, total: scan.issues.length })}</p>
     )}
   </section>;
-}
+});
