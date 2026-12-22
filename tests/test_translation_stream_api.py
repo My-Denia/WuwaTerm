@@ -289,6 +289,73 @@ def test_stream_long_text_tag_failure_and_protected(tmp_path: Path, monkeypatch)
     assert mw.stream_timeout_seconds <= 600.0
 
 
+def test_stream_non_direct_hit_runs_dictionary_stage_once(tmp_path: Path, monkeypatch):
+    """Preflight and delivery share one preparation, so the lookup runs once."""
+    enable_llm_env(monkeypatch, api_key="test-key")
+    from wuwaterm import application as application_module
+
+    calls: list[str] = []
+    dictionary_stage = application_module._dictionary_stage
+
+    def counting_dictionary_stage(*args: Any, **kwargs: Any):
+        calls.append(args[2].text)
+        return dictionary_stage(*args, **kwargs)
+
+    monkeypatch.setattr(application_module, "_dictionary_stage", counting_dictionary_stage)
+    app, token = _make_app(tmp_path, translator=_FakeStreamTranslator())
+
+    resp = post(
+        app,
+        "/v1/translations/stream",
+        {"text": "Unmatched prose sentence.", "to": "zh"},
+        token=token,
+    )
+
+    assert resp.status_code == 200, resp.text
+    events = _parse_sse(resp.text)
+    assert events[-1][0] == "complete"
+    assert calls == ["Unmatched prose sentence."]
+
+
+def test_json_response_and_stream_complete_agree_on_business_fields(
+    tmp_path: Path, monkeypatch
+):
+    """The JSON route and the SSE terminal event are one projection."""
+    enable_llm_env(monkeypatch, api_key="test-key")
+    app, token = _make_app(tmp_path, translator=_FakeStreamTranslator())
+
+    inputs = [
+        {
+            "text": "Unmatched prose sentence.",
+            "to": "zh",
+            "include_prompt_references": True,
+        },
+        {
+            "protected": {
+                "visible_segments": ["Hello ", "!"],
+                "structures": [{"visible_context": ""}],
+            },
+            "to": "zh",
+        },
+    ]
+    for body in inputs:
+        json_resp = post(app, "/v1/translations", body, token=token)
+        assert json_resp.status_code == 200, json_resp.text
+        stream_resp = post(app, "/v1/translations/stream", body, token=token)
+        assert stream_resp.status_code == 200, stream_resp.text
+        complete = [
+            payload
+            for name, payload in _parse_sse(stream_resp.text)
+            if name == "complete"
+        ][-1]
+        json_payload = json_resp.json()
+        # request_id names the HTTP request, not the translation, so it is the
+        # one field the two transports cannot share.
+        assert set(complete) - {"request_id"} == set(json_payload) - {"request_id"}
+        for key in set(complete) - {"request_id"}:
+            assert complete[key] == json_payload[key], key
+
+
 def test_stream_disconnect_cancels_producer_under_shield(tmp_path: Path, monkeypatch):
     enable_llm_env(monkeypatch, api_key="test-key")
     seg_a = ("Alpha sentence. " * 220).strip()
