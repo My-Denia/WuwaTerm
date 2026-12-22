@@ -608,3 +608,15 @@ def captured_records(
         logger.setLevel(previous_level)
         for name, previous in previous_noisy.items():
             logging.getLogger(name).setLevel(previous)
+
+
+@pytest.fixture
+def required_dictionary(monkeypatch):
+    """Exercise required-term retries independently of default soft admission."""
+    from wuwaterm import translation_plan
+
+    original = translation_plan.reference_obligation
+    monkeypatch.setattr(
+        translation_plan, "reference_obligation",
+        lambda reason: "required" if original(reason) == "preferred" else original(reason),
+    )

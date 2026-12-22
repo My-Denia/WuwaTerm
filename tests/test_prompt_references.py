@@ -433,14 +433,10 @@ def test_api_prompt_references_matches_system_prompt_and_preserves_defaults(
     pr = opt_body["prompt_references"]
     assert pr["truncated"] is False
     assert pr["knowledge_revisions"] == [expected_kb_rev]
-    # The dry draft misses an offered term, so one bounded repair follows the
-    # initial call; it carries no knowledge revision of its own.
+    # Missing preferred references leave the initial request as the only call.
     assert [(c["index"], c["attempt_kind"], c["knowledge_revision"]) for c in pr["calls"]] == [
         (0, "initial", expected_kb_rev),
-        (1, "paragraph_repair", None),
     ]
-    # The last prompt is the bounded repair, which carries no references;
-    # the initial request is the one the returned prompt_references describe.
     parsed = _extract_prompt_sections(seen_prompts[0])
     raw_json = json.dumps(pr, ensure_ascii=False)
     assert "__WUWA_TERM_" not in raw_json

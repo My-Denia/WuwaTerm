@@ -434,7 +434,7 @@ def test_en_zh_tag_damage_joins_the_post_verify_repair(tmp_path):
     assert llm.calls == 2
 
 
-def test_en_zh_valid_draft_with_a_term_defect_is_not_killed(tmp_path):
+def test_en_zh_valid_draft_with_a_preferred_reference_is_delivered(tmp_path):
     translator, llm = _translator(
         tmp_path,
         ("<b>共鸣者出现了。</b>", "<b>共鸣者又出现了。</b>"),
@@ -444,7 +444,7 @@ def test_en_zh_valid_draft_with_a_term_defect_is_not_killed(tmp_path):
     assert _translate(
         translator, "<b>The Resonator Jinhsi appears.</b>", to_chinese=True
     ) == "<b>共鸣者出现了。</b>"
-    assert llm.calls == 2
+    assert llm.calls == 1
 
 
 # --------------------------------------------------------------------------

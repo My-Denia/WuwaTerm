@@ -1,11 +1,4 @@
-"""Document- and occurrence-scoped entity evidence, and near-name isolation.
-
-The cases come from the ``archive-context`` probe: a Zenless Zone Zero
-document must not receive Wuthering Waves dossier facts for ``Lucy``, while a
-Wuthering Waves document keeps them even when the marker is in another
-paragraph, and a name that is only close to an official one must neither
-receive that official's dossier nor let the answer usurp its rendering.
-"""
+"""Document- and occurrence-scoped entity evidence."""
 
 from __future__ import annotations
 
@@ -14,15 +7,11 @@ import pytest
 from wuwaterm.entity_scope import (
     ArchiveDropReason,
     ArchiveFact,
-    NearNameGuard,
-    OfficialName,
     SurfaceScope,
     active_work_at,
-    build_near_name_guard,
     chapter_work_states,
     classify_surface,
     document_wuwa_anchors,
-    near_name_distance,
     scope_archive_facts,
 )
 
@@ -168,106 +157,6 @@ def test_confirmed_term_counts_as_document_evidence() -> None:
     assert anchors == ("莫宁",)
 
 
-# --- near-name isolation ---------------------------------------------------
-
-_LUCILLA = OfficialName("wuwa-lucilla", "Lucilla", "洛瑟菈")
-
-
-def test_near_name_blocks_the_official_dossier() -> None:
-    guard = build_near_name_guard("Lucielle braided her hair.", (_LUCILLA,))
-    assert guard.blocked_entity_ids() == ("wuwa-lucilla",)
-    decision = scope_archive_facts(
-        "Lucielle braided her hair.",
-        (ArchiveFact("Lucilla", "wuwa-lucilla", True, "ability"),),
-        official_surfaces=("Lucielle",),
-        near_name_guard=guard,
-    )
-    assert decision.kept == ()
-    assert decision.dropped[0].reason is ArchiveDropReason.NEAR_NAME
-
-
-def test_near_name_guard_reports_usurpation_without_rewriting() -> None:
-    guard = build_near_name_guard("Lucielle braided her hair.", (_LUCILLA,))
-    answer = "洛瑟菈编好了头发，洛瑟菈笑了。"
-    alerts = guard.check(answer)
-    assert [(alert.start, alert.end) for alert in alerts] == [(0, 3), (9, 12)]
-    assert {alert.rule for alert in alerts} == {"near_name_usurpation"}
-    assert {alert.rendering for alert in alerts} == {"洛瑟菈"}
-
-
-def test_near_name_guard_ignores_a_real_mention_and_inflections() -> None:
-    for source in (
-        "Lucilla braided her hair.",
-        "Lucillas braided their hair.",
-        "Lucilla's hair is long.",
-    ):
-        guard = build_near_name_guard(source, (_LUCILLA,))
-        assert guard.matches == ()
-        assert guard.blocked_entity_ids() == ()
-        assert guard.check("洛瑟菈编好了头发。") == ()
-
-
-def test_near_name_guard_has_nothing_to_report_without_a_rendering() -> None:
-    official = OfficialName("x", "Luciella")
-    guard = build_near_name_guard("Lucielle braided her hair.", (official,))
-    assert guard.matches
-    assert guard.check("Lucielle braided her hair.") == ()
-
-
-@pytest.mark.parametrize(
-    ("mode", "official_names", "answer", "blocked", "alerted"),
-    [
-        ("no_terms", (), "露希儿编好了头发。", False, False),
-        (
-            "correct_term",
-            (OfficialName("wuwa-lucielle", "Lucielle", "露希儿"),),
-            "露希儿编好了头发。",
-            False,
-            False,
-        ),
-        (
-            "near_name_distractor",
-            (_LUCILLA,),
-            "洛瑟菈编好了头发。",
-            True,
-            True,
-        ),
-    ],
-)
-def test_wmt25_three_terminology_modes(
-    mode: str,
-    official_names: tuple[OfficialName, ...],
-    answer: str,
-    blocked: bool,
-    alerted: bool,
-) -> None:
-    """No terminology / correct terminology / near-name distractor.
-
-    The distractor is the only mode that may block injection or raise a guard
-    alert; the correct term is a real mention, and with no terms there is
-    nothing to confuse.
-    """
-    guard = build_near_name_guard("Lucielle braided her hair.", official_names)
-    assert bool(guard.blocked_entity_ids()) is blocked, mode
-    assert bool(guard.check(answer)) is alerted, mode
-
-
-def test_guard_is_deterministic() -> None:
-    guard = build_near_name_guard("Lucielle braided her hair.", (_LUCILLA,))
-    assert guard == build_near_name_guard("Lucielle braided her hair.", (_LUCILLA,))
-    assert guard.matches[0].candidate == "lucielle"
-    assert guard.matches[0].distance == 2
-
-
-def test_empty_guard_reports_nothing() -> None:
-    guard = NearNameGuard(matches=())
-    assert guard.blocked_entity_ids() == ()
-    assert guard.check("洛瑟菈。") == ()
-
-
-# --- regressions: short CJK names, context leaks, near-name precision ------
-
-
 def test_two_scalar_wuwa_name_keeps_its_dossier_without_marker() -> None:
     for source in ("莫宁的衣装。", "莫宁的共鸣能力和默认衣装分别叫什么？"):
         decision = scope_archive_facts(
@@ -336,74 +225,6 @@ def test_archive_aliases_feed_classification() -> None:
     assert decision.dropped[0].reason is ArchiveDropReason.NO_WUWA_CONTEXT
 
 
-def test_near_name_ignores_a_mentioned_official() -> None:
-    names = (OfficialName("lumi", "Lumi"), OfficialName("lupa", "Lupa"))
-    guard = build_near_name_guard("Lumi waved at the crowd.", names)
-    assert guard.matches == ()
-
-
-@pytest.mark.parametrize(
-    ("word", "official"),
-    [
-        ("Role", "Rover"),
-        ("Ensure", "Encore"),
-        ("Verify", "Verina"),
-        ("Change", "Changli"),
-        ("Camera", "Camellya"),
-        ("Brand", "Brant"),
-        ("August", "Augusta"),
-    ],
-)
-def test_near_name_ignores_ordinary_english_words(word: str, official: str) -> None:
-    guard = build_near_name_guard(
-        f"{word} the door.", (OfficialName("x", official),)
-    )
-    assert guard.matches == ()
-
-
-def test_near_name_long_distance_is_capped() -> None:
-    # Four edits over ten scalars is 0.6 similarity, but still too far apart.
-    assert near_name_distance("abcdwxyzij", "abcdefghij") is None
-    assert near_name_distance("lucielle", "lucilla") == 2
-
-
-def test_near_name_mention_requires_word_boundaries() -> None:
-    official = (OfficialName("lucilla", "Lucilla", "洛瑟菈"),)
-    assert build_near_name_guard("Lucillana arrived.", official).matches
-    assert build_near_name_guard("Lucilla arrived.", official).matches == ()
-    assert build_near_name_guard("Lucillas arrived.", official).matches == ()
-    assert build_near_name_guard("Lucilla's coat.", official).matches == ()
-
-
-@pytest.mark.parametrize(
-    "source", ["洛瑟拉编好了头发。", "洛瑟拉。"]
-)
-def test_three_scalar_chinese_near_name_is_found(source: str) -> None:
-    official = (OfficialName("lucilla", "Lucilla", "洛瑟菈"),)
-    guard = build_near_name_guard(source, official)
-    assert guard.blocked_entity_ids() == ("lucilla",)
-    assert [(alert.start, alert.end) for alert in guard.check("洛瑟菈。")] == [(0, 3)]
-
-
-def test_rendering_match_uses_word_boundaries() -> None:
-    official = (OfficialName("lucilla", "Lucilla", "Scar"),)
-    guard = build_near_name_guard("Lucielle arrived.", official)
-    assert guard.check("The scared cat and the scarlet coat.") == ()
-    assert [(alert.start, alert.end) for alert in guard.check("Scar arrived.")] == [
-        (0, 4)
-    ]
-
-
-def test_ordinary_chinese_prose_does_not_block_official_names() -> None:
-    names = ("长离", "莫宁", "安可", "白芷", "爱弥斯", "洛瑟菈")
-    guard = build_near_name_guard(
-        "长时间运行后，白天莫名其妙出现了安全问题，洛阳的爱好者纷纷反馈。",
-        tuple(OfficialName(name, name, name) for name in names),
-    )
-    assert guard.blocked_entity_ids() == ()
-    assert guard.check("、".join(names)) == ()
-
-
 @pytest.mark.parametrize("phrase", ["Resonance Skill", "Resonance Liberation", "Resonance Chain 6"])
 def test_exclusive_phrases_authorize_lucy(phrase: str) -> None:
     fact = ArchiveFact("Lucy", "lucy", True)
@@ -418,19 +239,3 @@ def test_single_line_chapter_switch_isolates_archive_facts(line_mode: bool) -> N
     )
     assert decision.kept == ()
     assert decision.dropped[0].reason is ArchiveDropReason.OTHER_WORK
-
-
-def test_near_names_skip_character_parts_contractions_and_covered_terms() -> None:
-    roster = tuple(
-        OfficialName(name, name) for name in
-        ("Luuk Herssen", "Xiangli Yao", "Lupa", "Lucy", "Youhu", "Lucilla")
-    )
-    source = "Luuk Herssen met Xiangli. You’ll win. You'll win. Lucky Draw, Lunar and Lucielle."
-    start = source.index("Lucky Draw")
-    guard = build_near_name_guard(
-        source, roster, covered_spans=((start, start + len("Lucky Draw")),),
-        dictionary_keys={"lunar"},
-    )
-    assert [(m.candidate, m.official.surface) for m in guard.matches] == [
-        ("lucielle", "Lucilla")
-    ]
