@@ -27,6 +27,8 @@ import {
   CAPABILITY_PROMPT_REFERENCES,
   CAPABILITY_USER_MEMORY_CONTEXT,
 } from '../../lib/knowledge-query.js';
+import { CAPABILITY_KNOWLEDGE_INSPECT } from '../../lib/knowledge-inspect.js';
+import { detectSingleTermCandidate, extractWordAtCaret } from '../../lib/content-intent';
 import { filterExactLocalizedMatches } from '../../lib/localized-terms.js';
 import {
   CAPABILITY_LOCALIZED_TERMS,
@@ -58,7 +60,7 @@ import {
   type ConcordanceRequestManager,
   type ConcordanceSeed,
 } from './concordance-panel';
-import type { EditorEdit, EditorSurfaceHandle } from './editor-surface';
+import type { EditorEdit, EditorHighlightClickInfo, EditorSurfaceHandle } from './editor-surface';
 import { INITIAL_KNOWLEDGE_PERSISTED, type KnowledgeLookupPersisted, type KnowledgeLookupRequestManager } from './knowledge-lookup';
 import { INITIAL_MY_TERMS_PERSISTED, type MyTermsPersisted } from './my-terms';
 import type { QuickTermLookupPersisted, QuickTermLookupRequestManager } from './quick-term-lookup';
@@ -68,6 +70,7 @@ import { useCanonicalAndLeaveGuard } from './workspace/use-canonical-guard';
 import { useRevisionDialog } from './workspace/use-revision-dialog';
 import { useTermbaseWorkspace } from './workspace/use-termbase-workspace';
 import { useTmWorkspace } from './workspace/use-tm-workspace';
+import { ContextPopover, type ContextInspectTrigger } from './workspace/context-popover';
 import { WorkspaceDialogs, type PendingReplacement } from './workspace/workspace-dialogs';
 import { WorkspaceEditorPane } from './workspace/workspace-editor-pane';
 import { buildWorkspaceHighlights } from './workspace/workspace-highlights';
@@ -207,8 +210,15 @@ export function DocumentWorkspace() {
     isCurrent(controller) { return concordanceControllerRef.current === controller; },
     clearIfCurrent(controller) { if (concordanceControllerRef.current === controller) concordanceControllerRef.current = null; },
   }), []);
+  const lastSourceCaretRef = useRef<ScalarOffset | null>(null);
   const lastTargetCaretRef = useRef<ScalarOffset | null>(null);
-  useEffect(() => { lastTargetCaretRef.current = null; }, [resetSignal]);
+  const [inspectState, setInspectState] = useState<{ trigger: ContextInspectTrigger; resetSignal: number } | null>(null);
+  const inspectSeqRef = useRef(0);
+  const activeInspectTrigger = inspectState?.resetSignal === resetSignal ? inspectState.trigger : null;
+  useEffect(() => {
+    lastSourceCaretRef.current = null;
+    lastTargetCaretRef.current = null;
+  }, [resetSignal]);
   useEffect(() => () => {
     lookupControllerRef.current?.abort();
     lookupControllerRef.current = null;
@@ -710,6 +720,59 @@ export function DocumentWorkspace() {
         && (localizedTermsOn || sourceLang === 'zh' || sourceLang === 'en')) input.form?.requestSubmit();
     });
   }
+  const openContextInspect = useCallback((input: {
+    surface: string;
+    side: 'source' | 'target';
+    span: Span | null;
+    anchorRect: ContextInspectTrigger['anchorRect'];
+  }) => {
+    const cleaned = input.surface.trim();
+    if (!cleaned || Array.from(cleaned).length > 200) return;
+    inspectSeqRef.current += 1;
+    setInspectState({
+      resetSignal,
+      trigger: {
+        key: inspectSeqRef.current,
+        surface: cleaned,
+        side: input.side,
+        span: input.span,
+        anchorRect: input.anchorRect,
+      },
+    });
+  }, [resetSignal]);
+  const inspectSelection = useCallback((preferred: 'source' | 'target') => {
+    const spans = { source: sourceEditor.current?.selection() ?? null, target: targetEditor.current?.selection() ?? null };
+    const side = spans[preferred] ? preferred : (spans[preferred === 'source' ? 'target' : 'source'] ? (preferred === 'source' ? 'target' : 'source') : preferred);
+    let span = spans[side];
+    if (!span) {
+      const liveDraft = doc.getSnapshot().draft;
+      const sideText = side === 'source' ? liveDraft.source : liveDraft.target;
+      const caret = side === 'source' ? lastSourceCaretRef.current : lastTargetCaretRef.current;
+      if (caret !== null) {
+        span = extractWordAtCaret(sideText, caret);
+      }
+      if (!span && quick && side === 'source') {
+        const candidate = detectSingleTermCandidate(liveDraft.source);
+        if (candidate.isTermCandidate) {
+          openContextInspect({ surface: candidate.surface, side: 'source', span: null, anchorRect: null });
+          return;
+        }
+      }
+    }
+    const surface = span?.text.trim() ?? '';
+    if (!surface) return;
+    openContextInspect({ surface, side, span, anchorRect: null });
+  }, [doc, quick, openContextInspect]);
+  const handleHighlightClick = useCallback((side: 'source' | 'target', info: EditorHighlightClickInfo) => {
+    const surface = (info.highlight.expectedText ?? info.highlight.title ?? '').trim();
+    if (!surface) return;
+    openContextInspect({
+      surface,
+      side,
+      span: { start: info.highlight.start, end: info.highlight.end, text: surface },
+      anchorRect: info.anchorRect,
+    });
+  }, [openContextInspect]);
   const openConcordanceFromSelection = useCallback(() => {
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     const targetFocused = Boolean(activeEl && activeEl.closest?.('[data-editor-id="review-target"], #review-target'));
@@ -740,14 +803,21 @@ export function DocumentWorkspace() {
   }, [quick]);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.code !== 'KeyK') return;
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       if (document.querySelector('dialog[open]')) return;
-      event.preventDefault();
-      openConcordanceFromSelection();
+      if (event.code === 'KeyK') {
+        event.preventDefault();
+        openConcordanceFromSelection();
+      } else if (event.code === 'KeyI') {
+        event.preventDefault();
+        const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+        const preferred = activeEl && activeEl.closest?.('[data-editor-id="review-target"], #review-target') ? 'target' : 'source';
+        inspectSelection(preferred);
+      }
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [openConcordanceFromSelection]);
+  }, [openConcordanceFromSelection, inspectSelection]);
   const moveQueryToSource = useCallback((text: string) => {
     if (!text.trim()) return;
     if (doc.replacementNeedsConfirm()) { setPendingImport({ kind: 'query', text }); return; }
@@ -780,6 +850,7 @@ export function DocumentWorkspace() {
   const structureOn = !!capabilities?.includes(CAPABILITY_STRUCTURE_CHECK);
   const semanticOn = !!capabilities?.includes('semantic-review-v1');
   const knowledgeOn = !!capabilities?.includes(CAPABILITY_KNOWLEDGE_RETRIEVAL);
+  const knowledgeInspectOn = !!capabilities?.includes(CAPABILITY_KNOWLEDGE_INSPECT);
   const localizedTermsOn = !!capabilities?.includes(CAPABILITY_LOCALIZED_TERMS);
   const localizedTermsCandidatesOn = localizedTermsOn && !!capabilities?.includes(CAPABILITY_LOCALIZED_TERMS_CANDIDATES);
   const promptRefsOn = !!capabilities?.includes(CAPABILITY_PROMPT_REFERENCES);
@@ -1036,6 +1107,9 @@ export function DocumentWorkspace() {
           syncScroll={syncScroll} onToggleSyncScroll={() => setSyncScroll(value => !value)}
           markdownPreview={markdownPreview} onToggleMarkdownPreview={toggleMarkdownPreview}
           onLookupSelection={lookupSelection}
+          onInspectSelection={inspectSelection}
+          onInspectQuickTerm={surface => openContextInspect({ surface, side: 'source', span: null, anchorRect: null })}
+          onHighlightClick={handleHighlightClick}
           onPromoteSelection={() => termbase.promoteSelectionToTermbase(() => sourceEditor.current?.selection() ?? null, () => targetEditor.current?.selection() ?? null)}
           onConcordanceSelection={openConcordanceFromSelection}
           activeTmSegment={tm.activeTmSegment} sourceHighlights={sourceHighlights} targetHighlights={targetHighlights} omittedHighlights={omittedHighlights}
@@ -1046,6 +1120,7 @@ export function DocumentWorkspace() {
           onTranslateInReview={() => { setCopied(null); void doc.translateInReview({ translationClosed }); }}
           onEditorScroll={handleEditorScroll}
           onCursorChange={(side, offset) => {
+            if (side === 'source') lastSourceCaretRef.current = offset;
             if (side === 'target') lastTargetCaretRef.current = offset;
             tm.setTmCursor(prev => (prev?.kind === 'offset' && prev.side === side && prev.offset === offset ? prev : { kind: 'offset', side, offset }));
           }}
@@ -1114,5 +1189,25 @@ export function DocumentWorkspace() {
       {quick && <WorkspaceQuickSide tools={sharedTools} />}
     </div>
     <RuntimeStatus saveView={saveView} reportCommit={latest?.report.dictionary.source_commit ?? null} />
+    {activeInspectTrigger && (
+      <ContextPopover
+        key={activeInspectTrigger.key}
+        lang={lang}
+        trigger={activeInspectTrigger}
+        source={source}
+        target={target}
+        direction={direction}
+        autoDirection={autoDirection}
+        quick={quick}
+        knowledgeInspectOn={knowledgeInspectOn}
+        knowledgeQueryOn={knowledgeOn}
+        termbaseEntries={termbase.termbaseEntries}
+        tmEntries={tm.tmEntries}
+        onClose={() => setInspectState(null)}
+        onJumpTo={jumpTo}
+        onPromoteToTermbase={termbase.promoteToTermbase}
+        onApplyTargetSpans={(spans, replacement) => doc.applyTargetSpansReplacement(spans, replacement)}
+      />
+    )}
   </section>;
 }

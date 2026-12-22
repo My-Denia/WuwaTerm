@@ -38,14 +38,17 @@ import {
   syncWaitTimer,
 } from './workbench-batch-runner.ts';
 import {
+  adoptPendingStreamTranslation as docAdoptPendingStreamTranslation,
   applyMemorySuggestion as docApplyMemorySuggestion,
   applyTargetRevision as docApplyTargetRevision,
+  applyTargetSpansReplacement as docApplyTargetSpansReplacement,
   canConfirmChoice as docCanConfirmChoice,
   checkDocument,
   chooseFinding,
   clearAlignments as docClearAlignments,
   clearDraft as docClearDraft,
   confirmChoice as docConfirmChoice,
+  dismissTranslationStream as docDismissTranslationStream,
   editDraft,
   editText as docEditText,
   isRevisionEligible as docIsRevisionEligible,
@@ -122,6 +125,7 @@ import {
   type QuickTranslation,
   type SubtitleQaState,
   type TranslationBaseline,
+  type TranslationStreamState,
   type UndoEntry,
   type WorkbenchClock,
   type WorkbenchControllerOptions,
@@ -130,6 +134,7 @@ import {
   type WorkbenchPost,
   type WorkbenchRuntimeState,
   type WorkbenchSnapshot,
+  type WorkbenchStreamPost,
   type WorkspaceMode,
 } from './workbench-store.ts';
 import {
@@ -145,7 +150,7 @@ import {
   startTranslateRun as tmStartTranslateRun,
   translatePair as tmTranslatePair,
 } from './workbench-tm-translate.ts';
-import { postWorkbench } from './workbench-transport.ts';
+import { postWorkbench, postWorkbenchStream } from './workbench-transport.ts';
 import {
   exportMarkdown as ioExportMarkdown,
   exportProofsheet as ioExportProofsheet,
@@ -197,11 +202,13 @@ export type {
   SubtitleQaState,
   TranslationBaseline,
   TranslationRetrievalMode,
+  TranslationStreamState,
   WorkbenchClock,
   WorkbenchControllerOptions,
   WorkbenchFetchCapabilities,
   WorkbenchPost,
   WorkbenchSnapshot,
+  WorkbenchStreamPost,
   WorkspaceMode,
 };
 
@@ -209,6 +216,7 @@ const USER_MEMORY_PREFERENCE = 'wuwaterm.sendUserMemoryReferences';
 
 export class WorkbenchController {
   private readonly post: WorkbenchPost;
+  private readonly streamPost: WorkbenchStreamPost;
   private readonly fetchCapabilities: WorkbenchFetchCapabilities;
   private readonly clock: WorkbenchClock;
   private readonly onPoolRefresh: () => void;
@@ -230,6 +238,7 @@ export class WorkbenchController {
 
   constructor(options: WorkbenchControllerOptions = {}) {
     this.post = options.post ?? postWorkbench;
+    this.streamPost = options.streamPost ?? postWorkbenchStream;
     this.fetchCapabilities = options.fetchCapabilities ?? (async () => []);
     this.clock = options.clock ?? defaultClock;
     this.onPoolRefresh = options.onPoolRefresh ?? (() => {});
@@ -244,6 +253,7 @@ export class WorkbenchController {
       disposed: false,
       docAbort: null,
       docGeneration: 0,
+      activeStream: null,
       importAttempt: 0,
       columnChangeAttempt: 0,
       historySerial: 0,
@@ -309,6 +319,7 @@ export class WorkbenchController {
       workspaceMode: options.initialMode ?? 'quick',
       autoDirection: true,
       lastTranslation: null,
+      translationStream: null,
       redoCount: 0,
       structure: emptyStructure(),
       targetedReview: emptyTargetedReview(),
@@ -332,6 +343,7 @@ export class WorkbenchController {
 
     this.host = {
       post: this.post,
+      streamPost: this.streamPost,
       fetchCapabilities: this.fetchCapabilities,
       clock: this.clock,
       onPoolRefresh: this.onPoolRefresh,
@@ -426,6 +438,8 @@ export class WorkbenchController {
     this.rt.documentEpoch += 1;
     this.rt.importAttempt += 1;
     this.rt.reconcileGeneration += 1;
+    this.rt.activeStream?.abort.abort();
+    this.rt.activeStream = null;
     this.rt.docAbort?.abort();
     this.rt.docAbort = null;
     this.rt.runAbort?.abort();
@@ -534,6 +548,8 @@ export class WorkbenchController {
     const previousStructured = this.state.structuredFormat;
     this.rt.activeTypingTx = null;
     this.rt.composition = null;
+    this.rt.activeStream?.abort.abort();
+    this.rt.activeStream = null;
     this.rt.docAbort?.abort();
     this.rt.docAbort = null;
     this.rt.docGeneration += 1;
@@ -554,6 +570,7 @@ export class WorkbenchController {
       ...nextPatch,
       phase: 'idle',
       translating: false,
+      translationStream: null,
       error: null,
       contextTrimmed: false,
       generation: this.rt.docGeneration,
@@ -982,12 +999,15 @@ export class WorkbenchController {
 
   discardInFlight(): void {
     this.rt.activeTypingTx = null;
+    this.rt.activeStream?.abort.abort();
+    this.rt.activeStream = null;
     this.rt.docAbort?.abort();
     this.rt.docAbort = null;
     this.rt.docGeneration += 1;
     this.setState({
       phase: 'idle',
       translating: false,
+      translationStream: null,
       error: null,
       generation: this.rt.docGeneration,
       inFlight: false,
@@ -998,6 +1018,12 @@ export class WorkbenchController {
     this.discardInFlight();
     this.setState({ phase: 'cancelled', notice: 'cancelledWait' });
     this.onPoolRefresh();
+  }
+
+  adoptPendingStreamTranslation(): boolean { return docAdoptPendingStreamTranslation(this.host); }
+  dismissTranslationStream(): void { docDismissTranslationStream(this.host); }
+  applyTargetSpansReplacement(spans: readonly Span[], replacement: string): { appliedCount: number; firstSpan: Span | null } {
+    return docApplyTargetSpansReplacement(this.host, spans, replacement);
   }
 
   canUndoLast(serial: number): boolean { return this.state.history.at(-1)?.serial === serial; }
