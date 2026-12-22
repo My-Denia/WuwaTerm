@@ -15,8 +15,10 @@ from tests.conftest import (
 from tests.test_api import issue_device
 from wuwaterm.application import (
     CAPABILITY_KNOWLEDGE_INSPECT,
+    InspectDialogueInfo,
     InspectDictionaryMeta,
     InspectDossier,
+    InspectDossierRelation,
     InspectExample,
     InspectOfficialMatch,
     InspectPhrase,
@@ -307,3 +309,77 @@ def test_knowledge_inspect_graceful_unavailable_corpus_free_and_16k_bound(tmp_pa
     assert len(wire) <= KNOWLEDGE_INSPECT_MAX_RESPONSE_BYTES
     assert bounded.truncated is True
     assert bounded.truncated_reason == "byte_limit"
+
+
+def test_knowledge_inspect_projection_excludes_undeclared_fields():
+    revision = "b" * 64
+    dict_meta = InspectDictionaryMeta(
+        revision=revision,
+        schema_version="3",
+        source_commit="deadbeef",
+        source_game_version="2.0",
+    )
+    official = InspectOfficialMatch(
+        zh="今汐",
+        en="Jinhsi",
+        ja="今汐",
+        ko="금희",
+        category="resonator",
+        dictionary=dict_meta,
+    )
+    dossier_rel = InspectDossierRelation("belongs_to_faction", "faction:jinzhou", "今州", "Jinzhou")
+    dossier = InspectDossier(
+        card_id="card:1",
+        entity_id="role:1304",
+        entity_type="resonator",
+        field_role="resonator",
+        zh="今汐",
+        zh_hant="今汐",
+        en="Jinhsi",
+        pronoun="she",
+        summary="Magistrate of Jinzhou.",
+        relations=(dossier_rel,),
+    )
+    sense = InspectSense("今汐", "jinhsi", "resonator", "role", 12, False, False)
+    phrase = InspectPhrase("今汐令尹", "Magistrate Jinhsi", 5, 0.85, 4.2)
+    relation = InspectRelation("belongs_to_faction", "outgoing", "faction:jinzhou", "今州", "Jinzhou", "RoleInfo.json")
+    dialogue = InspectDialogueInfo(
+        state_key="Main_1",
+        speaker_zh="今汐",
+        speaker_en="Jinhsi",
+    )
+    example = InspectExample("Talk_1", "今汐在此守护今州。", "Jinhsi guards Jinzhou here.", "linked", dialogue=dialogue)
+    result = KnowledgeInspectResult(
+        surface="今汐",
+        provenance="official_confirmed",
+        provenance_reason="Exact match in official terms dictionary.",
+        knowledge_status="available",
+        knowledge_revision="a" * 64,
+        official=official,
+        dossiers=(dossier,),
+        senses=(sense,),
+        phrases=(phrase,),
+        relations=(relation,),
+        examples=(example,),
+        examples_available=True,
+    )
+
+    sentinel = "INTERNAL_ONLY_SENTINEL"
+    for obj in (
+        result,
+        official,
+        dict_meta,
+        dossier,
+        dossier_rel,
+        sense,
+        phrase,
+        relation,
+        example,
+        dialogue,
+    ):
+        object.__setattr__(obj, "internal_secret", sentinel)
+
+    bounded = _build_bounded_knowledge_inspect_response("req-whitelist", result)
+    serialized = json.dumps(bounded.model_dump(mode="json"), ensure_ascii=False)
+    assert "internal_secret" not in serialized
+    assert sentinel not in serialized
