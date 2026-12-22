@@ -15,6 +15,7 @@ export const WORKER_LIB_MODULES = Object.freeze([
   'lib/targeted-review.js',
   'lib/knowledge-query.js',
   'lib/knowledge-inspect.js',
+  'lib/translation-frame.js',
   'lib/localized-terms.js',
   'lib/official-collisions.js',
 ]);
