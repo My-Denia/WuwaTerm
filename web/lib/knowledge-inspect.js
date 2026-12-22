@@ -49,7 +49,7 @@ const CLIENT_REQUEST_KEYS = Object.freeze(['surface', 'direction', 'context_exce
 
 /** Property-name sets of the Core OpenAPI wire schemas for knowledge-inspect-v1. */
 export const KNOWLEDGE_INSPECT_WIRE_KEYS = Object.freeze({
-  KnowledgeInspectRequestBody: Object.freeze(['surface', 'direction', 'context_excerpt', 'include_examples', 'limit']),
+  KnowledgeInspectRequestBody: CLIENT_REQUEST_KEYS,
   KnowledgeInspectResponseBody: Object.freeze([
     'request_id',
     'surface',
@@ -358,7 +358,7 @@ function validExample(value) {
  * Strictly validate a Core POST /v1/knowledge/inspect response.
  * @param {unknown} body
  * @param {{ limit?: number }} [input]
- * @returns {boolean}
+ * @returns {body is import('./inspect-contract').InspectDisplay}
  */
 export function validKnowledgeInspectResponse(body, input) {
   if (!exactKeys(body, K.KnowledgeInspectResponseBody)) return false;
@@ -398,89 +398,41 @@ export function validKnowledgeInspectResponse(body, input) {
 }
 
 /**
- * Rebuild a validated POST /v1/knowledge/inspect response from whitelisted fields only.
- * @param {Record<string, any>} body
+ * Only copy scalar leaves from the same allowlists used by exactKeys.
+ * Nested objects and arrays must be rebuilt explicitly below.
+ * @param {Record<string, any>} row
+ * @param {readonly string[]} keys
  */
+function scalarFields(row, keys) {
+  /** @type {Record<string, string | number | boolean | null>} */
+  const result = {};
+  for (const key of keys) {
+    const value = row[key];
+    if (value === null || typeof value !== 'object') result[key] = value;
+  }
+  return result;
+}
+
+/** @param {Record<string, any>} body Already validated by validKnowledgeInspectResponse. */
 export function projectKnowledgeInspectResponse(body) {
+  const { official } = body;
   return {
-    request_id: body.request_id,
-    surface: body.surface,
-    provenance: body.provenance,
-    provenance_reason: body.provenance_reason,
-    knowledge_status: body.knowledge_status,
-    knowledge_revision: body.knowledge_revision,
-    official: body.official === null ? null : {
-      zh: body.official.zh,
-      en: body.official.en,
-      ja: body.official.ja,
-      ko: body.official.ko,
-      category: body.official.category,
-      dictionary: {
-        revision: body.official.dictionary.revision,
-        schema_version: body.official.dictionary.schema_version,
-        source_commit: body.official.dictionary.source_commit,
-        source_game_version: body.official.dictionary.source_game_version,
-      },
+    ...scalarFields(body, K.KnowledgeInspectResponseBody),
+    official: official === null ? null : {
+      ...scalarFields(official, K.InspectOfficialMatchBody),
+      dictionary: scalarFields(official.dictionary, K.InspectDictionaryMetaBody),
     },
     dossiers: body.dossiers.map((/** @type {Record<string, any>} */ d) => ({
-      card_id: d.card_id,
-      entity_id: d.entity_id,
-      entity_type: d.entity_type,
-      field_role: d.field_role,
-      zh: d.zh,
-      zh_hant: d.zh_hant,
-      en: d.en,
-      pronoun: d.pronoun,
-      summary: d.summary,
-      relations: d.relations.map((/** @type {Record<string, any>} */ r) => ({
-        relation_type: r.relation_type,
-        target: r.target,
-        label_zh: r.label_zh,
-        label_en: r.label_en,
-      })),
+      ...scalarFields(d, K.InspectDossierBody),
+      relations: d.relations.map((/** @type {Record<string, any>} */ r) => scalarFields(r, K.InspectDossierRelationBody)),
     })),
-    senses: body.senses.map((/** @type {Record<string, any>} */ s) => ({
-      surface: s.surface,
-      en_norm: s.en_norm,
-      field_role: s.field_role,
-      key_family: s.key_family,
-      occurrence_count: s.occurrence_count,
-      is_multi_translation: s.is_multi_translation,
-      is_multi_role: s.is_multi_role,
-    })),
-    phrases: body.phrases.map((/** @type {Record<string, any>} */ p) => ({
-      phrase_zh: p.phrase_zh,
-      phrase_en: p.phrase_en,
-      support: p.support,
-      dice: p.dice,
-      pmi: p.pmi,
-    })),
-    relations: body.relations.map((/** @type {Record<string, any>} */ r) => ({
-      relation_type: r.relation_type,
-      direction: r.direction,
-      related_entity_id: r.related_entity_id,
-      related_zh: r.related_zh,
-      related_en: r.related_en,
-      source_file: r.source_file,
-    })),
+    senses: body.senses.map((/** @type {Record<string, any>} */ s) => scalarFields(s, K.InspectSenseBody)),
+    phrases: body.phrases.map((/** @type {Record<string, any>} */ p) => scalarFields(p, K.InspectPhraseBody)),
+    relations: body.relations.map((/** @type {Record<string, any>} */ r) => scalarFields(r, K.InspectRelationBody)),
     examples: body.examples.map((/** @type {Record<string, any>} */ ex) => ({
-      text_key: ex.text_key,
-      zh: ex.zh,
-      en: ex.en,
-      match_kind: ex.match_kind,
-      dialogue: ex.dialogue === null ? null : {
-        state_key: ex.dialogue.state_key,
-        speaker_zh: ex.dialogue.speaker_zh,
-        speaker_en: ex.dialogue.speaker_en,
-        previous_zh: ex.dialogue.previous_zh,
-        previous_en: ex.dialogue.previous_en,
-        following_zh: ex.dialogue.following_zh,
-        following_en: ex.dialogue.following_en,
-      },
+      ...scalarFields(ex, K.InspectExampleBody),
+      dialogue: ex.dialogue === null ? null : scalarFields(ex.dialogue, K.InspectDialogueInfoBody),
     })),
-    examples_available: body.examples_available,
-    truncated: body.truncated,
-    truncated_reason: body.truncated_reason,
   };
 }
 
