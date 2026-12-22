@@ -30,6 +30,23 @@ import {
   validPromptReferences,
 } from './knowledge-query.js';
 import {
+  CAPABILITY_KNOWLEDGE_INSPECT,
+  CAPABILITY_TRANSLATION_STREAM,
+  KNOWLEDGE_INSPECT_LIMITS,
+  buildUpstreamKnowledgeInspectBody,
+  projectKnowledgeInspectResponse,
+  projectTranslationStreamErrorEvent,
+  projectTranslationStreamProgressEvent,
+  projectTranslationStreamSegmentEvent,
+  projectTranslationStreamStartEvent,
+  validKnowledgeInspectRequest,
+  validKnowledgeInspectResponse,
+  validTranslationStreamErrorEvent,
+  validTranslationStreamProgressEvent,
+  validTranslationStreamSegmentEvent,
+  validTranslationStreamStartEvent,
+} from './knowledge-inspect.js';
+import {
   CAPABILITY_LOCALIZED_TERMS,
   CAPABILITY_LOCALIZED_TERMS_CANDIDATES,
   LOCALIZED_TERM_LIMITS,
@@ -89,6 +106,14 @@ const JSON_HEADERS = Object.freeze({
   'content-type': 'application/json; charset=utf-8',
   'x-robots-tag': 'noindex, nofollow, noarchive',
 });
+const STREAM_HEADERS = Object.freeze({
+  'cache-control': 'no-store',
+  'content-type': 'text/event-stream; charset=utf-8',
+  'x-accel-buffering': 'no',
+  'x-robots-tag': 'noindex, nofollow, noarchive',
+});
+const MAX_SSE_FRAME_BYTES = 131_072;
+const MAX_SSE_TOTAL_BYTES = 524_288;
 
 const ERROR_STATUSES = Object.freeze({
   site_not_configured: 503,
@@ -112,6 +137,7 @@ const ERROR_STATUSES = Object.freeze({
   llm_unavailable: 503,
   llm_budget_exhausted: 503,
   dictionary_identity_unavailable: 503,
+  knowledge_inspect_unavailable: 503,
   knowledge_unavailable: 503,
   localized_terms_unavailable: 503,
   official_collisions_unavailable: 503,
@@ -119,6 +145,7 @@ const ERROR_STATUSES = Object.freeze({
   structure_check_unavailable: 503,
   targeted_review_unavailable: 503,
   targeted_repair_unavailable: 503,
+  translation_stream_unavailable: 503,
 });
 
 // The Core statuses whose JSON error body carries a code the client sees, mapped by `projectApiError`; every other status keeps the
@@ -449,6 +476,10 @@ export async function probeUpstreamAuthentication(environment, fetchImpl = globa
 
 function strictJsonContentType(value) {
   return value.split(';', 1)[0].trim().toLowerCase() === 'application/json';
+}
+
+function strictEventStreamContentType(value) {
+  return value.split(';', 1)[0].trim().toLowerCase() === 'text/event-stream';
 }
 
 async function readWithAbort(reader, signal) {
@@ -904,6 +935,73 @@ export async function proxyLocalizedTermsRequest({
   });
 }
 
+function projectTranslationBody(result, expectPromptReferences) {
+  return {
+    kind: result.kind,
+    text: result.text,
+    direction: result.direction,
+    dictionary_miss: result.dictionary_miss,
+    request_id: result.request_id,
+    ...(typeof result.protected_used === 'boolean' ? { protected_used: result.protected_used } : {}),
+    ...(Array.isArray(result.translated_segments) ? { translated_segments: result.translated_segments } : {}),
+    ...(Array.isArray(result.visible_segments) ? { visible_segments: result.visible_segments } : {}),
+    ...(expectPromptReferences ? { prompt_references: projectPromptReferences(result.prompt_references) } : {}),
+  };
+}
+
+function prepareUpstreamTranslationBody(input, capabilities) {
+  const wantsContext = input.context !== undefined;
+  const wantsPromptReferences = input.include_prompt_references === true;
+  /** @type {Record<string, unknown>} */
+  const body = { text: input.text, ...(input.to === undefined ? {} : { to: input.to }) };
+  let expectPromptReferences = false;
+  const hasUserMemoryContext = capabilities.includes(CAPABILITY_USER_MEMORY_CONTEXT);
+  const hasLongDocLedger = capabilities.includes(CAPABILITY_LONG_DOC_LEDGER);
+  if (wantsContext && capabilities.includes(CAPABILITY_TRANSLATION_CONTEXT)) {
+    const stripRetrieval = Object.hasOwn(input.context, 'retrieval_mode')
+      && !capabilities.includes(CAPABILITY_KNOWLEDGE_RETRIEVAL);
+    const hasUserMemoryFields = Object.hasOwn(input.context, 'user_glossary_references')
+      || Object.hasOwn(input.context, 'document_anchor')
+      || Object.hasOwn(input.context, 'memory_references');
+    const stripUserMemory = hasUserMemoryFields && !hasUserMemoryContext;
+    // A Core without long-doc-ledger-v1 forbids the new anchor fields, so send it the
+    // pre-ledger shape instead of dropping the whole anchor.
+    const projectAnchor = !hasLongDocLedger
+      && Object.hasOwn(input.context, 'document_anchor')
+      && input.context.document_anchor !== null;
+    if (stripRetrieval || stripUserMemory || projectAnchor) {
+      /** @type {Record<string, unknown>} */
+      const strippedContext = {};
+      if (Object.hasOwn(input.context, 'before')) strippedContext.before = input.context.before;
+      if (Object.hasOwn(input.context, 'precedents')) strippedContext.precedents = input.context.precedents;
+      if (!stripRetrieval && Object.hasOwn(input.context, 'retrieval_mode')) {
+        strippedContext.retrieval_mode = input.context.retrieval_mode;
+      }
+      if (!stripUserMemory) {
+        if (Object.hasOwn(input.context, 'user_glossary_references')) {
+          strippedContext.user_glossary_references = input.context.user_glossary_references;
+        }
+        if (Object.hasOwn(input.context, 'document_anchor')) {
+          strippedContext.document_anchor = projectAnchor
+            ? projectDocumentAnchorForCore(input.context.document_anchor)
+            : input.context.document_anchor;
+        }
+        if (Object.hasOwn(input.context, 'memory_references')) {
+          strippedContext.memory_references = input.context.memory_references;
+        }
+      }
+      body.context = strippedContext;
+    } else {
+      body.context = input.context;
+    }
+  }
+  if (wantsPromptReferences && capabilities.includes(CAPABILITY_PROMPT_REFERENCES)) {
+    body.include_prompt_references = true;
+    expectPromptReferences = true;
+  }
+  return { body, expectPromptReferences, allowUserMemoryPromptReferences: hasUserMemoryContext };
+}
+
 /**
  * @param {{
  *   environment?: Record<string, unknown>,
@@ -922,81 +1020,329 @@ export async function proxyTranslationRequest({
   if (!validTranslationInput(input)) return errorResponse('site_invalid_request');
   const wantsContext = input.context !== undefined;
   const wantsPromptReferences = input.include_prompt_references === true;
-  /** @type {Record<string, unknown>} */
-  const body = { text: input.text, ...(input.to === undefined ? {} : { to: input.to }) };
-  let expectPromptReferences = false;
-  let allowUserMemoryPromptReferences = false;
+  let capabilities = [];
   if (wantsContext || wantsPromptReferences) {
     // Forward context / retrieval_mode / user-memory-context / include_prompt_references only when Core lists each capability.
     const found = await lookupCapabilities({ environment, fetchImpl });
-    const capabilities = found.ok ? found.capabilities : [];
-    const hasUserMemoryContext = capabilities.includes(CAPABILITY_USER_MEMORY_CONTEXT);
-    const hasLongDocLedger = capabilities.includes(CAPABILITY_LONG_DOC_LEDGER);
-    allowUserMemoryPromptReferences = hasUserMemoryContext;
-    if (wantsContext && capabilities.includes(CAPABILITY_TRANSLATION_CONTEXT)) {
-      const stripRetrieval = Object.hasOwn(input.context, 'retrieval_mode')
-        && !capabilities.includes(CAPABILITY_KNOWLEDGE_RETRIEVAL);
-      const hasUserMemoryFields = Object.hasOwn(input.context, 'user_glossary_references')
-        || Object.hasOwn(input.context, 'document_anchor')
-        || Object.hasOwn(input.context, 'memory_references');
-      const stripUserMemory = hasUserMemoryFields && !hasUserMemoryContext;
-      // A Core without long-doc-ledger-v1 forbids the new anchor fields, so send it the
-      // pre-ledger shape instead of dropping the whole anchor.
-      const projectAnchor = !hasLongDocLedger
-        && Object.hasOwn(input.context, 'document_anchor')
-        && input.context.document_anchor !== null;
-      if (stripRetrieval || stripUserMemory || projectAnchor) {
-        /** @type {Record<string, unknown>} */
-        const strippedContext = {};
-        if (Object.hasOwn(input.context, 'before')) strippedContext.before = input.context.before;
-        if (Object.hasOwn(input.context, 'precedents')) strippedContext.precedents = input.context.precedents;
-        if (!stripRetrieval && Object.hasOwn(input.context, 'retrieval_mode')) {
-          strippedContext.retrieval_mode = input.context.retrieval_mode;
-        }
-        if (!stripUserMemory) {
-          if (Object.hasOwn(input.context, 'user_glossary_references')) {
-            strippedContext.user_glossary_references = input.context.user_glossary_references;
-          }
-          if (Object.hasOwn(input.context, 'document_anchor')) {
-            strippedContext.document_anchor = projectAnchor
-              ? projectDocumentAnchorForCore(input.context.document_anchor)
-              : input.context.document_anchor;
-          }
-          if (Object.hasOwn(input.context, 'memory_references')) {
-            strippedContext.memory_references = input.context.memory_references;
-          }
-        }
-        body.context = strippedContext;
-      } else {
-        body.context = input.context;
-      }
-    }
-    if (wantsPromptReferences && capabilities.includes(CAPABILITY_PROMPT_REFERENCES)) {
-      body.include_prompt_references = true;
-      expectPromptReferences = true;
-    }
+    capabilities = found.ok ? found.capabilities : [];
   }
+  const { body, expectPromptReferences, allowUserMemoryPromptReferences } = prepareUpstreamTranslationBody(input, capabilities);
   return proxyRequest({
     environment,
     endpoint: 'v1/translations',
     method: 'POST',
     body,
     validator: (result) => validTranslationBody(result, { expectPromptReferences, allowUserMemoryPromptReferences }),
-    projector: (result) => ({
-      kind: result.kind,
-      text: result.text,
-      direction: result.direction,
-      dictionary_miss: result.dictionary_miss,
-      request_id: result.request_id,
-      ...(typeof result.protected_used === 'boolean' ? { protected_used: result.protected_used } : {}),
-      ...(Array.isArray(result.translated_segments) ? { translated_segments: result.translated_segments } : {}),
-      ...(Array.isArray(result.visible_segments) ? { visible_segments: result.visible_segments } : {}),
-      ...(expectPromptReferences ? { prompt_references: projectPromptReferences(result.prompt_references) } : {}),
-    }),
+    projector: (result) => projectTranslationBody(result, expectPromptReferences),
     fetchImpl,
     timeoutMs,
     projectErrors: true,
   });
+}
+
+function streamProxyDisabled(environment) {
+  const flag = environment?.WUWATERM_DISABLE_STREAM_PROXY;
+  return flag === '1' || flag === 'true' || flag === true;
+}
+
+function formatProjectedSseFrame(eventName, payload) {
+  return `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+}
+
+function projectStreamFrame(rawBlock, {
+  configured,
+  upstreamUrl,
+  expectPromptReferences,
+  allowUserMemoryPromptReferences,
+}) {
+  const lines = rawBlock.split(/\r\n|\n|\r/u);
+  let eventName = '';
+  const dataLines = [];
+  let hasComment = false;
+  for (const line of lines) {
+    if (!line) continue;
+    if (line.startsWith(':')) {
+      hasComment = true;
+      continue;
+    }
+    const colon = line.indexOf(':');
+    const field = colon === -1 ? line : line.slice(0, colon);
+    let value = colon === -1 ? '' : line.slice(colon + 1);
+    if (value.startsWith(' ')) value = value.slice(1);
+    if (field === 'event') eventName = value;
+    else if (field === 'data') dataLines.push(value);
+  }
+  if (!eventName && dataLines.length === 0) {
+    return hasComment ? { ok: true, frame: ': keepalive\n\n', terminal: false } : { ok: true, frame: null, terminal: false };
+  }
+  if (!eventName || dataLines.length === 0) return { ok: false };
+  let parsed;
+  try {
+    parsed = JSON.parse(dataLines.join('\n'));
+  } catch {
+    return { ok: false };
+  }
+  if (sensitiveToUpstream(parsed, configured, upstreamUrl)) return { ok: false };
+  if (eventName === 'start') {
+    if (!validTranslationStreamStartEvent(parsed)) return { ok: false };
+    return { ok: true, frame: formatProjectedSseFrame('start', projectTranslationStreamStartEvent(parsed)), terminal: false };
+  }
+  if (eventName === 'segment') {
+    if (!validTranslationStreamSegmentEvent(parsed)) return { ok: false };
+    return { ok: true, frame: formatProjectedSseFrame('segment', projectTranslationStreamSegmentEvent(parsed)), terminal: false, isSegment: true };
+  }
+  if (eventName === 'progress') {
+    if (!validTranslationStreamProgressEvent(parsed)) return { ok: false };
+    return { ok: true, frame: formatProjectedSseFrame('progress', projectTranslationStreamProgressEvent(parsed)), terminal: false };
+  }
+  if (eventName === 'complete') {
+    if (!validTranslationBody(parsed, { expectPromptReferences, allowUserMemoryPromptReferences })) return { ok: false };
+    return { ok: true, frame: formatProjectedSseFrame('complete', projectTranslationBody(parsed, expectPromptReferences)), terminal: true };
+  }
+  if (eventName === 'error') {
+    if (!validTranslationStreamErrorEvent(parsed)) return { ok: false };
+    return { ok: true, frame: formatProjectedSseFrame('error', projectTranslationStreamErrorEvent(parsed)), terminal: true };
+  }
+  return { ok: false };
+}
+
+/**
+ * Streaming SSE proxy for `POST /v1/translations/stream` (`translation-stream-v1`).
+ * Honors `WUWATERM_DISABLE_STREAM_PROXY=1`, requires `translation-stream-v1` before debiting the
+ * shared `translations` pool, forwards caller disconnect cancellation, reuses standard JSON error
+ * projection on pre-stream 4xx/5xx responses, and validates + whitelists every SSE frame.
+ * @param {{
+ *   environment?: Record<string, unknown>,
+ *   input?: {text: string, to?: 'en' | 'zh', context?: Record<string, unknown>, include_prompt_references?: boolean},
+ *   fetchImpl?: typeof globalThis.fetch,
+ *   timeoutMs?: number,
+ *   signal?: AbortSignal,
+ * }} [options]
+ * @returns {Promise<Response>}
+ */
+export async function proxyTranslationStreamRequest({
+  environment,
+  input,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 120_000,
+  signal,
+} = {}) {
+  if (!validTranslationInput(input)) return errorResponse('site_invalid_request');
+  if (streamProxyDisabled(environment)) return errorResponse('translation_stream_unavailable');
+  const configured = configuredUpstream(environment);
+  if (!configured || typeof fetchImpl !== 'function') return errorResponse('site_not_configured');
+  const found = await lookupCapabilities({ environment, fetchImpl });
+  if (!found.ok) return found.response;
+  if (!found.capabilities.includes(CAPABILITY_TRANSLATION_STREAM)) {
+    return errorResponse('translation_stream_unavailable');
+  }
+  const { body, expectPromptReferences, allowUserMemoryPromptReferences } = prepareUpstreamTranslationBody(input, found.capabilities);
+  const admission = await admitRequest(environment, 'translations', Array.from(input.text).length);
+  if (!admission.ok) return admission.response;
+
+  const upstreamUrl = new URL('v1/translations/stream', configured.baseUrl);
+  const auth = coreAuth(configured);
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const onCallerAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      clearTimeout(timer);
+      controller.abort();
+      return errorResponse('upstream_network_error');
+    }
+    signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  const cleanupSignals = () => {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onCallerAbort);
+  };
+
+  let upstream;
+  try {
+    upstream = await fetchImpl(upstreamUrl, {
+      method: 'POST',
+      headers: {
+        accept: 'text/event-stream',
+        'content-type': 'application/json',
+        ...auth.headers,
+      },
+      body: JSON.stringify(body),
+      cache: 'no-store',
+      credentials: auth.credentials,
+      redirect: 'manual',
+      signal: controller.signal,
+    });
+  } catch {
+    cleanupSignals();
+    return errorResponse(timedOut ? 'upstream_timeout' : 'upstream_network_error');
+  }
+
+  if (upstream.status >= 300 && upstream.status < 400) {
+    cleanupSignals();
+    return rejectUpstream(upstream, 'upstream_redirect');
+  }
+  if (PROJECTED_ERROR_STATUSES.includes(upstream.status)) {
+    try {
+      if (!strictJsonContentType(upstream.headers.get('content-type') ?? '')) {
+        return rejectUpstream(upstream, 'upstream_invalid_content_type');
+      }
+      return await projectApiError(upstream, controller, configured, upstreamUrl, 'v1/translations');
+    } finally {
+      cleanupSignals();
+    }
+  }
+  if (upstream.status === 404) {
+    cleanupSignals();
+    return rejectUpstream(upstream, 'upstream_not_found');
+  }
+  if (upstream.status !== 200) {
+    cleanupSignals();
+    return rejectUpstream(upstream, upstream.status >= 500 ? 'upstream_unavailable' : 'upstream_network_error');
+  }
+  if (!strictEventStreamContentType(upstream.headers.get('content-type') ?? '') || !upstream.body) {
+    cleanupSignals();
+    return rejectUpstream(upstream, 'upstream_invalid_content_type');
+  }
+
+  const upstreamReader = upstream.body.getReader();
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  let buffer = '';
+  let totalBytes = 0;
+  let completedSegments = 0;
+  let closed = false;
+
+  const stream = new ReadableStream({
+    async pull(streamController) {
+      try {
+        while (!closed) {
+          const { done, value } = await upstreamReader.read();
+          if (done) {
+            buffer += decoder.decode();
+            const trailing = buffer.trim();
+            buffer = '';
+            if (trailing) {
+              const projected = projectStreamFrame(trailing, {
+                configured,
+                upstreamUrl,
+                expectPromptReferences,
+                allowUserMemoryPromptReferences,
+              });
+              if (projected.ok && projected.frame) {
+                streamController.enqueue(encoder.encode(projected.frame));
+              }
+            }
+            closed = true;
+            cleanupSignals();
+            streamController.close();
+            return;
+          }
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_SSE_TOTAL_BYTES) {
+            closed = true;
+            cancelWithoutWaiting(upstreamReader);
+            cleanupSignals();
+            streamController.enqueue(encoder.encode(formatProjectedSseFrame('error', {
+              request_id: 'proxy',
+              code: 'internal',
+              message: 'Upstream stream exceeded size limit.',
+              completed_segments: completedSegments,
+              retryable: false,
+            })));
+            streamController.close();
+            return;
+          }
+          buffer += decoder.decode(value, { stream: true });
+          if (buffer.length > MAX_SSE_FRAME_BYTES) {
+            closed = true;
+            cancelWithoutWaiting(upstreamReader);
+            cleanupSignals();
+            streamController.enqueue(encoder.encode(formatProjectedSseFrame('error', {
+              request_id: 'proxy',
+              code: 'internal',
+              message: 'Upstream stream frame exceeded size limit.',
+              completed_segments: completedSegments,
+              retryable: false,
+            })));
+            streamController.close();
+            return;
+          }
+          let emitted = false;
+          while (true) {
+            const match = /\r\n\r\n|\n\n|\r\r/u.exec(buffer);
+            if (!match) break;
+            const rawBlock = buffer.slice(0, match.index);
+            buffer = buffer.slice(match.index + match[0].length);
+            if (!rawBlock.trim()) continue;
+            const projected = projectStreamFrame(rawBlock, {
+              configured,
+              upstreamUrl,
+              expectPromptReferences,
+              allowUserMemoryPromptReferences,
+            });
+            if (!projected.ok) {
+              closed = true;
+              cancelWithoutWaiting(upstreamReader);
+              cleanupSignals();
+              streamController.enqueue(encoder.encode(formatProjectedSseFrame('error', {
+                request_id: 'proxy',
+                code: 'internal',
+                message: 'Upstream stream event violated schema.',
+                completed_segments: completedSegments,
+                retryable: false,
+              })));
+              streamController.close();
+              return;
+            }
+            if (projected.isSegment) completedSegments += 1;
+            if (projected.frame) {
+              streamController.enqueue(encoder.encode(projected.frame));
+              emitted = true;
+            }
+            if (projected.terminal) {
+              closed = true;
+              cancelWithoutWaiting(upstreamReader);
+              cleanupSignals();
+              streamController.close();
+              return;
+            }
+          }
+          if (emitted) return;
+        }
+      } catch {
+        closed = true;
+        cancelWithoutWaiting(upstreamReader);
+        cleanupSignals();
+        if (!signal?.aborted) {
+          try {
+            streamController.enqueue(encoder.encode(formatProjectedSseFrame('error', {
+              request_id: 'proxy',
+              code: 'internal',
+              message: timedOut ? 'Upstream translation stream timed out.' : 'Upstream translation stream interrupted.',
+              completed_segments: completedSegments,
+              retryable: true,
+            })));
+          } catch {
+            // Stream controller already closed.
+          }
+        }
+        try { streamController.close(); } catch { /* already closed */ }
+      }
+    },
+    cancel() {
+      closed = true;
+      controller.abort();
+      cancelWithoutWaiting(upstreamReader);
+      cleanupSignals();
+    },
+  });
+
+  return new Response(stream, { status: 200, headers: STREAM_HEADERS });
 }
 
 function validTranslationInput(value) {
@@ -1540,6 +1886,72 @@ export async function proxyKnowledgeQueryRequest({
 export async function parseKnowledgeQueryRequest(request) {
   return parseTypedRequest(request, KNOWLEDGE_LIMITS.requestBytes,
     (value) => (validKnowledgeQueryRequest(value) ? { input: value } : null));
+}
+
+/**
+ * Zero-LLM contextual inspection (`POST /v1/knowledge/inspect`, capability `knowledge-inspect-v1`).
+ * Checks capability before debiting the shared `terms` pool (0 characters), enforces Core's 16 KiB
+ * response ceiling, checks sensitive upstream values, and rebuilds strictly from whitelisted fields.
+ * @param {{
+ *   environment?: Record<string, unknown>,
+ *   input?: {
+ *     surface: string,
+ *     direction?: 'en' | 'zh' | null,
+ *     context_excerpt?: string | null,
+ *     include_examples?: boolean,
+ *     limit?: number,
+ *   },
+ *   fetchImpl?: typeof globalThis.fetch,
+ *   timeoutMs?: number,
+ * }} [options]
+ * @returns {Promise<Response>}
+ */
+export async function proxyKnowledgeInspectRequest({
+  environment,
+  input,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 8_000,
+} = {}) {
+  if (!validKnowledgeInspectRequest(input)) return errorResponse('site_invalid_request');
+  const upstreamPayload = JSON.stringify(buildUpstreamKnowledgeInspectBody(input));
+  if (new TextEncoder().encode(upstreamPayload).byteLength > KNOWLEDGE_INSPECT_LIMITS.requestBytes) {
+    return errorResponse('site_request_too_large');
+  }
+  const configured = configuredUpstream(environment);
+  if (!configured || typeof fetchImpl !== 'function') return errorResponse('site_not_configured');
+  const found = await lookupCapabilities({ environment, fetchImpl });
+  if (!found.ok) return found.response;
+  if (!found.capabilities.includes(CAPABILITY_KNOWLEDGE_INSPECT)) {
+    return errorResponse('knowledge_inspect_unavailable');
+  }
+  const admission = await admitRequest(environment, 'terms', 0);
+  if (!admission.ok) return admission.response;
+  return upstreamJsonCall({
+    fetchImpl,
+    configured,
+    endpoint: 'v1/knowledge/inspect',
+    body: upstreamPayload,
+    timeoutMs,
+    responseLimit: KNOWLEDGE_INSPECT_LIMITS.responseBytes,
+    settle: (body, { upstreamUrl }) => (
+      !validKnowledgeInspectResponse(body, input) || sensitiveToUpstream(body, configured, upstreamUrl)
+        ? errorResponse('upstream_schema_mismatch')
+        : jsonResponse(200, projectKnowledgeInspectResponse(body))),
+  });
+}
+
+/**
+ * Parse a client `POST /api/knowledge/inspect` request: JSON of at most 32 KiB with only
+ * `surface`, optional `direction`, optional `context_excerpt`, optional `include_examples`, and `limit`.
+ * @param {Request} request
+ * @returns {Promise<
+ *   {ok: true, input: {surface: string, direction?: 'en' | 'zh' | null, context_excerpt?: string | null, include_examples?: boolean, limit?: number}}
+ *   | {ok: false, response: Response}
+ * >}
+ */
+export async function parseKnowledgeInspectRequest(request) {
+  return parseTypedRequest(request, KNOWLEDGE_INSPECT_LIMITS.requestBytes,
+    (value) => (validKnowledgeInspectRequest(value) ? { input: value } : null));
 }
 
 /**

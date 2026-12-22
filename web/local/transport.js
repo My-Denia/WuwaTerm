@@ -9,7 +9,9 @@ const routes = new Map([
   ['GET /api/terms/localized', [api.proxyLocalizedTermsRequest, api.parseLocalizedTermsRequest]],
   ['POST /api/terms/official-collisions', [api.proxyOfficialCollisionsRequest, api.parseOfficialCollisionsRequest]],
   ['POST /api/knowledge/query', [api.proxyKnowledgeQueryRequest, api.parseKnowledgeQueryRequest]],
+  ['POST /api/knowledge/inspect', [api.proxyKnowledgeInspectRequest, api.parseKnowledgeInspectRequest]],
   ['POST /api/translations', [api.proxyTranslationRequest, api.parseTranslationRequest]],
+  ['POST /api/translations/stream', [api.proxyTranslationStreamRequest, api.parseTranslationRequest]],
   ['POST /api/reviews', [api.proxyReviewRequest, api.parseReviewRequest]],
   ['POST /api/semantic-reviews', [api.proxySemanticReviewRequest, api.parseSemanticReviewRequest]],
   ['POST /api/structure-checks', [api.proxyStructureCheckRequest, api.parseStructureCheckRequest]],
@@ -42,7 +44,13 @@ export async function localFetch(path, init) {
       ...options, signal: shared ? options.signal : AbortSignal.any([request.signal, options.signal]),
     });
   };
-  const response = await send({ ...parsed, environment, fetchImpl, forceRefresh: url.searchParams.get('refresh') === '1' });
+  const response = await send({
+    ...parsed,
+    environment,
+    fetchImpl,
+    signal: request.signal,
+    forceRefresh: url.searchParams.get('refresh') === '1',
+  });
   request.signal.throwIfAborted();
   return response;
 }

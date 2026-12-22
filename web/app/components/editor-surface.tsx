@@ -50,6 +50,20 @@ export type EditorHighlight = {
   expectedText?: string;
 };
 
+export type EditorAnchorRect = {
+  top: number;
+  left: number;
+  bottom: number;
+  right: number;
+  width: number;
+  height: number;
+};
+
+export type EditorHighlightClickInfo = {
+  highlight: EditorHighlight;
+  anchorRect: EditorAnchorRect;
+};
+
 type Props = {
   id: string;
   value: string;
@@ -72,6 +86,8 @@ type Props = {
   onScrollRatio?: (ratio: number) => void;
   /** Called with the current caret/selection start as a Unicode scalar offset in the raw text. */
   onCursorChange?: (offset: ScalarOffset) => void;
+  /** Called when the user clicks an inline highlight span in CM6 mode without drag-selecting. */
+  onHighlightClick?: (info: EditorHighlightClickInfo) => void;
   /**
    * Every change of the text. `composing` is true while an IME composition is open; its end is reported once more without
    * it, even when the committed text equals the last update, so the controller can close the composition step.
@@ -302,6 +318,7 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
   const submitted = useRef(props.value);
   const onScrollRatioRef = useRef(props.onScrollRatio);
   const onCursorChangeRef = useRef(props.onCursorChange);
+  const onHighlightClickRef = useRef(props.onHighlightClick);
   const useCm6 = Boolean(props.enhanced && Cm6Comp);
   const useCm6Ref = useRef(useCm6);
 
@@ -312,6 +329,7 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
     submitted.current = props.value;
     onScrollRatioRef.current = props.onScrollRatio;
     onCursorChangeRef.current = props.onCursorChange;
+    onHighlightClickRef.current = props.onHighlightClick;
     useCm6Ref.current = useCm6;
   });
 
@@ -496,6 +514,9 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
         }}
         onCursorChange={offset => {
           onCursorChangeRef.current?.(offset);
+        }}
+        onHighlightClick={info => {
+          onHighlightClickRef.current?.(info);
         }}
         onEdit={props.onEdit}
         onUndo={props.onUndo}

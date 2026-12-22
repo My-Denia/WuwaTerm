@@ -39,6 +39,10 @@ import type { LocalStructureChecker, StructureKernelClient } from './structure-w
 import type { TermbaseEntry } from './termbase.ts';
 import type { TmServiceBasis } from './tm-live-provenance.ts';
 import type { TmEntry, TmSimilarIndex } from './translation-memory.ts';
+import type {
+  TranslationStreamSegmentEvent,
+  TranslationStreamSpan,
+} from './translation-stream.ts';
 import type { UiLanguage } from './ui-language.ts';
 import { semanticWorkfileParts } from './workbench-persistence.ts';
 import type {
@@ -166,6 +170,60 @@ export type WorkbenchPost = (
   options?: { signal?: AbortSignal; reviewFeatures?: boolean | readonly string[]; allowInvalidJson?: boolean },
 ) => Promise<{ response: Response; value: unknown }>;
 
+export type WorkbenchStreamPost = (
+  path: string,
+  body: object,
+  options?: { signal?: AbortSignal },
+) => Promise<Response>;
+
+export type PendingCompletedTranslation = {
+  source: string;
+  direction: 'en' | 'zh';
+  auto: boolean;
+  alignments: Draft['alignments'];
+  promptRefsOn: boolean;
+  reply: {
+    text: string;
+    kind: 'noop' | 'exact' | 'fuzzy' | 'llm' | null;
+    direction: 'en' | 'zh' | null;
+    dictionary_miss: boolean;
+    request_id: string | null;
+    prompt_references?: unknown;
+  };
+};
+
+/**
+ * Session-only progressive streaming translation state (`translation-stream-v1`).
+ * Never persisted to manuscripts, undo history, TM, or browser storage.
+ */
+export type TranslationStreamState = {
+  status: 'streaming' | 'ready_unapplied' | 'incomplete';
+  source: string;
+  direction: 'en' | 'zh';
+  totalSegments: number;
+  completedSegments: number;
+  stage: string;
+  spans: readonly TranslationStreamSpan[];
+  segments: readonly TranslationStreamSegmentEvent[];
+  previewText: string;
+  userEditedTarget: boolean;
+  errorCode: string | null;
+  errorMessage: string | null;
+  retryable: boolean;
+  requestId: string | null;
+  pendingComplete: PendingCompletedTranslation | null;
+};
+
+export type ActiveTranslationStream = {
+  abort: AbortController;
+  generation: number;
+  epoch: number;
+  source: string;
+  startTargetRevision: number;
+  userEditedTarget: boolean;
+  receivedAnySegment: boolean;
+};
+
 export type WorkbenchFetchCapabilities = (signal: AbortSignal) => Promise<string[]>;
 
 /**
@@ -195,6 +253,7 @@ export type WorkbenchClock = {
 
 export type WorkbenchControllerOptions = {
   post?: WorkbenchPost;
+  streamPost?: WorkbenchStreamPost;
   fetchCapabilities?: WorkbenchFetchCapabilities;
   clock?: WorkbenchClock;
   onPoolRefresh?: () => void;
@@ -257,6 +316,8 @@ export type WorkbenchSnapshot = {
   /** Quick mode only: translate without a target language and take the direction the service detected. */
   autoDirection: boolean;
   lastTranslation: QuickTranslation | null;
+  /** Session-only progressive streaming preview & edit-protected completion state; never persisted or auto-committed to TM. */
+  translationStream: TranslationStreamState | null;
   /** How many undone steps redo can bring back; kept in the snapshot so a view re-renders when it changes. */
   redoCount: number;
   /**
@@ -401,6 +462,7 @@ export type WorkbenchRuntimeState = {
   disposed: boolean;
   docAbort: AbortController | null;
   docGeneration: number;
+  activeStream: ActiveTranslationStream | null;
   importAttempt: number;
   columnChangeAttempt: number;
   historySerial: number;
@@ -436,6 +498,7 @@ export type WorkbenchRuntimeState = {
 /** Internal narrow host interface shared by controller submodules. */
 export type WorkbenchHost = {
   readonly post: WorkbenchPost;
+  readonly streamPost: WorkbenchStreamPost;
   readonly fetchCapabilities: WorkbenchFetchCapabilities;
   readonly clock: WorkbenchClock;
   readonly onPoolRefresh: () => void;

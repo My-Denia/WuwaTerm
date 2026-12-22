@@ -1,0 +1,590 @@
+// Unit, BFF proxy, route, SSE parser, content-intent, and controller tests for
+// translation-stream-v1 and knowledge-inspect-v1 (Wave 2 W2-W2).
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { POST as postKnowledgeInspectRoute } from '../app/api/knowledge/inspect/route.ts';
+import { POST as postTranslationStreamRoute } from '../app/api/translations/stream/route.ts';
+import {
+  applySelectedReplacements,
+  buildReplacementPreviews,
+  detectSingleTermCandidate,
+  findSurfaceOccurrences,
+  resolveInspectDirection,
+} from '../lib/content-intent.ts';
+import {
+  CAPABILITY_KNOWLEDGE_INSPECT,
+  CAPABILITY_TRANSLATION_STREAM,
+  KNOWLEDGE_INSPECT_LIMITS,
+  projectKnowledgeInspectResponse,
+  validKnowledgeInspectRequest,
+  validKnowledgeInspectResponse,
+} from '../lib/knowledge-inspect.js';
+import { NODE_ENVIRONMENT } from '../lib/runtime/node.js';
+import { KNOWN_CAPABILITIES, projectCapabilities } from '../lib/semantic-review.js';
+import { POOL_LIMITS } from '../lib/shared-pool.js';
+import {
+  assembleStreamPreview,
+  consumeTranslationStream,
+  createTranslationStreamParser,
+} from '../lib/translation-stream.ts';
+import { createWorkbenchController } from '../lib/workbench-controller.ts';
+import {
+  parseKnowledgeInspectRequest,
+  proxyKnowledgeInspectRequest,
+  proxyTranslationStreamRequest,
+} from '../lib/wuwaterm-proxy.js';
+import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
+
+const REV = 'a'.repeat(64);
+const KB_REV = 'b'.repeat(64);
+
+const json = (body, status = 200, extraHeaders = {}) => new Response(JSON.stringify(body), {
+  status,
+  headers: { 'content-type': 'application/json', ...extraHeaders },
+});
+
+const sseResponse = (frames, { chunkSize, delayMs = 0, signal } = {}) => {
+  const encoder = new TextEncoder();
+  const payload = encoder.encode(frames.join(''));
+  const step = chunkSize ?? payload.byteLength;
+  const stream = new ReadableStream({
+    async start(controller) {
+      for (let offset = 0; offset < payload.byteLength; offset += step) {
+        if (signal?.aborted) {
+          controller.close();
+          return;
+        }
+        if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
+        controller.enqueue(payload.slice(offset, Math.min(payload.byteLength, offset + step)));
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+  });
+};
+
+const sampleInspectResponse = (over = {}) => ({
+  request_id: 'req-inspect-1',
+  surface: '今汐',
+  provenance: 'official_confirmed',
+  provenance_reason: 'Exact match in official terms dictionary.',
+  knowledge_status: 'available',
+  knowledge_revision: KB_REV,
+  official: {
+    zh: '今汐',
+    en: 'Jinhsi',
+    ja: '今汐',
+    ko: '금희',
+    category: 'resonator',
+    dictionary: {
+      revision: REV,
+      schema_version: '3.7.0',
+      source_commit: 'abc1234',
+      source_game_version: '3.7.0',
+    },
+  },
+  dossiers: [{
+    card_id: 'card:jinhsi',
+    entity_id: 'resonator:jinhsi',
+    entity_type: 'resonator',
+    field_role: 'character',
+    zh: '今汐',
+    zh_hant: '今汐',
+    en: 'Jinhsi',
+    pronoun: 'she',
+    summary: 'Magistrate of Jinzhou.',
+    relations: [{
+      relation_type: 'affiliated_with',
+      target: 'region:jinzhou',
+      label_zh: '今州',
+      label_en: 'Jinzhou',
+    }],
+  }],
+  senses: [{
+    surface: '今汐',
+    en_norm: 'jinhsi',
+    field_role: 'character',
+    key_family: 'role',
+    occurrence_count: 42,
+    is_multi_translation: false,
+    is_multi_role: false,
+  }],
+  phrases: [{
+    phrase_zh: '今州令尹',
+    phrase_en: 'Jinzhou Magistrate',
+    support: 12,
+    dice: 0.85,
+    pmi: 6.2,
+  }],
+  relations: [{
+    relation_type: 'located_in',
+    direction: 'outgoing',
+    related_entity_id: 'region:jinzhou',
+    related_zh: '今州',
+    related_en: 'Jinzhou',
+    source_file: 'BinData/role.json',
+  }],
+  examples: [{
+    text_key: 'Plot_1',
+    zh: '今汐抵达了今州城。',
+    en: 'Jinhsi arrived in Jinzhou.',
+    match_kind: 'exact',
+    dialogue: {
+      state_key: 'Plot_1_State',
+      speaker_zh: '秧秧',
+      speaker_en: 'Yangyang',
+      previous_zh: null,
+      previous_en: null,
+      following_zh: null,
+      following_en: null,
+    },
+  }],
+  examples_available: true,
+  truncated: false,
+  truncated_reason: null,
+  ...over,
+});
+
+function makeUpstream({
+  capabilities = [CAPABILITY_KNOWLEDGE_INSPECT, CAPABILITY_TRANSLATION_STREAM],
+  inspect = () => json(sampleInspectResponse()),
+  stream = () => sseResponse([
+    `event: start\ndata: ${JSON.stringify({ request_id: 'req-s1', protocol_version: 1, direction: 'en', total_segments: 1, segments: [{ index: 0, start: 0, end: 2 }] })}\n\n`,
+    ': keepalive\n\n',
+    `event: progress\ndata: ${JSON.stringify({ completed_segments: 0, total_segments: 1, stage: 'translating' })}\n\n`,
+    `event: segment\ndata: ${JSON.stringify({ index: 0, start: 0, end: 2, text: 'Jinhsi', kind: 'exact', dictionary_miss: false, preview: true })}\n\n`,
+    `event: complete\ndata: ${JSON.stringify({ kind: 'exact', text: 'Jinhsi', direction: 'en', dictionary_miss: false, request_id: 'req-s1' })}\n\n`,
+  ]),
+} = {}) {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const path = url.pathname.replace('/wuwaterm-api/', '');
+    calls.push({ path, method: init.method, body: init.body ? JSON.parse(init.body) : undefined, signal: init.signal });
+    if (path === 'v1/capabilities') {
+      return json({ api_version: 'v1', capabilities, request_id: 'req-caps' });
+    }
+    if (path === 'v1/knowledge/inspect') return typeof inspect === 'function' ? inspect(calls, init) : inspect;
+    if (path === 'v1/translations/stream') return typeof stream === 'function' ? stream(calls, init) : stream;
+    throw new Error(`unexpected path: ${path}`);
+  };
+  return { fetchImpl, calls, count: p => calls.filter(c => c.path === p).length };
+}
+
+async function withPool(run) {
+  const DB = createPool();
+  try { return await run(DB, fixtureEnvironment(DB)); } finally { DB.close(); }
+}
+
+test('capabilities whitelist includes knowledge-inspect-v1 and translation-stream-v1', () => {
+  assert.ok(KNOWN_CAPABILITIES.includes(CAPABILITY_KNOWLEDGE_INSPECT));
+  assert.ok(KNOWN_CAPABILITIES.includes(CAPABILITY_TRANSLATION_STREAM));
+  assert.deepEqual(
+    projectCapabilities({
+      capabilities: [CAPABILITY_KNOWLEDGE_INSPECT, CAPABILITY_TRANSLATION_STREAM, 'unknown-v99'],
+      request_id: 'req-cap',
+    }),
+    {
+      capabilities: [CAPABILITY_KNOWLEDGE_INSPECT, CAPABILITY_TRANSLATION_STREAM],
+      request_id: 'req-cap',
+    },
+  );
+});
+
+test('knowledge-inspect BFF: request validation, strict whitelisted projection, capability gating, and secret scrubbing', async () => {
+  assert.equal(validKnowledgeInspectRequest({ surface: '今汐' }), true);
+  assert.equal(validKnowledgeInspectRequest({
+    surface: 'Jinhsi', direction: 'zh', context_excerpt: 'Jinhsi speaks.', include_examples: false, limit: 5,
+  }), true);
+  for (const bad of [
+    null,
+    {},
+    { surface: '   ' },
+    { surface: '甲'.repeat(201) },
+    { surface: '今汐\uD800' },
+    { surface: '今汐', direction: 'ja' },
+    { surface: '今汐', limit: 0 },
+    { surface: '今汐', limit: 6 },
+    { surface: '今汐', include_examples: 'yes' },
+    { surface: '今汐', extra: true },
+  ]) {
+    assert.equal(validKnowledgeInspectRequest(bad), false, JSON.stringify(bad));
+  }
+
+  // Valid inspect response passes and debits terms pool with 0 chars.
+  await withPool(async (DB, environment) => {
+    const up = makeUpstream();
+    const res = await proxyKnowledgeInspectRequest({
+      environment,
+      input: { surface: '今汐', direction: 'en', limit: 3 },
+      fetchImpl: up.fetchImpl,
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), sampleInspectResponse());
+    assert.equal(DB.row().terms_used, 1);
+    assert.equal(DB.row().character_used, 0);
+  });
+
+  // Corpus-free / unavailable KB / truncated shapes validate & project cleanly.
+  const kbUnavailableBody = sampleInspectResponse({
+    provenance: null,
+    provenance_reason: 'No exact official term match; companion knowledge base is unavailable.',
+    knowledge_status: 'unavailable',
+    knowledge_revision: null,
+    official: null,
+    dossiers: [],
+    senses: [],
+    phrases: [],
+    relations: [],
+    examples: [],
+    examples_available: false,
+    truncated: true,
+    truncated_reason: 'byte_limit',
+  });
+  assert.equal(validKnowledgeInspectResponse(kbUnavailableBody), true);
+  assert.deepEqual(projectKnowledgeInspectResponse(kbUnavailableBody), kbUnavailableBody);
+
+  // Absent capability returns 503 knowledge_inspect_unavailable with 0 upstream calls and 0 pool debit.
+  await withPool(async (DB, environment) => {
+    const up = makeUpstream({ capabilities: [] });
+    const res = await proxyKnowledgeInspectRequest({ environment, input: { surface: '今汐' }, fetchImpl: up.fetchImpl });
+    assert.equal(res.status, 503);
+    assert.deepEqual(await res.json(), { status: 'unavailable', reason: 'knowledge_inspect_unavailable' });
+    assert.equal(up.count('v1/knowledge/inspect'), 0);
+    assert.equal(DB.count(), 0);
+  });
+
+  // Sensitive upstream token leakage fails closed with 502.
+  await withPool(async (_DB, environment) => {
+    const tainted = sampleInspectResponse();
+    tainted.dossiers[0].summary = `leaked ${environment.WUWATERM_SITE_DEVICE_TOKEN}`;
+    const up = makeUpstream({ inspect: () => json(tainted) });
+    const res = await proxyKnowledgeInspectRequest({ environment, input: { surface: '今汐' }, fetchImpl: up.fetchImpl });
+    assert.equal(res.status, 502);
+    assert.equal((await res.json()).reason, 'upstream_schema_mismatch');
+  });
+
+  // Oversized > 16 KiB response fails closed with 502 upstream_response_too_large.
+  await withPool(async (_DB, environment) => {
+    const up = makeUpstream({
+      inspect: () => new Response('x'.repeat(KNOWLEDGE_INSPECT_LIMITS.responseBytes + 1), {
+        headers: { 'content-type': 'application/json' },
+      }),
+    });
+    const res = await proxyKnowledgeInspectRequest({ environment, input: { surface: '今汐' }, fetchImpl: up.fetchImpl });
+    assert.equal(res.status, 502);
+    assert.equal((await res.json()).reason, 'upstream_response_too_large');
+  });
+
+  const parsedBad = await parseKnowledgeInspectRequest(new Request('https://site.test/api/knowledge/inspect', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ surface: '今汐', extra: 1 }),
+  }));
+  assert.equal(parsedBad.ok, false);
+  assert.equal(parsedBad.response.status, 400);
+});
+
+test('translation-stream BFF: SSE passthrough headers, kill switch, capability gating, pre-stream error projection, and secret scrubbing', async () => {
+  // 1. Happy path SSE passthrough with required headers and shared pool admission.
+  await withPool(async (DB, environment) => {
+    const up = makeUpstream();
+    const res = await proxyTranslationStreamRequest({
+      environment,
+      input: { text: '今汐', to: 'en' },
+      fetchImpl: up.fetchImpl,
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('x-accel-buffering'), 'no');
+    assert.match(res.headers.get('content-type') ?? '', /^text\/event-stream/u);
+    const events = [];
+    const { sawComplete } = await consumeTranslationStream(res, { onEvent: e => events.push(e) });
+    assert.equal(sawComplete, true);
+    assert.deepEqual(events.map(e => e.type), ['start', 'progress', 'segment', 'complete']);
+    assert.equal(DB.row().translation_used, 1);
+    assert.equal(DB.row().character_used, 2);
+  });
+
+  // 2. Kill switch WUWATERM_DISABLE_STREAM_PROXY=1 returns 503 with 0 upstream calls and 0 pool debit.
+  await withPool(async (DB, environment) => {
+    const up = makeUpstream();
+    const res = await proxyTranslationStreamRequest({
+      environment: { ...environment, WUWATERM_DISABLE_STREAM_PROXY: '1' },
+      input: { text: '今汐' },
+      fetchImpl: up.fetchImpl,
+    });
+    assert.equal(res.status, 503);
+    assert.deepEqual(await res.json(), { status: 'unavailable', reason: 'translation_stream_unavailable' });
+    assert.equal(up.count('v1/translations/stream'), 0);
+    assert.equal(DB.count(), 0);
+  });
+
+  // 3. Absent translation-stream-v1 capability returns 503 with 0 upstream calls and 0 pool debit.
+  await withPool(async (DB, environment) => {
+    const up = makeUpstream({ capabilities: [] });
+    const res = await proxyTranslationStreamRequest({
+      environment,
+      input: { text: '今汐' },
+      fetchImpl: up.fetchImpl,
+    });
+    assert.equal(res.status, 503);
+    assert.deepEqual(await res.json(), { status: 'unavailable', reason: 'translation_stream_unavailable' });
+    assert.equal(up.count('v1/translations/stream'), 0);
+    assert.equal(DB.count(), 0);
+  });
+
+  // 4. Pre-stream 429 reuses standard JSON error projection and retry-after header.
+  await withPool(async (_DB, environment) => {
+    const up = makeUpstream({
+      stream: () => json({ error: { code: 'rate_limited', message: 'slow down' }, request_id: 'req-429' }, 429, { 'retry-after': '12' }),
+    });
+    const res = await proxyTranslationStreamRequest({
+      environment,
+      input: { text: '今汐' },
+      fetchImpl: up.fetchImpl,
+    });
+    assert.equal(res.status, 429);
+    assert.equal(res.headers.get('retry-after'), '12');
+    assert.deepEqual(await res.json(), { status: 'unavailable', reason: 'upstream_rate_limited', request_id: 'req-429' });
+  });
+
+  // 5. Sensitive upstream secret inside an SSE frame is blocked and never reaches the client.
+  await withPool(async (_DB, environment) => {
+    const secret = environment.WUWATERM_SITE_DEVICE_TOKEN;
+    const up = makeUpstream({
+      stream: () => sseResponse([
+        `event: start\ndata: ${JSON.stringify({ request_id: 'req-s2', protocol_version: 1, direction: 'en', total_segments: 1, segments: [{ index: 0, start: 0, end: 2 }] })}\n\n`,
+        `event: segment\ndata: ${JSON.stringify({ index: 0, start: 0, end: 2, text: `leak:${secret}`, kind: 'llm', dictionary_miss: false, preview: true })}\n\n`,
+      ]),
+    });
+    const res = await proxyTranslationStreamRequest({
+      environment,
+      input: { text: '今汐' },
+      fetchImpl: up.fetchImpl,
+    });
+    assert.equal(res.status, 200);
+    const rawText = await res.text();
+    assert.equal(rawText.includes(secret), false);
+    assert.match(rawText, /event: error/u);
+  });
+});
+
+test('POST /api/knowledge/inspect and POST /api/translations/stream route handlers wire cleanly', async () => {
+  const prevMode = process.env.WUWATERM_RUNTIME_MODE;
+  const prevEnv = globalThis[NODE_ENVIRONMENT];
+  const prevFetch = globalThis.fetch;
+  const DB = createPool();
+  try {
+    process.env.WUWATERM_RUNTIME_MODE = 'selfhost';
+    globalThis[NODE_ENVIRONMENT] = { ...fixtureEnvironment(DB), WUWATERM_RUNTIME_MODE: 'selfhost', WUWATERM_LOCAL_LIMITS: POOL_LIMITS };
+    const up = makeUpstream();
+    globalThis.fetch = up.fetchImpl;
+
+    const inspectRes = await postKnowledgeInspectRoute(new Request('http://127.0.0.1/api/knowledge/inspect', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ surface: '今汐' }),
+    }));
+    assert.equal(inspectRes.status, 200);
+    assert.equal((await inspectRes.json()).official.en, 'Jinhsi');
+
+    DB.prepare('UPDATE shared_pool SET second_key = second_key - 5 WHERE id = 1').first();
+    const streamRes = await postTranslationStreamRoute(new Request('http://127.0.0.1/api/translations/stream', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: '今汐', to: 'en' }),
+    }));
+    assert.equal(streamRes.status, 200);
+    assert.match(streamRes.headers.get('content-type') ?? '', /^text\/event-stream/u);
+    const events = [];
+    await consumeTranslationStream(streamRes, { onEvent: e => events.push(e) });
+    assert.equal(events.at(-1).type, 'complete');
+  } finally {
+    globalThis.fetch = prevFetch;
+    DB.close();
+    if (prevEnv === undefined) delete globalThis[NODE_ENVIRONMENT];
+    else globalThis[NODE_ENVIRONMENT] = prevEnv;
+    if (prevMode === undefined) delete process.env.WUWATERM_RUNTIME_MODE;
+    else process.env.WUWATERM_RUNTIME_MODE = prevMode;
+  }
+});
+
+test('SSE client parser handles 1-byte UTF-8 splits, keepalive, zero-length protected segments, and AbortController cancel', async () => {
+  const frames = [
+    ': keepalive\n\n',
+    `event: start\ndata: ${JSON.stringify({
+      request_id: 'req-z0',
+      protocol_version: 1,
+      direction: 'zh',
+      total_segments: 2,
+      segments: [{ index: 0, start: 0, end: 0 }, { index: 1, start: 0, end: 6 }],
+    })}\n\n`,
+    `event: segment\ndata: ${JSON.stringify({
+      index: 0, start: 0, end: 0, text: '', kind: 'noop', dictionary_miss: false, preview: true,
+    })}\n\n`,
+    `event: segment\ndata: ${JSON.stringify({
+      index: 1, start: 0, end: 6, text: '今汐与声骸✨', kind: 'llm', dictionary_miss: false, preview: true,
+    })}\n\n`,
+    `event: complete\ndata: ${JSON.stringify({
+      kind: 'llm', text: '今汐与声骸✨', direction: 'zh', dictionary_miss: false, request_id: 'req-z0',
+    })}\n\n`,
+  ];
+
+  // Feed 1 byte at a time so multi-byte CJK + emoji UTF-8 sequences split across chunks.
+  const bytes = new TextEncoder().encode(frames.join(''));
+  const events = [];
+  const parser = createTranslationStreamParser(e => events.push(e));
+  for (let i = 0; i < bytes.length; i += 1) {
+    parser.push(bytes.slice(i, i + 1));
+  }
+  parser.finish();
+  assert.deepEqual(events.map(e => e.type), ['start', 'segment', 'segment', 'complete']);
+  assert.equal(events[1].start, 0);
+  assert.equal(events[1].end, 0);
+  assert.equal(events[2].text, '今汐与声骸✨');
+  assert.equal(assembleStreamPreview([events[1], events[2]]), '今汐与声骸✨');
+
+  // AbortController cancels consumption promptly.
+  const abort = new AbortController();
+  const slow = sseResponse(frames, { chunkSize: 8, delayMs: 20, signal: abort.signal });
+  abort.abort();
+  await assert.rejects(
+    consumeTranslationStream(slow, { signal: abort.signal, onEvent: () => {} }),
+    err => err?.name === 'AbortError',
+  );
+});
+
+test('controller streaming: cross-stream edit protection, no fallback after first segment, and abort on cancel/source edit', async () => {
+  // 1. User manually edits target during streaming -> late segment & complete NEVER overwrite user's edits!
+  let pushFrame;
+  let closeStream;
+  const controlledStream = new ReadableStream({
+    start(controller) {
+      const enc = new TextEncoder();
+      pushFrame = frame => controller.enqueue(enc.encode(frame));
+      closeStream = () => controller.close();
+    },
+  });
+  let syncCalls = 0;
+  const ctrl = createWorkbenchController({
+    initialCapabilities: [CAPABILITY_TRANSLATION_STREAM],
+    post: async () => {
+      syncCalls += 1;
+      return { response: json({ kind: 'llm', text: 'SYNC', direction: 'en', dictionary_miss: false, request_id: 'sync' }), value: {} };
+    },
+    streamPost: async () => new Response(controlledStream, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+    }),
+  });
+  ctrl.editText('source', '第一段。\n\n第二段。');
+  const runPromise = ctrl.translateInReview();
+  await new Promise(resolve => setTimeout(resolve, 10));
+
+  pushFrame(`event: start\ndata: ${JSON.stringify({
+    request_id: 'req-edit-protect', protocol_version: 1, direction: 'en', total_segments: 2,
+    segments: [{ index: 0, start: 0, end: 6 }, { index: 1, start: 6, end: 10 }],
+  })}\n\n`);
+  pushFrame(`event: segment\ndata: ${JSON.stringify({
+    index: 0, start: 0, end: 6, text: 'First paragraph.\n\n', kind: 'llm', dictionary_miss: false, preview: true,
+  })}\n\n`);
+  await new Promise(resolve => setTimeout(resolve, 10));
+
+  assert.equal(ctrl.getSnapshot().translationStream?.status, 'streaming');
+  assert.equal(ctrl.getSnapshot().translationStream?.previewText, 'First paragraph.\n\n');
+  // Hard invariant 1: preview segment did not mutate draft.target or record a baseline.
+  assert.equal(ctrl.getSnapshot().draft.target, '');
+  assert.equal(ctrl.getTranslationBaseline('en', '第一段。\n\n第二段。'), null);
+
+  // User starts manually editing target during streaming!
+  ctrl.editText('target', 'My hand-crafted translation.');
+  assert.equal(ctrl.getSnapshot().draft.target, 'My hand-crafted translation.');
+  assert.equal(ctrl.getSnapshot().translationStream?.userEditedTarget, true);
+
+  // Late segment + complete arrive.
+  pushFrame(`event: segment\ndata: ${JSON.stringify({
+    index: 1, start: 6, end: 10, text: 'Second paragraph.', kind: 'llm', dictionary_miss: false, preview: true,
+  })}\n\n`);
+  pushFrame(`event: complete\ndata: ${JSON.stringify({
+    kind: 'llm', text: 'First paragraph.\n\nSecond paragraph.', direction: 'en', dictionary_miss: false, request_id: 'req-edit-protect',
+  })}\n\n`);
+  closeStream();
+  await runPromise;
+
+  // Hard invariant 2: user's manual target was NEVER overwritten; banner offers Adopt / Dismiss!
+  assert.equal(ctrl.getSnapshot().draft.target, 'My hand-crafted translation.');
+  assert.equal(ctrl.getSnapshot().translationStream?.status, 'ready_unapplied');
+  assert.equal(ctrl.getSnapshot().translationStream?.previewText, 'First paragraph.\n\nSecond paragraph.');
+  assert.equal(syncCalls, 0);
+
+  // Explicit Adopt replaces target and supports Undo back to user's manual edit!
+  assert.equal(ctrl.adoptPendingStreamTranslation(), true);
+  assert.equal(ctrl.getSnapshot().draft.target, 'First paragraph.\n\nSecond paragraph.');
+  assert.equal(ctrl.getSnapshot().translationStream, null);
+  ctrl.undo();
+  assert.equal(ctrl.getSnapshot().draft.target, 'My hand-crafted translation.');
+
+  // 2. Hard invariant 3: Stream error AFTER first segment MUST NOT fall back to /api/translations.
+  let fallbackCalls = 0;
+  const ctrlBroken = createWorkbenchController({
+    initialCapabilities: [CAPABILITY_TRANSLATION_STREAM],
+    post: async () => {
+      fallbackCalls += 1;
+      return { response: json({ kind: 'llm', text: 'SHOULD_NOT_CALL', direction: 'en', dictionary_miss: false, request_id: 's' }), value: {} };
+    },
+    streamPost: async () => sseResponse([
+      `event: start\ndata: ${JSON.stringify({ request_id: 'req-fail', protocol_version: 1, direction: 'en', total_segments: 2, segments: [{ index: 0, start: 0, end: 5 }, { index: 1, start: 5, end: 10 }] })}\n\n`,
+      `event: segment\ndata: ${JSON.stringify({ index: 0, start: 0, end: 5, text: 'Partial segment 1.', kind: 'llm', dictionary_miss: false, preview: true })}\n\n`,
+      `event: error\ndata: ${JSON.stringify({ request_id: 'req-fail', code: 'llm_unavailable', message: 'dropped', completed_segments: 1, retryable: true })}\n\n`,
+    ]),
+  });
+  ctrlBroken.editText('source', '今汐与声骸。\n\n第二段。');
+  await ctrlBroken.translateInReview();
+  assert.equal(fallbackCalls, 0);
+  assert.equal(ctrlBroken.getSnapshot().translationStream?.status, 'incomplete');
+  assert.equal(ctrlBroken.getSnapshot().translationStream?.previewText, 'Partial segment 1.');
+
+  // 3. Pre-stream 503 translation_stream_unavailable seamlessly falls back to /api/translations.
+  let syncFallbackCount = 0;
+  const ctrlFallback = createWorkbenchController({
+    initialCapabilities: [CAPABILITY_TRANSLATION_STREAM],
+    streamPost: async () => json({ status: 'unavailable', reason: 'translation_stream_unavailable' }, 503),
+    post: async () => {
+      syncFallbackCount += 1;
+      const body = { kind: 'exact', text: 'Jinhsi', direction: 'en', dictionary_miss: false, request_id: 'req-sync-fb' };
+      return { response: json(body), value: body };
+    },
+  });
+  ctrlFallback.editText('source', '今汐');
+  await ctrlFallback.translateInReview();
+  assert.equal(syncFallbackCount, 1);
+  assert.equal(ctrlFallback.getSnapshot().draft.target, 'Jinhsi');
+  assert.equal(ctrlFallback.getSnapshot().translationStream, null);
+});
+
+test('content-intent: zero-LLM term detection, target-box direction flip, occurrences, and selective replacement', () => {
+  assert.equal(detectSingleTermCandidate('今汐').isTermCandidate, true);
+  assert.equal(detectSingleTermCandidate('Midnight Rangers').isTermCandidate, true);
+  assert.equal(detectSingleTermCandidate('今汐抵达了今州城。').isTermCandidate, false);
+  assert.equal(detectSingleTermCandidate('Jinhsi arrived in Jinzhou yesterday and met everyone.').isTermCandidate, false);
+
+  // Crucial direction flip for target-box selection!
+  assert.equal(resolveInspectDirection('source', 'en', false, '今汐'), 'en');
+  assert.equal(resolveInspectDirection('target', 'en', false, 'Jinhsi'), 'zh');
+  assert.equal(resolveInspectDirection('source', 'zh', false, 'Jinhsi'), 'zh');
+  assert.equal(resolveInspectDirection('target', 'zh', false, '今汐'), 'en');
+
+  const occ = findSurfaceOccurrences('Echo and echo in Echoes.', 'Echo');
+  assert.equal(occ.length, 2);
+  assert.deepEqual(occ.map(o => o.text), ['Echo', 'echo']);
+
+  const previews = buildReplacementPreviews('Sound shell and Sound shell.', 'Sound shell', 'Echo');
+  assert.equal(previews.length, 2);
+  // Select only the first occurrence (avoiding second homograph).
+  const applied = applySelectedReplacements('Sound shell and Sound shell.', [previews[0].span], 'Echo');
+  assert.equal(applied?.appliedCount, 1);
+  assert.equal(applied?.nextText, 'Echo and Sound shell.');
+});

@@ -1,6 +1,7 @@
 'use client';
 
 import { memo, useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { detectSingleTermCandidate } from '../../../lib/content-intent';
 import { fill, msg } from '../../../lib/messages';
 import type { PoolView } from '../../../lib/runtime-store';
 import type { ProofsheetDelimiter } from '../../../lib/structured-formats';
@@ -11,7 +12,13 @@ import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-s
 import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { translationRequestFlags } from '../../../lib/workbench-store';
 import type { CompatibleCopyTarget, ScalarOffset } from '../../../lib/workbench-model';
-import { EditorSurfaceAdapter, type EditorEdit, type EditorHighlight, type EditorSurfaceHandle } from '../editor-surface';
+import {
+  EditorSurfaceAdapter,
+  type EditorEdit,
+  type EditorHighlight,
+  type EditorHighlightClickInfo,
+  type EditorSurfaceHandle,
+} from '../editor-surface';
 import type { TermbaseExternalFeedback } from '../my-terms';
 import { PromptReferencesPanel, RetrievalModeControl } from '../prompt-references-panel';
 import { RequestId } from '../request-feedback';
@@ -34,6 +41,7 @@ const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
   error: s.error,
   autoDirection: s.autoDirection,
   lastTranslation: s.lastTranslation,
+  translationStream: s.translationStream,
   redoCount: s.redoCount,
   structuredFormat: s.structuredFormat,
   lastAutoPropagate: s.lastAutoPropagate,
@@ -78,6 +86,9 @@ type Props = {
   markdownPreview: boolean;
   onToggleMarkdownPreview: () => void;
   onLookupSelection: (side: 'source' | 'target') => void;
+  onInspectSelection: (side: 'source' | 'target') => void;
+  onInspectQuickTerm: (surface: string) => void;
+  onHighlightClick: (side: 'source' | 'target', info: EditorHighlightClickInfo) => void;
   onPromoteSelection: () => void;
   onConcordanceSelection: () => void;
   activeTmSegment: TmActiveSegment;
@@ -142,6 +153,9 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   markdownPreview,
   onToggleMarkdownPreview,
   onLookupSelection,
+  onInspectSelection,
+  onInspectQuickTerm,
+  onHighlightClick,
   onPromoteSelection,
   onConcordanceSelection,
   activeTmSegment,
@@ -180,8 +194,24 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const {
     draft, choices, reports, historyLength, documentCheckpoint,
     phase, translating, sourceDirtyForTranslation, error,
-    autoDirection, lastTranslation, redoCount, structuredFormat, lastAutoPropagate,
+    autoDirection, lastTranslation, translationStream, redoCount, structuredFormat, lastAutoPropagate,
   } = snapshot;
+  const [streamReadyOpenKey, setStreamReadyOpenKey] = useState<string | null>(null);
+  const [streamCopyState, setStreamCopyState] = useState<string | null>(null);
+  const singleTerm = quick ? detectSingleTermCandidate(source) : null;
+  const streamReadyKey = translationStream?.status === 'ready_unapplied'
+    ? `${translationStream.requestId ?? ''}:${translationStream.previewText.length}`
+    : null;
+  const streamReadyExpanded = streamReadyKey !== null && streamReadyOpenKey === streamReadyKey;
+  async function copyStreamPreview(key: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setStreamCopyState(key);
+      setTimeout(() => setStreamCopyState(prev => (prev === key ? null : prev)), 1800);
+    } catch {
+      /* clipboard unavailable */
+    }
+  }
   const canUndoAutoPropagate = lastAutoPropagate !== null
     && lastAutoPropagate.undoSerial !== null
     && doc.canUndoLast(lastAutoPropagate.undoSerial);
@@ -312,6 +342,15 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         <button
           type="button"
           className="secondary-button toolbar-toggle"
+          data-testid="inspect-selection"
+          title={m.contextInspect.toolbarTitle}
+          onClick={() => onInspectSelection(lastSide.current)}
+        >
+          {m.contextInspect.toolbarButton}
+        </button>
+        <button
+          type="button"
+          className="secondary-button toolbar-toggle"
           onClick={onPromoteSelection}
         >
           {m.termbase.promoteSelection}
@@ -384,6 +423,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             previewAriaLabel={w.markdownSourcePreviewAria}
             onScrollRatio={ratio => onEditorScroll('source', ratio)}
             onCursorChange={offset => onCursorChange('source', offset)}
+            onHighlightClick={info => onHighlightClick('source', info)}
             onEdit={onEditSide('source')}
             onUndo={() => doc.undo()}
             onRedo={() => doc.redo()}
@@ -409,6 +449,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             previewAriaLabel={w.markdownTargetPreviewAria}
             onScrollRatio={ratio => onEditorScroll('target', ratio)}
             onCursorChange={offset => onCursorChange('target', offset)}
+            onHighlightClick={info => onHighlightClick('target', info)}
             onEdit={onEditSide('target')}
             onUndo={() => doc.undo()}
             onRedo={() => doc.redo()}
@@ -419,6 +460,19 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         <span>{m.review.hintSafety}{!quick && <span className="shortcut-hint"> · {w.shortcutBar}</span>}</span>
         <span aria-live="polite">{charCountText}</span>
       </div>
+      {singleTerm?.isTermCandidate && (
+        <div className="quick-term-inspect-bar" data-testid="quick-term-inspect-bar">
+          <span>{fill(m.contextInspect.quickTermHint, { surface: singleTerm.surface })}</span>
+          <button
+            type="button"
+            className="chip-button"
+            data-testid="quick-term-inspect-open"
+            onClick={() => onInspectQuickTerm(singleTerm.surface)}
+          >
+            {m.contextInspect.quickTermOpen}
+          </button>
+        </div>
+      )}
       {!quick && (sourceLength > 2000 || targetLength > 2000) && <p role="status">{m.review.longManuscript}</p>}
       {quick && translationClosed && <p className="notice-state">{pool.kind === 'success' && !pool.data.translation_enabled ? m.tMsg.translation_disabled : m.tMsg.translation_pool_exhausted}</p>}
       {!quick && <details className="alignment-panel"><summary>{alignments === null ? m.review.alignmentSummaryNone : fill(m.review.alignmentSummaryCount, { n: alignments.length })}</summary>
@@ -494,8 +548,131 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       e.target.value = '';
       onImportFile(file);
     }} />
-    {quick && translating && <p className="notice-state" role="status">{m.translation.loadingStatus}</p>}
+    {quick && translating && !translationStream && <p className="notice-state" role="status">{m.translation.loadingStatus}</p>}
     {quick && translating && waitedSeconds >= 2 && <p className="notice-state wait-elapsed" data-waited={waitedSeconds}>{fill(m.translation.loadingElapsed, { n: waitedSeconds })}</p>}
+    {translationStream?.status === 'streaming' && (
+      <section className="streaming-preview-card" role="status" aria-live="polite" aria-label={m.streaming.previewAria} data-testid="streaming-preview-card">
+        <div className="streaming-preview-head">
+          <strong>
+            {translationStream.stage === 'connecting'
+              ? m.streaming.stageConnecting
+              : translationStream.stage === 'starting'
+                ? m.streaming.stageStarting
+                : translationStream.stage === 'finalizing'
+                  ? fill(m.streaming.stageFinalizing, { done: translationStream.completedSegments, total: translationStream.totalSegments })
+                  : fill(m.streaming.stageTranslating, { done: translationStream.completedSegments, total: translationStream.totalSegments })}
+          </strong>
+          <span className="streaming-preview-tag">{m.streaming.previewTag}</span>
+        </div>
+        <progress max={Math.max(1, translationStream.totalSegments)} value={Math.min(translationStream.completedSegments, translationStream.totalSegments)} />
+        {translationStream.previewText ? (
+          <div className="streaming-preview-body">
+            <pre className="stream-preview-text" data-testid="streaming-preview-text">{translationStream.previewText}</pre>
+            <div className="term-actions">
+              <button
+                type="button"
+                className={`chip-button${streamCopyState === 'streaming' ? ' chip-copied' : ''}`}
+                data-testid="streaming-copy-preview"
+                onClick={() => void copyStreamPreview('streaming', translationStream.previewText)}
+              >
+                {streamCopyState === 'streaming' ? m.streaming.copied : m.streaming.copyPreview}
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {translationStream.totalSegments > translationStream.segments.length && (
+          <ul className="stream-skeleton-list" data-testid="streaming-skeleton-list">
+            {Array.from({ length: Math.min(4, translationStream.totalSegments - translationStream.segments.length) }, (_, idx) => (
+              <li className="stream-skeleton-row" key={idx}>
+                {fill(m.streaming.skeletonSegment, { n: translationStream.segments.length + idx + 1 })}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    )}
+    {translationStream?.status === 'ready_unapplied' && (
+      <section className="stream-ready-banner" role="status" aria-live="polite" data-testid="stream-ready-banner">
+        <div className="stream-banner-head">
+          <div>
+            <strong>{m.streaming.readyTitle}</strong>
+            <p className="stream-banner-hint">{m.streaming.readyHint}</p>
+          </div>
+          <div className="stream-banner-actions">
+            <button
+              type="button"
+              className="secondary-button"
+              data-testid="stream-ready-view"
+              aria-expanded={streamReadyExpanded}
+              onClick={() => setStreamReadyOpenKey(prev => (prev === streamReadyKey ? null : streamReadyKey))}
+            >
+              {streamReadyExpanded ? m.streaming.readyHide : m.streaming.readyView}
+            </button>
+            <button
+              type="button"
+              className="primary-button stream-adopt-btn"
+              data-testid="stream-ready-adopt"
+              onClick={() => { doc.adoptPendingStreamTranslation(); setStreamReadyOpenKey(null); }}
+            >
+              {m.streaming.readyAdopt}
+            </button>
+            <button
+              type="button"
+              className="text-button"
+              data-testid="stream-ready-dismiss"
+              onClick={() => { doc.dismissTranslationStream(); setStreamReadyOpenKey(null); }}
+            >
+              {m.streaming.readyIgnore}
+            </button>
+          </div>
+        </div>
+        {streamReadyExpanded && (
+          <pre className="stream-preview-text" data-testid="stream-ready-preview">{translationStream.previewText}</pre>
+        )}
+      </section>
+    )}
+    {translationStream?.status === 'incomplete' && (
+      <section className="stream-incomplete-banner" role="alert" data-testid="stream-incomplete-banner">
+        <div className="stream-banner-head">
+          <div>
+            <strong>{m.streaming.incompleteTitle}</strong>
+            <p className="stream-banner-hint">{m.streaming.incompleteHint}</p>
+          </div>
+          <div className="stream-banner-actions">
+            {translationStream.previewText && (
+              <button
+                type="button"
+                className={`chip-button${streamCopyState === 'incomplete' ? ' chip-copied' : ''}`}
+                data-testid="stream-incomplete-copy"
+                onClick={() => void copyStreamPreview('incomplete', translationStream.previewText)}
+              >
+                {streamCopyState === 'incomplete' ? m.streaming.copied : m.streaming.copyPreview}
+              </button>
+            )}
+            <button
+              type="button"
+              className="secondary-button"
+              data-testid="stream-incomplete-retry"
+              disabled={!source.trim() || sourceLength > 2000 || phase === 'loading' || translating || translationClosed}
+              onClick={onTranslateInReview}
+            >
+              {m.streaming.incompleteRetry}
+            </button>
+            <button
+              type="button"
+              className="text-button"
+              data-testid="stream-incomplete-dismiss"
+              onClick={() => doc.dismissTranslationStream()}
+            >
+              {m.streaming.incompleteDismiss}
+            </button>
+          </div>
+        </div>
+        {translationStream.previewText && (
+          <pre className="stream-preview-text" data-testid="stream-incomplete-preview">{translationStream.previewText}</pre>
+        )}
+      </section>
+    )}
     {quick && quickResult && <div className="translation-result" aria-live="polite">
       <div className="result-meta">{kindLabel && <span>{kindLabel}</span>}<span>{quickResult.direction === 'en' ? m.translation.directionEn : m.translation.directionZh}</span></div>
       {quickResult.dictionaryMiss && <p className="field-hint">{m.translation.dictionaryMiss}</p>}

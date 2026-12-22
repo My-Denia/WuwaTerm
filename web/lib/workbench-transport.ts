@@ -30,6 +30,24 @@ export async function postWorkbench(path: string, body: object, options: { signa
   return { response, value };
 }
 
+/** Send one streaming SSE workbench request and return the raw Response for incremental reading. */
+export async function postWorkbenchStream(
+  path: string,
+  body: object,
+  options: { signal?: AbortSignal } = {},
+): Promise<Response> {
+  return workbenchFetch(path, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      accept: 'text/event-stream',
+    },
+    cache: 'no-store',
+    body: JSON.stringify(body),
+    signal: options.signal,
+  });
+}
+
 /** Translate a failed response to the existing serial-run actions. */
 export function runFailure(response: Response, body: Record<string, unknown> | null) {
   const reason = typeof body?.reason === 'string' ? body.reason : 'fallback';

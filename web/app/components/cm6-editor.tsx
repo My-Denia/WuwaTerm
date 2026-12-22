@@ -40,7 +40,7 @@ import {
 } from '../../lib/editor-coords';
 import { highlightSegments } from '../../lib/review-report.js';
 import type { ScalarOffset, Span } from '../../lib/workbench-model';
-import type { EditorEdit, EditorHighlight, EditorSurfaceHandle } from './editor-surface';
+import type { EditorEdit, EditorHighlight, EditorHighlightClickInfo, EditorSurfaceHandle } from './editor-surface';
 
 export type Cm6HandoffState = {
   focused: boolean;
@@ -64,6 +64,7 @@ export type Cm6EditorProps = {
   onStateSnapshot?: (snapshot: Cm6HandoffState) => void;
   onScrollRatio?: (ratio: number) => void;
   onCursorChange?: (offset: ScalarOffset) => void;
+  onHighlightClick?: (info: EditorHighlightClickInfo) => void;
   onEdit(value: string, edit: EditorEdit): void;
   onUndo?: () => void;
   onRedo?: () => void;
@@ -137,6 +138,7 @@ function decorationSetsEqual(a: DecorationSet, b: DecorationSet): boolean {
     const sa = ia.value.spec?.attributes as Record<string, string> | undefined;
     const sb = ib.value.spec?.attributes as Record<string, string> | undefined;
     if ((sa?.['data-hl-kind'] ?? '') !== (sb?.['data-hl-kind'] ?? '')) return false;
+    if ((sa?.['data-hl-index'] ?? '') !== (sb?.['data-hl-index'] ?? '')) return false;
     if ((sa?.title ?? '') !== (sb?.title ?? '')) return false;
     ia.next();
     ib.next();
@@ -170,17 +172,26 @@ function buildDecorations(rawText: string, docLength: number, highlights?: reado
   if (!highlights || highlights.length === 0 || docLength === 0) return Decoration.none;
   const mapper = createRawTextMapper(rawText);
   const ranges: Range<Decoration>[] = [];
-  for (const item of highlights) {
+  for (let i = 0; i < highlights.length; i += 1) {
+    const item = highlights[i]!;
     if (item.start >= item.end) continue;
     const located = mapper.locateDomSpan(item.start, item.end, item.expectedText);
     if (!located) continue;
     const clampedFrom = Math.max(0, Math.min(docLength, located.from));
     const clampedTo = Math.max(0, Math.min(docLength, located.to));
     if (clampedFrom >= clampedTo) continue;
+    const isTermHighlight = item.kind === 'term-verified' || item.kind === 'term-conflict' || item.kind === 'term-review';
+    const attrs: Record<string, string> = {
+      'data-hl-kind': item.kind,
+      'data-hl-index': String(i),
+      ...(item.title ? { title: item.title } : {}),
+    };
     ranges.push(
       Decoration.mark({
-        class: `cm-wt-hl cm-wt-hl-${item.kind}`,
-        attributes: item.title ? { title: item.title, 'data-hl-kind': item.kind } : { 'data-hl-kind': item.kind },
+        class: isTermHighlight
+          ? `cm-wt-hl cm-wt-hl-${item.kind} cm-wt-hl-clickable`
+          : `cm-wt-hl cm-wt-hl-${item.kind}`,
+        attributes: attrs,
       }).range(clampedFrom, clampedTo),
     );
   }
@@ -278,6 +289,8 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
   onScrollRatioRef.current = props.onScrollRatio;
   const onCursorChangeRef = useRef(props.onCursorChange);
   onCursorChangeRef.current = props.onCursorChange;
+  const onHighlightClickRef = useRef(props.onHighlightClick);
+  onHighlightClickRef.current = props.onHighlightClick;
   const onUndoRef = useRef(props.onUndo);
   onUndoRef.current = props.onUndo;
   const onRedoRef = useRef(props.onRedo);
@@ -412,6 +425,39 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
         readOnlyComp.current.of(EditorState.readOnly.of(!!props.disabled)),
         placeholderComp.current.of(cmPlaceholder(props.placeholder ?? '')),
         contentAttrsComp.current.of(EditorView.contentAttributes.of(contentAttrs)),
+        EditorView.domEventHandlers({
+          click(event, view) {
+            const callback = onHighlightClickRef.current;
+            if (!callback) return false;
+            const target = event.target instanceof Element ? event.target.closest('.cm-wt-hl[data-hl-index]') : null;
+            if (!target) return false;
+            const idxRaw = target.getAttribute('data-hl-index');
+            const idx = idxRaw !== null ? Number(idxRaw) : -1;
+            const highlight = Number.isInteger(idx) && idx >= 0 ? latestHighlights.current?.[idx] : undefined;
+            if (!highlight) return false;
+            // Do not hijack drag-selections spanning across text.
+            const sel = view.state.selection.main;
+            if (!sel.empty) {
+              const selectedSpan = rawSpanFromDomRange(latestRaw.current, sel.from, sel.to);
+              if (selectedSpan && (selectedSpan.start < highlight.start || selectedSpan.end > highlight.end)) {
+                return false;
+              }
+            }
+            const rect = target.getBoundingClientRect();
+            callback({
+              highlight,
+              anchorRect: {
+                top: rect.top,
+                left: rect.left,
+                bottom: rect.bottom,
+                right: rect.right,
+                width: rect.width,
+                height: rect.height,
+              },
+            });
+            return false;
+          },
+        }),
         EditorView.updateListener.of(update => {
           const isExternal = update.transactions.some(tr => tr.annotation(externalSync));
           const isComposeEvent = update.transactions.some(tr => tr.isUserEvent('input.type.compose'));
