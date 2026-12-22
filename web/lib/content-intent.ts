@@ -147,7 +147,7 @@ export function extractContextExcerpt(text: string, span: Span | null, maxScalar
   const spanLen = Math.max(0, span.end - span.start);
   const pad = Math.max(0, Math.floor((maxScalars - spanLen) / 2));
   let start = Math.max(0, span.start - pad);
-  let end = Math.min(chars.length, start + maxScalars);
+  const end = Math.min(chars.length, start + maxScalars);
   if (end - start < maxScalars) {
     start = Math.max(0, end - maxScalars);
   }

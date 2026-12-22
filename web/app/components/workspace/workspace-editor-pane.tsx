@@ -339,15 +339,17 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         </button>
         {!quick && <button type="button" className="secondary-button toolbar-toggle" data-testid="lookup-selection"
           onClick={() => onLookupSelection(lastSide.current)}>{m.consistency.lookup}</button>}
-        <button
-          type="button"
-          className="secondary-button toolbar-toggle"
-          data-testid="inspect-selection"
-          title={m.contextInspect.toolbarTitle}
-          onClick={() => onInspectSelection(lastSide.current)}
-        >
-          {m.contextInspect.toolbarButton}
-        </button>
+        {(!quick || Boolean(source.trim() || target.trim())) && (
+          <button
+            type="button"
+            className="secondary-button toolbar-toggle"
+            data-testid="inspect-selection"
+            title={m.contextInspect.toolbarTitle}
+            onClick={() => onInspectSelection(lastSide.current)}
+          >
+            {m.contextInspect.toolbarButton}
+          </button>
+        )}
         <button
           type="button"
           className="secondary-button toolbar-toggle"
