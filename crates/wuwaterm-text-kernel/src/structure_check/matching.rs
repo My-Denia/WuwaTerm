@@ -331,25 +331,11 @@ fn apply_excuses(
     builds: &[BuildToken],
     built: &mut [bool],
     excuses: &[Vec<String>],
-    mut bare: [usize; 2],
 ) {
     let empty_used = vec![false; excuses.len()];
     let mut pool = Pool::new(&empty_used, excuses.iter().map(|v| (v.as_slice(), None)));
     claim_tokens(tokens, used, &mut pool);
     claim_builds(builds, built, &mut pool, None);
-    // An article or `上半`/`下半` accounts for one bare 1 or 2: never a percent,
-    // a multiplier or a build marker.
-    for (token, used) in tokens.iter().zip(used) {
-        let slot = match token.key.as_str() {
-            "1" => 0,
-            "2" => 1,
-            _ => continue,
-        };
-        if !*used && bare[slot] > 0 && token.facets == PLAIN_FACETS {
-            *used = true;
-            bare[slot] -= 1;
-        }
-    }
 }
 
 pub(super) fn number_findings(
@@ -358,30 +344,25 @@ pub(super) fn number_findings(
     source_markup: &[MarkupToken],
     target_markup: &[MarkupToken],
 ) -> Vec<StructureFinding> {
-    let (source_numbers, source_builds, source_excuses, source_bare) =
-        number_tokens(source, source_markup);
-    let (target_numbers, target_builds, target_excuses, target_bare) =
-        number_tokens(target, target_markup);
+    let (source_numbers, source_builds, source_excuses) = number_tokens(source, source_markup);
+    let (target_numbers, target_builds, target_excuses) = number_tokens(target, target_markup);
     let (mut source_used, mut target_used) = pair_tokens(&source_numbers, &target_numbers);
     let (mut source_built, mut target_built) = pair_builds(&source_builds, &target_builds);
     builds_spelled_out(&source_builds, &mut source_built, &target_numbers, &mut target_used);
     builds_spelled_out(&target_builds, &mut target_built, &source_numbers, &mut source_used);
-    apply_excuses(
-        &source_numbers,
-        &mut source_used,
-        &source_builds,
-        &mut source_built,
-        &target_excuses,
-        target_bare,
-    );
-    apply_excuses(
-        &target_numbers,
-        &mut target_used,
-        &target_builds,
-        &mut target_built,
-        &source_excuses,
-        source_bare,
-    );
+    apply_excuses(&source_numbers, &mut source_used, &source_builds, &mut source_built, &target_excuses);
+    apply_excuses(&target_numbers, &mut target_used, &target_builds, &mut target_built, &source_excuses);
+
+    // English writes `a`, or nothing, for the `1` of `1个`, so a bare `1` in
+    // Chinese text is not reported on its own. It still is when the other side
+    // has an unaccounted number: `1→3` shows both.
+    let unreported_one = |text: &str, other_used: &[bool], other_built: &[bool]| {
+        text.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+            && other_used.iter().chain(other_built).all(|&used| used)
+    };
+    let source_quiet = unreported_one(source, &target_used, &target_built);
+    let target_quiet = unreported_one(target, &source_used, &source_built);
+    let bare_one = |t: &NumberToken| t.key == "1" && t.facets == PLAIN_FACETS;
 
     let mut findings = Vec::new();
     let mut push = |rule_id: &'static str, is_source: bool, span: &StructureSpan, used: bool| {
@@ -394,13 +375,13 @@ pub(super) fn number_findings(
         }
     };
     for (t, &u) in source_numbers.iter().zip(&source_used) {
-        push("number_missing", true, &t.span, u);
+        push("number_missing", true, &t.span, u || (source_quiet && bare_one(t)));
     }
     for (b, &u) in source_builds.iter().zip(&source_built) {
         push("number_missing", true, &b.span, u);
     }
     for (t, &u) in target_numbers.iter().zip(&target_used) {
-        push("number_unexpected", false, &t.span, u);
+        push("number_unexpected", false, &t.span, u || (target_quiet && bare_one(t)));
     }
     for (b, &u) in target_builds.iter().zip(&target_built) {
         push("number_unexpected", false, &b.span, u);

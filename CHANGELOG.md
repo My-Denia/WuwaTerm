@@ -13,11 +13,12 @@ does not distribute generated game data or generated SQLite databases.
   English request, and each review scanner by the first review that needs it.
   Matches, references, review findings and `MATCHER_REVISION` are unchanged, and
   no database rebuild is needed.
-- The number check raises fewer false alarms. Words such as `a`, `any` or
-  `each` now account for a Chinese `1` (`任意1个角色` / `any Resonator`),
-  `上半` and `下半` for `1` and `2` (`下半卡池` / `Phase 2 banners`), and
-  `120 million下载` is read as 120,000,000. In exchange, a dropped `1` or `2`
-  can go unnoticed when the other side happens to use one of these words.
+- The number check raises fewer false alarms. A Chinese `1` that English
+  writes as `a` or `any`, or leaves out (`任意1个角色` / `any Resonator`), is no
+  longer reported, `上半` and `下半` match `Phase 1` and `Phase 2`, and
+  `120 million下载` is read as 120,000,000. In exchange, a `1` that was simply
+  dropped is not reported either, a label such as `阶段1` included. A wrong
+  digit is still reported; a `1` turned into a word such as `two` no longer is.
 
 ## 0.36.0 - 2026-12-23
 
