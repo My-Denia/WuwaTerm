@@ -380,7 +380,9 @@ def test_classify_key_family_generic_rules() -> None:
 
 
 def test_iter_multitext_redirects_and_chunked_object_mode(tmp_path: Path) -> None:
-    # 1. RedirectDbIndex == 1 resolves from sibling multi_text_1sthalf; mask/unresolved skipped
+    # 1. Each known RedirectDbIndex resolves from its own sibling table; mask/unresolved skipped
+    r2_dir = tmp_path / "Textmaps" / "zh-Hans" / "multi_text_2ndhalf"
+    _write_json(r2_dir / "MultiText.json", [{"Id": "k_redir2", "Content": "后半表对白"}])
     mt_dir = tmp_path / "Textmaps" / "zh-Hans" / "multi_text"
     r1_dir = tmp_path / "Textmaps" / "zh-Hans" / "multi_text_1sthalf"
     _write_json(
@@ -389,6 +391,7 @@ def test_iter_multitext_redirects_and_chunked_object_mode(tmp_path: Path) -> Non
             {"Id": "k_ok", "Content": "正常文本", "RedirectDbIndex": 0},
             {"Id": "k_redir", "Content": "*****", "RedirectDbIndex": 1},
             {"Id": "k_missing", "Content": "*****", "RedirectDbIndex": 1},
+            {"Id": "k_redir2", "Content": "*****", "RedirectDbIndex": 2},
             {"Id": "k_unknown", "Content": "*****", "RedirectDbIndex": 9},
             {"Id": "k_mask", "Content": " *** ", "RedirectDbIndex": 0},
         ],
@@ -402,6 +405,7 @@ def test_iter_multitext_redirects_and_chunked_object_mode(tmp_path: Path) -> Non
     assert list(iter_multitext(mt_dir / "MultiText.json")) == [
         ("k_ok", "正常文本"),
         ("k_redir", "还原后的对白"),
+        ("k_redir2", "后半表对白"),
     ]
 
     # 2. Object-mode value spanning the 256 KiB chunk boundary must preserve its key

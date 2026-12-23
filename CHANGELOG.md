@@ -3,8 +3,21 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
-## Unreleased
+## 0.34.0 - 2026-12-23
 
+- You can now look up and translate the official names of new characters,
+  items and locations in Wuthering Waves 4.0. Some new entries match
+  common names or everyday words, so you may see extra references
+  in text unrelated to the game.
+- **Self-hosted upgrade:** Rebuild `terms.db` and `knowledge.db` together.
+  On a managed VPS, run `sh deploy/vps-update.sh` from the current release
+  without `--runtime-only`. For manual installs, follow the
+  [upgrade steps](docs/self-hosting.md#upgrade).
+- The official game data pin moves to WutheringData 4.0.0 (`fb2fb23e`).
+  Builders read `RedirectDbIndex` 2 text from `multi_text_2ndhalf`, and managed
+  data installs download it.
+- Dictionary builds drop dialogue rows with runtime slots, `dnt/` labels and
+  development placeholders, and fold `过去的X` / `X (Past)` speaker states.
 - Each `llm call` log line now also records `direction`, `completion_tokens`,
   `reasoning_tokens` (only when the provider reports it) and `output_chars`. A
   high completion-token-to-character ratio can suggest hidden reasoning; without

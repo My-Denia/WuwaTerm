@@ -21,7 +21,9 @@ from pathlib import Path
 import httpx
 import pytest
 
+from tests._product_test_helpers import pin_version_fields
 from wuwaterm.application import ERROR_INPUT_TOO_LONG, SlidingWindowRateLimiter
+from wuwaterm.constants import SOURCE_PROFILES
 from wuwaterm.db import connect, insert_records
 from wuwaterm.models import TermRecord
 from wuwaterm.review import MAX_SIDE_SCALARS
@@ -1134,9 +1136,8 @@ def test_meta_exposes_provenance_without_paths_or_secrets(
     assert body["source_resource_version"] == "fixture-unavailable"
     assert body["source_changelist"] == "fixture-unavailable"
     text = response.text
-    assert "3.8.0" not in text
-    assert "3.8.9" not in text
-    assert "9436312" not in text
+    for leaked in pin_version_fields():
+        assert leaked not in text
     assert str(sample_db) not in text
     assert "terms.db" not in text
     assert "devices.db" not in text
@@ -1181,8 +1182,8 @@ def test_meta_versions_respect_stored_database_state(monkeypatch, tmp_path, samp
         assert body["source_game_version"] is None
         assert body["source_resource_version"] is None
         assert body["source_changelist"] is None
-        assert "a96f6c6e87717d528a340de37374d9fc5a5ba563" not in response.text
-    for leaked in ("3.8.0", "3.8.9", "9436312"):
+        assert SOURCE_PROFILES["arikatsu"].pinned_commit not in response.text
+    for leaked in pin_version_fields():
         assert leaked not in response.text
 
 

@@ -33,16 +33,16 @@ SOURCE_PROFILES = {
     "arikatsu": SourceProfile(
         name="arikatsu",
         repo_url="https://github.com/Arikatsu/WutheringWaves_Data.git",
-        pinned_commit="a96f6c6e87717d528a340de37374d9fc5a5ba563",
+        pinned_commit="fb2fb23e26d5b6ccbae1c5a871e5262ce4704344",
         layout="arikatsu_textmaps",
         sparse_paths=("README.md", "Textmaps", "BinData"),
         textmap_root="Textmaps",
         textmap_record_kind="id_content_arrays",
         version_file="README.md",
-        expected_game_version="3.8.0",
-        expected_resource_version="3.8.9",
-        expected_changelist="9436312",
-        # Re-measured on the built 3.8.0 candidate: 景燃 -> Jingran remains
+        expected_game_version="4.0.0",
+        expected_resource_version="4.0.8",
+        expected_changelist="9981458",
+        # Re-measured on the built 4.0.0 candidate: 景燃 -> Jingran remains
         # single-valued in both directions.
         representative_exact_hits=(("景燃", "Jingran"),),
     ),
@@ -82,6 +82,12 @@ ACTIVE_SOURCE_PROFILE = get_source_profile()
 PINNED_WUTHERINGDATA_COMMIT = ACTIVE_SOURCE_PROFILE.pinned_commit
 WUTHERINGDATA_REPO = ACTIVE_SOURCE_PROFILE.repo_url
 
+# ``RedirectDbIndex`` names the sibling TextMap table that holds the official
+# text of a record whose inline ``Content`` is only a masked placeholder. Only
+# the indexes confirmed against the pinned data are listed; a key with any other
+# index is never guessed at.
+TEXTMAP_REDIRECT_DIRS: dict[int, str] = {1: "multi_text_1sthalf", 2: "multi_text_2ndhalf"}
+
 # Complete, single-source-of-truth file manifest read from Arikatsu
 # WutheringWaves_Data by data_source, builder, and knowledge_builder.
 FLOW_STATE_SOURCE = "BinData/flowState/flowstate.json"
@@ -92,10 +98,13 @@ ARIKATSU_REQUIRED_SOURCE_FILES: tuple[str, ...] = (
     "Textmaps/ja/multi_text/MultiText.json",
     "Textmaps/ko/multi_text/MultiText.json",
     "Textmaps/zh-Hant/multi_text/MultiText.json",
-    # RedirectDbIndex=1 targets in the main TextMaps.
+    # RedirectDbIndex targets in the main TextMaps (TEXTMAP_REDIRECT_DIRS).
     "Textmaps/zh-Hans/multi_text_1sthalf/MultiText.json",
     "Textmaps/en/multi_text_1sthalf/MultiText.json",
     "Textmaps/zh-Hant/multi_text_1sthalf/MultiText.json",
+    "Textmaps/zh-Hans/multi_text_2ndhalf/MultiText.json",
+    "Textmaps/en/multi_text_2ndhalf/MultiText.json",
+    "Textmaps/zh-Hant/multi_text_2ndhalf/MultiText.json",
     "BinData/PhoneMsg/chatbg.json",
     "BinData/PhoneMsg/chatcharm.json",
     "BinData/PhoneMsg/chatdialog.json",
