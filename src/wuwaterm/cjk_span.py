@@ -178,11 +178,10 @@ wuwaterm-cjk-matcher-v16 withdraws a two- or three-character name that only
 cuts a longer, unrecorded name (卡洛 = Carlow inside 卡洛娅), see
 ``name_boundary``. Translation references, no-model locks, the knowledge
 cards of a translation and review-v2's source side read the same decision;
-/v1/knowledge/query does not. The matcher
-functions, lexicon slice and single-character name sets are the v12 ones, so
-the measured table is not hashed here: a table for new game data normally ships
-with a database rebuilt from it, whose dictionary revision separates the two. A
-table that changes on the same database needs a new label.
+/v1/knowledge/query does not. The matcher functions, lexicon slice and
+single-character name sets are the v12 ones. The SHA-256 of
+``name_boundary.json`` joins the MATCHER_REVISION payload, so a re-measured
+table moves the revision like a new lexicon slice does.
 """
 
 from __future__ import annotations
@@ -376,4 +375,4 @@ def crosses_cjk_word_boundary(text: str, start: int, end: int) -> bool:
     return bool(native_lexicon_gate().crosses_cjk_word_boundary(text, start, end))
 
 
-MATCHER_REVISION = "6c464d95be844517dd6473f07f9dd363ac94dd9b4eedceec3fe41573e9e413b8"
+MATCHER_REVISION = "589e3e9ea02ac41bb1d262defb9a4f43e0879b4507d9be7bea9ee486442bf504"

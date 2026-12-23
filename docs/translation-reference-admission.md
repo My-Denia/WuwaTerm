@@ -251,7 +251,7 @@ The previous matcher was `wuwaterm-cjk-matcher-v12` (`475dd2ad…`). Its matcher
 
 `wuwaterm-cjk-matcher-v13` (`e12a375f…`, generic speaker labels) and `wuwaterm-cjk-matcher-v14` (`01568712…`, dictionary-surface spellings and the review-v2 article) were the labels of the two changes `v15` carries together, and no release carried either. The previous matcher was `wuwaterm-cjk-matcher-v15` (`0134022f…`). Its matcher inputs are the `v12` ones; the label moves because generic speaker labels (above) are no longer asserted by `review-v2` and their system/interface subset is no longer a translation reference, dictionary-surface admission reads the NFKC spelling channel on protected text and `review-v2`'s source side (a surface stored with `·` also mentions `・` and `･`), and `review-v2`'s target side accepts a lowercase leading `the` for an official form beginning with `The `. The dictionary identity in the translation cache key, the template digest and the request policy do not change with these admission rules, so without the label move cached translations built under the old prompt would keep hitting; the same request can now yield a different prompt and a different report, so stored `v12` resolution contexts and saved manuscript results go stale by the same freshness contract and are re-reviewed.
 
-`wuwaterm-cjk-matcher-v16` (`6c464d95…`) is the current label. Its matcher inputs are the `v12` ones; it moves because a name that only cuts a longer, unrecorded name is withdrawn (next section), so the same request can yield a different prompt and a different report.
+`wuwaterm-cjk-matcher-v16` (`589e3e9e…`) is the current label. Its matcher inputs are the `v12` ones and the SHA-256 of `name_boundary.json`; it moves because a name that only cuts a longer, unrecorded name is withdrawn (next section), so the same request can yield a different prompt and a different report.
 
 ## A short name inside a longer, unrecorded name
 
@@ -264,7 +264,8 @@ person and never as a term or a place, and withdraws it when both hold:
   official names, it stands from the third character on far more often than
   right after a complete name (mirrored for the character before it);
 - no word starts (or ends) at that character: neither a lexicon word nor a
-  dictionary surface (`卡洛威胁我` keeps Carlow because `威胁` is a word), nor a
+  dictionary surface (`卡洛威胁我` keeps Carlow because `威胁` is a word), as
+  written or with its traditional characters folded to simplified ones, nor a
   two-character piece official text uses on its own beside other words (`拉起`).
 
 A name that is itself an ordinary word (`教师`) needs much stronger evidence, and

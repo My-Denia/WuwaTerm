@@ -12,7 +12,7 @@ does not distribute generated game data or generated SQLite databases.
   wherever the text uses `卡洛` on its own. A new name can still slip through, and
   in rare cases a complete name loses its reference. The matcher label moves to
   `wuwaterm-cjk-matcher-v16` (`MATCHER_REVISION =
-  6c464d95be844517dd6473f07f9dd363ac94dd9b4eedceec3fe41573e9e413b8`), so stored
+  589e3e9ea02ac41bb1d262defb9a4f43e0879b4507d9be7bea9ee486442bf504`), so stored
   `review-v2` resolution contexts are re-reviewed. No database rebuild is needed.
 - Removed the opt-in bilingual examples in translation prompts; they stayed
   off pending acceptance on unseen articles and the trial did not show less

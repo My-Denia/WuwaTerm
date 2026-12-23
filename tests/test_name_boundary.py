@@ -6,6 +6,7 @@ import pytest
 
 from wuwaterm.lookup import build_lockable_snapshot
 from wuwaterm.models import TermEntry
+from wuwaterm.name_boundary import load_name_boundary_table
 from wuwaterm.review import _ReviewIndex
 from wuwaterm.term_preparation import prepare_term_segment, without_cut_names
 
@@ -28,7 +29,10 @@ ZH_HANT = ((2, "塞維", "塞維"),)
     [
         ("卡洛娅把灯关了。", {}),
         ("塞維尼把燈關了。", {}),
+        ("卡洛内娅来了。", {}),
         ("卡洛威胁我。", {0: "卡洛"}),
+        ("卡洛伯爵来了。", {0: "卡洛"}),
+        ("伶俐安可来了。", {2: "安可"}),
         ("安可说她很累。", {0: "安可"}),
         ("卡洛娅来了，卡洛也来了。", {6: "卡洛"}),
     ],
@@ -69,3 +73,10 @@ def test_every_channel_drops_only_the_cut_occurrence(text, names):
         ENTRIES, zh_hant_surfaces=ZH_HANT
     ).collect_mentions(text, apply_v2_gates=True, include_hant=True)
     assert {mention.start: mention.source for mention in mentions} == names
+
+
+def test_a_folded_character_never_folds_again():
+    """组 -> 块 beside 塊 -> 块 was a difference in wording, not in script."""
+    fold = load_name_boundary_table().fold
+
+    assert not set(map(ord, fold.values())) & set(fold)

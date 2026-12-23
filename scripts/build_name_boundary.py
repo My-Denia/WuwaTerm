@@ -48,6 +48,7 @@ STRONG_THRESHOLD = 5.0
 MIN_PIECE_NEIGHBOURS = 5
 MIN_NAME_CHAR_COUNT = 6
 MIN_FOLD_SHARE = 0.6
+MIN_TRADITIONAL_RATIO = 5
 MAX_LOWERCASE_SHARE = 0.05
 
 _RUN_RE = re.compile(r"[\u3400-\u9fff]+")
@@ -66,8 +67,14 @@ def official_texts(data_dir: Path) -> dict[str, dict[str, str]]:
 
 
 def learn_fold(hant: Mapping[str, str], hans: Mapping[str, str]) -> dict[str, str]:
-    """Traditional -> simplified characters read off equally long parallel lines."""
+    """Traditional -> simplified characters read off equally long parallel lines.
+
+    The two scripts also differ in wording (組/块, 透/通), so a pair alone proves
+    nothing: only a character that is mostly written in traditional text folds.
+    """
     pairs: dict[str, Counter[str]] = defaultdict(Counter)
+    in_hant = Counter(char for line in hant.values() for char in line)
+    in_hans = Counter(char for line in hans.values() for char in line)
     for key, traditional in hant.items():
         simplified = hans.get(key)
         if simplified is None or len(simplified) != len(traditional):
@@ -78,7 +85,11 @@ def learn_fold(hant: Mapping[str, str], hans: Mapping[str, str]) -> dict[str, st
     fold = {}
     for char, counts in pairs.items():
         best, count = counts.most_common(1)[0]
-        if best != char and count >= MIN_FOLD_SHARE * sum(counts.values()):
+        if (
+            best != char
+            and count >= MIN_FOLD_SHARE * sum(counts.values())
+            and in_hant[char] > MIN_TRADITIONAL_RATIO * in_hans[char]
+        ):
             fold[char] = best
     return fold
 
@@ -213,8 +224,8 @@ def measure(
                 continue
             owner = span.official[0]
             complete.add(owner)
-            after = text[span.end : span.end + MAX_WORD_LEN].translate(fold)
-            before = text[max(0, span.start - MAX_WORD_LEN) : span.start].translate(fold)
+            after = text[span.end : span.end + MAX_WORD_LEN]
+            before = text[max(0, span.start - MAX_WORD_LEN) : span.start]
             if after and is_cjk_text(after[0]) and not any(
                 after[:n] in words for n in range(2, len(after) + 1)
             ):

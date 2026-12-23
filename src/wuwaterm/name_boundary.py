@@ -141,22 +141,34 @@ class NameBoundary:
         if ordinary is None:
             return False
         table = self._table
-        after = text[end : end + MAX_WORD_LEN].translate(table.fold)
+        # A few traditional characters are also simplified ones (伶俐, 著名), so a
+        # word counts as written or folded.
+        written = text[end : end + MAX_WORD_LEN]
+        after = written.translate(table.fold)
         if (
             after
             and after[0] in (table.right_strong if ordinary else table.right)
             and after[:2] not in table.right_pieces
-            and not any(self._is_word(after[:n]) for n in range(2, len(after) + 1))
+            and not any(
+                self._is_word(side[:n])
+                for side in {written, after}
+                for n in range(2, len(side) + 1)
+            )
         ):
             return True
         if ordinary:
             return False
-        before = text[max(0, start - MAX_WORD_LEN) : start].translate(table.fold)
+        written = text[max(0, start - MAX_WORD_LEN) : start]
+        before = written.translate(table.fold)
         return bool(
             before
             and before[-1] in table.left
             and before[-2:] not in table.left_pieces
-            and not any(self._is_word(before[-n:]) for n in range(2, len(before) + 1))
+            and not any(
+                self._is_word(side[-n:])
+                for side in {written, before}
+                for n in range(2, len(side) + 1)
+            )
         )
 
     def _is_word(self, text: str) -> bool:

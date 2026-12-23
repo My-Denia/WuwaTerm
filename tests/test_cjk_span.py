@@ -99,6 +99,9 @@ def test_lexicon_is_the_pinned_jieba_slice():
             sorted(_EVERYDAY_STANDALONE_CHARS),
             sorted(_SINGLE_NAME_HONORIFICS),
             sorted(_SINGLE_NAME_PARTICLES),
+            hashlib.sha256(
+                (ROOT / "src" / "wuwaterm" / "name_boundary.json").read_bytes()
+            ).hexdigest(),
         ],
         ensure_ascii=False,
         separators=(",", ":"),
@@ -328,7 +331,7 @@ def test_lexicon_is_loaded_lazily_on_first_use():
 import wuwaterm.cjk_span as cjk_span
 
 assert cjk_span._NATIVE_GATE is None
-assert cjk_span.MATCHER_REVISION == "6c464d95be844517dd6473f07f9dd363ac94dd9b4eedceec3fe41573e9e413b8"
+assert cjk_span.MATCHER_REVISION == "589e3e9ea02ac41bb1d262defb9a4f43e0879b4507d9be7bea9ee486442bf504"
 assert cjk_span._NATIVE_GATE is None
 assert cjk_span.crosses_cjk_word_boundary("随遇而安可以，但别放弃。", 3, 5) is True
 assert cjk_span._NATIVE_GATE is not None

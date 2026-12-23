@@ -137,6 +137,10 @@ table left on older data withdraws some of the new characters' names. Rebuilding
 on unchanged data writes the same bytes, so nobody else needs this step. It takes
 about 20 seconds.
 
+A changed table also changes `MATCHER_REVISION` in `src/wuwaterm/cjk_span.py`,
+which hashes it: `tests/test_cjk_span.py` fails until the literal there and in
+that test is updated.
+
 ## Lookup
 
 ```bash
