@@ -26,16 +26,22 @@ test('entry scripts that are missing once come back with one reload', async ({ p
   expect(guard).toBeLessThan(html.indexOf('<link rel="stylesheet"'));
   expect(guard).toBeLessThan(html.indexOf(entries[0]));
   const seen = await countDocuments(page);
+  const asked = new Map();
   // The first document finds none of them; the guard's own requests and the next document do.
   await page.route('**/_next/static/**', route => {
-    const missing = seen.documents === 1 && route.request().resourceType() !== 'fetch' && entries.includes(new URL(route.request().url()).pathname);
-    return missing ? route.fulfill({ status: 404, body: '' }) : route.continue();
+    const path = new URL(route.request().url()).pathname;
+    const probe = route.request().resourceType() === 'fetch';
+    if (probe) asked.set(path, (asked.get(path) ?? 0) + 1);
+    return seen.documents === 1 && !probe && entries.includes(path) ? route.fulfill({ status: 404, body: '' }) : route.continue();
   });
   await page.goto(BASE + '/');
   await expect(notice(page)).toContainText(words.loadRetrying);
   await expect(page.locator('.pool-strip')).toContainText('/60', { timeout: 15_000 });
   await expect(notice(page)).toHaveCount(0);
   expect(seen.documents).toBe(2);
+  // Every missing file had to answer twice: one good answer was not reliable on the night this happened.
+  expect(asked.size).toBeGreaterThan(0);
+  expect(Math.min(...asked.values())).toBeGreaterThanOrEqual(2);
 });
 
 test('a part of the app that stays missing reloads once, then says so with a button', async ({ page }) => {
@@ -52,8 +58,9 @@ test('a part of the app that stays missing reloads once, then says so with a but
   });
   await page.goto(BASE + '/');
   await expect.poll(() => seen.documents, { timeout: 15_000 }).toBe(2);
-  // Longer than the guard's probe interval: a loop would show here, and what is on screen afterwards is the second page.
-  await page.waitForTimeout(5_000);
+  // Longer than the two probe rounds a reload takes: a loop would show here, and what is on screen afterwards is the
+  // second page.
+  await page.waitForTimeout(8_000);
   expect(seen.documents).toBe(2);
   await expect(page.getByRole('heading', { name: words.title })).toBeVisible();
   await expect(page.getByRole('button', { name: words.reload, exact: true })).toBeVisible();

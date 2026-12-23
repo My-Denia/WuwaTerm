@@ -29,7 +29,7 @@ export function failedAssetUrl(error: Error): string | undefined {
 export function loadGuardScript(words: { zh: LoadNoticeWords; en: LoadNoticeWords }): string {
   const text = JSON.stringify(words).replace(/</gu, '\\u003c');
   return `(function (words) {
-  var pending = [], started = false, touched = false, until = 0, bar = null, state = '';
+  var pending = [], started = false, touched = false, until = 0, good = 0, bar = null, state = '';
   ['input', 'change', 'paste', 'drop'].forEach(function (type) { addEventListener(type, function () { touched = true; }, true); });
   function hasContent() {
     return touched || [].some.call(document.querySelectorAll('textarea, input'), function (field) {
@@ -62,19 +62,19 @@ export function loadGuardScript(words: { zh: LoadNoticeWords; en: LoadNoticeWord
     place();
   }
   function probe() {
-    Promise.all(pending.slice().map(function (url) {
-      return fetch(url, { cache: 'reload' }).then(function (response) {
-        if (response.ok) pending.splice(pending.indexOf(url), 1);
-      }, function () {});
-    })).then(function () {
+    Promise.all(pending.map(function (url) {
+      return fetch(url, { cache: 'reload' }).then(function (response) { return response.ok; }, function () { return false; });
+    })).then(function (answers) {
       if (hasContent()) return notice('loadKeep');
-      if (!pending.length) return location.reload();
+      good = answers.indexOf(false) < 0 ? good + 1 : 0;
+      // One good answer is not enough: the same address was seen answering 200 and then 404 again.
+      if (good >= 2) return location.reload();
       if (Date.now() < until) return setTimeout(probe, 3000);
       notice('title');
     });
   }
   function failed(url) {
-    if (url && pending.indexOf(url) < 0) pending.push(url);
+    if (url && pending.indexOf(url) < 0) { pending.push(url); good = 0; }
     if (started) return;
     if (hasContent()) return notice('loadKeep');
     var navigation = performance.getEntriesByType('navigation')[0];
