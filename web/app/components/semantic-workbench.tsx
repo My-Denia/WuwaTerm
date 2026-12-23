@@ -798,10 +798,10 @@ export function SemanticWorkbench(props: Props) {
       })}
     </div>;
 
-  const longTerms: ReactNode = panelActive && (long || semantic.long.history.length > 0) ? <div className="long-term-list" role="region" aria-label={s.longTermsTitle}>
+  // Nothing checked, chosen or set aside means no block at all: the check button above already says what to do.
+  const longTerms: ReactNode = panelActive && ((long && (termRows.length > 0 || (!choicesWaiting && longChoices.length > 0))) || semantic.long.history.length > 0) ? <div className="long-term-list" role="region" aria-label={s.longTermsTitle}>
     <h4>{s.longTermsTitle}</h4>
     {long && <p className="track-note">{s.longTermsNote}</p>}
-    {long && termRows.length === 0 && <p>{s.longTermsNone}</p>}
     {long && selectedSegment !== null && <p className="track-note">{fill(s.longTermsFiltered, { n: selectedSegment + 1 })}</p>}
     {long && termGroups.length > 0 && <div className="term-view-bar">
       <div className="term-view-toggle" role="group" aria-label={s.termViewAria}>
@@ -951,7 +951,6 @@ export function SemanticWorkbench(props: Props) {
     )}
     {panelActive && long && (!translateBlankLong || deferredDraft.alignments !== null) && <div className="long-tools" role="group" aria-label={s.segmentsTitle}>
       {long && !translateBlankLong && <div className="long-terms">
-        <p>{s.runTermHint}</p>
         <div className="actions">
           <button type="button" className={`${translateResumable ? 'secondary-button' : 'primary-button'}${needsRecheck > 0 && termRows.length > 0 && !runActive ? ' recheck-prominent' : ''}`} data-recheck={needsRecheck > 0 && termRows.length > 0 ? 'true' : undefined} disabled={runActive || reviewsClosed || !plan?.cost} onClick={() => doc.startTermRun()}>{runTermLabel}</button>
         </div>
@@ -980,9 +979,11 @@ export function SemanticWorkbench(props: Props) {
         )}
       </div>
       {<>
-        {usesSharedQuota() && pendingViews.length > 0 && !runActive && <p className="run-estimate">{fill(s.estimate, { n: pendingViews.length, chars: estimateChars.toLocaleString(locale) })}
-          {poolData ? ` ${fill(s.estimateRemaining, { n: poolData.translations.remaining.toLocaleString(locale), chars: poolData.characters.remaining.toLocaleString(locale) })}` : ''}
-          {poolData && (poolData.translations.remaining < pendingViews.length || poolData.characters.remaining < estimateChars) ? ` ${s.estimateShort}` : ''}</p>}
+        {usesSharedQuota() && pendingViews.length > 0 && !runActive && <p className="run-estimate">{[
+          fill(s.estimate, { n: pendingViews.length, chars: estimateChars.toLocaleString(locale) }),
+          poolData && fill(s.estimateRemaining, { n: poolData.translations.remaining.toLocaleString(locale), chars: poolData.characters.remaining.toLocaleString(locale) }),
+          poolData && (poolData.translations.remaining < pendingViews.length || poolData.characters.remaining < estimateChars) && s.estimateShort,
+        ].filter(Boolean).join(lang === 'en' ? ' ' : '')}</p>}
         <div className="actions">
           <button type="button" className="primary-button" disabled={runActive || pendingViews.length === 0 || translationClosed} onClick={startRunAll}>{deferredSemantic.results.length ? s.startPending : s.start}</button>
         </div>

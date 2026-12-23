@@ -4,7 +4,7 @@ import { parseTermbaseText, serializeTermbase } from '../../lib/termbase.ts';
 import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
 import { openInspectorTab, openMoreLookups, openReview } from '../helpers/editor.mjs';
 
-// My terms (reference): a person's own term list held in page memory. It is imported and exported as a file, shown as a
+// My terms: a person's own term list held in page memory. It is imported and exported as a file, shown as a
 // reference when the current text contains an entry, never stored or written into a manuscript, and never sent when the
 // service does not advertise `user-memory-context-v1`.
 const BASE = process.env.WUWATERM_BROWSER_URL ?? '';
@@ -213,7 +213,7 @@ test('with entries loaded, translation and review requests and the saved manuscr
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
   expect(traffic.reviews).toHaveLength(1);
-  // The termbase hit stays in the Terms & glossary inspector tab apart from the official review.
+  // The termbase hit stays in the Terms inspector tab apart from the official review.
   await expect(page.locator('.term-track')).not.toContainText(CANARY_TARGET);
   await openInspectorTab(page, 'terms');
   await expect(hits(page)).toHaveCount(1);

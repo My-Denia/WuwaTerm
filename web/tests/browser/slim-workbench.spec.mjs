@@ -100,7 +100,9 @@ for (const size of SIZES) {
       await switchTo(page, 'English');
       await expect(page.getByRole('button', { name: 'Check translation', exact: true })).toBeVisible();
       await page.getByRole('button', { name: 'Check translation', exact: true }).click();
-      await expect(page.getByRole('heading', { name: SE.termTrackTitle })).toBeVisible();
+      // A long draft that was never checked shows the check button and no empty result block.
+      await expect(page.locator('.long-tools .long-terms button')).toBeVisible();
+      await expect(page.getByRole('heading', { name: SE.termTrackTitle })).toHaveCount(0);
       await page.screenshot({ path: testInfo.outputPath('5-checking-1440-english.png'), animations: 'disabled' });
     }
   });
@@ -125,7 +127,7 @@ test('a part that has to be split by hand is counted on the closed panel and is 
   await toggle(page).click();
   const banner = page.locator('.mismatch-banner');
   await expect(banner).toBeInViewport();
-  const [bannerBox, checksBox] = [await banner.boundingBox(), await page.locator('.term-track').boundingBox()];
+  const [bannerBox, checksBox] = [await banner.boundingBox(), await page.locator('.long-tools').boundingBox()];
   expect(bannerBox.y).toBeLessThan(checksBox.y);
   expect(rec.reviews).toHaveLength(0);
   await shot(page, testInfo, '5-split-needed-1440');

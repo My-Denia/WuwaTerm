@@ -81,6 +81,9 @@ export const WorkspaceTermTrack = memo(function WorkspaceTermTrack({
   const comparisonGroups = ([['new', m.review.comparisonNew], ['resolved', m.review.comparisonResolved], ['pending', m.review.comparisonPending], ['incomparable', m.review.comparisonIncomparable]] as const)
     .map(([key, label]) => ({ key, label, items: comparison ? comparison[key] : [] }));
 
+  // A long manuscript with no results has nothing to show here. The anchor stays for the link that points at this spot.
+  if (!latest && !longTerms && (sourceLength > 2000 || targetLength > 2000)) return <span id="term-track-title" />;
+
   return <section className="term-track" aria-labelledby="term-track-title">
     <h3 id="term-track-title">{sm.termTrackTitle}</h3>
     {sourceLength <= 2000 && targetLength <= 2000 && <div className="actions">

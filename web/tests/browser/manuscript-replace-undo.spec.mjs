@@ -86,10 +86,11 @@ test('a long quick translation moves to manuscript review in place, and can be s
   await translate(page, { ...B, target });
   await expect(page.locator('.document-workspace')).toHaveAttribute('data-mode', 'manuscript');
   await expectEditorValue(page, '#review-source', B.source);
-  // A long draft has no whole-text check; the panel says why.
+  // A long draft has no whole-text check: the panel offers the check by segment, and no result block before one ran.
   await openReview(page);
   await expect(page.getByRole('button', { name: '检查术语', exact: true })).toHaveCount(0);
-  await expect(page.locator('.document-workspace')).toContainText('长稿按段检查术语');
+  await expect(page.locator('.long-tools .long-terms button')).toBeVisible();
+  await expect(page.locator('.term-track')).toHaveCount(0);
   const saved = await workfile(page);
   expect(saved.target).toBe(target);
   expect(reviews).toHaveLength(0);

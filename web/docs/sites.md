@@ -137,8 +137,8 @@ imported file. Cross-page links use full document navigation so browser Back,
 Forward and reload request the browser's own warning. Cancelling retains the
 manuscript, decisions and reports. A crash or forced quit can still discard the page.
 
-**My terms (reference).** A collapsible panel in the workspace (in manuscript review,
-the **Terms & glossary** tab of the review panel) holds a personal term
+**My terms.** A collapsible panel in the workspace (in manuscript review,
+the **Terms** tab of the review panel) holds a personal term
 list in the format `wuwaterm-termbase-v1`
 ([contract](../contracts/termbase-v1/SPEC.md)): import and export are explicit file
 actions, entries are added, edited and deleted in page memory, and a reload empties

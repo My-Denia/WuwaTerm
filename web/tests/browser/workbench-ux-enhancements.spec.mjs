@@ -258,7 +258,7 @@ test('promote term finding, semantic issue, and editor selection to in-memory pe
   await expect(page.locator('.termbase-promote-status')).toContainText('今汐 → Jinhsi');
   await expect(page.locator('[data-inspector-tab="terms"] .inspector-badge')).toHaveText('3');
 
-  // Open the Terms & glossary inspector tab and verify all 3 entries are present as preferred_term with zero browser storage.
+  // Open the Terms inspector tab and verify all 3 entries are present as preferred_term with zero browser storage.
   await openInspectorTab(page, 'terms');
   await expect(page.getByTestId('my-terms-counts')).toContainText('3 条');
   await expect(page.locator('.my-terms-list li')).toHaveCount(3);

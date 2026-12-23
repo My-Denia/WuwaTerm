@@ -195,7 +195,7 @@ export function workbenchChecklist(lang: LocalLang): string[] {
     ];
   }
   return [
-    'Save term edits, download manuscript, TM, and personal termbase, and verify the files.',
+    'Save term edits, download manuscript, translation memory, and My terms, and verify the files.',
     'Keep this tab open until you import and verify everything in the new tab.',
     'The official dictionary is kept; session model settings must be re-entered after restart.',
     'This page never stops Core or reloads; commands stay viewable and copyable after disconnect.',
