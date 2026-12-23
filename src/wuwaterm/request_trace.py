@@ -79,7 +79,7 @@ import re
 import sys
 import threading
 from collections import deque
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 from time import monotonic as _monotonic
 from typing import Any, AsyncIterator, Final
 
@@ -478,23 +478,17 @@ def set_direction(direction: str) -> None:
 
 
 @asynccontextmanager
-async def llm_slot(
-    semaphore: asyncio.Semaphore, gate: asyncio.Semaphore | None = None
-) -> AsyncIterator[None]:
-    """Hold the model concurrency slot, recording the wait as its own stage.
-
-    ``gate`` is entered first and left last; waiting there is slot wait too.
-    """
-    outer: AbstractAsyncContextManager[object] = nullcontext() if gate is None else gate
+async def llm_slot(semaphore: asyncio.Semaphore) -> AsyncIterator[None]:
+    """Hold the model concurrency slot, recording the wait as its own stage."""
     trace = _active.get()
     if trace is None:
-        async with outer, semaphore:
+        async with semaphore:
             yield
         return
     trace._push_stage(STAGE_LLM_SLOT_WAIT)
     trace._slot_wait_started = _monotonic()
     try:
-        async with outer, semaphore:
+        async with semaphore:
             trace._finish_slot_wait()
             trace._stage = STAGE_LLM_SLOT_HELD
             yield

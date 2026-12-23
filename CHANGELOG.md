@@ -5,17 +5,10 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
-- The Core API now defaults to 16 concurrent model calls (was 2) and 120 model
-  calls per minute (was 30), including the locally managed Core. The model calls
-  of a multi-segment long text may hold at most three quarters of the slots, so
-  long texts alone can never fill them; at a concurrency of 2 that is one slot
-  for long texts. An environment file that sets
-  `WUWATERM_API_LLM_MAX_CONCURRENCY=2` or
-  `WUWATERM_API_LLM_CALLS_PER_MINUTE=30`, as the env templates did, keeps those
-  values until it is edited. The library default of `SentenceTranslator` and the
-  per-device request limit are unchanged.
-- The per-operation model-call budget now records a charged call per task, so a
-  charge made in one task no longer covers another task's unbudgeted call.
+- The per-operation model-call budget now records a charge per task, so a charge
+  made in one task no longer covers another task's unbudgeted call. A charge
+  still covers one logical model call, including that call's own transport
+  retries.
 
 ## 0.35.0 - 2026-12-23
 

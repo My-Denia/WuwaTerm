@@ -317,12 +317,12 @@ request later fails.
 
 The per-minute defaults are meant to sit under Core's own, so that a long
 manuscript is slowed rather than interrupted. Core allows 30 requests per device
-and 120 model calls in any 60 seconds by default, and a calendar-minute window
+and 30 model calls in any 60 seconds by default, and a calendar-minute window
 can admit up to twice its limit across a minute boundary. When this instance
 refuses a request the workbench waits and continues by itself; when Core refuses
 one, the run stops (`rate_limited`) or pauses (`llm_budget_exhausted`). One
-translation can make more than one model call (a paragraph repair, for
-example); Core's model-call budget leaves room for that. The daily
+translation can make more than one model call (a timeout fallback or a paragraph
+repair), so a run with many of those can still reach Core's budget. The daily
 defaults cap what a runaway script can spend on your model account. If you change
 Core's `WUWATERM_API_RATE_LIMIT_PER_MINUTE` or
 `WUWATERM_API_LLM_CALLS_PER_MINUTE`, keep these in step, and remember that other

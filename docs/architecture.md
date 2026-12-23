@@ -207,16 +207,11 @@ external product's spend.
 
 | Process | Model concurrency | Model calls per minute | Per-caller limit |
 |---|---|---|---|
-| `wuwaterm-api` (Core) | `WUWATERM_API_LLM_MAX_CONCURRENCY` (default 16) | `WUWATERM_API_LLM_CALLS_PER_MINUTE` (default 120) | per-device sliding-window rate limiter (default 30/min) |
+| `wuwaterm-api` (Core) | `WUWATERM_API_LLM_MAX_CONCURRENCY` (default 2) | `WUWATERM_API_LLM_CALLS_PER_MINUTE` (default 30) | per-device sliding-window rate limiter (default 30/min) |
 | Standalone `WuwaTerm-Telegram` (if deployed separately) | configured in its own container (`WUWATERM_LLM_MAX_CONCURRENCY`) | independent per-process channel/command limits in that product | per-chat request rate limiter in that product |
 
 Read that table as follows, because the wording is the point:
 
-- **Long documents do not take every slot.** The model calls of a
-  multi-segment long text may hold at most three quarters of `wuwaterm-api`'s
-  concurrency slots (12 of the default 16), so long texts alone can never fill
-  them. A concurrency of 1 leaves nothing to reserve, and the per-minute budget
-  is not divided this way.
 - **The worst case for the host and for the model account is the SUM.** If
   standalone `WuwaTerm-Telegram` shares the same upstream LLM account with
   `wuwaterm-api`, concurrent calls from both processes add up. There is no

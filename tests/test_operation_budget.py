@@ -422,7 +422,7 @@ def test_a_charge_in_one_task_does_not_cover_a_sibling(monkeypatch):
     assert budget.calls_used == 1
 
 
-def test_one_charge_covers_one_post_even_from_a_task_spawned_inside_it(monkeypatch):
+def test_one_charge_covers_one_call_even_from_a_task_spawned_inside_it(monkeypatch):
     budget = OperationExecutionBudget(max_total_calls=1)
 
     async def scenario(client) -> None:
@@ -436,7 +436,7 @@ def test_one_charge_covers_one_post_even_from_a_task_spawned_inside_it(monkeypat
     assert budget.calls_used == 1
 
 
-def test_a_charged_post_under_wait_for_is_billed_once(monkeypatch):
+def test_a_charged_call_under_wait_for_is_billed_once(monkeypatch):
     budget = OperationExecutionBudget(max_total_calls=1)
 
     async def scenario(client) -> None:

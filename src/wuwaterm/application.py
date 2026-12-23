@@ -205,7 +205,6 @@ from .sentence import (
     ConfirmedOfficialTerms,
     llm_configured as _llm_configured,
     log_llm_failure,
-    long_document_calls,
     resolve_parallel_examples_default,
     resolve_provider_profile_from_env,
     safe_llm_failure_diagnostic,
@@ -1159,11 +1158,7 @@ async def _translate_long_plain_text(
         else "general"
     )
     previous_core = ""
-    with (
-        op_budget.activate(),
-        (knowledge_scope or KnowledgeReadScope()).track(),
-        long_document_calls(non_empty_segments > 1),
-    ):
+    with op_budget.activate(), (knowledge_scope or KnowledgeReadScope()).track():
         for index, segment in enumerate(segments):
             if should_cancel is not None and should_cancel():
                 raise asyncio.CancelledError()

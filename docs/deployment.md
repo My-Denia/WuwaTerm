@@ -615,9 +615,7 @@ The group is all-or-nothing and absent from a record for a request that never
 reached the model, which is what keeps the shape of every ordinary record as it
 was. A large `slot_wait_ms` with a small `llm_post_ms` is a queue in this
 process and points at `WUWATERM_API_LLM_MAX_CONCURRENCY`; the reverse is the
-provider being slow and costs this process nothing to wait for. For a
-multi-segment long text the wait also covers waiting for the long-text share of
-those slots, at most three quarters of them.
+provider being slow and costs this process nothing to wait for.
 
 `direction` here is the whole pair. The separate `translation ... direction=`
 line is a different field with a different vocabulary — there it is the target
@@ -854,7 +852,7 @@ The API's budgets are per process and are NOT shared with any standalone
 
 | Process | Model concurrency | Model calls per minute |
 |---|---|---|
-| `wuwaterm-api` | `WUWATERM_API_LLM_MAX_CONCURRENCY` (default 16) | `WUWATERM_API_LLM_CALLS_PER_MINUTE` (default 120) |
+| `wuwaterm-api` | `WUWATERM_API_LLM_MAX_CONCURRENCY` (default 2) | `WUWATERM_API_LLM_CALLS_PER_MINUTE` (default 30) |
 | Standalone `WuwaTerm-Telegram` (if deployed separately) | configured in its own container (`WUWATERM_LLM_MAX_CONCURRENCY`) | independent per-process limits in that product |
 
 When standalone `WuwaTerm-Telegram` runs alongside `wuwaterm-api` against the

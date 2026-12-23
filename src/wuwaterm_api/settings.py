@@ -144,13 +144,13 @@ DEFAULT_DB_PATH = "data/terms.db"
 DEFAULT_STATE_DIR = "state-api"
 DEVICE_DB_FILENAME = "devices.db"
 
-# Multi-segment documents are held to three quarters of these slots, so they
-# alone never fill them.
-DEFAULT_LLM_MAX_CONCURRENCY = 16
+# Deliberately smaller than the bot's: the API is a single-owner surface and a
+# lower ceiling keeps the documented worst-case LLM concurrency small.
+DEFAULT_LLM_MAX_CONCURRENCY = 2
 DEFAULT_LLM_MAX_TRANSIENT_RETRIES = 2
 MIN_LLM_MAX_TRANSIENT_RETRIES = 0
 MAX_LLM_MAX_TRANSIENT_RETRIES = 3
-DEFAULT_LLM_CALLS_PER_MINUTE = 120
+DEFAULT_LLM_CALLS_PER_MINUTE = 30
 DEFAULT_LLM_TIMEOUT_SECONDS = 45.0
 DEFAULT_RATE_LIMIT_PER_MINUTE = 30
 # Authentication probes have their own per-verified-device budget. Browser
