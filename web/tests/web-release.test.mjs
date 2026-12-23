@@ -16,7 +16,7 @@ const { isPrerelease } = await import('../scripts/publish-selfhost-release.mjs')
 
 const SOURCE = 'a'.repeat(40);
 const TREE = 'b'.repeat(40);
-const VERSION = '0.18.0';
+const VERSION = '0.20.0';
 const PRODUCT = `v${VERSION}`;
 const RELEASE = `web-v${VERSION}`;
 const UTC = '2026-12-16T00:00:00Z';
@@ -335,6 +335,7 @@ test('stage uses the created draft id when the release list lags behind creation
   const release = await stage({ releaseDir: space.output, tag: RELEASE, source: SOURCE, repo: REPO });
   assert.equal(release.id, 4242);
   assert.equal(release.draft, true);
+  assert.equal(release.body, readFileSync(new URL(`../releases/${VERSION}.md`, import.meta.url), 'utf8').trim());
   assert.equal(lagging.posts, 1);
   assert.equal(lagging.listsAfterCreate, 0);
   assert.deepEqual(
