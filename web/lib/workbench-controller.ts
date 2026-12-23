@@ -18,7 +18,7 @@ import { emptySemantic, mapSemanticEdit, reconcileState, semanticSegmentViews } 
 import { emptyStructure } from './structure-layer.ts';
 import { releaseStructuredDocument, type SrtQaData, type SrtQaPreset } from './structured-formats.ts';
 import { createStructureKernelClient, type LocalStructureChecker } from './structure-worker-client.ts';
-import { inferAutoTranslationDirection, type TermbaseEntry } from './termbase.ts';
+import type { TermbaseEntry } from './termbase.ts';
 import type { TmServiceBasis } from './tm-live-provenance.ts';
 import type { TmEntry } from './translation-memory.ts';
 import type { TmApplySegmentResult } from './tm-segment.ts';
@@ -51,6 +51,7 @@ import {
   dismissTranslationStream as docDismissTranslationStream,
   editDraft,
   editText as docEditText,
+  followedDirection,
   isRevisionEligible as docIsRevisionEligible,
   recordAlignment as docRecordAlignment,
   redoStep,
@@ -488,10 +489,9 @@ export class WorkbenchController {
     if (update.draft && update.draft !== prev.draft && prev.workspaceMode === 'quick' && update.workspaceMode !== 'quick' && isLong(update.draft)) {
       patch.workspaceMode = 'manuscript';
       if (!update.notice) patch.notice = 'switchedToManuscript';
-      // Manuscript review has no automatic direction, so keep the one quick translation would have used.
-      // An imported manuscript sets its own mode and direction.
-      if (update.workspaceMode === undefined && prev.autoDirection && update.draft.source !== prev.draft.source && update.draft.source.trim()) {
-        const direction = inferAutoTranslationDirection(update.draft.source);
+      // Typing or pasting past the limit. An imported manuscript sets its own mode and direction.
+      if (update.workspaceMode === undefined && update.draft.source !== prev.draft.source) {
+        const direction = followedDirection(prev.autoDirection, update.draft.source, update.draft.direction);
         if (direction !== update.draft.direction) patch.draft = { ...update.draft, direction };
       }
     }
@@ -967,7 +967,12 @@ export class WorkbenchController {
   setWorkspaceMode(mode: WorkspaceMode): boolean {
     if (mode === this.state.workspaceMode) return true;
     if (mode === 'quick' && isLong(this.state.draft)) return false;
-    this.setState({ workspaceMode: mode });
+    const { draft, autoDirection, choices, reports } = this.state;
+    // Opening manuscript review by hand: follow the source unless work already depends on the direction.
+    const direction = mode === 'manuscript' && !draft.alignments?.length && !choices.length && !reports.length
+      ? followedDirection(autoDirection, draft.source, draft.direction)
+      : draft.direction;
+    this.setState(direction === draft.direction ? { workspaceMode: mode } : { workspaceMode: mode, draft: { ...draft, direction } });
     return true;
   }
 
@@ -1043,7 +1048,11 @@ export class WorkbenchController {
 
   edit(next: Draft, message: NoticeState = ''): void { editDraft(this.host, next, message); }
   editText(side: 'source' | 'target', value: string, options: { composing?: boolean; coalesce?: boolean; range?: EditRangeHint } = {}): void { docEditText(this.host, side, value, options); }
-  setDirection(direction: 'en' | 'zh'): void { docSetDirection(this.host, direction); }
+  setDirection(direction: 'en' | 'zh'): void {
+    docSetDirection(this.host, direction);
+    // A direction picked by hand stays.
+    this.setState({ autoDirection: false });
+  }
   recordAlignment(sourceSpan: Span | null, targetSpan: Span | null, omit = false, whole = false): boolean { return docRecordAlignment(this.host, sourceSpan, targetSpan, omit, whole); }
   clearAlignments(): void { docClearAlignments(this.host); }
   resetAlignments(): void { docResetAlignments(this.host); }

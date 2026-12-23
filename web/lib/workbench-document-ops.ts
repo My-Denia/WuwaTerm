@@ -74,6 +74,14 @@ function abortActiveStream(host: WorkbenchHost): void {
   }
 }
 
+/**
+ * Manuscript review has no "automatic" entry in its direction select. Until the user picks a direction, there or in
+ * quick translation, it follows the source language, as quick translation would.
+ */
+export function followedDirection(autoDirection: boolean, source: string, current: Draft['direction']): Draft['direction'] {
+  return autoDirection && source.trim() ? inferAutoTranslationDirection(source) : current;
+}
+
 export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState = ''): void {
   const state = host.getState();
   const before = state.draft;
@@ -136,7 +144,11 @@ export function editText(
     ? options.range
     : undefined;
   const remap = remapForFreeEdit(base.alignments, side, base.source, base.target, nextSource, nextTarget, rangeHint);
-  const next: Draft = { ...draft, [side]: value, alignments: remap.alignments };
+  // Only while nothing depends on the direction yet: a source being typed or pasted with no translation beside it.
+  const direction = side === 'source' && state.workspaceMode === 'manuscript' && !draft.target.trim() && !draft.alignments?.length
+    ? followedDirection(state.autoDirection, value, draft.direction)
+    : draft.direction;
+  const next: Draft = { ...draft, [side]: value, direction, alignments: remap.alignments };
   const touched = remap.invalidated.length > 0 || remap.emptiedTargets.length > 0 || remap.fallbackAll;
   const message = alignmentNotice(base.alignments, remap) ?? (latest ? 'editedText' : '');
   const now = host.clock.now();
@@ -656,7 +668,8 @@ export function restoreDocumentCheckpoint(host: WorkbenchHost): boolean {
 
 export function replaceWithText(host: WorkbenchHost, text: string, notice: NoticeState = 'importedSourceText'): void {
   const { history: nextHistory, checkpoint } = host.pushDocumentUndo('replace');
-  const textDraft: Draft = { source: text, target: '', direction: host.getState().draft.direction, alignments: null };
+  const { autoDirection, draft: previous } = host.getState();
+  const textDraft: Draft = { source: text, target: '', direction: followedDirection(autoDirection, text, previous.direction), alignments: null };
   host.replaceDocumentState({
     draft: textDraft,
     choices: [],
@@ -676,7 +689,7 @@ export function replaceWithStructured(host: WorkbenchHost, pending: PendingStruc
   const nextDraft: Draft = {
     source: pending.source,
     target: pending.target,
-    direction: host.getState().draft.direction,
+    direction: followedDirection(host.getState().autoDirection, pending.source, host.getState().draft.direction),
     alignments: pending.alignments,
   };
   host.replaceDocumentState({
@@ -751,7 +764,7 @@ export async function setStructuredCsvColumns(
     const nextDraft: Draft = {
       source: pendingStructured.source,
       target: pendingStructured.target,
-      direction: live.draft.direction,
+      direction: followedDirection(live.autoDirection, pendingStructured.source, live.draft.direction),
       alignments: pendingStructured.alignments,
     };
     host.replaceDocumentState({

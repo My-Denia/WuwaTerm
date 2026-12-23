@@ -9,8 +9,8 @@ const LANGUAGES = [{ code: 'zh', button: '中文', s: S }, { code: 'en', button:
 /** The run counter once every segment is in: "2/2", never "1/2" or "12/22". */
 const FINISHED = /(?<!\d)(\d+)\/\1(?!\d)/u;
 
-/** Written under the test's own output directory, which CI uploads with the browser results. */
-const shot = (page, testInfo, name) => page.screenshot({ path: testInfo.outputPath(`${name}.png`), fullPage: true });
+/** What the user sees at that moment; CI uploads it with the browser results. */
+const shot = (page, testInfo, name) => page.screenshot({ path: testInfo.outputPath(`${name}.png`) });
 
 async function openQuick(page, size, language, options = {}) {
   await page.setViewportSize(size);
@@ -38,11 +38,13 @@ for (const size of SIZES) {
       let release;
       const hold = new Promise(resolve => { release = resolve; });
       const rec = await openQuick(page, size, language, { translateHold: { 2: hold } });
+      const tag = `${size.width}-${language.code}`;
+      await shot(page, testInfo, `1-before-paste-${tag}`);
       await paste(page, longPair(3).source);
-      await shot(page, testInfo, `long-paste-${size.width}-${language.code}`);
-      // At desktop size the action is on screen as soon as the text lands, before anything scrolls to it.
-      if (size.width > 1000) await expect(startButton(page, language)).toBeInViewport({ ratio: 1 });
-      await page.screenshot({ path: testInfo.outputPath(`long-paste-viewport-${size.width}-${language.code}.png`) });
+      // The action is on screen as soon as the text lands, before anything scrolls to it.
+      await expect(startButton(page, language)).toBeInViewport({ ratio: 1 });
+      await expect(startButton(page, language)).toBeEnabled();
+      await shot(page, testInfo, `2-pasted-${tag}`);
 
       await startButton(page, language).focus();
       await page.keyboard.press('Enter');
@@ -53,12 +55,12 @@ for (const size of SIZES) {
       // Progress and translation are on screen together.
       await expect(page.getByTestId('translate-run')).toBeInViewport();
       await expect(page.locator('#review-target')).toBeInViewport();
-      await page.screenshot({ path: testInfo.outputPath(`long-translating-viewport-${size.width}-${language.code}.png`) });
-      await shot(page, testInfo, `long-translating-${size.width}-${language.code}`);
+      await shot(page, testInfo, `3-translating-${tag}`);
 
       release();
       await finished(page);
       await expectEditorContains(page, '#review-target', `Translated ${rec.translations.length}.`);
+      await shot(page, testInfo, `4-done-${tag}`);
       expect(rec.translations.map(body => body.to)).toEqual(rec.translations.map(() => 'en'));
     });
   }

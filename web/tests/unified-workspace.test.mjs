@@ -304,3 +304,31 @@ test('a long source keeps the automatic direction and translates by segment; onl
   assert.equal(doc.getSnapshot().draft.target, translated);
   doc.dispose();
 });
+
+test('a manuscript opened by hand follows the source language until a direction is picked', async () => {
+  const sent = [];
+  const doc = controller({
+    post: async (path, body) => {
+      sent.push(body.to);
+      return reply({ kind: 'llm', text: '译文。', direction: body.to, dictionary_miss: false, request_id: 'req-hand' });
+    },
+  });
+  const direction = () => doc.getSnapshot().draft.direction;
+  // Typed in quick translation and carried over untranslated.
+  doc.editText('source', 'A synthetic sentence.');
+  doc.setWorkspaceMode('manuscript');
+  assert.equal(direction(), 'zh');
+  // Typed or imported in manuscript review.
+  doc.editText('source', '一个合成句子。');
+  assert.equal(direction(), 'en');
+  doc.replaceWithText('Another synthetic sentence.');
+  assert.equal(direction(), 'zh');
+  await doc.translateInReview();
+  assert.deepEqual(sent, ['zh']);
+  // An explicit choice stays, whatever is typed next.
+  doc.setDirection('en');
+  doc.editText('target', '');
+  doc.editText('source', 'One more synthetic sentence.');
+  assert.equal(direction(), 'en');
+  doc.dispose();
+});

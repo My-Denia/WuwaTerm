@@ -1,6 +1,6 @@
 'use client';
 
-// Under the translate button in manuscript mode: what a long source will do, continuing a partial translation, and the
+// By the translate button in manuscript mode: what a long source will do, continuing a partial translation, and the
 // running translation's progress. It subscribes by itself so the run clock does not re-render the editors.
 import { memo, useDeferredValue, useEffect, useMemo, useRef } from 'react';
 import { scalarLength } from '../../../lib/editor-coords';
@@ -53,6 +53,8 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
     if (!sending) return;
     const focused = document.activeElement as HTMLButtonElement | null;
     if (!focused || focused === document.body || focused.disabled) pauseRef.current?.focus({ preventScroll: true });
+    // On a phone the translation box starts below the fold: bring it up to fill next to the progress.
+    document.getElementById('review-target')?.scrollIntoView({ block: 'nearest' });
   }, [sending]);
 
   return <>

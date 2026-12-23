@@ -278,8 +278,8 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   // The last whole-text translation describes the editors only while both texts are still the ones it produced.
   const quickResult = lastTranslation && lastTranslation.source === source && lastTranslation.text === target ? lastTranslation : null;
   const translatePrimary = !!source.trim() && !target.trim();
-  // Over 2,000 characters the translate button runs the segment-by-segment translation and sits under the translation
-  // editor with the run's progress.
+  // Over 2,000 characters the translate button runs the segment-by-segment translation and sits, with the run's progress,
+  // between the source and the translation (above both when they are side by side).
   const longSource = sourceLength > 2000;
   // Over 2,000 characters the whole-text check is disabled; the segment panel checks segment by segment.
   const longInput = sourceLength > 2000 || targetLength > 2000;
@@ -426,7 +426,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           {lang === 'zh' ? '翻译时会将命中的个人参考发送给当前后端和模型。' : 'Translation will send matching personal references to the current backend and model.'}
         </p>
       )}
-      <div className="editor-panes" data-layout={quick ? 'split' : editorLayout}>
+      <div className="editor-panes" data-layout={quick ? 'split' : editorLayout} data-long={!quick && longSource ? true : undefined}>
         <div className="editor-pane">
           <div className={localQuick ? 'label-row local-quick-actions' : 'label-row'}>
             <label id="review-source-label" htmlFor="review-source">{m.review.sourceLabel}</label>
@@ -462,6 +462,11 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             onRedo={() => doc.redo()}
           />
         </div>
+        {!quick && longSource && <div className="long-run">
+          {translationClosedNotice}
+          {translateButton && <div className="actions">{translateButton}</div>}
+          {translateRun}
+        </div>}
         <div className="editor-pane">
           <div className="label-row">
             <label id="review-target-label" htmlFor="review-target">{quick ? w.targetLabel : m.review.targetLabel}</label>
@@ -487,11 +492,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             onUndo={() => doc.undo()}
             onRedo={() => doc.redo()}
           />
-          {!quick && longSource && <div className="long-run">
-            {translationClosedNotice}
-            {translateButton && <div className="actions">{translateButton}</div>}
-            {translateRun}
-          </div>}
         </div>
       </div>
       <div className="field-hint">
