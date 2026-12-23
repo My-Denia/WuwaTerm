@@ -547,8 +547,9 @@ export function DocumentWorkspace() {
           semantic: deferred.semantic,
           pairViews: deferredPairViews,
           tmEntries: tm.tmEntries,
+          pendingSource: doc.pendingTranslateSources(run),
         })),
-    [reviewTabActive, effectiveReviewDraft.draft, layer1, consistencyScan, deferred.latest, deferred.semantic, deferredPairViews, tm.tmEntries],
+    [reviewTabActive, effectiveReviewDraft.draft, layer1, consistencyScan, deferred.latest, deferred.semantic, deferredPairViews, tm.tmEntries, doc, run],
   );
   const segmentRowStamp = useMemo<SegmentRowSnapshotStamp>(
     () => ({

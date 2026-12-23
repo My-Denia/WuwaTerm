@@ -143,11 +143,16 @@ function scrollSelectionIntoBox(element: HTMLTextAreaElement, start: number, end
   element.scrollTop = Math.max(0, Math.round(top - element.clientHeight / 3));
 }
 
-/** One edit that brought in most of a long text: a pasted article, not typing or a small insertion. */
+/**
+ * One edit that made a long text out of an empty box, or replaced most of what was there: a pasted article. A passage
+ * added to text that stays is work on the user's own manuscript.
+ */
 function pastedArticle(previous: string, next: string): boolean {
   if (next.length <= 2000) return false;
-  const change = diffDomChange(normalizeLineBreaks(previous), normalizeLineBreaks(next));
-  return !!change && change.inserted.length > next.length / 2;
+  const before = normalizeLineBreaks(previous);
+  const change = diffDomChange(before, normalizeLineBreaks(next));
+  if (!change || change.inserted.length <= next.length / 2) return false;
+  return !before.trim() || change.toA - change.fromA > before.length / 2;
 }
 
 function readScrollRatio(element: HTMLElement | null): number | null {
@@ -386,8 +391,8 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
     if (suppressRaf.current !== null) cancelAnimationFrame(suppressRaf.current);
   }, []);
 
-  // A pasted article would leave the box at its end: show its beginning, once, with the caret left where the paste put it.
-  // Nothing scrolls after that, so a place the user scrolls to is kept.
+  // A pasted article would leave the box and the caret at its end: put both at its beginning, once. Nothing moves after
+  // that, so a place the user scrolls to is kept.
   const showStart = useRef(false);
   const onEditRef = useRef(props.onEdit);
   useEffect(() => { onEditRef.current = props.onEdit; });
@@ -401,12 +406,15 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
     showStart.current = false;
     // Two frames: after the handoff from the textarea and the paste's own scroll to the caret, which use one each.
     requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (useCm6Ref.current && cm6Ref.current) { cm6Ref.current.setScrollRatio(0); return; }
-      if (!box.current) return;
+      if (useCm6Ref.current && cm6Ref.current) { cm6Ref.current.showStart(); return; }
+      const element = box.current;
+      if (!element) return;
       suppressScrollBriefly();
-      box.current.scrollTop = 0;
+      element.setSelectionRange(0, 0);
+      element.scrollTop = 0;
+      reportCursor(element, element.value);
     }));
-  }, [props.value, props.enhanced, useCm6, suppressScrollBriefly]);
+  }, [props.value, props.enhanced, useCm6, suppressScrollBriefly, reportCursor]);
 
   useLayoutEffect(() => {
     const pending = pendingTextareaCaretRef.current;

@@ -196,6 +196,23 @@ export function canResumeTranslateRun(host: WorkbenchHost): boolean {
     && !!plan && draft.source === plan.source && directionOf(draft) === plan.direction && draft.target === plan.expectedTarget;
 }
 
+/**
+ * The source ranges the run in memory has not translated yet, while it is sending or can still be continued. Until it
+ * finishes the translation has fewer paragraphs than the source, so the texts alone cannot say which are still to come.
+ */
+export function pendingTranslateSources(host: WorkbenchHost, run: RunState): { start: number; end: number }[] {
+  const plan = host.rt.translateRun;
+  // A staged run has written nothing yet: the boxes still hold the previous translation.
+  if (run.kind !== 'translate' || !plan || plan.staged) return [];
+  if (!isRunActive(run) && !canResumeTranslateRun(host)) return [];
+  return plan.steps.flatMap((step, index) => {
+    if (plan.pieces[index] !== undefined) return [];
+    if (step.kind === 'pair') return [{ start: step.sourceCoreStart, end: step.sourceCoreEnd }];
+    const offset = step.kind === 'partial_tail' ? plan.tailStart : 0;
+    return [{ start: offset + step.segment.core_start, end: offset + step.segment.core_end }];
+  });
+}
+
 function cachedTmSimilarIndex(host: WorkbenchHost, entries: readonly TmEntry[]): TmSimilarIndex {
   const cached = host.rt.tmSimilarIndex;
   if (cached && cached.entries === entries) return cached.index;

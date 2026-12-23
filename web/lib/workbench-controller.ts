@@ -147,6 +147,7 @@ import { paragraphProtectionNeeded, remapParagraphProtection } from './workbench
 import {
   canResumeTranslateRun as tmCanResumeTranslateRun,
   hasResumableTranslate as tmHasResumableTranslate,
+  pendingTranslateSources as tmPendingTranslateSources,
   sendTranslate,
   startIncrementalTmTranslateRun as tmStartIncrementalRun,
   replaceTranslationByRun as tmReplaceTranslationByRun,
@@ -1121,6 +1122,7 @@ export class WorkbenchController {
     return tmHasResumableTranslate(this.host, d, semanticState, basis, last);
   }
   canResumeTranslateRun(): boolean { return tmCanResumeTranslateRun(this.host); }
+  pendingTranslateSources(run: RunState): { start: number; end: number }[] { return tmPendingTranslateSources(this.host, run); }
   startSemanticRun(only?: PairView[], lang?: UiLanguage): void { runStartSemantic(this.host, only, lang); }
   startTermRun(onlyIndices?: readonly number[]): void {
     // Short manuscripts have one review unit and no long-run records.

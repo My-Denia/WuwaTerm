@@ -71,6 +71,8 @@ for (const size of SIZES) {
       await expect(page.locator('#review-target')).toBeInViewport();
       await shot(page, testInfo, `3-translating-${tag}`, { dark: language.code === 'zh' });
 
+      // The segments still to come are the untranslated ones.
+      await expect(page.locator('[data-segment-filter="untranslated"]')).toHaveAttribute('data-segment-count', '2');
       // Segments not reached yet are not reported as unpaired, by the banner or by a segment card.
       await expect(page.locator('.mismatch-banner')).toHaveCount(0);
       await expect(page.locator('.segment-chip').filter({ hasText: language.s.segManual })).toHaveCount(0);
@@ -79,6 +81,8 @@ for (const size of SIZES) {
       release();
       await finished(page);
       await expectEditorContains(page, '#review-target', `Translated ${rec.translations.length}.`);
+      // The caret went to the beginning with the view, so the toolbar still names the segment on screen.
+      await expect(page.getByTestId('editor-segment-indicator')).toContainText('1 / 3');
       await expect(copyButton(page, language)).toBeInViewport({ ratio: 1 });
       await shot(page, testInfo, `4-done-${tag}`, { dark: language.code === 'zh' });
       expect(rec.translations.map(body => body.to)).toEqual(rec.translations.map(() => 'en'));

@@ -87,6 +87,8 @@ export type SegmentFilterBuildInput = {
   semantic?: Pick<SemanticState, 'results' | 'placed' | 'decisions' | 'long'> | null;
   pairViews?: readonly PairView[] | null;
   tmEntries?: readonly TmEntry[] | null;
+  /** Source ranges an unfinished translation run has not translated yet. */
+  pendingSource?: readonly { start: number; end: number }[];
 };
 
 export type AutoPropagateSkipReason =
@@ -494,7 +496,11 @@ export function buildSegmentStatusRows(input: SegmentFilterBuildInput): SegmentS
   const consistencyCounts = new Array<number>(count).fill(0);
   const dirtyFlags = new Array<boolean>(count).fill(false);
   const finishedFlags = new Array<boolean>(count).fill(false);
-  const pairUntranslatedFlags = new Array<boolean>(count).fill(false);
+  const untranslatedFlags = new Array<boolean>(count).fill(false);
+  // Paragraphs an unfinished translation run still owes.
+  for (const range of input.pendingSource ?? []) {
+    for (const idx of overlappingSourceSlots(slots, range.start, range.end)) untranslatedFlags[idx] = true;
+  }
 
   // 1. Layer 1 structure findings.
   if (input.layer1 && input.layer1.length > 0) {
@@ -639,7 +645,7 @@ export function buildSegmentStatusRows(input: SegmentFilterBuildInput): SegmentS
     for (const view of input.pairViews) {
       const covered = overlappingSourceSlots(slots, view.pair.source.core_start, view.pair.source.core_end);
       if (view.pair.status === 'untranslated') {
-        for (const idx of covered) pairUntranslatedFlags[idx] = true;
+        for (const idx of covered) untranslatedFlags[idx] = true;
       }
       const isDirtyView = view.edited || view.record?.state === 'stale';
       if (isDirtyView) {
@@ -674,7 +680,7 @@ export function buildSegmentStatusRows(input: SegmentFilterBuildInput): SegmentS
     const prevSource = i > 0 ? slots[i - 1]!.sourceText : null;
     const nextSource = i + 1 < count ? slots[i + 1]!.sourceText : null;
     const hasTargetText = slot.targetText.trim().length > 0;
-    const untranslated = (slot.aligned && !hasTargetText) || pairUntranslatedFlags[i]!;
+    const untranslated = (slot.aligned && !hasTargetText) || untranslatedFlags[i]!;
     const l1Count = l1Counts[i]!;
     const termCount = termCounts[i]!;
     const consistencyCount = consistencyCounts[i]!;
