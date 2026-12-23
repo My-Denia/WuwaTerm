@@ -185,16 +185,16 @@ export function DocumentWorkspace() {
   const [markdownPreview, setMarkdownPreview] = useState(false);
   const [editorLayout, setEditorLayout] = useState<'split' | 'stacked'>('split');
   const [inspectorTab, setInspectorTab] = useState<'review' | 'terms' | 'memory'>('review');
-  const [review, setReview] = useState({ epoch: -1, open: false });
+  const [inspectorOpen, setInspectorOpen] = useState({ epoch: -1, open: false });
   // What only the review panel computes: parts to split by hand and long-document places still to handle.
   const [panelAttention, setPanelAttention] = useState(0);
-  if (review.epoch !== documentEpoch) {
-    setReview({
+  if (inspectorOpen.epoch !== documentEpoch) {
+    setInspectorOpen({
       epoch: documentEpoch,
       open: reports.length > 0 || choices.length > 0 || semantic.results.length > 0 || semantic.long.records.some(record => record?.result),
     });
   }
-  const reviewOpen = review.epoch === documentEpoch && review.open;
+  const reviewOpen = inspectorOpen.epoch === documentEpoch && inspectorOpen.open;
   // A closed panel counts as the review tab, so what feeds the number on its button stays current.
   const activeTab = reviewOpen ? inspectorTab : 'review';
   const [activeSemanticId, setActiveSemanticId] = useState<string | null>(null);
@@ -271,7 +271,7 @@ export function DocumentWorkspace() {
   const previous = reports.at(-2) ?? null;
   const focusTargetEditor = useCallback(() => { targetEditor.current?.focus(); }, []);
   const showInspector = useCallback((tab: 'review' | 'terms' | 'memory') => {
-    setReview({ epoch: doc.getSnapshot().documentEpoch, open: true });
+    setInspectorOpen({ epoch: doc.getSnapshot().documentEpoch, open: true });
     setInspectorTab(tab);
   }, [doc]);
   const openTermsInspector = useCallback(() => { showInspector('terms'); }, [showInspector]);
@@ -833,7 +833,7 @@ export function DocumentWorkspace() {
       query: picked,
       ...(scope ? { scope } : {}),
     });
-  }, [quick]);
+  }, [quick, showInspector]);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -1151,7 +1151,7 @@ export function DocumentWorkspace() {
             requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="review-toggle"]')?.focus({ preventScroll: true }));
           }}
           reviewOpen={reviewOpen} reviewCount={reviewBadgeCount} onOpenPanel={openPanel}
-          onToggleReview={() => { if (reviewOpen) setReview({ epoch: documentEpoch, open: false }); else openPanel('review'); }}
+          onToggleReview={() => { if (reviewOpen) setInspectorOpen({ epoch: documentEpoch, open: false }); else openPanel('review'); }}
           hasPersonalEntries={termbase.termbaseEntries.length + tm.tmEntries.length > 0}
           onTranslateQuick={(e: FormEvent) => { e.preventDefault(); setCopy(null); void doc.translateInReview({ translationClosed }); }}
           onTranslateInReview={() => {
