@@ -1446,27 +1446,34 @@ test('a manuscript run is charged, paced and refused over the stream route as ov
   assert.equal(gone.log[0].pool.translation_used, 1);
 });
 
+/** A Core stream the test drives: `next` hands out the one that opened, to draft, fail or finish it. */
+function scriptedStreams(drafts = true) {
+  let channel;
+  const stream = (id, text) => new ReadableStream({
+    start(controller) {
+      const push = frame => controller.enqueue(new TextEncoder().encode(frame));
+      push(startFrame(id, text));
+      const at = { index: 0, start: 0, end: Array.from(text).length };
+      channel = {
+        draft: value => drafts && push(sseFrame('draft', { ...at, text: value })),
+        fail: () => { push(sseFrame('error', { request_id: id, code: 'llm_unavailable', message: 'no', completed_segments: 0, retryable: true })); controller.close(); },
+        finish: value => {
+          push(sseFrame('segment', { ...at, text: value, kind: 'llm', dictionary_miss: false, preview: true }));
+          push(sseFrame('complete', { kind: 'llm', text: value, direction: 'en', dictionary_miss: false, request_id: id }));
+          controller.close();
+        },
+        cut: () => controller.close(),
+      };
+    },
+  });
+  const next = async () => { await waitUntil(() => channel, 500); const current = channel; channel = undefined; return current; };
+  return { stream, next };
+}
+
 test('a draft stays out of the manuscript and the saved file until its segment replaces it', async () => {
   const run = async drafts => {
-    let channel;
-    const stream = (id, text) => new ReadableStream({
-      start(controller) {
-        const push = frame => controller.enqueue(new TextEncoder().encode(frame));
-        push(startFrame(id, text));
-        const at = { index: 0, start: 0, end: Array.from(text).length };
-        channel = {
-          draft: value => drafts && push(sseFrame('draft', { ...at, text: value })),
-          fail: () => { push(sseFrame('error', { request_id: id, code: 'llm_unavailable', message: 'no', completed_segments: 0, retryable: true })); controller.close(); },
-          finish: value => {
-            push(sseFrame('segment', { ...at, text: value, kind: 'llm', dictionary_miss: false, preview: true }));
-            push(sseFrame('complete', { kind: 'llm', text: value, direction: 'en', dictionary_miss: false, request_id: id }));
-            controller.close();
-          },
-        };
-      },
-    });
+    const { stream, next } = scriptedStreams(drafts);
     const { doc, DB, clock, sent } = await manuscript([CAPABILITY_TRANSLATION_STREAM], { stream });
-    const next = async () => { await waitUntil(() => channel, 500); const current = channel; channel = undefined; return current; };
     // Publishes `value` as the draft and checks that nothing but the draft slot took it.
     const show = async (open, value) => {
       const before = doc.getSnapshot();
@@ -1547,4 +1554,38 @@ test('a draft stays out of the manuscript and the saved file until its segment r
     doc.dispose();
     DB.close();
   }
+});
+
+test('a retranslation keeps the previous translation until its first segment is written', async () => {
+  const { stream, next } = scriptedStreams();
+  const { doc, DB, clock } = await manuscript([CAPABILITY_TRANSLATION_STREAM], { stream });
+  const previous = 'Old one.\n\nOld two.';
+  const shown = () => ({ target: doc.getSnapshot().draft.target, draft: doc.getSnapshot().segmentDraft?.text ?? null });
+  doc.editText('source', PIECES.join('\n\n'));
+  doc.editText('target', previous);
+  await doc.replaceTranslationByRun();
+
+  // Cut off while the first draft shows, above the previous translation.
+  const first = await next();
+  first.draft('PROVISIONAL.');
+  await waitUntil(() => doc.getSnapshot().segmentDraft, 500);
+  assert.equal(doc.getSnapshot().segmentDraft.at, 0);
+  assert.equal(doc.getSnapshot().draft.target, previous);
+  first.cut();
+  await waitUntil(() => doc.getSnapshot().run.phase === 'stopped', 500);
+  assert.deepEqual(shown(), { target: previous, draft: null });
+
+  DB.advance(60);
+  doc.resumeRun();
+  (await next()).finish('New one.');
+  await waitUntil(() => doc.getSnapshot().run.phase === 'waiting', 500);
+  DB.advance(60);
+  await clock.advance(60_000);
+  (await next()).finish('New two.');
+  await waitUntil(() => doc.getSnapshot().run.phase === 'done', 500);
+  assert.equal(doc.getSnapshot().draft.target, 'New one.\n\nNew two.');
+  doc.undo();
+  assert.equal(doc.getSnapshot().draft.target, previous);
+  doc.dispose();
+  DB.close();
 });

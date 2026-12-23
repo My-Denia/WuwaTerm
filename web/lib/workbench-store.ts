@@ -414,8 +414,8 @@ export type TranslateRunPlan = {
    */
   staged?: {
     draft: Draft;
-    structure: StructureState;
-    tmReceipt: TmRunReceipt;
+    structure?: StructureState;
+    tmReceipt?: TmRunReceipt;
     /** The alignments the run started from; a later change to them ends the staged commit (compared by value, never serialized). */
     baseAlignments: Draft['alignments'];
     segmentPromptReferences?: Record<number, PromptReferenceRecord>;
