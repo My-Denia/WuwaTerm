@@ -3,6 +3,8 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
+Web workbench changes are listed in [Web release notes](web/releases/).
+
 ## Unreleased
 
 - In the local workbench and the Core built into the Windows client, updating

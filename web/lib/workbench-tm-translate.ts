@@ -1433,10 +1433,9 @@ export async function startIncrementalTmTranslateRun(
 
     // Replacing a whole translation starts from an empty one, also when the memory gives nothing back: the receipt
     // still says what was looked up.
-    const baseDraft: Draft = isBlankMode && options.stageUntilFirstSuccess
+    let updatedDraft: Draft = isBlankMode && options.stageUntilFirstSuccess
       ? { ...startDraft, target: '', alignments: null }
       : startDraft;
-    let updatedDraft: Draft = baseDraft;
     let appliedReusedUnits: (CandidateUnit & { targetText: string })[] = [];
     let scheduledRemainingCount = candidates.length;
 
@@ -1717,8 +1716,6 @@ export async function startIncrementalTmTranslateRun(
 
     const built = buildTranslatePlan(host, updatedDraft);
     if (!built) {
-      // Nothing to reuse and no plan: the previous translation stays.
-      if (baseDraft !== startDraft && !appliedReusedUnits.length) return false;
       const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(
         curStateAfterCheck,
         updatedDraft,
