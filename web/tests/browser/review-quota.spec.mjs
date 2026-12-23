@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { openManuscript } from '../helpers/semantic-routes.mjs';
+import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
 import { fillEditor } from '../helpers/editor.mjs';
 import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
 
@@ -96,6 +96,7 @@ test('a full review quota disables the two admission buttons and leaves local ac
   await expect.poll(async () => exactText(page.locator('.review-quota p').first())).toBe(ZH_EMPTY);
   await expect(page.locator('.review-quota')).toContainText('今日审校共享额度已用完');
   const check = page.getByRole('button', { name: '核对术语', exact: true });
+  await revealAction(page, '仅获取新依据');
   const fresh = page.getByRole('button', { name: '仅获取新依据', exact: true });
   await expect(check).toBeDisabled();
   await expect(fresh).toBeDisabled();

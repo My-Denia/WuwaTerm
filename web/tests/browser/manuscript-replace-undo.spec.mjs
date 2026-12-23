@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { expectEditorValue, fillEditor, readEditorValue } from '../helpers/editor.mjs';
 import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
 import { makeChoice, serializeWorkfile } from '../../lib/manuscript.js';
-import { openManuscript } from '../helpers/semantic-routes.mjs';
+import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
 
 // Manuscript review on the one document workspace: replacing the document (an imported text or manuscript) asks while
 // unsaved work would be lost, can be undone with its reports, choices and alignments, and never lets a late response of
@@ -67,6 +67,7 @@ async function replaceWithText(page, text) {
 }
 
 async function downloadText(page, button) {
+  await revealAction(page, button);
   const waiting = page.waitForEvent('download');
   await page.getByRole('button', { name: button, exact: true }).click();
   const stream = await (await waiting).createReadStream();
@@ -430,6 +431,7 @@ test('a narrow keyboard resume fetches fresh basis before explicitly reconfirmin
   await importManuscript(page, serializeWorkfile({ ...A, alignments: null, choices: [choice], history: [{ ...A, alignments: null, report: saved.report, resolutions: [] }] }), { confirm: false });
   await expect(page.locator('.choice-records')).toContainText('0 处适用 / 1 处待确认');
   expect(reviews).toHaveLength(0);
+  await revealAction(page, '仅获取新依据');
   const fresh = page.getByRole('button', { name: '仅获取新依据', exact: true });
   await fresh.focus();
   await page.keyboard.press('Enter');
@@ -464,11 +466,11 @@ test('plain-text import, in-review translation, alignment recovery, and choice-r
   await expectEditorValue(page, '#review-source', '');
   await expect(page.locator('.document-workspace .error-panel')).toContainText('文件无效；当前稿件未被替换。');
 
-  // A text past the one-request limit opens in manuscript mode, where whole-text translation is disabled for it.
+  // A text past the one-request limit opens in manuscript mode, where the translate button works segment by segment.
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'long.txt', mimeType: 'text/plain', buffer: Buffer.from('今'.repeat(2005)) });
   await expect(page.locator('.document-workspace')).toHaveAttribute('data-mode', 'manuscript');
   await expectEditorValue(page, '#review-source', '今'.repeat(2005));
-  await expect(page.getByRole('button', { name: '生成译文', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: '逐段生成译文', exact: true })).toBeEnabled();
 
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'source.md', mimeType: 'text/markdown', buffer: Buffer.from(A.source) });
   await textDialog(page).getByRole('button', { name: '导入并替换', exact: true }).click();
@@ -510,6 +512,7 @@ test('plain-text import, in-review translation, alignment recovery, and choice-r
   const saved = fixture(A.source, A.target, A.direction);
   const choice = makeChoice({ ...saved, finding: saved.report.findings[0], candidate: null });
   await importManuscript(page, serializeWorkfile({ ...A, alignments: null, choices: [choice], history: [{ ...A, alignments: null, report: saved.report, resolutions: [] }] }));
+  await revealAction(page, '仅获取新依据');
   await page.getByRole('button', { name: '仅获取新依据', exact: true }).click();
   await expect(page.locator('.review-current')).toBeVisible();
   await page.locator('.choice-records').getByRole('button', { name: '确认此历史选择', exact: true }).click();

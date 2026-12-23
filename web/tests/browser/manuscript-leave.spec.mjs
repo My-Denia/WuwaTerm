@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { expectEditorValue, fillEditor } from '../helpers/editor.mjs';
-import { openManuscript } from '../helpers/semantic-routes.mjs';
+import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
 import { makeChoice, serializeWorkfile } from '../../lib/manuscript.js';
 import { candidate, fixture, freshApiReport } from '../fixtures/manuscript.mjs';
 
@@ -47,6 +47,7 @@ const state = page => page.locator('.manuscript-save-state');
 const leaveDialog = page => page.getByRole('dialog', { name: '离开审校页？' });
 
 async function download(page, name) {
+  await revealAction(page, name);
   const waiting = page.waitForEvent('download');
   await page.getByRole('button', { name, exact: true }).click();
   return waiting;

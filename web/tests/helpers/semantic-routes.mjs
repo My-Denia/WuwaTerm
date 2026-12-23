@@ -148,6 +148,7 @@ export async function fillPair(page, source, target) {
 }
 
 export async function downloadFrom(page, name) {
+  await revealAction(page, name);
   const waiting = page.waitForEvent('download');
   await page.getByRole('button', { name, exact: true }).click();
   const download = await waiting;
@@ -161,6 +162,11 @@ export async function downloadFrom(page, name) {
 export async function openMoreActions(page) {
   const menu = page.getByTestId('more-actions-menu');
   if (!await menu.evaluate(node => node.open)) await menu.locator('summary').click();
+}
+
+/** Open that fold only when the named button is not on screen without it. */
+export async function revealAction(page, name) {
+  if (!await page.getByRole('button', { name, exact: true }).isVisible()) await openMoreActions(page);
 }
 
 /** Move focus off any button so the J/K/Enter shortcuts apply. */

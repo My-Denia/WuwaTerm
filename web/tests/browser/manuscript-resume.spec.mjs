@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { expectEditorValue, fillEditor } from '../helpers/editor.mjs';
-import { openManuscript } from '../helpers/semantic-routes.mjs';
+import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -262,6 +262,7 @@ test('Read back TXT, result JSON, Markdown outputs from actual saved disk paths'
   expect(txtContent).toBe(sampleTarget);
 
   // 2. Export Result JSON to actual path
+  await revealAction(page, '导出当前结果');
   const [jsonDownload] = await Promise.all([
     page.waitForEvent('download'),
     page.getByRole('button', { name: '导出当前结果', exact: true }).click(),

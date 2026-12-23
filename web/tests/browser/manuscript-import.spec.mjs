@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { expectEditorValue, fillEditor } from '../helpers/editor.mjs';
-import { openManuscript } from '../helpers/semantic-routes.mjs';
+import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
 import { readFileSync } from 'node:fs';
 import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
 import { serializeWorkfile } from '../../lib/manuscript.js';
@@ -506,6 +506,7 @@ test('import and undo issue zero translation/review POSTs and exports remain his
   expect(translations).toHaveLength(0);
 
   // Export current result
+  await revealAction(page, '导出当前结果');
   const waiting = page.waitForEvent('download');
   await page.getByRole('button', { name: '导出当前结果', exact: true }).click();
   const download = await waiting;
