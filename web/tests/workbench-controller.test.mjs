@@ -1444,10 +1444,18 @@ test('a manuscript run is charged, paced and refused over the stream route as ov
   const gone = await run([CAPABILITY_TRANSLATION_STREAM], { refused: { code: 'not_found', status: 404 } });
   assert.equal(gone.log[0].stopCode, 'upstream_not_found');
   assert.equal(gone.log[0].pool.translation_used, 1);
+  // The short-text path has the same rule.
+  const short = await manuscript([CAPABILITY_TRANSLATION_STREAM], { refused: { code: 'not_found', status: 404 } });
+  short.doc.editText('source', '短句。');
+  await short.doc.translateInReview();
+  assert.equal(short.sent.length, 1);
+  assert.equal(short.DB.row().translation_used, 1);
+  short.doc.dispose();
+  short.DB.close();
 });
 
 /** A Core stream the test drives: `next` hands out the one that opened, to draft, fail or finish it. */
-function scriptedStreams(drafts = true) {
+function scriptedStreams() {
   let channel;
   const stream = (id, text) => new ReadableStream({
     start(controller) {
@@ -1455,7 +1463,7 @@ function scriptedStreams(drafts = true) {
       push(startFrame(id, text));
       const at = { index: 0, start: 0, end: Array.from(text).length };
       channel = {
-        draft: value => drafts && push(sseFrame('draft', { ...at, text: value })),
+        draft: value => push(sseFrame('draft', { ...at, text: value })),
         fail: () => { push(sseFrame('error', { request_id: id, code: 'llm_unavailable', message: 'no', completed_segments: 0, retryable: true })); controller.close(); },
         finish: value => {
           push(sseFrame('segment', { ...at, text: value, kind: 'llm', dictionary_miss: false, preview: true }));
@@ -1471,65 +1479,65 @@ function scriptedStreams(drafts = true) {
 }
 
 test('a draft stays out of the manuscript and the saved file until its segment replaces it', async () => {
-  const run = async drafts => {
-    const { stream, next } = scriptedStreams(drafts);
-    const { doc, DB, clock, sent } = await manuscript([CAPABILITY_TRANSLATION_STREAM], { stream });
-    // Publishes `value` as the draft and checks that nothing but the draft slot took it.
-    const show = async (open, value) => {
-      const before = doc.getSnapshot();
-      open.draft(value);
-      if (drafts) await waitUntil(() => doc.getSnapshot().segmentDraft?.text === value, 500);
-      assert.equal(doc.getSnapshot().draft, before.draft);
-      assert.equal(doc.getSnapshot().history, before.history);
-      assert.ok(!doc.save().content.includes('PROVISIONAL'));
-    };
-    const outcome = () => ({ target: doc.getSnapshot().draft.target, shown: doc.getSnapshot().segmentDraft });
+  const { stream, next } = scriptedStreams();
+  const { doc, DB, clock, sent } = await manuscript([CAPABILITY_TRANSLATION_STREAM], { stream });
+  // Publishes `value` as the draft and checks that nothing but the draft slot took it.
+  const show = async (open, value) => {
+    const before = doc.getSnapshot();
+    open.draft(value);
+    await waitUntil(() => doc.getSnapshot().segmentDraft?.text === value, 500);
+    assert.equal(doc.getSnapshot().draft, before.draft);
+    assert.equal(doc.getSnapshot().history, before.history);
+    assert.ok(!doc.save().content.includes('PROVISIONAL'));
+  };
+  const kept = () => {
+    assert.equal(doc.getSnapshot().draft.target, 'Final one.\n\n');
+    assert.equal(doc.getSnapshot().segmentDraft, null);
+  };
 
-    doc.editText('source', PIECES.join('\n\n'));
-    doc.startTranslateRun();
-    const first = await next();
-    await show(first, 'PROVISIONAL, longer than what follows.');
-    await show(first, 'PROVISIONAL.');
-    first.finish('Final one.');
-    await waitUntil(() => doc.getSnapshot().run.phase === 'waiting', 500);
-    const results = [outcome()];
-    DB.advance(60);
-    await clock.advance(60_000);
-    const second = await next();
-    await show(second, 'PROVISIONAL two.');
-    second.fail();
-    await waitUntil(() => doc.getSnapshot().run.phase === 'stopped', 500);
-    results.push(outcome());
+  doc.editText('source', PIECES.join('\n\n'));
+  doc.startTranslateRun();
+  const first = await next();
+  await show(first, 'PROVISIONAL, longer than what follows.');
+  await show(first, 'PROVISIONAL.');
+  first.finish('Final one.');
+  await waitUntil(() => doc.getSnapshot().run.phase === 'waiting', 500);
+  kept();
+  DB.advance(60);
+  await clock.advance(60_000);
+  const second = await next();
+  await show(second, 'PROVISIONAL two.');
+  second.fail();
+  await waitUntil(() => doc.getSnapshot().run.phase === 'stopped', 500);
+  kept();
 
-    // Sent again by the user, then stopped while its draft shows.
-    DB.advance(60);
-    doc.resumeRun();
-    await show(await next(), 'PROVISIONAL again.');
-    doc.resetRun();
-    await waitUntil(() => doc.getSnapshot().segmentDraft === null, 500);
-    results.push(outcome());
+  // Sent again by the user, then stopped while its draft shows.
+  DB.advance(60);
+  doc.resumeRun();
+  await show(await next(), 'PROVISIONAL again.');
+  doc.resetRun();
+  await waitUntil(() => doc.getSnapshot().segmentDraft === null, 500);
+  kept();
 
-    // The short-text path takes the same drafts.
+  // The short-text path takes the same drafts, also over an older translation.
+  doc.editText('target', '');
+  for (const [source, final] of [['短句。', 'Short final.'], ['另一句。', 'Second short.']]) {
     DB.advance(60);
-    doc.resetRun();
-    doc.editText('target', '');
-    doc.editText('source', '短句。');
+    doc.editText('source', source);
+    const older = doc.getSnapshot().draft.target;
     const translating = doc.translateInReview();
     const short = await next();
     await show(short, 'PROVISIONAL short.');
-    short.finish('Short final.');
+    assert.equal(doc.getSnapshot().segmentDraft.at, 0);
+    assert.equal(doc.getSnapshot().draft.target, older);
+    short.finish(final);
     await translating;
-    results.push(outcome());
-    assert.equal(sent.every(s => s.body.include_drafts === true), true);
-    doc.dispose();
-    DB.close();
-    return results;
-  };
-  const results = await run(true);
-  const kept = { target: 'Final one.\n\n', shown: null };
-  assert.deepEqual(results, [kept, kept, kept, { target: 'Short final.', shown: null }]);
-  // A Core without the field sends no `draft` event: the manuscript ends up the same.
-  assert.deepEqual(await run(false), results);
+    assert.equal(doc.getSnapshot().draft.target, final);
+    assert.equal(doc.getSnapshot().segmentDraft, null);
+  }
+  assert.equal(sent.every(s => s.body.include_drafts === true), true);
+  doc.dispose();
+  DB.close();
 
   // The browser loses the Site itself: no `error` event arrives, only a stream that ends or breaks.
   for (const [lose, code] of [[c => c.close(), 'requestFailed'], [c => c.error(new TypeError('terminated')), 'networkFailed']]) {
@@ -1554,35 +1562,86 @@ test('a draft stays out of the manuscript and the saved file until its segment r
     doc.dispose();
     DB.close();
   }
+
+  // Lost after `complete`: the segment is paid for, so it is kept and the run goes on with the next one.
+  const asked = [];
+  const site = async (_path, input) => {
+    asked.push(input.text);
+    const id = `req-${asked.length}`;
+    const text = `Done ${asked.length}.`;
+    const frames = startFrame(id, input.text)
+      + sseFrame('segment', { index: 0, start: 0, end: Array.from(input.text).length, text, kind: 'llm', dictionary_miss: false, preview: true })
+      + sseFrame('complete', { kind: 'llm', text, direction: 'en', dictionary_miss: false, request_id: id });
+    let delivered = false;
+    return new Response(new ReadableStream({
+      pull(controller) {
+        if (delivered) controller.error(new TypeError('terminated'));
+        else controller.enqueue(new TextEncoder().encode(frames));
+        delivered = true;
+      },
+    }), { headers: { 'content-type': 'text/event-stream' } });
+  };
+  const paid = await manuscript([CAPABILITY_TRANSLATION_STREAM], { site });
+  paid.doc.editText('source', PIECES.join('\n\n'));
+  paid.doc.startTranslateRun();
+  await waitUntil(() => ['done', 'stopped'].includes(paid.doc.getSnapshot().run.phase), 500);
+  assert.equal(paid.doc.getSnapshot().run.phase, 'done');
+  assert.equal(paid.doc.getSnapshot().draft.target, 'Done 1.\n\nDone 2.');
+  assert.equal(asked.length, 2);
+  paid.doc.dispose();
+  paid.DB.close();
 });
 
-test('a retranslation keeps the previous translation until its first segment is written', async () => {
+test('a retranslation can be undone at every stage and never mixes with the previous translation', async () => {
   const { stream, next } = scriptedStreams();
   const { doc, DB, clock } = await manuscript([CAPABILITY_TRANSLATION_STREAM], { stream });
-  const previous = 'Old one.\n\nOld two.';
-  const shown = () => ({ target: doc.getSnapshot().draft.target, draft: doc.getSnapshot().segmentDraft?.text ?? null });
+  // One paragraph, like the text after one written segment: the paragraph count alone cannot tell them apart.
+  const previous = 'Old only.';
+  const source = `${PIECES.join('\n\n')}完。`;
+  const state = () => { const { draft, run, segmentDraft } = doc.getSnapshot(); return [draft.source, draft.target, run.kind, segmentDraft]; };
+  const phase = wanted => waitUntil(() => doc.getSnapshot().run.phase === wanted, 500);
+  const showDraft = async open => { open.draft('PROVISIONAL.'); await waitUntil(() => doc.getSnapshot().segmentDraft, 500); };
+  const retranslate = async () => { DB.advance(60); await doc.replaceTranslationByRun(); return next(); };
+  // The run paces itself before its second segment.
+  const second = async () => { await phase('waiting'); DB.advance(60); await clock.advance(60_000); return next(); };
   doc.editText('source', PIECES.join('\n\n'));
   doc.editText('target', previous);
-  await doc.replaceTranslationByRun();
+  doc.editText('source', source);
 
-  // Cut off while the first draft shows, above the previous translation.
-  const first = await next();
-  first.draft('PROVISIONAL.');
-  await waitUntil(() => doc.getSnapshot().segmentDraft, 500);
+  // Undo while the first draft shows takes back the retranslation, not the edit before it.
+  await showDraft(await retranslate());
   assert.equal(doc.getSnapshot().segmentDraft.at, 0);
-  assert.equal(doc.getSnapshot().draft.target, previous);
-  first.cut();
-  await waitUntil(() => doc.getSnapshot().run.phase === 'stopped', 500);
-  assert.deepEqual(shown(), { target: previous, draft: null });
+  doc.undo();
+  await waitUntil(() => doc.getSnapshot().segmentDraft === null, 500);
+  assert.deepEqual(state(), [source, previous, null, null]);
 
+  // Cut off before anything was written: the previous translation stays, and editing it offers no way to append to it.
+  const first = await retranslate();
+  await showDraft(first);
+  first.cut();
+  await phase('stopped');
+  assert.deepEqual(state(), [source, previous, 'translate', null]);
+  assert.equal(doc.canRestorePreviousTranslation(), false);
+  doc.editText('target', 'Old, edited.');
+  assert.notEqual(doc.resumableTranslate(), 'known');
+  doc.undo();
+
+  // Cut off after a segment was written: one step brings the previous translation back and ends the run.
   DB.advance(60);
   doc.resumeRun();
   (await next()).finish('New one.');
-  await waitUntil(() => doc.getSnapshot().run.phase === 'waiting', 500);
-  DB.advance(60);
-  await clock.advance(60_000);
-  (await next()).finish('New two.');
-  await waitUntil(() => doc.getSnapshot().run.phase === 'done', 500);
+  (await second()).cut();
+  await phase('stopped');
+  assert.equal(doc.canRestorePreviousTranslation(), true);
+  doc.undo();
+  assert.deepEqual(state(), [source, previous, null, null]);
+  assert.equal(doc.canRestorePreviousTranslation(), false);
+  assert.notEqual(doc.resumableTranslate(), 'known');
+
+  // Run to the end, the whole replacement is still one step.
+  (await retranslate()).finish('New one.');
+  (await second()).finish('New two.');
+  await phase('done');
   assert.equal(doc.getSnapshot().draft.target, 'New one.\n\nNew two.');
   doc.undo();
   assert.equal(doc.getSnapshot().draft.target, previous);

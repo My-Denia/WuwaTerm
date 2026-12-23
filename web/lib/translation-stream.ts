@@ -251,6 +251,11 @@ export function assembleStreamPreview(
   return out;
 }
 
+/** Whether a refused stream request cost nothing, so the plain route may be asked instead: the Site's own refusal comes
+ * before admission, and so does a server without this route. Any other refusal is the answer; asking again charges again. */
+export const streamUnspent = (status: number, reason: unknown): boolean =>
+  reason === 'translation_stream_unavailable' || (!reason && (status === 404 || status === 405));
+
 /**
  * One translation over the stream, answered like the plain request so the caller reads both alike; `onDraft` gets the
  * unchecked text while the model writes. Null when there is no stream to read and nothing was spent.
@@ -264,11 +269,7 @@ export async function translateOverStream(
   const response = await streamPost('/api/translations/stream', body, { signal });
   if (!response.ok || !(response.headers.get('content-type') ?? '').startsWith('text/event-stream')) {
     const value = await response.json().catch(() => null) as { reason?: unknown } | null;
-    // Fall back only when nothing was charged: the Site's own refusal comes before admission, and so does a server
-    // without this route. Anything else is the answer, or a second request would be charged again.
-    const unspent = value?.reason === 'translation_stream_unavailable'
-      || (!value?.reason && (response.status === 404 || response.status === 405));
-    return unspent ? null : { response, value };
+    return streamUnspent(response.status, value?.reason) ? null : { response, value };
   }
   const end: { complete?: TranslationStreamCompleteEvent; error?: TranslationStreamErrorEvent } = {};
   await consumeTranslationStream(response, {
@@ -279,6 +280,8 @@ export async function translateOverStream(
       else if (event.type === 'error') end.error = event;
     },
   }).catch((cause: unknown) => {
+    // With the outcome already in, the translation is whole and paid for (or the refusal is known).
+    if (end.complete || end.error) return;
     // A connection lost while reading is reported like one lost while asking.
     throw cause instanceof TypeError ? new NetworkError(cause.message, { cause }) : cause;
   });
@@ -290,16 +293,15 @@ export async function translateOverStream(
   return { response: new Response(null, { status: 502 }), value: { reason, ...(id === 'proxy' ? {} : { request_id: id }) } };
 }
 
-/** Unchecked text of the segment being translated. It is shown at `at` (a scalar offset of the translation; null when
- * the box already holds an older translation) only while both texts read as when the request left, and is never part of
- * the document, its history or anything saved. */
-export type SegmentDraft = { source: string; target: string; at: number | null; text: string };
+/** Unchecked text of the segment being translated. It is shown at `at` (a scalar offset of the translation) only while
+ * both texts read as when the request left, and is never part of the document, its history or anything saved. */
+export type SegmentDraft = { source: string; target: string; at: number; text: string };
 
 /** Publishes the draft of one request; `clear` removes it unless a later request has published its own. */
 export function draftSlot(host: {
   getState(): { draft: { source: string; target: string }; segmentDraft: SegmentDraft | null };
   setState(update: { segmentDraft: SegmentDraft | null }): void;
-}, at: number | null) {
+}, at: number) {
   const { source, target } = host.getState().draft;
   let mine: SegmentDraft | null = null;
   return {

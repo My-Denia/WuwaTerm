@@ -420,6 +420,8 @@ export type TranslateRunPlan = {
     baseAlignments: Draft['alignments'];
     segmentPromptReferences?: Record<number, PromptReferenceRecord>;
   };
+  /** The undo step taken when the run first wrote over a translation; undoing it brings that translation back. */
+  replacedSerial?: number;
 };
 
 export type CompositionState = {
@@ -481,6 +483,8 @@ export type WorkbenchRuntimeState = {
   targetedAbort: AbortController | null;
   tmPrepareAbort: AbortController | null;
   tmPrepareGeneration: number;
+  /** The draft a retranslation is being prepared from; undo cancels that preparation instead of an earlier edit. */
+  tmPrepareReplaceDraft: Draft | null;
   tmSimilarIndex: { entries: readonly TmEntry[]; index: TmSimilarIndex } | null;
   establishedRenderingsCache: EstablishedRenderingsCache | null;
   runGeneration: number;

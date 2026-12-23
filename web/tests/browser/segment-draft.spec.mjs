@@ -64,7 +64,7 @@ async function heldStream(page, n) {
 
 const twoFrames = page => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
 
-test('on a phone the draft stays in view until the reader scrolls, and a dropped connection leaves only checked segments', async ({ page }) => {
+test('on a phone the draft stays in view until the reader takes over, and following never moves the source', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openWithHeldStreams(page);
   await page.getByRole('button', { name: semanticMsg('zh').translateLong, exact: true }).click();
@@ -75,6 +75,8 @@ test('on a phone the draft stays in view until the reader scrolls, and a dropped
     const frame = el.getBoundingClientRect();
     return !!box && box.bottom > frame.top && box.bottom <= frame.bottom + 1;
   });
+  const longer = 'The Shorekeeper hands the record to the Rover. '.repeat(6);
+  const resume = () => page.getByRole('button', { name: semanticMsg('zh').resumeTranslate, exact: true }).click();
 
   const first = await heldStream(page, 1);
   await first.draft('The Midnight Rangers');
@@ -96,10 +98,13 @@ test('on a phone the draft stays in view until the reader scrolls, and a dropped
   await twoFrames(page);
   expect((await tops())[0]).toBe(sourceTop);
 
+  // The reader scrolls, then pauses: neither the pause nor a longer draft pulls the box back.
   await scroller.hover();
   await page.mouse.wheel(0, -5_000);
   await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBe(0);
-  await second.draft('The Shorekeeper hands the record to the Rover. '.repeat(6));
+  await page.getByRole('button', { name: semanticMsg('zh').pause, exact: true }).click();
+  await second.draft(longer);
+  await expect(draft).toContainText('Rover');
   await twoFrames(page);
   expect(await scroller.evaluate(el => el.scrollTop)).toBe(0);
 
@@ -108,37 +113,74 @@ test('on a phone the draft stays in view until the reader scrolls, and a dropped
   await expectEditorValue(page, '#review-target', `${TALL}\n\n`);
 
   // Continuing follows again. Scrolling the source, which takes the translation box with it, ends that as well.
-  await page.getByRole('button', { name: semanticMsg('zh').resumeTranslate, exact: true }).click();
+  await resume();
   const third = await heldStream(page, 3);
   await third.draft('The Shorekeeper');
   await expect.poll(endOfDraftShows).toBe(true);
+  const [before] = await tops();
   await source.hover();
   await page.mouse.wheel(0, 200);
-  await expect.poll(async () => (await tops())[0]).toBeGreaterThan(sourceTop);
+  await expect.poll(async () => (await tops())[0]).toBeGreaterThan(before);
   await twoFrames(page);
   const held = await tops();
-  await third.draft('The Shorekeeper hands the record to the Rover. '.repeat(6));
+  await third.draft(longer);
   await expect(draft).toContainText('Rover');
   await twoFrames(page);
   expect(await tops()).toEqual(held);
+  await third.drop();
+
+  // A segment written while following leaves the source where it was, the last one too.
+  await resume();
+  const fourth = await heldStream(page, 4);
+  await fourth.draft('The Shorekeeper');
+  await expect.poll(endOfDraftShows).toBe(true);
+  await twoFrames(page);
+  const [kept] = await tops();
+  await fourth.finish(TALL);
+  const fifth = await heldStream(page, 5);
+  await fifth.draft('The Rover');
+  await expect.poll(endOfDraftShows).toBe(true);
+  await twoFrames(page);
+  expect((await tops())[0]).toBe(kept);
+  await fifth.finish(TALL);
+  await expectEditorValue(page, '#review-target', `${TALL}\n\n${TALL}\n\n${TALL}`);
+  await twoFrames(page);
+  expect((await tops())[0]).toBe(kept);
 });
 
-test('a retranslation that fails before its first segment leaves the previous translation in the box', async ({ page }) => {
+test('a retranslation is taken back by undo before anything is written, and by its own button after', async ({ page }) => {
   const previous = 'Old first paragraph.\n\nOld second paragraph.\n\nOld third paragraph.';
   await openWithHeldStreams(page);
   await fillEditor(page, '#review-target', previous);
   // The source is revised after that translation, so it is offered again.
-  await fillEditor(page, '#review-source', `${SOURCE}完。`);
-  await page.getByRole('button', { name: M.review.translateUpdate, exact: true }).click();
-  await page.getByRole('button', { name: M.review.retranslateConfirm, exact: true }).click();
-
-  const stream = await heldStream(page, 1);
-  await stream.draft('The Midnight Rangers');
+  const revised = `${SOURCE}完。`;
+  await fillEditor(page, '#review-source', revised);
+  const retranslate = async () => {
+    await page.getByRole('button', { name: M.review.translateUpdate, exact: true }).click();
+    await page.getByRole('button', { name: M.review.retranslateConfirm, exact: true }).click();
+  };
   const draft = page.getByTestId('segment-draft');
+  const restore = page.getByRole('button', { name: semanticMsg('zh').restorePrevious, exact: true });
+  const resume = page.getByRole('button', { name: semanticMsg('zh').resumeTranslate, exact: true });
+
+  await retranslate();
+  const first = await heldStream(page, 1);
+  await first.draft('The Midnight Rangers');
   await expect(draft).toBeInViewport();
   await expectEditorValue(page, '#review-target', previous);
-  await stream.refuse();
+  await page.getByRole('button', { name: M.review.undo, exact: true }).click();
   await expect(draft).toHaveCount(0);
   await expectEditorValue(page, '#review-target', previous);
-  await expect(page.getByTestId('translate-run')).toBeVisible();
+  await expectEditorValue(page, '#review-source', revised);
+
+  await retranslate();
+  await (await heldStream(page, 2)).finish('New first paragraph.');
+  const third = await heldStream(page, 3);
+  await third.draft('The Shorekeeper');
+  await third.drop();
+  await expect(resume).toBeVisible();
+  await restore.click();
+  await expectEditorValue(page, '#review-target', previous);
+  await expect(restore).toHaveCount(0);
+  await expect(resume).toHaveCount(0);
 });

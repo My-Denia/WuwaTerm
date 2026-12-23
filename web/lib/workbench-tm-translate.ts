@@ -226,7 +226,9 @@ export function resumableTranslate(
   if (last && last.text === d.target && last.source !== d.source) return null;
   if (holdsFinishedTranslation(host, d) || !buildTranslatePlan(host, d, semanticState, basis)) return null;
   if (d.alignments !== null) return 'known';
-  return runPlanFor(host, d) && host.getState().run.items.some(item => item.status !== 'done')
+  const plan = runPlanFor(host, d);
+  // A run that has written nothing says nothing about which part of the text in the box is missing.
+  return plan && !plan.staged && host.getState().run.items.some(item => item.status !== 'done')
     && translateRunMatches(host, d) ? 'known' : 'guess';
 }
 
@@ -1007,6 +1009,8 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   // segment goes above it; with reused segments not yet written, the draft's offset is not on screen, so none shows.
   const liveDraft = draftSlot(host, plan.staged ? 0 : draftAt);
   try {
+    // The plain route here can go once every supported Core is 0.33 or later, WUWATERM_DISABLE_STREAM_PROXY is retired
+    // and retranslating one segment streams too.
     const { response, value } = (streams
       ? await translateOverStream(host.streamPost, fitted.body, signal, text => { if (live() && !plan.staged?.draft.target) liveDraft.write(text); })
       : null) ?? await host.post('/api/translations', fitted.body, { signal, allowInvalidJson: true });
@@ -1176,7 +1180,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
       references: resolvedReferences,
       requestId,
     } : null;
-    host.commit({
+    const undoSerial = host.commit({
       draft: nextDraft,
       ...(splices ? { splices } : {}),
       ...(fillRemap ? { invalidated: fillRemap.invalidated } : {}),
@@ -1229,6 +1233,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         };
       },
     });
+    if (staged && latest.target.trim() && undoSerial !== null) plan.replacedSerial = undoSerial;
     host.dispatchRun({ type: 'done', key: item.key });
   } catch (cause) {
     if (live() && !signal.aborted) {
@@ -1248,16 +1253,16 @@ export async function replaceTranslationByRun(host: WorkbenchHost): Promise<void
   const { draft } = state;
   if (state.tmPreparing || isRunActive(state.run, state.pairTranslating) || !draft.source.trim()) return;
   const tmEntries = host.currentTmEntries();
+  host.discardInFlight();
+  host.setState({ notice: null, error: null, tmReceipt: null });
   if (tmEntries.length > 0 && segmentParagraphs(draft.source).length > 1
-    && await startIncrementalTmTranslateRun(host, draft, tmEntries, true, { requireReuse: true, stageUntilFirstSuccess: true })) return;
+    && await startIncrementalTmTranslateRun(host, draft, tmEntries, true, { stageUntilFirstSuccess: true })) return;
   const blank: Draft = { ...draft, target: '', alignments: null };
   const built = buildTranslatePlan(host, blank);
   if (!built) return;
   built.plan.staged = { draft: blank, baseAlignments: draft.alignments };
   built.plan.expectedTarget = draft.target;
-  host.discardInFlight();
   host.rt.translateRun = built.plan;
-  host.setState({ notice: null, error: null, tmReceipt: null });
   host.startBatch('translate', built.items);
 }
 
@@ -1300,6 +1305,7 @@ export async function startIncrementalTmTranslateRun(
   host.rt.tmPrepareAbort?.abort();
   const abort = new AbortController();
   host.rt.tmPrepareAbort = abort;
+  host.rt.tmPrepareReplaceDraft = options.stageUntilFirstSuccess ? startDraft : null;
   const prepGen = ++host.rt.tmPrepareGeneration;
   const epoch = host.rt.documentEpoch;
   const live = () =>
@@ -1425,7 +1431,12 @@ export async function startIncrementalTmTranslateRun(
       return false;
     }
 
-    let updatedDraft: Draft = startDraft;
+    // Replacing a whole translation starts from an empty one, also when the memory gives nothing back: the receipt
+    // still says what was looked up.
+    const baseDraft: Draft = isBlankMode && options.stageUntilFirstSuccess
+      ? { ...startDraft, target: '', alignments: null }
+      : startDraft;
+    let updatedDraft: Draft = baseDraft;
     let appliedReusedUnits: (CandidateUnit & { targetText: string })[] = [];
     let scheduledRemainingCount = candidates.length;
 
@@ -1706,6 +1717,8 @@ export async function startIncrementalTmTranslateRun(
 
     const built = buildTranslatePlan(host, updatedDraft);
     if (!built) {
+      // Nothing to reuse and no plan: the previous translation stays.
+      if (baseDraft !== startDraft && !appliedReusedUnits.length) return false;
       const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(
         curStateAfterCheck,
         updatedDraft,

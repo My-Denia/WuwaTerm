@@ -21,8 +21,7 @@ const draftBox = (label: string, text: string) => <div className="stream-skeleto
 type Props = ComponentPropsWithoutRef<typeof EditorSurfaceAdapter> & { doc: WorkbenchController; draftLabel: string };
 
 export const TargetEditor = forwardRef<EditorSurfaceHandle, Props>(function TargetEditor({ doc, draftLabel, ...props }, ref) {
-  const live = useWorkbenchSelector(doc, selectDraft);
-  const shown = live && live.at !== null ? live : null;
+  const shown = useWorkbenchSelector(doc, selectDraft);
   const following = useWorkbenchSelector(doc, selectWriting);
   // The native box cannot hold a second text, so there the draft lies over it and clicks reach the box underneath.
   return <div className={props.enhanced ? 'draft-slot' : 'draft-stack'}>
@@ -30,9 +29,3 @@ export const TargetEditor = forwardRef<EditorSurfaceHandle, Props>(function Targ
     {!props.enhanced && shown && draftBox(draftLabel, shown.text)}
   </div>;
 });
-
-/** For the streaming card: the draft of a box that already holds an older translation. */
-export function CardDraft({ doc, label }: { doc: WorkbenchController; label: string }) {
-  const live = useWorkbenchSelector(doc, selectDraft);
-  return live && live.at === null ? draftBox(label, live.text) : null;
-}

@@ -22,7 +22,7 @@ import {
 import type { TermbaseExternalFeedback } from '../my-terms';
 import { PromptReferencesPanel } from '../prompt-references-panel';
 import { RequestId } from '../request-feedback';
-import { CardDraft, TargetEditor } from './target-editor';
+import { TargetEditor } from './target-editor';
 import { TranslateRun } from './translate-run';
 import { WORKSPACE_HIGHLIGHT_CAP } from './workspace-highlights';
 import { directionOf } from '../../../lib/direction.js';
@@ -56,7 +56,6 @@ const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
   entityProfiles: s.entityProfiles,
 });
 
-const selectDrafting = (s: WorkbenchSnapshot) => !!s.segmentDraft;
 const selectSendingRun = (s: WorkbenchSnapshot) => s.run.kind === 'translate' && (s.run.phase === 'running' || s.run.phase === 'waiting');
 
 /** Rarely used tools, exports and switches, folded so the main actions stay few. */
@@ -339,8 +338,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const translateButton = !quick && !canResumeRun && ((!!source.trim() && (!target.trim() || sourceDirtyForTranslation)) || translating)
     && <button className={translatePrimary ? undefined : 'secondary-button'} type="button" disabled={!source.trim() || phase === 'loading' || translating || semanticRunActive || snapshot.tmPreparing || translationClosed} onClick={onTranslateInReview}>{translating || snapshot.tmPreparing ? m.review.translateLoading : target.trim() ? m.review.translateUpdate : semanticMsg(lang).translateLong}</button>;
   const sendingRun = useWorkbenchSelector(doc, selectSendingRun);
-  // Whether there is one, not its text: the pane does not repaint as a draft grows.
-  const drafting = useWorkbenchSelector(doc, selectDrafting);
   const hasText = Boolean(source.trim() || target.trim());
   const bothTexts = !!source.trim() && !!target.trim();
   // One way into the review at a time, under one name: texts that did not come from this page and have no result yet
@@ -621,7 +618,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
                   ? fill(m.streaming.stageFinalizing, { done: translationStream.completedSegments, total: translationStream.totalSegments })
                   : fill(m.streaming.stageTranslating, { done: translationStream.completedSegments, total: translationStream.totalSegments })}
           </strong>
-          {!drafting && <span className="streaming-preview-tag">{m.streaming.previewTag}</span>}
+          <span className="streaming-preview-tag">{m.streaming.previewTag}</span>
         </div>
         <progress max={Math.max(1, translationStream.totalSegments)} value={Math.min(translationStream.completedSegments, translationStream.totalSegments)} />
         {translationStream.previewText ? (
@@ -639,8 +636,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             </div>
           </div>
         ) : null}
-        <CardDraft doc={doc} label={m.streaming.previewTag} />
-        {!drafting && translationStream.totalSegments > translationStream.segments.length && (
+        {translationStream.totalSegments > translationStream.segments.length && (
           <ul className="stream-skeleton-list" data-testid="streaming-skeleton-list">
             {Array.from({ length: Math.min(4, translationStream.totalSegments - translationStream.segments.length) }, (_, idx) => (
               <li className="stream-skeleton-row" key={idx}>

@@ -22,6 +22,7 @@ import {
   assembleStreamPreview,
   consumeTranslationStream,
   draftSlot,
+  streamUnspent,
   type TranslationStreamCompleteEvent,
   type TranslationStreamErrorEvent,
   type TranslationStreamSegmentEvent,
@@ -554,8 +555,24 @@ export function undoStep(host: WorkbenchHost): void {
   host.rt.activeTypingTx = null;
   host.rt.composition = null;
   const state = host.getState();
+  // A retranslation that has written nothing yet is what undo takes back first: the boxes still hold the state it
+  // started from, and the step before it is the user's own edit.
+  const plan = host.rt.translateRun;
+  if (plan?.staged && state.run.kind === 'translate' && isRunActive(state.run)
+    && state.draft.source === plan.source && state.draft.target === plan.expectedTarget) {
+    host.resetRun();
+    return;
+  }
+  if (state.tmPreparing && state.draft === host.rt.tmPrepareReplaceDraft) {
+    host.rt.tmPrepareAbort?.abort();
+    host.setState({ tmPreparing: false });
+    return;
+  }
   const last = state.history.at(-1) as UndoEntry | undefined;
   if (!last) return;
+  // Taking back a run's first segment brings the previous translation back, so the run ends with it: continuing
+  // would send only the rest.
+  if (last.serial === plan?.replacedSerial) host.resetRun();
   const nextHistory = state.history.slice(0, -1);
   const notice = last.reports ? 'undoWithReports' : 'undoLocal';
   const clearLastSemantic = state.lastSemanticAction?.marker === last.serial;
@@ -1020,13 +1037,6 @@ export function applyTargetSpansReplacement(
   return { appliedCount: applied.appliedCount, firstSpan: applied.firstSpan };
 }
 
-function isStreamFallbackReason(status: number, reason: string): boolean {
-  return status === 404
-    || status === 405
-    || reason === 'translation_stream_unavailable'
-    || reason === 'upstream_not_found';
-}
-
 export async function translateInReviewDocument(host: WorkbenchHost, options: { translationClosed?: boolean } = {}): Promise<void> {
   const state = host.getState();
   const { draft, phase, translating, tmPreparing, run, pairTranslating, sourceDirtyForTranslation } = state;
@@ -1090,7 +1100,8 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
   if (activeStream) host.rt.activeStream = activeStream;
   host.setState({ translating: true, translationStream: null, notice: null, contextTrimmed: false, inFlight: true, tmReceipt: null });
   const startedAt = host.clock.now();
-  const liveDraft = draftSlot(host, target.trim() ? null : chars(target).length);
+  // Over the box, also when it holds an older translation: the draft is what that translation is about to become.
+  const liveDraft = draftSlot(host, 0);
 
   const auto = host.getState().workspaceMode === 'quick' && draft.direction === null;
   try {
@@ -1128,6 +1139,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
       ...(auto ? {} : { to: direction }),
       ...context,
       ...(promptRefsOn ? { include_prompt_references: true } : {}),
+      ...(known.includes(CAPABILITY_TRANSLATION_STREAM) ? { include_drafts: true } : {}),
     };
     const fitted = fitRequestBody(rawBody);
     if (!fitted.fits) {
@@ -1152,7 +1164,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
       let shouldFallbackToSync = false;
       let response: Response | null = null;
       try {
-        response = await host.streamPost('/api/translations/stream', { ...body, include_drafts: true }, { signal: abort.signal });
+        response = await host.streamPost('/api/translations/stream', body, { signal: abort.signal });
       } catch (cause) {
         if (host.rt.disposed || abort.signal.aborted || host.rt.docGeneration !== mine || host.rt.documentEpoch !== startEpoch) return;
         throw cause;
@@ -1160,18 +1172,16 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
       if (host.rt.disposed || abort.signal.aborted || host.rt.docGeneration !== mine || host.rt.documentEpoch !== startEpoch) return;
 
       const contentType = (response.headers.get('content-type') ?? '').split(';', 1)[0]!.trim().toLowerCase();
-      if (!response.ok) {
+      if (!response.ok || contentType !== 'text/event-stream' || !response.body) {
         let value: unknown = null;
         try { value = await response.json(); } catch { value = null; }
         const reason = value && typeof value === 'object' && 'reason' in value && typeof (value as { reason?: unknown }).reason === 'string'
           ? String((value as { reason: string }).reason) : '';
-        if (isStreamFallbackReason(response.status, reason)) {
+        if (streamUnspent(response.status, reason)) {
           shouldFallbackToSync = true;
         } else {
           throw Object.assign(new Error(), { gahReason: reason, gahDetail: failureFields(response, value) });
         }
-      } else if (contentType !== 'text/event-stream' || !response.body) {
-        shouldFallbackToSync = true;
       }
 
       if (!shouldFallbackToSync && response) {

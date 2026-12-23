@@ -59,7 +59,7 @@ export type Cm6EditorProps = {
   labelledBy?: string;
   hidden?: boolean;
   highlights?: readonly EditorHighlight[] | null;
-  draft?: { at: number | null; text: string } | null;
+  draft?: { at: number; text: string } | null;
   draftLabel?: string;
   /** Whether a translation is being written; each time it starts, the editor follows the draft again. */
   following?: boolean;
@@ -108,7 +108,7 @@ class DraftWidget extends WidgetType {
 }
 
 /** Scrolls the editor, never the page, so that the end of the draft is on screen. */
-function followDraft(view: EditorView, at: number, beforeScroll: () => void) {
+function followDraft(view: EditorView, at: number) {
   view.requestMeasure({
     key: followDraft,
     read: () => {
@@ -119,12 +119,7 @@ function followDraft(view: EditorView, at: number, beforeScroll: () => void) {
       if (box.bottom > frame.bottom) return box.bottom - frame.bottom;
       return box.bottom <= frame.top ? box.top - frame.top : 0;
     },
-    write: by => {
-      if (!by) return;
-      // A scroll of our own: it must not carry the other box along as the reader's scrolling does.
-      beforeScroll();
-      view.scrollDOM.scrollTop += by;
-    },
+    write: by => { view.scrollDOM.scrollTop += by; },
   });
 }
 
@@ -335,7 +330,8 @@ export type Cm6EditorHandle = EditorSurfaceHandle & {
 export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm6Editor(props, ref) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const tookOver = useRef(false);
+  // Whether this box is following a draft: from the start of a translation until the reader scrolls or clicks in either box.
+  const leading = useRef(false);
   const editableComp = useRef(new Compartment());
   const readOnlyComp = useRef(new Compartment());
   const placeholderComp = useRef(new Compartment());
@@ -590,7 +586,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
     const panes = view.dom.closest('.editor-panes') ?? view.dom;
     const takeOverEvents = ['wheel', 'touchmove', 'pointerdown', 'keydown'];
     const takeOver = (event: Event) => {
-      if ((event.target as Element).closest('.cm-editor')) tookOver.current = true;
+      if ((event.target as Element).closest('.cm-editor')) leading.current = false;
     };
     for (const type of takeOverEvents) panes.addEventListener(type, takeOver, { passive: true });
     lastViewRawRef.current = latestRaw.current;
@@ -646,7 +642,9 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       if (snap) onStateSnapshotRef.current?.(snap);
     };
     const onScroll = () => {
-      if (suppressScroll.current || composingActiveRef.current || view.composing) return;
+      // While the box follows the draft, its scrolling is not the reader's: the other box stays where it is, also when
+      // the last segment's scroll arrives after the translation has ended.
+      if (leading.current || suppressScroll.current || composingActiveRef.current || view.composing) return;
       const ratio = readScrollRatio(view.scrollDOM);
       if (ratio !== null) {
         const snap = captureViewSnapshot(view);
@@ -832,11 +830,11 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
   // Draw the draft after the value above is in the document, and keep it in view until the user scrolls or clicks in
   // the editor. The next translation follows again.
   const { draft, draftLabel = '', following } = props;
-  useEffect(() => { tookOver.current = false; }, [following]);
+  useEffect(() => { if (following) leading.current = true; }, [following]);
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    const offset = draft && draft.at !== null ? scalarToDomUtf16(props.value, draft.at) : null;
+    const offset = draft ? scalarToDomUtf16(props.value, draft.at) : null;
     let decorations: DecorationSet = Decoration.none;
     if (draft && offset !== null) {
       const at = Math.min(offset, view.state.doc.length);
@@ -844,7 +842,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       const side = view.state.doc.lineAt(at).from === at ? -1 : 1;
       decorations = Decoration.set(Decoration.widget({ widget: new DraftWidget(draft.text, draftLabel), block: true, side }).range(at));
       view.dispatch({ effects: setDraftEffect.of(decorations), annotations: externalSync.of(true) });
-      if (!tookOver.current) followDraft(view, at, suppressScrollBriefly);
+      if (leading.current) followDraft(view, at);
     } else if (view.state.field(draftField) !== Decoration.none) {
       // A box that gets shorter as the draft goes may be scrolled by the browser; that is not the reader either.
       suppressScrollBriefly();
