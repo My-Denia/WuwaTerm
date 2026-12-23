@@ -207,7 +207,7 @@ def test_surrounding_spaces_are_not_trimmed(tmp_path, sample_db, monkeypatch):
     _assert_projection(_project(body), stored)
 
 
-def test_site_rejects_an_unapproved_key_on_the_real_meta_body(
+def test_site_never_forwards_an_unapproved_key_from_the_real_meta_body(
     tmp_path, sample_db, monkeypatch
 ):
     db = _copy_db(tmp_path, sample_db)
@@ -219,12 +219,15 @@ def test_site_rejects_an_unapproved_key_on_the_real_meta_body(
 
     contaminated = dict(body)
     contaminated["source_repo_url"] = "not-a-version-field"
-    rejected = _project(contaminated)
-    assert rejected["status"] == 502
-    assert rejected["body"] == {
-        "status": "unavailable",
-        "reason": "upstream_schema_mismatch",
-    }
+    projected = _project(contaminated)
+    # Released Web up to 0.19.0 refuses the whole body; later Web drops the key.
+    if projected["status"] == 502:
+        assert projected["body"] == {
+            "status": "unavailable",
+            "reason": "upstream_schema_mismatch",
+        }
+    else:
+        _assert_projection(projected, RECORDED)
 
 
 def test_site_rejects_a_partial_provenance_shape_on_the_real_meta_body(

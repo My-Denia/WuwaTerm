@@ -7,6 +7,7 @@ export const WORKER_LIB_MODULES = Object.freeze([
   'lib/wuwaterm-proxy.js',
   'lib/hosted-core.js',
   'lib/wire-text.js',
+  'lib/wire-pick.js',
   'lib/shared-pool.js',
   'lib/manuscript.js',
   'lib/review-report.js',
