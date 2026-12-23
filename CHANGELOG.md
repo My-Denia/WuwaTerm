@@ -6,7 +6,9 @@ does not distribute generated game data or generated SQLite databases.
 ## 0.35.0 - 2026-12-23
 
 - **Upgrading from 0.34.0:** Update the runtime only. Keep both databases.
-  Default installations and HTTP clients need no changes.
+  Default installations and HTTP clients need no changes. Upgrading from
+  0.33.0 or earlier still requires rebuilding both databases together for
+  WutheringData 4.0.0 (see [upgrade steps](docs/self-hosting.md#upgrade)).
 - **Custom settings:** Remove `WUWATERM_TRANSLATION_DOCUMENT_BRIEF` and
   `WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT`. If you set
   `WUWATERM_TRANSLATION_THINKING_EN_ZH=auto`, unset it to use the default
@@ -17,7 +19,6 @@ does not distribute generated game data or generated SQLite databases.
   Release checks verify the bundled OpenSSL 3.5 series (#692).
 - The API starts listening before loading trusted certificates for model
   requests. Model clients share the loaded TLS context (#693).
-
 - Removed the opt-in `DocumentBrief` pre-analysis and `DocState`.
   `WUWATERM_TRANSLATION_DOCUMENT_BRIEF` is no longer read: a deployment that
   set it to `on` loses the extra model call and the confirmed renderings the
