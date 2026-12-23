@@ -1104,6 +1104,7 @@ def _archive_textmaps_available(root: Path) -> bool:
 def extract_archive_and_mining(
     data_dir: str | Path,
     *,
+    aligned: Iterable[tuple[str, str, str]],
     check_cancelled: Callable[[], None] | None = None,
 ) -> ArchiveMiningBundle:
     """Extract archive dossiers and mine the aligned corpus for one KB build.
@@ -1122,7 +1123,7 @@ def extract_archive_and_mining(
     observe_cancellation(check_cancelled)
     if not archive.cards:
         return ArchiveMiningBundle(archive=archive, status="skipped_no_cards")
-    mining = mine_aligned_corpus(root, archive.cards, archive.cv_names)
+    mining = mine_aligned_corpus(aligned, archive.cards, archive.cv_names)
     observe_cancellation(check_cancelled)
     return ArchiveMiningBundle(archive=archive, mining=mining, status="included")
 
@@ -2078,12 +2079,11 @@ def build_knowledge_database(
 
     # Drop both key indexes before the archive and phrase passes.
     aligned = [
-        (zh, en) for key in textmaps.zh.texts
+        (key, zh, en) for key in textmaps.zh.texts
         if (zh := textmaps.zh.text(key)) and (en := textmaps.en.text(key))
-        and "***" not in zh and "***" not in en
     ]
     del textmaps
-    archive_mining = extract_archive_and_mining(root, check_cancelled=check_cancelled)
+    archive_mining = extract_archive_and_mining(root, aligned=aligned, check_cancelled=check_cancelled)
     stats = create_knowledge_database(
         db_path,
         entities=entities,
@@ -2100,7 +2100,10 @@ def build_knowledge_database(
         flow_path=flow_path,
         archive=archive_mining.archive,
         mining=archive_mining.mining,
-        evidence_lines=((census_text(z), census_text(e)) for z, e in aligned),
+        evidence_lines=(
+            (census_text(z), census_text(e)) for _, z, e in aligned
+            if "***" not in z and "***" not in e
+        ),
         check_cancelled=check_cancelled,
     )
     return replace(stats, parallel_redirects_excluded=redirects_excluded)

@@ -4329,7 +4329,7 @@ def test_structured_tables_stay_empty_without_three_language_textmaps(tmp_path: 
     from wuwaterm.knowledge_builder import extract_archive_and_mining
 
     data_dir = _build_synthetic_wutheringdata(tmp_path / "wutheringdata")
-    assert extract_archive_and_mining(data_dir).status == "skipped_missing_textmaps"
+    assert extract_archive_and_mining(data_dir, aligned=()).status == "skipped_missing_textmaps"
 
     kb_path = tmp_path / "knowledge.db"
     stats = build_knowledge_database(

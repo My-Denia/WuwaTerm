@@ -12,20 +12,17 @@ Builds three compact offline tables in SQLite:
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 import math
-from pathlib import Path
 import re
 from typing import Any
 
 from .native_kernel import TermScanner
 from .knowledge_archive import (
-    DEFAULT_LANGUAGES,
     EntityCard,
     clean_archive_text,
     is_dirty_text,
-    iter_aligned_multitext,
 )
 
 MINING_SCHEMA_VERSION = "wuwaterm.knowledge_mining.v1"
@@ -578,7 +575,7 @@ def _build_cv_shield_rows(cv_names: Sequence[Mapping[str, str]]) -> list[dict[st
 
 
 def mine_aligned_corpus(
-    wutheringdata_root: Path,
+    aligned: Iterable[tuple[str, str, str]],
     cards: Sequence[EntityCard],
     cv_names: Sequence[Mapping[str, str]] = (),
     *,
@@ -588,7 +585,6 @@ def mine_aligned_corpus(
     max_phrases_per_zh: int = 2,
 ) -> MiningResult:
     """Run one streaming pass over aligned MultiText to mine all 3 tables."""
-    root = Path(wutheringdata_root)
 
     # Prepare archive-seeded phrase candidates
     phrase_spec = extract_phrase_candidates(cards)
@@ -602,15 +598,12 @@ def mine_aligned_corpus(
     phrase_en_counts: Counter[str] = Counter()
     phrase_both_counts: Counter[tuple[str, str]] = Counter()
 
-
     # Prepare compact sense aggregator: zh -> (key_family, field_role, en_norm) -> [count, display, keys]
     # To limit RAM, track counts and keep at most 3 example keys per sense bucket.
     sense_buckets: dict[str, dict[tuple[str, str, str], list[Any]]] = defaultdict(dict)
 
     aligned_rows = 0
-    for key, entry in iter_aligned_multitext(root, DEFAULT_LANGUAGES):
-        raw_zh = entry.get("zh-Hans", "")
-        raw_en = entry.get("en", "")
+    for key, raw_zh, raw_en in aligned:
         if not raw_zh or not raw_en:
             continue
         zh_clean = clean_archive_text(raw_zh)

@@ -315,7 +315,7 @@ def test_archive_extraction_and_mining_roundtrip(tmp_path: Path) -> None:
 
     # 3. Single-pass streaming mining
     mining = mine_aligned_corpus(
-        root,
+        ((key, row.get("zh-Hans", ""), row.get("en", "")) for key, row in aligned),
         archive.cards,
         archive.cv_names,
         min_phrase_cooccur=2,
