@@ -242,6 +242,7 @@ test.describe('WC desktop (1440x900)', () => {
     await page.unrouteAll({ behavior: 'ignoreErrors' });
     const rec = await setupRoutes(page, { capabilities: ['knowledge-retrieval-v1'] });
     await page.goto(BASE + '/');
+    await page.locator('.more-lookups > summary').click();
     await expect(page.getByTestId('knowledge-lookup')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('prompt-references-include-toggle')).toHaveCount(0);
 
@@ -293,6 +294,7 @@ test.describe('WC desktop (1440x900)', () => {
     });
 
     await page.goto(BASE + '/');
+    await page.locator('.more-lookups > summary').click();
     const panel = page.getByTestId('knowledge-lookup');
     await expect(panel).toBeVisible({ timeout: 30_000 });
     await panel.scrollIntoViewIfNeeded();
@@ -416,6 +418,7 @@ test.describe('WC desktop (1440x900)', () => {
     });
 
     await page.goto(BASE + '/');
+    await page.locator('.more-lookups > summary').click();
     await expect(page.getByTestId('knowledge-lookup')).toBeVisible({ timeout: 30_000 });
 
     await page.locator('#review-source').fill('今汐率领夜归与声骸。');
@@ -444,7 +447,7 @@ test.describe('WC desktop (1440x900)', () => {
     await expect(page.getByTestId('prompt-references-included')).toContainText('本次提示词包含的内容');
     await expect(page.getByTestId('prompt-references-adoption-boundary')).toContainText('系统未判断译文是否采用了这些内容');
     await expect(page.getByTestId('prompt-references-truncated')).toContainText('截断');
-    await expect(page.getByTestId('prompt-references-multi-call')).toContainText('不将其中某一次标为最终译文的来源');
+    await expect(page.getByTestId('prompt-references-multi-call')).toContainText('按次列出');
     await expect(page.getByTestId('prompt-references-group-locked_term')).toContainText('今汐');
     await expect(page.getByTestId('prompt-references-group-dictionary_reference')).toContainText('声骸');
     await expect(page.getByTestId('prompt-references-group-domain_knowledge')).toContainText('<b>plain</b>');
@@ -512,6 +515,7 @@ test.describe('WC desktop (1440x900)', () => {
 
     await page.goto(BASE + '/');
     // Quick translation shows no switch of its own.
+    await page.locator('.more-lookups > summary').click();
     await expect(page.getByTestId('knowledge-lookup')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('prompt-references-include-toggle')).toHaveCount(0);
 
@@ -646,7 +650,7 @@ test.describe('WC desktop (1440x900)', () => {
 
     await switchTo(page, 'English');
     await expect(page.getByTestId('tm-receipt-no-model')).toHaveText(S_EN.tmReceipt.noModelCalledGeneral);
-    await expect(page.getByTestId('tm-receipt-no-model')).not.toContainText('all segments reused');
+    await expect(page.getByTestId('tm-receipt-no-model')).not.toContainText('All reused from memory');
 
     // Now confirm seg 2 as well, clear target, and re-run: all 2 reused from TM (retranslated === 0).
     await switchTo(page, '中文');
@@ -689,6 +693,7 @@ test.describe('WC mobile (390x844)', () => {
     });
 
     await page.goto(BASE + '/');
+    await page.locator('.more-lookups > summary').click();
     await expect(page.getByTestId('knowledge-lookup')).toBeVisible({ timeout: 30_000 });
     await assertNoHorizontalOverflow(page);
     await snap(page, 'mobile-01-quick-top.png');

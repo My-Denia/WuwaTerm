@@ -335,7 +335,7 @@ export function buildProofsheetSegmentNotes(input: {
       } else {
         const text = lang === 'en'
           ? `My terms "${issue.source}" -> "${issue.expectedTarget}"`
-          : `词表「${issue.source}」建议「${issue.expectedTarget}」`;
+          : `我的术语：「${issue.source}」应为「${issue.expectedTarget}」`;
         for (const idx of issue.segmentIndices) {
           appendNote(idx, text);
         }

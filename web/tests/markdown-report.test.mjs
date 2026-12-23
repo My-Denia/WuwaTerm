@@ -45,7 +45,6 @@ test('full-fidelity export renders basis, coverage, every finding, candidates, s
   assert.equal(markdown.includes('采用官方词对 #1'), true);
   // Currency wording.
   assert.equal(markdown.includes(msg('zh').md.currencyCurrent), true);
-  assert.equal(markdown.includes(msg('zh').md.notCertifiedLine), true);
   // Chinese terms survive verbatim; interface labels localized for en too.
   const english = renderMarkdownReport(inputFor(latest), 'en');
   assert.equal(english.includes('`今汐`'), true);
@@ -78,7 +77,7 @@ test('currency distinguishes current, stale-edited and imported-untrusted report
   for (const [currency, needle] of [['current', msg('zh').md.currencyCurrent], ['stale', msg('zh').md.currencyStale], ['imported', msg('zh').md.currencyImported]]) {
     const markdown = renderMarkdownReport(inputFor(latest, { currency }), 'zh');
     assert.equal(markdown.includes(needle), true, currency);
-    assert.equal(markdown.includes('需要重新核对') || currency !== 'stale', true);
+    assert.equal(markdown.includes('报告已过期') || currency !== 'stale', true);
   }
   const without = renderMarkdownReport(inputFor(null, { currency: 'none' }), 'zh');
   assert.equal(without.includes(msg('zh').md.noReportLine), true);
@@ -105,7 +104,6 @@ test('comparison groups localize via codes and keep incomparable semantics', () 
   const comparison = compareReports(previous, latest);
   const markdown = renderMarkdownReport(inputFor(latest, { previous, currency: 'current', comparison }), 'zh');
   assert.equal(markdown.includes(msg('zh').comparisonReasons.resolved_same_constraint), true);
-  assert.equal(markdown.includes(msg('zh').md.comparisonNote), true);
 });
 
 test('markdown agrees with the result JSON export on currency, findings and verdict counts', () => {
@@ -117,7 +115,7 @@ test('markdown agrees with the result JSON export on currency, findings and verd
   assert.equal(input.currency === 'current', resultJson.report_is_current);
   assert.equal(markdown.includes('术语发现（2）'), true);
   assert.equal(resultJson.report.report.findings.length, 2);
-  assert.equal(markdown.includes('约束已核 2'), true);
+  assert.equal(markdown.includes('术语通过 2'), true);
   assert.equal(resultJson.report.report.findings.filter(f => f.verdict === 'verified_constraint').length, 2);
 });
 
@@ -312,25 +310,23 @@ test('semantic section is optional: absent and null leave the output byte-identi
   assert.equal(plain.includes(msg('zh').md.semanticHeading), false);
 });
 
-test('semantic section lists issues with status, keeps the term part unchanged and never claims certification', () => {
+test('semantic section lists issues with status, keeps the term part unchanged', () => {
   const latest = snapshotFor();
   const plain = renderMarkdownReport(inputFor(latest), 'zh');
   const semantic = { items: semanticItems, resolved: 1, segments: { total: 4, reviewed: 2 } };
   const zh = renderMarkdownReport({ ...inputFor(latest), semantic }, 'zh');
-  assert.equal(zh.includes('## 语义疑点（模型，可能有误、请自行判断）'), true);
-  assert.equal(zh.includes('已处理 1 条；这不代表整句语义已认证。'), true);
-  assert.equal(zh.includes('已审校段落：2 / 4'), true);
+  assert.equal(zh.includes('## AI 检查（模型给出，可能有误）'), true);
+  assert.equal(zh.includes('已处理 1 条。'), true);
+  assert.equal(zh.includes('AI 检查段落：2 / 4'), true);
   assert.equal(zh.includes('第 1 段'), true);
   assert.equal(zh.includes('第 4 段'), true);
   assert.equal(zh.includes('范围较长，请人工调整'), true);
   assert.equal(zh.includes('已采纳'), true);
   assert.equal(zh.includes('`Better`'), true);
-  // Everything the plain report said is still there, in the same order, before the shared closing line.
-  const head = plain.slice(0, plain.indexOf(msg('zh').md.notCertifiedLine));
-  assert.equal(zh.startsWith(head), true);
-  assert.equal(zh.endsWith(msg('zh').md.notCertifiedLine + '\n'), true);
+  // Everything the plain report said is still there, in the same order, before the new section.
+  assert.equal(zh.startsWith(plain), true);
   const en = renderMarkdownReport({ ...inputFor(latest), semantic }, 'en');
-  assert.equal(en.includes('## Semantic issues (model output; may be wrong — use your judgement)'), true);
+  assert.equal(en.includes('## AI check (model output; may be wrong)'), true);
   assert.equal(en.includes('Segment 4'), true);
   assert.equal(en.includes('Accepted'), true);
   const empty = renderMarkdownReport({ ...inputFor(latest), semantic: { items: [], resolved: 0, segments: { total: 1, reviewed: 0 } } }, 'zh');
@@ -354,6 +350,9 @@ test('a Markdown report this site exported is recognised in either language, wit
     assert.equal(isMarkdownReportExport(markdown), true, lang);
     assert.equal(isMarkdownReportExport(`﻿${markdown.replace(/\n/gu, '\r\n')}`), true, `${lang} CRLF BOM`);
   }
+  // Titles used before stay recognised.
+  assert.equal(isMarkdownReportExport('# WuwaTerm 术语审校报告\n\n正文'), true);
+  assert.equal(isMarkdownReportExport('# WuwaTerm terminology review report\n\ntext'), true);
   assert.equal(isMarkdownReportExport('今汐来了。\n# WuwaTerm 术语审校报告'), false);
   assert.equal(isMarkdownReportExport('# 我的稿件\n正文。'), false);
 });

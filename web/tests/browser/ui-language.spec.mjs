@@ -40,7 +40,7 @@ async function prepare(page) {
   await openManuscript(page);
   await fillEditor(page, '#review-source', SOURCE);
   await fillEditor(page, '#review-target', TARGET);
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect(page.locator('.review-current')).toBeVisible();
 }
 
@@ -109,7 +109,7 @@ test('unknown routes render the branded 404 in the current language', async ({ p
 test('first visit defaults to Chinese with server-rendered lang and metadata', async ({ page }) => {
   await open(page);
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
-  await expect(page).toHaveTitle(/鸣潮中英术语与整句翻译/u);
+  await expect(page).toHaveTitle(/鸣潮中英术语与翻译/u);
   await expect(page.getByRole('heading', { level: 1 })).toContainText('准确抵达');
   await expect(page.locator('.lang-toggle button[aria-pressed="true"]')).toHaveText('中文');
 });
@@ -125,9 +125,9 @@ test('toggling language switches copy in place, keeps workbench state, and sends
   await expect(page.locator('.choice-records')).toContainText('今汐 / Jinhsi');
   // The staged-choice notice stays visible and re-localizes when the language
   // switches (notices store catalog keys, not rendered strings).
-  await expect(page.locator('.notice-state')).toContainText('已暂存此处选择');
+  await expect(page.locator('.notice-state')).toContainText('已记下');
   await switchTo(page, '中文'); // active filter stays Chinese while in Chinese…
-  await page.getByRole('button', { name: '已核 2', exact: false }).click();
+  await page.getByRole('button', { name: '已通过 2', exact: false }).click();
   const activeBefore = await page.locator('.review-findings [aria-current="true"]').getAttribute('data-mention-id');
   await page.locator('.candidate-sources > summary').first().click();
   await expect(page.locator('.candidate-sources').first()).toHaveAttribute('open', '');
@@ -137,7 +137,7 @@ test('toggling language switches copy in place, keeps workbench state, and sends
   page.on('request', request => { if (request.url().includes('/api/')) apiRequests.push(request.url()); });
   await switchTo(page, 'English');
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-  await expect(page).toHaveTitle(/Terms & Sentence Translation/u);
+  await expect(page).toHaveTitle(/Terms & Translation/u);
   await expect(page.getByRole('heading', { level: 1 })).toContainText('term, delivered accurately');
   await expect(page.getByRole('button', { name: 'Check terms', exact: true })).toBeVisible();
   // Workbench state survives: manuscript, currency semantics, choice, filter, active finding, expansion.
@@ -146,11 +146,11 @@ test('toggling language switches copy in place, keeps workbench state, and sends
   await expect(page.locator('#term-query')).toHaveValue(CREDENTIAL_CANARY);
   // The staged choice reset the phase, so the honest state is "stale / re-check";
   // that semantics must survive the language switch unchanged.
-  await expect(page.locator('.review-summary .review-stale')).toContainText('please check again');
+  await expect(page.locator('.review-summary .review-stale')).toContainText('Changed since the check');
   await expect(page.locator('.choice-records')).toContainText('今汐 / Jinhsi');
   await expect(page.locator('.review-findings [aria-current="true"]')).toHaveAttribute('data-mention-id', activeBefore);
   await expect(page.locator('.candidate-sources').first()).toHaveAttribute('open', '');
-  await expect(page.locator('.notice-state')).toContainText('Choice staged here');
+  await expect(page.locator('.notice-state')).toContainText('Choice noted');
   expect(await page.evaluate(() => window.__survivesToggle)).toBe('marker');
   const cookies = await page.context().cookies();
   expect(cookies.map(({ name, value, path, sameSite }) => ({ name, value, path, sameSite })))
@@ -162,7 +162,7 @@ test('toggling language switches copy in place, keeps workbench state, and sends
     caches: await caches.keys(),
   }))).toEqual({ local: {}, session: {}, databases: [], caches: [] });
   await switchTo(page, '中文');
-  await expect(page.getByRole('button', { name: '核对术语', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '检查术语', exact: true })).toBeVisible();
   expect(apiRequests).toHaveLength(0);
   expect(reviews).toHaveLength(1);
 });
@@ -203,7 +203,7 @@ test.describe('phone quick translation', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   test('the first screen holds the source box and the translate button in Chinese and English', async ({ page }) => {
     await open(page);
-    for (const [language, submit] of [['中文', '翻译整句'], ['English', 'Translate']]) {
+    for (const [language, submit] of [['中文', '翻译全文'], ['English', 'Translate all']]) {
       await switchTo(page, language);
       await page.evaluate(() => window.scrollTo(0, 0));
       const source = await page.locator('#review-source').boundingBox();
@@ -248,7 +248,7 @@ test('a reason-less review error body still shows the localized fallback, and re
   await openManuscript(page);
   await fillEditor(page, '#review-source', '今汐。');
   await fillEditor(page, '#review-target', 'Jinhsi.');
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect(page.locator('.error-panel')).toContainText('服务暂时不可用');
   await switchTo(page, 'English');
   await expect(page.locator('.error-panel')).toContainText('temporarily unavailable');

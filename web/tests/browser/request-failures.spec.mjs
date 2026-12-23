@@ -32,7 +32,7 @@ test('a failed translation in the review workbench says what failed, what to do 
   // translation.
   await fillEditor(page, '#review-source', '她看见三只鸟。'.repeat(30));
   await page.getByRole('button', { name: S.translateLong, exact: true }).click();
-  await expect(panel(page)).toContainText('可以稍后重试；文本较长时，可以拆成几段较短的文本，在“快速翻译”中分别翻译。');
+  await expect(panel(page)).toContainText('请稍后重试；长文本可分几段翻译。');
   await expect(panel(page)).not.toContainText('审校工作台逐段翻译');
 });
 

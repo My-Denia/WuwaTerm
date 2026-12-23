@@ -81,9 +81,11 @@ export const WorkspaceTermTrack = memo(function WorkspaceTermTrack({
   const comparisonGroups = ([['new', m.review.comparisonNew], ['resolved', m.review.comparisonResolved], ['pending', m.review.comparisonPending], ['incomparable', m.review.comparisonIncomparable]] as const)
     .map(([key, label]) => ({ key, label, items: comparison ? comparison[key] : [] }));
 
+  // A long manuscript with no results has nothing to show here. The anchor stays for the link that points at this spot.
+  if (!latest && !longTerms && (sourceLength > 2000 || targetLength > 2000)) return <span id="term-track-title" />;
+
   return <section className="term-track" aria-labelledby="term-track-title">
     <h3 id="term-track-title">{sm.termTrackTitle}</h3>
-    <p className="track-note">{sm.termTrackNote}</p>
     {sourceLength <= 2000 && targetLength <= 2000 && <div className="actions">
       <button type="button" className="secondary-button" disabled={checkDisabled} onClick={() => onCheck(true)}>{phase === 'loading' ? m.review.checkLoading : m.review.checkIdle}</button>
       <button type="button" className="text-button" disabled={checkDisabled} onClick={() => onCheck(false)}>{m.review.freshBasis}</button>
@@ -106,7 +108,6 @@ export const WorkspaceTermTrack = memo(function WorkspaceTermTrack({
       </div>
       {comparison && <details className="report-changes" open><summary>{m.review.comparisonTitle}{current ? '' : m.review.comparisonSuffix}</summary>
         {comparisonGroups.map(group => <div key={group.key}><h4>{group.label} · {group.items.length}</h4>{group.items.map((item: { label: string; reason: string; code?: string; mention: { text: string; start: number; historical: boolean } }, i: number) => <p key={i}>{fill(item.mention.historical ? m.review.comparisonMentionHistorical : m.review.comparisonMention, { text: item.mention.text, n: item.mention.start + 1 })}：{((m.comparisonReasons as Record<string, string>)[item.code ?? ''] ?? item.reason)}</p>)}</div>)}
-        <p>{m.review.comparisonNote}</p>
       </details>}
       <div className="finding-nav" role="group" aria-label={m.review.filterAria}>
         {FILTERS.map(item => <button key={item.id} type="button" className="secondary-button" aria-pressed={verdictFilter === item.id} onClick={() => onVerdictFilterChange(item.id)}>{(m.review.filters as Record<string, string>)[item.id] ?? item.label} {findingCounts[item.id] ?? 0}</button>)}

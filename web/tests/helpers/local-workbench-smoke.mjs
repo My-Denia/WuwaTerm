@@ -85,7 +85,7 @@ try {
   });
 
   await page.goto(origin + '/?q=Rover');
-  const init = page.getByRole('button', { name: '初始化词库' });
+  const init = page.getByRole('button', { name: '初始化词典' });
   await expect(init).toBeVisible();
   await expect(page.locator('.local-workbench-toggle')).toHaveCount(0);
   assert.ok(calls.every(path => path === '/v1/local/data/status'));
@@ -114,13 +114,13 @@ try {
   await expect(page.getByText(/正在取消更新/)).toBeVisible();
   updating = false;
   generation++;
-  await expect(page.locator('.local-row [role=status]')).toHaveText('词库已就绪');
+  await expect(page.locator('.local-row [role=status]')).toHaveText('词典已就绪');
   await expect(page.getByText('漂泊者', { exact: true })).toBeVisible();
   await expect(page.locator('.runtime-status')).toContainText('3.1');
   const source = page.locator('#review-source');
   await source.fill('保留这份稿件');
   await page.evaluate(() => window.scrollTo(0, 0));
-  await expect(page.getByRole('button', { name: '翻译整句', exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole('button', { name: '翻译全文', exact: true })).toBeInViewport({ ratio: 1 });
   await page.locator('.local-core summary').click();
   const modelInput = page.locator('.local-core input[name="model"]');
   await expect(modelInput).toHaveValue('demo-first');

@@ -417,7 +417,7 @@ test('subtitle QA and proofsheet export cover handle_miss fallback, CSV BOM + fo
     },
     lang: 'zh',
   });
-  assert.deepEqual(shortCleanedNotes, { 0: '词表「今汐 令尹 一」建议「Jinhsi Magistrate Line」' });
+  assert.deepEqual(shortCleanedNotes, { 0: '我的术语：「今汐 令尹 一」应为「Jinhsi Magistrate Line」' });
   assert.equal(/[\u0000-\u001F]/u.test(shortCleanedNotes[0]), false, 'zero C0 control characters including TAB may survive');
 
   const hugeLayer1 = Array.from({ length: 600 }, (_, index) => ({

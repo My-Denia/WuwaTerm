@@ -7,7 +7,7 @@ import type { PoolView } from '../../../lib/runtime-store';
 import { semanticMsg } from '../../../lib/semantic-messages';
 import type { ProofsheetDelimiter } from '../../../lib/structured-formats';
 import type { UiLanguage } from '../../../lib/ui-language';
-import { isLocalCore } from '../../../lib/ui-runtime';
+import { isLocalCore, usesSharedQuota } from '../../../lib/ui-runtime';
 import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
 import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { translationRequestFlags } from '../../../lib/workbench-store';
@@ -86,7 +86,6 @@ type Props = {
   waitedSeconds: number;
   copied: 'done' | 'failed' | null;
   saveStateText: string;
-  guard: boolean;
   noticeText: string;
   errorTextValue: string;
   errorDetails: string[];
@@ -159,7 +158,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   waitedSeconds,
   copied,
   saveStateText,
-  guard,
   noticeText,
   errorTextValue,
   errorDetails,
@@ -562,7 +560,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           </button>
         </div>
       )}
-      {reviewOpen && longInput && <p role="status">{m.review.longManuscript}</p>}
       {quick && translationClosedNotice}
       {reviewOpen && <details className="alignment-panel"><summary>{alignments === null ? m.review.alignmentSummaryNone : fill(m.review.alignmentSummaryCount, { n: alignments.length })}</summary>
         <p>{m.review.alignmentIntro}</p>
@@ -575,9 +572,9 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         </div>
         {alignments?.map((a, i) => <div className="alignment-row" key={i}><p>{fill(m.review.alignmentRowSource, { start: a.source.start + 1, end: a.source.end, text: a.source.text })}</p><p>{a.target ? fill(m.review.alignmentRowTarget, { start: a.target.start + 1, end: a.target.end, text: a.target.text }) : m.review.alignmentRowOmit}</p><button type="button" className="text-button" onClick={() => doc.removeAlignment(i)}>{m.review.alignmentRemove}</button></div>)}
       </details>}
-      {reviewOpen && pool.kind !== 'off' && <div className="review-quota">
+      {reviewOpen && pool.kind !== 'off' && (usesSharedQuota() || reviewsClosed) && <div className="review-quota">
         {pool.kind === 'success' ? <>
-          <p>{fill(m.review.quotaSnapshot, { n: pool.data.reviews.remaining, limit: pool.data.reviews.limit })}</p>
+          {usesSharedQuota() && <p>{fill(m.review.quotaSnapshot, { n: pool.data.reviews.remaining, limit: pool.data.reviews.limit })}</p>}
           {reviewsClosed && <p>{m.rMsg.reviews_pool_exhausted}</p>}
         </> : <p>{pool.kind === 'error' ? m.pool.unavailable : m.pool.loading}</p>}
       </div>}
@@ -586,13 +583,13 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         {quick ? <>
           {!localQuick && quickActions}
           <button className="secondary-button" type="button" onClick={() => fileBox.current?.click()}>{m.translation.importFile}</button>
-          <button className="secondary-button" type="button" onClick={() => doc.setWorkspaceMode('manuscript')}>{w.openManuscript}</button>
+          {sourceLength + targetLength > 0 && <button className="secondary-button" type="button" onClick={() => doc.setWorkspaceMode('manuscript')}>{w.openManuscript}</button>}
         </> : <>
           {checkSubmit && <button type="submit" disabled={phase === 'loading' || translating}>{w.reviewOpen}</button>}
           {!longSource && translateButton}
           {(phase === 'loading' || translating) && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.review.cancelWait}</button>}
         </>}
-        {(quick || holdsWork || historyLength > 0 || redoCount > 0) && <>
+        {(holdsWork || historyLength > 0 || redoCount > 0) && <>
           <button className="secondary-button" type="button" onClick={() => doc.undo()} disabled={historyLength === 0}>{m.review.undo}</button>
           <button className="secondary-button" type="button" onClick={() => doc.redo()} disabled={redoCount === 0}>{w.redo}</button>
         </>}
@@ -752,7 +749,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       );
     })()}
     {!quick && <>
-      <p className="manuscript-save-state" role="status">{saveStateText}{guard ? ` ${m.review.saveStateLeaveNote}` : ''}</p>
+      <p className="manuscript-save-state" role="status">{saveStateText}</p>
       <div className="actions draft-actions">
         <div className="draft-primary-actions">
           {holdsWork && <>

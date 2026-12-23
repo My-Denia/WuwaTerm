@@ -28,6 +28,7 @@ import { MyTerms, type MyTermsPersisted, type TermbaseDraftSeed, type TermbaseEx
 import { QuickTermLookup, type TermSeed, type QuickTermLookupPersisted, type QuickTermLookupRequestManager } from '../quick-term-lookup';
 import { ConsistencyLqaLayer, StructureLayer, SubtitleQaLayer, TargetedReviewLayer } from '../review-layers';
 import { SemanticWorkbench } from '../semantic-workbench';
+import { useUiLanguage } from '../ui-language-context';
 import { EntityProfilesCard } from './entity-profiles-card';
 import { ConsistencyPreview } from './consistency-preview';
 import { SegmentFilterBar } from './segment-filter-bar';
@@ -211,14 +212,24 @@ function ConcordanceSection({ embedded, tools }: { embedded?: boolean; tools: Sh
 
 export function WorkspaceQuickSide({ tools }: { tools: SharedToolsProps }) {
   const local = isLocalCore();
+  const { lang } = useUiLanguage();
+  const [more, setMore] = useState(false);
+  // Nothing typed, saved or opened yet: the other tools wait behind one line, still mounted.
+  const idle = !tools.source && !tools.termbaseEntries.length && !tools.tmEntries.length
+    && !tools.termbaseOpen && !tools.tmOpen && !tools.concordanceOpen && tools.knowledgePersisted.state.kind === 'idle';
   return <div className="workspace-side">
     <LookupPanel quick tools={tools} />
-    {!local && <KnowledgePanel quick tools={tools} />}
-    <TermsPanel tools={tools} />
-    {local && <MemoryPanel tools={tools} showPreview />}
-    {local && <KnowledgePanel quick tools={tools} />}
-    <ConcordanceSection tools={tools} />
-    {!local && <MemoryPanel tools={tools} />}
+    <details className="more-lookups" open={!idle || more} onToggle={event => { if (idle) setMore(event.currentTarget.open); }}>
+      <summary hidden={!idle}>{msg(lang).workspace.moreLookups}</summary>
+      <div className="more-lookups-body">
+        {!local && <KnowledgePanel quick tools={tools} />}
+        <TermsPanel tools={tools} />
+        {local && <MemoryPanel tools={tools} showPreview />}
+        {local && <KnowledgePanel quick tools={tools} />}
+        <ConcordanceSection tools={tools} />
+        {!local && <MemoryPanel tools={tools} />}
+      </div>
+    </details>
   </div>;
 }
 

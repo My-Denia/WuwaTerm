@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { expectEditorValue, fillEditor } from '../helpers/editor.mjs';
+import { expectEditorValue, fillEditor, openMoreLookups } from '../helpers/editor.mjs';
 import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
 import { makeChoice, serializeWorkfile } from '../../lib/manuscript.js';
 import { candidate, fixture, freshApiReport } from '../fixtures/manuscript.mjs';
@@ -44,7 +44,7 @@ async function open(page, reviews) {
 }
 
 const state = page => page.locator('.manuscript-save-state');
-const leaveDialog = page => page.getByRole('dialog', { name: '离开审校页？' });
+const leaveDialog = page => page.getByRole('dialog', { name: '离开此页？' });
 
 async function download(page, name) {
   await revealAction(page, name);
@@ -55,8 +55,7 @@ async function download(page, name) {
 
 test('blank workbench opens privacy without a leave dialog', async ({ page }) => {
   await open(page);
-  await expect(state(page)).toContainText('还没有需要保存的审校内容');
-  await expect(state(page)).not.toContainText('浏览器自己的确认框');
+  await expect(state(page)).toContainText('还没有需要保存的内容');
   await Promise.all([
     page.waitForURL(/\/privacy$/),
     page.getByRole('link', { name: '隐私说明' }).first().click(),
@@ -67,7 +66,7 @@ test('blank workbench opens privacy without a leave dialog', async ({ page }) =>
 test('typed work stays when leaving is cancelled and goes when leaving is confirmed', async ({ page }) => {
   await open(page);
   await fillEditor(page, '#review-source', '只在此页。');
-  await expect(state(page)).toContainText('目前只在此页');
+  await expect(state(page)).toContainText('内容只在此页');
   await expect(state(page)).not.toContainText('已保存本地稿件文件');
   await page.getByRole('link', { name: '隐私说明' }).first().click();
   await expect(leaveDialog(page)).toBeVisible();
@@ -87,7 +86,7 @@ test('typed work stays when leaving is cancelled and goes when leaving is confir
   await saving;
   await expect(page).toHaveURL(/\/$/);
   await expect(leaveDialog(page)).toBeVisible();
-  await expect(state(page)).toContainText('不能确认文件已写入磁盘');
+  await expect(state(page)).toContainText('请确认文件已保存');
   await expectEditorValue(page, '#review-source', '只在此页。');
   await Promise.all([
     page.waitForURL(/\/privacy$/),
@@ -100,8 +99,8 @@ test('a manuscript download is not a confirmed disk write and still asks before 
   await fillEditor(page, '#review-source', '今汐。');
   await fillEditor(page, '#review-target', 'Jinhsi.');
   await download(page, '保存稿件');
-  await expect(state(page)).toContainText('不能确认文件已写入磁盘');
-  await expect(page.locator('.notice-state')).toContainText('不能确认文件已写入磁盘');
+  await expect(state(page)).toContainText('请确认文件已保存');
+  await expect(page.locator('.notice-state')).toContainText('请确认文件已保存');
   await expect(page.locator('.notice-state')).not.toContainText('已保存本地稿件文件');
   await page.getByRole('link', { name: '隐私说明' }).first().click();
   await expect(leaveDialog(page)).toBeVisible();
@@ -116,8 +115,8 @@ test('txt, result and markdown exports do not become the recoverable manuscript'
   await fillEditor(page, '#review-target', 'Jinhsi.');
   for (const name of ['导出译文', '导出当前结果', '导出 Markdown 报告']) {
     await download(page, name);
-    await expect(state(page)).toContainText('目前只在此页');
-    await expect(page.locator('.notice-state')).toContainText('不是可导入的稿件');
+    await expect(state(page)).toContainText('内容只在此页');
+    await expect(page.locator('.notice-state')).toContainText('不能导入');
   }
 });
 
@@ -126,10 +125,10 @@ test('import match follows the choice and returns after undo', async ({ page }) 
   await page.getByLabel('选择稿件文件').setInputFiles({
     name: 'manuscript.json', mimeType: 'application/json', buffer: manuscriptFile(),
   });
-  await expect(state(page)).toContainText('这次导入的稿件一致');
+  await expect(state(page)).toContainText('和导入的稿件一致');
   await Promise.all([
     page.waitForURL(/\/limits$/),
-    page.getByRole('link', { name: '使用与限额', exact: true }).click(),
+    page.locator('footer').getByRole('link', { name: '共享额度', exact: true }).click(),
   ]);
   await page.goto(BASE + '/');
   await openManuscript(page);
@@ -137,19 +136,19 @@ test('import match follows the choice and returns after undo', async ({ page }) 
   await page.getByLabel('选择稿件文件').setInputFiles({
     name: 'manuscript.json', mimeType: 'application/json', buffer: manuscriptFile(),
   });
-  await expect(state(page)).toContainText('这次导入的稿件一致');
+  await expect(state(page)).toContainText('和导入的稿件一致');
   await page.getByRole('button', { name: '移除选择', exact: true }).click();
-  await expect(state(page)).toContainText('已经和最近一份可恢复稿件不同');
+  await expect(state(page)).toContainText('有改动还没保存');
   await page.getByRole('link', { name: '隐私说明' }).first().click();
   await expect(leaveDialog(page)).toBeVisible();
   await page.getByRole('button', { name: '留在此页', exact: true }).click();
   await expectEditorValue(page, '#review-source', '今汐。');
   await page.getByRole('button', { name: '撤销修订', exact: true }).click();
-  await expect(state(page)).toContainText('这次导入的稿件一致');
+  await expect(state(page)).toContainText('和导入的稿件一致');
   await expect(page.locator('.choice-records')).toContainText('今汐');
   await Promise.all([
     page.waitForURL(/\/limits$/),
-    page.getByRole('link', { name: '使用与限额', exact: true }).click(),
+    page.locator('footer').getByRole('link', { name: '共享额度', exact: true }).click(),
   ]);
 });
 
@@ -159,16 +158,16 @@ test('undo restores an imported manuscript after a source edit', async ({ page }
     name: 'manuscript.json', mimeType: 'application/json', buffer: manuscriptFile(),
   });
   await fillEditor(page, '#review-source', '今汐。啊');
-  await expect(state(page)).toContainText('已经和最近一份可恢复稿件不同');
+  await expect(state(page)).toContainText('有改动还没保存');
   await page.getByRole('link', { name: '隐私说明' }).first().click();
   await expect(leaveDialog(page)).toBeVisible();
   await page.getByRole('button', { name: '留在此页', exact: true }).click();
   await page.getByRole('button', { name: '撤销修订', exact: true }).click();
   await expectEditorValue(page, '#review-source', '今汐。');
-  await expect(state(page)).toContainText('这次导入的稿件一致');
+  await expect(state(page)).toContainText('和导入的稿件一致');
   await Promise.all([
     page.waitForURL(/\/limits$/),
-    page.getByRole('link', { name: '使用与限额', exact: true }).click(),
+    page.locator('footer').getByRole('link', { name: '共享额度', exact: true }).click(),
   ]);
 });
 
@@ -197,14 +196,14 @@ for (const direction of ['Back', 'Forward']) {
     await openManuscript(page);
     await expect(page.locator('.review-quota')).toContainText('60', { timeout: 30_000 });
     if (direction === 'Forward') {
-      await page.getByRole('link', { name: '使用与限额', exact: true }).click();
+      await page.locator('footer').getByRole('link', { name: '共享额度', exact: true }).click();
       await page.goBack();
       await openManuscript(page);
       await expect(page.locator('.review-quota')).toContainText('60', { timeout: 30_000 });
     }
     await fillEditor(page, '#review-source', '今汐。');
     await fillEditor(page, '#review-target', 'Jinhsi.');
-    await page.getByRole('button', { name: '核对术语', exact: true }).click();
+    await page.getByRole('button', { name: '检查术语', exact: true }).click();
     await expect(page.locator('.review-current')).toBeVisible();
     await page.getByRole('button', { name: '全部 1', exact: true }).click();
     await page.getByRole('button', { name: '采用此官方词对', exact: true }).click();
@@ -250,10 +249,10 @@ test('a running check is named in the leave dialog and is not released', async (
   });
   await fillEditor(page, '#review-source', '今汐。');
   await fillEditor(page, '#review-target', 'Jinhsi.');
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect.poll(() => reviews).toBe(1);
   await page.getByRole('link', { name: '隐私说明' }).first().click();
-  await expect(leaveDialog(page)).toContainText('尚未返回的结果');
+  await expect(leaveDialog(page)).toContainText('离开后结果会丢失');
   await page.getByRole('button', { name: '留在此页', exact: true }).click();
   await expectEditorValue(page, '#review-source', '今汐。');
   await expectEditorValue(page, '#review-target', 'Jinhsi.');
@@ -273,7 +272,7 @@ test.describe('mobile leave dialog', () => {
     expect(box?.x ?? -1).toBeGreaterThanOrEqual(0);
     await page.getByRole('button', { name: '留在此页', exact: true }).click();
     await expectEditorValue(page, '#review-source', '窄屏原文。');
-    await expect(state(page)).toContainText('目前只在此页');
+    await expect(state(page)).toContainText('内容只在此页');
   });
 });
 
@@ -305,16 +304,17 @@ test('unexported personal termbase, public TM, and review-later queue guard leav
 
   // 1) Adding a personal term triggers the leave dialog; exporting clears its dirty flag.
   const myTerms = page.locator('.my-terms');
+  await openMoreLookups(page);
   await myTerms.getByRole('button', { name: '展开', exact: true }).click();
   await myTerms.locator('#my-terms-source').fill('共鸣回路');
   await myTerms.locator('#my-terms-target').fill('Forte Circuit');
   await myTerms.getByRole('button', { name: '添加条目', exact: true }).click();
   await page.getByRole('link', { name: '隐私说明' }).first().click();
   await expect(leaveDialog(page)).toBeVisible();
-  await expect(leaveDialog(page).getByTestId('leave-sidebar-unsaved')).toContainText('个人术语表');
+  await expect(leaveDialog(page).getByTestId('leave-sidebar-unsaved')).toContainText('我的术语');
   await page.getByRole('button', { name: '留在此页', exact: true }).click();
   const dlTermbase = page.waitForEvent('download');
-  await myTerms.getByRole('button', { name: '导出术语表', exact: true }).click();
+  await myTerms.getByRole('button', { name: '导出术语', exact: true }).click();
   await dlTermbase;
 
   // 2) Adding an item to the four-language review-later queue also triggers the leave guard.
@@ -324,7 +324,7 @@ test('unexported personal termbase, public TM, and review-later queue guard leav
   await page.getByTestId('localized-review-later').click();
   await page.getByRole('link', { name: '隐私说明' }).first().click();
   await expect(leaveDialog(page)).toBeVisible();
-  await expect(leaveDialog(page).getByTestId('leave-sidebar-unsaved')).toContainText('四语待核对队列');
+  await expect(leaveDialog(page).getByTestId('leave-sidebar-unsaved')).toContainText('稍后查看列表');
   await page.getByRole('button', { name: '留在此页', exact: true }).click();
 
   // Verify ADR 0023: zero browser storage written.

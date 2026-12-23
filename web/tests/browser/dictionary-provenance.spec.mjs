@@ -63,8 +63,8 @@ async function openPage(page, metaFor) {
   expect(counts.meta).toBe(0);
   // The provenance lives in the runtime drawer; opening the drawer reads nothing.
   await expect(async () => {
-    await page.getByRole('button', { name: '运行详情', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: '运行详情' })).toBeVisible({ timeout: 1_000 });
+    await page.getByRole('button', { name: '详情', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: '详情' })).toBeVisible({ timeout: 1_000 });
   }).toPass({ timeout: 15_000 });
   expect(counts.meta).toBe(0);
   return counts;
@@ -100,7 +100,7 @@ for (const viewport of [
       await expect(row(page, 'Changelist')).toContainText('版本字段未提供');
       await expect(row(page, '数据库结构版本')).toContainText('2');
       await expect(row(page, 'source commit')).toContainText('abc123');
-      await expect(row(page, '词条数')).toContainText('10,951');
+      await expect(row(page, '术语数')).toContainText('10,951');
       await expect(page.locator('.provenance')).not.toContainText('3.7.0');
     });
 
@@ -112,7 +112,7 @@ for (const viewport of [
       await expect(row(page, 'Changelist')).toContainText('8975829');
       await expect(row(page, '数据库结构版本')).toContainText('2');
       await expect(row(page, '数据库结构版本')).not.toContainText('3.7.0');
-      await expect(page.locator('.provenance')).toContainText('当前服务实际报告的词典数据');
+      await expect(page.locator('.provenance')).toContainText('当前服务报告的词典数据');
     });
 
     test('a failed read does not invent a version', async ({ page }) => {

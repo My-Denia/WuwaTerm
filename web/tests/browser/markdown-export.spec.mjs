@@ -57,7 +57,7 @@ async function download(page, button, language) {
 async function prepare(page, target = TARGET_PARTIAL) {
   await fillEditor(page, '#review-source', SOURCE);
   await fillEditor(page, '#review-target', target);
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect(page.locator('.review-summary')).toContainText('规则 review-v2');
 }
 
@@ -69,12 +69,12 @@ test('markdown export is a request-free local snapshot consistent with the resul
 
   const markdown = await download(page, '导出 Markdown 报告');
   expect(markdown.name).toBe('wuwaterm-report.md');
-  expect(markdown.text).toContain('当前报告');
+  expect(markdown.text).toContain('结果是最新的');
   expect(markdown.text).toContain('术语发现（2）');
   expect(markdown.text).toContain('`今汐`');
   expect(markdown.text).toContain('`Jinhsi`');
   expect(markdown.text).toContain('`Fixture.json`');
-  expect(markdown.text).toContain('未认证整句语义'.replace('未认证整句语义', '不构成任何认证'));
+  expect(markdown.text).toContain('# WuwaTerm 术语检查报告');
 
   const result = await download(page, '导出当前结果');
   const json = JSON.parse(result.text);
@@ -85,7 +85,7 @@ test('markdown export is a request-free local snapshot consistent with the resul
   expect(markdown.text).toContain('术语发现（2）');
 
   const english = await download(page, 'Export Markdown report', 'English');
-  expect(english.text).toContain('Current report');
+  expect(english.text).toContain('Up to date');
   expect(english.text).toContain('Term findings (2)');
   expect(english.text).toContain('`今汐`');
   expect(apiRequests).toHaveLength(0);
@@ -95,7 +95,7 @@ test('markdown export is a request-free local snapshot consistent with the resul
 test('a UI filter never clips the exported report', async ({ page }) => {
   await open(page);
   await prepare(page);
-  await page.getByRole('button', { name: /已核 \d/u }).click();
+  await page.getByRole('button', { name: /已通过 \d/u }).click();
   await expect(page.locator('.review-findings .term-result')).toHaveCount(1);
   const markdown = await download(page, '导出 Markdown 报告');
   expect(markdown.text).toContain('术语发现（2）');
@@ -107,7 +107,7 @@ test('edited manuscripts export with stale wording, imported history with untrus
   await prepare(page);
   await fillEditor(page, '#review-target', TARGET_PARTIAL + ' Edit.');
   const stale = await download(page, '导出 Markdown 报告');
-  expect(stale.text).toContain('需要重新核对');
+  expect(stale.text).toContain('报告已过期');
 
   const saved = fixture(SOURCE, TARGET_PARTIAL, 'en');
   const choice = makeChoice({ source: saved.source, direction: saved.direction, alignments: null, report: saved.report, finding: saved.report.findings[0], candidate });
@@ -115,9 +115,9 @@ test('edited manuscripts export with stale wording, imported history with untrus
   const content = serializeWorkfile({ source: saved.source, target: saved.target, direction: saved.direction, alignments: null, choices: [choice], history });
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'draft.json', mimeType: 'application/json', buffer: Buffer.from(content) });
   await page.getByRole('dialog', { name: '用导入的稿件替换当前稿件？' }).getByRole('button', { name: '导入并替换', exact: true }).click();
-  await expect(page.locator('.review-summary')).toContainText('历史报告');
+  await expect(page.locator('.review-summary')).toContainText('旧报告');
   const imported = await download(page, '导出 Markdown 报告');
-  expect(imported.text).toContain('导入的历史报告');
+  expect(imported.text).toContain('导入的旧报告');
   expect(imported.text).toContain('本地保留的局部选择（1）');
   expect(reviews).toHaveLength(1);
 });

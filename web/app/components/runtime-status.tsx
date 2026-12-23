@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { fill, msg } from '../../lib/messages';
 import { useRuntime, useRuntimeStore } from '../../lib/runtime-provider';
-import { CAPABILITY_TRANSLATION_CONTEXT } from '../../lib/semantic-review.js';
 import { numberLocale } from '../../lib/ui-language';
 import { useTermQuery, withQuery } from '../query-state';
 import { DictionaryProvenance } from './dictionary-provenance';
@@ -22,7 +21,7 @@ export function RuntimeStatus({ saveView, reportCommit }: { saveView: SaveView; 
   const w = m.workspace;
   const locale = numberLocale(lang);
   const runtime = useRuntimeStore();
-  const { pool, capabilities, meta } = useRuntime();
+  const { pool, meta } = useRuntime();
   const termQuery = useTermQuery();
   const drawer = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
@@ -33,13 +32,10 @@ export function RuntimeStatus({ saveView, reportCommit }: { saveView: SaveView; 
     else if (drawer.current?.open) drawer.current.close();
   }, [drawerOpen]);
 
+  // Shown only once something has read it.
   const dictionary = meta.kind === 'success'
-    ? (meta.data.game_version && meta.data.game_version !== 'unavailable' ? meta.data.game_version : meta.data.source_commit?.slice(0, 12) ?? w.dictionaryUnread)
-    : reportCommit ? reportCommit.slice(0, 12) : w.dictionaryUnread;
-  const capabilityText = capabilities === null ? w.capabilitiesLoading
-    : [w.capabilityTerms,
-      ...(capabilities.includes('semantic-review-v1') ? [w.capabilitySemantic] : []),
-      ...(capabilities.includes(CAPABILITY_TRANSLATION_CONTEXT) ? [w.capabilityContext] : [])].join(' · ');
+    ? (meta.data.game_version && meta.data.game_version !== 'unavailable' ? meta.data.game_version : meta.data.source_commit?.slice(0, 12) ?? null)
+    : reportCommit?.slice(0, 12) ?? null;
   const data = pool.kind === 'success' ? pool.data : null;
 
   return <>
@@ -54,9 +50,8 @@ export function RuntimeStatus({ saveView, reportCommit }: { saveView: SaveView; 
         </span> : <span className="status-value">{pool.kind === 'error' ? m.pool.unavailable : m.pool.loading}</span>}
         <button className="text-button" type="button" onClick={() => runtime.refreshPool()}>{m.pool.refresh}</button>
       </div>}
-      <div className="status-item"><span className="status-label">{w.statusDictionary}</span><span className="status-value">{dictionary}</span></div>
-      <div className="status-item"><span className="status-label">{w.statusCapabilities}</span><span className="status-value">{capabilityText}</span></div>
-      <div className="status-item" data-save={saveView}><span className="status-label">{w.statusSave}</span><span className="status-value">{w.saveShort[saveView]}</span></div>
+      {dictionary && <div className="status-item"><span className="status-label">{w.statusDictionary}</span><span className="status-value">{dictionary}</span></div>}
+      {saveView !== 'empty' && <div className="status-item" data-save={saveView}><span className="status-label">{w.statusSave}</span><span className="status-value">{w.saveShort[saveView]}</span></div>}
       <button ref={opener} className="secondary-button status-details" type="button" aria-haspopup="dialog" onClick={() => setDrawerOpen(true)}>{w.details}</button>
     </div>
     <dialog ref={drawer} className="runtime-drawer" aria-labelledby="runtime-drawer-title" onClose={() => { setDrawerOpen(false); opener.current?.focus({ preventScroll: true }); }}>
@@ -81,7 +76,7 @@ export function RuntimeStatus({ saveView, reportCommit }: { saveView: SaveView; 
       </section>
       <section className="drawer-section">
         <h3>{w.drawerAbout}</h3>
-        <p>{m.translation.intro} {m.review.intro}</p>
+        <p>{m.review.intro}</p>
         <ul className="drawer-notes">{m.productNotes.map((note, i) => <li key={i}><strong>{note.title}</strong><span>{note.body}</span></li>)}</ul>
       </section>
     </dialog>

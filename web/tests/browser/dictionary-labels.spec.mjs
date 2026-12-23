@@ -77,7 +77,7 @@ test('lookup and review labels follow the interface language and leave unknown k
   await openManuscript(page);
   await fillEditor(page, '#review-source', '声骸');
   await fillEditor(page, '#review-target', 'Echo');
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await page.getByRole('button', { name: '全部 1', exact: true }).click();
   const chips = page.locator('.review-findings .term-pair small');
   await expect(chips.nth(0)).toHaveText('类别：声骸');

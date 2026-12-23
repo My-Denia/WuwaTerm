@@ -4,9 +4,9 @@ export const FILTERS = [
   { id: 'actionable', label: '待处理' },
   { id: 'all', label: '全部' },
   { id: 'confirmed_conflict', label: '冲突' },
-  { id: 'needs_review', label: '需核对' },
+  { id: 'needs_review', label: '待确认' },
   { id: 'not_evaluated', label: '未评估' },
-  { id: 'verified_constraint', label: '已核' },
+  { id: 'verified_constraint', label: '已通过' },
 ];
 
 const VERDICTS = ['confirmed_conflict', 'needs_review', 'not_evaluated', 'verified_constraint'];

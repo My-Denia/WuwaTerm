@@ -16,11 +16,11 @@ for (const [name, capabilities] of WITHOUT) {
       await fillPair(page, '今汐。\n声骸。', 'Jinhsi.\nEcho.');
       await expect(page.locator('.semantic-track')).toHaveCount(0);
       await expect(page.getByRole('button', { name: S.start, exact: true })).toHaveCount(0);
-      await expect(page.getByText('语义审校', { exact: false })).toHaveCount(0);
+      await expect(page.getByText('AI 检查', { exact: false })).toHaveCount(0);
       // A short pair has no segment panel or long-manuscript tools.
       await expect(page.locator('.segment-panel')).toHaveCount(0);
       await expect(page.locator('.long-tools')).toHaveCount(0);
-      await page.getByRole('button', { name: '核对术语', exact: true }).click();
+      await page.getByRole('button', { name: '检查术语', exact: true }).click();
       await page.getByRole('button', { name: '全部 2', exact: true }).click();
       await expect(page.locator('.review-findings .term-result')).toHaveCount(2);
       expect(rec.reviews).toHaveLength(1);
@@ -37,7 +37,7 @@ test('a long manuscript keeps its segment panel, per-segment term check and manu
   await expect(page.locator('.segment-chip')).toHaveCount(4);
   await expect(page.locator('.segment-chip').first()).toContainText(S.segTermPending);
   await page.getByRole('button', { name: fill(S.runTerm, { n: 4 }), exact: true }).click();
-  await expect(page.locator('.segment-progress')).toContainText('术语已核 4/4 段', { timeout: 30_000 });
+  await expect(page.locator('.segment-progress')).toContainText('术语已查 4/4 段', { timeout: 30_000 });
   await expect(page.locator('.segment-chip').first()).toContainText(S.segTermChecked);
   expect(rec.reviews).toHaveLength(4);
   expect(rec.semantic).toHaveLength(0);
@@ -50,7 +50,7 @@ test('a long manuscript keeps its segment panel, per-segment term check and manu
   expect(result.segment_term_reports.map(r => [r.segment, r.stale])).toEqual([[1, false], [2, false], [3, false], [4, false]]);
   expect(result.segment_term_reports.every(r => r.report.rule_version === 'review-v2')).toBe(true);
   const markdown = (await downloadFrom(page, '导出 Markdown 报告')).text;
-  expect(markdown).toContain('逐段术语核对（4 段）');
+  expect(markdown).toContain('逐段术语检查（4 段）');
   // The precedent option applies to translation too, so it shows with the context capability.
   await openMenu(page, 'tools-menu');
   await expect(page.getByLabel(S.precedents)).toBeVisible();

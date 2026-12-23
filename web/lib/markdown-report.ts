@@ -99,13 +99,16 @@ function semicolon(lang: UiLanguage): string {
   return lang === 'zh' ? '；' : '; ';
 }
 
+// Report titles this site has used before: an old export is still a report, not a manuscript.
+const RETIRED_TITLES = ['WuwaTerm 术语审校报告', 'WuwaTerm terminology review report'];
+
 /**
  * Whether a text file is a Markdown report this site exported (its first line is the report title in either language). A report
  * export is not a manuscript and not a backup (Finding 2026-10-06), so it is never imported as source text.
  */
 export function isMarkdownReportExport(text: string): boolean {
   const first = text.replace(/^\uFEFF/u, '').split(/\r?\n/u, 1)[0] ?? '';
-  return (['zh', 'en'] as const).some(lang => first === '# ' + msg(lang).md.title);
+  return [msg('zh').md.title, msg('en').md.title, ...RETIRED_TITLES].some(title => first === '# ' + title);
 }
 
 export function renderMarkdownReport(input: MarkdownReportInput, lang: UiLanguage): string {
@@ -118,7 +121,6 @@ export function renderMarkdownReport(input: MarkdownReportInput, lang: UiLanguag
   const paragraph = (text: string) => out.push(text, '');
 
   out.push('# ' + md.title, '');
-  paragraph(md.snapshotLine);
 
   const report = input.latest?.report ?? null;
   const parts = summarizeReviewParts(report);
@@ -260,7 +262,6 @@ export function renderMarkdownReport(input: MarkdownReportInput, lang: UiLanguag
           + ((msg(lang).comparisonReasons as Record<string, string>)[item.code ?? ''] ?? item.reason);
       })), '');
     }
-    paragraph(md.comparisonNote);
   }
 
   if (input.segmentTerms && input.segmentTerms.length) {
@@ -300,7 +301,6 @@ export function renderMarkdownReport(input: MarkdownReportInput, lang: UiLanguag
     });
   }
 
-  paragraph(md.notCertifiedLine);
   // Only the structural spacing is normalized: runs of empty entries between sections become one blank line. A fenced block's
   // text is a single entry and keeps its blank lines exactly, so the report stays a snapshot of the manuscript.
   const lines: string[] = [];

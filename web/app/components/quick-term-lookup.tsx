@@ -12,7 +12,7 @@ import {
 } from '../../lib/localized-terms.js';
 import { fill, msg } from '../../lib/messages';
 import { useRuntimeStore } from '../../lib/runtime-provider';
-import { isLocalCore, workbenchFetch } from '../../lib/ui-runtime';
+import { workbenchFetch } from '../../lib/ui-runtime';
 import { setBrowserQuery, useTermQuery } from '../query-state';
 import { FailureView, RequestId, type Failure } from './request-feedback';
 import { useUiLanguage } from './ui-language-context';
@@ -496,11 +496,10 @@ export function QuickTermLookup({
           </div>
           <button type="submit" disabled={!query.trim() || Array.from(query.trim()).length > 200 || loading}>{loading ? m.terms.buttonLoading : m.terms.buttonIdle}</button>
         </div>
-        <p className="field-hint">
-          {mode === 'localized'
-            ? (candidatesActive ? m.terms.localizedCandidatesHint : m.terms.localizedHint)
-            : isLocalCore() ? (lang === 'zh' ? '最多 200 字符' : 'Up to 200 characters') : m.terms.hint}
-        </p>
+        {(mode === 'localized' || Array.from(query.trim()).length > 200) && <p className="field-hint">
+          {Array.from(query.trim()).length > 200 ? m.terms.hint
+            : candidatesActive ? m.terms.localizedCandidatesHint : m.terms.localizedHint}
+        </p>}
       </form>
       {mode === 'localized'
         ? <>
@@ -606,7 +605,7 @@ function TermsView({ state, quick, onUseQuery, onInsert }: { state: State; quick
       : null;
   const { copyText, isCopied, copyFailed } = useCopyFeedback(activeScope);
 
-  if (state.kind === 'idle') return <p className="lookup-empty">{m.terms.emptyBody}</p>;
+  if (state.kind === 'idle') return null;
   if (state.kind === 'loading' && !state.previous) return <p className="lookup-empty" role="status">{m.terms.loading}</p>;
   if (state.kind === 'error') return <FailureView value={state.error} />;
   const data = state.kind === 'loading' ? state.previous! : state.data;

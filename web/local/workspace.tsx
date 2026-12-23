@@ -268,7 +268,7 @@ export function LocalWorkspace() {
   const progress = status?.progress;
   const retry = status?.state === 'error' || status?.state === 'cancelled';
   const cancelPending = cancel === 'sending' || cancel === 'accepted';
-  const stage = status?.state === 'building_terms' ? t('正在构建词库', 'Building dictionary')
+  const stage = status?.state === 'building_terms' ? t('正在构建词典', 'Building dictionary')
     : status?.state === 'building_knowledge' ? t('正在构建知识库', 'Building knowledge base')
     : t('正在下载固定版本数据', 'Downloading pinned data');
   const overrideNotice = workbench ? workbenchOverrideNotice(workbench, lang) : null;
@@ -311,7 +311,7 @@ export function LocalWorkspace() {
               {cancel === 'failed' && t(' · 取消请求失败，请重试', ' · Cancellation request failed. Try again.')}
             </>}
         </> : <>
-          {status.terms_ready ? t('词库已就绪', 'Dictionary ready') : t('首次使用需从固定来源下载并构建词库', 'Download and build the pinned dictionary to get started')}
+          {status.terms_ready ? t('词典已就绪', 'Dictionary ready') : t('先下载并构建词典', 'Build the dictionary to get started')}
           {status.source_game_version && ' · ' + status.source_game_version}
           {status.terms_ready && !status.knowledge_ready && t(' · 知识库未就绪', ' · Knowledge base unavailable')}
           {retry && (status.state === 'error' ? t(' · 更新失败', ' · Update failed') : t(' · 已取消', ' · Cancelled'))}
@@ -319,7 +319,7 @@ export function LocalWorkspace() {
         {status.updating
           ? <button className="secondary-button" type="button" disabled={busy || cancelPending} onClick={() => submit('data/cancel')}>{t('取消更新', 'Cancel update')}</button>
           : <button className={status.terms_ready ? 'secondary-button' : 'primary-button'} type="button" disabled={busy} onClick={() => submit('data/update', status.terms_ready && !status.knowledge_ready ? { force: true } : {})}>
-            {retry ? t('重试', 'Retry') : status.terms_ready ? t('更新数据', 'Update data') : t('初始化词库', 'Initialize dictionary')}
+            {retry ? t('重试', 'Retry') : status.terms_ready ? t('更新数据', 'Update data') : t('初始化词典', 'Initialize dictionary')}
           </button>}
       </div>}
       {workbench && <button

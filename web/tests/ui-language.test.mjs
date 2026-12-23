@@ -95,7 +95,7 @@ test('the localized zh summary sentence is identical to summarizeReview output',
     assert.equal(summaryHeadline(parts, 'zh'), canonical.headline);
   }
   assert.equal(summarizeReviewParts(null), null);
-  assert.equal(summarySentence(summarizeReviewParts(reportFixture()), 'en').includes('verified constraints 1'), true);
+  assert.equal(summarySentence(summarizeReviewParts(reportFixture()), 'en').includes('terms passed 1'), true);
 });
 
 test('reconcile/compare/error codes are all covered by both catalogs', () => {

@@ -29,7 +29,7 @@ A crash or forced quit can also discard the page. See the
 
 **Send personal references** is off by default. When the backend supports
 `user-memory-context-v1` and translation context, you can enable it to send
-matching personal terms and notes and up to three similar confirmed translations
+matching My terms entries and notes and up to three similar confirmed translations
 per segment to the connected backend and model. This site remembers the choice
 in browser local storage. Turning it off takes effect on the next request.
 Document anchors follow the manuscript context setting independently.

@@ -9,7 +9,7 @@ const BASE = process.env.WUWATERM_BROWSER_URL ?? '';
 const NEW = { source: '今汐。', target: 'Jinhsi.' };
 const NEXT = { source: '声骸。', target: 'Echo.' };
 const STALE = '迟到文件原文。';
-const CHANGED = '读取文件期间稿件发生变化，未覆盖当前内容，请重新导入。';
+const CHANGED = '读取时稿件改过，没有导入，请重试。';
 
 const POOL = {
   status: 'available',
@@ -111,10 +111,10 @@ test('a late file read loses to a newer edit, term insert or query move', async 
   await source.fill('');
   await page.locator('#term-query').fill('未见词');
   await page.locator('.term-lookup').getByRole('button', { name: '查术语', exact: true }).click();
-  await expect(page.getByRole('button', { name: '转到整句翻译', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '转到翻译', exact: true })).toBeVisible();
   await fileInput.setInputFiles({ name: 'stale-move.md', mimeType: 'text/markdown', buffer: Buffer.from(STALE) });
   await expect.poll(() => pendingReads(page)).toContain('stale-move.md');
-  await page.getByRole('button', { name: '转到整句翻译', exact: true }).click();
+  await page.getByRole('button', { name: '转到翻译', exact: true }).click();
   await expect(source).toHaveValue('未见词');
   await page.evaluate(() => window.__resolveRead('stale-move.md'));
   await expect(changed).toHaveCount(1);
@@ -127,14 +127,14 @@ test('a late file read neither cancels a newer translation nor paints its stale 
   const source = page.locator('#review-source');
   const target = page.locator('#review-target');
   const fileInput = page.getByLabel('选择稿件文件');
-  const waiting = page.locator('.notice-state', { hasText: '正在翻译，请稍候' });
+  const waiting = page.locator('.notice-state', { hasText: '正在翻译…' });
 
   // Translation still pending while the older read resolves.
   await source.fill(NEW.source);
   await fileInput.setInputFiles({ name: 'stale-pending.md', mimeType: 'text/markdown', buffer: Buffer.from(STALE) });
   await expect.poll(() => pendingReads(page)).toContain('stale-pending.md');
   const release = hold(held);
-  await page.getByRole('button', { name: '翻译整句', exact: true }).click();
+  await page.getByRole('button', { name: '翻译全文', exact: true }).click();
   await expect(waiting).toHaveCount(1);
   await page.evaluate(() => window.__resolveRead('stale-pending.md'));
   await expect(source).toHaveValue(NEW.source);
@@ -147,7 +147,7 @@ test('a late file read neither cancels a newer translation nor paints its stale 
   await fileInput.setInputFiles({ name: 'stale-finished.md', mimeType: 'text/markdown', buffer: Buffer.from(STALE) });
   await expect.poll(() => pendingReads(page)).toContain('stale-finished.md');
   await source.fill(NEXT.source);
-  await page.getByRole('button', { name: '翻译整句', exact: true }).click();
+  await page.getByRole('button', { name: '翻译全文', exact: true }).click();
   await expect(target).toHaveValue(NEXT.target);
   await page.evaluate(() => window.__resolveRead('stale-finished.md'));
   await expect(page.locator('.notice-state', { hasText: CHANGED })).toHaveCount(1);
@@ -173,7 +173,7 @@ test('normal import, strict UTF-8 and the real 1 MiB file limit still hold', asy
   await fileInput.setInputFiles({ name: 'source.md', mimeType: 'text/markdown', buffer: Buffer.from(longText) });
   await expectEditorValue(page, '#review-source', longText);
   await expect(page.locator('.document-workspace')).toHaveAttribute('data-mode', 'manuscript');
-  await expect(page.locator('.notice-state')).toHaveText('已导入原稿文本；可生成译文或填入已有译文后核对术语。');
+  await expect(page.locator('.notice-state')).toHaveText('已导入原文。');
   await expect(page.getByRole('button', { name: '翻译全文', exact: true })).toBeEnabled();
 
   // A real file over 1 MiB is rejected before any read starts.
@@ -199,7 +199,7 @@ test('a later file selection still wins over the earlier one', async ({ page }) 
   await expect.poll(() => pendingReads(page)).toContain('second.md');
   await page.evaluate(() => window.__resolveRead('second.md'));
   await expect(source).toHaveValue('后选文件。');
-  await expect(page.locator('.notice-state')).toHaveText('已导入原稿文本；可生成译文或填入已有译文后核对术语。');
+  await expect(page.locator('.notice-state')).toHaveText('已导入原文。');
   await page.evaluate(() => window.__resolveRead('first.md'));
   await expect(source).toHaveValue('后选文件。');
 });

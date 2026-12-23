@@ -84,11 +84,11 @@ test('moving a no-match query asks before replacing unsaved work, stops the old 
   });
   try {
     await page.locator('#review-source').fill('旧输入');
-    await page.getByRole('button', { name: '翻译整句', exact: true }).click();
+    await page.getByRole('button', { name: '翻译全文', exact: true }).click();
     await expect(page.getByRole('button', { name: '翻译中…', exact: true })).toBeVisible();
     await page.locator('#term-query').fill('新查询');
     await page.locator('.term-lookup').getByRole('button', { name: '查术语', exact: true }).click();
-    await page.getByRole('button', { name: '转到整句翻译', exact: true }).click();
+    await page.getByRole('button', { name: '转到翻译', exact: true }).click();
     // The typed source is unsaved work in the shared document, so moving the query asks first.
     const dialog = page.getByRole('dialog', { name: '用查询词替换当前原文？' });
     await dialog.getByRole('button', { name: '替换原文', exact: true }).click();
@@ -258,7 +258,7 @@ test('clear draft in review workbench empties manuscript and undo restores it', 
   await clearBtn.click();
   await expectEditorValue(page, '#review-source', '');
   await expectEditorValue(page, '#review-target', '');
-  await expect(page.locator('.notice-state')).toContainText('已清空审校稿件与选择');
+  await expect(page.locator('.notice-state')).toContainText('已清空稿件');
 
   // Undo restores the cleared draft
   const undoBtn = page.getByRole('button', { name: '撤销修订', exact: true });
@@ -275,7 +275,7 @@ test('clear draft in review workbench empties manuscript and undo restores it', 
   await fillEditor(page, '#review-target', '');
   await expect(clearBtn).toBeEnabled();
   await clearBtn.click();
-  await expect(page.locator('.notice-state')).toContainText('已清空审校稿件与选择');
+  await expect(page.locator('.notice-state')).toContainText('已清空稿件');
 
   // Whitespace-only manuscript is also treated as clearable work
   await fillEditor(page, '#review-source', '   \n  ');
@@ -305,8 +305,8 @@ test('document return link preserves query parameter across navigation', async (
   await expect(page.locator('.terms-results .term-result').first()).toContainText('Jinhsi');
 
   // The shared-pool explanation in the runtime drawer links to limits with ?q=
-  await page.getByRole('button', { name: '运行详情', exact: true }).click();
-  const drawer = page.getByRole('dialog', { name: '运行详情' });
+  await page.getByRole('button', { name: '详情', exact: true }).click();
+  const drawer = page.getByRole('dialog', { name: '详情' });
   await expect(drawer.getByRole('link', { name: '了解额度' })).toHaveAttribute('href', '/limits?q=%E4%BB%8A%E6%B1%90');
   await drawer.getByRole('button', { name: '关闭', exact: true }).click();
   await expect(drawer).toBeHidden();
@@ -328,7 +328,7 @@ test('document return link preserves query parameter across navigation', async (
   // Guarded leave with active draft also preserves ?q=
   await page.locator('#review-source').fill('草稿');
   await page.locator('.nav-links a[href*="/privacy"]').click();
-  const leaveDialog = page.getByRole('dialog', { name: '离开审校页？' });
+  const leaveDialog = page.getByRole('dialog', { name: '离开此页？' });
   await expect(leaveDialog).toBeVisible();
   await leaveDialog.getByRole('button', { name: '仍要离开', exact: true }).click();
   await expect(page).toHaveURL(/\/privacy\?q=%E4%BB%8A%E6%B1%90/);
@@ -350,7 +350,7 @@ test('findings display excerpt labels and verdict badges', async ({ page }) => {
   await openManuscript(page);
   await fillEditor(page, '#review-source', '今汐在。');
   await fillEditor(page, '#review-target', 'Jinhsi is here.');
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await page.getByRole('button', { name: '全部 1', exact: true }).click();
   await expect(page.locator('.review-findings .term-result')).toHaveCount(1);
   const finding = page.locator('.review-findings .term-result').first();

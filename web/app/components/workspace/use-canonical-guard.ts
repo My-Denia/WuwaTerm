@@ -227,7 +227,6 @@ export function useCanonicalAndLeaveGuard(options: {
   return {
     canonical,
     saveView,
-    guard,
     pendingLeaveUrl,
     setPendingLeaveUrl,
     leaveDialog,

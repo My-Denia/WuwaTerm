@@ -16,7 +16,7 @@ for (const [name, use] of [['desktop', { viewport: { width: 1440, height: 900 } 
       await openWorkbench(page, { capabilities: [] });
       await fillEditor(page, '#review-source', SOURCE);
       await fillEditor(page, '#review-target', TARGET);
-      await page.getByRole('button', { name: '核对术语', exact: true }).click();
+      await page.getByRole('button', { name: '检查术语', exact: true }).click();
       await page.getByRole('button', { name: '全部 2', exact: true }).click();
       const first = page.locator('[data-mention-id="0:2:今汐"]');
       await expect(first).toBeVisible();

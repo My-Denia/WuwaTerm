@@ -130,8 +130,8 @@ as `not_evaluated` with the reason `ambiguous_mention`; the workbench lists it s
 after the judged findings, for you to adopt or ignore, and does not count it as a conflict
 or problem.
 
-Quick translation and manuscript review are now two layouts of one document: text over
-2,000 characters on either side switches to manuscript review in place. The My terms
+Quick translation and manuscript translation are two layouts of one document: text over
+2,000 characters on either side switches to manuscript translation in place. The My terms
 panel holds a personal reference list in `wuwaterm-termbase-v1`. The list lives in page
 memory, is imported and exported only as a file you choose, and a reload empties it; it
 is not sent with translation or review requests and is not saved into manuscripts.

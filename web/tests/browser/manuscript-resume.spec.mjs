@@ -68,7 +68,7 @@ test('Chinese UI: disk-save -> close session -> fresh context -> reopen from fil
   await expect(page1.locator('.alignment-row')).toHaveCount(1);
 
   // First check -> creates first report in history
-  await page1.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page1.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect(page1.locator('.review-current')).toBeVisible();
 
   // Adopt official choice (all findings here are verified_constraint, so show all first)
@@ -77,7 +77,7 @@ test('Chinese UI: disk-save -> close session -> fresh context -> reopen from fil
   await expect(page1.locator('.choice-records')).toContainText('今汐 / Jinhsi');
 
   // Second check -> creates second report in history
-  await page1.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page1.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect(page1.locator('.review-current')).toBeVisible();
 
   // Save via actual button using Playwright download.saveAs to filesystem path
@@ -122,7 +122,7 @@ test('Chinese UI: disk-save -> close session -> fresh context -> reopen from fil
   // Wait for import completion
   await expectEditorValue(page2, '#review-source', unicodeSource);
   await expectEditorValue(page2, '#review-target', unicodeTarget);
-  await expect(page2.locator('.notice-state')).toContainText('已在本地恢复稿件');
+  await expect(page2.locator('.notice-state')).toContainText('稿件已打开');
 
   // Verify choices, alignments, reports restored
   await expect(page2.locator('.choice-records')).toContainText('今汐 / Jinhsi');
@@ -130,7 +130,7 @@ test('Chinese UI: disk-save -> close session -> fresh context -> reopen from fil
   await page2.locator('.alignment-panel > summary').click();
   await expect(page2.locator('.alignment-row')).toHaveCount(1);
   // Verify reports are untrusted historical reports (summaryImported)
-  await expect(page2.locator('.review-stale')).toContainText('来自文件的历史报告，仅供参考，不是当前认证。');
+  await expect(page2.locator('.review-stale')).toContainText('这是文件里的旧报告，重新检查可看当前结果。');
 
   // Verify NO automatic check was made upon import (reviews request count remains 0 in session 2)
   const reviewCallsSession2 = requests2.filter(r => r.pathname === '/api/reviews');
@@ -227,7 +227,7 @@ test('English UI: save/reopen journey and in-place language toggle preservation'
   await freshPage.getByLabel('Choose a manuscript file').setInputFiles(enFilePath);
   await expectEditorValue(freshPage, '#review-source', enSource);
   await expectEditorValue(freshPage, '#review-target', enTarget);
-  await expect(freshPage.locator('.notice-state')).toContainText('Manuscript restored locally');
+  await expect(freshPage.locator('.notice-state')).toContainText('Manuscript opened');
 
   await freshPage.close();
   await freshContext.close();
@@ -249,7 +249,7 @@ test('Read back TXT, result JSON, Markdown outputs from actual saved disk paths'
   await fillEditor(page, '#review-target', sampleTarget);
 
   // Perform a check to have reports and results
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect(page.locator('.review-current')).toBeVisible();
 
   // 1. Export TXT to actual path
@@ -288,7 +288,7 @@ test('Read back TXT, result JSON, Markdown outputs from actual saved disk paths'
   ]);
   await mdDownload.saveAs(mdPath);
   const mdContent = fs.readFileSync(mdPath, 'utf-8');
-  expect(mdContent).toContain('# WuwaTerm 术语审校报告');
+  expect(mdContent).toContain('# WuwaTerm 术语检查报告');
   expect(mdContent).toContain('Jinhsi');
 
   // Confirm Markdown is NOT a resumable manuscript
