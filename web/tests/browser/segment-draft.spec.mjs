@@ -107,6 +107,8 @@ test('a retranslation that fails before its first segment leaves the previous tr
   const previous = 'Old first paragraph.\n\nOld second paragraph.\n\nOld third paragraph.';
   await openWithHeldStreams(page);
   await fillEditor(page, '#review-target', previous);
+  // The source is revised after that translation, so it is offered again.
+  await fillEditor(page, '#review-source', `${SOURCE}完。`);
   await page.getByRole('button', { name: M.review.translateUpdate, exact: true }).click();
   await page.getByRole('button', { name: M.review.retranslateConfirm, exact: true }).click();
 
