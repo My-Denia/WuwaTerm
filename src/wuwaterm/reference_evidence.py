@@ -10,7 +10,6 @@ import re
 
 from .constants import FREE_TEXT_LOCK_MIN_OCCURRENCES, FREE_TEXT_LOCK_MAX_ALIGNED_RATIO
 
-CASE_KEY = "lowercase_reference_pairs"
 PAIR_KEY = "excluded_reference_pairs"
 
 _CJK = re.compile(r"[\u3400-\u9fff]")
@@ -28,23 +27,12 @@ class Evidence:
     term: bool
     occurrences: int = 0
     written: int = 0
-    capitals: int = 0
-    lowercase: int = 0
 
 
 class ReferencePolicy:
     def __init__(self, rows: Iterable[Evidence]) -> None:
         grouped: dict[str, dict[str, Evidence]] = defaultdict(dict)
-        self.lowercase: set[tuple[str, str]] = set()
         for row in rows:
-            observations = row.capitals + row.lowercase
-            if (
-                row.target[:1].isupper()
-                and not row.target.startswith("The ")
-                and observations >= FREE_TEXT_LOCK_MIN_OCCURRENCES
-                and row.capitals * 5 < observations
-            ):
-                self.lowercase.add((row.source, row.target))
             targets = grouped[row.source]
             key = row.target.lower()
             if key not in targets or targets[key].written < row.written:
@@ -67,7 +55,7 @@ class ReferencePolicy:
                     self.blocked.add((source, target))
 
 
-def reference_pairs(value: str | None) -> frozenset[tuple[str, str]]:
+def excluded_pairs(value: str | None) -> frozenset[tuple[str, str]]:
     if not value:
         return frozenset()
     try:
