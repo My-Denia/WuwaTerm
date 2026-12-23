@@ -90,6 +90,19 @@ place: the texts, the history, the caret and an IME composition stay, and nothin
 asks to hand the text over. It never switches back on its own, and quick mode is
 unavailable while the document is past the limit.
 
+A lookup groups rows with identical displayed translations into one card and
+lists their categories together. The count refers to cards. Different spellings
+in any displayed language keep separate cards.
+
+When Core sends drafts, the translation box shows the draft of the current
+segment until its checked translation arrives. Drafts stay out of saved files,
+exports, checks, undo history and translation memory. Core 0.37.0 sends only
+completed segments. A retranslation keeps the existing translation until the
+first replacement segment arrives. While a manuscript retranslation is
+paused or stopped, **Restore previous translation** returns to the previous
+text; after it finishes, use **Undo edit**. A translation falls back to the
+non-streaming route only when the streaming attempt did not spend an admission.
+
 The review panel of manuscript translation starts closed. The button under the
 translation opens it and shows how many items are waiting; a manuscript that
 arrives with results or choices opens it. The toolbar keeps **Inspect
