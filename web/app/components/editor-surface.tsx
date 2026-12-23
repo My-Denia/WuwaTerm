@@ -31,7 +31,8 @@ export type EditorSurfaceHandle = {
 };
 
 export type { EditRangeHint };
-export type EditorEdit = { composing: boolean; range?: EditRangeHint };
+/** `scattered`: one transaction changed several places at once, as moving or indenting lines does. */
+export type EditorEdit = { composing: boolean; range?: EditRangeHint; scattered?: boolean };
 
 export type EditorHighlightKind =
   | 'term-verified'
@@ -144,8 +145,8 @@ function scrollSelectionIntoBox(element: HTMLTextAreaElement, start: number, end
 }
 
 /**
- * One edit that made a long text out of an empty box, or replaced most of what was there: a pasted article. A passage
- * added to text that stays is work on the user's own manuscript.
+ * One edit in one place that made a long text out of an empty box, or replaced most of what was there: a pasted
+ * article. A passage added to text that stays is work on the user's own manuscript.
  */
 function pastedArticle(previous: string, next: string): boolean {
   if (next.length <= 2000) return false;
@@ -397,7 +398,8 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
   const onEditRef = useRef(props.onEdit);
   useEffect(() => { onEditRef.current = props.onEdit; });
   const onEdit = useCallback((value: string, edit: EditorEdit) => {
-    if (!edit.composing && pastedArticle(latest.current, value)) showStart.current = true;
+    // Only the ends of the two texts are compared, so changes far apart would read as one big replacement.
+    if (!edit.composing && !edit.scattered && pastedArticle(latest.current, value)) showStart.current = true;
     onEditRef.current(value, edit);
   }, []);
   useEffect(() => {

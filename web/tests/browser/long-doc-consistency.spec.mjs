@@ -4,7 +4,7 @@
 // exist; the editor's highlight records are the real offsets those results paint, on screen or not. What reaches the
 // DOM is checked once. Every /api answer is a local fake; nothing reaches a service or a model.
 import { test, expect } from '@playwright/test';
-import { expectEditorValue, fillEditor, readEditorValue } from '../helpers/editor.mjs';
+import { expectEditorValue, fillEditor, readEditorSelection, readEditorValue, setEditorSelection } from '../helpers/editor.mjs';
 import { msg } from '../../lib/messages.ts';
 import { downloadFrom, fillPair, openWorkbench } from '../helpers/semantic-routes.mjs';
 
@@ -118,9 +118,13 @@ test('structure highlights stay aligned through separator, in-core, cross-segmen
 
   // 4) Two changes in one transaction, in two different segments: both results drop, the other two survive at the
   //    offsets the two changes put them at (the deletion shifts both, the insertion shifts the last one back).
+  //    Changing two places at once is not a pasted article: the caret stays where it was.
+  await setEditorSelection(page, '#review-source', source.length);
   await dispatch(page, [{ from: offsets[0] + 5, to: offsets[0] + 6, insert: '' }, { from: offsets[2] + 5, to: offsets[2] + 5, insert: 'q' }]);
   await expect(rows(page)).toHaveCount(2);
   await expect.poll(() => marks(page)).toEqual(markedAt([offsets[1] - 1, offsets[3]]));
+  await settle(page);
+  expect(await readEditorSelection(page, '#review-source')).toMatchObject({ start: source.length, end: source.length });
   await undo(page);
   await expect(rows(page)).toHaveCount(4);
   await expect.poll(() => marks(page)).toEqual(base);

@@ -499,7 +499,8 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
                     newToUtf16: applied.newToUtf16,
                   }
                 : undefined;
-            onEditRef.current(nextRaw, range ? { composing: isComposing, range } : { composing: isComposing });
+            const edit: EditorEdit = range ? { composing: isComposing, range } : { composing: isComposing };
+            onEditRef.current(nextRaw, edits.length > 1 ? { ...edit, scattered: true } : edit);
           }
 
           if (!isExternal && (update.selectionSet || update.docChanged)) {
