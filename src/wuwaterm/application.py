@@ -12,16 +12,16 @@ the protocol-neutral term and sentence primitives directly. It does not return
 a :class:`TranslationOutcome` from this pipeline.
 
 Nothing here knows about Telegram, HTTP, chats, users or markup formats. For
-callers that use this pipeline, the two adapter-specific steps are injected:
+callers that use this pipeline, the one adapter-specific step is injected:
 
 * ``markup_translator`` — an adapter-supplied async callable that translates a
   markup payload (Telegram HTML today) while preserving its structure. The
   Telegram command adapter injects one; the HTTP API deliberately injects none
   and is therefore plain-text only.
-* ``splitter`` — accepted for adapter compatibility and no longer used. Text
-  longer than one model request is cut with segmentation-v1 (ADR 0019): each
-  segment's whitespace separators are copied verbatim and only its core is
-  translated, with the previous segment as read-only context.
+
+Text longer than one model request is cut with segmentation-v1 (ADR 0019): each
+segment's whitespace separators are copied verbatim and only its core is
+translated, with the previous segment as read-only context.
 
 Pipeline callers receive a :class:`TranslationOutcome` and decide how to
 render it.
@@ -560,7 +560,6 @@ class Offload(Protocol):
 
 
 MarkupTranslator = Callable[..., Awaitable[MarkupTranslation]]
-TextSplitter = Callable[[str, int], Sequence[str]]
 # Called immediately before each LLM request, after the concurrency slot is
 # held; awaitable results are awaited. Raise to refuse without an upstream call.
 LlmCallGuard = Callable[[], None | Awaitable[None]]
@@ -645,45 +644,6 @@ def _should_append_dict_miss(
         and _is_short_query(prepared)
         and not _has_locked_terms(translator, prepared, to_chinese=to_chinese)
     )
-
-
-def split_plain_text(text: str, limit: int = LLM_INPUT_CHAR_LIMIT) -> list[str]:
-    """Split ``text`` into <= ``limit`` character chunks on line boundaries.
-
-    The pre-segmentation-v1 splitter. The pipeline no longer uses it; it stays
-    importable for adapters and as the evaluation baseline of the old path. Lines are kept whole when they fit; a
-    single line longer than ``limit`` is hard-wrapped so no chunk can exceed
-    the LLM input bound.
-
-    The contract adapters may rely on: for non-empty input the result is never
-    empty, so the caller always makes at least one translation attempt rather
-    than silently answering with nothing.
-    """
-    limit = max(1, int(limit))
-    chunks: list[str] = []
-    current: list[str] = []
-    current_len = 0
-
-    def flush() -> None:
-        nonlocal current, current_len
-        if current:
-            chunks.append("\n".join(current))
-            current = []
-            current_len = 0
-
-    for line in text.split("\n"):
-        while len(line) > limit:
-            flush()
-            chunks.append(line[:limit])
-            line = line[limit:]
-        extra = len(line) + (1 if current else 0)
-        if current_len + extra > limit:
-            flush()
-            extra = len(line)
-        current.append(line)
-        current_len += extra
-    flush()
-    return [chunk for chunk in chunks if chunk] or ([text] if text else [])
 
 
 # --------------------------------------------------------------------------
@@ -1713,7 +1673,6 @@ async def translate_request_async(
     *,
     input_limit: int = LLM_INPUT_CHAR_LIMIT,
     markup_translator: MarkupTranslator | None = None,
-    splitter: TextSplitter | None = None,
     before_llm_call: LlmCallGuard | None = None,
     on_segment: Callable[[object, str], None | Awaitable[None]] | None = None,
     should_cancel: Callable[[], bool] | None = None,

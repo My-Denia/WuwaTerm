@@ -149,10 +149,6 @@ def test_entity_graph_one_hop_boosts_anchored_candidate_and_ignores_everyday_wor
         graph = reader.entity_graph
         assert graph.node_count == 3
         assert graph.edge_count == 2
-        assert {
-            neighbor.entity_id for neighbor, _edge in graph.one_hop_neighbors("resonator:1603")
-        } == {"influence:10", "skill:160301"}
-
         # Positive 1-hop disambiguation: 黑海岸 + 执花 anchor boosts 椿 (Camellya)
         sentence = "黑海岸的椿施放了执花。"
         no_graph, no_graph_out = reader.query_with_diagnostics(

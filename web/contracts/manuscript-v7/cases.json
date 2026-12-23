@@ -53,139 +53,115 @@
     {
       "file": "valid-v7-one-profile.json",
       "canonical": "valid-v7-one-profile.json",
-      "legacy_error": "workfile_unsupported_format",
       "note": "One profile; no v6 fields, so all 17 keys are written with null / []."
     },
     {
       "file": "valid-v7-six-profiles.json",
       "canonical": "valid-v7-six-profiles.json",
-      "legacy_error": "workfile_unsupported_format",
       "note": "The maximum six profiles, each name key distinct."
     },
     {
       "file": "valid-v7-name-key-vectors.json",
       "canonical": "valid-v7-name-key-vectors.json",
-      "legacy_error": "workfile_unsupported_format",
       "note": "Straße and STRASSE are distinct names under the frozen key."
     },
     {
       "file": "valid-v7-fits-v6.json",
       "canonical": "valid-v6-fits-v7.json",
-      "legacy_error": "workfile_unsupported_format",
       "note": "Empty profiles with a v6 envelope: a writer writes the v6 file back."
     },
     {
       "file": "valid-v7-fits-v5.json",
       "canonical": "valid-v5-fits-v7.json",
-      "legacy_error": "workfile_unsupported_format",
       "note": "Empty profiles and no v6 fields: a writer writes the v5 file back."
     },
     {
       "file": "valid-v7-one-profile.json",
       "pad_to_bytes": 46137344,
       "canonical": "valid-v7-one-profile.json",
-      "legacy_error": "workfile_too_large",
       "note": "The same v7 file padded with spaces to exactly 44 MiB: still accepted."
     }
   ],
   "invalid": [
     {
       "file": "invalid-v7-seven-profiles.json",
-      "error": "workfile_too_many_entries",
-      "legacy_error": "workfile_unsupported_format"
+      "error": "workfile_too_many_entries"
     },
     {
       "file": "invalid-v7-budget-181.json",
       "error": "workfile_invalid_content",
       "schema": "reader-only",
-      "legacy_error": "workfile_unsupported_format",
       "note": "The four fields of all profiles sum to 181 scalars."
     },
     {
       "file": "invalid-v7-pronoun.json",
-      "error": "workfile_invalid_content",
-      "legacy_error": "workfile_unsupported_format"
+      "error": "workfile_invalid_content"
     },
     {
       "file": "invalid-v7-empty-name.json",
-      "error": "workfile_invalid_content",
-      "legacy_error": "workfile_unsupported_format"
+      "error": "workfile_invalid_content"
     },
     {
       "file": "invalid-v7-blank-name.json",
       "error": "workfile_invalid_content",
-      "schema": "reader-only",
-      "legacy_error": "workfile_unsupported_format"
+      "schema": "reader-only"
     },
     {
       "file": "invalid-v7-untrimmed-name.json",
       "error": "workfile_invalid_content",
-      "schema": "reader-only",
-      "legacy_error": "workfile_unsupported_format"
+      "schema": "reader-only"
     },
     {
       "file": "invalid-v7-duplicate-name.json",
       "error": "workfile_invalid_content",
-      "schema": "reader-only",
-      "legacy_error": "workfile_unsupported_format"
+      "schema": "reader-only"
     },
     {
       "file": "invalid-v7-missing-key.json",
-      "error": "workfile_invalid_content",
-      "legacy_error": "workfile_unsupported_format"
+      "error": "workfile_invalid_content"
     },
     {
       "file": "invalid-v7-unknown-key.json",
-      "error": "workfile_invalid_content",
-      "legacy_error": "workfile_unsupported_format"
+      "error": "workfile_invalid_content"
     },
     {
       "file": "invalid-v7-forbidden-key.json",
-      "error": "workfile_forbidden_field",
-      "legacy_error": "workfile_forbidden_field"
+      "error": "workfile_forbidden_field"
     },
     {
       "file": "invalid-v7-name-61.json",
-      "error": "workfile_invalid_content",
-      "legacy_error": "workfile_unsupported_format"
+      "error": "workfile_invalid_content"
     },
     {
       "file": "invalid-v7-rendering-61.json",
-      "error": "workfile_invalid_content",
-      "legacy_error": "workfile_unsupported_format"
+      "error": "workfile_invalid_content"
     },
     {
       "file": "invalid-v7-address-25.json",
-      "error": "workfile_invalid_content",
-      "legacy_error": "workfile_unsupported_format"
+      "error": "workfile_invalid_content"
     },
     {
       "file": "invalid-v7-nul.json",
       "error": "workfile_invalid_content",
-      "schema": "reader-only",
-      "legacy_error": "workfile_unsupported_format"
+      "schema": "reader-only"
     },
     {
       "file": "invalid-v7-lone-surrogate.json",
       "error": "workfile_invalid_content",
-      "schema": "reader-only",
-      "legacy_error": "workfile_unsupported_format"
+      "schema": "reader-only"
     },
     {
       "file": "invalid-v7-format-v6.json",
-      "error": "workfile_unsupported_format",
-      "legacy_error": "workfile_unsupported_format"
+      "error": "workfile_unsupported_format"
     },
     {
       "file": "invalid-v7-unknown-top-level.json",
-      "error": "workfile_unsupported_format",
-      "legacy_error": "workfile_unsupported_format"
+      "error": "workfile_unsupported_format"
     },
     {
       "file": "invalid-escaped-v7-format-duplicate.json",
       "error": "workfile_invalid_content",
       "schema": "full-only",
-      "legacy_error": "workfile_unsupported_format",
       "note": "An escaped v7 label before the real v5 one: the parsed value is v5, the text has a duplicate format key."
     },
     {
@@ -193,7 +169,6 @@
       "pad_to_bytes": 46137345,
       "error": "workfile_too_large",
       "schema": "reader-only",
-      "legacy_error": "workfile_too_large",
       "note": "One byte over the 44 MiB cap: rejected before any content check."
     }
   ]

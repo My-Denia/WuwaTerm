@@ -483,20 +483,14 @@ def test_non_llm_paths_return_empty_prompt_references_without_querying_kb(
 
     kb_queries = 0
     if with_kb:
-        orig_with_rev, orig_cands = kb_runtime.query_candidates_with_revision, kb_runtime.query_candidates
+        orig_with_rev = kb_runtime.query_candidates_with_revision
 
         def spy_with_rev(*args: Any, **kwargs: Any):
             nonlocal kb_queries
             kb_queries += 1
             return orig_with_rev(*args, **kwargs)
 
-        def spy_cands(*args: Any, **kwargs: Any):
-            nonlocal kb_queries
-            kb_queries += 1
-            return orig_cands(*args, **kwargs)
-
         monkeypatch.setattr(kb_runtime, "query_candidates_with_revision", spy_with_rev)
-        monkeypatch.setattr(kb_runtime, "query_candidates", spy_cands)
 
     cases = [
         ({"text": "声骸", "include_prompt_references": True}, "exact"),

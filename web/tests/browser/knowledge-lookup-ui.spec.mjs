@@ -94,6 +94,8 @@ function richKnowledgeResponse() {
         evidence_key: 'Faction_2_Region',
       }],
     }],
+    abstained: false,
+    decision_reason: 'matched',
   };
 }
 
@@ -263,6 +265,8 @@ test.describe('WC desktop (1440x900)', () => {
                 terms_db_revision: TERMS_REV,
               },
               hits: [],
+              abstained: true,
+              decision_reason: 'no_candidates',
             },
           });
         }
@@ -296,7 +300,7 @@ test.describe('WC desktop (1440x900)', () => {
 
     // Explicit submit via Enter -> empty result.
     await input.press('Enter');
-    await expect(page.getByTestId('knowledge-results')).toContainText(M_ZH.knowledge.noneFound);
+    await expect(page.getByTestId('knowledge-results')).toContainText(M_ZH.knowledge.abstainReasons.no_candidates);
     expect(rec.knowledge).toEqual([{ query: '不存在的实体' }]);
     await panel.scrollIntoViewIfNeeded();
     await snap(page, 'desktop-02-knowledge-no-hits.png');

@@ -3,6 +3,19 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
+## Unreleased
+
+- Each `llm call` log line now also records `direction`, `completion_tokens`,
+  `reasoning_tokens` (only when the provider reports it) and `output_chars`. A
+  high completion-token-to-character ratio can suggest hidden reasoning; without
+  reported reasoning tokens, the ratio alone cannot confirm it.
+  `scripts/summarize_runtime_metrics.py` sums them by purpose and direction, and
+  its per-direction request table no longer files every request under `-`.
+- Removed the five concluded `scripts/probe_*.py` studies with their tests and
+  documents (conclusions are kept in `docs/eval/README.md`; hybrid rerank is
+  not being wired in) and code that had no production caller. Translation
+  requests are unchanged.
+
 ## 0.33.0 - 2026-12-22
 
 - Core adds `POST /v1/translations/stream`, a Server-Sent Events translation

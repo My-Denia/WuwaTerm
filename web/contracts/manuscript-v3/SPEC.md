@@ -718,10 +718,6 @@ These limits are accepted for v3, with no change now.
     than 128 segments;
   - `workfile_unsupported_format` ("不支持此稿件格式或版本") otherwise.
 
-  `cases.json` records each case's expected old-client code as `legacy_error`. Web's
-  test asserts it against `tests/legacy/web-0.2.0/manuscript.js`, a frozen copy of the
-  parser at tag `v0.2.0` (5aabe80). Windows `parse_workfile` at tag v0.4.2
-  (`src/wuwaterm_client/manuscript.py`) gives every case its `legacy_error`: 62 of 62.
 - **v2 contract.** Every input that is not a v3 object is read exactly as before. Every
   case in `contracts/manuscript-v2/cases.json` keeps its code under a v3 reader, which
   Web's test asserts.
@@ -762,8 +758,8 @@ clients use the message above.
 ## Fixtures
 
 `cases.json` lists every fixture case. Every case has `file`, an optional
-`pad_to_bytes`, a `note` and `legacy_error`. A valid case also has `canonical`, and an
-invalid case also has `error`.
+`pad_to_bytes` and a `note`. A valid case also has `canonical`, and an invalid case also
+has `error`.
 
 - `pad_to_bytes`: read `file` and append ASCII spaces (U+0020) until its UTF-8 length
   equals this number. The padding is JSON whitespace, so the parsed value is unchanged.
@@ -771,7 +767,6 @@ invalid case also has `error`.
 - `canonical`: the file whose exact bytes a conforming writer produces from the parsed
   value.
 - `error`: the code that a v3 reader must report.
-- `legacy_error`: what Web 0.2.0 and Windows 0.4.2 report (`null` means accepted).
 
 All text is synthetic. The generator computes all hashes, digests and candidate ids;
 none are typed. Two groups of fixtures use ranges that are not a segmentation-v1

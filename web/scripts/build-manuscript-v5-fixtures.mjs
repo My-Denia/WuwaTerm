@@ -7,8 +7,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-// The frozen Web 0.4.5 reader (the last reader without v5) stands for every client that predates this contract.
-import { makeChoice, parseWorkfile as parseWeb045 } from '../tests/legacy/web-0.4.5/manuscript.js';
+import { makeChoice } from '../lib/manuscript.js';
 import { pairSegments, pairSegmentsWithGaps } from '../lib/segmentation.ts';
 import { padContent } from './build-manuscript-v3-fixtures.mjs';
 import { CODES, MAX_V2_BYTES, REASON_VALUES as V4_REASONS, buildFixtures as buildV4Fixtures, canonicalV4 } from './build-manuscript-v4-fixtures.mjs';
@@ -284,11 +283,6 @@ function gapsPayload() {
 
 // ---- the cases ----
 
-/** What the frozen Web 0.4.5 reader gives a file: the error code, or null when it accepts it. */
-function legacyCode(content) {
-  try { parseWeb045(content); return null; } catch (error) { return error.code; }
-}
-
 export async function buildFixtures() {
   const files = new Map();
   const cases = {
@@ -298,12 +292,12 @@ export async function buildFixtures() {
   const v4 = await buildV4Fixtures();
   const ok = (file, content, note, canonical = file) => {
     files.set(file, content);
-    cases.valid.push({ file, canonical, legacy_error: legacyCode(content), note });
+    cases.valid.push({ file, canonical, note });
   };
   const padded = (file, bytes, listing, extra) => listing.push({ file, pad_to_bytes: bytes, ...extra(padContent(files.get(file), bytes)) });
   const bad = (file, content, code, note) => {
     files.set(file, content);
-    cases.invalid.push({ file, error: code, legacy_error: legacyCode(content), note });
+    cases.invalid.push({ file, error: code, note });
   };
   const mutate = (base, fn) => { const x = JSON.parse(base); fn(x); return minify(x); };
   const invalidContent = 'workfile_invalid_content';
@@ -315,7 +309,7 @@ export async function buildFixtures() {
   ok('valid-v5-document-ambiguous.json', documentContent,
     'document mode: a review-v2 report sent with ambiguous-mention-v1 (two judged names, then one ambiguous_mention finding) and an adopted candidate that waits for the next check; review_features ["ambiguous-mention-v1"]');
   padded('valid-v5-document-ambiguous.json', MAX_V2_BYTES + 1, cases.valid, content => ({
-    canonical: 'valid-v5-document-ambiguous.json', legacy_error: legacyCode(content),
+    canonical: 'valid-v5-document-ambiguous.json',
     note: 'the same v5 file padded with spaces to 1 MiB plus one byte: a v5 reader accepts it (44 MiB cap); an older reader stops at its 1 MiB check',
   }));
   const segmentsContent = canonicalV5(segmentsPayload());
@@ -386,7 +380,7 @@ export async function buildFixtures() {
     'the v4 label with the 14 v5 keys');
   bad('invalid-v5-format-v6.json', mutate(documentContent, x => { x.format = 'wuwaterm-manuscript-v6'; }), unsupported, 'an unknown format version falls through to the v2 reader');
   padded('valid-v5-document-ambiguous.json', MAX_V5_BYTES + 1, cases.invalid, content => ({
-    error: 'workfile_too_large', legacy_error: legacyCode(content), note: 'a v5 file one byte over 44 MiB (46,137,345 bytes)',
+    error: 'workfile_too_large', note: 'a v5 file one byte over 44 MiB (46,137,345 bytes)',
   }));
 
   files.set('cases.json', `${JSON.stringify(cases, null, 2)}\n`);

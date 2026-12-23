@@ -8,7 +8,6 @@ import {
   CAPABILITY_KNOWLEDGE_RETRIEVAL,
   CAPABILITY_PROMPT_REFERENCES,
   CAPABILITY_USER_MEMORY_CONTEXT,
-  projectPromptReferences,
   validPromptReferences,
 } from '../lib/knowledge-query.js';
 import {
@@ -760,7 +759,6 @@ test('BFF proxy strips user-memory-context fields for old Core and forwards + ac
     truncated: false,
   };
   assert.equal(validPromptReferences(newPromptRefs), true);
-  assert.deepEqual(projectPromptReferences(newPromptRefs), newPromptRefs);
 
   // 1. Old Core (v0.23.1: no user-memory-context-v1): BFF MUST strip the 3 new context fields without mutating input!
   await withPool(async (_DB, environment) => {

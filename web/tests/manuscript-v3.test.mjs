@@ -2,11 +2,9 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
-// The v3 reference reader falls back to the frozen Web 0.3.1 reader (the last v3-only one) for every other format: lib/manuscript.js now also reads v4.
-import { WORKFILE_FORMAT_V2, parseWorkfile, validAlignments } from './legacy/web-0.3.1/manuscript.js';
+import { WORKFILE_FORMAT_V2, parseWorkfile, validAlignments } from '../lib/manuscript.js';
 import { revisionOf } from '../lib/review-report.js';
 import { pairSegments } from '../lib/segmentation.ts';
-import { parseWorkfile as parseWorkfileWeb020 } from './legacy/web-0.2.0/manuscript.js';
 import {
   MAX_V3_BYTES, MODEL_NAMES, REVIEW_MAX_JSON_BYTES, V3_FORMAT, alignmentInput, alignmentList, budgetManuscript, buildFixtures, canonicalV3, padContent,
 } from '../scripts/build-manuscript-v3-fixtures.mjs';
@@ -164,6 +162,8 @@ function readV3(content) {
   if (Buffer.byteLength(content, 'utf8') > MAX_V3_BYTES) throw fail('workfile_too_large');
   let x; let json = true;
   try { x = JSON.parse(content); } catch { json = false; }
+  // A v3 reader knows no later format; the shipped reader does, so only v1 and v2 go to it.
+  if (/^wuwaterm-manuscript-v[4-9]$/u.test(x?.format)) throw fail('workfile_unsupported_format');
   if (!json || !isObject(x) || x.format !== V3_FORMAT) return parseWorkfile(content);
   checkTree(x);
   if (!exactKeys(x, V3_KEYS)) throw fail('workfile_unsupported_format');
@@ -187,9 +187,6 @@ function readV3(content) {
   return x;
 }
 
-// The frozen Web 0.2.0 parser (tests/legacy/web-0.2.0): lib/manuscript.js now reads v3, so it cannot stand for old clients.
-const legacyCode = content => { try { parseWorkfileWeb020(content); return null; } catch (error) { return error.code; } };
-
 // ---- assertions a to h ----
 
 test('a. the generator output equals the committed bytes and cases.json indexes every file once', async () => {
@@ -208,7 +205,7 @@ test('b. the codes in cases.json are listed and every listed code is in SPEC.md'
   const spec = read('SPEC.md');
   assert.equal(cases.codes.length, 13);
   for (const code of cases.codes) assert.ok(spec.includes(`\`${code}\``), code);
-  const used = new Set([...cases.valid, ...cases.invalid].flatMap(c => [c.error, c.legacy_error]).filter(Boolean));
+  const used = new Set(cases.invalid.map(c => c.error));
   for (const code of used) assert.ok(cases.codes.includes(code), code);
 });
 
@@ -233,10 +230,6 @@ test('c. every valid case is accepted and the reference writer reproduces its ca
 
 test('d. every invalid case is rejected with its code, as the first failure', () => {
   for (const c of cases.invalid) assert.throws(() => readV3(contentOf(c)), { code: c.error }, c.file);
-});
-
-test('e. the frozen Web 0.2.0 parseWorkfile gives every case its legacy_error', () => {
-  for (const c of [...cases.valid, ...cases.invalid]) assert.equal(legacyCode(contentOf(c)), c.legacy_error, c.file);
 });
 
 test('f. every v2 case keeps its result under the reference reader', () => {

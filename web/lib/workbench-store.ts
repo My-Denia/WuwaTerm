@@ -13,7 +13,7 @@ import {
   CAPABILITY_LONG_DOC_LEDGER,
   CAPABILITY_PROMPT_REFERENCES,
   CAPABILITY_USER_MEMORY_CONTEXT,
-  projectPromptReferences,
+  PROMPT_REFERENCES_SHAPE,
   validPromptReferences,
 } from './knowledge-query.js';
 import { sameAlignments, segmentInputs, workfileParts, type TargetedReviewState } from './long-review.ts';
@@ -44,6 +44,7 @@ import type {
   TranslationStreamSpan,
 } from './translation-stream.ts';
 import type { UiLanguage } from './ui-language.ts';
+import { pickWire } from './wire-pick.js';
 import { semanticWorkfileParts } from './workbench-persistence.ts';
 import type {
   AutoPropagateFeedback, Choice, DocumentCheckpoint, DocumentPhase, Draft, DraftEditSplices, ErrorState,
@@ -758,9 +759,8 @@ export function resolvePromptReferences(
   rawPromptReferences: unknown,
   kind: PromptReferenceRecord['translationKind'],
 ): PromptReferencesData | null {
-  if (validPromptReferences(rawPromptReferences)) {
-    return projectPromptReferences(rawPromptReferences as Record<string, unknown>) as PromptReferencesData;
-  }
+  const references = pickWire(rawPromptReferences, PROMPT_REFERENCES_SHAPE);
+  if (validPromptReferences(references)) return references as PromptReferencesData;
   if (rawPromptReferences === undefined && (kind === 'exact' || kind === 'fuzzy' || kind === 'noop')) {
     return emptyPromptReferencesData();
   }

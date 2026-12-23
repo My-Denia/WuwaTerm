@@ -33,9 +33,11 @@ One existing Linear WuwaTerm Project coordinates linked changes across the repos
 
 The backend contract job checks the exact Web commit in `contracts/web-ref.txt`.
 See [Contributing](../CONTRIBUTING.md#web-consumer-contract) for commands.
-Strict BFF field allowlists remain: an additive API response change can require a
-consumer update. API version, report schema, matcher identity and manuscript format
-are separate compatibility boundaries.
+The BFF keeps an allowlist of the response fields it reads and drops the rest, so
+an added response field needs no consumer update; a removed or retyped field, or a
+new enum value, still does. Web releases up to 0.19.0 instead reject an added
+field. API version, report schema, matcher identity and manuscript format are
+separate compatibility boundaries.
 
 Source and CI evidence are not production adoption. Deployment receipts must pair
 Web source/build identity with actual API application/image identity and dictionary

@@ -1,6 +1,6 @@
 # Evaluation records
 
-Dated evaluation and research records for Core. The active same-model harness is [`scripts/eval_quality_v2.py`](../../scripts/eval_quality_v2.py); older harnesses listed below have been retired while keeping their measured numbers and command lines.
+Dated evaluation and research records for Core. The active same-model harness is [`scripts/eval_quality_v2.py`](../../scripts/eval_quality_v2.py); older harnesses listed below have been retired. Their documents keep the measured numbers and command lines, except the concluded probe studies, which are reduced to the summaries below.
 
 ## Active same-model paired evaluation
 
@@ -39,6 +39,34 @@ The harness that produced them, `scripts/eval_rag_offline.py`, together with
 `.github/workflows/rag-offline-bench.yml`, was retired after MY-559 ruled the
 dense `hybrid-rag-v1` channel **No-Go**. Production still serves those routes
 from `lexical_graph`; only the evaluation tooling is gone.
+
+## Concluded probe studies (`2026-12-20`)
+
+The studies behind the five `scripts/probe_*.py` scripts are concluded. The
+scripts, their tests and their four documents were removed; recover them from
+git history at commit `0639a778`.
+
+- **Retrieval paradigms (hybrid rerank).** An offline prototype whose dense
+  channel was a hashed n-gram encoder, not an embedding model. On the v2 query
+  set its fused and gated paradigm (P4) scored R@3 73.47%, nDCG@10 66.46% and
+  MRR 68.96%, against 75.87%, 65.06% and 66.25% for the production
+  `lexical_graph` baseline, with 6% no-answer false hits for both. It stayed
+  within the resource limits (RSS +22.48 MiB, P95 26.58 ms), but no translation
+  must-fix gain was measured. Hybrid rerank is not being wired into production.
+- **Model ceiling.** The script's arms and decision rule were written but it
+  never sent a model request. The strong-model comparison that was actually run
+  is the `Strong Direct` arm of the
+  [unseen-v3 Holdout-24](unseen-v3-holdout-20261221.md).
+- **Chunking and document brief.** Offline only. Wider windows save calls: on an
+  8-document corpus, 4,500 characters cut 12 calls to 8 and 748 repeated prompt
+  tokens compared with 1,800. Latency and quality were not measured by the
+  probe. The measured `DocumentBrief` result (0 of 4 briefs accepted) is in the
+  [unseen-v3 report](unseen-v3-holdout-20261221.md).
+- **Knowledge supply.** One-pass archive extraction and mining over the 3.8.0
+  data produced 4,007 entity cards in 14.81 s with 428.7 MiB peak RSS and
+  13.00 MiB of artifacts. The extraction and mining modules remain in the
+  knowledge builder; `EntityCard` in `wuwaterm.knowledge_archive` defines the
+  `wuwaterm.entity_card.v1` shape.
 
 ## Retired harnesses
 

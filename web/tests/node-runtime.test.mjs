@@ -49,6 +49,16 @@ test('local admission persists across restart and handles a lowered character li
   environment.DB.close();
 });
 
+test('self-host defaults carry long manuscripts and stay inside the Core request windows', () => {
+  const environment = createNodeEnvironment(config('defaults'));
+  const limits = environment.WUWATERM_LOCAL_LIMITS;
+  // A calendar-minute window admits up to twice its limit in 60 rolling seconds; Core defaults to 30.
+  assert.ok(2 * limits.upstreamPerMinute <= 30 && 2 * limits.translationsPerMinute <= 30);
+  // Ten 12,000-character manuscripts of seven segments each fit in one day.
+  assert.ok(limits.translationsPerDay >= 70 && limits.charactersPerDay >= 120_000);
+  environment.DB.close();
+});
+
 test('independent Node processes admit only one request against the same durable limit', async () => {
   const source = config('concurrent', { WUWATERM_LOCAL_LIMIT_TERMS_PER_DAY: '1' });
   const environment = createNodeEnvironment(source);
@@ -159,7 +169,7 @@ test('root API mount permits ordinary slash-containing metadata while keeping be
     seen = { url, init };
     return Response.json({ api_version: 'v1', service_version: 'test', term_count: 1,
       request_id: 'test/request', llm_configured: false, schema_version: '2',
-      source_profile: null, source_commit: null });
+      source_profile: null, source_commit: null, source_game_version: null, source_resource_version: null, source_changelist: null });
   } });
   assert.equal(response.status, 200);
   assert.equal((await response.text()).includes(environment.WUWATERM_SITE_DEVICE_TOKEN), false);

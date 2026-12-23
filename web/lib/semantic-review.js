@@ -3,6 +3,7 @@
 // Pure and browser-safe: the BFF validates with it and the workbench reuses it.
 // Every length is counted in Unicode scalars (Array.from), as Core does.
 import { revisionOf } from './review-report.js';
+import { wireShape } from './wire-pick.js';
 import {
   CAPABILITY_KNOWLEDGE_RETRIEVAL,
   CAPABILITY_LONG_DOC_LEDGER,
@@ -139,6 +140,19 @@ export const SEMANTIC_WIRE_KEYS = Object.freeze({
   SemanticReviewRequestBody: ['source', 'target', 'direction', 'review_version', 'explain_language', 'context', 'precedents'],
   SemanticPrecedentBody: ['surface', 'choice', 'rendering', 'snippet', 'anchor', 'scope'],
   SemanticPrecedentAnchorBody: ['segment_index', 'source_start', 'source_end'],
+});
+
+const K = SEMANTIC_WIRE_KEYS;
+const SPAN_SHAPE = wireShape(K.SemanticSpanBody);
+export const CAPABILITIES_SHAPE = wireShape(K.CapabilitiesResponseBody);
+export const SEMANTIC_REVIEW_SHAPE = wireShape(RESPONSE_KEYS, {
+  term_basis: wireShape(K.SemanticTermBasisBody),
+  issues: wireShape(ISSUE_KEYS, {
+    source_span: SPAN_SHAPE,
+    target_span: SPAN_SHAPE,
+    suggestion: wireShape(K.SemanticSuggestionBody, { target_span: SPAN_SHAPE }),
+    alternatives: wireShape(K.SemanticAlternativeBody),
+  }),
 });
 
 /** @param {unknown} x @returns {x is Record<string, any>} */
@@ -283,46 +297,6 @@ export async function verifySemanticReviewIdentity(body, source, target) {
     if (issue.id !== expected) return false;
   }
   return true;
-}
-
-/** @param {Span | null} span @returns {Span | null} */
-function copySpan(span) { return span === null ? null : { start: span.start, end: span.end, text: span.text }; }
-
-/** Rebuild the response from validated fields only. @param {Record<string, any>} body */
-export function projectSemanticReviewResponse(body) {
-  return {
-    request_id: body.request_id,
-    review_version: body.review_version,
-    source_revision: body.source_revision,
-    target_revision: body.target_revision,
-    term_basis: { dictionary_revision: body.term_basis.dictionary_revision, matcher_revision: body.term_basis.matcher_revision },
-    status: body.status,
-    status_reason: body.status_reason,
-    dropped_unanchored: body.dropped_unanchored,
-    checked: [...body.checked],
-    issues: body.issues.map((/** @type {any} */ issue) => ({
-      id: issue.id,
-      fingerprint: issue.fingerprint,
-      category: issue.category,
-      origin: issue.origin,
-      confidence: issue.confidence,
-      source_span: copySpan(issue.source_span),
-      target_span: copySpan(issue.target_span),
-      source_excerpt: issue.source_excerpt,
-      target_excerpt: issue.target_excerpt,
-      rationale: issue.rationale,
-      suggestion: issue.suggestion === null ? null : {
-        target_span: copySpan(issue.suggestion.target_span),
-        replacement: issue.suggestion.replacement,
-        term_effect: issue.suggestion.term_effect,
-      },
-      suggestion_withheld: issue.suggestion_withheld,
-      alternatives: issue.alternatives.map((/** @type {any} */ item) => ({ replacement: item.replacement, term_effect: item.term_effect })),
-    })),
-    truncated: body.truncated,
-    truncated_reason: body.truncated_reason,
-    omitted_issues: body.omitted_issues,
-  };
 }
 
 /** @param {unknown} x @returns {boolean} */

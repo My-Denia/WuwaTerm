@@ -3,7 +3,6 @@
 import { closeSync, constants, lstatSync, openSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { POOL_LIMITS } from '../shared-pool.js';
 import { configuredUpstream } from '../wuwaterm-proxy.js';
 import { openTmStore, tmDatabasePathForPool } from './tm-store.js';
 
@@ -40,6 +39,24 @@ const LIMIT_NAMES = Object.freeze({
   reviewsPerDay: 'WUWATERM_LOCAL_LIMIT_REVIEWS_PER_DAY',
 });
 
+// A self-hosted instance spends its operator's own key, so it does not inherit the
+// public pool's numbers. The per-minute windows are fixed calendar minutes, which
+// admit up to twice the limit within 60 rolling seconds, so each is at most half of
+// Core's default 30 (per-device requests and model calls). The workbench waits out a
+// refusal from this Web and goes on, while one from Core stops or pauses a long
+// manuscript, so this Web should refuse first. That holds for Core's request limit;
+// a translation that needs retry calls can still reach Core's model-call budget.
+// The daily counts bound a runaway script.
+const SELFHOST_DEFAULT_LIMITS = Object.freeze({
+  upstreamPerMinute: 15,
+  translationsPerMinute: 12,
+  termsPerDay: 5_000,
+  translationsPerDay: 1_000,
+  charactersPerDay: 500_000,
+  metaPerDay: 1_000,
+  reviewsPerDay: 2_000,
+});
+
 function invalidConfiguration() {
   // Do not include environment values, file paths or database errors in logs.
   return new Error('Invalid self-host runtime configuration or database');
@@ -52,7 +69,7 @@ function localLimits(source) {
   for (const [key, name] of Object.entries(LIMIT_NAMES)) {
     const value = source[name];
     if (value === undefined) {
-      limits[key] = POOL_LIMITS[key];
+      limits[key] = SELFHOST_DEFAULT_LIMITS[key];
       continue;
     }
     if (typeof value !== 'string' || !/^[1-9][0-9]*$/u.test(value)) throw invalidConfiguration();

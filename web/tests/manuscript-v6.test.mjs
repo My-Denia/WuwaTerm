@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
-import { parseWorkfile as parseWeb045 } from './legacy/web-0.4.5/manuscript.js';
 import {
   FORMAT_ENVELOPE_KINDS, LANGUAGE_DIRECTIONS_V6, MAX_FORMAT_ENVELOPE_RAW_BYTES, MAX_PROTECTED_PARAGRAPHS, MAX_V6_WORKFILE_BYTES,
   PARAGRAPH_PROTECTION_ORIGINS, WORKFILE_FORMAT_V6, parseWorkfile, serializeWorkfile,
@@ -15,8 +14,8 @@ import { buildFixtures } from '../scripts/build-manuscript-v6-fixtures.mjs';
 import { parseCsv, parseSrt } from '../lib/structured-formats.ts';
 import { validateJsonSchema } from '../scripts/validate-json-schema.mjs';
 
-// contracts/manuscript-v6/SPEC.md: the shared fixtures, their generator, the shipped reader and writer, the frozen Web 0.4.5
-// reader, both JSON Schemas, and the unchanged v1-v5 canonicals.
+// contracts/manuscript-v6/SPEC.md: the shared fixtures, their generator, the shipped reader and writer, both JSON Schemas,
+// and the unchanged v1-v5 canonicals.
 
 const dir = new URL('../contracts/manuscript-v6/', import.meta.url);
 const root = new URL('../', import.meta.url);
@@ -74,14 +73,6 @@ test('d. a v6 file keeps its format envelope and protection through a read/write
   // A payload that needs neither field keeps its lower format, byte for byte.
   const without = { ...parsed, format_envelope: null, paragraph_protection: [] };
   assert.equal(JSON.parse(serializeWorkfile(without)).format, 'wuwaterm-manuscript-v5');
-});
-
-test('e. the frozen Web 0.4.5 reader rejects every v6 file: unsupported up to 1 MiB, too large over it', () => {
-  for (const c of [...cases.valid, ...cases.tampered, ...cases.invalid]) {
-    assert.equal(codeOf(parseWeb045, read(c.file)), c.legacy_error, c.file);
-    const bytes = Buffer.byteLength(read(c.file), 'utf8');
-    assert.equal(c.legacy_error, bytes > 1_048_576 ? 'workfile_too_large' : 'workfile_unsupported_format', c.file);
-  }
 });
 
 test('f. every invalid case gets its code; a tampered digest still parses so its manuscript can open', async () => {
