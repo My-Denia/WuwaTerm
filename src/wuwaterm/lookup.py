@@ -11,6 +11,7 @@ import sys
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal
@@ -56,6 +57,7 @@ from .term_matching import (
     is_eligible_lockable,
     model_reference_candidates,
     soft_casing_reference_index,
+    with_meaning,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -268,8 +270,8 @@ def zh_hant_attribution_revision(
 class LockableSnapshot:
     """Immutable term-locking, reference, and Aho-Corasick bundle for one revision."""
 
-    rows: tuple[tuple[str, tuple[str, str, str]], ...]
-    eligible_lockable: tuple[tuple[str, tuple[str, str]], ...]
+    entries: tuple[TermEntry, ...]
+    eligible_lockable: LockableSurfaces
     source_categories: Mapping[str, str]
     nfkc_spellings: frozenset[str]
     reference_only_sources: frozenset[str]
@@ -281,8 +283,6 @@ class LockableSnapshot:
     hant_official_sources: frozenset[str]
     matcher: TermSpanMatcher
     soft_sources: frozenset[str]
-    extended_lockable: tuple[tuple[str, tuple[str, str]], ...]
-    soft_casing_index: SoftCasingReferenceIndex
     _extended_matcher_lock: threading.Lock = field(
         default_factory=threading.Lock, repr=False, compare=False
     )
@@ -290,23 +290,11 @@ class LockableSnapshot:
         default_factory=list, repr=False, compare=False
     )
 
-    def as_source_tuple(
-        self,
-    ) -> tuple[
-        tuple[tuple[str, tuple[str, str, str]], ...],
-        frozenset[str],
-        frozenset[str],
-        frozenset[str],
-        ReferenceCandidates,
-        tuple[SkillReference, ...],
-    ]:
-        return (
-            self.rows,
-            self.nfkc_spellings,
-            self.reference_only_sources,
-            self.context_gated_reference_only_sources,
-            self.reference_candidates,
-            self.skill_references,
+    @cached_property
+    def soft_casing_index(self) -> SoftCasingReferenceIndex:
+        """Built on the first English request; Chinese input never reads it."""
+        return soft_casing_reference_index(
+            self.entries, self.eligible_lockable.excluded_sources
         )
 
     def extended_matcher(self) -> TermSpanMatcher:
@@ -319,7 +307,12 @@ class LockableSnapshot:
             if not self._extended_matcher_cache:
                 self._extended_matcher_cache.append(
                     TermSpanMatcher.build(
-                        self.extended_lockable,
+                        self.eligible_lockable
+                        + tuple(
+                            (source, choices[0][:2])
+                            for source, choices in self.reference_candidates.items()
+                            if source in self.soft_sources
+                        ),
                         nfkc_spellings=self.nfkc_spellings,
                         include_plural=True,
                         official_equivalent_sources=self.hant_official_sources,
@@ -388,27 +381,18 @@ def zh_hant_source_records(
     if not zh_hant_surfaces:
         return {}
     by_id = {entry.id: entry for entry in entries}
-    grouped: dict[str, list[TermEntry]] = {}
+    grouped: dict[str, tuple[TermEntry, ...]] = {}
     for term_id, surface, _normalized in zh_hant_surfaces:
         if not surface or "\n" in surface:
             continue
         entry = by_id.get(term_id)
         if entry is None or not entry.zh or not entry.en:
             continue
-        grouped.setdefault(surface, []).append(entry)
-    return {
-        surface: tuple(sorted(owners, key=_exact_entry_order))
-        for surface, owners in grouped.items()
-    }
-
-
-def _lowest_category(current: str | None, category: str) -> str:
-    """Keep the higher-ranked category when one surface carries several."""
-    if current is None or CATEGORY_ORDER.get(category, 999) < CATEGORY_ORDER.get(
-        current, 999
-    ):
-        return category
-    return current
+        owners = (*grouped.get(surface, ()), entry)
+        if len(owners) > 1:
+            owners = tuple(sorted(owners, key=_exact_entry_order))
+        grouped[surface] = owners
+    return grouped
 
 
 def _merge_zh_hant_reference_candidates(
@@ -416,7 +400,7 @@ def _merge_zh_hant_reference_candidates(
     hant_owners: Mapping[str, tuple[TermEntry, ...]],
     sources: Mapping[str, tuple[str, str, str]],
     excluded: frozenset[str],
-) -> ReferenceCandidates:
+) -> None:
     """Offer every competing meaning one native ``zh-Hant`` surface can carry.
 
     An exact simplified/English source keeps its owner in ``sources``; when a
@@ -425,49 +409,33 @@ def _merge_zh_hant_reference_candidates(
     lock of the wrong translation. Surfaces with a single meaning add nothing,
     so the common 1:1 case costs no extra candidate table.
     """
-    if not hant_owners:
-        return candidates
-    merged: dict[str, dict[tuple[str, str], str]] = {
-        surface: {(zh, en): category for zh, en, category in choices}
-        for surface, choices in candidates.items()
-    }
     # Single-meaning surfaces wait until every competing pair is merged: their
     # English fallback must be judged against the final table, not the one from
     # before a traditional alias added a pair under that English key.
-    pending: list[tuple[str, dict[tuple[str, str], str]]] = []
+    pending: list[tuple[str, tuple[str, str, str]]] = []
     for surface, owners in hant_owners.items():
-        if surface in excluded:
-            continue
         owner = sources.get(surface)
-        if owner is None or not is_eligible_lockable(surface, owner):
+        if (
+            owner is None
+            or surface in excluded
+            or not is_eligible_lockable(surface, owner)
+        ):
             continue
-        pairs: dict[tuple[str, str], str] = {(owner[0], owner[1]): owner[2]}
+        meanings: tuple[tuple[str, str, str], ...] = (owner,)
         for entry in owners:
-            if entry.zh in excluded or not is_eligible_lockable(
-                surface, (entry.zh, entry.en, entry.category)
-            ):
-                continue
-            pair = (entry.zh, entry.en)
-            pairs[pair] = _lowest_category(pairs.get(pair), entry.category)
-        if len(pairs) < 2:
-            pending.append((surface, pairs))
+            official = (entry.zh, entry.en, entry.category)
+            if entry.zh not in excluded and is_eligible_lockable(surface, official):
+                meanings = with_meaning(meanings, official)
+        if len(meanings) < 2:
+            pending.append((surface, meanings[0]))
             continue
-        bucket = merged.setdefault(surface, {})
-        for pair, category in pairs.items():
-            bucket[pair] = _lowest_category(bucket.get(pair), category)
-    for surface, pairs in pending:
-        english = next(iter(pairs))[1]
-        if all(pair in pairs for pair in merged.get(english, {})):
-            # One meaning, and the English fallback in ``_span_decision`` can
-            # only lend it the same pair: registering it would buy nothing.
-            continue
-        bucket = merged.setdefault(surface, {})
-        for pair, category in pairs.items():
-            bucket[pair] = _lowest_category(bucket.get(pair), category)
-    return {
-        surface: tuple((zh, en, category) for (zh, en), category in bucket.items())
-        for surface, bucket in merged.items()
-    }
+        for official in meanings:
+            candidates[surface] = with_meaning(candidates.get(surface, ()), official)
+    for surface, official in pending:
+        if any(known[:2] != official[:2] for known in candidates.get(official[1], ())):
+            candidates[surface] = with_meaning(candidates.get(surface, ()), official)
+        # Otherwise the English fallback in ``_span_decision`` can only lend it
+        # the same pair: registering it would buy nothing.
 
 
 def build_lockable_snapshot(
@@ -487,7 +455,9 @@ def build_lockable_snapshot(
     simplified row, so ``en -> zh`` keeps emitting ``entry.zh``. The default
     empty sequence keeps every existing caller's behavior unchanged.
     """
-    exact_sources = exact_lockable_source_records(entries)
+    # The snapshot reads the entries again later, so it needs its own fixed copy.
+    entries = tuple(entries)
+    pre_exclusion_sources = exact_lockable_source_records(entries)
     hant_owners = zh_hant_source_records(entries, zh_hant_surfaces)
     base_excluded = free_text_exclusions(
         metadata, logger=logger
@@ -499,27 +469,24 @@ def build_lockable_snapshot(
     excluded = base_excluded | {
         surface
         for surface, owners in hant_owners.items()
-        if surface not in exact_sources
+        if surface not in pre_exclusion_sources
         and all(owner.zh in base_excluded for owner in owners)
     }
-    pre_exclusion_sources = dict(exact_sources)
-    hant_official: set[str] = set()
-    for surface, owners in hant_owners.items():
-        if surface in excluded:
-            continue
+    # The traditional surfaces no exact row owns.
+    aliases = {
+        surface: owners
+        for surface, owners in hant_owners.items()
+        if surface not in pre_exclusion_sources and surface not in excluded
+    }
+    for surface, owners in aliases.items():
         for entry in owners:
-            if entry.zh in excluded:
-                continue
-            pre_exclusion_sources.setdefault(
-                surface, (entry.zh, entry.en, entry.category)
-            )
-            # A surface only the zh-Hant table owns is official for this pair
-            # although it is neither canonical surface. The matcher gate has to
-            # hear that; the selected span still reports the canonical pair.
-            if surface not in exact_sources:
-                hant_official.add(surface)
-            break
-    hant_official_sources = frozenset(hant_official)
+            if entry.zh not in excluded:
+                pre_exclusion_sources[surface] = (entry.zh, entry.en, entry.category)
+                break
+    # Such a surface is official for its pair although it is neither canonical
+    # surface. The matcher gate has to hear that; the selected span still
+    # reports the canonical pair.
+    hant_official_sources = frozenset(aliases.keys() & pre_exclusion_sources.keys())
     sources = dict(pre_exclusion_sources)
     # Case variants come after every exact source, so an exact surface
     # always keeps its own record and wins equal-length overlaps. They are
@@ -536,21 +503,19 @@ def build_lockable_snapshot(
     for variant, official in variants:
         sources.setdefault(variant, official)
 
-    rows = tuple(sources.items())
-    eligible_rows: list[tuple[str, tuple[str, str]]] = []
-    single_char_rows: list[tuple[str, tuple[str, str]]] = []
-    for source, official in rows:
-        if not is_eligible_lockable(source, official):
-            continue
-        pair = (official[0], official[1])
-        eligible_rows.append((source, pair))
-        if len(source) == 1 and is_cjk_character(source):
-            single_char_rows.append((source, pair))
+    # Every surface of one entry shares one pair object.
+    pairs: dict[tuple[str, str], tuple[str, str]] = {}
+    rows: list[tuple[str, tuple[str, str]]] = []
+    for source, official in sources.items():
+        if is_eligible_lockable(source, official):
+            pair = (official[0], official[1])
+            rows.append((source, pairs.setdefault(pair, pair)))
     eligible_lockable = LockableSurfaces(
-        eligible_rows, single_char_sources=tuple(single_char_rows), excluded_sources=excluded
-    )
-    source_categories = MappingProxyType(
-        {source: official[2] for source, official in rows}
+        rows,
+        single_char_sources=tuple(
+            row for row in rows if len(row[0]) == 1 and is_cjk_character(row[0])
+        ),
+        excluded_sources=excluded,
     )
     resolved_reference_only = (
         reference_only
@@ -561,49 +526,31 @@ def build_lockable_snapshot(
         entries, reference_only=resolved_reference_only
     )
     # A traditional alias is only as safe as its simplified owner: inherit
-    # reference-only and paragraph gating, again without touching a surface an
-    # exact row already owns.
-    hant_reference_only = frozenset(
+    # reference-only and paragraph gating. An alias that means several things
+    # must not be hard-locked by the no-model path either: it keeps the source
+    # text and, when a model is present, every official pair as a candidate.
+    context_gated |= {
         surface
-        for surface, owners in hant_owners.items()
-        if surface not in exact_sources
-        and surface not in excluded
-        and any(owner.zh in resolved_reference_only for owner in owners)
-    )
-    hant_context_gated = frozenset(
+        for surface, owners in aliases.items()
+        if any(owner.zh in context_gated for owner in owners)
+    }
+    resolved_reference_only |= {
         surface
-        for surface, owners in hant_owners.items()
-        if surface not in exact_sources
-        and surface not in excluded
-        and any(owner.zh in context_gated for owner in owners)
+        for surface, owners in aliases.items()
+        if any(owner.zh in resolved_reference_only for owner in owners)
+        or len({(owner.zh, owner.en) for owner in owners}) > 1
+    }
+    candidates = model_reference_candidates(
+        entries, sources, excluded, pre_exclusion_sources=pre_exclusion_sources
     )
-    # A traditional surface with no exact simplified/English owner that means
-    # several things must not be hard-locked by the no-model path: it keeps the
-    # source text and, when a model is present, every official pair as a
-    # candidate. A surface an exact row owns keeps that row's policy instead.
-    hant_ambiguous = frozenset(
-        surface
-        for surface, owners in hant_owners.items()
-        if surface not in exact_sources
-        and surface not in excluded
-        and len({(owner.zh, owner.en) for owner in owners}) > 1
+    _merge_zh_hant_reference_candidates(candidates, hant_owners, sources, excluded)
+    skills = skill_references(entries, pre_exclusion_sources, excluded)
+    soft_sources = frozenset(candidates.keys() - {source for source, _pair in rows})
+    source_categories = MappingProxyType(
+        {source: official[2] for source, official in sources.items()}
     )
-    resolved_reference_only = (
-        resolved_reference_only | hant_reference_only | hant_ambiguous
-    )
-    context_gated = context_gated | hant_context_gated
-    candidates = _merge_zh_hant_reference_candidates(
-        model_reference_candidates(
-            entries,
-            sources,
-            excluded,
-            pre_exclusion_sources=pre_exclusion_sources,
-        ),
-        hant_owners,
-        sources,
-        excluded,
-    )
-    skills = skill_references(entries, set(pre_exclusion_sources), excluded)
+    # Compiling the matcher is the memory peak; let it reuse what these held.
+    del hant_owners, aliases, pre_exclusion_sources, sources, pairs, rows
     matcher = TermSpanMatcher.build(
         eligible_lockable,
         nfkc_spellings=nfkc_spellings,
@@ -611,18 +558,8 @@ def build_lockable_snapshot(
         official_equivalent_sources=hant_official_sources,
         name_boundary=name_boundary or NameBoundary(entries, zh_hant_surfaces),
     )
-    eligible_keys = {source for source, _official in eligible_lockable}
-    soft_sources = frozenset(candidates.keys() - eligible_keys) if candidates else frozenset()
-    if soft_sources:
-        extended_lockable = eligible_lockable + tuple(
-            (source, (choices[0][0], choices[0][1]))
-            for source, choices in candidates.items()
-            if source in soft_sources and choices
-        )
-    else:
-        extended_lockable = eligible_lockable
     return LockableSnapshot(
-        rows=rows,
+        entries=entries,
         eligible_lockable=eligible_lockable,
         source_categories=source_categories,
         nfkc_spellings=nfkc_spellings,
@@ -633,8 +570,6 @@ def build_lockable_snapshot(
         hant_official_sources=hant_official_sources,
         matcher=matcher,
         soft_sources=soft_sources,
-        extended_lockable=extended_lockable,
-        soft_casing_index=soft_casing_reference_index(entries, excluded),
     )
 
 
@@ -910,7 +845,7 @@ class DictionarySnapshot:
             return self._lockable_snapshot
 
     def warm(self, *, logger: logging.Logger | None = None) -> DictionarySnapshot:
-        """Materialize all derived indices and matchers on this snapshot."""
+        """Materialize the shared indices; what only some requests read stays lazy."""
         _ = self.dictionary_identity
         _ = self.review_snapshot
         _ = self.exact_index

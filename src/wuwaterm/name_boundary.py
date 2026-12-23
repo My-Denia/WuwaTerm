@@ -15,7 +15,6 @@ records that commit, which ``scripts/verify_db.py`` compares with the pin.
 from __future__ import annotations
 
 import json
-from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
@@ -38,26 +37,35 @@ def is_cjk_text(text: str) -> bool:
 def surface_categories(
     entries: Iterable[TermEntry],
     zh_hant_surfaces: Iterable[tuple[int, str, str]] = (),
-) -> dict[str, set[str]]:
+) -> dict[str, frozenset[str]]:
     """Every simplified and traditional surface with the categories it appears in."""
     hant = {term_id: surface for term_id, surface, _normalized in zh_hant_surfaces}
-    categories: dict[str, set[str]] = defaultdict(set)
+    # Nearly every surface has one category, so the surfaces share that one set.
+    alone: dict[str, frozenset[str]] = {}
+    categories: dict[str, frozenset[str]] = {}
     for entry in entries:
-        for surface in {entry.zh, hant.get(entry.id, entry.zh)}:
+        found = alone.setdefault(entry.category, frozenset((entry.category,)))
+        for surface in (entry.zh, hant.get(entry.id)):
             if surface:
-                categories[surface].add(entry.category)
+                known = categories.get(surface, found)
+                categories[surface] = found if known is found else known | found
     return categories
 
 
 def boundary_words(
-    categories: Mapping[str, set[str]], fold: Mapping[int, str]
+    categories: Mapping[str, frozenset[str]], fold: Mapping[int, str]
 ) -> set[str]:
     """Dictionary surfaces that count as a word next to a name.
 
     A two-character surface known only as a speaker does not: 尼修 or 威尔 at the
-    cut would otherwise vouch for the very fragment under question.
+    cut would otherwise vouch for the very fragment under question. Nobody asks
+    for a word longer than ``MAX_WORD_LEN``.
     """
-    folded = {surface.translate(fold) for surface in categories if len(surface) >= 2}
+    folded = {
+        surface.translate(fold)
+        for surface in categories
+        if 2 <= len(surface) <= MAX_WORD_LEN
+    }
     return folded - {
         surface.translate(fold)
         for surface, found in categories.items()
@@ -119,8 +127,7 @@ class NameBoundary:
         self._words = frozenset(
             word
             for word in boundary_words(categories, table.fold)
-            if len(word) <= MAX_WORD_LEN
-            and (word[0] in table.right or word[-1] in table.left)
+            if word[0] in table.right or word[-1] in table.left
         )
         self._ordinary_by_surface: dict[str, bool] = {}
         for surface, found in categories.items():

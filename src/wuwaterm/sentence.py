@@ -79,7 +79,6 @@ from .structural_checks import (
     paragraph_line_counts as _paragraph_line_counts,
     regroup_lines_into_source_paragraphs as _regroup_lines_into_source_paragraphs,
 )
-from .skill_references import SkillReference
 from .term_matching import (
     CASE_VARIANT_CATEGORIES as CASE_VARIANT_CATEGORIES,
     ReferenceCandidates,
@@ -189,16 +188,6 @@ def _maybe_activate_budget(
 
 _CJK_PUNCTUATION = "，。！？、；：（）《》【】“”‘’·…—"
 _CJK_NEIGHBOR_CLASS = rf"[\u3400-\u9fff{_CJK_PUNCTUATION}]"
-
-_SourceSnapshot = tuple[
-    tuple[tuple[str, tuple[str, str, str]], ...],
-    frozenset[str],
-    frozenset[str],
-    frozenset[str],
-    ReferenceCandidates,
-    tuple[SkillReference, ...],
-]
-
 
 @dataclass(frozen=True)
 class LockedSentence:
@@ -2341,9 +2330,6 @@ class SentenceTranslator:
             single_newline_paragraphs=single_newline_paragraphs,
             skill_refs=bundle.skill_references if to_chinese is False else (),
             matcher=bundle.matcher if uses_bundle_lockable else None,
-            extended_lockable=(
-                bundle.extended_lockable if uses_bundle_lockable else None
-            ),
             extended_matcher_factory=(
                 bundle.extended_matcher if uses_bundle_lockable else None
             ),
@@ -2405,7 +2391,6 @@ class SentenceTranslator:
             skill_refs=bundle.skill_references if to_chinese is False else (),
             matcher=bundle.matcher,
             nfkc_spellings=bundle.nfkc_spellings,
-            extended_lockable=bundle.extended_lockable,
             extended_matcher_factory=bundle.extended_matcher,
             soft_casing_index=bundle.soft_casing_index if to_chinese else None,
         )
@@ -4070,11 +4055,6 @@ class SentenceTranslator:
     def _lockable_sources_identity(self) -> tuple[object, ...]:
         provenance = tuple(sorted(self.service.metadata().items()))
         return (self.service._identity(), provenance)
-
-    def _read_lockable_sources(self) -> _SourceSnapshot:
-        return build_lockable_snapshot(
-            self.service.metadata(), self.service.entries(), logger=LOGGER
-        ).as_source_tuple()
 
     def _nfkc_spellings(self) -> frozenset[str]:
         """Admissible spellings the prepared-text paths may also match."""

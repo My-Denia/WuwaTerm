@@ -9,7 +9,6 @@ definition of derived name provenance and exact-hit preference without pulling
 from __future__ import annotations
 
 from collections.abc import Iterable
-from functools import lru_cache
 
 from .constants import (
     ADVERTISING_VERSION_TITLE_RE,
@@ -25,12 +24,6 @@ from .normalize import normalize_text
 
 def _is_cjk_character(char: str) -> bool:
     return "\u3400" <= char <= "\u9fff"
-
-
-@lru_cache(maxsize=65536)
-def _normalized_surface(surface: str) -> str:
-    """``normalize_text`` with a bounded cache for per-request surface checks."""
-    return normalize_text(surface)
 
 
 def _is_bidirectional_reference_only(entry: TermEntry) -> bool:
@@ -100,12 +93,12 @@ def derived_reference_only_sources(entries: Iterable[TermEntry]) -> frozenset[st
                 surfaces.add(surface)
                 if is_bidirectional:
                     bidirectional_surfaces.add(surface)
-    established_norms = {_normalized_surface(surface) for surface in established}
+    established_norms = {normalize_text(surface) for surface in established}
     return frozenset(
         surface
         for surface in derived
         if (any(map(_is_cjk_character, surface)) or surface in bidirectional_surfaces)
-        and _normalized_surface(surface) not in established_norms
+        and normalize_text(surface) not in established_norms
     )
 
 

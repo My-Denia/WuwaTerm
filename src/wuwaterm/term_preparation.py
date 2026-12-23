@@ -1577,19 +1577,21 @@ def _lock_mixed_single_char_names(
     return updated_text, tuple(new_locks), tuple(updated_refs)
 
 
-def _resolve_extended_lockable(
+def _resolve_extended(
     lockable: Lockable,
     candidates: ReferenceCandidates,
     soft_sources: frozenset[str],
-    extended_lockable: Lockable | None,
-) -> Lockable:
-    if extended_lockable is not None:
-        return extended_lockable
+    matcher_factory: Callable[[], TermSpanMatcher] | None,
+) -> tuple[Lockable, TermSpanMatcher | None]:
+    """The lockable surfaces plus the soft ones, with their matcher if one is shared."""
+    if matcher_factory is not None:
+        matcher = matcher_factory()
+        return matcher.lockable, matcher
     return lockable + tuple(
-        (source, (choices[0][0], choices[0][1]))
+        (source, choices[0][:2])
         for source, choices in candidates.items()
         if source in soft_sources and choices
-    )
+    ), None
 
 
 class _MatchView:
@@ -1730,7 +1732,6 @@ def prepare_term_segment(
     skill_refs: tuple[SkillReference, ...] = (),
     defer_mixed_single_char_locking: bool = False,
     matcher: TermSpanMatcher | None = None,
-    extended_lockable: Lockable | None = None,
     extended_matcher_factory: Callable[[], TermSpanMatcher] | None = None,
     soft_casing_index: SoftCasingReferenceIndex | None = None,
     match_view: _MatchView | None = None,
@@ -1845,16 +1846,11 @@ def prepare_term_segment(
         if preselected_extended_spans is not None:
             raw_extended: Sequence[TermSpan] = preselected_extended_spans
         else:
-            active_extended_lockable = _resolve_extended_lockable(
-                lockable, candidates, soft_sources, extended_lockable
-            )
-            active_extended_matcher = (
-                extended_matcher_factory()
-                if extended_matcher_factory is not None
-                else None
-            )
             raw_extended, = view.select(
-                [(source, source_offset)], active_extended_lockable, active_extended_matcher,
+                [(source, source_offset)],
+                *_resolve_extended(
+                    lockable, candidates, soft_sources, extended_matcher_factory
+                ),
                 allow_plural_inflection=allow_plural_inflection,
                 nfkc_spellings=nfkc_spellings,
             )
@@ -2076,7 +2072,6 @@ def prepare_protected_terms(
     skill_refs: tuple[SkillReference, ...] = (),
     matcher: TermSpanMatcher | None = None,
     nfkc_spellings: frozenset[str] = frozenset(),
-    extended_lockable: Lockable | None = None,
     extended_matcher_factory: Callable[[], TermSpanMatcher] | None = None,
     soft_casing_index: SoftCasingReferenceIndex | None = None,
 ) -> PreparedTerms:
@@ -2188,18 +2183,11 @@ def prepare_protected_terms(
             if any(source in query for source in resolved_soft_sources):
                 soft_indices.append(idx)
         if soft_indices:
-            active_extended_lockable = _resolve_extended_lockable(
-                lockable, candidates, resolved_soft_sources, extended_lockable
-            )
-            active_extended_matcher = (
-                extended_matcher_factory()
-                if extended_matcher_factory is not None
-                else None
-            )
             extended_batch = view.select(
                 [segment_pairs[idx] for idx in soft_indices],
-                active_extended_lockable,
-                active_extended_matcher,
+                *_resolve_extended(
+                    lockable, candidates, resolved_soft_sources, extended_matcher_factory
+                ),
                 allow_plural_inflection=allow_plural_inflection,
                 nfkc_spellings=nfkc_spellings,
             )
@@ -2257,7 +2245,6 @@ def prepare_protected_terms(
             skill_refs=skill_refs,
             defer_mixed_single_char_locking=True,
             matcher=matcher,
-            extended_lockable=extended_lockable,
             extended_matcher_factory=extended_matcher_factory,
             soft_casing_index=soft_casing_index,
             match_view=view,
