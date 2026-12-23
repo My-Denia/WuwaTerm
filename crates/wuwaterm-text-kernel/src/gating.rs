@@ -259,7 +259,7 @@ fn in_ranges(ranges: &[(u32, u32)], cp: u32) -> bool {
 }
 
 #[inline]
-fn is_cjk(ch: char) -> bool {
+pub(crate) fn is_cjk(ch: char) -> bool {
     ('\u{3400}'..='\u{9FFF}').contains(&ch)
 }
 
