@@ -5,6 +5,7 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- First-time setup of the official dictionary is faster.
 - The first translation after a start or a dictionary change waits less and
   leaves less memory behind. With the WutheringData 4.0.0 dictionary on one CPU,
   preparing the terms takes about 0.34 s instead of 0.68 s and adds 42 MiB

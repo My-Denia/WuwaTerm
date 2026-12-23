@@ -165,7 +165,7 @@ def compute_localized_terms_revision(conn: sqlite3.Connection) -> str:
 
 
 def insert_records(conn: sqlite3.Connection, records: Iterable[TermRecord]) -> int:
-    from .build_pinyin import pinyin_abbrev_for, pinyin_for
+    from .build_pinyin import pinyin_forms
 
     rows = []
     localized: list[tuple[tuple[str, str, str, str, str, str], tuple[tuple[str, str], ...]]] = []
@@ -203,8 +203,7 @@ def insert_records(conn: sqlite3.Connection, records: Iterable[TermRecord]) -> i
                 record.en,
                 normalize_text(record.zh),
                 normalize_text(record.en),
-                pinyin_for(record.zh),
-                pinyin_abbrev_for(record.zh),
+                *pinyin_forms(record.zh),
                 CATEGORY_ORDER.get(record.category, 999),
             )
         )
