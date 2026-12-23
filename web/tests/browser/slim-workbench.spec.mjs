@@ -114,6 +114,7 @@ test('a part that has to be split by hand is counted on the closed panel and is 
   await fillEditor(page, '#review-target', 'All of it in one paragraph.');
   await expect(page.getByRole('button', { name: fill(S.translateFrom, { n: 2 }), exact: true })).toHaveClass(/secondary-button/);
   await expect(page.getByRole('button', { name: S.resumeTranslate, exact: true })).toHaveCount(0);
+  await expect(toggle(page)).toBeVisible();
   // One paragraph more than the source: not a translation that could be carried on.
   await fillEditor(page, '#review-target', 'One.\n\nTwo.\n\nThree.\n\nFour.');
   await expect(toggle(page)).toHaveText('检查译文 · 1');
