@@ -1,6 +1,7 @@
 // Files of a new version can answer 404 for under a minute on some edge nodes. These run against the built artifact:
 // the guard and the hashed file names exist only there.
 import { test, expect } from '@playwright/test';
+import { loadGuardScript } from '../../lib/load-guard.ts';
 import { msg } from '../../lib/messages.ts';
 import { expectEditorContains, fillEditor } from '../helpers/editor.mjs';
 import { BASE, installRoutes, longPair, openManuscript, S } from '../helpers/semantic-routes.mjs';
@@ -60,11 +61,9 @@ test('entry scripts that are missing once come back with one reload', async ({ p
   // Every missing file had to answer twice: one good answer was not reliable on the night this happened.
   expect(asked.size).toBeGreaterThan(0);
   expect(Math.min(...asked.values())).toBeGreaterThanOrEqual(2);
-  // A page that names no file of the build, so the app cannot start and there is nothing to ask about.
-  await page.route(url => url.search === '?bare', route => route.fulfill({
-    contentType: 'text/html; charset=utf-8',
-    body: html.replace(/<(?:script|link)\b[^>]*\s(?:src|href)="\/_next\/static\/[^>]*>(?:<\/script>)?/gu, ''),
-  }));
+  // A page with the guard and nothing else: it names no file of the build, so there is nothing to ask about.
+  const guardOnly = `<!doctype html><html lang="zh-CN"><head><script>${loadGuardScript({ zh: words, en: msg('en').errorPage })}</script></head><body></body></html>`;
+  await page.route(url => url.search === '?bare', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: guardOnly }));
   await page.goto(BASE + '/?bare');
   const before = { ...seen };
   // An extension's own failed import, in the same words, is not a failure of this site.
