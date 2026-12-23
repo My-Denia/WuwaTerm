@@ -76,7 +76,7 @@ def test_every_channel_drops_only_the_cut_occurrence(text, names):
 
 
 def test_a_folded_character_never_folds_again():
-    """组 -> 块 beside 塊 -> 块 was a difference in wording, not in script."""
+    """组 -> 块 beside 組 -> 组 was a difference in wording, not in script."""
     fold = load_name_boundary_table().fold
 
     assert not set(map(ord, fold.values())) & set(fold)

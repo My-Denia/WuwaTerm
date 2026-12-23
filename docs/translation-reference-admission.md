@@ -284,7 +284,9 @@ official sentence). They belong to the pinned game data: see
 
 What it does not catch: a longer name whose next character is also a common word
 (`要`, `安`) or too rare in official names to be measured, and a title in front of
-a complete name, which is not a cut.
+a complete name, which is not a cut. In traditional text a word is only seen when
+the official traditional text writes its characters: `縣` never occurs there, so
+`安縣` beside a name is not known as a word and can withdraw the name.
 
 ## Closed-class skill stem references (`zh->en` only)
 

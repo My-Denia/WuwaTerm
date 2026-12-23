@@ -69,8 +69,9 @@ def official_texts(data_dir: Path) -> dict[str, dict[str, str]]:
 def learn_fold(hant: Mapping[str, str], hans: Mapping[str, str]) -> dict[str, str]:
     """Traditional -> simplified characters read off equally long parallel lines.
 
-    The two scripts also differ in wording (組/块, 透/通), so a pair alone proves
-    nothing: only a character that is mostly written in traditional text folds.
+    The two texts also differ in wording, which pairs 组 with 块 and 透 with 通, so
+    a pair alone proves nothing: only a character that is mostly written in
+    traditional text folds.
     """
     pairs: dict[str, Counter[str]] = defaultdict(Counter)
     in_hant = Counter(char for line in hant.values() for char in line)
