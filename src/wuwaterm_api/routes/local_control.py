@@ -23,6 +23,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from wuwaterm.application import warm_model_tls
 from wuwaterm.local_data import LocalDataBusyError, LocalDataError, safe_revision_name
 
 from ..auth import Device
@@ -161,6 +162,7 @@ async def llm_config(
         ) from None
     except LocalRuntimeError as exc:
         raise ApiError("internal", str(exc), status_code=503) from None
+    warm_model_tls(runtime.llm_config)
     status["request_id"] = request_id(request)
     return _json(status)
 

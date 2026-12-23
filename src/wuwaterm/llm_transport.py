@@ -18,7 +18,10 @@ import logging
 import math
 import os
 import random
+import ssl
+import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -571,6 +574,44 @@ def resolve_llm_config(
         if override:
             model = override
     return base_url, api_key, model
+
+
+# A concurrent future can be shared across event loops. Only the load runs
+# in a worker. Retire that worker immediately and retain just the TLS context.
+_tls_lock = threading.Lock()
+_tls_load: Future[ssl.SSLContext] | None = None
+_tls_paths: tuple[str | None, str | None] | None = None
+
+
+def _model_tls_load() -> Future[ssl.SSLContext]:
+    global _tls_load, _tls_paths
+    paths = (os.getenv("SSL_CERT_FILE"), os.getenv("SSL_CERT_DIR"))
+    with _tls_lock:
+        if (
+            _tls_load is None
+            or paths != _tls_paths
+            or (_tls_load.done() and _tls_load.exception() is not None)
+        ):
+            executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="model-tls")
+            try:
+                _tls_load = executor.submit(httpx.create_ssl_context)
+                _tls_paths = paths
+            finally:
+                executor.shutdown(wait=False)
+        return _tls_load
+
+
+def warm_model_tls(config: LlmRuntimeConfig | None) -> None:
+    if llm_configured(llm_config=config):
+        _model_tls_load()
+
+
+async def model_tls_context() -> ssl.SSLContext:
+    load = _model_tls_load()
+    if load.done():
+        return load.result()
+    # A cancelled translation must not cancel another caller's handshake.
+    return await asyncio.shield(asyncio.wrap_future(load))
 
 
 def llm_configured(*, llm_config: LlmRuntimeConfig | None = None) -> bool:
