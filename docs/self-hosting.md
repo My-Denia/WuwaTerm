@@ -540,18 +540,10 @@ All-soft `en->zh` term guidance and the deterministic post-verify repair are
 fixed policy (the `G4` decision); their one-step rollback switches were
 retired.
 
-**Bilingual examples are off by default pending acceptance on unseen
-articles.** Their corpus is also opt-in at build time: `build-kb` omits the
-parallel TextMap tables unless it runs with `--with-corpus` (the builder
-entrypoint forwards it: `wuwaterm-builder build-kb --atomic --with-corpus`).
-To compare, build `knowledge.db` with the corpus, leave knowledge retrieval
-enabled, and change only `WUWATERM_TRANSLATION_PARALLEL_EXAMPLES` from `off`
-to `on` in the deployment's `.env`. Recreate `wuwaterm-api` after each change.
-Compose passes the setting through the service's `env_file`. The API reads it
-when constructing the translator; when it is on but the database has no
-corpus, the runtime logs one warning and continues without examples. Setting
-it back to `off` keeps G4 term guidance and skips example queries. See
-[the evaluation procedure](architecture.md#component-map-and-dependency-direction).
+The parallel corpus is opt-in at build time: `build-kb` omits its tables
+unless it runs with `--with-corpus` (the builder entrypoint forwards it:
+`wuwaterm-builder build-kb --atomic --with-corpus`). Translation does not read
+it; `POST /v1/knowledge/inspect` uses it for official bilingual lines.
 
 An OpenAI-compatible endpoint may reject provider-specific reasoning fields.
 An HTTP 400 with `error.code=unsupported_parameter` and `error.param` equal to
@@ -1153,11 +1145,9 @@ if you do not want to carry it on every command.
 **Upgrading a companion database built before version 6.** A version 5
 database still opens and serves the existing entity evidence read-only, but it
 lacks the version 6 structured tables (dossiers, senses, phrases and surface
-priors) and the native `official_zh_hant` aliases. Older artifacts keep their
-own limits: a version 4 database can still supply examples without dialogue
-ranking, and the runtime can still read entities from a version 3
-`knowledge.db` that matches the active `terms.db` revision. Translation
-continues without bilingual examples if the corpus is absent or the companion
+priors) and the native `official_zh_hant` aliases. The runtime can still read
+entities from a version 3 `knowledge.db` that matches the active `terms.db`
+revision, and translation continues without entity knowledge if the companion
 database is disabled or unavailable. Deployment checks now require the current
 `kb_builder_version` (`6`) and `kb_feature_fingerprint`, even when the schema
 and terms revision match. Reusing an old database with `--runtime-only` fails

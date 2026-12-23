@@ -23,7 +23,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
-from .parallel_example import ParallelExample
 from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_MAX_SCALARS,
@@ -109,10 +108,9 @@ class KnowledgeBaseStatus:
 
 @dataclass
 class KnowledgeReadScope:
-    """Bind passages to one revision without holding a reader across model calls."""
+    """Track the knowledge reads of one request without holding a reader."""
 
     cache_revision: str | None = None
-    passage_revision: str | None = None
     cacheable: bool = True
 
     @contextmanager
@@ -135,7 +133,6 @@ class DomainKnowledgeCandidatesResult:
 
     candidates: tuple[DomainKnowledgeCandidate, ...] = ()
     knowledge_revision: str | None = None
-    parallel_examples: tuple[ParallelExample, ...] = ()
     # Bounded v6 archive/sense hints read in the same snapshot as the
     # candidates. They never enter ``candidates`` and default to empty, so a
     # v5 artifact or an old caller is unchanged.
@@ -859,7 +856,6 @@ class KnowledgeRuntime:
         self._failed_until: float = 0.0
         self._failed_streak: int = 0
         self._warned_key: tuple[object, ...] | None = None
-        self._parallel_absent_warned: bool = False
 
     @property
     def path(self) -> Path | None:
@@ -896,18 +892,6 @@ class KnowledgeRuntime:
         if self._warned_key != key:
             self._warned_key = key
             self._logger.warning(message)
-
-    def _warn_parallel_absent_locked(self) -> None:
-        """Warn once that examples were requested from a corpus-free artifact."""
-        if self._parallel_absent_warned:
-            return
-        self._parallel_absent_warned = True
-        self._logger.warning(
-            "WUWATERM_TRANSLATION_PARALLEL_EXAMPLES is on but the companion "
-            "knowledge database has no parallel corpus; continuing without "
-            "bilingual examples (rebuild knowledge.db with --with-corpus to "
-            "enable them)"
-        )
 
     def _clear_failed_locked(self) -> None:
         self._failed_key = None
@@ -1198,14 +1182,10 @@ class KnowledgeRuntime:
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
         source_to_chinese: bool | None = None,
-        include_parallel_examples: bool = False,
-        official_pairs: tuple[tuple[str, str], ...] = (),
-        before_source: str = "",
     ) -> DomainKnowledgeCandidatesResult:
         """Retrieve soft prompt candidates and the exact ``knowledge_revision`` read.
 
-        A failed base query returns no evidence. A failed parallel lookup
-        preserves the existing term candidates and their revision.
+        A failed base query returns no evidence.
         """
         if self._path is None or not text or not text.strip():
             return DomainKnowledgeCandidatesResult()
@@ -1215,8 +1195,6 @@ class KnowledgeRuntime:
                 if scope is not None:
                     if scope.cache_revision != revision:
                         scope.cacheable = False
-                    if scope.passage_revision is None:
-                        scope.passage_revision = revision
                 try:
                     raw = reader.query(
                         text,
@@ -1270,59 +1248,6 @@ class KnowledgeRuntime:
                         # candidates.
                         if scope is not None:
                             scope.cacheable = False
-                examples: tuple[ParallelExample, ...] = ()
-                if include_parallel_examples and source_to_chinese is not None and (
-                    scope is None or scope.passage_revision == revision
-                ):
-                    if not reader.has_parallel_corpus:
-                        with self._lock:
-                            self._warn_parallel_absent_locked()
-                    else:
-                        # Only exact evidence can seed related passages, and the
-                        # minimal id set is read from this candidate stream --
-                        # never a second admission decision. A corpus failure
-                        # must leave the existing KB path intact.
-                        try:
-                            examples = reader.parallel_examples(
-                                text,
-                                before_source=before_source,
-                                to_chinese=source_to_chinese,
-                                entity_ids=tuple(
-                                    dict.fromkeys(
-                                        item.entity_id
-                                        for item in raw
-                                        if item.evidence_tier
-                                        in ("exact_surface", "exact_alias")
-                                    )
-                                ),
-                                limit=2,
-                            )
-                            pairs = official_pairs + tuple(
-                                (item.zh, item.en) for item in raw
-                                if item.evidence_tier == "exact_surface"
-                            )
-                            effect = reader.skill_effect(
-                                text, pairs, service, examples, to_chinese=source_to_chinese,
-                            )
-                            if effect:
-                                for index, row in enumerate(examples):
-                                    # A duplicate pair may have kept a different
-                                    # TextMap key during ordinary deduplication.
-                                    if row.text_key == effect.text_key or (
-                                        (row.zh, row.en) == (effect.zh, effect.en)
-                                    ):
-                                        examples = (*examples[:index], effect, *examples[index + 1:])
-                                        break
-                                else:
-                                    if len(examples) < 2:
-                                        examples += (effect,)
-                        except (KnowledgeBaseError, sqlite3.Error):
-                            if scope is not None:
-                                scope.cacheable = False
-                            with self._lock:
-                                self._warn_once_locked(
-                                    ("parallel", revision), "parallel text retrieval unavailable"
-                                )
         except KnowledgeUnavailableError:
             if scope is not None and scope.cache_revision is not None:
                 scope.cacheable = False
@@ -1341,11 +1266,10 @@ class KnowledgeRuntime:
             for fact in structured_facts
             if fact.anchored or fact.entity_id in kept_ids
         )
-        if not capped and not examples and not structured_facts:
+        if not capped and not structured_facts:
             return DomainKnowledgeCandidatesResult()
         return DomainKnowledgeCandidatesResult(
             candidates=capped,
-            parallel_examples=examples,
             knowledge_revision=revision,
             structured_facts=structured_facts,
         )

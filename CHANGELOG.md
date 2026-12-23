@@ -5,6 +5,17 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Removed the opt-in bilingual examples in translation prompts; they stayed
+  off pending acceptance on unseen articles and the trial did not show less
+  editing work. `WUWATERM_TRANSLATION_PARALLEL_EXAMPLES` is no longer read: a
+  deployment that set it to `on` stops sending official examples. With the
+  default (`off`), translation requests are unchanged. The parallel corpus
+  stays: `build-kb --with-corpus` still writes it and
+  `POST /v1/knowledge/inspect` still answers from it. In the Python API,
+  `build_translator` and `SentenceTranslator` no longer take
+  `parallel_examples_enabled`. Translation cache keys change once, because
+  the prompt template set lost a field; the cache is in memory only.
+  `scripts/eval_quality_v2.py` drops `--parallel-examples`.
 - Removed the opt-in `DocumentBrief` pre-analysis and `DocState`.
   `WUWATERM_TRANSLATION_DOCUMENT_BRIEF` is no longer read: a deployment that
   set it to `on` loses the extra model call and the confirmed renderings the
