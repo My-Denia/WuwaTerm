@@ -133,6 +133,7 @@ _KNOWN_REQUESTED_EFFORTS = frozenset(
 _KNOWN_ATTEMPT_KINDS = frozenset(
     {"initial", "timeout_fallback", "paragraph_repair", "placeholder_repair"}
 )
+_KNOWN_DIRECTIONS = frozenset({"zh->en", "en->zh"})
 CONTROLLED_CANCEL_REASONS = frozenset(
     {
         "cancelled",
@@ -174,6 +175,32 @@ def _safe_attempt_kind(value: object) -> str | None:
     if type(value) is str and value in _KNOWN_ATTEMPT_KINDS:
         return value
     return None
+
+
+def _output_accounting(data: Any) -> tuple[int | None, int | None, int | None]:
+    """``(completion_tokens, reasoning_tokens, output_chars)`` of one response.
+
+    Numbers only, never text, and it never raises: a provider that omits or
+    misshapes a field leaves it unknown. Read before the content is judged, so
+    a reply that spent its whole allowance on hidden reasoning is still counted.
+    """
+    body = data if isinstance(data, dict) else {}
+    usage = body.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+    details = usage.get("completion_tokens_details")
+    details = details if isinstance(details, dict) else {}
+    choices = body.get("choices")
+    first = choices[0] if isinstance(choices, list) and choices else None
+    message = first.get("message") if isinstance(first, dict) else None
+    content = message.get("content", 0) if isinstance(message, dict) else 0
+    # ``null`` content is an answer of no characters, which is what a reply
+    # that was all reasoning looks like; anything else unreadable is unknown.
+    chars = 0 if content is None else len(content) if isinstance(content, str) else None
+    return (
+        _safe_diagnostic_count(usage.get("completion_tokens")),
+        _safe_diagnostic_count(details.get("reasoning_tokens")),
+        chars,
+    )
 
 
 def _safe_cancel_reason(value: object) -> str | None:
@@ -825,8 +852,10 @@ async def _post_chat_completion_once(
     effective_effort: str | None,
     provider_profile: str | None,
     attempt_kind: str | None,
+    direction: str,
     active_budget: ExecutionBudgetGuard | None,
 ) -> str:
+    completion_tokens = reasoning_tokens = output_chars = None
     recorded_timeout = (
         float(attempt_timeout_seconds)
         if attempt_timeout_seconds is not None
@@ -950,6 +979,7 @@ async def _post_chat_completion_once(
             raise llm_error_from_response(exc.response) from exc
         outcome = "invalid_api_response"
         data = response.json()
+        completion_tokens, reasoning_tokens, output_chars = _output_accounting(data)
         content = extract_llm_content(data)
         if active_budget is not None and active_budget.is_cancelled:
             outcome = "cancelled"
@@ -1059,7 +1089,9 @@ async def _post_chat_completion_once(
         LOGGER.info(
             "llm call purpose=%s outcome=%s status=%s elapsed_ms=%s "
             "requested_effort=%s effective_effort=%s provider_profile=%s "
-            "timeout_s=%s cancelled=%s cancel_reason=%s attempt_kind=%s",
+            "timeout_s=%s cancelled=%s cancel_reason=%s attempt_kind=%s "
+            "direction=%s completion_tokens=%s reasoning_tokens=%s "
+            "output_chars=%s",
             purpose,
             outcome,
             status_code,
@@ -1071,6 +1103,10 @@ async def _post_chat_completion_once(
             "true" if cancelled else "false",
             cancel_reason or "-",
             attempt_kind or "-",
+            direction,
+            "-" if completion_tokens is None else completion_tokens,
+            "-" if reasoning_tokens is None else reasoning_tokens,
+            "-" if output_chars is None else output_chars,
         )
 
 
@@ -1133,6 +1169,14 @@ async def post_chat_completion(
     attempt_kind = (
         _safe_attempt_kind(meta.attempt_kind) if meta is not None else None
     )
+    # Translation calls name their pair in the metadata; a semantic review has
+    # none, so it takes the pair its request recorded.
+    direction = meta.direction if meta is not None else None
+    if direction is None:
+        trace = request_trace.current()
+        direction = trace.direction if trace is not None else None
+    if direction not in _KNOWN_DIRECTIONS:
+        direction = "-"
     base_timeout = (
         float(timeout_seconds)
         if timeout_seconds is not None
@@ -1201,6 +1245,7 @@ async def post_chat_completion(
                 effective_effort=effective_effort,
                 provider_profile=provider_profile,
                 attempt_kind=attempt_kind,
+                direction=direction,
                 active_budget=active_budget,
             )
         except LLMTranslationError as exc:

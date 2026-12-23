@@ -575,6 +575,23 @@ request produces the completion record, including the unauthenticated
 volume. Raising the level above `INFO` drops all of them — that is the trade
 that setting is for, and correlation goes with them.
 
+### What Each Model Call Produced
+
+Every POST attempt writes one `llm call` line. Its last four fields account for
+the answer without holding any of it:
+
+```text
+llm call purpose=translation outcome=ok ... attempt_kind=initial direction=en->zh completion_tokens=6000 reasoning_tokens=- output_chars=1100
+```
+
+`completion_tokens` and `reasoning_tokens` are the provider's own usage figures
+and read `-` when it does not report them; `output_chars` is the length of the
+returned content. A high completion-token-to-character ratio can suggest hidden
+reasoning. Without reported reasoning tokens, the ratio alone cannot confirm it.
+`scripts/summarize_runtime_metrics.py` sums these by purpose and direction, and
+leaves reasoning tokens empty (`null`, `-` in Markdown) where no call reported
+them.
+
 ### Where The Time Went
 
 `duration_ms` answers "how long", not "waiting for what". For a request that

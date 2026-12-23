@@ -56,6 +56,11 @@ def _safe_token(value: str, fallback: str = "-") -> str:
     return value if _SAFE_TOKEN_RE.fullmatch(value) else fallback
 
 
+def _direction(value: str | None) -> str:
+    """The language pair; ``>`` keeps it out of ``_safe_token``'s alphabet."""
+    return value if value in {"zh->en", "en->zh"} else "-"
+
+
 def _parse_kv_tail(tail: str) -> dict[str, str]:
     parsed: dict[str, str] = {}
     for token in tail.strip().split():
@@ -183,6 +188,7 @@ def summarize_lines(
     llm_call_statuses: Counter[str] = Counter()
     llm_call_purposes: Counter[str] = Counter()
     llm_call_elapsed_ms: list[float] = []
+    output_usage: dict[tuple[str, str], Counter[str]] = {}
 
     configured_thinking: Counter[str] = Counter()
     initial_thinking: Counter[str] = Counter()
@@ -263,7 +269,7 @@ def summarize_lines(
                     llm_requests_timed_out += 1
                 else:
                     llm_requests_failed += 1
-                direction = _safe_token(fields.get("direction", "-"))
+                direction = _direction(fields.get("direction"))
                 bucket = by_direction.setdefault(
                     direction,
                     {"requests": 0, "succeeded": 0, "timed_out": 0, "calls": 0},
@@ -287,6 +293,24 @@ def summarize_lines(
             elapsed = _parse_float(fields.get("elapsed_ms"))
             if elapsed is not None:
                 llm_call_elapsed_ms.append(elapsed)
+            # Summed only where both are known, so their ratio is meaningful.
+            completion = _parse_int(fields.get("completion_tokens"))
+            chars = _parse_int(fields.get("output_chars"))
+            if completion is not None and chars is not None:
+                usage = output_usage.setdefault(
+                    (
+                        _safe_token(fields.get("purpose", "-")),
+                        _direction(fields.get("direction")),
+                    ),
+                    Counter(),
+                )
+                usage["calls"] += 1
+                usage["completion_tokens"] += completion
+                usage["output_chars"] += chars
+                reasoning = _parse_int(fields.get("reasoning_tokens"))
+                if reasoning is not None:
+                    usage["reasoning_reported_calls"] += 1
+                    usage["reasoning_tokens"] += reasoning
 
         elif kind == "llm_strategy":
             cfg = _safe_token(fields.get("configured_thinking", "-"))
@@ -419,6 +443,24 @@ def summarize_lines(
             "outcomes": dict(sorted(llm_call_outcomes.items())),
             "statuses": dict(sorted(llm_call_statuses.items())),
             "purposes": dict(sorted(llm_call_purposes.items())),
+            "output": [
+                {
+                    "purpose": purpose,
+                    "direction": direction,
+                    "calls": usage["calls"],
+                    "completion_tokens": usage["completion_tokens"],
+                    "output_chars": usage["output_chars"],
+                    "completion_tokens_per_output_char": _rate(
+                        usage["completion_tokens"], usage["output_chars"]
+                    ),
+                    "reasoning_reported_calls": usage["reasoning_reported_calls"],
+                    # Unreported is unknown, not zero.
+                    "reasoning_tokens": usage["reasoning_tokens"]
+                    if usage["reasoning_reported_calls"]
+                    else None,
+                }
+                for (purpose, direction), usage in sorted(output_usage.items())
+            ],
         },
         "latency_ms": {
             "request_elapsed": _latency_stats(request_duration_ms),
@@ -540,6 +582,27 @@ def format_markdown(summary: dict[str, Any]) -> str:
                 f"| {direction} | {entry['requests']} | {entry['succeeded']} | "
                 f"{entry['timed_out']} | {entry['calls']} | "
                 f"{entry['avg_calls_per_request'] if entry['avg_calls_per_request'] is not None else '-'} |"
+            )
+    if llm["output"]:
+        lines.extend(
+            [
+                "",
+                "## Model Output",
+                "",
+                "| Purpose | Direction | Calls | Completion Tokens | Output Chars | Tokens/Char | Reasoning Tokens (calls reporting) |",
+                "| --- | --- | --- | --- | --- | --- | --- |",
+            ]
+        )
+        for row in llm["output"]:
+            ratio = row["completion_tokens_per_output_char"]
+            reasoning = "-"
+            if row["reasoning_tokens"] is not None:
+                reasoning = f"{row['reasoning_tokens']} ({row['reasoning_reported_calls']})"
+            lines.append(
+                f"| {row['purpose']} | {row['direction']} | {row['calls']} | "
+                f"{row['completion_tokens']} | {row['output_chars']} | "
+                f"{ratio if ratio is not None else '-'} | "
+                f"{reasoning} |"
             )
     if summary["diagnostics"]["reasons"]:
         lines.extend(

@@ -168,6 +168,30 @@ def test_log_line_is_redacted(caplog):
         assert forbidden not in line
 
 
+def test_log_line_accounts_for_an_answer_that_was_all_reasoning(caplog):
+    # The case the fields exist for: the content is unusable, yet the tokens
+    # were spent and must still be on the record.
+    lines, reason = _post_logged(
+        caplog,
+        lambda r: httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": None}, "finish_reason": "length"}
+                ],
+                "usage": {
+                    "completion_tokens": 4096,
+                    "completion_tokens_details": {"reasoning_tokens": 4096},
+                },
+            },
+        ),
+    )
+    assert reason == "invalid_api_response"
+    assert lines[0].endswith(
+        "direction=- completion_tokens=4096 reasoning_tokens=4096 output_chars=0"
+    )
+
+
 def test_log_line_on_timeout_has_outcome(caplog):
     caplog.set_level(logging.INFO, logger="wuwaterm.llm_transport")
 
@@ -270,6 +294,8 @@ def test_translation_path_uses_transport_with_translation_purpose(caplog):
         if r.name == "wuwaterm.llm_transport" and r.getMessage().startswith("llm call ")
     ]
     assert len(lines) == 1 and "purpose=translation " in lines[0]
+    assert "direction=zh->en completion_tokens=- " in lines[0]
+    assert lines[0].endswith("output_chars=1")
 
 
 # Request bodies of the five wire shapes the translator can send, byte for byte.
