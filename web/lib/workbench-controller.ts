@@ -278,6 +278,7 @@ export class WorkbenchController {
       targetedAbort: null,
       tmPrepareAbort: null,
       tmPrepareGeneration: 0,
+      tmPrepareReplaceDraft: null,
       tmSimilarIndex: null,
       establishedRenderingsCache: null,
       runGeneration: 0,
@@ -324,6 +325,7 @@ export class WorkbenchController {
       workspaceMode: options.initialMode ?? 'quick',
       lastTranslation: null,
       translationStream: null,
+      segmentDraft: null,
       redoCount: 0,
       structure: emptyStructure(),
       targetedReview: emptyTargetedReview(),
@@ -1121,6 +1123,10 @@ export class WorkbenchController {
     return tmResumableTranslate(this.host, d, semanticState, basis, last);
   }
   canResumeTranslateRun(): boolean { return tmCanResumeTranslateRun(this.host); }
+  canRestorePreviousTranslation(): boolean {
+    const serial = this.rt.translateRun?.replacedSerial;
+    return serial !== undefined && this.canUndoLast(serial);
+  }
   translateRunMatches(): boolean { return tmTranslateRunMatches(this.host); }
   holdsFinishedTranslation(): boolean { return tmHoldsFinishedTranslation(this.host); }
   pendingTranslateSources(run: RunState): { start: number; end: number }[] { return tmPendingTranslateSources(this.host, run); }

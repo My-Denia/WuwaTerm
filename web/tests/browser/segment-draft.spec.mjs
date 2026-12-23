@@ -1,0 +1,188 @@
+import { test, expect } from '@playwright/test';
+import { msg } from '../../lib/messages.ts';
+import { semanticMsg } from '../../lib/semantic-messages.ts';
+import { expectEditorValue, fillEditor } from '../helpers/editor.mjs';
+import { BASE, openManuscript, poolBody } from '../helpers/semantic-routes.mjs';
+
+const M = msg('zh');
+// Three paragraphs that are sent one by one.
+const SOURCE = [1, 2, 3].map(n => `第${n}段。${'夜归军的队伍正在集结，准备前往无光之森。'.repeat(55)}`).join('\n\n');
+const TALL = 'Jinhsi stands on the walls of Jinzhou. '.repeat(20).trim();
+
+/** Replaces the stream route with replies this test writes frame by frame, so that one can stop in the middle. */
+async function openWithHeldStreams(page) {
+  await page.addInitScript(() => {
+    const real = window.fetch.bind(window);
+    window.__streams = [];
+    window.fetch = async (input, init) => {
+      if (!String(input?.url ?? input).endsWith('/api/translations/stream')) return real(input, init);
+      let controller;
+      const body = new ReadableStream({ start(c) { controller = c; } });
+      window.__streams.push({
+        sent: JSON.parse(init.body),
+        push: (event, data) => controller.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)),
+        close: () => controller.close(),
+        fail: () => controller.error(new TypeError('network error')),
+      });
+      return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+    };
+  });
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/pool') return route.fulfill({ json: poolBody() });
+    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: ['translation-stream-v1'], request_id: 'caps' } });
+    return route.fulfill({ status: 404, json: { status: 'unavailable', reason: 'not_found' } });
+  });
+  await page.goto(BASE + '/');
+  await expect(page.locator('.pool-strip')).toContainText('100', { timeout: 30_000 });
+  await openManuscript(page, { review: false });
+  await fillEditor(page, '#review-source', SOURCE);
+}
+
+/** The n-th stream the page opened, from 1. */
+async function heldStream(page, n) {
+  await page.waitForFunction(count => window.__streams.length >= count, n);
+  const call = (method, ...args) => page.evaluate(([i, m, a]) => window.__streams[i][m](...a), [n - 1, method, args]);
+  const text = await page.evaluate(i => window.__streams[i].sent.text, n - 1);
+  const span = { index: 0, start: 0, end: Array.from(text).length };
+  const request_id = `req-${n}`;
+  await call('push', 'start', { request_id, protocol_version: 1, direction: 'en', total_segments: 1, segments: [span] });
+  return {
+    draft: value => call('push', 'draft', { ...span, text: value }),
+    drop: () => call('fail'),
+    refuse: async () => {
+      await call('push', 'error', { request_id, code: 'llm_unavailable', message: 'no', completed_segments: 0, retryable: true });
+      await call('close');
+    },
+    finish: async value => {
+      await call('push', 'segment', { ...span, text: value, kind: 'llm', dictionary_miss: false, preview: true });
+      await call('push', 'complete', { kind: 'llm', text: value, direction: 'en', dictionary_miss: false, request_id });
+      await call('close');
+    },
+  };
+}
+
+const twoFrames = page => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+test('on a phone the draft stays in view until the reader takes over, and following never moves the source', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openWithHeldStreams(page);
+  await page.getByRole('button', { name: semanticMsg('zh').translateLong, exact: true }).click();
+  const draft = page.getByTestId('segment-draft');
+  const scroller = page.locator('[data-editor-id="review-target"] .cm-scroller');
+  const endOfDraftShows = () => scroller.evaluate(el => {
+    const box = el.querySelector('.segment-draft')?.getBoundingClientRect();
+    const frame = el.getBoundingClientRect();
+    return !!box && box.bottom > frame.top && box.bottom <= frame.bottom + 1;
+  });
+  const longer = 'The Shorekeeper hands the record to the Rover. '.repeat(6);
+  const resume = () => page.getByRole('button', { name: semanticMsg('zh').resumeTranslate, exact: true }).click();
+
+  const first = await heldStream(page, 1);
+  await first.draft('The Midnight Rangers');
+  await expect(draft).toContainText(M.streaming.previewTag);
+  await expect(draft).toBeInViewport();
+  const source = page.locator('[data-editor-id="review-source"] .cm-scroller');
+  const tops = () => Promise.all([source, scroller].map(box => box.evaluate(el => el.scrollTop)));
+  const [sourceTop] = await tops();
+  await first.finish(TALL);
+
+  // The first segment fills the box: the second draft is below it, and comes into view by itself.
+  const second = await heldStream(page, 2);
+  await second.draft('The Shorekeeper');
+  await expect(draft).toContainText('The Shorekeeper');
+  await expect.poll(endOfDraftShows).toBe(true);
+  await expect(draft).toBeInViewport();
+  await expectEditorValue(page, '#review-target', `${TALL}\n\n`);
+  // Following moves the translation box alone, not the source beside it.
+  await twoFrames(page);
+  expect((await tops())[0]).toBe(sourceTop);
+
+  // The reader scrolls, then pauses: neither the pause nor a longer draft pulls the box back.
+  await scroller.hover();
+  await page.mouse.wheel(0, -5_000);
+  await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBe(0);
+  await page.getByRole('button', { name: semanticMsg('zh').pause, exact: true }).click();
+  await second.draft(longer);
+  await expect(draft).toContainText('Rover');
+  await twoFrames(page);
+  expect(await scroller.evaluate(el => el.scrollTop)).toBe(0);
+
+  await second.drop();
+  await expect(draft).toHaveCount(0);
+  await expectEditorValue(page, '#review-target', `${TALL}\n\n`);
+
+  // Continuing follows again. Scrolling the source, which takes the translation box with it, ends that as well.
+  await resume();
+  const third = await heldStream(page, 3);
+  await third.draft('The Shorekeeper');
+  await expect.poll(endOfDraftShows).toBe(true);
+  const [before] = await tops();
+  await source.hover();
+  await page.mouse.wheel(0, 200);
+  await expect.poll(async () => (await tops())[0]).toBeGreaterThan(before);
+  await twoFrames(page);
+  const held = await tops();
+  await third.draft(longer);
+  await expect(draft).toContainText('Rover');
+  await twoFrames(page);
+  expect(await tops()).toEqual(held);
+  await third.drop();
+
+  // A segment written while following leaves the source where it was, the last one too. Each draft is as long as the
+  // text that replaces it: that write is the one that used to carry the source box to its end.
+  await resume();
+  const fourth = await heldStream(page, 4);
+  await fourth.draft(TALL);
+  await expect.poll(endOfDraftShows).toBe(true);
+  await twoFrames(page);
+  const [kept] = await tops();
+  await fourth.finish(TALL);
+  await expectEditorValue(page, '#review-target', `${TALL}\n\n${TALL}\n\n`);
+  await twoFrames(page);
+  expect((await tops())[0]).toBe(kept);
+  const fifth = await heldStream(page, 5);
+  await fifth.draft(TALL);
+  await expect.poll(endOfDraftShows).toBe(true);
+  await fifth.finish(TALL);
+  await expectEditorValue(page, '#review-target', `${TALL}\n\n${TALL}\n\n${TALL}`);
+  await twoFrames(page);
+  expect((await tops())[0]).toBe(kept);
+});
+
+test('a retranslation is taken back by undo before anything is written, and by its own button after', async ({ page }) => {
+  const previous = 'Old first paragraph.\n\nOld second paragraph.\n\nOld third paragraph.';
+  await openWithHeldStreams(page);
+  await fillEditor(page, '#review-target', previous);
+  // The source is revised after that translation, so it is offered again.
+  const revised = `${SOURCE}完。`;
+  await fillEditor(page, '#review-source', revised);
+  const retranslate = async () => {
+    await page.getByRole('button', { name: M.review.translateUpdate, exact: true }).click();
+    await page.getByRole('button', { name: M.review.retranslateConfirm, exact: true }).click();
+  };
+  const draft = page.getByTestId('segment-draft');
+  const restore = page.getByRole('button', { name: semanticMsg('zh').restorePrevious, exact: true });
+  const resume = page.getByRole('button', { name: semanticMsg('zh').resumeTranslate, exact: true });
+
+  await retranslate();
+  const first = await heldStream(page, 1);
+  await first.draft('The Midnight Rangers');
+  await expect(draft).toBeInViewport();
+  await expectEditorValue(page, '#review-target', previous);
+  await page.getByRole('button', { name: M.review.undo, exact: true }).click();
+  await expect(draft).toHaveCount(0);
+  await expectEditorValue(page, '#review-target', previous);
+  await expectEditorValue(page, '#review-source', revised);
+
+  await retranslate();
+  await (await heldStream(page, 2)).finish('New first paragraph.');
+  const third = await heldStream(page, 3);
+  await third.draft('The Shorekeeper');
+  await third.drop();
+  await expect(resume).toBeVisible();
+  await restore.click();
+  await expectEditorValue(page, '#review-target', previous);
+  await expect(restore).toHaveCount(0);
+  await expect(resume).toHaveCount(0);
+});

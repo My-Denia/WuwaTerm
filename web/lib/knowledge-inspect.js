@@ -137,6 +137,7 @@ export const TRANSLATION_STREAM_WIRE_KEYS = Object.freeze({
     'dictionary_miss',
     'preview',
   ]),
+  TranslationStreamDraftEventBody: Object.freeze(['index', 'start', 'end', 'text']),
   TranslationStreamProgressEventBody: Object.freeze([
     'completed_segments',
     'total_segments',
@@ -165,6 +166,7 @@ export const KNOWLEDGE_INSPECT_SHAPE = wireShape(K.KnowledgeInspectResponseBody,
 
 export const TRANSLATION_STREAM_SHAPES = Object.freeze({
   start: wireShape(S.TranslationStreamStartEventBody, { segments: wireShape(S.TranslationStreamSegmentSpanBody) }),
+  draft: wireShape(S.TranslationStreamDraftEventBody),
   segment: wireShape(S.TranslationStreamSegmentEventBody),
   progress: wireShape(S.TranslationStreamProgressEventBody),
   error: wireShape(S.TranslationStreamErrorEventBody),
@@ -452,6 +454,16 @@ export function validTranslationStreamSegmentEvent(value) {
     && includesStr(TRANSLATION_STREAM_SEGMENT_KINDS, value.kind)
     && typeof value.dictionary_miss === 'boolean'
     && value.preview === true;
+}
+
+/** Unchecked text that is only shown, so it is not held to the rules of a `segment`.
+ * @param {unknown} value @returns {boolean} */
+export function validTranslationStreamDraftEvent(value) {
+  return exactKeys(value, S.TranslationStreamDraftEventBody)
+    && nonNegInt(value.index)
+    && nonNegInt(value.start)
+    && nonNegInt(value.end)
+    && typeof value.text === 'string' && value.text.length <= 60_000;
 }
 
 /** @param {unknown} value @returns {boolean} */

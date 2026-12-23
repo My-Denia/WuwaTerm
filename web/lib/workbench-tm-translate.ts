@@ -11,6 +11,7 @@ import {
   type EstablishedRenderingPromptRef,
   type EstablishedRenderingSegment,
 } from './document-anchor.ts';
+import { CAPABILITY_TRANSLATION_STREAM } from './knowledge-inspect.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { contentHash, isLong, sameAlignments, segmentInputs } from './long-review.ts';
 import { remapForSplice, remapForTargetFill, validAlignments, type AlignmentRemap } from './manuscript.js';
@@ -58,6 +59,7 @@ import {
   type WorkbenchSnapshot,
 } from './workbench-store.ts';
 import { NetworkError, runFailure, thrownCode } from './workbench-transport.ts';
+import { draftSlot, translateOverStream } from './translation-stream.ts';
 import { directionOf } from './direction.js';
 
 function resumablePartialPrefix(d: Draft) {
@@ -224,7 +226,9 @@ export function resumableTranslate(
   if (last && last.text === d.target && last.source !== d.source) return null;
   if (holdsFinishedTranslation(host, d) || !buildTranslatePlan(host, d, semanticState, basis)) return null;
   if (d.alignments !== null) return 'known';
-  return runPlanFor(host, d) && host.getState().run.items.some(item => item.status !== 'done')
+  const plan = runPlanFor(host, d);
+  // A run that has written nothing says nothing about which part of the text in the box is missing.
+  return plan && !plan.staged && host.getState().run.items.some(item => item.status !== 'done')
     && translateRunMatches(host, d) ? 'known' : 'guess';
 }
 
@@ -762,6 +766,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   const { contextOn, retrievalOn, userMemoryContextOn, longDocLedgerOn, promptRefsOn } = translationRequestFlags(state.capabilities, state.includePromptReferences);
   let coreText = '';
   let contextPayload: Record<string, unknown> = {};
+  let draftAt = chars(d.target).length;
   if (step.kind === 'blank') {
     coreText = slice(sc, step.segment.core_start, step.segment.core_end);
     const prevStep = item.index > 0 ? plan.steps[item.index - 1] : null;
@@ -923,6 +928,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
       return;
     }
     coreText = pairView.sCore;
+    draftAt = pairView.pair.target.end;
     if (contextOn) {
       const segEntries = segmentInputs(pairDraft).items;
       const list = segEntries.map(entry => entry.pair);
@@ -986,19 +992,28 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     return;
   }
   applyLiveContextConsent(host, contextPayload);
+  const streams = !!state.capabilities?.includes(CAPABILITY_TRANSLATION_STREAM);
   const fitted = fitRequestBody({
     text: coreText,
     to: plan.direction,
     ...contextPayload,
     ...(promptRefsOn ? { include_prompt_references: true } : {}),
+    ...(streams ? { include_drafts: true } : {}),
   });
   if (!fitted.fits) {
     host.failRun({ type: 'failed', key: item.key, code: 'bodyTooLarge', classification: { action: 'stop' }, now: host.clock.now() });
     return;
   }
   if (fitted.contextTrimmed) host.setState({ contextTrimmed: true });
+  // A staged run still has the previous translation on screen. When all of it is being replaced, the draft of the first
+  // segment goes above it; with reused segments not yet written, the draft's offset is not on screen, so none shows.
+  const liveDraft = draftSlot(host, plan.staged ? 0 : draftAt);
   try {
-    const { response, value } = await host.post('/api/translations', fitted.body, { signal, allowInvalidJson: true });
+    // The plain route here can go once every supported Core is 0.33 or later, WUWATERM_DISABLE_STREAM_PROXY is retired
+    // and retranslating one segment streams too.
+    const { response, value } = (streams
+      ? await translateOverStream(host.streamPost, fitted.body, signal, text => { if (live() && !plan.staged?.draft.target) liveDraft.write(text); })
+      : null) ?? await host.post('/api/translations', fitted.body, { signal, allowInvalidJson: true });
     const body = value && typeof value === 'object' ? value as Record<string, unknown> : null;
     if (!live()) return;
     host.onPoolRefresh();
@@ -1165,7 +1180,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
       references: resolvedReferences,
       requestId,
     } : null;
-    host.commit({
+    const undoSerial = host.commit({
       draft: nextDraft,
       ...(splices ? { splices } : {}),
       ...(fillRemap ? { invalidated: fillRemap.invalidated } : {}),
@@ -1204,7 +1219,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
               : Math.max(0, baseReceipt.pendingRetranslate - 1),
           } : liveState.tmReceipt;
           return {
-            ...(staged ? { structure: staged.structure } : {}),
+            ...(staged?.structure ? { structure: staged.structure } : {}),
             tmReceipt: nextReceipt,
             untouchedMachineTargetSegments: nextUntouchedMachine,
             paragraphProtection: nextProtection,
@@ -1218,23 +1233,40 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         };
       },
     });
+    if (staged && latest.target.trim() && undoSerial !== null) plan.replacedSerial = undoSerial;
     host.dispatchRun({ type: 'done', key: item.key });
   } catch (cause) {
     if (live() && !signal.aborted) {
       host.failRun({ type: 'failed', key: item.key, code: thrownCode(cause), classification: { action: 'stop' }, now: host.clock.now() });
     }
+  } finally {
+    liveDraft.clear();
   }
 }
 
-/** Translates the whole source segment by segment, replacing the current translation as one undo step. */
+/**
+ * Translates the whole source segment by segment, replacing the current translation as one undo step. That translation
+ * stays in the box until the first new text is written, so a run interrupted before then leaves it as it was.
+ */
 export async function replaceTranslationByRun(host: WorkbenchHost): Promise<void> {
   const state = host.getState();
-  if (state.tmPreparing || isRunActive(state.run, state.pairTranslating) || !state.draft.source.trim()) return;
-  host.commit({ draft: { ...state.draft, target: '', alignments: null }, remember: true, notice: null, extraPatch: () => ({ tmReceipt: null }) });
-  await startTranslateRun(host, { undoRecorded: true });
+  const { draft } = state;
+  if (state.tmPreparing || isRunActive(state.run, state.pairTranslating) || !draft.source.trim()) return;
+  const tmEntries = host.currentTmEntries();
+  host.discardInFlight();
+  host.setState({ notice: null, error: null, tmReceipt: null });
+  if (tmEntries.length > 0 && segmentParagraphs(draft.source).length > 1
+    && await startIncrementalTmTranslateRun(host, draft, tmEntries, true, { stageUntilFirstSuccess: true })) return;
+  const blank: Draft = { ...draft, target: '', alignments: null };
+  const built = buildTranslatePlan(host, blank);
+  if (!built) return;
+  built.plan.staged = { draft: blank, baseAlignments: draft.alignments };
+  built.plan.expectedTarget = draft.target;
+  host.rt.translateRun = built.plan;
+  host.startBatch('translate', built.items);
 }
 
-export async function startTranslateRun(host: WorkbenchHost, options: { undoRecorded?: boolean } = {}): Promise<void> {
+export async function startTranslateRun(host: WorkbenchHost): Promise<void> {
   const state = host.getState();
   if (state.tmPreparing || isRunActive(state.run, state.pairTranslating)) return;
   const d = state.draft;
@@ -1248,7 +1280,7 @@ export async function startTranslateRun(host: WorkbenchHost, options: { undoReco
     && d.alignments!.some(item => item.target === null);
 
   if (tmEntries.length > 0 && (blankMultiParagraph || explicitUntranslatedEligible)) {
-    const handled = await startIncrementalTmTranslateRun(host, d, tmEntries, blankMultiParagraph, options);
+    const handled = await startIncrementalTmTranslateRun(host, d, tmEntries, blankMultiParagraph);
     if (handled) return;
   }
 
@@ -1256,7 +1288,7 @@ export async function startTranslateRun(host: WorkbenchHost, options: { undoReco
   if (!built) return;
   host.rt.translateRun = built.plan;
   if (built.plan.kind === 'blank') {
-    host.commit({ draft: { ...host.getState().draft, target: '' }, remember: !options.undoRecorded, notice: null, extraPatch: () => ({ tmReceipt: null }) });
+    host.commit({ draft: { ...host.getState().draft, target: '' }, remember: true, notice: null, extraPatch: () => ({ tmReceipt: null }) });
   } else {
     host.commit({ remember: true, notice: null, extraPatch: () => ({ tmReceipt: null }) });
   }
@@ -1268,12 +1300,12 @@ export async function startIncrementalTmTranslateRun(
   startDraft: Draft,
   tmEntries: readonly TmEntry[],
   isBlankMode: boolean,
-  /** `undoRecorded`: the caller already put the previous translation on the undo stack; nothing here adds another step. */
-  options: { requireReuse?: boolean; stageUntilFirstSuccess?: boolean; undoRecorded?: boolean } = {},
+  options: { requireReuse?: boolean; stageUntilFirstSuccess?: boolean } = {},
 ): Promise<boolean> {
   host.rt.tmPrepareAbort?.abort();
   const abort = new AbortController();
   host.rt.tmPrepareAbort = abort;
+  host.rt.tmPrepareReplaceDraft = options.stageUntilFirstSuccess ? startDraft : null;
   const prepGen = ++host.rt.tmPrepareGeneration;
   const epoch = host.rt.documentEpoch;
   const live = () =>
@@ -1399,7 +1431,12 @@ export async function startIncrementalTmTranslateRun(
       return false;
     }
 
-    let updatedDraft: Draft = startDraft;
+    // Replacing a whole translation starts from an empty one, also when the memory gives nothing back: the receipt
+    // still says what was looked up.
+    const baseDraft: Draft = isBlankMode && options.stageUntilFirstSuccess
+      ? { ...startDraft, target: '', alignments: null }
+      : startDraft;
+    let updatedDraft: Draft = baseDraft;
     let appliedReusedUnits: (CandidateUnit & { targetText: string })[] = [];
     let scheduledRemainingCount = candidates.length;
 
@@ -1661,7 +1698,7 @@ export async function startIncrementalTmTranslateRun(
       );
       host.commit({
         draft: updatedDraft,
-        remember: !options.undoRecorded,
+        remember: true,
         notice: 'sem:translateRunDone',
         extraPatch: () => ({
           structure: nextStructure,
@@ -1680,13 +1717,15 @@ export async function startIncrementalTmTranslateRun(
 
     const built = buildTranslatePlan(host, updatedDraft);
     if (!built) {
+      // Nothing to reuse and no plan: the previous translation stays.
+      if (baseDraft !== startDraft && !appliedReusedUnits.length) return false;
       const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(
         curStateAfterCheck,
         updatedDraft,
       );
       host.commit({
         draft: updatedDraft,
-        remember: !options.undoRecorded,
+        remember: true,
         notice: null,
         extraPatch: () => ({
           structure: nextStructure,
@@ -1727,7 +1766,7 @@ export async function startIncrementalTmTranslateRun(
     if (built.plan.kind === 'blank') {
       host.commit({
         draft: { ...updatedDraft, target: '' },
-        remember: !options.undoRecorded,
+        remember: true,
         notice: null,
         extraPatch: () => ({ structure: nextStructure, tmReceipt }),
       });
@@ -1746,7 +1785,7 @@ export async function startIncrementalTmTranslateRun(
       }
       host.commit({
         draft: committedDraft,
-        remember: !options.undoRecorded,
+        remember: true,
         notice: null,
         extraPatch: () => ({
           structure: nextStructure,

@@ -40,7 +40,7 @@ class DraftFeed:
 
     The first sentence goes out at once, later ones at most every
     ``DRAFT_INTERVAL_SECONDS``. When a retry starts the answer over, its first
-    sentence replaces the draft of the failed attempt, again at once.
+    sentence replaces the draft of the failed attempt.
     """
 
     def __init__(self, publish: Callable[[str], None]) -> None:
@@ -50,7 +50,8 @@ class DraftFeed:
 
     def __call__(self, answer: str) -> None:
         now = time.monotonic()
-        if not answer.startswith(self._answer):  # a retry
+        # A changed prefix starts a new draft immediately.
+        if not answer.startswith(self._answer):
             self._next_at = now
         self._answer = answer
         if now < self._next_at:

@@ -518,13 +518,18 @@ def test_stream_unexpected_failure_logs_only_the_error_type(
 class _ModelStream(httpx.AsyncByteStream):
     """A streamed model answer that can hang after its last piece."""
 
-    def __init__(self, *pieces: str, hang: bool = False) -> None:
+    def __init__(
+        self, *pieces: str, hang: bool = False, after: asyncio.Event | None = None
+    ) -> None:
         self._pieces = pieces
         self._hang = hang
+        self._after = after
         self.finished = asyncio.Event()
         self.closed = False
 
     async def __aiter__(self):
+        if self._after is not None:
+            await self._after.wait()
         for piece in self._pieces:
             choice = {"delta": {"content": piece}}
             yield f"data: {json.dumps({'choices': [choice]})}\n\n".encode()
@@ -549,12 +554,14 @@ def _make_model_app(tmp_path: Path, monkeypatch, handler):
     return app, token
 
 
-def _model_reply(request: httpx.Request, pieces: list[str]) -> httpx.Response:
+def _model_reply(
+    request: httpx.Request, pieces: list[str], after: asyncio.Event | None = None
+) -> httpx.Response:
     if json.loads(request.content).get("stream"):
         return httpx.Response(
             200,
             headers={"content-type": "text/event-stream"},
-            stream=_ModelStream(*pieces),
+            stream=_ModelStream(*pieces, after=after),
         )
     message = {"content": "".join(pieces)}
     return httpx.Response(200, json={"choices": [{"message": message}]})
@@ -567,16 +574,33 @@ def test_drafts_are_opt_in_and_only_add_draft_events(tmp_path: Path, monkeypatch
 
     def events_for(name: str, extra: dict[str, Any]):
         streamed: list[bool] = []
+        # A draft is dropped while the client has not taken the last frame, so each
+        # segment's model answers only once the progress frame before it was sent.
+        sent = (asyncio.Event(), asyncio.Event())
 
         def handler(request: httpx.Request) -> httpx.Response:
             body = json.loads(request.content)
             streamed.append(body.get("stream", False))
-            word = "甲" if "Alpha" in body["messages"][-1]["content"] else "乙"
-            return _model_reply(request, [f"{word}一。", f"{word}二。{word}", "三。"])
+            index = 0 if "Alpha" in body["messages"][-1]["content"] else 1
+            word = "甲乙"[index]
+            pieces = [f"{word}一。", f"{word}二。{word}", "三。"]
+            return _model_reply(request, pieces, after=sent[index])
 
         (tmp_path / name).mkdir()
         app, token = _make_model_app(tmp_path / name, monkeypatch, handler)
-        resp = post(app, "/v1/translations/stream", {**payload, **extra}, token=token)
+
+        async def watched(scope, receive, send) -> None:
+            async def note(message) -> None:
+                await send(message)
+                for done, event in enumerate(sent):
+                    if f'"completed_segments":{done},'.encode() in message.get("body", b""):
+                        event.set()
+
+            await app(scope, receive, note)
+
+        resp = post(
+            watched, "/v1/translations/stream", {**payload, **extra}, token=token
+        )
         assert resp.status_code == 200, resp.text
         events = _parse_sse(resp.text)
         for _name, data in events:

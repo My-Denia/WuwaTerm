@@ -1056,8 +1056,8 @@ function projectStreamFrame(rawBlock, {
   const { eventName, parsed, raw, hasComment } = decoded;
   if (!eventName) return { ok: true, frame: hasComment ? ': keepalive\n\n' : null, terminal: false };
   if (sensitiveToUpstream(raw, configured, upstreamUrl)) return { ok: false };
-  if (eventName === 'start' || eventName === 'segment' || eventName === 'progress') {
-    return { ok: true, frame: formatProjectedSseFrame(eventName, parsed), terminal: false, isSegment: eventName === 'segment' };
+  if (eventName === 'start' || eventName === 'draft' || eventName === 'segment' || eventName === 'progress') {
+    return { ok: true, frame: formatProjectedSseFrame(eventName, parsed), terminal: false, isSegment: eventName === 'segment', isDraft: eventName === 'draft' };
   }
   if (eventName === 'complete') {
     const complete = pickWire(parsed, translationShape(expectPromptReferences));
@@ -1102,6 +1102,8 @@ export async function proxyTranslationStreamRequest({
     return errorResponse('translation_stream_unavailable');
   }
   const { body, expectPromptReferences, allowUserMemoryPromptReferences } = prepareUpstreamTranslationBody(input, found.capabilities);
+  // Every Core release ignores a top-level field it does not know, so the opt-in needs no capability.
+  if (input.include_drafts) body.include_drafts = true;
   const admission = await admitRequest(environment, 'translations', Array.from(input.text).length);
   if (!admission.ok) return admission.response;
 
@@ -1287,6 +1289,8 @@ export async function proxyTranslationStreamRequest({
               return;
             }
             if (projected.isSegment) completedSegments += 1;
+            // Each draft repeats the text so far; counted, they could end a long translation at the size limit.
+            if (projected.isDraft) totalBytes -= frameBytes(rawBlock);
             if (projected.frame) {
               streamController.enqueue(encoder.encode(projected.frame));
               emitted = true;
@@ -1345,6 +1349,7 @@ function validTranslationInput(value) {
   if (value.to !== undefined) keys.push('to');
   if (value.context !== undefined) keys.push('context');
   if (value.include_prompt_references !== undefined) keys.push('include_prompt_references');
+  if (value.include_drafts !== undefined) keys.push('include_drafts');
   if (!exactKeys(value, keys)) {
     return false;
   }
@@ -1352,6 +1357,7 @@ function validTranslationInput(value) {
   if (value.include_prompt_references !== undefined && typeof value.include_prompt_references !== 'boolean') {
     return false;
   }
+  if (value.include_drafts !== undefined && typeof value.include_drafts !== 'boolean') return false;
   return nonEmptyString(value.text)
     && Array.from(value.text).length <= 2000
     && (value.to === undefined || value.to === 'en' || value.to === 'zh');

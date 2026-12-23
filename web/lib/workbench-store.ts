@@ -40,6 +40,7 @@ import type { TermbaseEntry } from './termbase.ts';
 import type { TmServiceBasis } from './tm-live-provenance.ts';
 import type { TmEntry, TmSimilarIndex } from './translation-memory.ts';
 import type {
+  SegmentDraft,
   TranslationStreamSegmentEvent,
   TranslationStreamSpan,
 } from './translation-stream.ts';
@@ -317,6 +318,7 @@ export type WorkbenchSnapshot = {
   lastTranslation: QuickTranslation | null;
   /** Session-only progressive streaming preview & edit-protected completion state; never persisted or auto-committed to TM. */
   translationStream: TranslationStreamState | null;
+  segmentDraft: SegmentDraft | null;
   /** How many undone steps redo can bring back; kept in the snapshot so a view re-renders when it changes. */
   redoCount: number;
   /**
@@ -412,12 +414,14 @@ export type TranslateRunPlan = {
    */
   staged?: {
     draft: Draft;
-    structure: StructureState;
-    tmReceipt: TmRunReceipt;
+    structure?: StructureState;
+    tmReceipt?: TmRunReceipt;
     /** The alignments the run started from; a later change to them ends the staged commit (compared by value, never serialized). */
     baseAlignments: Draft['alignments'];
     segmentPromptReferences?: Record<number, PromptReferenceRecord>;
   };
+  /** The undo step taken when the run first wrote over a translation; undoing it brings that translation back. */
+  replacedSerial?: number;
 };
 
 export type CompositionState = {
@@ -479,6 +483,8 @@ export type WorkbenchRuntimeState = {
   targetedAbort: AbortController | null;
   tmPrepareAbort: AbortController | null;
   tmPrepareGeneration: number;
+  /** The draft a retranslation is being prepared from; undo cancels that preparation instead of an earlier edit. */
+  tmPrepareReplaceDraft: Draft | null;
   tmSimilarIndex: { entries: readonly TmEntry[]; index: TmSimilarIndex } | null;
   establishedRenderingsCache: EstablishedRenderingsCache | null;
   runGeneration: number;

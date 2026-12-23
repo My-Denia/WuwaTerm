@@ -1375,9 +1375,14 @@ test('auto TM batch reuse force-refreshes cached dictionary identity within 10m 
   assert.equal(snap.draft.target, `Fresh(${s1}\n\n${s2}\n\n${s3})`);
 });
 
-test('replacing a translation through translation memory is one undo step, with full or partial reuse', async () => {
+test('replacing a translation through translation memory is one undo step, whatever the memory gives back', async () => {
   const { s1, s2, s3, entries } = buildEntries();
-  for (const third of [s3, '第三段已修改：暴击伤害提升 40%。']) {
+  const cases = [
+    [[s1, s2, s3], 3],
+    [[s1, s2, '第三段已修改：暴击伤害提升 40%。'], 1],
+    [['全新的第一段。', '全新的第二段。'], 0],
+  ];
+  for (const [paragraphs, reused] of cases) {
     const doc = createWorkbenchController({
       initialMode: 'manuscript',
       initialCapabilities: [CAPABILITY_STRUCTURE_CHECK, CAPABILITY_TRANSLATION_CONTEXT],
@@ -1391,12 +1396,21 @@ test('replacing a translation through translation memory is one undo step, with 
       }),
     });
     const revised = 'Revised one.\n\nRevised two.\n\nRevised three.';
-    doc.editText('source', `${s1}\n\n${s2}\n\n${third}`);
+    doc.editText('source', paragraphs.join('\n\n'));
     doc.editText('target', revised);
+
+    // Undo while the memory is still being read cancels the retranslation, not the edit before it.
+    const cancelled = doc.replaceTranslationByRun();
+    assert.equal(doc.getSnapshot().tmPreparing, true);
+    doc.undo();
+    await cancelled;
+    assert.deepEqual([doc.getSnapshot().draft.target, doc.getSnapshot().tmPreparing, doc.getSnapshot().run.kind], [revised, false, null]);
 
     await doc.replaceTranslationByRun();
     await flushMicrotasks();
     assert.notEqual(doc.getSnapshot().draft.target, revised);
+    // The receipt says what the memory gave back, also when that is nothing.
+    assert.equal(doc.getSnapshot().tmReceipt?.reused, reused);
     doc.undo();
     assert.equal(doc.getSnapshot().draft.target, revised);
     doc.dispose();

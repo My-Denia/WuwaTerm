@@ -68,7 +68,8 @@ for (const size of SIZES) {
       await expectEditorContains(page, '#review-target', 'Translated 1.');
       // Progress and translation are on screen together.
       await expect(page.getByTestId('translate-run')).toBeInViewport();
-      await expect(page.locator('#review-target')).toBeInViewport();
+      // The whole box, so that what is written or drafted at its top is read without scrolling.
+      await expect(page.locator('[data-editor-id="review-target"]')).toBeInViewport({ ratio: 1 });
       await shot(page, testInfo, `3-translating-${tag}`, { dark: language.code === 'zh' });
 
       // The segments still to come are the untranslated ones.
