@@ -16,7 +16,7 @@ import httpx
 import pytest
 
 from tests.test_api_semantic_review import FakeModel, configure_llm
-from wuwaterm import llm_transport
+from wuwaterm import llm_transport, translation_plan
 from wuwaterm.sentence import (
     TRANSLATION_THINKING_EN_ZH_DEFAULT,
     _call_llm_async,
@@ -147,13 +147,15 @@ def test_a_deployment_still_naming_auto_runs_the_default_and_is_told_why(
     monkeypatch, caplog, var
 ):
     """Settings of the retired ``auto`` routing must not stop a deployment."""
+    monkeypatch.setattr(translation_plan, "_reported_retired_settings", set())
     default = _post(monkeypatch, var == EN_ZH)
     monkeypatch.setenv("WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT", "max")
 
     with caplog.at_level(logging.WARNING, logger="wuwaterm.sentence"):
         leftover = _post(monkeypatch, var == EN_ZH, {var: "auto"})
+        again = _post(monkeypatch, var == EN_ZH, {var: "auto"})
 
-    assert leftover == default  # body and transport kwargs both
+    assert leftover == again == default  # body and transport kwargs both
     assert [r.getMessage() for r in caplog.records] == [
         f"{var}=auto is no longer supported; using disabled",
         "WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT is no longer supported and has no effect",

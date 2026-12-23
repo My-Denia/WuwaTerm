@@ -16,8 +16,8 @@ does not distribute generated game data or generated SQLite databases.
   timeout; the 2026-12-14 decision to default both directions to `disabled`
   superseded it. A deployment that still sets
   `WUWATERM_TRANSLATION_THINKING_EN_ZH=auto` or
-  `WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT` starts normally, logs a
-  warning and runs the default. Explicit values behave as before and default
+  `WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT` starts normally, logs one
+  warning per variable in each process and runs the default. Explicit values behave as before and default
   requests are unchanged. `timeout_fallback` stays in the API enum but is no
   longer produced, and its counters are gone from the strategy log line, the
   runtime metrics and `scripts/summarize_runtime_metrics.py`. The unused

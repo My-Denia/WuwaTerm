@@ -124,6 +124,9 @@ TRANSLATION_THINKING_EN_ZH_DEFAULT: ConcreteThinkingMode = "disabled"
 # still carries one starts normally and is told what runs instead.
 _RETIRED_AUTO_MODE = "auto"
 _RETIRED_AUTO_CEILING_ENV = "WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT"
+# The policy is resolved for every request, so a leftover setting is reported
+# once per process for each variable that carries it.
+_reported_retired_settings: set[str] = set()
 
 STRUCTURAL_RETRY_MIN_REMAINING_SECONDS = 15.0
 RETRY_BUDGET_HEADROOM_SECONDS = 2.0
@@ -723,6 +726,14 @@ def normalize_soft_reference_categories(
     return tuple(normalized)
 
 
+def _warn_retired_setting(
+    logger: logging.Logger, name: str, message: str, *args: object
+) -> None:
+    if name not in _reported_retired_settings:
+        _reported_retired_settings.add(name)
+        logger.warning(message, *args)
+
+
 def resolve_configured_thinking_mode(
     *,
     to_chinese: bool,
@@ -752,7 +763,9 @@ def resolve_configured_thinking_mode(
     if parsed is not None:
         return parsed
     if raw == _RETIRED_AUTO_MODE:
-        active_logger.warning(
+        _warn_retired_setting(
+            active_logger,
+            env_name,
             "%s=%s is no longer supported; using %s",
             env_name,
             _RETIRED_AUTO_MODE,
@@ -889,8 +902,11 @@ def resolve_request_policy_from_env(
             to_chinese=True, logger=logger, **cfg_kwargs
         )
     if llm_config is None and os.getenv(_RETIRED_AUTO_CEILING_ENV, "").strip():
-        (logger or LOGGER).warning(
-            "%s is no longer supported and has no effect", _RETIRED_AUTO_CEILING_ENV
+        _warn_retired_setting(
+            logger or LOGGER,
+            _RETIRED_AUTO_CEILING_ENV,
+            "%s is no longer supported and has no effect",
+            _RETIRED_AUTO_CEILING_ENV,
         )
     return RequestPolicy(
         configured_thinking_zh_en=zh_en_mode,

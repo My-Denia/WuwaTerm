@@ -1728,8 +1728,8 @@ class RecordingTransport(httpx.AsyncBaseTransport):
         segment = self.segments[-1] if self.segments and self.round_number else None
         kind = "unknown" if segment is None else "translation"
         try:
-            # Both directions pin thinking off, excluding the auto-only
-            # timeout fallback. HTTP retries stay in the same logical round.
+            # Both directions pin thinking off. HTTP retries stay in the same
+            # logical round.
             if segment is not None and self.round_number > 1:
                 kind = "corrective"
                 segment["corrective_requested"] = True
