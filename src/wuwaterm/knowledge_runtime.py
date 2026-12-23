@@ -1261,6 +1261,13 @@ class KnowledgeRuntime:
         # The caller's caps still hold after the structured supplement: the
         # phrase rows and background facts are additional, never a way around
         # ``max_candidates``/``max_scalars``.
+        minor: frozenset[tuple[str, str]] = getattr(reader, "minor_pairs", frozenset())
+        if minor and source_to_chinese is not None:
+            candidates = tuple(
+                c for c in candidates
+                if ((c.en.casefold(), c.zh) if source_to_chinese else (c.zh, c.en.casefold()))
+                not in minor
+            )
         capped = _cap_domain_knowledge_candidates(
             candidates, max_candidates=max_candidates, max_scalars=max_scalars
         )

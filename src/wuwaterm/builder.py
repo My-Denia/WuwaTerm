@@ -11,7 +11,7 @@ import tempfile
 import threading
 import unicodedata
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -46,6 +46,7 @@ from .constants import (
 from .data_source import inspect_data_source
 from .db import connect, create_database
 from .english_plural import number_variants
+from .exclusion_metadata import MINOR_TRANSLATIONS_KEY
 from .models import TermRecord
 from .normalize import clean_source_text, normalize_text, strip_markup
 
@@ -858,6 +859,68 @@ def iter_dimbreath_records(
     return records
 
 
+def measure_minor_translations(
+    pairs: Iterable[tuple[str, str]],
+    lines: Iterable[tuple[str, str]],
+    check_cancelled: Callable[[], None] | None = None,
+) -> str:
+    """Compare alternatives for the same spelling, once per aligned line."""
+    from .native_kernel import TermScanner
+    from .term_matching import has_latin_word_boundaries
+
+    counts: dict[str, dict[str, int]] = defaultdict(dict)
+    for zh, en in pairs:
+        if zh and en:
+            counts[zh][en.casefold()] = 0
+            counts[en.casefold()][zh] = 0
+    # Unambiguous phrases still own their spans. A mention inside a longer
+    # name provides no evidence about what the shorter name means alone.
+    spellings = {s: s for s in counts}
+    for source in sorted(counts):
+        if not _is_cjk_text(source):
+            for variant in number_variants(source):
+                spellings.setdefault(variant, source)
+    counts = {s: targets for s, targets in counts.items() if len(targets) > 1}
+    if not counts:
+        return "[]"
+    english_targets = {
+        t: re.compile(r"(?<![a-z])(?:" + "|".join(
+            re.escape(v) for v in (t, *number_variants(t))
+        ) + r")(?![a-z])")
+        for s, targets in counts.items() if _is_cjk_text(s) for t in targets
+    }
+    scanner = TermScanner(list(spellings))
+    owners = list(spellings.values())
+    for i, (zh, en) in enumerate(lines):
+        if i % CANCEL_CHECK_BATCH == 0:
+            observe_cancellation(check_cancelled)
+        if not zh or not en:
+            continue
+        en = en.casefold()
+        for text, other, chinese in ((zh, en, True), (en, zh, False)):
+            seen = set()
+            stop = 0
+            for start, end, idx in sorted(scanner.find_all(text), key=lambda h: (h[0], -h[1])):
+                if start < stop or (not chinese and not has_latin_word_boundaries(text, start, end)):
+                    continue
+                source = owners[idx]
+                if chinese != _is_cjk_text(source):
+                    continue
+                stop = end
+                if source not in counts or source in seen or text == source:
+                    continue
+                seen.add(source)
+                for target in counts[source]:
+                    if (english_targets[target].search(other) if chinese else target in other):
+                        counts[source][target] += 1
+    minor: list[tuple[str, str]] = []
+    for source, targets in counts.items():
+        best = max(targets.values())
+        if best >= 5:
+            minor.extend((source, t) for t, n in targets.items() if n * 10 < best)
+    return json.dumps(sorted(minor), ensure_ascii=False, separators=(",", ":"))
+
+
 class _ExclusionDictionary:
     """The same exact, uninflected surfaces serve both corpus scans."""
 
@@ -1088,8 +1151,21 @@ def build_database(
     zh_exclusions = measure_free_text_zh_exclusions(
         dictionary, zh_map, en_map, check_cancelled=check_cancelled
     )
+    # Only the pair census reads redirected dialogue. Keep the two original
+    # surface lists byte-identical to the previous builder.
+    if profile.name == "arikatsu":
+        for lang, texts in (("zh-Hans", zh_map), ("en", en_map)):
+            masked = {key for key, text in texts.items() if _is_mask_only_text(text)}
+            for index in TEXTMAP_REDIRECT_DIRS:
+                texts.update(_load_localization_redirect_texts(Path(data_dir), lang, index, masked))
+    minor = measure_minor_translations(
+        ((entry.zh, entry.en) for entry in dictionary.entries),
+        ((z, en_map[k]) for k, z in zh_map.items() if k in en_map),
+        check_cancelled,
+    )
     observe_cancellation(check_cancelled)
     with closing(connect(db_path)) as conn:
+        conn.execute("INSERT INTO metadata VALUES (?, ?)", (MINOR_TRANSLATIONS_KEY, minor))
         conn.execute(
             "INSERT INTO metadata(key, value) VALUES (?, ?)",
             (FREE_TEXT_LOCK_EXCLUSIONS_KEY, exclusions),

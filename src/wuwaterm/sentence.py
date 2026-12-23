@@ -89,6 +89,7 @@ from .term_matching import (
 from .term_preparation import (
     CONTEXTUAL_REFERENCE_CATEGORIES as CONTEXTUAL_REFERENCE_CATEGORIES,
     QUOTE_PAIRS,
+    PreparedTerms,
     TermOccurrence as TermOccurrence,
     TermReference as TermReference,
     name_position_anchor,
@@ -199,6 +200,19 @@ class LockedSentence:
     # default keeps every existing LockedSentence call site and every
     # deterministic restore bit-identical.
     references: tuple[TermReference, ...] = ()
+
+    @classmethod
+    def from_prepared(
+        cls, prepared: PreparedTerms, bundle: LockableSnapshot, to_chinese: bool | None
+    ) -> LockedSentence:
+        refs = prepared.references
+        if bundle.minor_pairs and to_chinese is not None:
+            refs = tuple(
+                r for r in refs
+                if ((r.en.casefold(), r.zh) if to_chinese else (r.zh, r.en.casefold()))
+                not in bundle.minor_pairs
+            )
+        return cls(prepared.locked_text, prepared.locks, refs)
 
     def restore(self, translated: str, *, to_en: bool = True) -> str:
         result = translated
@@ -2337,7 +2351,7 @@ class SentenceTranslator:
                 bundle.soft_casing_index if to_chinese else None
             ),
         )
-        return LockedSentence(prepared.locked_text, prepared.locks, prepared.references)
+        return LockedSentence.from_prepared(prepared, bundle, to_chinese)
 
     def _lock_protected_terms(
         self,
@@ -2394,7 +2408,7 @@ class SentenceTranslator:
             extended_matcher_factory=bundle.extended_matcher,
             soft_casing_index=bundle.soft_casing_index if to_chinese else None,
         )
-        return LockedSentence(prepared.locked_text, prepared.locks, prepared.references)
+        return LockedSentence.from_prepared(prepared, bundle, to_chinese)
 
     @staticmethod
     def _collapse_blank_lines(answer: str) -> str:

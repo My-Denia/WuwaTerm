@@ -22,6 +22,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+from .builder import measure_minor_translations
+from .exclusion_metadata import MINOR_TRANSLATIONS_KEY
 from .cancellation import CANCEL_CHECK_BATCH, observe_cancellation
 from .cjk_span import is_ordinary_cjk_word
 from .constants import (
@@ -51,6 +53,7 @@ from .knowledge_archive import (
     ArchiveExtractionResult,
     EntityCard,
     extract_knowledge_archive,
+    iter_aligned_multitext,
     render_compact_card,
 )
 from .knowledge_db import (
@@ -1369,6 +1372,7 @@ def create_knowledge_database(
     flow_path: Path | None = None,
     archive: ArchiveExtractionResult | None = None,
     mining: MiningResult | None = None,
+    evidence_lines: Iterable[tuple[str, str]] = (),
     check_cancelled: Callable[[], None] | None = None,
 ) -> KnowledgeBuildStats:
     """Create a deterministic ``knowledge.db`` atomically from extracted specs.
@@ -1707,6 +1711,14 @@ def create_knowledge_database(
                 """,
                 phrase_rows,
             )
+            if mining is not None:
+                pairs = [(s.zh, s.en) for s in entity_by_id.values()]
+                pairs.extend((z, e) for z, e, *_ in phrase_rows)
+                if terms_db_path is not None:
+                    with closing(_open_terms_db_read_only(terms_db_path)) as terms:
+                        pairs.extend(terms.execute("SELECT zh, en FROM terms"))
+                minor = measure_minor_translations(pairs, evidence_lines, check_cancelled)
+                conn.execute("INSERT INTO kb_metadata VALUES (?, ?)", (MINOR_TRANSLATIONS_KEY, minor))
             observe_cancellation(check_cancelled)
 
             short_rows: list[tuple[str, int, str, str, str]] = []
@@ -2069,6 +2081,10 @@ def build_knowledge_database(
         flow_path=flow_path,
         archive=archive_mining.archive,
         mining=archive_mining.mining,
+        evidence_lines=(
+            (row.get("zh-Hans", ""), row.get("en", ""))
+            for _, row in iter_aligned_multitext(root, ("zh-Hans", "en"))
+        ) if archive_mining.mining is not None else (),
         check_cancelled=check_cancelled,
     )
     return replace(stats, parallel_redirects_excluded=redirects_excluded)

@@ -169,6 +169,35 @@ def _make_terms_db(
     return db_path
 
 
+def test_minor_translation_leaves_the_leader_and_legacy_references_intact(tmp_path):
+    from wuwaterm.builder import measure_minor_translations
+    from wuwaterm.exclusion_metadata import MINOR_TRANSLATIONS_KEY
+    from wuwaterm.sentence import SentenceTranslator
+
+    pairs = [("旧名", "Wren"), ("常用名", "Wren")]
+    db = _make_terms_db(tmp_path, "pairs.db", [
+        TermRecord("speaker", "fixture", str(i), str(i), z, e)
+        for i, (z, e) in enumerate(pairs)
+    ])
+
+    def references():
+        translator = SentenceTranslator(db)
+        try:
+            prepared = translator._lock_terms_with_references("Wren arrived.", to_chinese=True)
+            return [(r.source, r.zh) for r in prepared.references]
+        finally:
+            translator.service.close()
+
+    assert references() == [("Wren", "常用名"), ("Wren", "旧名")]
+    lines = [(f"常用名来了。{i}", f"Wren arrived. {i}") for i in range(5)]
+    assert measure_minor_translations(pairs, lines[:4]) == "[]"
+    with connect(db) as conn:
+        conn.execute("INSERT INTO metadata VALUES (?, ?)", (
+            MINOR_TRANSLATIONS_KEY, measure_minor_translations(pairs, lines),
+        ))
+    assert references() == [("Wren", "常用名")]
+
+
 def _records_only_db(tmp_path: Path) -> Path:
     return _make_terms_db(
         tmp_path,

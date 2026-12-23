@@ -5,6 +5,10 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- With newly built dictionaries, translations are less likely to use a rare
+  name when official dialogue strongly favors another. Lookup still shows
+  every official spelling.
+
 - In the local workbench and the Core built into the Windows client, updating
   the dictionary or saving model settings no longer holds up other requests.
   Before, a switch waited for every running translation, and term lookups

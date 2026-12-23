@@ -15,6 +15,7 @@ parsers for existing callers; the bodies live here once.
 from __future__ import annotations
 
 import json
+import logging
 import unicodedata
 
 from .constants import (
@@ -164,3 +165,23 @@ def parse_free_text_zh_lock_exclusions(value: str) -> tuple[tuple[str, int, int]
             raise ValueError("zh exclusion surfaces must be unique and sorted")
         rows.append((surface, occurrences, aligned))
     return tuple(rows)
+
+MINOR_TRANSLATIONS_KEY = "minor_translations"
+
+
+def minor_translations(value: str | None) -> frozenset[tuple[str, str]]:
+    """Read optional directional pairs. Older databases have no such key."""
+    if value is None:
+        return frozenset()
+    try:
+        rows = json.loads(value)
+        if isinstance(rows, list) and all(
+            isinstance(row, list) and len(row) == 2
+            and all(isinstance(s, str) and s.strip() for s in row)
+            for row in rows
+        ):
+            return frozenset((s, t) for s, t in rows)
+    except (ValueError, TypeError, RecursionError):
+        pass
+    logging.getLogger(__name__).warning("Ignoring invalid %s metadata", MINOR_TRANSLATIONS_KEY)
+    return frozenset()
