@@ -107,16 +107,30 @@ test('a part that has to be split by hand is counted on the closed panel and is 
   await fillEditor(page, '#review-target', 'All of it in one paragraph.');
   await expect(toggle(page)).toHaveText('检查译文 · 1');
   await expect(panel(page)).toBeHidden();
-  // The reason and the next step are said next to the texts, not only counted.
+  // Just pasted: counted, but not yet called a mismatch.
   const notice = page.locator('.manual-split-notice');
-  await expect(notice).toContainText('没有对上');
-  await shot(page, testInfo, '5-split-notice-1440');
-  await notice.getByRole('button', { name: S.mismatchOpen, exact: true }).click();
   await expect(notice).toHaveCount(0);
+  await toggle(page).click();
   const banner = page.locator('.mismatch-banner');
   await expect(banner).toBeInViewport();
   const [bannerBox, checksBox] = [await banner.boundingBox(), await page.locator('.term-track').boundingBox()];
   expect(bannerBox.y).toBeLessThan(checksBox.y);
   expect(rec.reviews).toHaveLength(0);
   await shot(page, testInfo, '5-split-needed-1440');
+  // Asked once, the reason and the next step stay next to the texts after the panel is closed.
+  await toggle(page).click();
+  await expect(notice).toContainText('没有对上');
+  await shot(page, testInfo, '5-split-notice-1440');
+  await notice.getByRole('button', { name: S.mismatchOpen, exact: true }).click();
+  await expect(panel(page)).toBeVisible();
+  await expect(notice).toHaveCount(0);
+});
+
+test('a run that ends with parts that do not pair says why beside the texts', async ({ page }) => {
+  // One reply carries an extra paragraph, so the finished translation no longer pairs with the source.
+  await open(page, SIZES[0], { translate: (_, n) => (n === 1 ? 'Extra.\n\nParagraph.' : `Translated ${n}.`) });
+  await openManuscript(page, { review: false });
+  await fillEditor(page, '#review-source', longPair(3).source);
+  await page.getByRole('button', { name: S.translateLong, exact: true }).click();
+  await expect(page.locator('.manual-split-notice')).toContainText('没有对上', { timeout: 30_000 });
 });

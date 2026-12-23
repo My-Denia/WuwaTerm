@@ -189,6 +189,8 @@ export function DocumentWorkspace() {
   // What only the review panel computes: parts to split by hand and long-document places still to handle.
   const [panelAttention, setPanelAttention] = useState({ manualSplits: 0, openPlaces: 0 });
   const reportAttention = useCallback((manualSplits: number, openPlaces: number) => setPanelAttention({ manualSplits, openPlaces }), []);
+  // The two texts as they were when the user last asked to check them.
+  const [askedToCheck, setAskedToCheck] = useState<{ source: string; target: string } | null>(null);
   if (inspectorOpen.epoch !== documentEpoch) {
     setInspectorOpen({
       epoch: documentEpoch,
@@ -1147,12 +1149,18 @@ export function DocumentWorkspace() {
           sourceHighlights={sourceHighlights} targetHighlights={targetHighlights} omittedHighlights={omittedHighlights}
           sourceEditor={sourceEditor} targetEditor={targetEditor} fileBox={fileBox}
           onSubmit={(e: FormEvent) => {
-            e.preventDefault(); openPanel('review'); void doc.check(true, { reviewsClosed });
+            e.preventDefault(); setAskedToCheck({ source, target }); openPanel('review'); void doc.check(true, { reviewsClosed });
             // The check button gives way to the panel's own button, which takes over the focus.
             requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="review-toggle"]')?.focus({ preventScroll: true }));
           }}
-          reviewOpen={reviewOpen} reviewCount={reviewBadgeCount} manualSplits={panelAttention.manualSplits} onOpenPanel={openPanel}
-          onToggleReview={() => { if (reviewOpen) setInspectorOpen({ epoch: documentEpoch, open: false }); else openPanel('review'); }}
+          reviewOpen={reviewOpen} reviewCount={reviewBadgeCount} onOpenPanel={openPanel}
+          // Just pasted or being typed, two texts that do not pair yet are no news: say why only once translated or asked.
+          manualSplits={doc.holdsFinishedTranslation() || (askedToCheck?.source === source && askedToCheck.target === target) ? panelAttention.manualSplits : 0}
+          onToggleReview={() => {
+            if (reviewOpen) { setInspectorOpen({ epoch: documentEpoch, open: false }); return; }
+            setAskedToCheck({ source, target });
+            openPanel('review');
+          }}
           hasPersonalEntries={termbase.termbaseEntries.length + tm.tmEntries.length > 0}
           onTranslateQuick={(e: FormEvent) => { e.preventDefault(); setCopy(null); void doc.translateInReview({ translationClosed }); }}
           onTranslateInReview={() => {
