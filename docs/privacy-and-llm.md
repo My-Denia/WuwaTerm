@@ -155,7 +155,9 @@ Optional LLM environment variables:
   request deadline `90 s` (`WUWATERM_API_REQUEST_TIMEOUT_SECONDS`), Web BFF
   proxy `100 s` for translation/semantic (`30 s` for review, `8 s` for
   lookup/health/capabilities), and Windows client `100 s`
-  (`DEFAULT_TRANSLATE_TIMEOUT_SECONDS`; `10 s` for lookup/status).
+  (`DEFAULT_TRANSLATE_TIMEOUT_SECONDS`; `10 s` for lookup/status). The
+  single-call timeout bounds each wait for data. A call streamed for a client
+  that asked for drafts is also bounded as a whole, at twice that value.
 - `WUWATERM_LLM_MAX_CONCURRENCY`, default `4`, range `1..64`; max
   in-flight LLM calls.
 - `WUWATERM_PROVIDER_PROFILE` and `WUWATERM_PROVIDER_CAPABILITIES_JSON`,

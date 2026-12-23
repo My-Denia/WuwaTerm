@@ -530,6 +530,17 @@ _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
 
+# The index of the segment being written and its finished sentences so far.
+# Called from inside the model read, so it must neither wait nor raise.
+DraftListener = Callable[[int, str], None]
+
+
+def _segment_draft(
+    on_draft: DraftListener, index: int, leading: str = ""
+) -> Callable[[str], None]:
+    return lambda draft: on_draft(index, leading + draft)
+
+
 class Offload(Protocol):
     def __call__(
         self,
@@ -1085,6 +1096,7 @@ async def _translate_long_plain_text(
     llm_config: LlmRuntimeConfig | None = None,
     knowledge_scope: KnowledgeReadScope | None = None,
     segment_limit: int | None = None,
+    on_draft: DraftListener | None = None,
 ) -> TranslationOutcome:
     """Translate segment by segment, keeping every separator verbatim.
 
@@ -1222,6 +1234,10 @@ async def _translate_long_plain_text(
                 cfg_kwargs: dict[str, Any] = (
                     {"llm_config": llm_config} if llm_config is not None else {}
                 )
+                if on_draft is not None:
+                    cfg_kwargs["on_draft"] = _segment_draft(
+                        on_draft, index, text[segment.start : segment.core_start]
+                    )
                 translated = await translator.translate_async(
                     core,
                     to_chinese=to_chinese,
@@ -1306,9 +1322,12 @@ async def _translate_plain_async(
     execution_budget: OperationExecutionBudget | None = None,
     retrieval_mode: KnowledgeRetrievalMode = "auto",
     llm_config: LlmRuntimeConfig | None = None,
+    on_draft: DraftListener | None = None,
 ) -> TranslationOutcome:
     effective_mode = _effective_retrieval_mode(retrieval_mode, context)
     extra_kwargs: dict[str, Any] = {}
+    if on_draft is not None:
+        extra_kwargs["on_draft"] = _segment_draft(on_draft, 0)
     if effective_mode != "auto":
         extra_kwargs["retrieval_mode"] = effective_mode
     if llm_config is not None:
@@ -1465,8 +1484,12 @@ async def translate_request_async(
     translation_cache: TranslationCache | None = None,
     llm_config: LlmRuntimeConfig | None = None,
     dictionary_preparation: TranslationPreparation | None = None,
+    on_draft: DraftListener | None = None,
 ) -> TranslationOutcome:
     """Run the shared dictionary-first pipeline for one job.
+
+    ``on_draft`` receives the unchecked, growing text of the segment the model
+    is writing. It changes neither the outcome nor the cache key.
 
     ``dictionary_preparation`` is the dictionary stage from this same
     request's :func:`preflight_translation_stream` result. Passing it skips one
@@ -1545,6 +1568,7 @@ async def translate_request_async(
             execution_budget=execution_budget,
             retrieval_mode=effective_mode,
             knowledge_scope=scope,
+            on_draft=on_draft,
             **cfg_kwargs,
         )
         return _finalize_plain_outcome(
@@ -1605,6 +1629,7 @@ async def translate_request_async(
             source_text=request.text,
             execution_budget=op_budget,
             retrieval_mode=effective_mode,
+            on_draft=on_draft,
             **cfg_kwargs,
         )
         return _finalize_plain_outcome(

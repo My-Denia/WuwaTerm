@@ -38,6 +38,7 @@ from wuwaterm.application import (
     PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES,
     PROMPT_REFERENCES_MAX_RESPONSE_BYTES,
     TRANSLATION_STREAM_PROTOCOL_VERSION,
+    DraftListener,
     ProtectedStructure,
     ProtectedTranslationJob,
     TranslationContext,
@@ -76,6 +77,7 @@ from ..schemas import (
     TranslationRequestBody,
     TranslationResponseBody,
     TranslationStreamCompleteEventBody,
+    TranslationStreamDraftEventBody,
     TranslationStreamErrorEventBody,
     TranslationStreamProgressEventBody,
     TranslationStreamSegmentEventBody,
@@ -193,6 +195,7 @@ async def _execute_translation(
     on_segment: Callable[[object, str], Awaitable[None]] | None = None,
     should_cancel: Callable[[], bool] | None = None,
     dictionary_preparation: TranslationPreparation | None = None,
+    on_draft: DraftListener | None = None,
 ) -> tuple[Any, Any]:
     """Run one assembled job inside the device window.
 
@@ -232,6 +235,7 @@ async def _execute_translation(
                     allow_dictionary_fallback=translation_input.use_dictionary_fallback,
                     translation_cache=translation_cache,
                     dictionary_preparation=dictionary_preparation,
+                    on_draft=on_draft,
                 )
             prompt_snapshot = (
                 prompt_ref_collector.snapshot()
@@ -320,6 +324,7 @@ _RETRYABLE_STREAM_ERROR_CODES = frozenset(
 
 _STREAM_EVENT_MODELS: dict[str, type[BaseModel]] = {
     "start": TranslationStreamStartEventBody,
+    "draft": TranslationStreamDraftEventBody,
     "segment": TranslationStreamSegmentEventBody,
     "progress": TranslationStreamProgressEventBody,
     "complete": TranslationStreamCompleteEventBody,
@@ -371,7 +376,11 @@ class _TranslationStreamResponse(StreamingResponse):
                 "Server-Sent Events stream (`translation-stream-v1`). Emits "
                 "`start`, `segment` (`preview: true`), `progress`, and terminal "
                 "`complete` or `error` events with Unicode scalar half-open "
-                "`[start, end)` offsets."
+                "`[start, end)` offsets. With `include_drafts`, a segment may "
+                "be preceded by `draft` events (`index`, `start`, `end`, "
+                "`text`): unchecked text that grows while the model writes, "
+                "never counted as progress and never safe to store. Protected "
+                "requests, dictionary hits and cached translations send none."
             ),
             "content": {
                 "text/event-stream": {
@@ -623,6 +632,17 @@ async def create_translation_stream(
 
                 on_segment = _emit_segment
 
+            def _emit_draft(index: int, draft: str) -> None:
+                # Runs inside the model read, so it never waits. While the
+                # client has not taken the last frame this draft is dropped:
+                # the next one carries its text too.
+                if not cancelled.is_set() and queue.empty():
+                    queue.put_nowait(
+                        _format_sse_event(
+                            "draft", {**segment_spans[index], "text": draft}
+                        )
+                    )
+
             outcome, prompt_snapshot = await _execute_translation(
                 request,
                 device,
@@ -631,6 +651,7 @@ async def create_translation_stream(
                 on_segment=on_segment,
                 should_cancel=cancelled.is_set,
                 dictionary_preparation=dictionary_preparation,
+                on_draft=_emit_draft if body.include_drafts else None,
             )
 
             if not is_long_plain:

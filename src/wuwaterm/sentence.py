@@ -98,6 +98,7 @@ from .term_preparation import (
 )
 from .provider_capabilities import redact_effective_effort, redact_provider_profile_name
 from .text_spans import clause_units, paragraph_ranges, segment_core
+from .translation_draft import DraftFeed
 from .translation_plan import (
     ANO_READING_INSTRUCTION,
     CONTEXT_RULES_INSTRUCTION,
@@ -2485,13 +2486,16 @@ class SentenceTranslator:
         execution_budget: OperationExecutionBudget | None = None,
         retrieval_mode: str | None = None,
         llm_config: LlmRuntimeConfig | None = None,
+        on_draft: Callable[[str], None] | None = None,
     ) -> str:
         """Translate plain text; ``context`` opts into translation-context-v1.
 
         ``context`` is any object with ``before`` (``source``/``target`` or
         None) and ``precedents``. ``None`` keeps the original prompt; a
         context only adds context/precedents (paragraph breaks are kept
-        either way).
+        either way). ``on_draft`` receives the finished sentences of the first
+        attempt while the model writes it; the whole answer is still checked
+        and repaired as usual.
         """
         prepared = self.prepare_text(text)
         if not prepared:
@@ -2560,6 +2564,12 @@ class SentenceTranslator:
                 max_corrective_calls=policy.max_corrective_calls
             )
         )
+        # An answer with lock placeholders is not readable before it is restored.
+        draft_kwargs: dict[str, Any] = (
+            {"on_content": DraftFeed(on_draft)}
+            if on_draft is not None and not locked.locks
+            else {}
+        )
         try:
             # One segment gets at most one corrective call on top of its first
             # attempt, whichever kind it is.
@@ -2579,6 +2589,7 @@ class SentenceTranslator:
                 knowledge_revision=kb_revision,
                 evidence_ledger=ledger,
                 domain_knowledge_render=kb_render,
+                **draft_kwargs,
                 **request_cfg_kwargs,
             )
             translated = _require_nonblank_llm_output(translated)
@@ -3761,6 +3772,7 @@ class SentenceTranslator:
         domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
         bounded_edit: bool = False,
         llm_config: LlmRuntimeConfig | None = None,
+        on_content: Callable[[str], None] | None = None,
     ) -> str:
         """One model call under the shared slot and the caller's guard.
 
@@ -3854,6 +3866,8 @@ class SentenceTranslator:
                 extra_kb_kwargs["evidence_ledger"] = evidence_ledger
             if domain_knowledge_render is not None:
                 extra_kb_kwargs["domain_knowledge_render"] = domain_knowledge_render
+            if on_content is not None:
+                extra_kb_kwargs["on_content"] = on_content
             if self.llm_max_transient_retries > 0 and window is None:
                 extra_kb_kwargs["max_transient_retries"] = self.llm_max_transient_retries
             effective_config = self._resolve_llm_config(llm_config)
@@ -4192,6 +4206,7 @@ async def _call_llm_async(
     max_transient_retries: int = 0,
     bounded_edit: bool = False,
     llm_config: LlmRuntimeConfig | None = None,
+    on_content: Callable[[str], None] | None = None,
 ) -> str:
     cfg_kwargs: dict[str, Any] = (
         {"llm_config": llm_config} if llm_config is not None else {}
@@ -4233,6 +4248,7 @@ async def _call_llm_async(
             domain_knowledge_render=domain_knowledge_render,
             max_transient_retries=max_transient_retries,
             bounded_edit=bounded_edit,
+            on_content=on_content,
             **cfg_kwargs,
         )
     scoped_attempt_timeout = (
@@ -4266,6 +4282,7 @@ async def _call_llm_async(
             domain_knowledge_render=domain_knowledge_render,
             max_transient_retries=max_transient_retries,
             bounded_edit=bounded_edit,
+            on_content=on_content,
             **cfg_kwargs,
         )
 
@@ -4292,6 +4309,7 @@ async def _call_llm_async_with_client(
     max_transient_retries: int = 0,
     bounded_edit: bool = False,
     llm_config: LlmRuntimeConfig | None = None,
+    on_content: Callable[[str], None] | None = None,
 ) -> str:
     """One translation POST, with the prompt this request's references need.
 
@@ -4402,6 +4420,8 @@ async def _call_llm_async_with_client(
                 if max_transient_retries > 0
                 else {}
             )
+            if on_content is not None:
+                retry_kwargs["on_content"] = on_content
             content = await llm_transport.post_chat_completion(
                 client,
                 [dict(message) for message in spec.messages],

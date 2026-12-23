@@ -9,6 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
+
 from tests._product_test_helpers import clear_llm_env, enable_llm_env
 from tests.conftest import build_settings, make_terms_db, post, run
 from tests.test_api import issue_device
@@ -18,8 +20,10 @@ from wuwaterm.application import (
     KnowledgeBaseStatus,
     service_capabilities,
 )
+from wuwaterm import translation_draft
 from wuwaterm.models import TermRecord
 from wuwaterm.protected_text import ProtectedText
+from wuwaterm.sentence import SentenceTranslator
 from wuwaterm_api.app import TimeoutMiddleware, create_app
 from wuwaterm_api.auth import SCOPE_TRANSLATE
 
@@ -356,6 +360,47 @@ def test_json_response_and_stream_complete_agree_on_business_fields(
             assert complete[key] == json_payload[key], key
 
 
+async def _drive_stream(app: Any, token: str, payload: dict[str, Any], on_body) -> None:
+    """One raw ASGI exchange: ``on_body(chunk, disconnect)`` is the client's read."""
+    request_sent = False
+    disconnect = asyncio.Event()
+    status_codes: list[int] = []
+
+    async def receive() -> dict[str, Any]:
+        nonlocal request_sent
+        if not request_sent:
+            request_sent = True
+            body = json.dumps(payload).encode("utf-8")
+            return {"type": "http.request", "body": body, "more_body": False}
+        await disconnect.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict[str, Any]) -> None:
+        if message["type"] == "http.response.start":
+            status_codes.append(int(message["status"]))
+        elif message["type"] == "http.response.body":
+            await on_body(message.get("body", b""), disconnect)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/v1/translations/stream",
+        "raw_path": b"/v1/translations/stream",
+        "query_string": b"",
+        "headers": [
+            (b"content-type", b"application/json"),
+            (b"authorization", f"Bearer {token}".encode("ascii")),
+        ],
+        "client": ("127.0.0.1", 12345),
+        "server": ("127.0.0.1", 80),
+    }
+    await asyncio.wait_for(app(scope, receive, send), timeout=2.0)
+    assert status_codes == [200]
+
+
 def test_stream_disconnect_cancels_producer_under_shield(tmp_path: Path, monkeypatch):
     enable_llm_env(monkeypatch, api_key="test-key")
     seg_a = ("Alpha sentence. " * 220).strip()
@@ -384,51 +429,13 @@ def test_stream_disconnect_cancels_producer_under_shield(tmp_path: Path, monkeyp
         max_body_bytes=64 * 1024,
     )
 
-    async def _run_disconnect() -> None:
-        payload = json.dumps(
-            {"text": long_text, "to": "zh", "allow_long_text": True}
-        ).encode("utf-8")
-        request_sent = False
-        disconnect = asyncio.Event()
-        status_codes: list[int] = []
+    async def on_body(body: bytes, disconnect: asyncio.Event) -> None:
+        if b"event: start" in body:
+            await asyncio.wait_for(first_started.wait(), timeout=2.0)
+            disconnect.set()
 
-        async def receive() -> dict[str, Any]:
-            nonlocal request_sent
-            if not request_sent:
-                request_sent = True
-                return {"type": "http.request", "body": payload, "more_body": False}
-            await disconnect.wait()
-            return {"type": "http.disconnect"}
-
-        async def send(message: dict[str, Any]) -> None:
-            if message["type"] == "http.response.start":
-                status_codes.append(int(message["status"]))
-            elif message["type"] == "http.response.body":
-                body = message.get("body", b"")
-                if b"event: start" in body and not disconnect.is_set():
-                    await asyncio.wait_for(first_started.wait(), timeout=2.0)
-                    disconnect.set()
-
-        scope = {
-            "type": "http",
-            "asgi": {"version": "3.0"},
-            "http_version": "1.1",
-            "method": "POST",
-            "scheme": "http",
-            "path": "/v1/translations/stream",
-            "raw_path": b"/v1/translations/stream",
-            "query_string": b"",
-            "headers": [
-                (b"content-type", b"application/json"),
-                (b"authorization", f"Bearer {token}".encode("ascii")),
-            ],
-            "client": ("127.0.0.1", 12345),
-            "server": ("127.0.0.1", 80),
-        }
-        await asyncio.wait_for(app(scope, receive, send), timeout=2.0)
-        assert status_codes == [200]
-
-    run(_run_disconnect())
+    payload = {"text": long_text, "to": "zh", "allow_long_text": True}
+    run(_drive_stream(app, token, payload, on_body))
     assert cleanup_finished.is_set()
     assert call_count == 1
 
@@ -506,3 +513,182 @@ def test_stream_unexpected_failure_logs_only_the_error_type(
     )
     assert all(record.exc_info is None for record in caplog.records)
     assert secret not in caplog.text
+
+
+class _ModelStream(httpx.AsyncByteStream):
+    """A streamed model answer that can hang after its last piece."""
+
+    def __init__(self, *pieces: str, hang: bool = False) -> None:
+        self._pieces = pieces
+        self._hang = hang
+        self.finished = asyncio.Event()
+        self.closed = False
+
+    async def __aiter__(self):
+        for piece in self._pieces:
+            choice = {"delta": {"content": piece}}
+            yield f"data: {json.dumps({'choices': [choice]})}\n\n".encode()
+            await asyncio.sleep(0)
+        if self._hang:
+            await asyncio.sleep(60)
+        yield b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}\n\n'
+        self.finished.set()
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def _make_model_app(tmp_path: Path, monkeypatch, handler):
+    """The real translator behind the route, with only the provider faked."""
+    enable_llm_env(monkeypatch, api_key="test-key")
+    monkeypatch.setattr(translation_draft, "DRAFT_INTERVAL_SECONDS", 0.0)
+    app, token = _make_app(
+        tmp_path, long_text_input_limit=8000, max_body_bytes=64 * 1024
+    )
+    app.state.translator._llm_transport = httpx.MockTransport(handler)
+    return app, token
+
+
+def _model_reply(request: httpx.Request, pieces: list[str]) -> httpx.Response:
+    if json.loads(request.content).get("stream"):
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=_ModelStream(*pieces),
+        )
+    message = {"content": "".join(pieces)}
+    return httpx.Response(200, json={"choices": [{"message": message}]})
+
+
+def test_drafts_are_opt_in_and_only_add_draft_events(tmp_path: Path, monkeypatch):
+    first = ("Alpha sentence. " * 220).strip()
+    second = ("Beta sentence. " * 140).strip()
+    payload = {"text": f"{first}\n\n{second}", "to": "zh", "allow_long_text": True}
+
+    def events_for(name: str, extra: dict[str, Any]):
+        streamed: list[bool] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            streamed.append(body.get("stream", False))
+            word = "甲" if "Alpha" in body["messages"][-1]["content"] else "乙"
+            return _model_reply(request, [f"{word}一。", f"{word}二。{word}", "三。"])
+
+        (tmp_path / name).mkdir()
+        app, token = _make_model_app(tmp_path / name, monkeypatch, handler)
+        resp = post(app, "/v1/translations/stream", {**payload, **extra}, token=token)
+        assert resp.status_code == 200, resp.text
+        events = _parse_sse(resp.text)
+        for _name, data in events:
+            data.pop("request_id", None)
+        return events, streamed
+
+    plain, plain_calls = events_for("plain", {})
+    drafted, drafted_calls = events_for("drafted", {"include_drafts": True})
+    assert plain_calls == [False, False]
+    assert drafted_calls == [True, True]
+    assert plain[-1][0] == "complete"
+    assert [event for event in drafted if event[0] != "draft"] == plain
+
+    spans = plain[0][1]["segments"]
+    drafts = [data for name, data in drafted if name == "draft"]
+    assert {data["index"] for data in drafts} == {0, 1}
+    segments = {data["index"]: data["text"] for name, data in plain if name == "segment"}
+    for data in drafts:
+        assert spans[data["index"]].items() <= data.items()
+        assert segments[data["index"]].startswith(data["text"])
+    # A draft never follows the checked text of its own segment.
+    order = [(name, data["index"]) for name, data in drafted if name in ("draft", "segment")]
+    assert order.index(("segment", 0)) < order.index(("draft", 1))
+    assert ("draft", 0) not in order[order.index(("segment", 0)) :]
+
+
+def test_disconnect_while_drafting_closes_the_model_connection(tmp_path: Path, monkeypatch):
+    stream = _ModelStream("第一句。", hang=True)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=stream
+        )
+
+    app, token = _make_model_app(tmp_path, monkeypatch, handler)
+
+    async def on_body(body: bytes, disconnect: asyncio.Event) -> None:
+        if b"event: draft" in body:
+            disconnect.set()
+
+    payload = {"text": "First sentence.", "to": "zh", "include_drafts": True}
+    run(_drive_stream(app, token, payload, on_body))
+    assert stream.closed
+    assert not stream.finished.is_set()
+
+
+def test_client_that_stops_reading_does_not_hold_up_the_model(tmp_path: Path, monkeypatch):
+    stream = _ModelStream(*[f"第{n}句。" for n in range(200)])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=stream
+        )
+
+    app, token = _make_model_app(tmp_path, monkeypatch, handler)
+    received: list[bytes] = []
+
+    async def on_body(body: bytes, disconnect: asyncio.Event) -> None:
+        received.append(body)
+        if b"event: draft" in body:
+            # Stop reading until the model has finished its whole answer.
+            await stream.finished.wait()
+
+    payload = {"text": "Many sentences.", "to": "zh", "include_drafts": True}
+    run(_drive_stream(app, token, payload, on_body))
+    drafts = [body for body in received if b"event: draft" in body]
+    assert 1 <= len(drafts) <= 2
+    assert any(b"event: complete" in body for body in received)
+
+
+def test_answer_with_lock_placeholders_is_not_drafted(tmp_path: Path, monkeypatch):
+    enable_llm_env(monkeypatch, api_key="test-key")
+    record = TermRecord(
+        category="resonator",
+        source_file="RoleInfo.json",
+        source_id="Role_1603",
+        text_key="Role_1603_Name",
+        zh="椿",
+        en="Camellya",
+    )
+    db_path = tmp_path / "terms.db"
+    make_terms_db(db_path, records=[record])
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return _model_reply(request, [bodies[-1]["messages"][-1]["content"], "\n"])
+
+    translator = SentenceTranslator(db_path, llm_transport=httpx.MockTransport(handler))
+    drafts: list[str] = []
+    text = run(translator.translate_async("椿的红椿蕊很强。", on_draft=drafts.append))
+    assert "__WUWA_TERM_" in bodies[0]["messages"][-1]["content"]
+    assert text == "Camellya的红椿蕊很强。"
+    assert drafts == [] and "stream" not in bodies[0]
+
+
+def test_drafts_end_at_whole_sentences_and_grow(monkeypatch):
+    cut = translation_draft.finished_sentences
+    assert cut("“好。”他") == "“好。”"
+    assert cut("Version 3.8 is out") == ""
+    assert cut("It is out. The ne") == "It is out."
+    assert cut("Title\nIt is ") == "Title"
+    assert cut('Done. <a title="One. Two') == "Done."
+
+    clock = [0.0]
+    monkeypatch.setattr(translation_draft.time, "monotonic", lambda: clock[0])
+    published: list[str] = []
+    feed = translation_draft.DraftFeed(published.append)
+    feed("一。")
+    feed("一。二。")  # too soon
+    clock[0] += translation_draft.DRAFT_INTERVAL_SECONDS
+    feed("一。二。三。")
+    clock[0] += translation_draft.DRAFT_INTERVAL_SECONDS
+    feed("甲。")  # a retry starts the answer over
+    assert published == ["一。", "一。二。三。"]

@@ -13,6 +13,15 @@ does not distribute generated game data or generated SQLite databases.
   new requests use the new ones. With a translation held for 12 seconds by a
   test model, the slowest lookup during a dictionary switch fell from 11.5
   seconds to 0.06 seconds.
+- `POST /v1/translations/stream` can show a segment while the model is still
+  writing it. A client that sends `include_drafts: true` also receives `draft`
+  events with the sentences finished so far; the checked `segment` replaces
+  them. The model's answer goes through the same checks and repairs as before,
+  with the same prompt and segments, and a client that does not ask receives
+  the stream it always did.
+  In six probe calls to an evaluation endpoint, on segments of 1,361 to 1,798
+  characters, the first sentence was complete after 1.9 seconds (median) and
+  the whole answer after 7.7 seconds.
 - A streamed translation that is cancelled while its client has stopped
   reading now ends its model call together with the request.
 

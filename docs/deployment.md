@@ -581,7 +581,7 @@ Every POST attempt writes one `llm call` line. Its last four fields account for
 the answer without holding any of it:
 
 ```text
-llm call purpose=translation outcome=ok ... attempt_kind=initial direction=en->zh completion_tokens=6000 reasoning_tokens=- output_chars=1100
+llm call purpose=translation outcome=ok ... attempt_kind=initial first_content_ms=- direction=en->zh completion_tokens=6000 reasoning_tokens=- output_chars=1100
 ```
 
 `completion_tokens` and `reasoning_tokens` are the provider's own usage figures
@@ -591,6 +591,10 @@ reasoning. Without reported reasoning tokens, the ratio alone cannot confirm it.
 `scripts/summarize_runtime_metrics.py` sums these by purpose and direction, and
 leaves reasoning tokens empty (`null`, `-` in Markdown) where no call reported
 them.
+
+`first_content_ms`, before `direction`, is the time to the first piece of the
+answer. It is `-` unless the client asked for drafts (`include_drafts`), because
+only those calls are streamed from the provider.
 
 ### Where The Time Went
 
