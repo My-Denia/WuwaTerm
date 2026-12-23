@@ -142,7 +142,7 @@ class DomainKnowledgeCandidatesResult:
     structured_facts: tuple[StructuredEntityFact, ...] = ()
     # Entity ids of the candidates the prompt renderer leaves out (see
     # ``_is_contested_title``); the candidates themselves carry no mark.
-    contested_titles: frozenset[str] = frozenset()
+    contested_titles: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -739,7 +739,7 @@ def _enrich_with_structured_evidence(
 ) -> tuple[
     tuple[DomainKnowledgeCandidate, ...],
     tuple[StructuredEntityFact, ...],
-    frozenset[str],
+    tuple[str, ...],
 ]:
     """Attach KB v6 facts and official phrases to one result.
 
@@ -751,7 +751,7 @@ def _enrich_with_structured_evidence(
     the contested titles are only named for the prompt renderer.
     """
     query_senses = lru_cache(maxsize=None)(reader.query_senses)
-    contested_titles = frozenset(
+    contested_titles = tuple(
         candidate.entity_id
         for candidate in candidates
         if to_chinese is False
@@ -1288,7 +1288,7 @@ class KnowledgeRuntime:
                 # second, drifting copy of that decision.
                 candidates = raw
                 structured_facts: tuple[StructuredEntityFact, ...] = ()
-                contested_titles: frozenset[str] = frozenset()
+                contested_titles: tuple[str, ...] = ()
                 # ``KnowledgeBaseReader`` always exposes the capability; a
                 # duck-typed alternate reader simply has no structured layer.
                 if getattr(reader, "has_structured_tables", False):
