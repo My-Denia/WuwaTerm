@@ -1,7 +1,7 @@
 'use client';
 
 import { FormEvent, useEffect, useRef, useState } from 'react';
-import { categoryLabel, reasonLabel } from '../../lib/dictionary-labels';
+import { categoryList, reasonLabel } from '../../lib/dictionary-labels';
 import {
   LOCALIZED_MATCH_KINDS,
   LOCALIZED_MATCH_MODES,
@@ -10,6 +10,7 @@ import {
   validLocalizedTermCandidatesBody,
   validLocalizedTermsBody,
 } from '../../lib/localized-terms.js';
+import { summarizeTermCandidates } from '../../lib/long-review';
 import { fill, msg } from '../../lib/messages';
 import { useRuntimeStore } from '../../lib/runtime-provider';
 import { workbenchFetch } from '../../lib/ui-runtime';
@@ -614,14 +615,16 @@ function TermsView({ state, quick, onUseQuery, onInsert }: { state: State; quick
     return <div className={`lookup-empty${stale ? ' terms-results-stale' : ''}`} data-stale={stale ? 'true' : undefined}><p>{m.terms.noneFound}</p>{quick && <button className="text-button" type="button" onClick={onUseQuery}>{m.terms.noneAction}</button>}</div>;
   }
   const chip = (key: string, text: string) => `chip-button ${isCopied(key, text) ? 'chip-copied' : ''}`;
+  // The same Chinese and English is one answer to the reader, whatever it is filed under.
+  const cards = summarizeTermCandidates(data.matches);
   return <div className={`terms-results${stale ? ' terms-results-stale' : ''}`} data-stale={stale ? 'true' : undefined} aria-live="polite">
-    <p className="result-summary">{fill(m.terms.matchesFound, { n: data.matches.length })}</p>
+    <p className="result-summary">{fill(m.terms.matchesFound, { n: cards.length })}</p>
     {copyFailed && <p className="lookup-copy-notice" role="status" data-testid="copy-failed-notice">{m.terms.copyFailed}</p>}
-    {data.matches.map((match, i) => {
+    {cards.map((match, i) => {
       const pair = `${match.zh} (${match.en})`;
       return <article className="term-result" key={i}>
         <div className="term-pair"><strong>{match.zh}</strong><span>{match.en}</span></div>
-        <dl><div><dt>{m.terms.category}</dt><dd>{categoryLabel(lang, match.category)}</dd></div><div><dt>{m.terms.matchReason}</dt><dd>{reasonLabel(lang, match.reason)}</dd></div><div><dt>{m.terms.matchScore}</dt><dd>{match.score}</dd></div></dl>
+        <dl><div><dt>{m.terms.category}</dt><dd>{categoryList(lang, match.categories)}</dd></div><div><dt>{m.terms.matchReason}</dt><dd>{reasonLabel(lang, match.reason)}</dd></div></dl>
         <div className="term-actions">
           <button type="button" className={chip(`${i}-zh`, match.zh)} onClick={() => void copyText(`${i}-zh`, match.zh)}>{isCopied(`${i}-zh`, match.zh) ? m.terms.copied : m.terms.copyZh}</button>
           <button type="button" className={chip(`${i}-en`, match.en)} onClick={() => void copyText(`${i}-en`, match.en)}>{isCopied(`${i}-en`, match.en) ? m.terms.copied : m.terms.copyEn}</button>
@@ -660,19 +663,20 @@ function LocalizedTermsView({
   const data = state.kind === 'loading' ? state.previous! : state.data;
   const matchMode = state.kind === 'loading' ? state.previousMode : state.matchMode;
   const stale = state.kind === 'loading' || Boolean(state.stale);
-  const exactCount = filterExactLocalizedMatches(data.matches)?.length ?? 0;
+  const cards = summarizeTermCandidates(data.matches);
+  const exactCount = filterExactLocalizedMatches(cards)?.length ?? 0;
   const hasExact = exactCount > 0;
-  const extraCount = data.matches.length - exactCount;
+  const extraCount = cards.length - exactCount;
   const canRecordMiss = state.kind === 'success' && !state.stale && !hasExact;
   const alreadyQueued = pendingReview.some(item => item.sourceLang === data.source_lang && item.query === data.query);
   const canSeedTermbase = Boolean(onSeedTermbase) && (data.source_lang === 'zh' || data.source_lang === 'en');
-  const outcome = hasExact ? 'exact' : data.matches.length > 0 ? 'candidates_only' : 'empty';
+  const outcome = hasExact ? 'exact' : cards.length > 0 ? 'candidates_only' : 'empty';
   const conclusionText = outcome === 'exact'
     ? (extraCount > 0
       ? fill(m.terms.localizedSummaryExactWithCandidates, { exact: exactCount, extra: extraCount })
       : fill(m.terms.localizedSummaryExact, { n: exactCount }))
     : outcome === 'candidates_only'
-      ? fill(m.terms.localizedCandidatesOnly, { query: data.query, n: data.matches.length })
+      ? fill(m.terms.localizedCandidatesOnly, { query: data.query, n: cards.length })
       : fill(matchMode === 'candidates' ? m.terms.localizedNoneFoundCandidates : m.terms.localizedNoneFoundQuery, { query: data.query });
 
   const chip = (key: string, text: string) => `chip-button ${isCopied(key, text) ? 'chip-copied' : ''}`;
@@ -708,7 +712,7 @@ function LocalizedTermsView({
       </div>
     )}
     {copyFailed && <p className="lookup-copy-notice" role="status" data-testid="copy-failed-notice">{m.terms.copyFailed}</p>}
-    {data.matches.map((match, i) => {
+    {cards.map((match, i) => {
       const { ja, ko } = match;
       return <article className="term-result localized-term-result" key={i} data-testid="localized-term-result">
         <div className="localized-term-meta">
@@ -721,7 +725,7 @@ function LocalizedTermsView({
               {matchKindLabel(m.terms, match.match_kind)}
             </span>
           )}
-          <span className="localized-term-category">{m.terms.category}: {categoryLabel(lang, match.category)}</span>
+          <span className="localized-term-category">{m.terms.category}: {categoryList(lang, match.categories)}</span>
         </div>
         <dl className="localized-term-rows">
           {LOCALIZED_SOURCE_LANGS.map(code => {

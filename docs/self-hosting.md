@@ -844,15 +844,18 @@ When the upstream data records more than one official English string for a term,
 those come back as separate matches **inside one category** — at the 3.7 pin,
 `守岸人` returns both `Shorekeeper` and `The Shorekeeper` in `resonator`. A reverse
 (English) query can likewise return several Chinese strings — `Suisui` is both
-`穗穗` and `穗穗（通讯中）`, both `speaker`. So read `zh`, `en` and `category`
-together, and do not treat a second match as a duplicate of the first: on an
-ambiguous term it is the other official answer.
+`穗穗` and `穗穗（通讯中）`, both `speaker`. So a second match is not a duplicate
+just because one of its strings repeats the first: on an ambiguous term it is the
+other official answer. A client may show matches whose Chinese and English strings
+are both identical (on the localized endpoint, all four strings) as one entry
+that lists every category, at the place of the first of them. Matches that differ
+in any of those strings must not be merged.
 
 When there is no exact candidate, the same endpoint returns the dictionary
 service's backend-ranked fuzzy candidates (up to five) with their scores and
 reasons. For example, pinyin `jinxi` can return `今汐 -> Jinhsi` with reason
 `pinyin`. Clients must preserve the returned order and must not independently
-rescore or deduplicate the list.
+rescore the list.
 
 Official Japanese and Korean surfaces are looked up separately, with the
 language stated explicitly:

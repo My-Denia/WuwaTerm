@@ -80,6 +80,11 @@ export function categoryLabel(lang: UiLanguage, value: string): string {
   return labeled(CATEGORY_LABELS, lang, value);
 }
 
+/** Several categories of one term, in the list punctuation of the interface language. */
+export function categoryList(lang: UiLanguage, values: readonly string[]): string {
+  return values.map(value => categoryLabel(lang, value)).join(lang === 'zh' ? '、' : ', ');
+}
+
 export function entityTypeLabel(lang: UiLanguage, value: string): string {
   return labeled(ENTITY_LABELS, lang, value);
 }

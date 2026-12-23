@@ -42,12 +42,18 @@ const TARGET = 'Camellya stood beside the Echo. Toon is tasty. She looked back.'
 
 test('a summary groups identical word pairs while retaining their distinct categories', () => {
   const speaker = { ...camellya, candidate_id: hash('camellya-speaker'), category: 'speaker' };
-  const candidates = [camellya, speaker, camellya, tunerA];
-  assert.deepEqual(L.summarizeTermCandidates(candidates), [
+  const other = { ...camellya, candidate_id: hash('camellya-other'), en: 'The Camellya' };
+  const candidates = [camellya, other, speaker, camellya, tunerA];
+  assert.deepEqual(L.summarizeTermCandidates(candidates).map(({ zh, en, categories }) => ({ zh, en, categories })), [
     { zh: '椿', en: 'Camellya', categories: ['character', 'speaker'] },
+    { zh: '椿', en: 'The Camellya', categories: ['character'] },
     { zh: '调谐器', en: 'Tuner', categories: ['item'] },
   ]);
-  assert.equal(candidates.length, 4);
+  assert.equal(candidates.length, 5);
+  // The four-language view also keeps a different Japanese spelling apart, and each card keeps its first row's fields.
+  const jinhsi = { zh: '今汐', en: 'Jinhsi', ja: '今汐', ko: '금희', category: 'resonator', match_kind: 'exact' };
+  const spelled = L.summarizeTermCandidates([jinhsi, { ...jinhsi, category: 'echo' }, { ...jinhsi, ja: '今汐（コンシ）', category: 'speaker' }]);
+  assert.deepEqual(spelled.map(row => [row.ja, row.match_kind, row.categories]), [['今汐', 'exact', ['resonator', 'echo']], ['今汐（コンシ）', 'exact', ['speaker']]]);
 });
 
 test('a group counts its places, names the segments and tallies what the translation used, with no hit counted', () => {
