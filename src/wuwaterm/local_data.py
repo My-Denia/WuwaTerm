@@ -825,7 +825,8 @@ def local_update_diagnostic(exc: BaseException) -> str:
         prefix = "HTTP error fetching"
     if resource and resource not in prefix:
         prefix = f"{prefix} {resource}".strip()
-    return f"{type(exc).__name__}: {prefix[:300]}"
+    cause = f" ({type(exc.__cause__).__name__})" if exc.__cause__ is not None else ""
+    return f"{type(exc).__name__}{cause}: {prefix[:300]}"
 
 
 def source_failure_reason(exc: BaseException) -> str | None:
