@@ -896,7 +896,6 @@ def freeze_plan(plan: Any) -> dict[str, Any]:
                 for f in (kb_render.background_facts if kb_render else ())
             ],
         },
-        "parallel_examples": len(plan.parallel_examples),
         "knowledge_revision": (
             str(plan.knowledge_revision)
             if plan.knowledge_revision is not None
@@ -1870,7 +1869,6 @@ def score_probe(
             "knowledge_candidate_types": dict(sorted(kb_types.items())),
             "knowledge_candidates_rendered": len(kb_render.get("selected") or ()),
             "kb_background_facts": len(kb_render.get("background_facts") or ()),
-            "parallel_examples": frozen["parallel_examples"],
             "knowledge_revision": frozen["knowledge_revision"],
             "context_supplied": frozen["context_supplied"],
         },
@@ -2066,9 +2064,7 @@ def _run_probes(
         f"planning {len(wanted)} probe(s) and {len(old_wanted)} "
         "historical-pin control(s) with the replayed dictionary"
     )
-    translator = build_translator(
-        terms_db, knowledge_db_path=knowledge_db, parallel_examples_enabled=False
-    )
+    translator = build_translator(terms_db, knowledge_db_path=knowledge_db)
     frozen: dict[str, dict[str, Any]] = {}
     exact_answers: dict[str, str] = {}
     source_hashes: dict[str, str] = {}

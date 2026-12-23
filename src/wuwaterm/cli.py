@@ -77,8 +77,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help=(
             "also build the parallel TextMap corpus and dialogue occurrences "
-            "(used by translation when WUWATERM_TRANSLATION_PARALLEL_EXAMPLES "
-            "is on, and by /v1/knowledge/inspect whenever present)"
+            "(read by /v1/knowledge/inspect)"
         ),
     )
 

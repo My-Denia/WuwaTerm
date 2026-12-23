@@ -232,23 +232,13 @@ def test_default_build_omits_the_corpus_and_still_serves(tmp_path: Path) -> None
     assert stats.parallel_rows == 0 and stats.dialogue_occurrences == 0
 
     with KnowledgeBaseReader(db_path, expected_terms_db_revision=REV) as reader:
-        assert reader.has_parallel_corpus is False
-        assert reader.parallel_examples("请确认操作。", to_chinese=False) == ()
+        assert reader.entity_count() == 1
 
 
-def test_reader_serves_corpus_and_degrades_without_tables(tmp_path: Path) -> None:
-    db_path, _ = _build(
-        tmp_path, "serve",
-        zh_rows=[*ZH_ROWS, {"Id": "Line_I", "Content": "请确认操作。"}],
-        en_rows=[*EN_ROWS, {"Id": "Line_I", "Content": "Please confirm."}],
-    )
+def test_reader_opens_an_artifact_that_predates_the_corpus(tmp_path: Path) -> None:
+    db_path, _ = _build(tmp_path, "serve")
 
-    with KnowledgeBaseReader(db_path, expected_terms_db_revision=REV) as reader:
-        assert reader.parallel_examples("冷凝", to_chinese=False) == ()
-        examples = reader.parallel_examples("请确认操作。", to_chinese=False, limit=1)
-    assert [(item.zh, item.en) for item in examples] == [("请确认操作。", "Please confirm.")]
-
-    # An artifact built before the corpus existed has neither table nor marker.
+    # Such an artifact has neither table nor marker.
     with closing(sqlite3.connect(db_path)) as conn:
         conn.execute("DROP TABLE dialogue_occurrence")
         conn.execute("DROP TABLE parallel_fts")
@@ -257,7 +247,7 @@ def test_reader_serves_corpus_and_degrades_without_tables(tmp_path: Path) -> Non
         conn.execute("DELETE FROM kb_metadata WHERE key = 'parallel_revision'")
         conn.commit()
     with KnowledgeBaseReader(db_path, expected_terms_db_revision=REV) as reader:
-        assert reader.parallel_examples("请确认操作。", to_chinese=False) == ()
+        assert reader.entity_count() == 1
 
 
 def test_schema_rejects_null_and_blank_rows() -> None:
@@ -278,7 +268,7 @@ def test_schema_rejects_null_and_blank_rows() -> None:
                 )
 
 
-def test_flow_changes_revision_and_ranks_existing_pairs(tmp_path: Path) -> None:
+def test_flow_changes_the_corpus_revision(tmp_path: Path) -> None:
     pairs = [
         ("alternate", "快进来吧。", "Step inside."),
         ("before", "下雨了。", "It's raining."),
@@ -300,9 +290,4 @@ def test_flow_changes_revision_and_ranks_existing_pairs(tmp_path: Path) -> None:
         path, stats = _build(tmp_path, name, zh, en)
         assert stats.dialogue_occurrences == 2
         revisions.append(_metadata(path)["parallel_revision"])
-        with KnowledgeBaseReader(path, expected_terms_db_revision=REV) as reader:
-            hits = reader.parallel_examples(
-                "快进来吧。", to_chinese=False, before_source="下雨了。", limit=1
-            )
-            assert hits[0].text_key == name
     assert revisions[0] != revisions[1]
