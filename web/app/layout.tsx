@@ -1,5 +1,7 @@
 import type { Metadata } from 'next';
+import Script from 'next/script';
 import { publicOrigin } from '@/lib/public-metadata';
+import { loadGuardScript } from '@/lib/load-guard';
 import { msg } from '@/lib/messages';
 import { htmlLang, ogLocale, uiLanguageOrZh, type UiLanguage } from '@/lib/ui-language';
 import { readUiLanguage } from './ui-language-server';
@@ -20,5 +22,10 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   const lang: UiLanguage = uiLanguageOrZh(await readUiLanguage());
-  return <html lang={htmlLang(lang)}><body><UiLanguageProvider initial={lang}>{children}</UiLanguageProvider></body></html>;
+  // beforeInteractive puts the guard above the stylesheet and entry scripts of the Sites build. The self-host (Next)
+  // build runs it only after its own scripts have loaded, so there it covers later chunks only.
+  return <html lang={htmlLang(lang)}><body>
+    <Script id="wuwaterm-load-guard" strategy="beforeInteractive" dangerouslySetInnerHTML={{ __html: loadGuardScript({ zh: msg('zh').errorPage, en: msg('en').errorPage }) }} />
+    <UiLanguageProvider initial={lang}>{children}</UiLanguageProvider>
+  </body></html>;
 }
