@@ -129,19 +129,21 @@ test('on a phone the draft stays in view until the reader takes over, and follow
   expect(await tops()).toEqual(held);
   await third.drop();
 
-  // A segment written while following leaves the source where it was, the last one too.
+  // A segment written while following leaves the source where it was, the last one too. Each draft is as long as the
+  // text that replaces it: that write is the one that used to carry the source box to its end.
   await resume();
   const fourth = await heldStream(page, 4);
-  await fourth.draft('The Shorekeeper');
+  await fourth.draft(TALL);
   await expect.poll(endOfDraftShows).toBe(true);
   await twoFrames(page);
   const [kept] = await tops();
   await fourth.finish(TALL);
-  const fifth = await heldStream(page, 5);
-  await fifth.draft('The Rover');
-  await expect.poll(endOfDraftShows).toBe(true);
+  await expectEditorValue(page, '#review-target', `${TALL}\n\n${TALL}\n\n`);
   await twoFrames(page);
   expect((await tops())[0]).toBe(kept);
+  const fifth = await heldStream(page, 5);
+  await fifth.draft(TALL);
+  await expect.poll(endOfDraftShows).toBe(true);
   await fifth.finish(TALL);
   await expectEditorValue(page, '#review-target', `${TALL}\n\n${TALL}\n\n${TALL}`);
   await twoFrames(page);
