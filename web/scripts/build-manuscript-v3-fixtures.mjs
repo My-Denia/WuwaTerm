@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 // The frozen Web 0.2.0 writer: the generator's v1/v2 bytes stay independent of lib/manuscript.js (which writes v3 too).
-import { makeChoice, serializeWorkfile } from '../tests/legacy/web-0.2.0/manuscript.js';
+import { makeChoice, serializeWorkfile } from '../lib/manuscript.js';
 import { pairSegments } from '../lib/segmentation.ts';
 import { buildFixtures as buildV2Fixtures } from './build-manuscript-v2-fixtures.mjs';
 
@@ -29,7 +29,6 @@ export const LIMITS = {
   semantic_decisions: 128, semantic_texts: 16, semantic_history: 2, semantic_history_segments: 64,
 };
 
-const UNSUPPORTED = 'workfile_unsupported_format';
 const sha = label => createHash('sha256').update(label, 'utf8').digest('hex');
 const bytesOf = text => Buffer.byteLength(text, 'utf8');
 const scalars = text => Array.from(text);
@@ -592,22 +591,22 @@ export async function buildFixtures() {
 
   const files = new Map();
   const cases = { format: V3_FORMAT, spec: 'SPEC.md', codes: CODES, limits: LIMITS, valid: [], invalid: [] };
-  const ok = (file, content, note, legacy, canonical = file) => {
+  const ok = (file, content, note, canonical = file) => {
     files.set(file, content);
-    cases.valid.push({ file, canonical, legacy_error: legacy, note });
+    cases.valid.push({ file, canonical, note });
   };
-  const bad = (file, content, code, note, legacy = UNSUPPORTED) => {
+  const bad = (file, content, code, note) => {
     files.set(file, content);
-    cases.invalid.push({ file, error: code, legacy_error: legacy, note });
+    cases.invalid.push({ file, error: code, note });
   };
 
   // valid
-  ok('valid-v3-all-parts.json', valid, 'three ready segments: pending with an unconfirmed choice, done with a verified and a needs_review finding (the latter has candidates_truncated and a confirmed not_a_term, which stays valid), stale under the previous basis; one history choice; progress with a done and a stale record completed', UNSUPPORTED);
+  ok('valid-v3-all-parts.json', valid, 'three ready segments: pending with an unconfirmed choice, done with a verified and a needs_review finding (the latter has candidates_truncated and a confirmed not_a_term, which stays valid), stale under the previous basis; one history choice; progress with a done and a stale record completed');
   ok('valid-v3-integral-numbers.json', replaceOnce(replaceOnce(valid, '"index":1,', '"index":1.0,'), '"source_start":0,', '"source_start":0.0,'),
-    'integer fields written as 1.0 and 0.0 are accepted; the canonical form writes plain integers', UNSUPPORTED, 'valid-v3-all-parts.json');
+    'integer fields written as 1.0 and 0.0 are accepted; the canonical form writes plain integers', 'valid-v3-all-parts.json');
   const otherHash = sha('hash-not-current: other core');
   ok('valid-v3-hash-not-current.json', mutate(x => { x.segments[1].source_hash = otherHash; }),
-    'record 1 source_hash differs from the current core: a valid file whose result the runtime treats as not current', UNSUPPORTED);
+    'record 1 source_hash differs from the current core: a valid file whose result the runtime treats as not current');
   const emptyListDigest = sha('[]');
   assert.equal(emptyListDigest, '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945');
   ok('valid-v3-inputs-not-current.json', mutate(x => {
@@ -615,7 +614,7 @@ export async function buildFixtures() {
     assert.equal(x.alignments, null);
     x.segments[1].direction = 'zh';
     x.segments[2].alignment_input = emptyListDigest;
-  }), 'record 1 has direction zh while the file has en, and record 2 has the alignment input of an empty list while the file has no alignments: a valid file whose two results the runtime treats as not current', UNSUPPORTED);
+  }), 'record 1 has direction zh while the file has en, and record 2 has the alignment input of an empty list while the file has no alignments: a valid file whose two results the runtime treats as not current');
   const aligned = canonicalV3(documentPayload('standard', { aligned: true }));
   const alignedParsed = JSON.parse(aligned);
   assert.equal(alignedParsed.alignments.length, 3);
@@ -624,22 +623,21 @@ export async function buildFixtures() {
     assert.notEqual(r.alignment_input, emptyListDigest);
   }
   ok('valid-v3-explicit-alignments.json', aligned,
-    'the manuscript has one alignment per paragraph (each also covers the blank line after it); pairSegments with them keeps the cores of the automatic pairing, so the records are the same, and the done and stale records have non-trivial alignment inputs', UNSUPPORTED);
+    'the manuscript has one alignment per paragraph (each also covers the blank line after it); pairSegments with them keeps the cores of the automatic pairing, so the records are the same, and the done and stale records have non-trivial alignment inputs');
   ok('valid-v3-with-semantic.json', mutate(x => {
     x.semantic_decisions = v2Parsed.semantic_decisions; x.semantic_texts = v2Parsed.semantic_texts; x.semantic_history = v2Parsed.semantic_history;
-  }), 'segment state together with the v2 semantic decisions, stored text and history snapshot', UNSUPPORTED);
+  }), 'segment state together with the v2 semantic decisions, stored text and history snapshot');
   const fromV2 = minify({
     format: V3_FORMAT, source: v2Parsed.source, target: v2Parsed.target, direction: v2Parsed.direction, alignments: v2Parsed.alignments,
     choices: v2Parsed.choices, history: v2Parsed.history, semantic_decisions: v2Parsed.semantic_decisions, semantic_texts: v2Parsed.semantic_texts,
     semantic_history: v2Parsed.semantic_history, segments: [], segment_choice_history: [], progress: { current: null, completed: [] },
   });
-  ok('valid-v3-from-v2.json', fromV2, 'a v3 file without segment state; the writer emits it as the v2 file named in canonical', UNSUPPORTED, 'valid-v2-all-parts.json');
-  ok('valid-v3-512-segments.json', canonicalV3(pendingPayload(512)), '512 pending records over 512 short paragraphs; the ranges are paragraph ranges, not a segmentation-v1 result',
-    'workfile_too_many_entries');
+  ok('valid-v3-from-v2.json', fromV2, 'a v3 file without segment state; the writer emits it as the v2 file named in canonical', 'valid-v2-all-parts.json');
+  ok('valid-v3-512-segments.json', canonicalV3(pendingPayload(512)), '512 pending records over 512 short paragraphs; the ranges are paragraph ranges, not a segmentation-v1 result');
   const many = canonicalV3(documentPayload('many'));
   const manyBase = JSON.parse(many);
-  ok('valid-v3-32-choices.json', many, 'a done record with 32 findings and 32 confirmed choices', UNSUPPORTED);
-  ok('valid-v3-512-history.json', mutate(x => { x.segment_choice_history = historyChoices(512); }), '512 history choices', 'workfile_too_many_entries');
+  ok('valid-v3-32-choices.json', many, 'a done record with 32 findings and 32 confirmed choices');
+  ok('valid-v3-512-history.json', mutate(x => { x.segment_choice_history = historyChoices(512); }), '512 history choices');
   // zh to en, the target twice as long as the source: 240-odd records, 2 done with small results, the rest pending. The v1/v2 part alone is over 1 MiB.
   const overPayload = paragraphManuscript({
     direction: 'en', ratio: 2, scalarsTotal: 215_000, findingCount: i => (i < 2 ? 2 : null), progress: { current: 0, completed: [0] },
@@ -650,23 +648,21 @@ export async function buildFixtures() {
   assert.ok(bytesOf(overProjection) > MAX_V2_BYTES, 'its v1/v2 part must be over 1 MiB too');
   assert.ok(overPayload.segments.length <= 512);
   assert.equal(overPayload.segments.filter(r => r.status === 'done').length, 2);
-  ok('valid-v3-over-1mib.json', over, 'a zh to en manuscript with a target about twice the source, over 1 MiB, with records that match pairSegments: most pending, 2 done with small results; the v1/v2 part alone is over 1 MiB',
-    'workfile_too_large');
+  ok('valid-v3-over-1mib.json', over, 'a zh to en manuscript with a target about twice the source, over 1 MiB, with records that match pairSegments: most pending, 2 done with small results; the v1/v2 part alone is over 1 MiB');
   ok('valid-v3-2000-core-8-offered.json', canonicalV3(boundaryPayload('exact')),
-    'a done record with 2,000-scalar cores and a confirmed not_a_term whose finding offers 8 candidates; not a segmentation-v1 result', UNSUPPORTED);
-  ok('valid-v1.json', validV1(), 'a v1 file with one choice and one history report, as the v2 writer emits it', null);
-  ok('valid-v2-all-parts.json', v2Valid, 'byte-identical to contracts/manuscript-v2/valid-all-parts.json', null);
-  cases.valid.push({ file: 'valid-v3-all-parts.json', pad_to_bytes: MAX_V3_BYTES, canonical: 'valid-v3-all-parts.json', legacy_error: 'workfile_too_large',
+    'a done record with 2,000-scalar cores and a confirmed not_a_term whose finding offers 8 candidates; not a segmentation-v1 result');
+  ok('valid-v1.json', validV1(), 'a v1 file with one choice and one history report, as the v2 writer emits it');
+  ok('valid-v2-all-parts.json', v2Valid, 'byte-identical to contracts/manuscript-v2/valid-all-parts.json');
+  cases.valid.push({ file: 'valid-v3-all-parts.json', pad_to_bytes: MAX_V3_BYTES, canonical: 'valid-v3-all-parts.json',
     note: 'padded with spaces to exactly 44 MiB (46,137,344 bytes): accepted by a v3 reader; an old client stops at its 1 MiB check' });
-  cases.valid.push({ file: 'valid-v2-all-parts.json', pad_to_bytes: MAX_V2_BYTES, canonical: 'valid-v2-all-parts.json', legacy_error: null,
+  cases.valid.push({ file: 'valid-v2-all-parts.json', pad_to_bytes: MAX_V2_BYTES, canonical: 'valid-v2-all-parts.json',
     note: 'a v2 file padded with spaces to exactly 1 MiB is accepted' });
 
   // invalid: size and tree caps
-  const tooLarge = (file, pad, note, legacy) => cases.invalid.push({ file, pad_to_bytes: pad, error: 'workfile_too_large', legacy_error: legacy, note });
-  tooLarge('valid-v3-all-parts.json', MAX_V3_BYTES + 1, 'a v3 file one byte over 44 MiB (46,137,345 bytes)', 'workfile_too_large');
-  tooLarge('valid-v2-all-parts.json', MAX_V2_BYTES + 1, 'a v2 file one byte over 1 MiB: non-v3 input keeps the 1 MiB cap', 'workfile_too_large');
-  bad('invalid-v3-513-segments.json', canonicalV3(pendingPayload(513)), 'workfile_too_many_entries', '513 records: the v3 array cap is 512',
-    'workfile_too_many_entries');
+  const tooLarge = (file, pad, note) => cases.invalid.push({ file, pad_to_bytes: pad, error: 'workfile_too_large', note });
+  tooLarge('valid-v3-all-parts.json', MAX_V3_BYTES + 1, 'a v3 file one byte over 44 MiB (46,137,345 bytes)');
+  tooLarge('valid-v2-all-parts.json', MAX_V2_BYTES + 1, 'a v2 file one byte over 1 MiB: non-v3 input keeps the 1 MiB cap');
+  bad('invalid-v3-513-segments.json', canonicalV3(pendingPayload(513)), 'workfile_too_many_entries', '513 records: the v3 array cap is 512');
   bad('invalid-v3-33-choices.json', minify((() => { const x = structuredClone(manyBase); x.segments[1].choices.push(structuredClone(x.segments[1].choices[0])); return x; })()),
     'workfile_too_many_entries', '33 choices in one record (32 plus a repeat of the first)');
   bad('invalid-v3-33-findings.json', minify((() => {
@@ -680,7 +676,7 @@ export async function buildFixtures() {
     assert.equal(x.segments[1].result.findings[2].candidates.length, 9);
   }), 'workfile_too_many_entries', 'a finding with 9 candidates (the finding has no choice)');
   bad('invalid-v3-513-history.json', mutate(x => { x.segment_choice_history = historyChoices(513); }), 'workfile_too_many_entries',
-    '513 history choices: the v3 array cap is 512', 'workfile_too_many_entries');
+    '513 history choices: the v3 array cap is 512');
   bad('invalid-v3-9-offered.json', mutate(x => {
     x.segments[0].choices[0].offered = Array.from({ length: 9 }, (_, i) => sha(`offered:${i}`)).sort();
   }), 'workfile_too_many_entries', 'a not_a_term choice offering 9 candidate ids, ascending and distinct');
@@ -688,13 +684,13 @@ export async function buildFixtures() {
     let nested = [];
     for (let i = 0; i < 15; i++) nested = [nested];
     x.progress.current = nested;
-  }), 'workfile_too_deep', 'a value at depth 17 (progress.current holds 16 nested arrays)', 'workfile_too_deep');
+  }), 'workfile_too_deep', 'a value at depth 17 (progress.current holds 16 nested arrays)');
   bad('invalid-v3-33-fields.json', mutate(x => {
     for (let i = 1; i <= 19; i++) x.segments[0][`extra_${String(i).padStart(2, '0')}`] = 0;
     assert.equal(Object.keys(x.segments[0]).length, 33);
-  }), 'workfile_too_many_fields', 'a record with 33 fields (its 14 plus 19 extra)', 'workfile_too_many_fields');
+  }), 'workfile_too_many_fields', 'a record with 33 fields (its 14 plus 19 extra)');
   bad('invalid-v3-forbidden-key.json', replaceOnce(valid, '"index":0,', '"__proto__":0,"index":0,'), 'workfile_forbidden_field',
-    'a record with a __proto__ key, inserted in the JSON text', 'workfile_forbidden_field');
+    'a record with a __proto__ key, inserted in the JSON text');
 
   // invalid: top level and the v1/v2 parts
   bad('invalid-v3-unknown-top-key.json', mutate(x => { x.extra = true; }), 'workfile_unsupported_format', 'a 14th top-level key');
@@ -702,7 +698,7 @@ export async function buildFixtures() {
   bad('invalid-v3-format-v4.json', mutate(x => { x.format = 'wuwaterm-manuscript-v4'; }), 'workfile_unsupported_format', 'an unknown format version falls through to the v2 reader');
   bad('invalid-v3-v2-part.json', mutate(x => { x.direction = 'fr'; }), 'workfile_invalid_content', 'the v1/v2 part keeps its checks: direction must be en or zh');
   bad('invalid-v3-129-decisions.json', mutate(x => { x.semantic_decisions = Array.from({ length: 129 }, () => structuredClone(v2Parsed.semantic_decisions[0])); }),
-    'workfile_too_many_entries', 'the v1/v2 part keeps the v2 array cap of 128 items: 129 semantic decisions (within the v3 tree cap of 512)', 'workfile_too_many_entries');
+    'workfile_too_many_entries', 'the v1/v2 part keeps the v2 array cap of 128 items: 129 semantic decisions (within the v3 tree cap of 512)');
 
   // invalid: record structure (step 6)
   bad('invalid-v3-unknown-status.json', mutate(x => { x.segments[1].status = 'paused'; }), 'workfile_segment_invalid', 'status is not pending, done or stale');

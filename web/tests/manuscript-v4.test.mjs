@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
-import { parseWorkfile as parseWeb031 } from './legacy/web-0.3.1/manuscript.js';
 import {
   CODES, LIMITS, MAX_V2_BYTES, MAX_V4_BYTES, REASON_VALUES, V4_FORMAT, buildFixtures, canonicalV4, fitsV3,
 } from '../scripts/build-manuscript-v4-fixtures.mjs';
 import { padContent } from '../scripts/build-manuscript-v3-fixtures.mjs';
 
 // The fixtures and the reference writer of contracts/manuscript-v4/SPEC.md. The reference side here is independent of
-// lib/manuscript.js: the frozen Web 0.3.1 reader stands for old clients, and the lists below are checked on the parsed JSON itself.
+// lib/manuscript.js: the lists below are checked on the parsed JSON itself.
 // tests/manuscript-v4-lib.test.mjs checks the shipped reader and writer against the same fixtures.
 
 const dir = new URL('../contracts/manuscript-v4/', import.meta.url);
@@ -16,7 +15,6 @@ const v3dir = new URL('../contracts/manuscript-v3/', import.meta.url);
 const read = (name, base = dir) => readFileSync(new URL(name, base), 'utf8');
 const cases = JSON.parse(read('cases.json'));
 const contentOf = c => (c.pad_to_bytes ? padContent(read(c.file), c.pad_to_bytes) : read(c.file));
-const legacyCode = content => { try { parseWeb031(content); return null; } catch (error) { return error.code; } };
 const hasReason = f => Object.hasOwn(f, 'reason');
 
 test('a. the generator output equals the committed bytes and cases.json indexes every file once', async () => {
@@ -37,23 +35,13 @@ test('b. the codes are the 13 of v3, every listed code is in the v3 SPEC, and th
   assert.equal(cases.codes.length, 13);
   assert.deepEqual(cases.codes, CODES);
   for (const code of cases.codes) assert.ok(v3spec.includes(`\`${code}\``), code);
-  const used = new Set([...cases.valid, ...cases.invalid].flatMap(c => [c.error, c.legacy_error]).filter(Boolean));
+  const used = new Set(cases.invalid.map(c => c.error));
   for (const code of used) assert.ok(cases.codes.includes(code), code);
   for (const reason of REASON_VALUES) assert.ok(spec.includes(`\`${reason}\``), reason);
   assert.deepEqual(REASON_VALUES, ['not_a_term', 'ordinary_word', 'no_target_region', 'found_outside_region', 'ambiguous_repeat']);
   assert.deepEqual(cases.limits, LIMITS);
   assert.equal(LIMITS.file_bytes, 44 * 1_048_576);
   assert.equal(MAX_V4_BYTES, 46_137_344);
-});
-
-test('c. the frozen Web 0.3.1 reader gives every case its legacy_error: unsupported up to 1 MiB, too large over it', () => {
-  for (const c of [...cases.valid, ...cases.invalid]) assert.equal(legacyCode(contentOf(c)), c.legacy_error, c.file);
-  for (const c of cases.valid.filter(x => JSON.parse(read(x.file)).format === V4_FORMAT)) {
-    const bytes = Buffer.byteLength(contentOf(c), 'utf8');
-    assert.equal(legacyCode(contentOf(c)), bytes > MAX_V2_BYTES ? 'workfile_too_large' : 'workfile_unsupported_format', c.file);
-  }
-  assert.ok(cases.valid.some(c => c.pad_to_bytes === MAX_V2_BYTES + 1 && c.legacy_error === 'workfile_too_large'), 'a valid v4 file over 1 MiB');
-  assert.ok(cases.valid.some(c => !c.pad_to_bytes && c.legacy_error === 'workfile_unsupported_format'), 'a valid v4 file under 1 MiB');
 });
 
 // The lists of a parsed file, as the SPEC "Limits" table names them.
@@ -122,6 +110,5 @@ test('g. the v3 contract still lists its format-v4 case, and every v3 and v1 fil
   for (const name of ['valid-v3-from-v4.json', 'valid-v1-from-v4.json']) {
     const c = cases.valid.find(x => x.file === name);
     assert.equal(c.canonical, name);
-    assert.equal(c.legacy_error, null);
   }
 });

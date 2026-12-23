@@ -179,9 +179,7 @@ by undo and redo like any other document state.
 - **New clients** read v1 to v6 and write by the rule above.
 - **Older clients** (Web 0.4.5 and earlier, Windows 0.6.6 and earlier) read a v6 file as
   unsupported and keep the manuscript that is already open: `workfile_too_large` over
-  1 MiB, otherwise `workfile_unsupported_format`. `cases.json` records the Web 0.4.5
-  code of each case as `legacy_error`, and Web's test asserts it against
-  `tests/legacy/web-0.4.5/manuscript.js`, a frozen copy of that reader (tag `v0.4.5`).
+  1 MiB, otherwise `workfile_unsupported_format`.
 - **v5 contract.** `contracts/manuscript-v5/` does not change. Its case
   `invalid-v5-format-v6.json` is still rejected by both readers.
 - **Windows** consumes this contract at the Web commit recorded in

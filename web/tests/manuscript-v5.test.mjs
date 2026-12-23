@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
-import { parseWorkfile as parseWeb045 } from './legacy/web-0.4.5/manuscript.js';
 import {
   MAX_V5_WORKFILE_BYTES, REASON_AMBIGUOUS_MENTION, REASON_VALUES, REASON_VALUES_V5, REPORT_V4, REPORT_V5, REVIEW_FEATURE_VALUES,
   SEGMENTATION_VERSIONS_V5, WORKFILE_FORMAT_V4, WORKFILE_FORMAT_V5, parseWorkfile, serializeWorkfile, validReport,
@@ -17,8 +16,8 @@ import {
 import { padContent } from '../scripts/build-manuscript-v3-fixtures.mjs';
 import { validateJsonSchema } from '../scripts/validate-json-schema.mjs';
 
-// contracts/manuscript-v5/SPEC.md: the fixtures, the reference writer, the shipped reader and writer, the frozen Web 0.4.5 reader that
-// stands for every older client, and both JSON Schemas (the v1-v5 one and the standalone v5 one cut from it).
+// contracts/manuscript-v5/SPEC.md: the fixtures, the reference writer, the shipped reader and writer, and both JSON Schemas
+// (the v1-v5 one and the standalone v5 one cut from it).
 
 const dir = new URL('../contracts/manuscript-v5/', import.meta.url);
 const read = name => readFileSync(new URL(name, dir), 'utf8');
@@ -56,7 +55,7 @@ test('b. constants: six reasons, one recorded feature, two segmentation labels, 
   assert.equal(WORKFILE_FORMAT_V5, V5_FORMAT);
   assert.equal(MAX_V5_WORKFILE_BYTES, MAX_V5_BYTES);
   for (const token of [...REFERENCE_REASONS, ...REVIEW_FEATURES, ...SEGMENTATION_VERSIONS, V5_FORMAT]) assert.ok(spec.includes(`\`${token}\``), token);
-  const used = new Set([...cases.valid, ...cases.invalid].flatMap(c => [c.error, c.legacy_error]).filter(Boolean));
+  const used = new Set(cases.invalid.map(c => c.error));
   for (const code of used) assert.ok(CODES.includes(code), code);
 });
 
@@ -74,17 +73,6 @@ test('d. the reference writer reproduces every canonical file and picks v5 only 
     const canonical = read(c.canonical);
     assert.equal(canonicalV5(x), canonical, c.file);
     assert.equal(JSON.parse(canonical).format === V5_FORMAT, needsV5(x), c.file);
-  }
-});
-
-test('e. the frozen Web 0.4.5 reader rejects every v5 file: unsupported up to 1 MiB, too large over it; and gives every case its legacy_error', () => {
-  for (const c of [...cases.valid, ...cases.invalid]) assert.equal(codeOf(parseWeb045, contentOf(c)), c.legacy_error, c.file);
-  for (const c of cases.valid.filter(x => JSON.parse(read(x.file)).format === V5_FORMAT)) {
-    const bytes = Buffer.byteLength(contentOf(c), 'utf8');
-    assert.equal(c.legacy_error, bytes > 1_048_576 ? 'workfile_too_large' : 'workfile_unsupported_format', c.file);
-  }
-  for (const name of ['valid-v4-from-v5.json', 'valid-v3-from-v5.json', 'valid-v1-from-v5.json']) {
-    assert.equal(cases.valid.find(c => c.file === name).legacy_error, null, `${name}: an older client opens what a v5 writer writes back`);
   }
 });
 

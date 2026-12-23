@@ -195,9 +195,6 @@ the same rule, so one that a lower format holds is written in that format (fixtu
 - **Older clients** (Web 0.4.5 and earlier, and Windows 0.6.6 and earlier) read a v5
   file as unsupported and keep the manuscript that is already open:
   `workfile_too_large` over 1 MiB, otherwise `workfile_unsupported_format`.
-  `cases.json` records the Web 0.4.5 code of each case as `legacy_error`, and Web's test
-  asserts it against `tests/legacy/web-0.4.5/manuscript.js`, a frozen copy of that
-  reader (tag `v0.4.5`).
 - **v4 contract.** `contracts/manuscript-v4/` does not change. Its case
   `invalid-v4-format-v5.json` has 13 keys under the v5 label, so a v5 reader still
   gives it `workfile_unsupported_format`.
@@ -214,8 +211,8 @@ code.
 
 ## Fixtures
 
-`cases.json` lists every case with `file`, an optional `pad_to_bytes`, a `note` and
-`legacy_error`; a valid case also has `canonical`, an invalid case `error`. All text is
+`cases.json` lists every case with `file`, an optional `pad_to_bytes` and a `note`;
+a valid case also has `canonical`, an invalid case `error`. All text is
 synthetic or public game terms; the generator computes every hash, digest and candidate
 id.
 

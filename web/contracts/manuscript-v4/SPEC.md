@@ -152,11 +152,8 @@ format is written in that format (fixtures `valid-v4-fits-v3.json` and
     is over its limits;
   - `workfile_unsupported_format` otherwise.
 
-  `cases.json` records each case's code under those clients as `legacy_error`. Web's test
-  asserts it against `tests/legacy/web-0.3.1/manuscript.js`, a frozen copy of the Web
-  0.3.1 parser (tag `v0.3.1`). The Windows client pinned in `contracts/windows-ref.txt`
-  reads and writes v4, so the Windows contract test asserts the shared codes against it
-  rather than a legacy code.
+  The Windows client pinned in `contracts/windows-ref.txt` reads and writes v4, so the
+  Windows contract test asserts the shared codes against it.
 - **v3 contract.** `contracts/manuscript-v3/` does not change. Its case
   `invalid-v3-format-v4.json`, an unknown format version for a v3 reader, is a valid v4
   payload: a v4-capable reader accepts it, and the v3 tests assert its v3 code against
@@ -174,10 +171,9 @@ the v4 size.
 
 ## Fixtures
 
-`cases.json` lists every fixture case. Every case has `file`, an optional `pad_to_bytes`,
-a `note` and `legacy_error`. A valid case also has `canonical`, and an invalid case also
-has `error`; these have the meaning of v3 "Fixtures", with `legacy_error` the code of Web
-0.3.1 (`null` means accepted).
+`cases.json` lists every fixture case. Every case has `file`, an optional `pad_to_bytes`
+and a `note`. A valid case also has `canonical`, and an invalid case also has `error`;
+these have the meaning of v3 "Fixtures".
 
 All text is synthetic or public game terms. The generator computes all hashes, digests and
 candidate ids; none are typed. The valid cases:
