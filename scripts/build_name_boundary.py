@@ -7,9 +7,9 @@ fails while the file still records another commit.
 The file holds counts turned into character sets, never an official sentence.
 For each character the measurement compares how many official names carry it from
 their third character on with how many complete names it directly follows in the
-official text (and the mirror image on the left). A character that official text
-uses as a word of its own more often than names carry it (切, 加) decides nothing
-beside a name; the character after it does.
+official text (and the mirror image on the left). ``word_chars`` are those of
+them (切, 加) that official text uses as a word of its own more often than names
+carry them.
 """
 
 from __future__ import annotations
@@ -49,9 +49,6 @@ THRESHOLD = 2.0
 STRONG_THRESHOLD = 5.0
 MIN_PIECE_NEIGHBOURS = 5
 MIN_NAME_CHAR_COUNT = 6
-MIN_ANY_NAME_CHAR_COUNT = 2
-# 里 and 多 are everyday words too, but this many names carry them all the same.
-MANY_NAMES = 15
 MIN_FOLD_SHARE = 0.6
 MIN_TRADITIONAL_RATIO = 5
 MAX_LOWERCASE_SHARE = 0.05
@@ -256,10 +253,10 @@ def measure(
     right_pieces, left_pieces, alone = standalone_use(
         set(hans.values()), segment_words, names
     )
-    in_names = {
-        char: len(inside_right.get(char, ())) + len(inside_left.get(char, ()))
-        for char in set(inside_right) | set(inside_left)
-    }
+    # A name counts once for each side a character can continue it on.
+    in_names = Counter(
+        {char: len(owners) for char, owners in inside_right.items()}
+    ) + Counter({char: len(owners) for char, owners in inside_left.items()})
 
     def by_char(
         found: Mapping[str, set[str]], pieces: Mapping[str, int], index: int
@@ -285,9 +282,6 @@ def measure(
             > threshold
         )
 
-    def built_from(least: int) -> str:
-        return "".join(sorted(char for char, count in in_names.items() if count >= least))
-
     right = pick(inside_right, after_names, THRESHOLD)
     left = pick(inside_left, before_names, THRESHOLD)
     return {
@@ -308,11 +302,10 @@ def measure(
             char
             for char in sorted({*right, *left})
             if in_names[char] < alone.get(char, 0) + 1
-            and max(len(inside_right.get(char, ())), len(inside_left.get(char, ())))
-            < MANY_NAMES
         ),
-        "any_name_chars": built_from(MIN_ANY_NAME_CHAR_COUNT),
-        "name_chars": built_from(MIN_NAME_CHAR_COUNT),
+        "name_chars": "".join(
+            sorted(c for c, count in in_names.items() if count >= MIN_NAME_CHAR_COUNT)
+        ),
         "fold": fold_chars,
     }
 

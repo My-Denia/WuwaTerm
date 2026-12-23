@@ -22,13 +22,13 @@ does not distribute generated game data or generated SQLite databases.
   In six probe calls to an evaluation endpoint, on segments of 1,361 to 1,798
   characters, the first sentence was complete after 1.9 seconds (median) and
   the whole answer after 7.7 seconds.
-- Known character names in Chinese player shorthand keep their official
-  translation. Since 0.36.0 a short name that only cuts a longer, unrecorded one
-  is left out, and names in phrases such as 切长离, 加守岸人 and 夏空拉响 were
-  mistaken for such cuts. In player text the wrongly withdrawn spellings fell
-  from 35 to 4, and 65 of 69 real cuts are still withdrawn. The matcher label is
-  now `wuwaterm-cjk-matcher-v17` (`MATCHER_REVISION =
-  ea7b5568a42fdc337367f69e650610db14f13664f2a8bb549d4ec34a41bec426`), so stored
+- Playable characters named in Chinese player shorthand keep their official
+  name. Since 0.36.0 a short name that only cuts a longer, unrecorded one is left
+  out, and 切长离, 加守岸人 or 夏空拉响 were mistaken for such cuts. In player text
+  29 spellings of playable characters were affected and 2 still are; every real
+  cut found before is still left out. The matcher label is now
+  `wuwaterm-cjk-matcher-v17` (`MATCHER_REVISION =
+  9841e27d825cdf3ef075f6a31c205e963e7f8a04a3afcceb37f0937f3759d360`), so stored
   resolution contexts and saved manuscript results are reviewed again.
 - An answer that the model provider reports as interrupted is requested again.
   Core used to accept the half answer as a finished one.

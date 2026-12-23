@@ -291,33 +291,39 @@ The table ships with the package instead of being built into `terms.db`: the
 data pin already lives in the package, so both move in one pull request, and an
 existing database needs no rebuild.
 
-## Amendment: complete names in player shorthand (2026-12-24)
+## Amendment: playable characters in player shorthand (2026-12-24)
 
 The rule above was measured on official text only. In player text it also
-withdrew complete names: 35 of the 104 distinct withdrawn spellings were names
-such as those in `切今汐`, `加守岸人` and `夏空拉响`. Two measured conditions were added,
-again without a list of names or characters: a name is judged only when each of
-its characters occurs in at least two official names, and a character that
-official text rather uses as a word passes the question to the next one.
+withdrew complete names: 35 of the 104 distinct withdrawn spellings, 29 of them
+playable characters such as those in `切今汐`, `加守岸人` and `夏空拉响`. For names
+of the category `resonator` it now asks for more evidence, described in
+[translation reference admission](../translation-reference-admission.md#a-short-name-inside-a-longer-unrecorded-name).
+There is still no list of names or characters.
 
-| | before | after |
+| distinct spellings | before | after |
 | --- | --- | --- |
-| complete names withdrawn in player text, distinct spellings | 35 | 4 |
-| real cuts withdrawn in player text, distinct spellings | 69 | 65 |
-| held-out official names caught | 52 of 76 | 50 of 76 |
+| playable characters wrongly withdrawn in player text | 29 | 2 |
+| other complete names wrongly withdrawn in player text | 6 | 6 |
+| real cuts withdrawn in player text | 69 | 69 |
+| held-out official names caught | 52 of 76 | 52 of 76 |
+| complete names withdrawn in held-out official text | 19 | 12 |
 
-Player spellings were split in halves: the rule was chosen on one and scored on
-the other. Five versions were scored, so the second half is not a blind test any
-more. The final version was therefore also run on 158 development manuscripts,
-where it returned eleven complete names, withdrew nothing new and lost three
-cuts of about thirty-six (`库柏亚`, `费克尔`, `库塔尔`).
+In all official 4.0 text thirteen simplified and twelve traditional hits come
+back, each a complete name, and nothing new is withdrawn. The effect on requests
+is small, because a segment usually names a character more than once: of 4,556
+segments of up to 1,800 characters two regain a reference, and of 24,411
+paragraphs taken as requests of their own eighteen do. All of these are right.
 
-Dropping the check of the character before the name was considered and
-rejected: it catches more than twenty real cuts in player text (`费拉吉`,
-`密涅瓦`, `哈维尔`).
+Three wider or simpler rules were scored on the same data and rejected:
 
-The effect on requests is small, because a segment usually names a character
-more than once and one kept hit is enough for the reference. Of 4,556 segments
-of up to 1,800 characters, nine regain a reference: four are right and five are
-fragments of longer words. Of 24,411 paragraphs taken as requests of their own,
-29 regain 31 references: 26 are right, the same five are not.
+- the same relief for every speaker returned five more complete names, and with
+  them fragments (`小发` in `小发明`, `拉吉` in `费拉吉`) that an answer without a
+  model writes out in English;
+- treating a playable character like an everyday word (strong evidence, only
+  after the name) needs no new data and leaves 6 of 35 wrong, but lets `安娜` out
+  of `吉安娜` and `安娜丽卡`;
+- never judging playable characters also lets `莉莉` out of `莉莉娅`.
+
+Player spellings were split in halves, the rule chosen on one and scored on the
+other. Several versions were scored, so the second half is not a blind test any
+more.
