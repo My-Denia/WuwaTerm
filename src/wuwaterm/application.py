@@ -184,6 +184,7 @@ from .knowledge_runtime import (
     KnowledgeUnavailableError as KnowledgeUnavailableError,
     project_knowledge_query_result as project_knowledge_query_result,
 )
+from .llm_transport import warm_model_tls as warm_model_tls
 from .prompt_references import (
     PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES as PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES,
     PROMPT_REFERENCES_MAX_CALLS as PROMPT_REFERENCES_MAX_CALLS,
