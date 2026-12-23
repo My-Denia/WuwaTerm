@@ -732,8 +732,8 @@ jobs:
         run: |
           set -euo pipefail
           (cd staging-native && sha256sum -c *.sha256)
-          python -m venv .core-build
-          .core-build/Scripts/python.exe -m pip install --upgrade pip
+          python -m pip install uv==0.14.0
+          uv venv --managed-python --python 3.12.16 --seed .core-build
           # The spec freezes both extras: [api] is the HTTP service, its
           # uvicorn implementations and the managed runtime; [build] is
           # pypinyin, which db.insert_records imports to build a dictionary
@@ -809,6 +809,8 @@ jobs:
               if checked.returncode != 0:
                   print(checked.stderr, file=sys.stderr)
                   raise SystemExit(f"self-check exited {checked.returncode}")
+              tls = json.loads(checked.stdout)["checks"]["tls"]
+              assert tls["openssl"].startswith("OpenSSL 3.5."), tls
               reported = subprocess.run(
                   [exe, "version", "--json"], cwd=tmp, env=env, capture_output=True, text=True
               )
@@ -860,7 +862,7 @@ jobs:
     needs: [preflight, python-package, native-wheels, web-local-workbench]
     # The native wheel is tagged manylinux_2_34 and the bundle has to run on
     # glibc 2.35, so the build host is the oldest runner GitHub still offers:
-    # Ubuntu 22.04, whose setup-python CPython is a shared libpython3.12.so
+    # Ubuntu 22.04, where the managed CPython is a shared libpython3.12.so
     # beside the runner's binutils. The smoke below then runs the packed
     # archive in ubuntu:22.04 and debian:12-slim to measure that floor.
     runs-on: ubuntu-22.04
@@ -913,7 +915,9 @@ jobs:
           set -euo pipefail
           # PyInstaller needs a shared library to embed, and objdump/ldd to
           # analyse what it collects. Failing here names the real cause.
-          python - <<'PY'
+          python -m pip install uv==0.14.0
+          uv venv --managed-python --python 3.12.16 --seed .core-build
+          .core-build/bin/python - <<'PY'
           import shutil
           import sysconfig
           from pathlib import Path
@@ -933,8 +937,6 @@ jobs:
       - name: Freeze the standalone Core with PyInstaller
         run: |
           set -euo pipefail
-          python -m venv .core-build
-          .core-build/bin/python -m pip install --upgrade pip
           wheel=(staging-python/*.whl)
           kernel=(staging-native/*.whl)
           test "${#wheel[@]}" -eq 1
@@ -1001,6 +1003,9 @@ jobs:
           paths = sorted(Path("smoke-out").glob("*/version.json"))
           assert len(paths) == 2, paths
           for path in paths:
+              check = json.loads(path.with_name("self-check.json").read_text())
+              tls = check["checks"]["tls"]
+              assert tls["openssl"].startswith("OpenSSL 3.5."), tls
               document = json.loads(path.read_text(encoding="utf-8"))
               assert document["version"] == manifest["version"], document
               assert document["source_commit"] == manifest["source_commit"], document

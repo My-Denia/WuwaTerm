@@ -1721,7 +1721,7 @@ def test_api_numeric_errors_fail_serve_before_any_side_effect(
         monkeypatch.setattr(
             "wuwaterm_api.app.create_app", lambda *a, **k: calls.append("app")
         )
-        monkeypatch.setattr("uvicorn.run", lambda *a, **k: calls.append("uvicorn"))
+        monkeypatch.setattr("uvicorn.Server.run", lambda *a, **k: calls.append("uvicorn"))
 
         assert cli.main(["serve"]) == 2
         captured = capsys.readouterr()
@@ -2330,21 +2330,19 @@ def test_validate_loopback_bind_accepts_only_numeric_loopback():
         (None, ["serve", "--port", "65536"]),
     ],
 )
-def test_serve_rejects_invalid_bind_and_port(monkeypatch, tmp_path, bind_env, cli_args):
-    """Invalid bind hosts (including zone-scoped IPv6) and ports fail before uvicorn.run."""
+def test_serve_rejects_invalid_bind_and_port(monkeypatch, tmp_path, bind_env, cli_args, served_configs):
+    """Invalid bind hosts (including zone-scoped IPv6) and ports fail before uvicorn.Server.run."""
     import wuwaterm_api.cli as cli
 
-    called = {}
     monkeypatch.setenv("WUWATERM_API_DEVICE_DB_PATH", str(tmp_path / "state-api" / "devices.db"))
     if bind_env is not None:
         monkeypatch.setenv("WUWATERM_API_BIND", bind_env)
     else:
         monkeypatch.delenv("WUWATERM_API_BIND", raising=False)
     monkeypatch.delenv("WUWATERM_API_PORT", raising=False)
-    monkeypatch.setattr("uvicorn.run", lambda app, **kw: called.setdefault("kw", kw))
 
     assert cli.main(cli_args) == 2
-    assert "kw" not in called
+    assert not served_configs
 
 
 def test_operator_commands_are_not_gated_on_the_serve_bind(monkeypatch, tmp_path, capsys):
@@ -2366,21 +2364,19 @@ def test_operator_commands_are_not_gated_on_the_serve_bind(monkeypatch, tmp_path
 
 
 @pytest.mark.parametrize(("cli_args", "expected_port"), [(["serve"], 8788), (["serve", "--port", "9001"], 9001)])
-def test_serve_binds_validated_host_and_port(monkeypatch, cli_args, expected_port):
+def test_serve_binds_validated_host_and_port(monkeypatch, cli_args, expected_port, served_configs):
     """Happy-path serve binds validated loopback host and optional --port override."""
     import types
     import wuwaterm_api.cli as cli
 
-    captured = {}
-    monkeypatch.setattr("uvicorn.run", lambda app, **kw: captured.update(kw))
     monkeypatch.setattr(cli, "DeviceStore", lambda *a, **k: types.SimpleNamespace(initialize=lambda: None))
     monkeypatch.setattr("wuwaterm_api.app.create_app", lambda *a, **k: object())
     for name in ("WUWATERM_API_BIND", "WUWATERM_API_PORT"):
         monkeypatch.delenv(name, raising=False)
 
     assert cli.main(cli_args) == 0
-    assert captured["host"] == "127.0.0.1"
-    assert captured["port"] == expected_port
+    assert served_configs[0].host == "127.0.0.1"
+    assert served_configs[0].port == expected_port
 
 
 def test_auth_admission_sheds_load_when_the_verifier_is_full(tmp_path, sample_db):
@@ -2811,7 +2807,7 @@ def test_the_verification_bound_holds_under_a_flood_of_cancellations(
 
 
 def test_a_refused_env_bind_is_recoverable_with_a_host_override(
-    monkeypatch, tmp_path, caplog
+    monkeypatch, tmp_path, caplog, served_configs
 ):
     """The escape hatch has to keep working, and has to be visible.
 
@@ -2835,8 +2831,6 @@ def test_a_refused_env_bind_is_recoverable_with_a_host_override(
     monkeypatch.setenv(
         "WUWATERM_API_DEVICE_DB_PATH", str(tmp_path / "state-api" / "devices.db")
     )
-    captured = {}
-    monkeypatch.setattr("uvicorn.run", lambda app, **kw: captured.update(kw))
     monkeypatch.setattr(
         cli, "DeviceStore", lambda *a, **k: types.SimpleNamespace(initialize=lambda: None)
     )
@@ -2846,7 +2840,7 @@ def test_a_refused_env_bind_is_recoverable_with_a_host_override(
         code = cli.main(["serve", "--host", "127.0.0.1"])
 
     assert code == 0
-    assert captured["host"] == "127.0.0.1"
+    assert served_configs[0].host == "127.0.0.1"
     messages = [record.getMessage() for record in caplog.records]
     assert any("overrides the configured API bind" in item for item in messages), messages
     assert not any("0.0.0.0" in item for item in messages), messages
