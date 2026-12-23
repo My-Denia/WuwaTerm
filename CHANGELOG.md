@@ -5,8 +5,22 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
-## Unreleased
+## 0.38.0 - 2026-12-24
 
+- `POST /v1/translations/stream` can show a segment while the model is still
+  writing it. A client that sends `include_drafts: true` also receives `draft`
+  events with the sentences finished so far; the checked `segment` replaces
+  them. The model's answer goes through the same checks and repairs as before,
+  with the same prompt and segments, and a client that does not ask receives
+  the stream it always did. Protected requests, dictionary hits and cached
+  translations send no drafts. In six test calls on segments of 1,361 to 1,798
+  characters, the first sentence was complete after 1.9 seconds and the whole
+  answer after 7.7 seconds (medians).
+- An answer that the model provider reports as interrupted is requested again,
+  within the usual retry limit. Core used to accept the half answer as a
+  finished one.
+- A streamed translation that is cancelled while its client has stopped
+  reading now ends its model call together with the request.
 - In the local workbench and the Core built into the Windows client, updating
   the dictionary or saving model settings no longer holds up other requests.
   Before, a switch waited for every running translation, and term lookups
@@ -15,27 +29,21 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   new requests use the new ones. With a translation held for 12 seconds by a
   test model, the slowest lookup during a dictionary switch fell from 11.5
   seconds to 0.06 seconds.
-- `POST /v1/translations/stream` can show a segment while the model is still
-  writing it. A client that sends `include_drafts: true` also receives `draft`
-  events with the sentences finished so far; the checked `segment` replaces
-  them. The model's answer goes through the same checks and repairs as before,
-  with the same prompt and segments, and a client that does not ask receives
-  the stream it always did.
-  In six probe calls to an evaluation endpoint, on segments of 1,361 to 1,798
-  characters, the first sentence was complete after 1.9 seconds (median) and
-  the whole answer after 7.7 seconds.
-- Playable characters named in Chinese player shorthand keep their official
-  name. Since 0.36.0 a short name that only cuts a longer, unrecorded one is left
-  out, and 切长离, 加守岸人 or 夏空拉响 were mistaken for such cuts. In player text
-  29 spellings of playable characters were affected and 2 still are; every real
-  cut found before is still left out. The matcher label is now
+- A few Chinese player spellings such as 切长离, 加守岸人 and 夏空拉响 keep the
+  character's official name again. Since 0.36.0 they had been mistaken for
+  part of a longer, unrecorded name. The matcher label is now
   `wuwaterm-cjk-matcher-v17` (`MATCHER_REVISION =
   9841e27d825cdf3ef075f6a31c205e963e7f8a04a3afcceb37f0937f3759d360`), so stored
   resolution contexts and saved manuscript results are reviewed again.
-- An answer that the model provider reports as interrupted is requested again.
-  Core used to accept the half answer as a finished one.
-- A streamed translation that is cancelled while its client has stopped
-  reading now ends its model call together with the request.
+
+### Upgrade
+
+- From Core 0.37.0, update the runtime and keep both databases. The game data
+  pin remains WutheringData 4.0.0.
+- The PyO3 wheel stays at `0.4.5`, and the shared Rust and WASM crates stay at
+  `0.4.0`.
+- Web `0.22.0` already asks for drafts. They appear once it is connected to
+  Core 0.38.0.
 
 ## 0.37.0 - 2026-12-23
 
