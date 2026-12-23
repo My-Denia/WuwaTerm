@@ -114,7 +114,8 @@ section records the rules a schema cannot express.
   `千米`/`公里`/`km`, `千克`/`公斤`/`kg`, and `千瓦`/`kW` normalize against
   their base units and percentage/date markers such as `百分点`, `百分之`, and
   `十一月` stay out of bare scaling) reads as that
-  multiple, and the scale is part of the number's value: `1.5万` matches
+  multiple, and the scale is part of the number's value (Chinese text may
+  touch the English word, as in `120 million下载`): `1.5万` matches
   `15,000` and `5 million` matches `500万`, while `5 million`, `5 billion` and
   `5` differ. A scale word or Chinese unit numeral bound to a digit number is
   not also read as a standalone word excuse. A trailing scale and unit joined
@@ -205,6 +206,14 @@ section records the rules a schema cannot express.
   they do so whatever its facts. The fullwidth comma `，` separates list
   items, so `100，200` is two numbers, and an ASCII `100,200` also matches the
   list `100、200`.
+- **What accounts for a bare 1 or 2.** `a`, `an`, `another`, `any`, `each`
+  and `every` followed by a space stand for a 1, `上半` for a 1 and `下半`
+  for a 2 (`任意1个角色` / `any Resonator`, `下半卡池` / `Phase 2 banners`).
+  Each occurrence accounts for one number of that value on the other side,
+  and only a bare one: no percent sign, multiplier, unit, sign or
+  comparison, and never a build marker. An article does not count when a
+  number or a placeholder comes next, looking past tags (`every 2s`,
+  `any two`, `every {0}s`).
 
 ## Consequences
 
@@ -215,9 +224,10 @@ section records the rules a schema cannot express.
   Windows client at `contracts/windows-ref.txt` keeps unknown names, so neither
   changes behaviour.
 - The number rule is lenient on purpose. A number that a Chinese numeral, a
-  spelled word or a list label on the other side could account for is not
-  reported, even when that word meant something else. A false alarm on every
-  `三个`/`3` pair would teach users to ignore the check.
+  spelled word, a list label or (for a bare 1) an article on the other side
+  could account for is not reported, even when that word meant something
+  else. A false alarm on every `三个`/`3` pair would teach users to ignore the
+  check.
 - The numeric facts (MY-504) add no rule id, no check name and no field:
   they still answer `number_missing` and `number_unexpected`, so the Web and
   Windows allow-lists of `STRUCTURE_RULES` and `STRUCTURE_CHECKS` accept
@@ -262,6 +272,10 @@ boundary fixes (MY-515).
   before the rule changes; all 7 new negatives failed on `1550de7`, along with
   the `{Cus:Sap,…}` leakage positive where `SapTag=1` excused a missing `1`.
   All 96 original cases remain 0 / 114 false alarms and 72 / 72 detections.
+  When articles began to account for a bare 1 (MY-785), one positive case,
+  `E40`, turned into a correct translation (`我有1个苹果` / `I have an apple`).
+  Its target now reads `I have apples`, which keeps what it guards (the
+  pronoun `I` does not excuse a `1`), so the case counts above still hold.
 - **Official corpus.** With `--textmap-root data/wutheringdata/Textmaps`, the
   27,385 zh-Hans/en pairs of the official game text (data `9218d61`, 3.7.8)
   that hold a digit are read in both directions.
@@ -285,6 +299,16 @@ boundary fixes (MY-515).
     flagged, plus 5 already-flagged keys whose leaked `SapTag` findings were
     replaced). The script prints counts and
     identifiers only; no corpus text is written anywhere.
+  - **Articles and `上半`/`下半` (MY-785).** Data `fb2fb23` (4.0.0), 240,839
+    distinct zh-Hans/en pairs, 22,944 holding a digit. These figures apply the
+    rule to the findings of the previous kernel: a simulation, not a run of
+    the new one. On a half not used to design the rule, number findings per
+    direction go from 718 to 603 and flagged pairs from 496 to 405. Of 240
+    hand-labelled findings from the other half, 40 of 122 false alarms and 1
+    of 118 real mismatches go away. With one error injected into 500 clean
+    pairs per class, changed and added numbers are found as often as before;
+    a deleted number is found in 76.6% of cases zh→en (before: 77.4%) and
+    87.6% en→zh (unchanged).
 - **Time.** The slowest of 23 adversarial pairs with both sides at 2,000
   scalars (including `{Cus:Sap,…}` templates, uppercase ASCII Roman numerals,
   letter-glued digits, signs, percents, build markers, comparison words, units,

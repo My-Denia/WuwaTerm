@@ -567,6 +567,22 @@ fn en_number_word(word: &str) -> Option<u128> {
     })
 }
 
+/// `a`, `an`, `another`, `any`, `each` and `every` stand for one, except before
+/// a number or a placeholder that will hold one: `every 2s`, `any two`,
+/// `every {0}s`. `rest` is the fence text after the word; tags are looked past.
+fn is_article_one(word: &str, rest: &str) -> bool {
+    const ARTICLES: [&str; 6] = ["a", "an", "another", "any", "each", "every"];
+    if !rest.starts_with(' ') || !ARTICLES.iter().any(|a| word.eq_ignore_ascii_case(a)) {
+        return false;
+    }
+    let next = rest.trim_start_matches([' ', '\x01']);
+    let after = next.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    let next_word = next[..next.len() - after.len()].to_ascii_lowercase();
+    !next.starts_with(|c: char| c == '\x00' || c.is_ascii_digit())
+        && en_number_word(&next_word).is_none()
+        && en_scale_value(&next_word).is_none()
+}
+
 fn en_month_number(word: &str) -> Option<u8> {
     Some(match word {
         "january" | "jan" => 1,
@@ -950,7 +966,9 @@ fn match_cn_multiplier_after(fence: &str, pos: usize) -> Option<(usize, usize, u
 fn match_en_scale_after(fence: &str, pos: usize) -> Option<(usize, usize, usize)> {
     const SCALES: &[(&[&str], usize)] = &[(&["thousand"], 3), (&["million"], 6), (&["billion"], 9)];
     let start = skip_ascii_ws(fence, pos);
-    match_ci_groups(fence, start, SCALES, is_py_word_char).map(|(shift, end)| (shift, start, end))
+    // Han text may touch the word, as in `120 million下载`.
+    let glued = |c| is_py_word_char(c) && !('\u{3400}'..='\u{9fff}').contains(&c);
+    match_ci_groups(fence, start, SCALES, glued).map(|(shift, end)| (shift, start, end))
 }
 
 fn is_list_label(view: &str, start: usize, end: usize, token: &str) -> bool {
@@ -1428,7 +1446,7 @@ fn read_facets(fence: &str, start: usize, end: usize, scale_allowed: bool) -> Fa
 pub(super) fn number_tokens(
     text: &str,
     markup: &[MarkupToken],
-) -> (Vec<NumberToken>, Vec<BuildToken>, Vec<Vec<String>>) {
+) -> (Vec<NumberToken>, Vec<BuildToken>, Vec<Vec<String>>, [usize; 2]) {
     let mut nv = build_numeric_view(text, markup);
     let mut builds = Vec::new();
     let mut in_build = vec![false; nv.view.len()];
@@ -1631,7 +1649,17 @@ pub(super) fn number_tokens(
     }
 
     excuses.retain(|vals| !vals.is_empty());
-    (reportable, builds, excuses)
+
+    // Spellings of 1 and 2 that may excuse a bare number only.
+    let articles = en_word_re()
+        .find_iter(excuse_view.as_ref())
+        .filter(|m| is_article_one(m.as_str(), &nv.fence[m.end()..]))
+        .count();
+    let bare = [
+        articles + excuse_view.matches("上半").count(),
+        excuse_view.matches("下半").count(),
+    ];
+    (reportable, builds, excuses, bare)
 }
 
 #[cfg(test)]

@@ -145,6 +145,12 @@ def findings(source: str, target: str) -> list[tuple[str, str | None]]:
         ("{Male=他;Female=她}来了", "{Male=He;Female=She} is here"),
         ("今汐", "Jinhsi"),
         ("", "Anything 5"),
+        # An article stands for a bare 1, `上半`/`下半` for a bare 1/2.
+        ("添加任意1个角色", "Add any Resonator"),
+        ("获得1个<color=Title>角色</color>", "Obtain a <color=Title>Resonator</color>"),
+        ("下半卡池", "Phase 2 banners"),
+        # Han text touching the scale word does not hide it.
+        ("120 million下载", "120 million downloads"),
     ],
 )
 def test_structure_checks_accept_equivalent_pairs(source, target):
@@ -255,6 +261,15 @@ def test_structure_checks_report_breaks_in_a_fixed_order(source, target, expecte
         ),
         ("5 million, 5", "500万", [("number_missing", "5")]),
         ("5–10 km", "5000秒至10000米", [("number_missing", "5"), ("number_unexpected", "5000秒")]),
+        # An article or `下半` accounts for one bare number of its own value only.
+        ("下半卡池", "Phase 3 banners", [("number_unexpected", "3")]),
+        ("任意1个角色和1个武器", "Any Resonator and weapons", [("number_missing", "1")]),
+        ("提升1%", "Grants a bonus", [("number_missing", "1%")]),
+        # Before a number an article is not a one.
+        ("添加任意1个角色", "Add any 2 Resonators", [("number_missing", "1"), ("number_unexpected", "2")]),
+        ("添加任意1个角色", "Add any two Resonators", [("number_missing", "1")]),
+        ("获得1个", "Obtain a hundred", [("number_missing", "1")]),
+        ("每2秒可触发1次", "Can be triggered every 2s", [("number_missing", "1")]),
     ],
 )
 def test_structure_checks_report_changed_numeric_facts(source, target, expected):
@@ -432,8 +447,8 @@ def test_letter_glued_digits_and_roman_boundaries():
     ) == [("number_missing", "4"), ("number_unexpected", "3")]
     # Pronoun `I` followed by English prose does not excuse `1`, and `I have 1 apple` still flags `1`.
     assert findings("我有苹果", "I have 1 apple") == [("number_unexpected", "1")]
-    assert findings("我有1个苹果", "I have an apple") == [("number_missing", "1")]
-    assert findings("我有1个苹果", "I’ve got an apple") == [("number_missing", "1")]
+    assert findings("我有1个苹果", "I have apples") == [("number_missing", "1")]
+    assert findings("我有1个苹果", "I’ve got apples") == [("number_missing", "1")]
     # `LVIV` is not a Roman numeral (preceded/joined with letters); only `II` excuses 2.
     assert findings("挑战4", "LVIV_A_II") == [("number_missing", "4")]
     # L/C/D/M are excluded from ASCII Roman numeral excuses.
