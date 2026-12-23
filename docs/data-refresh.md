@@ -5,8 +5,8 @@
 Primary source:
 
 - `https://github.com/Arikatsu/WutheringWaves_Data`
-- pinned commit: `a96f6c6e87717d528a340de37374d9fc5a5ba563`
-- pinned version: `GameVer 3.8.0 | ResVer 3.8.9 | Changelist 9436312`
+- pinned commit: `fb2fb23e26d5b6ccbae1c5a871e5262ce4704344`
+- pinned version: `GameVer 4.0.0 | ResVer 4.0.8 | Changelist 9981458`
 
 Both source profiles, with their pinned commits, are defined in
 `src/wuwaterm/constants.py`.
@@ -27,8 +27,8 @@ The active Arikatsu source profile uses sparse checkout for only:
 - `Textmaps`
 
 Managed HTTP installs fetch the files listed in `ARIKATSU_REQUIRED_SOURCE_FILES`.
-These include the Chinese and English `multi_text_1sthalf/MultiText.json` files
-that supply text for main-table entries with `RedirectDbIndex=1` and
+These include the `multi_text_1sthalf` and `multi_text_2ndhalf` `MultiText.json`
+files that supply text for main-table entries with `RedirectDbIndex=1` and `2` and
 `BinData/flowState/flowstate.json` for dialogue positions and branches. Run a data
 update after upgrading an older installation. Even at the same pinned commit,
 the updater downloads a fresh source tree if the cached manifest lacks these
@@ -114,6 +114,13 @@ lockable. A promoted database is what changes runtime behaviour: the code
 alone does not. Generated candidates
 remain ignored and are not distributed.
 
+Dialogue rows from `speaker.json` are not all names. The builder drops rows
+holding a runtime substitution slot (`{PlayerName}`, `{message}`), rows
+upstream marks `dnt/` (performance labels) and development placeholders
+(`[临时名]`, `空说话人`). A status marker (`（通讯中）`, or `过去的X` with
+`X (Past)`) is removed only when the plain pair does not collide with another
+record.
+
 ## Lookup
 
 ```bash
@@ -124,7 +131,7 @@ remain ignored and are not distributed.
 ## Refresh Checks
 
 `景燃 -> Jingran` remains the required representative exact check. It was
-re-measured on the built 3.8.0 candidate and is still single-valued in both
+re-measured on the built 4.0.0 candidate and is still single-valued in both
 directions, as is `棠宁 -> Tangning`. A representative pair must stay
 single-valued in both directions in the built database; pick or keep it by
 measuring the candidate, not by reading upstream release notes.

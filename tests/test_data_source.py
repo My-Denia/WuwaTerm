@@ -12,6 +12,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from tests._product_test_helpers import pin_readme
 from wuwaterm.constants import ARIKATSU_REQUIRED_SOURCE_FILES, SOURCE_PROFILES
 from wuwaterm.builder import build_database
 from wuwaterm.data_source import (
@@ -44,13 +45,7 @@ def local_source(monkeypatch, tmp_path):
     source = tmp_path / "upstream"
     source.mkdir()
     _git("init", "-b", "main", cwd=source)
-    (source / "README.md").write_text(
-        "# Data\n\n"
-        "> Game Version: 3.8.0\n"
-        "> Resource Version: 3.8.9\n"
-        "> Changelist: 9436312\n",
-        encoding="utf-8",
-    )
+    (source / "README.md").write_bytes(pin_readme())
     (source / "BinData").mkdir()
     (source / "BinData" / "placeholder.json").write_text("[]\n", encoding="utf-8")
     (source / "Textmaps").mkdir()
@@ -224,7 +219,9 @@ def test_inspect_data_source_rejects_dirty_or_wrong_version(local_source, tmp_pa
     _source, _profile = local_source
     checkout = refresh_data(tmp_path / "checkout", profile_name="arikatsu")
     readme = checkout / "README.md"
-    readme.write_text(readme.read_text().replace("3.8.9", "3.8.8"), encoding="utf-8")
+    readme.write_text(
+        readme.read_text().replace(SOURCE_PROFILES["arikatsu"].expected_resource_version, "0.0.0"), encoding="utf-8"
+    )
 
     with pytest.raises(DataSourceError, match="modifications or untracked files"):
         inspect_data_source(checkout, "arikatsu")
@@ -252,10 +249,7 @@ def _json_bytes(value: object) -> bytes:
 def _http_payloads(manifest) -> dict[str, bytes]:
     """Smallest valid payload for every file in a manifest."""
     payloads = {rel: b"[]\n" for rel in manifest if rel.endswith(".json")}
-    payloads["README.md"] = (
-        b"# WW_Data\n\n> Game Version: 3.8.0</br>\n"
-        b"> Resource Version: 3.8.9</br>\n> Changelist: 9436312\n"
-    )
+    payloads["README.md"] = pin_readme()
     return payloads
 
 
@@ -307,6 +301,9 @@ def test_fetch_pinned_source_http_writes_manifest_and_builds_non_git(
         "Textmaps/zh-Hans/multi_text_1sthalf/MultiText.json",
         "Textmaps/en/multi_text_1sthalf/MultiText.json",
         "Textmaps/zh-Hant/multi_text_1sthalf/MultiText.json",
+        "Textmaps/zh-Hans/multi_text_2ndhalf/MultiText.json",
+        "Textmaps/en/multi_text_2ndhalf/MultiText.json",
+        "Textmaps/zh-Hant/multi_text_2ndhalf/MultiText.json",
         "BinData/flowState/flowstate.json",
         "BinData/speaker/speaker.json",
         "BinData/skill/skilldescription.json",
@@ -960,9 +957,9 @@ def test_windows_atomic_replace_closes_target_handle_before_replace(
             profile=profile.name,
             repo_url=profile.repo_url,
             commit=profile.pinned_commit,
-            game_version="3.8.0",
-            resource_version="3.8.9",
-            changelist="9436312",
+            game_version=profile.expected_game_version,
+            resource_version=profile.expected_resource_version,
+            changelist=profile.expected_changelist,
         ),
     )
     assert kb_saw_closed == [True]
