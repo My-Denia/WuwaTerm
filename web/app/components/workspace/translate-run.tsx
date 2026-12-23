@@ -85,8 +85,9 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
     if (!sending) return;
     const focused = document.activeElement as HTMLButtonElement | null;
     if (!focused || focused === document.body || focused.disabled) pauseRef.current?.focus({ preventScroll: true });
-    // On a phone the translation box starts below the fold: bring it up to fill next to the progress.
-    document.getElementById('review-target')?.scrollIntoView({ block: 'nearest' });
+    // On a phone the translation box starts below the fold: bring it up to fill next to the progress. The whole box, not
+    // the text in it, which is one line until a segment or its draft arrives.
+    document.querySelector('[data-editor-id="review-target"]')?.scrollIntoView({ block: 'nearest' });
   }, [sending]);
 
   return <>
