@@ -300,3 +300,11 @@ wire format. The additional pair decisions apply to automatic references
 and locks. They never remove a record from exact lookup or change its
 official spelling in review. The three generic speaker labels remain in
 force. See [data refresh](../data-refresh.md) for the thresholds.
+
+### Candidate · English casing in reference lines
+
+The optional `lowercase_reference_pairs` metadata key applies only to
+English suggestions. For capitalized translations other than names starting
+with `The `, at least ten observed spellings and fewer than one capital in
+five outside sentence starts qualify. The dictionary spelling stays intact
+in lookup and review. This candidate still needs a translation comparison.

@@ -10,10 +10,17 @@ import re
 from .cancellation import CANCEL_CHECK_BATCH, observe_cancellation
 from .english_plural import number_variants
 from .native_kernel import TermScanner
-from .reference_evidence import PAIR_KEY, Evidence, ReferencePolicy, source_key
+from .reference_evidence import (
+    CASE_KEY,
+    PAIR_KEY,
+    Evidence,
+    ReferencePolicy,
+    source_key,
+)
 
 _WORD = re.compile(r"[A-Za-z0-9À-ÿ]+(?:['’\-][A-Za-z0-9À-ÿ]+)*")
 _BREAK = re.compile(r"[.!?;:,]")
+_INITIAL = re.compile(r"""(?:^|[.!?…:;"“”'‘’\-—\[(*]\s*|\n)$""")
 _TAG = re.compile(r"<[^<>]{1,80}>")
 _QUOTES = """"'“”‘’「」『』《》"""
 _ZH_QUOTES = '"“”「」『』《》'
@@ -139,7 +146,16 @@ def measure_reference_evidence(
                     e = row.target
                     if e not in patterns:
                         patterns[e] = _target_pattern(e)
-                    row.written += patterns[e].search(en) is not None
+                    found = False
+                    for match in patterns[e].finditer(en):
+                        found = True
+                        if match[0][:1].islower():
+                            row.lowercase += 1
+                        elif not _INITIAL.search(
+                            en[max(0, match.start() - 3) : match.start()]
+                        ):
+                            row.capitals += 1
+                    row.written += found
         if len(en) >= 1200:
             continue
         seen: set[tuple[str, bool]] = set()
@@ -189,5 +205,10 @@ def prompt_metadata(policy: ReferencePolicy, *, dictionary: bool) -> dict[str, s
     if dictionary:
         blocked = {pair for pair in blocked if pair[0] not in policy.excluded}
     return {
-        PAIR_KEY: json.dumps(sorted(blocked), ensure_ascii=False, separators=(",", ":"))
+        CASE_KEY: json.dumps(
+            sorted(policy.lowercase), ensure_ascii=False, separators=(",", ":")
+        ),
+        PAIR_KEY: json.dumps(
+            sorted(blocked), ensure_ascii=False, separators=(",", ":")
+        ),
     }

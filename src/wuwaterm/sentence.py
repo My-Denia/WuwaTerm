@@ -17,7 +17,7 @@ import re
 import unicodedata
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -87,6 +87,7 @@ from .term_matching import (
     select_term_spans as select_term_spans,
 )
 from .term_preparation import (
+    PreparedTerms,
     CONTEXTUAL_REFERENCE_CATEGORIES as CONTEXTUAL_REFERENCE_CATEGORIES,
     QUOTE_PAIRS,
     TermOccurrence as TermOccurrence,
@@ -348,6 +349,18 @@ _LAYOUT_RANK = {
 # The repair names the source's own tag inventory, bounded like every other
 # prompt addition: one line, never growing with the input.
 MAX_TAG_INVENTORY_IN_REPAIR = 8
+
+
+def _prompt_sentence(
+    prepared: PreparedTerms, lowercase: frozenset[tuple[str, str]]
+) -> LockedSentence:
+    refs = prepared.references
+    if lowercase:
+        refs = tuple(
+            replace(ref, en=ref.en.lower()) if (ref.zh, ref.en) in lowercase else ref
+            for ref in refs
+        )
+    return LockedSentence(prepared.locked_text, prepared.locks, refs)
 
 
 @dataclass(frozen=True)
@@ -2338,7 +2351,7 @@ class SentenceTranslator:
                 bundle.soft_casing_index if to_chinese else None
             ),
         )
-        return LockedSentence(prepared.locked_text, prepared.locks, prepared.references)
+        return _prompt_sentence(prepared, bundle.lowercase_pairs if to_chinese is False else frozenset())
 
     def _lock_protected_terms(
         self,
@@ -2396,7 +2409,7 @@ class SentenceTranslator:
             extended_matcher_factory=bundle.extended_matcher,
             soft_casing_index=bundle.soft_casing_index if to_chinese else None,
         )
-        return LockedSentence(prepared.locked_text, prepared.locks, prepared.references)
+        return _prompt_sentence(prepared, bundle.lowercase_pairs if to_chinese is False else frozenset())
 
     @staticmethod
     def _collapse_blank_lines(answer: str) -> str:
