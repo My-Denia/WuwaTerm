@@ -712,7 +712,7 @@ Observed edges (static imports among shipped modules):
 - `sentence` → `lookup`, `normalize`, `protected_text`, `term_matching`,
   `term_preparation`, `httpx` (with zero presentation or Telegram SDK imports).
 - `term_preparation` → `term_matching`, `cjk_span`, `protected_text`,
-  `single_char_context`, `skill_references`; `review` → `single_char_context`
+  `skill_references`; `review` → `single_char_context`
   (only for the opt-in `review-v2` feature `ambiguous-mention-v1`);
   `single_char_context` → `cjk_span` (request-local evidence for ambiguous
   one-character mentions; standard library otherwise); `term_matching` → `cjk_span`, `constants`,
