@@ -61,6 +61,8 @@ export type Cm6EditorProps = {
   highlights?: readonly EditorHighlight[] | null;
   draft?: { at: number | null; text: string } | null;
   draftLabel?: string;
+  /** Whether a translation is being written; each time it starts, the editor follows the draft again. */
+  following?: boolean;
   /** Reads the latest handoff snapshot captured from the outgoing textarea immediately before CM6 mounts. */
   consumeInitialHandoff?: () => Cm6HandoffState | null;
   /** Called on focus/blur and right before CM6 unmounts so returning to textarea preserves live focus/selection/scroll. */
@@ -103,6 +105,22 @@ class DraftWidget extends WidgetType {
     box.lastChild!.textContent = this.text;
     return true;
   }
+}
+
+/** Scrolls the editor, never the page, so that the end of the draft is on screen. */
+function followDraft(view: EditorView, at: number) {
+  view.requestMeasure({
+    key: followDraft,
+    read: () => {
+      const frame = view.scrollDOM.getBoundingClientRect();
+      // Not drawn yet when it is far from what is on screen: its line says where to go.
+      const box = view.contentDOM.querySelector('.segment-draft')?.getBoundingClientRect()
+        ?? { top: view.documentTop + view.lineBlockAt(at).top, bottom: view.documentTop + view.lineBlockAt(at).bottom };
+      if (box.bottom > frame.bottom) return box.bottom - frame.bottom;
+      return box.bottom <= frame.top ? box.top - frame.top : 0;
+    },
+    write: by => { view.scrollDOM.scrollTop += by; },
+  });
 }
 
 const draftField = StateField.define<DecorationSet>({
@@ -312,6 +330,7 @@ export type Cm6EditorHandle = EditorSurfaceHandle & {
 export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm6Editor(props, ref) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const tookOver = useRef(false);
   const editableComp = useRef(new Compartment());
   const readOnlyComp = useRef(new Compartment());
   const placeholderComp = useRef(new Compartment());
@@ -562,6 +581,9 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
 
     const view = new EditorView({ state, parent });
     viewRef.current = view;
+    for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
+      view.dom.addEventListener(type, () => { tookOver.current = true; }, { passive: true });
+    }
     lastViewRawRef.current = latestRaw.current;
     Object.defineProperty(view.contentDOM, '__cm6View', { value: view, configurable: true });
 
@@ -797,8 +819,10 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
     view.dispatch({ effects: setHighlightsEffect.of(nextDecos), annotations: externalSync.of(true) });
   }, [props.value, props.highlights]);
 
-  // Draw the draft after the value above is in the document. Selection and scrolling are not touched.
-  const { draft, draftLabel = '' } = props;
+  // Draw the draft after the value above is in the document, and keep it in view until the user scrolls or clicks in
+  // the editor. The next translation follows again.
+  const { draft, draftLabel = '', following } = props;
+  useEffect(() => { tookOver.current = false; }, [following]);
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -809,8 +833,11 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       // A block widget belongs above the line that starts here, else below the line that ends here.
       const side = view.state.doc.lineAt(at).from === at ? -1 : 1;
       decorations = Decoration.set(Decoration.widget({ widget: new DraftWidget(draft.text, draftLabel), block: true, side }).range(at));
-    } else if (view.state.field(draftField) === Decoration.none) return;
-    view.dispatch({ effects: setDraftEffect.of(decorations), annotations: externalSync.of(true) });
+      view.dispatch({ effects: setDraftEffect.of(decorations), annotations: externalSync.of(true) });
+      if (!tookOver.current) followDraft(view, at);
+    } else if (view.state.field(draftField) !== Decoration.none) {
+      view.dispatch({ effects: setDraftEffect.of(decorations), annotations: externalSync.of(true) });
+    }
   }, [draft, draftLabel, props.value]);
 
   // Sync disabled / placeholder / aria-describedby / aria-labelledby compartments.

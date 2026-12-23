@@ -83,6 +83,8 @@ type Props = {
   /** The unfinished translation of one segment, drawn in manuscript CM6 mode between the lines at `at`. */
   draft?: { at: number | null; text: string } | null;
   draftLabel?: string;
+  /** A translation is being written, so manuscript CM6 mode follows its draft. */
+  following?: boolean;
   preview?: boolean;
   previewEmptyText?: string;
   previewAriaLabel?: string;
@@ -551,6 +553,7 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
         highlights={props.highlights}
         draft={props.draft}
         draftLabel={props.draftLabel}
+        following={props.following}
         consumeInitialHandoff={consumeInitialHandoff}
         onStateSnapshot={handleStateSnapshot}
         onScrollRatio={ratio => {

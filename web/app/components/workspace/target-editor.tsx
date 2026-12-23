@@ -10,6 +10,8 @@ import { EditorSurfaceAdapter, type EditorSurfaceHandle } from '../editor-surfac
 // Gone as soon as either text changes: the segment was written, or the user edited.
 const selectDraft = ({ segmentDraft: live, draft }: WorkbenchSnapshot) =>
   (live && live.source === draft.source && live.target === draft.target ? live : null);
+const selectWriting = ({ translating, run }: WorkbenchSnapshot) =>
+  translating || (run.kind === 'translate' && (run.phase === 'running' || run.phase === 'waiting'));
 
 // Not announced: a screen reader gets the checked translation, not every new sentence.
 const draftBox = (label: string, text: string) => <div className="stream-skeleton-row segment-draft" aria-hidden="true" data-testid="segment-draft">
@@ -21,9 +23,10 @@ type Props = ComponentPropsWithoutRef<typeof EditorSurfaceAdapter> & { doc: Work
 export const TargetEditor = forwardRef<EditorSurfaceHandle, Props>(function TargetEditor({ doc, draftLabel, ...props }, ref) {
   const live = useWorkbenchSelector(doc, selectDraft);
   const shown = live && live.at !== null ? live : null;
+  const following = useWorkbenchSelector(doc, selectWriting);
   // The native box cannot hold a second text, so there the draft lies over it and clicks reach the box underneath.
   return <div className={props.enhanced ? 'draft-slot' : 'draft-stack'}>
-    <EditorSurfaceAdapter ref={ref} {...props} placeholder={shown ? '' : props.placeholder} draft={shown} draftLabel={draftLabel} />
+    <EditorSurfaceAdapter ref={ref} {...props} placeholder={shown ? '' : props.placeholder} draft={shown} draftLabel={draftLabel} following={following} />
     {!props.enhanced && shown && draftBox(draftLabel, shown.text)}
   </div>;
 });

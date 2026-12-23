@@ -834,7 +834,7 @@ footer div { display:flex; gap:20px; }
 .stream-skeleton-list { display:grid; gap:6px; margin-top:8px; }
 .stream-skeleton-row { padding:6px 10px; border:1px dashed var(--line); border-radius:6px; color:var(--muted); font-size:12px; background:var(--surface); }
 /* The draft of the segment being written, where the translation will be. */
-.stream-skeleton-row.segment-draft { padding:10px 14px; font-size:14px; line-height:1.75; white-space:pre-wrap; overflow-wrap:anywhere; }
+.stream-skeleton-row.segment-draft { padding:10px 14px; font-size:14px; line-height:1.75; white-space:pre-wrap; overflow-wrap:anywhere; user-select:none; }
 .segment-draft > .streaming-preview-tag { display:table; margin-bottom:4px; }
 .draft-slot { display:contents; }
 .draft-stack { display:grid; grid-template-columns:minmax(0,1fr); }
