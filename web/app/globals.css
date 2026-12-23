@@ -180,7 +180,7 @@ form > .more-actions-menu { margin-top:10px; }
 .long-run:empty { display:none; }
 /* Direct children only: the buttons inside a run keep their room, or a focus ring lands on the line above. */
 .long-run > .actions,.long-run > .long-translate,.long-run > .translate-run { margin-top:0; }
-.run-copy p { margin:0; font-size:13px; }
+.run-copy p,.translate-run .actions p { margin:0; font-size:13px; }
 .long-run .long-translate { flex:1 1 240px; }
 .long-run .long-translate p { margin:0; }
 .long-run .long-translate .actions { margin-top:8px; }

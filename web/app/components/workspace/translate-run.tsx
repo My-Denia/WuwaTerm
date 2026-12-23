@@ -47,7 +47,9 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   const translating = run.kind === 'translate';
   // One way to go on at a time: the run still in memory, or else a new one from what the boxes hold.
   const resumeRun = doc.canResumeTranslateRun();
-  const resumeText = !resumeRun && !runActive && resumableText;
+  // Just after the run's last segment the deferred texts are still the partial ones.
+  const settled = !translating || run.phase !== 'done' || deferred === input;
+  const resumeText = !resumeRun && !runActive && settled && resumableText;
   const continueButton = (resumeRun || resumeText) && <button
     type="button" className="primary-button" disabled={!resumeRun && (tmPreparing || translationClosed)}
     onClick={() => { if (resumeRun) doc.resumeRun(); else void doc.startTranslateRun(); }}>{s.resumeTranslate}</button>;
@@ -55,6 +57,10 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   // Once nothing is left to translate, the whole result can be taken from where the progress was.
   const copyable = !!draft.target.trim() && !runActive && !resumeRun && !resumeText && (translating || isLong(draft));
   const m = msg(lang);
+  const copyControls = copyable && <>
+    <button type="button" className="secondary-button" onClick={onCopy}>{copied === 'done' ? m.translation.copied : m.translation.copy}</button>
+    {copied === 'failed' && <p role="status">{m.translation.copyFailed}</p>}
+  </>;
   // The button that started the run is disabled or gone by now; keep keyboard users on the run's own control.
   const pauseRef = useRef<HTMLButtonElement>(null);
   const sending = translating && (run.phase === 'running' || run.phase === 'waiting');
@@ -67,7 +73,7 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   }, [sending]);
 
   return <>
-    {blankLong && !runActive && <div className="long-translate"><p>{s.translateLongHint}</p></div>}
+    {blankLong && !runActive && !resumeRun && <div className="long-translate"><p>{s.translateLongHint}</p></div>}
     {resumeText && !translating && <div className="long-translate">
       <p>{s.translateResumeHint}</p>
       <div className="actions">{continueButton}</div>
@@ -75,11 +81,8 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
     {translating && <div className="translate-run" data-testid="translate-run">
       <RunProgress lang={lang} run={run} now={now} />
       <p className="run-count">{fill(s.translateProgress, runProgress(run) as { done: number; total: number })}</p>
-      <RunActions doc={doc} lang={lang} run={run} pauseRef={pauseRef} continueButton={continueButton} />
+      <RunActions doc={doc} lang={lang} run={run} pauseRef={pauseRef} continueButton={continueButton || copyControls} />
     </div>}
-    {copyable && <div className="actions run-copy">
-      <button type="button" className="secondary-button" onClick={onCopy}>{copied === 'done' ? m.translation.copied : m.translation.copy}</button>
-      {copied === 'failed' && <p role="status">{m.translation.copyFailed}</p>}
-    </div>}
+    {!translating && copyControls && <div className="actions run-copy">{copyControls}</div>}
   </>;
 });

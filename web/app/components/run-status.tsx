@@ -82,11 +82,11 @@ export function RunActions({ doc, lang, run, pauseRef, continueButton }: {
 }) {
   const s = semanticMsg(lang);
   const progress = runProgress(run) as Progress;
-  return <div className="actions">
-    {(run.phase === 'running' || run.phase === 'waiting') && <button ref={pauseRef} type="button" className="secondary-button" onClick={() => doc.pauseRun()}>{s.pause}</button>}
-    {/* Also while the request sent before a pause is still out: continuing then sends nothing until it answers. */}
-    {run.kind === 'translate' ? continueButton : (run.phase === 'paused' || run.phase === 'stopped') && run.items.some(i => i.status === 'queued' || i.status === 'sending')
-      && <button type="button" className="secondary-button" onClick={() => doc.resumeRun()}>{s.resume}</button>}
-    {progress.failed > 0 && !isRunActive(run) && <button type="button" className="secondary-button" onClick={() => doc.retryFailedRunItems()}>{s.retryFailed}</button>}
-  </div>;
+  const pause = (run.phase === 'running' || run.phase === 'waiting') && <button ref={pauseRef} type="button" className="secondary-button" onClick={() => doc.pauseRun()}>{s.pause}</button>;
+  // Also while the request sent before a pause is still out: continuing then sends nothing until it answers.
+  const resume = run.kind === 'translate' ? continueButton : (run.phase === 'paused' || run.phase === 'stopped') && run.items.some(i => i.status === 'queued' || i.status === 'sending')
+    && <button type="button" className="secondary-button" onClick={() => doc.resumeRun()}>{s.resume}</button>;
+  const retry = progress.failed > 0 && !isRunActive(run) && <button type="button" className="secondary-button" onClick={() => doc.retryFailedRunItems()}>{s.retryFailed}</button>;
+  // An empty row would still push what follows it down.
+  return pause || resume || retry ? <div className="actions">{pause}{resume}{retry}</div> : null;
 }

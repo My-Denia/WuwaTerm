@@ -542,7 +542,9 @@ export function SemanticWorkbench(props: Props) {
   const resumeTranslateRun = doc.canResumeTranslateRun();
   const translateResumable = resumeTranslateRun || resumableText;
   // Segments the run has not reached are not a pairing problem yet.
-  const translationUnfinished = resumeTranslateRun || (run.kind === 'translate' && runActive);
+  const translationUnfinished = resumeTranslateRun
+    // Just after the last segment the deferred texts are still the partial ones.
+    || (run.kind === 'translate' && (runActive || (run.phase === 'done' && deferredDraft !== draft)));
   const showSegments = panelActive && (pairs.length > 1 || long || deferredSemantic.results.length > 0 || hasNonReady || run.kind !== null);
   const translationClosed = !!poolData && (!poolData.translation_enabled || poolData.translations.remaining === 0 || poolData.characters.remaining === 0);
   const reviewsClosed = !!poolData && poolData.reviews.remaining === 0;

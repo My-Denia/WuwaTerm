@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { detectSingleTermCandidate } from '../../../lib/content-intent';
 import { fill, msg } from '../../../lib/messages';
 import type { PoolView } from '../../../lib/runtime-store';
@@ -57,17 +57,14 @@ const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
 });
 
 const PHONE = '(max-width: 540px)';
+function watchPhoneWidth(onChange: () => void) {
+  const media = window.matchMedia(PHONE);
+  media.addEventListener('change', onChange);
+  return () => media.removeEventListener('change', onChange);
+}
 /** A phone keeps the two lookups in the toolbar row and folds the other tools into the manuscript's More menu. */
 function usePhoneWidth() {
-  return useSyncExternalStore(
-    onChange => {
-      const media = window.matchMedia(PHONE);
-      media.addEventListener('change', onChange);
-      return () => media.removeEventListener('change', onChange);
-    },
-    () => window.matchMedia(PHONE).matches,
-    () => false,
-  );
+  return useSyncExternalStore(watchPhoneWidth, () => window.matchMedia(PHONE).matches, () => false);
 }
 
 /** Rarely used tools, exports and debugging switches, folded so the main actions stay few. */
@@ -216,6 +213,8 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const m = msg(lang);
   const w = m.workspace;
   const snapshot = useWorkbenchSelector(doc, selectEditorPaneSnapshot, shallowEqual);
+  // A translation that can go on has its continue button; starting it over is not offered beside it.
+  const canResumeRun = useWorkbenchSelector(doc, useCallback(() => doc.canResumeTranslateRun(), [doc]));
   const { userMemoryContextOn } = translationRequestFlags(snapshot.capabilities, snapshot.includePromptReferences);
   const {
     draft, choices, reports, historyLength, documentCheckpoint,
@@ -335,7 +334,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
     </label>
   );
   const translationClosedNotice = translationClosed && <p className="notice-state">{pool.kind === 'success' && !pool.data.translation_enabled ? m.tMsg.translation_disabled : m.tMsg.translation_pool_exhausted}</p>;
-  const translateButton = !quick && ((!!source.trim() && (!target.trim() || sourceDirtyForTranslation)) || translating)
+  const translateButton = !quick && !canResumeRun && ((!!source.trim() && (!target.trim() || sourceDirtyForTranslation)) || translating)
     && <button className={translatePrimary ? undefined : 'secondary-button'} type="button" disabled={!source.trim() || phase === 'loading' || translating || semanticRunActive || snapshot.tmPreparing || translationClosed} onClick={onTranslateInReview}>{translating || snapshot.tmPreparing ? m.review.translateLoading : target.trim() ? m.review.translateUpdate : longSource ? semanticMsg(lang).translateLong : m.review.translateIdle}</button>;
   const translateRun = !quick && <TranslateRun doc={doc} lang={lang} translationClosed={translationClosed} copied={copied} onCopy={onCopyTranslation} />;
   const foldTools = usePhoneWidth() && !quick;

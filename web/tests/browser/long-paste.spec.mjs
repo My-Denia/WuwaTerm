@@ -89,11 +89,9 @@ test('a paused translation has one way to continue and a scrolled source box is 
   const rec = await openQuick(page, SIZES[0], zh, { translateHold: { 2: hold } });
   await paste(page, longPair(3).source);
   await expect.poll(() => sourceScroll(page)).toBe(0);
-  const scroller = page.locator('[data-editor-id="review-source"] .cm-scroller');
-  await scroller.hover();
-  await page.mouse.wheel(0, 300);
-  await expect.poll(() => sourceScroll(page)).toBeGreaterThan(0);
+  await page.locator('[data-editor-id="review-source"] .cm-scroller').evaluate(el => { el.scrollTop = 300; });
   const at = await sourceScroll(page);
+  expect(at).toBeGreaterThan(0);
   await startButton(page, zh).click();
   await expect.poll(() => rec.translations.length).toBe(2);
   await page.getByRole('button', { name: zh.s.pause, exact: true }).click();
@@ -104,6 +102,18 @@ test('a paused translation has one way to continue and a scrolled source box is 
   release();
   await expect(page.locator('.run-phase')).toContainText('2/');
   await expect(page.getByRole('button', { name: zh.s.resumeTranslate, exact: true })).toHaveCount(1);
+  await page.getByRole('button', { name: zh.s.resumeTranslate, exact: true }).click();
+  await finished(page);
+});
+
+test('a translation that stops before its first segment offers only continue', async ({ page }) => {
+  const [zh] = LANGUAGES;
+  await openQuick(page, SIZES[0], zh, { translateFailures: { 1: { status: 503, body: { status: 'unavailable', reason: 'llm_unavailable' } } } });
+  await paste(page, longPair(3).source);
+  await startButton(page, zh).click();
+  await expect(page.locator('.run-phase')).toContainText(zh.s.translateStopped);
+  await expect(page.getByRole('button', { name: zh.s.resumeTranslate, exact: true })).toHaveCount(1);
+  await expect(startButton(page, zh)).toHaveCount(0);
   await page.getByRole('button', { name: zh.s.resumeTranslate, exact: true }).click();
   await finished(page);
 });
