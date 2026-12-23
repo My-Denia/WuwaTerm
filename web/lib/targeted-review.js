@@ -5,6 +5,7 @@
 // Nothing here is persisted: targeted scan results and repair previews stay in page memory only.
 import { revisionOf } from './review-report.js';
 import { STRUCTURE_RULES } from './structure-check.js';
+import { wireShape } from './wire-pick.js';
 
 export const CAPABILITY_TARGETED_REVIEW = 'targeted-review-v1';
 export const CAPABILITY_TARGETED_REPAIR = 'targeted-repair-v1';
@@ -77,6 +78,10 @@ export const TARGETED_WIRE_KEYS = Object.freeze({
 });
 
 const K = TARGETED_WIRE_KEYS;
+export const TARGETED_REVIEW_SHAPE = wireShape(K.TargetedReviewResponseBody, { targets: wireShape(K.TargetedReviewTargetBody) });
+export const TARGETED_REPAIR_SHAPE = wireShape(K.TargetedRepairPreviewResponseBody, {
+  structure_delta: wireShape(K.TargetedRepairStructureDeltaBody),
+});
 const SEGMENT_ID = /^[A-Za-z0-9._:-]{1,128}$/u;
 const HEX64 = /^[0-9a-f]{64}$/u;
 const ISOLATED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
@@ -176,25 +181,6 @@ export function validTargetedReviewResponse(body, input) {
     prevIndex = target.index;
   }
   return true;
-}
-
-/**
- * Rebuild a validated `POST /v1/reviews/targets` response from whitelisted keys only.
- * @param {Record<string, any>} body
- */
-export function projectTargetedReviewResponse(body) {
-  return {
-    request_id: body.request_id,
-    targets_version: body.targets_version,
-    reasons: [...body.reasons],
-    segments_checked: body.segments_checked,
-    targets: body.targets.map((/** @type {Record<string, any>} */ target) => ({
-      index: target.index,
-      segment_id: target.segment_id,
-      priority: target.priority,
-      reasons: [...target.reasons],
-    })),
-  };
 }
 
 /**
@@ -308,26 +294,4 @@ export function validTargetedRepairResponse(body, input) {
 export async function verifyTargetedRepairIdentity(body, input) {
   const [before, after] = await Promise.all([revisionOf(input.target), revisionOf(body.repaired_target)]);
   return body.target_revision_before === before && body.target_revision_after === after;
-}
-
-/**
- * Rebuild a validated `POST /v1/reviews/repair-preview` response from whitelisted keys only.
- * @param {Record<string, any>} body
- */
-export function projectTargetedRepairResponse(body) {
-  return {
-    request_id: body.request_id,
-    repair_version: body.repair_version,
-    segment_id: body.segment_id,
-    repaired_target: body.repaired_target,
-    target_revision_before: body.target_revision_before,
-    target_revision_after: body.target_revision_after,
-    term_effect: body.term_effect,
-    structure_delta: {
-      resolved_rules: [...body.structure_delta.resolved_rules],
-      introduced_rules: [...body.structure_delta.introduced_rules],
-    },
-    attribution_cleared: body.attribution_cleared,
-    safe_to_apply: body.safe_to_apply,
-  };
 }

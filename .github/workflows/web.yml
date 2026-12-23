@@ -382,7 +382,13 @@ jobs:
           WUWATERM_BACKEND_ROOT: ${{ github.workspace }}/.contract-sources/core
           WUWATERM_WINDOWS_ROOT: ${{ github.workspace }}/.contract-sources/windows
           WUWATERM_WINDOWS_PYTHON: ${{ steps.windows-python.outputs.python }}
-      - run: python -m pytest -m cross_component tests/test_meta_site_contract.py
+      # The pinned Core's copy of the meta contract still expects a 502 for an extra
+      # meta key, which the Web now drops; web/tests/core-additive-fields.test.mjs
+      # asserts the drop. The test is renamed with that change, so this line matches
+      # nothing once backend-ref.txt includes it, and can then be removed.
+      - run: >-
+          python -m pytest -m cross_component tests/test_meta_site_contract.py
+          --deselect tests/test_meta_site_contract.py::test_site_rejects_an_unapproved_key_on_the_real_meta_body
         working-directory: .contract-sources/core
         env:
           WUWATERM_WEB_ROOT: ${{ github.workspace }}/web

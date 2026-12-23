@@ -19,11 +19,10 @@ minute by default) and share its authentication concurrency limit. They do not
 spend the Core business request allowance. An older Core API without this status
 endpoint cannot serve the private workbench; access remains closed.
 
-The status endpoint first shipped in Core v0.7.0; Core v0.6.1 and earlier do not
-include it. The current stable Core release,
-[v0.28.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.28.0), serves it.
-Install that release or a later stable one with the Core repository's API setup
-instructions.
+The workbench supports Core v0.32.0 and later: it expects the response fields and
+capability document those releases send. Install a current stable
+[Core release](https://github.com/My-Denia/WuwaTerm/releases) with the Core
+repository's API setup instructions.
 
 ## Version 0.2.0 and semantic review
 

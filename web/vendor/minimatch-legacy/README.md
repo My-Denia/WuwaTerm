@@ -8,8 +8,8 @@ Named exports remain available to consumers of the modern API.
 The patched implementation addresses
 [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249).
 A plain override to v11 passes the current lint command but breaks callable
-plugin paths (for example React's `jsx-pascal-case` ignore patterns). The
-consumer-resolution regression test covers this compatibility requirement.
+plugin paths (for example React's `jsx-pascal-case` ignore patterns), and no
+test catches that: check such a change by hand.
 Remove the adapter when all consumers use the modern API.
 
 Other audit overrides: `@vercel/og` 1.0.3 brings Satori 0.33.5 for

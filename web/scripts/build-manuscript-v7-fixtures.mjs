@@ -100,15 +100,13 @@ export function buildFixtures() {
   // The v7 label spelled `\u0037` before a real v5 label: JSON.parse keeps the last one, so only a scan of the text sees the duplicate.
   files.set('invalid-escaped-v7-format-duplicate.json', `{"format":"wuwaterm-manuscript-v\\u0037",${baseContent.slice(1)}`);
 
-  const legacy = content => (Buffer.byteLength(content, 'utf8') > 1_048_576 ? 'workfile_too_large' : 'workfile_unsupported_format');
   /** @param {string} file @param {string} [note] */
-  const valid = (file, canonical, note) => ({ file, canonical, legacy_error: legacy(files.get(file)), ...(note ? { note } : {}) });
+  const valid = (file, canonical, note) => ({ file, canonical, ...(note ? { note } : {}) });
   /** @param {string} file @param {'invalid' | 'reader-only' | 'full-only'} schema @param {string} [note] */
   const invalid = (file, schema, note) => ({
     file,
     error: 'workfile_invalid_content',
     ...(schema === 'invalid' ? {} : { schema }),
-    legacy_error: legacy(files.get(file)),
     ...(note ? { note } : {}),
   });
 
@@ -150,7 +148,7 @@ export function buildFixtures() {
       invalid('invalid-v7-duplicate-name.json', 'reader-only'),
       invalid('invalid-v7-missing-key.json', 'invalid'),
       invalid('invalid-v7-unknown-key.json', 'invalid'),
-      { ...invalid('invalid-v7-forbidden-key.json', 'invalid'), error: 'workfile_forbidden_field', legacy_error: 'workfile_forbidden_field' },
+      { ...invalid('invalid-v7-forbidden-key.json', 'invalid'), error: 'workfile_forbidden_field' },
       invalid('invalid-v7-name-61.json', 'invalid'),
       invalid('invalid-v7-rendering-61.json', 'invalid'),
       invalid('invalid-v7-address-25.json', 'invalid'),
@@ -167,7 +165,6 @@ export function buildFixtures() {
     file: 'valid-v7-one-profile.json',
     pad_to_bytes: MAX_V7_BYTES,
     canonical: 'valid-v7-one-profile.json',
-    legacy_error: 'workfile_too_large',
     note: 'The same v7 file padded with spaces to exactly 44 MiB: still accepted.',
   });
   cases.invalid.push({
@@ -175,7 +172,6 @@ export function buildFixtures() {
     pad_to_bytes: MAX_V7_BYTES + 1,
     error: 'workfile_too_large',
     schema: 'reader-only',
-    legacy_error: 'workfile_too_large',
     note: 'One byte over the 44 MiB cap: rejected before any content check.',
   });
 

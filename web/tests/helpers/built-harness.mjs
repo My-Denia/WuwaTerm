@@ -22,7 +22,7 @@ function reply(call) {
   }
   assert.equal(call.path, '/wuwaterm-api/v1/meta');
   return Response.json({ api_version: 'v1', service_version: '0.4.1', term_count: 12345,
-    schema_version: '3.6', source_profile: 'synthetic', source_commit: 'abc123', llm_configured: true, request_id });
+    schema_version: '3.6', source_profile: 'synthetic', source_commit: 'abc123', source_game_version: null, source_resource_version: null, source_changelist: null, llm_configured: true, request_id });
 }
 
 // Wrangler's locked test harness forwards Worker outbound requests to Node's

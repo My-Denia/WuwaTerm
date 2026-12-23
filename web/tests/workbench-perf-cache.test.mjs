@@ -257,7 +257,7 @@ test('proxyTermsRequest never caches upstream errors or schema-mismatch response
         return json({ error: { code: 'internal', message: 'boom' }, request_id: 'req-err' }, 503);
       }
       if (calls === 2) {
-        return json({ query: '今汐', matches: [], request_id: 'req-bad', unexpected: true }, 200);
+        return json({ query: '今汐', request_id: 'req-bad' }, 200);
       }
       return json({
         query: '今汐',

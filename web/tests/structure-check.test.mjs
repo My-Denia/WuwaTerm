@@ -74,14 +74,12 @@ test('without structure-check-v1 the BFF answers structure_check_unavailable and
   });
 });
 
-test('a response that does not match the request is upstream_schema_mismatch; an extra key, a wrong span or a wrong id', async () => {
+test('a response that does not match the request is upstream_schema_mismatch; a wrong span, id, rule or check list', async () => {
   const cases = [
-    body => { body.extra = 1; },
     body => { body.segments[0].findings[0].source_span.text = '4'; },
     body => { body.segments[1].segment_id = 's9'; },
     body => { body.segments[0].findings[0].rule_id = 'number_changed'; },
     body => { body.segments.pop(); },
-    body => { body.segments[0].layout.extra = 0; },
     body => { body.checks.push('numbers'); },
   ];
   for (const mutate of cases) {

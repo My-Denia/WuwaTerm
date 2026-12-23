@@ -5,8 +5,7 @@ source-vendored fork of `braces@3.0.3`, installed under the `braces` import name
 with npm's direct dependency override. Both locked `fast-glob` versions still
 use their original `micromatch` implementation and resolve this patched copy.
 No third-party fork, postinstall patch, downloaded patch or audit exception is
-used. `npm test` runs behavioral security checks on every CI run, while
-`npm audit` runs in the `Web dependency audit` workflow.
+used. `npm audit` runs in the `Web dependency audit` workflow.
 
 ## Provenance and maintenance responsibility
 
@@ -25,7 +24,7 @@ used. `npm test` runs behavioral security checks on every CI run, while
 The repository maintainer owns this patch until it is removed. npm audit knows
 the registry dependency graph but does **not** establish that this private fork
 is safe: changing package identity alone is not remediation. The source changes
-and behavioral security tests below are the evidence for this specific fix.
+below are the evidence for this specific fix.
 Continue checking upstream `braces` advisories while this fork is present.
 
 ## Security boundary and exact source changes
@@ -67,19 +66,14 @@ The original range-limit and ordinary matching semantics remain unchanged.
 
 ## Validation and removal
 
-`npm test` includes `tests/braces-security.test.mjs`: resource/time-isolated
-deep string/AST/cycle regressions, internal entry points, boundary and option
-bypass cases, both actual dependency paths, and normal behavior compared with
-captured official 3.0.3 outputs in `tests/fixtures/braces-3.0.3-semantics.json`.
-The same suite can target untouched official source with
-`WUWATERM_BRACES_UNDER_TEST=/absolute/path/to/braces/index.js`; security tests
-must fail there while normal controls pass. Run the complete Site CI checks,
-not only audit, after changing this package.
+No test in this repository exercises the patch: it serves development tooling
+only. Review any change under this directory by hand. The same regression can be
+reproduced from git history (`tests/braces-security.test.mjs`). The full-tree
+audit of the `Dependency audit` workflow reports a return to the registry
+package.
 
 When an official fixed `braces` release becomes available, inspect its patch
 and advisory status, update the normal dependency resolution, remove the
 direct file dependency/override, this vendor directory and its ESLint CommonJS
-style exception, then repeat the security/compatibility tests and complete Site
-CI. Review the regression tests' private-package identity assertion at that
-time; retain the substantive security regression coverage. Do not switch back
-solely because an advisory entry changes.
+style exception, then run the complete Site CI. Do not switch back solely because
+an advisory entry changes.
