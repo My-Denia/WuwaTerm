@@ -4,7 +4,10 @@ Chinese writes no word boundary, so a two- or three-character name also matches
 inside a longer name the dictionary does not have yet: 卡洛 (Carlow) inside
 卡洛娅. The hit is withdrawn when the character that touches it is one the
 official names carry *inside* a name far more often than right after or before a
-complete one, and no word starts (or ends) at that character.
+complete one, and no word starts (or ends) at that character. Player text puts
+playable characters beside any verb (切长离, 加守岸人), so such verbs decide
+nothing there, and neither does anything beside a name such as 夏空, whose
+characters hardly any other name is built from.
 
 ``name_boundary.json`` holds only those measured characters, two-character
 pieces and a traditional-to-simplified character map; no official sentence. It
@@ -85,6 +88,8 @@ class NameBoundaryTable:
     # Two-character pieces official text uses on their own next to a name (拉起).
     right_pieces: frozenset[str]
     left_pieces: frozenset[str]
+    # Of ``right`` and ``left``, those official text rather uses as words (切, 加).
+    word_chars: frozenset[str]
     name_chars: frozenset[str]
 
 
@@ -105,6 +110,7 @@ def load_name_boundary_table() -> NameBoundaryTable:
         right_strong=frozenset(raw["right_strong"]),
         right_pieces=frozenset(raw["right_pieces"]),
         left_pieces=frozenset(raw["left_pieces"]),
+        word_chars=frozenset(raw["word_chars"]),
         name_chars=frozenset(raw["name_chars"]),
     )
 
@@ -112,7 +118,7 @@ def load_name_boundary_table() -> NameBoundaryTable:
 class NameBoundary:
     """The one place that decides whether a selected name cuts a longer one."""
 
-    __slots__ = ("_table", "_ordinary_by_surface", "_words")
+    __slots__ = ("_table", "_sides", "_words")
 
     def __init__(
         self,
@@ -129,7 +135,11 @@ class NameBoundary:
             for word in boundary_words(categories, table.fold)
             if word[0] in table.right or word[-1] in table.left
         )
-        self._ordinary_by_surface: dict[str, bool] = {}
+        name = (table.right, table.left)
+        word = (table.right_strong, frozenset[str]())
+        playable = (table.right - table.word_chars, table.left - table.word_chars)
+        # The characters after and before each name that carry it on.
+        self._sides: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
         for surface, found in categories.items():
             if (
                 len(surface) in NAME_LENGTHS
@@ -138,15 +148,20 @@ class NameBoundary:
                 and not found & TERM_CATEGORIES
             ):
                 folded = surface.translate(table.fold)
-                self._ordinary_by_surface[surface] = is_ordinary_cjk_word(
-                    folded
-                ) and not table.name_chars.issuperset(folded)
+                common = table.name_chars.issuperset(folded)
+                if "resonator" not in found:
+                    self._sides[surface] = (
+                        name if common or not is_ordinary_cjk_word(folded) else word
+                    )
+                elif common:
+                    self._sides[surface] = playable
 
     def cuts_longer_name(self, text: str, start: int, end: int) -> bool:
         """Whether the hit ``text[start:end]`` is a fragment of a longer name."""
-        ordinary = self._ordinary_by_surface.get(text[start:end])
-        if ordinary is None:
+        sides = self._sides.get(text[start:end])
+        if sides is None:
             return False
+        right, left = sides
         table = self._table
         # A few traditional characters are also simplified ones (伶俐, 著名), so a
         # word counts as written or folded.
@@ -154,7 +169,7 @@ class NameBoundary:
         after = written.translate(table.fold)
         if (
             after
-            and after[0] in (table.right_strong if ordinary else table.right)
+            and after[0] in right
             and after[:2] not in table.right_pieces
             and not any(
                 self._is_word(side[:n])
@@ -163,13 +178,11 @@ class NameBoundary:
             )
         ):
             return True
-        if ordinary:
-            return False
         written = text[max(0, start - MAX_WORD_LEN) : start]
         before = written.translate(table.fold)
         return bool(
             before
-            and before[-1] in table.left
+            and before[-1] in left
             and before[-2:] not in table.left_pieces
             and not any(
                 self._is_word(side[-n:])

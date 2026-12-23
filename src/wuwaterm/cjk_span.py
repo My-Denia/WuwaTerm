@@ -182,6 +182,13 @@ cards of a translation and review-v2's source side read the same decision;
 single-character name sets are the v12 ones. The SHA-256 of
 ``name_boundary.json`` joins the MATCHER_REVISION payload, so a re-measured
 table moves the revision like a new lexicon slice does.
+
+wuwaterm-cjk-matcher-v17 stops withdrawing the complete name of a playable
+character in player shorthand (切维里奈, 弗洛洛加专武, 夏空拉响). Beside such a
+name, a character that official text rather uses as a word of its own decides
+nothing, and a name with a character few other names have is never judged. Other
+speakers keep the v16 rule. The matcher functions, lexicon slice and
+single-character name sets are the v12 ones.
 """
 
 from __future__ import annotations
@@ -375,4 +382,4 @@ def crosses_cjk_word_boundary(text: str, start: int, end: int) -> bool:
     return bool(native_lexicon_gate().crosses_cjk_word_boundary(text, start, end))
 
 
-MATCHER_REVISION = "589e3e9ea02ac41bb1d262defb9a4f43e0879b4507d9be7bea9ee486442bf504"
+MATCHER_REVISION = "9841e27d825cdf3ef075f6a31c205e963e7f8a04a3afcceb37f0937f3759d360"
