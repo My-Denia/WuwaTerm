@@ -129,7 +129,7 @@ The variable names a published tag; there is no `latest`.
 
 The Web release also defaults to the one the checkout records: a clone of the
 v0.9.0 tag installs Web v0.2.0, which rejects manuscript v3 files, and the
-v0.9.1, v0.9.2 and v0.10.0 tags record Web v0.3.1. `main` records Web web-v0.19.0. The `v0.32.5` through `v0.33.0` tags record web-v0.18.6. The `v0.32.3` and `v0.32.4` tags record Web web-v0.18.5. The `v0.32.2` tag records Web web-v0.18.4.
+v0.9.1, v0.9.2 and v0.10.0 tags record Web v0.3.1. `main` records Web web-v0.20.0. The `v0.34.0` and `v0.35.0` tags use Web `web-v0.19.0`. The `v0.32.5` through `v0.33.0` tags record web-v0.18.6. The `v0.32.3` and `v0.32.4` tags record Web web-v0.18.5. The `v0.32.2` tag records Web web-v0.18.4.
 The `v0.31.1`, `v0.31.2`, `v0.32.0` and `v0.32.1` tags record Web web-v0.18.3.
 The `v0.31.0` tag records Web web-v0.18.2. The `v0.29.0`, `v0.29.1` and `v0.30.0` tags record Web v0.17.0, the `v0.28.0` tag records Web v0.15.0, the `v0.25.0`–`v0.27.0` tags record Web v0.13.0, the `v0.24.0` tag records Web v0.11.0, the `v0.23.1` tag and the `v0.23.0` tag record Web v0.11.0, the `v0.21.0` and `v0.22.0` tags record Web v0.10.0, the `v0.20.0` tag records Web v0.9.2, the `v0.19.0` and
 `v0.18.0` tags record Web v0.9.1, the `v0.17.0` tag records Web v0.8.0,
@@ -141,7 +141,7 @@ v0.10.2 tags record Web v0.4.1, which reads and writes manuscript v4, so a
 checkout of any earlier tag passes the release it lacks explicitly:
 
 ```bash
-WUWATERM_WEB_VERSION=web-v0.19.0 ./deploy/setup.sh --with-web --web-origin https://wuwaterm.example
+WUWATERM_WEB_VERSION=web-v0.20.0 ./deploy/setup.sh --with-web --web-origin https://wuwaterm.example
 ```
 
 The Web release line is split by version: up to 0.17.x it is published as
