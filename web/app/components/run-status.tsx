@@ -29,8 +29,8 @@ function statusLine(lang: UiLanguage, run: RunState, now: number, needsRecheck: 
     const cause = failureCause(code);
     if (cause === 'timeout') return s.translateTimedOut;
     if (cause === 'unavailable') return s.translateUnavailable;
-    if (code === 'upstream_rate_limited' || code === 'shared_pool_busy') return s.translateBusy;
-    if (code === 'networkFailed') return s.translateNetworkStop;
+    if (code === 'upstream_rate_limited') return s.translateBusy;
+    if (code === 'networkFailed') return s.translateNetworkFailed;
     return (m.tMsg as Record<string, string>)[code] ?? (m.rMsg as Record<string, string>)[code] ?? (m.errors as Record<string, string>)[code] ?? s.stopGeneric;
   };
   const stopText = (code: string | null) => {
@@ -66,10 +66,12 @@ function statusLine(lang: UiLanguage, run: RunState, now: number, needsRecheck: 
     if (run.phase !== 'stopped') return fill(s.phaseDoneFailed, { n: progress.failed });
     const details = stopDetails();
     if (run.kind !== 'translate') return [fill(s.phaseStopped, { reason: stopText(run.stopCode) }), ...details].join(' ');
-    // These messages already say what to do; every other cause gets the one line that does.
-    const complete = run.stopCode === 'translateTargetChanged' || run.stopCode === 'networkFailed'
-      || (run.stopCode === 'upstream_rate_limited' && !!run.stopRetryAfter);
-    return [complete ? stopText(run.stopCode) : fill(s.translateStopped, { cause: stopText(run.stopCode) }), ...details].join(' ');
+    // A changed translation box and a timed rate limit are whole messages of their own, and so is the network line;
+    // every other cause gets the one sentence that says what to do.
+    const line = run.stopCode === 'networkFailed' ? s.translateNetworkStop
+      : run.stopCode === 'translateTargetChanged' || (run.stopCode === 'upstream_rate_limited' && !!run.stopRetryAfter) ? stopText(run.stopCode)
+      : fill(s.translateStopped, { cause: stopText(run.stopCode) });
+    return [line, ...details].join(' ');
   }
   if (run.kind === 'term') return needsRecheck > 0 ? fill(s.phaseTermDoneRecheck, { n: needsRecheck }) : s.phaseTermDone;
   return run.kind === 'translate' ? s.phaseTranslateDone : s.phaseDone;
