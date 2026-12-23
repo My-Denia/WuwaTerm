@@ -55,6 +55,7 @@ import {
   type TranslateRunPlan,
   type TranslateRunStep,
   type WorkbenchHost,
+  type WorkbenchSnapshot,
 } from './workbench-store.ts';
 import { runFailure } from './workbench-transport.ts';
 import { directionOf } from './direction.ts';
@@ -169,14 +170,30 @@ export function buildTranslatePlan(
   };
 }
 
+/** Whether the boxes themselves hold an unfinished translation that a new run can pick up. */
 export function hasResumableTranslate(
   host: WorkbenchHost,
   d: Draft = host.getState().draft,
   semanticState: SemanticState = host.getState().semantic,
   basis: SessionBasis = host.getState().basis,
+  last: WorkbenchSnapshot['lastTranslation'] = host.getState().lastTranslation,
 ): boolean {
   if (!d.source.trim() || !d.target.trim()) return false;
+  // A quick result left over from another source is not the start of this one.
+  if (last && last.text === d.target && last.source !== d.source) return false;
   return buildTranslatePlan(host, d, semanticState, basis) !== null;
+}
+
+/**
+ * Whether the run in memory can go on where it paused or stopped: the draft is still the one it was writing. The same
+ * test `sendTranslate` makes before each segment.
+ */
+export function canResumeTranslateRun(host: WorkbenchHost): boolean {
+  const { run, draft } = host.getState();
+  const plan = host.rt.translateRun;
+  return run.kind === 'translate' && (run.phase === 'paused' || run.phase === 'stopped')
+    && run.items.some(item => item.status === 'queued' || item.status === 'sending')
+    && !!plan && draft.source === plan.source && directionOf(draft) === plan.direction && draft.target === plan.expectedTarget;
 }
 
 function cachedTmSimilarIndex(host: WorkbenchHost, entries: readonly TmEntry[]): TmSimilarIndex {

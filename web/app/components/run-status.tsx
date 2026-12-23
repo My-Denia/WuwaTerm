@@ -2,7 +2,7 @@
 
 // One run's progress bar, status line and pause / continue / retry buttons. The translation run shows them beside the
 // translate button; term and semantic runs show them with the segment list.
-import type { Ref } from 'react';
+import type { ReactNode, Ref } from 'react';
 import { failureDetails, fill, msg } from '../../lib/messages';
 import { classifyFailure, isQuotaPause, runDisplayState, runProgress } from '../../lib/semantic-run.js';
 import { semanticMsg } from '../../lib/semantic-messages';
@@ -31,7 +31,7 @@ function statusLine(lang: UiLanguage, run: RunState, now: number, needsRecheck: 
     if (code === 'upstream_rate_limited' && run.stopRetryAfter) {
       return fill(s.translationRateLimit, { n: run.stopRetryAfter, button: s.resumeTranslate });
     }
-    if (run.kind === 'translate') return `${(m.tMsg as Record<string, string>)[code] ?? s.stopGeneric} ${s.translateStopped}`;
+    if (run.kind === 'translate') return `${(m.tMsg as Record<string, string>)[code] ?? (m.rMsg as Record<string, string>)[code] ?? s.stopGeneric} ${s.translateStopped}`;
     if (['upstream_rate_limited', 'rate_limited'].includes(code)) return `${(m.tMsg as Record<string, string>)[code] ?? s.stopGeneric} ${s.chargedNoResend}`;
     if ((classifyFailure({ reason: code }) as { action: string }).action === 'stop') return (m.tMsg as Record<string, string>)[code] ?? (m.rMsg as Record<string, string>)[code] ?? s.stopGeneric;
     return code === 'upstream_timeout' ? `${s.stopRepeated} ${s.phaseTimeout}` : s.stopRepeated;
@@ -75,14 +75,18 @@ export function RunProgress({ lang, run, now, needsRecheck = 0 }: { lang: UiLang
   </>;
 }
 
-export function RunActions({ doc, lang, run, pauseRef }: { doc: WorkbenchController; lang: UiLanguage; run: RunState; pauseRef?: Ref<HTMLButtonElement> }) {
+export function RunActions({ doc, lang, run, pauseRef, continueButton }: {
+  doc: WorkbenchController; lang: UiLanguage; run: RunState; pauseRef?: Ref<HTMLButtonElement>;
+  /** A translation run brings its own: it can also go on from the text once the run in memory cannot. */
+  continueButton?: ReactNode;
+}) {
   const s = semanticMsg(lang);
   const progress = runProgress(run) as Progress;
   return <div className="actions">
     {(run.phase === 'running' || run.phase === 'waiting') && <button ref={pauseRef} type="button" className="secondary-button" onClick={() => doc.pauseRun()}>{s.pause}</button>}
     {/* Also while the request sent before a pause is still out: continuing then sends nothing until it answers. */}
-    {(run.phase === 'paused' || run.phase === 'stopped') && run.items.some(i => i.status === 'queued' || i.status === 'sending')
-      && <button type="button" className="secondary-button" onClick={() => doc.resumeRun()}>{run.kind === 'translate' ? s.resumeTranslate : s.resume}</button>}
+    {run.kind === 'translate' ? continueButton : (run.phase === 'paused' || run.phase === 'stopped') && run.items.some(i => i.status === 'queued' || i.status === 'sending')
+      && <button type="button" className="secondary-button" onClick={() => doc.resumeRun()}>{s.resume}</button>}
     {progress.failed > 0 && !isRunActive(run) && <button type="button" className="secondary-button" onClick={() => doc.retryFailedRunItems()}>{s.retryFailed}</button>}
   </div>;
 }

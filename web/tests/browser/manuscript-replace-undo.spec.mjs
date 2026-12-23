@@ -470,7 +470,7 @@ test('plain-text import, in-review translation, alignment recovery, and choice-r
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'long.txt', mimeType: 'text/plain', buffer: Buffer.from('今'.repeat(2005)) });
   await expect(page.locator('.document-workspace')).toHaveAttribute('data-mode', 'manuscript');
   await expectEditorValue(page, '#review-source', '今'.repeat(2005));
-  await expect(page.getByRole('button', { name: '逐段生成译文', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: '翻译全文', exact: true })).toBeEnabled();
 
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'source.md', mimeType: 'text/markdown', buffer: Buffer.from(A.source) });
   await textDialog(page).getByRole('button', { name: '导入并替换', exact: true }).click();

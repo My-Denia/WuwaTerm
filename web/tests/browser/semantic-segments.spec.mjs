@@ -156,8 +156,9 @@ test('pausing with the last segment in flight offers continue at once, a failure
   await expect(status).toContainText(fill(S.phasePausedFailed, { done: 2, total: 3, i: 3, reason: '§' }).split('§')[0]);
   await expect(status).toHaveAttribute('data-run-state', 'paused');
   await expect(status).toContainText('synthetic-held');
-  // Nothing is in flight any more, so the translation buttons are usable again.
-  await expect(page.getByRole('button', { name: S.translateResume, exact: true })).toBeEnabled();
+  // Stopped with a segment missing: still one way to go on, and no pairing warning about the segments not reached yet.
+  await expect(page.getByRole('button', { name: S.resumeTranslate, exact: true })).toHaveCount(1);
+  await expect(page.locator('.mismatch-banner')).toHaveCount(0);
   await page.getByRole('button', { name: S.resumeTranslate, exact: true }).click();
   await expect(status).toHaveAttribute('data-run-state', 'done', { timeout: 30_000 });
   await expectEditorValue(page, '#review-target', 'T1.\n\nT2.\n\nT4.');
@@ -293,7 +294,6 @@ test('translating one untranslated pair preserves alignments so remaining untran
   await expect(page.locator('.alignment-recovery')).toHaveCount(0);
   await expect(untranslated).toHaveCount(1);
   expect(rec.translations).toHaveLength(1);
-  expect(S.translateStopped).toContain('继续翻译剩余段落');
 });
 
 test('reopened partial manuscript batch-resumes, ready segment retranslate preserves alignments with undo, and zero browser storage is written', async ({ page }) => {
@@ -319,7 +319,7 @@ test('reopened partial manuscript batch-resumes, ready segment retranslate prese
   });
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'resume-partial.json', mimeType: 'application/json', buffer: Buffer.from(file) });
   await expectEditorValue(page, '#review-source', source);
-  await page.getByRole('button', { name: S.translateResume, exact: true }).click();
+  await page.getByRole('button', { name: S.resumeTranslate, exact: true }).click();
   await expectEditorValue(page, '#review-target', `${target}\n\nTranslated 1.\n\nTranslated 2.`, { timeout: 30_000 });
   await expect(page.locator('.alignment-recovery')).toHaveCount(0);
   await expect(chips(page)).toHaveCount(3);

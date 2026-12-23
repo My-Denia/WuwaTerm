@@ -533,11 +533,16 @@ export function SemanticWorkbench(props: Props) {
     () => deferredSourceLength > 2000 && !deferredTarget.trim() && !!deferredSource.trim(),
     [deferredSourceLength, deferredSource, deferredTarget],
   );
-  const translateResumable = useMemo(
-    () => panelActive && !translateBlankLong && (long || (deferredDraft.alignments !== null && deferredDraft.alignments.length > 0))
+  const resumableText = useMemo(
+    () => panelActive && !translateBlankLong && (long || !!deferredDraft.alignments?.length)
       && doc.hasResumableTranslate(deferredDraft, deferredSemantic, deferredBasis),
     [panelActive, translateBlankLong, long, doc, deferredDraft, deferredSemantic, deferredBasis],
   );
+  // The same judgement the continue button is drawn from: while there is one, it is the primary action.
+  const resumeTranslateRun = doc.canResumeTranslateRun();
+  const translateResumable = resumeTranslateRun || resumableText;
+  // Segments the run has not reached are not a pairing problem yet.
+  const translationUnfinished = resumeTranslateRun || (run.kind === 'translate' && runActive);
   const showSegments = panelActive && (pairs.length > 1 || long || deferredSemantic.results.length > 0 || hasNonReady || run.kind !== null);
   const translationClosed = !!poolData && (!poolData.translation_enabled || poolData.translations.remaining === 0 || poolData.characters.remaining === 0);
   const reviewsClosed = !!poolData && poolData.reviews.remaining === 0;
@@ -906,7 +911,7 @@ export function SemanticWorkbench(props: Props) {
           : <p>{semanticOn ? fill(s.progress, { done: reviewedCount, total: ready.length }) : fill(s.termProgress, { done: termCounts.current, total: ready.length })}{progress.failed ? fill(s.progressFailed, { n: progress.failed }) : ''}{progress.skipped ? fill(s.progressSkipped, { n: progress.skipped }) : ''}{semanticOn && long ? ` · ${fill(s.termProgress, { done: termCounts.current, total: ready.length })}` : ''}{long && termCounts.saved ? fill(s.termProgressSaved, { n: termCounts.saved }) : ''}{long && termCounts.stale ? fill(s.termProgressStale, { n: termCounts.stale }) : ''}{long && termCounts.finished ? fill(s.termProgressFinished, { n: termCounts.finished }) : ''}</p>}
       </div>
       {run.kind !== 'translate' && <RunProgress lang={lang} run={run} now={now} needsRecheck={needsRecheck} />}
-      {manualViews.length > 0 && <div className="mismatch-banner" role="status" aria-live="polite" data-mismatch-count={manualViews.length}>
+      {manualViews.length > 0 && !translationUnfinished && <div className="mismatch-banner" role="status" aria-live="polite" data-mismatch-count={manualViews.length}>
         <p className="mismatch-title"><strong>{fill(s.mismatchTitle, { n: manualViews.length })}</strong></p>
         <p>{s.mismatchBody}</p>
         <p className="track-note">{fill(s.mismatchList, { list: numberList(manualViews.map(v => v.pair.index + 1)) })}</p>
@@ -914,7 +919,7 @@ export function SemanticWorkbench(props: Props) {
       </div>}
       {(semanticOn || contextOn) && <label className="inline-check"><input type="checkbox" checked={usePrecedents} onChange={e => doc.setUsePrecedents(e.target.checked)} />{s.precedents}</label>}
       {run.kind !== 'translate' && <RunActions doc={doc} lang={lang} run={run} />}
-      {manualViews.length > 0 && (singleBreakCounts.source > 0 || singleBreakCounts.target > 0) && <div className="split-lines">
+      {manualViews.length > 0 && !translationUnfinished && (singleBreakCounts.source > 0 || singleBreakCounts.target > 0) && <div className="split-lines">
         <p>{fill(s.linesEverywhereHint, { n: manualViews.length, s: singleBreakCounts.source, t: singleBreakCounts.target })}</p>
         <button type="button" className="secondary-button" onClick={linesEverywhere}>{s.linesEverywhere}</button>
       </div>}

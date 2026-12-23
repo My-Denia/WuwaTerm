@@ -4,7 +4,6 @@
 // running translation's progress. It subscribes by itself so the run clock does not re-render the editors.
 import { memo, useDeferredValue, useEffect, useMemo, useRef } from 'react';
 import { scalarLength } from '../../../lib/editor-coords';
-import { isLong } from '../../../lib/long-review.ts';
 import { fill } from '../../../lib/messages';
 import { runProgress } from '../../../lib/semantic-run.js';
 import { semanticMsg } from '../../../lib/semantic-messages';
@@ -37,14 +36,18 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
     () => !!deferred.draft.source.trim() && !deferred.draft.target.trim() && scalarLength(deferred.draft.source) > 2000,
     [deferred.draft],
   );
-  const resumable = useMemo(() => {
-    const { draft: live, semantic: state, basis: liveBasis, lastTranslation: last } = deferred;
-    // A quick result left over from another source is not the start of this one.
-    if (last && last.text === live.target && last.source !== live.source) return false;
-    return (isLong(live) || !!live.alignments?.length) && doc.hasResumableTranslate(live, state, liveBasis);
-  }, [deferred, doc]);
+  const resumableText = useMemo(
+    () => doc.hasResumableTranslate(deferred.draft, deferred.semantic, deferred.basis, deferred.lastTranslation),
+    [deferred, doc],
+  );
   const runActive = isRunActive(run, pairTranslating);
   const translating = run.kind === 'translate';
+  // One way to go on at a time: the run still in memory, or else a new one from what the boxes hold.
+  const resumeRun = doc.canResumeTranslateRun();
+  const resumeText = !resumeRun && !runActive && resumableText;
+  const continueButton = (resumeRun || resumeText) && <button
+    type="button" className="primary-button" disabled={!resumeRun && (tmPreparing || translationClosed)}
+    onClick={() => { if (resumeRun) doc.resumeRun(); else void doc.startTranslateRun(); }}>{s.resumeTranslate}</button>;
 
   // The button that started the run is disabled or gone by now; keep keyboard users on the run's own control.
   const pauseRef = useRef<HTMLButtonElement>(null);
@@ -59,16 +62,14 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
 
   return <>
     {blankLong && !runActive && <div className="long-translate"><p>{s.translateLongHint}</p></div>}
-    {resumable && !runActive && <div className="long-translate">
+    {resumeText && !translating && <div className="long-translate">
       <p>{s.translateResumeHint}</p>
-      <div className="actions">
-        <button type="button" className="primary-button" disabled={tmPreparing || translationClosed} onClick={() => void doc.startTranslateRun()}>{s.translateResume}</button>
-      </div>
+      <div className="actions">{continueButton}</div>
     </div>}
     {translating && <div className="translate-run" data-testid="translate-run">
       <RunProgress lang={lang} run={run} now={now} />
       <p className="run-count">{fill(s.translateProgress, runProgress(run) as { done: number; total: number })}</p>
-      <RunActions doc={doc} lang={lang} run={run} pauseRef={pauseRef} />
+      <RunActions doc={doc} lang={lang} run={run} pauseRef={pauseRef} continueButton={continueButton} />
     </div>}
   </>;
 });

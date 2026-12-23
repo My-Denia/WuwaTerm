@@ -275,7 +275,7 @@ test('an admitted translation rate limit advises a wait and only continues manua
   const file = serializeWorkfile({ source, target, direction: 'en', alignments, choices: [], history: [] });
   await page.getByLabel('选择稿件文件').setInputFiles(asFile(file));
   await expectEditorValue(page, '#review-source', source);
-  await page.getByRole('button', { name: S.translateResume, exact: true }).click();
+  await page.getByRole('button', { name: S.resumeTranslate, exact: true }).click();
   const resume = page.getByRole('button', { name: S.resumeTranslate, exact: true });
   await expect(status(page)).toHaveAttribute('data-run-state', 'failed');
   const reason = fill(S.translationRateLimit, { n: 37, button: S.resumeTranslate });
@@ -283,6 +283,7 @@ test('an admitted translation rate limit advises a wait and only continues manua
   const completed = [target, sections[0][1]].join('\n\n');
   await expectEditorValue(page, '#review-target', completed);
   await expect(page.locator('.mismatch-banner')).toHaveCount(0);
+  await expect(resume).toHaveCount(1);
   for (const [width, height] of [[390, 844], [1440, 900]]) {
     await page.setViewportSize({ width, height });
     await status(page).evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));

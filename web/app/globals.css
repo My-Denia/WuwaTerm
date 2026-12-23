@@ -178,7 +178,8 @@ form > .more-actions-menu { margin-top:10px; }
 /* Long source: the start button and run progress, between the source and the translation. */
 .long-run { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; }
 .long-run:empty { display:none; }
-.long-run .actions,.long-run .long-translate,.long-run .translate-run { margin-top:0; }
+/* Direct children only: the buttons inside a run keep their room, or a focus ring lands on the line above. */
+.long-run > .actions,.long-run > .long-translate,.long-run > .translate-run { margin-top:0; }
 .long-run .long-translate { flex:1 1 240px; }
 .long-run .long-translate p { margin:0; }
 .long-run .long-translate .actions { margin-top:8px; }

@@ -145,6 +145,7 @@ import {
 import { shallowEqual } from './workbench-selector.ts';
 import { paragraphProtectionNeeded, remapParagraphProtection } from './workbench-protection.ts';
 import {
+  canResumeTranslateRun as tmCanResumeTranslateRun,
   hasResumableTranslate as tmHasResumableTranslate,
   sendTranslate,
   startIncrementalTmTranslateRun as tmStartIncrementalRun,
@@ -1116,9 +1117,10 @@ export class WorkbenchController {
   retryFailedRunItems(): void { runRetryFailed(this.host); }
   resetRun(): void { runReset(this.host); }
   stopRun(): void { this.resetRun(); }
-  hasResumableTranslate(d: Draft = this.state.draft, semanticState: SemanticState = this.state.semantic, basis: SessionBasis = this.state.basis): boolean {
-    return tmHasResumableTranslate(this.host, d, semanticState, basis);
+  hasResumableTranslate(d: Draft = this.state.draft, semanticState: SemanticState = this.state.semantic, basis: SessionBasis = this.state.basis, last = this.state.lastTranslation): boolean {
+    return tmHasResumableTranslate(this.host, d, semanticState, basis, last);
   }
+  canResumeTranslateRun(): boolean { return tmCanResumeTranslateRun(this.host); }
   startSemanticRun(only?: PairView[], lang?: UiLanguage): void { runStartSemantic(this.host, only, lang); }
   startTermRun(onlyIndices?: readonly number[]): void {
     // Short manuscripts have one review unit and no long-run records.
