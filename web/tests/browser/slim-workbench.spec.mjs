@@ -71,6 +71,11 @@ for (const size of SIZES) {
     await expect(toggle(page)).toHaveText('检查译文');
     await expect(toggle(page)).toHaveAttribute('aria-expanded', 'false');
     await expect(panel(page)).toBeHidden();
+    if (size.width === 1440) {
+      // Side by side, the short translation's box is as tall as the long source's.
+      const [a, b] = await page.locator('.editor-panes .cm-editor').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height));
+      expect(Math.abs(a - b)).toBeLessThanOrEqual(1);
+    }
     await copy.scrollIntoViewIfNeeded();
     await shot(page, testInfo, `4-translated-${tag}`);
 

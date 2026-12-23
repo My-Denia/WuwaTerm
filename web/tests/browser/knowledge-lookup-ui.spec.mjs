@@ -626,7 +626,7 @@ test.describe('WC desktop (1440x900)', () => {
     // Clear target and start incremental TM translation: seg 1 reuses from TM, seg 2 is held in flight.
     await fillEditor(page, '#review-target', '');
     await page.locator('[data-inspector-tab="review"]').click();
-    await page.getByRole('button', { name: M_ZH.review.translateIdle, exact: true }).click();
+    await page.getByRole('button', { name: S_ZH.translateLong, exact: true }).click();
 
     const receipt = page.getByTestId('tm-run-receipt');
     await expect(receipt).toBeVisible();
@@ -659,7 +659,7 @@ test.describe('WC desktop (1440x900)', () => {
     await page.getByRole('button', { name: M_ZH.review.alignmentReset, exact: true }).click();
     await fillEditor(page, '#review-target', '');
     await page.locator('[data-inspector-tab="review"]').click();
-    await page.getByRole('button', { name: M_ZH.review.translateIdle, exact: true }).click();
+    await page.getByRole('button', { name: S_ZH.translateLong, exact: true }).click();
     await expect(receipt).toHaveAttribute('data-reused', '2');
     await expect(receipt).toHaveAttribute('data-retranslated', '0');
     await expect(receipt).toHaveAttribute('data-pending-retranslate', '0');
@@ -743,7 +743,7 @@ test.describe('WC mobile (390x844)', () => {
     // Also verify single-segment manuscript translation fills target & records prompt references cleanly.
     await fillEditor(page, '#review-source', '今汐与声骸。');
     await fillEditor(page, '#review-target', '');
-    await page.getByRole('button', { name: M_ZH.review.translateIdle, exact: true }).click();
+    await page.getByRole('button', { name: S_ZH.translateLong, exact: true }).click();
     await expect(page.getByTestId('prompt-references-panel')).toBeVisible();
     await assertNoHorizontalOverflow(page);
   });

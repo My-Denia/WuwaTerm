@@ -9,13 +9,13 @@ const SOURCE = '今汐。';
 const TARGET = 'Jinhsi.';
 
 const ZH = {
-  check: '核对术语', fresh: '仅获取新依据', undo: '撤销修订',
+  submit: '检查译文', check: '核对术语', fresh: '仅获取新依据', undo: '撤销修订',
   clear: '清空稿件', save: '保存稿件', import: '导入稿件',
   exportTxt: '导出译文', exportResult: '导出当前结果', exportMarkdown: '导出 Markdown 报告',
   importFile: '选择稿件文件',
 };
 const EN = {
-  check: 'Check terms', fresh: 'Fetch fresh basis only', undo: 'Undo edit',
+  submit: 'Check translation', check: 'Check terms', fresh: 'Fetch fresh basis only', undo: 'Undo edit',
   clear: 'Clear manuscript', save: 'Save manuscript', import: 'Import manuscript',
   exportTxt: 'Export translation', exportResult: 'Export current result', exportMarkdown: 'Export Markdown report',
   importFile: 'Choose a manuscript file',
@@ -130,7 +130,7 @@ async function layout(page) {
   });
 }
 
-test('the input form and its Check terms action precede every manuscript file tool', async ({ page }) => {
+test('the input form and its check action precede every manuscript file tool', async ({ page }) => {
   await open(page, 60);
   await fillPair(page);
   const order = await documentOrder(page);
@@ -152,14 +152,14 @@ test('the input form and its Check terms action precede every manuscript file to
 for (const [name, viewport] of [['desktop', { width: 1280, height: 720 }], ['390px', { width: 390, height: 844 }]]) {
   test.describe(`${name} primary action geometry`, () => {
     test.use({ viewport });
-    test('Check terms renders above all draft tools with no horizontal overflow', async ({ page }, testInfo) => {
+    test('the check action renders above all draft tools with no horizontal overflow', async ({ page }, testInfo) => {
       await open(page, 60);
       for (const [language, labels, toggle] of [['中文', ZH, null], ['English', EN, 'English']]) {
         if (toggle) await switchTo(page, toggle);
         await fillPair(page);
         await page.screenshot({ path: testInfo.outputPath(`primary-actions-${name}-${language}.png`), fullPage: true });
         const box = await layout(page);
-        const check = page.getByRole('button', { name: labels.check, exact: true });
+        const check = page.getByRole('button', { name: labels.submit, exact: true });
         await expect(check).toBeEnabled();
         await expect(check).toBeVisible();
         // The whole form, including its primary action, ends before draft tools start.
@@ -210,7 +210,7 @@ test('keyboard order keeps the primary action before draft tools and skips it wh
   expect(emptyNext.inDraftActions).toBe(true);
   expect(emptyNext.label).toBe(ZH.import);
 
-  // Filled form: source -> target -> Check terms.
+  // Filled form: source -> target -> Check translation.
   await fillPair(page);
   await page.locator('#review-source').focus();
   await page.keyboard.press('Tab');
@@ -218,7 +218,7 @@ test('keyboard order keeps the primary action before draft tools and skips it wh
   await page.keyboard.press('Tab');
   const onCheck = await active();
   expect(onCheck.isCheck).toBe(true);
-  expect(onCheck.label).toBe(ZH.check);
+  expect(onCheck.label).toBe(ZH.submit);
   // The next stop is the existing undo action of the form group, not a manuscript file tool.
   await page.keyboard.press('Tab');
   const onUndo = await active();

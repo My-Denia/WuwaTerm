@@ -100,7 +100,7 @@ form button:not(.secondary-button):not(.clear-input):not(.text-button):hover:not
 .document-workspace[data-mode="manuscript"] .manuscript-workspace:has(> .workspace-inspector[hidden]) { grid-template-columns:minmax(0,1fr); }
 /* Below the manuscript on a narrow screen, so it says how to get back. */
 .inspector-back { display:none; }
-@media(max-width:1039px) { .inspector-back { display:inline-flex; margin-bottom:8px; } }
+@media(max-width:1039px) { .workspace-inspector > .inspector-back { display:inline-flex; margin:0 0 8px 18px; } }
 .review-summary { margin-top:18px; padding:14px; border:1px solid var(--line); border-radius:8px; font-size:13px; line-height:1.8; }
 .review-summary p { margin:0 0 8px; }
 .review-current { color:var(--accent); }
@@ -227,14 +227,6 @@ footer div { display:flex; gap:20px; }
 .provenance dl { display: grid; gap: 12px; margin: 0 0 14px; }
 .provenance-row dt { color: var(--muted); font-size: 11px; }
 .provenance-row dd { margin: 2px 0 0; overflow-wrap: anywhere; font-size: 14px; }
-
-/* First-run guide for the review workbench: three steps, shown only while
-   the workbench is untouched, so it never competes with real content. */
-.guide-steps { list-style:none; counter-reset:step; margin:0 0 22px; padding:16px 18px; border:1px solid var(--line); border-radius:8px; display:grid; gap:12px; }
-.guide-steps li { counter-increment:step; position:relative; padding-left:38px; font-size:13px; line-height:1.7; }
-.guide-steps li::before { content:counter(step); position:absolute; left:0; top:1px; width:24px; height:24px; display:grid; place-items:center; border:1px solid var(--accent); border-radius:50%; color:var(--accent); font-size:12px; font-weight:700; }
-.guide-steps strong { display:block; color:var(--text); }
-.guide-steps span { color:var(--muted); }
 
 /* Candidate-bound literal revision, with native occurrence radios. */
 .revision-dialog { width:min(640px,calc(100% - 32px)); max-height:calc(100dvh - 32px); overflow-y:auto; overflow-wrap:anywhere; }
@@ -679,6 +671,13 @@ footer div { display:flex; gap:20px; }
 .document-workspace[data-mode="manuscript"] .editor-pane textarea,.document-workspace[data-mode="manuscript"] .editor-pane .markdown-preview { min-height:clamp(200px,34vh,400px); }
 .markdown-preview { width:100%; height:220px; overflow-y:auto; padding:13px 14px; border:1px solid var(--field-line); border-radius:8px; background:var(--field-bg); color:var(--text); font-size:14px; line-height:1.75; overflow-wrap:anywhere; }
 .document-workspace[data-mode="manuscript"] .editor-pane .markdown-preview { height:clamp(200px,34vh,400px); }
+/* Side by side, both boxes are as tall as the longer text makes one of them. */
+@media(min-width:1240px) {
+  .document-workspace[data-mode="manuscript"] .editor-panes[data-layout="split"] > .editor-pane,
+  .document-workspace[data-mode="manuscript"] .editor-panes[data-layout="split"] .cm6-editor-host:not([hidden]) { display:flex; flex-direction:column; }
+  .document-workspace[data-mode="manuscript"] .editor-panes[data-layout="split"] .cm6-editor-host,
+  .document-workspace[data-mode="manuscript"] .editor-panes[data-layout="split"] .cm-editor { flex:1 1 auto; }
+}
 .markdown-preview > :first-child { margin-top:0; }
 .markdown-preview > :last-child { margin-bottom:0; }
 .markdown-preview .md-h1 { margin:14px 0 8px; font-size:18px; line-height:1.35; color:var(--text); }
@@ -704,7 +703,6 @@ footer div { display:flex; gap:20px; }
 .translation-result { margin-top:14px; padding-top:12px; }
 .translation-result .field-hint { margin-top:6px; }
 .manuscript-save-state { margin:16px 0 8px; font-size:12px; }
-.document-workspace .guide-steps { margin-bottom:14px; }
 
 /* Knowledge lookup (WC), retrieval mode control, and collapsible prompt references panel. */
 .knowledge-lookup,.prompt-references-panel { min-width:0; max-width:100%; overflow-wrap:anywhere; }
@@ -790,6 +788,7 @@ footer div { display:flex; gap:20px; }
   .manuscript-editor-pane,.manuscript-review-pane,.term-lookup,.my-terms,.my-memory,.concordance-panel { padding:14px; }
   .workspace-inspector { padding:0; }
   .inspector-panel { padding:14px; }
+  .workspace-inspector > .inspector-back { margin-left:14px; }
   .entity-profiles-grid { grid-template-columns:minmax(0,1fr); }
   .inspector-tabs [role="tab"] { min-height:40px; padding:6px 6px; font-size:11px; }
   .cm6-editor-host .cm-scroller { min-height:180px; max-height:360px; }

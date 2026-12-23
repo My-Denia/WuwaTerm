@@ -335,12 +335,12 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   );
   const translationClosedNotice = translationClosed && <p className="notice-state">{pool.kind === 'success' && !pool.data.translation_enabled ? m.tMsg.translation_disabled : m.tMsg.translation_pool_exhausted}</p>;
   const translateButton = !quick && !canResumeRun && ((!!source.trim() && (!target.trim() || sourceDirtyForTranslation)) || translating)
-    && <button className={translatePrimary ? undefined : 'secondary-button'} type="button" disabled={!source.trim() || phase === 'loading' || translating || semanticRunActive || snapshot.tmPreparing || translationClosed} onClick={onTranslateInReview}>{translating || snapshot.tmPreparing ? m.review.translateLoading : target.trim() ? m.review.translateUpdate : longSource ? semanticMsg(lang).translateLong : m.review.translateIdle}</button>;
+    && <button className={translatePrimary ? undefined : 'secondary-button'} type="button" disabled={!source.trim() || phase === 'loading' || translating || semanticRunActive || snapshot.tmPreparing || translationClosed} onClick={onTranslateInReview}>{translating || snapshot.tmPreparing ? m.review.translateLoading : target.trim() ? m.review.translateUpdate : semanticMsg(lang).translateLong}</button>;
   const sendingRun = useWorkbenchSelector(doc, selectSendingRun);
   const hasText = Boolean(source.trim() || target.trim());
   const bothTexts = !!source.trim() && !!target.trim();
-  // One way into the review at a time: texts that did not come from this page and have no result yet keep the check
-  // button, which asks for one; otherwise a button that only opens and closes the panel.
+  // One way into the review at a time, under one name: texts that did not come from this page and have no result yet
+  // get a submit button, which asks for one; otherwise a button that only opens and closes the panel.
   const checkSubmit = !quick && !longInput && bothTexts && !latest && !reviewOpen && reviewCount === 0 && validInput && !reviewsClosed && lastTranslation?.text !== target;
   // A translation on its way is not offered for checking yet; an open panel can still be closed.
   const reviewToggle = !quick && !checkSubmit && (reviewOpen || (!sendingRun && !translating && (reviewCount > 0 || bothTexts)))
@@ -409,9 +409,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
     if (event.target.closest('#review-source, [data-editor-id="review-source"]')) lastSide.current = 'source';
   }}>
     {!quick && !latest && !source.trim() && !target.trim() && choices.length === 0 && (
-      <ol className="guide-steps" aria-label={m.review.guideAria} role="list">
-        {m.review.guide.map((step, i) => <li key={i}><strong>{step.title}</strong><span>{step.body}</span></li>)}
-      </ol>
+      <p className="track-note">{m.review.emptyGuide}</p>
     )}
     <form onSubmit={quick ? onTranslateQuick : onSubmit}>
       {(!quick || hasText) && <div className="editor-toolbar" role="group" aria-label={w.editorToolbarAria}>
@@ -590,7 +588,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           <button className="secondary-button" type="button" onClick={() => fileBox.current?.click()}>{m.translation.importFile}</button>
           <button className="secondary-button" type="button" onClick={() => doc.setWorkspaceMode('manuscript')}>{w.openManuscript}</button>
         </> : <>
-          {checkSubmit && <button type="submit" disabled={phase === 'loading' || translating}>{m.review.checkIdle}</button>}
+          {checkSubmit && <button type="submit" disabled={phase === 'loading' || translating}>{w.reviewOpen}</button>}
           {!longSource && translateButton}
           {(phase === 'loading' || translating) && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.review.cancelWait}</button>}
         </>}

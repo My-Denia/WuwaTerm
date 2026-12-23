@@ -98,7 +98,7 @@ test('a long quick translation moves to manuscript review in place, and can be s
   await page.getByRole('dialog', { name: '用导入的稿件替换当前稿件？' }).getByRole('button', { name: '导入并替换', exact: true }).click();
   await expectEditorValue(page, '#review-target', target);
   await fillEditor(page, '#review-target', B.target);
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查译文', exact: true }).click();
   await expect(page.locator('.review-current')).toBeVisible();
   expect(reviews).toHaveLength(1);
 });

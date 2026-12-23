@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
 import { msg } from '../../lib/messages.ts';
+import { semanticMsg } from '../../lib/semantic-messages.ts';
 import {
   TM_FORMAT,
   TM_SCHEMA_VERSION,
@@ -866,7 +867,7 @@ test('direct /api/dictionary identity, P1-03 partial-target guard, and batch inc
   // Now clear target and run incremental translation on identical 3-paragraph source:
   // all 3 segments reuse from verified TM with 0 /api/translations calls, 0 /api/structure-checks HTTP calls (verified locally via WASM), and non-text receipt!
   await fillEditor(page, '#review-target', '');
-  await page.getByRole('button', { name: m.review.translateIdle, exact: true }).click();
+  await page.getByRole('button', { name: semanticMsg('zh').translateLong, exact: true }).click();
   await expectEditorValue(
     page,
     '#review-target',
