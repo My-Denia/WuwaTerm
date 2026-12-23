@@ -388,6 +388,9 @@ release. That boundary has not moved.
   `v0.8.2`, `v0.8.1`, `v0.8.0`, `v0.7.2`, `v0.7.1` and `v0.7.0`. Set
   `NEXT_VERSION` to the derived tag explicitly before any release command
   below.
+- After publication, update the standalone Core download links in `README.md`
+  and `README.zh-CN.md`. Update the latest release and supported lines in
+  `SECURITY.md`, and check client requirements against their release notes.
 - `contracts/products.json` is a dated snapshot of releases that exist, not a
   target-version file. Core `0.34.0` and its published asset hashes are recorded
   there. For a future release, update `products.core.release` only after it is
@@ -669,21 +672,17 @@ The 0.8.0 capability checks still apply to this release:
   `v0.6.3` (`d0bd6c4b2b4c6e55315dc1b804d379c02aebb854`). `ci_pins` in
   `contracts/products.json` names the same Web and Windows revisions as
   `contracts/web-ref.txt` and `contracts/windows-ref.txt` on `main`.
-- Telegram pins an exact Core wheel for in-process mode; do not claim a new Core
-  release reaches that in-process wheel until its own lock is moved and
-  released. Telegram `0.18.0` pins the published Core `v0.33.0` wheel and
+- Telegram `0.18.0` requires the Core HTTP API for lookup and translation.
+  A missing `WUWATERM_CORE_API_URL` or `WUWATERM_CORE_MODE=local` stops the
+  bot before polling. The bot does not open a dictionary. Its pinned Core
+  wheel handles text processing and segmentation in the bot. Updating the
+  HTTP service leaves that wheel unchanged until Telegram updates
+  `core-lock.json` and releases again.
+  Telegram `0.18.0` and `0.17.0` pin the published Core `v0.33.0` wheel and
   Linux native wheel `0.4.4` (runtime range remains `>=0.32.2,<1.0`; `0.16.1` pinned Core `v0.32.5`; `0.16.0`
   pinned Core `v0.32.2`; `0.15.0` pinned Core `v0.31.2`; `0.14.0` pinned Core `v0.28.0`; `0.13.0` pinned Core `v0.24.0`; `0.12.0` pinned Core `v0.23.1`; `0.11.0`
   pinned Core `v0.22.0`; `0.10.0` and `0.9.0` pinned Core `v0.20.0`; `0.8.0`
-  and `0.7.0` pinned Core `v0.16.0`) and accepts the schema 3 terms database
-  Core 0.27+ writes (legacy schema 2 also accepted) while
-  also supporting pure HTTP Core mode
-  (`WUWATERM_CORE_MODE=http`), which is how the production VPS runs
-  `wuwaterm-telegram` `v0.17.0` against the production Core recorded in
-  `contracts/products.json` (`products.core.adoption_note`). A Core release
-  reaches Telegram users' pinned
-  in-process wheel only after WuwaTerm-Telegram moves `core-lock.json` to the
-  new tag and releases, which this checklist does not assume.
+  and `0.7.0` pinned Core `v0.16.0`).
 
 The installer and Web checks from 0.7.x still apply to this release:
 

@@ -1101,9 +1101,8 @@
         "core_package_version": "0.33.0",
         "core_wheel_sha256": "acee0949504feb7d5821a67df8f73ccadf106b558e2d927e9be7e524f10832e9",
         "core_lock": "https://github.com/My-Denia/WuwaTerm-Telegram/blob/8845e105c07018743fdefa820c52940d8a065699/core-lock.json",
-        "terms_database_schema_version": "3",
-        "http_api_required": false,
-        "note": "core-lock.json pins Core 0.33.0 and its Linux native wheel 0.4.4 (b43b35759f59afd0deec4fff7a9e883f31f19de81d0c4c4d3459aa1bec9da80d). Telegram requires wuwaterm>=0.32.2,<1.0. Local mode accepts schema 3 and legacy schema 2. The installer selects HTTP mode."
+        "http_api_required": true,
+        "note": "core-lock.json pins Core 0.33.0 and its Linux native wheel 0.4.4 (b43b35759f59afd0deec4fff7a9e883f31f19de81d0c4c4d3459aa1bec9da80d). Telegram requires wuwaterm>=0.32.2,<1.0. The pinned wheel handles text processing and segmentation in the bot. Lookup and translation require the Core HTTP API. The bot never opens a terms database."
       },
       "instructions": [
         "https://github.com/My-Denia/WuwaTerm-Telegram/blob/8845e105c07018743fdefa820c52940d8a065699/README.md",
