@@ -203,7 +203,6 @@ def _exclusion_corpus() -> tuple[dict[str, str], dict[str, str]]:
     for index in range(3):
         en[f"brook_{index}"] = f"Brook runs, line {index}."
         zh[f"brook_{index}"] = f"溪流在流，第{index}行。"
-    # Text with CJK uses the full lockable set and is still counted.
     en["mixed"] = "Wren 说话了。"
     zh["mixed"] = "有人说话了。"
     return en, zh
@@ -312,8 +311,7 @@ def _zh_exclusion_corpus() -> tuple[dict[str, str], dict[str, str]]:
     # Lines without a parallel en are skipped.
     for index in range(5):
         zh[f"no_en_{index}"] = f"雷恩没有英文，第{index}行。"
-    # Latin words beside CJK still count the CJK spans; the Latin surface
-    # is tried (first-character bucket) but never counted.
+    # Only the CJK span counts in a mixed line.
     zh["mixed"] = "雷恩 Wren 说话了。"
     en["mixed"] = "Someone spoke."
     return zh, en

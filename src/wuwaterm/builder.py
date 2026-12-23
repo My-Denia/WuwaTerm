@@ -858,7 +858,22 @@ def iter_dimbreath_records(
     return records
 
 
-_ASCII_LETTER_RUN_RE = re.compile(r"[A-Za-z]+")
+class _ExclusionDictionary:
+    """The same exact, uninflected surfaces serve both corpus scans."""
+
+    def __init__(self, db_path: str | Path) -> None:
+        from .lookup import TermService
+        from .term_matching import TermSpanMatcher, exact_lockable_sources
+
+        with closing(TermService(db_path)) as service:
+            self.entries = service.entries()
+        self.matcher = TermSpanMatcher.build(
+            exact_lockable_sources(self.entries), include_plural=False
+        )
+
+
+def _exclusion_dictionary(source: str | Path | _ExclusionDictionary) -> _ExclusionDictionary:
+    return source if isinstance(source, _ExclusionDictionary) else _ExclusionDictionary(source)
 
 
 def _is_cjk_text(text: str) -> bool:
@@ -873,7 +888,7 @@ def _is_latin_surface(text: str) -> bool:
 
 
 def measure_free_text_exclusions(
-    db_path: str | Path,
+    db_path: str | Path | _ExclusionDictionary,
     en_map: dict[str, str],
     zh_map: dict[str, str],
     *,
@@ -891,31 +906,12 @@ def measure_free_text_exclusions(
     FREE_TEXT_LOCK_MAX_ALIGNED_RATIO. The value is compact, key-sorted JSON
     with surfaces sorted, so equal inputs give equal bytes.
     """
-    from .lookup import TermService
-    from .term_matching import exact_lockable_sources, select_term_spans
-
-    with closing(TermService(db_path)) as service:
-        entries = service.entries()
-    lockable = exact_lockable_sources(entries)
+    dictionary = _exclusion_dictionary(db_path)
     aligned_zh: dict[str, set[str]] = defaultdict(set)
-    for entry in entries:
+    for entry in dictionary.entries:
         if entry.en and entry.zh:
             aligned_zh[entry.en].add(entry.zh)
             aligned_zh[entry.zh].add(entry.zh)
-
-    # A matching surface's longest ASCII letter run is a whole letter run of
-    # the text: inner runs are bounded by the surface itself and edge runs
-    # by the ASCII word-boundary check. Surfaces without such a run are
-    # always tried, and text containing CJK falls back to the full set so
-    # Chinese surfaces keep their place in span selection.
-    by_anchor: dict[str, list[int]] = defaultdict(list)
-    always: list[int] = []
-    for index, (source, _official) in enumerate(lockable):
-        runs = _ASCII_LETTER_RUN_RE.findall(source)
-        if runs:
-            by_anchor[max(runs, key=len)].append(index)
-        elif not _is_cjk_text(source):
-            always.append(index)
 
     counts: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     for index, (text_key, text) in enumerate(en_map.items(), 1):
@@ -924,16 +920,7 @@ def measure_free_text_exclusions(
         zh_text = zh_map.get(text_key)
         if zh_text is None:
             continue
-        if _is_cjk_text(text):
-            candidates = lockable
-        else:
-            indexes = set(always)
-            for run in set(_ASCII_LETTER_RUN_RE.findall(text)):
-                indexes.update(by_anchor.get(run, ()))
-            if not indexes:
-                continue
-            candidates = tuple(lockable[index] for index in sorted(indexes))
-        for span in select_term_spans(text, candidates, text, 0):
+        for span in dictionary.matcher.select_spans(text, text, 0):
             surface = span.source
             if not _is_latin_surface(surface):
                 continue
@@ -973,7 +960,7 @@ _ZH_ALIGNMENT_QUOTE_CHARS = "\"'“”‘’«»『』「」"
 
 
 def measure_free_text_zh_exclusions(
-    db_path: str | Path,
+    db_path: str | Path | _ExclusionDictionary,
     zh_map: dict[str, str],
     en_map: dict[str, str],
     *,
@@ -995,27 +982,12 @@ def measure_free_text_zh_exclusions(
     value is compact, key-sorted JSON with surfaces sorted, so equal inputs
     give equal bytes.
     """
-    from .lookup import TermService
-    from .term_matching import exact_lockable_sources, select_term_spans
-
-    with closing(TermService(db_path)) as service:
-        entries = service.entries()
-    lockable = exact_lockable_sources(entries)
+    dictionary = _exclusion_dictionary(db_path)
     aligned_en: dict[str, set[str]] = defaultdict(set)
-    for entry in entries:
+    for entry in dictionary.entries:
         if entry.en and entry.zh:
             aligned_en[entry.zh].add(entry.en)
             aligned_en[entry.en].add(entry.en)
-
-    # A matching surface's first character must occur in the text, so every
-    # surface lives in its first character's bucket and a line only tries
-    # the buckets of the characters it contains. Buckets are merged in
-    # lockable order, so span selection is identical to the full set (the
-    # candidate-build verification re-counts without the prefilter and
-    # requires byte-identical output).
-    by_first: dict[str, list[int]] = defaultdict(list)
-    for index, (source, _official) in enumerate(lockable):
-        by_first[source[0]].append(index)
 
     variant_cache: dict[str, tuple[str, ...]] = {}
 
@@ -1047,14 +1019,8 @@ def measure_free_text_zh_exclusions(
         en_text = en_map.get(text_key)
         if en_text is None:
             continue
-        indexes: set[int] = set()
-        for char in set(text):
-            indexes.update(by_first.get(char, ()))
-        if not indexes:
-            continue
-        candidates = tuple(lockable[index] for index in sorted(indexes))
         en_folded = en_text.casefold()
-        for span in select_term_spans(text, candidates, text, 0):
+        for span in dictionary.matcher.select_spans(text, text, 0):
             surface = span.source
             if not _is_cjk_text(surface):
                 continue
@@ -1115,11 +1081,12 @@ def build_database(
     if not text_maps:
         return len(records)
     zh_map, en_map = text_maps[0]
+    dictionary = _ExclusionDictionary(db_path)
     exclusions = measure_free_text_exclusions(
-        db_path, en_map, zh_map, check_cancelled=check_cancelled
+        dictionary, en_map, zh_map, check_cancelled=check_cancelled
     )
     zh_exclusions = measure_free_text_zh_exclusions(
-        db_path, zh_map, en_map, check_cancelled=check_cancelled
+        dictionary, zh_map, en_map, check_cancelled=check_cancelled
     )
     observe_cancellation(check_cancelled)
     with closing(connect(db_path)) as conn:

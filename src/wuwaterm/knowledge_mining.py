@@ -683,7 +683,6 @@ def mine_aligned_corpus(
     hans_by_surface: dict[str, list[_PriorTarget]] = defaultdict(list)
     for target in hans_targets:
         hans_by_surface[target.surface_zh].append(target)
-    hans_index = _build_two_char_index(hans_by_surface.keys())
 
     hant_by_surface: dict[str, list[_PriorTarget]] = defaultdict(list)
     for target in hant_only_targets:
@@ -692,7 +691,7 @@ def mine_aligned_corpus(
 
     # 2. Prepare archive-seeded phrase candidates
     phrase_spec = extract_phrase_candidates(cards)
-    phrase_zh_index = _build_two_char_index(phrase_spec.zh_cands)
+    hans_index = _build_two_char_index(hans_by_surface.keys() | phrase_spec.zh_cands)
     phrase_en_by_zh: dict[str, list[str]] = defaultdict(list)
     for zg, eg in phrase_spec.pairs:
         phrase_en_by_zh[zg].append(eg)
@@ -724,7 +723,7 @@ def mine_aligned_corpus(
         for surface in hit_hans:
             if zh_clean == surface:
                 continue
-            for target in hans_by_surface[surface]:
+            for target in hans_by_surface.get(surface, ()):
                 target.total_count += 1
                 if _contains_en_phrase(en_lower, target.official_en_lower):
                     target.linked_count += 1
@@ -744,7 +743,7 @@ def mine_aligned_corpus(
 
         # (b) phrases: full-corpus co-occurrence stats for Dice/PMI
         if phrase_spec.pairs:
-            hit_pzh = _find_indexed_surfaces(zh_clean, phrase_zh_index)
+            hit_pzh = hit_hans & phrase_spec.zh_cands
             tokens = _EN_WORD_RE.findall(en_lower)
             hit_pen: set[str] = set()
             if tokens and max_en_words > 0:
