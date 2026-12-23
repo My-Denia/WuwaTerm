@@ -21,6 +21,7 @@ from tests.test_knowledge_base import (
     _provenance,
     _write_structured_wutheringdata,
 )
+from wuwaterm.knowledge_db import KnowledgeBaseReader, compute_terms_db_revision
 from wuwaterm.domain_knowledge import (
     DomainKnowledgeCandidate,
     StructuredEntityFact,
@@ -352,12 +353,10 @@ def test_hard_negative_shield_stays_out_of_prompt_and_references(
         conn.commit()
     translator = _translator(terms_db, kb_path)
     try:
-        assert (
-            translator.knowledge_runtime.is_negative_shield(
-                translator.service, "声优甲"
-            )
-            == "hard"
-        )
+        with KnowledgeBaseReader(
+            kb_path, expected_terms_db_revision=compute_terms_db_revision(terms_db)
+        ) as reader:
+            assert reader.is_negative_shield("声优甲") == "hard"
         _exact, plan = translator.plan_translation(
             "清风在鸣潮中遇见声优甲。", to_chinese=False
         )

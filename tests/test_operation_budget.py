@@ -9,10 +9,7 @@ import pytest
 from wuwaterm import llm_transport
 from wuwaterm.application import (
     KIND_ERROR,
-    MarkupTranslation,
     OperationExecutionBudget,
-    ProtectedStructure,
-    ProtectedText,
     SemanticReviewJob,
     TranslationContext,
     TranslationJob,
@@ -23,14 +20,13 @@ from wuwaterm.application import (
 from wuwaterm.llm_transport import LLMTranslationError
 from wuwaterm.request_trace import current as current_trace, reset as reset_trace, start as start_trace
 from wuwaterm.sentence import SentenceTranslator
-from wuwaterm.translation_policy import HTML_CONTENT_FAILURE_REASONS
 
 
 SMALL_PARAGRAPH_SOURCE = "The title line.\n\nFirst body line.\nSecond body line."
 MERGED_PARAGRAPH_ANSWER = "标题行 第一行 合并了\n第二行"
 
 
-def _set_llm_env(monkeypatch, *, thinking_en_zh: str = "auto") -> None:
+def _set_llm_env(monkeypatch, *, thinking_en_zh: str = "disabled") -> None:
     monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "https://budget.invalid/v1")
     monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "sk-budget-test")
     monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "budget-test-model")
@@ -136,71 +132,10 @@ def test_operation_execution_budget_bounds_and_transport_no_double_count(monkeyp
     assert timed_out.value.reason == "timeout"
 
 
-def test_my483_translate_request_html_fallback_plus_en_zh_auto_timeout_caps_at_two_posts(
-    monkeypatch, sample_db
-):
-    _set_llm_env(monkeypatch, thinking_en_zh="auto")
-    service = build_term_service(sample_db)
-    posts: list[dict] = []
-    # Call 1 (HTML) breaks tag structure -> html_integrity; Call 2 (plain fallback
-    # under auto=low) times out -> must NOT issue a 3rd disabled retry call.
-    translator = SentenceTranslator(
-        sample_db,
-        llm_transport=_mock_transport(
-            ["broken plain output without placeholders", httpx.ReadTimeout("slow")],
-            posts,
-        ),
-    )
-
-    async def markup_translator(
-        markup: str, *, to_chinese: bool, before_llm_call=None
-    ) -> MarkupTranslation:
-        protected = ProtectedText(
-            ("", "One short English line.", ""),
-            (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
-        )
-        try:
-            translated = await translator.translate_protected_async(
-                protected, to_chinese=to_chinese, before_llm_call=before_llm_call
-            )
-        except LLMTranslationError as exc:
-            if exc.reason in HTML_CONTENT_FAILURE_REASONS:
-                return MarkupTranslation(fallback_to_plain=True)
-            return MarkupTranslation(message=exc.user_message, error_code="llm_unavailable")
-        return MarkupTranslation(text=translated.render())
-
-    start_trace()
-    try:
-        outcome = asyncio.run(
-            translate_request_async(
-                service,
-                translator,
-                TranslationJob(
-                    text="One short English line.",
-                    markup="<b>One short English line.</b>",
-                ),
-                markup_translator=markup_translator,
-            )
-        )
-        trace = current_trace()
-        assert trace is not None
-        assert trace.html_fallback_attempts == 1
-        assert trace.timeout_fallback_attempts == 0
-        assert trace.budget_exhausted == 1
-    finally:
-        reset_trace()
-        asyncio.run(translator.aclose())
-
-    assert len(posts) == 2
-    assert outcome.kind == KIND_ERROR
-    assert outcome.llm_failure is not None
-    assert outcome.llm_failure.reason == "timeout"
-
-
 def test_my483_shared_budget_stops_paragraph_repair_after_html_fallback(
     monkeypatch, sample_db
 ):
-    _set_llm_env(monkeypatch, thinking_en_zh="auto")
+    _set_llm_env(monkeypatch)
     posts: list[dict] = []
     translator = SentenceTranslator(
         sample_db,

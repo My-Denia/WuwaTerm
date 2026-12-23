@@ -192,8 +192,6 @@ def summarize_lines(
 
     configured_thinking: Counter[str] = Counter()
     initial_thinking: Counter[str] = Counter()
-    timeout_fallback_attempts = 0
-    timeout_fallback_succeeded = 0
     paragraph_regroup_applied = 0
     paragraph_repair_attempts = 0
     paragraph_repair_succeeded = 0
@@ -319,9 +317,6 @@ def summarize_lines(
                 configured_thinking[cfg] += 1
             if init_mode != "-":
                 initial_thinking[init_mode] += 1
-            fb_ok, fb_att = _parse_ratio(fields.get("timeout_fallback"))
-            timeout_fallback_succeeded += fb_ok
-            timeout_fallback_attempts += fb_att
             paragraph_regroup_applied += _parse_int(fields.get("paragraph_regroup")) or 0
             rp_ok, rp_att = _parse_ratio(fields.get("paragraph_repair"))
             paragraph_repair_succeeded += rp_ok
@@ -471,13 +466,6 @@ def summarize_lines(
         "strategy": {
             "configured_thinking": dict(sorted(configured_thinking.items())),
             "initial_thinking": dict(sorted(initial_thinking.items())),
-            "timeout_fallback": {
-                "attempts": timeout_fallback_attempts,
-                "succeeded": timeout_fallback_succeeded,
-                "rescue_rate": _rate(
-                    timeout_fallback_succeeded, timeout_fallback_attempts
-                ),
-            },
             "paragraph_regroup_applied": paragraph_regroup_applied,
             "paragraph_repair": {
                 "attempts": paragraph_repair_attempts,
@@ -560,7 +548,6 @@ def format_markdown(summary: dict[str, Any]) -> str:
         "| --- | --- |",
         f"| configured_thinking | {json.dumps(strat['configured_thinking'], sort_keys=True) if strat['configured_thinking'] else '-'} |",
         f"| initial_thinking | {json.dumps(strat['initial_thinking'], sort_keys=True) if strat['initial_thinking'] else '-'} |",
-        f"| timeout_fallback | {strat['timeout_fallback']['succeeded']}/{strat['timeout_fallback']['attempts']} ({_fmt_pct(strat['timeout_fallback']['rescue_rate'])}) |",
         f"| paragraph_regroup_applied | {strat['paragraph_regroup_applied']} |",
         f"| paragraph_repair | {strat['paragraph_repair']['succeeded']}/{strat['paragraph_repair']['attempts']} ({_fmt_pct(strat['paragraph_repair']['rescue_rate'])}) |",
         f"| placeholder_repair | {strat['placeholder_repair']['succeeded']}/{strat['placeholder_repair']['attempts']} ({_fmt_pct(strat['placeholder_repair']['rescue_rate'])}) |",

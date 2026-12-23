@@ -99,6 +99,7 @@ from .term_preparation import (
     prepare_protected_terms,
     prepare_term_segment,
 )
+from .provider_capabilities import redact_effective_effort, redact_provider_profile_name
 from .text_spans import clause_units, paragraph_ranges, segment_core
 from .translation_plan import (
     ANO_READING_INSTRUCTION,
@@ -109,8 +110,6 @@ from .translation_plan import (
     DOCUMENT_ANCHOR_INSTRUCTION,
     DOMAIN_KNOWLEDGE_HEADER,
     DOMAIN_KNOWLEDGE_INSTRUCTION,
-    EN_ZH_AUTO_LOCK_LIMIT as EN_ZH_AUTO_LOCK_LIMIT,
-    EN_ZH_AUTO_PARAGRAPH_LIMIT as EN_ZH_AUTO_PARAGRAPH_LIMIT,
     EN_ZH_NATURALNESS_INSTRUCTION,
     HTML_MODE_INSTRUCTION,
     HTML_MODE_INSTRUCTION_ZH,
@@ -122,17 +121,10 @@ from .translation_plan import (
     SCOPED_REFERENCE_HEADER,
     SCOPED_REFERENCE_INSTRUCTION,
     STRUCTURAL_RETRY_MIN_REMAINING_SECONDS as STRUCTURAL_RETRY_MIN_REMAINING_SECONDS,
-    TIMEOUT_FALLBACK_MIN_REMAINING_SECONDS as TIMEOUT_FALLBACK_MIN_REMAINING_SECONDS,
-    TIMEOUT_FALLBACK_TIMEOUT_SECONDS as TIMEOUT_FALLBACK_TIMEOUT_SECONDS,
-    TRANSLATION_THINKING_AUTO as TRANSLATION_THINKING_AUTO,
     TRANSLATION_THINKING_EN_ZH_DEFAULT as TRANSLATION_THINKING_EN_ZH_DEFAULT,
     TRANSLATION_THINKING_EN_ZH_ENV as TRANSLATION_THINKING_EN_ZH_ENV,
-    TRANSLATION_THINKING_EN_ZH_MODES as TRANSLATION_THINKING_EN_ZH_MODES,
-    TRANSLATION_THINKING_MODES as TRANSLATION_THINKING_MODES,
-    TRANSLATION_THINKING_REASONING_MODES as TRANSLATION_THINKING_REASONING_MODES,
     TRANSLATION_THINKING_ZH_EN_DEFAULT as TRANSLATION_THINKING_ZH_EN_DEFAULT,
     TRANSLATION_THINKING_ZH_EN_ENV as TRANSLATION_THINKING_ZH_EN_ENV,
-    TRANSLATION_THINKING_ZH_EN_MODES as TRANSLATION_THINKING_ZH_EN_MODES,
     UNTRUSTED_SOURCE_INSTRUCTION,
     USER_GLOSSARY_HEADER,
     USER_GLOSSARY_INSTRUCTION,
@@ -145,16 +137,11 @@ from .translation_plan import (
     OperationExecutionBudget as OperationExecutionBudget,
     PromptTemplates as PromptTemplates,
     ProviderProfile as ProviderProfile,
-    ReasoningDecision as ReasoningDecision,
-    RequestIdentity as RequestIdentity,
     RequestPolicy as RequestPolicy,
     SegmentExecutionBudget as SegmentExecutionBudget,
-    TermPlanningMetadata as TermPlanningMetadata,
     TranslationContextProtocol,
     TranslationPlan as TranslationPlan,
     TranslationRequestSpec as TranslationRequestSpec,
-    build_paragraph_repair_request_spec as build_paragraph_repair_request_spec,
-    build_timeout_fallback_request_spec as build_timeout_fallback_request_spec,
     CompactDomainKnowledgeRender,
     RequestEvidence,
     assemble_request_evidence,
@@ -165,11 +152,8 @@ from .translation_plan import (
     coerce_term_reference as _coerce_term_reference,
     normalize_soft_reference_categories,
     official_source_surfaces,
-    redact_effective_effort,
-    redact_provider_profile_name,
     resolve_provider_profile_from_env as resolve_provider_profile_from_env,
     resolve_request_policy_from_env,
-    select_en_zh_auto_thinking as select_en_zh_auto_thinking,
     sha256_bytes,
     renderable_kb_candidates,
     renderable_references,
@@ -648,8 +632,6 @@ _OPTIONAL_REFERENCE_REASONS = frozenset(
         "reference_only",
         "single_char_name_mention",
         "local_skill_action",
-        "ordinary_word_overlap",
-        "ambiguous_candidate",
     }
 )
 
@@ -801,8 +783,6 @@ def _offered_expected_terms(
 _AMBIGUOUS_LEDGER_REASONS = frozenset(
     {
         "ambiguous_alternative",
-        "ordinary_word_overlap",
-        "ambiguous_candidate",
     }
 )
 
@@ -2624,10 +2604,7 @@ class SentenceTranslator:
         ledger = evidence.ledger
         kb_render = evidence.domain_knowledge
         policy = self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
-        # Resolved once after acquiring the concurrency slot (against the real
-        # post-queue remaining budget/timeout), so the two corrective calls
-        # below know the exact mode the first attempt actually ran under.
-        resolved_initial_modes: list[ConcreteThinkingMode] = []
+        thinking_mode = policy.configured_mode(to_chinese=to_chinese)
         budget = (
             op_budget.segment_budget(
                 policy_max_corrective_calls=policy.max_corrective_calls
@@ -2639,84 +2616,25 @@ class SentenceTranslator:
         )
         try:
             # One segment gets at most one corrective call on top of its first
-            # attempt, whichever kind it is (see ``_retry_without_thinking`` and
-            # ``_repaired_paragraph_translation``). The budget is what keeps a
-            # timeout fallback from chaining into a paragraph repair: after a
-            # ``low`` attempt has already timed out, that repair would spend the
-            # segment's last budget on a third call that walks back into the
-            # exact mode that just overran, the one call least likely to answer.
-            try:
-                translated = await self._call_llm_async_limited(
-                    locked.locked_text,
-                    locked.locks,
-                    to_chinese=to_chinese,
-                    references=locked.references,
-                    before_llm_call=before_llm_call,
-                    context=context,
-                    thinking_mode=None,
-                    timeout_seconds=effective_timeout,
-                    execution_budget=op_budget,
-                    policy=policy,
-                    on_thinking_resolved=resolved_initial_modes.append,
-                    domain_knowledge_candidates=kb_candidates,
-                    kb_source_text=text,
-                    knowledge_revision=kb_revision,
-                    parallel_examples=kb_result.parallel_examples,
-                    evidence_ledger=ledger,
-                    domain_knowledge_render=kb_render,
-                    **request_cfg_kwargs,
-                )
-            except LLMTranslationError as exc:
-                initial_mode = (
-                    resolved_initial_modes[0]
-                    if resolved_initial_modes
-                    else policy.resolve_initial_thinking_mode(
-                        to_chinese=to_chinese,
-                        locked_text=locked.locked_text,
-                        lock_count=len(locked.locks),
-                        references=locked.references,
-                        context=context,
-                        remaining_budget_seconds=(
-                            op_budget.remaining_seconds()
-                            if op_budget is not None
-                            else request_trace.remaining_budget_seconds()
-                        ),
-                    )
-                )
-                # The one failure ``en->zh`` ``auto`` may retry: it picked
-                # thinking on for a segment that then ran out of time.
-                translated = await self._retry_without_thinking(
-                    exc,
-                    locked,
-                    to_chinese=to_chinese,
-                    context=context,
-                    before_llm_call=before_llm_call,
-                    thinking_mode=initial_mode,
-                    policy=policy,
-                    budget=budget,
-                    execution_budget=op_budget,
-                    domain_knowledge_candidates=kb_candidates,
-                    kb_source_text=text,
-                    knowledge_revision=kb_revision,
-                    evidence_ledger=ledger,
-                    domain_knowledge_render=kb_render,
-                    **request_cfg_kwargs,
-                )
-            thinking_mode = (
-                resolved_initial_modes[0]
-                if resolved_initial_modes
-                else policy.resolve_initial_thinking_mode(
-                    to_chinese=to_chinese,
-                    locked_text=locked.locked_text,
-                    lock_count=len(locked.locks),
-                    references=locked.references,
-                    context=context,
-                    remaining_budget_seconds=(
-                        op_budget.remaining_seconds()
-                        if op_budget is not None
-                        else request_trace.remaining_budget_seconds()
-                    ),
-                )
+            # attempt, whichever kind it is.
+            translated = await self._call_llm_async_limited(
+                locked.locked_text,
+                locked.locks,
+                to_chinese=to_chinese,
+                references=locked.references,
+                before_llm_call=before_llm_call,
+                context=context,
+                thinking_mode=None,
+                timeout_seconds=effective_timeout,
+                execution_budget=op_budget,
+                policy=policy,
+                domain_knowledge_candidates=kb_candidates,
+                kb_source_text=text,
+                knowledge_revision=kb_revision,
+                parallel_examples=kb_result.parallel_examples,
+                evidence_ledger=ledger,
+                domain_knowledge_render=kb_render,
+                **request_cfg_kwargs,
             )
             translated = _require_nonblank_llm_output(translated)
             try:
@@ -2795,112 +2713,6 @@ class SentenceTranslator:
             # this is the only place the failure reason can reach the logs.
             log_llm_failure(safe_llm_failure_diagnostic(exc))
             return exc.user_message
-
-    async def _retry_without_thinking(
-        self,
-        failure: LLMTranslationError,
-        locked: LockedSentence,
-        *,
-        to_chinese: bool,
-        context: TranslationContextProtocol | None,
-        before_llm_call: LlmCallGuard | None,
-        thinking_mode: ConcreteThinkingMode,
-        policy: RequestPolicy | None = None,
-        budget: SegmentExecutionBudget | None = None,
-        execution_budget: OperationExecutionBudget | None = None,
-        domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
-        kb_source_text: str | None = None,
-        knowledge_revision: str | None = None,
-        evidence_ledger: EvidenceLedger | None = None,
-        domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
-        llm_config: LlmRuntimeConfig | None = None,
-    ) -> str:
-        """One faster retry of a timed-out ``auto`` call that chose to think.
-
-        The case this answers: a request whose mode came from ``auto`` in that
-        request's direction, which chose to think, and which then ran out of the
-        model timeout. Thinking is the part that overran (see
-        ``EN_ZH_AUTO_LOCK_LIMIT``), so the retry
-        keeps the prompt, the references and the locks byte-for-byte and changes
-        two things only — thinking off, and a bound short enough that the request
-        still has time to answer with the result. Measured into Chinese: the two
-        shapes ``auto`` sends with thinking off answered in 3.3 s.
-
-        Every other outcome re-raises the original failure unchanged: a different
-        reason, a mode an operator named explicitly (never second-guessed), a
-        direction that did not opt into ``auto``, no mode that was reasoning to
-        begin with, too little budget left, a guard that refuses the second call,
-        or a retry that fails on its own. A request that already timed out cannot
-        be made worse by trying, and it is not made slower than the budget it has
-        left.
-
-        This call is the segment's one corrective call: the budget consumes it
-        and skips the paragraph repair, so a segment whose ``low`` attempt timed
-        out never spends a third call stepping back up into ``low``.
-        """
-        op_budget = _resolve_operation_budget(execution_budget)
-        if op_budget is not None and op_budget.is_cancelled:
-            request_trace.note_cancelled()
-            op_budget.check_can_continue()
-        request_cfg_kwargs: dict[str, Any] = (
-            {"llm_config": llm_config} if llm_config is not None else {}
-        )
-        active_policy = (
-            self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
-            if policy is None
-            else policy
-        )
-        if not active_policy.allows_timeout_fallback(
-            to_chinese=to_chinese,
-            initial_thinking_mode=thinking_mode,
-            provider_profile=self._provider_profile,
-        ):
-            raise failure
-        if not _is_timeout_failure(failure):
-            raise failure
-        if budget is not None and not budget.has_corrective_capacity:
-            request_trace.note_budget_exhausted()
-            raise failure
-        remaining = (
-            budget.remaining_seconds()
-            if budget is not None
-            else request_trace.remaining_budget_seconds()
-        )
-        timeout_seconds = active_policy.timeout_fallback_seconds(remaining)
-        if timeout_seconds is None:
-            raise failure
-        if budget is not None:
-            budget.consume_corrective_call()
-        try:
-            result = await self._call_llm_async_limited(
-                locked.locked_text,
-                locked.locks,
-                to_chinese=to_chinese,
-                references=locked.references,
-                # The guard runs inside the slot, so a refused retry spends no
-                # model call and the caller still gets the first attempt's
-                # diagnostic.
-                before_llm_call=before_llm_call,
-                context=context,
-                thinking_mode="disabled",
-                timeout_seconds=timeout_seconds,
-                attempt_kind="timeout_fallback",
-                execution_budget=op_budget,
-                policy=active_policy,
-                domain_knowledge_candidates=domain_knowledge_candidates,
-                kb_source_text=kb_source_text,
-                knowledge_revision=knowledge_revision,
-                evidence_ledger=evidence_ledger,
-                domain_knowledge_render=domain_knowledge_render,
-                **request_cfg_kwargs,
-            )
-            request_trace.note_timeout_fallback(succeeded=True)
-            return result
-        except LLMTranslationError as exc:
-            if exc.reason == "cancelled":
-                raise
-            request_trace.note_timeout_fallback(succeeded=False)
-            raise failure from exc
 
     @staticmethod
     def _tag_integrity_detail(source: str, target: str) -> str:
@@ -3623,18 +3435,6 @@ class SentenceTranslator:
         if not allowed:
             return None
         constraint = build_constraint()
-        # Resolve the repair mode inside the concurrency slot against the
-        # repair attempt's actual remaining timeout window, applying both the
-        # auto ceiling and the timeout budget down-shift consistently.
-        def _resolve_repair_mode(effective_window: float) -> ConcreteThinkingMode:
-            return active_policy.paragraph_repair_thinking_mode(
-                to_chinese=to_chinese,
-                initial_thinking_mode=thinking_mode,
-                lock_count=len(locked.locks),
-                provider_profile=self._provider_profile,
-                remaining_budget_seconds=effective_window,
-            )
-
         if bounded_edit:
             request_cfg_kwargs["bounded_edit"] = True
         if budget is not None:
@@ -3648,13 +3448,12 @@ class SentenceTranslator:
                 references=locked.references,
                 before_llm_call=before_llm_call,
                 context=context,
-                thinking_mode="disabled" if bounded_edit else None,
+                thinking_mode="disabled" if bounded_edit else thinking_mode,
                 prompt_suffix=constraint,
                 timeout_seconds=timeout_seconds,
                 attempt_kind=attempt_kind,
                 execution_budget=op_budget,
                 policy=active_policy,
-                thinking_mode_resolver=_resolve_repair_mode,
                 domain_knowledge_candidates=domain_knowledge_candidates,
                 kb_source_text=kb_source_text,
                 knowledge_revision=knowledge_revision,
@@ -3909,7 +3708,7 @@ class SentenceTranslator:
                 max_corrective_calls=policy.max_corrective_calls
             )
         )
-        resolved_initial_modes: list[ConcreteThinkingMode] = []
+        thinking_mode = policy.configured_mode(to_chinese=to_chinese)
         translated = await self._call_llm_async_limited(
             locked.locked_text,
             locked.locks,
@@ -3921,7 +3720,6 @@ class SentenceTranslator:
             timeout_seconds=effective_timeout,
             execution_budget=op_budget,
             policy=policy,
-            on_thinking_resolved=resolved_initial_modes.append,
             domain_knowledge_candidates=kb_candidates,
             kb_source_text=visible_text,
             knowledge_revision=kb_result.knowledge_revision,
@@ -3934,22 +3732,6 @@ class SentenceTranslator:
         try:
             restored = locked.restore(translated, to_en=not to_chinese)
         except LLMTranslationError as exc:
-            thinking_mode = (
-                resolved_initial_modes[0]
-                if resolved_initial_modes
-                else policy.resolve_initial_thinking_mode(
-                    to_chinese=to_chinese,
-                    locked_text=locked.locked_text,
-                    lock_count=len(locked.locks),
-                    references=locked.references,
-                    context=context,
-                    remaining_budget_seconds=(
-                        op_budget.remaining_seconds()
-                        if op_budget is not None
-                        else request_trace.remaining_budget_seconds()
-                    ),
-                )
-            )
             repaired = await self._retried_placeholder_translation(
                 exc,
                 locked,
@@ -4028,8 +3810,6 @@ class SentenceTranslator:
         attempt_kind: AttemptKind = "initial",
         execution_budget: OperationExecutionBudget | None = None,
         policy: RequestPolicy | None = None,
-        on_thinking_resolved: Callable[[ConcreteThinkingMode], None] | None = None,
-        thinking_mode_resolver: Callable[[float], ConcreteThinkingMode] | None = None,
         domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
         kb_source_text: str | None = None,
         knowledge_revision: str | None = None,
@@ -4042,8 +3822,8 @@ class SentenceTranslator:
         """One model call under the shared slot and the caller's guard.
 
         ``thinking_mode`` and ``timeout_seconds`` are the two knobs a corrective
-        call needs: the retry that turns thinking off, and the retry that has to
-        fit inside what is left of the request's budget. Corrective calls with a
+        call needs: the bounded edit that turns thinking off, and the retry that
+        has to fit inside what is left of the request's budget. Corrective calls with a
         document deadline include the queue and admission guard in that window.
         """
         op_budget = _resolve_operation_budget(execution_budget)
@@ -4060,10 +3840,7 @@ class SentenceTranslator:
             )
             if remaining is None:
                 return None
-            if attempt_kind == "timeout_fallback":
-                window = policy.timeout_fallback_seconds(remaining)
-            else:
-                _, window = policy.paragraph_repair_timeout_seconds(remaining)
+            _, window = policy.paragraph_repair_timeout_seconds(remaining)
             if window is None or window <= 0:
                 raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="timeout")
             return window
@@ -4101,48 +3878,14 @@ class SentenceTranslator:
                 own_rem = op_budget.own_remaining_seconds()
                 if own_rem is not None:
                     attempt_timeout = min(attempt_timeout, max(0.05, own_rem))
-            remaining_budget = (
-                op_budget.remaining_seconds()
-                if op_budget is not None
-                else request_trace.remaining_budget_seconds()
-            )
-            effective_window = (
-                attempt_timeout
-                if remaining_budget is None
-                else min(attempt_timeout, remaining_budget)
-            )
             resolved_thinking_mode = thinking_mode
-            if resolved_thinking_mode is None and thinking_mode_resolver is not None:
-                resolved_thinking_mode = thinking_mode_resolver(effective_window)
-                effort_resolution = self._provider_profile.resolve_effort(
-                    resolved_thinking_mode
-                )
-                request_trace.note_effort_resolution(
-                    requested_effort=effort_resolution.requested_effort,
-                    effective_effort=redact_effective_effort(
-                        effort_resolution.effective_effort
-                    ),
-                    provider_profile=redact_provider_profile_name(
-                        effort_resolution.provider_profile
-                    ),
-                )
-                if on_thinking_resolved is not None:
-                    on_thinking_resolved(resolved_thinking_mode)
-            elif resolved_thinking_mode is None and policy is not None:
-                resolved_thinking_mode = policy.resolve_initial_thinking_mode(
-                    to_chinese=to_chinese,
-                    locked_text=locked_text,
-                    lock_count=len(locks),
-                    references=references,
-                    context=context,
-                    remaining_budget_seconds=effective_window,
-                )
+            if resolved_thinking_mode is None and policy is not None:
+                resolved_thinking_mode = policy.configured_mode(to_chinese=to_chinese)
                 effort_resolution = self._provider_profile.resolve_effort(
                     resolved_thinking_mode
                 )
                 request_trace.note_thinking(
-                    policy.configured_mode(to_chinese=to_chinese),
-                    resolved_thinking_mode,
+                    resolved_thinking_mode, resolved_thinking_mode
                 )
                 request_trace.note_effort_resolution(
                     requested_effort=effort_resolution.requested_effort,
@@ -4153,8 +3896,6 @@ class SentenceTranslator:
                         effort_resolution.provider_profile
                     ),
                 )
-                if on_thinking_resolved is not None:
-                    on_thinking_resolved(resolved_thinking_mode)
             extra_kb_kwargs: dict[str, Any] = {}
             if bounded_edit:
                 extra_kb_kwargs["bounded_edit"] = True
@@ -4594,15 +4335,6 @@ async def _call_llm_async(
             bounded_edit=bounded_edit,
             **cfg_kwargs,
         )
-
-
-def _is_timeout_failure(failure: LLMTranslationError) -> bool:
-    """Return whether ``failure`` has an exact ``\"timeout\"`` reason without magic calls."""
-    try:
-        raw_reason = getattr(failure, "reason", None)
-    except Exception:
-        return False
-    return type(raw_reason) is str and raw_reason == "timeout"
 
 
 async def _call_llm_async_with_client(

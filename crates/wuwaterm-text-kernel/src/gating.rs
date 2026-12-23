@@ -583,10 +583,6 @@ impl<'a> Gates<'a> {
         self.classify_single_character_mention_bytes(text, sb, eb)
     }
 
-    pub fn single_character_name_mention_at(&self, text: &str, start: usize, end: usize) -> bool {
-        self.classify_single_character_mention(text, start, end) == MENTION_NAME
-    }
-
     pub fn single_character_name_context_ok(&self, text: &str, start: usize, end: usize) -> bool {
         let Some((sb, eb)) = scalar_span_to_utf8(text, start, end) else {
             return false;

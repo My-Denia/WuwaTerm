@@ -15,7 +15,6 @@ from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from .cjk_span import (
-    SINGLE_CHAR_AMBIGUOUS_MENTION,
     SINGLE_CHAR_NAME_MENTION,
     classify_single_character_mention,
 )
@@ -25,12 +24,6 @@ from .knowledge_probes import iter_latin_token_spans
 from .normalize import LINE_BREAK_RE, LINE_BREAKS, match_view
 from .text_spans import clause_units
 from .protected_text import ProtectedText
-from .single_char_context import (
-    ContextEntity,
-    ContextEvaluation,
-    RequestContextIndex,
-    evaluate_ambiguous_mention,
-)
 from .skill_references import SkillReference, skill_occurrences
 from .text_spans import paragraph_spans
 from .term_matching import (
@@ -183,40 +176,10 @@ Reference = TermReference
 
 
 @dataclass(frozen=True)
-class AmbiguousMention:
-    """A one-character name surface whose occurrence is ``ambiguous_mention``.
-
-    It records state only: it is never a placeholder lock, never a
-    ``TermReference``, and never evidence for selective locking or for
-    paragraph-level derived gating. ``occurrence`` carries the same visible and
-    model-text coordinates as a reference occurrence; ``evaluation`` holds the
-    request-local evidence from ``single_char_context``.
-    """
-
-    source: str
-    zh: str
-    en: str
-    category: str
-    occurrence: TermOccurrence
-    evaluation: ContextEvaluation
-
-    def shifted_model(self, delta: int) -> AmbiguousMention:
-        return AmbiguousMention(
-            source=self.source,
-            zh=self.zh,
-            en=self.en,
-            category=self.category,
-            occurrence=self.occurrence.shifted_model(delta),
-            evaluation=self.evaluation,
-        )
-
-
-@dataclass(frozen=True)
 class PreparedTerms:
     locked_text: str
     locks: tuple[Lock, ...]
     references: tuple[TermReference, ...]
-    ambiguous: tuple[AmbiguousMention, ...] = ()
 
 
 def new_placeholder_prefix(source_text: str) -> str:
@@ -1270,132 +1233,6 @@ def _span_category(
     return categories.get(source) or categories.get(en) or categories.get(zh) or ""
 
 
-def _context_entities(
-    context_text: str,
-    *,
-    lockable: Lockable,
-    single_char_sources: Sequence[tuple[str, tuple[str, str]]] | None = None,
-    categories: Mapping[str, str],
-    reference_only: frozenset[str],
-    allow_plural_inflection: bool,
-    nfkc_spellings: frozenset[str],
-    preselected: Sequence[TermSpan] | None = None,
-    matcher: TermSpanMatcher | None = None,
-) -> tuple[ContextEntity, ...]:
-    """Admitted, non-derived official entities in the visible request text.
-
-    The same admission ``_paragraphs_with_official_terms`` counts: primary
-    dictionary spans outside ``reference_only`` plus one-character
-    resonator/speaker occurrences that are ``name_mention``. An
-    ``ambiguous_mention`` is never an entity, so no uncertain character can
-    vouch for another.
-    """
-    if preselected is not None:
-        primary_spans = list(preselected)
-    else:
-        primary_spans = [
-            span
-            for span in select_term_spans(
-                context_text,
-                lockable,
-                context_text,
-                0,
-                allow_plural_inflection=allow_plural_inflection,
-                nfkc_spellings=nfkc_spellings,
-                matcher=matcher,
-            )
-            if reference_span_admitted(span, context_text, 0)
-        ]
-    entities: list[ContextEntity] = [
-        ContextEntity(
-            start=span.start,
-            end=span.end,
-            source=span.source,
-            zh=span.official[0],
-            en=span.official[1],
-            category=_span_category(span.source, span.official, categories),
-        )
-        for span in primary_spans
-        if span.source not in reference_only
-    ]
-    for source, official in (
-        _single_char_sources(lockable)
-        if single_char_sources is None
-        else single_char_sources
-    ):
-        category = categories.get(source, "")
-        if category not in CONTEXTUAL_REFERENCE_CATEGORIES:
-            continue
-        start = context_text.find(source)
-        while start != -1:
-            end = start + 1
-            if not any(span.start <= start < span.end for span in primary_spans) and (
-                classify_single_character_mention(context_text, start, end)
-                == SINGLE_CHAR_NAME_MENTION
-            ):
-                entities.append(
-                    ContextEntity(
-                        start=start,
-                        end=end,
-                        source=source,
-                        zh=official[0],
-                        en=official[1],
-                        category=category,
-                    )
-                )
-            start = context_text.find(source, start + 1)
-    return tuple(entities)
-
-
-def _has_ambiguous_single_char_candidate(
-    context_text: str,
-    single_char_sources: Sequence[tuple[str, tuple[str, str]]],
-    categories: Mapping[str, str],
-) -> bool:
-    for source, _official in single_char_sources:
-        if categories.get(source, "") not in CONTEXTUAL_REFERENCE_CATEGORIES:
-            continue
-        start = context_text.find(source)
-        while start != -1:
-            if (
-                classify_single_character_mention(context_text, start, start + 1)
-                == SINGLE_CHAR_AMBIGUOUS_MENTION
-            ):
-                return True
-            start = context_text.find(source, start + 1)
-    return False
-
-
-def _ambiguous_context_index(
-    context_text: str,
-    para_spans: Sequence[tuple[int, int]],
-    *,
-    lockable: Lockable,
-    single_char_sources: Sequence[tuple[str, tuple[str, str]]] | None = None,
-    categories: Mapping[str, str],
-    reference_only: frozenset[str],
-    allow_plural_inflection: bool,
-    nfkc_spellings: frozenset[str],
-    preselected: Sequence[TermSpan] | None = None,
-    matcher: TermSpanMatcher | None = None,
-) -> RequestContextIndex:
-    return RequestContextIndex(
-        context_text,
-        paragraphs=para_spans,
-        entities=_context_entities(
-            context_text,
-            lockable=lockable,
-            single_char_sources=single_char_sources,
-            categories=categories,
-            reference_only=reference_only,
-            allow_plural_inflection=allow_plural_inflection,
-            nfkc_spellings=nfkc_spellings,
-            preselected=preselected,
-            matcher=matcher,
-        ),
-    )
-
-
 def _span_decision(
     span: TermSpan,
     categories: Mapping[str, str],
@@ -1479,7 +1316,7 @@ def _append_reference_occurrence(
     )
 
 
-def _collect_single_char_mentions(
+def _collect_single_char_name_references(
     text: str,
     context_text: str,
     context_offset: int,
@@ -1489,19 +1326,15 @@ def _collect_single_char_mentions(
     occurrence_at: Callable[[int, int], TermOccurrence | None],
     references: list[TermReference],
     index_by_key: dict[tuple[str, str, str, str], int],
-    context_index: Callable[[], RequestContextIndex],
-    view: _MatchView,
-) -> tuple[AmbiguousMention, ...]:
-    """Reference admitted one-character names and record the ambiguous ones.
+) -> None:
+    """Reference admitted one-character names.
 
-    One pass per candidate surface answers both questions the classifier can
-    give. A ``name_mention`` too loosely situated to lock (椿 in 欢迎椿, unlike
-    the 椿 of 香椿 or 红椿蕊) becomes guidance, never a forced substitution, and
-    the selected spans keep their precedence. An ``ambiguous_mention`` (红椿蕊,
-    椿姐, 心很重要) is only recorded with its request-local evaluation: it is
-    never a lock, a reference, or evidence for another mention.
+    A ``name_mention`` too loosely situated to lock (椿 in 欢迎椿, unlike the 椿
+    of 香椿 or 红椿蕊) becomes guidance, never a forced substitution, and the
+    selected spans keep their precedence. An ``ambiguous_mention`` (红椿蕊, 椿姐,
+    心很重要) is left alone: it is never a lock, a reference, or evidence for
+    another mention.
     """
-    ambiguous: list[AmbiguousMention] = []
     for source, official in single_char_sources:
         category = categories.get(source, "")
         if category not in CONTEXTUAL_REFERENCE_CATEGORIES:
@@ -1527,92 +1360,7 @@ def _collect_single_char_mentions(
                         origin="dictionary",
                         reason="single_char_name_mention",
                     )
-                elif kind == SINGLE_CHAR_AMBIGUOUS_MENTION:
-                    ambiguous.append(
-                        AmbiguousMention(
-                            source=source,
-                            zh=official[0],
-                            en=official[1],
-                            category=category,
-                            occurrence=occ,
-                            evaluation=view.source_evaluation(
-                                evaluate_ambiguous_mention(
-                                    context_index(),
-                                    context_start,
-                                    context_start + 1,
-                                    source=source,
-                                    en=official[1],
-                                )
-                            ),
-                        )
-                    )
             start = text.find(source, start + 1)
-    ambiguous.sort(key=lambda item: (item.occurrence.start, item.source))
-    return tuple(ambiguous)
-
-
-def _shift_ambiguous_after_locks(
-    ambiguous: Sequence[AmbiguousMention], deltas: Sequence[tuple[int, int]]
-) -> tuple[AmbiguousMention, ...]:
-    """Move ambiguous model coordinates past placeholders added by selective locking."""
-    if not deltas:
-        return tuple(ambiguous)
-    shifts = _ShiftMap(deltas)
-    shifted: list[AmbiguousMention] = []
-    for mention in ambiguous:
-        model_start = mention.occurrence.model_start
-        if type(model_start) is not int:
-            shifted.append(mention)
-            continue
-        shifted.append(mention.shifted_model(shifts.at(model_start)))
-    return tuple(shifted)
-
-
-def format_ambiguous_mention_lines(
-    locked_text: str,
-    ambiguous: Sequence[AmbiguousMention],
-    *,
-    to_chinese: bool,
-    radius: int = SCOPED_SNIPPET_RADIUS,
-) -> tuple[str, ...]:
-    """Render low-constraint lines for ambiguous mentions that met the threshold.
-
-    Only ``evaluation.admitted_as_low_constraint`` entries are rendered. Every
-    rendered coordinate is checked against ``locked_text`` (the exact model
-    input) first and a mismatch raises ``ValueError`` before any request is
-    sent. Nothing here adds a lock or a ``TermReference``.
-    """
-    grouped: dict[tuple[str, str, str], list[tuple[int, int]]] = {}
-    for mention in ambiguous:
-        if not mention.evaluation.admitted_as_low_constraint:
-            continue
-        start = mention.occurrence.model_start
-        end = mention.occurrence.model_end
-        if (
-            type(start) is not int
-            or type(end) is not int
-            or start < 0
-            or end <= start
-            or end > len(locked_text)
-            or locked_text[start:end] != mention.source
-        ):
-            raise ValueError("ambiguous mention range does not match the model input")
-        target = mention.zh if to_chinese else mention.en
-        grouped.setdefault((mention.source, target, mention.category), []).append(
-            (start, end)
-        )
-    lines: list[str] = []
-    for (source, target, category), spans in grouped.items():
-        snippets = list(
-            dict.fromkeys(
-                _local_context_snippet(locked_text, start, end, radius=radius)
-                for start, end in sorted(set(spans))
-            )
-        )
-        lines.append(
-            f"{source} = {target} ({category}) — POSSIBLY at: {'; '.join(snippets)}"
-        )
-    return tuple(lines)
 
 
 def _collect_scoped_skill_references(
@@ -1687,16 +1435,14 @@ def _longer_reference_shares_official_target(
     )
 
 
-def _lock_mixed_single_char_names_with_deltas(
+def _lock_mixed_single_char_names(
     locked_text: str,
     locks: Sequence[Lock],
     references: Sequence[TermReference],
     *,
     placeholder_prefix: str,
     placeholder_offset: int = 0,
-) -> tuple[
-    str, tuple[Lock, ...], tuple[TermReference, ...], tuple[tuple[int, int], ...]
-]:
+) -> tuple[str, tuple[Lock, ...], tuple[TermReference, ...]]:
     """Selectively lock admitted single-char CJK names when mixed with unadmitted ones.
 
     On ``zh->en``, when an admitted single-character resonator/speaker name
@@ -1777,7 +1523,7 @@ def _lock_mixed_single_char_names_with_deltas(
             spans_to_lock.append((start, end, ref.zh, ref.en))
 
     if not spans_to_lock:
-        return locked_text, tuple(locks), tuple(references), ()
+        return locked_text, tuple(locks), tuple(references)
 
     spans_to_lock.sort(key=lambda item: (item[0], item[1]))
     new_parts: list[str] = []
@@ -1829,7 +1575,7 @@ def _lock_mixed_single_char_names_with_deltas(
                 reason=ref.reason,
             )
         )
-    return updated_text, tuple(new_locks), tuple(updated_refs), tuple(deltas)
+    return updated_text, tuple(new_locks), tuple(updated_refs)
 
 
 def _resolve_extended_lockable(
@@ -1932,18 +1678,6 @@ class _MatchView:
             nfkc_spellings=nfkc_spellings,
         )
 
-    def source_evaluation(self, evaluation: ContextEvaluation) -> ContextEvaluation:
-        if not self.original:
-            return evaluation
-        hits = []
-        for hit in evaluation.hits:
-            supports = tuple(
-                self.source_span(a, b) for a, b in hit.supports if self.aligned(a, b)
-            )
-            if supports:
-                hits.append(replace(hit, supports=supports))
-        return ContextEvaluation(tuple(hits))
-
 
 def prepare_term_segment(
     text: str,
@@ -1968,7 +1702,6 @@ def prepare_term_segment(
     single_newline_paragraphs: bool = False,
     skill_refs: tuple[SkillReference, ...] = (),
     defer_mixed_single_char_locking: bool = False,
-    ambiguous_context_index: RequestContextIndex | None = None,
     matcher: TermSpanMatcher | None = None,
     extended_lockable: Lockable | None = None,
     extended_matcher_factory: Callable[[], TermSpanMatcher] | None = None,
@@ -1978,13 +1711,7 @@ def prepare_term_segment(
     preselected_extended_spans: Sequence[TermSpan] | None = None,
     position_spans: Sequence[tuple[int, int]] | None = None,
 ) -> PreparedTerms:
-    """Prepare one visible segment; offsets refer to its full visible context.
-
-    ``ambiguous_context_index`` lets a multi-segment caller evaluate ambiguous
-    one-character mentions against the whole request once; without it the
-    index is built lazily from ``context_text`` the first time an ambiguous
-    occurrence is found.
-    """
+    """Prepare one visible segment; offsets refer to its full visible context."""
     candidates = reference_candidates if (to_chinese is not None and reference_candidates) else {}
     if soft_sources is None:
         if to_chinese is not None and candidates:
@@ -2023,7 +1750,6 @@ def prepare_term_segment(
             for span in selected
             if reference_span_admitted(span, context_text, context_offset)
         ]
-    primary_selected = selected
     single_char_sources: Sequence[tuple[str, tuple[str, str]]] = (
         _single_char_sources(lockable) if to_chinese is not None else ()
     )
@@ -2249,46 +1975,8 @@ def prepare_term_segment(
             lo, hi, source[lo:hi], segment_index, model_start, model_start + hi - lo
         )
 
-    ambiguous_mentions: tuple[AmbiguousMention, ...] = ()
     if to_chinese is not None:
-        index_cache: list[RequestContextIndex] = (
-            [ambiguous_context_index] if ambiguous_context_index is not None else []
-        )
-
-        def context_index() -> RequestContextIndex:
-            if not index_cache:
-                if para_spans:
-                    paragraphs = para_spans
-                elif paragraph_spans is not None:
-                    paragraphs = paragraph_spans
-                else:
-                    paragraphs = _paragraph_spans(
-                        context_text,
-                        single_newline_paragraphs=single_newline_paragraphs,
-                    )
-                index_cache.append(
-                    _ambiguous_context_index(
-                        context_text,
-                        paragraphs,
-                        lockable=lockable,
-                        single_char_sources=single_char_sources,
-                        categories=categories,
-                        reference_only=reference_only,
-                        allow_plural_inflection=allow_plural_inflection,
-                        nfkc_spellings=(
-                            nfkc_spellings if context_text == text else frozenset()
-                        ),
-                        preselected=(
-                            primary_selected
-                            if context_text == text and context_offset == 0
-                            else None
-                        ),
-                        matcher=matcher,
-                    )
-                )
-            return index_cache[0]
-
-        ambiguous_mentions = _collect_single_char_mentions(
+        _collect_single_char_name_references(
             text,
             context_text,
             context_offset,
@@ -2298,8 +1986,6 @@ def prepare_term_segment(
             occurrence_at,
             references,
             index_by_key,
-            context_index,
-            view,
         )
     if soft_matches and para_spans:
         _collect_soft_casing_references(
@@ -2335,8 +2021,8 @@ def prepare_term_segment(
     parts.append(source[index:])
     assembled_text = "".join(parts)
     if to_chinese is False and not defer_mixed_single_char_locking:
-        final_text, final_locks, final_refs, deltas = (
-            _lock_mixed_single_char_names_with_deltas(
+        return PreparedTerms(
+            *_lock_mixed_single_char_names(
                 assembled_text,
                 locks,
                 references,
@@ -2344,15 +2030,7 @@ def prepare_term_segment(
                 placeholder_offset=placeholder_offset,
             )
         )
-        return PreparedTerms(
-            final_text,
-            final_locks,
-            final_refs,
-            _shift_ambiguous_after_locks(ambiguous_mentions, deltas),
-        )
-    return PreparedTerms(
-        assembled_text, tuple(locks), tuple(references), ambiguous_mentions
-    )
+    return PreparedTerms(assembled_text, tuple(locks), tuple(references))
 
 
 def prepare_protected_terms(
@@ -2437,23 +2115,15 @@ def prepare_protected_terms(
         ):
             need_official_paragraphs = True
 
-    need_ambiguous_index = (
-        to_chinese is not None
-        and _has_ambiguous_single_char_candidate(
-            query_context, single_char_sources, categories
-        )
-    )
-
-    need_context_spans = need_official_paragraphs or need_ambiguous_index
     batch_results = view.select(
-        [(context_text, 0), *segment_pairs] if need_context_spans else segment_pairs,
+        [(context_text, 0), *segment_pairs] if need_official_paragraphs else segment_pairs,
         lockable,
         matcher,
         allow_plural_inflection=allow_plural_inflection,
         nfkc_spellings=nfkc_spellings,
     )
     context_primary: list[TermSpan] | None = None
-    if need_context_spans:
+    if need_official_paragraphs:
         context_primary = [
             span
             for span in batch_results[0]
@@ -2476,21 +2146,6 @@ def prepare_protected_terms(
             nfkc_spellings=nfkc_spellings,
             preselected=context_primary,
             preselected_offset=0,
-            matcher=matcher,
-        )
-
-    ambiguous_index: RequestContextIndex | None = None
-    if need_ambiguous_index:
-        ambiguous_index = _ambiguous_context_index(
-            query_context,
-            para_spans if para_spans is not None else _paragraph_spans(query_context),
-            lockable=lockable,
-            single_char_sources=single_char_sources,
-            categories=categories,
-            reference_only=reference_only,
-            allow_plural_inflection=allow_plural_inflection,
-            nfkc_spellings=nfkc_spellings,
-            preselected=context_primary,
             matcher=matcher,
         )
 
@@ -2549,7 +2204,6 @@ def prepare_protected_terms(
     locked_segments: list[str] = []
     locks: list[Lock] = []
     references: list[TermReference] = []
-    ambiguous: list[AmbiguousMention] = []
     index_by_key: dict[tuple[str, str, str, str], int] = {}
     model_offset = 0
     placeholder_lengths = protected.placeholder_lengths
@@ -2575,7 +2229,6 @@ def prepare_protected_terms(
             paragraph_spans=para_spans,
             skill_refs=skill_refs,
             defer_mixed_single_char_locking=True,
-            ambiguous_context_index=ambiguous_index,
             matcher=matcher,
             extended_lockable=extended_lockable,
             extended_matcher_factory=extended_matcher_factory,
@@ -2587,9 +2240,6 @@ def prepare_protected_terms(
         )
         locked_segments.append(prepared.locked_text)
         locks.extend(prepared.locks)
-        ambiguous.extend(
-            mention.shifted_model(model_offset) for mention in prepared.ambiguous
-        )
         for reference in prepared.references:
             shifted = tuple(occ.shifted_model(model_offset) for occ in reference.occurrences)
             key = reference.dedupe_key()
@@ -2624,8 +2274,8 @@ def prepare_protected_terms(
 
     assembled = protected.for_model(tuple(locked_segments))
     if to_chinese is False:
-        final_text, final_locks, final_refs, deltas = (
-            _lock_mixed_single_char_names_with_deltas(
+        return PreparedTerms(
+            *_lock_mixed_single_char_names(
                 assembled,
                 locks,
                 references,
@@ -2633,10 +2283,4 @@ def prepare_protected_terms(
                 placeholder_offset=0,
             )
         )
-        return PreparedTerms(
-            final_text,
-            final_locks,
-            final_refs,
-            _shift_ambiguous_after_locks(ambiguous, deltas),
-        )
-    return PreparedTerms(assembled, tuple(locks), tuple(references), tuple(ambiguous))
+    return PreparedTerms(assembled, tuple(locks), tuple(references))

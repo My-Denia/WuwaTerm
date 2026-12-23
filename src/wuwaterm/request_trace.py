@@ -112,7 +112,6 @@ _DIRECTIONS: Final[frozenset[str]] = frozenset({DIRECTION_EN_TO_ZH, DIRECTION_ZH
 _CONCRETE_THINKING_MODES: Final[frozenset[str]] = frozenset(
     {"disabled", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "omit"}
 )
-_CONFIGURED_THINKING_MODES: Final[frozenset[str]] = _CONCRETE_THINKING_MODES | {"auto"}
 _LLM_OUTCOMES: Final[frozenset[str]] = frozenset(
     {"ok", "http_error", "timeout", "connect", "request", "invalid_api_response", "cancelled"}
 )
@@ -128,8 +127,6 @@ _CUSTOM_FINGERPRINT_RE: Final = re.compile(r"^custom:[0-9a-f]{8}$")
 UNKNOWN_VALUE: Final = "-"
 
 _STRATEGY_COUNTER_FIELDS: Final[tuple[str, ...]] = (
-    "timeout_fallback_attempts",
-    "timeout_fallback_succeeded",
     "paragraph_regroup_applied",
     "paragraph_repair_attempts",
     "paragraph_repair_succeeded",
@@ -197,8 +194,6 @@ class RequestTrace:
         "_effective_effort",
         "_provider_profile",
         "_cancelled",
-        "_timeout_fallback_attempts",
-        "_timeout_fallback_succeeded",
         "_paragraph_regroup_applied",
         "_paragraph_repair_attempts",
         "_paragraph_repair_succeeded",
@@ -235,8 +230,6 @@ class RequestTrace:
         self._effective_effort = UNKNOWN_VALUE
         self._provider_profile = UNKNOWN_VALUE
         self._cancelled = False
-        self._timeout_fallback_attempts = 0
-        self._timeout_fallback_succeeded = 0
         self._paragraph_regroup_applied = 0
         self._paragraph_repair_attempts = 0
         self._paragraph_repair_succeeded = 0
@@ -316,14 +309,6 @@ class RequestTrace:
     @property
     def cancelled(self) -> bool:
         return self._cancelled
-
-    @property
-    def timeout_fallback_attempts(self) -> int:
-        return self._timeout_fallback_attempts
-
-    @property
-    def timeout_fallback_succeeded(self) -> int:
-        return self._timeout_fallback_succeeded
 
     @property
     def paragraph_regroup_applied(self) -> int:
@@ -588,7 +573,7 @@ def note_thinking(configured: str, initial: str) -> None:
     trace = _active.get()
     if trace is None:
         return
-    if type(configured) is str and configured in _CONFIGURED_THINKING_MODES:
+    if type(configured) is str and configured in _CONCRETE_THINKING_MODES:
         trace._configured_thinking = configured
     if type(initial) is str and initial in _CONCRETE_THINKING_MODES:
         trace._initial_thinking_mode = initial
@@ -617,13 +602,6 @@ def note_cancelled() -> None:
     """Mark the active request trace as observing explicit or task cancellation."""
     if (trace := _active.get()) is not None:
         trace._cancelled = True
-
-
-def note_timeout_fallback(*, succeeded: bool) -> None:
-    """Record one timeout fallback attempt and whether it rescued the call."""
-    if (trace := _active.get()) is not None:
-        trace._timeout_fallback_attempts += 1
-        trace._timeout_fallback_succeeded += int(succeeded)
 
 
 def note_paragraph_regroup() -> None:
@@ -707,7 +685,6 @@ def strategy_fields(trace: RequestTrace | None) -> str:
     return (
         f"configured_thinking={UNKNOWN_VALUE if t is None else t.configured_thinking} "
         f"initial_thinking={UNKNOWN_VALUE if t is None else t.initial_thinking_mode} "
-        f"timeout_fallback={0 if t is None else t.timeout_fallback_succeeded}/{0 if t is None else t.timeout_fallback_attempts} "
         f"paragraph_regroup={0 if t is None else t.paragraph_regroup_applied} "
         f"paragraph_repair={0 if t is None else t.paragraph_repair_succeeded}/{0 if t is None else t.paragraph_repair_attempts} "
         f"placeholder_repair={0 if t is None else t.placeholder_repair_succeeded}/{0 if t is None else t.placeholder_repair_attempts} "
@@ -894,7 +871,6 @@ class RuntimeMetrics:
                 "strategy": {
                     "configured_thinking": dict(sorted(self._thinking_counts["configured_thinking"].items())),
                     "initial_thinking": dict(sorted(self._thinking_counts["initial_thinking"].items())),
-                    "timeout_fallback": _ratio_block(c["timeout_fallback_attempts"], c["timeout_fallback_succeeded"]),
                     "paragraph_regroup_applied": c["paragraph_regroup_applied"],
                     "paragraph_repair": _ratio_block(c["paragraph_repair_attempts"], c["paragraph_repair_succeeded"]),
                     "placeholder_repair": _ratio_block(c["placeholder_repair_attempts"], c["placeholder_repair_succeeded"]),

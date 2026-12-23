@@ -485,7 +485,6 @@ class LlmRuntimeConfig:
     timeout_seconds: float | None = None
     thinking_zh_en: str | None = None
     thinking_en_zh: str | None = None
-    thinking_auto_max_effort: str | None = None
     semantic_review_enabled: bool = True
     semantic_review_model: str | None = None
     semantic_review_thinking: str | None = None

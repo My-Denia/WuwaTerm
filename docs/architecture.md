@@ -490,8 +490,8 @@ paragraph are what make it one.
 
 The shared execution-budget boundary lives in `translation_plan.OperationExecutionBudget`:
 single-segment `translate_request_async` defaults to at most 2 upstream calls
-and 1 shared corrective slot across protected-text/HTML->plain fallback, timeout
-fallback, and paragraph repair (closing MY-483); multi-segment long-text
+and 1 shared corrective slot across protected-text/HTML->plain fallback and
+paragraph repair (closing MY-483); multi-segment long-text
 operations size calls to non-empty segments plus at most one corrective call per
 segment; external chat adapters (such as standalone `WuwaTerm-Telegram`) can
 align `OperationExecutionBudget` with their own admission guards; and
@@ -505,11 +505,10 @@ can keep a draft with only terminology or line and paragraph layout findings.
 Missing numbers, damaged tags and other content defects still block this
 fallback. External cancellation stops the operation.
 
-Production identity boundary: `RequestIdentity` identifies the concrete wire
-request (messages, model, options, timeout), and the translation cache key in
-`translation_cache` additionally covers the `RequestPolicy` identity dict,
+Production identity boundary: the translation cache key in `translation_cache`
+covers the request together with the `RequestPolicy` identity dict,
 `ProviderProfile` identity dict, dictionary identity, matcher revision,
-postprocess version, and prompt-template digest. Neither encodes outer
+postprocess version, and prompt-template digest. It does not encode outer
 `OperationExecutionBudget` caps (`max_total_calls`, `max_corrective_calls`,
 `max_corrective_calls_per_segment`, `timeout_seconds`, and cooperative
 cancellation) or multi-segment/channel orchestration envelopes, so an identical
