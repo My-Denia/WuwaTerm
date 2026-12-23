@@ -14,9 +14,11 @@ declare global {
 // Whatever precedes /_next stays, a self-hosted base path included. Brackets end it: webpack writes "(error: <url>)".
 const ASSET_URL = /[^\s'"()]*\/_next\/static\/[^\s'"()]+/u;
 
+// What browsers and bundlers say when an imported file did not arrive.
+const LOAD_ERROR = /dynamically imported module|Importing a module script failed|Unable to preload CSS|Loading (?:CSS )?chunk \S+ failed/iu;
+
 export function isLoadError(error: Error): boolean {
-  return error.name === 'ChunkLoadError'
-    || /dynamically imported module|Importing a module script failed|Unable to preload CSS|Loading (?:CSS )?chunk \S+ failed/iu.test(error.message);
+  return error.name === 'ChunkLoadError' || LOAD_ERROR.test(error.message);
 }
 
 export function failedAssetUrl(error: Error): string | undefined {
@@ -81,7 +83,7 @@ export function loadGuardScript(words: { zh: LoadNoticeWords; en: LoadNoticeWord
   function failed(url) {
     want(url);
     if (mustKeep()) return notice('loadKeep');
-    if (state) return;
+    if (state) return place();
     var navigation = performance.getEntriesByType('navigation')[0];
     if (!navigation || navigation.type === 'reload') return notice('title');
     notice('loadRetrying');
@@ -93,10 +95,10 @@ export function loadGuardScript(words: { zh: LoadNoticeWords; en: LoadNoticeWord
     var element = event.target || {};
     var url = element.tagName === 'SCRIPT' ? element.src : element.tagName === 'LINK' && element.rel === 'stylesheet' ? element.href : '';
     if (url && url.indexOf('/_next/static/') >= 0) failed(url);
+    // With the error page's own files missing too, React can only report the failed import on the window.
+    else if (${LOAD_ERROR.toString()}.test(event.message)) failed((${ASSET_URL.toString()}.exec(event.message) || [])[0]);
   }, true);
-  addEventListener('vite:preloadError', function (event) {
-    failed((${ASSET_URL.toString()}.exec(String(event.payload && event.payload.message)) || [])[0]);
-  });
+  addEventListener('vite:preloadError', function (event) { failed((${ASSET_URL.toString()}.exec(String(event.payload && event.payload.message)) || [])[0]); });
   window.wuwatermLoadFailed = failed;
 })(${text});`;
 }

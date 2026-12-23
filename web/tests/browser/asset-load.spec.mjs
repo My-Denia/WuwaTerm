@@ -62,21 +62,26 @@ test('entry scripts that are missing once come back with one reload', async ({ p
   expect(Math.min(...asked.values())).toBeGreaterThanOrEqual(2);
 });
 
-test('a part of the app that stays missing reloads once, then says so with a button', async ({ page }) => {
-  const seen = await open(page);
-  // The chunk that holds the workspace is imported after start-up. It stays missing for the page while the guard's probe
-  // gets an answer, as when only the node serving the probe is up to date.
-  await page.route('**/_next/static/**/*.js', async route => {
-    if (isProbe(route.request())) return route.continue();
-    const response = await route.fetch();
-    return (await response.text()).includes('document-workspace') ? route.fulfill(missing) : route.fulfill({ response });
+// The words are shared with the framework's error pages, so without that file those cannot render either.
+for (const [part, marker] of [['the workbench', 'document-workspace'], ['a file the error page needs too', 'loadRetrying']]) {
+  test(`${part} stays missing: one reload, then a button`, async ({ page }) => {
+    const seen = await open(page);
+    // Imported after start-up. It stays missing for the page while the guard's probe gets an answer, as when only the
+    // node serving the probe is up to date.
+    await page.route('**/_next/static/**/*.js', async route => {
+      if (isProbe(route.request())) return route.continue();
+      const response = await route.fetch();
+      return (await response.text()).includes(marker) ? route.fulfill(missing) : route.fulfill({ response });
+    });
+    await page.goto(BASE + '/');
+    await expect.poll(() => seen.documents, { timeout: 15_000 }).toBe(2);
+    // The second document's final state, then quiet.
+    await page.waitForFunction(() => performance.getEntriesByType('navigation')[0]?.type === 'reload');
+    await expect(page.getByText(words.title)).toBeVisible();
+    await expect(page.getByRole('button', { name: words.reload, exact: true })).toBeVisible();
+    await expectQuiet(page, seen);
   });
-  await page.goto(BASE + '/');
-  await expect.poll(() => seen.documents, { timeout: 15_000 }).toBe(2);
-  await expectQuiet(page, seen);
-  await expect(page.getByRole('heading', { name: words.title })).toBeVisible();
-  await expect(page.getByRole('button', { name: words.reload, exact: true })).toBeVisible();
-});
+}
 
 test('text typed before the app starts is not reloaded away', async ({ page }) => {
   const seen = await open(page);
@@ -103,9 +108,9 @@ test('a file that fails during a long translation never reloads the page', async
   await page.getByRole('button', { name: S.translateLong, exact: true }).click();
   await expectEditorContains(page, '#review-target', 'Translated 1.');
   await page.evaluate(() => document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: '/_next/static/css/gone.css' })));
+  await expect(notice(page)).toContainText(words.loadKeep);
   await expectQuiet(page, seen);
   expect(seen).toEqual({ documents: 1, probes: 0 });
-  await expect(notice(page)).toContainText(words.loadKeep);
   release();
   await expectEditorContains(page, '#review-target', 'Translated 3.');
   // The button is the reader's choice, and the workbench still asks before leaving.
