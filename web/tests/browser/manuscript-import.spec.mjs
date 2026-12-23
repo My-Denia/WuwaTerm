@@ -120,7 +120,7 @@ test('A selected then B; B succeeds then A rejects: candidate must not show obso
   await page.evaluate(() => window.__resolveRead('file-b.json'));
   await confirmWorkfileImport(page);
   await expectEditorValue(page, '#review-source', B.source);
-  await expect(page.locator('.notice-state')).toContainText('已在本地恢复稿件');
+  await expect(page.locator('.notice-state')).toContainText('稿件已打开');
   await expect(page.locator('.error-panel')).toHaveCount(0);
 
   // A rejects (e.g. read error)
@@ -129,7 +129,7 @@ test('A selected then B; B succeeds then A rejects: candidate must not show obso
   // Obsolete A rejection must NOT display an error in candidate
   await expect(page.locator('.error-panel')).toHaveCount(0);
   await expectEditorValue(page, '#review-source', B.source);
-  await expect(page.locator('.notice-state')).toContainText('已在本地恢复稿件');
+  await expect(page.locator('.notice-state')).toContainText('稿件已打开');
 });
 
 test('both success completion orders: A-before-B and B-before-A must end at B', async ({ page }) => {
@@ -181,7 +181,7 @@ test('both success completion orders: A-before-B and B-before-A must end at B', 
   await confirmWorkfileImport(page);
   await expectEditorValue(page, '#review-source', C.source);
   await expect(page.locator('.error-panel')).toHaveCount(0);
-  await expect(page.locator('.notice-state')).toContainText('已在本地恢复稿件');
+  await expect(page.locator('.notice-state')).toContainText('稿件已打开');
 });
 
 test('obsolete A parse failure and obsolete A success after B result do not pollute B', async ({ page }) => {
@@ -207,14 +207,14 @@ test('obsolete A parse failure and obsolete A success after B result do not poll
   await page.evaluate(() => window.__resolveRead('file-b-good.json'));
   await confirmWorkfileImport(page);
   await expectEditorValue(page, '#review-source', B.source);
-  await expect(page.locator('.notice-state')).toContainText('已在本地恢复稿件');
+  await expect(page.locator('.notice-state')).toContainText('稿件已打开');
   await expect(page.locator('.error-panel')).toHaveCount(0);
 
   // A resolves with corrupt JSON: should be silently dropped without showing parse error
   await page.evaluate(() => window.__resolveRead('file-a-bad.json'));
   await expect(page.locator('.error-panel')).toHaveCount(0);
   await expectEditorValue(page, '#review-source', B.source);
-  await expect(page.locator('.notice-state')).toContainText('已在本地恢复稿件');
+  await expect(page.locator('.notice-state')).toContainText('稿件已打开');
 });
 
 test('B invalid/unreadable/oversize supersedes pending A; current manuscript retained, B error shown, A never fallback', async ({ page }) => {
@@ -317,7 +317,7 @@ test('the same file can be selected again and late A cannot clear later selectio
   await page.evaluate(() => window.__resolveRead('file-a.json'));
   await confirmWorkfileImport(page);
   await expectEditorValue(page, '#review-source', B.source);
-  await expect(page.locator('.notice-state')).toContainText('已在本地恢复稿件');
+  await expect(page.locator('.notice-state')).toContainText('稿件已打开');
 
   // Now select the same file once more after completion
   await page.getByLabel('选择稿件文件').setInputFiles({
@@ -347,7 +347,7 @@ test('source/target edit, clear, check initiation during read preserve newer wor
   // Read resolves: generation changed, so A must NOT replace newer work
   await page.evaluate(() => window.__resolveRead('file-a.json'));
   await expectEditorValue(page, '#review-source', '初始1已修改。');
-  await expect(page.locator('.notice-state')).toHaveText('读取文件期间稿件发生变化，未覆盖当前内容，请重新导入。');
+  await expect(page.locator('.notice-state')).toHaveText('读取时稿件改过，没有导入，请重试。');
 
   // 2. Clear draft during read
   await page.getByLabel('选择稿件文件').setInputFiles({
@@ -361,7 +361,7 @@ test('source/target edit, clear, check initiation during read preserve newer wor
   await page.evaluate(() => window.__resolveRead('file-b.json'));
   // Newer clear is preserved
   await expectEditorValue(page, '#review-source', '');
-  await expect(page.locator('.notice-state')).toHaveText('读取文件期间稿件发生变化，未覆盖当前内容，请重新导入。');
+  await expect(page.locator('.notice-state')).toHaveText('读取时稿件改过，没有导入，请重试。');
 
   // Undo restores the draft before clear
   await page.getByRole('button', { name: '撤销修订', exact: true }).click();
@@ -381,7 +381,7 @@ test('source/target edit, clear, check initiation during read preserve newer wor
   // C resolves while check is in flight: check initiation changed generation
   await page.evaluate(() => window.__resolveRead('file-c.json'));
   await expectEditorValue(page, '#review-source', '初始1已修改。');
-  await expect(page.locator('.notice-state')).toHaveText('读取文件期间稿件发生变化，未覆盖当前内容，请重新导入。');
+  await expect(page.locator('.notice-state')).toHaveText('读取时稿件改过，没有导入，请重试。');
   releaseCheck();
 });
 
@@ -420,7 +420,7 @@ test('review finishing during pending read: import then undo restores acceptance
   let release;
   gate.next = new Promise(resolve => { release = resolve; });
 
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect.poll(() => reviews.length).toBe(1);
 
   // While review is in flight, select B
@@ -460,12 +460,12 @@ test('owning read error and changed-during-read relocalize correctly on Chinese/
 
   await fillEditor(page, '#review-source', '测试变动。');
   await page.evaluate(() => window.__resolveRead('file-a.json'));
-  await expect(page.locator('.notice-state')).toHaveText('读取文件期间稿件发生变化，未覆盖当前内容，请重新导入。');
+  await expect(page.locator('.notice-state')).toHaveText('读取时稿件改过，没有导入，请重试。');
 
   // Switch language to English
   await page.getByRole('button', { name: 'English', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-  await expect(page.locator('.notice-state')).toHaveText('The manuscript changed while the file was being read; nothing was overwritten. Please import again.');
+  await expect(page.locator('.notice-state')).toHaveText('The manuscript changed while reading; import again.');
 
   // Trigger owning read error
   await page.getByLabel('Choose a manuscript file').setInputFiles({
@@ -528,7 +528,7 @@ test('a v2 manuscript with semantic records imports and restores its decisions',
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'semantic.json', mimeType: 'application/json', buffer: v2 });
   await confirmWorkfileImport(page);
   await expect(page.locator('.error-panel')).toHaveCount(0);
-  await expect(page.locator('.notice-state')).toContainText('已在本地恢复稿件，未上传');
+  await expect(page.locator('.notice-state')).toContainText('稿件已打开，内容没有上传');
   await expectEditorValue(page, '#review-source', parsed.source);
   await expectEditorValue(page, '#review-target', parsed.target);
   // The decisions were made against an older target, so no issue row is shown,

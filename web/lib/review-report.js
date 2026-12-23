@@ -71,19 +71,18 @@ export function summarizeReview(report) {
   if (!parts) {
     return {
       headline: '未通过',
-      detail: '没有可用的审校报告，不能视为已核。',
+      detail: '还没有检查结果。',
       allPassed: false,
     };
   }
-  const segments = [`约束已核 ${parts.verified}`, `冲突 ${parts.conflicts}`, `需核对 ${parts.needs}`];
+  const segments = [`术语通过 ${parts.verified}`, `冲突 ${parts.conflicts}`, `待确认 ${parts.needs}`];
   if (parts.notEvaluated > 0) segments.push(`未评估 ${parts.notEvaluated}`);
-  if (parts.truncated) segments.push('结果已截断，不能当作完整核对');
-  if (parts.zeroCoverage) segments.push('零覆盖');
-  segments.push('未评估完整句意');
-  const headline = parts.headline === 'fail' ? '未通过' : parts.headline === 'needs_check' ? '需核对' : '部分已核';
+  if (parts.truncated) segments.push('结果已截断');
+  if (parts.zeroCoverage) segments.push('没检查到内容');
+  const headline = parts.headline === 'fail' ? '未通过' : parts.headline === 'needs_check' ? '待确认' : '部分通过';
   return {
     headline,
-    detail: `本次检查：词典术语与基础结构；${segments.join('；')}。`,
+    detail: `本次检查：${segments.join('；')}。`,
     allPassed: false,
   };
 }

@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openMoreLookups } from '../helpers/editor.mjs';
 
 const BASE = process.env.WUWATERM_BROWSER_URL ?? '';
 
@@ -169,7 +170,7 @@ test('503 localized_terms_unavailable degrades cleanly and never falls back to b
   await page.locator('#term-query').fill('금희');
   await page.locator('.term-lookup').getByRole('button', { name: '查术语', exact: true }).click();
 
-  await expect(page.locator('.term-lookup .error-panel')).toContainText('四语官方词表');
+  await expect(page.locator('.term-lookup .error-panel')).toContainText('没有四语词典');
   await expect(page.locator('.term-lookup .request-id code')).toHaveText('req-503-loc');
   await expect(page.getByTestId('localized-conclusion')).toHaveCount(0);
   await expect(page.getByTestId('localized-review-later')).toHaveCount(0);
@@ -209,8 +210,8 @@ test('localized-terms-candidates-v1 sends match=candidates, displays natural tie
   await page.locator('.term-lookup').getByRole('button', { name: '查术语', exact: true }).click();
 
   expect(traffic.localized).toEqual([{ q: '音骸', sourceLang: 'ja', match: 'candidates' }]);
-  await expect(page.getByTestId('localized-conclusion')).toContainText('1 条精确官方词条');
-  await expect(page.getByTestId('localized-conclusion')).toContainText('2 条相近候选');
+  await expect(page.getByTestId('localized-conclusion')).toContainText('精确 1 条');
+  await expect(page.getByTestId('localized-conclusion')).toContainText('相近 2 条');
 
   const badges = page.getByTestId('localized-match-kind');
   await expect(badges).toHaveCount(3);
@@ -291,12 +292,12 @@ test('non-exact candidates and 0-match misses show conclusion first and support 
   await expect(page.getByTestId('localized-conclusion')).toContainText('未精确命中');
   await expect(page.getByTestId('localized-review-queue')).toHaveCount(0);
 
-  // User explicitly clicks "稍后核对": added once (deduped), session-only notice shown, no localStorage write.
+  // User explicitly clicks "稍后查看": added once (deduped), session-only notice shown, no localStorage write.
   await page.getByTestId('localized-review-later').click();
   await expect(page.getByTestId('localized-review-later')).toBeDisabled();
-  await expect(page.getByTestId('localized-review-later')).toHaveText('已在待核对');
+  await expect(page.getByTestId('localized-review-later')).toHaveText('已加入稍后查看');
   await expect(page.getByTestId('localized-review-queue')).toBeVisible();
-  await expect(page.getByTestId('localized-review-session-note')).toContainText('仅当前会话保留');
+  await expect(page.getByTestId('localized-review-session-note')).toContainText('刷新后清空');
   await expect(page.getByTestId('localized-review-item')).toHaveCount(1);
   expect(await page.evaluate(() => window.localStorage.length)).toBe(0);
 
@@ -313,7 +314,8 @@ test('non-exact candidates and 0-match misses show conclusion first and support 
   await page.getByTestId('term-mode-bilingual').click();
   await expect(page.locator('#term-query')).toHaveValue('共鳴');
   await expect(page.locator('.terms-results .term-result')).toHaveCount(0);
-  await expect(page.locator('.term-lookup .lookup-empty')).toBeVisible();
+  // Idle again: no results block and no empty or loading line.
+  await expect(page.locator('.term-lookup').locator('.terms-results, .lookup-empty')).toHaveCount(0);
 
   await page.getByTestId('term-mode-localized').click();
   await page.getByTestId('localized-review-item').first().getByTestId('localized-review-remove').click();
@@ -335,7 +337,7 @@ test('zh/en misses prefill My terms with right direction and refuse silent trunc
 
   await page.getByTestId('term-mode-localized').click();
 
-  // 1. Japanese miss & pending item must NEVER offer "添加个人术语".
+  // 1. Japanese miss & pending item must NEVER offer "加入我的术语".
   await page.getByTestId('term-lang-ja').click();
   await page.locator('#term-query').fill('未収録の日本語用語');
   await page.locator('.term-lookup').getByRole('button', { name: '查术语', exact: true }).click();
@@ -344,7 +346,7 @@ test('zh/en misses prefill My terms with right direction and refuse silent trunc
   await page.getByTestId('localized-review-later').click();
   await expect(page.getByTestId('localized-review-item').first().getByTestId('localized-review-add-term')).toHaveCount(0);
 
-  // 2. Korean miss & pending item must NEVER offer "添加个人术语".
+  // 2. Korean miss & pending item must NEVER offer "加入我的术语".
   await page.getByTestId('term-lang-ko').click();
   await page.locator('#term-query').fill('미등록한국어용어');
   await page.locator('.term-lookup').getByRole('button', { name: '查术语', exact: true }).click();
@@ -352,7 +354,7 @@ test('zh/en misses prefill My terms with right direction and refuse silent trunc
   await page.getByTestId('localized-review-later').click();
   await expect(page.locator('[data-testid="localized-review-item"][data-lang="ko"]').getByTestId('localized-review-add-term')).toHaveCount(0);
 
-  // 3. Chinese miss offers "添加个人术语" -> opens My terms, prefills source & direction 'en', waits for user target.
+  // 3. Chinese miss offers "加入我的术语" -> opens My terms, prefills source & direction 'en', waits for user target.
   await page.getByTestId('term-lang-zh').click();
   await page.locator('#term-query').fill('黑海岸新词');
   await page.locator('.term-lookup').getByRole('button', { name: '查术语', exact: true }).click();
@@ -535,6 +537,7 @@ test('non-exact prefix/contains candidates never pollute the official-term colli
   await expect(page.getByTestId('localized-term-result')).toHaveCount(3);
 
   // Open My terms and check official-term collision badge.
+  await openMoreLookups(page);
   await page.locator('.my-terms .lookup-heading button').click();
   await page.locator('#my-terms-direction').selectOption('en');
 

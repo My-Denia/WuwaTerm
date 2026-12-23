@@ -2,9 +2,9 @@ import { test, expect } from '@playwright/test';
 import { msg } from '../../lib/messages.ts';
 import { parseTermbaseText, serializeTermbase } from '../../lib/termbase.ts';
 import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
-import { openInspectorTab, openReview } from '../helpers/editor.mjs';
+import { openInspectorTab, openMoreLookups, openReview } from '../helpers/editor.mjs';
 
-// My terms (reference): a person's own term list held in page memory. It is imported and exported as a file, shown as a
+// My terms: a person's own term list held in page memory. It is imported and exported as a file, shown as a
 // reference when the current text contains an entry, never stored or written into a manuscript, and never sent when the
 // service does not advertise `user-memory-context-v1`.
 const BASE = process.env.WUWATERM_BROWSER_URL ?? '';
@@ -65,6 +65,7 @@ const storage = page => page.evaluate(async () => ({
   idb: typeof indexedDB?.databases === 'function' ? (await indexedDB.databases()).length : 0,
 }));
 async function expand(page) {
+  await openMoreLookups(page);
   await panel(page).getByRole('button', { name: m.workspace.lookupShow, exact: true }).click();
   await expect(page.locator('#my-terms-body')).toBeVisible();
 }
@@ -100,7 +101,6 @@ test('import, add, edit and delete entries; a match is labelled as the user’s 
   await expect(hits(page).nth(1)).toContainText(t.hitOccurrences.replace('{n}', '2'));
   for (const badge of await page.locator('.my-terms-badge').all()) await expect(badge).toHaveText(t.hitBadge);
   await expect(page.locator('.my-terms-badge').first()).toContainText('非官方词典');
-  await expect(page.locator('.my-terms-badge').first()).toContainText('不触发术语锁定');
   await expect(panel(page).getByTestId('my-terms-counts')).toContainText(t.hitCount.replace('{n}', '2'));
 
   // English source: the automatic direction follows the text, so the zh entry is read instead.
@@ -213,7 +213,7 @@ test('with entries loaded, translation and review requests and the saved manuscr
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
   expect(traffic.reviews).toHaveLength(1);
-  // The termbase hit stays in the Terms & glossary inspector tab apart from the official review.
+  // The termbase hit stays in the Terms inspector tab apart from the official review.
   await expect(page.locator('.term-track')).not.toContainText(CANARY_TARGET);
   await openInspectorTab(page, 'terms');
   await expect(hits(page)).toHaveCount(1);

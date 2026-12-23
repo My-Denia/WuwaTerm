@@ -60,7 +60,7 @@ The request is 1 to 64 paired segments of at most 2,000 characters per side and
 other endpoint allows, is read up to 256 KiB and validated against the request (spans,
 rule ids, segment ids and layout counts). No model is called and nothing is stored.
 
-Optional `/api/meta` is not requested when the page loads. In 「运行详情」,
+Optional `/api/meta` is not requested when the page loads. In 「详情」,
 「查看词典版本」 asks once for the dictionary the running service reports: database schema
 version, source commit, game version, resource version, changelist, term count,
 and the request id. Closing and reopening that panel reuses the read.
@@ -80,22 +80,23 @@ separate surfaces and are unchanged by public Site access.
 
 The home page holds one document: a source, its translation, the target language
 and one undo and redo history (50 steps each). Quick translation and manuscript
-review are two layouts of that document, not two tools. Quick mode shows the term
-lookup beside the two editors and translates the whole source in one request of
-up to 2,000 characters, with the direction detected automatically unless the
-user picks one. When either side passes 2,000 characters, a manuscript file is
-imported, or the user opens manuscript review, the page switches to manuscript
-review in place: the texts, the history, the caret and an IME composition stay,
-and nothing asks to hand the text over. It never switches back on its own, and
-quick mode is unavailable while the document is past the limit.
+translation (稿件翻译) are two layouts of that document, not two tools. Quick mode
+shows the term lookup beside the two editors and translates the whole source in
+one request of up to 2,000 characters, with the direction detected automatically
+unless the user picks one; on an empty page the other lookup cards wait behind
+「更多查询」. When either side passes 2,000 characters, a manuscript file is
+imported, or the user opens manuscript translation, the page switches to it in
+place: the texts, the history, the caret and an IME composition stay, and nothing
+asks to hand the text over. It never switches back on its own, and quick mode is
+unavailable while the document is past the limit.
 
-The review panel of manuscript review starts closed. The button under the
+The review panel of manuscript translation starts closed. The button under the
 translation opens it and shows how many items are waiting; a manuscript that
 arrives with results or choices opens it. The toolbar keeps **Inspect
 selection**; the layout, display, dictionary lookup, glossary and list tools are
 under **More**. Exports are under **Export** below the manuscript.
 
-In manuscript review, select text and choose **Look up selection** under
+In manuscript translation, select text and choose **Look up selection** under
 **More** to query the official dictionary. With four-language lookup enabled, check the detected language
 and choose a Chinese–English pair to edit. Japanese and Korean queries stay in
 lookup. Prefix and substring suggestions are labelled separately from exact hits.
@@ -106,9 +107,9 @@ the selection. Known official terms must be corrected through official findings.
 Undo restores the manuscript and its alignments while keeping the saved entry.
 Only the separate review action sends changed review units for another check.
 
-One status line shows the pool snapshot, the dictionary the latest report or a
-requested provenance names, the features the service lists and whether the
-manuscript is saved. The 「运行详情」 drawer holds the shared-pool explanation,
+One status line shows the pool snapshot, the dictionary once a report or a
+requested provenance has named it, and, once there is text, whether the
+manuscript is saved. The 「详情」 drawer holds the shared-pool explanation,
 every allowance, the dictionary provenance and the product notes. A page load
 reads `/api/pool` and `/api/capabilities` once each; the pool is read again only
 after a request that spends it or an explicit refresh. Pool and capability responses stay in page memory.
@@ -136,8 +137,8 @@ imported file. Cross-page links use full document navigation so browser Back,
 Forward and reload request the browser's own warning. Cancelling retains the
 manuscript, decisions and reports. A crash or forced quit can still discard the page.
 
-**My terms (reference).** A collapsible panel in the workspace (in manuscript review,
-the **Terms & glossary** tab of the review panel) holds a personal term
+**My terms.** A collapsible panel in the workspace (in manuscript review,
+the **Terms** tab of the review panel) holds a personal term
 list in the format `wuwaterm-termbase-v1`
 ([contract](../contracts/termbase-v1/SPEC.md)): import and export are explicit file
 actions, entries are added, edited and deleted in page memory, and a reload empties

@@ -173,8 +173,6 @@ export function PromptReferencesPanel({
 
         <div className="finding-basis" data-testid="prompt-references-included">
           <h4>{p.promptIncludedHeading}</h4>
-          <p className="track-note">{p.promptIncludedNote}</p>
-
           {noModelCalled || references === null ? (
             <div className="lookup-empty" data-testid="prompt-references-no-model">
               <p><strong>{p.noModelCalledTitle}</strong></p>
@@ -273,11 +271,9 @@ export function PromptReferencesPanel({
 
         <div className="notice-state" role="note" data-testid="prompt-references-adoption-boundary">
           <h4>{p.adoptionBoundaryHeading}</h4>
-          <p>{p.adoptionBoundaryNote}</p>
         </div>
 
         {record.requestId && <RequestId value={record.requestId} />}
-        <p className="field-hint" data-testid="prompt-references-ephemeral-note">{p.ephemeralNote}</p>
       </div>
     </section>
   );

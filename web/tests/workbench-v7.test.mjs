@@ -618,7 +618,7 @@ test('entityProfiles and v6 compatible-copy catalog entries reflect .wuwaterm v7
     const catalog = msg(lang);
     const ep = catalog.entityProfiles;
     assert.ok(ep.sessionNote.includes('.wuwaterm') && /\bv7\b/iu.test(ep.sessionNote), `${lang}: sessionNote mentions .wuwaterm v7`);
-    assert.ok(ep.unsupportedNotice.includes('long-doc-ledger-v1'), `${lang}: unsupportedNotice names long-doc-ledger-v1`);
+    assert.ok(ep.unsupportedNotice.includes(lang === 'zh' ? '不使用人物档案' : 'does not use character profiles'), `${lang}: unsupportedNotice says translation skips the profiles`);
     assert.ok(catalog.review.saveCompatibleV6.length > 0, `${lang}: saveCompatibleV6 label present`);
     assert.ok(catalog.review.saveCompatibleV6Hint.includes('v6'), `${lang}: saveCompatibleV6Hint names v6`);
     assert.ok(catalog.notices.savedCompatibleCopyV6.includes('v6'), `${lang}: savedCompatibleCopyV6 notice names v6`);

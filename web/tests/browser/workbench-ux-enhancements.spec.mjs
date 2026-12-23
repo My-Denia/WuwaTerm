@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { msg } from '../../lib/messages.ts';
 import { S, fillPair, openManuscript, openWorkbench, rng, semanticResponse } from '../helpers/semantic-routes.mjs';
-import { expectEditorValue, fillEditor, openInspectorTab, openMenu, readEditorScroll, setEditorScroll, setEditorSelection } from '../helpers/editor.mjs';
+import { expectEditorValue, fillEditor, openInspectorTab, openMenu, openMoreLookups, readEditorScroll, setEditorScroll, setEditorSelection } from '../helpers/editor.mjs';
 import { camellyaManuscript, termGroupReport } from '../helpers/term-group-fixture.mjs';
 import { dictionary, echo, FRESH_MATCHER_REVISION, hash } from '../fixtures/manuscript.mjs';
 
@@ -169,7 +169,7 @@ test('document mode and long mode hide confirmed checks by default with 1-click 
   await expect(page.getByRole('button', { name: '待处理 1', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('.review-findings .term-result')).toHaveCount(1);
   await expect(page.locator('.review-findings')).toContainText('声骸');
-  await expect(page.locator('.hidden-confirmed-bar')).toContainText('已隐藏 1 条已核条目');
+  await expect(page.locator('.hidden-confirmed-bar')).toContainText('已隐藏 1 条已通过');
   await page.locator('.hidden-confirmed-bar').getByRole('button', { name: M.review.showAllConfirmed, exact: true }).click();
   await expect(page.getByRole('button', { name: '全部 2', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('.review-findings .term-result')).toHaveCount(2);
@@ -240,7 +240,7 @@ test('promote term finding, semantic issue, and editor selection to in-memory pe
   const alreadyBtn = page.locator('.review-findings .term-result').first().getByRole('button', { name: M.termbase.alreadyInTermbase, exact: true });
   await expect(alreadyBtn).toBeVisible();
   await alreadyBtn.click();
-  await expect(page.locator('.termbase-promote-status')).toContainText('已有相同条目');
+  await expect(page.locator('.termbase-promote-status')).toContainText('已在我的术语里');
   await expect(page.locator('[data-inspector-tab="terms"] .inspector-badge')).toHaveText('1');
 
   // 2) Promote from semantic issue -> uses suggested replacement.
@@ -258,7 +258,7 @@ test('promote term finding, semantic issue, and editor selection to in-memory pe
   await expect(page.locator('.termbase-promote-status')).toContainText('今汐 → Jinhsi');
   await expect(page.locator('[data-inspector-tab="terms"] .inspector-badge')).toHaveText('3');
 
-  // Open the Terms & glossary inspector tab and verify all 3 entries are present as preferred_term with zero browser storage.
+  // Open the Terms inspector tab and verify all 3 entries are present as preferred_term with zero browser storage.
   await openInspectorTab(page, 'terms');
   await expect(page.getByTestId('my-terms-counts')).toContainText('3 条');
   await expect(page.locator('.my-terms-list li')).toHaveCount(3);
@@ -318,6 +318,7 @@ test('manuscript CM6 editors expose accessible names, preserve MyTerms drafts ac
   await openQuick(page);
   // Open MyTerms in quick mode and type an unsaved term draft.
   const myTerms = page.locator('.my-terms');
+  await openMoreLookups(page);
   await myTerms.getByRole('button', { name: M.workspace.lookupShow, exact: true }).click();
   await myTerms.getByLabel(M.termbase.fieldSource, { exact: true }).fill('未保存词条');
   await myTerms.getByLabel(M.termbase.fieldTarget, { exact: true }).fill('unsaved entry');

@@ -31,12 +31,12 @@ test('a semantic result finishing its document hashes cannot enter a newly opene
   const file = serializeWorkfile({ ...TRIO, direction: 'en', alignments: null, choices: [], history: [] });
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'same-text.json', mimeType: 'application/json', buffer: Buffer.from(file) });
   await page.getByRole('dialog', { name: '用导入的稿件替换当前稿件？' }).getByRole('button', { name: '导入并替换', exact: true }).click();
-  await expect(page.locator('.notice-state')).toContainText('已在本地恢复稿件');
+  await expect(page.locator('.notice-state')).toContainText('稿件已打开');
   await page.evaluate(() => { window.__holdDigests = false; window.__digestReleases.splice(0).forEach(release => release()); });
   await page.waitForTimeout(150);
   await expect(page.locator('.segment-chip')).toHaveCount(0);
   await expect(page.locator('.semantic-item')).toHaveCount(0);
-  await expect(page.locator('.notice-state')).toContainText('已在本地恢复稿件');
+  await expect(page.locator('.notice-state')).toContainText('稿件已打开');
 });
 
 test('an obsolete not-reviewed result cannot fail a new run for the same manuscript text', async ({ page }) => {
@@ -66,7 +66,7 @@ test('an obsolete not-reviewed result cannot fail a new run for the same manuscr
     const file = serializeWorkfile({ ...TRIO, direction: 'en', alignments: null, choices: [], history: [] });
     await page.getByLabel('选择稿件文件').setInputFiles({ name: 'same-text.json', mimeType: 'application/json', buffer: Buffer.from(file) });
     await page.getByRole('dialog', { name: '用导入的稿件替换当前稿件？' }).getByRole('button', { name: '导入并替换', exact: true }).click();
-    await expect(page.locator('.notice-state')).toContainText('已在本地恢复稿件');
+    await expect(page.locator('.notice-state')).toContainText('稿件已打开');
     await openReview(page);
     await start(page).click();
     await expect.poll(() => rec.semantic.length).toBe(2);
@@ -84,9 +84,9 @@ test('the two tracks keep deterministic terms apart from model issues', async ({
   await openWorkbench(page, { respond: trioResponse() });
   await expect(page.getByRole('heading', { name: S.termTrackTitle })).toBeVisible();
   await expect(page.getByRole('heading', { name: S.semanticTrackTitle })).toBeVisible();
-  await expect(page.locator('.semantic-track .track-note')).toContainText('可能有误、请自行判断');
+  await expect(page.locator('.semantic-track .track-note')).toContainText('可能有误');
   await expect(page.locator('.semantic-track h3')).toContainText(S.experimental);
-  await expect(page.locator('.semantic-track .track-note')).toContainText('实验性功能。');
+  await expect(page.locator('.semantic-track .track-note')).toContainText('模型给出');
   await fillPair(page, TRIO.source, TRIO.target);
   await start(page).click();
   await expect(page.locator('.semantic-item')).toHaveCount(3);
@@ -192,7 +192,7 @@ test('an exhausted daily quota pauses the run, keeps finished segments and sends
   const rec = await openWorkbench(page, { failures: { 2: failure(503, 'translation_pool_exhausted') } });
   await fillPair(page, source, target);
   await start(page).click();
-  await expect(status(page)).toContainText('今日额度已用完');
+  await expect(status(page)).toContainText('今日额度用完');
   await expect(status(page)).toContainText(fill(S.phaseQuota, { done: 1, total: 4 }));
   await page.waitForTimeout(600);
   expect(rec.semantic).toHaveLength(2);

@@ -34,7 +34,7 @@ async function reopen(context, text, options = {}) {
   const page = await context.newPage();
   const rec = await openWorkbench(page, { capabilities: [], ...options });
   await page.getByLabel('选择稿件文件').setInputFiles(asFile(text));
-  await expect(page.locator('.notice-state')).toContainText('已在本地恢复稿件');
+  await expect(page.locator('.notice-state')).toContainText('稿件已打开');
   await openReview(page);
   return { page, rec };
 }

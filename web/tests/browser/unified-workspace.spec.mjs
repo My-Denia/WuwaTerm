@@ -53,7 +53,7 @@ const storage = page => page.evaluate(async () => ({
 
 test('a page load reads the pool once and capabilities once, reads no dictionary info, and stores nothing', async ({ page }) => {
   const { calls } = await open(page);
-  await expect(page.locator('.runtime-status')).toContainText(w.capabilityContext);
+  await expect.poll(() => calls.filter(p => p === '/api/capabilities').length).toBe(1);
   // Give any late duplicate a chance to show up before counting.
   await page.waitForTimeout(500);
   expect(calls.filter(p => p === '/api/pool')).toHaveLength(1);
@@ -360,7 +360,7 @@ test('CM6 incremental highlights keep untouched marks with zero redundant dispat
 test('CM6 manuscript mode exposes valid DOMObserver fields and folds desktop IME composition into one undo step', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'Input.imeSetComposition is a Chromium DevTools command');
   await open(page);
-  await page.getByRole('button', { name: w.openManuscript, exact: true }).click();
+  await page.locator('.mode-switch button').nth(1).click();
   await expect(page.locator('#review-source[data-editor-surface="cm6"]')).toBeVisible();
   await fillEditor(page, '#review-source', 'Alpha');
 

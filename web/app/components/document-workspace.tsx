@@ -590,7 +590,7 @@ export function DocumentWorkspace() {
     pendingReview: (lookupPersisted.pendingReview?.length ?? 0) > 0,
   }), [termbase.termbaseDirty, tm.tmDirty, lookupPersisted.pendingReview]);
 
-  const { saveView, guard, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
+  const { saveView, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
     holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, paragraphProtection, entityProfiles,
     importedCanonical, downloadedCanonical, resetSignal, checkInFlight, sidebarUnsaved,
   });
@@ -599,8 +599,9 @@ export function DocumentWorkspace() {
   const w = m.workspace;
   const sm = semanticMsg(lang);
   const locale = numberLocale(lang);
-  const charCountText = quick
-    ? fill(m.translation.charCount, { n: sourceLength.toLocaleString(locale) })
+  // Counts, not limits: a long text is split by itself, and an empty box has nothing to count.
+  const charCountText = !(sourceLength || (!quick && targetLength)) ? ''
+    : quick ? fill(m.translation.charCount, { n: sourceLength.toLocaleString(locale) })
     : fill(m.review.charCounts, { s: sourceLength.toLocaleString(locale), t: targetLength.toLocaleString(locale) });
   const { saveStateText, noticeText, errorTextValue, errorDetails } = formatWorkspaceStatus({
     lang, saveView, notice, contextTrimmed, error, sourceLength,
@@ -1119,7 +1120,6 @@ export function DocumentWorkspace() {
     <header className="workspace-head">
       <div className="workspace-heading">
         <h1 id="workspace-title" tabIndex={-1}>{m.hero.title}<span>{m.hero.titleAccent}</span></h1>
-        <p>{m.hero.subtitle}</p>
       </div>
       <div className="mode-switch" role="group" aria-label={w.modeAria}>
         <button type="button" aria-pressed={quick} disabled={!quick && longDocument} title={!quick && longDocument ? w.modeQuickLocked : undefined} onClick={() => doc.setWorkspaceMode('quick')}>{w.modeQuick}</button>
@@ -1134,7 +1134,7 @@ export function DocumentWorkspace() {
           sourceLength={sourceLength} targetLength={targetLength} charCountText={charCountText}
           validInput={validInput} reviewsClosed={reviewsClosed} translationClosed={translationClosed}
           semanticRunActive={semanticRunActive} holdsWork={holdsWork} basisChanged={basisChanged}
-          waitedSeconds={waitedSeconds} copied={copy?.text === target ? copy.result : null} saveStateText={saveStateText} guard={guard}
+          waitedSeconds={waitedSeconds} copied={copy?.text === target ? copy.result : null} saveStateText={saveStateText}
           noticeText={noticeText} errorTextValue={errorTextValue} errorDetails={errorDetails}
           termbaseFeedback={termbase.termbaseFeedback} editorLayout={editorLayout}
           onToggleEditorLayout={() => setEditorLayout(prev => (prev === 'split' ? 'stacked' : 'split'))}
