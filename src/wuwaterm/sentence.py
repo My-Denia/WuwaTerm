@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import contextmanager
+from contextvars import ContextVar
 import inspect
 import json
 import logging
@@ -167,6 +168,21 @@ SPEAKER_PREFIX_RE = re.compile(r"^(?P<speaker>[^:：\n]{1,40})\s*[:：]\s*(?P<bo
 DEFAULT_LLM_MAX_CONCURRENCY = 4
 
 LlmCallGuard = Callable[[], object]
+
+# Set while a multi-segment document is translating: its model calls also pass a
+# narrower gate, so documents never hold every slot. Held per task, and tasks
+# started inside inherit it.
+_long_document: ContextVar[bool] = ContextVar("wuwaterm_long_document", default=False)
+
+
+@contextmanager
+def long_document_calls(active: bool) -> Iterator[None]:
+    """Count this block's model calls against the long-document share."""
+    token = _long_document.set(active)
+    try:
+        yield
+    finally:
+        _long_document.reset(token)
 
 
 def _resolve_operation_budget(
@@ -1829,6 +1845,8 @@ class SentenceTranslator:
             self._owns_knowledge_runtime = True
         self._llm_slots: asyncio.Semaphore | None = None
         self._llm_slots_loop: asyncio.AbstractEventLoop | None = None
+        self._long_document_gate: asyncio.Semaphore | None = None
+        self._long_document_gate_loop: asyncio.AbstractEventLoop | None = None
         self._llm_client: httpx.AsyncClient | None = None
         self._llm_client_loop: asyncio.AbstractEventLoop | None = None
         self._roster: tuple[object, tuple[tuple[str, str], ...]] | None = None
@@ -3856,7 +3874,9 @@ class SentenceTranslator:
         )
         async with (
             llm_transport.corrective_timeout(window, op_budget),
-            request_trace.llm_slot(self._current_llm_slots()),
+            request_trace.llm_slot(
+                self._current_llm_slots(), self._current_long_document_gate()
+            ),
         ):
             if op_budget is not None:
                 op_budget.check_can_continue()
@@ -3976,7 +3996,9 @@ class SentenceTranslator:
         op_budget = _resolve_operation_budget(execution_budget)
         if op_budget is not None:
             op_budget.check_can_continue()
-        async with request_trace.llm_slot(self._current_llm_slots()):
+        async with request_trace.llm_slot(
+            self._current_llm_slots(), self._current_long_document_gate()
+        ):
             if op_budget is not None:
                 op_budget.check_can_continue()
             client = await self._current_llm_client()
@@ -4040,6 +4062,23 @@ class SentenceTranslator:
             self._llm_slots = asyncio.Semaphore(self.llm_max_concurrency)
             self._llm_slots_loop = loop
         return self._llm_slots
+
+    def _current_long_document_gate(self) -> asyncio.Semaphore | None:
+        """The extra gate a long document's call passes; ``None`` otherwise.
+
+        It admits all slots but a quarter (at least one), which stay free for
+        short requests. A single slot cannot be shared out.
+        """
+        if not _long_document.get():
+            return None
+        loop = asyncio.get_running_loop()
+        if self._long_document_gate is None or self._long_document_gate_loop is not loop:
+            reserved = max(1, self.llm_max_concurrency // 4)
+            self._long_document_gate = asyncio.Semaphore(
+                max(1, self.llm_max_concurrency - reserved)
+            )
+            self._long_document_gate_loop = loop
+        return self._long_document_gate
 
     async def _current_llm_client(self) -> httpx.AsyncClient:
         # Await before checking the pool so concurrent first callers see

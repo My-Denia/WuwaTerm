@@ -1191,3 +1191,47 @@ def test_application_translate_and_semantic_review_accept_explicit_llm_config(mo
     ] * 2
     assert [req.headers["Authorization"] for req in seen] == [f"Bearer {secret}"] * 2
     assert json.loads(seen[1].content)["thinking"] == {"type": "disabled"}
+
+
+def test_long_documents_leave_a_model_slot_for_short_requests(monkeypatch, sample_db):
+    enable_llm_env(monkeypatch)
+    monkeypatch.setenv("WUWATERM_TRANSLATION_SEGMENT_LIMIT", "1800")
+    document = "甲" * 1000 + "\n\n" + "乙" * 1000
+
+    async def scenario() -> None:
+        release = asyncio.Event()
+        document_posted = asyncio.Event()
+
+        async def answer(request: httpx.Request) -> httpx.Response:
+            if "甲甲甲" in request.content.decode("utf-8"):
+                document_posted.set()
+                await release.wait()
+            return llm_json_response("Translated.")
+
+        service = build_term_service(sample_db)
+        translator = SentenceTranslator(
+            sample_db, llm_max_concurrency=2, llm_transport=httpx.MockTransport(answer)
+        )
+
+        def run(text: str):
+            return asyncio.create_task(
+                translate_request_async(
+                    service,
+                    translator,
+                    TranslationJob(text=text),
+                    input_limit=LLM_INPUT_CHAR_LIMIT * 4,
+                )
+            )
+
+        # As many stalled documents as there are slots, ahead of the short one.
+        documents = [run(document), run(document)]
+        await asyncio.wait_for(document_posted.wait(), 5)
+        short = run("这是一句很短的话。")
+        try:
+            outcome = await asyncio.wait_for(asyncio.shield(short), 5)
+            assert outcome.kind == KIND_LLM and outcome.text == "Translated."
+        finally:
+            release.set()
+            await asyncio.gather(short, *documents)
+
+    asyncio.run(scenario())

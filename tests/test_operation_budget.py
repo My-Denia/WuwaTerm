@@ -369,3 +369,79 @@ def test_semantic_review_async_stops_on_cancelled_or_expired_budget(
     assert res_exhausted.error_code == "llm_unavailable"
     assert res_exhausted.llm_failure is not None
     assert res_exhausted.llm_failure.reason == "operation_budget"
+
+
+async def _say(client, text: str) -> str:
+    return await llm_transport.post_chat_completion(
+        client, [{"role": "user", "content": text}], purpose="translation"
+    )
+
+
+def _run_counted(monkeypatch, budget, scenario) -> list[str]:
+    """Drive ``scenario`` under ``budget`` and return the prompts that were POSTed."""
+    _set_llm_env(monkeypatch)
+    posted: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        posted.append(json.loads(request.content)["messages"][-1]["content"])
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            with budget.activate():
+                await scenario(client)
+
+    asyncio.run(run())
+    return posted
+
+
+def test_a_charge_in_one_task_does_not_cover_a_sibling(monkeypatch):
+    budget = OperationExecutionBudget(max_total_calls=1)
+
+    async def scenario(client) -> None:
+        charged, release = asyncio.Event(), asyncio.Event()
+
+        async def segment() -> None:
+            with budget.call_attempt():
+                charged.set()
+                await release.wait()
+                await _say(client, "charged")
+
+        async def other() -> None:
+            await charged.wait()
+            try:
+                with pytest.raises(LLMTranslationError) as refused:
+                    await _say(client, "uncharged")
+                assert refused.value.reason == "operation_budget"
+            finally:
+                release.set()
+
+        await asyncio.gather(segment(), other())
+
+    assert _run_counted(monkeypatch, budget, scenario) == ["charged"]
+    assert budget.calls_used == 1
+
+
+def test_one_charge_covers_one_post_even_from_a_task_spawned_inside_it(monkeypatch):
+    budget = OperationExecutionBudget(max_total_calls=1)
+
+    async def scenario(client) -> None:
+        with budget.call_attempt():
+            await _say(client, "charged")
+            with pytest.raises(LLMTranslationError) as refused:
+                await asyncio.create_task(_say(client, "spawned"))
+            assert refused.value.reason == "operation_budget"
+
+    assert _run_counted(monkeypatch, budget, scenario) == ["charged"]
+    assert budget.calls_used == 1
+
+
+def test_a_charged_post_under_wait_for_is_billed_once(monkeypatch):
+    budget = OperationExecutionBudget(max_total_calls=1)
+
+    async def scenario(client) -> None:
+        with budget.call_attempt():
+            await asyncio.wait_for(_say(client, "charged"), timeout=5)
+
+    assert _run_counted(monkeypatch, budget, scenario) == ["charged"]
+    assert budget.calls_used == 1

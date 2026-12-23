@@ -23,6 +23,7 @@ import unicodedata
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Protocol
 
@@ -919,6 +920,21 @@ def resolve_request_policy_from_env(
 
 
 @dataclass
+class _ChargedPost:
+    """One charged call slot: it covers exactly one transport POST."""
+
+    budget: OperationExecutionBudget
+    spent: bool = False
+
+
+# Held per task, so a charge made by one segment cannot cover another's POST.
+# A task started inside the charge shares the same object, hence ``spent``.
+_charged_post: ContextVar[_ChargedPost | None] = ContextVar(
+    "wuwaterm_charged_post", default=None
+)
+
+
+@dataclass
 class OperationExecutionBudget:
     """Shared execution budget across segments, corrective retries, and HTML fallback.
 
@@ -938,7 +954,6 @@ class OperationExecutionBudget:
     _deadline_at: float | None = field(default=None, init=False, repr=False, compare=False)
     _cancelled: bool = field(default=False, init=False, repr=False, compare=False)
     _cancel_reason: str | None = field(default=None, init=False, repr=False, compare=False)
-    _in_attempt_depth: int = field(default=0, init=False, repr=False, compare=False)
     _cancel_lock: threading.Lock = field(
         default_factory=threading.Lock, init=False, repr=False, compare=False
     )
@@ -1113,19 +1128,21 @@ class OperationExecutionBudget:
 
     @contextmanager
     def call_attempt(self) -> Iterator[None]:
-        """Claim one upstream model call slot from this operation budget."""
+        """Claim one upstream model call slot for this task's next POST."""
         self.check_can_continue()
         self.calls_used += 1
-        self._in_attempt_depth += 1
+        token = _charged_post.set(_ChargedPost(self))
         try:
             yield
         finally:
-            self._in_attempt_depth -= 1
+            _charged_post.reset(token)
 
     def ensure_transport_can_start(self) -> None:
         """Choke-point check inside ``llm_transport.post_chat_completion``."""
         self._check_unbudgeted_stops()
-        if self._in_attempt_depth > 0:
+        charged = _charged_post.get()
+        if charged is not None and charged.budget is self and not charged.spent:
+            charged.spent = True
             return
         self._require_call_slot()
         self.calls_used += 1

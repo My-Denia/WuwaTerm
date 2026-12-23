@@ -1743,10 +1743,10 @@ def test_settings_defaults_bind_to_loopback(monkeypatch):
 
     assert settings.bind == "127.0.0.1"
     assert settings.port == 8788
-    # Deliberately smaller than the bot's budget; the documented worst case is
-    # the SUM of the per-process budgets, never a shared global one.
-    assert settings.llm_max_concurrency == 2
-    assert settings.llm_calls_per_minute == 30
+    # The documented worst case is the SUM of the per-process budgets, never a
+    # shared global one.
+    assert settings.llm_max_concurrency == 16
+    assert settings.llm_calls_per_minute == 120
 
 
 # --------------------------------------------------------------------------
