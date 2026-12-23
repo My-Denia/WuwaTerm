@@ -1269,7 +1269,7 @@ class KnowledgeRuntime:
                 if admitted(blocked, c.en if source_to_chinese else c.zh,
                             c.zh if source_to_chinese else c.en)
             )
-        lowercase = getattr(reader, "lowercase_pairs", frozenset())
+        lowercase: frozenset[tuple[str, str]] = getattr(reader, "lowercase_pairs", frozenset())
         if lowercase and source_to_chinese is False:
             candidates = tuple(
                 replace(c, en=c.en.lower()) if (c.zh, c.en) in lowercase else c
