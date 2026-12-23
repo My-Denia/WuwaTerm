@@ -42,9 +42,11 @@ const LIMIT_NAMES = Object.freeze({
 // A self-hosted instance spends its operator's own key, so it does not inherit the
 // public pool's numbers. The per-minute windows are fixed calendar minutes, which
 // admit up to twice the limit within 60 rolling seconds, so each is at most half of
-// Core's default 30 (per-device requests and model calls). That keeps this Web the
-// one that refuses: the workbench waits out its refusal and goes on, while a refusal
-// from Core stops or pauses a long manuscript. The daily counts bound a runaway script.
+// Core's default 30 (per-device requests and model calls). The workbench waits out a
+// refusal from this Web and goes on, while one from Core stops or pauses a long
+// manuscript, so this Web should refuse first. That holds for Core's request limit;
+// a translation that needs retry calls can still reach Core's model-call budget.
+// The daily counts bound a runaway script.
 const SELFHOST_DEFAULT_LIMITS = Object.freeze({
   upstreamPerMinute: 15,
   translationsPerMinute: 12,
