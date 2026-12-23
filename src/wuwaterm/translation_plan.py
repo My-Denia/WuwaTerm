@@ -21,7 +21,7 @@ import threading
 import time
 import unicodedata
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -1530,6 +1530,7 @@ def render_compact_domain_knowledge(
     max_chars: int | None = None,
     token_ratio: float = DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
     structured_facts: Sequence[StructuredEntityFact] = (),
+    contested_titles: Collection[str] = (),
 ) -> CompactDomainKnowledgeRender:
     """Render the immutable final compact KB block for one request.
 
@@ -1546,7 +1547,8 @@ def render_compact_domain_knowledge(
     between background facts and soft KB lines instead of letting the first
     kind consume it all. The returned candidate list, background facts, lines,
     block and prompt-reference records are the exact final selection, and a
-    hint trimmed by the budget is absent from all of them.
+    hint trimmed by the budget is absent from all of them. The entities named
+    in ``contested_titles`` are absent from all of them too.
     """
     renderable = renderable_kb_candidates(selected, to_chinese=to_chinese)
     facts_by_entity = _facts_by_entity(structured_facts)
@@ -1819,7 +1821,7 @@ def render_compact_domain_knowledge(
     # shares its surface keeps the plain line.
     for index, entry in enumerate(entries):
         group = grouped[entry[0]]
-        kept = [c for c in group if not c.contested_title]
+        kept = [c for c in group if c.entity_id not in contested_titles]
         if planned[index] is None or len(kept) == len(group):
             continue
         grouped[entry[0]] = kept
@@ -2360,6 +2362,7 @@ def assemble_request_evidence(
     max_chars: int | None = None,
     token_ratio: float = DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
     structured_facts: Sequence[StructuredEntityFact] = (),
+    contested_titles: Collection[str] = (),
     context: TranslationContextProtocol | None = None,
     official_names: Sequence[tuple[str, str]] = (),
 ) -> RequestEvidence:
@@ -2462,6 +2465,7 @@ def assemble_request_evidence(
         max_chars=max_chars,
         token_ratio=token_ratio,
         structured_facts=structured_facts,
+        contested_titles=contested_titles,
     )
     kb_render = replace(kb_render, admitted_references=refs)
     mentions: list[EvidenceMention] = []

@@ -407,7 +407,7 @@ def test_bare_title_with_several_official_renderings_is_not_offered(
 
 
 def test_a_dropped_title_leaves_its_budget_unused() -> None:
-    def candidate(zh: str, en: str, contested: bool = False):
+    def candidate(zh: str, en: str):
         return DomainKnowledgeCandidate(
             entity_id=f"lore_tip:{zh}",
             source_surface=zh,
@@ -417,20 +417,20 @@ def test_a_dropped_title_leaves_its_budget_unused() -> None:
             trust_tier="official_authoritative",
             retrieval_channel="lexical_alias",
             score=1.0,
-            contested_title=contested,
         )
 
-    def lines(contested: bool) -> tuple[str, ...]:
+    def lines(contested: frozenset[str]) -> tuple[str, ...]:
         return render_compact_domain_knowledge(
-            (candidate("图鉴", "Gallery", contested), candidate("巡查官", "Inspector")),
+            (candidate("图鉴", "Gallery"), candidate("巡查官", "Inspector")),
             to_chinese=False,
+            contested_titles=contested,
             source_text="打开图鉴，巡查官守护此处。" * 20,
             max_chars=len("图鉴=Gallery") + 4,
         ).lines
 
     # Only the title fits. Dropping it must not let the next candidate move up.
-    assert lines(contested=False) == ("图鉴=Gallery",)
-    assert lines(contested=True) == ()
+    assert lines(contested=frozenset()) == ("图鉴=Gallery",)
+    assert lines(contested=frozenset({"lore_tip:图鉴"})) == ()
 
 
 def test_hard_negative_shield_stays_out_of_prompt_and_references(

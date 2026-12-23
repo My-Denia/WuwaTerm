@@ -16,7 +16,7 @@ import logging
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -1999,6 +1999,7 @@ class SentenceTranslator:
         context: TranslationContextProtocol | None,
         kb_candidates: Sequence[DomainKnowledgeCandidate],
         structured_facts: Sequence[StructuredEntityFact] = (),
+        contested_titles: Collection[str] = (),
         segment_offsets: Sequence[int] = (0,),
         single_newline_paragraphs: bool = False,
     ) -> RequestEvidence:
@@ -2021,6 +2022,7 @@ class SentenceTranslator:
             context=context,
             official_names=self._official_names(snapshot.entries),
             structured_facts=structured_facts,
+            contested_titles=contested_titles,
             segment_offsets=segment_offsets,
             single_newline_paragraphs=single_newline_paragraphs,
             templates=current_prompt_templates(),
@@ -2065,6 +2067,7 @@ class SentenceTranslator:
             context=context,
             kb_candidates=kb_result.candidates,
             structured_facts=kb_result.structured_facts,
+            contested_titles=kb_result.contested_titles,
             single_newline_paragraphs=(context is None),
         )
         plan = TranslationPlan(
@@ -2553,6 +2556,7 @@ class SentenceTranslator:
             context=context,
             kb_candidates=kb_candidates,
             structured_facts=kb_result.structured_facts,
+            contested_titles=kb_result.contested_titles,
             single_newline_paragraphs=(context is None),
         )
         ledger = evidence.ledger
@@ -3654,6 +3658,7 @@ class SentenceTranslator:
             context=context,
             kb_candidates=kb_candidates,
             structured_facts=kb_result.structured_facts,
+            contested_titles=kb_result.contested_titles,
             segment_offsets=_protected_segment_offsets(protected),
         )
         ledger = evidence.ledger

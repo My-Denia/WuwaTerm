@@ -140,6 +140,9 @@ class DomainKnowledgeCandidatesResult:
     # candidates. They never enter ``candidates`` and default to empty, so a
     # v5 artifact or an old caller is unchanged.
     structured_facts: tuple[StructuredEntityFact, ...] = ()
+    # Entity ids of the candidates the prompt renderer leaves out (see
+    # ``_is_contested_title``); the candidates themselves carry no mark.
+    contested_titles: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -733,7 +736,11 @@ def _enrich_with_structured_evidence(
     to_chinese: bool | None,
     locked_surfaces: Collection[str] = (),
     reference_surfaces: Collection[str] = (),
-) -> tuple[tuple[DomainKnowledgeCandidate, ...], tuple[StructuredEntityFact, ...]]:
+) -> tuple[
+    tuple[DomainKnowledgeCandidate, ...],
+    tuple[StructuredEntityFact, ...],
+    frozenset[str],
+]:
     """Attach KB v6 facts and official phrases to one result.
 
     Runs inside the caller's single read session, so every row belongs to the
@@ -741,16 +748,15 @@ def _enrich_with_structured_evidence(
     for real entity-level exact hits and for locked/referenced official
     surfaces resolved through the bounded indexed helper; all reads are capped
     by the module limits. Nothing here changes admission, locks or obligations;
-    a contested title is only marked for the prompt renderer.
+    the contested titles are only named for the prompt renderer.
     """
     query_senses = lru_cache(maxsize=None)(reader.query_senses)
-    if to_chinese is False:
-        candidates = tuple(
-            replace(candidate, contested_title=True)
-            if _is_contested_title(candidate, query_senses(candidate.zh))
-            else candidate
-            for candidate in candidates
-        )
+    contested_titles = frozenset(
+        candidate.entity_id
+        for candidate in candidates
+        if to_chinese is False
+        and _is_contested_title(candidate, query_senses(candidate.zh))
+    )
     facts: list[StructuredEntityFact] = []
     # Only real entity-level exact hits may spend the structured quota. A
     # partial or graph hit is not an official name, and a synthesized phrase
@@ -828,6 +834,7 @@ def _enrich_with_structured_evidence(
             ),
         ),
         tuple(facts),
+        contested_titles,
     )
 
 
@@ -1281,6 +1288,7 @@ class KnowledgeRuntime:
                 # second, drifting copy of that decision.
                 candidates = raw
                 structured_facts: tuple[StructuredEntityFact, ...] = ()
+                contested_titles: frozenset[str] = frozenset()
                 # ``KnowledgeBaseReader`` always exposes the capability; a
                 # duck-typed alternate reader simply has no structured layer.
                 if getattr(reader, "has_structured_tables", False):
@@ -1288,7 +1296,7 @@ class KnowledgeRuntime:
                     # negative-shield decision to each matched surface, so a
                     # second shield pass here would only re-read the same rows.
                     try:
-                        candidates, structured_facts = (
+                        candidates, structured_facts, contested_titles = (
                             _enrich_with_structured_evidence(
                                 reader,
                                 candidates,
@@ -1328,6 +1336,7 @@ class KnowledgeRuntime:
             candidates=capped,
             knowledge_revision=revision,
             structured_facts=structured_facts,
+            contested_titles=contested_titles,
         )
 
     def query_domain_knowledge(
