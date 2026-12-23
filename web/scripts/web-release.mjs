@@ -122,6 +122,10 @@ function packWorkbench(directory, archive) {
 }
 
 function releaseDescription(document) {
+  const notes = new URL(`../releases/${document.version}.md`, import.meta.url);
+  if (existsSync(notes)) return readFileSync(notes, 'utf8').trim();
+
+  // Published releases without versioned notes must still verify byte for byte.
   return `WuwaTerm Web ${document.product_tag} (${document.release_tag})\n\n`
     + `Self-host root and ${document.selfhost.prefix.base_path} bundles plus the static workbench from Web CI run ${document.ci.run_id}. `
     + 'This release is not marked latest; Core releases keep that marker.\n\n'
