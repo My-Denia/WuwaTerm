@@ -105,6 +105,7 @@ test('a part that has to be split by hand is counted on the closed panel and is 
   // The reason and the next step are said next to the texts, not only counted.
   const notice = page.locator('.manual-split-notice');
   await expect(notice).toContainText('没有对上');
+  await shot(page, testInfo, '5-split-notice-1440');
   await notice.getByRole('button', { name: S.mismatchOpen, exact: true }).click();
   await expect(notice).toHaveCount(0);
   const banner = page.locator('.mismatch-banner');
