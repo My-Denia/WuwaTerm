@@ -13,8 +13,15 @@ const copyButton = (page, language) => page.getByRole('button', { name: language
 /** The run counter once every segment is in: "2/2", never "1/2" or "12/22". */
 const FINISHED = /(?<!\d)(\d+)\/\1(?!\d)/u;
 
-/** What the user sees at that moment; CI uploads it with the browser results. */
-const shot = (page, testInfo, name) => page.screenshot({ path: testInfo.outputPath(`${name}.png`) });
+/** What the user sees at that moment, optionally in dark mode too; CI uploads it with the browser results. */
+async function shot(page, testInfo, name, { dark = false } = {}) {
+  const capture = file => page.screenshot({ path: testInfo.outputPath(`${file}.png`), animations: 'disabled' });
+  await capture(name);
+  if (!dark) return;
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await capture(`${name}-dark`);
+  await page.emulateMedia({ colorScheme: 'light' });
+}
 
 async function openQuick(page, size, language, options = {}) {
   await page.setViewportSize(size);
@@ -62,7 +69,7 @@ for (const size of SIZES) {
       // Progress and translation are on screen together.
       await expect(page.getByTestId('translate-run')).toBeInViewport();
       await expect(page.locator('#review-target')).toBeInViewport();
-      await shot(page, testInfo, `3-translating-${tag}`);
+      await shot(page, testInfo, `3-translating-${tag}`, { dark: language.code === 'zh' });
 
       // Segments not reached yet are not reported as unpaired.
       await expect(page.locator('.mismatch-banner')).toHaveCount(0);
@@ -72,11 +79,7 @@ for (const size of SIZES) {
       await finished(page);
       await expectEditorContains(page, '#review-target', `Translated ${rec.translations.length}.`);
       await expect(copyButton(page, language)).toBeInViewport({ ratio: 1 });
-      await shot(page, testInfo, `4-done-${tag}`);
-      if (tag === '1440-zh' || tag === '390-zh') {
-        await page.emulateMedia({ colorScheme: 'dark' });
-        await shot(page, testInfo, `5-done-dark-${tag}`);
-      }
+      await shot(page, testInfo, `4-done-${tag}`, { dark: language.code === 'zh' });
       expect(rec.translations.map(body => body.to)).toEqual(rec.translations.map(() => 'en'));
     });
   }
