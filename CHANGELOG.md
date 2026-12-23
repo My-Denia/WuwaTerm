@@ -16,6 +16,10 @@ does not distribute generated game data or generated SQLite databases.
   `parallel_examples_enabled`. Translation cache keys change once, because
   the prompt template set lost a field; the cache is in memory only.
   `scripts/eval_quality_v2.py` drops `--parallel-examples`.
+- The per-operation model-call budget now records a charge per task, so a charge
+  made in one task no longer covers another task's unbudgeted call. A charge
+  still covers one logical model call, including that call's own transport
+  retries.
 
 ## 0.35.0 - 2026-12-23
 
