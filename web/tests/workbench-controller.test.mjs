@@ -1296,9 +1296,9 @@ test('subscribeSelector notifies only when the selected slice changes under isEq
   let modeCalls = 0;
   let draftCalls = 0;
   const unsubMode = doc.subscribeSelector(
-    s => ({ mode: s.workspaceMode, auto: s.autoDirection }),
+    s => ({ mode: s.workspaceMode, pick: s.draft.direction }),
     () => { modeCalls += 1; },
-    (a, b) => a.mode === b.mode && a.auto === b.auto,
+    (a, b) => a.mode === b.mode && a.pick === b.pick,
   );
   const unsubDraft = doc.subscribeSelector(
     s => s.draft.source,

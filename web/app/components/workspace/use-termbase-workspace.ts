@@ -6,7 +6,6 @@ import { localizedTermPair } from '../../../lib/localized-terms';
 import type { TermSeed } from '../quick-term-lookup';
 import { fill, msg } from '../../../lib/messages';
 import {
-  inferAutoTranslationDirection,
   promoteTermbaseEntry,
   type PromoteResult,
   type TermbaseDirection,
@@ -26,12 +25,10 @@ export function useTermbaseWorkspace(options: {
   doc: WorkbenchController;
   lang: UiLanguage;
   quick: boolean;
-  autoDirection: boolean;
-  source: string;
   direction: 'en' | 'zh';
   onOpenTermsInspector: () => void;
 }) {
-  const { doc, lang, quick, autoDirection, source, direction, onOpenTermsInspector } = options;
+  const { doc, lang, quick, direction: effectiveTermbaseDirection, onOpenTermsInspector } = options;
   const [termbaseEntries, setTermbaseEntries] = useState<TermbaseEntry[]>([]);
   const [termbaseSavedBaseline, setTermbaseSavedBaseline] = useState<string | null>(null);
   const [termbaseOpen, setTermbaseOpen] = useState(false);
@@ -51,8 +48,6 @@ export function useTermbaseWorkspace(options: {
   useEffect(() => {
     doc.setTermbaseEntries(termbaseEntries);
   }, [doc, termbaseEntries]);
-
-  const effectiveTermbaseDirection: TermbaseDirection = quick && autoDirection ? inferAutoTranslationDirection(source) : direction;
 
   const emitTermbaseFeedback = useCallback((kind: 'notice' | 'error', text: string) => {
     termbaseSeq.current += 1;

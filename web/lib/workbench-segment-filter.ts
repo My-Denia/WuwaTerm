@@ -41,6 +41,7 @@ import {
   type Span,
   type Splice,
 } from './workbench-model.ts';
+import { directionOf } from './direction.js';
 
 export const SEGMENT_FILTER_KINDS = ['all', 'untranslated', 'issues', 'dirty', 'confirmed'] as const;
 export type SegmentFilterKind = (typeof SEGMENT_FILTER_KINDS)[number];
@@ -86,6 +87,8 @@ export type SegmentFilterBuildInput = {
   semantic?: Pick<SemanticState, 'results' | 'placed' | 'decisions' | 'long'> | null;
   pairViews?: readonly PairView[] | null;
   tmEntries?: readonly TmEntry[] | null;
+  /** Source ranges an unfinished translation run has not translated yet. */
+  pendingSource?: readonly { start: number; end: number }[];
 };
 
 export type AutoPropagateSkipReason =
@@ -177,27 +180,27 @@ function toIndexSet(input: readonly number[] | ReadonlySet<number> | null | unde
  * Captures the complete live snapshot stamp checked before and after async segment confirmations.
  */
 export function captureSegmentRowSnapshotStamp(
-  live: { documentEpoch: number; sourceRevision: number; targetRevision: number; draft: Pick<Draft, 'direction' | 'alignments'> },
+  live: { documentEpoch: number; sourceRevision: number; targetRevision: number; draft: Pick<Draft, 'source' | 'direction' | 'alignments'> },
 ): SegmentRowSnapshotStamp {
   return {
     documentEpoch: live.documentEpoch,
     sourceRevision: live.sourceRevision,
     targetRevision: live.targetRevision,
-    direction: live.draft.direction,
+    direction: directionOf(live.draft),
     alignments: live.draft.alignments,
   };
 }
 
 /** Verifies whether a deferred segment filter snapshot still matches the live controller state. */
 export function isSegmentRowSnapshotCurrent(
-  live: { documentEpoch: number; sourceRevision: number; targetRevision: number; draft: Pick<Draft, 'direction' | 'alignments'> },
+  live: { documentEpoch: number; sourceRevision: number; targetRevision: number; draft: Pick<Draft, 'source' | 'direction' | 'alignments'> },
   stamp: SegmentRowSnapshotStamp,
 ): boolean {
   return (
     live.documentEpoch === stamp.documentEpoch
     && live.sourceRevision === stamp.sourceRevision
     && live.targetRevision === stamp.targetRevision
-    && live.draft.direction === stamp.direction
+    && directionOf(live.draft) === stamp.direction
     && (live.draft.alignments === stamp.alignments || sameAlignments(live.draft.alignments, stamp.alignments))
   );
 }
@@ -493,7 +496,11 @@ export function buildSegmentStatusRows(input: SegmentFilterBuildInput): SegmentS
   const consistencyCounts = new Array<number>(count).fill(0);
   const dirtyFlags = new Array<boolean>(count).fill(false);
   const finishedFlags = new Array<boolean>(count).fill(false);
-  const pairUntranslatedFlags = new Array<boolean>(count).fill(false);
+  const untranslatedFlags = new Array<boolean>(count).fill(false);
+  // Paragraphs an unfinished translation run still owes.
+  for (const range of input.pendingSource ?? []) {
+    for (const idx of overlappingSourceSlots(slots, range.start, range.end)) untranslatedFlags[idx] = true;
+  }
 
   // 1. Layer 1 structure findings.
   if (input.layer1 && input.layer1.length > 0) {
@@ -523,7 +530,7 @@ export function buildSegmentStatusRows(input: SegmentFilterBuildInput): SegmentS
 
   // 2. Term review findings (short mode `latestReport` + long mode `semantic.long.records`).
   const latest = input.latestReport;
-  if (latest?.trusted && latest.direction === draft.direction) {
+  if (latest?.trusted && latest.direction === directionOf(draft)) {
     const exactMatch = latest.source === draft.source && latest.target === draft.target;
     const clean = judgedReport(latest.report);
     if (exactMatch) {
@@ -638,7 +645,7 @@ export function buildSegmentStatusRows(input: SegmentFilterBuildInput): SegmentS
     for (const view of input.pairViews) {
       const covered = overlappingSourceSlots(slots, view.pair.source.core_start, view.pair.source.core_end);
       if (view.pair.status === 'untranslated') {
-        for (const idx of covered) pairUntranslatedFlags[idx] = true;
+        for (const idx of covered) untranslatedFlags[idx] = true;
       }
       const isDirtyView = view.edited || view.record?.state === 'stale';
       if (isDirtyView) {
@@ -673,7 +680,7 @@ export function buildSegmentStatusRows(input: SegmentFilterBuildInput): SegmentS
     const prevSource = i > 0 ? slots[i - 1]!.sourceText : null;
     const nextSource = i + 1 < count ? slots[i + 1]!.sourceText : null;
     const hasTargetText = slot.targetText.trim().length > 0;
-    const untranslated = (slot.aligned && !hasTargetText) || pairUntranslatedFlags[i]!;
+    const untranslated = (slot.aligned && !hasTargetText) || untranslatedFlags[i]!;
     const l1Count = l1Counts[i]!;
     const termCount = termCounts[i]!;
     const consistencyCount = consistencyCounts[i]!;
@@ -685,7 +692,7 @@ export function buildSegmentStatusRows(input: SegmentFilterBuildInput): SegmentS
     const tmConfirmed =
       slot.aligned
       && hasTargetText
-      && tmConfirmedSet.has(tmExactKey(draft.direction, slot.sourceText, slot.targetText));
+      && tmConfirmedSet.has(tmExactKey(directionOf(draft), slot.sourceText, slot.targetText));
     const withinTmLimits =
       scalarLength(slot.sourceText) <= TM_LIMITS.source.max
       && scalarLength(slot.targetText) <= TM_LIMITS.target.max;
@@ -1275,7 +1282,7 @@ export function applyAutoPropagateToDraft(options: {
       skippedSegments.push({ segmentIndex: slot.index, reason: 'protected_target' });
       continue;
     }
-    if (hasExistingTarget && tmConfirmedSet.has(tmExactKey(draft.direction, slot.sourceText, slot.targetText))) {
+    if (hasExistingTarget && tmConfirmedSet.has(tmExactKey(directionOf(draft), slot.sourceText, slot.targetText))) {
       skippedConfirmed += 1;
       skippedSegments.push({ segmentIndex: slot.index, reason: 'already_confirmed' });
       continue;

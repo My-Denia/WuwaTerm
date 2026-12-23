@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { openManuscript } from '../helpers/semantic-routes.mjs';
+import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
 import { fillEditor } from '../helpers/editor.mjs';
 import { fixture, candidate, freshApiReport } from '../fixtures/manuscript.mjs';
 import { makeChoice, serializeWorkfile } from '../../lib/manuscript.js';
@@ -45,6 +45,7 @@ async function download(page, button, language) {
       await expect(toggle).toHaveAttribute('aria-pressed', 'true');
     }).toPass({ timeout: 10_000 });
   }
+  await revealAction(page, button);
   const waiting = page.waitForEvent('download');
   await page.getByRole('button', { name: button, exact: true }).click();
   const stream = await (await waiting).createReadStream();

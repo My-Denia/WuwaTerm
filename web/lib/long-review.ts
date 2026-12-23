@@ -26,6 +26,7 @@ import type {
   SegmentInput, SegmentRange, SessionBasis, Span, Splice, Verdict,
 } from './workbench-model.ts';
 import { scalarOffset, segmentIndex } from './workbench-model.ts';
+import { directionOf } from './direction.js';
 
 export type { Basis, Direction, DraftEditSplices } from './workbench-model.ts';
 
@@ -579,7 +580,7 @@ function tryIncrementalInputs(
  */
 function incrementalFrom(prevInfo: DraftInfo, draft: Draft, splicesHint: DraftEditSplices | undefined): DraftInfo | null {
   const prev = prevInfo.draft;
-  if (prev === draft || draft.direction !== prev.direction) return null;
+  if (prev === draft || directionOf(draft) !== directionOf(prev)) return null;
   const kindOf = (d: Draft): number => (d.alignments === null ? 0 : d.alignments.length === 0 ? 1 : 2);
   const kind = kindOf(draft);
   if (kind === 2 || kindOf(prev) !== kind) return null;
@@ -988,7 +989,7 @@ function pendingRecord(index: number, item: SegmentInput, choices: Choice[] = []
 /** Done, both hashes and the direction current, the alignment input current and the confirmed choices those that were sent (step 3). */
 function reusable(record: RuntimeRecord, item: SegmentInput, draft: Draft): boolean {
   return record.status === 'done' && !!record.result && record.source_hash === item.sourceHash && record.target_hash === item.targetHash
-    && record.direction === draft.direction && record.alignment_input === item.alignmentInput && record.sent === choiceKey(record.choices);
+    && record.direction === directionOf(draft) && record.alignment_input === item.alignmentInput && record.sent === choiceKey(record.choices);
 }
 
 // A reusable result is `saved` while the session basis or the session features are unknown, `current` when both match, else stale.
@@ -1195,7 +1196,7 @@ export function longFromWorkfile(parsed: {
     for (const c of old.choices) if (readsIn(item.sourceCore, c.source_span)) choices.push(orderChoice(c)); else history.push(historyEntry(c, old.source_hash));
     // A result on a pair that is not ready now is not kept: the record is pending (SPEC "Segment record").
     const keep = old.status !== 'pending' && item.pair.status === 'ready' && old.source_hash === item.sourceHash && old.target_hash === item.targetHash
-      && old.direction === draft.direction && old.basis !== null && old.result !== null && fitsCores(old.result, scalarLength(item.sourceCore), scalarLength(item.targetCore));
+      && old.direction === directionOf(draft) && old.basis !== null && old.result !== null && fitsCores(old.result, scalarLength(item.sourceCore), scalarLength(item.targetCore));
     if (!keep) return pendingRecord(j, item, choices.map(unconfirm));
     return {
       ...pendingRecord(j, item, choices),
@@ -1284,7 +1285,7 @@ function reconcileLongFast(
   items: readonly SegmentInput[],
 ): LongState | null {
   const inc = infoCache.get(after)?.inc;
-  if (!inc || inc.prevDraft !== before || before.direction !== after.direction) return null;
+  if (!inc || inc.prevDraft !== before || directionOf(before) !== directionOf(after)) return null;
   if (inc.side === 'source' ? targetSplice !== null : splice !== null) return null;
   const activeSplice = inc.side === 'source' ? splice : targetSplice;
   if (!activeSplice) return null;
@@ -1402,7 +1403,7 @@ export function reconcileLong(
   after: Draft,
   splices?: DraftEditSplices,
 ): LongState {
-  if (before.source === after.source && before.target === after.target && before.direction === after.direction
+  if (before.source === after.source && before.target === after.target && directionOf(before) === directionOf(after)
     && sameAlignments(before.alignments, after.alignments)) return long;
   const history = [...long.history];
   const splice = splices && 'source' in splices ? (splices.source ?? null) : diffSplice(before.source, after.source);
@@ -1463,7 +1464,7 @@ export function reconcileLong(
       records = replaceAt(records, j, { ...into, choices: [...into.choices, { ...orderChoice(c), source_span: relative, confirmed: false }] });
     }
   });
-  if (before.direction !== after.direction) records = records.map(r => ({ ...r, ...BLANK, prior: null, choices: r.choices.map(unconfirm) }));
+  if (directionOf(before) !== directionOf(after)) records = records.map(r => ({ ...r, ...BLANK, prior: null, choices: r.choices.map(unconfirm) }));
   // A current segment that changed follows its position via binary search on ordered pair regions.
   const near = (k: number): number | null => {
     if (!mapped[k] || !items.length) return null;
@@ -1556,7 +1557,7 @@ export function recheckPlan(long: LongState, index: number, ctx: Context): 'with
   const record = long.records[index];
   const item = segmentInputs(ctx.draft).items[index];
   const base = record?.result ? { source_hash: record.source_hash, direction: record.direction, basis: record.basis } : record?.prior;
-  return base && item && base.source_hash === item.sourceHash && base.direction === ctx.draft.direction && sameV3Basis(base.basis, ctx.basis)
+  return base && item && base.source_hash === item.sourceHash && base.direction === directionOf(ctx.draft) && sameV3Basis(base.basis, ctx.basis)
     ? 'with_resolutions' : 'without_resolutions';
 }
 
@@ -1575,7 +1576,7 @@ export function segmentRequest(
   const record = long.records[index];
   const item = segmentInputs(ctx.draft).items[index];
   if (!record || !item || item.pair.status !== 'ready') return null;
-  const body: Record<string, unknown> = { source: item.sourceCore, target: item.targetCore, direction: ctx.draft.direction, review_version: 'review-v2' };
+  const body: Record<string, unknown> = { source: item.sourceCore, target: item.targetCore, direction: directionOf(ctx.draft), review_version: 'review-v2' };
   // A request body is the caller's to keep: hand out spans of its own, never the cached input's.
   if (item.alignments !== null) {
     body.alignments = item.alignments.map(entry => ({
@@ -1645,7 +1646,7 @@ export function applyResult(
   ) => ({ long: next, basis: nextBasis, secondRequest, error });
   const record = long.records[index];
   const item = segmentInputs(ctx.draft).items[index];
-  if (!record || !item || body.direction !== ctx.draft.direction || item.sourceHash !== sourceHash || item.targetHash !== targetHash
+  if (!record || !item || body.direction !== directionOf(ctx.draft) || item.sourceHash !== sourceHash || item.targetHash !== targetHash
     || record.source_hash !== sourceHash || record.target_hash !== targetHash) return out('segment_changed');
   if (!basis) return out('no_basis');
   const result = compactResult(repObj);
@@ -1659,7 +1660,7 @@ export function applyResult(
   const next: RuntimeRecord = {
     ...record,
     status: 'done',
-    direction: ctx.draft.direction,
+    direction: directionOf(ctx.draft),
     alignment_input: request.alignmentInput,
     basis,
     result,
@@ -1830,7 +1831,7 @@ function writeRecord(record: RuntimeRecord | null, item: SegmentInput, index: nu
   };
   const choices = record?.choices ?? [];
   const live = record?.result && item.pair.status === 'ready' && record.source_hash === item.sourceHash && record.target_hash === item.targetHash
-    && record.direction === ctx.draft.direction && record.basis !== null;
+    && record.direction === directionOf(ctx.draft) && record.basis !== null;
   if (!live || !record || !record.result || !record.basis) {
     return { ...head, status: 'pending' as const, direction: null, alignment_input: null, basis: null, result: null, choices: choices.map(c => orderChoice(unconfirm(c))) };
   }
@@ -2483,7 +2484,7 @@ export function targetedReviewPlan(draft: Draft) {
   ));
   const { batches, skipped } = targetedReviewBatches(
     items.map(({ id, source, target }) => ({ id, source, target })),
-    draft.direction,
+    directionOf(draft),
     TARGETED_REVIEW_LIMITS.batchBytes,
   );
   return { items, batches, skipped };
@@ -2590,7 +2591,7 @@ export function buildRepairPreviewRequest(
       segment_id: `s${segmentIdx}`,
       source: item.sourceCore,
       target: item.targetCore,
-      direction: draft.direction,
+      direction: directionOf(draft),
       edit: {
         target_span: { start: coreStart, end: coreEnd, text: wholeTargetSpan.text },
         replacement,

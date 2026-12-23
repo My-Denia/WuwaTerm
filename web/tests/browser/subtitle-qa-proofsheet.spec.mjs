@@ -4,7 +4,7 @@
 import { test, expect } from '@playwright/test';
 import { msg } from '../../lib/messages.ts';
 import { fillEditor } from '../helpers/editor.mjs';
-import { downloadFrom, openWorkbench } from '../helpers/semantic-routes.mjs';
+import { downloadFrom, openMoreActions, openWorkbench } from '../helpers/semantic-routes.mjs';
 
 const M = msg('zh');
 const CAPS = ['structure-check-v1'];
@@ -43,6 +43,7 @@ test('non-SRT hides Subtitle QA panel while CSV exports a BOM + formula-neutrali
   await expect(page.getByTestId('structured-format-bar')).toBeVisible();
   await expect(page.getByTestId('subtitle-qa-panel')).toHaveCount(0);
 
+  await openMoreActions(page);
   const exportBtn = page.getByTestId('export-proofsheet-csv');
   await expect(exportBtn).toBeVisible();
   const downloaded = await downloadFrom(page, M.structured.exportProofsheetCsv);
@@ -130,6 +131,7 @@ test('SRT QA renders natural findings without internal codes, recomputes on pres
   await expect(panel).toHaveAttribute('data-preset', 'cjk_strict');
   await expect(findingsList).toContainText('上限 12');
 
+  await openMoreActions(page);
   // Export proofsheet CSV from SRT: carries UTF-8 BOM, 12 ZH headers, qa_flags, and formula neutralization.
   const proofsheet = await downloadFrom(page, M.structured.exportProofsheetCsv);
   expect(proofsheet.name).toBe('trailer-ep01-proofsheet.csv');

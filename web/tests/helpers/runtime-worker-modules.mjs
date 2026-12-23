@@ -10,6 +10,7 @@ export const WORKER_LIB_MODULES = Object.freeze([
   'lib/wire-pick.js',
   'lib/shared-pool.js',
   'lib/manuscript.js',
+  'lib/direction.js',
   'lib/review-report.js',
   'lib/semantic-review.js',
   'lib/structure-check.js',

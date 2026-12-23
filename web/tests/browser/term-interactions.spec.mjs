@@ -355,5 +355,5 @@ test('findings display excerpt labels and verdict badges', async ({ page }) => {
   const finding = page.locator('.review-findings .term-result').first();
   await expect(finding.locator('.verdict-badge')).toBeVisible();
   await expect(finding.locator('.excerpt-tag').nth(0)).toHaveText('原文');
-  await expect(finding.locator('.excerpt-tag').nth(1)).toHaveText('已有译文');
+  await expect(finding.locator('.excerpt-tag').nth(1)).toHaveText('译文');
 });

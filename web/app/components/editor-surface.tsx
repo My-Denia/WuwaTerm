@@ -31,7 +31,8 @@ export type EditorSurfaceHandle = {
 };
 
 export type { EditRangeHint };
-export type EditorEdit = { composing: boolean; range?: EditRangeHint };
+/** `scattered`: one transaction changed several places at once, as moving or indenting lines does. */
+export type EditorEdit = { composing: boolean; range?: EditRangeHint; scattered?: boolean };
 
 export type EditorHighlightKind =
   | 'term-verified'
@@ -141,6 +142,18 @@ function scrollSelectionIntoBox(element: HTMLTextAreaElement, start: number, end
   mirror.remove();
   if (top >= element.scrollTop && bottom <= element.scrollTop + element.clientHeight) return;
   element.scrollTop = Math.max(0, Math.round(top - element.clientHeight / 3));
+}
+
+/**
+ * One edit in one place that made a long text out of an empty box, or replaced most of what was there: a pasted
+ * article. A passage added to text that stays is work on the user's own manuscript.
+ */
+function pastedArticle(previous: string, next: string): boolean {
+  if (next.length <= 2000) return false;
+  const before = normalizeLineBreaks(previous);
+  const change = diffDomChange(before, normalizeLineBreaks(next));
+  if (!change || change.inserted.length <= next.length / 2) return false;
+  return !before.trim() || change.toA - change.fromA > before.length / 2;
 }
 
 function readScrollRatio(element: HTMLElement | null): number | null {
@@ -379,6 +392,32 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
     if (suppressRaf.current !== null) cancelAnimationFrame(suppressRaf.current);
   }, []);
 
+  // A pasted article would leave the box and the caret at its end: put both at its beginning, once. Nothing moves after
+  // that, so a place the user scrolls to is kept.
+  const showStart = useRef(false);
+  const onEditRef = useRef(props.onEdit);
+  useEffect(() => { onEditRef.current = props.onEdit; });
+  const onEdit = useCallback((value: string, edit: EditorEdit) => {
+    // Only the ends of the two texts are compared, so changes far apart would read as one big replacement.
+    if (!edit.composing && !edit.scattered && pastedArticle(latest.current, value)) showStart.current = true;
+    onEditRef.current(value, edit);
+  }, []);
+  useEffect(() => {
+    // Wait for CodeMirror when the paste is what switched this box to it.
+    if (!showStart.current || (props.enhanced && !useCm6)) return;
+    showStart.current = false;
+    // Two frames: after the handoff from the textarea and the paste's own scroll to the caret, which use one each.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (useCm6Ref.current && cm6Ref.current) { cm6Ref.current.showStart(); return; }
+      const element = box.current;
+      if (!element) return;
+      suppressScrollBriefly();
+      element.setSelectionRange(0, 0);
+      element.scrollTop = 0;
+      reportCursor(element, element.value);
+    }));
+  }, [props.value, props.enhanced, useCm6, suppressScrollBriefly, reportCursor]);
+
   useLayoutEffect(() => {
     const pending = pendingTextareaCaretRef.current;
     if (!pending || useCm6) return;
@@ -518,7 +557,7 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
         onHighlightClick={info => {
           onHighlightClickRef.current?.(info);
         }}
-        onEdit={props.onEdit}
+        onEdit={onEdit}
         onUndo={props.onUndo}
         onRedo={props.onRedo}
       />
@@ -537,7 +576,7 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
         suppressScrollBriefly={suppressScrollBriefly}
         onScrollEl={handleScroll}
         onCursorEl={reportCursor}
-        onEdit={props.onEdit}
+        onEdit={onEdit}
         composingRef={composing}
         submittedRef={submitted}
         latestRef={latest}

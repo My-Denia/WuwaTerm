@@ -115,6 +115,7 @@ import {
   effectiveSubtitleQaPreset,
   emptySubtitleQa,
   historyEntryMatchesLive,
+  chars,
   isRunActive,
   liveSegmentMatchesView,
   manuscriptBody,
@@ -144,9 +145,12 @@ import {
 import { shallowEqual } from './workbench-selector.ts';
 import { paragraphProtectionNeeded, remapParagraphProtection } from './workbench-protection.ts';
 import {
+  canResumeTranslateRun as tmCanResumeTranslateRun,
   hasResumableTranslate as tmHasResumableTranslate,
+  pendingTranslateSources as tmPendingTranslateSources,
   sendTranslate,
   startIncrementalTmTranslateRun as tmStartIncrementalRun,
+  replaceTranslationByRun as tmReplaceTranslationByRun,
   startTranslateRun as tmStartTranslateRun,
   translatePair as tmTranslatePair,
 } from './workbench-tm-translate.ts';
@@ -317,7 +321,6 @@ export class WorkbenchController {
       usePrecedents: PRECEDENTS_DEFAULT_ON,
       lastSemanticAction: null,
       workspaceMode: options.initialMode ?? 'quick',
-      autoDirection: true,
       lastTranslation: null,
       translationStream: null,
       redoCount: 0,
@@ -383,6 +386,7 @@ export class WorkbenchController {
       undo: () => this.undo(),
       executeRunItem: (kind, item, signal, generation, epoch) => this.executeRunItem(kind, item, signal, generation, epoch),
       startTranslateRun: () => this.startTranslateRun(),
+      replaceTranslationByRun: () => this.replaceTranslationByRun(),
       startIncrementalTmTranslateRun: (startDraft, entries, isBlankMode, opts) =>
         tmStartIncrementalRun(this.host, startDraft, entries, isBlankMode, opts),
     };
@@ -963,12 +967,7 @@ export class WorkbenchController {
   }
 
   setQuickDirection(choice: 'auto' | 'en' | 'zh'): void {
-    if (choice === 'auto') {
-      this.setState({ autoDirection: true });
-      return;
-    }
-    this.setState({ autoDirection: false });
-    if (choice !== this.state.draft.direction) this.setDirection(choice);
+    this.setDirection(choice === 'auto' ? null : choice);
   }
 
   loadCapabilities(): Promise<string[]> {
@@ -1034,7 +1033,10 @@ export class WorkbenchController {
 
   edit(next: Draft, message: NoticeState = ''): void { editDraft(this.host, next, message); }
   editText(side: 'source' | 'target', value: string, options: { composing?: boolean; coalesce?: boolean; range?: EditRangeHint } = {}): void { docEditText(this.host, side, value, options); }
-  setDirection(direction: 'en' | 'zh'): void { docSetDirection(this.host, direction); }
+  /** Stores the user's pick; null follows the source language. */
+  setDirection(direction: 'en' | 'zh' | null): void {
+    if (direction !== this.state.draft.direction) docSetDirection(this.host, direction);
+  }
   recordAlignment(sourceSpan: Span | null, targetSpan: Span | null, omit = false, whole = false): boolean { return docRecordAlignment(this.host, sourceSpan, targetSpan, omit, whole); }
   clearAlignments(): void { docClearAlignments(this.host); }
   resetAlignments(): void { docResetAlignments(this.host); }
@@ -1116,9 +1118,11 @@ export class WorkbenchController {
   retryFailedRunItems(): void { runRetryFailed(this.host); }
   resetRun(): void { runReset(this.host); }
   stopRun(): void { this.resetRun(); }
-  hasResumableTranslate(d: Draft = this.state.draft, semanticState: SemanticState = this.state.semantic, basis: SessionBasis = this.state.basis): boolean {
-    return tmHasResumableTranslate(this.host, d, semanticState, basis);
+  hasResumableTranslate(d: Draft = this.state.draft, semanticState: SemanticState = this.state.semantic, basis: SessionBasis = this.state.basis, last = this.state.lastTranslation): boolean {
+    return tmHasResumableTranslate(this.host, d, semanticState, basis, last);
   }
+  canResumeTranslateRun(): boolean { return tmCanResumeTranslateRun(this.host); }
+  pendingTranslateSources(run: RunState): { start: number; end: number }[] { return tmPendingTranslateSources(this.host, run); }
   startSemanticRun(only?: PairView[], lang?: UiLanguage): void { runStartSemantic(this.host, only, lang); }
   startTermRun(onlyIndices?: readonly number[]): void {
     // Short manuscripts have one review unit and no long-run records.
@@ -1129,6 +1133,12 @@ export class WorkbenchController {
     runStartTerm(this.host, onlyIndices);
   }
   startTranslateRun(): Promise<void> { return tmStartTranslateRun(this.host); }
+  replaceTranslationByRun(): Promise<void> { return tmReplaceTranslationByRun(this.host); }
+  /** Translating this long source would replace a translation that is not just the last quick result. */
+  retranslationNeedsConfirm(): boolean {
+    const { draft, lastTranslation } = this.state;
+    return chars(draft.source).length > 2000 && !!draft.target.trim() && lastTranslation?.text !== draft.target;
+  }
   translatePair(viewOrIndex: PairView | number): Promise<void> { return tmTranslatePair(this.host, viewOrIndex); }
 }
 

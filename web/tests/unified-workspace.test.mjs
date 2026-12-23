@@ -6,6 +6,7 @@ import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { RuntimeStore } from '../lib/runtime-store.ts';
 import { addSegmentResult, emptySemantic, freshSemantic, placedOccurrence } from '../lib/semantic-state.js';
 import { revisionOf } from '../lib/review-report.js';
+import { directionOf } from '../lib/direction.js';
 
 const quiet = { setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {} };
 const clock = (now = 1_700_000_000_000) => ({ now: () => now, ...quiet });
@@ -21,7 +22,7 @@ test('a new workspace opens in quick mode with automatic direction', () => {
   const doc = controller();
   const s = doc.getSnapshot();
   assert.equal(s.workspaceMode, 'quick');
-  assert.equal(s.autoDirection, true);
+  assert.equal(s.draft.direction, null);
   assert.equal(s.redoCount, 0);
   doc.dispose();
 });
@@ -76,19 +77,19 @@ test('quick translation with automatic direction sends no target language and ad
   assert.deepEqual(sent, [{ path: '/api/translations', body: { text: 'Jinhsi' } }]);
   let s = doc.getSnapshot();
   assert.equal(s.draft.target, '今汐');
-  assert.equal(s.draft.direction, 'zh');
+  assert.equal(directionOf(s.draft), 'zh');
   assert.deepEqual(s.lastTranslation, { source: 'Jinhsi', text: '今汐', kind: 'exact', direction: 'zh', dictionaryMiss: false, requestId: 'req-1' });
   assert.equal(s.workspaceMode, 'quick');
-  // One undo removes the translation and the detected direction together.
+  // One undo removes the translation; the detected direction was never stored as a pick.
   doc.undo();
   s = doc.getSnapshot();
   assert.equal(s.draft.target, '');
-  assert.equal(s.draft.direction, 'en');
+  assert.equal(s.draft.direction, null);
   assert.equal(s.redoCount, 1);
   doc.redo();
   s = doc.getSnapshot();
   assert.equal(s.draft.target, '今汐');
-  assert.equal(s.draft.direction, 'zh');
+  assert.equal(directionOf(s.draft), 'zh');
   assert.equal(s.redoCount, 0);
   doc.dispose();
 });
@@ -262,4 +263,159 @@ test('dictionary provenance is read only on request, joined while in flight, kep
   const bad = new RuntimeStore({ fetch: async () => json({ ...META, extra: 1 }), pool: false });
   await bad.loadMeta();
   assert.equal(bad.getSnapshot().meta.kind, 'error');
+});
+
+test('a long source keeps the automatic direction and translates by segment; only an untouched quick result is replaced without asking', async () => {
+  const sent = [];
+  const doc = controller({
+    fetchCapabilities: async () => ['translation-context-v1', 'knowledge-retrieval-v1'],
+    post: async (path, body) => {
+      sent.push(body);
+      return reply({ kind: 'llm', text: `译文${sent.length}。`, direction: body.to ?? 'zh', dictionary_miss: false, request_id: 'req-long' });
+    },
+  });
+  await doc.loadCapabilities();
+  doc.setRetrievalMode('lexical');
+  const settled = async () => {
+    for (let i = 0; i < 200 && doc.getSnapshot().run.items.some(item => item.status !== 'done'); i += 1) await new Promise(setImmediate);
+  };
+  // A quick result is on screen, then a long English article is pasted over its source.
+  doc.editText('source', 'Jinhsi');
+  await doc.translateInReview();
+  doc.editText('source', 'A synthetic sentence. '.repeat(100));
+  assert.equal(doc.getSnapshot().workspaceMode, 'manuscript');
+  assert.equal(directionOf(doc.getSnapshot().draft), 'zh');
+  assert.equal(doc.retranslationNeedsConfirm(), false);
+  await doc.translateInReview();
+  await settled();
+  assert.equal(sent.length, 3);
+  assert.deepEqual(sent.slice(1).map(body => [body.to, body.context.retrieval_mode]), [['zh', 'lexical'], ['zh', 'lexical']]);
+  const translated = doc.getSnapshot().draft.target;
+  assert.match(translated, /^译文2。\s+译文3。\s*$/u);
+
+  // That translation may have been worked on: the same button leaves it alone until the replacement is confirmed.
+  assert.equal(doc.retranslationNeedsConfirm(), true);
+  await doc.translateInReview();
+  assert.equal(sent.length, 3);
+  assert.equal(doc.getSnapshot().draft.target, translated);
+  await doc.replaceTranslationByRun();
+  await settled();
+  assert.match(doc.getSnapshot().draft.target, /^译文4。\s+译文5。\s*$/u);
+  doc.undo();
+  assert.equal(doc.getSnapshot().draft.target, translated);
+  doc.dispose();
+});
+
+test('a request that never got a response is a network failure, for one translation and for a run', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new TypeError('fetch failed'); };
+  try {
+    const doc = controller();
+    doc.editText('source', '今汐。');
+    await doc.translateInReview();
+    assert.equal(doc.getSnapshot().error?.code, 'networkFailed');
+    doc.editText('source', '甲'.repeat(2001));
+    await doc.translateInReview();
+    for (let i = 0; i < 200 && doc.getSnapshot().run.phase === 'running'; i += 1) await new Promise(setImmediate);
+    assert.equal(doc.getSnapshot().run.stopCode, 'networkFailed');
+    doc.dispose();
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+const effective = doc => directionOf(doc.getSnapshot().draft);
+const picked = doc => doc.getSnapshot().draft.direction;
+/** Select all in the source and put `value` in its place. */
+function replaceSource(doc, value) {
+  const { draft, sourceRevision } = doc.getSnapshot();
+  doc.editText('source', value, { range: { beforeRevision: sourceRevision, fromUtf16: 0, oldToUtf16: draft.source.length, newToUtf16: value.length } });
+}
+function manuscript(source) {
+  const doc = controller();
+  doc.setWorkspaceMode('manuscript');
+  doc.editText('source', source);
+  return doc;
+}
+
+test('a draft stores only a picked direction; otherwise the source language decides', async () => {
+  const sent = [];
+  const doc = controller({
+    post: async (path, body) => {
+      sent.push(body.to);
+      return reply({ kind: 'llm', text: '译文。', direction: body.to, dictionary_miss: false, request_id: 'req-hand' });
+    },
+  });
+  // Typed in quick translation and carried over untranslated.
+  doc.editText('source', 'A synthetic sentence.');
+  doc.setWorkspaceMode('manuscript');
+  assert.deepEqual([picked(doc), effective(doc)], [null, 'zh']);
+  doc.editText('source', '一个合成句子。');
+  assert.equal(effective(doc), 'en');
+  doc.replaceWithText('Another synthetic sentence.');
+  assert.equal(effective(doc), 'zh');
+  await doc.translateInReview();
+  assert.deepEqual(sent, ['zh']);
+  // A pick holds while this text is edited; replacing it all, importing another or clearing drops it.
+  doc.setDirection('en');
+  doc.editText('source', 'Another synthetic sentence, extended.');
+  assert.equal(picked(doc), 'en');
+  replaceSource(doc, 'One more pasted sentence.');
+  assert.deepEqual([picked(doc), effective(doc)], [null, 'zh']);
+  doc.setDirection('en');
+  doc.replaceWithText('An imported synthetic sentence.');
+  assert.equal(picked(doc), null);
+  doc.setDirection('en');
+  assert.equal(doc.clearDraft(), true);
+  assert.equal(picked(doc), null);
+  doc.dispose();
+});
+
+test('undo takes a picked direction back, and brings it back with its text', () => {
+  const doc = manuscript('一个合成句子。');
+  doc.setDirection('zh');
+  doc.undo();
+  assert.deepEqual([picked(doc), effective(doc)], [null, 'en']);
+  doc.editText('source', 'A synthetic sentence.');
+  assert.equal(effective(doc), 'zh');
+  doc.setDirection('en');
+  assert.equal(doc.clearDraft(), true);
+  doc.undo();
+  assert.equal(picked(doc), 'en');
+  doc.dispose();
+});
+
+test('a source retyped beside an old translation follows its new language', () => {
+  const doc = manuscript('一个合成句子。');
+  doc.editText('target', 'A synthetic sentence.');
+  // Cleared, then typed one character at a time.
+  doc.editText('source', '');
+  for (const value of ['N', 'Ne', 'New words.']) doc.editText('source', value);
+  assert.equal(effective(doc), 'zh');
+  // Selected and typed over, starting with a character that has no language.
+  replaceSource(doc, '3');
+  doc.editText('source', '3 个合成词。');
+  assert.equal(effective(doc), 'en');
+  doc.dispose();
+});
+
+test('a long translation pasted beside an English source still translates into Chinese', () => {
+  const doc = controller();
+  doc.editText('source', 'A synthetic sentence.');
+  doc.editText('target', '一个合成句子。'.repeat(300));
+  assert.equal(doc.getSnapshot().workspaceMode, 'manuscript');
+  assert.equal(effective(doc), 'zh');
+  doc.dispose();
+});
+
+test('an explicit quick direction goes with the manuscript it opens, not with the next one', () => {
+  const doc = controller();
+  doc.setQuickDirection('en');
+  doc.editText('source', '一个合成句子。'.repeat(300));
+  assert.equal(doc.getSnapshot().workspaceMode, 'manuscript');
+  assert.equal(picked(doc), 'en');
+  assert.equal(doc.clearDraft(), true);
+  doc.editText('source', 'A synthetic English sentence.');
+  assert.deepEqual([picked(doc), effective(doc)], [null, 'zh']);
+  doc.dispose();
 });
