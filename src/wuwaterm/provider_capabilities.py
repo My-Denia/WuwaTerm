@@ -44,18 +44,6 @@ SemanticEffortLevel = Literal[
     "omit",
 ]
 ConcreteThinkingMode = SemanticEffortLevel
-ConfiguredThinkingMode = Literal[
-    "disabled",
-    "minimal",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-    "max",
-    "ultra",
-    "omit",
-    "auto",
-]
 ThinkingProtocol = Literal[
     "deepseek_thinking_and_reasoning_effort",
     "openai_reasoning_effort",
@@ -68,20 +56,6 @@ PROVIDER_CAPABILITIES_JSON_ENV = "WUWATERM_PROVIDER_CAPABILITIES_JSON"
 
 SEMANTIC_EFFORT_LEVELS: tuple[ConcreteThinkingMode, ...] = (
     "disabled",
-    "minimal",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-    "max",
-    "ultra",
-    "omit",
-)
-CONFIGURED_THINKING_MODES: tuple[ConfiguredThinkingMode, ...] = (
-    *SEMANTIC_EFFORT_LEVELS,
-    "auto",
-)
-REASONING_ACTIVE_MODES: tuple[ConcreteThinkingMode, ...] = (
     "minimal",
     "low",
     "medium",
@@ -115,9 +89,6 @@ _THINKING_PROTOCOLS: frozenset[str] = frozenset(
 )
 _CONCRETE_BY_VALUE: dict[str, ConcreteThinkingMode] = {
     mode: mode for mode in SEMANTIC_EFFORT_LEVELS
-}
-_CONFIGURED_BY_VALUE: dict[str, ConfiguredThinkingMode] = {
-    mode: mode for mode in CONFIGURED_THINKING_MODES
 }
 _RESERVED_WIRE_KEYS = frozenset(
     {"model", "messages", "temperature", "max_tokens", "response_format"}
@@ -165,11 +136,6 @@ NEON_GATEWAY_EFFORT_MAPPING: dict[str, str] = {
 def parse_concrete_thinking_mode(raw: str) -> ConcreteThinkingMode | None:
     """Parse a concrete reasoning effort string, or return ``None`` if unknown."""
     return _CONCRETE_BY_VALUE.get(raw.strip())
-
-
-def parse_configured_thinking_mode(raw: str) -> ConfiguredThinkingMode | None:
-    """Parse a configured reasoning mode (including ``auto``), or ``None``."""
-    return _CONFIGURED_BY_VALUE.get(raw.strip())
 
 
 def effort_rank(mode: ConcreteThinkingMode) -> int:
@@ -535,24 +501,9 @@ class ProviderProfile:
         """Map a resolved concrete thinking mode onto provider-specific JSON fields."""
         return self.resolve_effort(mode).extra_body
 
-    def distinguishes_thinking_modes(
-        self,
-        from_mode: ConcreteThinkingMode,
-        to_mode: ConcreteThinkingMode,
-    ) -> bool:
-        """Return whether switching ``from_mode`` -> ``to_mode`` changes wire fields."""
-        return self.reasoning_extra_body(from_mode) != self.reasoning_extra_body(to_mode)
-
     def supports_effort(self, mode: ConcreteThinkingMode) -> bool:
         """Return whether ``mode`` maps to a non-omitted wire representation."""
         return not self.resolve_effort(mode).omitted
-
-    def has_explicit_disable_thinking(self) -> bool:
-        """Return whether ``disabled`` emits an explicit non-omitted wire payload."""
-        if not self.supports_disable_thinking:
-            return False
-        resolution = self.resolve_effort("disabled")
-        return not resolution.omitted and bool(resolution.extra_body)
 
     def to_identity_dict(self) -> dict[str, Any]:
         """Stable identity dictionary for the translation cache key.

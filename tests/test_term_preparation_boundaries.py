@@ -21,7 +21,7 @@ from wuwaterm.protected_text import ProtectedStructure, ProtectedText
 from wuwaterm.sentence import SentenceTranslator
 from wuwaterm.translation_plan import CONTEXTUAL_REFERENCE_INSTRUCTION
 from wuwaterm.term_preparation import (
-    _lock_mixed_single_char_names_with_deltas,
+    _lock_mixed_single_char_names,
     _paragraph_index,
     _paragraph_spans,
     TermOccurrence,
@@ -551,7 +551,7 @@ def test_mixed_single_char_lock_ignores_a_scoped_longer_reference_covering_it():
         ),
     ]
 
-    locked_text, locks, references_after, _deltas = _lock_mixed_single_char_names_with_deltas(
+    locked_text, locks, references_after = _lock_mixed_single_char_names(
         text, [], references, placeholder_prefix="__P_"
     )
 
@@ -576,7 +576,7 @@ def test_mixed_single_char_lock_spares_a_character_used_only_inside_longer_terms
         _context_reference("守岸人", "Shorekeeper", (shorekeeper, shorekeeper + 3)),
     ]
 
-    locked_text, locks, references_after, _deltas = _lock_mixed_single_char_names_with_deltas(
+    locked_text, locks, references_after = _lock_mixed_single_char_names(
         text, [], references, placeholder_prefix="__P_"
     )
 
@@ -602,7 +602,7 @@ def test_mixed_single_char_lock_skips_a_longer_term_carrying_the_same_official_t
         _context_reference("心月狐", "Hsin the Moon Fox", (fox, fox + 3)),
     ]
 
-    locked_text, locks, references_after, _deltas = _lock_mixed_single_char_names_with_deltas(
+    locked_text, locks, references_after = _lock_mixed_single_char_names(
         text, [], references, placeholder_prefix="__P_"
     )
 
@@ -628,7 +628,7 @@ def test_mixed_single_char_lock_still_triggers_when_no_longer_term_carries_the_t
         ),
     ]
 
-    locked_text, locks, references_after, _deltas = _lock_mixed_single_char_names_with_deltas(
+    locked_text, locks, references_after = _lock_mixed_single_char_names(
         text, [], references, placeholder_prefix="__P_"
     )
 
@@ -705,7 +705,7 @@ def test_mixed_single_char_lock_keeps_ordinary_prose_and_compound_mixing():
         references = [
             _mention_reference(source, en, ((admitted_at, admitted_at + 1),)),
         ]
-        locked_text, locks, references_after, _deltas = _lock_mixed_single_char_names_with_deltas(
+        locked_text, locks, references_after = _lock_mixed_single_char_names(
             text, [], references, placeholder_prefix="__P_"
         )
         assert locks == (("__P_0000__", source, en),), text

@@ -4325,41 +4325,6 @@ def test_decide_surface_shield_never_suppresses_core_or_high_linked():
     )
 
 
-def test_runtime_structured_queries_delegate_and_degrade(tmp_path: Path):
-    from wuwaterm.knowledge_runtime import KnowledgeRuntime
-    from wuwaterm.lookup import TermService
-
-    terms_db = tmp_path / "terms.db"
-    revision = _build_synthetic_terms_db(terms_db)
-    root = _write_structured_wutheringdata(tmp_path / "structured")
-    kb_path = tmp_path / "structured.db"
-    build_knowledge_database(
-        root,
-        kb_path,
-        terms_db_revision=revision,
-        source_provenance=_provenance(),
-    )
-
-    service = TermService(terms_db)
-    runtime = KnowledgeRuntime(kb_path)
-    try:
-        assert runtime.query_surface_prior(service, "清風", script="zh-Hant")
-        assert runtime.is_negative_shield(service, "聲優甲") == "hard"
-        assert runtime.query_senses(service, "风刃")
-        assert runtime.query_phrases(service, "风卫队巡查官守护此处。")
-    finally:
-        runtime.close()
-
-    # An unconfigured runtime returns empty evidence instead of raising.
-    empty_runtime = KnowledgeRuntime()
-    try:
-        assert empty_runtime.query_senses(service, "风刃") == ()
-        assert empty_runtime.is_negative_shield(service, "聲優甲") == "none"
-    finally:
-        empty_runtime.close()
-        service.close()
-
-
 def test_structured_tables_stay_empty_without_three_language_textmaps(tmp_path: Path):
     from wuwaterm.knowledge_builder import extract_archive_and_mining
 

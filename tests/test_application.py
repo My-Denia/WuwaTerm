@@ -1050,7 +1050,7 @@ def test_service_capabilities_and_dictionary_fallback(monkeypatch, sample_db):
     assert CAPABILITY_KNOWLEDGE_RETRIEVAL not in caps_with_llm and CAPABILITY_HYBRID_RAG not in caps_with_llm
 
 
-def test_translate_protected_request_async_handles_success_and_fallback(monkeypatch, sample_db):
+def test_translate_protected_request_async_handles_success_and_fallback(monkeypatch, sample_db, caplog):
     from wuwaterm.application import ProtectedStructure, ProtectedTranslationJob, translate_protected_request_async
 
     service, _ = build_pair(sample_db)
@@ -1067,8 +1067,10 @@ def test_translate_protected_request_async_handles_success_and_fallback(monkeypa
         assert (strict_fail.kind, strict_fail.error_code, strict_fail.protected_used) == (KIND_ERROR, ERROR_LLM_UNAVAILABLE, False)
 
         answers.extend(["corrupted without placeholders", "Plain fallback result."])
+        caplog.clear()
         recovered = asyncio.run(translate_protected_request_async(service, translator, ProtectedTranslationJob(visible_segments=("", "测试句子", "。"), structures=(ProtectedStructure(""), ProtectedStructure("")), fallback_text="测试句子。", fallback_to_plain=True)))
         assert (recovered.kind, recovered.protected_used, recovered.translated_segments, recovered.text) == (KIND_LLM, False, (), "Plain fallback result.")
+        assert "llm translation failed reason=protected_text_integrity" in caplog.text
 
         too_long = asyncio.run(translate_protected_request_async(service, translator, ProtectedTranslationJob(visible_segments=("中" * (LLM_INPUT_CHAR_LIMIT + 1),), structures=())))
         assert too_long.kind == KIND_ERROR and too_long.error_code == ERROR_INPUT_TOO_LONG

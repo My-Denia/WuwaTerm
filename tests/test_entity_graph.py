@@ -218,7 +218,7 @@ def test_entity_graph_resident_memory_stays_under_3_mib():
     assert alloc_mib < 3.0, f"EntityGraph allocated {alloc_mib:.3f} MiB (>= 3.0 MiB)"
 
 
-def test_default_empty_domain_knowledge_keeps_prompt_and_request_identity_byte_identical():
+def test_default_empty_domain_knowledge_keeps_the_request_byte_identical():
     policy = RequestPolicy()
     text = "今汐使用冷凝攻击。"
     before = TranslationContext(before=ContextBefore(source="前文", target="Previous"))
@@ -246,7 +246,6 @@ def test_default_empty_domain_knowledge_keeps_prompt_and_request_identity_byte_i
     )
     assert spec_base.messages == spec_empty.messages
     assert spec_base.wire_payload() == spec_empty.wire_payload()
-    assert spec_base.request_identity() == spec_empty.request_identity()
     assert DOMAIN_KNOWLEDGE_HEADER not in spec_base.system_prompt
     assert DOMAIN_KNOWLEDGE_INSTRUCTION not in spec_base.system_prompt
 

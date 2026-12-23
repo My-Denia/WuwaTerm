@@ -522,20 +522,18 @@ written by `--with-telegram` — not in Core's `.env`.
 plus the timeout and concurrency bounds beside them, optional provider profile
 settings (`WUWATERM_PROVIDER_PROFILE` / `WUWATERM_PROVIDER_CAPABILITIES_JSON`,
 defaulting to the DeepSeek OpenAI-compatible effort mapping), and
-`WUWATERM_TRANSLATION_THINKING_ZH_EN`, `WUWATERM_TRANSLATION_THINKING_EN_ZH`,
-and `WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT` (default `disabled` in
-both directions since the 2026-12-14 same-thinking evaluation; `omit` sends no
-reasoning field, so the provider default applies, and any explicit `disabled`,
-`minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `ultra` names a semantic
-effort mode mapped by the active provider profile. `auto` is the opt-in that dynamically picks a
-mode from both timeout/shape guards — sending `disabled` when lock, paragraph,
-or Chinese-to-English scalar bounds are hit — and semantic complexity signals
-such as ambiguous/ordinary-word-overlapping candidates, multi-segment context,
-and complex syntax, scaling up to `WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT`
-(default `high`) within the available timeout budget). Known regression
-with `disabled` into English: a character-mechanic name that contains a
-one-character resonator name may be rendered with the resonator name; set
-`WUWATERM_TRANSLATION_THINKING_ZH_EN=omit` to restore the previous behaviour.
+`WUWATERM_TRANSLATION_THINKING_ZH_EN` and
+`WUWATERM_TRANSLATION_THINKING_EN_ZH` (default `disabled` in both directions
+since the 2026-12-14 same-thinking evaluation; `omit` sends no reasoning field,
+so the provider default applies, and any explicit `disabled`, `minimal`, `low`,
+`medium`, `high`, `xhigh`, `max`, or `ultra` names a semantic effort mode
+mapped by the active provider profile). The former `auto` value and
+`WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT` are retired: a deployment that
+still sets either starts normally and logs a warning, and `auto` runs as
+`disabled`. Known regression with `disabled` into English: a character-mechanic
+name that contains a one-character resonator name may be rendered with the
+resonator name; set `WUWATERM_TRANSLATION_THINKING_ZH_EN=omit` to restore the
+previous behaviour.
 See [privacy-and-llm](privacy-and-llm.md#llm-configuration).
 
 All-soft `en->zh` term guidance and the deterministic post-verify repair are

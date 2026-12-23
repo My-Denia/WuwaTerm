@@ -896,7 +896,6 @@ def freeze_plan(plan: Any) -> dict[str, Any]:
                 for f in (kb_render.background_facts if kb_render else ())
             ],
         },
-        "ambiguous_mentions": len(plan.ambiguous),
         "parallel_examples": len(plan.parallel_examples),
         "knowledge_revision": (
             str(plan.knowledge_revision)
@@ -1871,7 +1870,6 @@ def score_probe(
             "knowledge_candidate_types": dict(sorted(kb_types.items())),
             "knowledge_candidates_rendered": len(kb_render.get("selected") or ()),
             "kb_background_facts": len(kb_render.get("background_facts") or ()),
-            "ambiguous_mentions": frozen["ambiguous_mentions"],
             "parallel_examples": frozen["parallel_examples"],
             "knowledge_revision": frozen["knowledge_revision"],
             "context_supplied": frozen["context_supplied"],

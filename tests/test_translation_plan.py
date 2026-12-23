@@ -1,4 +1,4 @@
-"""Tests for TranslationPlan, RequestPolicy, ProviderProfile, and request identity."""
+"""Tests for TranslationPlan, RequestPolicy and ProviderProfile."""
 
 from __future__ import annotations
 
@@ -18,14 +18,11 @@ from wuwaterm.models import TermRecord
 from wuwaterm.sentence import SentenceTranslator
 from wuwaterm.term_preparation import TermOccurrence, TermReference
 from wuwaterm.translation_plan import (
-    DEFAULT_PROVIDER_PROFILE,
     PromptTemplates,
     ProviderProfile,
     RequestPolicy,
     SegmentExecutionBudget,
     TranslationPlan,
-    build_paragraph_repair_request_spec,
-    build_timeout_fallback_request_spec,
     build_translation_request_spec,
 )
 
@@ -115,51 +112,15 @@ def test_wire_payload_rejects_extra_body_collision():
         timeout_seconds=None,
         direction=spec.direction,
         thinking_mode=spec.thinking_mode,
-        configured_thinking_mode=spec.configured_thinking_mode,
     )
     with pytest.raises(ValueError, match="extra_body may not replace model"):
         bad.wire_payload()
 
 
-def test_request_policy_fallback_repair_and_segment_budget():
-    auto_policy = RequestPolicy(configured_thinking_en_zh="auto", timeout_seconds=45.0)
-    assert auto_policy.resolve_initial_thinking_mode(
-        to_chinese=True, locked_text="Short line.", lock_count=1
-    ) == "low"
-    assert auto_policy.resolve_initial_thinking_mode(
-        to_chinese=True, locked_text="Short line.", lock_count=4
-    ) == "disabled"
-    assert auto_policy.allows_timeout_fallback(to_chinese=True, initial_thinking_mode="low")
-    assert not auto_policy.allows_timeout_fallback(
-        to_chinese=True, initial_thinking_mode="disabled"
-    )
-    assert not auto_policy.allows_timeout_fallback(to_chinese=False, initial_thinking_mode="low")
-
-    assert auto_policy.timeout_fallback_seconds(None) == 20.0
-    assert auto_policy.timeout_fallback_seconds(19.0) == 17.0
-    assert auto_policy.timeout_fallback_seconds(9.5) is None
-
-    assert (
-        auto_policy.paragraph_repair_thinking_mode(
-            to_chinese=True, initial_thinking_mode="disabled", lock_count=2
-        )
-        == "low"
-    )
-    assert (
-        auto_policy.paragraph_repair_thinking_mode(
-            to_chinese=True, initial_thinking_mode="disabled", lock_count=4
-        )
-        == "disabled"
-    )
-    explicit_disabled = RequestPolicy(configured_thinking_en_zh="disabled")
-    assert (
-        explicit_disabled.paragraph_repair_thinking_mode(
-            to_chinese=True, initial_thinking_mode="disabled", lock_count=0
-        )
-        == "disabled"
-    )
-    assert auto_policy.paragraph_repair_timeout_seconds(14.9) == (False, None)
-    assert auto_policy.paragraph_repair_timeout_seconds(20.0) == (True, 18.0)
+def test_request_policy_repair_window_and_segment_budget():
+    policy = RequestPolicy(timeout_seconds=45.0)
+    assert policy.paragraph_repair_timeout_seconds(14.9) == (False, None)
+    assert policy.paragraph_repair_timeout_seconds(20.0) == (True, 18.0)
 
     budget = SegmentExecutionBudget(max_corrective_calls=1)
     assert budget.can_use_corrective_call
@@ -167,43 +128,6 @@ def test_request_policy_fallback_repair_and_segment_budget():
     assert not budget.can_use_corrective_call
     with pytest.raises(RuntimeError, match="exhausted"):
         budget.consume_corrective_call()
-
-
-def test_request_identity_separation_and_random_lock_rules():
-    plan = _plan("你好", references=(TermReference(source="声骸", zh="声骸", en="Echo", category="core_term"),))
-    policy_a = RequestPolicy(
-        configured_thinking_zh_en="disabled",
-        max_corrective_calls=1,
-    )
-    policy_b = RequestPolicy(
-        configured_thinking_zh_en="disabled",
-        max_corrective_calls=0,
-    )
-    spec_a = _spec(plan, policy=policy_a)
-    spec_b = _spec(plan, policy=policy_b)
-
-    req_a = spec_a.request_identity()
-    req_b = spec_b.request_identity()
-    assert req_a.request_sha256 == req_b.request_sha256
-    assert req_a.exact_reuse_allowed is True
-    # Policy separation lives in the translation cache key, which covers this dict.
-    assert policy_a.to_identity_dict(to_chinese=False) != policy_b.to_identity_dict(
-        to_chinese=False
-    )
-
-    # Random placeholder nonces keep normalized_request_sha256 equal while keeping
-    # exact request_sha256 distinct and forbidding exact reuse.
-    locked = [
-        _plan("Astrite", to_chinese=True, locked_text=f"__WUWA_TERM_{nonce}_0000__",
-              locks=((f"__WUWA_TERM_{nonce}_0000__", "星声", "Astrite"),))
-        for nonce in ("1111111111111111", "2222222222222222")
-    ]
-    id_1, id_2 = [
-        _spec(plan, policy=policy_a).request_identity(effective_timeout_seconds=45.0) for plan in locked
-    ]
-    assert id_1.exact_reuse_allowed is False
-    assert id_1.request_sha256 != id_2.request_sha256
-    assert id_1.normalized_request_sha256 == id_2.normalized_request_sha256
 
 
 def test_translator_plan_and_spec_match_wire_transport(tmp_path: Path, monkeypatch):
@@ -301,81 +225,22 @@ def test_scoped_speaker_disambiguation_in_plan_messages():
 
 def test_direction_scoped_policy_identity():
     zh_en_plan = _plan("你好")
-    en_zh_plan = _plan("Hello.", to_chinese=True)
     policy_omit = RequestPolicy(configured_thinking_en_zh="omit")
-    policy_auto = RequestPolicy(configured_thinking_en_zh="auto")
+    policy_high = RequestPolicy(configured_thinking_en_zh="high")
 
-    zh_spec_omit = _spec(zh_en_plan, policy=policy_omit)
-    zh_spec_auto = _spec(zh_en_plan, policy=policy_auto)
-    assert zh_spec_omit.request_identity() == zh_spec_auto.request_identity()
+    assert _spec(zh_en_plan, policy=policy_omit).wire_payload() == (
+        _spec(zh_en_plan, policy=policy_high).wire_payload()
+    )
     # The cache key hashes this direction-scoped policy dict.
-    assert policy_omit.to_identity_dict(to_chinese=False) == policy_auto.to_identity_dict(
+    assert policy_omit.to_identity_dict(to_chinese=False) == policy_high.to_identity_dict(
         to_chinese=False
     )
-
-    en_spec_omit = _spec(en_zh_plan, policy=policy_omit, thinking_mode_override="disabled")
-    en_spec_auto = _spec(en_zh_plan, policy=policy_auto, thinking_mode_override="disabled")
-    assert en_spec_omit.request_identity() == en_spec_auto.request_identity()
-    assert policy_omit.to_identity_dict(to_chinese=True) != policy_auto.to_identity_dict(
+    assert policy_omit.to_identity_dict(to_chinese=True) != policy_high.to_identity_dict(
         to_chinese=True
     )
-
-
-def test_en_zh_auto_retry_ignores_hostile_failure_reason(tmp_path: Path, monkeypatch):
-    db_path = _make_db(tmp_path)
-    configure_llm(monkeypatch, semantic_enabled=False)
-    monkeypatch.setenv("WUWATERM_TRANSLATION_THINKING_EN_ZH", "auto")
-
-    class HostileObject:
-        def __hash__(self) -> int:
-            raise RuntimeError("boom")
-
-        def __eq__(self, other: object) -> bool:
-            raise RuntimeError("boom")
-
-        def __str__(self) -> str:
-            raise RuntimeError("boom")
-
-    class RaisingReasonError(llm_transport.LLMTranslationError):
-        def __init__(self) -> None:
-            RuntimeError.__init__(self, "unavailable")
-            self.user_message = "unavailable"
-
-        @property
-        def reason(self) -> str:
-            raise RuntimeError("boom")
-
-    async def fail_with_hostile(*args, **kwargs):
-        raise RaisingReasonError()
-
-    monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fail_with_hostile)
-    translator = SentenceTranslator(db_path)
-    try:
-        with pytest.raises(RaisingReasonError):
-            asyncio.run(
-                translator.translate_async(
-                    "Should this short line retry safely?",
-                    to_chinese=True,
-                    propagate_errors=True,
-                )
-            )
-
-        async def fail_with_object(*args, **kwargs):
-            raise llm_transport.LLMTranslationError(
-                "unavailable", reason=HostileObject()  # type: ignore[arg-type]
-            )
-
-        monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fail_with_object)
-        with pytest.raises(llm_transport.LLMTranslationError):
-            asyncio.run(
-                translator.translate_async(
-                    "Should this short line retry safely?",
-                    to_chinese=True,
-                    propagate_errors=True,
-                )
-            )
-    finally:
-        asyncio.run(translator.aclose())
+    assert RequestPolicy(max_corrective_calls=1).to_identity_dict(to_chinese=False) != (
+        RequestPolicy(max_corrective_calls=0).to_identity_dict(to_chinese=False)
+    )
 
 
 def test_provider_profile_propagates_across_sync_async_and_protected_paths(
@@ -433,113 +298,13 @@ def test_provider_profile_propagates_across_sync_async_and_protected_paths(
         asyncio.run(default_translator.aclose())
 
 
-def test_omit_all_auto_skips_futile_timeout_fallback_and_repair_escalation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    db_path = _make_db(tmp_path)
-    configure_llm(monkeypatch, semantic_enabled=False)
-    monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "omit-auto-model")
-    monkeypatch.setenv("WUWATERM_TRANSLATION_THINKING_EN_ZH", "auto")
-
-    omit_profile = ProviderProfile(name="omit_gateway", thinking_protocol="omit_all")
-    auto_policy = RequestPolicy(configured_thinking_en_zh="auto", timeout_seconds=45.0)
-    assert DEFAULT_PROVIDER_PROFILE.distinguishes_thinking_modes("low", "disabled") is True
-    assert omit_profile.distinguishes_thinking_modes("low", "disabled") is False
-    assert (
-        auto_policy.allows_timeout_fallback(
-            to_chinese=True, initial_thinking_mode="low", provider_profile=omit_profile
-        )
-        is False
-    )
-    assert (
-        auto_policy.paragraph_repair_thinking_mode(
-            to_chinese=True,
-            initial_thinking_mode="disabled",
-            lock_count=1,
-            provider_profile=omit_profile,
-        )
-        == "disabled"
-    )
-
-    calls = 0
-
-    def timeout_handler(request: httpx.Request) -> httpx.Response:
-        nonlocal calls
-        calls += 1
-        raise httpx.ReadTimeout("timed out", request=request)
-
-    translator = SentenceTranslator(
-        db_path,
-        llm_transport=httpx.MockTransport(timeout_handler),
-        provider_profile=omit_profile,
-    )
-    try:
-        with pytest.raises(llm_transport.LLMTranslationError):
-            asyncio.run(
-                translator.translate_async(
-                    "Short line that times out.",
-                    to_chinese=True,
-                    propagate_errors=True,
-                )
-            )
-        assert calls == 1
-    finally:
-        asyncio.run(translator.aclose())
-
-
-def test_corrective_attempt_kinds_and_prompt_template_identity(
+def test_paragraph_repair_passes_its_attempt_kind_and_current_template(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     db_path = _make_db(tmp_path)
     configure_llm(monkeypatch, semantic_enabled=False)
     monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "corrective-model")
-    monkeypatch.setenv("WUWATERM_TRANSLATION_THINKING_EN_ZH", "auto")
 
-    # Direct corrective spec helper unit checks
-    repair_plan = _plan("One.\n\nTwo.", to_chinese=True)
-    policy_auto = RequestPolicy(configured_thinking_en_zh="auto", timeout_seconds=45.0)
-    timeout_spec = build_timeout_fallback_request_spec(
-        repair_plan, policy=policy_auto, model="m", timeout_override=20.0
-    )
-    assert timeout_spec.attempt_kind == "timeout_fallback"
-    assert timeout_spec.thinking_mode == "disabled"
-    assert timeout_spec.timeout_seconds == 20.0
-
-    repair_spec = build_paragraph_repair_request_spec(
-        repair_plan,
-        policy=policy_auto,
-        paragraphs=2,
-        initial_thinking_mode="disabled",
-        model="m",
-        timeout_override=30.0,
-    )
-    assert repair_spec.attempt_kind == "paragraph_repair"
-    assert repair_spec.thinking_mode == "low"
-    assert "exactly 2 paragraphs" in repair_spec.system_prompt
-
-    # Corrective template change leaves the initial RequestIdentity alone but
-    # changes the paragraph-repair prompt; the cache key additionally covers
-    # the templates digest.
-    altered_plan = _plan(
-        "One.\n\nTwo.",
-        to_chinese=True,
-        prompt_templates=PromptTemplates(
-            paragraph_repair_template="\nReturn {paragraphs} paragraphs strictly matching source breaks."
-        ),
-    )
-    init_a = _spec(repair_plan, policy=policy_auto)
-    init_b = _spec(altered_plan, policy=policy_auto)
-    assert init_a.request_identity() == init_b.request_identity()
-    assert build_paragraph_repair_request_spec(
-        altered_plan,
-        policy=policy_auto,
-        paragraphs=2,
-        initial_thinking_mode="disabled",
-        model="m",
-        timeout_override=30.0,
-    ).system_prompt != repair_spec.system_prompt
-
-    # Production translate_async timeout_fallback and paragraph_repair pass attempt_kind cleanly.
     recorded_specs: list[tuple[str, str]] = []
     real_build_spec = sentence.build_translation_request_spec
 
@@ -550,31 +315,11 @@ def test_corrective_attempt_kinds_and_prompt_template_identity(
 
     monkeypatch.setattr(sentence, "build_translation_request_spec", spy_build_spec)
 
-    timeout_phase = {"n": 0}
-
-    def fallback_handler(request: httpx.Request) -> httpx.Response:
-        timeout_phase["n"] += 1
-        if timeout_phase["n"] == 1:
-            raise httpx.ReadTimeout("slow", request=request)
-        return httpx.Response(200, json={"choices": [{"message": {"content": "好的。"}}]})
-
-    t_timeout = SentenceTranslator(
-        db_path, llm_transport=httpx.MockTransport(fallback_handler)
-    )
-    try:
-        out = asyncio.run(t_timeout.translate_async("Short line.", to_chinese=True))
-        assert out == "好的。"
-        assert [kind for kind, _ in recorded_specs] == ["initial", "timeout_fallback"]
-    finally:
-        asyncio.run(t_timeout.aclose())
-
-    recorded_specs.clear()
     repair_calls: list[dict] = []
-    orig_template = sentence._PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE
     monkeypatch.setattr(
         sentence,
         "_PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE",
-        orig_template + " Do not merge them.",
+        PromptTemplates().paragraph_repair_template + " Do not merge them.",
     )
 
     def repair_handler(request: httpx.Request) -> httpx.Response:
@@ -601,7 +346,7 @@ def test_corrective_attempt_kinds_and_prompt_template_identity(
         asyncio.run(t_repair.aclose())
 
 
-def test_build_translation_prompt_shares_structured_references_without_changing_identity():
+def test_build_translation_prompt_shares_structured_references_without_changing_the_request():
     from wuwaterm.domain_knowledge import DomainKnowledgeCandidate
     from wuwaterm.translation_plan import build_translation_prompt
 
@@ -644,7 +389,7 @@ def test_build_translation_prompt_shares_structured_references_without_changing_
     policy = RequestPolicy()
     spec_with = _spec(plan, policy=policy)
     spec_without = _spec(plan_without_rev, policy=policy)
-    assert spec_with.request_identity() == spec_without.request_identity()
+    assert spec_with.wire_payload() == spec_without.wire_payload()
 
 
 def test_zh_en_prompt_bytes_unchanged_after_en_zh_naturalness_update():
@@ -787,8 +532,6 @@ def test_en_zh_naturalness_boundary_and_soft_reference_categories(
         assert EN_ZH_NATURALNESS_INSTRUCTION in default_spec.system_prompt
         assert default_plan.locks == ()
         assert [ref.en for ref in default_plan.references] == ["Echo", "Astrite"]
-        assert default_spec.term_planning is not None
-        assert default_spec.term_planning.guidance_mode == "contextual_candidates"
     finally:
         asyncio.run(default_translator.aclose())
 

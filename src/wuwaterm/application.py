@@ -1750,6 +1750,9 @@ async def translate_protected_request_async(
                 and request.fallback_text is not None
                 and business_reason in _PROTECTED_FALLBACK_REASONS
             ):
+                # Only the plain retry's result reaches the caller, so record
+                # why the protected attempt was rejected before it runs.
+                log_llm_failure(safe_llm_failure_diagnostic(exc))
                 refusal = _budget_refusal(op_budget)
                 if refusal is not None:
                     return _plain_to_protected_outcome(

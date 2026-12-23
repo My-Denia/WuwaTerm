@@ -173,6 +173,8 @@ When `include_prompt_references` is `true`, the response includes:
 
 - `calls[]`: `{index, attempt_kind, outcome, knowledge_revision}`
   - `attempt_kind` is `"initial" | "timeout_fallback" | "paragraph_repair"`.
+    Since 2026-12-23 Core no longer sends a timeout fallback request, so
+    `"timeout_fallback"` stays in the enum without being produced.
     A bounded lock-placeholder repair retry (after `LockedSentence.restore`
     rejects a missing or duplicated `__WUWA_TERM_...__` token, judged by the
     same fail-closed restore) reports `"paragraph_repair"` on the frozen `/v1`

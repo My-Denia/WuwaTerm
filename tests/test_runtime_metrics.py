@@ -80,15 +80,13 @@ def test_api_runtime_metrics_and_strategy_summary_end_to_end(
     monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "https://metrics.invalid/v1")
     monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "sk-metrics-key")
     monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "metrics-model")
-    monkeypatch.setenv("WUWATERM_TRANSLATION_THINKING_EN_ZH", "auto")
+    monkeypatch.setenv("WUWATERM_TRANSLATION_THINKING_EN_ZH", "low")
     monkeypatch.delenv("WUWATERM_TRANSLATION_THINKING_ZH_EN", raising=False)
 
     app, token = _make_app(tmp_path, sample_db)
     headers = {"Authorization": f"Bearer {token}"}
     script: list[str | Exception] = [
         "你好世界。",
-        httpx.ReadTimeout("slow"),
-        "短句已回退。",
         MERGED_PARAGRAPH_ANSWER,
         '["insert","The title line.","标题行"]',
         REGROUP_EN_UNGROUPED,
@@ -117,39 +115,32 @@ def test_api_runtime_metrics_and_strategy_summary_end_to_end(
             assert r1.status_code == 200
             assert r1.json()["kind"] == "exact"
 
-            # 2. Ordinary en->zh auto (1 POST ok)
+            # 2. Ordinary en->zh (1 POST ok)
             r2 = client.post(
                 "/v1/translations", json={"text": "Hello world."}, headers=headers
             )
             assert r2.status_code == 200
             assert r2.json()["text"] == "你好世界。"
 
-            # 3. Timeout fallback rescued (ReadTimeout -> disabled succeeds)
+            # 3. Context paragraph repair rescued (merged -> repaired)
             r3 = client.post(
-                "/v1/translations", json={"text": "Short phrase."}, headers=headers
-            )
-            assert r3.status_code == 200
-            assert r3.json()["text"] == "短句已回退。"
-
-            # 4. Context paragraph repair rescued (merged -> repaired)
-            r4 = client.post(
                 "/v1/translations",
                 json={"text": SMALL_PARAGRAPH_SOURCE, "to": "zh", "context": {}},
                 headers=headers,
             )
-            assert r4.status_code == 200
-            assert r4.json()["text"] == REPAIRED_PARAGRAPH_ANSWER
+            assert r3.status_code == 200
+            assert r3.json()["text"] == REPAIRED_PARAGRAPH_ANSWER
 
-            # 5. zh->en disabled context regroup applied (1 POST, 0 repair calls)
-            r5 = client.post(
+            # 4. zh->en disabled context regroup applied (1 POST, 0 repair calls)
+            r4 = client.post(
                 "/v1/translations",
                 json={"text": REGROUP_ZH_SOURCE, "to": "en", "context": {}},
                 headers=headers,
             )
-            assert r5.status_code == 200
-            assert r5.json()["text"] == REGROUP_EN_EXPECTED
+            assert r4.status_code == 200
+            assert r4.json()["text"] == REGROUP_EN_EXPECTED
 
-        # 6. Dedicated tight-timeout app to exercise 504 request timeout accounting.
+        # 5. Dedicated tight-timeout app to exercise 504 request timeout accounting.
         timeout_app, timeout_token = _make_app(
             tmp_path / "timeout", sample_db, request_timeout=TIMEOUT_BUDGET_SECONDS
         )
@@ -162,12 +153,12 @@ def test_api_runtime_metrics_and_strategy_summary_end_to_end(
 
         timeout_app.state.translator._llm_transport = httpx.MockTransport(slow_handler)
         with TestClient(timeout_app) as tclient:
-            r6 = tclient.post(
+            r5 = tclient.post(
                 "/v1/translations",
                 json={"text": "这句请求会在传输阶段超时。"},
                 headers=timeout_headers,
             )
-            assert r6.status_code == 504
+            assert r5.status_code == 504
     finally:
         root.removeHandler(recorder)
         root.setLevel(prev_level)
@@ -175,23 +166,23 @@ def test_api_runtime_metrics_and_strategy_summary_end_to_end(
     assert call_idx == len(script)
 
     snap = app.state.metrics.snapshot()
-    assert snap["requests"]["total"] == 5
-    assert snap["requests"]["succeeded"] == 5
+    assert snap["requests"]["total"] == 4
+    assert snap["requests"]["succeeded"] == 4
     assert snap["requests"]["timed_out"] == 0
     assert snap["requests"]["success_rate"] == 1.0
 
-    # Dict hit does not count as LLM-backed request -> 4 LLM-backed requests, 6 POSTs.
-    assert snap["llm"]["requests"] == 4
-    assert snap["llm"]["succeeded"] == 4
-    assert snap["llm"]["calls_total"] == 6
-    assert snap["llm"]["avg_calls_per_request"] == 1.5
-    assert snap["llm"]["outcomes"] == {"ok": 5, "timeout": 1}
+    # Dict hit does not count as LLM-backed request -> 3 LLM-backed requests, 4 POSTs.
+    assert snap["llm"]["requests"] == 3
+    assert snap["llm"]["succeeded"] == 3
+    assert snap["llm"]["calls_total"] == 4
+    assert snap["llm"]["avg_calls_per_request"] == 1.3333
+    assert snap["llm"]["outcomes"] == {"ok": 4}
     assert snap["llm"]["by_direction"]["en->zh"] == {
-        "requests": 3,
-        "succeeded": 3,
+        "requests": 2,
+        "succeeded": 2,
         "timed_out": 0,
-        "calls": 5,
-        "avg_calls_per_request": 1.6667,
+        "calls": 3,
+        "avg_calls_per_request": 1.5,
     }
     assert snap["llm"]["by_direction"]["zh->en"] == {
         "requests": 1,
@@ -200,15 +191,10 @@ def test_api_runtime_metrics_and_strategy_summary_end_to_end(
         "calls": 1,
         "avg_calls_per_request": 1.0,
     }
-    assert snap["latency_ms"]["request_elapsed"]["count"] == 5
-    assert snap["latency_ms"]["llm_post"]["count"] == 4
-    assert snap["strategy"]["configured_thinking"] == {"auto": 3, "disabled": 1}
-    assert snap["strategy"]["initial_thinking"] == {"disabled": 1, "low": 3}
-    assert snap["strategy"]["timeout_fallback"] == {
-        "attempts": 1,
-        "succeeded": 1,
-        "rescue_rate": 1.0,
-    }
+    assert snap["latency_ms"]["request_elapsed"]["count"] == 4
+    assert snap["latency_ms"]["llm_post"]["count"] == 3
+    assert snap["strategy"]["configured_thinking"] == {"low": 2, "disabled": 1}
+    assert snap["strategy"]["initial_thinking"] == {"low": 2, "disabled": 1}
     assert snap["strategy"]["paragraph_regroup_applied"] == 1
     assert snap["strategy"]["paragraph_repair"] == {
         "attempts": 1,
@@ -232,11 +218,11 @@ def test_api_runtime_metrics_and_strategy_summary_end_to_end(
     strategy_records = [
         (name, msg) for name, msg in recorder.messages if msg.startswith("llm strategy ")
     ]
-    assert len(completion_records) == 6
+    assert len(completion_records) == 5
     for msg in completion_records:
         parsed = _parse_kv(msg[len("request complete ") :])
         assert set(parsed) in (EXPECTED_COMPLETION_BASE, EXPECTED_COMPLETION_STAGE)
-    assert len(strategy_records) == 5
+    assert len(strategy_records) == 4
     for name, msg in strategy_records:
         assert name == "wuwaterm.request_trace"
         assert SMALL_PARAGRAPH_SOURCE not in msg
@@ -248,7 +234,7 @@ def test_summarize_runtime_metrics_cli_json_and_markdown(tmp_path: Path):
     log_text = "\n".join(
         [
             "2026-11-24T12:00:00Z INFO wuwaterm_api request complete request_id=req1 method=POST route=/v1/translations status=200 duration_ms=120.0 device=dev1 slot_wait_ms=2.0 llm_post_ms=110.0 llm_calls=2 direction=en->zh",
-            "2026-11-24T12:00:01Z INFO wuwaterm.request_trace llm strategy request_id=req1 direction=en->zh configured_thinking=auto initial_thinking=low timeout_fallback=1/1 paragraph_regroup=0 paragraph_repair=0/0 html_fallback=0 budget_exhausted=0",
+            "2026-11-24T12:00:01Z INFO wuwaterm.request_trace llm strategy request_id=req1 direction=en->zh configured_thinking=low initial_thinking=low paragraph_regroup=0 paragraph_repair=0/0 html_fallback=0 budget_exhausted=0",
             "2026-11-24T12:00:01Z INFO wuwaterm.llm_transport llm call purpose=translation outcome=timeout status=None elapsed_ms=45000",
             "2026-11-24T12:00:01Z INFO wuwaterm.llm_transport llm call purpose=translation outcome=ok status=200 elapsed_ms=3200 direction=en->zh completion_tokens=300 reasoning_tokens=200 output_chars=100",
             "2026-11-24T12:00:02Z INFO wuwaterm.llm_transport llm call purpose=translation outcome=ok status=200 elapsed_ms=900 direction=zh->en completion_tokens=6000 reasoning_tokens=- output_chars=1100",
@@ -290,11 +276,6 @@ def test_summarize_runtime_metrics_cli_json_and_markdown(tmp_path: Path):
             "reasoning_tokens": 200,
         }
     ]
-    assert summary["strategy"]["timeout_fallback"] == {
-        "attempts": 1,
-        "succeeded": 1,
-        "rescue_rate": 1.0,
-    }
     assert summary["diagnostics"]["reasons"] == {"invalid_response": 1, "timeout": 1}
     assert summary["channel_events"] == {"llm:success": 1}
     assert summary["latency_ms"]["request_elapsed"]["count"] == 2

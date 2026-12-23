@@ -173,40 +173,26 @@ Optional LLM environment variables:
   reasoning fields, `disabled` -> `thinking: {"type": "disabled"}`). Built-in
   presets also include `openai_reasoning`, `neon_gateway`, and `omit_all`.
 - `WUWATERM_TRANSLATION_THINKING_ZH_EN` (requests translating Chinese into
-  English), `WUWATERM_TRANSLATION_THINKING_EN_ZH` (English into Chinese), and
-  `WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT` (upper bound for `auto`,
-  default `high`), defaulting to `disabled` in both directions;
-  `disabled`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`,
-  `ultra`, `omit`, and `auto` are accepted in both directions. `omit` sends
-  neither field, so the provider default applies, which on DeepSeek is
-  high-effort thinking and can outlast `WUWATERM_LLM_TIMEOUT_SECONDS` on a long
-  segment. `disabled` sends the active profile's disable payload (on DeepSeek,
-  `thinking: {"type": "disabled"}`). Explicit reasoning levels turn thinking on
-  at the active profile's mapped effort. Measured into English: `disabled`
-  removed the long-segment timeouts. Into
-  Chinese `omit` was the default until the 2026-12-14 same-thinking evaluation:
-  the provider default thought on long English manuscripts and 3 of 7 timed out
-  at the 45 s request timeout, while `disabled` finished them all with equal or
-  better quality, so `disabled` is now the default there too. `auto`
-  is the opt-in that dynamically picks a mode per request from both shape/time
-  guards and semantic complexity signals: into Chinese, 25 or more paragraphs
-  or 4 or more locked official terms is sent `disabled`; into English (the
-  [ADR 0021](adr/0021-local-user-termbase.md) candidate, where the default
-  stays `disabled` until evaluation adopts it), a segment longer than 900
-  scalars, or with 25 or more paragraphs, or with 4 or more locked official
-  terms is sent `disabled`. Within those bounds, ordinary short segments run at
-  `low`, while segments carrying semantic complexity signals — ambiguous or
-  ordinary-word-overlapping term candidates, competing senses, multi-segment
-  context, or complex multi-clause prose — escalate up to
-  `WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT` (default `high`), capped back
-  to `low` when the post-slot remaining timeout window is tight. Setting any
-  explicit semantic level (`omit`, `disabled`, `minimal`, `low`, `medium`,
-  `high`, `xhigh`, `max`, or `ultra`) replaces `auto` in that direction, so a
-  deployment that opted in can pin one mode without unsetting `auto`. Known
-  regression with `disabled` into English: a character-mechanic name that
-  contains a one-character resonator name may be rendered with the resonator
-  name; set `WUWATERM_TRANSLATION_THINKING_ZH_EN=omit` to restore the previous
-  behaviour.
+  English) and `WUWATERM_TRANSLATION_THINKING_EN_ZH` (English into Chinese),
+  defaulting to `disabled` in both directions; `disabled`, `minimal`, `low`,
+  `medium`, `high`, `xhigh`, `max`, `ultra` and `omit` are accepted in both
+  directions. `omit` sends neither field, so the provider default applies,
+  which on DeepSeek is high-effort thinking and can outlast
+  `WUWATERM_LLM_TIMEOUT_SECONDS` on a long segment. `disabled` sends the active
+  profile's disable payload (on DeepSeek, `thinking: {"type": "disabled"}`).
+  Explicit reasoning levels turn thinking on at the active profile's mapped
+  effort. Measured into English: `disabled` removed the long-segment timeouts.
+  Into Chinese `omit` was the default until the 2026-12-14 same-thinking
+  evaluation: the provider default thought on long English manuscripts and 3 of
+  7 timed out at the 45 s request timeout, while `disabled` finished them all
+  with equal or better quality, so `disabled` is now the default there too. The
+  former `auto` value and `WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT` are
+  no longer supported: a deployment that still sets either starts normally,
+  logs a warning naming the variable, and `auto` runs as the direction's
+  default. Known regression with `disabled` into English: a character-mechanic
+  name that contains a one-character resonator name may be rendered with the
+  resonator name; set `WUWATERM_TRANSLATION_THINKING_ZH_EN=omit` to restore the
+  previous behaviour.
   Translation requests only; a blank value is that direction's default and an
   unknown value logs a warning naming the variable and uses that default. Read
   on every request.
@@ -243,16 +229,9 @@ errors retain their existing classification.
 
 A strict endpoint that rejects the reasoning fields is served by naming
 `omit` for the affected direction: both directions default to `disabled`,
-which sends the active profile's thinking payload. Into
-Chinese `auto` is the opt-in that sends the reasoning fields (an ordinary short
-request as `low`, a semantically complex or ambiguous one up to the configured
-`auto` ceiling, and a long or lock-dense one as `disabled`), so a deployment
-that opts in there needs `WUWATERM_TRANSLATION_THINKING_EN_ZH=omit` or a
-provider that supports them. The two corrective calls described under
-[translation strategy](#llm-configuration) — one paragraph-count repair and one
-fast fallback on an `auto` timeout — are the only retries in the translation
-path, each at most one attempt, and a request rejected by the provider is still
-one POST because neither applies to an HTTP failure.
+which sends the active profile's thinking payload. A request rejected by the
+provider is still one POST, because the translation path's corrective calls
+(such as one paragraph-count repair) do not apply to an HTTP failure.
 
 ## Configuration Validation
 

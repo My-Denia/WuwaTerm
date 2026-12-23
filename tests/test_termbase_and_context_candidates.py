@@ -1,4 +1,4 @@
-"""ADR 0021 candidates: user termbase references, a document anchor, `auto` routing."""
+"""ADR 0021 candidates: user termbase references and a document anchor."""
 
 from __future__ import annotations
 
@@ -1025,34 +1025,20 @@ def test_byte_identity_without_opt_in_and_custom_templates():
 
 
 # --------------------------------------------------------------------------
-# Thinking policy: explicit switches stay, `zh->en` `auto` is retired
+# Thinking policy: explicit switches
 # --------------------------------------------------------------------------
 
 
-def test_zh_en_explicit_modes_and_retired_auto(monkeypatch, caplog):
+def test_zh_en_explicit_modes(monkeypatch):
     monkeypatch.delenv(TRANSLATION_THINKING_ZH_EN_ENV, raising=False)
-    default = resolve_request_policy_from_env(to_chinese=False)
-    assert default.configured_mode(to_chinese=False) == "disabled"
-    assert default.resolve_initial_thinking_mode(to_chinese=False, locked_text="短句一句。", lock_count=0) == "disabled"
-
-    monkeypatch.setenv(TRANSLATION_THINKING_ZH_EN_ENV, "auto")
-    with caplog.at_level("WARNING", logger="wuwaterm.translation_plan"):
-        auto = resolve_request_policy_from_env(to_chinese=False)
-    assert auto.configured_mode(to_chinese=False) == "disabled"
-    assert auto.resolve_initial_thinking_mode(to_chinese=False, locked_text="短句一句。", lock_count=0) == "disabled"
-    assert any("auto is not supported" in r.getMessage() for r in caplog.records)
-
+    assert resolve_request_policy_from_env(to_chinese=False).configured_mode(to_chinese=False) == "disabled"
     for explicit in ("disabled", "low", "high", "omit"):
         monkeypatch.setenv(TRANSLATION_THINKING_ZH_EN_ENV, explicit)
         policy = resolve_request_policy_from_env(to_chinese=False)
         assert policy.configured_mode(to_chinese=False) == explicit
-        assert policy.resolve_initial_thinking_mode(to_chinese=False, locked_text="短句一句。", lock_count=0) == explicit
-
-    with pytest.raises(ValueError, match="does not support auto"):
-        RequestPolicy(configured_thinking_zh_en="auto")  # type: ignore[arg-type]
 
 
-def test_non_auto_zh_en_identity_invariance():
+def test_zh_en_policy_identity_carries_the_mode():
     disabled_policy, omit_policy = RequestPolicy(configured_thinking_zh_en="disabled"), RequestPolicy(configured_thinking_zh_en="omit")
     disabled_payload = disabled_policy.to_identity_dict(to_chinese=False)
     assert set(disabled_payload) == {
@@ -1060,26 +1046,10 @@ def test_non_auto_zh_en_identity_invariance():
         "retry_budget_headroom_seconds", "direction", "configured_thinking",
     }
     assert disabled_payload["configured_thinking"] == "disabled" and omit_policy.to_identity_dict(to_chinese=False)["configured_thinking"] == "omit"
-
-    # Bounds that only `auto` reads do not move a non-auto policy identity.
-    tweaked = RequestPolicy(auto_lock_limit=1, auto_paragraph_limit=2)
-    assert RequestPolicy().to_identity_dict(to_chinese=False) == tweaked.to_identity_dict(to_chinese=False)
     assert len({canonical_json(p.to_identity_dict(to_chinese=False)) for p in (disabled_policy, omit_policy)}) == 2
 
 
-def test_en_zh_auto_paragraph_repair_and_bounds():
-    auto_policy = RequestPolicy(configured_thinking_en_zh="auto", timeout_seconds=45.0)
-    short_spec = build_translation_request_spec(_plan("The guide opens.", to_chinese=True), policy=auto_policy, model="m")
-    dense_spec = build_translation_request_spec(_plan("x" * 20, to_chinese=True), policy=auto_policy, model="m")
-    assert short_spec.configured_thinking_mode == "auto" and short_spec.thinking_mode in {"low", "high", "max"}
-    assert dense_spec.configured_thinking_mode == "auto"
-
-    assert auto_policy.allows_timeout_fallback(to_chinese=True, initial_thinking_mode="low")
-    assert not auto_policy.allows_timeout_fallback(to_chinese=True, initial_thinking_mode="disabled")
-    assert not RequestPolicy().allows_timeout_fallback(to_chinese=True, initial_thinking_mode="low")
-    assert auto_policy.paragraph_repair_thinking_mode(to_chinese=True, initial_thinking_mode="disabled", lock_count=1) == "low"
-    assert RequestPolicy().paragraph_repair_thinking_mode(to_chinese=True, initial_thinking_mode="disabled", lock_count=1) == "disabled"
-
+def test_official_surfaces_and_glossary_selection_bounds():
     lock = ("__WUWA_TERM_0000000000000000_0000__", "星声", "Astrite")
     assert set(official_source_surfaces((lock,), (TermReference("声骸", "声骸", "Echo", "core_term"),), to_chinese=False)) == {"声骸", "星声"}
     assert set(official_source_surfaces((lock,), (TermReference("Echo", "声骸", "Echo", "core_term"),), to_chinese=True)) == {"Echo", "Astrite"}
