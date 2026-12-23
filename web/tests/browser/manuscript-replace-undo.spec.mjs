@@ -477,7 +477,7 @@ test('plain-text import, in-review translation, alignment recovery, and choice-r
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'source.md', mimeType: 'text/markdown', buffer: Buffer.from(A.source) });
   await textDialog(page).getByRole('button', { name: '导入并替换', exact: true }).click();
   await expectEditorValue(page, '#review-source', A.source);
-  await page.getByRole('button', { name: '生成译文', exact: true }).click();
+  await page.getByRole('button', { name: '翻译全文', exact: true }).click();
   await expectEditorValue(page, '#review-target', A.target);
 
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'gbk.txt', mimeType: 'text/plain', buffer: Buffer.from([0xc4, 0xe3]) });
@@ -490,7 +490,7 @@ test('plain-text import, in-review translation, alignment recovery, and choice-r
   await page.getByRole('dialog', { name: '用这个文件替换当前稿件？' }).getByRole('button', { name: '导入并替换', exact: true }).click();
   await expectEditorValue(page, '#review-source', B.source);
   await expectEditorValue(page, '#review-target', '');
-  await page.getByRole('button', { name: '生成译文', exact: true }).click();
+  await page.getByRole('button', { name: '翻译全文', exact: true }).click();
   await expectEditorValue(page, '#review-target', B.target);
 
   await openReview(page);

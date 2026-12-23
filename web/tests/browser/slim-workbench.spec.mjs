@@ -73,7 +73,7 @@ for (const size of SIZES) {
     await expect(panel(page)).toBeHidden();
     if (size.width === 1440) {
       // Side by side, the short translation's box is as tall as the long source's.
-      const [a, b] = await page.locator('.editor-panes .cm-editor').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height));
+      const [a, b] = await page.locator('.editor-panes .cm-scroller').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height));
       expect(Math.abs(a - b)).toBeLessThanOrEqual(1);
     }
     await copy.scrollIntoViewIfNeeded();

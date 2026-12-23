@@ -676,7 +676,8 @@ footer div { display:flex; gap:20px; }
   .document-workspace[data-mode="manuscript"] .editor-panes[data-layout="split"] > .editor-pane,
   .document-workspace[data-mode="manuscript"] .editor-panes[data-layout="split"] .cm6-editor-host:not([hidden]) { display:flex; flex-direction:column; }
   .document-workspace[data-mode="manuscript"] .editor-panes[data-layout="split"] .cm6-editor-host,
-  .document-workspace[data-mode="manuscript"] .editor-panes[data-layout="split"] .cm-editor { flex:1 1 auto; }
+  .document-workspace[data-mode="manuscript"] .editor-panes[data-layout="split"] .cm-editor,
+  .document-workspace[data-mode="manuscript"] .editor-panes[data-layout="split"] .cm-scroller { flex:1 1 auto; }
 }
 .markdown-preview > :first-child { margin-top:0; }
 .markdown-preview > :last-child { margin-bottom:0; }
