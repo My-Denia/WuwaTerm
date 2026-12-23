@@ -969,9 +969,7 @@ export function SemanticWorkbench(props: Props) {
     {semanticOn && <details className="semantic-track review-section" open={aiOpen} onToggle={e => setAiOpen(e.currentTarget.open)}>
       <summary><h3 id="semantic-title">{s.semanticTrackTitle} <span className="tag experimental-tag">{s.experimental}</span></h3></summary>
       <div className="track-head">
-        <p className="layer-kicker" data-layer="2">{s.layers.l2Title}</p>
         <p className="track-note">{s.semanticTrackNote}</p>
-        <p className="layer-note">{s.layers.l2Note}</p>
         {high + medium > 0 && <p className="layer-note" data-buckets={`${high}:${medium}`}>{fill(s.layers.ovBuckets, { high, medium })}</p>}
         {coveredCount > 0 && <p className="layer-note layer-covered" data-covered={coveredCount}>{fill(s.layers.l2Covered, { n: coveredCount })}</p>}
         {omittedSemanticIssues > 0 && (
@@ -981,7 +979,7 @@ export function SemanticWorkbench(props: Props) {
         )}
       </div>
       {<>
-        {pendingViews.length > 0 && !runActive && <p className="run-estimate">{fill(s.estimate, { n: pendingViews.length, chars: estimateChars.toLocaleString(locale) })}
+        {pool.kind !== 'off' && pendingViews.length > 0 && !runActive && <p className="run-estimate">{fill(s.estimate, { n: pendingViews.length, chars: estimateChars.toLocaleString(locale) })}
           {poolData ? ` ${fill(s.estimateRemaining, { n: poolData.translations.remaining.toLocaleString(locale), chars: poolData.characters.remaining.toLocaleString(locale) })}` : ''}
           {poolData && (poolData.translations.remaining < pendingViews.length || poolData.characters.remaining < estimateChars) ? ` ${s.estimateShort}` : ''}</p>}
         <div className="actions">

@@ -51,7 +51,7 @@ async function open(page, translatedText) {
 
 async function translate(page, draft = B) {
   await fillEditor(page, '#review-source', draft.source);
-  await page.getByRole('button', { name: '翻译整句', exact: true }).click();
+  await page.getByRole('button', { name: '翻译全文', exact: true }).click();
   await expectEditorValue(page, '#review-target', draft.target);
 }
 
@@ -88,8 +88,8 @@ test('a long quick translation moves to manuscript review in place, and can be s
   await expectEditorValue(page, '#review-source', B.source);
   // A long draft has no whole-text check; the panel says why.
   await openReview(page);
-  await expect(page.getByRole('button', { name: '核对术语', exact: true })).toHaveCount(0);
-  await expect(page.locator('.document-workspace')).toContainText('完整稿件仍可保存');
+  await expect(page.getByRole('button', { name: '检查术语', exact: true })).toHaveCount(0);
+  await expect(page.locator('.document-workspace')).toContainText('长稿按段检查术语');
   const saved = await workfile(page);
   expect(saved.target).toBe(target);
   expect(reviews).toHaveLength(0);
@@ -109,7 +109,7 @@ async function prepare(page) {
   await fillEditor(page, '#review-target', A.target);
   await page.locator('.alignment-panel > summary').click();
   await page.getByRole('button', { name: '确认全文为一个对应段', exact: true }).click();
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect(page.locator('.review-current')).toBeVisible();
   await page.getByRole('button', { name: '全部 1', exact: true }).click();
   await page.getByRole('button', { name: '采用此官方词对', exact: true }).click();
@@ -146,9 +146,9 @@ for (const language of ['zh', 'en']) {
     await openManuscript(page);
     await fillEditor(page, '#review-source', A.source);
     await fillEditor(page, '#review-target', A.target);
-    await page.getByRole('button', { name: language === 'en' ? 'Check terms' : '核对术语', exact: true }).click();
+    await page.getByRole('button', { name: language === 'en' ? 'Check terms' : '检查术语', exact: true }).click();
     await expect(page.locator('.review-current')).toBeVisible();
-    const stale = language === 'en' ? 'the old report is stale' : '旧报告已失效';
+    const stale = language === 'en' ? 'Text edited; check again' : '文字已改，请重新检查';
     await fillEditor(page, '#review-source', A.source + '声骸。');
     await expect(page.locator('.notice-state')).toContainText(stale);
     await expect(page.locator('.review-current')).toHaveCount(0);
@@ -176,10 +176,10 @@ test('editing confirmed alignments keeps their separate reset notice', async ({ 
   await fillEditor(page, '#review-target', '');
   await expect(page.locator('.alignment-row')).toHaveCount(1);
   await expect(page.locator('.alignment-row')).toContainText('此段不评估');
-  await expect(page.getByText('原分段对应已取消确认')).toHaveCount(0);
+  await expect(page.getByText('请重新确认分段对应')).toHaveCount(0);
   // R3: deleting the aligned source text invalidates the only alignment, with the separate reset notice.
   await fillEditor(page, '#review-source', '');
-  await expect(page.locator('.notice-state')).toContainText('原分段对应已取消确认');
+  await expect(page.locator('.notice-state')).toContainText('请重新确认分段对应');
   await expect(page.locator('.alignment-row')).toHaveCount(0);
   expect(reviews).toHaveLength(0);
 });
@@ -222,11 +222,11 @@ test('a kept replacement keeps a running check alive', async ({ page }) => {
   await prepare(page);
   let release;
   gate.next = new Promise(resolve => { release = resolve; });
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect.poll(() => reviews.length).toBe(2);
   await importText(page, B.source);
   await textDialog(page).getByRole('button', { name: '保留当前稿件' }).click();
-  await expect(page.getByRole('button', { name: '核对中…', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '检查中…', exact: true })).toBeVisible();
   release();
   await expect(page.locator('.review-current')).toBeVisible();
   await expectEditorValue(page, '#review-source', A.source);
@@ -250,7 +250,7 @@ for (const restoreBeforeResponse of [false, true]) test(`late old response canno
   const before = await workfile(page);
   let release;
   gate.next = new Promise(resolve => { release = resolve; });
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect.poll(() => reviews.length).toBe(2);
   // Confirming the replacement aborts the running check.
   await replaceWithText(page, B.source);
@@ -275,7 +275,7 @@ test('confirmation snapshots a report that finished while the decision was open'
   await prepare(page);
   let release;
   gate.next = new Promise(resolve => { release = resolve; });
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect.poll(() => reviews.length).toBe(2);
   await importText(page, B.source);
   await expect(textDialog(page)).toBeVisible();
@@ -322,7 +322,7 @@ test('undo preserves imported choice provenance instead of treating it as a new 
   await page.getByRole('button', { name: '撤销修订', exact: true }).click();
   expect(await workfile(page)).toEqual(before);
   expect(reviews).toHaveLength(0);
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect(page.locator('.review-summary')).toContainText('规则 review-v2');
   await expect(page.locator('.choice-records')).toContainText('0 处适用 / 1 处待确认');
   expect(reviews).toHaveLength(1);
@@ -345,7 +345,7 @@ async function importManuscript(page, content, { confirm = true } = {}) {
 for (const origin of ['checked', 'imported']) test(`import undo restores both ${origin} reports and the full manuscript without certifying it`, async ({ page }, info) => {
   const { reviews } = await open(page);
   await prepare(page);
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect(page.locator('.review-current')).toBeVisible();
   if (origin === 'imported') {
     await importManuscript(page, JSON.stringify(await workfile(page)));
@@ -367,7 +367,7 @@ for (const origin of ['checked', 'imported']) test(`import undo restores both ${
   const markdown = await downloadText(page, '导出 Markdown 报告');
   expect(markdown).toContain(A.source);
   expect(markdown).not.toContain(B.source);
-  expect(markdown).toContain(origin === 'imported' ? '导入的历史报告' : '需要重新核对');
+  expect(markdown).toContain(origin === 'imported' ? '导入的历史报告' : '报告已过期');
   await expect(page.locator('.review-current')).toHaveCount(0);
   if (origin === 'imported') await expect(page.locator('.choice-records')).toContainText('待确认');
   // The earlier ordinary choice undo entry still exists beneath both imports.
@@ -406,7 +406,7 @@ test('import undo snapshots reports completed during the pending file read', asy
   await prepare(page);
   let release;
   gate.next = new Promise(resolve => { release = resolve; });
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect.poll(() => reviews.length).toBe(2);
   await importManuscript(page, savedManuscript(), { confirm: false });
   await expect.poll(() => page.evaluate(() => window.importReadStarted)).toBe(true);
@@ -448,7 +448,7 @@ test('a narrow keyboard resume fetches fresh basis before explicitly reconfirmin
   await page.keyboard.press('Enter');
   await expect(page.locator('.choice-records')).toContainText('1 处适用 / 0 处待确认');
   expect(reviews).toHaveLength(1);
-  const check = page.getByRole('button', { name: '核对术语', exact: true });
+  const check = page.getByRole('button', { name: '检查术语', exact: true });
   await check.focus();
   await page.keyboard.press('Enter');
   await expect.poll(() => reviews.length).toBe(2);
@@ -520,7 +520,7 @@ test('plain-text import, in-review translation, alignment recovery, and choice-r
   await expect(page.locator('.review-current')).toBeVisible();
   await page.locator('.choice-records').getByRole('button', { name: '确认此历史选择', exact: true }).click();
   await expect(page.locator('.choice-records')).toContainText('1 处适用 / 0 处待确认');
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect.poll(() => reviews.length).toBe(2);
   expect(reviews[1].resolutions).toEqual([{ mention_id: '0:2:今汐', choice: 'not_a_term' }]);
 });

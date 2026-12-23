@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openMoreLookups } from '../helpers/editor.mjs';
 
 const BASE = process.env.WUWATERM_BROWSER_URL ?? '';
 
@@ -291,12 +292,12 @@ test('non-exact candidates and 0-match misses show conclusion first and support 
   await expect(page.getByTestId('localized-conclusion')).toContainText('未精确命中');
   await expect(page.getByTestId('localized-review-queue')).toHaveCount(0);
 
-  // User explicitly clicks "稍后核对": added once (deduped), session-only notice shown, no localStorage write.
+  // User explicitly clicks "稍后查看": added once (deduped), session-only notice shown, no localStorage write.
   await page.getByTestId('localized-review-later').click();
   await expect(page.getByTestId('localized-review-later')).toBeDisabled();
-  await expect(page.getByTestId('localized-review-later')).toHaveText('已在待核对');
+  await expect(page.getByTestId('localized-review-later')).toHaveText('已加入稍后查看');
   await expect(page.getByTestId('localized-review-queue')).toBeVisible();
-  await expect(page.getByTestId('localized-review-session-note')).toContainText('仅当前会话保留');
+  await expect(page.getByTestId('localized-review-session-note')).toContainText('刷新后清空');
   await expect(page.getByTestId('localized-review-item')).toHaveCount(1);
   expect(await page.evaluate(() => window.localStorage.length)).toBe(0);
 
@@ -313,7 +314,8 @@ test('non-exact candidates and 0-match misses show conclusion first and support 
   await page.getByTestId('term-mode-bilingual').click();
   await expect(page.locator('#term-query')).toHaveValue('共鳴');
   await expect(page.locator('.terms-results .term-result')).toHaveCount(0);
-  await expect(page.locator('.term-lookup .lookup-empty')).toBeVisible();
+  // Idle again: no results block and no empty or loading line.
+  await expect(page.locator('.term-lookup').locator('.terms-results, .lookup-empty')).toHaveCount(0);
 
   await page.getByTestId('term-mode-localized').click();
   await page.getByTestId('localized-review-item').first().getByTestId('localized-review-remove').click();
@@ -535,6 +537,7 @@ test('non-exact prefix/contains candidates never pollute the official-term colli
   await expect(page.getByTestId('localized-term-result')).toHaveCount(3);
 
   // Open My terms and check official-term collision badge.
+  await openMoreLookups(page);
   await page.locator('.my-terms .lookup-heading button').click();
   await page.locator('#my-terms-direction').selectOption('en');
 

@@ -220,7 +220,7 @@ for (const [label, viewport] of [
 
     if (label === 'mobile') {
       await expect(page.getByTestId('knowledge-lookup')).toBeVisible();
-      for (const [language, name] of [['中文', '翻译整句'], ['English', 'Translate']]) {
+      for (const [language, name] of [['中文', '翻译全文'], ['English', 'Translate all']]) {
         await switchTo(page, language);
         await page.evaluate(() => window.scrollTo(0, 0));
         await expect(page.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 });

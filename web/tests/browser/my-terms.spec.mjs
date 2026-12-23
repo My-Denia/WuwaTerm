@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { msg } from '../../lib/messages.ts';
 import { parseTermbaseText, serializeTermbase } from '../../lib/termbase.ts';
 import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
-import { openInspectorTab, openReview } from '../helpers/editor.mjs';
+import { openInspectorTab, openMoreLookups, openReview } from '../helpers/editor.mjs';
 
 // My terms (reference): a person's own term list held in page memory. It is imported and exported as a file, shown as a
 // reference when the current text contains an entry, never stored or written into a manuscript, and never sent when the
@@ -65,6 +65,7 @@ const storage = page => page.evaluate(async () => ({
   idb: typeof indexedDB?.databases === 'function' ? (await indexedDB.databases()).length : 0,
 }));
 async function expand(page) {
+  await openMoreLookups(page);
   await panel(page).getByRole('button', { name: m.workspace.lookupShow, exact: true }).click();
   await expect(page.locator('#my-terms-body')).toBeVisible();
 }

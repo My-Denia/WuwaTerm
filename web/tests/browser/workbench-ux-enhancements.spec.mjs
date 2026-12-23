@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { msg } from '../../lib/messages.ts';
 import { S, fillPair, openManuscript, openWorkbench, rng, semanticResponse } from '../helpers/semantic-routes.mjs';
-import { expectEditorValue, fillEditor, openInspectorTab, openMenu, readEditorScroll, setEditorScroll, setEditorSelection } from '../helpers/editor.mjs';
+import { expectEditorValue, fillEditor, openInspectorTab, openMenu, openMoreLookups, readEditorScroll, setEditorScroll, setEditorSelection } from '../helpers/editor.mjs';
 import { camellyaManuscript, termGroupReport } from '../helpers/term-group-fixture.mjs';
 import { dictionary, echo, FRESH_MATCHER_REVISION, hash } from '../fixtures/manuscript.mjs';
 
@@ -169,7 +169,7 @@ test('document mode and long mode hide confirmed checks by default with 1-click 
   await expect(page.getByRole('button', { name: '待处理 1', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('.review-findings .term-result')).toHaveCount(1);
   await expect(page.locator('.review-findings')).toContainText('声骸');
-  await expect(page.locator('.hidden-confirmed-bar')).toContainText('已隐藏 1 条已核条目');
+  await expect(page.locator('.hidden-confirmed-bar')).toContainText('已隐藏 1 条已通过');
   await page.locator('.hidden-confirmed-bar').getByRole('button', { name: M.review.showAllConfirmed, exact: true }).click();
   await expect(page.getByRole('button', { name: '全部 2', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('.review-findings .term-result')).toHaveCount(2);
@@ -318,6 +318,7 @@ test('manuscript CM6 editors expose accessible names, preserve MyTerms drafts ac
   await openQuick(page);
   // Open MyTerms in quick mode and type an unsaved term draft.
   const myTerms = page.locator('.my-terms');
+  await openMoreLookups(page);
   await myTerms.getByRole('button', { name: M.workspace.lookupShow, exact: true }).click();
   await myTerms.getByLabel(M.termbase.fieldSource, { exact: true }).fill('未保存词条');
   await myTerms.getByLabel(M.termbase.fieldTarget, { exact: true }).fill('unsaved entry');

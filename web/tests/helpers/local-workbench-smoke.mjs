@@ -120,7 +120,7 @@ try {
   const source = page.locator('#review-source');
   await source.fill('保留这份稿件');
   await page.evaluate(() => window.scrollTo(0, 0));
-  await expect(page.getByRole('button', { name: '翻译整句', exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole('button', { name: '翻译全文', exact: true })).toBeInViewport({ ratio: 1 });
   await page.locator('.local-core summary').click();
   const modelInput = page.locator('.local-core input[name="model"]');
   await expect(modelInput).toHaveValue('demo-first');

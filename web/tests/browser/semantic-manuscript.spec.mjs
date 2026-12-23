@@ -32,7 +32,7 @@ test('the Markdown report lists semantic issues under a heading that says they m
   expect(markdown).toContain(`## ${md.semanticHeading}`);
   expect(markdown).toContain('可能有误');
   expect(markdown).toContain('已处理 2 条');
-  expect(markdown).toContain('已审校段落：1 / 1');
+  expect(markdown).toContain('AI 检查段落：1 / 1');
   expect(markdown).toContain(md.semanticStatuses.ignored);
   expect(markdown).toContain(md.semanticStatuses.accepted);
   expect(markdown).toContain(md.semanticStatuses.pending);
@@ -63,7 +63,7 @@ test('a saved v2 manuscript with an ignored issue comes back as history with the
   await expect(page.locator('.semantic-item')).toHaveCount(0);
 
   await page.getByLabel('选择稿件文件').setInputFiles(buffer(saved));
-  await expect(page.locator('.notice-state')).toContainText('已在本地恢复稿件，未上传');
+  await expect(page.locator('.notice-state')).toContainText('稿件已打开，内容没有上传');
   await expectEditorValue(page, '#review-target', TRIO.target);
   await filter(page, S.statusAll, 3).click();
   await expect(page.locator('.semantic-item')).toHaveCount(3);
@@ -80,7 +80,7 @@ test('a v2 manuscript with an applied suggestion keeps its decisions through cle
   expect(file.semantic_decisions.map(d => d.decision).sort()).toEqual(['accepted', 'ignored']);
   await page.getByRole('button', { name: '清空稿件', exact: true }).click();
   await page.getByLabel('选择稿件文件').setInputFiles(buffer(saved));
-  await expect(page.locator('.notice-state')).toContainText('已在本地恢复稿件，未上传');
+  await expect(page.locator('.notice-state')).toContainText('稿件已打开，内容没有上传');
   await expectEditorValue(page, '#review-target', 'She saw two birds. He did not come. We leave today.');
   expect((await downloadFrom(page, '保存稿件')).text).toBe(saved);
 });
@@ -92,7 +92,7 @@ test('a page without semantic review keeps the decisions of an imported v2 manus
   await openWorkbench(plain, { capabilities: ['translation-context-v1'] });
   await expect(plain.locator('.semantic-track')).toHaveCount(0);
   await plain.getByLabel('选择稿件文件').setInputFiles(buffer(saved));
-  await expect(plain.locator('.notice-state')).toContainText('已在本地恢复稿件，未上传');
+  await expect(plain.locator('.notice-state')).toContainText('稿件已打开，内容没有上传');
   await expect(plain.locator('.semantic-track')).toHaveCount(0);
   const resaved = JSON.parse((await downloadFrom(plain, '保存稿件')).text);
   const original = JSON.parse(saved);
@@ -108,7 +108,7 @@ test('two identical segments export their issues by place, each with its own sta
   const target = [enParagraph(1), enParagraph(1), enParagraph(3)].join('\n\n');
   await fillPair(page, source, target);
   await page.getByRole('button', { name: S.start, exact: true }).click();
-  await expect(page.locator('.segment-progress')).toContainText('已审 3/3 段', { timeout: 30_000 });
+  await expect(page.locator('.segment-progress')).toContainText('已查 3/3 段', { timeout: 30_000 });
   // The first issue of segment 1 is ignored; the identical issue in segment 2 stays open.
   await page.locator('.semantic-card').getByRole('button', { name: S.ignore, exact: true }).click();
   const result = JSON.parse((await downloadFrom(page, '导出当前结果')).text);
@@ -125,7 +125,7 @@ test('a partial term run exports the manuscript segment numbers, not positions i
   const target = [1, 2, 3].map(i => enParagraph(i)).join('\n\n');
   await fillPair(page, source, target);
   await page.getByRole('button', { name: fill(S.runTerm, { n: 3 }), exact: true }).click();
-  await expect(page.locator('.segment-progress')).toContainText('术语已核 2/3 段', { timeout: 30_000 });
+  await expect(page.locator('.segment-progress')).toContainText('术语已查 2/3 段', { timeout: 30_000 });
   const result = JSON.parse((await downloadFrom(page, '导出当前结果')).text);
   expect(result.segment_term_reports.map(r => r.segment)).toEqual([1, 3]);
   const markdown = (await downloadFrom(page, '导出 Markdown 报告')).text;

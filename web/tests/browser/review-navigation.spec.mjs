@@ -157,7 +157,7 @@ async function invariantPhase(page, info, reviews, phase, navigate) {
 }
 
 async function preservationSequence(page) {
-  await page.getByRole('button', { name: '已核 1', exact: true }).click();
+  await page.getByRole('button', { name: '已通过 1', exact: true }).click();
   await expect(page.locator(`[data-mention-id="${FIRST.id}"]`)).toHaveAttribute('aria-current', 'true');
   await page.getByRole('button', { name: '全部 4', exact: true }).click();
   await page.getByRole('button', { name: '下一项', exact: true }).click();
@@ -165,7 +165,7 @@ async function preservationSequence(page) {
   await expect(page.locator(`[data-mention-id="${SECOND.id}"]`)).toHaveAttribute('data-active', 'true');
   await page.getByRole('button', { name: '全部 4', exact: true }).click();
   await expect(page.locator(`[data-mention-id="${SECOND.id}"]`)).toHaveAttribute('data-active', 'true');
-  await page.getByRole('button', { name: '需核对 2', exact: true }).click();
+  await page.getByRole('button', { name: '待确认 2', exact: true }).click();
   await expect(page.locator(`[data-mention-id="${CONFLICT.id}"]`)).toHaveAttribute('aria-current', 'true');
   await expect(page.locator('[data-active="true"]')).toHaveCount(1);
   await expect(page.getByRole('button', { name: '上一项', exact: true })).toBeDisabled();
@@ -195,7 +195,7 @@ async function selection(page, selector) {
 async function check(page) {
   await fillEditor(page, '#review-source', SOURCE);
   await fillEditor(page, '#review-target', TARGET);
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect(page.locator('.review-current')).toBeVisible();
 }
 
@@ -227,7 +227,7 @@ for (const viewport of [
       await expect(page.locator(`[data-mention-id="${FIRST.id}"]`)).toHaveAttribute('data-active', 'true');
       await navigationEvidence(page, info, 'canonical-before-filter', reviews);
 
-      await page.getByRole('button', { name: '需核对 2', exact: true }).click();
+      await page.getByRole('button', { name: '待确认 2', exact: true }).click();
       await expect(page.locator(`[data-mention-id="${CONFLICT.id}"]`)).toHaveAttribute('data-active', 'true');
       await expect(page.locator('.finding-position')).toHaveText('当前 1 / 2');
       await navigationEvidence(page, info, 'fallback-after-filter', reviews);
@@ -245,11 +245,11 @@ for (const viewport of [
       await fillEditor(page, '#review-target', TARGET);
       await page.locator('.alignment-panel > summary').click();
       await page.getByRole('button', { name: '确认全文为一个对应段', exact: true }).click();
-      await page.getByRole('button', { name: '核对术语', exact: true }).click();
+      await page.getByRole('button', { name: '检查术语', exact: true }).click();
       await expect(page.locator('.review-current')).toBeVisible();
       await page.getByRole('button', { name: '全部 4', exact: true }).click();
       await page.locator(`[data-mention-id="${FIRST.id}"]`).getByRole('button', { name: '采用此官方词对', exact: true }).click();
-      await page.getByRole('button', { name: '核对术语', exact: true }).click();
+      await page.getByRole('button', { name: '检查术语', exact: true }).click();
       await expect(page.locator('.review-current')).toBeVisible();
       expect(reviews).toHaveLength(2);
       expect(reviews[1].alignments).toHaveLength(1);
@@ -321,7 +321,7 @@ for (const viewport of [
         [5, null, '当前 0 / 0'],
         [6, FIRST.id, '当前 1 / 2'],
       ]) {
-        await page.getByRole('button', { name: '核对术语', exact: true }).click();
+        await page.getByRole('button', { name: '检查术语', exact: true }).click();
         await expect.poll(() => reviews.length).toBe(count);
         await expect(page.locator('.review-current')).toBeVisible();
         await expect(page.locator('.finding-position')).toHaveText(position);
@@ -335,7 +335,7 @@ for (const viewport of [
       }
       await page.getByRole('button', { name: '全部 4', exact: true }).click();
       await expect(page.locator(`[data-mention-id="${FIRST.id}"]`)).toHaveAttribute('data-active', 'true');
-      await page.getByRole('button', { name: '需核对 2', exact: true }).click();
+      await page.getByRole('button', { name: '待确认 2', exact: true }).click();
       await page.getByRole('button', { name: '全部 4', exact: true }).click();
       await expect(page.locator(`[data-mention-id="${CONFLICT.id}"]`)).toHaveAttribute('data-active', 'true');
       expect(reviews).toHaveLength(6);
@@ -348,21 +348,21 @@ for (const viewport of [
       expect(summary).toContain('未评估 7');
       await expect(page.getByRole('button', { name: '待处理 3', exact: true })).toHaveAttribute('aria-pressed', 'true');
       await expect(page.locator('.review-findings .term-result')).toHaveCount(3);
-      await expect(page.locator('.hidden-confirmed-bar')).toContainText('已隐藏 1 条已核条目');
+      await expect(page.locator('.hidden-confirmed-bar')).toContainText('已隐藏 1 条已通过');
       await page.getByRole('button', { name: '全部 4', exact: true }).click();
       await expect(page.getByRole('button', { name: '全部 4', exact: true })).toHaveAttribute('aria-pressed', 'true');
       await expect(page.getByRole('button', { name: '冲突 1', exact: true })).toBeVisible();
-      await expect(page.getByRole('button', { name: '需核对 1', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: '待确认 1', exact: true })).toBeVisible();
       await expect(page.getByRole('button', { name: '未评估 1', exact: true })).toBeVisible();
-      await expect(page.getByRole('button', { name: '已核 1', exact: true })).toBeVisible();
-      await expect(page.getByRole('button', { name: '已核 1', exact: true })).not.toHaveClass(/review-current/);
+      await expect(page.getByRole('button', { name: '已通过 1', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: '已通过 1', exact: true })).not.toHaveClass(/review-current/);
 
       const before = await exported(page);
       for (const [name, count, text] of [
         ['冲突 1', 1, '声骸'],
-        ['需核对 1', 1, '今汐'],
+        ['待确认 1', 1, '今汐'],
         ['未评估 1', 1, '漂泊'],
-        ['已核 1', 1, '今汐'],
+        ['已通过 1', 1, '今汐'],
         ['全部 4', 4, '声骸'],
       ]) {
         await page.getByRole('button', { name, exact: true }).click();

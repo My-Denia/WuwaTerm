@@ -39,7 +39,7 @@ async function open(page, data = engine.cases[0], responder) {
   await fillEditor(page, '#review-source', data.before_request.source);
   await fillEditor(page, '#review-target', data.before_request.target);
   if (data.before_request.direction === 'zh') await page.getByLabel('译文语言').selectOption('zh');
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect(page.locator('.review-summary')).toContainText('当前报告');
   return requests;
 }
@@ -118,14 +118,14 @@ for (const [caseIndex, fragment] of [[0, 'sound shell'], [1, 'Jinxi'], [2, '回�
     expect(result.status).toBe('requires_recheck'); expect(result.report_is_current).toBe(false);
     expect(result.report.target).toBe(data.before_request.target); expect(result.changes).toBeNull();
     const markdown = await download(page, '导出 Markdown 报告');
-    expect(markdown).toContain('需要重新核对'); expect(markdown).toContain(data.after_request.target);
+    expect(markdown).toContain('报告已过期'); expect(markdown).toContain(data.after_request.target);
     await info.attach('saved-after-one-splice', { body: JSON.stringify(edited, null, 2), contentType: 'application/json' });
     await page.getByRole('button', { name: '撤销修订', exact: true }).click();
     await expectEditorValue(page, '#review-target', data.before_request.target);
-    await expect(page.locator('.review-summary')).not.toContainText('当前报告与文本');
+    await expect(page.locator('.review-summary')).not.toContainText('结果是最新的');
     await start(page, findingIndex); await select(page, fragment, caseIndex === 3 ? 1 : 0);
     await dialog(page).getByRole('button', { name: confirmName }).click();
-    await page.getByRole('button', { name: '核对术语', exact: true }).click();
+    await page.getByRole('button', { name: '检查术语', exact: true }).click();
     await expect(page.locator('.review-summary')).toContainText('当前报告');
     expect(requests.length).toBe(2); expect(requests[1]).toEqual(data.after_request);
     await info.attach('request-response-map-real-engine', { body: JSON.stringify({ requests, after_report: data.after_report }, null, 2), contentType: 'application/json' });
@@ -160,7 +160,7 @@ test('adoption is separate; unchanged-text staged choice can revise and explicit
   expect(adopted.choices).toHaveLength(1);
   await start(page); await select(page, 'sound shell'); await dialog(page).getByRole('button', { name: confirmName }).click();
   expect(JSON.parse(await download(page, '保存稿件')).choices).toEqual(adopted.choices); expect(requests.length).toBe(1);
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect(page.locator('.review-summary')).toContainText('当前报告');
   expect(requests[1]).toEqual(data.choice_recheck_request);
 });
@@ -174,7 +174,7 @@ test('imported choices/provenance, explicit alignments and historical reports su
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'synthetic.json', mimeType: 'application/json', buffer: Buffer.from(content) });
   await page.getByRole('dialog', { name: '用导入的稿件替换当前稿件？' }).getByRole('button', { name: '导入并替换', exact: true }).click();
   await expect(page.getByRole('button', { name: openName })).toBeDisabled();
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect(page.getByRole('button', { name: openName })).toBeEnabled();
   const before = JSON.parse(await download(page, '保存稿件'));
   await start(page); await select(page, 'sound shell'); await dialog(page).getByRole('button', { name: confirmName }).click();
@@ -269,7 +269,7 @@ test('null-span no-op and length excess are disabled without mutation', async ({
   const before = await download(page, '保存稿件'); await start(page); await select(page, 'Echo');
   await expect(dialog(page)).toContainText('替换前后完全相同'); await expect(dialog(page).getByRole('button', { name: confirmName })).toBeDisabled();
   await page.keyboard.press('Escape'); expect(await download(page, '保存稿件')).toBe(before);
-  await fillEditor(page, '#review-target', 'x'.repeat(1999) + 'a'); await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await fillEditor(page, '#review-target', 'x'.repeat(1999) + 'a'); await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect(page.getByRole('button', { name: openName })).toBeEnabled(); await start(page); await select(page, 'a');
   await expect(dialog(page)).toContainText('超过 2,000'); await expect(dialog(page).getByRole('button', { name: confirmName })).toBeDisabled();
 });

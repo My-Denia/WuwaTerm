@@ -180,3 +180,9 @@ export async function openInspectorTab(page, tab) {
     await expect(btn).toHaveAttribute('aria-selected', 'true');
   }
 }
+
+/** On an empty quick page the saved-term, concordance and memory cards wait behind one line. */
+export async function openMoreLookups(page) {
+  const summary = page.locator('.more-lookups > summary');
+  if (await summary.isVisible()) await summary.click();
+}

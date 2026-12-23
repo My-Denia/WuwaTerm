@@ -425,7 +425,6 @@ export const StructureLayer = memo(function StructureLayer({ doc, snapshot, lang
     {!collapsed && <>
       <p className="track-note">{l.l1Note}</p>
       {plan.items.length === 0 ? <p className="track-note">{l.l1None}</p> : <>
-        <p className="run-estimate">{fill(l.l1Cost, { n: plan.batches.length })}</p>
         <div className="actions">
           <button type="button" className="secondary-button" disabled={running || plan.batches.length === 0} onClick={() => void doc.runStructureChecks()}>
             {running ? l.l1Running : fill(summary.checked ? l.l1Rerun : l.l1Run, { n: plan.items.length - plan.skipped.length })}
@@ -547,7 +546,7 @@ export const TargetedReviewLayer = memo(function TargetedReviewLayer({ doc, snap
     {expanded && <>
       <p className="track-note">{l.trNote}</p>
       {plan.items.length === 0 ? <p className="track-note">{l.trNone}</p> : <>
-        <p className="run-estimate">{fill(l.trCost, { n: plan.batches.length })}</p>
+        {pool.kind !== 'off' && <p className="run-estimate">{fill(l.trCost, { n: plan.batches.length })}</p>}
         <div className="actions">
           <button type="button" className="secondary-button" disabled={running || reviewsClosed || plan.batches.length === 0} onClick={() => void doc.runTargetedReview()}>
             {running ? l.trRunning : fill(summary.checked ? l.trRerun : l.trRun, { n: plan.items.length - plan.skipped.length })}

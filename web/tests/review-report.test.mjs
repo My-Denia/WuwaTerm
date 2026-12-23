@@ -40,7 +40,7 @@ test('empty and zero-coverage summaries never say 全部通过', () => {
   ]) {
     assert.equal(containsForbiddenPassPhrase(item.headline), false);
     assert.equal(containsForbiddenPassPhrase(item.detail), false);
-    assert.match(item.headline, /未通过|需核对/u);
+    assert.match(item.headline, /未通过|待确认/u);
     assert.equal(item.allPassed, false);
   }
 });
@@ -146,9 +146,9 @@ test('review UI imports the report module and does not insert manuscripts as HTM
   // The review quota copy contract lives in the zh catalog since the
   // bilingual refactor.
   const zhCatalog = readFileSync(fileURLToPath(new URL('../lib/messages.ts', import.meta.url)), 'utf8');
-  assert.match(zhCatalog, /rowReview: '译文审校'/u);
+  assert.match(zhCatalog, /rowReview: '术语检查'/u);
   assert.match(zhCatalog, /rowReviewCeiling: '\{n\} 次 \/ UTC 日'/u);
   assert.match(component, /fill\(m\.review\.charCounts/u);
-  assert.match(zhCatalog, /charCounts: '原文 \{s\} \/ 2,000 · 译文 \{t\} \/ 2,000'/u);
+  assert.match(zhCatalog, /charCounts: '原文 \{s\} 字 · 译文 \{t\} 字'/u);
   assert.match(documentOps, /validReport\(value, source, target, features\.includes\(REVIEW_FEATURE_AMBIGUOUS_MENTION\) \? REPORT_V5 : REPORT_V4\)/u);
 });

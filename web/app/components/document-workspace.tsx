@@ -599,8 +599,9 @@ export function DocumentWorkspace() {
   const w = m.workspace;
   const sm = semanticMsg(lang);
   const locale = numberLocale(lang);
-  const charCountText = quick
-    ? fill(m.translation.charCount, { n: sourceLength.toLocaleString(locale) })
+  // Counts, not limits: a long text is split by itself, and an empty box has nothing to count.
+  const charCountText = !(sourceLength || (!quick && targetLength)) ? ''
+    : quick ? fill(m.translation.charCount, { n: sourceLength.toLocaleString(locale) })
     : fill(m.review.charCounts, { s: sourceLength.toLocaleString(locale), t: targetLength.toLocaleString(locale) });
   const { saveStateText, noticeText, errorTextValue, errorDetails } = formatWorkspaceStatus({
     lang, saveView, notice, contextTrimmed, error, sourceLength,
@@ -1119,7 +1120,6 @@ export function DocumentWorkspace() {
     <header className="workspace-head">
       <div className="workspace-heading">
         <h1 id="workspace-title" tabIndex={-1}>{m.hero.title}<span>{m.hero.titleAccent}</span></h1>
-        <p>{m.hero.subtitle}</p>
       </div>
       <div className="mode-switch" role="group" aria-label={w.modeAria}>
         <button type="button" aria-pressed={quick} disabled={!quick && longDocument} title={!quick && longDocument ? w.modeQuickLocked : undefined} onClick={() => doc.setWorkspaceMode('quick')}>{w.modeQuick}</button>

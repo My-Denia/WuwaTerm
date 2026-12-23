@@ -9,7 +9,7 @@ import {
   serializeTranslationMemory,
 } from '../../lib/translation-memory.ts';
 import { fixture, freshApiReport, dictionary as fixtureDictionary } from '../fixtures/manuscript.mjs';
-import { expectEditorValue, fillEditor, openInspectorTab, setEditorSelection } from '../helpers/editor.mjs';
+import { expectEditorValue, fillEditor, openInspectorTab, openMoreLookups, setEditorSelection } from '../helpers/editor.mjs';
 
 const BASE = process.env.WUWATERM_BROWSER_URL ?? '';
 const SCREENSHOT_DIR = '/tmp/wuwaterm-web-tm-freshness-verify';
@@ -114,6 +114,7 @@ const storage = page => page.evaluate(async () => ({
 }));
 
 async function expand(page) {
+  await openMoreLookups(page);
   await panel(page).getByRole('button', { name: m.workspace.lookupShow, exact: true }).click();
   await expect(page.locator('#my-memory-body')).toBeVisible();
 }
@@ -839,7 +840,7 @@ test('direct /api/dictionary identity, P1-03 partial-target guard, and batch inc
   const s1 = '首段：今汐共鸣效率提高 10%。';
   const s2 = '中段：暴击率提高 20%。';
   const s3 = '末段：攻击力提高 30%。';
-  await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
+  await page.locator('.mode-switch button').nth(1).click();
   await fillEditor(page, '#review-source', `${s1}\n\n${s2}\n\n${s3}`);
   await fillEditor(page, '#review-target', 'First: Jinhsi Energy Regen +10%.\n\nMiddle: CRIT Rate +20%.\n\nLast: ATK +30%.');
   // Move caret to segment 1 so we confirm segments 1, 2, 3 in order.

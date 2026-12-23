@@ -271,7 +271,7 @@ test('a saved manuscript with not_evaluated reasons is a v4 file, and reopening 
   const again = await context.newPage();
   await open(again);
   await again.getByLabel('选择稿件文件').setInputFiles({ name: 'manuscript.json', mimeType: 'application/json', buffer: Buffer.from(saved.text) });
-  await expect(again.locator('.notice-state')).toContainText('已在本地恢复稿件');
+  await expect(again.locator('.notice-state')).toContainText('稿件已打开');
   await expect(groups(again)).toHaveCount(3);
   await expect(again.locator('.finding-reason')).toHaveCount(3);
   // Saved results wait for the service before they count as current.

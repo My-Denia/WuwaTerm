@@ -562,7 +562,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           </button>
         </div>
       )}
-      {reviewOpen && longInput && <p role="status">{m.review.longManuscript}</p>}
       {quick && translationClosedNotice}
       {reviewOpen && <details className="alignment-panel"><summary>{alignments === null ? m.review.alignmentSummaryNone : fill(m.review.alignmentSummaryCount, { n: alignments.length })}</summary>
         <p>{m.review.alignmentIntro}</p>
@@ -586,13 +585,13 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         {quick ? <>
           {!localQuick && quickActions}
           <button className="secondary-button" type="button" onClick={() => fileBox.current?.click()}>{m.translation.importFile}</button>
-          <button className="secondary-button" type="button" onClick={() => doc.setWorkspaceMode('manuscript')}>{w.openManuscript}</button>
+          {sourceLength + targetLength > 0 && <button className="secondary-button" type="button" onClick={() => doc.setWorkspaceMode('manuscript')}>{w.openManuscript}</button>}
         </> : <>
           {checkSubmit && <button type="submit" disabled={phase === 'loading' || translating}>{w.reviewOpen}</button>}
           {!longSource && translateButton}
           {(phase === 'loading' || translating) && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.review.cancelWait}</button>}
         </>}
-        {(quick || holdsWork || historyLength > 0 || redoCount > 0) && <>
+        {(holdsWork || historyLength > 0 || redoCount > 0) && <>
           <button className="secondary-button" type="button" onClick={() => doc.undo()} disabled={historyLength === 0}>{m.review.undo}</button>
           <button className="secondary-button" type="button" onClick={() => doc.redo()} disabled={redoCount === 0}>{w.redo}</button>
         </>}

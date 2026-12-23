@@ -63,8 +63,8 @@ async function openPage(page, metaFor) {
   expect(counts.meta).toBe(0);
   // The provenance lives in the runtime drawer; opening the drawer reads nothing.
   await expect(async () => {
-    await page.getByRole('button', { name: '运行详情', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: '运行详情' })).toBeVisible({ timeout: 1_000 });
+    await page.getByRole('button', { name: '详情', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: '详情' })).toBeVisible({ timeout: 1_000 });
   }).toPass({ timeout: 15_000 });
   expect(counts.meta).toBe(0);
   return counts;

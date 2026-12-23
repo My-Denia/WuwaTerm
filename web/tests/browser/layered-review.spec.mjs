@@ -66,7 +66,7 @@ test('layered review: structure findings first, semantic issues bucketed and ded
 
   await page.getByRole('button', { name: S.start, exact: true }).click();
   const track = page.locator('.semantic-track');
-  await expect(track.locator('.layer-kicker')).toHaveText(L.l2Title);
+  await expect(track.getByRole('heading', { name: S.semanticTrackTitle })).toBeVisible();
   // The quantity change restates layer 1's missing number: shown once, there.
   await expect(track.locator('.layer-covered')).toHaveText(fill(L.l2Covered, { n: 1 }));
   const items = track.locator('.semantic-items .semantic-item');

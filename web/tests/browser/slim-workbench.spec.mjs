@@ -131,7 +131,7 @@ test('a part that has to be split by hand is counted on the closed panel and is 
   await shot(page, testInfo, '5-split-needed-1440');
   // Asked once, the reason and the next step stay next to the texts after the panel is closed.
   await toggle(page).click();
-  await expect(notice).toContainText('没有对上');
+  await expect(notice).toContainText('对不上');
   await shot(page, testInfo, '5-split-notice-1440');
   await notice.getByRole('button', { name: S.mismatchOpen, exact: true }).click();
   await expect(panel(page)).toBeVisible();
@@ -165,5 +165,5 @@ test('a run that ends with parts that do not pair says why beside the texts', as
   await openManuscript(page, { review: false });
   await fillEditor(page, '#review-source', longPair(3).source);
   await page.getByRole('button', { name: S.translateLong, exact: true }).click();
-  await expect(page.locator('.manual-split-notice')).toContainText('没有对上', { timeout: 30_000 });
+  await expect(page.locator('.manual-split-notice')).toContainText('对不上', { timeout: 30_000 });
 });

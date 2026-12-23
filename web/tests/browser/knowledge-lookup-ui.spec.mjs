@@ -242,6 +242,7 @@ test.describe('WC desktop (1440x900)', () => {
     await page.unrouteAll({ behavior: 'ignoreErrors' });
     const rec = await setupRoutes(page, { capabilities: ['knowledge-retrieval-v1'] });
     await page.goto(BASE + '/');
+    await page.locator('.more-lookups > summary').click();
     await expect(page.getByTestId('knowledge-lookup')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('prompt-references-include-toggle')).toHaveCount(0);
 
@@ -293,6 +294,7 @@ test.describe('WC desktop (1440x900)', () => {
     });
 
     await page.goto(BASE + '/');
+    await page.locator('.more-lookups > summary').click();
     const panel = page.getByTestId('knowledge-lookup');
     await expect(panel).toBeVisible({ timeout: 30_000 });
     await panel.scrollIntoViewIfNeeded();
@@ -416,6 +418,7 @@ test.describe('WC desktop (1440x900)', () => {
     });
 
     await page.goto(BASE + '/');
+    await page.locator('.more-lookups > summary').click();
     await expect(page.getByTestId('knowledge-lookup')).toBeVisible({ timeout: 30_000 });
 
     await page.locator('#review-source').fill('今汐率领夜归与声骸。');
@@ -512,6 +515,7 @@ test.describe('WC desktop (1440x900)', () => {
 
     await page.goto(BASE + '/');
     // Quick translation shows no switch of its own.
+    await page.locator('.more-lookups > summary').click();
     await expect(page.getByTestId('knowledge-lookup')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('prompt-references-include-toggle')).toHaveCount(0);
 
@@ -689,6 +693,7 @@ test.describe('WC mobile (390x844)', () => {
     });
 
     await page.goto(BASE + '/');
+    await page.locator('.more-lookups > summary').click();
     await expect(page.getByTestId('knowledge-lookup')).toBeVisible({ timeout: 30_000 });
     await assertNoHorizontalOverflow(page);
     await snap(page, 'mobile-01-quick-top.png');
