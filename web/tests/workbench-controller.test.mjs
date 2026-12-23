@@ -982,7 +982,7 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
     history: [],
   });
   await doc.importFile(fileFromText('resume.json', resumedFile));
-  assert.equal(doc.hasResumableTranslate(), true);
+  assert.equal(doc.resumableTranslate(), 'known');
   doc.startTranslateRun();
   await waitUntil(() => doc.getSnapshot().run.phase === 'done');
   assert.equal(translateCalls.length, 2);
@@ -1014,11 +1014,11 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
   // 2. Short unaligned manuscript with existing translation must NOT offer partial-prefix resume;
   // multi-segment unaligned partial-prefix DOES offer resume and keeps prefix + context.
   load(doc, { source: '第一段。\n\n第二段。', target: '已有译文', direction: 'en', alignments: null });
-  assert.equal(doc.hasResumableTranslate(), false);
+  assert.equal(doc.resumableTranslate(), null);
 
   translateCalls.length = 0;
   load(doc, { source: src3, target: 'Prefix one.', direction: 'en', alignments: null });
-  assert.equal(doc.hasResumableTranslate(), true);
+  assert.equal(doc.resumableTranslate(), 'guess');
   doc.startTranslateRun();
   await waitUntil(() => doc.getSnapshot().run.phase === 'done');
   assert.equal(translateCalls.length, 2);

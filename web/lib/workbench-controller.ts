@@ -146,8 +146,9 @@ import { shallowEqual } from './workbench-selector.ts';
 import { paragraphProtectionNeeded, remapParagraphProtection } from './workbench-protection.ts';
 import {
   canResumeTranslateRun as tmCanResumeTranslateRun,
-  hasResumableTranslate as tmHasResumableTranslate,
+  translateRunMatches as tmTranslateRunMatches,
   holdsFinishedTranslation as tmHoldsFinishedTranslation,
+  resumableTranslate as tmResumableTranslate,
   pendingTranslateSources as tmPendingTranslateSources,
   sendTranslate,
   startIncrementalTmTranslateRun as tmStartIncrementalRun,
@@ -1116,10 +1117,11 @@ export class WorkbenchController {
   retryFailedRunItems(): void { runRetryFailed(this.host); }
   resetRun(): void { runReset(this.host); }
   stopRun(): void { this.resetRun(); }
-  hasResumableTranslate(d: Draft = this.state.draft, semanticState: SemanticState = this.state.semantic, basis: SessionBasis = this.state.basis, last = this.state.lastTranslation): boolean {
-    return tmHasResumableTranslate(this.host, d, semanticState, basis, last);
+  resumableTranslate(d: Draft = this.state.draft, semanticState: SemanticState = this.state.semantic, basis: SessionBasis = this.state.basis, last = this.state.lastTranslation): 'known' | 'guess' | null {
+    return tmResumableTranslate(this.host, d, semanticState, basis, last);
   }
   canResumeTranslateRun(): boolean { return tmCanResumeTranslateRun(this.host); }
+  translateRunMatches(): boolean { return tmTranslateRunMatches(this.host); }
   holdsFinishedTranslation(): boolean { return tmHoldsFinishedTranslation(this.host); }
   pendingTranslateSources(run: RunState): { start: number; end: number }[] { return tmPendingTranslateSources(this.host, run); }
   startSemanticRun(only?: PairView[], lang?: UiLanguage): void { runStartSemantic(this.host, only, lang); }

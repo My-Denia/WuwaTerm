@@ -290,7 +290,9 @@ stopped run shows that delay and how to continue manually. After a partially tra
 manuscript is reopened (either with explicit untranslated `alignments` or as an
 unaligned partial prefix where translated paragraphs are fewer than source paragraphs),
 batch translation can resume the remaining segments in sequence while keeping finished
-translations and remapping/filling explicit `alignments`, and individual `untranslated` or
+translations and remapping/filling explicit `alignments`. An unaligned prefix is
+offered only as a secondary "continue from paragraph N" action, because a finished
+translation that lost its blank lines looks the same, and individual `untranslated` or
 `ready` segments can also be translated/retranslated from the segment list with alignments
 preserved and localized target edits remapped cleanly. Every run keeps
 the direction it started with: a reply for another direction is not used.
