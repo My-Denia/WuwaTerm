@@ -162,6 +162,7 @@ test('SRT QA renders natural findings without internal codes, recomputes on pres
   await confirmDialog.getByRole('button', { name: '导入并替换', exact: true }).click();
   await expect(confirmDialog).toBeHidden();
   await expect(page.getByTestId('structured-format-bar')).toContainText('clean-ep02.srt');
+  await openReview(page);
   await fillEditor(page, '#review-target', '今汐抵达今州。\n\n共鸣已开启。');
   await presetSelect.selectOption('cjk_standard');
 
