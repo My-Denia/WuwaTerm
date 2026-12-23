@@ -123,7 +123,7 @@ history and are not deleted.
 
 `web/` is the source for future Web development. `My-Denia/WuwaTerm-Web`
 still serves the 0.17.0-era links and emergency releases, but the installer's
-recorded default pin is now this repository's `web-v0.20.0` tag. `deploy/setup.sh` routes by version: up to 0.17.x it
+recorded default pin is now this repository's `web-v0.21.0` tag. `deploy/setup.sh` routes by version: up to 0.17.x it
 reads `v*` tags from that repository, and from 0.18.0 it reads `web-v*` tags
 here; `latest` resolves the newest stable `web-v*` release at download time.
 `contracts/web-ref.txt` still pins the released Web commit. This release line
