@@ -38,13 +38,16 @@ name: Web dependency audit
 # Dependabot update of `uv.lock` or of a GitHub Action is not a Web dependency
 # change and runs no npm audit at all.
 #
-# Two resolutions in this tree are outside the advisory databases by
-# construction: `braces` and `minimatch` resolve to `file:vendor/*` local
-# patches, and the registry databases key on a registry name@version that a
-# filesystem resolution does not have. `npm audit` says nothing about them in
-# either direction — see `vendor/braces/README.md`. No test exercises the
-# patches either. A green run here is not a statement about those two
-# packages.
+# One resolution in this tree is outside the advisory databases by
+# construction: `braces` resolves to a `file:vendor/braces` local patch, and
+# the registry databases key on a registry name@version that a filesystem
+# resolution does not have. `npm audit` says nothing about it in either
+# direction — see `vendor/braces/README.md`. No test exercises the patch
+# either. A green run here is not a statement about that package.
+#
+# `minimatch` resolves to a `file:vendor/*` folder too, but that one is only
+# an adapter: the matching code is the registry package, installed as
+# `minimatch-modern`, and `npm audit` reports its advisories.
 
 on:
   push:
