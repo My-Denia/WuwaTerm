@@ -843,7 +843,7 @@ class DictionarySnapshot:
             return self._lockable_snapshot
 
     def warm(self, *, logger: logging.Logger | None = None) -> DictionarySnapshot:
-        """Materialize all derived indices and matchers on this snapshot."""
+        """Materialize the shared indices; what only some requests read stays lazy."""
         _ = self.dictionary_identity
         _ = self.review_snapshot
         _ = self.exact_index

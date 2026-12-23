@@ -257,7 +257,7 @@ def test_zh_hant_inherits_exclusion_policy(tmp_path: Path) -> None:
     service = TermService(db_path)
     try:
         snapshot = service.snapshot().lockable_snapshot()
-        assert "聲骸" not in dict(snapshot.eligible_lockable)
+        assert "聲骸" not in snapshot.source_categories
         assert "聲骸" in snapshot.eligible_lockable.excluded_sources
         assert "聲骸" not in snapshot.reference_candidates
     finally:

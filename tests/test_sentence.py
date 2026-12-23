@@ -1350,6 +1350,7 @@ def test_exclusions_keep_derived_soft_spelling_casefold_ambiguity(case_variant_d
     bundle = translator._lockable_bundle()
     lockable_map, snap_candidates = dict(bundle.eligible_lockable), bundle.reference_candidates
     assert other_en not in lockable_map and lockable_map["Vexil Tube"] == ("青纹管", "Vexil Tube")
+    assert bundle.source_categories["Vexil Tube"] == "item"
     for blocked in ("vexil tube", "vexil tubes", "VEXIL TUBE", "VEXIL TUBES"):
         assert blocked not in direct_explicit and blocked not in snap_candidates and blocked not in lockable_map
     assert "vexil box" not in direct_explicit and "vexil box" not in snap_candidates
