@@ -510,7 +510,7 @@ footer div { display:flex; gap:20px; }
 .lookup-copy-notice { margin:0 0 10px; padding:8px 10px; border:1px solid var(--warn-line); border-radius:8px; background:var(--warn-bg); color:var(--warn-text); font-size:11px; line-height:1.6; overflow-wrap:anywhere; }
 
 .workspace-side,.more-lookups-body { display:grid; gap:12px; min-width:0; align-content:start; }
-.more-lookups > summary { cursor:pointer; min-height:44px; display:flex; align-items:center; font-weight:600; }
+.more-lookups > summary { cursor:pointer; min-height:44px; align-content:center; font-weight:600; }
 .more-lookups > summary[hidden] { display:none; }
 .my-terms,.my-memory,.concordance-panel { min-width:0; padding:16px; border:1px solid var(--line); border-radius:12px; background:var(--surface); }
 .document-workspace[data-mode="manuscript"] .my-terms,.document-workspace[data-mode="manuscript"] .my-memory,.document-workspace[data-mode="manuscript"] .concordance-panel { padding:6px 14px; }

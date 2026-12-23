@@ -32,7 +32,7 @@ export function SiteChrome({ children, workspace = true }: { children: React.Rea
         <div className="nav-links">{!local && <><a href={withQuery('/limits', termQuery)}>{m.nav.limits}</a><a href={withQuery('/privacy', termQuery)}>{m.nav.privacy}</a><span className="beta-badge">{m.nav.betaBadge}</span></>}<LanguageToggle /></div>
       </nav>
       {children}
-      {!local && <footer><p>{m.nav.footerTagline}</p><div><a href={withQuery('/limits', termQuery)}>{m.nav.footerLimits}</a><a href={withQuery('/privacy', termQuery)}>{m.nav.footerPrivacy}</a></div></footer>}
+      {!local && <footer><p>{m.nav.footerTagline}</p><div><a href={withQuery('/limits', termQuery)}>{m.nav.limits}</a><a href={withQuery('/privacy', termQuery)}>{m.nav.footerPrivacy}</a></div></footer>}
     </>
   );
 }

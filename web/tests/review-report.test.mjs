@@ -149,6 +149,6 @@ test('review UI imports the report module and does not insert manuscripts as HTM
   assert.match(zhCatalog, /rowReview: '术语检查'/u);
   assert.match(zhCatalog, /rowReviewCeiling: '\{n\} 次 \/ UTC 日'/u);
   assert.match(component, /fill\(m\.review\.charCounts/u);
-  assert.match(zhCatalog, /charCounts: '原文 \{s\} 字 · 译文 \{t\} 字'/u);
+  assert.match(zhCatalog, /charCounts: '原文 \{s\} 字符 · 译文 \{t\} 字符'/u);
   assert.match(documentOps, /validReport\(value, source, target, features\.includes\(REVIEW_FEATURE_AMBIGUOUS_MENTION\) \? REPORT_V5 : REPORT_V4\)/u);
 });

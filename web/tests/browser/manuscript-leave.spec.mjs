@@ -128,7 +128,7 @@ test('import match follows the choice and returns after undo', async ({ page }) 
   await expect(state(page)).toContainText('和导入的稿件一致');
   await Promise.all([
     page.waitForURL(/\/limits$/),
-    page.getByRole('link', { name: '使用与限额', exact: true }).click(),
+    page.locator('footer').getByRole('link', { name: '共享额度', exact: true }).click(),
   ]);
   await page.goto(BASE + '/');
   await openManuscript(page);
@@ -148,7 +148,7 @@ test('import match follows the choice and returns after undo', async ({ page }) 
   await expect(page.locator('.choice-records')).toContainText('今汐');
   await Promise.all([
     page.waitForURL(/\/limits$/),
-    page.getByRole('link', { name: '使用与限额', exact: true }).click(),
+    page.locator('footer').getByRole('link', { name: '共享额度', exact: true }).click(),
   ]);
 });
 
@@ -167,7 +167,7 @@ test('undo restores an imported manuscript after a source edit', async ({ page }
   await expect(state(page)).toContainText('和导入的稿件一致');
   await Promise.all([
     page.waitForURL(/\/limits$/),
-    page.getByRole('link', { name: '使用与限额', exact: true }).click(),
+    page.locator('footer').getByRole('link', { name: '共享额度', exact: true }).click(),
   ]);
 });
 
@@ -196,7 +196,7 @@ for (const direction of ['Back', 'Forward']) {
     await openManuscript(page);
     await expect(page.locator('.review-quota')).toContainText('60', { timeout: 30_000 });
     if (direction === 'Forward') {
-      await page.getByRole('link', { name: '使用与限额', exact: true }).click();
+      await page.locator('footer').getByRole('link', { name: '共享额度', exact: true }).click();
       await page.goBack();
       await openManuscript(page);
       await expect(page.locator('.review-quota')).toContainText('60', { timeout: 30_000 });
