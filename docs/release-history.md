@@ -1,3 +1,6 @@
+> 原文截至 2026-12-24，文中「当前」指当时，[固定清单](https://github.com/My-Denia/WuwaTerm/blob/1fcd6689aa1c447352b1606f37b34210157f4468/contracts/products.json)保留历版资产摘要、发布与部署注记、契约引用和验收记录。
+> 此后只在末尾追加从标签、发布页或随附文件查不到的事实，现行版本见[产品入口](products.md)。
+
 # WuwaTerm 产品入口
 
 WuwaTerm 可以按需要选择 Telegram、Windows 或 Web。核心仓库负责共享词典、翻译与审校逻辑、HTTP API、数据构建验证以及通用部署恢复工具。各产品独立维护源码和发布；[机器可读索引](../contracts/products.json)记录了截至 2026-12-24 的源码与接口快照、各产品的发布资产校验和，以及安装器默认下载的 Web 与 Telegram 版本。要安装新版本，请再核对各仓库的发布页与说明。
