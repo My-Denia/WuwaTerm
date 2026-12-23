@@ -138,9 +138,6 @@ production adoption.
 
 ## Releasing the Web workbench
 
-[Web 0.20.0 release notes](releases/0.20.0.md) describe the long-document
-workflow, Core compatibility and self-hosted limits in this source version.
-
 Web releases are prepared in this workspace with the **Web release** workflow
 in the WuwaTerm Core repository (`.github/workflows/web-release.yml`). A
 read-only candidate run builds the root and prefix self-host bundles plus the
