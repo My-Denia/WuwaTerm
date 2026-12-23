@@ -270,7 +270,7 @@ def zh_hant_attribution_revision(
 class LockableSnapshot:
     """Immutable term-locking, reference, and Aho-Corasick bundle for one revision."""
 
-    entries: Sequence[TermEntry]
+    entries: tuple[TermEntry, ...]
     eligible_lockable: LockableSurfaces
     source_categories: Mapping[str, str]
     nfkc_spellings: frozenset[str]
@@ -455,6 +455,8 @@ def build_lockable_snapshot(
     simplified row, so ``en -> zh`` keeps emitting ``entry.zh``. The default
     empty sequence keeps every existing caller's behavior unchanged.
     """
+    # The snapshot reads the entries again later, so it needs its own fixed copy.
+    entries = tuple(entries)
     pre_exclusion_sources = exact_lockable_source_records(entries)
     hant_owners = zh_hant_source_records(entries, zh_hant_surfaces)
     base_excluded = free_text_exclusions(
