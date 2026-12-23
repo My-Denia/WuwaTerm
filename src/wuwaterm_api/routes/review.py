@@ -61,6 +61,7 @@ from ..dependencies import (
     REVIEW_FEATURE_DENSE,
     REVIEW_FEATURE_REASON,
     active_device_window,
+    core_services,
     device_llm_guard,
     finish_llm_stage,
     raise_if_llm_error,
@@ -150,7 +151,7 @@ async def create_review(
         try:
             report = await asyncio.to_thread(
                 review_pair,
-                request.app.state.term_service,
+                core_services(request).term_service,
                 body.source,
                 body.target,
                 body.direction,
@@ -240,8 +241,8 @@ async def create_semantic_review(
         set_direction(direction_from_target(body.direction))
         set_stage(STAGE_PREPARE_TERMS)
         outcome = await semantic_review_async(
-            request.app.state.term_service,
-            request.app.state.translator,
+            core_services(request).term_service,
+            core_services(request).translator,
             job,
             request_id=request_id(request),
             before_llm_call=device_llm_guard(request, device),
@@ -403,7 +404,7 @@ async def create_review_targets(
     async with active_device_window(request, device):
         targets = await asyncio.to_thread(
             select_review_targets,
-            request.app.state.term_service,
+            core_services(request).term_service,
             tuple(
                 TargetedReviewSegment(
                     segment_id=item.segment_id,
@@ -480,7 +481,7 @@ async def create_repair_preview(
         try:
             preview = await asyncio.to_thread(
                 preview_targeted_repair,
-                request.app.state.term_service,
+                core_services(request).term_service,
                 body.source,
                 body.target,
                 body.direction,

@@ -753,7 +753,7 @@ def _publish(
     layout: LocalDataLayout,
     pointer: ActiveRevision,
     *,
-    activate: Callable[[ActiveRevision], None] | None,
+    activate: Callable[[ActiveRevision], Iterable[str]] | None,
     protected_revisions: Iterable[str] | None,
     cancel_event: threading.Event | None = None,
 ) -> None:
@@ -762,10 +762,12 @@ def _publish(
     Without ``activate`` the pointer is written directly. The managed runtime
     passes an ``activate`` that loads the candidate generation first and
     swaps it only after the pointer moved; if it raises, the caller keeps the
-    previous revision and cleanup does not run. ``protected_revisions=None``
-    means the caller did not state what must stay readable, so nothing is
-    deleted.
+    previous revision and cleanup does not run. It returns the revisions that
+    running requests still read, and cleanup leaves those too.
+    ``protected_revisions=None`` means the caller did not state what must stay
+    readable, so nothing is deleted.
     """
+    in_use: Iterable[str] = ()
     if activate is None:
         layout.write_active(
             pointer.revision,
@@ -776,7 +778,9 @@ def _publish(
             cancel_event=cancel_event,
         )
     else:
-        activate(pointer)
+        in_use = activate(pointer)
+    if protected_revisions is not None:
+        protected_revisions = (*protected_revisions, *in_use)
     layout.cleanup(keep=pointer.revision, protected_revisions=protected_revisions)
 
 
@@ -832,7 +836,7 @@ def update_revision(
     protected_revisions: Iterable[str] | None = None,
     cancel_event: threading.Event | None = None,
     on_progress: Callable[[str, Mapping[str, Any]], None] | None = None,
-    activate: Callable[[ActiveRevision], None] | None = None,
+    activate: Callable[[ActiveRevision], Iterable[str]] | None = None,
     force: bool = False,
 ) -> MaterializedRevision:
     """Download the pinned source, build both databases, and publish them.
@@ -998,7 +1002,7 @@ def import_terms_database(
     source: str | Path,
     *,
     protected_revisions: Iterable[str] | None = None,
-    activate: Callable[[ActiveRevision], None] | None = None,
+    activate: Callable[[ActiveRevision], Iterable[str]] | None = None,
 ) -> MaterializedRevision:
     """Validate an external ``terms.db`` and make it the active revision.
 
