@@ -123,8 +123,7 @@ explicit three-way classifier (``classify_single_character_mention`` returning
 ``name_mention``, ``ambiguous_mention``, or ``ordinary_word``). Both translation
 reference admission and review-v2 keep exact ``name_mention`` gating while
 distinguishing settled compounds and middle-dot terms from uncertain everyday or
-unknown continuations; ``single_character_name_mention_at`` remains as a
-compatibility predicate.
+unknown continuations.
 
 wuwaterm-cjk-matcher-v11 changes no matcher input. Every matcher function, the
 lexicon slice and the single-character name sets are the v10 ones. review-v2
@@ -358,29 +357,6 @@ def classify_single_character_mention(
         if kind == 2
         else SINGLE_CHAR_ORDINARY_WORD
     )
-
-
-def single_character_name_mention_at(text: str, start: int, end: int) -> bool:
-    """Whether a one-character official name at this span is a name mention.
-
-    Both callers ask the same question: term preparation before it offers the
-    character to the model as a reference, review.py before it turns the
-    mention into a finding. An ordinary word covering the character (香椿,
-    臭椿, 椿芽, 春椿, 椿木, 椿皮, 椿树) makes it that word, not a name. A
-    character that is also an everyday standalone noun (心) additionally needs
-    the narrow name context the sentence lock has always required, so 心很重要
-    and 她的心很痛 are neither references nor findings.
-
-    A plausible right boundary is required as well. The lexicon cannot list
-    every novel mechanic name, so an unrecognized CJK continuation, or a
-    middle-dot compound (红椿·蕾), means the character is a component of a
-    longer word rather than a standalone mention (红椿蕊). A known two-to-eight
-    character word, an honorific, a one-character particle, punctuation, HTML
-    markup or whitespace is a boundary; 欢迎椿来到, 快找椿商量对策 and 椿却没有
-    回应 stay admitted. This is not a general Chinese word segmenter or a
-    sentence-meaning check.
-    """
-    return classify_single_character_mention(text, start, end) == SINGLE_CHAR_NAME_MENTION
 
 
 def crosses_cjk_word_boundary(text: str, start: int, end: int) -> bool:

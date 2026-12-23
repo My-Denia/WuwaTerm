@@ -1,6 +1,7 @@
 # Tag Integrity Rejection Audit and Shadow-Mode Classification (2026-12-20)
 
 - Status: Wave 1 audit complete (`tag_binding` and `classify_tag_integrity_failure` shipped in shadow mode; delivery gate unchanged).
+- Update (2026-12-23): `classify_tag_integrity_failure` has been removed. It never had a caller outside tests, and the window audited below showed no tag rejections for it to classify, so the Wave 2 wiring in section 4 is not planned. `check_tag_binding` stays in use. The classifier can be recovered from git (commit `0639a778`).
 - Related: `src/wuwaterm/structural_checks.py`, `tests/test_structural_checks.py`, `docs/adr/0022-deterministic-structure-checks.md`.
 
 ## Summary

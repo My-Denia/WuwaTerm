@@ -147,20 +147,20 @@ def test_runtime_projects_v6_dossiers_senses_and_phrases(v6_artifact) -> None:
             for fact in result.structured_facts
         )
         # The caller's caps still hold after the structured supplement.
-        capped = runtime.query_candidates(
+        capped = runtime.query_candidates_with_revision(
             service,
             "鸣潮中风卫队巡查官守护此处。",
             max_candidates=1,
             source_to_chinese=False,
-        )
+        ).candidates
         assert len(capped) == 1
-        capped_scalars = runtime.query_candidates(
+        capped_scalars = runtime.query_candidates_with_revision(
             service,
             "鸣潮中风卫队巡查官守护此处。",
             max_candidates=2,
             max_scalars=50,
             source_to_chinese=False,
-        )
+        ).candidates
         assert len(capped_scalars) <= 2
         assert (
             sum(

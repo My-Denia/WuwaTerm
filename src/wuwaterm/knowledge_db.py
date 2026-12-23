@@ -471,17 +471,6 @@ class KnowledgeBaseRevisionMismatchError(KnowledgeBaseError):
 
 
 @dataclass(frozen=True)
-class KnowledgeRelation:
-    """One 1-hop typed edge from ``kb_relations``."""
-
-    src_entity_id: str
-    relation_type: str
-    dst_entity_id: str
-    source_file: str
-    evidence_key: str
-
-
-@dataclass(frozen=True)
 class SurfacePrior:
     """One mined contextual grounding row for a surface in one script."""
 
@@ -1471,28 +1460,6 @@ class KnowledgeBaseReader:
         )
         self._exploration_tools_cache = tools
         return tools
-
-    def neighbors(self, entity_id: str) -> tuple[KnowledgeRelation, ...]:
-        """Return 1-hop graph relations incident to ``entity_id``."""
-        rows = self._conn.execute(
-            """
-            SELECT src_entity_id, relation_type, dst_entity_id, source_file, evidence_key
-            FROM kb_relations
-            WHERE src_entity_id = ? OR dst_entity_id = ?
-            ORDER BY src_entity_id, relation_type, dst_entity_id, evidence_key
-            """,
-            (entity_id, entity_id),
-        ).fetchall()
-        return tuple(
-            KnowledgeRelation(
-                src_entity_id=str(row["src_entity_id"]),
-                relation_type=str(row["relation_type"]),
-                dst_entity_id=str(row["dst_entity_id"]),
-                source_file=str(row["source_file"]),
-                evidence_key=str(row["evidence_key"]),
-            )
-            for row in rows
-        )
 
     def query_surface_prior(
         self, surface: str, *, script: str | None = None
