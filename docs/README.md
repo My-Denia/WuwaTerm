@@ -7,6 +7,7 @@ design and audit records are in Chinese.
 
 ## Using WuwaTerm
 
+- [Current products and downloads](products.md) · [Release and deployment history](release-history.md)
 - [Public Beta Site](sites.md): links to the Web workbench source, product
   guide, privacy boundary, cross-repository contracts and deployment receipts.
 - [Windows client](https://github.com/My-Denia/WuwaTerm-Windows): the independent desktop app, release, build and support guide.

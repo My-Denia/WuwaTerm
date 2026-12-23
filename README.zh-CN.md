@@ -69,8 +69,8 @@ WuwaTerm 面向需要在中英文之间阅读或书写《鸣潮》内容的人�
 | 入口 | 能做什么 | 需要准备 |
 | --- | --- | --- |
 | 公测站 | 查术语、整句翻译、审校、稿件文件 | 浏览器 |
-| [Windows 便携客户端](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.25.1)（`v0.25.1`） | 查术语、整句翻译、审校、稿件文件，默认单机运行 | 下载便携包，首次运行下载并准备词库；词库准备好后，查词与术语审校无需服务端、设备令牌或模型 Key，自由文本翻译与可选的 AI 语义审校需要在设置里配置模型，远程服务器模式可选 |
-| [独立 Core 工作台](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.37.0)（`v0.37.0`） | 同一浏览器工作台与本地 `/v1` API，在本机运行 | 下载对应平台的 Core 归档后，按[启动本地工作台](docs/standalone-core.md#start-the-local-workbench)首次启动并初始化词库；之后查词与术语审校无需模型，自由文本翻译与可选的 AI 语义审校需要自行配置模型 |
+| [Windows 便携客户端](https://github.com/My-Denia/WuwaTerm-Windows/releases/latest) | 查术语、整句翻译、审校、稿件文件，默认单机运行 | 下载便携包，首次运行下载并准备词库；词库准备好后，查词与术语审校无需服务端、设备令牌或模型 Key，自由文本翻译与可选的 AI 语义审校需要在设置里配置模型，远程服务器模式可选 |
+| [独立 Core 工作台](https://github.com/My-Denia/WuwaTerm/releases/latest) | 同一浏览器工作台与本地 `/v1` API，在本机运行 | 下载对应平台的 Core 归档后，按[启动本地工作台](docs/standalone-core.md#start-the-local-workbench)首次启动并初始化词库；之后查词与术语审校无需模型，自由文本翻译与可选的 AI 语义审校需要自行配置模型 |
 | Telegram bot（[WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram)） | 查术语、整句翻译、关联频道自动翻译 | 独立仓库；自己的服务器、bot token 与 Core HTTP API |
 | 自托管服务器 | HTTP API、Web 工作台、可选 Telegram | 自己的服务器；从 `./deploy/setup.sh` 开始（见下文） |
 
@@ -90,11 +90,11 @@ HTTP API 暴露词典优先的应用层，供公测站、Windows 客户端以及
 
 ### 自建部署
 
-[自建部署指南](docs/self-hosting.md)（英文）从检出发布 tag 一直讲到第一次查词。在终端运行 `./deploy/setup.sh` 时，若 `.env` 的模型设置为空，会有一个简短向导：选服务商（推荐 DeepSeek）、以隐藏输入填写 API Key（写入权限 0600 的 `.env`，不打印），或选择只启用查词与审校；脚本场景加 `--non-interactive`，缺必填值仍立即失败。安装默认同时构建轻量知识库 `data/knowledge.db`，在 `.env` 设 `WUWATERM_API_KNOWLEDGE_DB_PATH=off` 可关闭。每个 Core tag 记录的 Telegram/Web 版本见[支持矩阵](docs/support-matrix.md#historical-tag-compatibility)。需要 Linux 上的 Docker Compose（或从源码运行 Python 3.11+）、约 2 GB 磁盘存放上游数据；如需 bot 或整句翻译，还要准备自己的 Telegram bot token 和 OpenAI 兼容接口。Telegram bot 是独立产品，有自己的仓库、发布与 Compose 文件：`--with-telegram` 直接编排独立的 Telegram 产品，不再启动本检出里的旧 bot。
+[自建部署指南](docs/self-hosting.md)（英文）从检出发布 tag 一直讲到第一次查词。在终端运行 `./deploy/setup.sh` 时，若 `.env` 的模型设置为空，会有一个简短向导：选服务商（推荐 DeepSeek）、以隐藏输入填写 API Key（写入权限 0600 的 `.env`，不打印），或选择只启用查词与审校；脚本场景加 `--non-interactive`，缺必填值仍立即失败。安装默认同时构建轻量知识库 `data/knowledge.db`，在 `.env` 设 `WUWATERM_API_KNOWLEDGE_DB_PATH=off` 可关闭。查找或覆盖各 Core 标签的 Telegram 和 Web 默认版本，见[支持矩阵](docs/support-matrix.md#historical-tag-compatibility)。需要 Linux 上的 Docker Compose（或从源码运行 Python 3.11+）、约 2 GB 磁盘存放上游数据；如需 bot 或整句翻译，还要准备自己的 Telegram bot token 和 OpenAI 兼容接口。Telegram bot 是独立产品，有自己的仓库、发布与 Compose 文件：`--with-telegram` 直接编排独立的 Telegram 产品，不再启动本检出里的旧 bot。
 
 ### Windows 客户端
 
-从 [WuwaTerm-Windows v0.25.1 发布页](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.25.1)下载 Windows 便携包，使用和构建说明见[独立 Windows 仓库](https://github.com/My-Denia/WuwaTerm-Windows)。应用内仅检查 Core 更新。升级 Windows 客户端请下载新版便携包。客户端未签名，Windows SmartScreen 可能提示。默认单机运行：首次运行下载并准备词库后，查词与术语审校即可在本机完成，无需服务端、设备令牌或模型 Key，随包 Core 只在本机回环提供服务；需要自由文本翻译或 AI 语义审校时在设置里配置模型，也可以切换到远程模式连接自己的 Core 服务器。Windows 的问题与功能请求也请提交至该仓库。
+从 [WuwaTerm-Windows 发布页](https://github.com/My-Denia/WuwaTerm-Windows/releases/latest)下载 Windows 便携包，使用和构建说明见[独立 Windows 仓库](https://github.com/My-Denia/WuwaTerm-Windows)。应用内仅检查 Core 更新。升级 Windows 客户端请下载新版便携包。客户端未签名，Windows SmartScreen 可能提示。默认单机运行：首次运行下载并准备词库后，查词与术语审校即可在本机完成，无需服务端、设备令牌或模型 Key，随包 Core 只在本机回环提供服务；需要自由文本翻译或 AI 语义审校时在设置里配置模型，也可以切换到远程模式连接自己的 Core 服务器。Windows 的问题与功能请求也请提交至该仓库。
 
 ### Telegram bot
 
@@ -127,7 +127,7 @@ HTTP API 暴露词典优先的应用层，供公测站、Windows 客户端以及
 
 ## 技术实现
 
-公共与自托管 Web 源码现位于本仓 `web/`，Web CI 也从本仓根工作流运行；[WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) 保留已发布 Web 历史、0.17.0 时期链接与应急发行；0.18.0 起由本仓 `web-v*` 线发布，安装器默认和 `contracts/web-ref.txt` 现指向 `web-v0.21.0`。本仓维护 Python 核心、HTTP API、词库构建与部署工具；Telegram Bot 由 [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) 独立维护（Core 旧内置 Bot 与旧内置 Python Web 已退役，回退请使用 `v0.16.0`）；Windows 客户端由 [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows) 独立维护；跨仓任务仍统一在现有 Linear WuwaTerm Project。
+公共与自托管 Web 源码现位于本仓 `web/`，Web CI 也从本仓根工作流运行；[WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) 保留已发布 Web 历史、0.17.0 时期链接与应急发行；0.18.0 起由本仓 `web-v*` 线发布，安装器默认版本见[产品入口](docs/products.md)。本仓维护 Python 核心、HTTP API、词库构建与部署工具；Telegram Bot 由 [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) 独立维护（Core 旧内置 Bot 与旧内置 Python Web 已退役，回退请使用 `v0.16.0`）；Windows 客户端由 [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows) 独立维护；跨仓任务仍统一在现有 Linear WuwaTerm Project。
 
 - **Python 3.11+**，使用 FastAPI，服务容器以只读方式挂载 SQLite 词典。
 - **由 CI 强制的架构约束**：应用层不导入任何表示层代码；CI 会比对 API 契约与仓库中的 OpenAPI 快照，检查是否漂移（[ADR 0009](docs/adr/0009-http-api-adapter.md)）。

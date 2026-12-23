@@ -116,7 +116,7 @@ python scripts/eval_h3_export.py decide --ledger <run dir>/h3-ledger.json \
 
 ### 0.2 Revision (c): Core `v0.14.0`, Differential Check and Pinned Tool Worktree
 
-**Why `v0.14.0`.** Core `v0.14.0` was published on 2026-11-26 and the production API runs it (`releases/r14`, [products](../products.md)). `H3` measures long-document translation, the workload of the Web and Windows clients, which call that API; `wuwaterm_prod` therefore has to be the Core the API serves. No `H3` call has been made, so the rebinding costs one new `--fake-transport` dry run. Telegram `0.6.0` stays locked to Core `0.13.0` on its own release line; this revision does not move it.
+**Why `v0.14.0`.** Core `v0.14.0` was published on 2026-11-26 and the production API runs it (`releases/r14`, [products](../release-history.md)). `H3` measures long-document translation, the workload of the Web and Windows clients, which call that API; `wuwaterm_prod` therefore has to be the Core the API serves. No `H3` call has been made, so the rebinding costs one new `--fake-transport` dry run. Telegram `0.6.0` stays locked to Core `0.13.0` on its own release line; this revision does not move it.
 
 Target bindings of revision (c):
 
@@ -126,7 +126,7 @@ Target bindings of revision (c):
 | Tag commit | `2737530187f1e1c3a6b8758de357c8d32d21dfc7` | `git rev-parse 'v0.14.0^{commit}'` |
 | `src` tree under test | `8e6bd426bfc12625f050c03ed14e419d3dba145f` | `git rev-parse 'v0.14.0:src'`; the same tree at `main` `d50919e` |
 | Matcher | `wuwaterm-cjk-matcher-v11`, `MATCHER_REVISION = 286d29e8f25b1ee53d0634c89bf6fb8a83ef950888c21f15d485413cb25d0664` | `wuwaterm.cjk_span.MATCHER_REVISION` at the tag; v11 changes no matcher input over v10, and the new label changes the revision hash |
-| Game data, `terms.db`, dictionary revision | unchanged from §0: `9218d612…`, `9ddee819…`, `d9f5e4ae…` | `v0.14.0` changes neither the schema, the pinned data nor the `terms.db` content ([products](../products.md)) |
+| Game data, `terms.db`, dictionary revision | unchanged from §0: `9218d612…`, `9ddee819…`, `d9f5e4ae…` | `v0.14.0` changes neither the schema, the pinned data nor the `terms.db` content ([products](../release-history.md)) |
 
 All revision (c) tools (`scripts/eval_h3_tree_diff.py` in #336, `scripts/eval_h3_corpus.py` in #337, and the updated `scripts/eval_h3.py`) and rules (#338) are merged and pinned in the §0 table above.
 
