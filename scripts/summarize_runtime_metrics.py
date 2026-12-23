@@ -454,7 +454,10 @@ def summarize_lines(
                         usage["completion_tokens"], usage["output_chars"]
                     ),
                     "reasoning_reported_calls": usage["reasoning_reported_calls"],
-                    "reasoning_tokens": usage["reasoning_tokens"],
+                    # Unreported is unknown, not zero.
+                    "reasoning_tokens": usage["reasoning_tokens"]
+                    if usage["reasoning_reported_calls"]
+                    else None,
                 }
                 for (purpose, direction), usage in sorted(output_usage.items())
             ],
@@ -592,11 +595,14 @@ def format_markdown(summary: dict[str, Any]) -> str:
         )
         for row in llm["output"]:
             ratio = row["completion_tokens_per_output_char"]
+            reasoning = "-"
+            if row["reasoning_tokens"] is not None:
+                reasoning = f"{row['reasoning_tokens']} ({row['reasoning_reported_calls']})"
             lines.append(
                 f"| {row['purpose']} | {row['direction']} | {row['calls']} | "
                 f"{row['completion_tokens']} | {row['output_chars']} | "
                 f"{ratio if ratio is not None else '-'} | "
-                f"{row['reasoning_tokens']} ({row['reasoning_reported_calls']}) |"
+                f"{reasoning} |"
             )
     if summary["diagnostics"]["reasons"]:
         lines.extend(

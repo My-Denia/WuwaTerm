@@ -251,6 +251,8 @@ def test_summarize_runtime_metrics_cli_json_and_markdown(tmp_path: Path):
             "2026-11-24T12:00:01Z INFO wuwaterm.request_trace llm strategy request_id=req1 direction=en->zh configured_thinking=auto initial_thinking=low timeout_fallback=1/1 paragraph_regroup=0 paragraph_repair=0/0 html_fallback=0 budget_exhausted=0",
             "2026-11-24T12:00:01Z INFO wuwaterm.llm_transport llm call purpose=translation outcome=timeout status=None elapsed_ms=45000",
             "2026-11-24T12:00:01Z INFO wuwaterm.llm_transport llm call purpose=translation outcome=ok status=200 elapsed_ms=3200 direction=en->zh completion_tokens=300 reasoning_tokens=200 output_chars=100",
+            "2026-11-24T12:00:02Z INFO wuwaterm.llm_transport llm call purpose=translation outcome=ok status=200 elapsed_ms=900 direction=zh->en completion_tokens=6000 reasoning_tokens=- output_chars=1100",
+            "2026-11-24T12:00:03Z INFO wuwaterm.llm_transport llm call purpose=semantic_review outcome=ok status=200 elapsed_ms=400 direction=en->zh completion_tokens=50 reasoning_tokens=0 output_chars=40",
             "2026-11-24T12:00:05Z WARNING wuwaterm_api request timed out route=/v1/translations request_id=req2 sent_status=- elapsed_ms=90005.0 stage=llm_post slot_wait_ms=0.0 llm_post_ms=90001.0 llm_calls=1 direction=zh->en",
             "2026-11-24T12:00:05Z INFO wuwaterm_api request complete request_id=req2 method=POST route=/v1/translations status=504 duration_ms=90005.0 device=dev1 slot_wait_ms=0.0 llm_post_ms=90001.0 llm_calls=1 direction=zh->en",
             "2026-11-24T12:00:05Z WARNING wuwaterm_api llm translation diagnostic request_id=req2 reason=timeout detail=unspecified expected_count=- actual_count=-",
@@ -270,9 +272,13 @@ def test_summarize_runtime_metrics_cli_json_and_markdown(tmp_path: Path):
     assert summary["requests"]["timeout_rate"] == 0.5
     assert summary["requests"]["timed_out_by_stage"] == {"llm_post": 1}
     assert summary["llm"]["avg_calls_per_request"] == 1.5
-    assert summary["llm"]["outcomes"] == {"ok": 1, "timeout": 1}
+    assert summary["llm"]["outcomes"] == {"ok": 3, "timeout": 1}
     assert set(summary["llm"]["by_direction"]) == {"en->zh", "zh->en"}
-    assert summary["llm"]["output"] == [
+    output = {(r["purpose"], r["direction"]): r for r in summary["llm"]["output"]}
+    # Unreported reasoning is unknown; a provider's explicit zero stays zero.
+    assert output[("translation", "zh->en")]["reasoning_tokens"] is None
+    assert output[("semantic_review", "en->zh")]["reasoning_tokens"] == 0
+    assert [output[("translation", "en->zh")]] == [
         {
             "purpose": "translation",
             "direction": "en->zh",
@@ -315,6 +321,9 @@ def test_summarize_runtime_metrics_cli_json_and_markdown(tmp_path: Path):
         check=True,
     )
     assert "# WuwaTerm Runtime Metrics Summary" in cli_md.stdout
+    rows = cli_md.stdout.splitlines()
+    assert any(r.startswith("| translation | zh->en |") and r.endswith("| - |") for r in rows)
+    assert any(r.startswith("| semantic_review | en->zh |") and r.endswith("| 0 (1) |") for r in rows)
     assert "SUPER_PRIVATE_USER_TEXT" not in cli_md.stdout
 
 

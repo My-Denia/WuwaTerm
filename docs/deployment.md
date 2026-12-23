@@ -586,10 +586,11 @@ llm call purpose=translation outcome=ok ... attempt_kind=initial direction=en->z
 
 `completion_tokens` and `reasoning_tokens` are the provider's own usage figures
 and read `-` when it does not report them; `output_chars` is the length of the
-returned content. Completion tokens far above the output length mean the model
-spent them on reasoning that never reached the answer, whether or not the
-provider admits it. `scripts/summarize_runtime_metrics.py` sums these by purpose
-and direction.
+returned content. A high completion-token-to-character ratio can suggest hidden
+reasoning. Without reported reasoning tokens, the ratio alone cannot confirm it.
+`scripts/summarize_runtime_metrics.py` sums these by purpose and direction, and
+leaves reasoning tokens empty (`null`, `-` in Markdown) where no call reported
+them.
 
 ### Where The Time Went
 
