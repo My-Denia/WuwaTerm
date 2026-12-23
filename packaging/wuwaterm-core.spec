@@ -12,14 +12,12 @@ Build from the repository root:
 
     pyinstaller --noconfirm --clean packaging/wuwaterm-core.spec
 
-Windows is a first-class target here, so the spec states the two things that
-are easy to lose there: the console subsystem (this is a CLI that a desktop
-parent supervises over pipes) and the OpenSSL DLLs the ``ssl`` extension
-loads, which PyInstaller's ``_ssl`` hook normally binds but which a custom
-``excludes`` list must never filter out.
+The managed Python can embed OpenSSL in libpython. In that case no
+additional shared OpenSSL libraries should ship.
 """
 
 import importlib.util
+import ssl
 import sys
 from pathlib import Path
 
@@ -76,6 +74,7 @@ hiddenimports += collect_submodules("pypinyin")
 # exclusions keeps a stray transitive import (or a developer machine that has
 # them installed) from turning a Core build into a multi-hundred-megabyte one.
 excludes = [
+    "setuptools",
     "PySide6",
     "PyQt5",
     "PyQt6",
@@ -98,22 +97,6 @@ a = Analysis(
     noarchive=False,
 )
 pyz = PYZ(a.pure)
-
-if sys.platform == "win32":
-    # The ssl extension links against libssl/libcrypto; a frozen build that
-    # loses them fails at bootstrap with "DLL load failed". PyInstaller's _ssl
-    # hook normally collects them, so refuse the build instead of silently
-    # shipping a Core that cannot speak HTTPS to a model endpoint.
-    openssl = [
-        binary
-        for binary in a.binaries
-        if Path(binary[0]).name.lower().startswith(("libssl", "libcrypto"))
-    ]
-    if not openssl:
-        raise SystemExit(
-            "wuwaterm-core.spec: the OpenSSL DLLs were not collected; "
-            "refusing to build a Core without TLS"
-        )
 
 exe = EXE(
     pyz,
@@ -143,3 +126,17 @@ coll = COLLECT(
     upx=False,
     name="wuwaterm-core",
 )
+
+# Check the collected tree, including any libraries pulled in as data.
+# The archive smoke also checks the version loaded by the frozen executable.
+print(sys.version, ssl.OPENSSL_VERSION)
+if sys.version_info[:3] != (3, 12, 16) or ssl.OPENSSL_VERSION_INFO[:2] != (3, 5):
+    raise SystemExit("Core requires managed Python 3.12.16 with OpenSSL 3.5.x")
+expected = 0 if "_ssl" in sys.builtin_module_names else 1
+for prefix in ("libssl", "libcrypto"):
+    libraries = [
+        path for path in Path(coll.name).rglob("*")
+        if path.is_file() and path.name.lower().startswith(prefix)
+    ]
+    if len(libraries) != expected:
+        raise SystemExit(f"expected {expected} {prefix} libraries, found {libraries}")
