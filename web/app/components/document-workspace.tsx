@@ -251,6 +251,8 @@ export function DocumentWorkspace() {
   const fileBox = useRef<HTMLInputElement>(null);
 
   useEffect(() => { doc.activate(); void doc.loadCapabilities(); return () => doc.dispose(); }, [doc]);
+  // From here a reload can lose work, so a file that fails to load is only reported (lib/load-guard.ts).
+  useEffect(() => { window.wuwatermStarted = true; }, []);
   useEffect(() => { doc.setLang(lang); }, [doc, lang]);
   useEffect(() => { if (runtimeCapabilities !== null) doc.setCapabilities(runtimeCapabilities); }, [doc, runtimeCapabilities]);
   useEffect(() => () => { if (syncSuspendRaf.current !== null) cancelAnimationFrame(syncSuspendRaf.current); }, []);
