@@ -250,7 +250,7 @@ def test_summarize_runtime_metrics_cli_json_and_markdown(tmp_path: Path):
             "2026-11-24T12:00:00Z INFO wuwaterm_api request complete request_id=req1 method=POST route=/v1/translations status=200 duration_ms=120.0 device=dev1 slot_wait_ms=2.0 llm_post_ms=110.0 llm_calls=2 direction=en->zh",
             "2026-11-24T12:00:01Z INFO wuwaterm.request_trace llm strategy request_id=req1 direction=en->zh configured_thinking=auto initial_thinking=low timeout_fallback=1/1 paragraph_regroup=0 paragraph_repair=0/0 html_fallback=0 budget_exhausted=0",
             "2026-11-24T12:00:01Z INFO wuwaterm.llm_transport llm call purpose=translation outcome=timeout status=None elapsed_ms=45000",
-            "2026-11-24T12:00:01Z INFO wuwaterm.llm_transport llm call purpose=translation outcome=ok status=200 elapsed_ms=3200",
+            "2026-11-24T12:00:01Z INFO wuwaterm.llm_transport llm call purpose=translation outcome=ok status=200 elapsed_ms=3200 direction=en->zh completion_tokens=300 reasoning_tokens=200 output_chars=100",
             "2026-11-24T12:00:05Z WARNING wuwaterm_api request timed out route=/v1/translations request_id=req2 sent_status=- elapsed_ms=90005.0 stage=llm_post slot_wait_ms=0.0 llm_post_ms=90001.0 llm_calls=1 direction=zh->en",
             "2026-11-24T12:00:05Z INFO wuwaterm_api request complete request_id=req2 method=POST route=/v1/translations status=504 duration_ms=90005.0 device=dev1 slot_wait_ms=0.0 llm_post_ms=90001.0 llm_calls=1 direction=zh->en",
             "2026-11-24T12:00:05Z WARNING wuwaterm_api llm translation diagnostic request_id=req2 reason=timeout detail=unspecified expected_count=- actual_count=-",
@@ -271,6 +271,19 @@ def test_summarize_runtime_metrics_cli_json_and_markdown(tmp_path: Path):
     assert summary["requests"]["timed_out_by_stage"] == {"llm_post": 1}
     assert summary["llm"]["avg_calls_per_request"] == 1.5
     assert summary["llm"]["outcomes"] == {"ok": 1, "timeout": 1}
+    assert set(summary["llm"]["by_direction"]) == {"en->zh", "zh->en"}
+    assert summary["llm"]["output"] == [
+        {
+            "purpose": "translation",
+            "direction": "en->zh",
+            "calls": 1,
+            "completion_tokens": 300,
+            "output_chars": 100,
+            "completion_tokens_per_output_char": 3.0,
+            "reasoning_reported_calls": 1,
+            "reasoning_tokens": 200,
+        }
+    ]
     assert summary["strategy"]["timeout_fallback"] == {
         "attempts": 1,
         "succeeded": 1,
