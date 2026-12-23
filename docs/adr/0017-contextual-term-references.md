@@ -290,3 +290,34 @@ because it blocks other terms and other positions.
 The table ships with the package instead of being built into `terms.db`: the
 data pin already lives in the package, so both move in one pull request, and an
 existing database needs no rebuild.
+
+## Amendment: complete names in player shorthand (2026-12-24)
+
+The rule above was measured on official text only. In player text it also
+withdrew complete names: 35 of the 104 distinct withdrawn spellings were names
+such as those in `切今汐`, `加守岸人` and `夏空拉响`. Two measured conditions were added,
+again without a list of names or characters: a name is judged only when each of
+its characters occurs in at least two official names, and a character that
+official text rather uses as a word passes the question to the next one.
+
+| | before | after |
+| --- | --- | --- |
+| complete names withdrawn in player text, distinct spellings | 35 | 4 |
+| real cuts withdrawn in player text, distinct spellings | 69 | 65 |
+| held-out official names caught | 52 of 76 | 50 of 76 |
+
+Player spellings were split in halves: the rule was chosen on one and scored on
+the other. Five versions were scored, so the second half is not a blind test any
+more. The final version was therefore also run on 158 development manuscripts,
+where it returned eleven complete names, withdrew nothing new and lost three
+cuts of about thirty-six (`库柏亚`, `费克尔`, `库塔尔`).
+
+Dropping the check of the character before the name was considered and
+rejected: it catches more than twenty real cuts in player text (`费拉吉`,
+`密涅瓦`, `哈维尔`).
+
+The effect on requests is small, because a segment usually names a character
+more than once and one kept hit is enough for the reference. Of 4,556 segments
+of up to 1,800 characters, nine regain a reference: four are right and five are
+fragments of longer words. Of 24,411 paragraphs taken as requests of their own,
+29 regain 31 references: 26 are right, the same five are not.

@@ -4,7 +4,8 @@ Chinese writes no word boundary, so a two- or three-character name also matches
 inside a longer name the dictionary does not have yet: 卡洛 (Carlow) inside
 卡洛娅. The hit is withdrawn when the character that touches it is one the
 official names carry *inside* a name far more often than right after or before a
-complete one, and no word starts (or ends) at that character.
+complete one, and no word starts (or ends) at that character. A name such as 夏空
+is whole wherever it stands: hardly any other name is built from 空.
 
 ``name_boundary.json`` holds only those measured characters, two-character
 pieces and a traditional-to-simplified character map; no official sentence. It
@@ -85,6 +86,10 @@ class NameBoundaryTable:
     # Two-character pieces official text uses on their own next to a name (拉起).
     right_pieces: frozenset[str]
     left_pieces: frozenset[str]
+    # Of these, the ones official text rather uses as words of their own (切, 加).
+    word_chars: frozenset[str]
+    # Characters at least two official names are built from, and the common ones.
+    any_name_chars: frozenset[str]
     name_chars: frozenset[str]
 
 
@@ -105,6 +110,8 @@ def load_name_boundary_table() -> NameBoundaryTable:
         right_strong=frozenset(raw["right_strong"]),
         right_pieces=frozenset(raw["right_pieces"]),
         left_pieces=frozenset(raw["left_pieces"]),
+        word_chars=frozenset(raw["word_chars"]),
+        any_name_chars=frozenset(raw["any_name_chars"]),
         name_chars=frozenset(raw["name_chars"]),
     )
 
@@ -138,9 +145,11 @@ class NameBoundary:
                 and not found & TERM_CATEGORIES
             ):
                 folded = surface.translate(table.fold)
-                self._ordinary_by_surface[surface] = is_ordinary_cjk_word(
+                ordinary = is_ordinary_cjk_word(
                     folded
                 ) and not table.name_chars.issuperset(folded)
+                if ordinary or table.any_name_chars.issuperset(folded):
+                    self._ordinary_by_surface[surface] = ordinary
 
     def cuts_longer_name(self, text: str, start: int, end: int) -> bool:
         """Whether the hit ``text[start:end]`` is a fragment of a longer name."""
@@ -148,35 +157,38 @@ class NameBoundary:
         if ordinary is None:
             return False
         table = self._table
-        # A few traditional characters are also simplified ones (伶俐, 著名), so a
-        # word counts as written or folded.
-        written = text[end : end + MAX_WORD_LEN]
-        after = written.translate(table.fold)
-        if (
-            after
-            and after[0] in (table.right_strong if ordinary else table.right)
-            and after[:2] not in table.right_pieces
-            and not any(
-                self._is_word(side[:n])
-                for side in {written, after}
-                for n in range(2, len(side) + 1)
-            )
-        ):
+        if self._continues(text, end, 1, table.right_strong if ordinary else table.right):
             return True
-        if ordinary:
-            return False
-        written = text[max(0, start - MAX_WORD_LEN) : start]
-        before = written.translate(table.fold)
-        return bool(
-            before
-            and before[-1] in table.left
-            and before[-2:] not in table.left_pieces
-            and not any(
-                self._is_word(side[-n:])
-                for side in {written, before}
-                for n in range(2, len(side) + 1)
+        return not ordinary and self._continues(text, start - 1, -1, table.left)
+
+    def _continues(self, text: str, at: int, step: int, inside: frozenset[str]) -> bool:
+        """Whether the characters from ``at`` outwards carry on the name beside them."""
+        table = self._table
+        pieces = table.right_pieces if step > 0 else table.left_pieces
+        while True:
+            # A few traditional characters are also simplified ones (伶俐, 著名), so a
+            # word counts as written or folded.
+            written = (
+                text[at : at + MAX_WORD_LEN]
+                if step > 0
+                else text[max(0, at + 1 - MAX_WORD_LEN) : at + 1]
             )
-        )
+            folded = written.translate(table.fold)
+            if (
+                not folded
+                or (char := folded[0 if step > 0 else -1]) not in inside
+                or (folded[:2] if step > 0 else folded[-2:]) in pieces
+                or any(
+                    self._is_word(side[:n] if step > 0 else side[-n:])
+                    for side in {written, folded}
+                    for n in range(2, len(side) + 1)
+                )
+            ):
+                return False
+            if char not in table.word_chars:
+                return True
+            # 切 is a verb beside 卡洛, 内 a syllable in 卡洛内娅: the next one tells.
+            at += step
 
     def _is_word(self, text: str) -> bool:
         return text in self._words or is_ordinary_cjk_word(text)

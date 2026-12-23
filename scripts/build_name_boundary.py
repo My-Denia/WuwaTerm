@@ -7,7 +7,9 @@ fails while the file still records another commit.
 The file holds counts turned into character sets, never an official sentence.
 For each character the measurement compares how many official names carry it from
 their third character on with how many complete names it directly follows in the
-official text (and the mirror image on the left).
+official text (and the mirror image on the left). A character that official text
+uses as a word of its own more often than names carry it (切, 加) decides nothing
+beside a name; the character after it does.
 """
 
 from __future__ import annotations
@@ -41,12 +43,15 @@ from wuwaterm.name_boundary import (  # noqa: E402
 )
 from wuwaterm.term_matching import TermSpanMatcher  # noqa: E402
 
-# Frozen on 3.8 names and checked on held-out ones; see the pull request that
-# introduced this file before moving any of them.
+# Frozen on 3.8 names and checked on held-out ones and on player text; see the
+# pull requests that touched them before moving any.
 THRESHOLD = 2.0
 STRONG_THRESHOLD = 5.0
 MIN_PIECE_NEIGHBOURS = 5
 MIN_NAME_CHAR_COUNT = 6
+MIN_ANY_NAME_CHAR_COUNT = 2
+# 里 and 多 are everyday words too, but this many names carry them all the same.
+MANY_NAMES = 15
 MIN_FOLD_SHARE = 0.6
 MIN_TRADITIONAL_RATIO = 5
 MAX_LOWERCASE_SHARE = 0.05
@@ -116,12 +121,18 @@ def split_words(run: str, words: set[str]) -> list[str]:
     return out[::-1]
 
 
-def standalone_pieces(
+def standalone_use(
     lines: Iterable[str], words: set[str], names: set[str]
-) -> tuple[dict[str, int], dict[str, int]]:
-    """Two-character pieces (拉起, 托我) that start after, or end before, a plain word."""
+) -> tuple[dict[str, int], dict[str, int], dict[str, float]]:
+    """How often single characters stand between plain words instead of in a name.
+
+    Two-character pieces (拉起, 托我) that start after, or end before, a plain word,
+    and characters (切, 加) with a plain word or nothing on both sides, each by how
+    many different neighbours it was seen with.
+    """
     after: dict[str, set[str]] = defaultdict(set)
     before: dict[str, set[str]] = defaultdict(set)
+    alone: dict[str, tuple[set[str], set[str]]] = defaultdict(lambda: (set(), set()))
 
     def plain(word: str) -> bool:
         return not word or (len(word) > 1 and word not in names)
@@ -138,9 +149,14 @@ def standalone_pieces(
                     after[piece + following[0]].add(previous)
                 if previous and plain(following):
                     before[previous[-1] + piece].add(following)
+                if (previous or following) and plain(previous) and plain(following):
+                    alone[piece][0].add(previous)
+                    alone[piece][1].add(following)
     return (
         {piece: len(found) for piece, found in after.items()},
         {piece: len(found) for piece, found in before.items()},
+        # The geometric mean: 罗 stands before one word only, the 伊人 of 罗伊人.
+        {char: math.sqrt(len(one) * len(other)) for char, (one, other) in alone.items()},
     )
 
 
@@ -237,7 +253,13 @@ def measure(
                 precedes[before[-2:]].add(owner)
 
     segment_words = lexicon | {n for n in english_of if len(n) >= 2}
-    right_pieces, left_pieces = standalone_pieces(set(hans.values()), segment_words, names)
+    right_pieces, left_pieces, alone = standalone_use(
+        set(hans.values()), segment_words, names
+    )
+    in_names = {
+        char: len(inside_right.get(char, ())) + len(inside_left.get(char, ()))
+        for char in set(inside_right) | set(inside_left)
+    }
 
     def by_char(
         found: Mapping[str, set[str]], pieces: Mapping[str, int], index: int
@@ -263,6 +285,9 @@ def measure(
             > threshold
         )
 
+    def built_from(least: int) -> str:
+        return "".join(sorted(char for char, count in in_names.items() if count >= least))
+
     right = pick(inside_right, after_names, THRESHOLD)
     left = pick(inside_left, before_names, THRESHOLD)
     return {
@@ -279,14 +304,15 @@ def measure(
             for piece, count in left_pieces.items()
             if count >= MIN_PIECE_NEIGHBOURS and piece[1] in left and piece not in words
         ),
-        "name_chars": "".join(
-            sorted(
-                char
-                for char in set(inside_right) | set(inside_left)
-                if len(inside_right.get(char, ())) + len(inside_left.get(char, ()))
-                >= MIN_NAME_CHAR_COUNT
-            )
+        "word_chars": "".join(
+            char
+            for char in sorted({*right, *left})
+            if in_names[char] < alone.get(char, 0) + 1
+            and max(len(inside_right.get(char, ())), len(inside_left.get(char, ())))
+            < MANY_NAMES
         ),
+        "any_name_chars": built_from(MIN_ANY_NAME_CHAR_COUNT),
+        "name_chars": built_from(MIN_NAME_CHAR_COUNT),
         "fold": fold_chars,
     }
 

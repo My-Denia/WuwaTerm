@@ -251,14 +251,18 @@ The previous matcher was `wuwaterm-cjk-matcher-v12` (`475dd2ad…`). Its matcher
 
 `wuwaterm-cjk-matcher-v13` (`e12a375f…`, generic speaker labels) and `wuwaterm-cjk-matcher-v14` (`01568712…`, dictionary-surface spellings and the review-v2 article) were the labels of the two changes `v15` carries together, and no release carried either. The previous matcher was `wuwaterm-cjk-matcher-v15` (`0134022f…`). Its matcher inputs are the `v12` ones; the label moves because generic speaker labels (above) are no longer asserted by `review-v2` and their system/interface subset is no longer a translation reference, dictionary-surface admission reads the NFKC spelling channel on protected text and `review-v2`'s source side (a surface stored with `·` also mentions `・` and `･`), and `review-v2`'s target side accepts a lowercase leading `the` for an official form beginning with `The `. The dictionary identity in the translation cache key, the template digest and the request policy do not change with these admission rules, so without the label move cached translations built under the old prompt would keep hitting; the same request can now yield a different prompt and a different report, so stored `v12` resolution contexts and saved manuscript results go stale by the same freshness contract and are re-reviewed.
 
-`wuwaterm-cjk-matcher-v16` (`589e3e9e…`) is the current label. Its matcher inputs are the `v12` ones and the SHA-256 of `name_boundary.json`; it moves because a name that only cuts a longer, unrecorded name is withdrawn (next section), so the same request can yield a different prompt and a different report.
+The previous matcher was `wuwaterm-cjk-matcher-v16` (`589e3e9e…`). Its matcher inputs are the `v12` ones and the SHA-256 of `name_boundary.json`; it moved because a name that only cuts a longer, unrecorded name is withdrawn (next section), so the same request can yield a different prompt and a different report.
+
+`wuwaterm-cjk-matcher-v17` (`ea7b5568…`) is the current label. Its matcher inputs are the `v16` ones with a re-measured `name_boundary.json`; it moves because complete names beside player shorthand (`切长离`) are no longer withdrawn.
 
 ## A short name inside a longer, unrecorded name
 
 Chinese writes no word boundary, so `卡洛` (Carlow) also matches inside `卡洛娅`,
 a name the dictionary does not have. `name_boundary` withdraws such a hit. It
 judges only a two- or three-character surface that the dictionary carries as a
-person and never as a term or a place, and withdraws it when both hold:
+person and never as a term or a place, and only when every character of it
+occurs in at least two official names: hardly any other name is built from `空`,
+so `夏空` is whole wherever it stands. It withdraws the hit when both hold:
 
 - the character touching it belongs *inside* names: counted over distinct
   official names, it stands from the third character on far more often than
@@ -267,6 +271,13 @@ person and never as a term or a place, and withdraws it when both hold:
   dictionary surface (`卡洛威胁我` keeps Carlow because `威胁` is a word), as
   written or with its traditional characters folded to simplified ones, nor a
   two-character piece official text uses on its own beside other words (`拉起`).
+
+Some of these characters are also words of their own, and player shorthand puts
+them right beside a name: `切维里奈` (switch to Verina), `弗洛洛加专武`. A
+character that official text uses as a word more often than names carry it
+decides nothing; the same two questions then go to the next character outwards.
+So `切维里奈` keeps its pair, while `卡洛内娅` is still withdrawn because of `娅`.
+`多` and `里` stay decisive, because fifteen or more official names carry them.
 
 A name that is itself an ordinary word (`教师`) needs much stronger evidence, and
 only from the character after it. There is no list of names in the rule. When
@@ -283,8 +294,10 @@ official sentence). They belong to the pinned game data: see
 [data refresh](data-refresh.md#move-the-pinned-game-data).
 
 What it does not catch: a longer name whose next character is also a common word
-(`要`, `安`) or too rare in official names to be measured, and a title in front of
-a complete name, which is not a cut. In traditional text a word is only seen when
+(`要`, `安`) or too rare in official names to be measured; a longer name that
+goes on with one such word and ends there (`小发` in `小发明`, `克尔` in `费克尔`);
+and a title in front of a complete name, which is not a cut. Two names written
+without a space can still withdraw one of them (`洛瑟拉莉莉`). In traditional text a word is only seen when
 the official traditional text writes its characters: `縣` never occurs there, so
 `安縣` beside a name is not known as a word and can withdraw the name.
 

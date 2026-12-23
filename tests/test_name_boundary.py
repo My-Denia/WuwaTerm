@@ -17,6 +17,7 @@ ENTRIES = tuple(
             ("speaker", "卡洛", "Carlow"),
             ("speaker", "塞维", "Sevi"),
             ("resonator", "安可", "Encore"),
+            ("resonator", "夏空", "Ciaccona"),
         ),
         1,
     )
@@ -30,11 +31,15 @@ ZH_HANT = ((2, "塞維", "塞維"),)
         ("卡洛娅把灯关了。", {}),
         ("塞維尼把燈關了。", {}),
         ("卡洛内娅来了。", {}),
+        ("阿卡洛来了。", {}),
         ("卡洛威胁我。", {0: "卡洛"}),
         ("卡洛伯爵来了。", {0: "卡洛"}),
         ("伶俐安可来了。", {2: "安可"}),
         ("安可说她很累。", {0: "安可"}),
         ("卡洛娅来了，卡洛也来了。", {6: "卡洛"}),
+        # Player shorthand: 切 and 加 are verbs, and no longer name starts with 夏空.
+        ("先切安可，再加卡洛。", {2: "安可", 7: "卡洛"}),
+        ("夏空拉响了警报。", {0: "夏空"}),
     ],
 )
 def test_every_channel_drops_only_the_cut_occurrence(text, names):
@@ -64,7 +69,7 @@ def test_every_channel_drops_only_the_cut_occurrence(text, names):
     assert len(retrieval_text) == len(text)
     assert {
         start: name
-        for name in ("卡洛", "塞維", "安可")
+        for name in ("卡洛", "塞維", "安可", "夏空")
         for start in range(len(text))
         if retrieval_text.startswith(name, start)
     } == names
