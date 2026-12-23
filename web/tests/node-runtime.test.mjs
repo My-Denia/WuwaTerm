@@ -49,6 +49,16 @@ test('local admission persists across restart and handles a lowered character li
   environment.DB.close();
 });
 
+test('self-host defaults carry long manuscripts and stay inside the Core request windows', () => {
+  const environment = createNodeEnvironment(config('defaults'));
+  const limits = environment.WUWATERM_LOCAL_LIMITS;
+  // A calendar-minute window admits up to twice its limit in 60 rolling seconds; Core defaults to 30.
+  assert.ok(2 * limits.upstreamPerMinute <= 30 && 2 * limits.translationsPerMinute <= 30);
+  // Ten 12,000-character manuscripts of seven segments each fit in one day.
+  assert.ok(limits.translationsPerDay >= 70 && limits.charactersPerDay >= 120_000);
+  environment.DB.close();
+});
+
 test('independent Node processes admit only one request against the same durable limit', async () => {
   const source = config('concurrent', { WUWATERM_LOCAL_LIMIT_TERMS_PER_DAY: '1' });
   const environment = createNodeEnvironment(source);
