@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import itertools
 import json
 import logging
 import random
@@ -785,7 +784,7 @@ def test_stream_that_ends_early_is_retried_and_never_delivered():
 
 
 def test_stream_kept_alive_without_an_answer_hits_the_total_timeout():
-    body = _Body(itertools.repeat(b": keep-alive\n\n"))
+    body = _Body([b": keep-alive\n\n"] * 500)
     with pytest.raises(lt.LLMTranslationError) as error:
         _post(
             lambda request: _streamed(body),
@@ -797,13 +796,22 @@ def test_stream_kept_alive_without_an_answer_hits_the_total_timeout():
     assert body.closed
 
 
+def _unread(status, payload):
+    # As on a real connection: the body is not there until someone reads it.
+    return httpx.Response(
+        status,
+        headers={"content-type": "application/json"},
+        stream=_Body([json.dumps(payload).encode()]),
+    )
+
+
 @pytest.mark.parametrize(
     "response",
     [
-        lambda: httpx.Response(429, json={"error": {"code": "insufficient_quota"}}),
-        lambda: httpx.Response(429, json={"error": {"code": "slow_down"}}),
-        lambda: httpx.Response(500, json={"error": "x"}),
-        lambda: _ok("answered without streaming"),
+        lambda: _unread(429, {"error": {"code": "insufficient_quota"}}),
+        lambda: _unread(429, {"error": {"code": "slow_down"}}),
+        lambda: _unread(500, {"error": "x"}),
+        lambda: _unread(200, {"choices": [{"message": {"content": "plain JSON"}}]}),
         lambda: _streamed(_Body([b'data: {"error": {"message": "x"}}\n\n'])),
     ],
 )
