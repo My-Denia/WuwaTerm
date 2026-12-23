@@ -29,6 +29,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from wuwaterm.builder import load_arikatsu_localization_texts, load_json  # noqa: E402
 from wuwaterm.cjk_span import MAX_WORD_LEN, _load_words_text  # noqa: E402
+from wuwaterm.data_source import DataSourceError, inspect_data_source  # noqa: E402
 from wuwaterm.lookup import TermService  # noqa: E402
 from wuwaterm.name_boundary import (  # noqa: E402
     NAME_CATEGORIES,
@@ -290,6 +291,11 @@ def main() -> int:
         commit = service.metadata().get("source_commit")
     if not commit:
         parser.error(f"{args.db} records no source_commit")
+    # The recorded commit is what verify_db.py trusts, so the text must be its text.
+    try:
+        inspect_data_source(args.data_dir, source_commit=commit)
+    except DataSourceError as exc:
+        parser.error(f"{args.data_dir} is not the data {args.db} was built from: {exc}")
     table = {"source_commit": commit, **measure(args.db, official_texts(args.data_dir))}
     args.output.write_text(
         json.dumps(table, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n",

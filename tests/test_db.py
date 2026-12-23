@@ -103,15 +103,14 @@ def test_strong_verifier_accepts_complete_candidate_read_only(verified_db, inter
 
 
 def test_verifier_rejects_a_name_table_measured_on_other_game_data(
-    monkeypatch, verified_db
+    monkeypatch, capsys, verified_db
 ):
     stale = replace(load_name_boundary_table(), source_commit="0" * 40)
     monkeypatch.setattr(verify_db_module, "load_name_boundary_table", lambda: stale)
+    monkeypatch.setattr(sys, "argv", ["verify_db.py", str(verified_db)])
 
-    with pytest.raises(
-        verify_db_module.VerificationError, match="build_name_boundary.py"
-    ):
-        verify_db_module.verify_database(verified_db)
+    assert verify_db_module.main() == 1
+    assert "build_name_boundary.py" in capsys.readouterr().err
 
 
 def test_imported_verifier_closes_read_only_connection(monkeypatch, verified_db):

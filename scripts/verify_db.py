@@ -400,22 +400,23 @@ def _localized_term_errors(
     return errors
 
 
-def _name_boundary_errors(profile_name: str) -> list[str]:
+def _check_name_boundary_table(profile_name: str) -> None:
     """The shipped cut-name table must be measured on the pinned game data.
 
     A table left behind by a data upgrade does not know the new names yet and
-    withdraws some of them, so the candidate must not be promoted with it.
+    withdraws some of them, so no candidate may be promoted with it. This is
+    about the program, not the database: ``verify_database`` also serves the
+    historical replay, which moves the pin.
     """
     if profile_name != DEFAULT_SOURCE_PROFILE_NAME:
-        return []
+        return
     measured = load_name_boundary_table().source_commit
     pinned = get_source_profile(profile_name).pinned_commit
-    if measured == pinned:
-        return []
-    return [
-        f"{TABLE_RESOURCE} was measured on {measured}, the pin is {pinned}; "
-        "run scripts/build_name_boundary.py on this candidate"
-    ]
+    if measured != pinned:
+        raise VerificationError(
+            f"{TABLE_RESOURCE} was measured on {measured}, the pin is {pinned}; "
+            "run scripts/build_name_boundary.py on this candidate"
+        )
 
 
 def verify_database(
@@ -464,7 +465,6 @@ def verify_database(
         if missing:
             errors.append(f"missing or empty categories: {', '.join(missing)}")
         errors.extend(_exact_hit_errors(conn, checks))
-        errors.extend(_name_boundary_errors(profile.name))
         errors.extend(
             _free_text_exclusion_errors(
                 conn, metadata, required=require_free_text_exclusions
@@ -557,6 +557,7 @@ def main() -> int:
     categories = tuple(dict.fromkeys((*REQUIRED_CATEGORIES, *args.min_category)))
     exact_hits = tuple(args.exact_hit) or profile.representative_exact_hits
     try:
+        _check_name_boundary_table(profile.name)
         counts, metadata = verify_database(
             args.db,
             profile_name=profile.name,

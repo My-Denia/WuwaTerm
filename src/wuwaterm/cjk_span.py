@@ -179,8 +179,9 @@ cuts a longer, unrecorded name (卡洛 = Carlow inside 卡洛娅), see
 ``name_boundary``. Translation references, no-model locks, knowledge
 retrieval and review-v2's source side read the same decision. The matcher
 functions, lexicon slice and single-character name sets are the v12 ones, so
-the measured table is not hashed here: it moves with the pinned game data, and
-the dictionary revision already separates those.
+the measured table is not hashed here: a table for new game data normally ships
+with a database rebuilt from it, whose dictionary revision separates the two. A
+table that changes on the same database needs a new label.
 """
 
 from __future__ import annotations
