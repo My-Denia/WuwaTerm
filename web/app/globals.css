@@ -180,6 +180,7 @@ form > .more-actions-menu { margin-top:10px; }
 .long-run:empty { display:none; }
 /* Direct children only: the buttons inside a run keep their room, or a focus ring lands on the line above. */
 .long-run > .actions,.long-run > .long-translate,.long-run > .translate-run { margin-top:0; }
+.run-copy p { margin:0; font-size:13px; }
 .long-run .long-translate { flex:1 1 240px; }
 .long-run .long-translate p { margin:0; }
 .long-run .long-translate .actions { margin-top:8px; }
@@ -796,7 +797,7 @@ form > .more-actions-menu { margin-top:10px; }
   .entity-profiles-grid { grid-template-columns:minmax(0,1fr); }
   .inspector-tabs [role="tab"] { min-height:40px; padding:6px 6px; font-size:11px; }
   .cm6-editor-host .cm-scroller { min-height:180px; max-height:360px; }
-  .toolbar-segment-pill { margin-left:0; }
+  .toolbar-segment-pill,.toolbar-format-pill { display:none; }
   .runtime-drawer { padding:16px; }
   .document-workspace[data-mode="quick"] .editor-pane textarea,.document-workspace[data-mode="quick"] .editor-pane .markdown-preview { min-height:112px; height:120px; }
   /* Touch targets of at least 40px for the small controls a phone shows. */

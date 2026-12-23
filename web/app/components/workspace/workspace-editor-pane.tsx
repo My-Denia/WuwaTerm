@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
+import { memo, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { detectSingleTermCandidate } from '../../../lib/content-intent';
 import { fill, msg } from '../../../lib/messages';
 import type { PoolView } from '../../../lib/runtime-store';
@@ -56,7 +56,21 @@ const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
   entityProfiles: s.entityProfiles,
 });
 
-/** Rarely used exports and debugging switches, folded so the main actions stay few. */
+const PHONE = '(max-width: 540px)';
+/** A phone keeps the two lookups in the toolbar row and folds the other tools into the manuscript's More menu. */
+function usePhoneWidth() {
+  return useSyncExternalStore(
+    onChange => {
+      const media = window.matchMedia(PHONE);
+      media.addEventListener('change', onChange);
+      return () => media.removeEventListener('change', onChange);
+    },
+    () => window.matchMedia(PHONE).matches,
+    () => false,
+  );
+}
+
+/** Rarely used tools, exports and debugging switches, folded so the main actions stay few. */
 function MoreActions({ label, children }: { label: string; children: ReactNode }) {
   return (
     <details className="more-actions-menu" data-testid="more-actions-menu">
@@ -322,8 +336,47 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   );
   const translationClosedNotice = translationClosed && <p className="notice-state">{pool.kind === 'success' && !pool.data.translation_enabled ? m.tMsg.translation_disabled : m.tMsg.translation_pool_exhausted}</p>;
   const translateButton = !quick && ((!!source.trim() && (!target.trim() || sourceDirtyForTranslation)) || translating)
-    && <button className={translatePrimary || longSource ? undefined : 'secondary-button'} type="button" disabled={!source.trim() || phase === 'loading' || translating || semanticRunActive || snapshot.tmPreparing || translationClosed} onClick={onTranslateInReview}>{translating || snapshot.tmPreparing ? m.review.translateLoading : target.trim() ? m.review.translateUpdate : longSource ? semanticMsg(lang).translateLong : m.review.translateIdle}</button>;
-  const translateRun = !quick && <TranslateRun doc={doc} lang={lang} translationClosed={translationClosed} />;
+    && <button className={translatePrimary ? undefined : 'secondary-button'} type="button" disabled={!source.trim() || phase === 'loading' || translating || semanticRunActive || snapshot.tmPreparing || translationClosed} onClick={onTranslateInReview}>{translating || snapshot.tmPreparing ? m.review.translateLoading : target.trim() ? m.review.translateUpdate : longSource ? semanticMsg(lang).translateLong : m.review.translateIdle}</button>;
+  const translateRun = !quick && <TranslateRun doc={doc} lang={lang} translationClosed={translationClosed} copied={copied} onCopy={onCopyTranslation} />;
+  const foldTools = usePhoneWidth() && !quick;
+  const viewTools = <>
+    <button
+      type="button"
+      className="secondary-button toolbar-toggle"
+      aria-pressed={syncScroll}
+      data-sync-scroll={syncScroll ? 'on' : 'off'}
+      onClick={onToggleSyncScroll}
+    >
+      {w.syncScroll}
+    </button>
+    <button
+      type="button"
+      className="secondary-button toolbar-toggle"
+      aria-pressed={markdownPreview}
+      data-markdown-preview={markdownPreview ? 'on' : 'off'}
+      onClick={onToggleMarkdownPreview}
+    >
+      {w.markdownPreview}
+    </button>
+  </>;
+  const selectionTools = <>
+    <button
+      type="button"
+      className="secondary-button toolbar-toggle"
+      onClick={onPromoteSelection}
+    >
+      {m.termbase.promoteSelection}
+    </button>
+    <button
+      type="button"
+      className="secondary-button toolbar-toggle"
+      data-testid="toolbar-concordance-btn"
+      title={m.concordance.toolbarTitle}
+      onClick={onConcordanceSelection}
+    >
+      {m.concordance.toolbarButton}
+    </button>
+  </>;
   const quickActions = quick && <>
     <button type="submit" disabled={!source.trim() || sourceLength > 2000 || phase === 'loading' || translating || translationClosed}>{translating ? m.translation.submitLoading : m.translation.submitIdle}</button>
     {translating && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.translation.cancelWait}</button>}
@@ -350,24 +403,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             {editorLayout === 'split' ? w.layoutSplit : w.layoutStacked}
           </button>
         )}
-        <button
-          type="button"
-          className="secondary-button toolbar-toggle"
-          aria-pressed={syncScroll}
-          data-sync-scroll={syncScroll ? 'on' : 'off'}
-          onClick={onToggleSyncScroll}
-        >
-          {w.syncScroll}
-        </button>
-        <button
-          type="button"
-          className="secondary-button toolbar-toggle"
-          aria-pressed={markdownPreview}
-          data-markdown-preview={markdownPreview ? 'on' : 'off'}
-          onClick={onToggleMarkdownPreview}
-        >
-          {w.markdownPreview}
-        </button>
+        {!foldTools && viewTools}
         {!quick && <button type="button" className="secondary-button toolbar-toggle" data-testid="lookup-selection"
           onClick={() => onLookupSelection(lastSide.current)}>{m.consistency.lookup}</button>}
         {(!quick || Boolean(source.trim() || target.trim())) && (
@@ -381,22 +417,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             {m.contextInspect.toolbarButton}
           </button>
         )}
-        <button
-          type="button"
-          className="secondary-button toolbar-toggle"
-          onClick={onPromoteSelection}
-        >
-          {m.termbase.promoteSelection}
-        </button>
-        <button
-          type="button"
-          className="secondary-button toolbar-toggle"
-          data-testid="toolbar-concordance-btn"
-          title={m.concordance.toolbarTitle}
-          onClick={onConcordanceSelection}
-        >
-          {m.concordance.toolbarButton}
-        </button>
+        {!foldTools && selectionTools}
         {!quick && structuredPillText && (
           <span className="toolbar-format-pill" data-testid="structured-format-pill">
             {structuredPillText}
@@ -566,8 +587,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         <button className="secondary-button" type="button" onClick={() => doc.undo()} disabled={historyLength === 0}>{m.review.undo}</button>
         <button className="secondary-button" type="button" onClick={() => doc.redo()} disabled={redoCount === 0}>{w.redo}</button>
       </div>
-      {quick ? promptRefsOn && <MoreActions label={m.review.moreActions}>{promptRefsToggle}</MoreActions>
-        : !longSource && translateRun}
+      {!quick && !longSource && translateRun}
     </form>
     {/* One hidden file input for both modes, opened by the visible import buttons and kept out of the tab order. */}
     <input ref={fileBox} className="visually-hidden" type="file" tabIndex={-1} accept=".json,.txt,.md,.srt,.csv,.tsv,application/json,text/plain,text/markdown,text/csv,text/tab-separated-values,application/x-subrip" aria-label={m.review.importFileAria} onChange={e => {
@@ -735,6 +755,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           <button type="button" className="secondary-button" onClick={onExportTxt}>{m.review.exportTxt}</button>
         </div>
         <MoreActions label={m.review.moreActions}>
+          {foldTools && <>{viewTools}{selectionTools}</>}
           <button type="button" className="secondary-button" onClick={onExportResult}>{m.review.exportResult}</button>
           <button type="button" className="secondary-button" onClick={onExportMarkdown}>{m.review.exportMarkdown}</button>
           {structuredFormat?.kind === 'srt' && (

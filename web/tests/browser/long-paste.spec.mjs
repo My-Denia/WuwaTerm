@@ -6,6 +6,10 @@ import { expectEditorContains, expectEditorValue, fillEditor } from '../helpers/
 const CAPABILITIES = ['semantic-review-v1', 'translation-context-v1', 'knowledge-retrieval-v1', 'prompt-references-v1'];
 const SIZES = [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
 const LANGUAGES = [{ code: 'zh', button: '中文', s: S }, { code: 'en', button: 'English', s: SE }];
+/** Where the source box is scrolled to, and the toolbar rows a phone shows. */
+const sourceScroll = page => page.locator('[data-editor-id="review-source"] .cm-scroller').evaluate(el => el.scrollTop);
+const toolbarRows = page => page.locator('.editor-toolbar button:visible').evaluateAll(buttons => new Set(buttons.map(b => Math.round(b.getBoundingClientRect().top))).size);
+const copyButton = (page, language) => page.getByRole('button', { name: language.code === 'zh' ? '复制译文' : 'Copy translation', exact: true });
 /** The run counter once every segment is in: "2/2", never "1/2" or "12/22". */
 const FINISHED = /(?<!\d)(\d+)\/\1(?!\d)/u;
 
@@ -44,6 +48,9 @@ for (const size of SIZES) {
       // The action is on screen as soon as the text lands, before anything scrolls to it.
       await expect(startButton(page, language)).toBeInViewport({ ratio: 1 });
       await expect(startButton(page, language)).toBeEnabled();
+      // The pasted article is shown from its beginning, not from where the caret was left.
+      await expect.poll(() => sourceScroll(page)).toBe(0);
+      if (size.width === 390) expect(await toolbarRows(page)).toBe(1);
       await shot(page, testInfo, `2-pasted-${tag}`);
 
       await startButton(page, language).focus();
@@ -57,14 +64,49 @@ for (const size of SIZES) {
       await expect(page.locator('#review-target')).toBeInViewport();
       await shot(page, testInfo, `3-translating-${tag}`);
 
+      // Segments not reached yet are not reported as unpaired.
+      await expect(page.locator('.mismatch-banner')).toHaveCount(0);
+      await expect(copyButton(page, language)).toHaveCount(0);
+
       release();
       await finished(page);
       await expectEditorContains(page, '#review-target', `Translated ${rec.translations.length}.`);
+      await expect(copyButton(page, language)).toBeInViewport({ ratio: 1 });
       await shot(page, testInfo, `4-done-${tag}`);
+      if (tag === '1440-zh' || tag === '390-zh') {
+        await page.emulateMedia({ colorScheme: 'dark' });
+        await shot(page, testInfo, `5-done-dark-${tag}`);
+      }
       expect(rec.translations.map(body => body.to)).toEqual(rec.translations.map(() => 'en'));
     });
   }
 }
+
+test('a paused translation has one way to continue and a scrolled source box is left where the user put it', async ({ page }, testInfo) => {
+  const [zh] = LANGUAGES;
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  const rec = await openQuick(page, SIZES[0], zh, { translateHold: { 2: hold } });
+  await paste(page, longPair(3).source);
+  await expect.poll(() => sourceScroll(page)).toBe(0);
+  const scroller = page.locator('[data-editor-id="review-source"] .cm-scroller');
+  await scroller.hover();
+  await page.mouse.wheel(0, 300);
+  await expect.poll(() => sourceScroll(page)).toBeGreaterThan(0);
+  const at = await sourceScroll(page);
+  await startButton(page, zh).click();
+  await expect.poll(() => rec.translations.length).toBe(2);
+  await page.getByRole('button', { name: zh.s.pause, exact: true }).click();
+  await expect(page.getByRole('button', { name: zh.s.resumeTranslate, exact: true })).toHaveCount(1);
+  await expect(page.locator('.mismatch-banner')).toHaveCount(0);
+  expect(await sourceScroll(page)).toBe(at);
+  await shot(page, testInfo, '6-paused-1440-zh');
+  release();
+  await expect(page.locator('.run-phase')).toContainText('2/');
+  await expect(page.getByRole('button', { name: zh.s.resumeTranslate, exact: true })).toHaveCount(1);
+  await page.getByRole('button', { name: zh.s.resumeTranslate, exact: true }).click();
+  await finished(page);
+});
 
 test('an English article under the automatic direction goes to Chinese and keeps the background setting', async ({ page }) => {
   const [zh] = LANGUAGES;

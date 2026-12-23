@@ -143,6 +143,13 @@ function scrollSelectionIntoBox(element: HTMLTextAreaElement, start: number, end
   element.scrollTop = Math.max(0, Math.round(top - element.clientHeight / 3));
 }
 
+/** One edit that brought in most of a long text: a pasted article, not typing or a small insertion. */
+function pastedArticle(previous: string, next: string): boolean {
+  if (next.length <= 2000) return false;
+  const change = diffDomChange(normalizeLineBreaks(previous), normalizeLineBreaks(next));
+  return !!change && change.inserted.length > next.length / 2;
+}
+
 function readScrollRatio(element: HTMLElement | null): number | null {
   if (!element) return null;
   const max = element.scrollHeight - element.clientHeight;
@@ -379,6 +386,28 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
     if (suppressRaf.current !== null) cancelAnimationFrame(suppressRaf.current);
   }, []);
 
+  // A pasted article would leave the box at its end: show its beginning, once, with the caret left where the paste put it.
+  // Nothing scrolls after that, so a place the user scrolls to is kept.
+  const showStart = useRef(false);
+  const onEditRef = useRef(props.onEdit);
+  useEffect(() => { onEditRef.current = props.onEdit; });
+  const onEdit = useCallback((value: string, edit: EditorEdit) => {
+    if (!edit.composing && pastedArticle(latest.current, value)) showStart.current = true;
+    onEditRef.current(value, edit);
+  }, []);
+  useEffect(() => {
+    // Wait for CodeMirror when the paste is what switched this box to it.
+    if (!showStart.current || (props.enhanced && !useCm6)) return;
+    showStart.current = false;
+    // Two frames: after the handoff from the textarea and the paste's own scroll to the caret, which use one each.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (useCm6Ref.current && cm6Ref.current) { cm6Ref.current.setScrollRatio(0); return; }
+      if (!box.current) return;
+      suppressScrollBriefly();
+      box.current.scrollTop = 0;
+    }));
+  }, [props.value, props.enhanced, useCm6, suppressScrollBriefly]);
+
   useLayoutEffect(() => {
     const pending = pendingTextareaCaretRef.current;
     if (!pending || useCm6) return;
@@ -518,7 +547,7 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
         onHighlightClick={info => {
           onHighlightClickRef.current?.(info);
         }}
-        onEdit={props.onEdit}
+        onEdit={onEdit}
         onUndo={props.onUndo}
         onRedo={props.onRedo}
       />
@@ -537,7 +566,7 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
         suppressScrollBriefly={suppressScrollBriefly}
         onScrollEl={handleScroll}
         onCursorEl={reportCursor}
-        onEdit={props.onEdit}
+        onEdit={onEdit}
         composingRef={composing}
         submittedRef={submitted}
         latestRef={latest}

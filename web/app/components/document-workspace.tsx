@@ -180,7 +180,8 @@ export function DocumentWorkspace() {
   const keepImportButton = useRef<HTMLButtonElement>(null);
   const [verdictFilter, setVerdictFilter] = useState<(typeof FILTERS)[number]['id']>('actionable');
   const [canonicalFindingId, setCanonicalFindingId] = useState<string | null>(null);
-  const [copied, setCopied] = useState<'done' | 'failed' | null>(null);
+  // What the last copy attempt took: "copied" stops showing once the translation is no longer that text.
+  const [copy, setCopy] = useState<{ text: string; result: 'done' | 'failed' } | null>(null);
   const [syncScroll, setSyncScroll] = useState(true);
   const [markdownPreview, setMarkdownPreview] = useState(false);
   const [editorLayout, setEditorLayout] = useState<'split' | 'stacked'>('split');
@@ -856,7 +857,7 @@ export function DocumentWorkspace() {
     else if (outcome.status === 'needs_confirm_structured') setPendingImport({ kind: 'structured', structured: outcome.pendingStructured });
   }
   async function copyTranslation() {
-    try { await navigator.clipboard.writeText(target); setCopied('done'); } catch { setCopied('failed'); }
+    try { await navigator.clipboard.writeText(target); setCopy({ text: target, result: 'done' }); } catch { setCopy({ text: target, result: 'failed' }); }
   }
   function save() { const out = doc.save(); if (out) downloadFile(out.filename, out.content, out.mimeType); }
   function resolveConflictsAndSave() { const out = doc.resolveConflictingChoicesAndSave(); if (out) downloadFile(out.filename, out.content, out.mimeType); }
@@ -1117,7 +1118,7 @@ export function DocumentWorkspace() {
           sourceLength={sourceLength} targetLength={targetLength} charCountText={charCountText}
           validInput={validInput} reviewsClosed={reviewsClosed} translationClosed={translationClosed}
           semanticRunActive={semanticRunActive} holdsWork={holdsWork} basisChanged={basisChanged}
-          waitedSeconds={waitedSeconds} copied={copied} saveStateText={saveStateText} guard={guard}
+          waitedSeconds={waitedSeconds} copied={copy?.text === target ? copy.result : null} saveStateText={saveStateText} guard={guard}
           noticeText={noticeText} errorTextValue={errorTextValue} errorDetails={errorDetails}
           termbaseFeedback={termbase.termbaseFeedback} editorLayout={editorLayout}
           onToggleEditorLayout={() => setEditorLayout(prev => (prev === 'split' ? 'stacked' : 'split'))}
@@ -1132,10 +1133,10 @@ export function DocumentWorkspace() {
           activeTmSegment={tm.activeTmSegment} sourceHighlights={sourceHighlights} targetHighlights={targetHighlights} omittedHighlights={omittedHighlights}
           sourceEditor={sourceEditor} targetEditor={targetEditor} fileBox={fileBox}
           onSubmit={(e: FormEvent) => { e.preventDefault(); void doc.check(true, { reviewsClosed }); }}
-          onTranslateQuick={(e: FormEvent) => { e.preventDefault(); setCopied(null); void doc.translateInReview({ translationClosed }); }}
+          onTranslateQuick={(e: FormEvent) => { e.preventDefault(); setCopy(null); void doc.translateInReview({ translationClosed }); }}
           onCheckFreshBasis={() => void doc.check(false, { reviewsClosed })}
           onTranslateInReview={() => {
-            setCopied(null);
+            setCopy(null);
             if (doc.retranslationNeedsConfirm()) setPendingImport({ kind: 'retranslate' });
             else void doc.translateInReview({ translationClosed });
           }}

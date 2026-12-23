@@ -4,7 +4,8 @@
 // running translation's progress. It subscribes by itself so the run clock does not re-render the editors.
 import { memo, useDeferredValue, useEffect, useMemo, useRef } from 'react';
 import { scalarLength } from '../../../lib/editor-coords';
-import { fill } from '../../../lib/messages';
+import { isLong } from '../../../lib/long-review.ts';
+import { fill, msg } from '../../../lib/messages';
 import { runProgress } from '../../../lib/semantic-run.js';
 import { semanticMsg } from '../../../lib/semantic-messages';
 import type { UiLanguage } from '../../../lib/ui-language';
@@ -23,10 +24,12 @@ const selectTranslateRun = (s: WorkbenchSnapshot) => ({
   lastTranslation: s.lastTranslation,
 });
 
-export const TranslateRun = memo(function TranslateRun({ doc, lang, translationClosed }: {
+export const TranslateRun = memo(function TranslateRun({ doc, lang, translationClosed, copied, onCopy }: {
   doc: WorkbenchController;
   lang: UiLanguage;
   translationClosed: boolean;
+  copied: 'done' | 'failed' | null;
+  onCopy: () => void;
 }) {
   const { draft, semantic, basis, run, now, pairTranslating, tmPreparing, lastTranslation } = useWorkbenchSelector(doc, selectTranslateRun, shallowEqual);
   const s = semanticMsg(lang);
@@ -49,6 +52,9 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
     type="button" className="primary-button" disabled={!resumeRun && (tmPreparing || translationClosed)}
     onClick={() => { if (resumeRun) doc.resumeRun(); else void doc.startTranslateRun(); }}>{s.resumeTranslate}</button>;
 
+  // Once nothing is left to translate, the whole result can be taken from where the progress was.
+  const copyable = !!draft.target.trim() && !runActive && !resumeRun && !resumeText && (translating || isLong(draft));
+  const m = msg(lang);
   // The button that started the run is disabled or gone by now; keep keyboard users on the run's own control.
   const pauseRef = useRef<HTMLButtonElement>(null);
   const sending = translating && (run.phase === 'running' || run.phase === 'waiting');
@@ -70,6 +76,10 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
       <RunProgress lang={lang} run={run} now={now} />
       <p className="run-count">{fill(s.translateProgress, runProgress(run) as { done: number; total: number })}</p>
       <RunActions doc={doc} lang={lang} run={run} pauseRef={pauseRef} continueButton={continueButton} />
+    </div>}
+    {copyable && <div className="actions run-copy">
+      <button type="button" className="secondary-button" onClick={onCopy}>{copied === 'done' ? m.translation.copied : m.translation.copy}</button>
+      {copied === 'failed' && <p role="status">{m.translation.copyFailed}</p>}
     </div>}
   </>;
 });
