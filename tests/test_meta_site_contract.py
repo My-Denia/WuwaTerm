@@ -220,16 +220,7 @@ def test_site_never_forwards_an_unapproved_key_from_the_real_meta_body(
 
     contaminated = dict(body)
     contaminated["source_repo_url"] = "not-a-version-field"
-    projected = _project(contaminated)
-    # Released Web up to 0.19.0 refuses the whole body; later Web drops the key.
-    # Remove the 502 branch once contracts/web-ref.txt is past 0.19.0.
-    if projected["status"] == 502:
-        assert projected["body"] == {
-            "status": "unavailable",
-            "reason": "upstream_schema_mismatch",
-        }
-    else:
-        _assert_projection(projected, RECORDED)
+    _assert_projection(_project(contaminated), RECORDED)
 
 
 def test_site_rejects_a_partial_provenance_shape_on_the_real_meta_body(

@@ -417,13 +417,12 @@ def test_a_request_waiting_for_the_provider_reports_the_post_stage(
     assert record["stage"] == "llm_post"
     assert record["llm_calls"] == "1"
     assert record["direction"] == "zh->en"
-    # The slot was free, so the budget went into the unanswered POST: the
-    # stage is the POST and its time is reported even though the span never
-    # closed. Zero would be the bug — a request that died in the provider wait
-    # would look like it never reached the provider.
-    assert float(record["slot_wait_ms"]) == 0.0, record
-    assert float(record["llm_post_ms"]) > 0.0, record
-    assert float(record["llm_post_ms"]) <= float(record["elapsed_ms"]), record
+    # Acquiring a free slot can still take measurable time. The hanging POST
+    # must account for far more time, even though its span never closed.
+    waited = float(record["slot_wait_ms"])
+    posted = float(record["llm_post_ms"])
+    assert 0.0 <= waited < posted / 10, record
+    assert posted <= float(record["elapsed_ms"]), record
     assert float(record["elapsed_ms"]) >= REQUEST_BUDGET_SECONDS * 1000 * 0.95
 
     stream = "\n".join(recorder.messages)
