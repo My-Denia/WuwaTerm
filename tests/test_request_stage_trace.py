@@ -418,7 +418,7 @@ def test_a_request_waiting_for_the_provider_reports_the_post_stage(
     assert record["llm_calls"] == "1"
     assert record["direction"] == "zh->en"
     # Acquiring a free slot can still take measurable time. The hanging POST
-    # must account for far more time, even though its span never closed.
+    # must account for far more time: its cancelled attempt is still counted.
     waited = float(record["slot_wait_ms"])
     posted = float(record["llm_post_ms"])
     assert 0.0 <= waited < posted / 10, record
