@@ -118,6 +118,38 @@ def _within_compact_budget(body: str, source: str) -> bool:
     return len(source) <= 120 and len(body) <= 120
 
 
+@pytest.mark.parametrize(
+    ("traditional", "simplified"),
+    [
+        ("清風揮出風刃，擊退風靈。", "清风挥出风刃，击退风灵。"),
+        ("鳴潮中風衛隊巡查官守護此處。", "鸣潮中风卫队巡查官守护此处。"),
+    ],
+)
+def test_traditional_text_gets_the_cards_of_its_simplified_twin(
+    v6_artifact, traditional: str, simplified: str
+) -> None:
+    kb_path, terms_db = v6_artifact
+    translator = _translator(terms_db, kb_path)
+    try:
+        shown = {}
+        for text in (traditional, simplified):
+            _exact, plan = translator.plan_translation(text)
+            assert plan is not None and plan.domain_knowledge_render is not None
+            render = plan.domain_knowledge_render
+            items = (*render.selected_candidates, *render.background_facts)
+            assert items
+            surfaces = [getattr(i, "source_surface", None) or i.surface for i in items]
+            # What the prompt shows is the text's own spelling.
+            assert all(surface in text for surface in surfaces)
+            shown[text] = [
+                (item.entity_id, text.index(surface))
+                for item, surface in zip(items, surfaces, strict=True)
+            ]
+        assert shown[traditional] == shown[simplified]
+    finally:
+        translator.service.close()
+
+
 def test_runtime_projects_v6_dossiers_senses_and_phrases(v6_artifact) -> None:
     kb_path, terms_db = v6_artifact
     service = TermService(terms_db)

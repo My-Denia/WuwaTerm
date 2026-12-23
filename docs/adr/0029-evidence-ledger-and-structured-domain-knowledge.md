@@ -104,7 +104,9 @@ that were coupled, not independent:
    ordered exactly like the exact index, and exclusion policy is inherited
    from the simplified owner unless an exact row already owns the surface:
    one ordinary-word alias cannot withdraw an established lock, and one
-   Traditional surface cannot silently change another sense's policy.
+   Traditional surface cannot silently change another sense's policy. Since
+   2026-12-24 matching folds the text instead of adding a source for each
+   surface: see the ADR 0027 amendment of that date.
 
 4. **Long documents get one wider execution window and honest cross-segment
    state.** The application path now segments at

@@ -26,9 +26,15 @@ does not distribute generated game data or generated SQLite databases.
   name. Since 0.36.0 a short name that only cuts a longer, unrecorded one is left
   out, and 切长离, 加守岸人 or 夏空拉响 were mistaken for such cuts. In player text
   29 spellings of playable characters were affected and 2 still are; every real
-  cut found before is still left out. The matcher label is now
-  `wuwaterm-cjk-matcher-v17` (`MATCHER_REVISION =
-  9841e27d825cdf3ef075f6a31c205e963e7f8a04a3afcceb37f0937f3759d360`), so stored
+  cut found before is still left out.
+- Translation recognises an official name in any mix of traditional and
+  simplified characters. Before, a traditional manuscript had to spell a name
+  exactly as the official traditional text does: 維裡奈 (official 維里奈) or 潜謀
+  (official 潛謀) reached the model without the official name. The same applies
+  to character cards from the knowledge base and to locks without a model.
+  Text and positions stay as written.
+- The matcher label is now `wuwaterm-cjk-matcher-v18` (`MATCHER_REVISION =
+  917032c4b923f2263c25dd3b59625de8960f3983352a4191f0b4025ab56fd83e`), so stored
   resolution contexts and saved manuscript results are reviewed again.
 - An answer that the model provider reports as interrupted is requested again.
   Core used to accept the half answer as a finished one.

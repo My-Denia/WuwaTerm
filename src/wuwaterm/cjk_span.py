@@ -189,6 +189,13 @@ name, a character that official text rather uses as a word of its own decides
 nothing, and a name with a character few other names have is never judged. Other
 speakers keep the v16 rule. The matcher functions, lexicon slice and
 single-character name sets are the v12 ones.
+
+wuwaterm-cjk-matcher-v18 reads the scanned text and the dictionary spellings
+through the traditional-to-simplified map of ``name_boundary.json``, so one
+simplified row matches every traditional or mixed spelling of a name (維裡奈).
+Only a traditional surface with its own wording (迷霧 for 米丝蒂) or with several
+official names (父親) is still a row of its own, matched as written; offsets and
+shown text stay those of the source.
 """
 
 from __future__ import annotations
@@ -382,4 +389,4 @@ def crosses_cjk_word_boundary(text: str, start: int, end: int) -> bool:
     return bool(native_lexicon_gate().crosses_cjk_word_boundary(text, start, end))
 
 
-MATCHER_REVISION = "9841e27d825cdf3ef075f6a31c205e963e7f8a04a3afcceb37f0937f3759d360"
+MATCHER_REVISION = "917032c4b923f2263c25dd3b59625de8960f3983352a4191f0b4025ab56fd83e"

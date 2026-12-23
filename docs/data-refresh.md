@@ -133,8 +133,9 @@ A pull request that moves the pin in `src/wuwaterm/constants.py` also re-measure
 The script stops unless the checkout is the pinned commit the candidate was built
 from, and the file records that commit. `scripts/verify_db.py` rejects every
 candidate while it differs from the pin, and so do its tests in CI. A
-table left on older data withdraws some of the new characters' names. Rebuilding
-on unchanged data writes the same bytes, so nobody else needs this step. It takes
+table left on older data withdraws some of the new characters' names and does not
+know traditional characters the new text uses for the first time. Rebuilding on
+unchanged data writes the same bytes, so nobody else needs this step. It takes
 about 20 seconds.
 
 A changed table also changes `MATCHER_REVISION` in `src/wuwaterm/cjk_span.py`,

@@ -253,7 +253,9 @@ The previous matcher was `wuwaterm-cjk-matcher-v12` (`475dd2ad…`). Its matcher
 
 The previous matcher was `wuwaterm-cjk-matcher-v16` (`589e3e9e…`). Its matcher inputs are the `v12` ones and the SHA-256 of `name_boundary.json`; it moved because a name that only cuts a longer, unrecorded name is withdrawn (next section), so the same request can yield a different prompt and a different report.
 
-`wuwaterm-cjk-matcher-v17` (`9841e27d…`) is the current label. Its matcher inputs are the `v16` ones with a re-measured `name_boundary.json`; it moves because the complete name of a playable character beside player shorthand (`切长离`) is no longer withdrawn.
+`wuwaterm-cjk-matcher-v17` (`9841e27d…`) was the label of the change before, and no release carried it. Its matcher inputs are the `v16` ones with a re-measured `name_boundary.json`; it moved because the complete name of a playable character beside player shorthand (`切长离`) is no longer withdrawn.
+
+`wuwaterm-cjk-matcher-v18` (`917032c4…`) is the current label. Its matcher inputs are the `v17` ones with a larger traditional-to-simplified map in `name_boundary.json`; it moves because translation finds an official name in any mix of traditional and simplified characters (next section but one), so the same request can yield a different prompt.
 
 ## A short name inside a longer, unrecorded name
 
@@ -306,6 +308,32 @@ the next name or word looks like a name's end (`洛瑟拉莉莉`, `露帕拉了`
 traditional text a word is only seen when the official traditional text writes
 its characters: `縣` never occurs there, so `安縣` beside a name is not known as a
 word and can withdraw the name.
+
+## Official names in traditional and mixed Chinese
+
+Players write one name in several ways: `维里奈`, `維里奈`, `維裡奈`; `潛謀`, or
+`潜謀` with one character of each script. Translation matches all of them against
+one row, the simplified official name:
+
+- The search reads a copy of the text in which `name_boundary.fold_script`
+  replaces each traditional character by its simplified one. The copy is as long
+  as the text, so every position holds in both. Whatever is shown, stored, sent
+  to the model or kept as a user's choice is cut from the text as written.
+- The map is read off the official parallel text: `scripts/build_name_boundary.py`
+  pairs lines of equal length character by character, keeps a pair only where the
+  characters beside it agree too, and maps only characters that belong to
+  traditional writing. A character that words of the simplified lexicon use as
+  well (`著`, `乾`) is never replaced in a search, so a simplified text reads as
+  before.
+- Two kinds of traditional surface stay rows of their own and match only as
+  written: a different wording (`迷霧` is `米丝蒂`), and one with several official
+  names (`父親`), which is offered to a model and never locked.
+- A two-character name that only speakers carry accepts only its official
+  spellings: `賽裡` in `競賽裡` is not the speaker `赛里`, officially `賽里`.
+
+Exact lookup, the candidate search and `review-v2` still compare the official
+traditional surfaces as stored. A character the official text does not use (`説`,
+`妳`) has no pair and matches nothing.
 
 ## Closed-class skill stem references (`zh->en` only)
 

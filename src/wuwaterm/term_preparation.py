@@ -21,6 +21,7 @@ from .cjk_span import (
 from .domain_knowledge import has_query_domain_context
 from .english_plural import plural_forms
 from .knowledge_probes import iter_latin_token_spans
+from .name_boundary import fold_script
 from .normalize import LINE_BREAK_RE, LINE_BREAKS, has_cjk, match_view
 from .text_spans import clause_units
 from .protected_text import PLACEHOLDER_PREFIX, ProtectedText
@@ -708,7 +709,7 @@ def _recorded_spelling_supported(source: str, matched_text: str) -> bool:
     """
     actual = _MatchView(matched_text).text
     actual_folded = actual.casefold()
-    for form in (source, *spelling_candidates(source)):
+    for form in map(fold_script, (source, *spelling_candidates(source))):
         if actual == form:
             return True
         # The soft-casing channel is case-insensitive and adds a bounded
@@ -1287,6 +1288,10 @@ def _append_reference_occurrence(
     origin: str = "dictionary",
     reason: str = "",
 ) -> None:
+    written = occurrence.matched_text
+    if has_cjk(source) and fold_script(source) == source and fold_script(written) != written:
+        # A name found through its simplified spelling is shown as the text has it.
+        source = written
     key = (source, zh, en, category)
     existing_index = index_by_key.get(key)
     if existing_index is None:
@@ -1597,9 +1602,10 @@ def _resolve_extended(
 class _MatchView:
     """Case-sensitive retrieval text with boundaries in the visible source.
 
-    A compatibility expansion may contain several apparent words. Only its
-    outer boundaries can delimit a real source span. Never fold spaces or
-    combine marks across a protected segment boundary.
+    Traditional characters read as simplified, one for one. A compatibility
+    expansion may contain several apparent words. Only its outer boundaries can
+    delimit a real source span. Never fold spaces or combine marks across a
+    protected segment boundary.
     """
 
     def __init__(
@@ -1608,9 +1614,10 @@ class _MatchView:
     ) -> None:
         self.source = source
         self.excluded = excluded
-        self.text, self.original, self.normalized = match_view(
+        text, self.original, self.normalized = match_view(
             source, cuts=cuts, normalize=normalize
         )
+        self.text = fold_script(text)
 
     def surface_spans(self, surface: str) -> tuple[tuple[int, int], ...]:
         """Project every spelling back to the text used for local snippets."""
@@ -1624,7 +1631,7 @@ class _MatchView:
 
     def segment(self, source: str, start: int) -> tuple[str, int]:
         if not self.normalized:
-            return source, start
+            return self.text[start : start + len(source)], start
         offset = self.normalized[start]
         return self.text[offset:self.normalized[start + len(source)]], offset
 
@@ -1674,13 +1681,49 @@ class _MatchView:
         return active.select_projected_spans_batch(
             self.text,
             self.source,
-            self.original,
-            [(self.normalized[start], self.normalized[start + len(part)]) for part, start in parts],
+            self.original or {index: index for index in range(len(self.text) + 1)},
+            [
+                (offset, offset + len(query))
+                for query, offset in (self.segment(part, start) for part, start in parts)
+            ],
             self.excluded,
             allow_plural_inflection=allow_plural_inflection,
             nfkc_spellings=nfkc_spellings,
             withdrawn=withdrawn,
         )
+
+
+def _spans_in_text(
+    text: str, matcher: TermSpanMatcher, *, withdrawn: bool
+) -> list[tuple[int, int, str]]:
+    """Every selected (or withdrawn) name as ``(start, end, matched surface)``."""
+    view = _MatchView(
+        text, excluded=getattr(matcher.lockable, "excluded_sources", frozenset())
+    )
+    spans, = view.select(
+        [(text, 0)],
+        matcher.lockable,
+        matcher,
+        allow_plural_inflection=False,
+        nfkc_spellings=matcher.nfkc_spellings,
+        withdrawn=withdrawn,
+    )
+    return [(*view.source_span(span.start, span.end), span.source) for span in spans]
+
+
+def matching_text(text: str, matcher: TermSpanMatcher) -> str:
+    """``text`` as the databases spell it, same length, for the knowledge path.
+
+    A traditional name with its own wording (迷霧 for 米丝蒂) is stored that way
+    and stays as written.
+    """
+    folded = fold_script(text)
+    if folded == text:
+        return text
+    for start, end, surface in _spans_in_text(text, matcher, withdrawn=False):
+        if fold_script(surface) != surface:
+            folded = folded[:start] + text[start:end] + folded[end:]
+    return folded
 
 
 def without_cut_names(text: str, matcher: TermSpanMatcher) -> str:
@@ -1691,19 +1734,7 @@ def without_cut_names(text: str, matcher: TermSpanMatcher) -> str:
     """
     if not has_cjk(text):
         return text
-    view = _MatchView(
-        text, excluded=getattr(matcher.lockable, "excluded_sources", frozenset())
-    )
-    spans, = view.select(
-        [(text, 0)],
-        matcher.lockable,
-        matcher,
-        allow_plural_inflection=False,
-        nfkc_spellings=matcher.nfkc_spellings,
-        withdrawn=True,
-    )
-    for span in spans:
-        start, end = view.source_span(span.start, span.end)
+    for start, end, _surface in _spans_in_text(text, matcher, withdrawn=True):
         text = text[:start] + "\ufffc" * (end - start) + text[end:]
     return text
 

@@ -1,17 +1,18 @@
-"""Native ``zh-Hant`` surfaces participate in translation term matching.
+"""Traditional Chinese text finds the same official names as simplified text.
 
-Schema 3 stores the official Traditional Chinese surface beside its simplified
-row. Exact lookup already reads it, but the translation matcher builds from
-``DictionarySnapshot.lockable_snapshot()``; without these rows a Traditional
-Chinese article loses most of its official term locks and references. These
-tests use real ``TermService``/``SentenceTranslator`` instances over a temporary
-schema-3 database, plus the pure snapshot builder for the policy edges.
+Matching reads its text through ``fold_script``, so a traditional or mixed
+spelling needs no row of its own; only an official ``zh-Hant`` surface with its
+own wording does. These tests use real ``TermService``/``SentenceTranslator``
+instances over a temporary schema-3 database, plus the pure snapshot builder for
+the policy edges.
 """
 
 from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+
+import pytest
 
 from tests._product_test_helpers import (
     exclusion_metadata_json,
@@ -24,6 +25,7 @@ from wuwaterm.models import TermEntry, TermRecord
 from wuwaterm.normalize import normalize_text
 from wuwaterm.sentence import SentenceTranslator
 from wuwaterm.term_matching import TermSpanMatcher
+from wuwaterm.term_preparation import prepare_term_segment
 
 
 def _record(
@@ -108,6 +110,83 @@ def test_zh_hant_surfaces_lock_and_reference_official_pairs(tmp_path: Path) -> N
         translator.service.close()
 
 
+@pytest.mark.parametrize(
+    ("text", "written", "names"),
+    [
+        ("隊伍：維裡奈。", "維裡奈", ["Verina"]),
+        ("隊伍：維里奈。", "維里奈", ["Verina"]),
+        ("队伍：维里奈。", "维里奈", ["Verina"]),
+        ("固有技能：潜謀。", "潜謀", ["Secret Strategist"]),
+        # The two-character speaker 赛里 is only ever written 赛里 or 賽里.
+        ("一場競賽裡的事。", "", []),
+        ("賽里來了。", "賽里", ["Sari"]),
+        # An official surface with its own wording never lends its folded form.
+        ("她叫迷霧。", "迷霧", ["Misty"]),
+        ("海边起了迷雾。", "", []),
+        ("敵人：夢魘亞當・碎骨", "夢魘亞當・碎骨", ["Nightmare: Adam Smasher"]),
+        ("技能：佩洛，悠著點", "佩洛，悠著點", ["Pero, Easy"]),
+        # Several official names: a model chooses, nothing is written without one.
+        ("父親來了。", "父親", ["Father", "Chisa's Father"]),
+    ],
+)
+def test_a_name_is_found_in_any_script_and_shown_as_written(
+    text: str, written: str, names: list[str]
+) -> None:
+    entries = (
+        _entry(1, "维里奈", "Verina", category="resonator"),
+        _entry(2, "潜谋", "Secret Strategist", category="skill"),
+        _entry(3, "赛里", "Sari", category="speaker"),
+        _entry(4, "米丝蒂", "Misty", category="speaker"),
+        _entry(5, "梦魇亚当·重锤", "Nightmare: Adam Smasher", category="echo"),
+        _entry(6, "碎骨", "Skull Thrasher", category="weapon"),
+        _entry(7, "佩洛，悠着点", "Pero, Easy", category="skill"),
+        _entry(8, "父亲", "Father", category="speaker"),
+        _entry(9, "父亲", "Chisa's Father", category="speaker"),
+    )
+    bundle = build_lockable_snapshot(
+        {},
+        entries,
+        zh_hant_surfaces=_hant_rows(
+            (1, "維里奈"),
+            (3, "賽里"),
+            (4, "迷霧"),
+            (5, "夢魘亞當·碎骨"),
+            (7, "佩洛，悠著點"),
+            (8, "父親"),
+            (9, "父親"),
+        ),
+    )
+
+    def prepare(to_chinese: bool | None):
+        return prepare_term_segment(
+            text,
+            lockable=bundle.eligible_lockable,
+            context_text=text,
+            context_offset=0,
+            categories=bundle.source_categories,
+            reference_only=bundle.reference_only_sources,
+            to_chinese=to_chinese,
+            allow_plural_inflection=False,
+            nfkc_spellings=bundle.nfkc_spellings,
+            placeholder_prefix="__WUWA_TERM_0123456789abcdef_",
+            reference_candidates=bundle.reference_candidates,
+            soft_sources=bundle.soft_sources,
+            matcher=bundle.matcher,
+        )
+
+    prepared = prepare(False)
+    assert prepared.locked_text == text
+    assert [
+        (ref.source, ref.en, [text[o.start : o.end] for o in ref.occurrences])
+        for ref in prepared.references
+    ] == [(written, name, [written]) for name in names]
+
+    # Without a model every lock is written out in English.
+    without_model = prepare(None)
+    assert [en for _, _, en in without_model.locks] == (names if len(names) == 1 else [])
+    assert without_model.locked_text.endswith(text.partition(written)[2] if names else text)
+
+
 def test_zh_hans_exact_surface_keeps_ownership_over_zh_hant_alias(
     tmp_path: Path,
 ) -> None:
@@ -115,33 +194,27 @@ def test_zh_hans_exact_surface_keeps_ownership_over_zh_hant_alias(
         tmp_path / "terms.db",
         (
             _record(
-                "星炬学院",
-                "Startorch Academy",
-                hant="星炬學院",
-                category="location",
-                source_id="10",
+                "米丝蒂", "Misty", hant="神威", category="location", source_id="10"
             ),
-            _record(
-                "星炬學院", "Simplified Owner", category="location", source_id="11"
-            ),
+            _record("神威", "Simplified Owner", category="location", source_id="11"),
         ),
     )
     translator = SentenceTranslator(db_path)
     try:
         bundle = translator._lockable_bundle()
-        assert dict(bundle.eligible_lockable)["星炬學院"] == ("星炬學院", "Simplified Owner")
+        assert dict(bundle.eligible_lockable)["神威"] == ("神威", "Simplified Owner")
 
         # The canonical row owns the surface and is the only pair the no-model
         # path can substitute; the traditional alias never replaces it.
-        assert [(zh, en) for _, zh, en in translator.lock_terms("星炬學院").locks] == [
-            ("星炬學院", "Simplified Owner")
+        assert [(zh, en) for _, zh, en in translator.lock_terms("神威").locks] == [
+            ("神威", "Simplified Owner")
         ]
         references = translator._lock_terms_with_references(
-            "星炬學院", to_chinese=False
+            "神威", to_chinese=False
         ).references
         assert {ref.as_tuple() for ref in references} == {
-            ("星炬學院", "星炬學院", "Simplified Owner", "location"),
-            ("星炬學院", "星炬学院", "Startorch Academy", "location"),
+            ("神威", "神威", "Simplified Owner", "location"),
+            ("神威", "米丝蒂", "Misty", "location"),
         }
     finally:
         translator.service.close()
@@ -192,9 +265,6 @@ def test_single_meaning_zh_hant_surface_keeps_its_own_candidates(
         # ``Echo`` is shared by two official pairs, but the traditional surface
         # belongs to 回声 only. Falling back to the English candidate table here
         # used to pull the unrelated 声骸 meaning into the prompt.
-        assert translator._reference_candidates().get("回聲") == (
-            ("回声", "Echo", "core_term"),
-        )
         references = translator._lock_terms_with_references(
             "回聲", to_chinese=False
         ).references
@@ -231,37 +301,40 @@ def test_zh_hant_alias_collision_does_not_leak_into_a_single_meaning_alias(
 
 
 def test_zh_hant_inherits_reference_only_policy() -> None:
-    entries = (_entry(1, "声骸", "Echo"), _entry(2, "长离", "Changli"))
+    entries = (_entry(1, "米丝蒂", "Misty"), _entry(2, "雅各布", "Jacob"))
     snapshot = build_lockable_snapshot(
         {},
         entries,
-        reference_only=frozenset({"声骸"}),
-        zh_hant_surfaces=_hant_rows((1, "聲骸"), (2, "長離")),
+        reference_only=frozenset({"米丝蒂"}),
+        zh_hant_surfaces=_hant_rows((1, "迷霧"), (2, "雅各")),
     )
-    assert "聲骸" in snapshot.reference_only_sources
-    assert "聲骸" in snapshot.context_gated_reference_only_sources
-    assert "長離" not in snapshot.reference_only_sources
-    assert dict(snapshot.eligible_lockable)["聲骸"] == ("声骸", "Echo")
+    assert "迷霧" in snapshot.reference_only_sources
+    assert "迷霧" in snapshot.context_gated_reference_only_sources
+    assert "雅各" not in snapshot.reference_only_sources
+    assert dict(snapshot.eligible_lockable)["迷霧"] == ("米丝蒂", "Misty")
 
 
 def test_zh_hant_inherits_exclusion_policy(tmp_path: Path) -> None:
     db_path = make_terms_db(
         tmp_path / "terms.db",
-        (_record("声骸", "Echo", hant="聲骸", source_id="1"),),
+        (
+            _record("声骸", "Echo", hant="聲骸", source_id="1"),
+            _record("米丝蒂", "Misty", hant="迷霧", source_id="2"),
+        ),
     )
     set_metadata_value(
         db_path,
         FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
-        exclusion_metadata_json([("声骸", 12, 2)]),
+        exclusion_metadata_json([("声骸", 12, 2), ("米丝蒂", 12, 2)]),
     )
-    service = TermService(db_path)
+    translator = SentenceTranslator(db_path)
     try:
-        snapshot = service.snapshot().lockable_snapshot()
-        assert "聲骸" not in snapshot.source_categories
-        assert "聲骸" in snapshot.eligible_lockable.excluded_sources
-        assert "聲骸" not in snapshot.reference_candidates
+        locked = translator._lock_terms_with_references(
+            "聲骸與迷霧。", to_chinese=False
+        )
+        assert (locked.locks, locked.references) == ((), ())
     finally:
-        service.close()
+        translator.service.close()
 
 
 def test_single_character_zh_hant_gate_is_not_bypassed() -> None:
@@ -272,13 +345,13 @@ def test_single_character_zh_hant_gate_is_not_bypassed() -> None:
     snapshot = build_lockable_snapshot(
         {},
         entries,
-        zh_hant_surfaces=_hant_rows((1, "燈"), (2, "椿")),
+        zh_hant_surfaces=_hant_rows((1, "炬"), (2, "椿")),
     )
     eligible = {source for source, _official in snapshot.eligible_lockable}
     # A one-character alias that is not the simplified character itself stays
     # out of the matcher; the gate is the same one the simplified path uses.
-    assert "燈" not in eligible
-    assert "燈" in snapshot.source_categories
+    assert "炬" not in eligible
+    assert "炬" in snapshot.source_categories
     assert "椿" in eligible
 
 
@@ -476,16 +549,7 @@ def test_zh_hant_gate_keeps_the_ordinary_lockable_landscape(
         with_hant = service.snapshot().lockable_snapshot()
     finally:
         service.close()
+    # A spelling that only differs in script costs no row and no pattern.
     without_hant = build_lockable_snapshot(metadata, entries)
-    assert with_hant.hant_official_sources
-    hant_rows = {
-        (source, pair)
-        for source, pair in with_hant.eligible_lockable
-        if source in with_hant.hant_official_sources
-    }
-    assert hant_rows
-    # Only the native traditional surfaces themselves join the lockable set;
-    # no other surface becomes a hard lock.
-    assert set(with_hant.eligible_lockable) - hant_rows == set(
-        without_hant.eligible_lockable
-    )
+    assert with_hant.eligible_lockable == without_hant.eligible_lockable
+    assert with_hant.matcher.pattern_count == without_hant.matcher.pattern_count

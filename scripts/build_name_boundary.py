@@ -71,29 +71,39 @@ def official_texts(data_dir: Path) -> dict[str, dict[str, str]]:
 def learn_fold(hant: Mapping[str, str], hans: Mapping[str, str]) -> dict[str, str]:
     """Traditional -> simplified characters read off equally long parallel lines.
 
-    The two texts also differ in wording, which pairs 组 with 块 and 透 with 通, so
-    a pair alone proves nothing: only a character that is mostly written in
-    traditional text folds.
+    The two texts also differ in wording, which pairs 组 with 块 and hides 訊/讯
+    behind 資訊/信息. The second pass therefore counts a pair only where the
+    Chinese characters beside it already agree, and only a character that is
+    mostly written in traditional text folds at all.
     """
-    pairs: dict[str, Counter[str]] = defaultdict(Counter)
     in_hant = Counter(char for line in hant.values() for char in line)
     in_hans = Counter(char for line in hans.values() for char in line)
-    for key, traditional in hant.items():
-        simplified = hans.get(key)
-        if simplified is None or len(simplified) != len(traditional):
-            continue
-        for a, b in zip(traditional, simplified, strict=True):
-            if is_cjk_text(a) and is_cjk_text(b):
-                pairs[a][b] += 1
-    fold = {}
-    for char, counts in pairs.items():
-        best, count = counts.most_common(1)[0]
-        if (
-            best != char
-            and count >= MIN_FOLD_SHARE * sum(counts.values())
-            and in_hant[char] > MIN_TRADITIONAL_RATIO * in_hans[char]
-        ):
-            fold[char] = best
+    lines = [
+        list(zip(traditional, hans[key], strict=True))
+        for key, traditional in hant.items()
+        if len(hans.get(key, "")) == len(traditional)
+    ]
+    fold: dict[str, str] = {}
+    for beside_must_agree in (False, True):
+        pairs: dict[str, Counter[str]] = defaultdict(Counter)
+        for line in lines:
+            agrees = [
+                not beside_must_agree or not is_cjk_text(a + b) or fold.get(a, a) == b
+                for a, b in line
+            ] + [True]
+            for index, (a, b) in enumerate(line):
+                # At index 0 the character before is the padding at the end.
+                if agrees[index - 1] and agrees[index + 1] and is_cjk_text(a + b):
+                    pairs[a][b] += 1
+        fold = {}
+        for char, counts in pairs.items():
+            best, count = counts.most_common(1)[0]
+            if (
+                best != char
+                and count >= MIN_FOLD_SHARE * sum(counts.values())
+                and in_hant[char] > MIN_TRADITIONAL_RATIO * in_hans[char]
+            ):
+                fold[char] = best
     return fold
 
 

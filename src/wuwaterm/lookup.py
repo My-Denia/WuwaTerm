@@ -36,7 +36,12 @@ from .models import (
     LookupResult,
     TermEntry,
 )
-from .name_boundary import NameBoundary
+from .name_boundary import (
+    NameBoundary,
+    fold_script,
+    misread_speakers,
+    surface_categories,
+)
 from .normalize import normalize_text
 from .skill_references import SkillReference, skill_references
 from .term_classification import (
@@ -57,6 +62,7 @@ from .term_matching import (
     is_eligible_lockable,
     model_reference_candidates,
     soft_casing_reference_index,
+    spelling_candidates,
     with_meaning,
 )
 
@@ -450,15 +456,27 @@ def build_lockable_snapshot(
     """Build an immutable :class:`LockableSnapshot` from one dictionary view.
 
     ``zh_hant_surfaces`` are the native Traditional Chinese ``(term_id,
-    surface, normalized)`` rows of ``term_localizations``. They extend span
-    matching only: each resolves to the same official ``(zh, en)`` pair as its
-    simplified row, so ``en -> zh`` keeps emitting ``entry.zh``. The default
-    empty sequence keeps every existing caller's behavior unchanged.
+    surface, normalized)`` rows of ``term_localizations``. Matching reads its
+    text through ``fold_script``, so only two kinds of surface stay sources of
+    their own, in each way their dots and brackets are typed: one with its own
+    wording (迷霧 for 米丝蒂), and one with several official names (父親), which
+    is offered to a model but never locked. They match as written, never folded,
+    and resolve to the same official ``(zh, en)`` pairs as their simplified rows.
     """
     # The snapshot reads the entries again later, so it needs its own fixed copy.
     entries = tuple(entries)
     pre_exclusion_sources = exact_lockable_source_records(entries)
-    hant_owners = zh_hant_source_records(entries, zh_hant_surfaces)
+    own_rows = {
+        surface: owners
+        for surface, owners in zh_hant_source_records(entries, zh_hant_surfaces).items()
+        if {(owner.zh, owner.en) for owner in owners}
+        != {(fold_script(surface), owners[0].en)}
+    }
+    hant_owners = {
+        spelling: owners
+        for surface, owners in own_rows.items()
+        for spelling in spelling_candidates(surface)
+    } | own_rows
     base_excluded = free_text_exclusions(
         metadata, logger=logger
     ) | generic_speaker_system_label_sources(entries)
@@ -515,7 +533,8 @@ def build_lockable_snapshot(
         single_char_sources=tuple(
             row for row in rows if len(row[0]) == 1 and is_cjk_character(row[0])
         ),
-        excluded_sources=excluded,
+        excluded_sources=excluded
+        | misread_speakers(surface_categories(entries, zh_hant_surfaces)),
     )
     resolved_reference_only = (
         reference_only
@@ -550,7 +569,7 @@ def build_lockable_snapshot(
         {source: official[2] for source, official in sources.items()}
     )
     # Compiling the matcher is the memory peak; let it reuse what these held.
-    del hant_owners, aliases, pre_exclusion_sources, sources, pairs, rows
+    del own_rows, hant_owners, aliases, pre_exclusion_sources, sources, pairs, rows
     matcher = TermSpanMatcher.build(
         eligible_lockable,
         nfkc_spellings=nfkc_spellings,

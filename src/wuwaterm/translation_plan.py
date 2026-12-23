@@ -2332,6 +2332,12 @@ def _scope_background(
     )
 
 
+def _as_written(source_text: str, prepared: str, surface: str) -> str:
+    """The spelling ``source_text`` uses where ``prepared`` spells ``surface``."""
+    span = _find_surface_span(prepared, surface)
+    return surface if span is None else source_text[span[0] : span[1]]
+
+
 def assemble_request_evidence(
     *,
     source_text: str,
@@ -2358,10 +2364,14 @@ def assemble_request_evidence(
     source consumed by prompt bytes, ``prompt_references``, the call's
     ``knowledge_revision`` and post-verify; KB mentions in the ledger are
     created only for candidates and background facts that actually rendered.
+
+    ``prepared_text`` is ``source_text`` in the databases' spelling, position
+    for position. Cards are admitted against it, then carry the written
+    spelling, so the prompt and the ledger only ever show ``source_text``.
     """
     view = CanonicalSourceView.from_source(source_text)
     prepared = source_text if prepared_text is None else prepared_text
-    locked_source = prepared if locked_text is None else locked_text
+    locked_source = source_text if locked_text is None else locked_text
     refs = tuple(coerce_term_reference(item) for item in references)
     merged_kb = (*context_domain_knowledge_candidates, *domain_knowledge_candidates)
     document = _document_scope(source_text, context)
@@ -2428,6 +2438,15 @@ def assemble_request_evidence(
         if merged_kb
         else ()
     )
+    if prepared != source_text:
+        selected_kb = tuple(
+            replace(c, source_surface=_as_written(source_text, prepared, c.source_surface))
+            for c in selected_kb
+        )
+        structured_facts = tuple(
+            replace(f, surface=_as_written(source_text, prepared, f.surface))
+            for f in structured_facts
+        )
     # A background fact is rendered only from a confirmed position. Filtering
     # here keeps the model block, prompt references and ledger on one set.
     structured_facts = _scope_background(

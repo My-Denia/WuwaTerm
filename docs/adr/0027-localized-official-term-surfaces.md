@@ -184,3 +184,46 @@ transaction as the entries, so one request can never mix dictionary revisions.
   appends the same Hant-only digest when it exists. A side-table-only change
   that skipped a metadata refresh therefore cannot reuse a cached translation,
   while Hant-free databases hash exactly the payload they always did.
+
+## Amendment (2026-12-24): Translation folds the text instead of listing spellings
+
+Until now translation matched the stored `zh-Hant` surfaces as sources of their
+own, so a traditional manuscript had to spell a name exactly as the official
+text does. Players also write another variant (`維裡奈` for `維里奈`, `西昇` for
+`西升`) or mix the scripts (`潜謀`), and every such name was missed.
+
+Translation now folds the text once and searches it for the simplified name.
+`name_boundary.json` already carried a one-for-one character map read off the
+official parallel text; it is applied to the search copy only, which has the
+same length, so spans still point at the submitted text. The stored surfaces
+that fold to their own simplified row are no longer sources. Two kinds still
+are, matched as written:
+
+- another wording (`迷霧` for `米丝蒂`), which no character map can reach;
+- a surface with several official names (`父親`, `母親`): offered to a model,
+  never locked. Folding alone would have locked it as whichever row is preferred.
+
+A character that simplified lexicon words use too (`著`, `乾`) is not folded in a
+search, and a two-character name that only speakers carry accepts only its
+official spellings; without that, `競賽裡` contained the speaker `赛里`.
+
+The alternative was a source row for every possible spelling. A name of three
+characters with two variants each needs eight rows, the list still misses what
+nobody thought of, and the matcher would grow with it.
+
+Measured with the 4.0 databases:
+
+- All official traditional text: 385 references gained and 341 withdrawn. Four of
+  the gained ones are wrong (`遞歸` twice, `小小奇蹟`, `九離`), each a word the
+  simplified text misreads in the same way. Lines whose references differ from
+  those of their simplified line fell from 1,363 to 966. Without a model, 321
+  locks are gained and 338 withdrawn.
+- All official simplified text: the 179,544 references are the same.
+- Thirteen traditional player manuscripts: eight mentions gained in two of them,
+  all right, none lost.
+- The matcher holds 35,171 patterns instead of 44,495 and takes 20.5 MB instead
+  of 25.5 MB; preparing 10,000 characters takes as long as before, within the
+  spread of three runs.
+
+Exact lookup, `localized-terms-v1`, its candidates and Review-v2 still compare
+the stored surfaces; the database and its revisions do not change.

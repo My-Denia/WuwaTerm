@@ -26,7 +26,7 @@ from .english_plural import (
     plural_suffix_candidates as _plural_suffix_candidates,
 )
 from .models import TermEntry
-from .name_boundary import NameBoundary
+from .name_boundary import NameBoundary, fold_script
 from .native_kernel import build_gated_matcher
 from .term_classification import is_derived_name_entry
 
@@ -382,14 +382,19 @@ class TermSpanMatcher:
                 yield source, (_KIND_EXACT, order, len(source), source, exact, "")
                 # Unlike a compatibility alias, a literal owner can compete
                 # even when several dictionary surfaces fold to this spelling.
-                folded = _nfkc_spelling(source)
-                if folded != source:
-                    yield folded, (
-                        _KIND_PROJECTED, order, len(folded), source, exact, folded
-                    )
+                # The scanned text is folded, so every pattern is too; without a
+                # model it keeps its fullwidth punctuation.
+                for folded in dict.fromkeys(
+                    (fold_script(source), fold_script(_nfkc_spelling(source)))
+                ):
+                    if folded != source:
+                        yield folded, (
+                            _KIND_PROJECTED, order, len(folded), source, exact, folded
+                        )
                 if nfkc_spellings:
                     for spelling in spelling_candidates(source):
-                        if spelling in nfkc_spellings:
+                        # A spelling that folds belongs to a source matched as written.
+                        if spelling in nfkc_spellings and fold_script(spelling) == spelling:
                             yield spelling, (
                                 _KIND_NFKC, order, len(spelling), source, official, spelling
                             )

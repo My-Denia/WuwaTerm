@@ -1,4 +1,4 @@
-"""Withdraw a dictionary name that only cuts a longer, unrecorded name.
+"""Read traditional text as simplified, and withdraw a name that cuts a longer one.
 
 Chinese writes no word boundary, so a two- or three-character name also matches
 inside a longer name the dictionary does not have yet: 卡洛 (Carlow) inside
@@ -9,10 +9,14 @@ playable characters beside any verb (切长离, 加守岸人), so such verbs dec
 nothing there, and neither does anything beside a name such as 夏空, whose
 characters hardly any other name is built from.
 
-``name_boundary.json`` holds only those measured characters, two-character
-pieces and a traditional-to-simplified character map; no official sentence. It
-is measured on the pinned game data by ``scripts/build_name_boundary.py`` and
-records that commit, which ``scripts/verify_db.py`` compares with the pin.
+The same table carries the traditional-to-simplified character map every name
+search reads its text through (``fold_script``), so 維裡奈, 維里奈 and 维里奈 are
+one name without a dictionary row for each spelling.
+
+``name_boundary.json`` holds only that map, the measured characters and
+two-character pieces; no official sentence. It is measured on the pinned game
+data by ``scripts/build_name_boundary.py`` and records that commit, which
+``scripts/verify_db.py`` compares with the pin.
 """
 
 from __future__ import annotations
@@ -21,8 +25,9 @@ import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import product
 
-from .cjk_span import MAX_WORD_LEN, is_ordinary_cjk_word
+from .cjk_span import MAX_WORD_LEN, _load_words_text, is_ordinary_cjk_word
 from .models import TermEntry
 
 TABLE_RESOURCE = "name_boundary.json"
@@ -69,11 +74,34 @@ def boundary_words(
         for surface in categories
         if 2 <= len(surface) <= MAX_WORD_LEN
     }
-    return folded - {
-        surface.translate(fold)
+    return folded - {surface.translate(fold) for surface in _short_speakers(categories)}
+
+
+def _short_speakers(categories: Mapping[str, frozenset[str]]) -> list[str]:
+    return [
+        surface
         for surface, found in categories.items()
         if len(surface) == 2 and found == {"speaker"}
-    }
+    ]
+
+
+def misread_speakers(categories: Mapping[str, frozenset[str]]) -> set[str]:
+    """Spellings that fold to a two-character speaker but are never written for one.
+
+    Two characters are too little evidence for a respelled name: 賽裡 in 競賽裡
+    folds to the speaker 赛里, whose official spelling is 賽里.
+    """
+    fold = load_name_boundary_table().match_fold
+    written: dict[str, list[str]] = {}
+    for traditional, simplified in fold.items():
+        written.setdefault(simplified, [simplified]).append(chr(traditional))
+    return {
+        first + second
+        for surface in _short_speakers(categories)
+        for first, second in product(
+            *(written.get(char, [char]) for char in surface.translate(fold))
+        )
+    } - categories.keys()
 
 
 @dataclass(frozen=True)
@@ -81,6 +109,8 @@ class NameBoundaryTable:
     source_commit: str
     # Traditional character -> simplified, one for one, so offsets never move.
     fold: Mapping[int, str]
+    # The same without 著, 乾, 俐 and the few others simplified words also use.
+    match_fold: Mapping[int, str]
     right: frozenset[str]
     left: frozenset[str]
     # The few characters strong enough to cut a name that is also a word (教师).
@@ -102,9 +132,13 @@ def load_name_boundary_table() -> NameBoundaryTable:
         .joinpath(TABLE_RESOURCE)
         .read_text(encoding="utf-8")
     )
+    simplified = set(_load_words_text())
     return NameBoundaryTable(
         source_commit=str(raw["source_commit"]),
         fold=str.maketrans(raw["fold"]),
+        match_fold=str.maketrans(
+            {char: to for char, to in raw["fold"].items() if char not in simplified}
+        ),
         right=frozenset(raw["right"]),
         left=frozenset(raw["left"]),
         right_strong=frozenset(raw["right_strong"]),
@@ -113,6 +147,13 @@ def load_name_boundary_table() -> NameBoundaryTable:
         word_chars=frozenset(raw["word_chars"]),
         name_chars=frozenset(raw["name_chars"]),
     )
+
+
+def fold_script(text: str) -> str:
+    """``text`` with its traditional characters written simplified, same length."""
+    if text.isascii():
+        return text
+    return text.translate(load_name_boundary_table().match_fold)
 
 
 class NameBoundary:
