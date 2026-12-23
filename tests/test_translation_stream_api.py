@@ -683,6 +683,8 @@ def test_drafts_end_at_whole_sentences_and_follow_a_retry(monkeypatch):
     # Only the checked segment can tell markup from the model's own tags.
     assert cut("<think>内部思路。</think>译文。") == ""
     assert cut("一。<b>二。") == "一。"
+    assert cut("一。__WUWA_TERM_0123456789abcdef_0000__二。") == "一。"
+    assert cut("一。__WUWA_HTML_0123456789abcdef_0000__二。") == "一。"
 
     clock = [0.0]
     monkeypatch.setattr(translation_draft.time, "monotonic", lambda: clock[0])
@@ -692,8 +694,11 @@ def test_drafts_end_at_whole_sentences_and_follow_a_retry(monkeypatch):
     feed("一。二。")  # too soon
     clock[0] += translation_draft.DRAFT_INTERVAL_SECONDS
     feed("一。二。三。")
-    clock[0] += translation_draft.DRAFT_INTERVAL_SECONDS
-    feed("甲")  # a retry starts the answer over
+    # A retry starts the answer over: its first sentence does not wait either.
+    feed("甲")
     assert published == ["一。", "一。二。三。"]
     feed("甲。")
+    feed("甲。乙。")  # too soon
     assert published[2:] == ["甲。"]
+    feed("新的首句，比旧稿更长。")
+    assert published[3:] == ["新的首句，比旧稿更长。"]

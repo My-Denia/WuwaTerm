@@ -446,16 +446,13 @@ def test_declared_truncation_outranks_the_blank_output_diagnostic():
         pytest.param({"finish_reason": 7}, id="not-text"),
     ],
 )
-def test_finish_reason_without_a_cap_stop_signal_keeps_todays_behaviour(choice, caplog):
+def test_finish_reason_without_a_cap_stop_signal_keeps_todays_behaviour(choice):
     """Missing, null and unknown values must never reject a good answer."""
 
     def handler(request):
         return _completion("  Jinhsi equipped  ", **choice)
 
-    with caplog.at_level(logging.INFO, logger="wuwaterm.llm_transport"):
-        assert _post(handler, purpose="translation") == "Jinhsi equipped"
-    unknown = choice.get("finish_reason") == "max_new_tokens"
-    assert ("unknown finish_reason=max_new_tokens" in caplog.text) == unknown
+    assert _post(handler, purpose="translation") == "Jinhsi equipped"
 
 
 @pytest.mark.parametrize(

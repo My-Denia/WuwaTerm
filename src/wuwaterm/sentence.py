@@ -68,7 +68,11 @@ from .paragraph_patch import ParagraphPatchRequest, build_patch_instruction, dec
 from .evidence import EvidenceLedger
 from .models import TermEntry
 from .normalize import layout_text, normalize_prose_text, normalize_text
-from .protected_text import ProtectedText, ProtectedTextIntegrityError
+from .protected_text import (
+    PLACEHOLDER_PREFIX,
+    ProtectedText,
+    ProtectedTextIntegrityError,
+)
 from .semantic_review_contract import PRECEDENT_WORDING
 from .structural_checks import (
     StructureFinding,
@@ -3031,7 +3035,7 @@ class SentenceTranslator:
             gap = len(paragraphs(prepared)) - len(paragraphs(regrouped))
         if (
             gap == 1 and plain_unlocked and budget is not None and policy is not None
-            and "__WUWA_" not in prepared
+            and PLACEHOLDER_PREFIX not in prepared
             and all(
                 item.rule_id == "paragraph_count_mismatch"
                 for item in baseline

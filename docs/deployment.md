@@ -572,8 +572,7 @@ An answer the provider interrupted (`finish_reason`
 the same request may succeed. It fails like a dropped connection, with
 `reason=request`. A translation or an AI review then uses its transient retries.
 A corrective call has none under a request deadline and ends like any other
-failed repair. A `finish_reason` that Core does not know changes nothing and
-writes one line, `llm provider sent an unknown finish_reason=...`.
+failed repair.
 
 A request can therefore produce several lines in total, and a collector must
 select on `request complete` rather than assume every line has that record's

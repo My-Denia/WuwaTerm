@@ -10,6 +10,8 @@ import re
 import time
 from collections.abc import Callable
 
+from .protected_text import PLACEHOLDER_PREFIX
+
 DRAFT_INTERVAL_SECONDS = 0.5
 
 # A Latin stop ends a sentence only once whitespace follows it, so ``3.8`` and
@@ -17,15 +19,16 @@ DRAFT_INTERVAL_SECONDS = 0.5
 _SENTENCE_END_RE = re.compile(
     r"""\n|[。！？…][”’」』）】]*|[.!?]["'”’)\]]*(?=\s)"""
 )
-_TAG_RE = re.compile(r"<[A-Za-z/!|]")
+_MARKUP_RE = re.compile(rf"<[A-Za-z/!|]|{PLACEHOLDER_PREFIX}")
 
 
 def finished_sentences(answer: str) -> str:
-    """The whole sentences or lines of a growing answer, up to its first tag.
+    """The whole sentences or lines of a growing answer, up to any markup.
 
-    Only the checked segment can tell markup from the model's own ``<think>``.
+    Only the checked segment can tell a tag of the text from the model's own
+    ``<think>``, and it alone has every internal placeholder restored.
     """
-    shown = _TAG_RE.split(answer, maxsplit=1)[0]
+    shown = _MARKUP_RE.split(answer, maxsplit=1)[0]
     end = 0
     for match in _SENTENCE_END_RE.finditer(shown):
         end = match.end()
@@ -37,16 +40,19 @@ class DraftFeed:
 
     The first sentence goes out at once, later ones at most every
     ``DRAFT_INTERVAL_SECONDS``. When a retry starts the answer over, its first
-    sentence replaces the draft of the failed attempt.
+    sentence replaces the draft of the failed attempt, again at once.
     """
 
     def __init__(self, publish: Callable[[str], None]) -> None:
         self._publish = publish
-        self._published = ""
+        self._answer = self._published = ""
         self._next_at = float("-inf")
 
     def __call__(self, answer: str) -> None:
         now = time.monotonic()
+        if not answer.startswith(self._answer):  # a retry
+            self._next_at = now
+        self._answer = answer
         if now < self._next_at:
             return
         draft = finished_sentences(answer)

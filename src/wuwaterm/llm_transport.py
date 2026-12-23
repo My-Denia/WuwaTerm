@@ -89,7 +89,8 @@ _MAX_LLM_DIAGNOSTIC_COUNT = 2_147_483_647
 # The documented Chat Completions value for "hit the length/token cap" is
 # ``length``; some OpenAI-compatible gateways echo Anthropic's stop
 # vocabulary, where ``max_tokens`` names the same cap. Both mean the content is
-# a prefix of an answer, never a finished one.
+# a prefix of an answer, never a finished one. Every value no set here knows
+# keeps the pre-existing behaviour: only the content is judged.
 _TRUNCATED_FINISH_REASONS = frozenset({"length", "max_tokens"})
 # The provider broke off by itself, so whatever content it sent is unfinished
 # and the same request may succeed: DeepSeek documents the first two, other
@@ -97,8 +98,6 @@ _TRUNCATED_FINISH_REASONS = frozenset({"length", "max_tokens"})
 _INTERRUPTED_FINISH_REASONS = frozenset(
     {"insufficient_system_resource", "aborted", "error"}
 )
-# With these, as with a value no set here knows, only the content is judged.
-_NEUTRAL_FINISH_REASONS = frozenset({"stop", "tool_calls", "content_filter"})
 
 
 def _safe_diagnostic_value(value: object, allowed: frozenset[str], fallback: str) -> str:
@@ -375,12 +374,6 @@ def extract_llm_content(data: Any) -> str:
             TRANSLATION_UNAVAILABLE_NOTICE,
             reason="invalid_response",
             detail="truncated_output",
-        )
-    if finish_reason and finish_reason not in _NEUTRAL_FINISH_REASONS:
-        safe = finish_reason.isascii() and finish_reason.isidentifier()
-        LOGGER.info(
-            "llm provider sent an unknown finish_reason=%s",
-            finish_reason[:40] if safe else "-",
         )
     return require_nonblank_llm_output(content)
 
