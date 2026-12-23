@@ -175,6 +175,9 @@ footer div { display:flex; gap:20px; }
 .more-actions-menu[open] > summary::after { content:"▴"; }
 .more-actions-list { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:8px; padding:10px; border:1px solid var(--line); border-radius:8px; background:var(--raised); }
 form > .more-actions-menu { margin-top:10px; }
+/* Long source: the start button and progress follow the translation editor and stay on screen while it is. */
+.long-run:not(:empty) { position:sticky; bottom:0; z-index:2; padding-block:10px; background:var(--surface); }
+.long-run .actions { margin-top:0; }
 .translate-run { margin-top:14px; }
 .translate-run progress { width:100%; height:6px; accent-color:var(--accent); }
 .run-count { color:var(--muted); font-size:13px; }

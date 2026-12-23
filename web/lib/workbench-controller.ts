@@ -490,7 +490,7 @@ export class WorkbenchController {
       if (!update.notice) patch.notice = 'switchedToManuscript';
       // Manuscript review has no automatic direction, so keep the one quick translation would have used.
       // An imported manuscript sets its own mode and direction.
-      if (update.workspaceMode === undefined && prev.autoDirection && update.draft.source.trim()) {
+      if (update.workspaceMode === undefined && prev.autoDirection && update.draft.source !== prev.draft.source && update.draft.source.trim()) {
         const direction = inferAutoTranslationDirection(update.draft.source);
         if (direction !== update.draft.direction) patch.draft = { ...update.draft, direction };
       }

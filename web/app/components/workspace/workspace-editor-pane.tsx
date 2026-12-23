@@ -278,7 +278,8 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   // The last whole-text translation describes the editors only while both texts are still the ones it produced.
   const quickResult = lastTranslation && lastTranslation.source === source && lastTranslation.text === target ? lastTranslation : null;
   const translatePrimary = !!source.trim() && !target.trim();
-  // Over 2,000 characters the translate button runs the segment-by-segment translation.
+  // Over 2,000 characters the translate button runs the segment-by-segment translation and sits under the translation
+  // editor with the run's progress.
   const longSource = sourceLength > 2000;
   // Over 2,000 characters the whole-text check is disabled; the segment panel checks segment by segment.
   const longInput = sourceLength > 2000 || targetLength > 2000;
@@ -319,6 +320,10 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       {m.promptRefs.includeToggle}
     </label>
   );
+  const translationClosedNotice = translationClosed && <p className="notice-state">{pool.kind === 'success' && !pool.data.translation_enabled ? m.tMsg.translation_disabled : m.tMsg.translation_pool_exhausted}</p>;
+  const translateButton = !quick && ((!!source.trim() && (!target.trim() || sourceDirtyForTranslation)) || translating)
+    && <button className={translatePrimary || longSource ? undefined : 'secondary-button'} type="button" disabled={!source.trim() || phase === 'loading' || translating || semanticRunActive || snapshot.tmPreparing || translationClosed} onClick={onTranslateInReview}>{translating || snapshot.tmPreparing ? m.review.translateLoading : target.trim() ? m.review.translateUpdate : longSource ? semanticMsg(lang).translateLong : m.review.translateIdle}</button>;
+  const translateRun = !quick && <TranslateRun doc={doc} lang={lang} translationClosed={translationClosed} />;
   const quickActions = quick && <>
     <button type="submit" disabled={!source.trim() || sourceLength > 2000 || phase === 'loading' || translating || translationClosed}>{translating ? m.translation.submitLoading : m.translation.submitIdle}</button>
     {translating && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.translation.cancelWait}</button>}
@@ -482,6 +487,11 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             onUndo={() => doc.undo()}
             onRedo={() => doc.redo()}
           />
+          {!quick && longSource && <div className="long-run">
+            {translationClosedNotice}
+            {translateButton && <div className="actions">{translateButton}</div>}
+            {translateRun}
+          </div>}
         </div>
       </div>
       <div className="field-hint">
@@ -502,7 +512,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         </div>
       )}
       {!quick && (sourceLength > 2000 || targetLength > 2000) && <p role="status">{m.review.longManuscript}</p>}
-      {(quick || longSource) && translationClosed && <p className="notice-state">{pool.kind === 'success' && !pool.data.translation_enabled ? m.tMsg.translation_disabled : m.tMsg.translation_pool_exhausted}</p>}
+      {quick && translationClosedNotice}
       {!quick && <details className="alignment-panel"><summary>{alignments === null ? m.review.alignmentSummaryNone : fill(m.review.alignmentSummaryCount, { n: alignments.length })}</summary>
         <p>{m.review.alignmentIntro}</p>
         <div className="actions">
@@ -550,14 +560,14 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           <button className="secondary-button" type="button" onClick={() => doc.setWorkspaceMode('manuscript')}>{w.openManuscript}</button>
         </> : <>
           <button type="submit" className={translatePrimary || longInput ? 'secondary-button' : undefined} disabled={!validInput || phase === 'loading' || translating || reviewsClosed}>{phase === 'loading' ? m.review.checkLoading : m.review.checkIdle}</button>
-          {((!!source.trim() && (!target.trim() || sourceDirtyForTranslation)) || translating) && <button className={translatePrimary || longSource ? undefined : 'secondary-button'} type="button" disabled={!source.trim() || phase === 'loading' || translating || semanticRunActive || snapshot.tmPreparing || translationClosed} onClick={onTranslateInReview}>{translating || snapshot.tmPreparing ? m.review.translateLoading : target.trim() ? m.review.translateUpdate : longSource ? semanticMsg(lang).translateLong : m.review.translateIdle}</button>}
+          {!longSource && translateButton}
           {(phase === 'loading' || translating) && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.review.cancelWait}</button>}
         </>}
         <button className="secondary-button" type="button" onClick={() => doc.undo()} disabled={historyLength === 0}>{m.review.undo}</button>
         <button className="secondary-button" type="button" onClick={() => doc.redo()} disabled={redoCount === 0}>{w.redo}</button>
       </div>
       {quick ? promptRefsOn && <MoreActions label={m.review.moreActions}>{promptRefsToggle}</MoreActions>
-        : <TranslateRun doc={doc} lang={lang} translationClosed={translationClosed} />}
+        : !longSource && translateRun}
     </form>
     {/* One hidden file input for both modes, opened by the visible import buttons and kept out of the tab order. */}
     <input ref={fileBox} className="visually-hidden" type="file" tabIndex={-1} accept=".json,.txt,.md,.srt,.csv,.tsv,application/json,text/plain,text/markdown,text/csv,text/tab-separated-values,application/x-subrip" aria-label={m.review.importFileAria} onChange={e => {

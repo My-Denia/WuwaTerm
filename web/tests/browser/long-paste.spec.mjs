@@ -40,6 +40,9 @@ for (const size of SIZES) {
       const rec = await openQuick(page, size, language, { translateHold: { 2: hold } });
       await paste(page, longPair(3).source);
       await shot(page, testInfo, `long-paste-${size.width}-${language.code}`);
+      // At desktop size the action is on screen as soon as the text lands, before anything scrolls to it.
+      if (size.width > 1000) await expect(startButton(page, language)).toBeInViewport({ ratio: 1 });
+      await page.screenshot({ path: testInfo.outputPath(`long-paste-viewport-${size.width}-${language.code}.png`) });
 
       await startButton(page, language).focus();
       await page.keyboard.press('Enter');
@@ -47,6 +50,10 @@ for (const size of SIZES) {
       await expect(page.getByTestId('translate-run')).toBeVisible();
       await expect(page.getByTestId('translate-run').getByRole('button', { name: language.s.pause, exact: true })).toBeFocused();
       await expectEditorContains(page, '#review-target', 'Translated 1.');
+      // Progress and translation are on screen together.
+      await expect(page.getByTestId('translate-run')).toBeInViewport();
+      await expect(page.locator('#review-target')).toBeInViewport();
+      await page.screenshot({ path: testInfo.outputPath(`long-translating-viewport-${size.width}-${language.code}.png`) });
       await shot(page, testInfo, `long-translating-${size.width}-${language.code}`);
 
       release();
@@ -94,9 +101,10 @@ test('a revised translation is replaced only after confirming, and undo brings i
 
   await update.click();
   await dialog.getByRole('button', { name: '替换并翻译' }).click();
+  // The first run's finished counter is still up until the new run sends.
+  await expect.poll(() => rec.translations.length).toBeGreaterThan(sent);
   await finished(page);
   await expectEditorContains(page, '#review-target', `Translated ${rec.translations.length}.`);
-  expect(rec.translations.length).toBeGreaterThan(sent);
   await page.getByRole('button', { name: '撤销修订', exact: true }).click();
   await expectEditorValue(page, '#review-target', revised);
 });
