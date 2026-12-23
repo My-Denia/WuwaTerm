@@ -39,7 +39,19 @@ Windows 0.25.1（及历史 0.25.0–0.6.0）与 Web 0.21.0（及历史 0.20.0–
 
 ## 附录：发布校验与部署核验记录
 
-- **Core / API（`v0.37.0`，来源 [`25d723af`](https://github.com/My-Denia/WuwaTerm/commit/25d723aff25a39b8c58b2bc4789aa183e9414700)）**
+- **Core / API（`v0.38.0`，来源 [`39fe2077`](https://github.com/My-Denia/WuwaTerm/commit/39fe2077aebdf1b89594ce2239318340f2684075)）**
+  - [v0.38.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.38.0) 于 `2026-12-23T23:05:51Z` 发布。[CI](https://github.com/My-Denia/WuwaTerm/actions/runs/51457104811)、[预演](https://github.com/My-Denia/WuwaTerm/actions/runs/51457211515)、[发布](https://github.com/My-Denia/WuwaTerm/actions/runs/51458250313)和[镜像提升](https://github.com/My-Denia/WuwaTerm/actions/runs/51459880270)通过。10 项资产重新下载后与草稿摘要一致，`v0.38.0` 与 `0.38` 镜像标签指向发布清单记录的摘要。
+  - 生产使用发布镜像和原 4.0.0 双库，配置不变。`/readyz` 返回 200，露希尔、洛瑟菈、安娜、今汐双向查询均精确命中，「卡洛娅来了」译为 “Karolya is here.”。十分钟内重启和错误均为 0。启动十分钟后 PSS 为 185.3 MiB，其间跑过 6 次验收翻译。
+  - 生产模型上 `include_drafts` 生效，各次请求的首个草稿和定稿时间见下表，流式调用日志的 `first_content_ms` 为 277–460。公开站一段 544 字短文在点击后 0.72 秒出现草稿，1.87 秒换成定稿。带术语锁定占位符的段落不发草稿（[#724](https://github.com/My-Denia/WuwaTerm/pull/724)）。
+
+| 生产实测（2026-12-23，Core 0.38.0，`/v1/translations/stream` 各一次） | 首个草稿（秒） | 定稿（秒） |
+|---|---:|---:|
+| 中译英 3,337 字，带 `include_drafts` | 1.88 | 7.80 |
+| 中译英 3,344 字，不带 | 无草稿事件 | 6.74 |
+| 中译英 1,646 字（含角色名），带 | 0.66 | 3.76 |
+| 英译中 1,524 字符，带 | 0.72 | 1.37 |
+
+- **历史 Core / API（`v0.37.0`，来源 [`25d723af`](https://github.com/My-Denia/WuwaTerm/commit/25d723aff25a39b8c58b2bc4789aa183e9414700)）**
   - [v0.37.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.37.0) 于 `2026-12-23T14:41:11Z` 发布。[CI](https://github.com/My-Denia/WuwaTerm/actions/runs/51354872308)、[预演](https://github.com/My-Denia/WuwaTerm/actions/runs/51356108015)、[发布](https://github.com/My-Denia/WuwaTerm/actions/runs/51357275512)和[镜像提升](https://github.com/My-Denia/WuwaTerm/actions/runs/51358886048)通过。数字检查接受「添加任意1个角色」对应 “Add any Resonator”，对 `12:01` 变为 `12:00` 提示缺失 `01`。
 - **历史 Core / API（`v0.36.0`，来源 [`6583891a`](https://github.com/My-Denia/WuwaTerm/commit/6583891a803a2dbd28c715bf16f7e03e37bb0014)）**
   - [v0.36.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.36.0) 于 `2026-12-23T13:38:34Z` 发布。[CI](https://github.com/My-Denia/WuwaTerm/actions/runs/51343135742)、[预演](https://github.com/My-Denia/WuwaTerm/actions/runs/51343260237)、[发布](https://github.com/My-Denia/WuwaTerm/actions/runs/51344423744)和[镜像提升](https://github.com/My-Denia/WuwaTerm/actions/runs/51345980063)通过。修复了 Windows 首次准备词库时的间歇性失败。
