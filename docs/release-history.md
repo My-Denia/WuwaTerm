@@ -364,3 +364,20 @@ Windows 0.25.1（及历史 0.25.0–0.6.0）与 Web 0.21.0（及历史 0.20.0–
 [公开站](https://wuwaterm.denia-official.chatgpt.site) 部署 Sites 版本 56，回退点为同一项目的版本 55。源码树与 [Web 0.22.0](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v0.22.0) 的 `a5e3caaf:web` 一致。使用 [Web CI 的公开构建](https://github.com/My-Denia/WuwaTerm/actions/runs/51447646695)，保留上一版的 11 个脚本和 1 个 Worker，38 项静态资源摘要匹配。旧标签页保留了未保存的原文，新旧页面均无加载错误。D1 绑定、环境变量和共享限额未变。
 
 首页、快速翻译和稿件翻译均能打开，390 像素宽度下两种模式均可用。能力查询返回 15 项。查「守岸人」时，Shorekeeper 的共鸣者、声骸和角色类别合成一张卡，The Shorekeeper 单独显示。连接 Core 0.37.0 的短文实译只发出一次流式请求，返回 200，直接显示完整段落，没有出现空草稿框。
+
+## 2026-12-24 · Core 0.38.0 发布与上线
+
+[Core 0.38.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.38.0) 来源 `39fe2077`，[CI](https://github.com/My-Denia/WuwaTerm/actions/runs/51457104811)、[预演](https://github.com/My-Denia/WuwaTerm/actions/runs/51457211515)、[发布](https://github.com/My-Denia/WuwaTerm/actions/runs/51458250313)和[镜像提升](https://github.com/My-Denia/WuwaTerm/actions/runs/51459880270)通过。10 项资产重新下载后与草稿摘要一致，`v0.38.0` 与 `0.38` 镜像标签指向发布清单记录的摘要。生产使用发布镜像和原 4.0.0 双库，配置不变，回退点为 Core 0.37.0。
+
+`/readyz` 返回 200，露希尔、洛瑟菈、安娜、今汐双向查询均精确命中，「卡洛娅来了」译为 “Karolya is here.”。十分钟内重启和错误均为 0。启动十分钟后 PSS 为 185.3 MiB，其间跑过 6 次验收翻译。
+
+生产模型上 `include_drafts` 生效，流式调用日志的 `first_content_ms` 为 277–460。[公开站](https://wuwaterm.denia-official.chatgpt.site)一段 544 字短文在点击后 0.72 秒出现草稿，1.87 秒换成定稿。带术语锁定占位符的段落不发草稿（[#724](https://github.com/My-Denia/WuwaTerm/pull/724)）。
+
+| 生产实测（`/v1/translations/stream` 各一次） | 首个草稿（秒） | 定稿（秒） |
+|---|---:|---:|
+| 中译英 3,337 字，带 `include_drafts` | 1.88 | 7.80 |
+| 中译英 3,344 字，不带 | 无草稿事件 | 6.74 |
+| 中译英 1,646 字（含角色名），带 | 0.66 | 3.76 |
+| 英译中 1,524 字符，带 | 0.72 | 1.37 |
+
+第一行是重启后的首个翻译，服务端耗时里模型请求以外约 1.3 秒（第二行约 0.4 秒），两行的定稿时间差主要来自这里。

@@ -96,8 +96,8 @@ in any displayed language keep separate cards.
 
 When Core sends drafts, the translation box shows the draft of the current
 segment until its checked translation arrives. Drafts stay out of saved files,
-exports, checks, undo history and translation memory. Core 0.37.0 sends only
-completed segments. A retranslation keeps the existing translation until the
+exports, checks, undo history and translation memory. Core 0.37.0 and earlier
+send only completed segments. A retranslation keeps the existing translation until the
 first replacement segment arrives. While a manuscript retranslation is
 paused or stopped, **Restore previous translation** returns to the previous
 text; after it finishes, use **Undo edit**. A translation falls back to the
