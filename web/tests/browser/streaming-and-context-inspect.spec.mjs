@@ -219,7 +219,7 @@ for (const [label, viewport] of [
     await expect(page.locator('.pool-strip')).toContainText('100', { timeout: 30_000 });
 
     if (label === 'mobile') {
-      await expect(page.getByTestId('retrieval-mode-select')).toBeVisible();
+      await expect(page.getByTestId('knowledge-lookup')).toBeVisible();
       for (const [language, name] of [['中文', '翻译整句'], ['English', 'Translate']]) {
         await switchTo(page, language);
         await page.evaluate(() => window.scrollTo(0, 0));

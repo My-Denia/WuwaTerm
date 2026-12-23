@@ -3,7 +3,7 @@ import { serializeWorkfile } from '../../lib/manuscript.js';
 import { S, SE, fill, busy, failure, openWorkbench, switchTo, fillPair, longPair, zhParagraph, enParagraph, TRIO, trioResponse, semanticResponse } from '../helpers/semantic-routes.mjs';
 
 const status = page => page.locator('.run-phase');
-const progress = page => page.locator('.segment-head p');
+const progress = page => page.locator('.segment-progress');
 const start = page => page.getByRole('button', { name: S.start, exact: true });
 
 test('a semantic result finishing its document hashes cannot enter a newly opened identical manuscript', async ({ page }) => {
@@ -34,7 +34,7 @@ test('a semantic result finishing its document hashes cannot enter a newly opene
   await page.evaluate(() => { window.__holdDigests = false; window.__digestReleases.splice(0).forEach(release => release()); });
   await page.waitForTimeout(150);
   await expect(page.locator('.segment-chip')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: S.overviewSemanticNone, exact: true })).toBeVisible();
+  await expect(page.locator('.semantic-item')).toHaveCount(0);
   await expect(page.locator('.notice-state')).toContainText('已在本地恢复稿件');
 });
 
@@ -78,20 +78,17 @@ test('an obsolete not-reviewed result cannot fail a new run for the same manuscr
   await expect(page.locator('.segment-chip').first()).toContainText(S.segReviewed);
 });
 
-test('the overview and the two tracks keep deterministic terms apart from model issues', async ({ page }) => {
+test('the two tracks keep deterministic terms apart from model issues', async ({ page }) => {
   await openWorkbench(page, { respond: trioResponse() });
-  const overview = page.getByRole('group', { name: S.overviewAria });
-  await expect(overview.getByRole('button', { name: fill(S.overviewTerms, { n: 0 }), exact: true })).toBeVisible();
-  await expect(overview.getByRole('button', { name: S.overviewSemanticNone, exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: S.termTrackTitle })).toBeVisible();
   await expect(page.getByRole('heading', { name: S.semanticTrackTitle })).toBeVisible();
   await expect(page.locator('.semantic-track .track-note')).toContainText('可能有误、请自行判断');
-  await expect(page.locator('.semantic-track .track-head')).toContainText(S.experimental);
+  await expect(page.locator('.semantic-track h3')).toContainText(S.experimental);
   await expect(page.locator('.semantic-track .track-note')).toContainText('实验性功能。');
   await fillPair(page, TRIO.source, TRIO.target);
   await start(page).click();
-  await expect(overview.getByRole('button', { name: fill(S.overviewSemantic, { n: 3, pending: 3 }), exact: true })).toBeVisible();
-  await expect(overview.getByRole('button', { name: fill(S.overviewTerms, { n: 0 }), exact: true })).toBeVisible();
+  await expect(page.locator('.semantic-item')).toHaveCount(3);
+  await expect(page.locator('.term-track .term-result')).toHaveCount(0);
 });
 
 test('a long manuscript is reviewed one segment at a time with only the previous segment as context', async ({ page }) => {

@@ -4,8 +4,6 @@ import { memo, useMemo, useRef, useState, type Dispatch, type KeyboardEvent, typ
 import type { ConsistencyPropagationRequest, ConsistencyScanResult, OfficialTermIndex } from '../../../lib/consistency-lqa';
 import { fill, msg } from '../../../lib/messages';
 import type { PoolView } from '../../../lib/runtime-store';
-import { semanticMsg } from '../../../lib/semantic-messages';
-import type { structureSummary } from '../../../lib/structure-layer';
 import type { PromoteResult, TermbaseDirection, TermbaseEntry, TermbaseKind } from '../../../lib/termbase';
 import type { TmActiveSegment, TmSegmentAlignmentStatus } from '../../../lib/tm-segment';
 import type { TmLexicalTermReference } from '../../../lib/tm-term-promote';
@@ -14,7 +12,7 @@ import type { UiLanguage } from '../../../lib/ui-language';
 import { isLocalCore } from '../../../lib/ui-runtime';
 import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
 import { selectInspectorState } from '../../../lib/workbench-selector';
-import { currentSubtitleQaView, type WorkbenchController, type WorkbenchSnapshot } from '../../../lib/workbench-controller';
+import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { isRunActive } from '../../../lib/workbench-store';
 import type { Draft, Span } from '../../../lib/workbench-model';
 import type { SegmentRowSnapshotStamp, SegmentStatusRow } from '../../../lib/workbench-segment-filter';
@@ -237,21 +235,20 @@ type InspectorProps = {
   reviewDraft: InspectorReviewDraft;
   pool: PoolView;
   inspectorTab: 'review' | 'terms' | 'memory';
+  /** Hidden rather than unmounted, so what it holds and computes is the same open or closed. */
+  open: boolean;
+  /** Set while closed: the review's own keys open the panel before moving. */
+  onReveal?: () => void;
+  onAttentionChange: (count: number) => void;
   onSelectTab: (tab: 'review' | 'terms' | 'memory') => void;
   reviewBadgeCount: number;
   reconciled: { status: string; reason: string; code?: string; resolution: unknown }[];
   readyCount: number;
-  structureOn: boolean;
-  semanticOn: boolean;
   longDocLedgerOn: boolean;
-  layer1Summary: ReturnType<typeof structureSummary>;
   scanReady: boolean;
   retryScan: () => void;
   consistencyScan: ConsistencyScanResult;
   consistencyScanError?: boolean;
-  layer2: { listed: number; pending: number; high: number; medium: number; low: number; covered: number };
-  termTotal: number;
-  ambiguousTotal: number;
   onJumpTo: (side: 'source' | 'target', span: Span) => void;
   termTrack: (longTerms: ReactNode) => ReactNode;
   onPromoteToTermbase: (item: { source: string; target: string; direction?: TermbaseDirection }) => void;
@@ -327,19 +324,16 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
   reviewDraft,
   pool,
   inspectorTab,
+  open,
+  onReveal,
+  onAttentionChange,
   onSelectTab,
   reviewBadgeCount,
   reconciled,
   readyCount,
-  structureOn,
-  semanticOn,
   longDocLedgerOn,
-  layer1Summary,
   scanReady, retryScan, consistencyScan,
   consistencyScanError = false,
-  layer2,
-  termTotal,
-  ambiguousTotal,
   onJumpTo,
   termTrack,
   onPromoteToTermbase,
@@ -354,7 +348,6 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
 }: InspectorProps) {
   const m = msg(lang);
   const w = m.workspace;
-  const sm = semanticMsg(lang);
   const inspectorSlice = useWorkbenchSelector(doc, selectInspectorState, shallowEqual);
   const snapshot = useMemo<WorkbenchSnapshot>(() => ({
     ...doc.getSnapshot(),
@@ -364,9 +357,7 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
     sourceRevision: reviewDraft.sourceRevision,
     targetRevision: reviewDraft.targetRevision,
   }), [doc, inspectorSlice, reviewDraft]);
-  const { choices, semantic, phase } = inspectorSlice;
-  const subtitleQaView = currentSubtitleQaView(snapshot);
-  const isSrt = subtitleQaView.status !== 'hidden';
+  const { choices, phase } = inspectorSlice;
   const [preview, setPreview] = useState<{ request: ConsistencyPropagationRequest; key: number } | null>(null);
   const tabRefs = useRef<Record<'review' | 'terms' | 'memory', HTMLButtonElement | null>>({
     review: null,
@@ -392,9 +383,9 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
   const reviewActive = inspectorTab === 'review';
   const reasonText = (item: { reason: string; code?: string }) =>
     ((m.choiceReasons as Record<string, string>)[item.code ?? ''] ?? item.reason);
-  const scrollTo = (selector: string) => document.querySelector(selector)?.scrollIntoView({ block: 'start' });
 
-  return <aside className="manuscript-review-pane workspace-inspector" aria-label={w.inspectorAria}>
+  return <aside id="workspace-inspector" className="manuscript-review-pane workspace-inspector" aria-label={w.inspectorAria} hidden={!open}>
+    <button type="button" className="text-button inspector-back" onClick={() => document.getElementById('review-target')?.scrollIntoView({ block: 'center' })}>{w.backToTranslation}</button>
     <div className="inspector-tabs" role="tablist" aria-label={w.inspectorAria} data-testid="inspector-tabs" onKeyDown={handleTabKeyDown}>
       <button
         ref={el => { tabRefs.current.review = el; }}
@@ -455,22 +446,6 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
           || (pool.kind === 'success' && pool.data.reviews.remaining === 0)}
         pending={[tools.lookupPersisted.terms, tools.lookupPersisted.localizedTerms].some(state => state?.kind === 'loading')}
         onClose={() => setPreview(null)} onRetry={() => { retryScan(); openPreview(preview.request); }} />}
-      {segmentStatusRows.length > 1 && (
-        <SegmentFilterBar
-          lang={lang}
-          rows={segmentStatusRows}
-          snapshotStamp={segmentRowStamp}
-          stale={segmentRowsStale}
-          activeSegmentIndex={tools.activeTmSegment.index}
-          resetSignal={snapshot.resetSignal}
-          tmBusy={tmBatchBusy}
-          tmStorageUnavailable={tools.selfHosted && tools.tmStorageState !== 'ready'}
-          onJumpTo={onJumpTo}
-          onSelectSegment={tools.onSelectTmSegment}
-          onConfirmSegment={onConfirmSegment}
-          onBatchConfirm={onBatchConfirmSegments}
-        />
-      )}
       {choices.length > 0 && <div className="choice-records"><h3>{fill(m.review.choiceHeader, { ready: readyCount, pending: choices.length - readyCount })}</h3>
         {choices.map((choice, i) => {
           const rec = reconciled[i];
@@ -479,27 +454,6 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
           return <div className="choice-record" key={i}><p>{choice.candidate ? fill(m.review.choicePair, { span: choice.source_span.text, zh: choice.candidate.zh, en: choice.candidate.en }) : fill(m.review.choiceNotTerm, { span: choice.source_span.text })} — {rec.status === 'applicable' ? m.review.choiceApplicable : m.review.choicePending}</p><p>{reasonText(rec)}</p><div className="finding-actions">{canConfirm && <button type="button" className="text-button" disabled={phase === 'loading'} onClick={() => doc.confirmChoice(i)}>{m.review.choiceConfirm}</button>}<button type="button" className="text-button" onClick={() => doc.removeChoice(i)}>{m.review.choiceRemove}</button></div></div>;
         })}
       </div>}
-      {(semanticOn || structureOn || consistencyScan.issues.length > 0 || isSrt) && <div className="issue-overview layer-overview" role="group" aria-label={sm.overviewAria}>
-        {subtitleQaView.status !== 'hidden' && <button type="button" className="secondary-button" data-layer="subtitle-qa" data-status={subtitleQaView.status} onClick={() => scrollTo('#subtitle-qa-title')}>
-          {subtitleQaView.status === 'loading'
-            ? m.subtitleQa.overviewChecking
-            : subtitleQaView.status === 'error'
-              ? m.subtitleQa.overviewError
-              : subtitleQaView.data.findings.length > 0
-                ? fill(m.subtitleQa.overviewCount, { n: subtitleQaView.data.findings.length })
-                : m.subtitleQa.overviewOk}
-        </button>}
-        {structureOn && <button type="button" className="secondary-button" data-layer="1" onClick={() => scrollTo('#layer1-title')}>
-          {layer1Summary.checked ? fill(sm.layers.ovL1, { n: layer1Summary.findings + layer1Summary.omitted }) : sm.layers.ovL1None}</button>}
-        {consistencyScan.issues.length > 0 && <button type="button" className="secondary-button" data-layer="consistency" onClick={() => scrollTo('#consistency-lqa-title')}>
-          {fill(m.consistency.overviewButton, { n: consistencyScan.issues.length })}</button>}
-        <button type="button" className="secondary-button" onClick={() => scrollTo('#term-track-title')}>{fill(sm.overviewTerms, { n: termTotal })}</button>
-        {ambiguousTotal > 0 && <button type="button" className="secondary-button" data-ambiguous={ambiguousTotal} onClick={() => scrollTo('details.ambiguous-mentions')}>{fill(sm.layers.ovAmbiguous, { n: ambiguousTotal })}</button>}
-        {semanticOn && <button type="button" className="secondary-button" data-layer="2" onClick={() => scrollTo('#semantic-title')}>{layer2.listed + layer2.covered || semantic.results.length ? fill(sm.overviewSemantic, { n: layer2.listed, pending: layer2.pending }) : sm.overviewSemanticNone}</button>}
-        {semanticOn && layer2.high + layer2.medium > 0 && <span className="overview-note" data-buckets={`${layer2.high}:${layer2.medium}`}>{fill(sm.layers.ovBuckets, { high: layer2.high, medium: layer2.medium })}</span>}
-        {semanticOn && layer2.low > 0 && <span className="overview-note" data-low={layer2.low}>{fill(sm.layers.ovLow, { n: layer2.low })}</span>}
-        {semanticOn && layer2.covered > 0 && <span className="overview-note" data-covered={layer2.covered}>{fill(sm.layers.ovCovered, { n: layer2.covered })}</span>}
-      </div>}
       <SubtitleQaLayer
         doc={doc}
         snapshot={snapshot}
@@ -507,16 +461,6 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
         locate={onJumpTo}
         segmentStatusRows={segmentStatusRows}
       />
-      <StructureLayer doc={doc} snapshot={snapshot} lang={lang} locate={onJumpTo} active={reviewActive} />
-      <ConsistencyLqaLayer
-        lang={lang}
-        locate={onJumpTo}
-        scan={consistencyScan}
-        scanError={consistencyScanError}
-        onPreview={openPreview}
-        active={reviewActive}
-      />
-      <TargetedReviewLayer doc={doc} snapshot={snapshot} lang={lang} pool={pool} locate={onJumpTo} active={reviewActive} />
       <SemanticWorkbench
         doc={doc}
         snapshot={snapshot}
@@ -524,6 +468,29 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
         pool={pool}
         locate={onJumpTo}
         termTrack={termTrack}
+        layers={<>
+          <StructureLayer doc={doc} snapshot={snapshot} lang={lang} locate={onJumpTo} active={reviewActive} />
+          <ConsistencyLqaLayer lang={lang} locate={onJumpTo} scan={consistencyScan} scanError={consistencyScanError} onPreview={openPreview} active={reviewActive} />
+          <TargetedReviewLayer doc={doc} snapshot={snapshot} lang={lang} pool={pool} locate={onJumpTo} active={reviewActive} />
+        </>}
+        segmentFilter={segmentStatusRows.length > 1 && (
+          <SegmentFilterBar
+            lang={lang}
+            rows={segmentStatusRows}
+            snapshotStamp={segmentRowStamp}
+            stale={segmentRowsStale}
+            activeSegmentIndex={tools.activeTmSegment.index}
+            resetSignal={snapshot.resetSignal}
+            tmBusy={tmBatchBusy}
+            tmStorageUnavailable={tools.selfHosted && tools.tmStorageState !== 'ready'}
+            onJumpTo={onJumpTo}
+            onSelectSegment={tools.onSelectTmSegment}
+            onConfirmSegment={onConfirmSegment}
+            onBatchConfirm={onBatchConfirmSegments}
+          />
+        )}
+        onReveal={onReveal}
+        onAttentionChange={onAttentionChange}
         termbaseEntries={tools.termbaseEntries}
         onPromoteToTermbase={onPromoteToTermbase}
         onActiveSemanticChange={onActiveSemanticChange}

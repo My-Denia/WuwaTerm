@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { openManuscript } from '../helpers/semantic-routes.mjs';
+import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
 import { expectEditorValue, readEditorSelection, readEditorValue, setEditorSelection } from '../helpers/editor.mjs';
 import { fixture } from '../fixtures/manuscript.mjs';
 import { serializeWorkfile } from '../../lib/manuscript.js';
@@ -29,6 +29,7 @@ async function open(page) {
 }
 
 async function download(page, name) {
+  await revealAction(page, name);
   const waiting = page.waitForEvent('download');
   await page.getByRole('button', { name, exact: true }).click();
   const parts = [];

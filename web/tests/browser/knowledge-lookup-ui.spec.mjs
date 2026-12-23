@@ -1,18 +1,18 @@
 // Browser E2E tests for Web PR WC (MY-18): Knowledge lookup UI, prompt_references panel,
-// retrieval_mode switch, plain-text & zero-storage invariants, keyboard/a11y, and 390px mobile layout.
+// automatic retrieval mode, plain-text & zero-storage invariants, keyboard/a11y, and 390px mobile layout.
 // All /api requests are fulfilled with local synthetic fixtures; nothing hits a live service or model.
 import { test, expect } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { msg } from '../../lib/messages.ts';
 import { semanticMsg } from '../../lib/semantic-messages.ts';
-import { expectEditorValue, fillEditor, setEditorSelection } from '../helpers/editor.mjs';
-import { BASE, openManuscript, openMoreActions, poolBody, switchTo } from '../helpers/semantic-routes.mjs';
+import { expectEditorValue, fillEditor, openMenu, setEditorSelection } from '../helpers/editor.mjs';
+import { BASE, openManuscript, poolBody, switchTo } from '../helpers/semantic-routes.mjs';
 
 /** The record switch lives in the manuscript's More menu; quick translation follows what it was left at. */
 async function recordPromptReferences(page, on) {
-  await openManuscript(page);
-  await openMoreActions(page);
+  await openManuscript(page, { review: false });
+  await openMenu(page, 'tools-menu');
   await page.getByTestId('prompt-references-include-toggle').setChecked(on);
   await page.locator('.mode-switch button').first().click();
   await expect(page.locator('.document-workspace')).toHaveAttribute('data-mode', 'quick');
@@ -231,12 +231,11 @@ async function setupRoutes(page, {
 test.describe('WC desktop (1440x900)', () => {
   test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
 
-  test('hides knowledge lookup and prompt references when capabilities are absent; disables retrieval mode without translation-context-v1', async ({ page }) => {
+  test('hides knowledge lookup and prompt references when capabilities are absent; sends no context without translation-context-v1', async ({ page }) => {
     await setupRoutes(page, { capabilities: [] });
     await page.goto(BASE + '/');
     await expect(page.locator('.pool-strip')).toContainText('/60', { timeout: 30_000 });
     await expect(page.getByTestId('knowledge-lookup')).toHaveCount(0);
-    await expect(page.getByTestId('retrieval-mode-control')).toHaveCount(0);
     await expect(page.getByTestId('prompt-references-include-toggle')).toHaveCount(0);
 
     // Now with knowledge-retrieval-v1 ONLY (no translation-context-v1): never synthesize context.
@@ -244,8 +243,6 @@ test.describe('WC desktop (1440x900)', () => {
     const rec = await setupRoutes(page, { capabilities: ['knowledge-retrieval-v1'] });
     await page.goto(BASE + '/');
     await expect(page.getByTestId('knowledge-lookup')).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId('retrieval-mode-select')).toBeDisabled();
-    await expect(page.getByTestId('retrieval-mode-disabled-reason')).toContainText('translation-context-v1');
     await expect(page.getByTestId('prompt-references-include-toggle')).toHaveCount(0);
 
     await page.locator('#review-source').fill('今汐与夜归。');
@@ -419,8 +416,7 @@ test.describe('WC desktop (1440x900)', () => {
     });
 
     await page.goto(BASE + '/');
-    await expect(page.getByTestId('retrieval-mode-select')).toBeVisible({ timeout: 30_000 });
-    await page.getByTestId('retrieval-mode-select').selectOption('lexical');
+    await expect(page.getByTestId('knowledge-lookup')).toBeVisible({ timeout: 30_000 });
 
     await page.locator('#review-source').fill('今汐率领夜归与声骸。');
     await page.getByRole('button', { name: M_ZH.translation.submitIdle, exact: true }).click();
@@ -428,7 +424,7 @@ test.describe('WC desktop (1440x900)', () => {
 
     expect(rec.translations[0]).toEqual({
       text: '今汐率领夜归与声骸。',
-      context: { retrieval_mode: 'lexical' },
+      context: { retrieval_mode: 'auto' },
       include_prompt_references: true,
     });
 
@@ -516,8 +512,8 @@ test.describe('WC desktop (1440x900)', () => {
 
     await page.goto(BASE + '/');
     // Quick translation shows no switch of its own.
-    await expect(page.getByTestId('retrieval-mode-select')).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId('more-actions-menu')).toHaveCount(0);
+    await expect(page.getByTestId('knowledge-lookup')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('prompt-references-include-toggle')).toHaveCount(0);
 
     // 1. Uncheck before first LLM translation: panel must NOT appear or claim no model called.
     await recordPromptReferences(page, false);

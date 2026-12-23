@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { openManuscript, openMoreActions } from '../helpers/semantic-routes.mjs';
+import { openManuscript, openMoreActions, revealAction } from '../helpers/semantic-routes.mjs';
 import { expectEditorValue, fillEditor } from '../helpers/editor.mjs';
 import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
 import { serializeWorkfile } from '../../lib/manuscript.js';
@@ -50,6 +50,8 @@ async function open(page, reviewsRemaining) {
   await page.goto(BASE + '/');
   await openManuscript(page);
   await expect(page.locator('.review-quota')).toContainText(`${reviewsRemaining} / 60`, { timeout: 30_000 });
+  // These cases are about the actions below the manuscript, with the review panel closed as it starts.
+  await page.getByTestId('review-toggle').click();
   return reviews;
 }
 
@@ -68,6 +70,7 @@ async function fillPair(page) {
 }
 
 async function downloadFrom(page, name) {
+  await revealAction(page, name);
   const waiting = page.waitForEvent('download');
   await page.getByRole('button', { name, exact: true }).click();
   const download = await waiting;
@@ -129,20 +132,21 @@ async function layout(page) {
 
 test('the input form and its Check terms action precede every manuscript file tool', async ({ page }) => {
   await open(page, 60);
+  await fillPair(page);
   const order = await documentOrder(page);
   expect(order.formCount).toBe(1);
   // The exact existing draft-tool block, still one uncollapsed sibling block.
   expect(order.draftOutsideForm).toBe(true);
   expect(order.collapsed).toBe(false);
-  expect(order.controlTags).toEqual(['BUTTON', 'BUTTON', 'BUTTON', 'BUTTON', 'BUTTON', 'BUTTON', 'BUTTON']);
-  // The last three are folded into the menu.
-  expect(order.labels).toEqual([ZH.clear, ZH.save, ZH.import, ZH.exportTxt, ZH.exportResult, ZH.exportMarkdown, ZH.fresh]);
+  expect(order.controlTags).toEqual(['BUTTON', 'BUTTON', 'BUTTON', 'BUTTON', 'BUTTON', 'BUTTON']);
+  // The last three are folded into the export menu.
+  expect(order.labels).toEqual([ZH.clear, ZH.save, ZH.import, ZH.exportTxt, ZH.exportResult, ZH.exportMarkdown]);
   // DOM hierarchy: the block follows the form with only the hidden file input and the save-state line between them.
   expect(order.between).toEqual(['INPUT[file]', 'P']);
   expect(order.draftAfterForm).toBe(true);
   // Rendered/accessibility-tree order: primary submit before every draft button.
-  expect(order.checkBeforeDraftButtons).toEqual([true, true, true, true, true, true, true]);
-  await expect(page.locator('.draft-actions button')).toHaveCount(7);
+  expect(order.checkBeforeDraftButtons).toEqual([true, true, true, true, true, true]);
+  await expect(page.locator('.draft-actions button')).toHaveCount(6);
 });
 
 for (const [name, viewport] of [['desktop', { width: 1280, height: 720 }], ['390px', { width: 390, height: 844 }]]) {
@@ -169,9 +173,9 @@ for (const [name, viewport] of [['desktop', { width: 1280, height: 720 }], ['390
         expect(actionGap).toBeGreaterThan(0);
         expect(actionGap).toBeGreaterThanOrEqual(16);
         // Same control count and order in both UI languages, unreduced by wrapping.
-        expect(box.draftButtons).toHaveLength(4);
+        expect(box.draftButtons).toHaveLength(3);
         expect(box.draftButtons.map(button => button.label)).toEqual(
-          [labels.clear, labels.save, labels.import, labels.exportTxt],
+          [labels.clear, labels.save, labels.import],
         );
         for (const button of box.draftButtons) {
           expect(button.x).toBeGreaterThanOrEqual(0);
@@ -197,25 +201,20 @@ test('keyboard order keeps the primary action before draft tools and skips it wh
     };
   });
 
-  // Empty form: the primary is disabled, so it is not a tab stop.
+  // Empty form: there is no primary to stop on; an empty draft offers import.
   await page.locator('#review-source').focus();
   await page.keyboard.press('Tab');
   expect((await active()).id).toBe('review-target');
   await page.keyboard.press('Tab');
-  expect((await active()).tag).toBe('SUMMARY');
-  await page.keyboard.press('Tab');
   const emptyNext = await active();
-  expect(emptyNext.isCheck).toBe(false);
+  expect(emptyNext.inDraftActions).toBe(true);
+  expect(emptyNext.label).toBe(ZH.import);
 
-  // Filled form: source -> target -> existing alignment disclosure -> Check terms.
+  // Filled form: source -> target -> Check terms.
   await fillPair(page);
   await page.locator('#review-source').focus();
   await page.keyboard.press('Tab');
   expect((await active()).id).toBe('review-target');
-  await page.keyboard.press('Tab');
-  const disclosure = await active();
-  expect(disclosure.tag).toBe('SUMMARY');
-  expect(disclosure.label).toBe('分段对应 · 按句序检查');
   await page.keyboard.press('Tab');
   const onCheck = await active();
   expect(onCheck.isCheck).toBe(true);
@@ -235,16 +234,8 @@ test('keyboard order keeps the primary action before draft tools and skips it wh
 
 test('with no report yet, save/import/export really work and send no review request', async ({ page }) => {
   const reviews = await open(page, 60);
-  await expect(page.locator('.draft-actions button')).toHaveCount(7);
-
-  // Save is available before typing anything: a valid empty workfile, not a disabled stub.
-  const blank = await downloadFrom(page, ZH.save);
-  expect(blank.name).toBe('wuwaterm-manuscript.json');
-  const blankJson = JSON.parse(blank.text);
-  expect(blankJson.format).toBe('wuwaterm-manuscript-v1');
-  expect(blankJson.source).toBe('');
-  expect(blankJson.target).toBe('');
-  expect(blankJson.history).toEqual([]);
+  // An empty draft has nothing to save or export: it offers import alone.
+  await expect(page.locator('.draft-actions button')).toHaveText([ZH.import]);
 
   await fillPair(page);
   await expect(page.locator('.review-summary')).toHaveCount(0);
@@ -283,9 +274,9 @@ test('with no report yet, save/import/export really work and send no review requ
 test('at zero review quota the local file tools stay usable and send no review request', async ({ page }) => {
   const reviews = await open(page, 0);
   await fillPair(page);
+  await page.getByTestId('review-toggle').click();
   const check = page.getByRole('button', { name: ZH.check, exact: true });
   await expect(check).toBeDisabled();
-  await openMoreActions(page);
   await expect(page.getByRole('button', { name: ZH.fresh, exact: true })).toBeDisabled();
 
   const saved = JSON.parse((await downloadFrom(page, ZH.save)).text);
@@ -310,12 +301,14 @@ test('at zero review quota the local file tools stay usable and send no review r
   await page.getByRole('dialog', { name: 'Replace the current manuscript with this workfile?' }).getByRole('button', { name: 'Import and replace', exact: true }).click();
   await expectEditorValue(page, '#review-source', SOURCE);
   for (const name of [EN.clear, EN.save, EN.import, EN.exportTxt, EN.exportResult, EN.exportMarkdown]) {
+    await revealAction(page, name);
     await expect(page.getByRole('button', { name, exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name, exact: true })).toBeEnabled();
   }
   const englishSave = JSON.parse((await downloadFrom(page, EN.save)).text);
   expect(englishSave.source).toBe(SOURCE);
   expect(englishSave.target).toBe(TARGET);
+  await page.getByTestId('review-toggle').click();
   await expect(page.getByRole('button', { name: EN.check, exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: EN.fresh, exact: true })).toBeDisabled();
 

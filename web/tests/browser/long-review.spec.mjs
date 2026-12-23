@@ -370,7 +370,7 @@ test('a handled semantic suggestion stays handled after saving a v3 manuscript, 
   const rec = await openWorkbench(page);
   await fillPair(page, source, lines.join('\n\n'));
   await page.getByRole('button', { name: S.start, exact: true }).click();
-  await expect(page.locator('.segment-head p')).toContainText(fill(S.progress, { done: 2, total: 2 }), { timeout: 30_000 });
+  await expect(page.locator('.segment-progress')).toContainText(fill(S.progress, { done: 2, total: 2 }), { timeout: 30_000 });
   expect(rec.semantic).toHaveLength(2);
   await page.locator('.semantic-card').getByRole('button', { name: S.ignore, exact: true }).click();
   await expect(page.getByRole('button', { name: `${S.statusHandled} 1`, exact: true })).toBeVisible();

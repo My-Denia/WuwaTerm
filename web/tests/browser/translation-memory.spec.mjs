@@ -234,6 +234,7 @@ test('import wuwaterm-tm-v1, match badges + numeric warning, undoable apply, exp
   await page.locator('#review-source').fill('今汐。');
   await page.locator('#review-target').fill('Jinhsi.');
   await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
+  await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
 
@@ -279,6 +280,7 @@ test('meta error retries after cooldown, TTL refresh drops stale verified_fresh,
   await page.locator('#review-source').fill('今汐。');
   await page.locator('#review-target').fill('Jinhsi.');
   await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
+  await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
 
@@ -443,6 +445,7 @@ test('skip-segment fill never overwrites later segment, multi-paragraph suggesti
 
   // Verify live TTL expiry while panel remains open (no collapse/reopen) + live re-check on confirm:
   await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
+  await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
 
@@ -523,6 +526,7 @@ test('three-state freshness badges after term check and merge 8 MiB overflow pro
   // Run term check so currentTermsDbRevision becomes fixtureDictionary.revision.
   await page.locator('#review-target').fill('Jinhsi.');
   await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
+  await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
 
@@ -590,6 +594,7 @@ test('gap-occupied handwritten draft blocks skip-fill, aligned extra paragraphs 
   await hits(page).first().getByRole('button', { name: tmMsg.applyButton, exact: true }).click();
   await expect(page.locator('#review-target')).toHaveValue('Uno (TM)');
   await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
+  await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
 
@@ -652,6 +657,7 @@ test('gap-occupied handwritten draft blocks skip-fill, aligned extra paragraphs 
 
   // Move to segment 1, advance Date.now() past 10m TTL without firing setTimeout, then click Apply immediately:
   // Apply must recompute live basis at click time, show the recheck notice, and degrade the hit badge!
+  await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await openInspectorTab(page, 'review');
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
@@ -683,6 +689,7 @@ test('gap-occupied handwritten draft blocks skip-fill, aligned extra paragraphs 
   await expect(panel(page).getByRole('button', { name: tmMsg.confirmButton, exact: true })).toBeEnabled();
   await hits(page).first().getByRole('button', { name: tmMsg.applyButton, exact: true }).click();
   await expectEditorValue(page, '#review-target', 'Uno (TM)');
+  await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await openInspectorTab(page, 'review');
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
@@ -732,6 +739,7 @@ for (const viewport of [
       await page.locator('#review-source').fill('今汐。');
       await page.locator('#review-target').fill('Jinhsi.');
       await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
+      await openInspectorTab(page, 'review');
       await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
       await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
 

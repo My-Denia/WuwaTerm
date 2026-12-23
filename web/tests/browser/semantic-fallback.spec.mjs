@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openMenu } from '../helpers/editor.mjs';
 import { S, fill, openWorkbench, fillPair, longPair, TRIO, trioResponse, downloadFrom } from '../helpers/semantic-routes.mjs';
 
 const WITHOUT = [
@@ -10,11 +11,10 @@ const WITHOUT = [
 
 for (const [name, capabilities] of WITHOUT) {
   test.describe(`without semantic review: ${name}`, () => {
-    test('the semantic track, the overview and the button are absent and term review works as before', async ({ page }) => {
+    test('the semantic track and its button are absent and term review works as before', async ({ page }) => {
       const rec = await openWorkbench(page, { capabilities });
       await fillPair(page, '今汐。\n声骸。', 'Jinhsi.\nEcho.');
       await expect(page.locator('.semantic-track')).toHaveCount(0);
-      await expect(page.locator('.issue-overview')).toHaveCount(0);
       await expect(page.getByRole('button', { name: S.start, exact: true })).toHaveCount(0);
       await expect(page.getByText('语义审校', { exact: false })).toHaveCount(0);
       // A short pair has no segment panel or long-manuscript tools.
@@ -37,7 +37,7 @@ test('a long manuscript keeps its segment panel, per-segment term check and manu
   await expect(page.locator('.segment-chip')).toHaveCount(4);
   await expect(page.locator('.segment-chip').first()).toContainText(S.segTermPending);
   await page.getByRole('button', { name: fill(S.runTerm, { n: 4 }), exact: true }).click();
-  await expect(page.locator('.segment-head p')).toContainText('术语已核 4/4 段', { timeout: 30_000 });
+  await expect(page.locator('.segment-progress')).toContainText('术语已核 4/4 段', { timeout: 30_000 });
   await expect(page.locator('.segment-chip').first()).toContainText(S.segTermChecked);
   expect(rec.reviews).toHaveLength(4);
   expect(rec.semantic).toHaveLength(0);
@@ -52,6 +52,7 @@ test('a long manuscript keeps its segment panel, per-segment term check and manu
   const markdown = (await downloadFrom(page, '导出 Markdown 报告')).text;
   expect(markdown).toContain('逐段术语核对（4 段）');
   // The precedent option applies to translation too, so it shows with the context capability.
+  await openMenu(page, 'tools-menu');
   await expect(page.getByLabel(S.precedents)).toBeVisible();
   // Manual splitting stays available.
   await fillPair(page, source, target.replace(/\n\n/g, '\n'));

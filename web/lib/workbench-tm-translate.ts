@@ -783,7 +783,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         context: {
           ...(before ? { before } : {}),
           ...userMemory,
-          ...(retrievalOn ? { retrieval_mode: state.retrievalMode } : {}),
+          ...(retrievalOn ? { retrieval_mode: 'auto' } : {}),
         },
       };
     }
@@ -871,7 +871,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         context: {
           ...(before ? { before } : {}),
           ...userMemory,
-          ...(retrievalOn ? { retrieval_mode: state.retrievalMode } : {}),
+          ...(retrievalOn ? { retrieval_mode: 'auto' } : {}),
         },
       };
     }
@@ -933,7 +933,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
           ...(before ? { before } : {}),
           ...(precedents.length ? { precedents } : {}),
           ...userMemory,
-          ...(retrievalOn ? { retrieval_mode: state.retrievalMode } : {}),
+          ...(retrievalOn ? { retrieval_mode: 'auto' } : {}),
         },
       };
     }
@@ -1804,7 +1804,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
             ...(before ? { before } : {}),
             ...(precedents.length ? { precedents } : {}),
             ...userMemory,
-            ...(retrievalOn ? { retrieval_mode: state.retrievalMode } : {}),
+            ...(retrievalOn ? { retrieval_mode: 'auto' } : {}),
           },
         }
       : {};
