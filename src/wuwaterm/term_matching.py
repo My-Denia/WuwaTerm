@@ -26,6 +26,7 @@ from .english_plural import (
     plural_suffix_candidates as _plural_suffix_candidates,
 )
 from .models import TermEntry
+from .name_boundary import NameBoundary
 from .native_kernel import build_gated_matcher
 from .term_classification import is_derived_name_entry
 
@@ -289,6 +290,11 @@ class TermSpanMatcher:
     ``GatedTermMatcher`` while preserving exact, NFKC-spelling,
     plural-inflection, ``exact_bounds`` priority, boundary-gate, and global
     longest non-overlapping selection semantics of :func:`select_term_spans`.
+
+    With a ``name_boundary`` a selected name that cuts a longer, unrecorded
+    name (卡洛 in 卡洛娅) is withdrawn here, before any caller sees the span.
+    ``withdrawn=True`` asks for exactly those spans instead, for a reader that
+    searches the text by other means.
     """
 
     __slots__ = (
@@ -296,6 +302,7 @@ class TermSpanMatcher:
         "lockable",
         "nfkc_spellings",
         "include_plural",
+        "name_boundary",
         "pattern_count",
         "state_count",
     )
@@ -307,10 +314,12 @@ class TermSpanMatcher:
         nfkc_spellings: frozenset[str],
         include_plural: bool,
         native: Any,
+        name_boundary: NameBoundary | None = None,
     ) -> None:
         self.lockable = lockable
         self.nfkc_spellings = nfkc_spellings
         self.include_plural = include_plural
+        self.name_boundary = name_boundary
         self._native = native
         self.pattern_count = int(native.pattern_count())
         self.state_count = int(native.state_count())
@@ -323,6 +332,7 @@ class TermSpanMatcher:
         nfkc_spellings: frozenset[str] = frozenset(),
         include_plural: bool = True,
         official_equivalent_sources: frozenset[str] = frozenset(),
+        name_boundary: NameBoundary | None = None,
     ) -> TermSpanMatcher:
         """Compile one matcher for ``lockable``.
 
@@ -406,6 +416,7 @@ class TermSpanMatcher:
             nfkc_spellings=nfkc_spellings,
             include_plural=include_plural,
             native=native,
+            name_boundary=name_boundary,
         )
 
     def can_serve(
@@ -435,9 +446,26 @@ class TermSpanMatcher:
         return None
 
     def _rows_to_spans(
-        self, rows: Iterable[tuple[int, int, int, str]]
+        self,
+        rows: Iterable[tuple[int, int, int, str]],
+        context_text: str,
+        context_offset: int,
+        withdrawn: bool,
     ) -> list[TermSpan]:
         lockable = self.lockable
+        boundary = self.name_boundary
+        if boundary is None:
+            if withdrawn:
+                return []
+        else:
+            rows = [
+                row
+                for row in rows
+                if boundary.cuts_longer_name(
+                    context_text, context_offset + row[0], context_offset + row[1]
+                )
+                is withdrawn
+            ]
         return [
             TermSpan(
                 start=int(start),
@@ -457,6 +485,7 @@ class TermSpanMatcher:
         *,
         allow_plural_inflection: bool = False,
         nfkc_spellings: frozenset[str] = frozenset(),
+        withdrawn: bool = False,
     ) -> list[TermSpan]:
         if not text or self.pattern_count == 0:
             return []
@@ -468,7 +497,7 @@ class TermSpanMatcher:
             bool(nfkc_spellings),
             self._native_nfkc_filter(nfkc_spellings),
         )
-        return self._rows_to_spans(rows)
+        return self._rows_to_spans(rows, context_text, context_offset, withdrawn)
 
     def select_spans_batch(
         self,
@@ -477,6 +506,7 @@ class TermSpanMatcher:
         *,
         allow_plural_inflection: bool = False,
         nfkc_spellings: frozenset[str] = frozenset(),
+        withdrawn: bool = False,
     ) -> list[list[TermSpan]]:
         """Select term spans across multiple segments sharing ``context_text``."""
         if not segments:
@@ -490,7 +520,10 @@ class TermSpanMatcher:
             bool(nfkc_spellings),
             self._native_nfkc_filter(nfkc_spellings),
         )
-        return [self._rows_to_spans(rows) for rows in batch_rows]
+        return [
+            self._rows_to_spans(rows, context_text, offset, withdrawn)
+            for rows, (_text, offset) in zip(batch_rows, segments, strict=True)
+        ]
 
     def select_projected_spans_batch(
         self,
@@ -502,6 +535,7 @@ class TermSpanMatcher:
         *,
         allow_plural_inflection: bool,
         nfkc_spellings: frozenset[str],
+        withdrawn: bool = False,
     ) -> list[list[TermSpan]]:
         """Admit literal and normalized hits before the native overlap decision."""
         rows = self._native.select_projected_spans_batch(
@@ -514,7 +548,10 @@ class TermSpanMatcher:
             bool(nfkc_spellings),
             self._native_nfkc_filter(nfkc_spellings),
         )
-        return [self._rows_to_spans(batch) for batch in rows]
+        return [
+            self._rows_to_spans(batch, context_text, start, withdrawn)
+            for batch, (start, _end) in zip(rows, segments, strict=True)
+        ]
 
 
 _MATCHER_CACHE_LOCK = threading.Lock()

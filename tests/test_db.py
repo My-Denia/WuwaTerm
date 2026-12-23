@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from wuwaterm.constants import get_source_profile
 from wuwaterm.data_source import SourceProvenance
 from wuwaterm.db import create_database
 from wuwaterm.models import TermRecord
+from wuwaterm.name_boundary import load_name_boundary_table
 
 from scripts import verify_db as verify_db_module
 
@@ -98,6 +100,17 @@ def test_strong_verifier_accepts_complete_candidate_read_only(verified_db, inter
     assert f"source_commit\t{profile.pinned_commit}" in result.stdout
     assert f"source_changelist\t{profile.expected_changelist}" in result.stdout
     assert hashlib.sha256(verified_db.read_bytes()).hexdigest() == before
+
+
+def test_verifier_rejects_a_name_table_measured_on_other_game_data(
+    monkeypatch, capsys, verified_db
+):
+    stale = replace(load_name_boundary_table(), source_commit="0" * 40)
+    monkeypatch.setattr(verify_db_module, "load_name_boundary_table", lambda: stale)
+    monkeypatch.setattr(sys, "argv", ["verify_db.py", str(verified_db)])
+
+    assert verify_db_module.main() == 1
+    assert "build_name_boundary.py" in capsys.readouterr().err
 
 
 def test_imported_verifier_closes_read_only_connection(monkeypatch, verified_db):

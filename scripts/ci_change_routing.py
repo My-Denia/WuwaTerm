@@ -99,7 +99,7 @@ DEPLOY_SCRIPTS = frozenset((
 # points and the CLI. Everything else in that package is treated as a shared
 # protocol surface, because wuwaterm_api and the contracts import it directly
 # or transitively, and some modules read data files (cjk_words.txt,
-# curated_aliases.json) at runtime.
+# curated_aliases.json, name_boundary.json) at runtime.
 INTERNAL_CORE_MODULES = frozenset((
     "builder.py",
     "cli.py",

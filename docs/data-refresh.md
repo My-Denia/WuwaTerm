@@ -121,6 +121,26 @@ upstream marks `dnt/` (performance labels) and development placeholders
 `X (Past)`) is removed only when the plain pair does not collide with another
 record.
 
+## Move the pinned game data
+
+A pull request that moves the pin in `src/wuwaterm/constants.py` also re-measures
+`src/wuwaterm/name_boundary.json`, between the build and the verification above:
+
+```bash
+.venv/bin/python scripts/build_name_boundary.py data/terms.candidate.db --data-dir data/wutheringdata
+```
+
+The script stops unless the checkout is the pinned commit the candidate was built
+from, and the file records that commit. `scripts/verify_db.py` rejects every
+candidate while it differs from the pin, and so do its tests in CI. A
+table left on older data withdraws some of the new characters' names. Rebuilding
+on unchanged data writes the same bytes, so nobody else needs this step. It takes
+about 20 seconds.
+
+A changed table also changes `MATCHER_REVISION` in `src/wuwaterm/cjk_span.py`,
+which hashes it: `tests/test_cjk_span.py` fails until the literal there and in
+that test is updated.
+
 ## Lookup
 
 ```bash

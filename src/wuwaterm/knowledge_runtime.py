@@ -51,6 +51,7 @@ from .knowledge_db import (
     kb_builder_identity_mismatches,
 )
 from .lookup import TermService
+from .term_preparation import without_cut_names
 
 
 LOGGER = logging.getLogger(__name__)
@@ -1195,6 +1196,9 @@ class KnowledgeRuntime:
                 if scope is not None:
                     if scope.cache_revision != revision:
                         scope.cacheable = False
+                text = without_cut_names(
+                    text, service.snapshot().lockable_snapshot().matcher
+                )
                 try:
                     raw = reader.query(
                         text,
