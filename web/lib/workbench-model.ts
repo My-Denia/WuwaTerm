@@ -56,7 +56,8 @@ export type Alignment = { source: Span; target: Span | null };
 export type Region = { start: ScalarOffset; end: ScalarOffset };
 export type PairRegion = { start: ScalarOffset; end: ScalarOffset; core_start: ScalarOffset; core_end: ScalarOffset };
 export type Pair = { index: SegmentIndex; status: PairStatus; hard_cut: boolean; source: PairRegion; target: PairRegion };
-export type Draft = { source: string; target: string; direction: Direction; alignments: Alignment[] | null };
+/** `direction` is the user's pick, or null; `directionOf` (lib/direction.js) gives the effective one. */
+export type Draft = { source: string; target: string; direction: Direction | null; alignments: Alignment[] | null };
 /** The persisted structured skeleton (contracts/manuscript-v6/SPEC.md): raw text, columns and content digests. */
 export type FormatEnvelopeV6 = ContractFormatEnvelopeV6;
 /** One target paragraph that automatic propagation must never overwrite. */
@@ -80,7 +81,7 @@ export type Choice = {
   basis: ChoiceBasis;
 };
 export type Resolution = { mention_id: string; choice: ChoiceKind; candidate_id?: string };
-export type Snapshot = Draft & { report: Report; trusted: boolean; resolutions: Resolution[] | null };
+export type Snapshot = Omit<Draft, 'direction'> & { direction: Direction; report: Report; trusted: boolean; resolutions: Resolution[] | null };
 export type Undo = { draft: Draft; choices: Choice[]; imported: Choice[]; reports?: Snapshot[]; semantic: SemanticState; serial?: number; replacedDocument?: boolean; structuredFormat?: StructuredFormatEnvelope | null; formatEnvelope?: FormatEnvelopeV6 | null; paragraphProtection?: ParagraphProtectionEntry[]; entityProfiles?: EntityProfile[]; untouchedMachineTargetSegments?: number[]; sourceDirtyForTranslation?: boolean; importedCanonical?: string | null; downloadedCanonical?: string | null };
 export type AutoPropagateFeedback = {
   undoSerial: number | null;

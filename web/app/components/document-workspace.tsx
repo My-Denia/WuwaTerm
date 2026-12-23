@@ -77,6 +77,7 @@ import { buildWorkspaceHighlights } from './workspace/workspace-highlights';
 import { WorkspaceInspector, WorkspaceQuickSide, type SharedToolsProps } from './workspace/workspace-inspector';
 import { formatWorkspaceStatus } from './workspace/workspace-status';
 import { WorkspaceTermTrack } from './workspace/workspace-term-track';
+import { directionOf } from '../../lib/direction.js';
 
 const EMPTY_LAYER1: ReturnType<typeof structureViews> = [];
 const EMPTY_CONSISTENCY: ConsistencyScanResult = { issues: [], inconsistencies: [], termbaseDrifts: [], scannedSegments: 0 };
@@ -91,7 +92,6 @@ const LARGE_DOC_CHAR_THRESHOLD = 20_000;
 const selectWorkspaceCore = (s: WorkbenchSnapshot) => ({
   draft: s.draft,
   workspaceMode: s.workspaceMode,
-  autoDirection: s.autoDirection,
   sourceRevision: s.sourceRevision,
   targetRevision: s.targetRevision,
   resetSignal: s.resetSignal,
@@ -151,7 +151,7 @@ export function DocumentWorkspace() {
   const core = useWorkbenchSelector(doc, selectWorkspaceCore, shallowEqual);
   const review = useWorkbenchSelector(doc, selectWorkspaceReview, shallowEqual);
   const {
-    draft, workspaceMode, autoDirection, sourceRevision, targetRevision, resetSignal,
+    draft, workspaceMode, sourceRevision, targetRevision, resetSignal,
     documentEpoch, generation, phase, translating, inFlight, notice, contextTrimmed, error,
   } = core;
   const {
@@ -161,7 +161,8 @@ export function DocumentWorkspace() {
     documentPromptReference, segmentPromptReferences, autoPropagateOnConfirm,
     subtitleQa, subtitleQaPresetChoice,
   } = review;
-  const { source, target, direction, alignments } = draft;
+  const { source, target, alignments } = draft;
+  const direction = directionOf(draft);
   const quick = workspaceMode === 'quick';
 
   const [pendingImport, setPendingImport] = useState<PendingReplacement | null>(null);
@@ -179,7 +180,8 @@ export function DocumentWorkspace() {
   const keepImportButton = useRef<HTMLButtonElement>(null);
   const [verdictFilter, setVerdictFilter] = useState<(typeof FILTERS)[number]['id']>('actionable');
   const [canonicalFindingId, setCanonicalFindingId] = useState<string | null>(null);
-  const [copied, setCopied] = useState<'done' | 'failed' | null>(null);
+  // What the last copy attempt took: "copied" stops showing once the translation is no longer that text.
+  const [copy, setCopy] = useState<{ text: string; result: 'done' | 'failed' } | null>(null);
   const [syncScroll, setSyncScroll] = useState(true);
   const [markdownPreview, setMarkdownPreview] = useState(false);
   const [editorLayout, setEditorLayout] = useState<'split' | 'stacked'>('split');
@@ -267,7 +269,7 @@ export function DocumentWorkspace() {
     onFocusTarget: focusTargetEditor,
   });
   const termbase = useTermbaseWorkspace({
-    doc, lang, quick, autoDirection, source, direction,
+    doc, lang, quick, direction,
     onOpenTermsInspector: openTermsInspector,
   });
   const rev = useRevisionDialog({
@@ -545,15 +547,16 @@ export function DocumentWorkspace() {
           semantic: deferred.semantic,
           pairViews: deferredPairViews,
           tmEntries: tm.tmEntries,
+          pendingSource: doc.pendingTranslateSources(run),
         })),
-    [reviewTabActive, effectiveReviewDraft.draft, layer1, consistencyScan, deferred.latest, deferred.semantic, deferredPairViews, tm.tmEntries],
+    [reviewTabActive, effectiveReviewDraft.draft, layer1, consistencyScan, deferred.latest, deferred.semantic, deferredPairViews, tm.tmEntries, doc, run],
   );
   const segmentRowStamp = useMemo<SegmentRowSnapshotStamp>(
     () => ({
       documentEpoch: effectiveReviewDraft.documentEpoch,
       sourceRevision: effectiveReviewDraft.sourceRevision,
       targetRevision: effectiveReviewDraft.targetRevision,
-      direction: effectiveReviewDraft.draft.direction,
+      direction: directionOf(effectiveReviewDraft.draft),
       alignments: effectiveReviewDraft.draft.alignments,
     }),
     [effectiveReviewDraft],
@@ -855,7 +858,7 @@ export function DocumentWorkspace() {
     else if (outcome.status === 'needs_confirm_structured') setPendingImport({ kind: 'structured', structured: outcome.pendingStructured });
   }
   async function copyTranslation() {
-    try { await navigator.clipboard.writeText(target); setCopied('done'); } catch { setCopied('failed'); }
+    try { await navigator.clipboard.writeText(target); setCopy({ text: target, result: 'done' }); } catch { setCopy({ text: target, result: 'failed' }); }
   }
   function save() { const out = doc.save(); if (out) downloadFile(out.filename, out.content, out.mimeType); }
   function resolveConflictsAndSave() { const out = doc.resolveConflictingChoicesAndSave(); if (out) downloadFile(out.filename, out.content, out.mimeType); }
@@ -1061,10 +1064,11 @@ export function DocumentWorkspace() {
     () => scalarLength(effectiveReviewDraft.draft.target),
     [effectiveReviewDraft.draft.target],
   );
+  const reviewDirection = directionOf(effectiveReviewDraft.draft);
   const termTrack = useCallback((longTerms: ReactNode): ReactNode => <WorkspaceTermTrack
     lang={lang} doc={doc} latest={latest} judged={judged} summaryParts={summaryParts} comparison={comparison}
     current={current} source={effectiveReviewDraft.draft.source} target={effectiveReviewDraft.draft.target}
-    direction={effectiveReviewDraft.draft.direction}
+    direction={reviewDirection}
     sourceLength={reviewTrackSourceLength} targetLength={reviewTrackTargetLength}
     sourceCompatible={sourceCompatible} phase={phase} verdictFilter={verdictFilter} onVerdictFilterChange={handleVerdictFilterChange}
     visibleFindings={visibleFindings} findingCounts={findingCounts} activeFindingId={activeFindingId}
@@ -1073,7 +1077,7 @@ export function DocumentWorkspace() {
     onPromoteToTermbase={termbase.promoteToTermbase} longTerms={longTerms}
   />, [
     lang, doc, latest, judged, summaryParts, comparison, current,
-    effectiveReviewDraft.draft.source, effectiveReviewDraft.draft.target, effectiveReviewDraft.draft.direction,
+    effectiveReviewDraft.draft.source, effectiveReviewDraft.draft.target, reviewDirection,
     reviewTrackSourceLength, reviewTrackTargetLength,
     sourceCompatible, phase, verdictFilter, handleVerdictFilterChange,
     visibleFindings, findingCounts, activeFindingId, activeVisibleIndex,
@@ -1091,7 +1095,8 @@ export function DocumentWorkspace() {
       pendingImport={pendingImport} importDialog={importDialog} keepImportButton={keepImportButton}
       onCancelImport={() => setPendingImport(null)}
       onConfirmImport={pending => {
-        if (pending.kind === 'text') replaceWithText(pending.text);
+        if (pending.kind === 'retranslate') { importDialog.current?.close(); setPendingImport(null); void doc.replaceTranslationByRun(); }
+        else if (pending.kind === 'text') replaceWithText(pending.text);
         else if (pending.kind === 'query') { replaceWithText(pending.text, 'movedQuery'); sourceEditor.current?.focus(); }
         else if (pending.kind === 'structured' || pending.kind === 'structured_columns') replaceWithStructured(pending.structured);
         else replaceWithWorkfile(pending.workfile);
@@ -1115,7 +1120,7 @@ export function DocumentWorkspace() {
           sourceLength={sourceLength} targetLength={targetLength} charCountText={charCountText}
           validInput={validInput} reviewsClosed={reviewsClosed} translationClosed={translationClosed}
           semanticRunActive={semanticRunActive} holdsWork={holdsWork} basisChanged={basisChanged}
-          waitedSeconds={waitedSeconds} copied={copied} saveStateText={saveStateText} guard={guard}
+          waitedSeconds={waitedSeconds} copied={copy?.text === target ? copy.result : null} saveStateText={saveStateText} guard={guard}
           noticeText={noticeText} errorTextValue={errorTextValue} errorDetails={errorDetails}
           termbaseFeedback={termbase.termbaseFeedback} editorLayout={editorLayout}
           onToggleEditorLayout={() => setEditorLayout(prev => (prev === 'split' ? 'stacked' : 'split'))}
@@ -1130,9 +1135,13 @@ export function DocumentWorkspace() {
           activeTmSegment={tm.activeTmSegment} sourceHighlights={sourceHighlights} targetHighlights={targetHighlights} omittedHighlights={omittedHighlights}
           sourceEditor={sourceEditor} targetEditor={targetEditor} fileBox={fileBox}
           onSubmit={(e: FormEvent) => { e.preventDefault(); void doc.check(true, { reviewsClosed }); }}
-          onTranslateQuick={(e: FormEvent) => { e.preventDefault(); setCopied(null); void doc.translateInReview({ translationClosed }); }}
+          onTranslateQuick={(e: FormEvent) => { e.preventDefault(); setCopy(null); void doc.translateInReview({ translationClosed }); }}
           onCheckFreshBasis={() => void doc.check(false, { reviewsClosed })}
-          onTranslateInReview={() => { setCopied(null); void doc.translateInReview({ translationClosed }); }}
+          onTranslateInReview={() => {
+            setCopy(null);
+            if (doc.retranslationNeedsConfirm()) setPendingImport({ kind: 'retranslate' });
+            else void doc.translateInReview({ translationClosed });
+          }}
           onEditorScroll={handleEditorScroll}
           onCursorChange={(side, offset) => {
             if (side === 'source') lastSourceCaretRef.current = offset;
@@ -1155,7 +1164,7 @@ export function DocumentWorkspace() {
                   documentEpoch: consistencyState.documentEpoch,
                   sourceRevision: consistencyState.sourceRevision,
                   targetRevision: consistencyState.targetRevision,
-                  direction: consistencyState.draft.direction,
+                  direction: directionOf(consistencyState.draft),
                   alignments: consistencyState.draft.alignments,
                 }
               : segmentRowStamp;
@@ -1212,7 +1221,7 @@ export function DocumentWorkspace() {
         source={source}
         target={target}
         direction={direction}
-        autoDirection={autoDirection}
+        autoDirection={draft.direction === null}
         quick={quick}
         knowledgeInspectOn={knowledgeInspectOn}
         knowledgeQueryOn={knowledgeOn}

@@ -1374,3 +1374,31 @@ test('auto TM batch reuse force-refreshes cached dictionary identity within 10m 
   assert.equal(calls.filter(c => c.path === '/api/structure-checks').length, 0);
   assert.equal(snap.draft.target, `Fresh(${s1}\n\n${s2}\n\n${s3})`);
 });
+
+test('replacing a translation through translation memory is one undo step, with full or partial reuse', async () => {
+  const { s1, s2, s3, entries } = buildEntries();
+  for (const third of [s3, '第三段已修改：暴击伤害提升 40%。']) {
+    const doc = createWorkbenchController({
+      initialMode: 'manuscript',
+      initialCapabilities: [CAPABILITY_STRUCTURE_CHECK, CAPABILITY_TRANSLATION_CONTEXT],
+      getTmEntries: () => entries,
+      resolveTmAutoReuseBasis: async () => BASIS,
+      post: async (path, body) => ({
+        response: new Response(null, { status: 200 }),
+        value: path === '/api/structure-checks'
+          ? okStructureResponse(body)
+          : { kind: 'llm', text: 'Model.', direction: 'en', dictionary_miss: false, request_id: 'req-tr' },
+      }),
+    });
+    const revised = 'Revised one.\n\nRevised two.\n\nRevised three.';
+    doc.editText('source', `${s1}\n\n${s2}\n\n${third}`);
+    doc.editText('target', revised);
+
+    await doc.replaceTranslationByRun();
+    await flushMicrotasks();
+    assert.notEqual(doc.getSnapshot().draft.target, revised);
+    doc.undo();
+    assert.equal(doc.getSnapshot().draft.target, revised);
+    doc.dispose();
+  }
+});

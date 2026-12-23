@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { expectEditorValue, fillEditor, readEditorValue } from '../helpers/editor.mjs';
-import { openManuscript } from '../helpers/semantic-routes.mjs';
+import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
 import { readFileSync } from 'node:fs';
 import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
 import { serializeWorkfile, makeChoice } from '../../lib/manuscript.js';
@@ -11,6 +11,7 @@ const openName = '指定译文片段并替换一次';
 const confirmName = '只替换这一处';
 const dialog = page => page.getByRole('dialog', { name: '只修订用户指定的一处译文' });
 async function download(page, name) {
+  await revealAction(page, name);
   const waiting = page.waitForEvent('download');
   await page.getByRole('button', { name, exact: true }).click();
   const parts = [];

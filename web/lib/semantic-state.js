@@ -9,6 +9,7 @@ import { diffSplice, mapRegion, mapSpan, placeSegmentIssues, segmentKey } from '
 import { reconcileSemanticDecisions } from './semantic-decisions.js';
 import { MAX_SEMANTIC_DECISIONS } from './manuscript.js';
 import { emptyLong, reconcileLong, recordView, segmentInputs, termSegmentKey } from './long-review.ts';
+import { directionOf } from './direction.js';
 
 export const DECIDED = Object.freeze(['accepted', 'adjusted', 'ignored']);
 
@@ -20,7 +21,7 @@ export function emptySemantic() {
 
 /** Semantic state for a newly installed draft (typed, received or a text import): long-mode records for its segments. */
 export function freshSemantic(draft) {
-  return { ...emptySemantic(), long: reconcileLong(emptyLong(), { source: '', target: '', direction: draft.direction, alignments: null }, draft) };
+  return { ...emptySemantic(), long: reconcileLong(emptyLong(), { source: '', target: '', direction: directionOf(draft), alignments: null }, draft) };
 }
 
 function range(span) { return span === null || span === undefined ? null : [span.start, span.end]; }
@@ -81,7 +82,7 @@ export function semanticSegmentViews(draft, state, basis, features = []) {
   const targetOverlaps = overlapIndex('target');
   const items = inputs.items.map((item, index) => {
     const { pair, sourceCore: sCore, targetCore: tCore } = item;
-    const key = segmentKey(draft.direction, sCore, tCore);
+    const key = segmentKey(directionOf(draft), sCore, tCore);
     const ordinal = seen.get(key) ?? 0;
     seen.set(key, ordinal + 1);
     const sourceRegion = { start: pair.source.core_start, end: pair.source.core_end };
@@ -100,7 +101,7 @@ export function semanticSegmentViews(draft, state, basis, features = []) {
 
 /** Place a returned segment on the current draft, preserving unrelated edits. */
 export function placeSemanticResult({ id, sentDoc, current, pair, sentSource, sentTarget, report, key, sourceRevision, targetRevision, imported = false }) {
-  if (current.direction !== sentDoc.direction || JSON.stringify(current.alignments) !== JSON.stringify(sentDoc.alignments)) return null;
+  if (directionOf(current) !== directionOf(sentDoc) || JSON.stringify(current.alignments) !== JSON.stringify(sentDoc.alignments)) return null;
   const sourceEdit = diffSplice(sentDoc.source, current.source);
   const targetEdit = diffSplice(sentDoc.target, current.target);
   const region = {
@@ -138,7 +139,7 @@ export function placeSemanticResult({ id, sentDoc, current, pair, sentSource, se
 export function mapSemanticEdit(state, before, after, splices) {
   // Drafts are full {source, target, direction, alignments} objects in the workbench; pass the same objects so
   // the per-draft caches of lib/long-review.ts hold. A partial draft (texts only) leaves the long state alone.
-  const full = d => typeof d.direction === 'string' && d.alignments !== undefined;
+  const full = d => d.direction !== undefined && d.alignments !== undefined;
   const long = state.long && full(before) && full(after) ? reconcileLong(state.long, before, after, splices) : state.long;
   const s = splices && 'source' in splices ? (splices.source ?? null) : diffSplice(before.source, after.source);
   const t = splices && 'target' in splices ? (splices.target ?? null) : diffSplice(before.target, after.target);

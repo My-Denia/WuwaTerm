@@ -37,7 +37,8 @@ export type PendingReplacement =
   | { kind: 'query'; text: string }
   | { kind: 'workfile'; workfile: PendingWorkfile }
   | { kind: 'structured'; structured: PendingStructuredImport }
-  | { kind: 'structured_columns'; structured: PendingStructuredImport };
+  | { kind: 'structured_columns'; structured: PendingStructuredImport }
+  | { kind: 'retranslate' };
 
 type Props = {
   lang: UiLanguage;
@@ -160,13 +161,13 @@ export function WorkspaceDialogs({
       </div>
     </dialog>
     <dialog className="handoff-dialog" ref={importDialog} aria-labelledby="import-replace-title" aria-describedby="import-replace-description" onCancel={onCancelImport}>
-      <h3 id="import-replace-title">{pendingImport?.kind === 'workfile' ? m.review.workfileReplaceTitle : pendingImport?.kind === 'query' ? w.queryReplaceTitle : pendingImport?.kind === 'structured_columns' ? m.structured.columnsReplaceTitle : m.review.importReplaceTitle}</h3>
-      <p id="import-replace-description">{pendingImport?.kind === 'workfile' ? m.review.workfileReplaceBody : pendingImport?.kind === 'query' ? w.queryReplaceBody : pendingImport?.kind === 'structured_columns' ? m.structured.columnsReplaceBody : pendingImport?.kind === 'structured' ? m.structured.replaceBody : m.review.importReplaceBody}</p>
+      <h3 id="import-replace-title">{pendingImport?.kind === 'retranslate' ? m.review.retranslateTitle : pendingImport?.kind === 'workfile' ? m.review.workfileReplaceTitle : pendingImport?.kind === 'query' ? w.queryReplaceTitle : pendingImport?.kind === 'structured_columns' ? m.structured.columnsReplaceTitle : m.review.importReplaceTitle}</h3>
+      <p id="import-replace-description">{pendingImport?.kind === 'retranslate' ? m.review.retranslateBody : pendingImport?.kind === 'workfile' ? m.review.workfileReplaceBody : pendingImport?.kind === 'query' ? w.queryReplaceBody : pendingImport?.kind === 'structured_columns' ? m.structured.columnsReplaceBody : pendingImport?.kind === 'structured' ? m.structured.replaceBody : m.review.importReplaceBody}</p>
       <div className="actions">
         <button ref={keepImportButton} type="button" className="secondary-button" onClick={onCancelImport}>{m.review.dialogKeep}</button>
         <button type="button" className="secondary-button" onClick={() => {
           if (pendingImport) onConfirmImport(pendingImport);
-        }}>{pendingImport?.kind === 'query' ? w.queryReplaceConfirm : pendingImport?.kind === 'structured_columns' ? m.structured.columnsReplaceConfirm : m.review.importReplaceConfirm}</button>
+        }}>{pendingImport?.kind === 'retranslate' ? m.review.retranslateConfirm : pendingImport?.kind === 'query' ? w.queryReplaceConfirm : pendingImport?.kind === 'structured_columns' ? m.structured.columnsReplaceConfirm : m.review.importReplaceConfirm}</button>
       </div>
     </dialog>
   </>;

@@ -481,25 +481,7 @@ export function inferDirection(text: string): TermbaseDirection {
   return HAN.test(text) ? 'en' : 'zh';
 }
 
-// Matches shipped Core 0.30.0 `normalize.py` `CJK_RE` (`[㐀-䶿一-鿿豈-\ufaff\U00020000-\U0002ebef]`,
-// where literal `豈` is U+8C48, merging U+4E00..U+9FFF and U+8C48..U+FAFF into U+4E00..U+FAFF).
-// The compatibility range is kept verbatim so quick-mode reference routing stays aligned with released Core 0.30.0.
-const CORE_CJK = /[\u3400-\u4dbf\u4e00-\ufaff\u{20000}-\u{2ebef}]/gu;
-const CORE_LATIN = /[A-Za-z]/g;
-
-/**
- * Quick-mode automatic translation direction matching shipped Core 0.30.0's
- * `_resolve_to_chinese(normalize_prose_text(text), None)`: after NFKC normalization,
- * zero Core-CJK characters or ASCII Latin letters strictly exceeding 4x Core-CJK count
- * resolve to `'zh'` (`en->zh`); otherwise `'en'` (`zh->en`).
- */
-export function inferAutoTranslationDirection(text: string): TermbaseDirection {
-  const normalized = text.normalize('NFKC');
-  const cjk = normalized.match(CORE_CJK)?.length ?? 0;
-  if (cjk === 0) return 'zh';
-  const latin = normalized.match(CORE_LATIN)?.length ?? 0;
-  return latin > cjk * 4 ? 'zh' : 'en';
-}
+export { inferAutoTranslationDirection } from './direction.js';
 
 // A word character for boundary purposes: a letter, digit or underscore that is not CJK, since CJK text has no spaces.
 const WORD = String.raw`(?!\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul})[\p{L}\p{N}_]`;

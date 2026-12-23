@@ -795,7 +795,6 @@ const zh = {
     causeTimeout: '原因：等待上游服务超时。',
     causeUnavailable: '原因：上游服务暂不可用。',
     adviceTranslation: '可以稍后重试；文本较长时，可以拆成几段较短的文本，在“快速翻译”中分别翻译。',
-    adviceTranslationRun: '可以稍后点“继续翻译”重发这一段，已经译好的段会保留。',
     adviceReview: '可以稍后重试。',
     waitedTranslation: '已等待 {n} 秒仍未得到译文；模型长时间没有回应时，服务会在超时后结束这次请求。',
     wait: '服务要求等待约 {n} 秒后再发送。',
@@ -810,6 +809,10 @@ const zh = {
       { title: '按发现选择官方词对', body: '选择会暂存，需再核对一次生效；合句拆句先在「分段对应」里确认范围。' },
     ],
     dialogKeep: '保留当前稿件',
+    retranslateTitle: '用新译文替换现有译文？',
+    retranslateBody: '整篇原文会按段落重新翻译，现有译文将被替换。可用「撤销修订」找回。',
+    retranslateConfirm: '替换并翻译',
+    moreActions: '更多',
     importReplaceTitle: '用这个文件替换当前稿件？',
     importReplaceBody: '当前稿件有未保存的工作。导入的文本会成为新的原文，并清空译文、术语选择和报告；可以撤销此次替换。需要续作时请先保存稿件文件。',
     importReplaceConfirm: '导入并替换',
@@ -818,7 +821,6 @@ const zh = {
     restoreCheckpoint: '恢复更换前整稿',
     saveConflictBody: '无法保存当前稿件：多条历史选择在当前原文中对应同一位置。你可以移除冲突的历史选择并保存（可撤销），或先导出纯文本正文。',
     resolveConflictsAndSave: '移除冲突的历史选择并保存',
-    saveCompatibleMenu: '兼容格式另存为',
     saveCompatibleV6: '另存 v6 兼容副本',
     saveCompatibleV6Hint: '保留原格式骨架与保护段、仅去掉人物档案的 v6 格式副本，供尚未支持 v7 的客户端打开；不改变当前稿件的保存状态。',
     saveCompatible: '另存兼容副本',
@@ -853,7 +855,7 @@ const zh = {
     directionAria: '译文语言',
     directionEn: '译文为英文',
     directionZh: '译文为中文',
-    targetLabel: '已有译文',
+    targetLabel: '译文',
     sourcePlaceholder: '粘贴原文；可选中文字来确认分段对应…',
     targetPlaceholder: '粘贴已有译文…',
     hintSafety: '请勿输入敏感或个人信息',
@@ -952,7 +954,7 @@ const zh = {
     excerptMissingTarget: '译文未可靠定位或已编辑，不使用旧位置。',
     viewFullContext: '查看完整上下文',
     excerptSourceLabel: '原文',
-    excerptTargetLabel: '已有译文',
+    excerptTargetLabel: '译文',
     jumpSource: '定位原文',
     jumpTarget: '定位译文',
     adopt: '采用此官方词对',
@@ -1215,6 +1217,7 @@ const zh = {
     responseInvalid: '响应格式无效，未采用此报告。',
     responseBasisMismatch: '响应依据与当前文本不一致，未采用此报告。',
     requestFailed: '请求失败，稿件已保留。',
+    networkFailed: '网络连接失败，请检查网络后重试。稿件已保留。',
     importInvalid: '文件无效；当前稿件未被替换。',
     importReportExport: '这是 WuwaTerm 导出的审校报告，不是稿件，不能导入续作；当前稿件未被替换。请导入“保存稿件”生成的 .json 稿件文件。',
     importTermbaseInManuscript: '这是 WuwaTerm 个人术语表（wuwaterm-termbase-v1），不是稿件；请在右侧「术语」面板中导入，当前稿件未被替换。',
@@ -2234,7 +2237,6 @@ const en: typeof zh = {
     causeTimeout: 'Cause: the upstream service timed out.',
     causeUnavailable: 'Cause: the upstream service is unavailable.',
     adviceTranslation: 'You can retry later; for a long text, split it into shorter parts and translate each in “Quick translate”.',
-    adviceTranslationRun: 'You can resend this segment later with “Continue translation”; finished segments are kept.',
     adviceReview: 'You can retry later.',
     waitedTranslation: 'No translation after {n} seconds; when the model does not answer for a long time, the service ends the request at its timeout.',
     wait: 'The service asks to wait about {n} seconds before sending again.',
@@ -2249,6 +2251,10 @@ const en: typeof zh = {
       { title: 'Pick official pairs per finding', body: 'Choices are staged and need one more check to apply; for merged or split sentences, confirm ranges under “Segment alignment” first.' },
     ],
     dialogKeep: 'Keep current manuscript',
+    retranslateTitle: 'Replace the current translation?',
+    retranslateBody: 'The whole source is translated again segment by segment and replaces the current translation. Undo edit brings it back.',
+    retranslateConfirm: 'Replace and translate',
+    moreActions: 'More',
     importReplaceTitle: 'Replace the current manuscript with this file?',
     importReplaceBody: 'The current manuscript has unsaved work. The imported text becomes the new source and clears the translation, term choices and reports; you can undo this. Save the manuscript file first if you want to continue it later.',
     importReplaceConfirm: 'Import and replace',
@@ -2257,7 +2263,6 @@ const en: typeof zh = {
     restoreCheckpoint: 'Restore pre-replacement manuscript',
     saveConflictBody: 'Cannot save this manuscript yet: multiple historical choices map to the same position in the current source. Remove colliding historical choices and save (undoable), or export current prose as plain text.',
     resolveConflictsAndSave: 'Remove colliding choices and save',
-    saveCompatibleMenu: 'Save compatible copy',
     saveCompatibleV6: 'Save v6 compatible copy',
     saveCompatibleV6Hint: 'A v6 copy that keeps the original-format skeleton and protected paragraphs while omitting character profiles, for clients without v7 support; it does not change the current manuscript save state.',
     saveCompatible: 'Save compatible copy',
@@ -2292,7 +2297,7 @@ const en: typeof zh = {
     directionAria: 'Translation language',
     directionEn: 'Translation in English',
     directionZh: 'Translation in Chinese',
-    targetLabel: 'Existing translation',
+    targetLabel: 'Translation',
     sourcePlaceholder: 'Paste the source text; select text to confirm segment alignments…',
     targetPlaceholder: 'Paste the existing translation…',
     hintSafety: 'Do not enter sensitive or personal information',
@@ -2653,6 +2658,7 @@ const en: typeof zh = {
     responseInvalid: 'The response format is invalid; this report was not adopted.',
     responseBasisMismatch: 'The response basis does not match the current text; this report was not adopted.',
     requestFailed: 'The request failed; the manuscript is kept.',
+    networkFailed: 'The network connection failed. Check your network and try again; the manuscript is kept.',
     importInvalid: 'The file is invalid; the current manuscript was not replaced.',
     importReportExport: 'This is a WuwaTerm review report export, not a manuscript, so it cannot be imported to continue work; the current manuscript was not replaced. Import the .json manuscript file made by “Save manuscript”.',
     importTermbaseInManuscript: 'This is a WuwaTerm personal termbase (wuwaterm-termbase-v1), not a manuscript. Import it in the “Terms” panel instead; the current manuscript was not replaced.',
@@ -3034,6 +3040,12 @@ export function fill(template: string, params: Record<string, string | number>):
 const TIMEOUT_REASONS = ['upstream_timeout'];
 const UNAVAILABLE_REASONS = ['llm_unavailable', 'upstream_unavailable', 'upstream_network_error', 'internal'];
 
+/** The class of a failure reason the service sends: it timed out, it is not available, or neither. */
+export function failureCause(reason: string | null | undefined): 'timeout' | 'unavailable' | null {
+  if (!reason) return null;
+  return TIMEOUT_REASONS.includes(reason) ? 'timeout' : UNAVAILABLE_REASONS.includes(reason) ? 'unavailable' : null;
+}
+
 // A failed translation answered after this long: Core ends a model call that does not answer at its timeout and reports the
 // model as unavailable, with no timeout flag on the wire, so the page states the wait it measured.
 const LONG_WAIT_SECONDS = 30;
@@ -3043,17 +3055,17 @@ const SHORT_TEXT = 200;
 /**
  * The lines under a failed translation or term check, after the reason's own text: the cause class (upstream timeout or an
  * unavailable service), how long a translation waited when that was long, what to do, the wait the service asked for, and the
- * request id when the response carried one. `textLength` is the submitted text's length; `inRun` marks a segment translation run,
- * which is continued from the run rather than split by hand.
+ * request id when the response carried one. `textLength` is the submitted text's length. A segment translation run does not
+ * use these lines: its stop message says what happened and what to do by itself.
  */
-export function failureDetails(lang: UiLanguage, { kind, reason, requestId, retryAfter, waitedSeconds, textLength, inRun }: {
+export function failureDetails(lang: UiLanguage, { kind, reason, requestId, retryAfter, waitedSeconds, textLength }: {
   kind: 'translation' | 'review'; reason?: string | null; requestId?: string | null; retryAfter?: number | null;
-  waitedSeconds?: number | null; textLength?: number | null; inRun?: boolean;
+  waitedSeconds?: number | null; textLength?: number | null;
 }): string[] {
   const f = msg(lang).failure;
   const lines: string[] = [];
-  const timeout = !!reason && TIMEOUT_REASONS.includes(reason);
-  const unavailable = !!reason && UNAVAILABLE_REASONS.includes(reason);
+  const timeout = failureCause(reason) === 'timeout';
+  const unavailable = failureCause(reason) === 'unavailable';
   if (timeout) lines.push(f.causeTimeout);
   if (unavailable) lines.push(f.causeUnavailable);
   if (kind === 'translation' && (timeout || unavailable) && typeof waitedSeconds === 'number' && waitedSeconds >= LONG_WAIT_SECONDS) {
@@ -3061,7 +3073,7 @@ export function failureDetails(lang: UiLanguage, { kind, reason, requestId, retr
   }
   if (timeout || unavailable) {
     const short = typeof textLength === 'number' && textLength <= SHORT_TEXT;
-    lines.push(kind === 'review' ? f.adviceReview : inRun ? f.adviceTranslationRun : short ? f.adviceReview : f.adviceTranslation);
+    lines.push(kind === 'review' || short ? f.adviceReview : f.adviceTranslation);
   }
   if (typeof retryAfter === 'number' && Number.isFinite(retryAfter) && retryAfter > 0) lines.push(fill(f.wait, { n: Math.ceil(retryAfter) }));
   if (requestId) lines.push(fill(f.requestId, { id: requestId }));

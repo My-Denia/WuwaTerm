@@ -168,12 +168,29 @@ footer div { display:flex; gap:20px; }
 .handoff-dialog p { color:var(--muted); font-size:14px; line-height:1.8; }
 .draft-actions { display:flex; flex-direction:column; align-items:flex-start; gap:10px; margin:17px 0 22px; }
 .draft-primary-actions,.export-actions { display:flex; flex-wrap:wrap; gap:8px; max-width:100%; align-items:flex-start; }
-.compatible-copy-menu { position:relative; }
-.compatible-copy-menu > summary { list-style:none; display:inline-flex; align-items:center; gap:6px; cursor:pointer; }
-.compatible-copy-menu > summary::-webkit-details-marker { display:none; }
-.compatible-copy-menu > summary::after { content:"▾"; font-size:11px; opacity:.8; }
-.compatible-copy-menu[open] > summary::after { content:"▴"; }
-.compatible-copy-list { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; padding:10px; border:1px solid var(--line); border-radius:8px; background:var(--raised); }
+.more-actions-menu { position:relative; }
+.more-actions-menu > summary { list-style:none; display:inline-flex; align-items:center; gap:6px; cursor:pointer; }
+.more-actions-menu > summary::-webkit-details-marker { display:none; }
+.more-actions-menu > summary::after { content:"▾"; font-size:11px; opacity:.8; }
+.more-actions-menu[open] > summary::after { content:"▴"; }
+.more-actions-list { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:8px; padding:10px; border:1px solid var(--line); border-radius:8px; background:var(--raised); }
+/* Long source: the start button and run progress, between the source and the translation. */
+.long-run { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; }
+.long-run:empty { display:none; }
+/* Direct children only: the buttons inside a run keep their room, or a focus ring lands on the line above. */
+.long-run > .actions,.long-run > .long-translate,.long-run > .translate-run { margin-top:0; }
+.run-copy p,.translate-run .actions p { margin:0; font-size:13px; }
+.long-run .long-translate { flex:1 1 240px; }
+.long-run .long-translate p { margin:0; }
+.long-run .long-translate .actions { margin-top:8px; }
+.long-run .translate-run { flex:1 1 100%; }
+/* Side by side, it spans the row above both editors. */
+@media(min-width:1240px) { .document-workspace[data-mode="manuscript"] .editor-panes[data-layout="split"] > .long-run { grid-column:1 / -1; order:-1; } }
+/* On a phone a shorter source box keeps that button on screen right after a paste. */
+@media(max-width:760px) { .document-workspace[data-mode="manuscript"] .editor-panes[data-long] > .editor-pane:first-child .cm6-editor-host .cm-scroller { min-height:140px; max-height:30dvh; } }
+.translate-run { margin-top:14px; }
+.translate-run progress { width:100%; height:6px; accent-color:var(--accent); }
+.run-count { color:var(--muted); font-size:13px; }
 .diagnostic-details { margin-top:8px; font-size:12px; color:var(--muted); }
 .diagnostic-details > summary { cursor:pointer; font-weight:600; color:var(--subtle); }
 .diagnostic-details[open] > summary { margin-bottom:6px; color:var(--text-strong); }
@@ -278,7 +295,8 @@ footer div { display:flex; gap:20px; }
 .ambiguous-mentions[open] > summary { margin-bottom:6px; }
 .ambiguous-mention .result-summary { margin:6px 0; overflow-wrap:anywhere; }
 .track-note { color:var(--muted); font-size:13px; line-height:1.7; margin:0 0 10px; }
-.long-tools p,.run-estimate,.run-phase { color:var(--muted); font-size:13px; line-height:1.7; }
+.long-tools p,.long-translate p,.run-estimate,.run-phase { color:var(--muted); font-size:13px; line-height:1.7; }
+.long-translate { margin-top:14px; }
 .run-phase { color:var(--text); }
 .segment-head { display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px; align-items:baseline; }
 .segment-head p { margin:0; font-size:13px; color:var(--muted); }
@@ -778,7 +796,7 @@ footer div { display:flex; gap:20px; }
   .entity-profiles-grid { grid-template-columns:minmax(0,1fr); }
   .inspector-tabs [role="tab"] { min-height:40px; padding:6px 6px; font-size:11px; }
   .cm6-editor-host .cm-scroller { min-height:180px; max-height:360px; }
-  .toolbar-segment-pill { margin-left:0; }
+  .toolbar-segment-pill,.toolbar-format-pill { display:none; }
   .runtime-drawer { padding:16px; }
   .document-workspace[data-mode="quick"] .editor-pane textarea,.document-workspace[data-mode="quick"] .editor-pane .markdown-preview { min-height:112px; height:120px; }
   /* Touch targets of at least 40px for the small controls a phone shows. */

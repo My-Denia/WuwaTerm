@@ -168,13 +168,13 @@ test('normal import, strict UTF-8 and the real 1 MiB file limit still hold', asy
   const fileInput = page.getByLabel('选择稿件文件');
 
   // A 2,005-character file imports: that is the one-request translation limit, not the 1 MiB file limit. The document is
-  // then past the limit, so it opens in manuscript review, where whole-text translation is disabled for it.
+  // then past the limit, so it opens in manuscript review, where the translate button works segment by segment.
   const longText = '今'.repeat(2005);
   await fileInput.setInputFiles({ name: 'source.md', mimeType: 'text/markdown', buffer: Buffer.from(longText) });
   await expectEditorValue(page, '#review-source', longText);
   await expect(page.locator('.document-workspace')).toHaveAttribute('data-mode', 'manuscript');
   await expect(page.locator('.notice-state')).toHaveText('已导入原稿文本；可生成译文或填入已有译文后核对术语。');
-  await expect(page.getByRole('button', { name: '生成译文', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: '翻译全文', exact: true })).toBeEnabled();
 
   // A real file over 1 MiB is rejected before any read starts.
   await fileInput.setInputFiles({ name: 'huge.md', mimeType: 'text/markdown', buffer: Buffer.alloc(1_048_577, 0x61) });

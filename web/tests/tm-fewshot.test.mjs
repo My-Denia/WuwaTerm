@@ -1013,17 +1013,17 @@ test('WorkbenchController quick auto direction matches Core script-ratio for mix
   });
   try {
     // 1. Default unauthorized state sends zero personal glossary/TM references and omits `to`.
-    ctrl.edit({ source, target: '', direction: 'en', alignments: null });
-    assert.equal(ctrl.getSnapshot().autoDirection, true);
+    ctrl.edit({ source, target: '', direction: null, alignments: null });
+    assert.equal(ctrl.getSnapshot().draft.direction, null);
     await ctrl.translateInReview();
     assert.equal(posted.length, 1);
     assert.equal(Object.hasOwn(posted[0], 'to'), false);
     assert.equal(posted[0].context?.user_glossary_references, undefined);
     assert.equal(posted[0].context?.memory_references, undefined);
 
-    // 2. Authorized auto direction infers `zh` even when draft.direction starts as `en`,
+    // 2. Authorized auto direction infers `zh` with no direction picked,
     //    omitting `to` while attaching only `zh` glossary and TM references.
-    ctrl.edit({ source, target: '', direction: 'en', alignments: null });
+    ctrl.edit({ source, target: '', direction: null, alignments: null });
     ctrl.setSendUserMemoryReferences(true);
     await ctrl.translateInReview();
     assert.equal(posted.length, 2);

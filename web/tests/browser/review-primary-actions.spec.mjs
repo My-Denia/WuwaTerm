@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { openManuscript } from '../helpers/semantic-routes.mjs';
+import { openManuscript, openMoreActions } from '../helpers/semantic-routes.mjs';
 import { expectEditorValue, fillEditor } from '../helpers/editor.mjs';
 import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
 import { serializeWorkfile } from '../../lib/manuscript.js';
@@ -119,7 +119,8 @@ async function layout(page) {
     };
     return {
       form: box(form), draft: box(draft), check: box(submit),
-      draftButtons: [...draft.querySelectorAll('button')].map(button => ({ label: button.textContent, ...box(button) })),
+      // Buttons folded into the closed menu have no box.
+      draftButtons: [...draft.querySelectorAll('button')].filter(button => button.checkVisibility()).map(button => ({ label: button.textContent, ...box(button) })),
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
     };
@@ -133,14 +134,15 @@ test('the input form and its Check terms action precede every manuscript file to
   // The exact existing draft-tool block, still one uncollapsed sibling block.
   expect(order.draftOutsideForm).toBe(true);
   expect(order.collapsed).toBe(false);
-  expect(order.controlTags).toEqual(['BUTTON', 'BUTTON', 'BUTTON', 'BUTTON', 'BUTTON', 'BUTTON']);
-  expect(order.labels).toEqual([ZH.clear, ZH.save, ZH.import, ZH.exportTxt, ZH.exportResult, ZH.exportMarkdown]);
+  expect(order.controlTags).toEqual(['BUTTON', 'BUTTON', 'BUTTON', 'BUTTON', 'BUTTON', 'BUTTON', 'BUTTON']);
+  // The last three are folded into the menu.
+  expect(order.labels).toEqual([ZH.clear, ZH.save, ZH.import, ZH.exportTxt, ZH.exportResult, ZH.exportMarkdown, ZH.fresh]);
   // DOM hierarchy: the block follows the form with only the hidden file input and the save-state line between them.
   expect(order.between).toEqual(['INPUT[file]', 'P']);
   expect(order.draftAfterForm).toBe(true);
   // Rendered/accessibility-tree order: primary submit before every draft button.
-  expect(order.checkBeforeDraftButtons).toEqual([true, true, true, true, true, true]);
-  await expect(page.locator('.draft-actions button')).toHaveCount(6);
+  expect(order.checkBeforeDraftButtons).toEqual([true, true, true, true, true, true, true]);
+  await expect(page.locator('.draft-actions button')).toHaveCount(7);
 });
 
 for (const [name, viewport] of [['desktop', { width: 1280, height: 720 }], ['390px', { width: 390, height: 844 }]]) {
@@ -167,9 +169,9 @@ for (const [name, viewport] of [['desktop', { width: 1280, height: 720 }], ['390
         expect(actionGap).toBeGreaterThan(0);
         expect(actionGap).toBeGreaterThanOrEqual(16);
         // Same control count and order in both UI languages, unreduced by wrapping.
-        expect(box.draftButtons).toHaveLength(6);
+        expect(box.draftButtons).toHaveLength(4);
         expect(box.draftButtons.map(button => button.label)).toEqual(
-          [labels.clear, labels.save, labels.import, labels.exportTxt, labels.exportResult, labels.exportMarkdown],
+          [labels.clear, labels.save, labels.import, labels.exportTxt],
         );
         for (const button of box.draftButtons) {
           expect(button.x).toBeGreaterThanOrEqual(0);
@@ -218,12 +220,7 @@ test('keyboard order keeps the primary action before draft tools and skips it wh
   const onCheck = await active();
   expect(onCheck.isCheck).toBe(true);
   expect(onCheck.label).toBe(ZH.check);
-  // The next stop is the form's secondary action, not a manuscript file tool.
-  await page.keyboard.press('Tab');
-  const onFresh = await active();
-  expect(onFresh.label).toBe(ZH.fresh);
-  expect(onFresh.inDraftActions).toBe(false);
-  // The existing undo action belongs to the form action group too.
+  // The next stop is the existing undo action of the form group, not a manuscript file tool.
   await page.keyboard.press('Tab');
   const onUndo = await active();
   expect(onUndo.label).toBe(ZH.undo);
@@ -238,7 +235,7 @@ test('keyboard order keeps the primary action before draft tools and skips it wh
 
 test('with no report yet, save/import/export really work and send no review request', async ({ page }) => {
   const reviews = await open(page, 60);
-  await expect(page.locator('.draft-actions button')).toHaveCount(6);
+  await expect(page.locator('.draft-actions button')).toHaveCount(7);
 
   // Save is available before typing anything: a valid empty workfile, not a disabled stub.
   const blank = await downloadFrom(page, ZH.save);
@@ -256,6 +253,7 @@ test('with no report yet, save/import/export really work and send no review requ
   expect(txt.name).toBe('wuwaterm-translation.txt');
   expect(txt.text).toBe(TARGET);
 
+  await openMoreActions(page);
   const result = JSON.parse((await downloadFrom(page, ZH.exportResult)).text);
   expect(result.format).toBe('wuwaterm-result-v2');
   expect(result.status).toBe('requires_recheck');
@@ -287,6 +285,7 @@ test('at zero review quota the local file tools stay usable and send no review r
   await fillPair(page);
   const check = page.getByRole('button', { name: ZH.check, exact: true });
   await expect(check).toBeDisabled();
+  await openMoreActions(page);
   await expect(page.getByRole('button', { name: ZH.fresh, exact: true })).toBeDisabled();
 
   const saved = JSON.parse((await downloadFrom(page, ZH.save)).text);

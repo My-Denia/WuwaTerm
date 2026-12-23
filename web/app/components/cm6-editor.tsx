@@ -264,6 +264,8 @@ const editorTheme = EditorView.theme({
 
 export type Cm6EditorHandle = EditorSurfaceHandle & {
   snapshotState(): Cm6HandoffState | null;
+  /** Put the caret and the view at the beginning, without taking focus. */
+  showStart(): void;
 };
 
 export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm6Editor(props, ref) {
@@ -497,7 +499,8 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
                     newToUtf16: applied.newToUtf16,
                   }
                 : undefined;
-            onEditRef.current(nextRaw, range ? { composing: isComposing, range } : { composing: isComposing });
+            const edit: EditorEdit = range ? { composing: isComposing, range } : { composing: isComposing };
+            onEditRef.current(nextRaw, edits.length > 1 ? { ...edit, scattered: true } : edit);
           }
 
           if (!isExternal && (update.selectionSet || update.docChanged)) {
@@ -824,6 +827,14 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
         return;
       }
       pendingCaretRef.current = { offset, expectedText, baseText: latestRaw.current };
+    },
+    showStart() {
+      const view = viewRef.current;
+      if (!view || composingActiveRef.current || view.composing) return;
+      // Not marked external, so the new caret is reported like one the user placed.
+      view.dispatch({ selection: EditorSelection.cursor(0) });
+      suppressScrollBriefly();
+      view.scrollDOM.scrollTop = 0;
     },
     scrollRatio() {
       return readScrollRatio(viewRef.current?.scrollDOM ?? null);

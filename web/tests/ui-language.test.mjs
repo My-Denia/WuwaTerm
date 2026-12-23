@@ -153,7 +153,6 @@ test('failure lines: a long wait is stated, a short text is not told to split, a
       [f.causeUnavailable, fill(f.waitedTranslation, { n: 47 }), f.adviceReview]);
     assert.deepEqual(failureDetails(lang, { kind: 'translation', reason: 'llm_unavailable', waitedSeconds: 3, textLength: 201 }),
       [f.causeUnavailable, f.adviceTranslation]);
-    assert.deepEqual(failureDetails(lang, { kind: 'translation', reason: 'upstream_network_error', inRun: true }), [f.causeUnavailable, f.adviceTranslationRun]);
     // A term check calls no model: no wait line, the plain retry advice.
     assert.deepEqual(failureDetails(lang, { kind: 'review', reason: 'llm_unavailable', waitedSeconds: 60 }), [f.causeUnavailable, f.adviceReview]);
   }

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { openManuscript } from '../helpers/semantic-routes.mjs';
+import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
 import { fillEditor, readEditorSelection, readEditorValue } from '../helpers/editor.mjs';
 import { writeFile } from 'node:fs/promises';
 import { FRESH_MATCHER_REVISION, candidate, dictionary, echo, hash } from '../fixtures/manuscript.mjs';
@@ -101,6 +101,7 @@ async function open(page, respond = reportFor) {
 }
 
 async function downloaded(page, button = '导出当前结果') {
+  await revealAction(page, button);
   const waiting = page.waitForEvent('download');
   await page.getByRole('button', { name: button, exact: true }).click();
   const stream = await (await waiting).createReadStream();

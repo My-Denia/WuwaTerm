@@ -34,6 +34,7 @@ import {
   type Span,
   type Splice,
 } from './workbench-model.ts';
+import { directionOf } from './direction.js';
 
 // ---- Official-term session collision helpers (shared by Consistency LQA & MyTerms UI) ----
 
@@ -840,7 +841,7 @@ export function scanConsistencyLqa(
   const extraction = extractConsistencySegmentsWithParagraphs(draft);
   return scanConsistencySegments(
     extraction.segments,
-    draft.direction,
+    directionOf(draft),
     withProtection(draft, extraction.segments, options, extraction.targetParagraphs),
   );
 }
@@ -874,7 +875,7 @@ export async function planConsistencyPropagationFromExtraction(
 
   const { snapshot, sentEntries } = buildLqaSnapshot(
     segments,
-    draft.direction,
+    directionOf(draft),
     withProtection(draft, segments, options, extraction.targetParagraphs),
   );
   let source = '';

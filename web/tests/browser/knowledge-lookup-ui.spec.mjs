@@ -7,7 +7,16 @@ import { join } from 'node:path';
 import { msg } from '../../lib/messages.ts';
 import { semanticMsg } from '../../lib/semantic-messages.ts';
 import { expectEditorValue, fillEditor, setEditorSelection } from '../helpers/editor.mjs';
-import { BASE, openManuscript, poolBody, switchTo } from '../helpers/semantic-routes.mjs';
+import { BASE, openManuscript, openMoreActions, poolBody, switchTo } from '../helpers/semantic-routes.mjs';
+
+/** The record switch lives in the manuscript's More menu; quick translation follows what it was left at. */
+async function recordPromptReferences(page, on) {
+  await openManuscript(page);
+  await openMoreActions(page);
+  await page.getByTestId('prompt-references-include-toggle').setChecked(on);
+  await page.locator('.mode-switch button').first().click();
+  await expect(page.locator('.document-workspace')).toHaveAttribute('data-mode', 'quick');
+}
 
 const M_ZH = msg('zh');
 const M_EN = msg('en');
@@ -412,7 +421,6 @@ test.describe('WC desktop (1440x900)', () => {
     await page.goto(BASE + '/');
     await expect(page.getByTestId('retrieval-mode-select')).toBeVisible({ timeout: 30_000 });
     await page.getByTestId('retrieval-mode-select').selectOption('lexical');
-    await expect(page.getByTestId('prompt-references-include-toggle')).toBeChecked();
 
     await page.locator('#review-source').fill('今汐率领夜归与声骸。');
     await page.getByRole('button', { name: M_ZH.translation.submitIdle, exact: true }).click();
@@ -507,11 +515,12 @@ test.describe('WC desktop (1440x900)', () => {
     });
 
     await page.goto(BASE + '/');
-    const toggle = page.getByTestId('prompt-references-include-toggle');
-    await expect(toggle).toBeChecked({ timeout: 30_000 });
+    // Quick translation shows no switch of its own.
+    await expect(page.getByTestId('retrieval-mode-select')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('more-actions-menu')).toHaveCount(0);
 
     // 1. Uncheck before first LLM translation: panel must NOT appear or claim no model called.
-    await toggle.uncheck();
+    await recordPromptReferences(page, false);
     await page.locator('#review-source').fill('夜归驻守今州北境。');
     await page.getByRole('button', { name: M_ZH.translation.submitIdle, exact: true }).click();
     await expectEditorValue(page, '#review-target', 'Model output 1.');
@@ -520,13 +529,13 @@ test.describe('WC desktop (1440x900)', () => {
 
     // 2. Re-check to capture a recorded LLM translation, then uncheck and run another LLM translation:
     //    the earlier record becomes stale rather than being overwritten with "本次没有调用模型".
-    await toggle.check();
+    await recordPromptReferences(page, true);
     await page.locator('#review-source').fill('今汐率领夜归。');
     await page.getByRole('button', { name: M_ZH.translation.submitIdle, exact: true }).click();
     await expectEditorValue(page, '#review-target', 'Model output 2.');
     await expect(page.getByTestId('prompt-references-panel')).toBeVisible();
 
-    await toggle.uncheck();
+    await recordPromptReferences(page, false);
     await page.locator('#review-source').fill('今汐率领夜归巡逻。');
     await page.getByRole('button', { name: M_ZH.translation.submitIdle, exact: true }).click();
     await expectEditorValue(page, '#review-target', 'Model output 3.');

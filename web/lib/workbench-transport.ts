@@ -14,11 +14,28 @@ export function reviewFeatureHeader(features: boolean | readonly string[]): stri
   return [REVIEW_FEATURES, ...extra].join(',');
 }
 
+/** No response at all: offline, or the address could not be reached. A response that could not be read is not this. */
+export class NetworkError extends Error {}
+
+/** The failure code of a request that threw. */
+export function thrownCode(cause: unknown): 'networkFailed' | 'requestFailed' {
+  return cause instanceof NetworkError ? 'networkFailed' : 'requestFailed';
+}
+
+async function send(path: string, init: RequestInit): Promise<Response> {
+  try {
+    return await workbenchFetch(path, init);
+  } catch (cause) {
+    // fetch rejects with a TypeError only when nothing came back; an abort rejects with its own AbortError.
+    throw cause instanceof TypeError ? new NetworkError(cause.message, { cause }) : cause;
+  }
+}
+
 /** Send one workbench request. Callers decide when its result is still applicable. */
 export async function postWorkbench(path: string, body: object, options: { signal?: AbortSignal; reviewFeatures?: boolean | readonly string[]; allowInvalidJson?: boolean } = {}) {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (options.reviewFeatures) headers['X-WuwaTerm-Review-Features'] = reviewFeatureHeader(options.reviewFeatures);
-  const response = await workbenchFetch(path, {
+  const response = await send(path, {
     method: 'POST', headers, cache: 'no-store', body: JSON.stringify(body), signal: options.signal,
   });
   let value: unknown;
@@ -36,7 +53,7 @@ export async function postWorkbenchStream(
   body: object,
   options: { signal?: AbortSignal } = {},
 ): Promise<Response> {
-  return workbenchFetch(path, {
+  return send(path, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',

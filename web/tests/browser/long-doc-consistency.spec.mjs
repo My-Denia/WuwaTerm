@@ -1,10 +1,10 @@
 // Long-manuscript workbench consistency: verified structure highlights stay aligned through separator, in-core,
 // cross-segment and multi-change edits, and repeated edit / segment-switch / undo / redo keeps segment order, term
 // review state and editor marks in step. The layer-1 rows are the document-wide record of which segment results
-// exist; the marks in the rendered part of the editor are the real offsets those results paint. Every /api answer
-// is a local fake; nothing reaches a service or a model.
+// exist; the editor's highlight records are the real offsets those results paint, on screen or not. What reaches the
+// DOM is checked once. Every /api answer is a local fake; nothing reaches a service or a model.
 import { test, expect } from '@playwright/test';
-import { expectEditorValue, fillEditor, readEditorValue } from '../helpers/editor.mjs';
+import { expectEditorValue, fillEditor, readEditorSelection, readEditorValue, setEditorSelection } from '../helpers/editor.mjs';
 import { msg } from '../../lib/messages.ts';
 import { downloadFrom, fillPair, openWorkbench } from '../helpers/semantic-routes.mjs';
 
@@ -24,11 +24,27 @@ const structurePair = (n = 4) => ({
   target: Array.from({ length: n }, (_, i) => `Jinhsi appears in section ${EN_WORDS[i]}. ${longBodyEn(i)}`).join('\n\n'),
 });
 
-/** Rendered marks with their document offsets, read straight from the CM6 view (BMP-only fixture, so offsets are scalars). */
-const marks = page => page.locator('#review-source').evaluate(el => {
+/**
+ * Every structure highlight the editor holds, rendered or not, as the text it covers and its offset (BMP-only fixture,
+ * so offsets are scalars). With `changes`, they are dispatched first and the records read in the same turn: what local
+ * mapping left, before the findings are derived again.
+ */
+function readMarks(el, changes) {
   const view = el.__cm6View ?? el.cmView?.view;
-  return Array.from(el.querySelectorAll('.cm-wt-hl-structure')).map(node => ({ text: node.textContent, from: view.posAtDOM(node, 0) }));
-});
+  if (changes) view.dispatch({ changes });
+  const found = [];
+  for (const set of view.state.facet(view.constructor.decorations)) {
+    if (typeof set === 'function') continue;
+    for (const range = set.iter(); range.value; range.next()) {
+      if (String(range.value.spec.class).includes('cm-wt-hl-structure')) found.push({ text: view.state.sliceDoc(range.from, range.to), from: range.from });
+    }
+  }
+  return found;
+}
+const marks = page => page.locator('#review-source').evaluate(readMarks);
+const dispatch = (page, changes) => page.locator('#review-source').evaluate(readMarks, changes);
+/** The records expected for these paragraphs: the fixture's one finding in each, on its `{0}`. */
+const markedAt = offsets => offsets.map(from => ({ text: '{0}', from }));
 const states = page => page.locator('.segment-chip').evaluateAll(list => list.map(chip => chip.getAttribute('data-term-state')));
 const rows = page => page.locator('.layer-structure .structure-segment');
 const offsetsOf = text => {
@@ -38,15 +54,11 @@ const offsetsOf = text => {
   return offsets;
 };
 const settle = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-const dispatch = (page, change) => page.locator('#review-source').evaluate((el, spec) => {
-  const view = el.__cm6View ?? el.cmView?.view;
-  view.dispatch({ changes: spec });
-}, change);
 async function runStructure(page, expectedRows) {
   await page.locator('.layer-structure .actions button').click();
   await expect(page.locator('.layer-structure')).toHaveAttribute('data-phase', 'done');
   await expect(rows(page)).toHaveCount(expectedRows);
-  await expect.poll(async () => (await marks(page)).length).toBeGreaterThan(0);
+  await expect.poll(async () => (await marks(page)).length).toBe(expectedRows);
 }
 const undo = page => page.getByRole('button', { name: M.review.undo, exact: true }).click();
 
@@ -60,16 +72,24 @@ test('structure highlights stay aligned through separator, in-core, cross-segmen
 
   const offsets = offsetsOf(source);
   const base = await marks(page);
-  expect(base.length).toBeGreaterThan(0);
-  expect(base.map(mark => mark.text)).toEqual(base.map(() => '{0}'));
-  for (const mark of base) expect(offsets).toContain(mark.from);
+  expect(base).toEqual(markedAt(offsets));
+
+  // What reaches the screen, checked once: scrolled to, the second paragraph's highlight is drawn on its `{0}`. The
+  // scroll lands exactly because the paragraph above it is already measured.
+  await page.locator('#review-source').evaluate((el, offset) => {
+    const view = el.__cm6View ?? el.cmView?.view;
+    view.dispatch({ effects: view.constructor.scrollIntoView(offset, { y: 'start' }) });
+  }, offsets[1]);
+  await expect.poll(() => page.locator('#review-source').evaluate(el => {
+    const view = el.__cm6View ?? el.cmView?.view;
+    return Array.from(el.querySelectorAll('.cm-wt-hl-structure')).map(node => ({ text: node.textContent, from: view.posAtDOM(node, 0) }));
+  })).toContainEqual({ text: '{0}', from: offsets[1] });
 
   // 1) Whitespace between two segments: outside every core, so no result is invalidated. Marks after the insertion
   //    move with it locally, and the deferred re-derivation from the same results agrees at the same offsets.
   const separator = source.indexOf('\n\n');
-  await dispatch(page, { from: separator, to: separator, insert: ' ' });
-  const shifted = base.map(mark => ({ text: mark.text, from: mark.from > separator ? mark.from + 1 : mark.from }));
-  expect(await marks(page)).toEqual(shifted);
+  const shifted = markedAt(offsets.map(from => (from > separator ? from + 1 : from)));
+  expect(await dispatch(page, { from: separator, to: separator, insert: ' ' })).toEqual(shifted);
   await settle(page);
   expect(await marks(page)).toEqual(shifted);
   await expect(rows(page)).toHaveCount(4);
@@ -79,11 +99,10 @@ test('structure highlights stay aligned through separator, in-core, cross-segmen
   // 2) An edit inside one segment's core: the untouched marks keep their text and move with the insertion; the
   //    edited segment's result is dropped once the deferred derivation catches up (never left pointing at it).
   const inside = offsets[1] + 3;
-  await dispatch(page, { from: inside, to: inside, insert: 'zz' });
-  const kept = base.map(mark => ({ text: mark.text, from: mark.from > inside ? mark.from + 2 : mark.from }));
-  expect(await marks(page)).toEqual(kept);
+  expect(await dispatch(page, { from: inside, to: inside, insert: 'zz' }))
+    .toEqual(markedAt([offsets[0], offsets[1], offsets[2] + 2, offsets[3] + 2]));
   await expect(rows(page)).toHaveCount(3);
-  expect((await marks(page)).some(mark => mark.from === offsets[1])).toBe(false);
+  await expect.poll(() => marks(page)).toEqual(markedAt([offsets[0], offsets[2] + 2, offsets[3] + 2]));
   await undo(page);
   await expect.poll(() => marks(page)).toEqual(base);
   await expect(rows(page)).toHaveCount(4);
@@ -92,21 +111,20 @@ test('structure highlights stay aligned through separator, in-core, cross-segmen
   //    segments it touches; the untouched two keep their results and their marks.
   await dispatch(page, { from: offsets[2] + 5, to: offsets[3] + 5, insert: '\n\n' });
   await expect(rows(page)).toHaveCount(2);
-  const crossed = await marks(page);
-  expect(crossed.length).toBeGreaterThan(0);
-  expect(crossed.every(mark => mark.from < offsets[2])).toBe(true);
+  await expect.poll(() => marks(page)).toEqual(markedAt([offsets[0], offsets[1]]));
   await undo(page);
   await expect(rows(page)).toHaveCount(4);
   await expect.poll(() => marks(page)).toEqual(base);
 
   // 4) Two changes in one transaction, in two different segments: both results drop, the other two survive at the
   //    offsets the two changes put them at (the deletion shifts both, the insertion shifts the last one back).
+  //    Changing two places at once is not a pasted article: the caret stays where it was.
+  await setEditorSelection(page, '#review-source', source.length);
   await dispatch(page, [{ from: offsets[0] + 5, to: offsets[0] + 6, insert: '' }, { from: offsets[2] + 5, to: offsets[2] + 5, insert: 'q' }]);
   await expect(rows(page)).toHaveCount(2);
-  const multi = await marks(page);
-  expect(multi.length).toBeGreaterThan(0);
-  const survivors = [offsets[1] - 1, offsets[3]];
-  for (const mark of multi) expect(survivors).toContain(mark.from);
+  await expect.poll(() => marks(page)).toEqual(markedAt([offsets[1] - 1, offsets[3]]));
+  await settle(page);
+  expect(await readEditorSelection(page, '#review-source')).toMatchObject({ start: source.length, end: source.length });
   await undo(page);
   await expect(rows(page)).toHaveCount(4);
   await expect.poll(() => marks(page)).toEqual(base);
@@ -117,7 +135,7 @@ test('structure highlights stay aligned through separator, in-core, cross-segmen
   expect(await marks(page)).toEqual([]);
   await expect(rows(page)).toHaveCount(0);
   await runStructure(page, 4);
-  for (const mark of await marks(page)) expect(offsetsOf(replaced)).toContain(mark.from);
+  expect(await marks(page)).toEqual(markedAt(offsetsOf(replaced)));
   // Undoing back to the original text leaves the results of the replaced text behind: they never repaint this
   // document, and no mark survives the replacement.
   await undo(page);
@@ -140,6 +158,7 @@ test('repeated edit, segment switch, undo and redo keep segment order, review st
   await runStructure(page, 4);
   expect(rec.structure).toHaveLength(0);
   const baseMarks = await marks(page);
+  expect(baseMarks).toEqual(markedAt(offsetsOf(source)));
   const baseText = await readEditorValue(page, '#review-source');
   const baseSaved = JSON.parse((await downloadFrom(page, '保存稿件')).text);
 
@@ -154,14 +173,10 @@ test('repeated edit, segment switch, undo and redo keep segment order, review st
 
     // Only the edited segment needs a new check; the others keep their current record.
     await expect.poll(() => states(page)).toEqual(STATE.map((state, at) => (at === index ? 'pending' : state)));
-    // Its result is gone (the layer rows prove it document-wide); the touched marks carry no stale offset.
+    // Its result is gone (the layer rows prove it document-wide) and so is its mark; the others sit on their paragraphs.
     await expect(rows(page)).toHaveCount(3);
-    const after = await marks(page);
-    expect(after.some(mark => mark.from === offsets[index])).toBe(false);
-    for (const mark of after) {
-      expect(mark.text).toBe('{0}');
-      expect(offsetsOf(await readEditorValue(page, '#review-source'))).toContain(mark.from);
-    }
+    const left = offsetsOf(await readEditorValue(page, '#review-source')).filter((_, at) => at !== index);
+    await expect.poll(() => marks(page)).toEqual(markedAt(left));
 
     // The saved manuscript follows the text and the selected segment: no segment drifts off its paragraph.
     const edited = await readEditorValue(page, '#review-source');
