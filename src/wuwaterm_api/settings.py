@@ -144,8 +144,8 @@ DEFAULT_DB_PATH = "data/terms.db"
 DEFAULT_STATE_DIR = "state-api"
 DEVICE_DB_FILENAME = "devices.db"
 
-# Room for short requests to be served while documents translate: multi-segment
-# documents are held to three quarters of these slots.
+# Multi-segment documents are held to three quarters of these slots, so they
+# alone never fill them.
 DEFAULT_LLM_MAX_CONCURRENCY = 16
 DEFAULT_LLM_MAX_TRANSIENT_RETRIES = 2
 MIN_LLM_MAX_TRANSIENT_RETRIES = 0

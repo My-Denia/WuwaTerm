@@ -4066,16 +4066,15 @@ class SentenceTranslator:
     def _current_long_document_gate(self) -> asyncio.Semaphore | None:
         """The extra gate a long document's call passes; ``None`` otherwise.
 
-        It admits all slots but a quarter (at least one), which stay free for
-        short requests. A single slot cannot be shared out.
+        It admits three quarters of the slots, rounded down, so long documents
+        alone never fill them. A single slot cannot be shared out.
         """
         if not _long_document.get():
             return None
         loop = asyncio.get_running_loop()
         if self._long_document_gate is None or self._long_document_gate_loop is not loop:
-            reserved = max(1, self.llm_max_concurrency // 4)
             self._long_document_gate = asyncio.Semaphore(
-                max(1, self.llm_max_concurrency - reserved)
+                max(1, self.llm_max_concurrency * 3 // 4)
             )
             self._long_document_gate_loop = loop
         return self._long_document_gate

@@ -8,8 +8,8 @@ does not distribute generated game data or generated SQLite databases.
 - The Core API now defaults to 16 concurrent model calls (was 2) and 120 model
   calls per minute (was 30), including the locally managed Core. The model calls
   of a multi-segment long text may hold at most three quarters of the slots, so
-  short requests always find one; at a concurrency of 2 that is one slot for
-  long texts. An environment file that sets
+  long texts alone can never fill them; at a concurrency of 2 that is one slot
+  for long texts. An environment file that sets
   `WUWATERM_API_LLM_MAX_CONCURRENCY=2` or
   `WUWATERM_API_LLM_CALLS_PER_MINUTE=30`, as the env templates did, keeps those
   values until it is edited. The library default of `SentenceTranslator` and the

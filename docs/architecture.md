@@ -214,9 +214,9 @@ Read that table as follows, because the wording is the point:
 
 - **Long documents do not take every slot.** The model calls of a
   multi-segment long text may hold at most three quarters of `wuwaterm-api`'s
-  concurrency slots (12 of the default 16), so short requests always find one.
-  A concurrency of 1 leaves nothing to reserve, and the per-minute budget is not
-  divided this way.
+  concurrency slots (12 of the default 16), so long texts alone can never fill
+  them. A concurrency of 1 leaves nothing to reserve, and the per-minute budget
+  is not divided this way.
 - **The worst case for the host and for the model account is the SUM.** If
   standalone `WuwaTerm-Telegram` shares the same upstream LLM account with
   `wuwaterm-api`, concurrent calls from both processes add up. There is no
