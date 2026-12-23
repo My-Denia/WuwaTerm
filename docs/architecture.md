@@ -275,7 +275,7 @@ translation logic of its own.
 | Identity | Device store, scopes, revocation, credential pool | `src/wuwaterm_api/auth.py` |
 | Error vocabulary | Enumerated codes and their HTTP statuses | `src/wuwaterm_api/errors.py` |
 | Operator entry | `serve`, and `device issue` / `list` / `revoke` | `src/wuwaterm_api/cli.py` |
-| Managed runtime | Desktop-managed mode: the synthetic session device, the live dictionary/LLM generation with drained hot swaps, and the background data update; the `wuwaterm-core` entry point adds the handshake and the parent/stdin watch | `src/wuwaterm_api/local.py`, `src/wuwaterm/local_data.py`, `src/wuwaterm/core_cli.py` |
+| Managed runtime | Desktop-managed mode: the synthetic session device, one dictionary/LLM generation per request with hot swaps that wait for none, and the background data update; the `wuwaterm-core` entry point adds the handshake and the parent/stdin watch | `src/wuwaterm_api/local.py`, `src/wuwaterm/local_data.py`, `src/wuwaterm/core_cli.py` |
 
 The contract is published at `docs/api/openapi.json` and drift-gated by
 `scripts/check_api_contract.py`. Answers are plain text: the adapter injects

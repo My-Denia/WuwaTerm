@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import asyncio
@@ -45,6 +46,7 @@ from wuwaterm.local_data import (
     update_revision,
 )
 from wuwaterm.models import TermRecord
+from wuwaterm.sentence import SentenceTranslator
 from wuwaterm_api.app import create_app
 from wuwaterm_api.local import (
     LocalDeviceStore,
@@ -202,13 +204,9 @@ def _managed_app(
     app = create_app(
         settings,
         device_store=store,
-        term_service=runtime.term_service,
-        translator=runtime.translator,
-        knowledge_runtime=runtime.knowledge_runtime,
         local_managed=True,
         local_runtime=runtime,
     )
-    runtime.attach(app)
     return runtime, app
 
 
@@ -472,59 +470,225 @@ def test_update_failure_reports_safe_error_and_keeps_live_revision(
     assert runtime.layout.read_active() == active
 
 
-def test_llm_config_hot_swap_waits_for_in_flight_request_without_self_lock(
+def _asgi_request(
+    app, path: str, payload: dict[str, object], *, client: str = "reads"
+) -> tuple[asyncio.Task[None], list[str]]:
+    """Start one POST as a server would, so the test owns the client's end.
+
+    ``client`` either reads everything, has ``left`` (the server reports the
+    disconnect and drops what is sent), or ``stalls``: it stops reading after
+    the first event, so the next ``send`` blocks.
+    """
+    body = json.dumps(payload).encode()
+    incoming = [{"type": "http.request", "body": body, "more_body": False}]
+    received: list[str] = []
+
+    async def receive():
+        if incoming:
+            return incoming.pop()
+        if client != "left":
+            await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if client == "stalls" and len(received) == 1:
+            await asyncio.Event().wait()
+        if message.get("body"):
+            received.append(message["body"].decode())
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [
+            (b"authorization", f"Bearer {AUTH}".encode()),
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(body)).encode()),
+        ],
+        "client": ("127.0.0.1", 1),
+        "server": ("api.test", 80),
+    }
+    return asyncio.create_task(app(scope, receive, send)), received
+
+
+@pytest.mark.parametrize(
+    "ending",
+    ["stream-completes", "model-fails", "plain-client-left", "stalled-stream-cancelled"],
+)
+def test_swaps_do_not_wait_for_a_translation_that_keeps_its_own_generation(
     tmp_path: Path,
     dictionary_db: Path,
     monkeypatch: pytest.MonkeyPatch,
+    ending: str,
 ):
-    runtime, app = _managed_app(
-        tmp_path, db_path=dictionary_db, request_timeout_seconds=1.0
-    )
-    entered = threading.Event()
-    release = threading.Event()
+    """One held translation, a model swap and two dictionary swaps behind it.
 
-    def held_lookup(service, query, **kwargs):
-        entered.set()
-        assert release.wait(10.0)
-        return []
+    Swaps and lookups finish while the translation is still held; it finishes
+    with the model and dictionary it started with, and those close once, after
+    its last model call.
+    """
+    calls: list[tuple[str, bool]] = []
+    closed: queue.Queue[str] = queue.Queue()
 
-    monkeypatch.setattr("wuwaterm_api.routes.dictionary.lookup_terms", held_lookup)
+    async def scenario() -> None:
+        held = asyncio.Event()
+        answer = asyncio.Event()
 
-    async def scenario():
-        transport = httpx.ASGITransport(app=app)
+        async def model(request: httpx.Request) -> httpx.Response:
+            payload = json.loads(request.content)
+            calls.append((payload["model"], "Jinhsi" in json.dumps(payload["messages"])))
+            held.set()
+            try:
+                await answer.wait()
+            finally:
+                closed.put("model call")
+            if ending == "model-fails":
+                return httpx.Response(400)
+            message = {"content": "Jinhsi greets everyone in the city."}
+            return httpx.Response(
+                200, json={"choices": [{"message": message, "finish_reason": "stop"}]}
+            )
+
+        monkeypatch.setattr(
+            "wuwaterm.application.SentenceTranslator",
+            partial(SentenceTranslator, llm_transport=httpx.MockTransport(model)),
+        )
+        runtime, app = _managed_app(
+            tmp_path, db_path=dictionary_db, max_body_bytes=65536
+        )
+        runtime.bind_loop(asyncio.get_running_loop())
+        runtime.update_llm_config(
+            {"base_url": "https://llm.invalid/v1", "model": "old", "api_key": "key"}
+        )
+        old = runtime.generation
+
+        def watch(name: str, resource: object, method: str) -> None:
+            real = getattr(resource, method)
+
+            def recorded():
+                closed.put(name)
+                return real()
+
+            monkeypatch.setattr(resource, method, recorded)
+
+        watch("terms", old.term_service, "close")
+        watch("knowledge", old.knowledge_runtime, "close")
+        watch("translator", old.translator, "aclose")
+
+        # Two segments, so the stream still has a model call to make after the
+        # swaps.
+        monkeypatch.setenv("WUWATERM_TRANSLATION_SEGMENT_LIMIT", "1800")
+        paragraph = "今汐在城里向每一个人问好，然后慢慢走回家。" * 60
+        plain = ending == "plain-client-left"
+        translation, received = _asgi_request(
+            app,
+            "/v1/translations" if plain else "/v1/translations/stream",
+            {
+                "text": f"{paragraph}\n\n{paragraph}",
+                "to": "en",
+                "allow_long_text": True,
+            },
+            client={"plain-client-left": "left", "stalled-stream-cancelled": "stalls"}.get(
+                ending, "reads"
+            ),
+        )
+        await asyncio.wait_for(held.wait(), 20.0)
+
         async with httpx.AsyncClient(
-            transport=transport, base_url="http://api.test"
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://api.test",
+            headers={"Authorization": f"Bearer {AUTH}"},
+            timeout=None,
         ) as client:
-            headers = {"Authorization": f"Bearer {AUTH}"}
-            terms = asyncio.create_task(
-                client.get("/v1/terms", params={"q": "今汐"}, headers=headers)
+            # Without a key, only the held translation still has a model.
+            saved = await client.post(
+                "/v1/local/llm-config",
+                json={"model": "new", "api_key": "", "timeout_seconds": 12.5},
             )
-            assert await asyncio.wait_for(asyncio.to_thread(entered.wait), 5.0)
-            config = asyncio.create_task(
-                client.post(
-                    "/v1/local/llm-config",
-                    json={
-                        "base_url": "https://example.invalid/v1",
-                        "model": "hot-model",
-                        "api_key": "hot-key",
-                        "timeout_seconds": 12.5,
-                    },
-                    headers=headers,
+            assert saved.status_code == 200, saved.text
+            assert runtime.generation.translator.llm_timeout_seconds == 12.5
+            for number, english in enumerate(("Changli", "Camellya")):
+                source = tmp_path / f"new-{number}.db"
+                make_terms_db(source, records=(replace(RECORDS[0], en=english),))
+                # An empty list turns cleanup on: the held revision is neither
+                # the active one nor, after two swaps, the previous one.
+                imported = await client.post(
+                    "/v1/local/data/import",
+                    json={"path": str(source), "protected_revisions": []},
                 )
-            )
-            # The swap must wait for the in-flight request in a worker thread,
-            # not by blocking the very loop that request needs to finish on.
-            await asyncio.sleep(0.1)
-            release.set()
-            terms_response = await asyncio.wait_for(terms, 10.0)
-            config_response = await asyncio.wait_for(config, 10.0)
-            return terms_response, config_response
+                assert imported.status_code == 200, imported.text
+                terms = await client.get("/v1/terms", params={"q": "今汐"})
+                assert [match["en"] for match in terms.json()["matches"]] == [english]
 
-    terms_response, config_response = asyncio.run(scenario())
-    assert terms_response.status_code == 200, terms_response.text
-    assert config_response.status_code == 200, config_response.text
-    # The client-supplied timeout is what the live translator now carries.
-    assert runtime.translator.llm_timeout_seconds == 12.5
+        assert not translation.done()
+        assert closed.empty()
+
+        if ending == "stalled-stream-cancelled":
+            translation.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await translation
+        else:
+            answer.set()
+            await asyncio.wait_for(translation, 20.0)
+        order = [
+            await asyncio.to_thread(closed.get, timeout=10.0)
+            for _ in range(len(calls) + 3)
+        ]
+        assert order[: len(calls)] == ["model call"] * len(calls)
+        assert sorted(order[len(calls) :]) == ["knowledge", "terms", "translator"]
+
+        if ending in ("stream-completes", "plain-client-left"):
+            assert len(calls) == 2
+        if ending == "stream-completes":
+            assert received[-1].startswith("event: complete")
+        if ending == "model-fails":
+            assert received[-1].startswith("event: error")
+        assert set(calls) == {("old", True)}
+
+        watch("terms", runtime.generation.term_service, "close")
+        await asyncio.to_thread(runtime.close)
+
+    asyncio.run(scenario())
+    # The old generation closed exactly once, the current one with the runtime.
+    assert closed.get_nowait() == "terms"
+    assert closed.empty()
+
+
+def test_a_swap_in_the_middle_of_a_request_does_not_change_its_answer(
+    tmp_path: Path, dictionary_db: Path, monkeypatch: pytest.MonkeyPatch
+):
+    runtime, app = _managed_app(tmp_path, db_path=dictionary_db)
+    from wuwaterm_api.routes import dictionary
+
+    read_metadata = dictionary.service_metadata
+
+    def read_then_swap(service):
+        metadata = read_metadata(service)
+        runtime.update_llm_config(
+            {"base_url": "https://llm.invalid/v1", "model": "new", "api_key": "key"}
+        )
+        return metadata
+
+    def meta() -> tuple[bool, bool]:
+        response = get(
+            app,
+            "/v1/meta",
+            token=AUTH,
+            headers={"X-WuwaTerm-Meta-Features": "capabilities-v1"},
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        return body["llm_configured"], "long-text-translation-v1" in body["capabilities"]
+
+    monkeypatch.setattr(dictionary, "service_metadata", read_then_swap)
+    assert meta() == (False, False)
+    assert meta() == (True, True)
 
 
 def _write_revision(layout: LocalDataLayout, name: str, db_path: Path | None = None) -> Path:
@@ -878,7 +1042,7 @@ def test_activation_of_an_unloadable_candidate_keeps_the_live_library(
     status = runtime.status()
     assert status["revision"] == previous.revision
     assert status["generation"] == 0
-    assert runtime.term_service.term_count() > 0
+    assert runtime.generation.term_service.term_count() > 0
     assert status["llm"]["configured"] is False
     assert "api_key" not in status["llm"]
 
