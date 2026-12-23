@@ -17,28 +17,32 @@ DRAFT_INTERVAL_SECONDS = 0.5
 _SENTENCE_END_RE = re.compile(
     r"""\n|[。！？…][”’」』）】]*|[.!?]["'”’)\]]*(?=\s)"""
 )
-_UNFINISHED_TAG_RE = re.compile(r"<[A-Za-z/][^<>]*\Z")
+_TAG_RE = re.compile(r"<[A-Za-z/!|]")
 
 
 def finished_sentences(answer: str) -> str:
-    """The prefix of a growing answer that ends with a whole sentence or line."""
+    """The whole sentences or lines of a growing answer, up to its first tag.
+
+    Only the checked segment can tell markup from the model's own ``<think>``.
+    """
+    shown = _TAG_RE.split(answer, maxsplit=1)[0]
     end = 0
-    for match in _SENTENCE_END_RE.finditer(answer):
+    for match in _SENTENCE_END_RE.finditer(shown):
         end = match.end()
-    return _UNFINISHED_TAG_RE.sub("", answer[:end]).strip()
+    return shown[:end].strip()
 
 
 class DraftFeed:
     """Publish the finished sentences of one segment's answer as it grows.
 
     The first sentence goes out at once, later ones at most every
-    ``DRAFT_INTERVAL_SECONDS``. A draft is always longer than the one before
-    it, also when a retry starts the answer over.
+    ``DRAFT_INTERVAL_SECONDS``. When a retry starts the answer over, its first
+    sentence replaces the draft of the failed attempt.
     """
 
     def __init__(self, publish: Callable[[str], None]) -> None:
         self._publish = publish
-        self._published_length = 0
+        self._published = ""
         self._next_at = float("-inf")
 
     def __call__(self, answer: str) -> None:
@@ -46,8 +50,7 @@ class DraftFeed:
         if now < self._next_at:
             return
         draft = finished_sentences(answer)
-        if len(draft) <= self._published_length:
-            return
-        self._published_length = len(draft)
-        self._next_at = now + DRAFT_INTERVAL_SECONDS
-        self._publish(draft)
+        if draft and draft != self._published:
+            self._published = draft
+            self._next_at = now + DRAFT_INTERVAL_SECONDS
+            self._publish(draft)

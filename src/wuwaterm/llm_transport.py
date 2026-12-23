@@ -22,7 +22,7 @@ import ssl
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
-from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -879,11 +879,51 @@ def _client_read_timeout(client: httpx.AsyncClient) -> float | None:
     return None
 
 
-# A streamed answer resets the read timeout with every chunk, so it needs a
-# total of its own. Twice the read timeout, because a plain response has no
-# total either: DeepSeek keeps a long one alive with blank lines, and asking
-# for drafts must not fail an answer that would have arrived without them.
+# A provider that breaks off after its 200 can only say so inside the stream:
+# DeepSeek documents the last two, other gateways send ``error``.
+_BROKEN_OFF_FINISH_REASONS = frozenset(
+    {"error", "insufficient_system_resource", "aborted"}
+)
+
+# The total for a streamed call that has no deadline around it, because every
+# chunk, also a keep-alive line, resets the read timeout.
 _STREAM_TOTAL_TIMEOUT_FACTOR = 2
+
+
+async def _read_streamed_answer(
+    response: httpx.Response, on_content: Callable[[str], None]
+) -> dict[str, Any]:
+    """Fold the events up to ``[DONE]`` into the JSON body of a plain answer."""
+    message = {"content": ""}
+    answer: dict[str, Any] = {"message": message, "finish_reason": None}
+    body: dict[str, Any] = {"choices": [answer], "usage": None}
+    buffer = b""
+    # Not ``aiter_lines``: it also splits at U+2028, U+2029 and U+0085, which
+    # JSON leaves raw inside strings.
+    async for chunk in response.aiter_bytes():
+        *lines, buffer = (buffer + chunk).split(b"\n")
+        for line in lines:
+            if not line.startswith(b"data:"):
+                continue
+            data = line[len(b"data:") :].strip()
+            if data == b"[DONE]":
+                return body
+            event = json.loads(data)
+            if event.get("error"):
+                raise httpx.RemoteProtocolError("the provider reported an error")
+            body["usage"] = event.get("usage") or body["usage"]
+            for choice in event["choices"][:1]:
+                reason = choice.get("finish_reason")
+                if reason in _BROKEN_OFF_FINISH_REASONS:
+                    raise httpx.RemoteProtocolError("the provider broke off")
+                answer["finish_reason"] = reason or answer["finish_reason"]
+                piece = (choice.get("delta") or {}).get("content")
+                if piece:
+                    message["content"] += piece
+                    on_content(message["content"])
+    if answer["finish_reason"] is None:
+        raise httpx.RemoteProtocolError("stream ended before the answer did")
+    return body
 
 
 async def _post_streamed(
@@ -896,8 +936,8 @@ async def _post_streamed(
 ) -> httpx.Response:
     """POST a ``stream: true`` payload and return the response it adds up to.
 
-    The events are folded into the JSON body a plain request would have
-    received, so status mapping, accounting and content checks stay one path.
+    Status mapping, accounting and content checks then stay one path. An answer
+    that breaks off fails like a dropped connection, so it is retried.
     ``on_content`` gets the whole answer so far after every new piece. It runs
     inside the read, so it must neither wait nor raise.
 
@@ -905,59 +945,22 @@ async def _post_streamed(
     either way, and a provider that does not know the field could refuse the
     request. A provider that sends no usage is logged as unknown, as before.
     """
-    content = ""
-    finish_reason: object = None
-    usage: object = None
-    ended = False
-    buffer = b""
-    timer = asyncio.timeout(total_seconds)
     try:
-        async with timer, client.stream("POST", url, **options) as response:
+        async with (
+            asyncio.timeout(total_seconds),
+            client.stream("POST", url, **options) as response,
+        ):
             media_type = response.headers.get("content-type", "").lower()
             if not response.is_success or "text/event-stream" not in media_type:
                 # An error, or a provider that ignored ``stream``.
                 await response.aread()
                 return response
-            # Not ``aiter_lines``: it also splits at U+2028, U+2029 and U+0085,
-            # which JSON leaves raw inside strings.
-            async for chunk in response.aiter_bytes():
-                *lines, buffer = (buffer + chunk).split(b"\n")
-                for line in lines:
-                    if not line.startswith(b"data:"):
-                        continue
-                    data = line[len(b"data:") :].strip()
-                    if data == b"[DONE]":
-                        ended = True
-                        continue
-                    event = json.loads(data)
-                    usage = event.get("usage") or usage
-                    if not event["choices"]:
-                        continue
-                    choice = event["choices"][0]
-                    finish_reason = choice.get("finish_reason") or finish_reason
-                    piece = (choice.get("delta") or {}).get("content")
-                    if piece:
-                        content += piece
-                        on_content(content)
+            body = await _read_streamed_answer(response, on_content)
     except TimeoutError as exc:
-        if not timer.expired():
-            raise
         raise httpx.ReadTimeout("streamed answer exceeded its total time") from exc
     except AttributeError as exc:
         raise ValueError("LLM stream event has an unexpected shape") from exc
-    if not ended and finish_reason is None:
-        # Cut off mid-answer: the same fault as a plain body cut short.
-        raise httpx.RemoteProtocolError("stream ended before the answer did")
-    return httpx.Response(
-        response.status_code,
-        json={
-            "choices": [
-                {"message": {"content": content}, "finish_reason": finish_reason}
-            ],
-            "usage": usage,
-        },
-        request=response.request,
-    )
+    return httpx.Response(response.status_code, json=body, request=response.request)
 
 
 async def _post_chat_completion_once(
@@ -1004,7 +1007,7 @@ async def _post_chat_completion_once(
             # Overrides the client's timeout for this request only.
             post_options["timeout"] = httpx.Timeout(attempt_timeout_seconds)
 
-        def send() -> Coroutine[Any, Any, httpx.Response]:
+        async def send() -> httpx.Response:
             url = f"{base_url}/chat/completions"
             options = {
                 "headers": {"Authorization": f"Bearer {api_key}"},
@@ -1012,7 +1015,7 @@ async def _post_chat_completion_once(
                 **post_options,
             }
             if on_content is None:
-                return client.post(url, **options)
+                return await client.post(url, **options)
 
             def timed(content: str) -> None:
                 nonlocal first_content_ms
@@ -1020,15 +1023,11 @@ async def _post_chat_completion_once(
                     first_content_ms = int((time.monotonic() - started) * 1000)
                 on_content(content)
 
-            limits = [_remaining_budget_seconds(active_budget)]
-            if recorded_timeout is not None:
-                limits.append(recorded_timeout * _STREAM_TOTAL_TIMEOUT_FACTOR)
-            return _post_streamed(
-                client,
-                url,
-                on_content=timed,
-                total_seconds=min((s for s in limits if s is not None), default=None),
-                **options,
+            total_seconds = _remaining_budget_seconds(active_budget)
+            if total_seconds is None and recorded_timeout is not None:
+                total_seconds = recorded_timeout * _STREAM_TOTAL_TIMEOUT_FACTOR
+            return await _post_streamed(
+                client, url, on_content=timed, total_seconds=total_seconds, **options
             )
 
         add_cancel_callback = (
@@ -1229,8 +1228,8 @@ async def _post_chat_completion_once(
             "llm call purpose=%s outcome=%s status=%s elapsed_ms=%s "
             "requested_effort=%s effective_effort=%s provider_profile=%s "
             "timeout_s=%s cancelled=%s cancel_reason=%s attempt_kind=%s "
-            "first_content_ms=%s direction=%s completion_tokens=%s "
-            "reasoning_tokens=%s output_chars=%s",
+            "%sdirection=%s completion_tokens=%s reasoning_tokens=%s "
+            "output_chars=%s",
             purpose,
             outcome,
             status_code,
@@ -1242,7 +1241,7 @@ async def _post_chat_completion_once(
             "true" if cancelled else "false",
             cancel_reason or "-",
             attempt_kind or "-",
-            "-" if first_content_ms is None else first_content_ms,
+            "" if first_content_ms is None else f"first_content_ms={first_content_ms} ",
             direction,
             "-" if completion_tokens is None else completion_tokens,
             "-" if reasoning_tokens is None else reasoning_tokens,

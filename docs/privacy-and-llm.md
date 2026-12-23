@@ -157,7 +157,7 @@ Optional LLM environment variables:
   lookup/health/capabilities), and Windows client `100 s`
   (`DEFAULT_TRANSLATE_TIMEOUT_SECONDS`; `10 s` for lookup/status). The
   single-call timeout bounds each wait for data. A call streamed for a client
-  that asked for drafts is also bounded as a whole, at twice that value.
+  that asked for drafts may last until the deadline of its request.
 - `WUWATERM_LLM_MAX_CONCURRENCY`, default `4`, range `1..64`; max
   in-flight LLM calls.
 - `WUWATERM_PROVIDER_PROFILE` and `WUWATERM_PROVIDER_CAPABILITIES_JSON`,

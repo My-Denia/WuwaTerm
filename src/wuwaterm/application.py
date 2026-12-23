@@ -43,6 +43,7 @@ import time
 from collections import Counter, defaultdict, deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, Deque, Hashable, Literal, ParamSpec, Protocol, TypeVar, cast
 
@@ -533,12 +534,6 @@ _R = TypeVar("_R")
 # The index of the segment being written and its finished sentences so far.
 # Called from inside the model read, so it must neither wait nor raise.
 DraftListener = Callable[[int, str], None]
-
-
-def _segment_draft(
-    on_draft: DraftListener, index: int, leading: str = ""
-) -> Callable[[str], None]:
-    return lambda draft: on_draft(index, leading + draft)
 
 
 class Offload(Protocol):
@@ -1235,9 +1230,7 @@ async def _translate_long_plain_text(
                     {"llm_config": llm_config} if llm_config is not None else {}
                 )
                 if on_draft is not None:
-                    cfg_kwargs["on_draft"] = _segment_draft(
-                        on_draft, index, text[segment.start : segment.core_start]
-                    )
+                    cfg_kwargs["on_draft"] = partial(on_draft, index)
                 translated = await translator.translate_async(
                     core,
                     to_chinese=to_chinese,
@@ -1327,7 +1320,7 @@ async def _translate_plain_async(
     effective_mode = _effective_retrieval_mode(retrieval_mode, context)
     extra_kwargs: dict[str, Any] = {}
     if on_draft is not None:
-        extra_kwargs["on_draft"] = _segment_draft(on_draft, 0)
+        extra_kwargs["on_draft"] = partial(on_draft, 0)
     if effective_mode != "auto":
         extra_kwargs["retrieval_mode"] = effective_mode
     if llm_config is not None:

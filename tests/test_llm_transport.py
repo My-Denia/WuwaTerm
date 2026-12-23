@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 import wuwaterm.llm_transport as lt
+import wuwaterm.request_trace as request_trace
 import wuwaterm.sentence as sentence
 from wuwaterm.sentence import SentenceTranslator
 
@@ -694,25 +695,30 @@ def test_model_tls_single_load_and_verified_proxy_pool(sample_db, monkeypatch):
 class _Body(httpx.AsyncByteStream):
     """A response body that records whether the client closed it."""
 
-    def __init__(self, chunks):
+    def __init__(self, chunks, *, hang=False):
         self._chunks = chunks
+        self._hang = hang
         self.closed = False
 
     async def __aiter__(self):
         for chunk in self._chunks:
             await asyncio.sleep(0.001)
             yield chunk
+        if self._hang:
+            await asyncio.sleep(60)
 
     async def aclose(self):
         self.closed = True
 
 
-def _sse(pieces, *, finish_reason="stop", usage=None, done=True):
+def _sse(pieces, *, finish_reason="stop", usage=None, error=None, done=True):
     def event(choices, **extra):
         body = json.dumps({"choices": choices, **extra}, ensure_ascii=False)
         return f"data: {body}\r\n\r\n"
 
     text = ": keep-alive\n\n" + "".join(event([{"delta": {"content": p}}]) for p in pieces)
+    if error is not None:
+        text += event([], error=error)
     if finish_reason is not None:
         text += event([{"delta": {}, "finish_reason": finish_reason}], usage=None)
     if usage is not None:
@@ -734,8 +740,10 @@ def test_streamed_answer_equals_the_plain_one(seed, caplog):
     usage = {"completion_tokens": 7}
     cuts = sorted(rng.sample(range(1, len(answer)), 9))
     pieces = [answer[a:b] for a, b in zip([0, *cuts], [*cuts, len(answer)])]
-    raw = _sse(pieces, usage=usage)
-    body = _Body([raw[i : i + 5] for i in range(0, len(raw), 5)])
+    raw = _sse(pieces, usage=usage, done=False)
+    # Nothing after ``[DONE]`` belongs to the answer, and nobody waits for it.
+    late = b"data: [DONE]\n\n" + _sse(["late"])
+    body = _Body([*(raw[i : i + 5] for i in range(0, len(raw), 5)), late], hang=True)
     bodies = []
 
     def handler(request):
@@ -747,18 +755,30 @@ def test_streamed_answer_equals_the_plain_one(seed, caplog):
         )
 
     seen = []
-    plain = _post(handler, purpose="t")
     with caplog.at_level(logging.INFO, logger="wuwaterm.llm_transport"):
+        plain = _post(handler, purpose="t")
         streamed = _post(handler, purpose="t", on_content=seen.append)
     assert streamed == plain == answer
+    assert body.closed
     assert seen == [answer[:cut] for cut in [*cuts, len(answer)]]
     assert bodies[1] == {**bodies[0], "stream": True}
-    line = caplog.records[-1].getMessage()
-    assert "completion_tokens=7 " in line and "first_content_ms=-" not in line
+    plain_line, streamed_line = [r.getMessage() for r in caplog.records]
+    assert "completion_tokens=7 " in streamed_line
+    assert " first_content_ms=" in streamed_line
+    assert "first_content_ms" not in plain_line
 
 
-def test_stream_that_ends_early_is_retried_and_never_delivered():
-    cut = _sse(["第一句。", "第二"], finish_reason=None, done=False)
+@pytest.mark.parametrize(
+    "ending",
+    [
+        {"finish_reason": None, "done": False},
+        {"finish_reason": None, "error": {"message": "x"}},
+        {"finish_reason": "error"},
+        {"finish_reason": "insufficient_system_resource"},
+    ],
+)
+def test_stream_that_breaks_off_is_retried_and_never_delivered(ending):
+    cut = _sse(["第一句。", "第二"], **ending)
     whole = _sse(["第一句。", "第二句。"])
 
     def serve(bodies):
@@ -783,15 +803,27 @@ def test_stream_that_ends_early_is_retried_and_never_delivered():
     assert error.value.diagnostic.detail == "truncated_output"
 
 
-def test_stream_kept_alive_without_an_answer_hits_the_total_timeout():
-    body = _Body([b": keep-alive\n\n"] * 500)
-    with pytest.raises(lt.LLMTranslationError) as error:
-        _post(
+def test_slow_stream_may_use_the_whole_request_deadline():
+    def post(body):
+        return _post(
             lambda request: _streamed(body),
             purpose="t",
             on_content=lambda content: None,
-            timeout_seconds=0.05,
+            timeout_seconds=0.01,
         )
+
+    slow = [b": keep-alive\n\n"] * 50 + [_sse(["好。"])]
+    request_trace.start()
+    try:
+        request_trace.set_deadline(30.0)
+        assert post(_Body(slow)) == "好。"
+    finally:
+        request_trace.reset()
+
+    # Without a deadline around it, the call has a total of its own.
+    body = _Body(slow)
+    with pytest.raises(lt.LLMTranslationError) as error:
+        post(body)
     assert error.value.reason == "timeout"
     assert body.closed
 
@@ -812,7 +844,6 @@ def _unread(status, payload):
         lambda: _unread(429, {"error": {"code": "slow_down"}}),
         lambda: _unread(500, {"error": "x"}),
         lambda: _unread(200, {"choices": [{"message": {"content": "plain JSON"}}]}),
-        lambda: _streamed(_Body([b'data: {"error": {"message": "x"}}\n\n'])),
     ],
 )
 def test_stream_request_answered_without_a_stream_maps_like_a_plain_one(response):

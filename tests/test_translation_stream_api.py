@@ -673,13 +673,16 @@ def test_answer_with_lock_placeholders_is_not_drafted(tmp_path: Path, monkeypatc
     assert drafts == [] and "stream" not in bodies[0]
 
 
-def test_drafts_end_at_whole_sentences_and_grow(monkeypatch):
+def test_drafts_end_at_whole_sentences_and_follow_a_retry(monkeypatch):
     cut = translation_draft.finished_sentences
     assert cut("“好。”他") == "“好。”"
     assert cut("Version 3.8 is out") == ""
     assert cut("It is out. The ne") == "It is out."
     assert cut("Title\nIt is ") == "Title"
-    assert cut('Done. <a title="One. Two') == "Done."
+    assert cut("HP<50%。攻") == "HP<50%。"
+    # Only the checked segment can tell markup from the model's own tags.
+    assert cut("<think>内部思路。</think>译文。") == ""
+    assert cut("一。<b>二。") == "一。"
 
     clock = [0.0]
     monkeypatch.setattr(translation_draft.time, "monotonic", lambda: clock[0])
@@ -690,5 +693,7 @@ def test_drafts_end_at_whole_sentences_and_grow(monkeypatch):
     clock[0] += translation_draft.DRAFT_INTERVAL_SECONDS
     feed("一。二。三。")
     clock[0] += translation_draft.DRAFT_INTERVAL_SECONDS
-    feed("甲。")  # a retry starts the answer over
+    feed("甲")  # a retry starts the answer over
     assert published == ["一。", "一。二。三。"]
+    feed("甲。")
+    assert published[2:] == ["甲。"]

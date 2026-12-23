@@ -378,9 +378,11 @@ class _TranslationStreamResponse(StreamingResponse):
                 "`complete` or `error` events with Unicode scalar half-open "
                 "`[start, end)` offsets. With `include_drafts`, a segment may "
                 "be preceded by `draft` events (`index`, `start`, `end`, "
-                "`text`): unchecked text that grows while the model writes, "
-                "never counted as progress and never safe to store. Protected "
-                "requests, dictionary hits and cached translations send none."
+                "`text`): unchecked text that replaces the segment's previous "
+                "draft, is never counted as progress and must not be stored. "
+                "After `error`, discard every draft that no `segment` replaced. "
+                "Protected requests, dictionary hits and cached translations "
+                "send none."
             ),
             "content": {
                 "text/event-stream": {
