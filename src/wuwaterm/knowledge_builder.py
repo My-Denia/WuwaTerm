@@ -24,7 +24,13 @@ from typing import Any
 
 from .cancellation import CANCEL_CHECK_BATCH, observe_cancellation
 from .cjk_span import is_ordinary_cjk_word
-from .constants import ARIKATSU_MULTITEXT_SOURCE_FILE, FLOW_STATE_SOURCE, SourceProfile, get_source_profile
+from .constants import (
+    ARIKATSU_MULTITEXT_SOURCE_FILE,
+    FLOW_STATE_SOURCE,
+    TEXTMAP_REDIRECT_DIRS,
+    SourceProfile,
+    get_source_profile,
+)
 from .corpus_builder import (
     OfficialTexts,
     ParallelText,
@@ -427,11 +433,6 @@ class RawTextMaps:
     sources: tuple[str, ...]
 
 
-# ``RedirectDbIndex`` names the sibling table that holds the official text of a
-# record whose inline ``Content`` is only a masked placeholder. Only index 1
-# (``multi_text_1sthalf``) is confirmed against the pinned data; a key with any
-# other index is not guessed at and stays out of the parallel corpus.
-_REDIRECT_TABLE_DIRS = {1: "multi_text_1sthalf"}
 _MASK_ONLY_RE = re.compile(r"[\s*]*")
 
 
@@ -517,7 +518,7 @@ def _resolve_redirects(
     """
     resolved: dict[str, str] = {}
     tables_read: list[str] = []
-    for index, table_dir in _REDIRECT_TABLE_DIRS.items():
+    for index, table_dir in TEXTMAP_REDIRECT_DIRS.items():
         keys = [key for key, redirect in redirects.items() if redirect == index]
         table_path = data_dir / "Textmaps" / lang_dir / table_dir / "MultiText.json"
         if not keys or not table_path.is_file():

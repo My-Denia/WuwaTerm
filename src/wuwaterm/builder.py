@@ -39,6 +39,7 @@ from .constants import (
     LOCALIZED_TERM_LANGS,
     OFFICIAL_ANNOUNCEMENT_SOURCE_FILE,
     OFFICIAL_ANNOUNCEMENT_TERMS,
+    TEXTMAP_REDIRECT_DIRS,
     SourceProfile,
     get_source_profile,
 )
@@ -241,7 +242,6 @@ def load_arikatsu_string_texts(data_dir: Path, lang: str) -> dict[str, str]:
     return mapping
 
 
-_LOCALIZATION_REDIRECT_DIRS: dict[int, str] = {1: "multi_text_1sthalf"}
 _MASK_ONLY_RE = re.compile(r"[\s*]+")
 
 
@@ -252,7 +252,7 @@ def _is_mask_only_text(value: str) -> bool:
 def _load_localization_redirect_texts(
     data_dir: Path, lang: str, redirect_index: int, wanted_keys: set[str]
 ) -> dict[str, str]:
-    table_dir = _LOCALIZATION_REDIRECT_DIRS.get(redirect_index)
+    table_dir = TEXTMAP_REDIRECT_DIRS.get(redirect_index)
     if table_dir is None or not wanted_keys:
         return {}
     path = data_dir / "Textmaps" / lang / table_dir / "MultiText.json"
@@ -286,7 +286,7 @@ def load_arikatsu_localization_texts(
     matching, cleaned surfaces survive in the result, so loading languages
     serially never keeps two complete TextMaps resident at the same time.
     Nonzero ``RedirectDbIndex`` rows are resolved lazily from sibling redirect
-    tables (e.g. ``multi_text_1sthalf``) after the main array is dropped, and
+    tables (``TEXTMAP_REDIRECT_DIRS``) after the main array is dropped, and
     mask-only (``*``) placeholders are skipped. A language the checkout does
     not carry returns nothing rather than failing the build.
     """
@@ -312,7 +312,7 @@ def load_arikatsu_localization_texts(
             if (
                 not isinstance(redirect, bool)
                 and isinstance(redirect, int)
-                and redirect in _LOCALIZATION_REDIRECT_DIRS
+                and redirect in TEXTMAP_REDIRECT_DIRS
             ):
                 redirect_requests[redirect].add(key_str)
             continue

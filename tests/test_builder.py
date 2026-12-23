@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from tests._product_test_helpers import pin_readme
 from tests.conftest import HARD_LOCK_CATEGORIES
 from wuwaterm.constants import SOURCE_PROFILES, get_source_profile
 from wuwaterm.data_source import DataSourceError, SourceProvenance
@@ -1115,10 +1116,7 @@ def test_build_database_excludes_cleaned_noise_and_keeps_current_schema(
         ],
     }
     root = _write_speaker_json(_write_arikatsu(tmp_path / "arikatsu", texts, table_rows), [288, 800498])
-    (root / "README.md").write_text(
-        "# WW_Data\n\n> Game Version: 3.8.0</br>\n> Resource Version: 3.8.9</br>\n> Changelist: 9436312\n",
-        encoding="utf-8",
-    )
+    (root / "README.md").write_bytes(pin_readme())
     _init_git_checkout(root, "arikatsu", monkeypatch)
 
     db_path = tmp_path / "cleaned.db"
@@ -1236,10 +1234,7 @@ def test_arikatsu_new_official_tables_grade_risk_and_filter_noise(
     }
 
     root = _write_arikatsu(tmp_path / "arikatsu", texts, table_rows)
-    (root / "README.md").write_text(
-        "# WW_Data\n\n> Game Version: 3.8.0</br>\n> Resource Version: 3.8.9</br>\n> Changelist: 9436312\n",
-        encoding="utf-8",
-    )
+    (root / "README.md").write_bytes(pin_readme())
     _init_git_checkout(root, "arikatsu", monkeypatch)
 
     db_path = tmp_path / "terms.db"

@@ -5,8 +5,8 @@
 Primary source:
 
 - `https://github.com/Arikatsu/WutheringWaves_Data`
-- pinned commit: `a96f6c6e87717d528a340de37374d9fc5a5ba563`
-- pinned version: `GameVer 3.8.0 | ResVer 3.8.9 | Changelist 9436312`
+- pinned commit: `fb2fb23e26d5b6ccbae1c5a871e5262ce4704344`
+- pinned version: `GameVer 4.0.0 | ResVer 4.0.8 | Changelist 9981458`
 
 Both source profiles, with their pinned commits, are defined in
 `src/wuwaterm/constants.py`.
@@ -27,8 +27,8 @@ The active Arikatsu source profile uses sparse checkout for only:
 - `Textmaps`
 
 Managed HTTP installs fetch the files listed in `ARIKATSU_REQUIRED_SOURCE_FILES`.
-These include the Chinese and English `multi_text_1sthalf/MultiText.json` files
-that supply text for main-table entries with `RedirectDbIndex=1` and
+These include the `multi_text_1sthalf` and `multi_text_2ndhalf` `MultiText.json`
+files that supply text for main-table entries with `RedirectDbIndex=1` and `2` and
 `BinData/flowState/flowstate.json` for dialogue positions and branches. Run a data
 update after upgrading an older installation. Even at the same pinned commit,
 the updater downloads a fresh source tree if the cached manifest lacks these

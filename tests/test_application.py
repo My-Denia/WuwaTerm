@@ -15,6 +15,7 @@ import httpx
 import pytest
 
 from tests._product_test_helpers import (
+    pin_version_fields,
     ScriptedLlm,
     add_terms,
     clear_llm_env,
@@ -1145,7 +1146,7 @@ def test_service_metadata_and_dictionary_identity_contracts(tmp_path: Path, samp
     meta = service_metadata(service)
     assert isinstance(meta, ServiceMetadata) and meta.term_count > 0 and meta.source_profile == "dimbreath_legacy" and meta.schema_version
     assert (meta.source_game_version, meta.source_resource_version, meta.source_changelist) == ("fixture-unavailable",) * 3
-    assert "3.8.0" not in repr(meta) and str(sample_db) not in repr(meta) and "terms.db" not in repr(meta)
+    assert pin_version_fields()[0] not in repr(meta) and str(sample_db) not in repr(meta) and "terms.db" not in repr(meta)
 
     identity = dictionary_identity(service)
     report = review_pair(service, "今汐", "Jinhsi", "en", review_version="review-v2")
