@@ -36,6 +36,7 @@ import contextlib
 import errno
 import json
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -48,6 +49,7 @@ from pathlib import Path
 from typing import Any
 
 from .constants import (
+    ARIKATSU_REQUIRED_SOURCE_FILES,
     LOCALIZED_TERMS_REVISION_KEY,
     TERMS_BUILDER_VERSION,
     TERMS_BUILDER_VERSION_KEY,
@@ -808,6 +810,23 @@ def describe_source_failure(exc: BaseException) -> str | None:
     from .data_source import describe_source_failure as describe
 
     return describe(exc)
+
+
+def local_update_diagnostic(exc: BaseException) -> str:
+    """Keep the operation and a known manifest path, never the local path or URL."""
+    message = str(exc).replace("\\", "/")
+    resource = next(
+        (path for path in ARIKATSU_REQUIRED_SOURCE_FILES if path in message), None
+    )
+    # Drop the entire path-bearing argument, including any quoted filename,
+    # drive or URL scheme, and anything following it (e.g. a server response).
+    prefix = re.split(r"(?<!\S)\S*/|[\r\n]", message, maxsplit=1)[0].rstrip()
+    if message.startswith("HTTP error fetching "):
+        prefix = "HTTP error fetching"
+    if resource and resource not in prefix:
+        prefix = f"{prefix} {resource}".strip()
+    cause = f" ({type(exc.__cause__).__name__})" if exc.__cause__ is not None else ""
+    return f"{type(exc).__name__}{cause}: {prefix[:300]}"
 
 
 def source_failure_reason(exc: BaseException) -> str | None:

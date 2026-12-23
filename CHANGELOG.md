@@ -5,6 +5,8 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- Fixed an intermittent failure when setting up the official dictionary
+  for the first time on Windows.
 - Translating from Chinese no longer gives a new character the official name of
   another one whose name is shorter: in `卡洛娅来了`, `卡洛 = Carlow` is not
   offered any more, because the dictionary does not know `卡洛娅`. The same hit is

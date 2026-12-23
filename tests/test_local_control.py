@@ -426,7 +426,7 @@ def test_data_update_runs_in_background_and_cancels(
             id="classified",
         ),
         pytest.param(
-            DataSourceError("boom at /example/private/path"),
+            DataSourceError("boom at /example/private/BinData/role/roleinfo.json"),
             "DataSourceError: local data operation failed",
             id="unclassified",
         ),
@@ -436,6 +436,7 @@ def test_update_failure_reports_safe_error_and_keeps_live_revision(
     tmp_path: Path,
     dictionary_db: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
     failure: DataSourceError,
     expected_error: str,
 ):
@@ -456,6 +457,11 @@ def test_update_failure_reports_safe_error_and_keeps_live_revision(
     status = get(app, "/v1/local/data/status", token=AUTH).json()
     assert status["state"] == "error"
     assert status["error"] == expected_error
+    if failure.reason is None:
+        assert (
+            "local data update failed error=DataSourceError: boom at BinData/role/roleinfo.json"
+            in caplog.messages
+        )
     # The browser-only projections stay off the managed surface entirely.
     assert "error_reason" not in status
     assert "workbench" not in status
