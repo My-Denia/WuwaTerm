@@ -150,8 +150,8 @@ See the Core repository's [Web product releases](../docs/web-release.md) for
 the candidate and publish inputs, the release assets and their verification,
 and the [self-hosting guide](docs/self-hosting.md) for bundle contents and
 startup. The installer and `contracts/web-ref.txt` now point at this repository's
-`web-v0.19.0`; the Sites delivery advanced from version 52 to 53 on
-2026-12-22, and the D1 binding is unchanged.
+`web-v0.20.0`; the Sites delivery advanced from version 53 to 54 on
+2026-12-23, and the D1 binding is unchanged.
 
 `My-Denia/WuwaTerm-Web` keeps its history, the 0.17.0-era release links and its
 two-workflow emergency release process documented in that repository.

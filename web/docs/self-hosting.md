@@ -212,8 +212,8 @@ records the inputs, assets and verification.
 `My-Denia/WuwaTerm-Web` still hosts the installer's 0.17.0-era links and keeps
 its two-workflow emergency release process documented in that repository. This
 repository publishes its own `web-v*` line with the candidate and publish runs
-above; the installer now follows its recorded `web-v0.19.0`; the Sites delivery
-advanced from version 52 to 53 on 2026-12-22, while the D1 binding
+above; the installer now follows its recorded `web-v0.20.0`; the Sites delivery
+advanced from version 53 to 54 on 2026-12-23, while the D1 binding
 remains unchanged.
 
 Create a private environment file outside the repository with permissions that

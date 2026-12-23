@@ -3,7 +3,7 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
-## Unreleased
+## 0.36.0 - 2026-12-23
 
 - Fixed an intermittent failure when setting up the official dictionary
   for the first time on Windows.
@@ -16,6 +16,9 @@ does not distribute generated game data or generated SQLite databases.
   `wuwaterm-cjk-matcher-v16` (`MATCHER_REVISION =
   589e3e9ea02ac41bb1d262defb9a4f43e0879b4507d9be7bea9ee486442bf504`), so stored
   `review-v2` resolution contexts are re-reviewed. No database rebuild is needed.
+- **Upgrading from 0.34.0 or 0.35.0:** Keep both databases and update the
+  runtime. From 0.33.0 or earlier, [rebuild both databases](docs/self-hosting.md#upgrade)
+  for WutheringData 4.0.0.
 - Removed the opt-in bilingual examples in translation prompts; they stayed
   off pending acceptance on unseen articles and the trial did not show less
   editing work. `WUWATERM_TRANSLATION_PARALLEL_EXAMPLES` is no longer read: a
