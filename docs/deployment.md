@@ -567,6 +567,13 @@ diagnostic record: string subclasses retain their meaning without calling custom
 hash/equality/string methods, while non-string or unreadable reasons become the
 existing `llm_unavailable` error.
 
+An answer the provider interrupted (`finish_reason`
+`insufficient_system_resource`, `aborted` or `error`) is unfinished as well, but
+the same request may succeed. It fails like a dropped connection, with
+`reason=request`. A translation or an AI review then uses its transient retries.
+A corrective call has none under a request deadline and ends like any other
+failed repair.
+
 A request can therefore produce several lines in total, and a collector must
 select on `request complete` rather than assume every line has that record's
 fields. Every
@@ -591,6 +598,10 @@ reasoning. Without reported reasoning tokens, the ratio alone cannot confirm it.
 `scripts/summarize_runtime_metrics.py` sums these by purpose and direction, and
 leaves reasoning tokens empty (`null`, `-` in Markdown) where no call reported
 them.
+
+A call streamed from the provider, which happens only for a client that asked
+for drafts (`include_drafts`), also has `first_content_ms` before `direction`:
+the time to the first piece of the answer.
 
 ### Where The Time Went
 
