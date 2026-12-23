@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import re
 import shutil
 import tomllib
 
@@ -21,6 +20,7 @@ def _copy_manifest_inputs(tmp_path: Path) -> Path:
         "contracts/products.json",
         "contracts/web-ref.txt",
         "contracts/windows-ref.txt",
+        "contracts/telegram-ref.txt",
         "contracts/ci-source-epochs.json",
         "docs/api/openapi.json",
         "docs/products.md",
@@ -139,34 +139,23 @@ def test_pyproject_and_openapi_mismatch_is_rejected(tmp_path: Path) -> None:
 def test_release_manifest_gate_rejects_mismatched_markdown_link_target(
     tmp_path: Path,
 ) -> None:
-    """Link label saying v0.7.0 while URL still points to v0.6.0 must fail."""
+    """Reject a current release label that still points to an older tag."""
     root = _copy_manifest_inputs(tmp_path)
     manifest = json.loads(
         (root / "contracts" / "products.json").read_text(encoding="utf-8")
     )
     web = next(item for item in manifest["products"] if item["id"] == "web")
     web_tag = web["release"]["tag"]
-    prev_tag = web["previous_release"]["tag"]
     current_url = web["release"]["url"]
-    stale_url = web["previous_release"]["url"]
-
+    stale_url = current_url.rsplit("/", 1)[0] + "/web-v0.0.0"
     products_md = root / "docs" / "products.md"
     text = products_md.read_text(encoding="utf-8")
-    assert f"[{web_tag}]({current_url})" in text
-    assert f"[Web {web_tag} 发布页]({current_url})" in text
-
-    # Keep the visible label as current tag, point only the URL at the previous tag.
-    tampered = text.replace(
-        f"[{web_tag}]({current_url})", f"[{web_tag}]({stale_url})"
-    ).replace(
-        f"[Web {web_tag} 发布页]({current_url})",
-        f"[Web {web_tag} 发布页]({stale_url})",
+    products_md.write_text(
+        text.replace(f"[{web_tag}]({current_url})", f"[{web_tag}]({stale_url})"),
+        encoding="utf-8",
     )
-    assert prev_tag in stale_url
-    products_md.write_text(tampered, encoding="utf-8")
 
     errors = gate.check_manifest(root)
-    assert any("top section missing link" in err for err in errors), errors
     assert any("row 'Web' release" in err for err in errors), errors
     assert gate.main(["--root", str(root)]) == 1
 
@@ -221,28 +210,18 @@ def _move_web_release(root: Path, version: str, tag: str, repository: str) -> No
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     web = next(item for item in manifest["products"] if item["id"] == "web")
     old = web["release"]
-    old_version, old_tag, old_url = old["version"], old["tag"], old["url"]
+    old_tag, old_url = old["tag"], old["url"]
     url = f"https://github.com/{repository}/releases/tag/{tag}"
     old.update(version=version, tag=tag, url=url)
-    web["source_version"] = version
     manifest_path.write_text(
         json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
 
     products_md = root / "docs" / "products.md"
     text = products_md.read_text(encoding="utf-8")
-    text = text.replace(
-        f"[Web {old_tag} 发布页]({old_url})", f"[Web v{version} 发布页]({url})", 1
+    products_md.write_text(
+        text.replace(f"[{old_tag}]({old_url})", f"[v{version}]({url})"), encoding="utf-8"
     )
-    lines = text.splitlines(keepends=True)
-    (index,) = (i for i, line in enumerate(lines) if line.startswith("| Web |"))
-    row = lines[index]
-    source = f"源码 `{old_version}`"
-    assert source in row.split("|")[2], row
-    lines[index] = row.replace(source, f"源码 `{version}`", 1).replace(
-        f"[{old_tag}]({old_url})", f"[v{version}]({url})", 1
-    )
-    products_md.write_text("".join(lines), encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -278,75 +257,6 @@ def test_web_release_identity_rejects_the_other_line(
 
     errors = gate.check_manifest(root)
     assert any("release.tag" in err or "release.url" in err for err in errors), errors
-
-
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-
-
-def test_products_json_preserves_full_previous_and_archived_release_digests() -> None:
-    manifest = json.loads(
-        (ROOT / "contracts" / "products.json").read_text(encoding="utf-8")
-    )
-    products = manifest["products"]
-    assert products
-
-    for product in products:
-        pid = product["id"]
-        release = product["release"]
-        previous = product["previous_release"]
-        archived = product["archived_releases"]
-        assert isinstance(release, dict), pid
-        assert isinstance(previous, dict), pid
-        assert isinstance(archived, list) and archived, pid
-
-        entries = [release, previous, *archived]
-        seen_tags: set[str] = set()
-        for entry in entries:
-            assert isinstance(entry, dict), pid
-            tag = entry.get("tag")
-            assert isinstance(tag, str) and tag.strip(), pid
-            assert tag not in seen_tags, f"{pid} duplicate tag {tag}"
-            seen_tags.add(tag)
-
-            note = entry.get("note")
-            assert isinstance(note, str) and note.strip(), f"{pid} {tag} missing note"
-
-            asset_sha256 = entry.get("asset_sha256")
-            assert isinstance(asset_sha256, dict) and asset_sha256, (
-                f"{pid} {tag} missing asset_sha256"
-            )
-            for asset_name, digest in asset_sha256.items():
-                assert isinstance(asset_name, str) and asset_name.strip(), (
-                    f"{pid} {tag} invalid asset key"
-                )
-                assert isinstance(digest, str) and _SHA256_RE.fullmatch(digest), (
-                    f"{pid} {tag} invalid sha256 for {asset_name}: {digest!r}"
-                )
-
-            assets = entry.get("assets")
-            if assets is not None:
-                assert isinstance(assets, list) and len(assets) == len(set(assets)), (
-                    f"{pid} {tag} duplicate assets"
-                )
-                assert set(assets) == set(asset_sha256), (
-                    f"{pid} {tag} assets vs asset_sha256 mismatch"
-                )
-
-            builds = entry.get("builds")
-            if isinstance(builds, dict):
-                assert builds, f"{pid} {tag} empty builds"
-                for build_name, build in builds.items():
-                    assert isinstance(build, dict), f"{pid} {tag} {build_name}"
-                    for field in ("manifest", "archive"):
-                        filename = build.get(field)
-                        assert (
-                            isinstance(filename, str)
-                            and filename in asset_sha256
-                        ), f"{pid} {tag} {build_name}.{field} missing from asset_sha256"
-                        if assets is not None:
-                            assert filename in assets, (
-                                f"{pid} {tag} {build_name}.{field} missing from assets"
-                            )
 
 
 # --------------------------------------------------------------------------

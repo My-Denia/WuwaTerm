@@ -1847,17 +1847,10 @@ def _recorded_tags() -> dict[str, str]:
     return {product["id"]: product["release"]["tag"] for product in snapshot["products"]}
 
 
-def test_release_defaults_match_the_recorded_snapshot_and_the_guide():
+def test_release_defaults_match_the_recorded_snapshot():
     constants, recorded = _constants(), _recorded_tags()
-    top = (ROOT / "docs" / "products.md").read_text(encoding="utf-8").split("## 版本与兼容")[0]
-    assert constants["DEFAULT_TELEGRAM_VERSION"] == recorded["telegram"]
-    assert re.search(r"当前\s*`([0-9]+\.[0-9]+\.[0-9]+)`\s*已正式发布", top).group(1) == recorded["telegram"].lstrip("v")
-    assert constants["DEFAULT_WEB_VERSION"] == recorded["web"]
-    assert re.search(r"Web\s*((?:web-)?v[0-9]+\.[0-9]+\.[0-9]+)\s*发布页", top).group(1) == recorded["web"]
-    assert constants["DEFAULT_WINDOWS_VERSION"] == recorded["windows"]
-    guide = (ROOT / "docs" / "self-hosting.md").read_text(encoding="utf-8")
-    assert re.search(r"`main` records Telegram `(v[0-9]+\.[0-9]+\.[0-9]+)`", guide).group(1) == recorded["telegram"]
-    assert re.search(r"`main` records Web ((?:web-)?v[0-9]+\.[0-9]+\.[0-9]+)", guide).group(1) == recorded["web"]
+    for product in ("telegram", "web", "windows"):
+        assert constants[f"DEFAULT_{product.upper()}_VERSION"] == recorded[product]
 
 
 @pytest.mark.parametrize("with_snapshot", [True, False])

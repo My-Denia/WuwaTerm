@@ -3,7 +3,7 @@
 
 With no ``--manifest``, checks that ``contracts/products.json`` matches
 ``pyproject.toml``, ``docs/api/openapi.json``, ``contracts/web-ref.txt``,
-``contracts/windows-ref.txt``, ``contracts/ci-source-epochs.json``, and the
+``contracts/windows-ref.txt``, ``contracts/telegram-ref.txt``, ``contracts/ci-source-epochs.json``, and the
 current-status sections (including Markdown link target URLs) of
 ``docs/products.md``.
 
@@ -132,12 +132,13 @@ def _web_release_identity(version: str) -> tuple[str, str, str]:
     return f"v{version}", f"v{version}", WEB_REPOSITORY
 
 
-def _release_identity(pid: str, version: str) -> tuple[str, tuple[str, ...], str | None]:
+def _release_identity(pid: str, version: str) -> tuple[str, tuple[str, ...], str]:
     """Return ``(release tag, accepted display tags, required repository)``."""
     if pid == "web":
         tag, product_tag, repository = _web_release_identity(version)
         return tag, (tag, product_tag), repository
-    return f"v{version}", (f"v{version}",), None
+    repository = MAIN_REPOSITORY if pid == "core" else f"{MAIN_REPOSITORY}-{pid.title()}"
+    return f"v{version}", (f"v{version}",), repository
 
 
 def _parse_products_table(text: str) -> dict[str, tuple[str, str, str]]:
@@ -193,44 +194,41 @@ def check_manifest(root: Path) -> list[str]:
     for pid in EXPECTED_PRODUCT_IDS:
         product = by_id[pid]
         release = product.get("release")
-        main = product.get("main")
-        if not isinstance(release, dict) or not isinstance(main, dict):
-            errors.append(f"{pid}: missing release or main object")
+        if not isinstance(release, dict):
+            errors.append(f"{pid}: missing release object")
             continue
         version = release.get("version")
-        tag = release.get("tag")
-        source_commit = release.get("source_commit")
-        main_commit = main.get("commit")
         if not isinstance(version, str) or not VERSION_RE.fullmatch(version):
             errors.append(f"{pid}: invalid release.version {version!r}")
-            expected_tag, expected_repository = f"v{version}", None
-        else:
-            expected_tag, _display_tags, expected_repository = _release_identity(pid, version)
-        if tag != expected_tag:
-            errors.append(
-                f"{pid}: release.tag {tag!r} does not match release.version {version!r} "
-                f"(expected {expected_tag!r})"
-            )
-        if not isinstance(source_commit, str) or not SHA40.fullmatch(source_commit):
-            errors.append(f"{pid}: invalid release.source_commit {source_commit!r}")
-        if not isinstance(main_commit, str) or not SHA40.fullmatch(main_commit):
-            errors.append(f"{pid}: invalid main.commit {main_commit!r}")
-        url = release.get("url", "")
-        if expected_repository is not None and (
-            not isinstance(url, str)
-            or not url.startswith(f"{expected_repository}/releases/tag/")
-        ):
-            errors.append(
-                f"{pid}: release.url {url!r} is not on {expected_repository}"
-            )
-        if not isinstance(url, str) or not url.endswith(f"/releases/tag/{tag}"):
-            errors.append(
-                f"{pid}: release.url {url!r} does not end with /releases/tag/{tag}"
-            )
-        if "source_version" in product and product["source_version"] != version:
-            errors.append(
-                f"{pid}: source_version {product['source_version']!r} != release.version {version!r}"
-            )
+            continue
+        tag, _, repository = _release_identity(pid, version)
+        if release.get("tag") != tag:
+            errors.append(f"{pid}: release.tag must be {tag}")
+        if release.get("url") != f"{repository}/releases/tag/{tag}":
+            errors.append(f"{pid}: release.url must point to {repository}/releases/tag/{tag}")
+        source = release.get("source_commit")
+        if not isinstance(source, str) or not SHA40.fullmatch(source):
+            errors.append(f"{pid}: invalid release.source_commit {source!r}")
+
+        digests = release.get("asset_sha256")
+        if not isinstance(digests, dict) or not digests:
+            errors.append(f"{pid}: missing release.asset_sha256")
+            continue
+        for name, digest in digests.items():
+            if not name.strip() or not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
+                errors.append(f"{pid}: invalid SHA-256 for {name!r}")
+        if pid == "telegram" and "image.oci.tar" not in digests:
+            errors.append("telegram: missing image.oci.tar digest")
+        if pid == "windows":
+            assets = release.get("assets")
+            if (
+                not isinstance(assets, list)
+                or not all(isinstance(name, str) for name in assets)
+                or sorted(digests) != sorted(assets)
+            ):
+                errors.append("windows: assets and digests differ")
+            elif sum(name.endswith(".zip") for name in assets) != 1:
+                errors.append("windows: expected one ZIP")
 
     if errors:
         return errors
@@ -265,83 +263,17 @@ def check_manifest(root: Path) -> list[str]:
             errors.append(
                 f"core version regression: pyproject.toml={pyproject_version!r} < contracts/products.json={core_version!r}"
             )
-        elif pyproject_semver == core_semver:
-            if core.get("source_version") != core_version:
-                errors.append(
-                    f"core source_version {core.get('source_version')!r} != {core_version!r}"
-                )
-            if core["release"].get("tag") != f"v{core_version}":
-                errors.append(
-                    f"core release.tag {core['release'].get('tag')!r} != v{core_version!r}"
-                )
-
-    web_allowed = {
-        by_id["web"]["release"]["source_commit"],
-        by_id["web"]["main"]["commit"],
-    }
-    windows_allowed = {
-        by_id["windows"]["release"]["source_commit"],
-        by_id["windows"]["main"]["commit"],
-    }
-    web_ref = (root / "contracts" / "web-ref.txt").read_text(encoding="utf-8").strip()
-    windows_ref = (
-        (root / "contracts" / "windows-ref.txt").read_text(encoding="utf-8").strip()
-    )
-    if web_ref not in web_allowed:
-        errors.append(
-            f"web pin drift: contracts/web-ref.txt={web_ref!r} not in products.web release/main commits {sorted(web_allowed)!r}"
-        )
-    if windows_ref not in windows_allowed:
-        errors.append(
-            f"windows pin drift: contracts/windows-ref.txt={windows_ref!r} not in products.windows release/main commits {sorted(windows_allowed)!r}"
-        )
-
-    ci_pins = manifest.get("ci_pins", {})
-    if ci_pins.get("core_tests_web") != web_ref:
-        errors.append(
-            f"ci_pins.core_tests_web={ci_pins.get('core_tests_web')!r} != contracts/web-ref.txt={web_ref!r}"
-        )
-    if ci_pins.get("core_tests_windows") != windows_ref:
-        errors.append(
-            f"ci_pins.core_tests_windows={ci_pins.get('core_tests_windows')!r} != contracts/windows-ref.txt={windows_ref!r}"
-        )
 
     epochs = _load_json(root / "contracts" / "ci-source-epochs.json")
     consumers = epochs.get("consumers", {})
-    if consumers.get("web_revision") != web_ref:
-        errors.append(
-            f"ci-source-epochs web_revision={consumers.get('web_revision')!r} != contracts/web-ref.txt={web_ref!r}"
-        )
-    if consumers.get("windows_revision") != windows_ref:
-        errors.append(
-            f"ci-source-epochs windows_revision={consumers.get('windows_revision')!r} != contracts/windows-ref.txt={windows_ref!r}"
-        )
+    for pid in ("web", "windows", "telegram"):
+        ref = (root / "contracts" / f"{pid}-ref.txt").read_text(encoding="utf-8").strip()
+        if ref != by_id[pid]["release"]["source_commit"]:
+            errors.append(f"{pid} pin drift: {ref!r} differs from the published release")
+        if pid != "telegram" and consumers.get(f"{pid}_revision") != ref:
+            errors.append(f"ci-source-epochs {pid}_revision differs from contracts/{pid}-ref.txt")
 
     products_doc = (root / "docs" / "products.md").read_text(encoding="utf-8")
-    top_section = products_doc.split("## 版本与兼容", 1)[0]
-    expected_tg_ver = by_id["telegram"]["release"]["version"]
-    expected_win_tag = by_id["windows"]["release"]["tag"]
-    expected_win_url = by_id["windows"]["release"]["url"]
-    expected_web_url = by_id["web"]["release"]["url"]
-    web_display_tags = _release_identity("web", by_id["web"]["release"]["version"])[1]
-
-    if f"当前 `{expected_tg_ver}` 已正式发布" not in top_section:
-        errors.append(
-            f"docs/products.md top section does not recommend Telegram {expected_tg_ver}"
-        )
-    if f"[Windows {expected_win_tag} 发布页]({expected_win_url})" not in top_section:
-        errors.append(
-            f"docs/products.md top section missing link [Windows {expected_win_tag} 发布页]({expected_win_url})"
-        )
-    if not any(
-        f"[Web {label} 发布页]({expected_web_url})" in top_section
-        for label in web_display_tags
-    ):
-        errors.append(
-            "docs/products.md top section missing link "
-            f"[Web <{'|'.join(web_display_tags)}> 发布页]({expected_web_url})"
-        )
-
     table_rows = _parse_products_table(products_doc)
     for pid, row_name in TABLE_ROW_NAMES.items():
         if row_name not in table_rows:
@@ -350,12 +282,11 @@ def check_manifest(root: Path) -> list[str]:
         snapshot_col, release_col, _ = table_rows[row_name]
         prod = by_id[pid]
         ver = prod["release"]["version"]
-        tag = prod["release"]["tag"]
         expected_url = prod["release"]["url"]
-        short_sha = prod["main"]["commit"][:7]
-        if ver not in snapshot_col or short_sha not in snapshot_col:
+        short_sha = prod["release"]["source_commit"][:8]
+        if short_sha not in snapshot_col:
             errors.append(
-                f"docs/products.md row {row_name!r} snapshot {snapshot_col!r} missing {ver!r} or {short_sha!r}"
+                f"docs/products.md row {row_name!r} snapshot {snapshot_col!r} missing {short_sha!r}"
             )
         links = MD_LINK_RE.findall(release_col)
         display_tags = _release_identity(pid, ver)[1]

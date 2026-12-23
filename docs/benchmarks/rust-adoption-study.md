@@ -52,7 +52,7 @@
 | 19,175 词表 AC 构建 — **PyO3 + Python 双自动机并存** | - | - | `131.592 ms` | **`+43.42 MiB`**（`34.95 -> 78.37 MiB`） |
 | 19,175 词表 AC 构建 — **WASM（Node 独立进程）** | - | - | `24.157 ms` | `+23.00 MiB`（`55.35 -> 78.35 MiB`） |
 
-> **关键内存结论（区分替换与并存）**：生产 VPS `wuwaterm-api` 容器配置了 `mem_reservation: 96 MiB` 与宿主 `memory.low: 128 MiB`（见 [`docs/products.md`](../products.md)）。干净独立进程实测表明：**用 Rust `TermAutomaton` 单一替换 Python `TermSpanMatcher` 时，常驻 RSS 反而从 `+29.59 MiB` 降至 `+17.56 MiB`（节省约 `40.7%` / `12.0 MiB`）**。但若因复数词形或 NFKC 模式未接入 Rust 而导致 Python `TermSpanMatcher` 与 Rust `TermAutomaton` **双自动机并存**，RSS 增量会叠加至 `+43.42 MiB`，对 `96 MiB` 容器构成明显内存压力。
+> **关键内存结论（区分替换与并存）**：生产 VPS `wuwaterm-api` 容器配置了 `mem_reservation: 96 MiB` 与宿主 `memory.low: 128 MiB`（见 [`docs/release-history.md`](../release-history.md)）。干净独立进程实测表明：**用 Rust `TermAutomaton` 单一替换 Python `TermSpanMatcher` 时，常驻 RSS 反而从 `+29.59 MiB` 降至 `+17.56 MiB`（节省约 `40.7%` / `12.0 MiB`）**。但若因复数词形或 NFKC 模式未接入 Rust 而导致 Python `TermSpanMatcher` 与 Rust `TermAutomaton` **双自动机并存**，RSS 增量会叠加至 `+43.42 MiB`，对 `96 MiB` 容器构成明显内存压力。
 
 ### 2.2 FFI / 跨边界微调用拐点（p50 ms）
 
