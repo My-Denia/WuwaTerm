@@ -572,7 +572,7 @@ export function undoStep(host: WorkbenchHost): void {
   if (!last) return;
   // Taking back a run's first segment brings the previous translation back, so the run ends with it: continuing
   // would send only the rest.
-  if (last.serial === plan?.replacedSerial) host.resetRun();
+  if (state.run.kind === 'translate' && last.serial === plan?.replacedSerial) host.resetRun();
   const nextHistory = state.history.slice(0, -1);
   const notice = last.reports ? 'undoWithReports' : 'undoLocal';
   const clearLastSemantic = state.lastSemanticAction?.marker === last.serial;

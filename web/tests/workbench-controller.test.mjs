@@ -1643,8 +1643,10 @@ test('a retranslation can be undone at every stage and never mixes with the prev
   (await second()).finish('New two.');
   await phase('done');
   assert.equal(doc.getSnapshot().draft.target, 'New one.\n\nNew two.');
+  // A check started afterwards is not the run this undo ends.
+  doc.startSemanticRun([]);
   doc.undo();
-  assert.equal(doc.getSnapshot().draft.target, previous);
+  assert.deepEqual([doc.getSnapshot().draft.target, doc.getSnapshot().run.kind], [previous, 'semantic']);
   doc.dispose();
   DB.close();
 });
