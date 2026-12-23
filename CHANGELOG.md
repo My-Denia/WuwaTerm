@@ -3,20 +3,32 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
-## Unreleased
+## 0.37.0 - 2026-12-23
 
-- First-time setup of the official dictionary is faster.
-- The first translation after a start or a dictionary change waits less and
-  leaves less memory behind. With the WutheringData 4.0.0 dictionary on one CPU,
-  preparing the terms takes about 0.34 s instead of 0.68 s and adds 42 MiB
-  instead of 66 MiB. The case-relaxed English index is now built by the first
-  English request, and each review scanner by the first review that needs it.
-  Matches, references, review findings and `MATCHER_REVISION` are unchanged, and
-  no database rebuild is needed.
-- The number check raises fewer false alarms. A Chinese `1` that the English
-  writes as `a`, or leaves out, is no longer reported (a wrongly dropped one
-  included; a wrong digit still is). `上半`/`下半` now match `Phase 1`/`Phase 2`,
-  and `120 million下载` is read as 120,000,000.
+- Preparing the official dictionary for the first time is faster. On Linux
+  with WutheringData 4.0.0, the two scans that decide which terms to leave
+  unlocked took a combined 3.0 seconds, down from 152.8 seconds (median of
+  three runs, #708). These timings cover only the scans. Total setup time
+  on Windows has not yet been measured with this release.
+- The first translation after startup or a dictionary change spends less
+  time preparing terms and uses less memory. For Chinese to English, term
+  preparation fell from 678 ms to 342 ms and added 42.0 MiB of resident
+  memory, down from 65.8 MiB (medians from five fresh containers with one
+  CPU and the 4.0.0 dictionary, #705). The first English request builds the
+  case-relaxed English index. Each review scanner loads on first use.
+- Number checks raise fewer false alarms (#709). A bare `1` in Chinese
+  can correspond to “a” or no numeral in English. When English has no
+  number, a genuinely omitted bare `1` can also go unreported. A change
+  from `1` to `3` is still flagged. `上半` and `下半` now match `Phase 1`
+  and `Phase 2`, and `120 million下载` is read as 120,000,000.
+
+### Upgrade
+
+- From Core 0.36.0, update the runtime and keep both databases. The game
+  data pin remains WutheringData 4.0.0.
+- Install the matching PyO3 wheel `0.4.5` (`cp311-abi3`). The shared Rust
+  and WASM crates remain at `0.4.0`. The public workbench will use the new
+  WASM snapshot when the next Web release is deployed.
 
 ## 0.36.0 - 2026-12-23
 

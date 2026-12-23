@@ -4516,7 +4516,7 @@
   "info": {
     "description": "Read-only translation surface for the Wuthering Waves terminology service.\n\nThis API is the Core HTTP surface consumed by independent clients in their\nown repositories (Web, Windows desktop, and the standalone Telegram bot):\nofficial dictionary hit first, then a trusted pinyin hit, then a\ndictionary-guided model call with official terms supplied as contextual\nreferences. Linked-channel auto-translation has specialized channel\norchestration and is not part of this API contract. Responses are plain\ntext; rich-text markup is never part of this\ncontract.\n\nAuthentication is a bearer device token issued by the operator. There is no\nregistration endpoint: tokens are created out of band and can be revoked.",
     "title": "wuwaterm API",
-    "version": "0.36.0"
+    "version": "0.37.0"
   },
   "openapi": "3.1.0",
   "paths": {
