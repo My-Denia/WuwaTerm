@@ -6,14 +6,12 @@ from contextlib import closing
 
 import pytest
 
-from wuwaterm.corpus_retrieval import retrieve_parallel_examples
 from wuwaterm.dialogue_corpus import (
     DialogueText,
     dialogue_contexts,
     write_dialogue_corpus,
 )
 from wuwaterm.knowledge_db import initialize_knowledge_db
-from wuwaterm.semantic_review_contract import MAX_CONTEXT_SCALARS
 
 
 @pytest.fixture
@@ -105,91 +103,3 @@ def test_branch_breaks_only_local_edges_and_jump_destination(db):
     assert first.previous == DialogueText("a", "甲", "A")
     assert first.following is target.previous is None
     assert target.following == DialogueText("c", "丙", "C")
-
-
-def test_source_neighbors_rank_only_admitted_pairs_before_limit(db):
-    source = "Activate the central beacon."
-    db.executemany(
-        "INSERT INTO parallel_text(text_key, zh, en) VALUES (?, ?, ?)",
-        [
-            ("first", "启动中心信标。", source),
-            ("second", "开启中央信标。", source),
-            ("duplicate", "开启中央信标。", source),
-            ("north", "往北走。", "Travel north."),
-            ("south", "往南走。", "Travel south."),
-            ("common", "等待援军。", "Await reinforcements."),
-        ],
-    )
-    db.execute("INSERT INTO parallel_fts(parallel_fts) VALUES ('rebuild')")
-    write_dialogue_corpus(db, [_state(
-        [_talk(5, "north"), _talk(0, "first"), _talk(1, "south")],
-        [_talk(5, "south"), _talk(0, "duplicate"), _talk(1, "north")],
-        [_talk(2, "common"), _talk(1, "first")],
-        [_talk(1, "common"), _talk(2, "second")],
-        [_talk(3, "common"), _talk(4, "duplicate")],
-    )])
-
-    def top(text=source, before=""):
-        return retrieve_parallel_examples(
-            db, text, to_chinese=True, before_source=before, limit=1
-        )[0]
-
-    baseline = top()
-    assert baseline.text_key == "first"
-    assert top(before="Travel south.").zh == "开启中央信标。"
-    assert top(before="Travel north.\r\nTravel south.\n  ").zh == "开启中央信标。"
-    assert top(before="Travel south.\nAwait reinforcements.") == baseline
-    assert top(before="Earlier sentence. Travel south.") == baseline
-    assert top(before="Travel south.".ljust(MAX_CONTEXT_SCALARS)) == baseline
-    assert top(before="Travel north.") == top(before="Await reinforcements.") == baseline
-    assert top(before="Unrelated message.") == top(before=source) == baseline
-    assert top("Activate the central beacon!", "Travel south.").zh == "启动中心信标。"
-    assert top(source + " Travel south.", "Travel south.").zh == "启动中心信标。"
-    assert top(source + " Travel north.").zh == "开启中央信标。"
-    assert top(source + " Travel south.").zh == "启动中心信标。"
-    assert top(source + " Wait here. Travel north.").zh == "启动中心信标。"
-
-    # An incomplete occurrence sample must not favor the first supporting row.
-    write_dialogue_corpus(db, [_state([_talk(i, "duplicate") for i in range(400)])])
-    assert top(before="Travel south.") == baseline
-
-
-def test_multisentence_dialogue_keeps_line_boundaries(db):
-    source = "Oh... Activate the central beacon."
-    db.executemany(
-        "INSERT INTO parallel_text(text_key, zh, en) VALUES (?, ?, ?)",
-        [
-            ("first", "哦，启动中心信标。", source),
-            ("second", "嗯，开启中央信标。", source),
-            ("next", "什么？！", "Travel north?!"),
-        ],
-    )
-    db.execute("INSERT INTO parallel_fts(parallel_fts) VALUES ('rebuild')")
-    write_dialogue_corpus(db, [_state([_talk(1, "second"), _talk(2, "next")])])
-
-    def selected(text):
-        hits = retrieve_parallel_examples(db, text, to_chinese=True)
-        return next(hit.text_key for hit in hits if hit.en == source)
-
-    assert selected(source + "\nTravel north?!") == "second"
-    assert selected(source + "\n" + source + "\nTravel north?!") == "first"
-
-
-def test_option_uses_its_own_prompt_without_crossing_a_branch(db):
-    db.executemany(
-        "INSERT INTO parallel_text(text_key, zh, en) VALUES (?, ?, ?)",
-        [
-            ("first", "穿越石桥。", "Cross the stone bridge."),
-            ("second", "穿越石桥。", "Cross the rock bridge."),
-            ("ask", "选择哪条路线？", "Which path?"),
-            ("other", "山路已封闭。", "Mountain closed."),
-        ],
-    )
-    write_dialogue_corpus(db, [_state([
-        _talk(4, "other"), _talk(0, "ask", Options=[{"TidTalkOption": "second"}]),
-    ])])
-    for before, expected in (("山路已封闭。", "first"), ("选择哪条路线？", "second")):
-        hits = retrieve_parallel_examples(
-            db, "穿越石桥。", to_chinese=False, before_source=before, limit=1
-        )
-        assert hits[0].text_key == expected

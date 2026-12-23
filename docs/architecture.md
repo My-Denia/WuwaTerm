@@ -309,8 +309,8 @@ knowledge_runtime (thread-safe revision-checked runtime + query)
 
 | Layer | Modules | Must not import |
 |-------|---------|-----------------|
-| Domain core | `attribution_candidates`, `corpus_retrieval`, `dialogue_corpus`, `domain_knowledge`, `entity_graph`, `evidence`, `fuzzy_index`, `knowledge_db`, `knowledge_probes`, `knowledge_runtime`, `lookup`, `native_kernel`, `parallel_example`, `normalize`, `models`, `review`, `cjk_span`, `document_anchor`, `doc_ledger`, `english_plural`, `protected_text`, `segmentation`, `semantic_review_contract`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `term_matching`, `term_preparation`, `termbase`, `text_spans` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules; `sentence` |
-| Pure matching (subset of Domain core) | `attribution_candidates`, `domain_knowledge`, `fuzzy_index`, `knowledge_probes` (pure probe/span extraction for `knowledge_db`: no `sqlite3`, no I/O), `native_kernel`, `parallel_example`, `term_matching`, `term_preparation`, `cjk_span`, `document_anchor`, `protected_text`, `segmentation`, `english_plural`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `termbase`, `text_spans` | `corpus_retrieval`, `db`, `dialogue_corpus`, `entity_graph`, `knowledge_db`, `knowledge_runtime`, `lookup`, `review`, `sqlite3` (including under `TYPE_CHECKING`) |
+| Domain core | `attribution_candidates`, `dialogue_corpus`, `domain_knowledge`, `entity_graph`, `evidence`, `fuzzy_index`, `knowledge_db`, `knowledge_probes`, `knowledge_runtime`, `lookup`, `native_kernel`, `normalize`, `models`, `review`, `cjk_span`, `document_anchor`, `doc_ledger`, `english_plural`, `protected_text`, `segmentation`, `semantic_review_contract`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `term_matching`, `term_preparation`, `termbase`, `text_spans` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules; `sentence` |
+| Pure matching (subset of Domain core) | `attribution_candidates`, `domain_knowledge`, `fuzzy_index`, `knowledge_probes` (pure probe/span extraction for `knowledge_db`: no `sqlite3`, no I/O), `native_kernel`, `term_matching`, `term_preparation`, `cjk_span`, `document_anchor`, `protected_text`, `segmentation`, `english_plural`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `termbase`, `text_spans` | `db`, `dialogue_corpus`, `entity_graph`, `knowledge_db`, `knowledge_runtime`, `lookup`, `review`, `sqlite3` (including under `TYPE_CHECKING`) |
 | Domain + provider | `sentence`, `prompt_references` (per-request `ContextVar` collector and bounded payload shaper for opt-in `prompt-references-v1`), `provider_capabilities`, `translation_cache` (bounded in-memory LRU+TTL cache for exact repeated LLM translations), `translation_plan` (plan, policy, `ProviderProfile`, `SegmentExecutionBudget`, `OperationExecutionBudget`, `TranslationRequestSpec`, request/operation identity, single-source `build_translation_prompt`), `llm_transport` (chat-completion HTTP transport: env resolution, one POST path, error mapping, transport-level execution-budget choke point, redacted per-attempt log), `semantic_review` (semantic-review-v1 engine: prompt, JSON parsing, anchoring, `term_effect`) | presentation and Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Application | `application` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Shared policy | `translation_policy`, `constants`, `exclusion_metadata` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
@@ -323,72 +323,10 @@ knowledge_runtime (thread-safe revision-checked runtime + query)
 
 `corpus_builder` builds the optional parallel TextMap corpus offline.
 `build-kb` writes it only with `--with-corpus`; the default artifact omits
-the corpus tables. The default G4 path queries entity knowledge and skips
-parallel retrieval.
-With `parallel_examples_enabled=True`, the same reader session can supply up
-to two complete Chinese–English examples per initial translation prompt.
-Each serialized example is limited to 900 characters. Ordinary examples have
-priority. At most one example may carry a skill and its owner. The reader
-indexes complete visible descriptions and their independent sentences once
-per revision. An exact match against this index requires a unique skill and
-owner across all keys, even when display tags interrupt every FTS probe.
-A teammate named in the official passage does not change its provenance.
-The trimmed input must contain at least four distinct English words or six
-Chinese bigrams. It becomes the source fragment. The same key or identical
-bilingual pair can be enriched in place even when both slots are occupied.
-
-With a free slot, an admitted official skill name can also identify a skill.
-A revision-bound matcher finds non-overlapping role names in the source
-sentence, preferring a full variant over its embedded base name. A single
-name can denote multiple playable IDs or share its spelling with a monster.
-The unique official skill owner must belong to that set. Multiple independent
-role mentions or a character name without a playable ID block attribution.
-Dictionary occupation names supply this last check without inferring a
-relationship to any playable form.
-
-For a character and a term in the same clause, all possible character IDs
-must jointly resolve to one skill through `skill_of` and `mentions_term`.
-The term link must cite the returned context key. Name and term anchors
-allow up to 100 characters on either side within their clause. The reader
-prefers a complete `skill_resume` and falls back to `skill_describe`.
-Only display markup is stripped. Numbers must agree across both languages
-and the matching source clause. Unresolved templates and oversized rows
-are skipped.
-The model decides whether the passage applies at the named fragment.
-Ownership does not imply agency.
-
-Plain, protected and long-text segments share this path. A missing corpus or failed
-passage lookup leaves term guidance intact. The request policy separates
-cache entries in both directions. A document keeps its first passage revision
-without holding a reader during model calls. If the database changes, Core
-skips examples from the new revision and skips caching the mixed result.
-Retrieval and `translation_plan` share the pure `parallel_example` module so
-prompt construction stays independent of SQLite.
-
-`dialogue_corpus` records local ShowTalk occurrences. When several admitted
-pairs share a complete source line, a matching previous source segment or
-adjacent line in the input can distinguish one translation. Local matches
-must keep the winning evidence coverage. Repeated lines, conflicting links
-and truncated occurrence sets keep their original order. Choices use only
-their own prompt and explicit, unambiguous local jump. Speaker metadata and
-scene records stay in SQLite. Retrieval never infers a speaker from similarity
-or adds scene fields to the prompt.
-
-To isolate the effect of examples, use a single
-`scripts/eval_quality_v2.py run --layers unseen_real --parallel-examples`.
-Point `--prod-src` at a separate clean checkout of the candidate commit and
-override `--prod-rev` with that commit's SHA. The isolated prod arm runs G4
-alone. The candidate adds parallel examples to G4. Keep `official_bilingual`
-out of this comparison because its references can overlap the indexed TextMaps.
-
-Supply the frozen `--corpus` and `--manifest`, an `--out-dir`, and matching
-`--terms-db` and matching `--knowledge-db` files. Live runs verify both SHA-256
-hashes against the manifest or explicit `--terms-sha256` and
-`--knowledge-sha256` values, which must agree with any recorded hashes.
-The worst-case request count must fit `--max-requests`. Pass that run's
-`runs.jsonl` to `export-blind --runs` with `--corpus`, `--out` and a separate
-`--key-out`. It groups direct, prod and candidate by document before shuffling
-the three labels. Compare prod and candidate within each document after judging.
+the corpus tables. Translation does not read it. `POST /v1/knowledge/inspect`
+returns whole official lines from it, with the neighbouring ShowTalk lines
+`dialogue_corpus` records, and `scripts/verify_knowledge_db.py` checks its
+rows, full-text index and dialogue links.
 
 Companion entity knowledge base modules keep soft retrieval strictly isolated
 from mandatory placeholder locks: `domain_knowledge` sits in `PURE_MATCHING`
@@ -737,7 +675,7 @@ Automated enforcement: `scripts/check_architecture_boundaries.py`,
 | Legacy inline `bot.py` / `channel.py` | Retired | Removed from Core after `v0.16.0`; chat presentation lives in standalone `WuwaTerm-Telegram` |
 | `sentence` → `telegram_html` | Resolved | Legacy HTML forwarding bridges and `telegram_html.py` retired from Core; `sentence.py` has zero presentation dependencies |
 | `db` top-level imports `data_source.SourceProvenance` | Mild storage/builder type coupling | Provenance metadata is shared with build path |
-| `segmentation`/`translation_plan`/`sentence` imported pure text helpers from `review` | Resolved | Pure Unicode-scalar span helpers (`WHITESPACE`, `sentence_ranges`, `sentence_ranges_v2`, `review_sentence_ranges_v2`, `segment_core`, `paragraph_ranges`) live in stdlib-only `text_spans`; Rule #11 forbids `corpus_retrieval`, `db`, `dialogue_corpus`, `entity_graph`, `knowledge_db`, `knowledge_runtime`, `lookup`, `review`, and `sqlite3` across all pure matching/text modules (checked transitively by `tests/test_architecture_boundaries.py`), while `review` re-exports compatible public/private aliases |
+| `segmentation`/`translation_plan`/`sentence` imported pure text helpers from `review` | Resolved | Pure Unicode-scalar span helpers (`WHITESPACE`, `sentence_ranges`, `sentence_ranges_v2`, `review_sentence_ranges_v2`, `segment_core`, `paragraph_ranges`) live in stdlib-only `text_spans`; Rule #11 forbids `db`, `dialogue_corpus`, `entity_graph`, `knowledge_db`, `knowledge_runtime`, `lookup`, `review`, and `sqlite3` across all pure matching/text modules (checked transitively by `tests/test_architecture_boundaries.py`), while `review` re-exports compatible public/private aliases |
 | Core API and external consumers share one upstream LLM credential | Deliberate | When standalone `WuwaTerm-Telegram` or `WuwaTerm-Web` runs alongside `wuwaterm-api`, each container keeps its own state/identity isolation while upstream model keys remain operator-managed |
 
 ## Request flows

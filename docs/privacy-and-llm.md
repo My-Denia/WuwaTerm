@@ -13,13 +13,6 @@ translations, so an in-game term keeps the official string while a word that is
 also an ordinary word keeps its sentence meaning. Without a configured model the
 translator substitutes the official terms locally instead.
 
-Bilingual example retrieval is off by default pending acceptance on unseen
-articles. When enabled, Core may send the configured provider up to two
-official Chinese–English examples per initial translation segment, even
-without client `context`. One of these may be a skill passage including
-the skill name, owning character and matching source fragment. TextMap keys
-stay local. Disabling examples keeps ordinary G4 knowledge retrieval active.
-
 Generated TextMap data, SQLite DBs, runtime settings, channel reply indexes,
 tokens, API keys, and real Telegram chat/user/message ids must stay out of
 commits and public logs.
@@ -196,12 +189,6 @@ Optional LLM environment variables:
   Translation requests only; a blank value is that direction's default and an
   unknown value logs a warning naming the variable and uses that default. Read
   on every request.
-- `WUWATERM_TRANSLATION_PARALLEL_EXAMPLES=on` enables bilingual examples at
-  translator construction. An explicit `build_translator` argument
-  `parallel_examples_enabled` takes precedence. With a bound `llm_config`,
-  the factory ignores this environment variable and defaults to off.
-  Direct `SentenceTranslator` construction also requires an explicit opt-in.
-  Per-request provider overrides do not change the translator's setting.
 
 ### Provider Compatibility
 

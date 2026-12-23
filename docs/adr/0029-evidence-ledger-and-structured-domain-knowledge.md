@@ -85,6 +85,14 @@ that were coupled, not independent:
    out, the default build measured 86% less build time and a 94.5% smaller
    artifact.
 
+   Translation no longer puts bilingual examples into prompts. The opt-in
+   `WUWATERM_TRANSLATION_PARALLEL_EXAMPLES` stayed off pending acceptance on
+   unseen articles; the trial did not show less editing work, so its
+   retrieval (`corpus_retrieval`, `parallel_example`) and switch are removed.
+   The corpus itself stays: the builder writes it, `/v1/knowledge/inspect`
+   answers official bilingual lines from it, and
+   `scripts/verify_knowledge_db.py` checks it.
+
 3. **Native `zh-Hant` terms join locking without a second answer.**
    Schema 3's `term_localizations` side table is keyed `(term_id, lang)`, one
    row per term and language, and now also accepts `zh-Hant`. `lookup.py`
@@ -159,8 +167,8 @@ verified, not because a newer one exists. These stay:
   identity fingerprint are part of the artifact identity, so this is not a
   runtime-only change: a deployment that wants the structured tables, the
   `official_zh_hant` aliases or the corpus-free default must rebuild with
-  `wuwaterm-builder build-kb --atomic` (add `--with-corpus` only if parallel
-  examples are wanted) and deploy that artifact. The reader still opens a v5
+  `wuwaterm-builder build-kb --atomic` (add `--with-corpus` only if knowledge
+  inspection should answer bilingual lines) and deploy that artifact. The reader still opens a v5
   artifact: the structured tables are optional and older entity evidence keeps
   serving. Runtime-only admission requires the current identity and the
   complete table set, so rebuild in a coordinated full deployment before

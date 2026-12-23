@@ -1379,10 +1379,8 @@ def create_knowledge_database(
 
     ``include_parallel_corpus`` is the explicit opt-in for the official
     parallel corpus and its dialogue occurrences. It is off by default because
-    translation reads that corpus only when
-    ``WUWATERM_TRANSLATION_PARALLEL_EXAMPLES`` is on; ``POST
-    /v1/knowledge/inspect`` also reads it whenever the built artifact carries
-    it. ``parallel_texts`` (see
+    translation does not read it; ``POST /v1/knowledge/inspect`` does,
+    whenever the built artifact carries it. ``parallel_texts`` (see
     :func:`wuwaterm.corpus_builder.extract_parallel_texts`) and
     ``parallel_sources`` name the rows and the files they were read from, and
     ``flow_path`` supplies the ShowTalk records; all three require the opt-in.

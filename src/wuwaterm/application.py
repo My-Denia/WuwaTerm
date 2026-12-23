@@ -195,7 +195,6 @@ from .provider_capabilities import DEFAULT_PROVIDER_PROFILE
 from .sentence import (
     DEFAULT_LLM_MAX_CONCURRENCY,
     DEFAULT_LLM_TIMEOUT_SECONDS as DEFAULT_LLM_TIMEOUT_SECONDS,
-    DEFAULT_PARALLEL_EXAMPLES,
     LLMFailureDiagnostic,  # Intentionally re-exported for adapters.
     LLMTranslationError,
     LlmRuntimeConfig as LlmRuntimeConfig,
@@ -205,7 +204,6 @@ from .sentence import (
     ConfirmedOfficialTerms,
     llm_configured as _llm_configured,
     log_llm_failure,
-    resolve_parallel_examples_default,
     resolve_provider_profile_from_env,
     safe_llm_failure_diagnostic,
 )
@@ -1835,7 +1833,6 @@ def build_translator(
     knowledge_db_path: str | Path | None = None,
     knowledge_runtime: KnowledgeRuntime | None = None,
     llm_config: LlmRuntimeConfig | None = None,
-    parallel_examples_enabled: bool | None = None,
 ) -> SentenceTranslator:
     """Create a term-locking translator with adapter-owned LLM budgets.
 
@@ -1843,8 +1840,8 @@ def build_translator(
     per process and per adapter — never a global budget.
 
     The G4 policy (all-soft en->zh guidance and the post-verify repair) is
-    fixed on and takes no rollback switch. Parallel examples are independent.
-    Explicit switches win. A bound LLM config bypasses environment defaults.
+    fixed on and takes no rollback switch. A bound LLM config bypasses
+    environment defaults.
     """
     if provider_profile is not None:
         resolved_profile = provider_profile
@@ -1852,12 +1849,6 @@ def build_translator(
         resolved_profile = DEFAULT_PROVIDER_PROFILE
     else:
         resolved_profile = resolve_provider_profile_from_env(logger=LOGGER)
-    if parallel_examples_enabled is None:
-        parallel_examples_enabled = (
-            DEFAULT_PARALLEL_EXAMPLES
-            if llm_config is not None
-            else resolve_parallel_examples_default()
-        )
     return SentenceTranslator(
         db_path,
         service=service,
@@ -1865,7 +1856,6 @@ def build_translator(
         llm_max_concurrency=max_concurrency,
         llm_max_transient_retries=max_transient_retries,
         en_zh_protocol=en_zh_protocol,
-        parallel_examples_enabled=parallel_examples_enabled,
         provider_profile=resolved_profile,
         knowledge_db_path=knowledge_db_path,
         knowledge_runtime=knowledge_runtime,

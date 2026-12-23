@@ -312,8 +312,8 @@ class PromptReferenceCallBody(BaseModel):
         pattern=r"^[0-9a-f]{64}$",
         description=(
             "SHA-256 revision of the companion knowledge database if this call's "
-            "prompt includes any term candidate or bilingual example from that "
-            "database, or null otherwise. When only bilingual examples appear, "
+            "prompt includes any term candidate or background fact from that "
+            "database, or null otherwise. When only background facts appear, "
             "`items` can be empty."
         ),
     )

@@ -1993,10 +1993,6 @@ class RequestPolicyConfig:
     direct_input_limit: int = 2000
     before_scalars: int = 400
     long_text_input_limit: int = 4096
-    candidate_parallel_examples: bool = False
-
-    def parallel_examples_for(self, arm: str) -> bool:
-        return arm == "candidate" and self.candidate_parallel_examples
 
     def public(self) -> dict[str, int]:
         return {
@@ -2005,7 +2001,6 @@ class RequestPolicyConfig:
             "direct_input_limit": self.direct_input_limit,
             "before_scalars": self.before_scalars,
             "long_text_input_limit": self.long_text_input_limit,
-            "candidate_parallel_examples": self.candidate_parallel_examples,
         }
 
 
@@ -2265,10 +2260,6 @@ async def _run_core_arm(
     from wuwaterm.translation_plan import OperationExecutionBudget
 
     service = TermService(terms_db)
-    # The isolated prod checkout predates this constructor argument.
-    candidate_options: dict[str, Any] = {}
-    if arm == "candidate":
-        candidate_options["parallel_examples_enabled"] = policy.parallel_examples_for(arm)
     # The pinned prod build still defaults the retired G4 switches to off;
     # the candidate checkout has the policy fixed on and gets no such argument.
     prod_options = _legacy_g4_options(SentenceTranslator) if arm == "prod" else {}
@@ -2289,7 +2280,6 @@ async def _run_core_arm(
         llm_transport=transport,
         llm_max_transient_retries=policy.max_retries,
         llm_timeout_seconds=timeout_seconds,
-        **candidate_options,
         **prod_options,
     )
     # Read back the effective value from the live translator so the run
@@ -2395,7 +2385,6 @@ def _record_from_result(
         "response_models": result["response_models"],
         "policy": {
             **policy.public(),
-            "parallel_examples_enabled": policy.parallel_examples_for(arm),
             "thinking": {"zh_en": "disabled", "en_zh": "disabled"},
         },
         "first_pass_output": result["first_pass_output"],
@@ -2832,7 +2821,6 @@ def run_command(args: argparse.Namespace) -> int:
         max_retries=args.max_retries,
         max_corrective_calls_per_segment=args.max_corrective_calls_per_segment,
         long_text_input_limit=args.long_text_input_limit,
-        candidate_parallel_examples=args.parallel_examples,
     )
     budget = precheck_budget(docs, policy=policy, max_requests=args.max_requests, raise_on_exceed=False)
     write_json(args.out_dir / "budget_precheck.json", budget)
@@ -4921,10 +4909,6 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--auth-json", type=Path, default=Path.home() / ".pi" / "agent" / "auth.json")
     run.add_argument("--terms-db", type=Path, default=None)
     run.add_argument("--knowledge-db", type=Path, default=None)
-    run.add_argument(
-        "--parallel-examples", action="store_true",
-        help="Enable bilingual passage retrieval for the candidate arm only.",
-    )
     run.add_argument("--terms-sha256", default=None)
     run.add_argument("--knowledge-sha256", default=None)
     run.add_argument("--manifest-sha256", default=None)

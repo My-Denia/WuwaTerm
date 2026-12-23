@@ -337,6 +337,12 @@ jobs:
           historical_kb=false
           historical_corpus=false
           historical_skills=false
+          # Releases that still put parallel examples into prompts report
+          # retrieval timings from the same stage.
+          retrieval_release=false
+          if [ -f src/wuwaterm/corpus_retrieval.py ]; then
+            retrieval_release=true
+          fi
           # Exceptions can include source text and paths. Emit only fixed
           # classifications and allowlisted metrics, never raw output.
           run_kb_stage() {
@@ -346,20 +352,28 @@ jobs:
               if [ "$stage" = help ]; then
                 help_out="$output"
               elif [ "$stage" = retrieval ]; then
-                local summary='pairs=[0-9]+ kb_bytes=[0-9]+ query_peak_rss_kib=[0-9]+'
-                summary+=' open_first_query_ms=[0-9]+[.][0-9]+ short_no_full_hit_n=[0-9]+'
-                summary+=' p50_ms=[0-9]+[.][0-9]+ p95_ms=[0-9]+[.][0-9]+'
+                local summary='pairs=[0-9]+ kb_bytes=[0-9]+'
                 local metrics name metric
+                if [ "$retrieval_release" = true ]; then
+                  summary+=' query_peak_rss_kib=[0-9]+'
+                  summary+=' open_first_query_ms=[0-9]+[.][0-9]+ short_no_full_hit_n=[0-9]+'
+                  summary+=' p50_ms=[0-9]+[.][0-9]+ p95_ms=[0-9]+[.][0-9]+'
+                fi
                 summary+=' sha256_ms=[0-9]+[.][0-9]+'
-                for name in zh en; do
-                  summary+=" long_${name}_chars=[0-9]+ long_${name}_ms=[0-9]+[.][0-9]+"
-                done
+                if [ "$retrieval_release" = true ]; then
+                  for name in zh en; do
+                    summary+=" long_${name}_chars=[0-9]+ long_${name}_ms=[0-9]+[.][0-9]+"
+                  done
+                fi
                 if [ "$historical_corpus" = false ]; then
-                  summary+=' speakers=[0-9]+ neighbors=[0-9]+ branches=[0-9]+ reranked=1'
-                  if [ "$historical_skills" = false ]; then
-                    for name in {skill,term}_{zh,en} {description,sentence}_zh {description,sentence}_en; do
-                      summary+=" ${name}_n=[1-9][0-9]* ${name}_hits=[1-9][0-9]*"
-                    done
+                  summary+=' speakers=[0-9]+ neighbors=[0-9]+ branches=[0-9]+'
+                  if [ "$retrieval_release" = true ]; then
+                    summary+=' reranked=1'
+                    if [ "$historical_skills" = false ]; then
+                      for name in {skill,term}_{zh,en} {description,sentence}_zh {description,sentence}_en; do
+                        summary+=" ${name}_n=[1-9][0-9]* ${name}_hits=[1-9][0-9]*"
+                      done
+                    fi
                   fi
                   summary+=' dialogue_occurrence_bytes=([0-9]+|NA) dialogue_by_text_bytes=([0-9]+|NA)'
                 fi
@@ -388,7 +402,8 @@ jobs:
               *"parallel FTS probe failed"*) kind=fts-match ;;
               *"no renderable parallel probe"*) kind=probe-selection ;;
               *"parallel retrieval provenance mismatch"*) kind=provenance ;;
-              *"invalid dialogue links"*|*"dialogue ranking unchanged"*) kind=dialogue ;;
+              *"invalid dialogue links"*|*"dialogue ranking unchanged"*|*"no dialogue line to look up"*) kind=dialogue ;;
+              *"example lookup mismatch"*) kind=lookup ;;
               *"missing skill evidence"*|*"unexpected skill evidence"*|*"skill provenance mismatch"*|*"skill probe bypassed planning"*) kind=skill ;;
               *"invalid parallel pairs"*) kind=pair-validation ;;
               *"missing short probes"*) kind=short-probes ;;
@@ -427,11 +442,11 @@ jobs:
               run_kb_stage help docker compose -f deploy/docker-compose.yml run --rm -T --no-deps \
                 --entrypoint python wuwaterm-builder \
                 scripts/verify_knowledge_db.py --help
-              if [ ! -f src/wuwaterm/corpus_retrieval.py ]; then
+              if [ ! -f src/wuwaterm/corpus_builder.py ]; then
                 historical_kb=true
               elif [ ! -f src/wuwaterm/dialogue_corpus.py ]; then
                 historical_corpus=true
-              elif ! grep -q '^def _skill_metrics(' scripts/verify_knowledge_db.py; then
+              elif [ "$retrieval_release" = true ] && ! grep -q '^def _skill_metrics(' scripts/verify_knowledge_db.py; then
                 historical_skills=true
               fi
               if [[ "$help_out" != *--check-terms-source* ]]; then

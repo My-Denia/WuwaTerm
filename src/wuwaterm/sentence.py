@@ -13,7 +13,6 @@ from contextlib import contextmanager
 import inspect
 import json
 import logging
-import os
 import re
 import unicodedata
 from collections import Counter
@@ -32,7 +31,6 @@ from .constants import (
     FREE_TEXT_LOCK_EXCLUSIONS_KEY as FREE_TEXT_LOCK_EXCLUSIONS_KEY,
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY as FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
 )
-from .parallel_example import ParallelExample
 from .document_anchor import bounded_anchor_fields
 from .english_plural import number_variants, plural_forms
 from .domain_knowledge import (
@@ -1087,31 +1085,6 @@ def _has_en_zh_game_context(source: str, words: frozenset[str]) -> bool:
     return False
 
 
-# The 2026-12-14 G4 decision: all-soft en->zh term guidance and the
-# deterministic post-verify repair are the production policy, fixed here after
-# their one-step rollback switches were retired. Bilingual example retrieval
-# stays an independent opt-in.
-DEFAULT_PARALLEL_EXAMPLES = False
-_ON_VALUES = frozenset({"1", "true", "yes", "on"})
-_OFF_VALUES = frozenset({"0", "false", "no", "off"})
-
-
-def _env_switch(name: str, default: bool) -> bool:
-    raw = os.getenv(name, "").strip().lower()
-    if not raw:
-        return default
-    if raw in _ON_VALUES:
-        return True
-    if raw in _OFF_VALUES:
-        return False
-    LOGGER.warning("unknown %s; using %s", name, "on" if default else "off")
-    return default
-
-
-def resolve_parallel_examples_default() -> bool:
-    return _env_switch("WUWATERM_TRANSLATION_PARALLEL_EXAMPLES", DEFAULT_PARALLEL_EXAMPLES)
-
-
 @dataclass(frozen=True)
 class ConfirmedOfficialTerms:
     """Official terms one segment's locking confirmed, split by anchor value.
@@ -1779,7 +1752,6 @@ class SentenceTranslator:
         llm_transport: httpx.AsyncBaseTransport | None = None,
         en_zh_protocol: bool = False,
         en_zh_soft_reference_categories: Sequence[str] = (),
-        parallel_examples_enabled: bool = DEFAULT_PARALLEL_EXAMPLES,
         provider_profile: ProviderProfile | None = None,
         knowledge_db_path: str | Path | None = None,
         knowledge_runtime: KnowledgeRuntime | None = None,
@@ -1801,7 +1773,6 @@ class SentenceTranslator:
         self._en_zh_soft_reference_categories = normalize_soft_reference_categories(
             en_zh_soft_reference_categories
         )
-        self._parallel_examples_enabled = parallel_examples_enabled
         self._provider_profile = (
             DEFAULT_PROVIDER_PROFILE
             if provider_profile is None
@@ -1940,7 +1911,6 @@ class SentenceTranslator:
             if doc_anchor is not None:
                 _topic, _heading, entities = bounded_anchor_fields(doc_anchor)
                 anchor_surfaces = entities
-        before = getattr(context, "before", None)
         return self._knowledge_runtime.query_candidates_with_revision(
             self.service,
             prepared_text,
@@ -1949,13 +1919,6 @@ class SentenceTranslator:
             anchor_surfaces=anchor_surfaces,
             use_graph=True,
             source_to_chinese=to_chinese,
-            include_parallel_examples=self._parallel_examples_enabled,
-            official_pairs=(
-                tuple((zh, en) for _, zh, en in locked.locks)
-                + tuple((ref.zh, ref.en) for ref in locked.references)
-                if self._parallel_examples_enabled else ()
-            ),
-            before_source=before.source if before else "",
         )
 
     def request_policy(
@@ -1974,7 +1937,6 @@ class SentenceTranslator:
             en_zh_protocol=self._en_zh_protocol,
             to_chinese=to_chinese,
             en_zh_soft_reference_categories=self._en_zh_soft_reference_categories,
-            parallel_examples_enabled=self._parallel_examples_enabled,
             logger=LOGGER,
             **cfg_kwargs,
         )
@@ -2125,7 +2087,6 @@ class SentenceTranslator:
             evidence_ledger=evidence.ledger,
             domain_knowledge_render=evidence.domain_knowledge,
             knowledge_revision=kb_result.knowledge_revision,
-            parallel_examples=kb_result.parallel_examples,
         )
         return None, plan
 
@@ -2631,7 +2592,6 @@ class SentenceTranslator:
                 domain_knowledge_candidates=kb_candidates,
                 kb_source_text=text,
                 knowledge_revision=kb_revision,
-                parallel_examples=kb_result.parallel_examples,
                 evidence_ledger=ledger,
                 domain_knowledge_render=kb_render,
                 **request_cfg_kwargs,
@@ -3725,7 +3685,6 @@ class SentenceTranslator:
             knowledge_revision=kb_result.knowledge_revision,
             evidence_ledger=ledger,
             domain_knowledge_render=kb_render,
-            parallel_examples=kb_result.parallel_examples,
             **request_cfg_kwargs,
         )
         translated = _require_nonblank_llm_output(translated)
@@ -3815,7 +3774,6 @@ class SentenceTranslator:
         knowledge_revision: str | None = None,
         evidence_ledger: EvidenceLedger | None = None,
         domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
-        parallel_examples: tuple[ParallelExample, ...] = (),
         bounded_edit: bool = False,
         llm_config: LlmRuntimeConfig | None = None,
     ) -> str:
@@ -3903,8 +3861,6 @@ class SentenceTranslator:
                 extra_kb_kwargs["domain_knowledge_candidates"] = tuple(
                     domain_knowledge_candidates
                 )
-            if parallel_examples:
-                extra_kb_kwargs["parallel_examples"] = parallel_examples
             if kb_source_text is not None:
                 extra_kb_kwargs["kb_source_text"] = kb_source_text
             if knowledge_revision is not None:
@@ -4253,7 +4209,6 @@ async def _call_llm_async(
     knowledge_revision: str | None = None,
     evidence_ledger: EvidenceLedger | None = None,
     domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
-    parallel_examples: tuple[ParallelExample, ...] = (),
     max_transient_retries: int = 0,
     bounded_edit: bool = False,
     llm_config: LlmRuntimeConfig | None = None,
@@ -4296,7 +4251,6 @@ async def _call_llm_async(
             knowledge_revision=knowledge_revision,
             evidence_ledger=evidence_ledger,
             domain_knowledge_render=domain_knowledge_render,
-            parallel_examples=parallel_examples,
             max_transient_retries=max_transient_retries,
             bounded_edit=bounded_edit,
             **cfg_kwargs,
@@ -4330,7 +4284,6 @@ async def _call_llm_async(
             knowledge_revision=knowledge_revision,
             evidence_ledger=evidence_ledger,
             domain_knowledge_render=domain_knowledge_render,
-            parallel_examples=parallel_examples,
             max_transient_retries=max_transient_retries,
             bounded_edit=bounded_edit,
             **cfg_kwargs,
@@ -4356,7 +4309,6 @@ async def _call_llm_async_with_client(
     knowledge_revision: str | None = None,
     evidence_ledger: EvidenceLedger | None = None,
     domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
-    parallel_examples: tuple[ParallelExample, ...] = (),
     max_transient_retries: int = 0,
     bounded_edit: bool = False,
     llm_config: LlmRuntimeConfig | None = None,
@@ -4399,7 +4351,6 @@ async def _call_llm_async_with_client(
         evidence_ledger=evidence_ledger,
         domain_knowledge_render=domain_knowledge_render,
         knowledge_revision=knowledge_revision,
-        parallel_examples=parallel_examples,
     )
     client_read_timeout = getattr(getattr(client, "timeout", None), "read", None)
     effective_timeout = (

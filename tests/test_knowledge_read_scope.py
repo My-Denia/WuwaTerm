@@ -1,0 +1,98 @@
+"""A result built on an unstable knowledge read is not kept in the cache."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
+from tests.conftest import make_knowledge_db, make_terms_db
+from wuwaterm import knowledge_runtime, llm_transport
+from wuwaterm.application import TranslationJob, build_translator, translate_request_async
+from wuwaterm.knowledge_builder import EntitySpec
+from wuwaterm.knowledge_db import KnowledgeBaseError
+from wuwaterm.knowledge_runtime import KnowledgeReadScope, KnowledgeRuntime
+from wuwaterm.lookup import TermService
+from wuwaterm.translation_cache import TranslationCache
+
+
+def test_a_failed_knowledge_read_is_not_cached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, kb = tmp_path / "terms.db", tmp_path / "knowledge.db"
+    revision = make_terms_db(db)
+    make_knowledge_db(
+        kb, terms_db_revision=revision,
+        entities=(EntitySpec("element:glacio", "element", "fixture", "2", "冷凝", "Glacio"),),
+    )
+    translator = build_translator(
+        db, knowledge_db_path=kb,
+        llm_config=llm_transport.LlmRuntimeConfig("https://llm.invalid/v1", "fixture", "model"),
+    )
+    cache = TranslationCache()
+    reads: list[None] = []
+    posts: list[None] = []
+    enrich = knowledge_runtime._enrich_with_structured_evidence
+
+    def read(*args, **kwargs):
+        reads.append(None)
+        if len(reads) == 1:
+            raise KnowledgeBaseError("temporary failure")
+        return enrich(*args, **kwargs)
+
+    async def post(client, messages, **kwargs):
+        posts.append(None)
+        return "天黑之前请回来。"
+
+    monkeypatch.setattr(knowledge_runtime, "_enrich_with_structured_evidence", read)
+    monkeypatch.setattr(llm_transport, "post_chat_completion", post)
+
+    async def run() -> None:
+        job = TranslationJob("Please return before nightfall.", forced_to_chinese=True)
+        try:
+            for expected in (1, 2, 2):
+                result = await translate_request_async(
+                    translator.service, translator, job, translation_cache=cache
+                )
+                assert result.text == "天黑之前请回来。"
+                assert len(posts) == expected
+        finally:
+            await translator.aclose()
+            translator.service.close()
+
+    asyncio.run(run())
+
+
+def test_a_revision_change_keeps_term_lookup_and_marks_the_result_uncacheable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "terms.db"
+    make_terms_db(db)
+    service = TermService(db)
+    runtime = KnowledgeRuntime(tmp_path / "knowledge.db")
+    revisions = iter(("first", "second"))
+    reads: list[str] = []
+
+    class Reader:
+        def query(self, text, **kwargs):
+            reads.append(text)
+            return ()
+
+    @contextmanager
+    def session(service):
+        yield Reader(), next(revisions)
+
+    monkeypatch.setattr(runtime, "_query_session", session)
+    scope = KnowledgeReadScope(cache_revision="first")
+    texts = ["Return before nightfall.", "Come back before nightfall."]
+    try:
+        with scope.track():
+            for text, cacheable in zip(texts, (True, False), strict=True):
+                runtime.query_candidates_with_revision(service, text, source_to_chinese=True)
+                assert scope.cacheable is cacheable
+    finally:
+        runtime.close()
+        service.close()
+    assert reads == texts

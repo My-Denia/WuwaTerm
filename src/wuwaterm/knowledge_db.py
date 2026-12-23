@@ -22,15 +22,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, TypeVar, cast, overload
 
-from .corpus_retrieval import (
-    ParallelExample,
-    RoleNames,
-    SkillDescriptions,
-    load_role_names,
-    load_skill_descriptions,
-    retrieve_parallel_examples,
-    retrieve_skill_effect,
-)
 from .dialogue_corpus import DIALOGUE_SCHEMA
 from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
@@ -65,7 +56,6 @@ from .knowledge_probes import (
     find_case_insensitive_spans,
     quote_fts5_phrase,
 )
-from .lookup import TermService
 from .normalize import has_cjk, normalize_text
 
 
@@ -1049,9 +1039,6 @@ class KnowledgeBaseReader:
         self._exploration_tools_cache: tuple[tuple[str, str, str, TrustTier], ...] | None = None
         self._sonata_piece_by_entity: dict[str, int] | None = None
         self._entity_elements: dict[str, frozenset[str]] | None = None
-        self._skill_index: tuple[SkillDescriptions, tuple[RoleNames, RoleNames]] | None = None
-        self._skill_lock = threading.Lock()
-        self._has_parallel_corpus = False
         self._has_structured_tables = False
         self._phrase_index: (
             tuple[
@@ -1229,7 +1216,6 @@ class KnowledgeBaseReader:
                     f"{KB_PARALLEL_CORPUS_METADATA_KEY}={corpus_marker!r} disagrees "
                     "with the knowledge database table set"
                 )
-        self._has_parallel_corpus = has_parallel_tables
         present_structured = EXPECTED_KB_STRUCTURED_TABLES & existing_tables
         if present_structured and present_structured != EXPECTED_KB_STRUCTURED_TABLES:
             raise KnowledgeBaseError(
@@ -1238,11 +1224,6 @@ class KnowledgeBaseReader:
             )
         self._has_structured_tables = bool(present_structured)
         return metadata
-
-    @property
-    def has_parallel_corpus(self) -> bool:
-        """Whether this artifact carries the optional parallel corpus tables."""
-        return self._has_parallel_corpus
 
     @property
     def has_structured_tables(self) -> bool:
@@ -1387,58 +1368,6 @@ class KnowledgeBaseReader:
     def entity_count(self) -> int:
         row = self._conn.execute("SELECT COUNT(*) AS count FROM kb_entities").fetchone()
         return int(row["count"]) if row is not None else 0
-
-    def skill_effect(
-        self, text: str, pairs: Sequence[tuple[str, str]],
-        service: TermService, examples: Sequence[ParallelExample],
-        *, to_chinese: bool,
-    ) -> ParallelExample | None:
-        if not self._has_parallel_corpus:
-            return None
-        if self._skill_index is None:
-            with self._skill_lock:
-                if self._skill_index is None:
-                    try:
-                        snapshot = service.snapshot()
-                    except OSError as exc:
-                        raise KnowledgeBaseError("skill dictionary unavailable") from exc
-                    if snapshot.dictionary_identity.revision != self._expected_terms_db_revision:
-                        raise KnowledgeBaseError("skill dictionary revision changed")
-                    self._skill_index = (
-                        load_skill_descriptions(self._conn),
-                        load_role_names(self._conn, snapshot.entries),
-                    )
-        descriptions, roles = self._skill_index
-        return retrieve_skill_effect(
-            self._conn, text, pairs, to_chinese=to_chinese,
-            roles=roles[int(to_chinese)], descriptions=descriptions, examples=examples,
-        )
-
-    def parallel_examples(
-        self,
-        text: str,
-        *,
-        to_chinese: bool,
-        entity_ids: Sequence[str] = (),
-        before_source: str = "",
-        limit: int = 2,
-    ) -> tuple[ParallelExample, ...]:
-        """Return whole official zh/en lines from the optional parallel corpus.
-
-        A knowledge database built before the corpus existed has no
-        ``parallel_*`` tables and yields ``()``, so it keeps serving the entity
-        knowledge it was built with.
-        """
-        if not self._has_parallel_corpus:
-            return ()
-        return retrieve_parallel_examples(
-            self._conn,
-            text,
-            to_chinese=to_chinese,
-            entity_ids=entity_ids,
-            before_source=before_source,
-            limit=limit,
-        )
 
     def _load_exploration_tools(self) -> tuple[tuple[str, str, str, TrustTier], ...]:
         """Load tool canonical bilingual names for the post-admission supplement."""
