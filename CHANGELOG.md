@@ -5,6 +5,16 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- The first translation after a start or a dictionary change waits less and
+  leaves less memory behind. With the WutheringData 4.0.0 dictionary on one CPU,
+  preparing the terms takes about 0.34 s instead of 0.68 s and adds 42 MiB
+  instead of 66 MiB. The case-relaxed English index is now built by the first
+  English request, and each review scanner by the first review that needs it.
+  Matches, references, review findings and `MATCHER_REVISION` are unchanged, and
+  no database rebuild is needed.
+
+## 0.36.0 - 2026-12-23
+
 - Fixed an intermittent failure when setting up the official dictionary
   for the first time on Windows.
 - Translating from Chinese no longer gives a new character the official name of
@@ -16,6 +26,9 @@ does not distribute generated game data or generated SQLite databases.
   `wuwaterm-cjk-matcher-v16` (`MATCHER_REVISION =
   589e3e9ea02ac41bb1d262defb9a4f43e0879b4507d9be7bea9ee486442bf504`), so stored
   `review-v2` resolution contexts are re-reviewed. No database rebuild is needed.
+- **Upgrading from 0.34.0 or 0.35.0:** Keep both databases and update the
+  runtime. From 0.33.0 or earlier, [rebuild both databases](docs/self-hosting.md#upgrade)
+  for WutheringData 4.0.0.
 - Removed the opt-in bilingual examples in translation prompts; they stayed
   off pending acceptance on unseen articles and the trial did not show less
   editing work. `WUWATERM_TRANSLATION_PARALLEL_EXAMPLES` is no longer read: a
@@ -31,13 +44,6 @@ does not distribute generated game data or generated SQLite databases.
   made in one task no longer covers another task's unbudgeted call. A charge
   still covers one logical model call, including that call's own transport
   retries.
-- The first translation after a start or a dictionary change waits less and
-  leaves less memory behind. With the WutheringData 4.0.0 dictionary on one CPU,
-  preparing the terms takes about 0.34 s instead of 0.68 s and adds 42 MiB
-  instead of 66 MiB. The case-relaxed English index is now built by the first
-  English request, and each review scanner by the first review that needs it.
-  Matches, references, review findings and `MATCHER_REVISION` are unchanged, and
-  no database rebuild is needed.
 
 ## 0.35.0 - 2026-12-23
 
