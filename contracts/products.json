@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "observed_on": "2026-12-22",
+  "observed_on": "2026-12-23",
   "scope": "A dated discovery and compatibility snapshot, not a live version authority. Check each repository and release for newer evidence. The releases recorded here were read from their GitHub Release pages, including each asset's published SHA-256. Each product's release here is its newest published release, and for Telegram and Web the tag this checkout's installer names.",
   "coordination": {
     "github_project": "https://github.com/users/My-Denia/projects/1",
@@ -83,46 +83,46 @@
       "repository": "https://github.com/My-Denia/WuwaTerm",
       "responsibility": "Shared dictionary, translation and review logic, HTTP API, data builder and validation, and common deployment and recovery tools.",
       "main": {
-        "commit": "87446af844f78b4470df29c31a961d6d39efeb14",
-        "tree": "5732f39d284e94ae20b0b5a9d265c8ad5220b117",
+        "commit": "bc08fb18dbc16128a1ff1013f1c69f240d7eaae7",
+        "tree": "b071c7ab7d2e8d7965cc5c9117d137cec69cf6b3",
         "status": "success",
-        "status_note": "CI run 51013015242 passed on the release source."
+        "status_note": "CI run 51317663404 passed on the release source."
       },
-      "source_version": "0.33.0",
+      "source_version": "0.34.0",
       "release": {
-        "version": "0.33.0",
-        "tag": "v0.33.0",
+        "version": "0.34.0",
+        "tag": "v0.34.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v0.33.0",
-        "published_at": "2026-12-22T09:02:48Z",
-        "source_commit": "87446af844f78b4470df29c31a961d6d39efeb14",
-        "source_tree": "5732f39d284e94ae20b0b5a9d265c8ad5220b117",
+        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v0.34.0",
+        "published_at": "2026-12-23T11:26:35Z",
+        "source_commit": "bc08fb18dbc16128a1ff1013f1c69f240d7eaae7",
+        "source_tree": "b071c7ab7d2e8d7965cc5c9117d137cec69cf6b3",
         "assets": [
-          "wuwaterm-0.33.0-py3-none-any.whl",
-          "wuwaterm-0.33.0.tar.gz",
-          "wuwaterm_text_kernel-0.4.4-cp311-abi3-manylinux_2_34_x86_64.whl",
-          "wuwaterm_text_kernel-0.4.4-cp311-abi3-win_amd64.whl",
-          "wuwaterm-text-kernel-wasm-0.33.0.tar.gz",
-          "wuwaterm-core-0.33.0-windows-x64.zip",
-          "wuwaterm-core-0.33.0-linux-x64.tar.gz",
-          "wuwaterm-selfhost-0.33.0.tar.gz",
           "release-manifest.json",
-          "SHA256SUMS"
+          "SHA256SUMS",
+          "wuwaterm-0.34.0-py3-none-any.whl",
+          "wuwaterm-0.34.0.tar.gz",
+          "wuwaterm-core-0.34.0-linux-x64.tar.gz",
+          "wuwaterm-core-0.34.0-windows-x64.zip",
+          "wuwaterm-selfhost-0.34.0.tar.gz",
+          "wuwaterm-text-kernel-wasm-0.34.0.tar.gz",
+          "wuwaterm_text_kernel-0.4.4-cp311-abi3-manylinux_2_34_x86_64.whl",
+          "wuwaterm_text_kernel-0.4.4-cp311-abi3-win_amd64.whl"
         ],
         "asset_sha256": {
-          "wuwaterm-0.33.0-py3-none-any.whl": "acee0949504feb7d5821a67df8f73ccadf106b558e2d927e9be7e524f10832e9",
-          "wuwaterm-0.33.0.tar.gz": "96e11f6247ab3d5ecac98e239c02f8203efdeb358f2645f65827c4ec03a81894",
-          "wuwaterm_text_kernel-0.4.4-cp311-abi3-manylinux_2_34_x86_64.whl": "b43b35759f59afd0deec4fff7a9e883f31f19de81d0c4c4d3459aa1bec9da80d",
-          "wuwaterm_text_kernel-0.4.4-cp311-abi3-win_amd64.whl": "6af03a775134f313b1709233eb99576a4061837d006471a98fcb10f63cfd5a85",
-          "wuwaterm-text-kernel-wasm-0.33.0.tar.gz": "3cf607aae2f7f129dce85dc0f5502fd69882efa95e04f00676f2197dc81342ff",
-          "wuwaterm-core-0.33.0-windows-x64.zip": "d8e48e1ef52d903a727a4f69ab55f53997aeda261cc330a79df05039e44e77f6",
-          "wuwaterm-core-0.33.0-linux-x64.tar.gz": "9c6a4cd8252ed34d6a1566fbaaf0840ef162b063cd24a8b171714c6c5fa43a2c",
-          "wuwaterm-selfhost-0.33.0.tar.gz": "27bcd98959604235d30a479b14f8dbd0312d4ef8cddc97af1453069fee0d6019",
-          "release-manifest.json": "9ad05dd1d3933431f14ef1e36e080a45b4613e9e21f90b5331f0aafbde724447",
-          "SHA256SUMS": "c4f8a1e3982d3eb7f465143969a1e6bd864beaf6690897de19bfb2aeb7b87858"
+          "release-manifest.json": "5e7f89186cd1cd3d40762bd66b08c4226b9aa26b3265793aded711a081d3a419",
+          "SHA256SUMS": "dff70186fd4a76c39f290703a25a6cffb6153088b5e90fe802fdd81684bb74dd",
+          "wuwaterm-0.34.0-py3-none-any.whl": "0b4da4917422e9f3e5149dd137e7b3a622a2e2c78a4a9a16bbb259fbbdb16e31",
+          "wuwaterm-0.34.0.tar.gz": "cb8b0bd06d79544067f46c528f9968e8dcdfe68ab6a4e8a9010b49b45da5fcf1",
+          "wuwaterm-core-0.34.0-linux-x64.tar.gz": "c802209c97bae2816096bb52d478c41670435d626e003b42cf0e8e1ae9d5a317",
+          "wuwaterm-core-0.34.0-windows-x64.zip": "486d73e62b8bdebee49a2fa1e8a85f46db60f27ef8ab36b030868cc72d18ea39",
+          "wuwaterm-selfhost-0.34.0.tar.gz": "124ea9e91837bdecd44088087e9f57a74805114a648e82a7912114abfb82baea",
+          "wuwaterm-text-kernel-wasm-0.34.0.tar.gz": "43e0296a6ac42d9390ec650afe609334c83bb9c95eff8dc3609201369154acb3",
+          "wuwaterm_text_kernel-0.4.4-cp311-abi3-manylinux_2_34_x86_64.whl": "ffce31c3b9d63a415d3cb49660ae765507a808f7e3260246cc30f1c037cc313b",
+          "wuwaterm_text_kernel-0.4.4-cp311-abi3-win_amd64.whl": "4b0c1f09064115f0189d3129aaf14a6a978a78064ca6d53b16a46d9e1885c4c6"
         },
-        "manifest_note": "Runtime sha256:440120adbb24531f6bab81ff9e65addd855211578e4fe52da32cd1269620714a, builder sha256:0025216da0ccc2608d00333b905681c388bf8396d72c03b36b03d8d2a3c97c4e. CI 51013015242, dry run 51014317255, release 51015528203 and image promotion 51017334885 passed.",
-        "note": "Core 0.33.0 adds translation-stream-v1 and knowledge-inspect-v1. Native wheels 0.4.4 were rebuilt at 87446af8. The Rust kernel stays at 0.4.0. Both databases carry over from 0.32.6."
+        "manifest_note": "Runtime sha256:0b1a6dafe4fd4bbe449a4993d6c29b9253b8624ad677c95e814e1b8ad892bfe1, builder sha256:33253f769d75b7ee16e23bbe8e59cfbeba557d5ef9694476b435f9364a7b8ae7. CI 51317663404 and dry run 51317791293 passed. Run 51318859156 built all assets and pushed both images. Draft creation returned HTTP 403. The maintainer draft used the same ten assets, verified byte for byte. Image promotion 51320657446 passed.",
+        "note": "Core 0.34.0 uses WutheringData 4.0.0 (fb2fb23e). Upgrade both databases together."
       },
       "candidate_source": {
         "branch": "feat/product-delivery-and-contextual-terms",
@@ -142,13 +142,48 @@
         "note": "A CI artifact of an earlier candidate checkout, recorded before the release; it is not the published 0.7.0 wheel."
       },
       "adoption": "deployed",
-      "adoption_note": "Production API adopted v0.33.0 at 87446af844f78b4470df29c31a961d6d39efeb14 (sha256:440120adbb24531f6bab81ff9e65addd855211578e4fe52da32cd1269620714a). Both DB hashes and .env mode 0600 were unchanged. Internal and external /readyz returned 200 with zero restarts and no errors, warnings or tracebacks. /v1/knowledge/inspect confirmed 声骸 → Echo (official_confirmed) and /v1/translations/stream returned 今汐 → Jinhsi (exact) with zero model calls. Previous snapshot follows. Production API adopted v0.32.6 at 6e056ba8c8aeeaf09fb23f7a9f043f54cfd702d7 (runtime image sha256:c5db155a99698962997e37b8a2b591646dff6f9ace1bdc09e0ef2eed21b35b90, .deploy_commit matching verbatim) with native kernel wheel 0.4.4 (embedded SOURCE_COMMIT matching 6e056ba8c8aeeaf09fb23f7a9f043f54cfd702d7). Both database hashes (terms.db 9998e136ffd15286a38a64c7f5bb2ed0e528afa469ab652e43ecafc17fe777f9, knowledge.db f3396cdbc77fa4eb66bfc4f8505efc805a48ad1749ebe96809472c641d71411f) and configuration (.env mode 0600) were unchanged, /readyz returned HTTP 200 inside and outside the container (/healthz 200, /openapi.json 0.32.6), error log scan found zero errors, and the restart count was zero. In-container pure-function differential check for #664 passed (0.32.5 vs 0.32.6: title fragment preferred_reference skipped while prose fragment remained reviewed); this does not prove global translation quality improvement. Previously, Production API adopted v0.32.5 at bfb32a759e72a8e1456589d562d44758b31ffbc6 (runtime image sha256:892aef706e64ab168d1509ca6c0ea44aea68c6fcdb2471c4b637af40e7f7b853) with native kernel wheel 0.4.4 (embedded SOURCE_COMMIT matching bfb32a759e72a8e1456589d562d44758b31ffbc6). Both database hashes were unchanged, /readyz returned HTTP 200 and the restart count was zero. Previously, Production API adopted v0.32.4 at 52e6842167b5df5b1e775129318b1d7e7757fac7 with native kernel wheel 0.4.4. Both database hashes were unchanged, /readyz returned HTTP 200 and the restart count was zero. Previously, Production API adopted v0.32.2 with a runtime-only update. Both database hashes were unchanged, /readyz returned HTTP 200 and the restart count was zero. Previously, the API adopted Core v0.32.1 (50507999b4a3f3382669850341903092da461a06) and the Telegram HTTP Core path was verified against it, while the 3.8 terms.db and knowledge.db dual databases remain unchanged. Before that, On 2026-12-16 from 15:49 UTC, production VPS API wuwaterm-api switched from Core v0.31.0 to Core v0.31.2 (a90fd6cc2100ed1aa497ef2771a1e2165fa9c67c) with a runtime-only update, deployed in order before Telegram v0.15.0: the .deploy_commit marker and the native kernel SOURCE_COMMIT read back exactly a90fd6cc2100ed1aa497ef2771a1e2165fa9c67c, /readyz returned HTTP 200 with dictionary, devices and knowledge all ok, both database SHA-256 values were unchanged with the dictionary at 13,083 terms, the HTTP API protocol stayed `v1` (`X-WuwaTerm-Protocol-Version: 1`), the terms database stayed at schema 3, the Telegram bundle records `compatibility.telegram_state_protocol` 1, the container stayed healthy with RestartCount=0 and no OOM kills, and the post-deploy log scan found no abnormal lines. Before that, Core v0.31.2 was published, v0.31.1 was not deployed and the production API ran v0.31.0. On 2026-12-16, production VPS API wuwaterm-api switched from Core v0.30.0 to Core v0.31.0 (3b108cf54a92b8d8c459b71ea917b70ca5918cc1): .deploy_commit matched the commit exactly, both databases were rebuilt in full (terms.db stays schema 3 with its 13,083 term rows unchanged, and knowledge.db is builder 3 with 35 exploration tools), 500 exact lookups passed, terms.db SHA-256 is 681e1491a454406e5454d9b92f24f78497640e4466440c154490479791c0b820 and knowledge.db SHA-256 is 96ff1af4f0a88825017d93343965e8c6eda98bdeb182413e7a53eee621760a7e, the container stayed healthy with zero restarts, /readyz returned HTTP 200 inside and outside the container, brief connection failures during the switch recovered, and Telegram was not restarted or changed. Before that, On 2026-12-15 at 17:17 UTC, production VPS API wuwaterm-api switched from Core v0.29.0 to Core v0.30.0 (84fa618d3c68ccd64092852880387338bc5f4b75) with a runtime-only update. Three verification passes, inside and outside the container, returned /readyz HTTP 200 with dictionary, devices and knowledge all ok; the container was healthy with RestartCount=0, both database SHA-256 values were unchanged, and the native kernel SOURCE_COMMIT and .deploy_commit marker exactly matched 84fa618d3c68ccd64092852880387338bc5f4b75. Before that, published Core v0.30.0 had no recorded deployment and production remained on Core v0.29.0. Before that, published Core v0.29.1 (b348054f329ffce701feda62155319e194fa34ac) was not deployed to production. On 2026-12-15, the production API upgraded to Core v0.29.0 (db082ed27e658dbaa5be2d4ce108192336e128b9) using the published runtime image. Readiness returned HTTP 200, both database hashes were unchanged, and Telegram v0.14.0 reported Core 0.29.0 and official-term-collisions-v1 without a restart. On 2026-12-15 (2026-12-14T21:34Z), production VPS API wuwaterm-api was upgraded to Core v0.28.0 (source commit a8588cc54e2b0411b01f44ebfe9f4035765e65f3): the terms database stays at schema 3 and is unchanged, the pinned game data and knowledge builder contract are unchanged, the localized-terms-candidates-v1 capability and GET /v1/terms/localized?match=candidates are live, and the v0.27.0 deployment history is preserved. Before that, On 2026-12-14, production VPS API wuwaterm-api was upgraded to Core v0.27.0 (source commit 3663d926b76ccd6a62d82415710725342d63cf2e) with a full transactional update: the terms database is schema 3 carrying the localized-terms-v1 Japanese/Korean surfaces in the term_localizations side table, and the review basis, the companion knowledge binding and personal translation memory stay valid across the schema upgrade. Before that, On 2026-12-13, production VPS API wuwaterm-api was upgraded to Core v0.24.0 (source commit f48597a0a96a96c578f169b853d1f7806d42bc6a) from the verified prebuilt GHCR runtime image sha256:eb206e8d6601ca7c5313dcff2c0b7a97f4f2d2725f427884ed6260ef1563a9db, with knowledge.db rebuilt and replaced for v0.24.0 (clearing the stale-or-drifted state, taking in the five 3.8.0 aliases #518 adds and removing 22 mis-attached nicknames) while preserving terms.db, and with the production WUWATERM_TRANSLATION_THINKING_EN_ZH synchronised to the G4 default disabled (both directions disabled, en_zh_soft_all=True, post_verify_repair=True). Before that, on 2026-12-13, production VPS API wuwaterm-api was upgraded to Core v0.23.1 (source commit 8f320d5a9dc5102175bb268a2b454a4431e54d02) from the verified prebuilt GHCR runtime image sha256:ef2aacc98fe46afef69725f273954f31a25e607d288f734496e96ded4997e8b9, preserving the 3.8.0 terms.db and knowledge.db: /readyz is ready with dictionary/devices/knowledge all ok, GET /v1/meta reports service_version=0.23.1, native_kernel_available() is True, the extension SOURCE_COMMIT names 8f320d5a9dc5102175bb268a2b454a4431e54d02, both database SHA-256 values are unchanged, .deploy_commit reads back identical, and RestartCount=0. Before that, on 2026-12-13, production VPS API wuwaterm-api was upgraded to Core v0.23.0 (source commit 42c113a4a90bc3582a7a8d428fd315bf776b25e5) from the verified prebuilt GHCR runtime image sha256:3b6a9265e5d154c419cdc9535a16093ea4fadf9607a7552d20aab54310beb25a, preserving the 3.8.0 terms.db and knowledge.db: /readyz is ready with dictionary/devices/knowledge all ok, GET /v1/meta reports service_version=0.23.0, native_kernel_available() is True, the extension SOURCE_COMMIT names 42c113a4a90bc3582a7a8d428fd315bf776b25e5, both database SHA-256 values are unchanged, and RestartCount=0. Before that, on 2026-12-13, production VPS API wuwaterm-api was deployed to Core v0.22.0 (source commit ce6c97d2a0bfc1a0ab38373970025e939c6c6778) from the verified prebuilt GHCR runtime image sha256:b250cf3e4d093a42a0df1b66af6056014934e53e6c048dc616985e23805094b0, preserving the 3.8.0 terms.db and knowledge.db: /readyz is ready with dictionary/devices/knowledge all ok and native_kernel_available() is True. Before that, published Core v0.21.0 (aef81b41) had not been deployed as a tagged release. Since 2026-12-12 20:54:49 UTC, production VPS API wuwaterm-api ran main eb89b3991cecefdcbd6f671fb33fce690a3b373a (including #477, which restores the shared Rust text kernel; runtime-only update from 252d318d, the image built by GitHub-hosted CI run 49024382663 and only loaded in production, image revision label, .deploy_commit marker and extension SOURCE_COMMIT all matching the commit verbatim, native matcher and review results verified in a separate process using the production image and dictionaries): container wuwaterm-api reports healthy with RestartCount=0, /readyz answers HTTP 200, both database hashes are identical to the previous deployment, and Telegram was not restarted. Before that, from 2026-12-12 10:47 UTC, it ran main 252d318da92b71df3e7535e3fbddb0ad60ff4572 (including #473 and #474; matcher v15 handles middle-dot variants, a lowercase leading article and generic speaker labels; runtime-only image wuwaterm-runtime:252d318d, image revision label and .deploy_commit matching verbatim; CI run 48964497254 passed): container wuwaterm-api reports healthy with RestartCount=0, /readyz answers HTTP 200, both database hashes are identical to the previous deployment, and Telegram was not restarted. Before that, from 2026-12-11 18:01 UTC, it ran main 31734a94e6f98f68e486380093b06277b7b52ce8 (including #468, #470 and #471, with #469 docs-only; full update rebuilding both databases for the ten official CORE_TERM_KEYS entries #471 adds; .deploy_commit read back identical; image wuwaterm-runtime:31734a94 built on the host): container wuwaterm-api reports healthy with RestartCount=0, /readyz answers HTTP 200 with dictionary/devices/knowledge all ok, data/terms.db sha256 is 2224d7efc7a0ba7eab24e610eb8cf2df60d4bf5354bae2eba4bbe2ad4b907421 (4,595,712 bytes) and companion data/knowledge.db sha256 is 8a87387c776102ad18c9a2f0e020180cd5749e5f768f0f7a48b903577f460662 (16,154,624 bytes), and all ten new terms (回音频段、轻波级、巨浪级、怒涛级、海啸级、共鸣效率、新联邦、寒尽觉春生、梦构狐像、衍世千瓣) are present in terms.db. Before that, since 2026-12-11 16:19 UTC, it ran main 6a38b056008e528f362a567fb3ddfaac991959ab (including #461 and #464; .deploy_commit read back identical; image wuwaterm-runtime:6a38b056 built on the host). Before that, from 2026-12-11 14:32 UTC it ran main 13813dd3e676bceb16f53543ee5bb5e969078973 (including #461; image wuwaterm-runtime:13813dd3 built on the host). Previously it was upgraded via full update and WutheringData 3.8.0 dual-DB rebuild to Core v0.20.0 (source commit 696efffd5fcf7e6a68bb92246e38311e02faf867; verified 2026-12-09; published Core v0.19.0 was not deployed): container wuwaterm-api reports healthy with RestartCount=0; /healthz answers HTTP 200, /readyz answers HTTP 200 with dictionary/devices/knowledge all ok, /metrics reports wuwaterm_up 1 and wuwaterm_ready 1, GET /v1/meta answers HTTP 200 with service_version=0.20.0, term_count=13073, source_game_version=3.8.0 and source_resource_version=3.8.9, and /v1/capabilities lists 11 capabilities (including targeted-review-v1 and targeted-repair-v1); data/terms.db sha256 is 0652e8879634643c2f878e430e30e19f0624a3a4d599fe2a19d939329ca804a4 (4,591,616 bytes, 13,073 deduplicated rows / 13,487 extracted rows, revision c3fa299be62ace42bddd669d2d5bbd6aed655384bdc026ff0edeffde81e30b59) and companion data/knowledge.db sha256 is 01172469a229503f820ab26cd188e4837caa3f1eadd7b99b65410e6585afbf7c (16,154,624 bytes, kb_builder_version=2, 3,111 entities, matching the new terms.db revision). Previously ran release slot r20 (Core v0.18.0, 83a7e1df8e8ce79c8986df366dbfaf8a8de8b378, local runtime image wuwaterm-runtime:83a7e1df8e8ce79c8986df366dbfaf8a8de8b378, sha256:98c1ecdc7a5fdebed2716fbd0b5a32eea11e71e655ef71e97eb017f220a8ba30; verified 2026-12-07; data/terms.db c2f5b196... 11,832 entries and data/knowledge.db f3168da8... 3,076 entities / 2,013 aliases; remote backup scheduled to expire 2026-12-14) and earlier rollback slot r19 (ca8984c8, Core v0.17.0).",
+      "adoption_note": "Production runs 0.34.0 with verified 4.0.0 data. SHA-256 for terms.db is 8bc5dd1684fd88ec922127ded5d0ca5d8f4b300c456445b1c8629c436731c185 and for knowledge.db is f89e6989f330e3e851e30bdcba9845235790a2afd808be3dfd2f731a6b8ab84c. Readiness, eight exact lookups, translation and Web capabilities passed.",
       "transition": "The legacy inline Telegram bot and in-process Python Web UI were retired in Core v0.17.0 (#365); standalone WuwaTerm-Telegram and WuwaTerm-Web are the supported successors (roll back to v0.16.0 if the retired adapters are still required).",
       "instructions": [
-        "https://github.com/My-Denia/WuwaTerm/blob/87446af844f78b4470df29c31a961d6d39efeb14/docs/self-hosting.md",
-        "https://github.com/My-Denia/WuwaTerm/blob/87446af844f78b4470df29c31a961d6d39efeb14/docs/data-refresh.md"
+        "https://github.com/My-Denia/WuwaTerm/blob/bc08fb18dbc16128a1ff1013f1c69f240d7eaae7/docs/self-hosting.md",
+        "https://github.com/My-Denia/WuwaTerm/blob/bc08fb18dbc16128a1ff1013f1c69f240d7eaae7/docs/data-refresh.md"
       ],
       "archived_releases": [
+        {
+          "version": "0.32.6",
+          "tag": "v0.32.6",
+          "status": "released",
+          "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v0.32.6",
+          "published_at": "2026-12-21T20:11:53Z",
+          "source_commit": "6e056ba8c8aeeaf09fb23f7a9f043f54cfd702d7",
+          "source_tree": "3e96cfca76596385763a0e97b1df104d0527229a",
+          "assets": [
+            "wuwaterm-0.32.6-py3-none-any.whl",
+            "wuwaterm-0.32.6.tar.gz",
+            "wuwaterm_text_kernel-0.4.4-cp311-abi3-manylinux_2_34_x86_64.whl",
+            "wuwaterm_text_kernel-0.4.4-cp311-abi3-win_amd64.whl",
+            "wuwaterm-text-kernel-wasm-0.32.6.tar.gz",
+            "wuwaterm-core-0.32.6-windows-x64.zip",
+            "wuwaterm-core-0.32.6-linux-x64.tar.gz",
+            "wuwaterm-selfhost-0.32.6.tar.gz",
+            "release-manifest.json",
+            "SHA256SUMS"
+          ],
+          "asset_sha256": {
+            "wuwaterm-0.32.6-py3-none-any.whl": "653388bf1d03517b487086e70e8f8c937414b1981add8edb08e2425a1fa2396a",
+            "wuwaterm-0.32.6.tar.gz": "f9b49bec6af8de6e37c38d5c5e23f42ef6dbe4d8e81165080b87a412c1e8fd01",
+            "wuwaterm_text_kernel-0.4.4-cp311-abi3-manylinux_2_34_x86_64.whl": "d6d0ba3ca39b0f3a6f162fcf87eb737e7839717a66f95813fa6274d4c9a81133",
+            "wuwaterm_text_kernel-0.4.4-cp311-abi3-win_amd64.whl": "796f67423baf92e806c794aeb12838bbd60055cdc7109159d2e825b1ce252593",
+            "wuwaterm-text-kernel-wasm-0.32.6.tar.gz": "f496c6ec2a9103d413d3b4927a4567083924ed1185a391b05878873a74f82e48",
+            "wuwaterm-core-0.32.6-windows-x64.zip": "ef33b35decebe9c58e3994f441495f9d5f72d19229d6ff05a955ed8dc721f33b",
+            "wuwaterm-core-0.32.6-linux-x64.tar.gz": "19625aae06fb90658b2bc52c1e77d0868a482d622db903887c78b6683f45f908",
+            "wuwaterm-selfhost-0.32.6.tar.gz": "693236ea1033d47728af7d3aa1980f4e6ef5ecff4f211996f87f1daf9d69c4c0",
+            "release-manifest.json": "1628a7f27dba15a45fde1f4c89b0d9ec62de5349985ad3563e71ddab45412eec",
+            "SHA256SUMS": "a8a08c7f4f9492d6cd7c6596c8773cdd93a91d6d754d8b7656247e2cbcacc9fb"
+          },
+          "manifest_note": "Built 2026-12-21T20:01:55Z. Runtime sha256:c5db155a99698962997e37b8a2b591646dff6f9ace1bdc09e0ef2eed21b35b90, builder sha256:157b1610d3831828806400d1109fd14e820e3fd75155ecc11b26d09dfaddfbe4. Dry run 50885711660, release build run 50886862431 (release id 491782580) and image promotion run 50888792601 passed; all ten GitHub Release asset digests match release-manifest.json and SHA256SUMS.",
+          "note": "Core 0.32.6 skips unnecessary en->zh preferred_reference soft reviews for a single non-context-scoped fragment inside a quoted multi-word work title preserved verbatim inside 《...》 in the paired paragraph with matching multiplicity and no overlapping confirmed official term or game-domain marker (#664), and advances POSTPROCESS_POLICY_VERSION to +term-review-v4. It uses the same PyO3 0.4.4 (cp311-abi3) and WASM 0.4.0 kernel sources as 0.32.5, rebuilt at source commit 6e056ba8c8aeeaf09fb23f7a9f043f54cfd702d7 with new wheel digests. Upgrading from 0.32.5 needs only a runtime update, reusing both databases and keeping API v1 and local-v1 unchanged. The frozen v0.32.6 tag carries installer defaults Web web-v0.18.6, Telegram v0.16.1 and Windows v0.23.2."
+        },
         {
           "version": "0.32.5",
           "tag": "v0.32.5",
@@ -987,39 +1022,39 @@
         }
       ],
       "previous_release": {
-        "version": "0.32.6",
-        "tag": "v0.32.6",
+        "version": "0.33.0",
+        "tag": "v0.33.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v0.32.6",
-        "published_at": "2026-12-21T20:11:53Z",
-        "source_commit": "6e056ba8c8aeeaf09fb23f7a9f043f54cfd702d7",
-        "source_tree": "3e96cfca76596385763a0e97b1df104d0527229a",
+        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v0.33.0",
+        "published_at": "2026-12-22T09:02:48Z",
+        "source_commit": "87446af844f78b4470df29c31a961d6d39efeb14",
+        "source_tree": "5732f39d284e94ae20b0b5a9d265c8ad5220b117",
         "assets": [
-          "wuwaterm-0.32.6-py3-none-any.whl",
-          "wuwaterm-0.32.6.tar.gz",
+          "wuwaterm-0.33.0-py3-none-any.whl",
+          "wuwaterm-0.33.0.tar.gz",
           "wuwaterm_text_kernel-0.4.4-cp311-abi3-manylinux_2_34_x86_64.whl",
           "wuwaterm_text_kernel-0.4.4-cp311-abi3-win_amd64.whl",
-          "wuwaterm-text-kernel-wasm-0.32.6.tar.gz",
-          "wuwaterm-core-0.32.6-windows-x64.zip",
-          "wuwaterm-core-0.32.6-linux-x64.tar.gz",
-          "wuwaterm-selfhost-0.32.6.tar.gz",
+          "wuwaterm-text-kernel-wasm-0.33.0.tar.gz",
+          "wuwaterm-core-0.33.0-windows-x64.zip",
+          "wuwaterm-core-0.33.0-linux-x64.tar.gz",
+          "wuwaterm-selfhost-0.33.0.tar.gz",
           "release-manifest.json",
           "SHA256SUMS"
         ],
         "asset_sha256": {
-          "wuwaterm-0.32.6-py3-none-any.whl": "653388bf1d03517b487086e70e8f8c937414b1981add8edb08e2425a1fa2396a",
-          "wuwaterm-0.32.6.tar.gz": "f9b49bec6af8de6e37c38d5c5e23f42ef6dbe4d8e81165080b87a412c1e8fd01",
-          "wuwaterm_text_kernel-0.4.4-cp311-abi3-manylinux_2_34_x86_64.whl": "d6d0ba3ca39b0f3a6f162fcf87eb737e7839717a66f95813fa6274d4c9a81133",
-          "wuwaterm_text_kernel-0.4.4-cp311-abi3-win_amd64.whl": "796f67423baf92e806c794aeb12838bbd60055cdc7109159d2e825b1ce252593",
-          "wuwaterm-text-kernel-wasm-0.32.6.tar.gz": "f496c6ec2a9103d413d3b4927a4567083924ed1185a391b05878873a74f82e48",
-          "wuwaterm-core-0.32.6-windows-x64.zip": "ef33b35decebe9c58e3994f441495f9d5f72d19229d6ff05a955ed8dc721f33b",
-          "wuwaterm-core-0.32.6-linux-x64.tar.gz": "19625aae06fb90658b2bc52c1e77d0868a482d622db903887c78b6683f45f908",
-          "wuwaterm-selfhost-0.32.6.tar.gz": "693236ea1033d47728af7d3aa1980f4e6ef5ecff4f211996f87f1daf9d69c4c0",
-          "release-manifest.json": "1628a7f27dba15a45fde1f4c89b0d9ec62de5349985ad3563e71ddab45412eec",
-          "SHA256SUMS": "a8a08c7f4f9492d6cd7c6596c8773cdd93a91d6d754d8b7656247e2cbcacc9fb"
+          "wuwaterm-0.33.0-py3-none-any.whl": "acee0949504feb7d5821a67df8f73ccadf106b558e2d927e9be7e524f10832e9",
+          "wuwaterm-0.33.0.tar.gz": "96e11f6247ab3d5ecac98e239c02f8203efdeb358f2645f65827c4ec03a81894",
+          "wuwaterm_text_kernel-0.4.4-cp311-abi3-manylinux_2_34_x86_64.whl": "b43b35759f59afd0deec4fff7a9e883f31f19de81d0c4c4d3459aa1bec9da80d",
+          "wuwaterm_text_kernel-0.4.4-cp311-abi3-win_amd64.whl": "6af03a775134f313b1709233eb99576a4061837d006471a98fcb10f63cfd5a85",
+          "wuwaterm-text-kernel-wasm-0.33.0.tar.gz": "3cf607aae2f7f129dce85dc0f5502fd69882efa95e04f00676f2197dc81342ff",
+          "wuwaterm-core-0.33.0-windows-x64.zip": "d8e48e1ef52d903a727a4f69ab55f53997aeda261cc330a79df05039e44e77f6",
+          "wuwaterm-core-0.33.0-linux-x64.tar.gz": "9c6a4cd8252ed34d6a1566fbaaf0840ef162b063cd24a8b171714c6c5fa43a2c",
+          "wuwaterm-selfhost-0.33.0.tar.gz": "27bcd98959604235d30a479b14f8dbd0312d4ef8cddc97af1453069fee0d6019",
+          "release-manifest.json": "9ad05dd1d3933431f14ef1e36e080a45b4613e9e21f90b5331f0aafbde724447",
+          "SHA256SUMS": "c4f8a1e3982d3eb7f465143969a1e6bd864beaf6690897de19bfb2aeb7b87858"
         },
-        "manifest_note": "Built 2026-12-21T20:01:55Z. Runtime sha256:c5db155a99698962997e37b8a2b591646dff6f9ace1bdc09e0ef2eed21b35b90, builder sha256:157b1610d3831828806400d1109fd14e820e3fd75155ecc11b26d09dfaddfbe4. Dry run 50885711660, release build run 50886862431 (release id 491782580) and image promotion run 50888792601 passed; all ten GitHub Release asset digests match release-manifest.json and SHA256SUMS.",
-        "note": "Core 0.32.6 skips unnecessary en->zh preferred_reference soft reviews for a single non-context-scoped fragment inside a quoted multi-word work title preserved verbatim inside 《...》 in the paired paragraph with matching multiplicity and no overlapping confirmed official term or game-domain marker (#664), and advances POSTPROCESS_POLICY_VERSION to +term-review-v4. It uses the same PyO3 0.4.4 (cp311-abi3) and WASM 0.4.0 kernel sources as 0.32.5, rebuilt at source commit 6e056ba8c8aeeaf09fb23f7a9f043f54cfd702d7 with new wheel digests. Upgrading from 0.32.5 needs only a runtime update, reusing both databases and keeping API v1 and local-v1 unchanged. The frozen v0.32.6 tag carries installer defaults Web web-v0.18.6, Telegram v0.16.1 and Windows v0.23.2."
+        "manifest_note": "Runtime sha256:440120adbb24531f6bab81ff9e65addd855211578e4fe52da32cd1269620714a, builder sha256:0025216da0ccc2608d00333b905681c388bf8396d72c03b36b03d8d2a3c97c4e. CI 51013015242, dry run 51014317255, release 51015528203 and image promotion 51017334885 passed.",
+        "note": "Core 0.33.0 adds translation-stream-v1 and knowledge-inspect-v1. Native wheels 0.4.4 were rebuilt at 87446af8. The Rust kernel stays at 0.4.0. Both databases carry over from 0.32.6."
       }
     },
     {
@@ -1027,55 +1062,83 @@
       "repository": "https://github.com/My-Denia/WuwaTerm-Telegram",
       "responsibility": "Standalone Telegram bot and its installation, operation and state.",
       "main": {
-        "commit": "d79611a6d5e5072db5c4ba4606dc7be2f33d84af",
-        "tree": "c2cdbcf310262791023d1779bae16e88c426d4d7",
+        "commit": "8845e105c07018743fdefa820c52940d8a065699",
+        "tree": "08bbab240404fd33f1fd7661e2eb0e6808a60096",
         "status": "success",
-        "status_note": "CI run 51022909413 passed on the release source."
+        "status_note": "CI run 51317041701 passed on the release source."
       },
-      "source_version": "0.17.0",
+      "source_version": "0.18.0",
       "release": {
-        "version": "0.17.0",
-        "tag": "v0.17.0",
+        "version": "0.18.0",
+        "tag": "v0.18.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.17.0",
-        "published_at": "2026-12-22T09:38:01Z",
-        "source_commit": "d79611a6d5e5072db5c4ba4606dc7be2f33d84af",
-        "source_tree": "c2cdbcf310262791023d1779bae16e88c426d4d7",
+        "url": "https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.18.0",
+        "published_at": "2026-12-23T11:12:26Z",
+        "source_commit": "8845e105c07018743fdefa820c52940d8a065699",
+        "source_tree": "08bbab240404fd33f1fd7661e2eb0e6808a60096",
         "assets": [
-          "wuwaterm_telegram-0.17.0-py3-none-any.whl",
-          "wuwaterm_telegram-0.17.0.tar.gz",
           "bundle.json",
           "image.oci.tar",
           "install-probe.json",
+          "SHA256SUMS",
           "source.tar",
-          "SHA256SUMS"
+          "wuwaterm_telegram-0.18.0-py3-none-any.whl",
+          "wuwaterm_telegram-0.18.0.tar.gz"
         ],
         "asset_sha256": {
-          "wuwaterm_telegram-0.17.0-py3-none-any.whl": "49859718a8ec9f10873fb5e9e02fb06ba5e02eed95509b4c54a64607a95af257",
-          "wuwaterm_telegram-0.17.0.tar.gz": "6e32d42c010e1d934ac530a83150363cc5f36c22d13b104239450b9de9875652",
-          "bundle.json": "7f6ac6c21ceb325c95f5ccff81e931e788334996ab66e90624ef8c81ed7f5826",
-          "image.oci.tar": "449eaf3f4b60399c327365e15ba2396fb0b730825826b85bf9cc9c83d2e97830",
-          "install-probe.json": "2a0a90af35c35e1d91d9ba3dcdca49b0f143b7fcbaf48eb87e3bcf9fb39e3b3f",
-          "source.tar": "6edbfdbdfe19513e555e548a8552506cb3cd97b5d666d25898ec35b28222435a",
-          "SHA256SUMS": "3ccf3f44183722ff4dbeb714ef53fe68ae4d221c16da0e717232f96326d2ead7"
+          "bundle.json": "bde4231f366038f0a30a4660e61212dc55e52b9765bf0da76a97585427020419",
+          "image.oci.tar": "3f3a403ac9789a843ef990dcd37ee07f2f88915c25a86ee3d0a48eccd2de8cfe",
+          "install-probe.json": "b2d978a9bd67494823ddc9bddae3491708ad444e9cafb8c6955f4058a08cd0c5",
+          "SHA256SUMS": "a289aea1a0935f7e753623fc9fd78df123647ff701fb266b7ccd7b2296f6ab66",
+          "source.tar": "048d51a09170bc229e105ae23d3754d200992f21a01a3d1d0ec3e8d4b605f0fe",
+          "wuwaterm_telegram-0.18.0-py3-none-any.whl": "85ecafc269f4861cb1c8518434304f35d0f60c093fc30329dbc09f2752d57f4b",
+          "wuwaterm_telegram-0.18.0.tar.gz": "482b4225466f9e4dade3881d4ae7d0834546f514af3fcd79d67f1863b53cc887"
         },
-        "note": "Telegram release run 51023543716 built the bundle with Core 0.33.0 and native wheel 0.4.4."
+        "note": "Telegram release 51317238909 pins Core 0.33.0 and native wheel 0.4.4."
       },
       "adoption": "deployed",
       "compatibility": {
         "core_package_version": "0.33.0",
         "core_wheel_sha256": "acee0949504feb7d5821a67df8f73ccadf106b558e2d927e9be7e524f10832e9",
-        "core_lock": "https://github.com/My-Denia/WuwaTerm-Telegram/blob/d79611a6d5e5072db5c4ba4606dc7be2f33d84af/core-lock.json",
+        "core_lock": "https://github.com/My-Denia/WuwaTerm-Telegram/blob/8845e105c07018743fdefa820c52940d8a065699/core-lock.json",
         "terms_database_schema_version": "3",
         "http_api_required": false,
         "note": "core-lock.json pins Core 0.33.0 and its Linux native wheel 0.4.4 (b43b35759f59afd0deec4fff7a9e883f31f19de81d0c4c4d3459aa1bec9da80d). Telegram requires wuwaterm>=0.32.2,<1.0. Local mode accepts schema 3 and legacy schema 2. The installer selects HTTP mode."
       },
       "instructions": [
-        "https://github.com/My-Denia/WuwaTerm-Telegram/blob/d79611a6d5e5072db5c4ba4606dc7be2f33d84af/README.md",
-        "https://github.com/My-Denia/WuwaTerm-Telegram/blob/d79611a6d5e5072db5c4ba4606dc7be2f33d84af/docs/artifact-verification.md"
+        "https://github.com/My-Denia/WuwaTerm-Telegram/blob/8845e105c07018743fdefa820c52940d8a065699/README.md",
+        "https://github.com/My-Denia/WuwaTerm-Telegram/blob/8845e105c07018743fdefa820c52940d8a065699/docs/artifact-verification.md"
       ],
-      "adoption_note": "Production runs one Telegram v0.17.0 instance (d79611a6d5e5072db5c4ba4606dc7be2f33d84af, OCI image ID sha256:a29286cc3e3efbffe3181a7f171e03e83f8e5eb82a084d9829b139a06ebaeea4) with zero restarts and no errors, warnings or tracebacks. The deployment marker matched. Operations identity reported Telegram 0.17.0, embedded Core 0.33.0 and native_kernel_available=True. Health was ready over HTTP against Core 0.33.0 with translation-stream-v1 and knowledge-inspect-v1. No test messages were sent. Natural delivery and long polling remain unverified. Previous snapshot follows. Production runs Telegram v0.16.1 (21c63e423519005463617ea71251778f621d6a74) in HTTP mode pointing to the deployed Core v0.32.6 API (6e056ba8c8aeeaf09fb23f7a9f043f54cfd702d7) with zero restarts; embedded packages remain Core 0.32.5 and native wheel 0.4.4, and natural delivery remains unknown/unverified. Previously, Production adopted Telegram v0.16.1 at 21c63e423519005463617ea71251778f621d6a74 from the official OCI image (image.oci.tar sha256 56f62b5e9473a0eff59382e003ecd63bedb11d16516fd2afecd845e12c3f7c7a, manifest sha256:6c02872be6df36fc3786eab6ad7ec6bcd22ddc25ffd08c55e6af5e1975842eec). HTTP mode points to the deployed Core v0.32.5 API (service_version 0.32.5, status ready), embedded packages match Core 0.32.5 and native wheel 0.4.4, one instance ran with zero restarts and matching lock, install probe and marker. Natural delivery and SDK polling were not confirmed (poll_checked false, no send or poll evidence observed), so both remain unknown/unverified. Previously, Production runs Telegram v0.16.0 (0d83f091) in HTTP mode pointing to the deployed Core v0.32.4 API; natural delivery remains unknown/unverified and the embedded lock remains Core 0.32.2 with native wheel 0.4.3. Previously, Production adopted Telegram v0.16.0 at 0d83f091. The release bundle, OCI image and deployment marker matched. One instance ran with zero restarts, Core 0.32.2 and native wheel 0.4.3. API /readyz returned HTTP 200 and both database hashes were unchanged. No natural delivery was observed, so end-to-end delivery and send permissions remain unverified. On 2026-12-16 from 15:49 UTC, in order after the Core v0.31.2 runtime-only update, production VPS container wuwaterm-telegram was upgraded from the official v0.14.0 sealed image to the official v0.15.0 sealed image (image.oci.tar SHA-256 4bf0fd6df4cafc8249c6e289c6dfad6159aa9701dc0d2dafa241c0692a915108): the .deploy_commit marker read back exactly aeb7642054a2e14433927b5f2a2975fff27c29ec, operations identity reports wuwaterm_telegram 0.15.0 and wuwaterm 0.31.2, operations health reports status=ready and service_version=0.31.2, one poller is running, channel-queue persistence was enabled with the queue empty before and after and no loss, the previous process exited 0, the container stayed healthy with RestartCount=0 and no OOM kills, the post-deploy log scan found no abnormal lines, and no test messages were sent. Before that, v0.15.0 was published but not deployed and production ran v0.14.0. On 2026-12-15, production VPS container wuwaterm-telegram was upgraded from the official v0.13.0 image to the official v0.14.0 sealed image (image.oci.tar SHA-256 15bacbde2840b163ca556c99e7969f0248e5a65a2e9604e673697c61dfa0ff87), which pins Core 0.28.0 (wheel 7e9224b73518926b1772c1f9f9158f1cfdf2c953092b166953233dfeaab21e24). Before that, on 2026-12-13, production VPS container wuwaterm-telegram was upgraded from the official v0.12.0 image to the official v0.13.0 sealed image (image.oci.tar SHA-256 634483b1d91a47ba46249992a060cd3d45e2ec98146e32f277692625b16ae618): operations identity reports wuwaterm_telegram 0.13.0 and wuwaterm 0.24.0. Before that, on 2026-12-13, production VPS container wuwaterm-telegram was upgraded from the official v0.11.0 image to the official v0.12.0 sealed image (image.oci.tar SHA-256 98c67316822006ec57bd5cf392bd1c0e881924fa0292409e5b959d646e1e8bcf): operations identity verification passed, native_kernel_available() is True, operations health reports status=ready and service_version=0.23.1 with term_count=13083, and RestartCount=0. Before that, on 2026-12-13, production VPS container wuwaterm-telegram was upgraded from the official v0.10.0 image to the official v0.11.0 sealed image (image.oci.tar SHA-256 7bc16af0935aa50c4c4fb8429009ce8f8b6866ff16b044a8ffd33e6c81c8ea32): operations identity verification passed, native_kernel_available() is True, operations health reports status=ready and service_version=0.23.0, and RestartCount=0. Before that, on 2026-12-11 14:47:34 UTC, the container ran the official v0.10.0 image.oci.tar (image.oci.tar SHA-256 6d5ed92136b462f94f0b8e18477ccaeb54d24a81f766044140fc8cbf89b308be; after docker load the image ID is sha256:58099583f07b55f9d3b8d5bc836f8819a739682e9a9a2b6bc87e7a0c0705e9d5, matching bundle.json iid, with revision label 8a6432c85b5bb7dab23268a55040ae962d7eb594): operations identity reported telegram_version=0.10.0, operations health reported status=ready and core_mode=http, RestartCount=0, the startup log showed allowed=2, and the post-deploy ERROR count was 0.",
+      "adoption_note": "Telegram 0.18.0 at 8845e105c07018743fdefa820c52940d8a065699 runs in HTTP mode with Core 0.34.0. Image ID sha256:d20f9dc2c78553fee00c67ae6341c6a324d9145ef57d169e27e5c2c84f4c3771 matches the published OCI manifest. Health returned ready with zero restarts.",
       "archived_releases": [
+        {
+          "version": "0.16.1",
+          "tag": "v0.16.1",
+          "status": "released",
+          "url": "https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.16.1",
+          "published_at": "2026-12-21T18:34:24Z",
+          "source_commit": "21c63e423519005463617ea71251778f621d6a74",
+          "source_tree": "0f3af77d15f146db59db6758cca5a924c47f9c13",
+          "assets": [
+            "wuwaterm_telegram-0.16.1-py3-none-any.whl",
+            "wuwaterm_telegram-0.16.1.tar.gz",
+            "bundle.json",
+            "image.oci.tar",
+            "install-probe.json",
+            "source.tar",
+            "SHA256SUMS"
+          ],
+          "asset_sha256": {
+            "wuwaterm_telegram-0.16.1-py3-none-any.whl": "ed2260fcd92e0410b55c629e0583c04f780b8e41f3776107a8fdc896debd2835",
+            "wuwaterm_telegram-0.16.1.tar.gz": "5c3a78488841858e28e34ec263916628c2c63a0f00a441d7d8fbe625e0e18783",
+            "bundle.json": "5bfec34b897bf5bfe87e84c3d6f70b2ca21048982acd6f5abb70289fe8cc3e89",
+            "image.oci.tar": "56f62b5e9473a0eff59382e003ecd63bedb11d16516fd2afecd845e12c3f7c7a",
+            "install-probe.json": "71e06a32c42721120f35dc5d506065d42db99c572d27bf2f7e139c5e2343abdb",
+            "source.tar": "c4c08cf7555f7e684640d17acfcbdca289e71e7ff8b04471b11a168b0ba3eaaf",
+            "SHA256SUMS": "e11165e9574b72136d1f81e5be735b732300fdc6daf4ea01b453b341e3dcbabb"
+          },
+          "note": "Telegram release run 50869903746 built the HTTP-capable bundle with Core 0.32.5, native wheel 0.4.4 and terms schema 3 (signed annotated tag 01731e6837c7c2c50dad054e841ced4a755bfc24). OCI index sha256:4d0560880e3917d86d450e651bfda94b681667faae6b1dc2e65b813ec3e39928, manifest sha256:6c02872be6df36fc3786eab6ad7ec6bcd22ddc25ffd08c55e6af5e1975842eec, config sha256:f5b127c431c5b936f402d4f683686ceb373e3b72bd08761de2e91818c4c36144."
+        },
         {
           "version": "0.16.0",
           "tag": "v0.16.0",
@@ -1414,16 +1477,16 @@
         }
       ],
       "previous_release": {
-        "version": "0.16.1",
-        "tag": "v0.16.1",
+        "version": "0.17.0",
+        "tag": "v0.17.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.16.1",
-        "published_at": "2026-12-21T18:34:24Z",
-        "source_commit": "21c63e423519005463617ea71251778f621d6a74",
-        "source_tree": "0f3af77d15f146db59db6758cca5a924c47f9c13",
+        "url": "https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.17.0",
+        "published_at": "2026-12-22T09:38:01Z",
+        "source_commit": "d79611a6d5e5072db5c4ba4606dc7be2f33d84af",
+        "source_tree": "c2cdbcf310262791023d1779bae16e88c426d4d7",
         "assets": [
-          "wuwaterm_telegram-0.16.1-py3-none-any.whl",
-          "wuwaterm_telegram-0.16.1.tar.gz",
+          "wuwaterm_telegram-0.17.0-py3-none-any.whl",
+          "wuwaterm_telegram-0.17.0.tar.gz",
           "bundle.json",
           "image.oci.tar",
           "install-probe.json",
@@ -1431,15 +1494,15 @@
           "SHA256SUMS"
         ],
         "asset_sha256": {
-          "wuwaterm_telegram-0.16.1-py3-none-any.whl": "ed2260fcd92e0410b55c629e0583c04f780b8e41f3776107a8fdc896debd2835",
-          "wuwaterm_telegram-0.16.1.tar.gz": "5c3a78488841858e28e34ec263916628c2c63a0f00a441d7d8fbe625e0e18783",
-          "bundle.json": "5bfec34b897bf5bfe87e84c3d6f70b2ca21048982acd6f5abb70289fe8cc3e89",
-          "image.oci.tar": "56f62b5e9473a0eff59382e003ecd63bedb11d16516fd2afecd845e12c3f7c7a",
-          "install-probe.json": "71e06a32c42721120f35dc5d506065d42db99c572d27bf2f7e139c5e2343abdb",
-          "source.tar": "c4c08cf7555f7e684640d17acfcbdca289e71e7ff8b04471b11a168b0ba3eaaf",
-          "SHA256SUMS": "e11165e9574b72136d1f81e5be735b732300fdc6daf4ea01b453b341e3dcbabb"
+          "wuwaterm_telegram-0.17.0-py3-none-any.whl": "49859718a8ec9f10873fb5e9e02fb06ba5e02eed95509b4c54a64607a95af257",
+          "wuwaterm_telegram-0.17.0.tar.gz": "6e32d42c010e1d934ac530a83150363cc5f36c22d13b104239450b9de9875652",
+          "bundle.json": "7f6ac6c21ceb325c95f5ccff81e931e788334996ab66e90624ef8c81ed7f5826",
+          "image.oci.tar": "449eaf3f4b60399c327365e15ba2396fb0b730825826b85bf9cc9c83d2e97830",
+          "install-probe.json": "2a0a90af35c35e1d91d9ba3dcdca49b0f143b7fcbaf48eb87e3bcf9fb39e3b3f",
+          "source.tar": "6edbfdbdfe19513e555e548a8552506cb3cd97b5d666d25898ec35b28222435a",
+          "SHA256SUMS": "3ccf3f44183722ff4dbeb714ef53fe68ae4d221c16da0e717232f96326d2ead7"
         },
-        "note": "Telegram release run 50869903746 built the HTTP-capable bundle with Core 0.32.5, native wheel 0.4.4 and terms schema 3 (signed annotated tag 01731e6837c7c2c50dad054e841ced4a755bfc24). OCI index sha256:4d0560880e3917d86d450e651bfda94b681667faae6b1dc2e65b813ec3e39928, manifest sha256:6c02872be6df36fc3786eab6ad7ec6bcd22ddc25ffd08c55e6af5e1975842eec, config sha256:f5b127c431c5b936f402d4f683686ceb373e3b72bd08761de2e91818c4c36144."
+        "note": "Telegram release run 51023543716 built the bundle with Core 0.33.0 and native wheel 0.4.4."
       }
     },
     {
@@ -2956,6 +3019,6 @@
     "core_tests_web": "87446af844f78b4470df29c31a961d6d39efeb14",
     "core_tests_windows": "513334d01b910f5422f719731c983b8b14902b85",
     "web_tests_core": "bfb32a759e72a8e1456589d562d44758b31ffbc6",
-    "note": "Main pins Core v0.33.0 and Web web-v0.19.0 (87446af844f78b4470df29c31a961d6d39efeb14), Windows v0.24.0 (513334d01b910f5422f719731c983b8b14902b85) and Telegram v0.17.0 (d79611a6d5e5072db5c4ba4606dc7be2f33d84af). Windows pins the same Core and Web. The frozen Core and Web source still pins Web 0.18.6, Windows 0.23.2 and Telegram 0.16.1. Its web/contracts/ pins Core 0.32.5 (bfb32a759e72a8e1456589d562d44758b31ffbc6, web_tests_core) and Windows 0.23.2. Previous snapshot follows. This checkout (main) and the frozen Core v0.32.6 tag (6e056ba8c8aeeaf09fb23f7a9f043f54cfd702d7) pin Web web-v0.18.6 (52e6842167b5df5b1e775129318b1d7e7757fac7, contracts/web-ref.txt), Windows v0.23.2 (eb885920241ca222bf423a1b5bdfb9df2f5f3f28, contracts/windows-ref.txt and web/contracts/windows-ref.txt), Telegram v0.16.1 (21c63e423519005463617ea71251778f621d6a74, contracts/telegram-ref.txt), and Core v0.32.5 (bfb32a759e72a8e1456589d562d44758b31ffbc6, web/contracts/backend-ref.txt), with contracts/ci-source-epochs.json synced to web_revision 52e68421 and windows_revision eb885920. Previous snapshot follows. This checkout (main) pins Web web-v0.18.6 (52e6842167b5df5b1e775129318b1d7e7757fac7, contracts/web-ref.txt), Windows v0.23.2 (eb885920241ca222bf423a1b5bdfb9df2f5f3f28, contracts/windows-ref.txt and web/contracts/windows-ref.txt), Telegram v0.16.1 (21c63e423519005463617ea71251778f621d6a74, contracts/telegram-ref.txt), and Core v0.32.5 (bfb32a759e72a8e1456589d562d44758b31ffbc6, web/contracts/backend-ref.txt), with contracts/ci-source-epochs.json synced to web_revision 52e68421 and windows_revision eb885920. Frozen tag pins differ from main: Core v0.32.5 tag (bfb32a759e72a8e1456589d562d44758b31ffbc6) itself pins Web web-v0.18.6 (52e68421), Windows v0.23.1 (118906cc) and Telegram v0.16.0 (0d83f091), and its web/contracts/ pins Core v0.32.4 (52e68421) and Windows v0.23.1 (118906cc); published Windows v0.23.2 (eb885920) pins Core v0.32.5 (bfb32a75) and Web web-v0.18.6 (52e68421, subdirectory web) in contracts/sources.json; published Web web-v0.18.6 (52e68421) itself pins Core v0.32.2 (2b0ebca3a2029d83577cc52067f2fa9036e2ba51, ci_pins.web_tests_core) and Windows v0.23.1 (118906cc). Previous snapshot follows. Web web-v0.18.6 at 52e6842167b5df5b1e775129318b1d7e7757fac7 pins Core v0.32.2 (2b0ebca3a2029d83577cc52067f2fa9036e2ba51) and Windows v0.23.1 (118906cc1ffb94e41d47634695764d61ed4447f2). This checkout pins Core v0.32.4 and Web web-v0.18.6 at 52e6842167b5df5b1e775129318b1d7e7757fac7, Windows v0.23.1 at 118906cc1ffb94e41d47634695764d61ed4447f2 and Telegram v0.16.0 at 0d83f091c14d44b71a5e1dda556f343c682dc980. Core v0.32.3 (58348aeb) and v0.32.4 (52e68421) tags pin Web web-v0.18.5 (2b0ebca3a2029d83577cc52067f2fa9036e2ba51) and Windows v0.23.1 (118906cc1ffb94e41d47634695764d61ed4447f2). Previous snapshot follows. Web web-v0.18.5 at 2b0ebca3a2029d83577cc52067f2fa9036e2ba51 pins Core v0.32.1 (50507999b4a3f3382669850341903092da461a06) and Windows v0.23.0 (8589da7f). This checkout pins Core v0.32.2 and Web web-v0.18.5 at 2b0ebca3a2029d83577cc52067f2fa9036e2ba51, Windows v0.23.1 at 118906cc1ffb94e41d47634695764d61ed4447f2 and Telegram v0.16.0 at 0d83f091c14d44b71a5e1dda556f343c682dc980. Windows pins the same Core and Web source. Historical snapshot before this update follows. The Web pin was this repository's main commit 50507999b4a3f3382669850341903092da461a06 (web-v0.18.4, #643), whose web/contracts/backend-ref.txt names Core 3b108cf54a92b8d8c459b71ea917b70ca5918cc1 (v0.31.0) and web/contracts/windows-ref.txt names Windows 8589da7f57c2aa4064eb1657592330484e4f5532 (v0.23.0); the web/contracts files then named Core 50507999b4a3f3382669850341903092da461a06 (v0.32.1) and Windows 8589da7f57c2aa4064eb1657592330484e4f5532 (v0.23.0) for the next release. Before that, the Web pin was this repository's main commit 3b108cf54a92b8d8c459b71ea917b70ca5918cc1 (web-v0.18.3, #595), whose web/contracts/backend-ref.txt names Core 84fa618d3c68ccd64092852880387338bc5f4b75 (v0.30.0) and web/contracts/windows-ref.txt names Windows 8342e532843a3f510671ad5e11cbd0e588cdaf44 (v0.22.0); this checkout's web/contracts files then named Core 3b108cf54a92b8d8c459b71ea917b70ca5918cc1 (v0.31.0) and Windows 8589da7f57c2aa4064eb1657592330484e4f5532 (v0.23.0) for the next release. Before that, the Web pin was this repository's main commit eb7a9a4301f77cd9d251f5afc7ba56299195432d (web-v0.18.2, #590), whose web/contracts/backend-ref.txt names Core 84fa618d3c68ccd64092852880387338bc5f4b75 (v0.30.0) and web/contracts/windows-ref.txt names Windows 8342e532843a3f510671ad5e11cbd0e588cdaf44 (v0.22.0). Before that, the Web pin was web-v0.18.1 at main commit 2ada936d6f3c824051a28bfaf5297762717316af, whose web/contracts/backend-ref.txt named Core a8588cc54e2b0411b01f44ebfe9f4035765e65f3 (v0.28.0) and web/contracts/windows-ref.txt named Windows da9d3d570d8819a7d71e6b69e5a4d340d0a0a85c (v0.20.0); before that, the Web pin was Web v0.17.0 b8761ce9 in the legacy repository, with the same two consumer pins as web-v0.18.1. The Windows pin was v0.23.0 at 8589da7f57c2aa4064eb1657592330484e4f5532. Its contracts/sources.json pins Core v0.31.0 and Web 0.18.3 (subdirectory web) to 3b108cf54a92b8d8c459b71ea917b70ca5918cc1. The previous Windows pin was the v0.22.0 tag commit 8342e532843a3f510671ad5e11cbd0e588cdaf44, whose contracts/sources.json names Core 84fa618d3c68ccd64092852880387338bc5f4b75 (v0.30.0) and Web ec166b8bfb7a96c0631725817a7647eefd294d17 (0.18.0, subdirectory web). The API to Web contract job also checked out the Windows commit named by the pinned Web's own contracts/windows-ref.txt, which is Windows v0.23.0. Note that the Core v0.16.0 tag itself (8565b48b) pinned Web v0.6.0 (eed5d30e) and Windows v0.8.0 (97c659e2), commits 77eb78eb..02c731e8 pinned Web v0.7.0 (df0a4d0c) and Windows v0.9.0 (e6835f38), the Core v0.17.0 tag (ca8984c8) through 5d1435a3 pinned Web v0.8.0 (c3c64e07) and Windows v0.10.0 (866b6c4e), the Core v0.18.0 tag (83a7e1df) and the Core v0.19.0 tag (df6b81b1) pin Web v0.9.1 (0f220b3f) and Windows v0.11.0 (649624c1), the Core v0.20.0 tag (696efffd) pins Web v0.9.2 (43293e58) and Windows v0.11.0 (649624c1), and the Core v0.21.0 tag (aef81b41) and the Core v0.22.0 tag (ce6c97d2) pin Web v0.10.0 (ba9337e9) and Windows v0.13.0 (d1e0f528), while the Core v0.23.0 tag (42c113a4) and the Core v0.23.1 tag (8f320d5a) pinned Web v0.11.0 (65ecf3b5) and Windows v0.14.0 (ed14004b), the Core v0.24.0 tag (f48597a0) pinned Web v0.11.0 (65ecf3b5, with contracts/web-ref.txt on Web main 2164dc57) and Windows v0.15.0 (6d92b8cc), the Core v0.25.0 through v0.27.0 tags pin Web main 9c881a35 (v0.13.0) and Windows v0.16.0 (b2cfc636), the Core v0.28.0 tag pins Web v0.15.0 (24b82fba) and Windows v0.18.0 (860147fd), the Core v0.29.0 and v0.29.1 tags pin Web v0.17.0 (b8761ce) and Windows v0.20.0 (da9d3d57), the Core v0.30.0 tag pins Web v0.17.0 (b8761ce) and Windows v0.21.0 (0a48f30f), main then pinned Web web-v0.18.1 (2ada936d) and Windows v0.22.0 (8342e532), and main then pinned Web web-v0.18.2 (eb7a9a43) and Windows v0.22.0 (8342e532) across contracts/web-ref.txt, contracts/windows-ref.txt and contracts/ci-source-epochs.json. The Core v0.31.0 tag pins Web web-v0.18.2 (eb7a9a43) and Windows v0.22.0 (8342e532). The Core v0.31.1, v0.31.2, v0.32.0 and v0.32.1 tags pin Web web-v0.18.3 (3b108cf5) and Windows v0.23.0 (8589da7f); Core v0.32.2 pins Web web-v0.18.4 (50507999) and Windows v0.23.0 (8589da7f)."
+    "note": "Main pins Telegram v0.18.0 (8845e105c07018743fdefa820c52940d8a065699). Core v0.34.0 retains Telegram v0.17.0 (d79611a6d5e5072db5c4ba4606dc7be2f33d84af). The Web and Windows pins are unchanged. Previous snapshot follows. Main pins Core v0.33.0 and Web web-v0.19.0 (87446af844f78b4470df29c31a961d6d39efeb14), Windows v0.24.0 (513334d01b910f5422f719731c983b8b14902b85) and Telegram v0.17.0 (d79611a6d5e5072db5c4ba4606dc7be2f33d84af). Windows pins the same Core and Web. The frozen Core and Web source still pins Web 0.18.6, Windows 0.23.2 and Telegram 0.16.1. Its web/contracts/ pins Core 0.32.5 (bfb32a759e72a8e1456589d562d44758b31ffbc6, web_tests_core) and Windows 0.23.2. Previous snapshot follows. This checkout (main) and the frozen Core v0.32.6 tag (6e056ba8c8aeeaf09fb23f7a9f043f54cfd702d7) pin Web web-v0.18.6 (52e6842167b5df5b1e775129318b1d7e7757fac7, contracts/web-ref.txt), Windows v0.23.2 (eb885920241ca222bf423a1b5bdfb9df2f5f3f28, contracts/windows-ref.txt and web/contracts/windows-ref.txt), Telegram v0.16.1 (21c63e423519005463617ea71251778f621d6a74, contracts/telegram-ref.txt), and Core v0.32.5 (bfb32a759e72a8e1456589d562d44758b31ffbc6, web/contracts/backend-ref.txt), with contracts/ci-source-epochs.json synced to web_revision 52e68421 and windows_revision eb885920. Previous snapshot follows. This checkout (main) pins Web web-v0.18.6 (52e6842167b5df5b1e775129318b1d7e7757fac7, contracts/web-ref.txt), Windows v0.23.2 (eb885920241ca222bf423a1b5bdfb9df2f5f3f28, contracts/windows-ref.txt and web/contracts/windows-ref.txt), Telegram v0.16.1 (21c63e423519005463617ea71251778f621d6a74, contracts/telegram-ref.txt), and Core v0.32.5 (bfb32a759e72a8e1456589d562d44758b31ffbc6, web/contracts/backend-ref.txt), with contracts/ci-source-epochs.json synced to web_revision 52e68421 and windows_revision eb885920. Frozen tag pins differ from main: Core v0.32.5 tag (bfb32a759e72a8e1456589d562d44758b31ffbc6) itself pins Web web-v0.18.6 (52e68421), Windows v0.23.1 (118906cc) and Telegram v0.16.0 (0d83f091), and its web/contracts/ pins Core v0.32.4 (52e68421) and Windows v0.23.1 (118906cc); published Windows v0.23.2 (eb885920) pins Core v0.32.5 (bfb32a75) and Web web-v0.18.6 (52e68421, subdirectory web) in contracts/sources.json; published Web web-v0.18.6 (52e68421) itself pins Core v0.32.2 (2b0ebca3a2029d83577cc52067f2fa9036e2ba51, ci_pins.web_tests_core) and Windows v0.23.1 (118906cc). Previous snapshot follows. Web web-v0.18.6 at 52e6842167b5df5b1e775129318b1d7e7757fac7 pins Core v0.32.2 (2b0ebca3a2029d83577cc52067f2fa9036e2ba51) and Windows v0.23.1 (118906cc1ffb94e41d47634695764d61ed4447f2). This checkout pins Core v0.32.4 and Web web-v0.18.6 at 52e6842167b5df5b1e775129318b1d7e7757fac7, Windows v0.23.1 at 118906cc1ffb94e41d47634695764d61ed4447f2 and Telegram v0.16.0 at 0d83f091c14d44b71a5e1dda556f343c682dc980. Core v0.32.3 (58348aeb) and v0.32.4 (52e68421) tags pin Web web-v0.18.5 (2b0ebca3a2029d83577cc52067f2fa9036e2ba51) and Windows v0.23.1 (118906cc1ffb94e41d47634695764d61ed4447f2). Previous snapshot follows. Web web-v0.18.5 at 2b0ebca3a2029d83577cc52067f2fa9036e2ba51 pins Core v0.32.1 (50507999b4a3f3382669850341903092da461a06) and Windows v0.23.0 (8589da7f). This checkout pins Core v0.32.2 and Web web-v0.18.5 at 2b0ebca3a2029d83577cc52067f2fa9036e2ba51, Windows v0.23.1 at 118906cc1ffb94e41d47634695764d61ed4447f2 and Telegram v0.16.0 at 0d83f091c14d44b71a5e1dda556f343c682dc980. Windows pins the same Core and Web source. Historical snapshot before this update follows. The Web pin was this repository's main commit 50507999b4a3f3382669850341903092da461a06 (web-v0.18.4, #643), whose web/contracts/backend-ref.txt names Core 3b108cf54a92b8d8c459b71ea917b70ca5918cc1 (v0.31.0) and web/contracts/windows-ref.txt names Windows 8589da7f57c2aa4064eb1657592330484e4f5532 (v0.23.0); the web/contracts files then named Core 50507999b4a3f3382669850341903092da461a06 (v0.32.1) and Windows 8589da7f57c2aa4064eb1657592330484e4f5532 (v0.23.0) for the next release. Before that, the Web pin was this repository's main commit 3b108cf54a92b8d8c459b71ea917b70ca5918cc1 (web-v0.18.3, #595), whose web/contracts/backend-ref.txt names Core 84fa618d3c68ccd64092852880387338bc5f4b75 (v0.30.0) and web/contracts/windows-ref.txt names Windows 8342e532843a3f510671ad5e11cbd0e588cdaf44 (v0.22.0); this checkout's web/contracts files then named Core 3b108cf54a92b8d8c459b71ea917b70ca5918cc1 (v0.31.0) and Windows 8589da7f57c2aa4064eb1657592330484e4f5532 (v0.23.0) for the next release. Before that, the Web pin was this repository's main commit eb7a9a4301f77cd9d251f5afc7ba56299195432d (web-v0.18.2, #590), whose web/contracts/backend-ref.txt names Core 84fa618d3c68ccd64092852880387338bc5f4b75 (v0.30.0) and web/contracts/windows-ref.txt names Windows 8342e532843a3f510671ad5e11cbd0e588cdaf44 (v0.22.0). Before that, the Web pin was web-v0.18.1 at main commit 2ada936d6f3c824051a28bfaf5297762717316af, whose web/contracts/backend-ref.txt named Core a8588cc54e2b0411b01f44ebfe9f4035765e65f3 (v0.28.0) and web/contracts/windows-ref.txt named Windows da9d3d570d8819a7d71e6b69e5a4d340d0a0a85c (v0.20.0); before that, the Web pin was Web v0.17.0 b8761ce9 in the legacy repository, with the same two consumer pins as web-v0.18.1. The Windows pin was v0.23.0 at 8589da7f57c2aa4064eb1657592330484e4f5532. Its contracts/sources.json pins Core v0.31.0 and Web 0.18.3 (subdirectory web) to 3b108cf54a92b8d8c459b71ea917b70ca5918cc1. The previous Windows pin was the v0.22.0 tag commit 8342e532843a3f510671ad5e11cbd0e588cdaf44, whose contracts/sources.json names Core 84fa618d3c68ccd64092852880387338bc5f4b75 (v0.30.0) and Web ec166b8bfb7a96c0631725817a7647eefd294d17 (0.18.0, subdirectory web). The API to Web contract job also checked out the Windows commit named by the pinned Web's own contracts/windows-ref.txt, which is Windows v0.23.0. Note that the Core v0.16.0 tag itself (8565b48b) pinned Web v0.6.0 (eed5d30e) and Windows v0.8.0 (97c659e2), commits 77eb78eb..02c731e8 pinned Web v0.7.0 (df0a4d0c) and Windows v0.9.0 (e6835f38), the Core v0.17.0 tag (ca8984c8) through 5d1435a3 pinned Web v0.8.0 (c3c64e07) and Windows v0.10.0 (866b6c4e), the Core v0.18.0 tag (83a7e1df) and the Core v0.19.0 tag (df6b81b1) pin Web v0.9.1 (0f220b3f) and Windows v0.11.0 (649624c1), the Core v0.20.0 tag (696efffd) pins Web v0.9.2 (43293e58) and Windows v0.11.0 (649624c1), and the Core v0.21.0 tag (aef81b41) and the Core v0.22.0 tag (ce6c97d2) pin Web v0.10.0 (ba9337e9) and Windows v0.13.0 (d1e0f528), while the Core v0.23.0 tag (42c113a4) and the Core v0.23.1 tag (8f320d5a) pinned Web v0.11.0 (65ecf3b5) and Windows v0.14.0 (ed14004b), the Core v0.24.0 tag (f48597a0) pinned Web v0.11.0 (65ecf3b5, with contracts/web-ref.txt on Web main 2164dc57) and Windows v0.15.0 (6d92b8cc), the Core v0.25.0 through v0.27.0 tags pin Web main 9c881a35 (v0.13.0) and Windows v0.16.0 (b2cfc636), the Core v0.28.0 tag pins Web v0.15.0 (24b82fba) and Windows v0.18.0 (860147fd), the Core v0.29.0 and v0.29.1 tags pin Web v0.17.0 (b8761ce) and Windows v0.20.0 (da9d3d57), the Core v0.30.0 tag pins Web v0.17.0 (b8761ce) and Windows v0.21.0 (0a48f30f), main then pinned Web web-v0.18.1 (2ada936d) and Windows v0.22.0 (8342e532), and main then pinned Web web-v0.18.2 (eb7a9a43) and Windows v0.22.0 (8342e532) across contracts/web-ref.txt, contracts/windows-ref.txt and contracts/ci-source-epochs.json. The Core v0.31.0 tag pins Web web-v0.18.2 (eb7a9a43) and Windows v0.22.0 (8342e532). The Core v0.31.1, v0.31.2, v0.32.0 and v0.32.1 tags pin Web web-v0.18.3 (3b108cf5) and Windows v0.23.0 (8589da7f); Core v0.32.2 pins Web web-v0.18.4 (50507999) and Windows v0.23.0 (8589da7f)."
   }
 }

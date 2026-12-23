@@ -12,10 +12,12 @@ release. That boundary has not moved.
 
 - Prospective release version: derive `v<project.version>` from
   `pyproject.toml` at the reviewed release commit; never copy the latest
-  published tag. The latest published Core release is `v0.33.0`; its GitHub
-  Release page and `## 0.33.0` in `CHANGELOG.md` carry the notes and upgrade
+  published tag. The latest published Core release is `v0.34.0`. Its GitHub
+  Release page and `## 0.34.0` in `CHANGELOG.md` carry the notes and upgrade
   steps. The dated snapshot in `contracts/products.json` records Core
-  `v0.33.0`. Upgrade from `v0.32.6` by updating the runtime. Both databases
+  `v0.34.0`. Moving from `v0.33.0` to WutheringData 4.0.0 requires rebuilding
+  both databases. Use the [full upgrade](self-hosting.md#upgrade).
+  For `v0.33.0`, upgrade from `v0.32.6` by updating the runtime. Both databases
   carry over. Core adds `translation-stream-v1` and `knowledge-inspect-v1`
   and rebuilds native wheel `0.4.4` at `87446af8`. For `v0.32.6`, upgrade from `v0.32.5` with a runtime update: Core `v0.32.6`
   skips unnecessary `en->zh` `preferred_reference` soft reviews for a single
@@ -387,12 +389,12 @@ release. That boundary has not moved.
   `NEXT_VERSION` to the derived tag explicitly before any release command
   below.
 - `contracts/products.json` is a dated snapshot of releases that exist, not a
-  target-version file. Core `0.33.0` and its published asset hashes are recorded
+  target-version file. Core `0.34.0` and its published asset hashes are recorded
   there. For a future release, update `products.core.release` only after it is
   published, using its actual asset names and SHA-256 values; do not invent an
   asset name or SHA-256 for a release that does not exist yet. Leave the
   `products.telegram` entry on its published release.
-  `products.telegram` records the published Telegram `v0.17.0`, because the
+  `products.telegram` records the published Telegram `v0.18.0`, because the
   installer takes its default Telegram release from that entry.
   `products.web` records the published Web `web-v0.19.0`, because the installer
   takes its default Web release from that entry; `products.windows` records the
@@ -401,7 +403,7 @@ release. That boundary has not moved.
   `products.telegram.release.tag` in `contracts/products.json`, falling back to
   `DEFAULT_TELEGRAM_VERSION` in `deploy/setup.sh` only when that file cannot be
   read. Before publishing, verify that recorded tag, that constant and
-  `docs/self-hosting.md` name the same published release. On `main`, Telegram `v0.17.0` embeds Core
+  `docs/self-hosting.md` name the same published release. The `v0.34.0` tag installs Telegram `v0.17.0`. On `main`, Telegram `v0.18.0` embeds Core
   `v0.33.0`. The `v0.32.6` and `v0.33.0` tags use `v0.16.1`
   (embedded Core `v0.32.5` and native wheel `0.4.4`, runtime range
   `>=0.32.2,<1.0`, installer defaults to HTTP mode); the `v0.32.3`–`v0.32.5`
@@ -423,7 +425,7 @@ release. That boundary has not moved.
   `setup.sh`, the `v0.10.2`–`v0.12.0` tags, frozen before `v0.5.0` was
   published, keep `v0.4.1`, and the `v0.10.1` tag keeps `v0.4.0` (which pins Core
   `v0.10.0`). An install from those frozen tags
-  therefore names the newer release (`WUWATERM_TELEGRAM_VERSION=v0.17.0`) or runs
+  therefore names the newer release (`WUWATERM_TELEGRAM_VERSION=v0.18.0`) or runs
   from `main`. The `v0.10.0` tag, frozen before Telegram `v0.4.0` was published,
   keeps `v0.3.1`; that is what the `v0.9.2` tag records too, which pins Core
   `v0.9.1`. Clones of `v0.9.1` and `v0.9.0` record `v0.3.0` (pinning Core
@@ -669,7 +671,7 @@ The 0.8.0 capability checks still apply to this release:
   `contracts/web-ref.txt` and `contracts/windows-ref.txt` on `main`.
 - Telegram pins an exact Core wheel for in-process mode; do not claim a new Core
   release reaches that in-process wheel until its own lock is moved and
-  released. Telegram `0.17.0` pins the published Core `v0.33.0` wheel and
+  released. Telegram `0.18.0` pins the published Core `v0.33.0` wheel and
   Linux native wheel `0.4.4` (runtime range remains `>=0.32.2,<1.0`; `0.16.1` pinned Core `v0.32.5`; `0.16.0`
   pinned Core `v0.32.2`; `0.15.0` pinned Core `v0.31.2`; `0.14.0` pinned Core `v0.28.0`; `0.13.0` pinned Core `v0.24.0`; `0.12.0` pinned Core `v0.23.1`; `0.11.0`
   pinned Core `v0.22.0`; `0.10.0` and `0.9.0` pinned Core `v0.20.0`; `0.8.0`
