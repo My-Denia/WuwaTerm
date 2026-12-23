@@ -1262,7 +1262,7 @@ class KnowledgeRuntime:
         # The caller's caps still hold after the structured supplement: the
         # phrase rows and background facts are additional, never a way around
         # ``max_candidates``/``max_scalars``.
-        blocked = getattr(reader, "blocked_pairs", frozenset())
+        blocked: frozenset[tuple[str, str]] = getattr(reader, "blocked_pairs", frozenset())
         if blocked and source_to_chinese is not None:
             candidates = tuple(
                 c for c in candidates

@@ -187,11 +187,11 @@ def measure_reference_evidence(
     totals: dict[str, dict[str, int]] = defaultdict(dict)
     hits: dict[tuple[str, str], dict[str, int]] = defaultdict(dict)
     for e, alternatives in reverse.items():
-        k, form = source_key(e), e.lower()
+        k, spelling = source_key(e), e.lower()
         for z, row in alternatives.items():
-            totals[k][form] = max(totals[k].get(form, 0), row.occurrences)
+            totals[k][spelling] = max(totals[k].get(spelling, 0), row.occurrences)
             h = hits[k, z]
-            h[form] = max(h.get(form, 0), row.written)
+            h[spelling] = max(h.get(spelling, 0), row.written)
             rows[k].setdefault(z, Evidence(k, z, row.term)).term |= row.term
     for (k, z), h in hits.items():
         rows[k][z].occurrences = sum(totals[k].values())
