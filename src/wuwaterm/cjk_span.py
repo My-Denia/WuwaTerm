@@ -262,7 +262,7 @@ _SINGLE_NAME_FOLLOWERS = (
 _NATIVE_GATE: Any = None
 
 
-def _load_words_text() -> str:
+def load_words_text() -> str:
     import importlib.resources
 
     package = __package__ or "wuwaterm"
@@ -282,7 +282,7 @@ def native_lexicon_gate() -> Any:
     with _GATE_LOCK:
         if _NATIVE_GATE is None:
             _NATIVE_GATE = native_kernel.build_lexicon_gate(
-                _load_words_text(),
+                load_words_text(),
                 single_name_compounds=_SINGLE_NAME_COMPOUNDS,
                 everyday_standalone=_EVERYDAY_STANDALONE_CHARS,
                 honorifics=_SINGLE_NAME_HONORIFICS,

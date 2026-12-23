@@ -27,7 +27,7 @@ from wuwaterm.cjk_span import (
     _SINGLE_NAME_COMPOUNDS,
     _SINGLE_NAME_HONORIFICS,
     _SINGLE_NAME_PARTICLES,
-    _load_words_text,
+    load_words_text,
     classify_single_character_mention,
     crosses_cjk_word_boundary,
     is_ordinary_cjk_word,
@@ -81,7 +81,7 @@ CASES = (
 
 
 def test_lexicon_is_the_pinned_jieba_slice():
-    words = _load_words_text().splitlines()
+    words = load_words_text().splitlines()
     assert MAX_WORD_LEN == 8
     assert len(words) == LEXICON_COUNT == 66315
     assert JIEBA_COMMIT == "67fa2e36e72f69d9134b8a1037b83fbb070b9775"
@@ -354,7 +354,7 @@ assert cjk_span._NATIVE_GATE.word_count() == cjk_span.LEXICON_COUNT
 def test_concurrent_first_load_initializes_gate_once(monkeypatch):
     import wuwaterm.cjk_span as cjk_span
 
-    real_load = cjk_span._load_words_text
+    real_load = cjk_span.load_words_text
     load_calls = 0
     monkeypatch.setattr(cjk_span, "_NATIVE_GATE", None)
 
@@ -364,7 +364,7 @@ def test_concurrent_first_load_initializes_gate_once(monkeypatch):
         time.sleep(0.02)
         return real_load()
 
-    monkeypatch.setattr(cjk_span, "_load_words_text", slow_load)
+    monkeypatch.setattr(cjk_span, "load_words_text", slow_load)
 
     barrier = threading.Barrier(2)
     results: list[tuple[bool, object]] = []

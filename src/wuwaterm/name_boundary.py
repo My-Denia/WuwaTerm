@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from itertools import product
 
-from .cjk_span import MAX_WORD_LEN, _load_words_text, is_ordinary_cjk_word
+from .cjk_span import MAX_WORD_LEN, is_ordinary_cjk_word, load_words_text
 from .models import TermEntry
 
 TABLE_RESOURCE = "name_boundary.json"
@@ -132,7 +132,7 @@ def load_name_boundary_table() -> NameBoundaryTable:
         .joinpath(TABLE_RESOURCE)
         .read_text(encoding="utf-8")
     )
-    simplified = set(_load_words_text())
+    simplified = set(load_words_text())
     return NameBoundaryTable(
         source_commit=str(raw["source_commit"]),
         fold=str.maketrans(raw["fold"]),

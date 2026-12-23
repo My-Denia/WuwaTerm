@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from wuwaterm.builder import load_arikatsu_localization_texts, load_json  # noqa: E402
-from wuwaterm.cjk_span import MAX_WORD_LEN, _load_words_text  # noqa: E402
+from wuwaterm.cjk_span import MAX_WORD_LEN, load_words_text  # noqa: E402
 from wuwaterm.data_source import DataSourceError, inspect_data_source  # noqa: E402
 from wuwaterm.lookup import TermService  # noqa: E402
 from wuwaterm.name_boundary import (  # noqa: E402
@@ -190,7 +190,7 @@ def measure(
     hans, english = texts["zh-Hans"], texts["en"]
     fold_chars = learn_fold(texts["zh-Hant"], hans)
     fold = str.maketrans(fold_chars)
-    lexicon = set(_load_words_text().split())
+    lexicon = set(load_words_text().split())
     categories = surface_categories(entries, hant)
     words = lexicon | boundary_words(categories, fold)
 

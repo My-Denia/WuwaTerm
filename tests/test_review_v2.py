@@ -13,7 +13,7 @@ import pytest
 
 from tests._product_test_helpers import exclusion_metadata_json, make_terms_db, resolution_context_for
 from wuwaterm.application import project_review_report, review_pair
-from wuwaterm.cjk_span import JIEBA_COMMIT, LEXICON_FILTER, _load_words_text
+from wuwaterm.cjk_span import JIEBA_COMMIT, LEXICON_FILTER, load_words_text
 from wuwaterm.constants import FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY
 from wuwaterm.db import connect
 from wuwaterm.lookup import TermService
@@ -651,7 +651,7 @@ def test_review_v2_unknown_mention_cross_word_drops_and_matcher_revision(sample_
     assert {item.source_span.text for item in accepted.findings} == {"安可", "声骸"}
     assert next(item for item in accepted.findings if item.id == finding.id).verdict == VERDICT_NOT_EVALUATED
 
-    legacy_payload = json.dumps(["wuwaterm-cjk-matcher-v1", JIEBA_COMMIT, LEXICON_FILTER, sorted(_load_words_text().splitlines())], ensure_ascii=False, separators=(",", ":")).encode()
+    legacy_payload = json.dumps(["wuwaterm-cjk-matcher-v1", JIEBA_COMMIT, LEXICON_FILTER, sorted(load_words_text().splitlines())], ensure_ascii=False, separators=(",", ":")).encode()
     old_hash = hashlib.sha256(legacy_payload).hexdigest()
     b2 = _pair(svc, "Echo.", "使用声骸。", "zh")
     assert HEX64.fullmatch(b2.matcher_revision or "") and b2.matcher_revision != old_hash
