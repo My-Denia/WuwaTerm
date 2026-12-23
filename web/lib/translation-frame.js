@@ -2,6 +2,7 @@
 import { pickWire } from './wire-pick.js';
 import {
   TRANSLATION_STREAM_SHAPES,
+  validTranslationStreamDraftEvent,
   validTranslationStreamProgressEvent,
   validTranslationStreamSegmentEvent,
   validTranslationStreamStartEvent,
@@ -56,6 +57,10 @@ export function decodeStreamFrame(rawBlock) {
   switch (eventName) {
     case 'start':
       if (!validTranslationStreamStartEvent(parsed)) throw new TranslationStreamParseError('invalid_start', 'Invalid start event');
+      break;
+    case 'draft':
+      // A draft must never fail a paid translation: one this Web cannot read is skipped.
+      if (!validTranslationStreamDraftEvent(parsed)) return { eventName: '', hasComment, parsed: null, raw: null };
       break;
     case 'segment':
       if (!validTranslationStreamSegmentEvent(parsed)) throw new TranslationStreamParseError('invalid_segment', 'Invalid segment event');

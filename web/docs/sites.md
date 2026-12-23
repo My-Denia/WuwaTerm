@@ -13,7 +13,7 @@ and there is no SLA.
 
 - **Repository fact:** This repository is a separately built Hosted / Cloudflare Worker
   BFF. The browser calls only same-origin `/api/pool`, `/api/terms`,
-  `/api/translations`, `/api/reviews`, `/api/capabilities`, `/api/semantic-reviews`,
+  `/api/translations`, `/api/translations/stream`, `/api/reviews`, `/api/capabilities`, `/api/semantic-reviews`,
   `/api/structure-checks` and the on-demand `/api/meta`; the server-side proxy holds the device credential and
   calls the published `/v1` contract. There is no visitor account system in
   this application code.

@@ -21,6 +21,8 @@ import { applySelectedReplacements } from './content-intent.ts';
 import {
   assembleStreamPreview,
   consumeTranslationStream,
+  draftSlot,
+  streamUnspent,
   type TranslationStreamCompleteEvent,
   type TranslationStreamErrorEvent,
   type TranslationStreamSegmentEvent,
@@ -553,8 +555,24 @@ export function undoStep(host: WorkbenchHost): void {
   host.rt.activeTypingTx = null;
   host.rt.composition = null;
   const state = host.getState();
+  // A retranslation that has written nothing yet is what undo takes back first: the boxes still hold the state it
+  // started from, and the step before it is the user's own edit.
+  const plan = host.rt.translateRun;
+  if (plan?.staged && state.run.kind === 'translate' && isRunActive(state.run)
+    && state.draft.source === plan.source && state.draft.target === plan.expectedTarget) {
+    host.resetRun();
+    return;
+  }
+  if (state.tmPreparing && state.draft === host.rt.tmPrepareReplaceDraft) {
+    host.rt.tmPrepareAbort?.abort();
+    host.setState({ tmPreparing: false });
+    return;
+  }
   const last = state.history.at(-1) as UndoEntry | undefined;
   if (!last) return;
+  // Taking back a run's first segment brings the previous translation back, so the run ends with it: continuing
+  // would send only the rest.
+  if (state.run.kind === 'translate' && last.serial === plan?.replacedSerial) host.resetRun();
   const nextHistory = state.history.slice(0, -1);
   const notice = last.reports ? 'undoWithReports' : 'undoLocal';
   const clearLastSemantic = state.lastSemanticAction?.marker === last.serial;
@@ -1019,13 +1037,6 @@ export function applyTargetSpansReplacement(
   return { appliedCount: applied.appliedCount, firstSpan: applied.firstSpan };
 }
 
-function isStreamFallbackReason(status: number, reason: string): boolean {
-  return status === 404
-    || status === 405
-    || reason === 'translation_stream_unavailable'
-    || reason === 'upstream_not_found';
-}
-
 export async function translateInReviewDocument(host: WorkbenchHost, options: { translationClosed?: boolean } = {}): Promise<void> {
   const state = host.getState();
   const { draft, phase, translating, tmPreparing, run, pairTranslating, sourceDirtyForTranslation } = state;
@@ -1089,6 +1100,8 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
   if (activeStream) host.rt.activeStream = activeStream;
   host.setState({ translating: true, translationStream: null, notice: null, contextTrimmed: false, inFlight: true, tmReceipt: null });
   const startedAt = host.clock.now();
+  // Over the box, also when it holds an older translation: the draft is what that translation is about to become.
+  const liveDraft = draftSlot(host, 0);
 
   const auto = host.getState().workspaceMode === 'quick' && draft.direction === null;
   try {
@@ -1126,6 +1139,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
       ...(auto ? {} : { to: direction }),
       ...context,
       ...(promptRefsOn ? { include_prompt_references: true } : {}),
+      ...(known.includes(CAPABILITY_TRANSLATION_STREAM) ? { include_drafts: true } : {}),
     };
     const fitted = fitRequestBody(rawBody);
     if (!fitted.fits) {
@@ -1158,18 +1172,16 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
       if (host.rt.disposed || abort.signal.aborted || host.rt.docGeneration !== mine || host.rt.documentEpoch !== startEpoch) return;
 
       const contentType = (response.headers.get('content-type') ?? '').split(';', 1)[0]!.trim().toLowerCase();
-      if (!response.ok) {
+      if (!response.ok || contentType !== 'text/event-stream' || !response.body) {
         let value: unknown = null;
         try { value = await response.json(); } catch { value = null; }
         const reason = value && typeof value === 'object' && 'reason' in value && typeof (value as { reason?: unknown }).reason === 'string'
           ? String((value as { reason: string }).reason) : '';
-        if (isStreamFallbackReason(response.status, reason)) {
+        if (streamUnspent(response.status, reason)) {
           shouldFallbackToSync = true;
         } else {
           throw Object.assign(new Error(), { gahReason: reason, gahDetail: failureFields(response, value) });
         }
-      } else if (contentType !== 'text/event-stream' || !response.body) {
-        shouldFallbackToSync = true;
       }
 
       if (!shouldFallbackToSync && response) {
@@ -1229,7 +1241,11 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
                   userEditedTarget: streamTracker.userEditedTarget,
                 };
                 host.setState({ translationStream: streamView });
+              } else if (event.type === 'draft') {
+                // Core trims a draft; the checked text keeps the source's leading blank lines.
+                liveDraft.write(source.slice(0, source.length - source.trimStart().length) + event.text);
               } else if (event.type === 'segment') {
+                liveDraft.clear();
                 streamTracker.receivedAnySegment = true;
                 segmentMap.set(event.index, event);
                 const ordered = [...segmentMap.values()].sort((a, b) => a.index - b.index);
@@ -1426,6 +1442,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
       host.onPoolRefresh();
     }
   } finally {
+    liveDraft.clear();
     if (host.rt.activeStream && host.rt.activeStream.abort === abort) host.rt.activeStream = null;
     if (host.rt.docAbort === abort) host.rt.docAbort = null;
   }

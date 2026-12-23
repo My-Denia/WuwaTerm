@@ -22,6 +22,7 @@ import {
 import type { TermbaseExternalFeedback } from '../my-terms';
 import { PromptReferencesPanel } from '../prompt-references-panel';
 import { RequestId } from '../request-feedback';
+import { TargetEditor } from './target-editor';
 import { TranslateRun } from './translate-run';
 import { WORKSPACE_HIGHLIGHT_CAP } from './workspace-highlights';
 import { directionOf } from '../../../lib/direction.js';
@@ -521,7 +522,9 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             <label id="review-target-label" htmlFor="review-target">{quick ? w.targetLabel : m.review.targetLabel}</label>
             {quick && !!target && <button type="button" className="text-button" onClick={onCopyTranslation}>{copied === 'done' ? m.translation.copied : m.translation.copy}</button>}
           </div>
-          <EditorSurfaceAdapter
+          <TargetEditor
+            doc={doc}
+            draftLabel={m.streaming.previewTag}
             ref={targetEditor}
             id="review-target"
             labelledBy="review-target-label"
@@ -615,7 +618,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
                   ? fill(m.streaming.stageFinalizing, { done: translationStream.completedSegments, total: translationStream.totalSegments })
                   : fill(m.streaming.stageTranslating, { done: translationStream.completedSegments, total: translationStream.totalSegments })}
           </strong>
-          <span className="streaming-preview-tag">{m.streaming.previewTag}</span>
         </div>
         <progress max={Math.max(1, translationStream.totalSegments)} value={Math.min(translationStream.completedSegments, translationStream.totalSegments)} />
         {translationStream.previewText ? (

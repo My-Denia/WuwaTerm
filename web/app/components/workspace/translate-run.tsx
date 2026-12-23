@@ -23,6 +23,8 @@ const selectTranslateRun = (s: WorkbenchSnapshot) => ({
   pairTranslating: s.pairTranslating,
   tmPreparing: s.tmPreparing,
   lastTranslation: s.lastTranslation,
+  // Whether the previous translation can still be restored depends on the latest undo step.
+  undoTop: s.history.at(-1)?.serial,
 });
 
 export const TranslateRun = memo(function TranslateRun({ doc, lang, translationClosed, copied, onCopy, translate, mismatch, children }: {
@@ -61,6 +63,9 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   const continueButton = (resumeRun || resumeText === 'known') && <button
     type="button" className="primary-button" disabled={!resumeRun && (tmPreparing || translationClosed)}
     onClick={() => { if (resumeRun) doc.resumeRun(); else void doc.startTranslateRun(); }}>{s.resumeTranslate}</button>;
+  // A retranslation interrupted after it wrote over the previous translation: the way back, beside going on.
+  const restoreButton = resumeRun && doc.canRestorePreviousTranslation() && <button
+    type="button" className="secondary-button" data-testid="restore-translation-btn" onClick={() => doc.undo()}>{s.restorePrevious}</button>;
   // Only the paragraph counts point to unfinished text: the user says whether that is so.
   const guess = resumeText === 'guess' && {
     source: paragraphRanges(Array.from(deferred.draft.source)).length,
@@ -85,8 +90,9 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
     if (!sending) return;
     const focused = document.activeElement as HTMLButtonElement | null;
     if (!focused || focused === document.body || focused.disabled) pauseRef.current?.focus({ preventScroll: true });
-    // On a phone the translation box starts below the fold: bring it up to fill next to the progress.
-    document.getElementById('review-target')?.scrollIntoView({ block: 'nearest' });
+    // On a phone the translation box starts below the fold: bring it up to fill next to the progress. The whole box, not
+    // the text in it, which is one line until a segment or its draft arrives.
+    document.querySelector('[data-editor-id="review-target"]')?.scrollIntoView({ block: 'nearest' });
   }, [sending]);
 
   return <>
@@ -104,7 +110,7 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
     {showRun && <div className="translate-run" data-testid="translate-run">
       <RunProgress lang={lang} run={run} now={now} />
       <p className="run-count">{fill(s.translateProgress, runProgress(run) as { done: number; total: number })}</p>
-      <RunActions doc={doc} lang={lang} run={run} pauseRef={pauseRef} continueButton={(continueButton || copyControls || children) && <>{continueButton || copyControls}{children}</>} />
+      <RunActions doc={doc} lang={lang} run={run} pauseRef={pauseRef} continueButton={(continueButton || copyControls || children) && <>{continueButton || copyControls}{restoreButton}{children}</>} />
     </div>}
     {!showRun && !resumeText && (copyControls || children) && <div className="actions run-copy">{copyControls}{children}</div>}
   </>;
