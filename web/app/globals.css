@@ -591,7 +591,7 @@ footer div { display:flex; gap:20px; }
 .inspector-panel { padding:16px 18px 18px; }
 .inspector-panel [data-mention-id] { scroll-margin-block:16px; }
 .inspector-panel[hidden] { display:none; }
-.inspector-panel > .layer-panel:first-child,.inspector-panel > .term-track:first-child { margin-top:0; padding-top:0; border-top:0; }
+.inspector-panel > .layer-panel:first-child,.inspector-panel > .term-track:first-child,.inspector-panel > .long-tools:first-child { margin-top:0; padding-top:0; border-top:0; }
 .inspector-stack { display:grid; gap:16px; align-content:start; }
 .inspector-stack .term-lookup,.inspector-stack .my-terms,.inspector-stack .my-memory,.inspector-stack .concordance-panel { padding:0; border:0; border-radius:0; background:transparent; }
 .inspector-stack .knowledge-lookup { padding-top:14px; border-top:1px solid var(--line); }
@@ -705,7 +705,7 @@ footer div { display:flex; gap:20px; }
 .translation-result .field-hint { margin-top:6px; }
 .manuscript-save-state { margin:16px 0 8px; font-size:12px; }
 
-/* Knowledge lookup (WC), retrieval mode control, and collapsible prompt references panel. */
+/* Knowledge lookup (WC) and collapsible prompt references panel. */
 .knowledge-lookup,.prompt-references-panel { min-width:0; max-width:100%; overflow-wrap:anywhere; }
 .knowledge-lookup .finding-basis,.prompt-references-panel .finding-basis { margin-top:10px; padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:var(--raised); font-size:12px; line-height:1.65; min-width:0; overflow-wrap:anywhere; }
 .knowledge-lookup .finding-basis p,.prompt-references-panel .finding-basis p { margin:0 0 6px; overflow-wrap:anywhere; }

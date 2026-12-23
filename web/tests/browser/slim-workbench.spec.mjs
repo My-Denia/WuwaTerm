@@ -85,6 +85,10 @@ for (const size of SIZES) {
     await expect(toggle(page)).toHaveAttribute('aria-expanded', 'true');
     expect(rec.reviews).toHaveLength(0);
     await shot(page, testInfo, `5-checking-${tag}`);
+    if (size.width === 390) {
+      await page.getByRole('button', { name: '返回译文', exact: true }).click();
+      await expect(toggle(page)).toBeFocused();
+    }
     await toggle(page).click();
     await expect(panel(page)).toBeHidden();
     await expect(toggle(page)).toBeFocused();

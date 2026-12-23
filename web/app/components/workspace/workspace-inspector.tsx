@@ -385,7 +385,11 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
     ((m.choiceReasons as Record<string, string>)[item.code ?? ''] ?? item.reason);
 
   return <aside id="workspace-inspector" className="manuscript-review-pane workspace-inspector" aria-label={w.inspectorAria} hidden={!open}>
-    <button type="button" className="text-button inspector-back" onClick={() => document.getElementById('review-target')?.scrollIntoView({ block: 'center' })}>{w.backToTranslation}</button>
+    <button type="button" className="text-button inspector-back" onClick={() => {
+      document.getElementById('review-target')?.scrollIntoView({ block: 'center' });
+      // Focus goes to the check button, not the editor, which would raise a phone keyboard over the translation.
+      document.querySelector<HTMLElement>('[data-testid="review-toggle"]')?.focus({ preventScroll: true });
+    }}>{w.backToTranslation}</button>
     <div className="inspector-tabs" role="tablist" aria-label={w.inspectorAria} data-testid="inspector-tabs" onKeyDown={handleTabKeyDown}>
       <button
         ref={el => { tabRefs.current.review = el; }}

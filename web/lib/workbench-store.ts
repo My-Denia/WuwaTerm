@@ -336,7 +336,6 @@ export type WorkbenchSnapshot = {
   tmReceipt: TmRunReceipt | null;
   /** True while an incremental TM run is resolving dictionary identity or Layer 1 structure checks before batch translation. */
   tmPreparing: boolean;
-  /** Session-only retrieval mode for translation context (`auto` | `off` | `lexical`); never persisted. */
   /** Session-only toggle for requesting `prompt_references` on `/api/translations`; never persisted. */
   includePromptReferences: boolean;
   /** Opt-in for personal glossary and similar TM matches, independent of manuscript context. */

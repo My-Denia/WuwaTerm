@@ -207,6 +207,14 @@ test('a failed segment is retried alone from the segment list', async ({ page })
   await start(page).click();
   await expect(progress(page)).toContainText(fill(S.progress, { done: 3, total: 4 }), { timeout: 30_000 });
   await expect(progress(page)).toContainText(fill(S.progressFailed, { n: 1 }));
+  // Folded by hand, the list stays folded: the failure that unfolded it does not do so again when its tab comes back.
+  const parts = page.locator('.segment-panel > details');
+  await page.evaluate(() => window.__unfoldReview.disconnect());
+  await parts.locator('> summary').click();
+  await page.locator('[data-inspector-tab="terms"]').click();
+  await page.locator('[data-inspector-tab="review"]').click();
+  await expect(parts).not.toHaveAttribute('open', '');
+  await parts.locator('> summary').click();
   const failed = page.locator('.segment-chip').nth(1);
   await expect(failed).toContainText(S.segFailed);
   expect(rec.semantic).toHaveLength(4);

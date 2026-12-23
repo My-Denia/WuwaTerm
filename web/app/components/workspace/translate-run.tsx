@@ -78,13 +78,13 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
     {blankLong && !runActive && !resumeRun && <div className="long-translate"><p>{s.translateLongHint}</p></div>}
     {resumeText && !translating && <div className="long-translate">
       <p>{s.translateResumeHint}</p>
-      <div className="actions">{continueButton}</div>
+      <div className="actions">{continueButton}{children}</div>
     </div>}
     {translating && <div className="translate-run" data-testid="translate-run">
       <RunProgress lang={lang} run={run} now={now} />
       <p className="run-count">{fill(s.translateProgress, runProgress(run) as { done: number; total: number })}</p>
       <RunActions doc={doc} lang={lang} run={run} pauseRef={pauseRef} continueButton={(continueButton || copyControls || children) && <>{continueButton || copyControls}{children}</>} />
     </div>}
-    {!translating && (copyControls || children) && <div className="actions run-copy">{copyControls}{children}</div>}
+    {!translating && !resumeText && (copyControls || children) && <div className="actions run-copy">{copyControls}{children}</div>}
   </>;
 });

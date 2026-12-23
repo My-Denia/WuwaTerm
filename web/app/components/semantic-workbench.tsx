@@ -76,7 +76,6 @@ type Props = {
   segmentFilter: ReactNode;
   /** Set while the panel is closed: the review keys open it first. */
   onReveal?: () => void;
-  /** Parts to split by hand and long-document places still to handle, for the number on the panel's button. */
   /** What waits in the panel: parts to split by hand, and long-document places still to handle. */
   onAttentionChange: (manualSplits: number, openPlaces: number) => void;
   termbaseEntries: readonly TermbaseEntry[];
@@ -99,6 +98,16 @@ const EMPTY_TERM_GROUPS: TermGroup[] = [];
 const EMPTY_FILTERED_GROUPS: ReturnType<typeof filterTermGroups> = [];
 const EMPTY_OCCURRENCES: Occurrence[] = [];
 const EMPTY_GROUP_COUNTS: Record<GroupFilter, number> = termGroupCounts([]);
+
+/**
+ * A folded section that its first results unfold, once; after that it is the user's. `judge` is false while the tab is
+ * away, where the lists are empty, so coming back is not taken for results appearing again.
+ */
+function useUnfoldOnce(has: boolean, judge: boolean): [boolean, (open: boolean) => void] {
+  const [state, setState] = useState({ open: false, had: false });
+  if (judge && has !== state.had) setState({ open: state.open || has, had: has });
+  return [state.open, open => setState(prev => ({ ...prev, open }))];
+}
 
 function sliceScalarRange(text: string, start: number, end: number): string {
   if (start >= end) return '';
@@ -212,8 +221,6 @@ export function SemanticWorkbench(props: Props) {
   const [lowOpen, setLowOpen] = useState(false);
   const splitRef = useRef<HTMLDivElement | null>(null);
   const activeMark = useRef<HTMLElement | null>(null);
-  const [aiOpen, setAiOpen] = useState(false);
-  const [partsOpen, setPartsOpen] = useState(false);
 
   const semanticOn = !!capabilities?.includes(CAPABILITY_SEMANTIC_REVIEW);
   const promptRefsOn = !!capabilities?.includes(CAPABILITY_PROMPT_REFERENCES);
@@ -849,6 +856,9 @@ export function SemanticWorkbench(props: Props) {
     </details>}
   </div> : null;
 
+  const [aiOpen, setAiOpen] = useUnfoldOnce(rows.length > 0 || omittedSemanticIssues > 0, panelActive);
+  const [partsOpen, setPartsOpen] = useUnfoldOnce(progress.failed > 0, panelActive);
+
   return <>
     {choicesWaiting && longChoicesList}
     {showSegments && <>
@@ -949,7 +959,7 @@ export function SemanticWorkbench(props: Props) {
     </>}
     {props.termTrack(longTerms)}
 
-    {semanticOn && <details className="semantic-track review-section" open={aiOpen || rows.length > 0 || omittedSemanticIssues > 0} onToggle={e => setAiOpen(e.currentTarget.open)}>
+    {semanticOn && <details className="semantic-track review-section" open={aiOpen} onToggle={e => setAiOpen(e.currentTarget.open)}>
       <summary><h3 id="semantic-title">{s.semanticTrackTitle} <span className="tag experimental-tag">{s.experimental}</span></h3></summary>
       <div className="track-head">
         <p className="layer-kicker" data-layer="2">{s.layers.l2Title}</p>
@@ -1015,7 +1025,7 @@ export function SemanticWorkbench(props: Props) {
       {rows.length === 0 && deferredSemantic.results.length > 0 && <p>{s.emptyAll}</p>}
     </details>}
     {showSegments && <section className="segment-panel" aria-label={s.segmentsAria}>
-      <details className="review-section" open={partsOpen || progress.failed > 0} onToggle={e => setPartsOpen(e.currentTarget.open)}>
+      <details className="review-section" open={partsOpen} onToggle={e => setPartsOpen(e.currentTarget.open)}>
         <summary><h3>{s.segmentsTitle}</h3></summary>
       {run.kind !== 'translate' && <p className="track-note segment-progress">{semanticOn ? fill(s.progress, { done: reviewedCount, total: ready.length }) : fill(s.termProgress, { done: termCounts.current, total: ready.length })}{progress.failed ? fill(s.progressFailed, { n: progress.failed }) : ''}{progress.skipped ? fill(s.progressSkipped, { n: progress.skipped }) : ''}{semanticOn && long ? ` · ${fill(s.termProgress, { done: termCounts.current, total: ready.length })}` : ''}{long && termCounts.saved ? fill(s.termProgressSaved, { n: termCounts.saved }) : ''}{long && termCounts.stale ? fill(s.termProgressStale, { n: termCounts.stale }) : ''}{long && termCounts.finished ? fill(s.termProgressFinished, { n: termCounts.finished }) : ''}</p>}
       {props.segmentFilter}
