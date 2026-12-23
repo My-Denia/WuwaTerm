@@ -325,10 +325,52 @@ test('a manuscript opened by hand follows the source language until a direction 
   assert.equal(direction(), 'zh');
   await doc.translateInReview();
   assert.deepEqual(sent, ['zh']);
-  // An explicit choice stays, whatever is typed next.
+  // A pick holds for this manuscript: further typing keeps it, and quick translation stays automatic.
   doc.setDirection('en');
   doc.editText('target', '');
   doc.editText('source', 'One more synthetic sentence.');
   assert.equal(direction(), 'en');
+  assert.equal(doc.getSnapshot().autoDirection, true);
+  // Pasting over the whole source, importing a text and clearing the draft each start a new one.
+  const pasteOver = value => {
+    const { draft, sourceRevision } = doc.getSnapshot();
+    doc.editText('source', value, { range: { beforeRevision: sourceRevision, fromUtf16: 0, oldToUtf16: draft.source.length, newToUtf16: value.length } });
+  };
+  doc.editText('target', '上一篇的译文。');
+  pasteOver('One more pasted sentence.');
+  assert.equal(direction(), 'zh');
+  doc.setDirection('en');
+  doc.replaceWithText('An imported synthetic sentence.');
+  assert.equal(direction(), 'zh');
+  doc.setDirection('en');
+  assert.equal(doc.clearDraft(), true);
+  doc.editText('source', 'A fresh synthetic sentence.');
+  assert.equal(direction(), 'zh');
+  // Undo brings a pick back with its text.
+  doc.setDirection('en');
+  assert.equal(doc.clearDraft(), true);
+  doc.undo();
+  doc.editText('source', 'A fresh synthetic sentence, extended.');
+  assert.equal(direction(), 'en');
+  // Typing over the source beside an old translation does not decide on the first character.
+  doc.editText('source', '一个合成句子。', { range: { beforeRevision: doc.getSnapshot().sourceRevision, fromUtf16: 0, oldToUtf16: doc.getSnapshot().draft.source.length, newToUtf16: 7 } });
+  doc.editText('target', 'A synthetic sentence.');
+  assert.equal(direction(), 'en');
+  pasteOver('3');
+  assert.equal(direction(), 'en');
+  doc.dispose();
+});
+
+test('an explicit quick direction goes with the manuscript it opens, not with the next one', () => {
+  const doc = controller();
+  doc.setQuickDirection('en');
+  doc.editText('source', '一个合成句子。'.repeat(300));
+  assert.equal(doc.getSnapshot().workspaceMode, 'manuscript');
+  assert.equal(doc.getSnapshot().draft.direction, 'en');
+  assert.equal(doc.clearDraft(), true);
+  doc.editText('source', 'A synthetic English sentence.');
+  assert.equal(doc.getSnapshot().draft.direction, 'zh');
+  // The quick-translation choice itself is left as it was.
+  assert.equal(doc.getSnapshot().autoDirection, false);
   doc.dispose();
 });

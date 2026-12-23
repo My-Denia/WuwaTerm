@@ -75,11 +75,26 @@ function abortActiveStream(host: WorkbenchHost): void {
 }
 
 /**
- * Manuscript review has no "automatic" entry in its direction select. Until the user picks a direction, there or in
- * quick translation, it follows the source language, as quick translation would.
+ * Manuscript review has no "automatic" entry in its direction select. Until a direction is picked for this
+ * manuscript, it follows the source language, as quick translation would.
  */
-export function followedDirection(autoDirection: boolean, source: string, current: Draft['direction']): Draft['direction'] {
-  return autoDirection && source.trim() ? inferAutoTranslationDirection(source) : current;
+export function followedDirection(follow: boolean, source: string, current: Draft['direction']): Draft['direction'] {
+  return follow && source.trim() ? inferAutoTranslationDirection(source) : current;
+}
+
+/** A new text follows its own language, unless it arrives under an explicit quick-translation choice. */
+export function newTextDirection(
+  state: Pick<WorkbenchSnapshot, 'workspaceMode' | 'autoDirection'>,
+  source: string,
+  current: Draft['direction'],
+): { direction: Draft['direction']; directionPicked: boolean } {
+  const directionPicked = state.workspaceMode === 'quick' && !state.autoDirection;
+  return { directionPicked, direction: followedDirection(!directionPicked, source, current) };
+}
+
+/** A restored draft whose direction differs from its source language had that direction picked. */
+function restoredPick(draft: Draft): boolean {
+  return followedDirection(true, draft.source, draft.direction) !== draft.direction;
 }
 
 export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState = ''): void {
@@ -144,15 +159,24 @@ export function editText(
     ? options.range
     : undefined;
   const remap = remapForFreeEdit(base.alignments, side, base.source, base.target, nextSource, nextTarget, rangeHint);
-  // Only while nothing depends on the direction yet: a source being typed or pasted with no translation beside it.
-  const direction = side === 'source' && state.workspaceMode === 'manuscript' && !draft.target.trim() && !draft.alignments?.length
-    ? followedDirection(state.autoDirection, value, draft.direction)
+  const splice = diffSplice(before[side], value, rangeHint);
+  // Pasting over the whole source, or clearing it, ends that text; so does any quick-translation edit.
+  const replacedAll = side === 'source' && !!before.source && (rangeHint
+    ? rangeHint.fromUtf16 === 0 && rangeHint.oldToUtf16 === before.source.length
+    : splice?.start === 0 && splice.oldEnd === chars(before.source).length);
+  const directionPicked = state.directionPicked
+    && !(side === 'source' && (replacedAll || !value.trim() || state.workspaceMode === 'quick'));
+  // A new source sets the direction even beside an old translation, but not from its first typed character;
+  // further typing only while nothing depends on the direction.
+  const newText = (!before.source.trim() || replacedAll) && value.trim().length > 1;
+  const direction = side === 'source' && state.workspaceMode === 'manuscript'
+    && (newText || (!draft.target.trim() && !draft.alignments?.length))
+    ? followedDirection(!directionPicked, value, draft.direction)
     : draft.direction;
   const next: Draft = { ...draft, [side]: value, direction, alignments: remap.alignments };
   const touched = remap.invalidated.length > 0 || remap.emptiedTargets.length > 0 || remap.fallbackAll;
   const message = alignmentNotice(base.alignments, remap) ?? (latest ? 'editedText' : '');
   const now = host.clock.now();
-  const splice = diffSplice(before[side], value, rangeHint);
   // Protection is only maintained when the document needs it (a skeleton, existing protection, or a mixed session);
   // ordinary typing therefore never turns a manifest into v6.
   const nextProtection = side === 'target'
@@ -225,6 +249,7 @@ export function editText(
     paragraphProtection: nextProtection,
     alignmentInvalidations: appendInvalidations(baseInvalidations, remap.invalidated),
     sourceDirtyForTranslation,
+    directionPicked,
     notice: message,
     contextTrimmed: false,
     tmReceipt: null,
@@ -527,7 +552,7 @@ export function replaceTerm(host: WorkbenchHost, finding: Finding, candidate: Ca
 
 function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step: UndoEntry): void {
   if (step.replacedDocument) {
-    host.replaceDocumentState(patch, step.semantic);
+    host.replaceDocumentState(patch.draft ? { ...patch, directionPicked: restoredPick(patch.draft) } : patch, step.semantic);
     return;
   }
   abortActiveStream(host);
@@ -536,6 +561,7 @@ function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step:
   host.rt.docGeneration += 1;
   host.setState({
     ...patch,
+    ...(patch.draft ? { directionPicked: host.getState().directionPicked || restoredPick(patch.draft) } : {}),
     phase: 'idle',
     translating: false,
     translationStream: null,
@@ -647,6 +673,7 @@ export function restoreDocumentCheckpoint(host: WorkbenchHost): boolean {
   const restored = cp.entry;
   host.replaceDocumentState({
     draft: restored.draft,
+    directionPicked: restoredPick(restored.draft),
     choices: restored.choices,
     imported: restored.imported,
     ...(restored.reports ? { reports: restored.reports } : {}),
@@ -668,10 +695,11 @@ export function restoreDocumentCheckpoint(host: WorkbenchHost): boolean {
 
 export function replaceWithText(host: WorkbenchHost, text: string, notice: NoticeState = 'importedSourceText'): void {
   const { history: nextHistory, checkpoint } = host.pushDocumentUndo('replace');
-  const { autoDirection, draft: previous } = host.getState();
-  const textDraft: Draft = { source: text, target: '', direction: followedDirection(autoDirection, text, previous.direction), alignments: null };
+  const { direction, directionPicked } = newTextDirection(host.getState(), text, host.getState().draft.direction);
+  const textDraft: Draft = { source: text, target: '', direction, alignments: null };
   host.replaceDocumentState({
     draft: textDraft,
+    directionPicked,
     choices: [],
     imported: [],
     reports: [],
@@ -686,14 +714,16 @@ export function replaceWithText(host: WorkbenchHost, text: string, notice: Notic
 
 export function replaceWithStructured(host: WorkbenchHost, pending: PendingStructuredImport): void {
   const { history: nextHistory, checkpoint } = host.pushDocumentUndo('import');
+  const { direction, directionPicked } = newTextDirection(host.getState(), pending.source, host.getState().draft.direction);
   const nextDraft: Draft = {
     source: pending.source,
     target: pending.target,
-    direction: followedDirection(host.getState().autoDirection, pending.source, host.getState().draft.direction),
+    direction,
     alignments: pending.alignments,
   };
   host.replaceDocumentState({
     draft: nextDraft,
+    directionPicked,
     choices: [],
     imported: [],
     reports: [],
@@ -761,14 +791,16 @@ export async function setStructuredCsvColumns(
       return { status: 'needs_confirm', pendingStructured };
     }
     const { history: nextHistory, checkpoint } = host.pushDocumentUndo('replace');
+    const { direction, directionPicked } = newTextDirection(live, pendingStructured.source, live.draft.direction);
     const nextDraft: Draft = {
       source: pendingStructured.source,
       target: pendingStructured.target,
-      direction: followedDirection(live.autoDirection, pendingStructured.source, live.draft.direction),
+      direction,
       alignments: pendingStructured.alignments,
     };
     host.replaceDocumentState({
       draft: nextDraft,
+      directionPicked,
       choices: [],
       imported: [],
       reports: [],
@@ -816,6 +848,8 @@ export function replaceWithWorkfile(host: WorkbenchHost, pending: PendingWorkfil
     entityProfiles: pending.entityProfiles ? pending.entityProfiles.map(profile => ({ ...profile })) : [],
     notice: pending.notice ?? 'imported',
     workspaceMode: 'manuscript',
+    // The saved file's direction is this manuscript's own choice.
+    directionPicked: true,
   }, pending.semantic);
 }
 

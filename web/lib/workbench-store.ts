@@ -315,6 +315,8 @@ export type WorkbenchSnapshot = {
   workspaceMode: WorkspaceMode;
   /** Quick mode only: translate without a target language and take the direction the service detected. */
   autoDirection: boolean;
+  /** The current manuscript's direction was picked by hand, or came with its file; it does not follow the source. */
+  directionPicked: boolean;
   lastTranslation: QuickTranslation | null;
   /** Session-only progressive streaming preview & edit-protected completion state; never persisted or auto-committed to TM. */
   translationStream: TranslationStreamState | null;
