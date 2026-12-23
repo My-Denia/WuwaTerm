@@ -4301,6 +4301,9 @@ class SentenceTranslator:
         return self._llm_slots
 
     async def _current_llm_client(self) -> httpx.AsyncClient:
+        # Await before checking the pool so concurrent first callers see
+        # the client installed by the first one to resume.
+        verify = True if self._llm_transport is not None else await llm_transport.model_tls_context()
         loop = asyncio.get_running_loop()
         if (
             self._llm_client is not None
@@ -4310,6 +4313,7 @@ class SentenceTranslator:
             return self._llm_client
         await self._close_llm_client()
         self._llm_client = httpx.AsyncClient(
+            verify=verify,
             timeout=httpx.Timeout(self.llm_timeout_seconds),
             limits=httpx.Limits(
                 max_connections=max(8, self.llm_max_concurrency * 2),
@@ -4562,7 +4566,9 @@ async def _call_llm_async(
         else timeout_seconds
     )
     async with httpx.AsyncClient(
-        timeout=httpx.Timeout(timeout_seconds), transport=transport
+        timeout=httpx.Timeout(timeout_seconds),
+        transport=transport,
+        verify=True if transport is not None else await llm_transport.model_tls_context(),
     ) as scoped_client:
         return await _call_llm_async_with_client(
             scoped_client,

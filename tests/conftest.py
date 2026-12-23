@@ -620,3 +620,16 @@ def required_dictionary(monkeypatch):
         translation_plan, "reference_obligation",
         lambda reason: "required" if original(reason) == "preferred" else original(reason),
     )
+
+
+@pytest.fixture
+def served_configs(monkeypatch):
+    """Capture CLI listener configuration without opening a socket."""
+    configs = []
+
+    def run(server):
+        configs.append(server.config)
+        server.started = True
+
+    monkeypatch.setattr("uvicorn.Server.run", run)
+    return configs

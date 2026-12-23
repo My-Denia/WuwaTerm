@@ -40,6 +40,7 @@ from .domain_knowledge import HOMOGRAPH_ENGLISH_WORDS, is_homograph_risk_surface
 from .llm_transport import (
     LLMTranslationError,
     LlmRuntimeConfig,
+    model_tls_context,
     post_chat_completion,
 )
 from .normalize import CJK_RE
@@ -1004,7 +1005,7 @@ async def review_segment(
                     llm_config=llm_config,
                 )
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(timeout_seconds)
+                timeout=httpx.Timeout(timeout_seconds), verify=await model_tls_context()
             ) as scoped_client:
                 return await post_chat_completion(
                     scoped_client,

@@ -109,6 +109,7 @@ def _serve(args: argparse.Namespace) -> int:
     import uvicorn
 
     from .app import create_app
+    from .server import CoreServer
 
     settings = ApiSettings.from_env()
     # These serve-only values are parsed leniently by from_env because every
@@ -140,14 +141,18 @@ def _serve(args: argparse.Namespace) -> int:
     )
     store.initialize()
     app = create_app(settings, device_store=store)
-    uvicorn.run(
-        app,
-        host=host,
-        port=port,
-        log_level=args.log_level,
-        access_log=False,
+    config = uvicorn.Config(
+        app, host=host, port=port, log_level=args.log_level, access_log=False
     )
-    return 0
+    if config.workers > 1:
+        LOGGER.error("Multiple workers require an import string for the application")
+        return 3
+    server = CoreServer(config)
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    return 0 if server.started else 3
 
 
 def serve(args: argparse.Namespace) -> int:

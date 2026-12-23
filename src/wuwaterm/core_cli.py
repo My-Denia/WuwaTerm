@@ -363,8 +363,10 @@ async def _run_local_server(
     """
     import uvicorn
 
+    from wuwaterm_api.server import CoreServer
+
     runtime.bind_loop(asyncio.get_running_loop())
-    server = uvicorn.Server(
+    server = CoreServer(
         uvicorn.Config(
             app,
             host=host,

@@ -627,3 +627,59 @@ def test_effective_timeout_precedence_consistent_across_policy_cache_and_transpo
         asyncio.run(translator.aclose())
 
     assert seen_read_timeouts == [10.0, 20.0, 10.0, 20.0, 10.0, 20.0]
+
+
+def test_model_tls_single_load_and_verified_proxy_pool(sample_db, monkeypatch):
+    import ssl
+    import threading
+
+    import certifi
+
+    monkeypatch.setattr(lt, "_tls_load", None)
+    monkeypatch.setattr(lt, "_tls_paths", None)
+    monkeypatch.setenv("SSL_CERT_FILE", certifi.where())
+    monkeypatch.setenv("https_proxy", "http://proxy.example.test:3128")
+    monkeypatch.setenv("no_proxy", "direct.example.test")
+    loads = []
+    create = ssl.create_default_context
+    release = threading.Event()
+    loop_thread = threading.get_ident()
+
+    def load(*args, **kwargs):
+        assert threading.get_ident() != loop_thread
+        loads.append(kwargs)
+        assert release.wait(5)
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(ssl, "create_default_context", load)
+
+    async def check():
+        translator = SentenceTranslator(sample_db)
+        try:
+            monkeypatch.delenv("WUWATERM_OPENAI_MODEL")
+            lt.warm_model_tls(None)
+            assert lt._tls_load is None
+            monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "m-1")
+            lt.warm_model_tls(None)
+            assert lt._tls_load is not None
+            calls = [asyncio.create_task(translator._current_llm_client()) for _ in range(4)]
+            await asyncio.sleep(0)
+            assert all(not task.done() for task in calls)
+            release.set()
+            clients = await asyncio.gather(*calls)
+            client = clients[0]
+            assert all(other is client for other in clients)
+            direct = client._transport_for_url(httpx.URL("https://direct.example.test"))
+            proxy = client._transport_for_url(httpx.URL("https://model.example.test"))
+            assert proxy is not direct
+            assert proxy._pool._proxy_url.host == b"proxy.example.test"
+            context = await lt.model_tls_context()
+            assert direct._pool._ssl_context is proxy._pool._ssl_context is context
+            assert context.verify_mode == ssl.CERT_REQUIRED
+            assert context.check_hostname
+            assert loads == [{"cafile": certifi.where()}]
+        finally:
+            release.set()
+            await translator.aclose()
+
+    asyncio.run(check())

@@ -963,14 +963,12 @@ def test_a_hostile_path_that_matched_a_route_is_recorded_as_the_template(
 
 @pytest.mark.parametrize(("env_level", "expected_level"), [("debug", logging.DEBUG), (None, logging.INFO)])
 def test_serving_installs_the_process_log_handler_at_the_configured_or_default_level(
-    tmp_path, sample_db, monkeypatch, env_level, expected_level
+    tmp_path, sample_db, served_configs, monkeypatch, env_level, expected_level
 ):
     from wuwaterm_api import cli
 
     configured: list[dict] = []
-    served: list[dict] = []
     monkeypatch.setattr(logging, "basicConfig", lambda **kwargs: configured.append(kwargs))
-    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: served.append(kwargs))
     monkeypatch.setenv("WUWATERM_DB_PATH", str(sample_db))
     monkeypatch.setenv("WUWATERM_API_STATE_DIR", str(tmp_path / "state-api"))
     if env_level is None:
@@ -981,11 +979,11 @@ def test_serving_installs_the_process_log_handler_at_the_configured_or_default_l
     assert cli.main(["serve"]) == 0
     assert len(configured) == 1 and configured[0]["level"] == expected_level
     assert "%(levelname)s" in configured[0]["format"] and "%(message)s" in configured[0]["format"]
-    assert served, "the server was never started"
+    assert served_configs, "the server was never started"
 
 
 def test_quieting_the_http_client_never_relaxes_a_stricter_level(
-    tmp_path, sample_db, monkeypatch
+    tmp_path, sample_db, served_configs, monkeypatch
 ):
     """The carve-out is a floor, not a pin.
 
@@ -997,7 +995,6 @@ def test_quieting_the_http_client_never_relaxes_a_stricter_level(
     from wuwaterm_api import cli
 
     monkeypatch.setattr(logging, "basicConfig", lambda **kwargs: None)
-    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: None)
     monkeypatch.setenv("WUWATERM_DB_PATH", str(sample_db))
     monkeypatch.setenv("WUWATERM_API_STATE_DIR", str(tmp_path / "state-api"))
 
@@ -1056,7 +1053,7 @@ def test_importing_or_building_the_application_installs_no_handler(
 
 
 def test_an_unusable_log_level_stops_serving_but_not_credential_commands(
-    tmp_path, sample_db, monkeypatch
+    tmp_path, sample_db, served_configs, monkeypatch
 ):
     """Same rule the bind already follows.
 
@@ -1066,14 +1063,12 @@ def test_an_unusable_log_level_stops_serving_but_not_credential_commands(
     """
     from wuwaterm_api import cli
 
-    served: list[dict] = []
-    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: served.append(kwargs))
     monkeypatch.setenv("WUWATERM_DB_PATH", str(sample_db))
     monkeypatch.setenv("WUWATERM_API_STATE_DIR", str(tmp_path / "state-api"))
     monkeypatch.setenv("WUWATERM_API_LOG_LEVEL", "chatty")
 
     assert cli.main(["serve"]) == 2
-    assert served == []
+    assert served_configs == []
     assert cli.main(["device", "list"]) == 0
 
 
