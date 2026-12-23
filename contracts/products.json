@@ -83,46 +83,46 @@
       "repository": "https://github.com/My-Denia/WuwaTerm",
       "responsibility": "Shared dictionary, translation and review logic, HTTP API, data builder and validation, and common deployment and recovery tools.",
       "main": {
-        "commit": "bc08fb18dbc16128a1ff1013f1c69f240d7eaae7",
-        "tree": "b071c7ab7d2e8d7965cc5c9117d137cec69cf6b3",
+        "commit": "88b995caae77606b8b2477f883386ed969148c36",
+        "tree": "60bef1fcae7c5ff301954e0e6f055875039fe2bb",
         "status": "success",
-        "status_note": "CI run 51317663404 passed on the release source."
+        "status_note": "CI run 51325844772 passed on the release source."
       },
-      "source_version": "0.34.0",
+      "source_version": "0.35.0",
       "release": {
-        "version": "0.34.0",
-        "tag": "v0.34.0",
+        "version": "0.35.0",
+        "tag": "v0.35.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v0.34.0",
-        "published_at": "2026-12-23T11:26:35Z",
-        "source_commit": "bc08fb18dbc16128a1ff1013f1c69f240d7eaae7",
-        "source_tree": "b071c7ab7d2e8d7965cc5c9117d137cec69cf6b3",
+        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v0.35.0",
+        "published_at": "2026-12-23T12:09:28Z",
+        "source_commit": "88b995caae77606b8b2477f883386ed969148c36",
+        "source_tree": "60bef1fcae7c5ff301954e0e6f055875039fe2bb",
         "assets": [
           "release-manifest.json",
           "SHA256SUMS",
-          "wuwaterm-0.34.0-py3-none-any.whl",
-          "wuwaterm-0.34.0.tar.gz",
-          "wuwaterm-core-0.34.0-linux-x64.tar.gz",
-          "wuwaterm-core-0.34.0-windows-x64.zip",
-          "wuwaterm-selfhost-0.34.0.tar.gz",
-          "wuwaterm-text-kernel-wasm-0.34.0.tar.gz",
+          "wuwaterm-0.35.0-py3-none-any.whl",
+          "wuwaterm-0.35.0.tar.gz",
+          "wuwaterm-core-0.35.0-linux-x64.tar.gz",
+          "wuwaterm-core-0.35.0-windows-x64.zip",
+          "wuwaterm-selfhost-0.35.0.tar.gz",
+          "wuwaterm-text-kernel-wasm-0.35.0.tar.gz",
           "wuwaterm_text_kernel-0.4.4-cp311-abi3-manylinux_2_34_x86_64.whl",
           "wuwaterm_text_kernel-0.4.4-cp311-abi3-win_amd64.whl"
         ],
         "asset_sha256": {
-          "release-manifest.json": "5e7f89186cd1cd3d40762bd66b08c4226b9aa26b3265793aded711a081d3a419",
-          "SHA256SUMS": "dff70186fd4a76c39f290703a25a6cffb6153088b5e90fe802fdd81684bb74dd",
-          "wuwaterm-0.34.0-py3-none-any.whl": "0b4da4917422e9f3e5149dd137e7b3a622a2e2c78a4a9a16bbb259fbbdb16e31",
-          "wuwaterm-0.34.0.tar.gz": "cb8b0bd06d79544067f46c528f9968e8dcdfe68ab6a4e8a9010b49b45da5fcf1",
-          "wuwaterm-core-0.34.0-linux-x64.tar.gz": "c802209c97bae2816096bb52d478c41670435d626e003b42cf0e8e1ae9d5a317",
-          "wuwaterm-core-0.34.0-windows-x64.zip": "486d73e62b8bdebee49a2fa1e8a85f46db60f27ef8ab36b030868cc72d18ea39",
-          "wuwaterm-selfhost-0.34.0.tar.gz": "124ea9e91837bdecd44088087e9f57a74805114a648e82a7912114abfb82baea",
-          "wuwaterm-text-kernel-wasm-0.34.0.tar.gz": "43e0296a6ac42d9390ec650afe609334c83bb9c95eff8dc3609201369154acb3",
-          "wuwaterm_text_kernel-0.4.4-cp311-abi3-manylinux_2_34_x86_64.whl": "ffce31c3b9d63a415d3cb49660ae765507a808f7e3260246cc30f1c037cc313b",
-          "wuwaterm_text_kernel-0.4.4-cp311-abi3-win_amd64.whl": "4b0c1f09064115f0189d3129aaf14a6a978a78064ca6d53b16a46d9e1885c4c6"
+          "release-manifest.json": "a2a8043dc52d6d4fa23f55fd48fe950f14e2fc67248505831d045a291c22cef5",
+          "SHA256SUMS": "7f676ec409f77c3c2e0b1970c19fb33b7cfd70c0cbf4a56a4e560338036d4844",
+          "wuwaterm-0.35.0-py3-none-any.whl": "7fa4d44d861e0129f6e2f763d71197aa0afe515acd6d3644ad18ccb82734a5d3",
+          "wuwaterm-0.35.0.tar.gz": "d426ce1db42fbc0088c42ba01184cb532ad842bacaa0bd7f9e70af482a418d00",
+          "wuwaterm-core-0.35.0-linux-x64.tar.gz": "3370f8133da7cdd8b5c5ec63a9deab4e8170201a63154ec76266451a5eed2ba9",
+          "wuwaterm-core-0.35.0-windows-x64.zip": "55aa298e5ecee479eaeece0d5a94c2a546306e60df950ab1b55f669c89c5f46c",
+          "wuwaterm-selfhost-0.35.0.tar.gz": "83bf4e128bd74cefe3d4d8bb5f3a821d958db83a6935d9c5400856e0d8a0817c",
+          "wuwaterm-text-kernel-wasm-0.35.0.tar.gz": "dadbf63c78927485995c7969afed82a3690a831d3596af9d43e9ba227b27fc81",
+          "wuwaterm_text_kernel-0.4.4-cp311-abi3-manylinux_2_34_x86_64.whl": "356a2fedc1ec0e4e403fb41c5c59fab658ec85e442aa04f2da629562c215e63d",
+          "wuwaterm_text_kernel-0.4.4-cp311-abi3-win_amd64.whl": "711f6916d945dc2ab7d30dc9c3977ce79f271faea201b8dba67ade1849b9f887"
         },
-        "manifest_note": "Runtime sha256:0b1a6dafe4fd4bbe449a4993d6c29b9253b8624ad677c95e814e1b8ad892bfe1, builder sha256:33253f769d75b7ee16e23bbe8e59cfbeba557d5ef9694476b435f9364a7b8ae7. CI 51317663404 and dry run 51317791293 passed. Run 51318859156 built all assets and pushed both images. Draft creation returned HTTP 403. The maintainer draft used the same ten assets, verified byte for byte. Image promotion 51320657446 passed.",
-        "note": "Core 0.34.0 uses WutheringData 4.0.0 (fb2fb23e). Upgrade both databases together."
+        "manifest_note": "Runtime sha256:45e4e59d848fd4e3828fc3444cf08de94a7b7acf80f273439a15f7573d676c1a, builder sha256:193673131b92da64adb8468dbc3e814f4e066302edccff82dae2c13642244d4b. CI 51325844772, dry run 51325908931, release 51327000800 and image promotion 51328641394 passed.",
+        "note": "Core 0.35.0 removes two Python API fields and retires document briefs and automatic thinking. Both 4.0.0 databases carry over from Core 0.34.0."
       },
       "candidate_source": {
         "branch": "feat/product-delivery-and-contextual-terms",
@@ -142,13 +142,48 @@
         "note": "A CI artifact of an earlier candidate checkout, recorded before the release; it is not the published 0.7.0 wheel."
       },
       "adoption": "deployed",
-      "adoption_note": "Production runs 0.34.0 with verified 4.0.0 data. SHA-256 for terms.db is 8bc5dd1684fd88ec922127ded5d0ca5d8f4b300c456445b1c8629c436731c185 and for knowledge.db is f89e6989f330e3e851e30bdcba9845235790a2afd808be3dfd2f731a6b8ab84c. Readiness, eight exact lookups, translation and Web capabilities passed.",
+      "adoption_note": "Production runs 0.35.0 with verified 4.0.0 data. SHA-256 for terms.db is 8bc5dd1684fd88ec922127ded5d0ca5d8f4b300c456445b1c8629c436731c185 and for knowledge.db is f89e6989f330e3e851e30bdcba9845235790a2afd808be3dfd2f731a6b8ab84c. Readiness, eight exact lookups, translation and Web capabilities passed.",
       "transition": "The legacy inline Telegram bot and in-process Python Web UI were retired in Core v0.17.0 (#365); standalone WuwaTerm-Telegram and WuwaTerm-Web are the supported successors (roll back to v0.16.0 if the retired adapters are still required).",
       "instructions": [
-        "https://github.com/My-Denia/WuwaTerm/blob/bc08fb18dbc16128a1ff1013f1c69f240d7eaae7/docs/self-hosting.md",
-        "https://github.com/My-Denia/WuwaTerm/blob/bc08fb18dbc16128a1ff1013f1c69f240d7eaae7/docs/data-refresh.md"
+        "https://github.com/My-Denia/WuwaTerm/blob/88b995caae77606b8b2477f883386ed969148c36/docs/self-hosting.md",
+        "https://github.com/My-Denia/WuwaTerm/blob/88b995caae77606b8b2477f883386ed969148c36/docs/data-refresh.md"
       ],
       "archived_releases": [
+        {
+          "version": "0.33.0",
+          "tag": "v0.33.0",
+          "status": "released",
+          "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v0.33.0",
+          "published_at": "2026-12-22T09:02:48Z",
+          "source_commit": "87446af844f78b4470df29c31a961d6d39efeb14",
+          "source_tree": "5732f39d284e94ae20b0b5a9d265c8ad5220b117",
+          "assets": [
+            "wuwaterm-0.33.0-py3-none-any.whl",
+            "wuwaterm-0.33.0.tar.gz",
+            "wuwaterm_text_kernel-0.4.4-cp311-abi3-manylinux_2_34_x86_64.whl",
+            "wuwaterm_text_kernel-0.4.4-cp311-abi3-win_amd64.whl",
+            "wuwaterm-text-kernel-wasm-0.33.0.tar.gz",
+            "wuwaterm-core-0.33.0-windows-x64.zip",
+            "wuwaterm-core-0.33.0-linux-x64.tar.gz",
+            "wuwaterm-selfhost-0.33.0.tar.gz",
+            "release-manifest.json",
+            "SHA256SUMS"
+          ],
+          "asset_sha256": {
+            "wuwaterm-0.33.0-py3-none-any.whl": "acee0949504feb7d5821a67df8f73ccadf106b558e2d927e9be7e524f10832e9",
+            "wuwaterm-0.33.0.tar.gz": "96e11f6247ab3d5ecac98e239c02f8203efdeb358f2645f65827c4ec03a81894",
+            "wuwaterm_text_kernel-0.4.4-cp311-abi3-manylinux_2_34_x86_64.whl": "b43b35759f59afd0deec4fff7a9e883f31f19de81d0c4c4d3459aa1bec9da80d",
+            "wuwaterm_text_kernel-0.4.4-cp311-abi3-win_amd64.whl": "6af03a775134f313b1709233eb99576a4061837d006471a98fcb10f63cfd5a85",
+            "wuwaterm-text-kernel-wasm-0.33.0.tar.gz": "3cf607aae2f7f129dce85dc0f5502fd69882efa95e04f00676f2197dc81342ff",
+            "wuwaterm-core-0.33.0-windows-x64.zip": "d8e48e1ef52d903a727a4f69ab55f53997aeda261cc330a79df05039e44e77f6",
+            "wuwaterm-core-0.33.0-linux-x64.tar.gz": "9c6a4cd8252ed34d6a1566fbaaf0840ef162b063cd24a8b171714c6c5fa43a2c",
+            "wuwaterm-selfhost-0.33.0.tar.gz": "27bcd98959604235d30a479b14f8dbd0312d4ef8cddc97af1453069fee0d6019",
+            "release-manifest.json": "9ad05dd1d3933431f14ef1e36e080a45b4613e9e21f90b5331f0aafbde724447",
+            "SHA256SUMS": "c4f8a1e3982d3eb7f465143969a1e6bd864beaf6690897de19bfb2aeb7b87858"
+          },
+          "manifest_note": "Runtime sha256:440120adbb24531f6bab81ff9e65addd855211578e4fe52da32cd1269620714a, builder sha256:0025216da0ccc2608d00333b905681c388bf8396d72c03b36b03d8d2a3c97c4e. CI 51013015242, dry run 51014317255, release 51015528203 and image promotion 51017334885 passed.",
+          "note": "Core 0.33.0 adds translation-stream-v1 and knowledge-inspect-v1. Native wheels 0.4.4 were rebuilt at 87446af8. The Rust kernel stays at 0.4.0. Both databases carry over from 0.32.6."
+        },
         {
           "version": "0.32.6",
           "tag": "v0.32.6",
@@ -1022,39 +1057,39 @@
         }
       ],
       "previous_release": {
-        "version": "0.33.0",
-        "tag": "v0.33.0",
+        "version": "0.34.0",
+        "tag": "v0.34.0",
         "status": "released",
-        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v0.33.0",
-        "published_at": "2026-12-22T09:02:48Z",
-        "source_commit": "87446af844f78b4470df29c31a961d6d39efeb14",
-        "source_tree": "5732f39d284e94ae20b0b5a9d265c8ad5220b117",
+        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v0.34.0",
+        "published_at": "2026-12-23T11:26:35Z",
+        "source_commit": "bc08fb18dbc16128a1ff1013f1c69f240d7eaae7",
+        "source_tree": "b071c7ab7d2e8d7965cc5c9117d137cec69cf6b3",
         "assets": [
-          "wuwaterm-0.33.0-py3-none-any.whl",
-          "wuwaterm-0.33.0.tar.gz",
-          "wuwaterm_text_kernel-0.4.4-cp311-abi3-manylinux_2_34_x86_64.whl",
-          "wuwaterm_text_kernel-0.4.4-cp311-abi3-win_amd64.whl",
-          "wuwaterm-text-kernel-wasm-0.33.0.tar.gz",
-          "wuwaterm-core-0.33.0-windows-x64.zip",
-          "wuwaterm-core-0.33.0-linux-x64.tar.gz",
-          "wuwaterm-selfhost-0.33.0.tar.gz",
           "release-manifest.json",
-          "SHA256SUMS"
+          "SHA256SUMS",
+          "wuwaterm-0.34.0-py3-none-any.whl",
+          "wuwaterm-0.34.0.tar.gz",
+          "wuwaterm-core-0.34.0-linux-x64.tar.gz",
+          "wuwaterm-core-0.34.0-windows-x64.zip",
+          "wuwaterm-selfhost-0.34.0.tar.gz",
+          "wuwaterm-text-kernel-wasm-0.34.0.tar.gz",
+          "wuwaterm_text_kernel-0.4.4-cp311-abi3-manylinux_2_34_x86_64.whl",
+          "wuwaterm_text_kernel-0.4.4-cp311-abi3-win_amd64.whl"
         ],
         "asset_sha256": {
-          "wuwaterm-0.33.0-py3-none-any.whl": "acee0949504feb7d5821a67df8f73ccadf106b558e2d927e9be7e524f10832e9",
-          "wuwaterm-0.33.0.tar.gz": "96e11f6247ab3d5ecac98e239c02f8203efdeb358f2645f65827c4ec03a81894",
-          "wuwaterm_text_kernel-0.4.4-cp311-abi3-manylinux_2_34_x86_64.whl": "b43b35759f59afd0deec4fff7a9e883f31f19de81d0c4c4d3459aa1bec9da80d",
-          "wuwaterm_text_kernel-0.4.4-cp311-abi3-win_amd64.whl": "6af03a775134f313b1709233eb99576a4061837d006471a98fcb10f63cfd5a85",
-          "wuwaterm-text-kernel-wasm-0.33.0.tar.gz": "3cf607aae2f7f129dce85dc0f5502fd69882efa95e04f00676f2197dc81342ff",
-          "wuwaterm-core-0.33.0-windows-x64.zip": "d8e48e1ef52d903a727a4f69ab55f53997aeda261cc330a79df05039e44e77f6",
-          "wuwaterm-core-0.33.0-linux-x64.tar.gz": "9c6a4cd8252ed34d6a1566fbaaf0840ef162b063cd24a8b171714c6c5fa43a2c",
-          "wuwaterm-selfhost-0.33.0.tar.gz": "27bcd98959604235d30a479b14f8dbd0312d4ef8cddc97af1453069fee0d6019",
-          "release-manifest.json": "9ad05dd1d3933431f14ef1e36e080a45b4613e9e21f90b5331f0aafbde724447",
-          "SHA256SUMS": "c4f8a1e3982d3eb7f465143969a1e6bd864beaf6690897de19bfb2aeb7b87858"
+          "release-manifest.json": "5e7f89186cd1cd3d40762bd66b08c4226b9aa26b3265793aded711a081d3a419",
+          "SHA256SUMS": "dff70186fd4a76c39f290703a25a6cffb6153088b5e90fe802fdd81684bb74dd",
+          "wuwaterm-0.34.0-py3-none-any.whl": "0b4da4917422e9f3e5149dd137e7b3a622a2e2c78a4a9a16bbb259fbbdb16e31",
+          "wuwaterm-0.34.0.tar.gz": "cb8b0bd06d79544067f46c528f9968e8dcdfe68ab6a4e8a9010b49b45da5fcf1",
+          "wuwaterm-core-0.34.0-linux-x64.tar.gz": "c802209c97bae2816096bb52d478c41670435d626e003b42cf0e8e1ae9d5a317",
+          "wuwaterm-core-0.34.0-windows-x64.zip": "486d73e62b8bdebee49a2fa1e8a85f46db60f27ef8ab36b030868cc72d18ea39",
+          "wuwaterm-selfhost-0.34.0.tar.gz": "124ea9e91837bdecd44088087e9f57a74805114a648e82a7912114abfb82baea",
+          "wuwaterm-text-kernel-wasm-0.34.0.tar.gz": "43e0296a6ac42d9390ec650afe609334c83bb9c95eff8dc3609201369154acb3",
+          "wuwaterm_text_kernel-0.4.4-cp311-abi3-manylinux_2_34_x86_64.whl": "ffce31c3b9d63a415d3cb49660ae765507a808f7e3260246cc30f1c037cc313b",
+          "wuwaterm_text_kernel-0.4.4-cp311-abi3-win_amd64.whl": "4b0c1f09064115f0189d3129aaf14a6a978a78064ca6d53b16a46d9e1885c4c6"
         },
-        "manifest_note": "Runtime sha256:440120adbb24531f6bab81ff9e65addd855211578e4fe52da32cd1269620714a, builder sha256:0025216da0ccc2608d00333b905681c388bf8396d72c03b36b03d8d2a3c97c4e. CI 51013015242, dry run 51014317255, release 51015528203 and image promotion 51017334885 passed.",
-        "note": "Core 0.33.0 adds translation-stream-v1 and knowledge-inspect-v1. Native wheels 0.4.4 were rebuilt at 87446af8. The Rust kernel stays at 0.4.0. Both databases carry over from 0.32.6."
+        "manifest_note": "Runtime sha256:0b1a6dafe4fd4bbe449a4993d6c29b9253b8624ad677c95e814e1b8ad892bfe1, builder sha256:33253f769d75b7ee16e23bbe8e59cfbeba557d5ef9694476b435f9364a7b8ae7. CI 51317663404 and dry run 51317791293 passed. Run 51318859156 built all assets and pushed both images. Draft creation returned HTTP 403. The maintainer draft used the same ten assets, verified byte for byte. Image promotion 51320657446 passed.",
+        "note": "Core 0.34.0 uses WutheringData 4.0.0 (fb2fb23e). Upgrade both databases together."
       }
     },
     {
@@ -1108,7 +1143,7 @@
         "https://github.com/My-Denia/WuwaTerm-Telegram/blob/8845e105c07018743fdefa820c52940d8a065699/README.md",
         "https://github.com/My-Denia/WuwaTerm-Telegram/blob/8845e105c07018743fdefa820c52940d8a065699/docs/artifact-verification.md"
       ],
-      "adoption_note": "Telegram 0.18.0 at 8845e105c07018743fdefa820c52940d8a065699 runs in HTTP mode with Core 0.34.0. Image ID sha256:d20f9dc2c78553fee00c67ae6341c6a324d9145ef57d169e27e5c2c84f4c3771 matches the published OCI manifest. Health returned ready with zero restarts.",
+      "adoption_note": "Telegram 0.18.0 at 8845e105c07018743fdefa820c52940d8a065699 runs in HTTP mode with Core 0.35.0. Image ID sha256:d20f9dc2c78553fee00c67ae6341c6a324d9145ef57d169e27e5c2c84f4c3771 matches the published OCI manifest. Health returned ready with zero restarts.",
       "archived_releases": [
         {
           "version": "0.16.1",
