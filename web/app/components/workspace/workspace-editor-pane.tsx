@@ -290,7 +290,8 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const latest = reports.at(-1) ?? null;
   // The last whole-text translation describes the editors only while both texts are still the ones it produced.
   const quickResult = lastTranslation && lastTranslation.source === source && lastTranslation.text === target ? lastTranslation : null;
-  // Translating is the next step with no translation yet, or when this page's translation is left behind by its source.
+  // Translating leads with no translation yet, or when the source moved on from a translation still as the machine wrote
+  // it: an edited one must not be one click on the main button from being replaced.
   const translatePrimary = !!source.trim() && (!target.trim() || (lastTranslation?.text === target && lastTranslation.source !== source));
   // Over 2,000 characters the translate button runs the segment-by-segment translation and sits, with the run's progress,
   // between the source and the translation (above both when they are side by side).
