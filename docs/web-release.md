@@ -4,6 +4,14 @@ The Web workspace lives in `web/`. Its product releases use the tag namespace
 `web-v<version>` in this repository; the bundles keep the product tag
 `v<version>` that the installer compares. The two are different on purpose.
 
+## Release notes
+
+Prepare the Web version in `web/package.json` and `web/package-lock.json`.
+Write the user-visible changes in `web/releases/<version>.md`.
+Publication reads this file from the dispatch commit. Keep published notes
+unchanged so a later run can verify the existing release body. Older releases
+without a notes file retain their original generated description.
+
 ## Candidate, then publication
 
 Both runs are manual, from `.github/workflows/web-release.yml`, and must be

@@ -30,20 +30,20 @@ const WORKBENCH = {
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 
-function candidate(staging, variant, basePath, { ci = CI, source = SOURCE } = {}) {
+function candidate(staging, variant, basePath, { ci = CI, source = SOURCE, version = VERSION } = {}) {
   const directory = join(staging, variant);
   const bundle = join(directory, 'bundle');
   mkdirSync(bundle, { recursive: true });
   writeFileSync(join(bundle, 'server.js'), `// ${variant}\n`);
   const info = {
-    format: 'wuwaterm-web-selfhost-v1', tag: PRODUCT, tag_status: 'proposed', version: VERSION,
+    format: 'wuwaterm-web-selfhost-v1', tag: `v${version}`, tag_status: 'proposed', version,
     source_sha: source, source_base_sha: null, source_tree: TREE,
     source_export_excludes: ['.openai'], build_node: 'v24.22.2', platform: 'linux-x64',
     base_path: basePath, ci,
   };
   writeFileSync(join(bundle, 'BUILD-INFO.json'), JSON.stringify(info));
   const suffix = basePath ? `prefix-${digest(basePath).slice(0, 12)}` : 'root';
-  const archiveName = `wuwaterm-web-${PRODUCT}-linux-x64-${suffix}.tar.gz`;
+  const archiveName = `wuwaterm-web-v${version}-linux-x64-${suffix}.tar.gz`;
   execFileSync('tar', ['-czf', join(directory, archiveName), '-C', directory, 'bundle']);
   const archiveBytes = readFileSync(join(directory, archiveName));
   const manifestBytes = Buffer.from(`${JSON.stringify({ ...info, archive: { name: archiveName, sha256: digest(archiveBytes) } })}\n`);
@@ -68,7 +68,7 @@ function workspace(t, options = {}) {
   candidate(staging, 'prefix', '/private', options);
   const workbench = join(root, 'workbench');
   mkdirSync(workbench);
-  workbenchTree(workbench);
+  workbenchTree(workbench, { ...WORKBENCH, version: options.version ?? VERSION });
   return { root, staging, workbench, output: join(root, 'release') };
 }
 
@@ -324,6 +324,17 @@ function mockGitHub(t, { lagFirstListAfterCreate = false, createdOverrides = {} 
   return state;
 }
 
+test('stage uses the versioned Web release notes for 0.20.0', async t => {
+  const version = '0.20.0';
+  const tag = `web-v${version}`;
+  const space = workspace(t, { version });
+  assemble(options(space, { version, releaseTag: tag }));
+  mockGitHub(t);
+  const release = await stage({ releaseDir: space.output, tag, source: SOURCE, repo: REPO });
+  const notes = new URL(`../releases/${version}.md`, import.meta.url);
+  assert.equal(release.body, readFileSync(notes, 'utf8').trim());
+});
+
 test('stage uses the created draft id when the release list lags behind creation and refuses a wrong created target', async t => {
   const space = workspace(t);
   assemble(options(space));
@@ -335,6 +346,7 @@ test('stage uses the created draft id when the release list lags behind creation
   const release = await stage({ releaseDir: space.output, tag: RELEASE, source: SOURCE, repo: REPO });
   assert.equal(release.id, 4242);
   assert.equal(release.draft, true);
+  assert.ok(release.body.startsWith(`WuwaTerm Web ${PRODUCT} (${RELEASE})\n\nSelf-host root`));
   assert.equal(lagging.posts, 1);
   assert.equal(lagging.listsAfterCreate, 0);
   assert.deepEqual(
