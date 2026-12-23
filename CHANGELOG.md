@@ -3,28 +3,39 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
-## Unreleased
+## 0.35.0 - 2026-12-23
+
+- **Upgrading from 0.34.0:** Update the runtime only. Keep both databases.
+  Default installations and HTTP clients need no changes.
+- **Custom settings:** Remove `WUWATERM_TRANSLATION_DOCUMENT_BRIEF` and
+  `WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT`. If you set
+  `WUWATERM_TRANSLATION_THINKING_EN_ZH=auto`, unset it to use the default
+  (`disabled`) or choose an explicit thinking mode.
+- **Python callers:** Stop passing or reading `TranslationContext.doc_state`
+  and `LlmRuntimeConfig.thinking_auto_max_effort`. Both fields were removed.
+- The standalone Linux and Windows bundles now use managed Python 3.12.16.
+  Release checks verify the bundled OpenSSL 3.5 series (#692).
+- The API starts listening before loading trusted certificates for model
+  requests. Model clients share the loaded TLS context (#693).
 
 - Removed the opt-in `DocumentBrief` pre-analysis and `DocState`.
   `WUWATERM_TRANSLATION_DOCUMENT_BRIEF` is no longer read: a deployment that
   set it to `on` loses the extra model call and the confirmed renderings the
   brief added to later segments of a long text. With the default (`off`),
   translation requests are unchanged. Long-text cache keys drop the brief
-  field; the cache is in memory only. In the Python API,
-  `TranslationContext.doc_state` is gone.
+  field. The cache is in memory only (#689).
 - Removed the `auto` thinking value and its no-thinking retry after a
   timeout; the 2026-12-14 decision to default both directions to `disabled`
   superseded it. A deployment that still sets
   `WUWATERM_TRANSLATION_THINKING_EN_ZH=auto` or
   `WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT` starts normally, logs one
-  warning per variable in each process and runs the default. Explicit values behave as before and default
-  requests are unchanged. `timeout_fallback` stays in the API enum but is no
+  warning per variable in each process and runs the default. Explicit modes
+  behave as before. `timeout_fallback` stays in the API enum but is no
   longer produced, and its counters are gone from the strategy log line, the
   runtime metrics and `scripts/summarize_runtime_metrics.py`. The unused
   translation-side ambiguous one-character name exposure was removed with
-  it; review's `ambiguous-mention-v1` is unchanged. In the Python API,
-  `LlmRuntimeConfig.thinking_auto_max_effort` is gone. Translation cache
-  keys change; the cache is in memory only.
+  it; review's `ambiguous-mention-v1` is unchanged. Translation cache keys
+  change only in memory (#695).
 - A protected-text request with `fallback_to_plain` now logs why the protected
   attempt was rejected before it retries as plain text.
 
