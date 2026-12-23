@@ -89,8 +89,14 @@ review in place: the texts, the history, the caret and an IME composition stay,
 and nothing asks to hand the text over. It never switches back on its own, and
 quick mode is unavailable while the document is past the limit.
 
-In manuscript review, select text and choose **Look up selection** to query the
-official dictionary. With four-language lookup enabled, check the detected language
+The review panel of manuscript review starts closed. The button under the
+translation opens it and shows how many items are waiting; a manuscript that
+arrives with results or choices opens it. The toolbar keeps **Inspect
+selection**; the layout, display, dictionary lookup, glossary and list tools are
+under **More**. Exports are under **Export** below the manuscript.
+
+In manuscript review, select text and choose **Look up selection** under
+**More** to query the official dictionary. With four-language lookup enabled, check the detected language
 and choose a Chinese–English pair to edit. Japanese and Korean queries stay in
 lookup. Prefix and substring suggestions are labelled separately from exact hits.
 
@@ -130,7 +136,8 @@ imported file. Cross-page links use full document navigation so browser Back,
 Forward and reload request the browser's own warning. Cancelling retains the
 manuscript, decisions and reports. A crash or forced quit can still discard the page.
 
-**My terms (reference).** A collapsible panel in the workspace holds a personal term
+**My terms (reference).** A collapsible panel in the workspace (in manuscript review,
+the **Terms & glossary** tab of the review panel) holds a personal term
 list in the format `wuwaterm-termbase-v1`
 ([contract](../contracts/termbase-v1/SPEC.md)): import and export are explicit file
 actions, entries are added, edited and deleted in page memory, and a reload empties

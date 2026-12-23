@@ -275,7 +275,6 @@ test('a long source keeps the automatic direction and translates by segment; onl
     },
   });
   await doc.loadCapabilities();
-  doc.setRetrievalMode('lexical');
   const settled = async () => {
     for (let i = 0; i < 200 && doc.getSnapshot().run.items.some(item => item.status !== 'done'); i += 1) await new Promise(setImmediate);
   };
@@ -289,7 +288,7 @@ test('a long source keeps the automatic direction and translates by segment; onl
   await doc.translateInReview();
   await settled();
   assert.equal(sent.length, 3);
-  assert.deepEqual(sent.slice(1).map(body => [body.to, body.context.retrieval_mode]), [['zh', 'lexical'], ['zh', 'lexical']]);
+  assert.deepEqual(sent.slice(1).map(body => [body.to, body.context.retrieval_mode]), [['zh', 'auto'], ['zh', 'auto']]);
   const translated = doc.getSnapshot().draft.target;
   assert.match(translated, /^译文2。\s+译文3。\s*$/u);
 

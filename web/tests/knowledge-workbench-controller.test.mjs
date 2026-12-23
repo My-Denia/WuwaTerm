@@ -93,18 +93,13 @@ async function flushMicrotasks(rounds = 14) {
 test('session defaults, setters, and clearPromptReferences behave as specified', () => {
   const doc = createWorkbenchController({ clock: clock(), onPoolRefresh: () => {} });
   const init = doc.getSnapshot();
-  assert.equal(init.retrievalMode, 'auto');
   assert.equal(init.includePromptReferences, true);
   assert.equal(init.documentPromptReference, null);
   assert.deepEqual(init.segmentPromptReferences, {});
 
-  doc.setRetrievalMode('lexical');
   doc.setIncludePromptReferences(false);
-  assert.equal(doc.getSnapshot().retrievalMode, 'lexical');
   assert.equal(doc.getSnapshot().includePromptReferences, false);
 
-  doc.setRetrievalMode('off');
-  assert.equal(doc.getSnapshot().retrievalMode, 'off');
   doc.clearPromptReferences();
   assert.equal(doc.getSnapshot().documentPromptReference, null);
   assert.deepEqual(doc.getSnapshot().segmentPromptReferences, {});
@@ -131,7 +126,6 @@ test('retrieval_mode and include_prompt_references obey strict capability and to
         });
       },
     });
-    doc.setRetrievalMode('lexical');
     doc.editText('source', '今汐');
     await doc.translateInReview();
     assert.deepEqual(bodies, [{ text: '今汐', include_prompt_references: true }]);
@@ -151,7 +145,6 @@ test('retrieval_mode and include_prompt_references obey strict capability and to
         return jsonReply({ kind: 'llm', text: 'Jinhsi', direction: 'en', dictionary_miss: false, request_id: 'req-ctx-only' });
       },
     });
-    doc.setRetrievalMode('off');
     doc.editText('source', '今汐');
     await doc.translateInReview();
     assert.deepEqual(bodies, [{ text: '今汐', context: {} }]);
@@ -178,22 +171,20 @@ test('retrieval_mode and include_prompt_references obey strict capability and to
         });
       },
     });
-    doc.setRetrievalMode('off');
     doc.setIncludePromptReferences(false);
     doc.editText('source', '今汐');
     await doc.translateInReview();
-    assert.deepEqual(bodies[0], { text: '今汐', context: { retrieval_mode: 'off' } });
+    assert.deepEqual(bodies[0], { text: '今汐', context: { retrieval_mode: 'auto' } });
     // Toggle off on an LLM translation must NOT create a references:null pseudo-record.
     assert.equal(doc.getSnapshot().documentPromptReference, null);
 
     doc.setIncludePromptReferences(true);
-    doc.setRetrievalMode('lexical');
     doc.setWorkspaceMode('manuscript');
     await doc.translateInReview();
     assert.deepEqual(bodies[1], {
       text: '今汐',
       to: 'en',
-      context: { retrieval_mode: 'lexical' },
+      context: { retrieval_mode: 'auto' },
       include_prompt_references: true,
     });
     const snap = doc.getSnapshot();
@@ -342,15 +333,14 @@ test('batch segment translation (blank + partial_tail) and translatePair record 
     },
   });
 
-  doc.setRetrievalMode('lexical');
   doc.editText('source', `${p1}\n\n${p2}`);
   await doc.startTranslateRun();
   await flushMicrotasks();
 
   assert.equal(sent.length, 2);
-  assert.equal(sent[0].context.retrieval_mode, 'lexical');
+  assert.equal(sent[0].context.retrieval_mode, 'auto');
   assert.equal(sent[0].include_prompt_references, true);
-  assert.equal(sent[1].context.retrieval_mode, 'lexical');
+  assert.equal(sent[1].context.retrieval_mode, 'auto');
   assert.equal(sent[1].include_prompt_references, true);
 
   let snap = doc.getSnapshot();
@@ -375,10 +365,9 @@ test('batch segment translation (blank + partial_tail) and translatePair record 
   assert.equal(snap.segmentPromptReferences[2]?.targetRevision, snap.targetRevision);
 
   // Single-pair retranslation updates segment 1 with entryKind: 'pair'
-  doc.setRetrievalMode('off');
   await doc.translatePair(1);
   snap = doc.getSnapshot();
-  assert.equal(sent[3].context.retrieval_mode, 'off');
+  assert.equal(sent[3].context.retrieval_mode, 'auto');
   assert.equal(sent[3].include_prompt_references, true);
   assert.equal(snap.segmentPromptReferences[1]?.entryKind, 'pair');
   assert.equal(snap.segmentPromptReferences[1]?.segmentIndex, 1);
@@ -652,7 +641,6 @@ test('editing text increments revisions for staleness detection, replaceWithText
       prompt_references: samplePromptReferences(),
     }),
   });
-  doc.setRetrievalMode('lexical');
   doc.setIncludePromptReferences(true);
   doc.setWorkspaceMode('manuscript');
   doc.editText('source', '今汐');
@@ -684,12 +672,11 @@ test('editing text increments revisions for staleness detection, replaceWithText
     assert.equal(saved.content.includes(forbidden), false, `.wuwaterm JSON string must not contain ${forbidden}`);
   }
 
-  // replaceWithText clears documentPromptReference & segmentPromptReferences while preserving retrievalMode & includePromptReferences
+  // replaceWithText clears documentPromptReference & segmentPromptReferences while preserving includePromptReferences
   doc.replaceWithText('新的稿件');
   const afterReplace = doc.getSnapshot();
   assert.equal(afterReplace.documentPromptReference, null);
   assert.deepEqual(afterReplace.segmentPromptReferences, {});
-  assert.equal(afterReplace.retrievalMode, 'lexical');
   assert.equal(afterReplace.includePromptReferences, true);
 
   // Translate again then clearDraft -> clears records while preserving session toggles
@@ -699,7 +686,6 @@ test('editing text increments revisions for staleness detection, replaceWithText
   const afterClear = doc.getSnapshot();
   assert.equal(afterClear.documentPromptReference, null);
   assert.deepEqual(afterClear.segmentPromptReferences, {});
-  assert.equal(afterClear.retrievalMode, 'lexical');
   assert.equal(afterClear.includePromptReferences, true);
 
   doc.dispose();

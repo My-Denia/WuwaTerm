@@ -845,6 +845,8 @@ export const ConsistencyLqaLayer = memo(function ConsistencyLqaLayer({
     </article>;
   };
 
+  // An empty section here would still put a divider above the first real one.
+  if (!scan.issues.length && !scan.truncated && !scanError) return null;
   return <section className="layer-panel layer-consistency" aria-labelledby={scan.issues.length > 0 ? 'consistency-lqa-title' : undefined} data-layer="consistency">
     {scan.issues.length > 0 && <div className="track-head">
       <h3 id="consistency-lqa-title">{fill(c.title, { n: scan.issues.length })}</h3>

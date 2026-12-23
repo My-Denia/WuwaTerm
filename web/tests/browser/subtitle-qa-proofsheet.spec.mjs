@@ -3,7 +3,7 @@
 // Every /api route is a local fake; zero live quota or external requests.
 import { test, expect } from '@playwright/test';
 import { msg } from '../../lib/messages.ts';
-import { fillEditor } from '../helpers/editor.mjs';
+import { fillEditor, openReview, readEditorSelection } from '../helpers/editor.mjs';
 import { downloadFrom, openMoreActions, openWorkbench } from '../helpers/semantic-routes.mjs';
 
 const M = msg('zh');
@@ -29,6 +29,9 @@ async function uploadStructuredFile(page, name, text, mimeType) {
     mimeType,
     buffer: Buffer.from(text, 'utf8'),
   });
+  // Importing a new document closes the review panel.
+  await expect(page.getByTestId('structured-format-bar')).toBeVisible();
+  await openReview(page);
 }
 
 test('non-SRT hides Subtitle QA panel while CSV exports a BOM + formula-neutralized 5-column proofsheet', async ({ page }) => {
@@ -109,8 +112,7 @@ test('SRT QA renders natural findings without internal codes, recomputes on pres
     expect(panelText).not.toContain(code);
   }
 
-  // Overview button and review tab badge include Subtitle QA findings.
-  await expect(page.locator('.layer-overview [data-layer="subtitle-qa"]')).toContainText('字幕质检');
+  // The review tab badge includes Subtitle QA findings.
   await expect(page.locator('#inspector-tab-review .inspector-badge')).toBeVisible();
 
   // Filter to errors only -> only timing overlap remains.
@@ -123,7 +125,7 @@ test('SRT QA renders natural findings without internal codes, recomputes on pres
 
   // Clicking the finding jumps the active segment to cue #2 (segment 2 / 3).
   await errorRows.first().click();
-  await expect(page.getByTestId('editor-segment-indicator')).toContainText('2 / 3');
+  await expect.poll(async () => (await readEditorSelection(page, '#review-target')).text).toBe('=SUM(1,1)');
 
   // Uncheck errors-only and switch preset to cjk_strict -> recomputes with stricter threshold (12 CPS).
   await errorsOnly.uncheck();
@@ -158,6 +160,7 @@ test('SRT QA renders natural findings without internal codes, recomputes on pres
   await confirmDialog.getByRole('button', { name: '导入并替换', exact: true }).click();
   await expect(confirmDialog).toBeHidden();
   await expect(page.getByTestId('structured-format-bar')).toContainText('clean-ep02.srt');
+  await openReview(page);
   await fillEditor(page, '#review-target', '今汐抵达今州。\n\n共鸣已开启。');
   await presetSelect.selectOption('cjk_standard');
 

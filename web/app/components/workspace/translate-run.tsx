@@ -2,7 +2,7 @@
 
 // By the translate button in manuscript mode: what a long source will do, continuing a partial translation, and the
 // running translation's progress. It subscribes by itself so the run clock does not re-render the editors.
-import { memo, useDeferredValue, useEffect, useMemo, useRef } from 'react';
+import { memo, useDeferredValue, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { scalarLength } from '../../../lib/editor-coords';
 import { isLong } from '../../../lib/long-review.ts';
 import { fill, msg } from '../../../lib/messages';
@@ -24,12 +24,14 @@ const selectTranslateRun = (s: WorkbenchSnapshot) => ({
   lastTranslation: s.lastTranslation,
 });
 
-export const TranslateRun = memo(function TranslateRun({ doc, lang, translationClosed, copied, onCopy }: {
+export const TranslateRun = memo(function TranslateRun({ doc, lang, translationClosed, copied, onCopy, children }: {
   doc: WorkbenchController;
   lang: UiLanguage;
   translationClosed: boolean;
   copied: 'done' | 'failed' | null;
   onCopy: () => void;
+  /** The way into the review, beside copying the result. */
+  children?: ReactNode;
 }) {
   const { draft, semantic, basis, run, now, pairTranslating, tmPreparing, lastTranslation } = useWorkbenchSelector(doc, selectTranslateRun, shallowEqual);
   const s = semanticMsg(lang);
@@ -55,7 +57,7 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
     onClick={() => { if (resumeRun) doc.resumeRun(); else void doc.startTranslateRun(); }}>{s.resumeTranslate}</button>;
 
   // Once nothing is left to translate, the whole result can be taken from where the progress was.
-  const copyable = !!draft.target.trim() && !runActive && !resumeRun && !resumeText && (translating || isLong(draft));
+  const copyable = !!draft.target.trim() && !runActive && !resumeRun && !resumeText && (translating || isLong(draft) || lastTranslation?.text === draft.target);
   const m = msg(lang);
   const copyControls = copyable && <>
     <button type="button" className="secondary-button" onClick={onCopy}>{copied === 'done' ? m.translation.copied : m.translation.copy}</button>
@@ -76,13 +78,13 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
     {blankLong && !runActive && !resumeRun && <div className="long-translate"><p>{s.translateLongHint}</p></div>}
     {resumeText && !translating && <div className="long-translate">
       <p>{s.translateResumeHint}</p>
-      <div className="actions">{continueButton}</div>
+      <div className="actions">{continueButton}{children}</div>
     </div>}
     {translating && <div className="translate-run" data-testid="translate-run">
       <RunProgress lang={lang} run={run} now={now} />
       <p className="run-count">{fill(s.translateProgress, runProgress(run) as { done: number; total: number })}</p>
-      <RunActions doc={doc} lang={lang} run={run} pauseRef={pauseRef} continueButton={continueButton || copyControls} />
+      <RunActions doc={doc} lang={lang} run={run} pauseRef={pauseRef} continueButton={(continueButton || copyControls || children) && <>{continueButton || copyControls}{children}</>} />
     </div>}
-    {!translating && copyControls && <div className="actions run-copy">{copyControls}</div>}
+    {!translating && !resumeText && (copyControls || children) && <div className="actions run-copy">{copyControls}{children}</div>}
   </>;
 });

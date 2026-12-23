@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { msg } from '../../lib/messages.ts';
 import { S, fillPair, openManuscript, openWorkbench, rng, semanticResponse } from '../helpers/semantic-routes.mjs';
-import { expectEditorValue, fillEditor, openInspectorTab, readEditorScroll, setEditorScroll, setEditorSelection } from '../helpers/editor.mjs';
+import { expectEditorValue, fillEditor, openInspectorTab, openMenu, readEditorScroll, setEditorScroll, setEditorSelection } from '../helpers/editor.mjs';
 import { camellyaManuscript, termGroupReport } from '../helpers/term-group-fixture.mjs';
 import { dictionary, echo, FRESH_MATCHER_REVISION, hash } from '../fixtures/manuscript.mjs';
 
@@ -99,6 +99,7 @@ test('synchronized scrolling syncs source and target by ratio, respects toggle O
   const lines = (prefix, n) => Array.from({ length: n }, (_, i) => `${prefix} ${i + 1}: 今汐与声骸`).join('\n');
   await fillPair(page, `今汐。\n${lines('原文行', 60)}\n声骸。`, `Jinhsi.\n${lines('Target line', 60)}\nEcho.`);
 
+  await openMenu(page, 'tools-menu');
   const syncBtn = page.getByRole('button', { name: M.workspace.syncScroll, exact: true });
   await expect(syncBtn).toHaveAttribute('aria-pressed', 'true');
 
@@ -252,6 +253,7 @@ test('promote term finding, semantic issue, and editor selection to in-memory pe
   // 3) Promote from editor selection (source + target selected).
   await setEditorSelection(page, '#review-source', 0, 2);
   await setEditorSelection(page, '#review-target', 0, 6);
+  await openMenu(page, 'tools-menu');
   await page.getByRole('button', { name: M.termbase.promoteSelection, exact: true }).click();
   await expect(page.locator('.termbase-promote-status')).toContainText('今汐 → Jinhsi');
   await expect(page.locator('[data-inspector-tab="terms"] .inspector-badge')).toHaveText('3');
@@ -282,6 +284,7 @@ test('Markdown reading preview renders formatting safely, neutralizes XSS, and p
   ].join('\n');
   await fillPair(page, rawMd, targetMd);
 
+  await openMenu(page, 'tools-menu');
   const toggle = page.getByRole('button', { name: M.workspace.markdownPreview, exact: true });
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');

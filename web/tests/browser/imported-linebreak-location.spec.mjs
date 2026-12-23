@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
-import { openManuscript } from '../helpers/semantic-routes.mjs';
-import { expectEditorValue, readEditorSelection, readEditorValue, setEditorSelection } from '../helpers/editor.mjs';
+import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
+import { expectEditorValue, readEditorSelection, readEditorValue, setEditorSelection, openReview } from '../helpers/editor.mjs';
 import { fixture } from '../fixtures/manuscript.mjs';
 import { serializeWorkfile } from '../../lib/manuscript.js';
 
@@ -29,6 +29,7 @@ async function open(page) {
 }
 
 async function download(page, name) {
+  await revealAction(page, name);
   const waiting = page.waitForEvent('download');
   await page.getByRole('button', { name, exact: true }).click();
   const parts = [];
@@ -74,6 +75,7 @@ test('manual alignment uses raw CRLF report coordinates for selected normalized 
   const content = serializeWorkfile({ source, target, direction: 'en', alignments: null, choices: [], history: [] });
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'alignment.json', mimeType: 'application/json', buffer: Buffer.from(content) });
   await expectEditorValue(page, '#review-source', source.replace(/\r\n/g, '\n'));
+  await openReview(page);
   for (const [selector, term] of [['#review-source', '今汐'], ['#review-target', 'Jinhsi']]) {
     const val = await readEditorValue(page, selector);
     const start = val.indexOf(term);

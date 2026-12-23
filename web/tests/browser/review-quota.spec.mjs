@@ -107,6 +107,7 @@ test('a full review quota disables the two admission buttons and leaves local ac
   expect(reviews).toHaveLength(0);
 
   for (const name of ['保存稿件', '导入稿件', '导出译文', '导出当前结果', '导出 Markdown 报告']) {
+    await revealAction(page, name);
     await expect(page.getByRole('button', { name, exact: true })).toBeEnabled();
   }
   await fillEditor(page, '#review-source', '今汐在。');

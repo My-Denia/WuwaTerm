@@ -98,7 +98,7 @@ import type {
   PromptReferenceItem, PromptReferenceRecord, PromptReferencesData, Region, RunItem,
   RunKind, RunState, SemanticDecisionCommand, SemanticDecisionResult, SemanticState,
   SessionBasis, Snapshot, Span, StructuredColumnChangeOutcome, TargetRevisionCommand, TargetRevisionResult,
-  TermCandidateRef, TermFindingRef, TermOccurrenceAction, TranslationRetrievalMode,
+  TermCandidateRef, TermFindingRef, TermOccurrenceAction,
 } from './workbench-model.ts';
 import {
   EMPTY_DRAFT,
@@ -147,6 +147,7 @@ import { paragraphProtectionNeeded, remapParagraphProtection } from './workbench
 import {
   canResumeTranslateRun as tmCanResumeTranslateRun,
   hasResumableTranslate as tmHasResumableTranslate,
+  holdsFinishedTranslation as tmHoldsFinishedTranslation,
   pendingTranslateSources as tmPendingTranslateSources,
   sendTranslate,
   startIncrementalTmTranslateRun as tmStartIncrementalRun,
@@ -205,7 +206,6 @@ export type {
   RunSubtitleQaOptions,
   SubtitleQaState,
   TranslationBaseline,
-  TranslationRetrievalMode,
   TranslationStreamState,
   WorkbenchClock,
   WorkbenchControllerOptions,
@@ -328,7 +328,6 @@ export class WorkbenchController {
       targetedReview: emptyTargetedReview(),
       tmReceipt: null,
       tmPreparing: false,
-      retrievalMode: 'auto',
       includePromptReferences: true,
       sendUserMemoryReferences: false,
       documentPromptReference: null,
@@ -832,7 +831,6 @@ export class WorkbenchController {
   toggleUsePrecedents(): void { this.setState({ usePrecedents: !this.state.usePrecedents }); }
   setAutoPropagateOnConfirm(enabled: boolean): void { this.setState({ autoPropagateOnConfirm: enabled }); }
   dismissAutoPropagateFeedback(): void { this.setState({ lastAutoPropagate: null }); }
-  setRetrievalMode(mode: TranslationRetrievalMode): void { this.setState({ retrievalMode: mode }); }
   setIncludePromptReferences(include: boolean): void { this.setState({ includePromptReferences: include }); }
   setSubtitleQaPreset(preset: SrtQaPreset): void {
     const prevEffective = effectiveSubtitleQaPreset(this.state);
@@ -1122,6 +1120,7 @@ export class WorkbenchController {
     return tmHasResumableTranslate(this.host, d, semanticState, basis, last);
   }
   canResumeTranslateRun(): boolean { return tmCanResumeTranslateRun(this.host); }
+  holdsFinishedTranslation(): boolean { return tmHoldsFinishedTranslation(this.host); }
   pendingTranslateSources(run: RunState): { start: number; end: number }[] { return tmPendingTranslateSources(this.host, run); }
   startSemanticRun(only?: PairView[], lang?: UiLanguage): void { runStartSemantic(this.host, only, lang); }
   startTermRun(onlyIndices?: readonly number[]): void {

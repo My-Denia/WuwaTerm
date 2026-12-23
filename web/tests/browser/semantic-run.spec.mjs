@@ -1,9 +1,10 @@
 import { test, expect } from '@playwright/test';
 import { serializeWorkfile } from '../../lib/manuscript.js';
+import { openReview } from '../helpers/editor.mjs';
 import { S, SE, fill, busy, failure, openWorkbench, switchTo, fillPair, longPair, zhParagraph, enParagraph, TRIO, trioResponse, semanticResponse } from '../helpers/semantic-routes.mjs';
 
 const status = page => page.locator('.run-phase');
-const progress = page => page.locator('.segment-head p');
+const progress = page => page.locator('.segment-progress');
 const start = page => page.getByRole('button', { name: S.start, exact: true });
 
 test('a semantic result finishing its document hashes cannot enter a newly opened identical manuscript', async ({ page }) => {
@@ -34,7 +35,7 @@ test('a semantic result finishing its document hashes cannot enter a newly opene
   await page.evaluate(() => { window.__holdDigests = false; window.__digestReleases.splice(0).forEach(release => release()); });
   await page.waitForTimeout(150);
   await expect(page.locator('.segment-chip')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: S.overviewSemanticNone, exact: true })).toBeVisible();
+  await expect(page.locator('.semantic-item')).toHaveCount(0);
   await expect(page.locator('.notice-state')).toContainText('已在本地恢复稿件');
 });
 
@@ -66,6 +67,7 @@ test('an obsolete not-reviewed result cannot fail a new run for the same manuscr
     await page.getByLabel('选择稿件文件').setInputFiles({ name: 'same-text.json', mimeType: 'application/json', buffer: Buffer.from(file) });
     await page.getByRole('dialog', { name: '用导入的稿件替换当前稿件？' }).getByRole('button', { name: '导入并替换', exact: true }).click();
     await expect(page.locator('.notice-state')).toContainText('已在本地恢复稿件');
+    await openReview(page);
     await start(page).click();
     await expect.poll(() => rec.semantic.length).toBe(2);
     await page.evaluate(() => { window.__holdDigest = false; window.__releaseDigest(); });
@@ -78,20 +80,17 @@ test('an obsolete not-reviewed result cannot fail a new run for the same manuscr
   await expect(page.locator('.segment-chip').first()).toContainText(S.segReviewed);
 });
 
-test('the overview and the two tracks keep deterministic terms apart from model issues', async ({ page }) => {
+test('the two tracks keep deterministic terms apart from model issues', async ({ page }) => {
   await openWorkbench(page, { respond: trioResponse() });
-  const overview = page.getByRole('group', { name: S.overviewAria });
-  await expect(overview.getByRole('button', { name: fill(S.overviewTerms, { n: 0 }), exact: true })).toBeVisible();
-  await expect(overview.getByRole('button', { name: S.overviewSemanticNone, exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: S.termTrackTitle })).toBeVisible();
   await expect(page.getByRole('heading', { name: S.semanticTrackTitle })).toBeVisible();
   await expect(page.locator('.semantic-track .track-note')).toContainText('可能有误、请自行判断');
-  await expect(page.locator('.semantic-track .track-head')).toContainText(S.experimental);
+  await expect(page.locator('.semantic-track h3')).toContainText(S.experimental);
   await expect(page.locator('.semantic-track .track-note')).toContainText('实验性功能。');
   await fillPair(page, TRIO.source, TRIO.target);
   await start(page).click();
-  await expect(overview.getByRole('button', { name: fill(S.overviewSemantic, { n: 3, pending: 3 }), exact: true })).toBeVisible();
-  await expect(overview.getByRole('button', { name: fill(S.overviewTerms, { n: 0 }), exact: true })).toBeVisible();
+  await expect(page.locator('.semantic-item')).toHaveCount(3);
+  await expect(page.locator('.term-track .term-result')).toHaveCount(0);
 });
 
 test('a long manuscript is reviewed one segment at a time with only the previous segment as context', async ({ page }) => {
@@ -208,11 +207,23 @@ test('a failed segment is retried alone from the segment list', async ({ page })
   await start(page).click();
   await expect(progress(page)).toContainText(fill(S.progress, { done: 3, total: 4 }), { timeout: 30_000 });
   await expect(progress(page)).toContainText(fill(S.progressFailed, { n: 1 }));
+  // Folded by hand, a list stays folded when its tab comes back; a further result unfolds it again.
+  const parts = page.locator('.segment-panel > details');
+  const suggestions = page.locator('details.semantic-track');
+  await page.evaluate(() => window.__unfoldReview.disconnect());
+  await suggestions.locator('> summary').click();
+  await parts.locator('> summary').click();
+  await page.locator('[data-inspector-tab="terms"]').click();
+  await page.locator('[data-inspector-tab="review"]').click();
+  await expect(parts).not.toHaveAttribute('open', '');
+  await expect(suggestions).not.toHaveAttribute('open', '');
+  await parts.locator('> summary').click();
   const failed = page.locator('.segment-chip').nth(1);
   await expect(failed).toContainText(S.segFailed);
   expect(rec.semantic).toHaveLength(4);
   await failed.getByRole('button', { name: S.segRetry, exact: true }).click();
   await expect(failed).toContainText(S.segReviewed);
+  await expect(suggestions).toHaveAttribute('open', '');
   expect(rec.semantic).toHaveLength(5);
   expect(rec.semantic[4].source).toBe(zhParagraph(2));
   expect(rec.semantic[4].target).toBe(enParagraph(2));

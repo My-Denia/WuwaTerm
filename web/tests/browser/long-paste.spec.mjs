@@ -29,14 +29,13 @@ async function openQuick(page, size, language, options = {}) {
   await page.goto(BASE + '/');
   await expect(page.locator('.pool-strip')).toContainText('/60', { timeout: 30_000 });
   await switchTo(page, language.button);
-  await expect(page.getByTestId('retrieval-mode-select')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('knowledge-lookup')).toBeVisible({ timeout: 15_000 });
   return rec;
 }
 
 async function paste(page, text) {
   await fillEditor(page, '#review-source', text);
   await expect(page.locator('.document-workspace')).toHaveAttribute('data-mode', 'manuscript');
-  await expect(page.locator('.review-quota')).toContainText('/ 60');
   await expect(page.locator('#review-target')).toHaveAttribute('data-editor-surface', 'cm6', { timeout: 15_000 });
 }
 
@@ -81,8 +80,6 @@ for (const size of SIZES) {
       release();
       await finished(page);
       await expectEditorContains(page, '#review-target', `Translated ${rec.translations.length}.`);
-      // The caret went to the beginning with the view, so the toolbar still names the segment on screen.
-      await expect(page.getByTestId('editor-segment-indicator')).toContainText('1 / 3');
       await expect(copyButton(page, language)).toBeInViewport({ ratio: 1 });
       await shot(page, testInfo, `4-done-${tag}`, { dark: language.code === 'zh' });
       expect(rec.translations.map(body => body.to)).toEqual(rec.translations.map(() => 'en'));
@@ -144,16 +141,15 @@ test('a translation cut off by the network says so and what to do', async ({ pag
   await finished(page);
 });
 
-test('an English article under the automatic direction goes to Chinese and keeps the background setting', async ({ page }) => {
+test('an English article under the automatic direction goes to Chinese and asks for automatic retrieval', async ({ page }) => {
   const [zh] = LANGUAGES;
   const rec = await openQuick(page, SIZES[0], zh);
-  await page.getByTestId('retrieval-mode-select').selectOption('lexical');
   await paste(page, longPair(3).target);
   await startButton(page, zh).click();
   await finished(page);
   expect(rec.translations.length).toBeGreaterThan(1);
   expect(rec.translations.map(body => [body.to, body.context.retrieval_mode]))
-    .toEqual(rec.translations.map(() => ['zh', 'lexical']));
+    .toEqual(rec.translations.map(() => ['zh', 'auto']));
 });
 
 test('a revised translation is replaced only after confirming, and undo brings it back', async ({ page }) => {

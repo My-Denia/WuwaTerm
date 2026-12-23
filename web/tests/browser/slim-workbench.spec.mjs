@@ -1,0 +1,140 @@
+// The manuscript workbench shows one thing to do at each step; the review panel stays closed until it is asked for.
+import { test, expect } from '@playwright/test';
+import { BASE, S, SE, installRoutes, longPair, openManuscript, switchTo } from '../helpers/semantic-routes.mjs';
+import { expectEditorContains, fillEditor } from '../helpers/editor.mjs';
+
+const SIZES = [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
+
+/** What the user sees in that state, light and dark; CI uploads it with the browser results. */
+async function shot(page, testInfo, name) {
+  for (const scheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.screenshot({ path: testInfo.outputPath(`${name}-${scheme}.png`), animations: 'disabled' });
+  }
+  await page.emulateMedia({ colorScheme: 'light' });
+}
+
+async function open(page, size, options = {}) {
+  await page.setViewportSize(size);
+  const rec = await installRoutes(page, options);
+  await page.goto(BASE + '/');
+  await expect(page.locator('.pool-strip')).toContainText('/60', { timeout: 30_000 });
+  await expect.poll(() => rec.capabilityCalls, { timeout: 15_000 }).toBeGreaterThan(0);
+  return rec;
+}
+
+const panel = page => page.locator('#workspace-inspector');
+const toggle = page => page.getByTestId('review-toggle');
+
+for (const size of SIZES) {
+  test(`each step offers its own next action at ${size.width}px`, async ({ page }, testInfo) => {
+    let release;
+    const hold = new Promise(resolve => { release = resolve; });
+    const rec = await open(page, size, { translateHold: { 2: hold } });
+    const tag = `${size.width}`;
+
+    // Nothing pasted: quick translation has no tool row, an empty manuscript offers import alone.
+    await expect(page.locator('.editor-toolbar')).toHaveCount(0);
+    await shot(page, testInfo, `1-empty-quick-${tag}`);
+    await openManuscript(page, { review: false });
+    await expect(panel(page)).toBeHidden();
+    await expect(toggle(page)).toHaveCount(0);
+    await expect(page.locator('.draft-actions button')).toHaveText(['导入稿件']);
+    await shot(page, testInfo, `1-empty-manuscript-${tag}`);
+
+    // Pasted: translate is the next step; nothing to check yet.
+    await fillEditor(page, '#review-source', longPair(3).source);
+    const start = page.getByRole('button', { name: S.translateLong, exact: true });
+    await expect(start).toBeEnabled();
+    await expect(page.locator('.editor-toolbar').getByRole('button', { name: '查证选区', exact: true })).toBeVisible();
+    await expect(toggle(page)).toHaveCount(0);
+    await expect(panel(page)).toBeHidden();
+    await shot(page, testInfo, `2-pasted-${tag}`);
+
+    // Translating: the run's own controls, the panel still closed.
+    await start.click();
+    await expect.poll(() => rec.translations.length).toBe(2);
+    await expect(page.getByRole('button', { name: S.pause, exact: true })).toBeVisible();
+    await expectEditorContains(page, '#review-target', 'Translated 1.');
+    await expect(toggle(page)).toHaveCount(0);
+    await expect(panel(page)).toBeHidden();
+    await shot(page, testInfo, `3-translating-${tag}`);
+    // Paused, the check is offered again at once, even with a segment still on its way.
+    await page.getByRole('button', { name: S.pause, exact: true }).click();
+    await expect(toggle(page)).toHaveText('检查译文');
+    release();
+    await page.getByRole('button', { name: S.resumeTranslate, exact: true }).click();
+
+    // Translated: copy or check, side by side; checking is offered, not opened.
+    const copy = page.getByRole('button', { name: '复制译文', exact: true });
+    await expect(copy).toBeVisible({ timeout: 30_000 });
+    await expect(toggle(page)).toHaveText('检查译文');
+    await expect(toggle(page)).toHaveAttribute('aria-expanded', 'false');
+    await expect(panel(page)).toBeHidden();
+    if (size.width === 1440) {
+      // Side by side, the short translation's box is as tall as the long source's.
+      const [a, b] = await page.locator('.editor-panes .cm-scroller').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height));
+      expect(Math.abs(a - b)).toBeLessThanOrEqual(1);
+    }
+    await copy.scrollIntoViewIfNeeded();
+    await shot(page, testInfo, `4-translated-${tag}`);
+
+    // Checking: opening asks the server for nothing; closing leaves focus on the button.
+    await toggle(page).click();
+    await expect(panel(page)).toBeVisible();
+    await expect(toggle(page)).toHaveAttribute('aria-expanded', 'true');
+    expect(rec.reviews).toHaveLength(0);
+    await shot(page, testInfo, `5-checking-${tag}`);
+    if (size.width === 390) {
+      await page.getByRole('button', { name: '返回译文', exact: true }).click();
+      await expect(toggle(page)).toBeFocused();
+    }
+    await toggle(page).click();
+    await expect(panel(page)).toBeHidden();
+    await expect(toggle(page)).toBeFocused();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+    if (size.width === 1440) {
+      await switchTo(page, 'English');
+      await expect(page.getByRole('button', { name: 'Check translation', exact: true })).toBeVisible();
+      await page.getByRole('button', { name: 'Check translation', exact: true }).click();
+      await expect(page.getByRole('heading', { name: SE.termTrackTitle })).toBeVisible();
+      await page.screenshot({ path: testInfo.outputPath('5-checking-1440-english.png'), animations: 'disabled' });
+    }
+  });
+}
+
+test('a part that has to be split by hand is counted on the closed panel and is the first thing it shows', async ({ page }, testInfo) => {
+  const rec = await open(page, SIZES[0]);
+  await openManuscript(page, { review: false });
+  await fillEditor(page, '#review-source', longPair(3).source);
+  await fillEditor(page, '#review-target', 'All of it in one paragraph.');
+  await expect(toggle(page)).toHaveText('检查译文 · 1');
+  await expect(panel(page)).toBeHidden();
+  // Just pasted: counted, but not yet called a mismatch.
+  const notice = page.locator('.manual-split-notice');
+  await expect(notice).toHaveCount(0);
+  await toggle(page).click();
+  const banner = page.locator('.mismatch-banner');
+  await expect(banner).toBeInViewport();
+  const [bannerBox, checksBox] = [await banner.boundingBox(), await page.locator('.term-track').boundingBox()];
+  expect(bannerBox.y).toBeLessThan(checksBox.y);
+  expect(rec.reviews).toHaveLength(0);
+  await shot(page, testInfo, '5-split-needed-1440');
+  // Asked once, the reason and the next step stay next to the texts after the panel is closed.
+  await toggle(page).click();
+  await expect(notice).toContainText('没有对上');
+  await shot(page, testInfo, '5-split-notice-1440');
+  await notice.getByRole('button', { name: S.mismatchOpen, exact: true }).click();
+  await expect(panel(page)).toBeVisible();
+  await expect(notice).toHaveCount(0);
+});
+
+test('a run that ends with parts that do not pair says why beside the texts', async ({ page }) => {
+  // One reply carries an extra paragraph, so the finished translation no longer pairs with the source.
+  await open(page, SIZES[0], { translate: (_, n) => (n === 1 ? 'Extra.\n\nParagraph.' : `Translated ${n}.`) });
+  await openManuscript(page, { review: false });
+  await fillEditor(page, '#review-source', longPair(3).source);
+  await page.getByRole('button', { name: S.translateLong, exact: true }).click();
+  await expect(page.locator('.manual-split-notice')).toContainText('没有对上', { timeout: 30_000 });
+});

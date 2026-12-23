@@ -19,7 +19,7 @@ import {
 import { fill, msg } from '../../lib/messages';
 import { downloadFile } from '../../lib/download-file';
 import { scalarLength } from '../../lib/editor-coords';
-import { isAmbiguousMention, isLong, sessionReviewFeatures } from '../../lib/long-review';
+import { isLong, sessionReviewFeatures } from '../../lib/long-review';
 import { judgedReport, layerTwoCounts, layerTwoRows, structureSummary, structureViews } from '../../lib/structure-layer';
 import {
   CAPABILITY_KNOWLEDGE_RETRIEVAL,
@@ -35,7 +35,6 @@ import {
   CAPABILITY_LOCALIZED_TERMS_CANDIDATES,
   CAPABILITY_TRANSLATION_CONTEXT,
 } from '../../lib/semantic-review.js';
-import { CAPABILITY_STRUCTURE_CHECK } from '../../lib/structure-check.js';
 import { useRuntime, useRuntimeStore } from '../../lib/runtime-provider';
 import { numberLocale } from '../../lib/ui-language';
 import { isSelfHosted } from '../../lib/ui-runtime';
@@ -186,6 +185,21 @@ export function DocumentWorkspace() {
   const [markdownPreview, setMarkdownPreview] = useState(false);
   const [editorLayout, setEditorLayout] = useState<'split' | 'stacked'>('split');
   const [inspectorTab, setInspectorTab] = useState<'review' | 'terms' | 'memory'>('review');
+  const [inspectorOpen, setInspectorOpen] = useState({ epoch: -1, open: false });
+  // What only the review panel computes: parts to split by hand and long-document places still to handle.
+  const [panelAttention, setPanelAttention] = useState({ manualSplits: 0, openPlaces: 0 });
+  const reportAttention = useCallback((manualSplits: number, openPlaces: number) => setPanelAttention({ manualSplits, openPlaces }), []);
+  // The two texts as they were when the user last asked to check them.
+  const [askedToCheck, setAskedToCheck] = useState<{ source: string; target: string } | null>(null);
+  if (inspectorOpen.epoch !== documentEpoch) {
+    setInspectorOpen({
+      epoch: documentEpoch,
+      open: reports.length > 0 || choices.length > 0 || semantic.results.length > 0 || semantic.long.records.some(record => record?.result),
+    });
+  }
+  const reviewOpen = inspectorOpen.epoch === documentEpoch && inspectorOpen.open;
+  // A closed panel counts as the review tab, so what feeds the number on its button stays current.
+  const activeTab = reviewOpen ? inspectorTab : 'review';
   const [activeSemanticId, setActiveSemanticId] = useState<string | null>(null);
   const [lookupPersisted, setLookupPersisted] = useState<QuickTermLookupPersisted>({ query: '', terms: { kind: 'idle' }, seeded: false });
   const lookupControllerRef = useRef<AbortController | null>(null);
@@ -259,7 +273,11 @@ export function DocumentWorkspace() {
   const latest = reports.at(-1) ?? null;
   const previous = reports.at(-2) ?? null;
   const focusTargetEditor = useCallback(() => { targetEditor.current?.focus(); }, []);
-  const openTermsInspector = useCallback(() => { setInspectorTab('terms'); }, []);
+  const showInspector = useCallback((tab: 'review' | 'terms' | 'memory') => {
+    setInspectorOpen({ epoch: doc.getSnapshot().documentEpoch, open: true });
+    setInspectorTab(tab);
+  }, [doc]);
+  const openTermsInspector = useCallback(() => { showInspector('terms'); }, [showInspector]);
   const revealTargetSpan = useCallback((span: Span) => {
     suspendScrollSync();
     targetEditor.current?.reveal(span);
@@ -366,7 +384,7 @@ export function DocumentWorkspace() {
     targetRevision,
   }), [draft, structure, semantic, basis, reviewFeatures, current, judged, latest, longDocument, activeSemanticId, segmentPromptReferences, documentEpoch, sourceRevision, targetRevision]);
   const deferred = useDeferredValue(deferredInput);
-  const reviewTabActive = !quick && inspectorTab === 'review';
+  const reviewTabActive = !quick && activeTab === 'review';
   const isLargeDraft = source.length > LARGE_DOC_CHAR_THRESHOLD || target.length > LARGE_DOC_CHAR_THRESHOLD;
   const [settledReviewDraft, setSettledReviewDraft] = useState<{
     documentEpoch: number;
@@ -726,7 +744,7 @@ export function DocumentWorkspace() {
       : /\p{Script=Han}/u.test(query) ? 'zh' : 'en';
     lookupRequestManager.set(null);
     setLookupOrigin(span ? { draft, side, span } : null);
-    setInspectorTab('terms');
+    showInspector('terms');
     setLookupPersisted(prev => ({
       seeded: true, query, sourceLang, mode: localizedTermsOn ? 'localized' : 'bilingual',
       terms: { kind: 'idle' }, localizedTerms: { kind: 'idle' }, pendingReview: prev.pendingReview,
@@ -811,14 +829,14 @@ export function DocumentWorkspace() {
       picked = window.getSelection()?.toString().trim() ?? '';
     }
     setConcordanceOpen(true);
-    if (!quick) setInspectorTab('memory');
+    if (!quick) showInspector('memory');
     concordanceSeedSeq.current += 1;
     setConcordanceSeed({
       key: concordanceSeedSeq.current,
       query: picked,
       ...(scope ? { scope } : {}),
     });
-  }, [quick]);
+  }, [quick, showInspector]);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -865,7 +883,6 @@ export function DocumentWorkspace() {
   function exportProseTxt() { const out = doc.exportProseTxt(); downloadFile(out.filename, out.content, out.mimeType); }
 
   const summaryParts = useMemo(() => (judged ? summarizeReviewParts(judged.report) : null), [judged]);
-  const structureOn = !!capabilities?.includes(CAPABILITY_STRUCTURE_CHECK);
   const semanticOn = !!capabilities?.includes('semantic-review-v1');
   const knowledgeOn = !!capabilities?.includes(CAPABILITY_KNOWLEDGE_RETRIEVAL);
   const knowledgeInspectOn = !!capabilities?.includes(CAPABILITY_KNOWLEDGE_INSPECT);
@@ -876,19 +893,6 @@ export function DocumentWorkspace() {
   const longDocLedgerOn = contextOn
     && !!capabilities?.includes(CAPABILITY_USER_MEMORY_CONTEXT)
     && !!capabilities?.includes(CAPABILITY_LONG_DOC_LEDGER);
-  const { ambiguousTotal, termTotal } = useMemo(() => {
-    let ambiguous = judged?.ambiguous.length ?? 0;
-    let terms = judged?.report.findings.length ?? 0;
-    for (const record of semantic.long.records) {
-      const findings = record.result?.findings;
-      if (!findings) continue;
-      for (const finding of findings) {
-        if (isAmbiguousMention(finding)) ambiguous += 1;
-        else terms += 1;
-      }
-    }
-    return { ambiguousTotal: ambiguous, termTotal: terms };
-  }, [judged, semantic.long.records]);
 
   const { sourceHighlights, targetHighlights, omittedHighlights } = useMemo(
     () => buildWorkspaceHighlights({
@@ -923,15 +927,22 @@ export function DocumentWorkspace() {
   const reviewBadgeCount = (subtitleQaView.status === 'ready' ? subtitleQaView.data.findings.length : 0)
     + (layer1Summary.findings + layer1Summary.omitted)
     + consistencyScan.issues.length
-    + (longDocument ? termTotal : findingCounts.actionable)
-    + layer2.pending;
+    + (longDocument ? 0 : findingCounts.actionable)
+    + layer2.pending
+    + reconciled.filter(item => item.status === 'pending').length
+    + panelAttention.manualSplits + panelAttention.openPlaces;
   const { setTermbaseOpen } = termbase;
   const { setTmOpen } = tm;
   const selectInspectorTab = useCallback((tab: 'review' | 'terms' | 'memory') => {
-    setInspectorTab(tab);
+    showInspector(tab);
     if (tab === 'terms') setTermbaseOpen(true);
     if (tab === 'memory') setTmOpen(true);
-  }, [setTermbaseOpen, setTmOpen]);
+  }, [showInspector, setTermbaseOpen, setTmOpen]);
+  // From the editor side: on a narrow screen the panel is below the manuscript, so bring it up.
+  const openPanel = useCallback((tab: 'review' | 'terms' | 'memory') => {
+    selectInspectorTab(tab);
+    requestAnimationFrame(() => document.getElementById('workspace-inspector')?.scrollIntoView({ block: 'nearest' }));
+  }, [selectInspectorTab]);
 
   // Ensure skip-link and topbar `#terms-title` jumps always reveal and focus `#terms-title`
   // even in manuscript mode when `#inspector-panel-terms` is hidden behind another tab.
@@ -1075,6 +1086,8 @@ export function DocumentWorkspace() {
     activeVisibleIndex={activeVisibleIndex} onSelectFinding={selectFinding} onJumpTo={jumpTo}
     onOpenRevision={rev.openRevision} termbaseEntries={termbase.termbaseEntries}
     onPromoteToTermbase={termbase.promoteToTermbase} longTerms={longTerms}
+    checkDisabled={!validInput || phase === 'loading' || translating || reviewsClosed}
+    onCheck={withChoices => void doc.check(withChoices, { reviewsClosed })}
   />, [
     lang, doc, latest, judged, summaryParts, comparison, current,
     effectiveReviewDraft.draft.source, effectiveReviewDraft.draft.target, reviewDirection,
@@ -1082,6 +1095,7 @@ export function DocumentWorkspace() {
     sourceCompatible, phase, verdictFilter, handleVerdictFilterChange,
     visibleFindings, findingCounts, activeFindingId, activeVisibleIndex,
     selectFinding, jumpTo, rev.openRevision, termbase.termbaseEntries, termbase.promoteToTermbase,
+    validInput, translating, reviewsClosed,
   ]);
 
   return <section className="document-workspace" data-mode={workspaceMode} aria-labelledby="workspace-title">
@@ -1116,7 +1130,7 @@ export function DocumentWorkspace() {
       <div className="manuscript-workspace">
         <WorkspaceEditorPane
           lang={lang} doc={doc} pool={pool} quick={quick}
-          knowledgeOn={knowledgeOn} promptRefsOn={promptRefsOn} contextOn={contextOn}
+          promptRefsOn={promptRefsOn} contextOn={contextOn} semanticOn={semanticOn}
           sourceLength={sourceLength} targetLength={targetLength} charCountText={charCountText}
           validInput={validInput} reviewsClosed={reviewsClosed} translationClosed={translationClosed}
           semanticRunActive={semanticRunActive} holdsWork={holdsWork} basisChanged={basisChanged}
@@ -1132,11 +1146,23 @@ export function DocumentWorkspace() {
           onHighlightClick={handleHighlightClick}
           onPromoteSelection={() => termbase.promoteSelectionToTermbase(() => sourceEditor.current?.selection() ?? null, () => targetEditor.current?.selection() ?? null)}
           onConcordanceSelection={openConcordanceFromSelection}
-          activeTmSegment={tm.activeTmSegment} sourceHighlights={sourceHighlights} targetHighlights={targetHighlights} omittedHighlights={omittedHighlights}
+          sourceHighlights={sourceHighlights} targetHighlights={targetHighlights} omittedHighlights={omittedHighlights}
           sourceEditor={sourceEditor} targetEditor={targetEditor} fileBox={fileBox}
-          onSubmit={(e: FormEvent) => { e.preventDefault(); void doc.check(true, { reviewsClosed }); }}
+          onSubmit={(e: FormEvent) => {
+            e.preventDefault(); setAskedToCheck({ source, target }); openPanel('review'); void doc.check(true, { reviewsClosed });
+            // The check button gives way to the panel's own button, which takes over the focus.
+            requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="review-toggle"]')?.focus({ preventScroll: true }));
+          }}
+          reviewOpen={reviewOpen} reviewCount={reviewBadgeCount} onOpenPanel={openPanel}
+          // Just pasted or being typed, two texts that do not pair yet are no news: say why only once translated or asked.
+          manualSplits={doc.holdsFinishedTranslation() || (askedToCheck?.source === source && askedToCheck.target === target) ? panelAttention.manualSplits : 0}
+          onToggleReview={() => {
+            if (reviewOpen) { setInspectorOpen({ epoch: documentEpoch, open: false }); return; }
+            setAskedToCheck({ source, target });
+            openPanel('review');
+          }}
+          hasPersonalEntries={termbase.termbaseEntries.length + tm.tmEntries.length > 0}
           onTranslateQuick={(e: FormEvent) => { e.preventDefault(); setCopy(null); void doc.translateInReview({ translationClosed }); }}
-          onCheckFreshBasis={() => void doc.check(false, { reviewsClosed })}
           onTranslateInReview={() => {
             setCopy(null);
             if (doc.retranslationNeedsConfirm()) setPendingImport({ kind: 'retranslate' });
@@ -1195,13 +1221,13 @@ export function DocumentWorkspace() {
           onExportMarkdown={() => { const out = doc.exportMarkdown(lang); downloadFile(out.filename, out.content, out.mimeType); }}
         />
         {!quick && <WorkspaceInspector
-          lang={lang} doc={doc} reviewDraft={effectiveReviewDraft} pool={pool} inspectorTab={inspectorTab}
+          lang={lang} doc={doc} reviewDraft={effectiveReviewDraft} pool={pool} inspectorTab={activeTab}
+          open={reviewOpen} onReveal={reviewOpen ? undefined : () => showInspector('review')} onAttentionChange={reportAttention}
           onSelectTab={selectInspectorTab} reviewBadgeCount={reviewBadgeCount} reconciled={reconciled}
-          readyCount={ready.length} structureOn={structureOn} semanticOn={semanticOn} longDocLedgerOn={longDocLedgerOn}
-          layer1Summary={layer1Summary}
+          readyCount={ready.length} longDocLedgerOn={longDocLedgerOn}
           scanReady={consistencyScanReady}
           retryScan={retryScan}
-          consistencyScan={consistencyScan} consistencyScanError={consistencyScanError} layer2={layer2} termTotal={termTotal} ambiguousTotal={ambiguousTotal}
+          consistencyScan={consistencyScan} consistencyScanError={consistencyScanError}
           onJumpTo={jumpTo} termTrack={termTrack}
           onPromoteToTermbase={termbase.promoteToTermbase} onActiveSemanticChange={setActiveSemanticId}
           segmentStatusRows={segmentStatusRows} segmentRowStamp={segmentRowStamp} segmentRowsStale={segmentRowsStale}

@@ -197,6 +197,18 @@ export function canResumeTranslateRun(host: WorkbenchHost): boolean {
 }
 
 /**
+ * Whether the boxes hold exactly what a translation finished writing: one whole-text reply, or a run with every segment
+ * done. Not while a run is unfinished, and not once either box has been edited.
+ */
+export function holdsFinishedTranslation(host: WorkbenchHost): boolean {
+  const { run, draft, lastTranslation } = host.getState();
+  if (lastTranslation?.source === draft.source && lastTranslation.text === draft.target) return true;
+  const plan = host.rt.translateRun;
+  return run.kind === 'translate' && !!plan && run.items.every(item => item.status === 'done')
+    && draft.source === plan.source && directionOf(draft) === plan.direction && draft.target === plan.expectedTarget;
+}
+
+/**
  * The source ranges the run in memory has not translated yet, while it is sending or can still be continued. Until it
  * finishes the translation has fewer paragraphs than the source, so the texts alone cannot say which are still to come.
  */
@@ -783,7 +795,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         context: {
           ...(before ? { before } : {}),
           ...userMemory,
-          ...(retrievalOn ? { retrieval_mode: state.retrievalMode } : {}),
+          ...(retrievalOn ? { retrieval_mode: 'auto' } : {}),
         },
       };
     }
@@ -871,7 +883,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         context: {
           ...(before ? { before } : {}),
           ...userMemory,
-          ...(retrievalOn ? { retrieval_mode: state.retrievalMode } : {}),
+          ...(retrievalOn ? { retrieval_mode: 'auto' } : {}),
         },
       };
     }
@@ -933,7 +945,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
           ...(before ? { before } : {}),
           ...(precedents.length ? { precedents } : {}),
           ...userMemory,
-          ...(retrievalOn ? { retrieval_mode: state.retrievalMode } : {}),
+          ...(retrievalOn ? { retrieval_mode: 'auto' } : {}),
         },
       };
     }
@@ -1804,7 +1816,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
             ...(before ? { before } : {}),
             ...(precedents.length ? { precedents } : {}),
             ...userMemory,
-            ...(retrievalOn ? { retrieval_mode: state.retrievalMode } : {}),
+            ...(retrievalOn ? { retrieval_mode: 'auto' } : {}),
           },
         }
       : {};
