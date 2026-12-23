@@ -7,7 +7,7 @@
 | 产品 | 发布提交 | 下载与校验 | 当前使用情况 |
 | --- | --- | --- | --- |
 | Core / API | `25d723af` | [v0.37.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.37.0) | 生产 API 已部署，使用 4.0.0 词库和知识库。回退点为 0.36.0，双库相同。 |
-| Web | `150433f8` | [web-v0.21.0](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v0.21.0) | 公共站运行 Sites 版本 55，回退时在原项目重新部署版本 54，沿用 D1。 |
+| Web | `a5e3caaf` | [web-v0.22.0](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v0.22.0) | 公共站运行 Sites 版本 56，回退时在原项目重新部署版本 55，沿用 D1。 |
 | Windows | `8ec08b19` | [v0.25.1](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.25.1) | 未签名便携包内置 Core 0.37.0 和本地 Web 0.20.0。远程模式要求 Core 0.32.0 或更高版本。 |
 | Telegram | `8845e105` | [v0.18.0](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.18.0) | 生产机器人通过 HTTP 连接 Core。回退到 0.17.0 时保留 HTTP 配置和状态，只运行一个轮询进程。 |
 
