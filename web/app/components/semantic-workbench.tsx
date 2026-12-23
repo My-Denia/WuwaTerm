@@ -558,12 +558,13 @@ export function SemanticWorkbench(props: Props) {
   );
   const resumableText = useMemo(
     () => panelActive && !translateBlankLong && (long || !!deferredDraft.alignments?.length)
-      && doc.hasResumableTranslate(deferredDraft, deferredSemantic, deferredBasis),
+      && doc.resumableTranslate(deferredDraft, deferredSemantic, deferredBasis) === 'known',
     [panelActive, translateBlankLong, long, doc, deferredDraft, deferredSemantic, deferredBasis],
   );
   // The same judgement the continue button is drawn from: while there is one, it is the primary action.
   const resumeTranslateRun = doc.canResumeTranslateRun();
-  const translateResumable = resumeTranslateRun || resumableText;
+  // Asked afresh: the run can finish after the texts last changed.
+  const translateResumable = resumeTranslateRun || (resumableText && !doc.holdsFinishedTranslation());
   // Segments the run has not reached are not a pairing problem yet.
   const translationUnfinished = resumeTranslateRun
     // Just after the last segment the deferred texts are still the partial ones.

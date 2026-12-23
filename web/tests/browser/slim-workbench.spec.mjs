@@ -1,7 +1,9 @@
 // The manuscript workbench shows one thing to do at each step; the review panel stays closed until it is asked for.
 import { test, expect } from '@playwright/test';
+import { serializeWorkfile } from '../../lib/manuscript.js';
+import { fill } from '../../lib/messages.ts';
 import { BASE, S, SE, installRoutes, longPair, openManuscript, switchTo } from '../helpers/semantic-routes.mjs';
-import { expectEditorContains, fillEditor } from '../helpers/editor.mjs';
+import { expectEditorContains, expectEditorValue, fillEditor } from '../helpers/editor.mjs';
 
 const SIZES = [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
 
@@ -108,7 +110,12 @@ test('a part that has to be split by hand is counted on the closed panel and is 
   const rec = await open(page, SIZES[0]);
   await openManuscript(page, { review: false });
   await fillEditor(page, '#review-source', longPair(3).source);
+  // A whole translation that lost its blank lines: continuing is offered, never as the main action.
   await fillEditor(page, '#review-target', 'All of it in one paragraph.');
+  await expect(page.getByRole('button', { name: fill(S.translateFrom, { n: 2 }), exact: true })).toHaveClass(/secondary-button/);
+  await expect(page.getByRole('button', { name: S.resumeTranslate, exact: true })).toHaveCount(0);
+  // One paragraph more than the source: not a translation that could be carried on.
+  await fillEditor(page, '#review-target', 'One.\n\nTwo.\n\nThree.\n\nFour.');
   await expect(toggle(page)).toHaveText('检查译文 · 1');
   await expect(panel(page)).toBeHidden();
   // Just pasted: counted, but not yet called a mismatch.
@@ -128,6 +135,23 @@ test('a part that has to be split by hand is counted on the closed panel and is 
   await notice.getByRole('button', { name: S.mismatchOpen, exact: true }).click();
   await expect(panel(page)).toBeVisible();
   await expect(notice).toHaveCount(0);
+});
+
+test('a reopened half translation goes on from the next paragraph, and only when asked', async ({ page }) => {
+  const rec = await open(page, SIZES[0]);
+  await openManuscript(page, { review: false });
+  const { source } = longPair(3);
+  // What saving a run paused after its first segment leaves in the file; a finished translation that lost its blank
+  // lines looks the same, so continuing is not the main action.
+  const saved = serializeWorkfile({ source, target: 'Kept.', direction: 'en', alignments: null, choices: [], history: [] });
+  await page.getByLabel('选择稿件文件').setInputFiles({ name: 'half.json', mimeType: 'application/json', buffer: Buffer.from(saved) });
+  await expectEditorContains(page, '#review-target', 'Kept.');
+  await expect(page.getByRole('button', { name: S.resumeTranslate, exact: true })).toHaveCount(0);
+  const next = page.getByRole('button', { name: fill(S.translateFrom, { n: 2 }), exact: true });
+  await expect(next).toHaveClass(/secondary-button/);
+  await next.click();
+  await expectEditorValue(page, '#review-target', 'Kept.\n\nTranslated 1.\n\nTranslated 2.');
+  expect(rec.translations.map(body => body.text)).toEqual(source.split('\n\n').slice(1));
 });
 
 test('a run that ends with parts that do not pair says why beside the texts', async ({ page }) => {

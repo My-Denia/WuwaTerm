@@ -512,7 +512,7 @@ test('Finding #5: unaligned short draft A/B/C vs A\'/C\' (including 1801..2000 s
   });
   doc.editText('source', `${pA}\n\n${pB}\n\n${pC}`);
   doc.editText('target', 'Alpha translated.\n\nGamma translated.');
-  assert.equal(doc.hasResumableTranslate(), false);
+  assert.equal(doc.resumableTranslate(), null);
   await doc.startTranslateRun();
   await flushMicrotasks();
   assert.equal(calls.length, 0);
