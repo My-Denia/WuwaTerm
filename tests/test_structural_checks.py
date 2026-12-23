@@ -15,10 +15,13 @@ from wuwaterm.structural_checks import (
     StructureLayout,
     StructureSpan,
     TAG_BINDING_RULE_ID,
+    TAG_SEVERITY_DISPLAY_ONLY,
+    TAG_SEVERITY_FATAL,
     check_paragraph_structure,
     check_segment_structure,
     check_segments_batch,
     check_tag_binding,
+    classify_tag_integrity_failure,
     cumulative_cuts,
     extract_placeholders,
     has_text,
@@ -668,3 +671,120 @@ def test_tag_binding_catches_displaced_anchors_and_avoids_false_positives():
         '5-Star <a href="https://example.com/guide"><b>Resonator</b></a>',
     )
     assert len(nested) == 1
+
+
+def test_classify_tag_integrity_failure_shadow_severity():
+    # Fatal corruptions.
+    assert (
+        classify_tag_integrity_failure("<b>文本</b>", "   ") == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure("<b>{0}</b>", "<b>text</b>")
+        == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure("<b>%s</b>", "<b>text</b>")
+        == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure("<b>a</b>", "<b>a") == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure("<b><i>x</i></b>", "<b><i>x</b></i>")
+        == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure(
+            '<a href="https://example.com/1">link</a>',
+            '<a href="https://example.com/2">link</a>',
+        )
+        == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure(
+            "<b>a</b>", "<b>a</b> <a href=\"https://example.com/x\">"
+        )
+        == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure("<b>重要</b>", "Important")
+        == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure("<color=Red>50%</color>", "<color=Blue>50%</color>")
+        == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure("<b>5星</b>共鸣者", "5-Star <b>Resonator</b>")
+        == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure(
+            "<b>a</b>", "<b>a</b>", findings=(StructureFinding(TAG_BINDING_RULE_ID),)
+        )
+        == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure(
+            "<te href=123>a b</te>", "<te href=123>a</te> <te href=123>b</te>"
+        )
+        == TAG_SEVERITY_FATAL
+    )
+    # Non-tag opaque placeholder mismatch (e.g. `{PlayerName}` renamed).
+    assert (
+        classify_tag_integrity_failure("<b>{PlayerName}</b>", "<b>{Player}</b>")
+        == TAG_SEVERITY_FATAL
+    )
+    # Unclosed tag opener followed by another tag before end-of-string.
+    assert (
+        classify_tag_integrity_failure("<b>a</b>", '<a href="https://x" <b>a</b>')
+        == TAG_SEVERITY_FATAL
+    )
+    # Tags alone must not mask completely dropped visible prose.
+    assert (
+        classify_tag_integrity_failure("<b>重要</b>", "<b></b><b></b>")
+        == TAG_SEVERITY_FATAL
+    )
+    assert (
+        classify_tag_integrity_failure("<b>重要</b>", "<b>   </b>")
+        == TAG_SEVERITY_FATAL
+    )
+    # Self-closing display tags cannot be dropped or invented.
+    assert classify_tag_integrity_failure("a<br/>b", "ab") == TAG_SEVERITY_FATAL
+    assert classify_tag_integrity_failure("ab", "a<br/>b") == TAG_SEVERITY_FATAL
+
+    # Display-only formatting drift: legal split or re-nesting of balanced pure
+    # display tags present in source with semantics, placeholders and links intact.
+    assert (
+        classify_tag_integrity_failure("<b>a b</b>", "<b>a</b> <b>b</b>")
+        == TAG_SEVERITY_DISPLAY_ONLY
+    )
+    assert (
+        classify_tag_integrity_failure("<b>a<br/>b</b>", "<b>a</b><br/><b>b</b>")
+        == TAG_SEVERITY_DISPLAY_ONLY
+    )
+    assert (
+        classify_tag_integrity_failure("<b><i>x</i></b>", "<i><b>x</b></i>")
+        == TAG_SEVERITY_DISPLAY_ONLY
+    )
+    assert (
+        classify_tag_integrity_failure(
+            "<b>5星</b>共鸣者", "<b>5-Star</b> <b>Resonator</b>"
+        )
+        == TAG_SEVERITY_DISPLAY_ONLY
+    )
+    assert (
+        classify_tag_integrity_failure(
+            "<color=#ffd700>a b</color>",
+            "<color=#ffd700>a</color> <color=#ffd700>b</color>",
+        )
+        == TAG_SEVERITY_DISPLAY_ONLY
+    )
+    # Translated gender switch prose stays non-fatal when display tag splits.
+    assert (
+        classify_tag_integrity_failure(
+            "<b>{Male=他;Female=她} 来了</b>",
+            "<b>{Male=He;Female=She}</b> <b>arrived</b>",
+        )
+        == TAG_SEVERITY_DISPLAY_ONLY
+    )

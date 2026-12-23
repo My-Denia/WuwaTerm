@@ -1,7 +1,7 @@
 # Tag Integrity Rejection Audit and Shadow-Mode Classification (2026-12-20)
 
 - Status: Wave 1 audit complete (`tag_binding` and `classify_tag_integrity_failure` shipped in shadow mode; delivery gate unchanged).
-- Update (2026-12-23): `classify_tag_integrity_failure` has been removed. It never had a caller outside tests, and the window audited below showed no tag rejections for it to classify, so the Wave 2 wiring in section 4 is not planned. `check_tag_binding` stays in use. The classifier can be recovered from git (commit `0639a778`).
+- Correction (2026-12-23): the zero counts in section 1 are not evidence about tag rejections. The paired-tag delivery gate merged on 2026-12-17 (#604) and first shipped in `v0.32.0` (2026-12-21); the release records show production on `v0.31.2` or earlier for that window. A rejection is logged as `reason=invalid_response`, not `paired_tag_integrity`, and a protected-text request with `fallback_to_plain` retries as plain text, leaving only `html_fallback` in the strategy line.
 - Related: `src/wuwaterm/structural_checks.py`, `tests/test_structural_checks.py`, `docs/adr/0022-deterministic-structure-checks.md`.
 
 ## Summary

@@ -10,6 +10,7 @@ implementation without touching storage or network layers.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 import re
@@ -511,12 +512,15 @@ def check_segments_batch(
 
 
 # --------------------------------------------------------------------------
-# Layer-1 semantic tag-binding check
+# Layer-1 semantic tag-binding check & shadow-mode integrity severity
 # (kept outside STRUCTURE_RULES / structure-check-v1 to preserve the wire
 # contract locked by OpenAPI, Web BFF and the WASM kernel)
 # --------------------------------------------------------------------------
 
 TAG_BINDING_RULE_ID: Literal["tag_binding"] = "tag_binding"
+TagIntegritySeverity = Literal["fatal_corruption", "display_only"]
+TAG_SEVERITY_FATAL: Literal["fatal_corruption"] = "fatal_corruption"
+TAG_SEVERITY_DISPLAY_ONLY: Literal["display_only"] = "display_only"
 
 _TAG_MASK_RE = re.compile(
     rf"{_INTERNAL_PLACEHOLDER_PATTERN}"
@@ -547,8 +551,40 @@ _ANCHOR_CODE_TOKEN_RE = re.compile(
 # matching never hides an acronym inside a stat formula.
 _HYPHEN_ACRONYM_PREFIX_RE = re.compile(r"^([A-Z]{2,})(?=-\d)")
 _GROUP_COMMA_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+# Loose HTML/game tag scanner for shadow-mode classification so long `<a href=...>`
+# URLs (> 96 chars) and unclosed angle-bracket tags are still inspected.
+_ANY_TAG_OPEN_CLOSE_RE = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9_-]*)([^<>]*)>")
+_UNCLOSED_TAG_RE = re.compile(
+    r"<(?:/[A-Za-z]|[A-Za-z][A-Za-z0-9_-]*)(?:[^<>]*)(?=<|$)"
+)
 _ATTR_PAIR_RE = re.compile(
     r"""([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"""
+)
+_DISPLAY_ONLY_TAGS: frozenset[str] = frozenset(
+    {
+        "b",
+        "strong",
+        "i",
+        "em",
+        "u",
+        "ins",
+        "s",
+        "strike",
+        "del",
+        "sub",
+        "sup",
+        "span",
+        "small",
+        "mark",
+        "code",
+        "pre",
+        "color",
+        "size",
+        "br",
+    }
+)
+_SENSITIVE_ATTR_NAMES: frozenset[str] = frozenset(
+    {"href", "src", "url", "emoji-id", "data-href", "target"}
 )
 
 
@@ -560,6 +596,12 @@ class _ParsedTagPair:
 
 
 @dataclass(frozen=True)
+class _TagPairScan:
+    pairs: tuple[_ParsedTagPair, ...]
+    has_unbalanced: bool
+
+
+@dataclass(frozen=True)
 class _AnchorHit:
     key: str
     start: int
@@ -567,11 +609,12 @@ class _AnchorHit:
     text: str
 
 
-def _scan_paired_tags(text: str) -> tuple[_ParsedTagPair, ...]:
+def _scan_paired_tags(text: str) -> _TagPairScan:
     """Scan inline tags using the same stack-pairing discipline as the kernel."""
     open_stack: list[tuple[str, str, int]] = []
     open_by_name: dict[str, list[int]] = {}
     pairs: list[_ParsedTagPair] = []
+    has_unbalanced = False
 
     for match in _TAG_RE.finditer(text):
         token = match.group(0)
@@ -587,11 +630,13 @@ def _scan_paired_tags(text: str) -> tuple[_ParsedTagPair, ...]:
             continue
         positions = open_by_name.get(name)
         if not positions:
+            has_unbalanced = True
             continue
         target_pos = positions[-1]
         while len(open_stack) > target_pos + 1:
             dangling_name, _dangling_sig, _dangling_end = open_stack.pop()
             open_by_name[dangling_name].pop()
+            has_unbalanced = True
         opener_name, opener_sig, opener_end = open_stack.pop()
         open_by_name[opener_name].pop()
         pairs.append(
@@ -602,7 +647,9 @@ def _scan_paired_tags(text: str) -> tuple[_ParsedTagPair, ...]:
             )
         )
 
-    return tuple(pairs)
+    if open_stack:
+        has_unbalanced = True
+    return _TagPairScan(pairs=tuple(pairs), has_unbalanced=has_unbalanced)
 
 
 def _mask_markup_preserving_offsets(text: str) -> str:
@@ -761,18 +808,18 @@ def check_tag_binding(
     This rule is intentionally separate from ``check_segment_structure`` so
     ``structure-check-v1`` wire contracts remain unchanged.
     """
-    source_tag_pairs = _scan_paired_tags(source)
-    if not source_tag_pairs:
+    source_scan = _scan_paired_tags(source)
+    if not source_scan.pairs:
         return ()
-    target_tag_pairs = _scan_paired_tags(target)
-    if not target_tag_pairs:
+    target_scan = _scan_paired_tags(target)
+    if not target_scan.pairs:
         return ()
 
     source_by_sig: dict[tuple[str, str], list[_ParsedTagPair]] = {}
-    for pair in source_tag_pairs:
+    for pair in source_scan.pairs:
         source_by_sig.setdefault(pair.signature, []).append(pair)
     target_by_sig: dict[tuple[str, str], list[_ParsedTagPair]] = {}
-    for pair in target_tag_pairs:
+    for pair in target_scan.pairs:
         target_by_sig.setdefault(pair.signature, []).append(pair)
 
     shared_sigs = [sig for sig in source_by_sig if sig in target_by_sig]
@@ -894,3 +941,159 @@ def check_tag_binding(
             )
 
     return tuple(findings)
+
+
+def _gender_switch_signature(token: str) -> str:
+    """Normalize a `{Male=...;Female=...}` switch to its branch keys."""
+    if not _GENDER_SWITCH_RE.fullmatch(token):
+        return token
+    parts = [part.split("=", 1)[0] + "=" for part in token[1:-1].split(";")]
+    return "{" + ";".join(parts) + "}"
+
+
+def _non_tag_placeholder_counts(text: str) -> Counter[str]:
+    """Multiset of non-tag placeholders/template params in ``text``."""
+    counts: Counter[str] = Counter()
+    for token in extract_placeholders(text):
+        if _TAG_RE.fullmatch(token):
+            continue
+        counts[_gender_switch_signature(token)] += 1
+    return counts
+
+
+def _sensitive_tag_attr_counts(text: str) -> Counter[tuple[str, str, str]]:
+    """Multiset of ``(tag_name, attr_name, attr_value)`` for links and media IDs."""
+    counts: Counter[tuple[str, str, str]] = Counter()
+    for match in _ANY_TAG_OPEN_CLOSE_RE.finditer(text):
+        if match.group(1):
+            continue
+        name = match.group(2).lower()
+        raw_attrs = match.group(3)
+        if not raw_attrs:
+            continue
+        for attr_match in _ATTR_PAIR_RE.finditer(raw_attrs):
+            attr_name = attr_match.group(1).lower()
+            if attr_name not in _SENSITIVE_ATTR_NAMES:
+                continue
+            attr_val = attr_match.group(2) or attr_match.group(3) or attr_match.group(4) or ""
+            counts[(name, attr_name, attr_val)] += 1
+    return counts
+
+
+def _link_opener_counts(text: str) -> Counter[str]:
+    """Multiset of exact normalized ``<a ...>`` opener payloads in ``text``."""
+    counts: Counter[str] = Counter()
+    for match in _ANY_TAG_OPEN_CLOSE_RE.finditer(text):
+        if match.group(1) or match.group(2).lower() != "a":
+            continue
+        raw_attrs = " ".join(match.group(3).split())
+        counts[raw_attrs] += 1
+    return counts
+
+
+def _visible_prose_text(text: str) -> str:
+    """Strip inline HTML/game tags while preserving placeholders and visible prose."""
+    return _ANY_TAG_OPEN_CLOSE_RE.sub("", _TAG_RE.sub("", text))
+
+
+def classify_tag_integrity_failure(
+    source: str,
+    target: str,
+    findings: Sequence[StructureFinding] | None = None,
+) -> TagIntegritySeverity:
+    """Shadow-mode classifier: ``fatal_corruption`` vs ``display_only``.
+
+    Pure helper for offline replay and telemetry only; it does not alter
+    current delivery gating. Fails closed toward ``fatal_corruption`` whenever
+    an output is empty, loses/duplicates/invents a non-tag placeholder or
+    template parameter, breaks tag balance/parsing, drops or alters link or
+    sensitive attributes (e.g. ``<a href=...>``), drops a display tag
+    completely, introduces a tag signature absent from ``source``, or carries
+    ``number_missing`` / ``number_unexpected`` / ``tag_binding`` findings.
+
+    Returns ``display_only`` only when the divergence is limited to legal
+    splitting or re-nesting of balanced pure display formatting tags already
+    present in ``source`` with all semantic anchors and links intact.
+    """
+    if not is_blank(source) and is_blank(target):
+        return TAG_SEVERITY_FATAL
+    if not is_blank(_visible_prose_text(source)) and is_blank(
+        _visible_prose_text(target)
+    ):
+        return TAG_SEVERITY_FATAL
+
+    active_findings = (
+        check_segment_structure(source, target).findings
+        if findings is None
+        else tuple(findings)
+    )
+    finding_rules = {finding.rule_id for finding in active_findings}
+    if finding_rules & {
+        "empty_target",
+        "tag_unbalanced",
+        "number_missing",
+        "number_unexpected",
+        TAG_BINDING_RULE_ID,
+    }:
+        return TAG_SEVERITY_FATAL
+
+    for finding in active_findings:
+        if finding.rule_id not in ("placeholder_missing", "placeholder_unexpected"):
+            continue
+        span = finding.source_span or finding.target_span
+        if span is None or not _TAG_RE.fullmatch(span.text):
+            return TAG_SEVERITY_FATAL
+
+    if _non_tag_placeholder_counts(source) != _non_tag_placeholder_counts(target):
+        return TAG_SEVERITY_FATAL
+
+    if len(_UNCLOSED_TAG_RE.findall(target)) > len(_UNCLOSED_TAG_RE.findall(source)):
+        return TAG_SEVERITY_FATAL
+
+    if check_tag_binding(source, target):
+        return TAG_SEVERITY_FATAL
+
+    if _link_opener_counts(source) != _link_opener_counts(target):
+        return TAG_SEVERITY_FATAL
+    if _sensitive_tag_attr_counts(source) != _sensitive_tag_attr_counts(target):
+        return TAG_SEVERITY_FATAL
+
+    source_scan = _scan_paired_tags(source)
+    target_scan = _scan_paired_tags(target)
+    if target_scan.has_unbalanced:
+        return TAG_SEVERITY_FATAL
+
+    source_sig_counts = Counter(pair.signature for pair in source_scan.pairs)
+    target_sig_counts = Counter(pair.signature for pair in target_scan.pairs)
+
+    # Every tag signature appearing in target must exist in source, and every
+    # non-display tag must keep its exact pair count.
+    for sig, tgt_count in target_sig_counts.items():
+        if sig not in source_sig_counts:
+            return TAG_SEVERITY_FATAL
+        if sig[0].lower() not in _DISPLAY_ONLY_TAGS and tgt_count != source_sig_counts[sig]:
+            return TAG_SEVERITY_FATAL
+
+    # No source tag pair may be completely dropped, and non-display tags may
+    # not change count. Display tags may split (tgt_count >= src_count) or
+    # re-nest as long as they remain balanced and preserve attributes.
+    for sig, src_count in source_sig_counts.items():
+        tgt_count = target_sig_counts.get(sig, 0)
+        if sig[0].lower() not in _DISPLAY_ONLY_TAGS:
+            if tgt_count != src_count:
+                return TAG_SEVERITY_FATAL
+        elif tgt_count < src_count:
+            return TAG_SEVERITY_FATAL
+
+    # Self-closing tags (including `<br/>`) cannot be legally split or
+    # re-nested; any loss or invention is fatal corruption.
+    source_self_closing_tokens = Counter(
+        t for t in extract_tags(source) if t.endswith("/>")
+    )
+    target_self_closing_tokens = Counter(
+        t for t in extract_tags(target) if t.endswith("/>")
+    )
+    if source_self_closing_tokens != target_self_closing_tokens:
+        return TAG_SEVERITY_FATAL
+
+    return TAG_SEVERITY_DISPLAY_ONLY

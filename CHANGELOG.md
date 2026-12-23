@@ -13,8 +13,8 @@ does not distribute generated game data or generated SQLite databases.
   its per-direction request table no longer files every request under `-`.
 - Removed the five concluded `scripts/probe_*.py` studies with their tests and
   documents (conclusions are kept in `docs/eval/README.md`; hybrid rerank is
-  not being wired in) and code that had no production caller, including the
-  unused tag-integrity severity classifier. Translation requests are unchanged.
+  not being wired in) and code that had no production caller. Translation
+  requests are unchanged.
 
 ## 0.33.0 - 2026-12-22
 
