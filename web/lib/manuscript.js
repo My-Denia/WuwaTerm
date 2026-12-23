@@ -8,6 +8,7 @@
 import { DOCUMENT_ANCHOR_ENTITY_PROFILE_PRONOUNS, LONG_DOC_LEDGER_LIMITS, USER_MEMORY_CONTEXT_LIMITS } from './knowledge-query.js';
 import { highlightSegments } from './review-report.js';
 import { SEMANTIC_CATEGORIES, SEMANTIC_REVIEW_VERSION, validSemanticReviewResponse } from './semantic-review.js';
+import { directionOf } from './direction.ts';
 
 /**
  * @typedef {import('./workbench-model.ts').Alignment} Alignment
@@ -49,7 +50,7 @@ import { SEMANTIC_CATEGORIES, SEMANTIC_REVIEW_VERSION, validSemanticReviewRespon
  *   direction: Direction,
  *   alignments: Alignment[] | null,
  *   choices: Choice[],
- *   history: Array<Draft & { report: Report, resolutions?: Resolution[] }>,
+ *   history: Array<Draft & { direction: Direction, report: Report, resolutions?: Resolution[] }>,
  *   semantic_decisions?: Decision[],
  *   semantic_texts?: Array<{ revision: string, text: string }>,
  *   semantic_history?: SemanticHistoryEntry[],
@@ -1645,10 +1646,10 @@ export function reconcileChoice(choice, draft, fresh, imported = false) {
   const span = recoverSpan(choice.source, choice.source_span, draft.source);
   /** @param {string} reason @param {string} code */
   const pending = (reason, code) => ({ status: /** @type {const} */ ('pending'), reason, code, span, resolution: null });
-  if (choice.direction !== draft.direction) return pending('翻译方向已变化，请重新选择', 'direction_changed');
+  if (choice.direction !== directionOf(draft)) return pending('翻译方向已变化，请重新选择', 'direction_changed');
   if (!span) return pending('原文段落已改变、删除或重复，不能迁移位置', 'source_block_changed');
   if (choice.scope !== scopeOf(draft.alignments, span)) return pending('分段对应已变化，请重新确认', 'scope_changed');
-  if (!fresh || fresh.source !== draft.source || fresh.direction !== draft.direction || !fresh.trusted) return pending('等待当前原文的新依据', 'awaiting_fresh_basis');
+  if (!fresh || fresh.source !== draft.source || fresh.direction !== directionOf(draft) || !fresh.trusted) return pending('等待当前原文的新依据', 'awaiting_fresh_basis');
   if (!sameBasis(choice.basis, basisOf(fresh.report))) return pending('词典或规则依据已变化，请重新确认', 'basis_changed');
   const finding = fresh.report.findings.find(f => f.id === mentionId(span));
   if (!finding || fresh.report.truncated) return pending('本次发现缺失或报告截断，请重新确认', 'finding_missing_or_truncated');

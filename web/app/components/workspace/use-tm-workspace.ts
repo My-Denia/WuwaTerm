@@ -37,6 +37,7 @@ import { workbenchPath } from '../../../lib/ui-runtime';
 import type { WorkbenchController } from '../../../lib/workbench-controller';
 import type { Alignment, Snapshot } from '../../../lib/workbench-model';
 import type { TmDictionaryStatusView, TmPersistenceAdapter } from '../my-memory';
+import { directionOf } from '../../../lib/direction';
 
 function tmFingerprint(entries: readonly TmEntry[]): string {
   return JSON.stringify(entries.map(e => [
@@ -464,7 +465,7 @@ export function useTmWorkspace(options: {
     }
     const startEpoch = snap.documentEpoch;
     const startStamp = captureSegmentRowSnapshotStamp(snap);
-    const direction = snap.draft.direction;
+    const direction = directionOf(snap.draft);
     const confirmBasis = getConfirmTmBasis();
     const candidate: TmConfirmCandidate = {
       sourceText: segment.sourceText,
@@ -540,7 +541,7 @@ export function useTmWorkspace(options: {
       return { confirmedCount: 0, stoppedError: 'stale_snapshot' };
     }
     const startEpoch = snap.documentEpoch;
-    const direction = snap.draft.direction;
+    const direction = directionOf(snap.draft);
     const confirmBasis = getConfirmTmBasis();
     const batch = batchConfirmSegmentsToTm(tmEntriesRef.current, segments, {
       direction,

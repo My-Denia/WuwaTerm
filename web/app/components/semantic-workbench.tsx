@@ -33,6 +33,8 @@ import { longExportRows as rowsOf } from '../../lib/workbench-persistence';
 import { historyEntryMatchesLive, isRunActive, liveSegmentMatchesView, PRECEDENTS_DEFAULT_ON, type WorkbenchController, type WorkbenchSnapshot } from '../../lib/workbench-controller';
 import type { Decision, Draft, LongCtx, LongState, Pair, PairView, Placed, PromptReferenceRecord, RecordView, Region, RunItem, RunState, SemanticDecisionKind, SemanticState, Span } from '../../lib/workbench-model';
 import { findMatchingTermbaseEntry, type TermbaseDirection, type TermbaseEntry } from '../../lib/termbase';
+import { directionOf } from '../../lib/direction';
+
 export { PRECEDENTS_DEFAULT_ON };
 export type { Commit, Draft, LongState, SemanticState, SessionBasis } from '../../lib/workbench-model';
 
@@ -226,7 +228,8 @@ export function SemanticWorkbench(props: Props) {
   const deferredFeatures = deferred.features;
   const deferredStructure = deferred.structure;
   const deferredSegmentPromptRefs = deferred.segmentPromptReferences;
-  const { source: deferredSource, target: deferredTarget, direction: deferredDirection } = deferredDraft;
+  const { source: deferredSource, target: deferredTarget } = deferredDraft;
+  const deferredDirection = directionOf(deferredDraft);
 
   const projection = useMemo(
     () => (panelActive

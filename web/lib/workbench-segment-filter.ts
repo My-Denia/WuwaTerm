@@ -41,6 +41,7 @@ import {
   type Span,
   type Splice,
 } from './workbench-model.ts';
+import { directionOf } from './direction.ts';
 
 export const SEGMENT_FILTER_KINDS = ['all', 'untranslated', 'issues', 'dirty', 'confirmed'] as const;
 export type SegmentFilterKind = (typeof SEGMENT_FILTER_KINDS)[number];
@@ -177,27 +178,27 @@ function toIndexSet(input: readonly number[] | ReadonlySet<number> | null | unde
  * Captures the complete live snapshot stamp checked before and after async segment confirmations.
  */
 export function captureSegmentRowSnapshotStamp(
-  live: { documentEpoch: number; sourceRevision: number; targetRevision: number; draft: Pick<Draft, 'direction' | 'alignments'> },
+  live: { documentEpoch: number; sourceRevision: number; targetRevision: number; draft: Pick<Draft, 'source' | 'direction' | 'alignments'> },
 ): SegmentRowSnapshotStamp {
   return {
     documentEpoch: live.documentEpoch,
     sourceRevision: live.sourceRevision,
     targetRevision: live.targetRevision,
-    direction: live.draft.direction,
+    direction: directionOf(live.draft),
     alignments: live.draft.alignments,
   };
 }
 
 /** Verifies whether a deferred segment filter snapshot still matches the live controller state. */
 export function isSegmentRowSnapshotCurrent(
-  live: { documentEpoch: number; sourceRevision: number; targetRevision: number; draft: Pick<Draft, 'direction' | 'alignments'> },
+  live: { documentEpoch: number; sourceRevision: number; targetRevision: number; draft: Pick<Draft, 'source' | 'direction' | 'alignments'> },
   stamp: SegmentRowSnapshotStamp,
 ): boolean {
   return (
     live.documentEpoch === stamp.documentEpoch
     && live.sourceRevision === stamp.sourceRevision
     && live.targetRevision === stamp.targetRevision
-    && live.draft.direction === stamp.direction
+    && directionOf(live.draft) === stamp.direction
     && (live.draft.alignments === stamp.alignments || sameAlignments(live.draft.alignments, stamp.alignments))
   );
 }
@@ -523,7 +524,7 @@ export function buildSegmentStatusRows(input: SegmentFilterBuildInput): SegmentS
 
   // 2. Term review findings (short mode `latestReport` + long mode `semantic.long.records`).
   const latest = input.latestReport;
-  if (latest?.trusted && latest.direction === draft.direction) {
+  if (latest?.trusted && latest.direction === directionOf(draft)) {
     const exactMatch = latest.source === draft.source && latest.target === draft.target;
     const clean = judgedReport(latest.report);
     if (exactMatch) {
@@ -685,7 +686,7 @@ export function buildSegmentStatusRows(input: SegmentFilterBuildInput): SegmentS
     const tmConfirmed =
       slot.aligned
       && hasTargetText
-      && tmConfirmedSet.has(tmExactKey(draft.direction, slot.sourceText, slot.targetText));
+      && tmConfirmedSet.has(tmExactKey(directionOf(draft), slot.sourceText, slot.targetText));
     const withinTmLimits =
       scalarLength(slot.sourceText) <= TM_LIMITS.source.max
       && scalarLength(slot.targetText) <= TM_LIMITS.target.max;
@@ -1275,7 +1276,7 @@ export function applyAutoPropagateToDraft(options: {
       skippedSegments.push({ segmentIndex: slot.index, reason: 'protected_target' });
       continue;
     }
-    if (hasExistingTarget && tmConfirmedSet.has(tmExactKey(draft.direction, slot.sourceText, slot.targetText))) {
+    if (hasExistingTarget && tmConfirmedSet.has(tmExactKey(directionOf(draft), slot.sourceText, slot.targetText))) {
       skippedConfirmed += 1;
       skippedSegments.push({ segmentIndex: slot.index, reason: 'already_confirmed' });
       continue;

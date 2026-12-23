@@ -25,6 +25,7 @@ import { PromptReferencesPanel, RetrievalModeControl } from '../prompt-reference
 import { RequestId } from '../request-feedback';
 import { TranslateRun } from './translate-run';
 import { WORKSPACE_HIGHLIGHT_CAP } from './workspace-highlights';
+import { directionOf } from '../../../lib/direction';
 
 const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
   capabilities: s.capabilities,
@@ -41,7 +42,6 @@ const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
   tmPreparing: s.tmPreparing,
   sourceDirtyForTranslation: s.sourceDirtyForTranslation,
   error: s.error,
-  autoDirection: s.autoDirection,
   lastTranslation: s.lastTranslation,
   translationStream: s.translationStream,
   redoCount: s.redoCount,
@@ -206,7 +206,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const {
     draft, choices, reports, historyLength, documentCheckpoint,
     phase, translating, sourceDirtyForTranslation, error,
-    autoDirection, lastTranslation, translationStream, redoCount, structuredFormat, lastAutoPropagate,
+    lastTranslation, translationStream, redoCount, structuredFormat, lastAutoPropagate,
   } = snapshot;
   const [streamReadyOpenKey, setStreamReadyOpenKey] = useState<string | null>(null);
   const [streamCopyState, setStreamCopyState] = useState<string | null>(null);
@@ -273,7 +273,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           ? m.structured.exportOriginalTsv
           : m.structured.exportOriginalJson
     : null;
-  const { source, target, direction, alignments } = draft;
+  const { source, target, alignments } = draft;
   const latest = reports.at(-1) ?? null;
   // The last whole-text translation describes the editors only while both texts are still the ones it produced.
   const quickResult = lastTranslation && lastTranslation.source === source && lastTranslation.text === target ? lastTranslation : null;
@@ -430,7 +430,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         <div className="editor-pane">
           <div className={localQuick ? 'label-row local-quick-actions' : 'label-row'}>
             <label id="review-source-label" htmlFor="review-source">{m.review.sourceLabel}</label>
-            <select aria-label={quick ? m.translation.directionAria : m.review.directionAria} value={quick && autoDirection ? 'auto' : direction} onChange={e => {
+            <select aria-label={quick ? m.translation.directionAria : m.review.directionAria} value={quick ? draft.direction ?? 'auto' : directionOf(draft)} onChange={e => {
               const value = e.target.value as 'auto' | 'en' | 'zh';
               if (quick) doc.setQuickDirection(value);
               else if (value !== 'auto') doc.setDirection(value);

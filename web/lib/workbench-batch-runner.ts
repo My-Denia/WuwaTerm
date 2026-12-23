@@ -22,6 +22,7 @@ import type {
 } from './workbench-model.ts';
 import type { WorkbenchHost } from './workbench-store.ts';
 import { REVIEW_REQUEST_LIMIT, runFailure } from './workbench-transport.ts';
+import { directionOf } from './direction.ts';
 
 export function clearWaitTimers(host: WorkbenchHost): void {
   if (host.rt.waitTimeout !== null) {
@@ -154,7 +155,7 @@ export function precedentItems(host: WorkbenchHost, d: Draft, state: SemanticSta
     items.push({
       span,
       choice: c.choice,
-      rendering: c.choice === 'not_a_term' ? null : c.candidate ? (d.direction === 'en' ? c.candidate.en : c.candidate.zh) : null,
+      rendering: c.choice === 'not_a_term' ? null : c.candidate ? (directionOf(d) === 'en' ? c.candidate.en : c.candidate.zh) : null,
     });
   }
   for (const p of state.placed) {
@@ -196,7 +197,7 @@ export async function sendSemantic(host: WorkbenchHost, item: RunItem, signal: A
     : [];
   const before = contextBefore({ pairs: list, segmentIndex: found.pair.index, source: d.source, target: d.target });
   const fitted = fitRequestBody({
-    source: found.sCore, target: found.tCore, direction: d.direction,
+    source: found.sCore, target: found.tCore, direction: directionOf(d),
     review_version: SEMANTIC_REVIEW_VERSION, explain_language: state.lang,
     ...(before ? { context: { before } } : {}),
     ...(precedents.length ? { precedents } : {}),

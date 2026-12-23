@@ -62,6 +62,7 @@ import {
   isSegmentRowSnapshotCurrent,
   type SegmentRowSnapshotStamp,
 } from './workbench-segment-filter.ts';
+import { directionOf } from './direction.ts';
 
 export function shouldConfirmImport(host: WorkbenchHost): boolean {
   const { draft, choices, reports, semantic, basis, importedCanonical, downloadedCanonical, formatEnvelope, paragraphProtection, entityProfiles } = host.getState();
@@ -218,7 +219,7 @@ export async function importFile(host: WorkbenchHost, file?: ImportFileLike): Pr
     }
     const nextDraft: Draft = { source: value.source, target: value.target, direction: value.direction, alignments: value.alignments };
     const nextChoices = value.choices;
-    const nextReports: Snapshot[] = value.history.map((s: Draft & { report: Report; resolutions?: Resolution[] }) => ({
+    const nextReports: Snapshot[] = value.history.map((s: Draft & { direction: 'en' | 'zh'; report: Report; resolutions?: Resolution[] }) => ({
       ...s, resolutions: s.resolutions ?? null, trusted: false,
     }));
     const withSemantic = value.format === WORKFILE_FORMAT_V2 || value.format === WORKFILE_FORMAT_V3 || value.format === WORKFILE_FORMAT_V4
@@ -318,7 +319,7 @@ export function resolveConflictingChoicesAndSave(host: WorkbenchHost): ExportArt
   const { draft, choices, reports, semantic, basis, formatEnvelope, paragraphProtection, entityProfiles } = state;
   const cleaned = sanitizeDuplicateChoices({
     source: draft.source,
-    direction: draft.direction,
+    direction: directionOf(draft),
     choices,
     semantic_decisions: semantic.decisions,
     segments: semantic.long.records,
@@ -715,6 +716,7 @@ export function exportResult(host: WorkbenchHost): ExportArtifact {
   const content = JSON.stringify({
     format: 'wuwaterm-result-v2',
     ...draft,
+    direction: directionOf(draft),
     status: resultCurrent ? 'current_terminology_check' : 'requires_recheck',
     sentence_meaning_evaluated: false,
     report: latest && !long ? cleanSnapshot(latest) : null,
@@ -749,7 +751,7 @@ export function exportMarkdown(host: WorkbenchHost, lang: UiLanguage = host.getS
     report: snapshot.report, resolutions: snapshot.resolutions,
   });
   const content = renderMarkdownReport({
-    draft: { source: draft.source, target: draft.target, direction: draft.direction },
+    draft: { source: draft.source, target: draft.target, direction: directionOf(draft) },
     latest: latest && !long ? strip(latest) : null,
     previous: previous && !long ? strip(previous) : null,
     currency,

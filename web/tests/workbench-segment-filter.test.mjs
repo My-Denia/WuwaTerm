@@ -28,6 +28,7 @@ import {
   isSegmentRowSnapshotCurrent,
   selectBatchConfirmEligible,
 } from '../lib/workbench-segment-filter.ts';
+import { directionOf } from '../lib/direction.ts';
 
 const STAMP = new Date('2026-12-14T00:00:00Z');
 
@@ -424,7 +425,7 @@ test('snapshot stamp invalidates on alignment, target edit, source context drift
   const mutations = [
     ['alignment', () => doc.recordAlignment({ start: scalarOffset(0), end: scalarOffset(1), text: 'A' }, { start: scalarOffset(0), end: scalarOffset(2), text: 'tA' })],
     ['target edit', () => doc.editText('target', initialTarget.replace('tA', 'tA!'), { coalesce: false })],
-    ['direction', () => doc.setDirection(doc.getSnapshot().draft.direction === 'en' ? 'zh' : 'en')],
+    ['direction', () => doc.setDirection(directionOf(doc.getSnapshot().draft) === 'en' ? 'zh' : 'en')],
     ['replace', () => doc.replaceWithText('丙\n\n丁')],
   ];
   for (const [label, mutate] of mutations) {

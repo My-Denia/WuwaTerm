@@ -30,6 +30,7 @@ import {
 import { createWorkbenchController, currentSubtitleQaView, effectiveSubtitleQaPreset } from '../lib/workbench-controller.ts';
 import { captureSegmentRowSnapshotStamp } from '../lib/workbench-segment-filter.ts';
 import { scalarOffset } from '../lib/workbench-model.ts';
+import { directionOf } from '../lib/direction.ts';
 
 function fileFromText(name, text) {
   const bytes = new TextEncoder().encode(text);
@@ -624,7 +625,7 @@ test('WorkbenchController unifies Subtitle QA freshness, invalidates in-flight p
   const oneSecSrt = '1\n00:00:01,000 --> 00:00:02,000\nLine one.\n';
   assert.equal((await dirDoc.importFile(fileFromText('dir-follow.srt', oneSecSrt))).status, 'imported');
   // An English cue follows the source to Chinese; this check starts from the other direction.
-  assert.equal(dirDoc.getSnapshot().draft.direction, 'zh');
+  assert.equal(directionOf(dirDoc.getSnapshot().draft), 'zh');
   dirDoc.setDirection('en');
   dirDoc.editText('target', '一二三四五六七八九十一二三四五六七八'); // 18 chars / 1s = 18 CPS
   assert.equal(dirDoc.getSnapshot().draft.direction, 'en');

@@ -52,11 +52,12 @@ import type {
   Resolution, RunItem, RunKind, RunState, SemanticActionRecord, SemanticState, SessionBasis, Snapshot, Span,
   TmRunReceipt, TranslationRetrievalMode, Undo,
 } from './workbench-model.ts';
+import { directionOf } from './direction.ts';
 
 export const MAX_CHOICES = MAX_V4_CHOICES;
 export const MAX_UNDO = 50;
 export const TYPING_COALESCE_MS = 1200;
-export const EMPTY_DRAFT: Draft = { source: '', target: '', direction: 'en', alignments: null };
+export const EMPTY_DRAFT: Draft = { source: '', target: '', direction: null, alignments: null };
 
 /**
  * Deterministic SubRip QA (`subtitle-qa-v1`) session state. Never persisted to
@@ -97,7 +98,7 @@ export type CurrentSubtitleQaView =
 export function effectiveSubtitleQaPreset(
   snapshot: Pick<WorkbenchSnapshot, 'draft' | 'subtitleQaPresetChoice'>,
 ): SrtQaPreset {
-  return snapshot.subtitleQaPresetChoice ?? defaultSrtQaPreset(snapshot.draft.direction);
+  return snapshot.subtitleQaPresetChoice ?? defaultSrtQaPreset(directionOf(snapshot.draft));
 }
 
 /**
@@ -180,7 +181,6 @@ export type WorkbenchStreamPost = (
 export type PendingCompletedTranslation = {
   source: string;
   direction: 'en' | 'zh';
-  auto: boolean;
   alignments: Draft['alignments'];
   promptRefsOn: boolean;
   reply: {
@@ -314,10 +314,6 @@ export type WorkbenchSnapshot = {
   usePrecedents: boolean;
   lastSemanticAction: SemanticActionRecord | null;
   workspaceMode: WorkspaceMode;
-  /** Quick mode only: translate without a target language and take the direction the service detected. */
-  autoDirection: boolean;
-  /** The current manuscript's direction was picked by hand, or came with its file; it does not follow the source. */
-  directionPicked: boolean;
   lastTranslation: QuickTranslation | null;
   /** Session-only progressive streaming preview & edit-protected completion state; never persisted or auto-committed to TM. */
   translationStream: TranslationStreamState | null;
@@ -354,7 +350,7 @@ export type WorkbenchSnapshot = {
   structuredFormat: StructuredFormatEnvelope | null;
   /** Session-only deterministic SubRip QA (`subtitle-qa-v1`) state for the active SRT document; never persisted. */
   subtitleQa: SubtitleQaState;
-  /** Session-only explicit Subtitle QA preset choice for the current document (`null` follows `draft.direction`). */
+  /** Session-only explicit Subtitle QA preset choice for the current document (`null` follows the effective direction). */
   subtitleQaPresetChoice: SrtQaPreset | null;
   /**
    * The persisted form of `structuredFormat` (the v6 format envelope), with its content digests computed once when the
@@ -583,7 +579,7 @@ export function snapshotMatchesDocument(
   resolutions: readonly Resolution[],
 ): boolean {
   if (!snapshot) return false;
-  return snapshot.direction === draft.direction
+  return snapshot.direction === directionOf(draft)
     && snapshot.source === draft.source
     && snapshot.target === draft.target
     && sameAlignments(snapshot.alignments, draft.alignments)
@@ -673,6 +669,7 @@ export function manuscriptBody(
   const parts = workfileParts(semantic.long, nextDraft, { basis });
   const base = {
     ...nextDraft,
+    direction: directionOf(nextDraft),
     choices: nextChoices,
     history: nextReports.map(cleanSnapshot),
     ...parts,

@@ -64,6 +64,7 @@ import type {
 } from './workbench-model.ts';
 import { chars, slice, sliceEquals, type WorkbenchHost } from './workbench-store.ts';
 import { runFailure } from './workbench-transport.ts';
+import { directionOf } from './direction.ts';
 
 export async function runStructureChecks(host: WorkbenchHost): Promise<void> {
   const state = host.getState();
@@ -413,7 +414,7 @@ export function applyTermOccurrenceAction(host: WorkbenchHost, action: TermOccur
     case 'replace': {
       if (!action.docTarget) return false;
       const d = host.getState().draft;
-      const replacement = d.direction === 'en' ? action.candidate.en : action.candidate.zh;
+      const replacement = directionOf(d) === 'en' ? action.candidate.en : action.candidate.zh;
       const out = spliceTargetSpan(d.target, action.docTarget, replacement);
       if (out.error === 'span_mismatch') {
         host.commit({ semantic: x => x, notice: 'sem:longReplaceStale', remember: false });
@@ -577,7 +578,7 @@ export async function previewConsistencyFix(
   const epoch = host.rt.documentEpoch;
   const entries = host.currentTermbaseEntries();
   const { draft, paragraphProtection, structuredFormat } = state;
-  const collision = findOfficialTermCollision({ source: request.source, direction: draft.direction }, officialTerms);
+  const collision = findOfficialTermCollision({ source: request.source, direction: directionOf(draft) }, officialTerms);
   if (structuredFormat) {
     const slots = await validateStructuredSlots(structuredFormat, draft.target, {
       sourceText: draft.source, alignments: draft.alignments,
@@ -797,7 +798,7 @@ export function recordConfirmedTargetProtection(
   if (indices.length === 0) return false;
   const next = addParagraphProtection(state.paragraphProtection, state.draft.target, indices, 'confirmed', {
     source: sourceText,
-    direction: state.draft.direction,
+    direction: directionOf(state.draft),
   });
   if (next.length === state.paragraphProtection.length
     && next.every((entry, i) => JSON.stringify(entry) === JSON.stringify(state.paragraphProtection[i]))) return false;

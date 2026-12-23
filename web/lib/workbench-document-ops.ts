@@ -31,7 +31,6 @@ import { emptySemantic, freshSemantic, longHoldsWork, mapSemanticEdit } from './
 import { reconfigureCsvColumns } from './structured-formats.ts';
 import { formatEnvelopeOf, paragraphProtectionNeeded, remapParagraphProtection } from './workbench-protection.ts';
 import { spliceOccurrence } from './target-revision.js';
-import { inferAutoTranslationDirection } from './termbase.ts';
 import { applySegmentSuggestionResult, segmentParagraphs, type TmApplySegmentResult } from './tm-segment.ts';
 import { remapUntouchedMachineTargetParagraphs } from './workbench-segment-filter.ts';
 import { buildUserMemoryContext } from './workbench-tm-translate.ts';
@@ -66,6 +65,7 @@ import {
   type WorkbenchSnapshot,
 } from './workbench-store.ts';
 import { REVIEW_REQUEST_LIMIT } from './workbench-transport.ts';
+import { directionOf } from './direction.ts';
 
 function abortActiveStream(host: WorkbenchHost): void {
   if (host.rt.activeStream) {
@@ -74,27 +74,9 @@ function abortActiveStream(host: WorkbenchHost): void {
   }
 }
 
-/**
- * Manuscript review has no "automatic" entry in its direction select. Until a direction is picked for this
- * manuscript, it follows the source language, as quick translation would.
- */
-export function followedDirection(follow: boolean, source: string, current: Draft['direction']): Draft['direction'] {
-  return follow && source.trim() ? inferAutoTranslationDirection(source) : current;
-}
-
-/** A new text follows its own language, unless it arrives under an explicit quick-translation choice. */
-export function newTextDirection(
-  state: Pick<WorkbenchSnapshot, 'workspaceMode' | 'autoDirection'>,
-  source: string,
-  current: Draft['direction'],
-): { direction: Draft['direction']; directionPicked: boolean } {
-  const directionPicked = state.workspaceMode === 'quick' && !state.autoDirection;
-  return { directionPicked, direction: followedDirection(!directionPicked, source, current) };
-}
-
-/** A restored draft whose direction differs from its source language had that direction picked. */
-function restoredPick(draft: Draft): boolean {
-  return followedDirection(true, draft.source, draft.direction) !== draft.direction;
+/** A new text in manuscript review starts without a pick; quick translation's choice stays, its select shows it. */
+function keptPick(state: Pick<WorkbenchSnapshot, 'workspaceMode' | 'draft'>): Draft['direction'] {
+  return state.workspaceMode === 'quick' ? state.draft.direction : null;
 }
 
 export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState = ''): void {
@@ -160,20 +142,12 @@ export function editText(
     : undefined;
   const remap = remapForFreeEdit(base.alignments, side, base.source, base.target, nextSource, nextTarget, rangeHint);
   const splice = diffSplice(before[side], value, rangeHint);
-  // Pasting over the whole source, or clearing it, ends that text; so does any quick-translation edit.
+  // Replacing or emptying the whole source in manuscript review starts a new text, so its pick is dropped.
   const replacedAll = side === 'source' && !!before.source && (rangeHint
     ? rangeHint.fromUtf16 === 0 && rangeHint.oldToUtf16 === before.source.length
     : splice?.start === 0 && splice.oldEnd === chars(before.source).length);
-  const directionPicked = state.directionPicked
-    && !(side === 'source' && (replacedAll || !value.trim() || state.workspaceMode === 'quick'));
-  // A new source sets the direction even beside an old translation, but not from its first typed character;
-  // further typing only while nothing depends on the direction.
-  const newText = (!before.source.trim() || replacedAll) && value.trim().length > 1;
-  const direction = side === 'source' && state.workspaceMode === 'manuscript'
-    && (newText || (!draft.target.trim() && !draft.alignments?.length))
-    ? followedDirection(!directionPicked, value, draft.direction)
-    : draft.direction;
-  const next: Draft = { ...draft, [side]: value, direction, alignments: remap.alignments };
+  const newText = side === 'source' && state.workspaceMode === 'manuscript' && (replacedAll || !value.trim());
+  const next: Draft = { ...draft, [side]: value, direction: newText ? null : draft.direction, alignments: remap.alignments };
   const touched = remap.invalidated.length > 0 || remap.emptiedTargets.length > 0 || remap.fallbackAll;
   const message = alignmentNotice(base.alignments, remap) ?? (latest ? 'editedText' : '');
   const now = host.clock.now();
@@ -249,16 +223,18 @@ export function editText(
     paragraphProtection: nextProtection,
     alignmentInvalidations: appendInvalidations(baseInvalidations, remap.invalidated),
     sourceDirtyForTranslation,
-    directionPicked,
     notice: message,
     contextTrimmed: false,
     tmReceipt: null,
   });
 }
 
-export function setDirection(host: WorkbenchHost, direction: 'en' | 'zh'): void {
+/** Alignments are cleared only when the pick changes the effective direction. */
+export function setDirection(host: WorkbenchHost, direction: Draft['direction']): void {
   const { draft } = host.getState();
-  editDraft(host, { ...draft, direction, alignments: draft.alignments === null ? null : [] }, 'directionChanged');
+  const next = { ...draft, direction };
+  if (directionOf(next) === directionOf(draft)) host.setState({ draft: next });
+  else editDraft(host, { ...next, alignments: draft.alignments === null ? null : [] }, 'directionChanged');
 }
 
 export function recordAlignment(host: WorkbenchHost, sourceSpan: Span | null, targetSpan: Span | null, omit = false, whole = false): boolean {
@@ -317,7 +293,7 @@ export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, 
   );
   const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(state, nextDraft);
   const segmentSourceText = sourceSegments[activeIndex]?.text ?? draft.source;
-  host.recordTranslationBaseline(draft.direction, segmentSourceText, {
+  host.recordTranslationBaseline(directionOf(draft), segmentSourceText, {
     targetText: suggestionText,
     promptReferences: null,
     origin: 'human',
@@ -375,12 +351,12 @@ export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, 
 export function chooseFinding(host: WorkbenchHost, finding: Finding, candidate: Candidate | null): void {
   const { draft, choices, imported, reports } = host.getState();
   const latest = reports.at(-1) ?? null;
-  const sourceCompatible = !!latest?.trusted && latest.source === draft.source && latest.direction === draft.direction;
+  const sourceCompatible = !!latest?.trusted && latest.source === draft.source && latest.direction === directionOf(draft);
   if (!sourceCompatible || !latest) return;
   const span = recoverSpan(latest.source, finding.source_span, draft.source);
   if (!span) return;
   const selected = makeChoice({
-    source: draft.source, direction: draft.direction, alignments: draft.alignments,
+    source: draft.source, direction: directionOf(draft), alignments: draft.alignments,
     report: latest.report, finding: { ...finding, source_span: span }, candidate,
   });
   const existing = choices.findIndex(c => {
@@ -434,7 +410,7 @@ function confirmableChoiceTarget(host: WorkbenchHost, index: number): { finding:
   const { draft, choices, reports } = host.getState();
   const choice = choices[index];
   const latest = reports.at(-1) ?? null;
-  const sourceCompatible = !!latest?.trusted && latest.source === draft.source && latest.direction === draft.direction;
+  const sourceCompatible = !!latest?.trusted && latest.source === draft.source && latest.direction === directionOf(draft);
   if (!choice || !sourceCompatible || !latest || latest.report.truncated) return null;
   const span = recoverSpan(choice.source, choice.source_span, draft.source);
   if (!span) return null;
@@ -463,7 +439,7 @@ export function isRevisionEligible(host: WorkbenchHost, finding: Finding, candid
   const { draft, reports } = host.getState();
   const latest = reports.at(-1) ?? null;
   return !!latest?.trusted && latest.report.rule_version === 'review-v2' && !latest.report.truncated
-    && latest.source === draft.source && latest.target === draft.target && latest.direction === draft.direction
+    && latest.source === draft.source && latest.target === draft.target && latest.direction === directionOf(draft)
     && JSON.stringify(latest.alignments) === JSON.stringify(draft.alignments)
     && finding.target_span === null && validSpan(finding.source_span, draft.source)
     && latest.report.findings.includes(finding) && finding.candidates.includes(candidate);
@@ -524,7 +500,7 @@ export function applyTargetRevision(host: WorkbenchHost, input: TargetRevisionCo
     host.setState({ notice: 'revisionStale' });
     return { status: 'stale' };
   }
-  const replacement = input.draft.direction === 'en' ? input.candidate.en : input.candidate.zh;
+  const replacement = directionOf(input.draft) === 'en' ? input.candidate.en : input.candidate.zh;
   const result = spliceOccurrence(state.draft.target, input.fragment, input.selected, replacement);
   if (result.error || result.target === undefined || !result.span) {
     return { status: 'invalid', error: result.error };
@@ -537,12 +513,12 @@ export function applyTargetRevision(host: WorkbenchHost, input: TargetRevisionCo
 export function replaceTerm(host: WorkbenchHost, finding: Finding, candidate: Candidate): void {
   const { draft, reports } = host.getState();
   const latest = reports.at(-1) ?? null;
-  const sourceCompatible = !!latest?.trusted && latest.source === draft.source && latest.direction === draft.direction;
+  const sourceCompatible = !!latest?.trusted && latest.source === draft.source && latest.direction === directionOf(draft);
   if (!latest || latest.target !== draft.target || !sourceCompatible || !finding.target_span) return;
   const parts = highlightSegments(draft.target, finding.target_span);
   const forms = finding.candidates.flatMap(c => [c.zh, c.en]);
   if (!parts || !forms.includes(finding.target_span.text)) return;
-  const replacement = draft.direction === 'en' ? candidate.en : candidate.zh;
+  const replacement = directionOf(draft) === 'en' ? candidate.en : candidate.zh;
   const result = spliceOccurrence(draft.target, finding.target_span.text, finding.target_span, replacement);
   if (result.error === 'revisionTooLong') host.setState({ notice: 'revisionTooLong' });
   if (result.target !== undefined) {
@@ -552,7 +528,7 @@ export function replaceTerm(host: WorkbenchHost, finding: Finding, candidate: Ca
 
 function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step: UndoEntry): void {
   if (step.replacedDocument) {
-    host.replaceDocumentState(patch.draft ? { ...patch, directionPicked: restoredPick(patch.draft) } : patch, step.semantic);
+    host.replaceDocumentState(patch, step.semantic);
     return;
   }
   abortActiveStream(host);
@@ -561,7 +537,6 @@ function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step:
   host.rt.docGeneration += 1;
   host.setState({
     ...patch,
-    ...(patch.draft ? { directionPicked: host.getState().directionPicked || restoredPick(patch.draft) } : {}),
     phase: 'idle',
     translating: false,
     translationStream: null,
@@ -673,7 +648,6 @@ export function restoreDocumentCheckpoint(host: WorkbenchHost): boolean {
   const restored = cp.entry;
   host.replaceDocumentState({
     draft: restored.draft,
-    directionPicked: restoredPick(restored.draft),
     choices: restored.choices,
     imported: restored.imported,
     ...(restored.reports ? { reports: restored.reports } : {}),
@@ -695,11 +669,9 @@ export function restoreDocumentCheckpoint(host: WorkbenchHost): boolean {
 
 export function replaceWithText(host: WorkbenchHost, text: string, notice: NoticeState = 'importedSourceText'): void {
   const { history: nextHistory, checkpoint } = host.pushDocumentUndo('replace');
-  const { direction, directionPicked } = newTextDirection(host.getState(), text, host.getState().draft.direction);
-  const textDraft: Draft = { source: text, target: '', direction, alignments: null };
+  const textDraft: Draft = { source: text, target: '', direction: keptPick(host.getState()), alignments: null };
   host.replaceDocumentState({
     draft: textDraft,
-    directionPicked,
     choices: [],
     imported: [],
     reports: [],
@@ -714,16 +686,14 @@ export function replaceWithText(host: WorkbenchHost, text: string, notice: Notic
 
 export function replaceWithStructured(host: WorkbenchHost, pending: PendingStructuredImport): void {
   const { history: nextHistory, checkpoint } = host.pushDocumentUndo('import');
-  const { direction, directionPicked } = newTextDirection(host.getState(), pending.source, host.getState().draft.direction);
   const nextDraft: Draft = {
     source: pending.source,
     target: pending.target,
-    direction,
+    direction: keptPick(host.getState()),
     alignments: pending.alignments,
   };
   host.replaceDocumentState({
     draft: nextDraft,
-    directionPicked,
     choices: [],
     imported: [],
     reports: [],
@@ -791,16 +761,14 @@ export async function setStructuredCsvColumns(
       return { status: 'needs_confirm', pendingStructured };
     }
     const { history: nextHistory, checkpoint } = host.pushDocumentUndo('replace');
-    const { direction, directionPicked } = newTextDirection(live, pendingStructured.source, live.draft.direction);
     const nextDraft: Draft = {
       source: pendingStructured.source,
       target: pendingStructured.target,
-      direction,
+      direction: keptPick(live),
       alignments: pendingStructured.alignments,
     };
     host.replaceDocumentState({
       draft: nextDraft,
-      directionPicked,
       choices: [],
       imported: [],
       reports: [],
@@ -848,8 +816,6 @@ export function replaceWithWorkfile(host: WorkbenchHost, pending: PendingWorkfil
     entityProfiles: pending.entityProfiles ? pending.entityProfiles.map(profile => ({ ...profile })) : [],
     notice: pending.notice ?? 'imported',
     workspaceMode: 'manuscript',
-    // The saved file's direction is this manuscript's own choice.
-    directionPicked: true,
   }, pending.semantic);
 }
 
@@ -876,7 +842,8 @@ export function clearDraft(host: WorkbenchHost): boolean {
 
 export async function checkDocument(host: WorkbenchHost, withChoices = true, options: { reviewsClosed?: boolean } = {}): Promise<void> {
   const { draft, choices, imported, reports } = host.getState();
-  const { source, target, direction, alignments } = draft;
+  const { source, target, alignments } = draft;
+  const direction = directionOf(draft);
   const validInput = !!source.trim() && !!target.trim() && chars(source).length <= 2000 && chars(target).length <= 2000;
   if (!validInput || options.reviewsClosed) return;
 
@@ -957,14 +924,14 @@ export async function checkDocument(host: WorkbenchHost, withChoices = true, opt
 }
 
 function commitCompletedTranslation(host: WorkbenchHost, pending: PendingCompletedTranslation): void {
-  const { source, auto, alignments, promptRefsOn, reply } = pending;
+  const { source, alignments, promptRefsOn, reply } = pending;
   const translated = reply.text;
-  const replied = reply.direction === 'en' || reply.direction === 'zh' ? reply.direction : null;
+  // What the translation was made into: the direction the service detected, else the one sent. Never stored as a pick.
+  const translatedTo = pending.direction;
   const current = host.getState();
   const before = current.draft;
-  const nextDirection = auto && replied ? replied : before.direction;
   const { history } = host.pushUndo();
-  const translatedDraft: Draft = { ...before, target: translated, direction: nextDirection, alignments: alignments === null ? null : [] };
+  const translatedDraft: Draft = { ...before, target: translated, alignments: alignments === null ? null : [] };
   const nextSemantic = mapSemanticEdit(current.semantic, before, translatedDraft) as SemanticState;
   const kind = reply.kind;
   const requestId = reply.request_id;
@@ -995,14 +962,14 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
     sourceDirtyForTranslation: false,
     notice: alignments !== null ? 'editedAlignments' : current.workspaceMode === 'quick' ? null : 'translatedInReview',
     lastTranslation: {
-      source, text: translated, kind, direction: nextDirection,
+      source, text: translated, kind, direction: translatedTo,
       dictionaryMiss: reply.dictionary_miss === true,
       requestId,
     },
     ...(documentPromptReference ? { documentPromptReference } : {}),
   });
   const refItems = resolvedReferences?.items ?? null;
-  host.recordTranslationBaseline(nextDirection, source, {
+  host.recordTranslationBaseline(translatedTo, source, {
     targetText: translated,
     promptReferences: refItems,
     origin: 'machine',
@@ -1010,7 +977,7 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
   const srcParas = segmentParagraphs(source);
   if (srcParas.length > 1 && srcParas.length === tgtParas.length) {
     for (let i = 0; i < srcParas.length; i += 1) {
-      host.recordTranslationBaseline(nextDirection, srcParas[i]!.text, {
+      host.recordTranslationBaseline(translatedTo, srcParas[i]!.text, {
         targetText: tgtParas[i]!.text,
         promptReferences: refItems,
         origin: 'machine',
@@ -1062,7 +1029,8 @@ function isStreamFallbackReason(status: number, reason: string): boolean {
 export async function translateInReviewDocument(host: WorkbenchHost, options: { translationClosed?: boolean } = {}): Promise<void> {
   const state = host.getState();
   const { draft, phase, translating, tmPreparing, run, pairTranslating, sourceDirtyForTranslation } = state;
-  const { source, target, direction, alignments } = draft;
+  const { source, target, alignments } = draft;
+  const direction = directionOf(draft);
   if (
     !source.trim()
     || phase === 'loading'
@@ -1122,13 +1090,13 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
   host.setState({ translating: true, translationStream: null, notice: null, contextTrimmed: false, inFlight: true, tmReceipt: null });
   const startedAt = host.clock.now();
 
-  const auto = host.getState().workspaceMode === 'quick' && host.getState().autoDirection;
+  const auto = host.getState().workspaceMode === 'quick' && draft.direction === null;
   try {
     const known = host.getState().capabilities ?? await (host.rt.capabilitiesPromise ?? Promise.resolve([]));
     if (host.rt.disposed || abort.signal.aborted || host.rt.docGeneration !== mine || host.rt.documentEpoch !== startEpoch) return;
     const beforePost = host.getState();
     const { contextOn, retrievalOn, userMemoryContextOn, longDocLedgerOn, promptRefsOn } = translationRequestFlags(known, beforePost.includePromptReferences);
-    const effectiveDirection = auto ? inferAutoTranslationDirection(source) : direction;
+    const effectiveDirection = direction;
     const userMemory = userMemoryContextOn
       ? await buildUserMemoryContext(host, {
           coreText: source,
@@ -1305,7 +1273,6 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
           const pending: PendingCompletedTranslation = {
             source,
             direction: terminalComplete.direction,
-            auto,
             alignments,
             promptRefsOn,
             reply: {
@@ -1408,7 +1375,6 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
     const pending: PendingCompletedTranslation = {
       source,
       direction: replied ?? direction,
-      auto,
       alignments,
       promptRefsOn,
       reply: {

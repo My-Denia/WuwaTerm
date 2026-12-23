@@ -57,6 +57,7 @@ import {
   type WorkbenchHost,
 } from './workbench-store.ts';
 import { runFailure } from './workbench-transport.ts';
+import { directionOf } from './direction.ts';
 
 function resumablePartialPrefix(d: Draft) {
   if (d.alignments !== null || !d.source.trim() || !d.target.trim()) return null;
@@ -104,7 +105,7 @@ export function buildTranslatePlan(
       plan: {
         kind: 'blank',
         source: d.source,
-        direction: d.direction,
+        direction: directionOf(d),
         steps,
         pieces: [],
         base: '',
@@ -132,7 +133,7 @@ export function buildTranslatePlan(
         plan: {
           kind: 'untranslated_pairs',
           source: d.source,
-          direction: d.direction,
+          direction: directionOf(d),
           steps,
           pieces: [],
           base: d.target,
@@ -155,7 +156,7 @@ export function buildTranslatePlan(
     plan: {
       kind: 'partial_prefix',
       source: d.source,
-      direction: d.direction,
+      direction: directionOf(d),
       steps,
       pieces: [],
       base: partial.base,
@@ -517,7 +518,7 @@ async function collectEstablishedRenderings(
     if (!rec) continue;
     for (const c of rec.choices) {
       if (c.choice !== 'official_pair' || !c.candidate) continue;
-      const target = draft.direction === 'en' ? c.candidate.en : c.candidate.zh;
+      const target = directionOf(draft) === 'en' ? c.candidate.en : c.candidate.zh;
       if (c.source_span.text && target) {
         explicit.push({ source: c.source_span.text, target, authority: 'human' });
       }
@@ -542,7 +543,7 @@ async function collectEstablishedRenderings(
       );
       const { authority, baselineTarget } = classifySegmentRenderingAuthority(
         host,
-        draft.direction,
+        directionOf(draft),
         entry.sourceCore,
         entry.targetCore,
         entry.pair.index,
@@ -560,14 +561,14 @@ async function collectEstablishedRenderings(
           refsMap,
           entry.pair.index,
           entry.sourceCore,
-          draft.direction,
+          directionOf(draft),
           options.stagedPromptReferences,
         ),
       });
     }
   }
   return projectIncrementalEstablishedRenderings(host, {
-    direction: draft.direction,
+    direction: directionOf(draft),
     explicit,
     segments: completed,
     currentSource,
@@ -681,7 +682,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   const plan = host.rt.translateRun;
   const state = host.getState();
   const d = state.draft;
-  if (!plan || d.source !== plan.source || d.direction !== plan.direction || d.target !== plan.expectedTarget) {
+  if (!plan || d.source !== plan.source || directionOf(d) !== plan.direction || d.target !== plan.expectedTarget) {
     host.failRun({ type: 'failed', key: item.key, code: 'translateTargetChanged', classification: { action: 'stop' }, now: host.clock.now() });
     host.commit({ semantic: x => x, notice: 'sem:translateTargetChanged', remember: false });
     return;
@@ -910,7 +911,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   if (
     host.rt.translateRun !== plan
     || prePostDraft.source !== plan.source
-    || prePostDraft.direction !== plan.direction
+    || directionOf(prePostDraft) !== plan.direction
     || prePostDraft.target !== plan.expectedTarget
     || prePostStagedChanged
   ) {
@@ -949,7 +950,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const latest = curState.draft;
     const stagedAlignmentsChanged = plan.staged !== undefined
       && !sameAlignments(latest.alignments, plan.staged.baseAlignments);
-    if (latest.source !== plan.source || latest.direction !== plan.direction || latest.target !== plan.expectedTarget || stagedAlignmentsChanged) {
+    if (latest.source !== plan.source || directionOf(latest) !== plan.direction || latest.target !== plan.expectedTarget || stagedAlignmentsChanged) {
       host.failRun({ type: 'failed', key: item.key, code: 'translateTargetChanged', classification: { action: 'stop' }, now: host.clock.now() });
       host.commit({ semantic: x => x, notice: 'sem:translateTargetChanged', remember: false });
       return;
@@ -1300,7 +1301,7 @@ export async function startIncrementalTmTranslateRun(
     const tmIndex = buildTmLookupIndex(tmEntries);
 
     for (const unit of candidates) {
-      const matches = matchTmLookupIndex(tmIndex, unit.sourceText, startDraft.direction, {
+      const matches = matchTmLookupIndex(tmIndex, unit.sourceText, directionOf(startDraft), {
         prevSource: unit.prevSource,
         nextSource: unit.nextSource,
         currentTermsDbRevision: basis.currentTermsDbRevision,
@@ -1581,7 +1582,7 @@ export async function startIncrementalTmTranslateRun(
 
     if (remainingCount === 0 && appliedReusedUnits.length > 0) {
       for (const unit of appliedReusedUnits) {
-        host.recordTranslationBaseline(startDraft.direction, unit.sourceText, {
+        host.recordTranslationBaseline(directionOf(startDraft), unit.sourceText, {
           targetText: unit.targetText,
           promptReferences: null,
           origin: 'human',
@@ -1670,7 +1671,7 @@ export async function startIncrementalTmTranslateRun(
         : { sourceRevision: curStateAfterCheck.sourceRevision, targetRevision: curStateAfterCheck.targetRevision };
       if (committedDraft && appliedReusedUnits.length > 0) {
         for (const unit of appliedReusedUnits) {
-          host.recordTranslationBaseline(startDraft.direction, unit.sourceText, {
+          host.recordTranslationBaseline(directionOf(startDraft), unit.sourceText, {
             targetText: unit.targetText,
             promptReferences: null,
           });
@@ -1727,7 +1728,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
     const userMemory = userMemoryContextOn
       ? await buildUserMemoryContext(host, {
           coreText: view.sCore,
-          direction: d.direction,
+          direction: directionOf(d),
           docSegments: segEntries.map(entry => entry.sourceCore),
           currentSegmentIndex: view.pair.index,
           projectEstablishedRenderings: state.usePrecedents
@@ -1756,7 +1757,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
     if (
       prePostDraft.source !== d.source
       || prePostDraft.target !== d.target
-      || prePostDraft.direction !== d.direction
+      || directionOf(prePostDraft) !== directionOf(d)
       || !sameAlignments(prePostDraft.alignments, d.alignments)
     ) {
       host.commit({ semantic: x => x, notice: 'sem:segmentChanged', remember: false });
@@ -1775,7 +1776,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
     applyLiveContextConsent(host, context);
     const fitted = fitRequestBody({
       text: view.sCore,
-      to: d.direction,
+      to: directionOf(d),
       ...context,
       ...(promptRefsOn ? { include_prompt_references: true } : {}),
     });
@@ -1795,7 +1796,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
     const latest = curState.draft;
     const tc = chars(latest.target);
     const region = view.pair.target;
-    if (latest.source !== d.source || latest.target !== d.target || latest.direction !== d.direction
+    if (latest.source !== d.source || latest.target !== d.target || directionOf(latest) !== directionOf(d)
       || !sameAlignments(latest.alignments, d.alignments)) {
       host.commit({ semantic: x => x, notice: 'sem:segmentChanged', remember: false });
       return;
@@ -1805,7 +1806,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
       : null;
     const requestId = typeof body.request_id === 'string' && body.request_id ? body.request_id : null;
     const references = promptRefsOn ? resolvePromptReferences(body.prompt_references, kind) : null;
-    host.recordTranslationBaseline(d.direction, view.sCore, {
+    host.recordTranslationBaseline(directionOf(d), view.sCore, {
       targetText: body.text,
       promptReferences: references?.items ?? null,
       origin: 'machine',

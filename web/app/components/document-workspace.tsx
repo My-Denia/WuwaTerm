@@ -77,6 +77,7 @@ import { buildWorkspaceHighlights } from './workspace/workspace-highlights';
 import { WorkspaceInspector, WorkspaceQuickSide, type SharedToolsProps } from './workspace/workspace-inspector';
 import { formatWorkspaceStatus } from './workspace/workspace-status';
 import { WorkspaceTermTrack } from './workspace/workspace-term-track';
+import { directionOf } from '../../lib/direction';
 
 const EMPTY_LAYER1: ReturnType<typeof structureViews> = [];
 const EMPTY_CONSISTENCY: ConsistencyScanResult = { issues: [], inconsistencies: [], termbaseDrifts: [], scannedSegments: 0 };
@@ -91,7 +92,6 @@ const LARGE_DOC_CHAR_THRESHOLD = 20_000;
 const selectWorkspaceCore = (s: WorkbenchSnapshot) => ({
   draft: s.draft,
   workspaceMode: s.workspaceMode,
-  autoDirection: s.autoDirection,
   sourceRevision: s.sourceRevision,
   targetRevision: s.targetRevision,
   resetSignal: s.resetSignal,
@@ -151,7 +151,7 @@ export function DocumentWorkspace() {
   const core = useWorkbenchSelector(doc, selectWorkspaceCore, shallowEqual);
   const review = useWorkbenchSelector(doc, selectWorkspaceReview, shallowEqual);
   const {
-    draft, workspaceMode, autoDirection, sourceRevision, targetRevision, resetSignal,
+    draft, workspaceMode, sourceRevision, targetRevision, resetSignal,
     documentEpoch, generation, phase, translating, inFlight, notice, contextTrimmed, error,
   } = core;
   const {
@@ -161,7 +161,8 @@ export function DocumentWorkspace() {
     documentPromptReference, segmentPromptReferences, autoPropagateOnConfirm,
     subtitleQa, subtitleQaPresetChoice,
   } = review;
-  const { source, target, direction, alignments } = draft;
+  const { source, target, alignments } = draft;
+  const direction = directionOf(draft);
   const quick = workspaceMode === 'quick';
 
   const [pendingImport, setPendingImport] = useState<PendingReplacement | null>(null);
@@ -267,7 +268,7 @@ export function DocumentWorkspace() {
     onFocusTarget: focusTargetEditor,
   });
   const termbase = useTermbaseWorkspace({
-    doc, lang, quick, autoDirection, source, direction,
+    doc, lang, quick, direction,
     onOpenTermsInspector: openTermsInspector,
   });
   const rev = useRevisionDialog({
@@ -553,7 +554,7 @@ export function DocumentWorkspace() {
       documentEpoch: effectiveReviewDraft.documentEpoch,
       sourceRevision: effectiveReviewDraft.sourceRevision,
       targetRevision: effectiveReviewDraft.targetRevision,
-      direction: effectiveReviewDraft.draft.direction,
+      direction: directionOf(effectiveReviewDraft.draft),
       alignments: effectiveReviewDraft.draft.alignments,
     }),
     [effectiveReviewDraft],
@@ -1064,7 +1065,7 @@ export function DocumentWorkspace() {
   const termTrack = useCallback((longTerms: ReactNode): ReactNode => <WorkspaceTermTrack
     lang={lang} doc={doc} latest={latest} judged={judged} summaryParts={summaryParts} comparison={comparison}
     current={current} source={effectiveReviewDraft.draft.source} target={effectiveReviewDraft.draft.target}
-    direction={effectiveReviewDraft.draft.direction}
+    direction={directionOf(effectiveReviewDraft.draft)}
     sourceLength={reviewTrackSourceLength} targetLength={reviewTrackTargetLength}
     sourceCompatible={sourceCompatible} phase={phase} verdictFilter={verdictFilter} onVerdictFilterChange={handleVerdictFilterChange}
     visibleFindings={visibleFindings} findingCounts={findingCounts} activeFindingId={activeFindingId}
@@ -1073,7 +1074,7 @@ export function DocumentWorkspace() {
     onPromoteToTermbase={termbase.promoteToTermbase} longTerms={longTerms}
   />, [
     lang, doc, latest, judged, summaryParts, comparison, current,
-    effectiveReviewDraft.draft.source, effectiveReviewDraft.draft.target, effectiveReviewDraft.draft.direction,
+    effectiveReviewDraft.draft.source, effectiveReviewDraft.draft.target, directionOf(effectiveReviewDraft.draft),
     reviewTrackSourceLength, reviewTrackTargetLength,
     sourceCompatible, phase, verdictFilter, handleVerdictFilterChange,
     visibleFindings, findingCounts, activeFindingId, activeVisibleIndex,
@@ -1160,7 +1161,7 @@ export function DocumentWorkspace() {
                   documentEpoch: consistencyState.documentEpoch,
                   sourceRevision: consistencyState.sourceRevision,
                   targetRevision: consistencyState.targetRevision,
-                  direction: consistencyState.draft.direction,
+                  direction: directionOf(consistencyState.draft),
                   alignments: consistencyState.draft.alignments,
                 }
               : segmentRowStamp;
@@ -1217,7 +1218,7 @@ export function DocumentWorkspace() {
         source={source}
         target={target}
         direction={direction}
-        autoDirection={autoDirection}
+        autoDirection={draft.direction === null}
         quick={quick}
         knowledgeInspectOn={knowledgeInspectOn}
         knowledgeQueryOn={knowledgeOn}

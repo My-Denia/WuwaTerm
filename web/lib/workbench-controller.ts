@@ -51,8 +51,6 @@ import {
   dismissTranslationStream as docDismissTranslationStream,
   editDraft,
   editText as docEditText,
-  followedDirection,
-  newTextDirection,
   isRevisionEligible as docIsRevisionEligible,
   recordAlignment as docRecordAlignment,
   redoStep,
@@ -321,8 +319,6 @@ export class WorkbenchController {
       usePrecedents: PRECEDENTS_DEFAULT_ON,
       lastSemanticAction: null,
       workspaceMode: options.initialMode ?? 'quick',
-      autoDirection: true,
-      directionPicked: false,
       lastTranslation: null,
       translationStream: null,
       redoCount: 0,
@@ -491,12 +487,6 @@ export class WorkbenchController {
     if (update.draft && update.draft !== prev.draft && prev.workspaceMode === 'quick' && update.workspaceMode !== 'quick' && isLong(update.draft)) {
       patch.workspaceMode = 'manuscript';
       if (!update.notice) patch.notice = 'switchedToManuscript';
-      // Typing or pasting past the limit. An imported manuscript sets its own mode and direction.
-      if (update.workspaceMode === undefined && !update.directionPicked && update.draft.source !== prev.draft.source) {
-        const { direction, directionPicked } = newTextDirection(prev, update.draft.source, update.draft.direction);
-        patch.directionPicked = directionPicked;
-        if (direction !== update.draft.direction) patch.draft = { ...update.draft, direction };
-      }
     }
     let changed = false;
     for (const key of Object.keys(patch) as (keyof WorkbenchSnapshot)[]) {
@@ -579,8 +569,6 @@ export class WorkbenchController {
       importedCanonical: null,
       downloadedCanonical: null,
       untouchedMachineTargetSegments: [],
-      // A replaced document is a new text: a direction picked for the previous one does not carry over.
-      directionPicked: false,
       ...nextPatch,
       phase: 'idle',
       translating: false,
@@ -972,29 +960,12 @@ export class WorkbenchController {
   setWorkspaceMode(mode: WorkspaceMode): boolean {
     if (mode === this.state.workspaceMode) return true;
     if (mode === 'quick' && isLong(this.state.draft)) return false;
-    const { draft, autoDirection, directionPicked, choices, reports } = this.state;
-    // Opening manuscript review by hand: an explicit quick choice comes along as this manuscript's pick; otherwise
-    // follow the source unless work already depends on the direction.
-    const picked = directionPicked || (mode === 'manuscript' && !autoDirection);
-    const direction = mode === 'manuscript' && !draft.alignments?.length && !choices.length && !reports.length
-      ? followedDirection(!picked, draft.source, draft.direction)
-      : draft.direction;
-    this.setState({
-      workspaceMode: mode,
-      directionPicked: picked,
-      ...(direction === draft.direction ? {} : { draft: { ...draft, direction } }),
-    });
+    this.setState({ workspaceMode: mode });
     return true;
   }
 
   setQuickDirection(choice: 'auto' | 'en' | 'zh'): void {
-    if (choice === 'auto') {
-      this.setState({ autoDirection: true, directionPicked: false });
-      return;
-    }
-    // The quick select shows this choice and keeps it until it is changed there.
-    this.setState({ autoDirection: false, directionPicked: false });
-    if (choice !== this.state.draft.direction) docSetDirection(this.host, choice);
+    this.setDirection(choice === 'auto' ? null : choice);
   }
 
   loadCapabilities(): Promise<string[]> {
@@ -1060,10 +1031,9 @@ export class WorkbenchController {
 
   edit(next: Draft, message: NoticeState = ''): void { editDraft(this.host, next, message); }
   editText(side: 'source' | 'target', value: string, options: { composing?: boolean; coalesce?: boolean; range?: EditRangeHint } = {}): void { docEditText(this.host, side, value, options); }
-  /** The manuscript review select: the pick holds for this manuscript only. */
-  setDirection(direction: 'en' | 'zh'): void {
-    docSetDirection(this.host, direction);
-    this.setState({ directionPicked: true });
+  /** Stores the user's pick; null follows the source language. */
+  setDirection(direction: 'en' | 'zh' | null): void {
+    if (direction !== this.state.draft.direction) docSetDirection(this.host, direction);
   }
   recordAlignment(sourceSpan: Span | null, targetSpan: Span | null, omit = false, whole = false): boolean { return docRecordAlignment(this.host, sourceSpan, targetSpan, omit, whole); }
   clearAlignments(): void { docClearAlignments(this.host); }
