@@ -78,10 +78,10 @@ that were coupled, not independent:
    a CV name is a *hard* shield only when no stronger evidence exists for the
    surface, a core official field family or a heavily linked surface always
    wins, and an ordinary non-core word with a low prior is only soft-shielded.
-   Since 2026-12-24 a title without a description that `kb_senses` flags as
-   multi-translation is left out of Chinese-to-English prompts instead of being
-   offered with its competing senses beside it: the model copied the entry's own
-   wording anyway.
+   Since 2026-12-24 a title without a description, for which `kb_senses` holds
+   more than one rendering, is left out of Chinese-to-English prompts instead of
+   being offered with its competing senses beside it: the model copied the
+   entry's own wording anyway.
    The parallel corpus becomes opt-in: `build-kb` writes `parallel_text`,
    `parallel_fts` and `dialogue_occurrence` only with `--with-corpus`,
    `kb_metadata.parallel_corpus` records the artifact shape, and readers,

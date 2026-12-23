@@ -536,9 +536,13 @@ A Chinese source also drops contested titles
 item or weapon passive has a title worded in ordinary Chinese. When the entry
 has no description and `kb_senses` records several official English renderings
 of that wording, the line only asserts one of them: `图鉴` was offered as
-`Gallery`, while the game also writes Collection and Index. People, places,
-weapons and creatures keep their lines, and so does a title with a description
-or with one rendering. `/v1/knowledge/query` still returns every entry.
+`Gallery`, while the game also writes Collection and Index. Spellings that
+differ in number, article, quotes or punctuation are one rendering
+(`consumable`, `consumables`). People, places, weapons and creatures keep their
+lines, and so does a title with a description or with one rendering. The title
+still takes its place in admission and in the budget, and only its finished line
+is left out, so no other candidate moves up. `/v1/knowledge/query` still returns
+every entry.
 
 ## Context fidelity
 

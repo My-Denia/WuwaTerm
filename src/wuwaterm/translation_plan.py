@@ -1814,6 +1814,18 @@ def render_compact_domain_knowledge(
         reserve_protected=True, allowed=allowed
     )
 
+    # A contested title takes its place in the order and the budget and only
+    # then leaves, so no other candidate or hint moves up into the prompt. What
+    # shares its surface keeps the plain line.
+    for index, entry in enumerate(entries):
+        group = grouped[entry[0]]
+        kept = [c for c in group if not c.contested_title]
+        if planned[index] is None or len(kept) == len(group):
+            continue
+        grouped[entry[0]] = kept
+        planned[index] = _kb_group_line(kept, to_chinese=to_chinese)[0] if kept else None
+        hinted_indices[index] = glossed_indices[index] = False
+
     kept_surface_order: list[str] = []
     rendered_hints: dict[str, str] = {}
     rendered_glosses: dict[str, tuple[str, ...]] = {}

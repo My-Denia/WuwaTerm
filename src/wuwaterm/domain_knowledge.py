@@ -375,6 +375,9 @@ class DomainKnowledgeCandidate:
     matched_probe_count: int = 0
     graph_anchor_count: int = 0
     requires_domain_context: bool = False
+    # The prompt renderer leaves the finished line out (see
+    # ``knowledge_runtime._is_contested_title``).
+    contested_title: bool = False
 
     def __post_init__(self) -> None:
         if self.lock_eligible is not False:

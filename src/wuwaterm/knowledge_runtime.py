@@ -20,6 +20,7 @@ from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
@@ -31,6 +32,7 @@ from .domain_knowledge import (
     StructuredEntityFact,
     is_homograph_risk_surface,
 )
+from .english_plural import number_variants
 from .knowledge_db import (
     DEFAULT_MAX_CONTEXT_EN_SCALARS as DEFAULT_MAX_CONTEXT_EN_SCALARS,
     DEFAULT_MAX_CONTEXT_ZH_SCALARS as DEFAULT_MAX_CONTEXT_ZH_SCALARS,
@@ -344,6 +346,7 @@ _TITLE_ENTITY_TYPES: frozenset[str] = frozenset(
         "weapon_passive",
     }
 )
+_ENGLISH_WORD_RE = re.compile(r"\w+")
 _EN_PHRASE_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:['\u2019-][A-Za-z0-9]+)*")
 _CJK_START = "\u3400"
 _CJK_END = "\u9fff"
@@ -525,21 +528,29 @@ def _sense_hint(senses: Sequence[KnowledgeSense], *, to_chinese: bool) -> str:
 
 
 def _is_contested_title(
-    reader: KnowledgeBaseReader, candidate: DomainKnowledgeCandidate
+    candidate: DomainKnowledgeCandidate, senses: Sequence[KnowledgeSense]
 ) -> bool:
     """A bare title that official text itself renders in more than one way.
 
     Without a description the entry only asserts one English wording, and the
     model copies it into sentences where the game uses another (``图鉴`` is
-    Gallery, Collection or Index).
+    Gallery, Collection or Index). Spellings of one rendering that differ in
+    number, article, quotes or punctuation do not count as several.
     """
-    return (
-        candidate.entity_type in _TITLE_ENTITY_TYPES
-        and not candidate.context_gloss.strip()
-        and any(
-            sense.is_multi_translation for sense in reader.query_senses(candidate.zh)
+    if (
+        candidate.entity_type not in _TITLE_ENTITY_TYPES
+        or candidate.context_gloss.strip()
+    ):
+        return False
+    first, *others = dict.fromkeys(
+        " ".join(
+            word
+            for word in _ENGLISH_WORD_RE.findall(sense.en_norm)
+            if word not in ("a", "an", "the")
         )
-    )
+        for sense in senses
+    ) or ("",)
+    return any(other not in number_variants(first) for other in others)
 
 
 def _literal_spans(text: str, surface: str) -> tuple[tuple[int, int], ...]:
@@ -729,20 +740,16 @@ def _enrich_with_structured_evidence(
     same ``knowledge_revision`` as the lexical candidates. Facts are collected
     for real entity-level exact hits and for locked/referenced official
     surfaces resolved through the bounded indexed helper; all reads are capped
-    by the module limits. A Chinese source loses its contested titles here, as
-    ``kb_senses`` only competes on the English side; nothing else changes
-    admission, locks or obligations.
+    by the module limits. Nothing here changes admission, locks or obligations;
+    a contested title is only marked for the prompt renderer.
     """
-    # Read against the full result: a phrase must not bring back the wording of a
-    # contested title dropped below.
-    phrases = _official_phrase_candidates(
-        reader, text, candidates, to_chinese=to_chinese
-    )
+    query_senses = lru_cache(maxsize=None)(reader.query_senses)
     if to_chinese is False:
         candidates = tuple(
-            candidate
+            replace(candidate, contested_title=True)
+            if _is_contested_title(candidate, query_senses(candidate.zh))
+            else candidate
             for candidate in candidates
-            if not _is_contested_title(reader, candidate)
         )
     facts: list[StructuredEntityFact] = []
     # Only real entity-level exact hits may spend the structured quota. A
@@ -783,9 +790,7 @@ def _enrich_with_structured_evidence(
                 ):
                     continue
                 sense_surfaces.append(surface)
-                hint = _sense_hint(
-                    reader.query_senses(surface), to_chinese=to_chinese
-                )
+                hint = _sense_hint(query_senses(surface), to_chinese=to_chinese)
                 if not hint:
                     continue
                 facts.append(
@@ -815,7 +820,15 @@ def _enrich_with_structured_evidence(
                     anchored=True,
                 )
             )
-    return (*candidates, *phrases), tuple(facts)
+    return (
+        (
+            *candidates,
+            *_official_phrase_candidates(
+                reader, text, candidates, to_chinese=to_chinese
+            ),
+        ),
+        tuple(facts),
+    )
 
 
 def _cap_domain_knowledge_candidates(
