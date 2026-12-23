@@ -3,7 +3,7 @@
 // Every /api route is a local fake; zero live quota or external requests.
 import { test, expect } from '@playwright/test';
 import { msg } from '../../lib/messages.ts';
-import { fillEditor, openInspectorTab, openReview } from '../helpers/editor.mjs';
+import { fillEditor, openReview, readEditorSelection } from '../helpers/editor.mjs';
 import { downloadFrom, openMoreActions, openWorkbench } from '../helpers/semantic-routes.mjs';
 
 const M = msg('zh');
@@ -125,9 +125,7 @@ test('SRT QA renders natural findings without internal codes, recomputes on pres
 
   // Clicking the finding jumps the active segment to cue #2 (segment 2 / 3).
   await errorRows.first().click();
-  await openInspectorTab(page, 'memory');
-  await expect(page.getByTestId('my-memory-segment-scope')).toContainText('2 / 3');
-  await openInspectorTab(page, 'review');
+  await expect.poll(async () => (await readEditorSelection(page, '#review-target')).text).toBe('=SUM(1,1)');
 
   // Uncheck errors-only and switch preset to cjk_strict -> recomputes with stricter threshold (12 CPS).
   await errorsOnly.uncheck();
