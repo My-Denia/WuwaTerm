@@ -56,7 +56,7 @@ export type Alignment = { source: Span; target: Span | null };
 export type Region = { start: ScalarOffset; end: ScalarOffset };
 export type PairRegion = { start: ScalarOffset; end: ScalarOffset; core_start: ScalarOffset; core_end: ScalarOffset };
 export type Pair = { index: SegmentIndex; status: PairStatus; hard_cut: boolean; source: PairRegion; target: PairRegion };
-/** `direction` is the user's pick, or null; `directionOf` (lib/direction.ts) gives the effective one. */
+/** `direction` is the user's pick, or null; `directionOf` (lib/direction.js) gives the effective one. */
 export type Draft = { source: string; target: string; direction: Direction | null; alignments: Alignment[] | null };
 /** The persisted structured skeleton (contracts/manuscript-v6/SPEC.md): raw text, columns and content digests. */
 export type FormatEnvelopeV6 = ContractFormatEnvelopeV6;

@@ -52,7 +52,7 @@ import type {
   Resolution, RunItem, RunKind, RunState, SemanticActionRecord, SemanticState, SessionBasis, Snapshot, Span,
   TmRunReceipt, TranslationRetrievalMode, Undo,
 } from './workbench-model.ts';
-import { directionOf } from './direction.ts';
+import { directionOf } from './direction.js';
 
 export const MAX_CHOICES = MAX_V4_CHOICES;
 export const MAX_UNDO = 50;

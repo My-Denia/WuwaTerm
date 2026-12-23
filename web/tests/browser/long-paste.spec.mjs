@@ -111,9 +111,27 @@ test('a translation that stops before its first segment offers only continue', a
   await openQuick(page, SIZES[0], zh, { translateFailures: { 1: { status: 503, body: { status: 'unavailable', reason: 'llm_unavailable' } } } });
   await paste(page, longPair(3).source);
   await startButton(page, zh).click();
-  await expect(page.locator('.run-phase')).toContainText(zh.s.translateStopped);
+  const status = page.locator('.run-phase');
+  await expect(status).toContainText(zh.s.translateUnavailable);
+  await expect(status).toContainText(zh.s.resumeTranslate);
+  // The cause is said once.
+  expect((await status.innerText()).split('不可用')).toHaveLength(2);
   await expect(page.getByRole('button', { name: zh.s.resumeTranslate, exact: true })).toHaveCount(1);
   await expect(startButton(page, zh)).toHaveCount(0);
+  await page.getByRole('button', { name: zh.s.resumeTranslate, exact: true }).click();
+  await finished(page);
+});
+
+test('a translation cut off by the network says so and what to do', async ({ page }) => {
+  const [zh] = LANGUAGES;
+  await openQuick(page, SIZES[0], zh);
+  let offline = true;
+  await page.route('**/api/translations', route => (offline ? route.abort('internetdisconnected') : route.fallback()));
+  await paste(page, longPair(3).source);
+  await startButton(page, zh).click();
+  await expect(page.locator('.run-phase')).toContainText('网络连接失败');
+  await expect(page.locator('.run-phase')).toContainText('检查网络');
+  offline = false;
   await page.getByRole('button', { name: zh.s.resumeTranslate, exact: true }).click();
   await finished(page);
 });

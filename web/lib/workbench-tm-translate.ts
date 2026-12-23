@@ -57,8 +57,8 @@ import {
   type WorkbenchHost,
   type WorkbenchSnapshot,
 } from './workbench-store.ts';
-import { runFailure } from './workbench-transport.ts';
-import { directionOf } from './direction.ts';
+import { NetworkError, runFailure, thrownCode } from './workbench-transport.ts';
+import { directionOf } from './direction.js';
 
 function resumablePartialPrefix(d: Draft) {
   if (d.alignments !== null || !d.source.trim() || !d.target.trim()) return null;
@@ -1170,9 +1170,9 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
       },
     });
     host.dispatchRun({ type: 'done', key: item.key });
-  } catch {
+  } catch (cause) {
     if (live() && !signal.aborted) {
-      host.failRun({ type: 'failed', key: item.key, code: 'requestFailed', classification: { action: 'stop' }, now: host.clock.now() });
+      host.failRun({ type: 'failed', key: item.key, code: thrownCode(cause), classification: { action: 'stop' }, now: host.clock.now() });
     }
   }
 }
@@ -1930,9 +1930,9 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
         } : {}),
       }),
     });
-  } catch {
+  } catch (cause) {
     if (!host.rt.disposed && host.rt.documentEpoch === epoch && !abort.signal.aborted) {
-      host.commit({ semantic: x => x, notice: 't:fallback', remember: false });
+      host.commit({ semantic: x => x, notice: cause instanceof NetworkError ? 't:networkFailed' : 't:fallback', remember: false });
     }
   } finally {
     if (host.rt.pairAbort === abort) host.rt.pairAbort = null;

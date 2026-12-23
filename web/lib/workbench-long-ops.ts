@@ -64,7 +64,7 @@ import type {
 } from './workbench-model.ts';
 import { chars, slice, sliceEquals, type WorkbenchHost } from './workbench-store.ts';
 import { runFailure } from './workbench-transport.ts';
-import { directionOf } from './direction.ts';
+import { directionOf } from './direction.js';
 
 export async function runStructureChecks(host: WorkbenchHost): Promise<void> {
   const state = host.getState();

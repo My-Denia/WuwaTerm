@@ -25,7 +25,7 @@ import { PromptReferencesPanel, RetrievalModeControl } from '../prompt-reference
 import { RequestId } from '../request-feedback';
 import { TranslateRun } from './translate-run';
 import { WORKSPACE_HIGHLIGHT_CAP } from './workspace-highlights';
-import { directionOf } from '../../../lib/direction';
+import { directionOf } from '../../../lib/direction.js';
 
 const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
   capabilities: s.capabilities,

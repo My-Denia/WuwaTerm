@@ -77,7 +77,7 @@ import { buildWorkspaceHighlights } from './workspace/workspace-highlights';
 import { WorkspaceInspector, WorkspaceQuickSide, type SharedToolsProps } from './workspace/workspace-inspector';
 import { formatWorkspaceStatus } from './workspace/workspace-status';
 import { WorkspaceTermTrack } from './workspace/workspace-term-track';
-import { directionOf } from '../../lib/direction';
+import { directionOf } from '../../lib/direction.js';
 
 const EMPTY_LAYER1: ReturnType<typeof structureViews> = [];
 const EMPTY_CONSISTENCY: ConsistencyScanResult = { issues: [], inconsistencies: [], termbaseDrifts: [], scannedSegments: 0 };

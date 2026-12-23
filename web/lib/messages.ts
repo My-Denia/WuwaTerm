@@ -795,7 +795,6 @@ const zh = {
     causeTimeout: '原因：等待上游服务超时。',
     causeUnavailable: '原因：上游服务暂不可用。',
     adviceTranslation: '可以稍后重试；文本较长时，可以拆成几段较短的文本，在“快速翻译”中分别翻译。',
-    adviceTranslationRun: '可以稍后点“继续翻译”重发这一段，已经译好的段会保留。',
     adviceReview: '可以稍后重试。',
     waitedTranslation: '已等待 {n} 秒仍未得到译文；模型长时间没有回应时，服务会在超时后结束这次请求。',
     wait: '服务要求等待约 {n} 秒后再发送。',
@@ -1218,6 +1217,7 @@ const zh = {
     responseInvalid: '响应格式无效，未采用此报告。',
     responseBasisMismatch: '响应依据与当前文本不一致，未采用此报告。',
     requestFailed: '请求失败，稿件已保留。',
+    networkFailed: '网络连接失败，请检查网络后重试。稿件已保留。',
     importInvalid: '文件无效；当前稿件未被替换。',
     importReportExport: '这是 WuwaTerm 导出的审校报告，不是稿件，不能导入续作；当前稿件未被替换。请导入“保存稿件”生成的 .json 稿件文件。',
     importTermbaseInManuscript: '这是 WuwaTerm 个人术语表（wuwaterm-termbase-v1），不是稿件；请在右侧「术语」面板中导入，当前稿件未被替换。',
@@ -2237,7 +2237,6 @@ const en: typeof zh = {
     causeTimeout: 'Cause: the upstream service timed out.',
     causeUnavailable: 'Cause: the upstream service is unavailable.',
     adviceTranslation: 'You can retry later; for a long text, split it into shorter parts and translate each in “Quick translate”.',
-    adviceTranslationRun: 'You can resend this segment later with “Continue translation”; finished segments are kept.',
     adviceReview: 'You can retry later.',
     waitedTranslation: 'No translation after {n} seconds; when the model does not answer for a long time, the service ends the request at its timeout.',
     wait: 'The service asks to wait about {n} seconds before sending again.',
@@ -2659,6 +2658,7 @@ const en: typeof zh = {
     responseInvalid: 'The response format is invalid; this report was not adopted.',
     responseBasisMismatch: 'The response basis does not match the current text; this report was not adopted.',
     requestFailed: 'The request failed; the manuscript is kept.',
+    networkFailed: 'The network connection failed. Check your network and try again; the manuscript is kept.',
     importInvalid: 'The file is invalid; the current manuscript was not replaced.',
     importReportExport: 'This is a WuwaTerm review report export, not a manuscript, so it cannot be imported to continue work; the current manuscript was not replaced. Import the .json manuscript file made by “Save manuscript”.',
     importTermbaseInManuscript: 'This is a WuwaTerm personal termbase (wuwaterm-termbase-v1), not a manuscript. Import it in the “Terms” panel instead; the current manuscript was not replaced.',
@@ -3040,6 +3040,12 @@ export function fill(template: string, params: Record<string, string | number>):
 const TIMEOUT_REASONS = ['upstream_timeout'];
 const UNAVAILABLE_REASONS = ['llm_unavailable', 'upstream_unavailable', 'upstream_network_error', 'internal'];
 
+/** The class of a failure reason the service sends: it timed out, it is not available, or neither. */
+export function failureCause(reason: string | null | undefined): 'timeout' | 'unavailable' | null {
+  if (!reason) return null;
+  return TIMEOUT_REASONS.includes(reason) ? 'timeout' : UNAVAILABLE_REASONS.includes(reason) ? 'unavailable' : null;
+}
+
 // A failed translation answered after this long: Core ends a model call that does not answer at its timeout and reports the
 // model as unavailable, with no timeout flag on the wire, so the page states the wait it measured.
 const LONG_WAIT_SECONDS = 30;
@@ -3049,17 +3055,17 @@ const SHORT_TEXT = 200;
 /**
  * The lines under a failed translation or term check, after the reason's own text: the cause class (upstream timeout or an
  * unavailable service), how long a translation waited when that was long, what to do, the wait the service asked for, and the
- * request id when the response carried one. `textLength` is the submitted text's length; `inRun` marks a segment translation run,
- * which is continued from the run rather than split by hand.
+ * request id when the response carried one. `textLength` is the submitted text's length. A segment translation run does not
+ * use these lines: its stop message says what happened and what to do by itself.
  */
-export function failureDetails(lang: UiLanguage, { kind, reason, requestId, retryAfter, waitedSeconds, textLength, inRun }: {
+export function failureDetails(lang: UiLanguage, { kind, reason, requestId, retryAfter, waitedSeconds, textLength }: {
   kind: 'translation' | 'review'; reason?: string | null; requestId?: string | null; retryAfter?: number | null;
-  waitedSeconds?: number | null; textLength?: number | null; inRun?: boolean;
+  waitedSeconds?: number | null; textLength?: number | null;
 }): string[] {
   const f = msg(lang).failure;
   const lines: string[] = [];
-  const timeout = !!reason && TIMEOUT_REASONS.includes(reason);
-  const unavailable = !!reason && UNAVAILABLE_REASONS.includes(reason);
+  const timeout = failureCause(reason) === 'timeout';
+  const unavailable = failureCause(reason) === 'unavailable';
   if (timeout) lines.push(f.causeTimeout);
   if (unavailable) lines.push(f.causeUnavailable);
   if (kind === 'translation' && (timeout || unavailable) && typeof waitedSeconds === 'number' && waitedSeconds >= LONG_WAIT_SECONDS) {
@@ -3067,7 +3073,7 @@ export function failureDetails(lang: UiLanguage, { kind, reason, requestId, retr
   }
   if (timeout || unavailable) {
     const short = typeof textLength === 'number' && textLength <= SHORT_TEXT;
-    lines.push(kind === 'review' ? f.adviceReview : inRun ? f.adviceTranslationRun : short ? f.adviceReview : f.adviceTranslation);
+    lines.push(kind === 'review' || short ? f.adviceReview : f.adviceTranslation);
   }
   if (typeof retryAfter === 'number' && Number.isFinite(retryAfter) && retryAfter > 0) lines.push(fill(f.wait, { n: Math.ceil(retryAfter) }));
   if (requestId) lines.push(fill(f.requestId, { id: requestId }));

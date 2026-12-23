@@ -37,7 +37,7 @@ import { workbenchPath } from '../../../lib/ui-runtime';
 import type { WorkbenchController } from '../../../lib/workbench-controller';
 import type { Alignment, Snapshot } from '../../../lib/workbench-model';
 import type { TmDictionaryStatusView, TmPersistenceAdapter } from '../my-memory';
-import { directionOf } from '../../../lib/direction';
+import { directionOf } from '../../../lib/direction.js';
 
 function tmFingerprint(entries: readonly TmEntry[]): string {
   return JSON.stringify(entries.map(e => [

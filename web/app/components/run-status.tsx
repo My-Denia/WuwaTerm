@@ -3,7 +3,7 @@
 // One run's progress bar, status line and pause / continue / retry buttons. The translation run shows them beside the
 // translate button; term and semantic runs show them with the segment list.
 import type { ReactNode, Ref } from 'react';
-import { failureDetails, fill, msg } from '../../lib/messages';
+import { failureCause, failureDetails, fill, msg } from '../../lib/messages';
 import { classifyFailure, isQuotaPause, runDisplayState, runProgress } from '../../lib/semantic-run.js';
 import { semanticMsg } from '../../lib/semantic-messages';
 import type { UiLanguage } from '../../lib/ui-language';
@@ -20,18 +20,27 @@ function statusLine(lang: UiLanguage, run: RunState, now: number, needsRecheck: 
   if (runState === 'idle') return null;
   const progress = runProgress(run) as Progress;
   const sendingItem = run.items.find(i => i.status === 'sending') ?? null;
-  const stopDetails = () => failureDetails(lang, {
-    kind: run.kind === 'translate' ? 'translation' : 'review', reason: run.stopCode,
-    requestId: run.stopRequestId, inRun: true,
-  });
+  // A translation run's own sentences already say what happened and what to do; only the request id follows them.
+  const stopDetails = () => (run.kind === 'translate'
+    ? (run.stopRequestId ? [fill(m.failure.requestId, { id: run.stopRequestId })] : [])
+    : failureDetails(lang, { kind: 'review', reason: run.stopCode, requestId: run.stopRequestId }));
+  /** What happened to a translation run, in one sentence. */
+  const translateCause = (code: string) => {
+    const cause = failureCause(code);
+    if (cause === 'timeout') return s.translateTimedOut;
+    if (cause === 'unavailable') return s.translateUnavailable;
+    if (code === 'upstream_rate_limited' || code === 'shared_pool_busy') return s.translateBusy;
+    if (code === 'networkFailed') return s.translateNetworkStop;
+    return (m.tMsg as Record<string, string>)[code] ?? (m.rMsg as Record<string, string>)[code] ?? (m.errors as Record<string, string>)[code] ?? s.stopGeneric;
+  };
   const stopText = (code: string | null) => {
     if (!code) return s.stopGeneric;
-    if (['llm_unavailable', 'semantic_review_unavailable', 'site_not_configured'].includes(code)) return run.kind === 'semantic' ? s.stopUnavailable : (m.rMsg as Record<string, string>)[code] ?? s.stopGeneric;
     if (code === 'translateTargetChanged') return s.notices.translateTargetChanged;
     if (code === 'upstream_rate_limited' && run.stopRetryAfter) {
       return fill(s.translationRateLimit, { n: run.stopRetryAfter, button: s.resumeTranslate });
     }
-    if (run.kind === 'translate') return `${(m.tMsg as Record<string, string>)[code] ?? (m.rMsg as Record<string, string>)[code] ?? s.stopGeneric} ${s.translateStopped}`;
+    if (run.kind === 'translate') return translateCause(code);
+    if (['llm_unavailable', 'semantic_review_unavailable', 'site_not_configured'].includes(code)) return run.kind === 'semantic' ? s.stopUnavailable : (m.rMsg as Record<string, string>)[code] ?? s.stopGeneric;
     if (['upstream_rate_limited', 'rate_limited'].includes(code)) return `${(m.tMsg as Record<string, string>)[code] ?? s.stopGeneric} ${s.chargedNoResend}`;
     if ((classifyFailure({ reason: code }) as { action: string }).action === 'stop') return (m.tMsg as Record<string, string>)[code] ?? (m.rMsg as Record<string, string>)[code] ?? s.stopGeneric;
     return code === 'upstream_timeout' ? `${s.stopRepeated} ${s.phaseTimeout}` : s.stopRepeated;
@@ -49,17 +58,18 @@ function statusLine(lang: UiLanguage, run: RunState, now: number, needsRecheck: 
     if (sendingItem) return fill(s.phasePausedInFlight, { done, total, i });
     if (run.stopCode) {
       const failedItem = run.items.find(item => item.status === 'queued' && (item.attempt ?? 0) > 0);
-      // The paused line already says that continuing resends the segment; the run advice would say it twice.
-      const details = stopDetails()
-        .filter(line => line !== m.failure.adviceTranslationRun);
-      return [fill(s.phasePausedFailed, { done, total, i: (failedItem?.index ?? 0) + 1, reason: stopText(run.stopCode) }), ...details].join(' ');
+      return [fill(s.phasePausedFailed, { done, total, i: (failedItem?.index ?? 0) + 1, reason: stopText(run.stopCode) }), ...stopDetails()].join(' ');
     }
     return fill(s.phasePaused, { done, total });
   }
   if (runState === 'failed') {
     if (run.phase !== 'stopped') return fill(s.phaseDoneFailed, { n: progress.failed });
     const details = stopDetails();
-    return [fill(s.phaseStopped, { reason: stopText(run.stopCode) }), ...details].join(' ');
+    if (run.kind !== 'translate') return [fill(s.phaseStopped, { reason: stopText(run.stopCode) }), ...details].join(' ');
+    // These messages already say what to do; every other cause gets the one line that does.
+    const complete = run.stopCode === 'translateTargetChanged' || run.stopCode === 'networkFailed'
+      || (run.stopCode === 'upstream_rate_limited' && !!run.stopRetryAfter);
+    return [complete ? stopText(run.stopCode) : fill(s.translateStopped, { cause: stopText(run.stopCode) }), ...details].join(' ');
   }
   if (run.kind === 'term') return needsRecheck > 0 ? fill(s.phaseTermDoneRecheck, { n: needsRecheck }) : s.phaseTermDone;
   return run.kind === 'translate' ? s.phaseTranslateDone : s.phaseDone;

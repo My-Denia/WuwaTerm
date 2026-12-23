@@ -28,7 +28,7 @@ export function formatWorkspaceStatus(options: {
     const at = value.indexOf('#');
     const reason = at < 0 ? value : value.slice(0, at);
     const requestId = at < 0 ? null : value.slice(at + 1);
-    return [(m.tMsg as Record<string, string>)[reason] ?? m.rMsg.fallback, ...failureDetails(lang, { kind: 'translation', reason, requestId })].join(' ');
+    return [(m.tMsg as Record<string, string>)[reason] ?? (m.errors as Record<string, string>)[reason] ?? m.rMsg.fallback, ...failureDetails(lang, { kind: 'translation', reason, requestId })].join(' ');
   };
 
   const noticeText = !notice ? ''

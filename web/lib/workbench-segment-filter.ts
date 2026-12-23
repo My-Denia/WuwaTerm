@@ -41,7 +41,7 @@ import {
   type Span,
   type Splice,
 } from './workbench-model.ts';
-import { directionOf } from './direction.ts';
+import { directionOf } from './direction.js';
 
 export const SEGMENT_FILTER_KINDS = ['all', 'untranslated', 'issues', 'dirty', 'confirmed'] as const;
 export type SegmentFilterKind = (typeof SEGMENT_FILTER_KINDS)[number];

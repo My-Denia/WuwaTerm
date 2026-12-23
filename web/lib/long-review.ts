@@ -26,7 +26,7 @@ import type {
   SegmentInput, SegmentRange, SessionBasis, Span, Splice, Verdict,
 } from './workbench-model.ts';
 import { scalarOffset, segmentIndex } from './workbench-model.ts';
-import { directionOf } from './direction.ts';
+import { directionOf } from './direction.js';
 
 export type { Basis, Direction, DraftEditSplices } from './workbench-model.ts';
 

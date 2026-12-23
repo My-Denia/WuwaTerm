@@ -64,8 +64,8 @@ import {
   type WorkbenchHost,
   type WorkbenchSnapshot,
 } from './workbench-store.ts';
-import { REVIEW_REQUEST_LIMIT } from './workbench-transport.ts';
-import { directionOf } from './direction.ts';
+import { REVIEW_REQUEST_LIMIT, thrownCode } from './workbench-transport.ts';
+import { directionOf } from './direction.js';
 
 function abortActiveStream(host: WorkbenchHost): void {
   if (host.rt.activeStream) {
@@ -914,7 +914,7 @@ export async function checkDocument(host: WorkbenchHost, withChoices = true, opt
         ? { reason: String((cause as Error & { gahReason?: unknown }).gahReason), kind: 'review', ...detailOf(cause) }
         : cause instanceof Error && 'gahCode' in cause
           ? { code: String((cause as Error & { gahCode?: unknown }).gahCode) }
-          : { code: 'requestFailed' };
+          : { code: thrownCode(cause) };
       host.setState({ phase: 'error', error: nextError, inFlight: false });
       host.onPoolRefresh();
     }
@@ -1421,7 +1421,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
       const nextError: ErrorState = cause instanceof Error && 'gahReason' in cause
         ? { reason: String((cause as Error & { gahReason?: unknown }).gahReason), kind: 'translation', ...detailOf(cause),
           waitedSeconds: Math.max(0, Math.round((host.clock.now() - startedAt) / 1000)) }
-        : { code: 'requestFailed' };
+        : { code: thrownCode(cause) };
       host.setState({ translating: false, translationStream: null, inFlight: false, error: nextError });
       host.onPoolRefresh();
     }

@@ -22,7 +22,7 @@ import type {
 } from './workbench-model.ts';
 import type { WorkbenchHost } from './workbench-store.ts';
 import { REVIEW_REQUEST_LIMIT, runFailure } from './workbench-transport.ts';
-import { directionOf } from './direction.ts';
+import { directionOf } from './direction.js';
 
 export function clearWaitTimers(host: WorkbenchHost): void {
   if (host.rt.waitTimeout !== null) {

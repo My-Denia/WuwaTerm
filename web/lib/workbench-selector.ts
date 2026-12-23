@@ -1,6 +1,6 @@
 // Pure, React-free shallow equality comparator and narrow selectors for fine-grained workbench subscriptions.
 import type { WorkbenchSnapshot } from './workbench-controller.ts';
-import { directionOf } from './direction.ts';
+import { directionOf } from './direction.js';
 
 export function shallowEqual<T>(a: T, b: T): boolean {
   if (Object.is(a, b)) return true;

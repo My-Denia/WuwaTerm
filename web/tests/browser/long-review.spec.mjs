@@ -279,7 +279,7 @@ test('an admitted translation rate limit advises a wait and only continues manua
   const resume = page.getByRole('button', { name: S.resumeTranslate, exact: true });
   await expect(status(page)).toHaveAttribute('data-run-state', 'failed');
   const reason = fill(S.translationRateLimit, { n: 37, button: S.resumeTranslate });
-  await expect(status(page)).toHaveText(`${fill(S.phaseStopped, { reason })} ${fill(M.failure.requestId, { id: 'synthetic-limit' })}`);
+  await expect(status(page)).toHaveText(`${reason} ${fill(M.failure.requestId, { id: 'synthetic-limit' })}`);
   const completed = [target, sections[0][1]].join('\n\n');
   await expectEditorValue(page, '#review-target', completed);
   await expect(page.locator('.mismatch-banner')).toHaveCount(0);
@@ -322,10 +322,9 @@ test('the segment translation run shows waiting, retrying, paused and failed apa
   await expect(page.getByRole('button', { name: S.resume, exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: S.resumeTranslate, exact: true }).click();
   await expect(status(page)).toHaveAttribute('data-run-state', 'failed');
-  await expect(status(page)).toContainText(S.translateStopped);
-  // The stop says what kind of failure it was, what to do (continue the run, not split the text by hand) and which request failed.
-  for (const line of [M.failure.causeUnavailable, M.failure.adviceTranslationRun, fill(M.failure.requestId, { id: 'synthetic-request-4' })]) await expect(status(page)).toContainText(line);
-  await expect(status(page)).not.toContainText(M.failure.adviceTranslation);
+  // The stop says what happened, what to do (continue the run) and which request failed, each once.
+  for (const line of [S.translateUnavailable, S.resumeTranslate, fill(M.failure.requestId, { id: 'synthetic-request-4' })]) await expect(status(page)).toContainText(line);
+  await expect(status(page)).not.toContainText(M.failure.causeUnavailable);
   await shot(page, testInfo, 'translate-run-failed');
   // Finished segments stay in order; the failed one is sent first on continue (SPEC step 9 for the translation run).
   await expectEditorValue(page, '#review-target', 'T1.\n\nT3.\n\n');

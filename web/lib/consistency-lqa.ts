@@ -34,7 +34,7 @@ import {
   type Span,
   type Splice,
 } from './workbench-model.ts';
-import { directionOf } from './direction.ts';
+import { directionOf } from './direction.js';
 
 // ---- Official-term session collision helpers (shared by Consistency LQA & MyTerms UI) ----
 

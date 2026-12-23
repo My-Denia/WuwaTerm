@@ -62,7 +62,7 @@ import {
   isSegmentRowSnapshotCurrent,
   type SegmentRowSnapshotStamp,
 } from './workbench-segment-filter.ts';
-import { directionOf } from './direction.ts';
+import { directionOf } from './direction.js';
 
 export function shouldConfirmImport(host: WorkbenchHost): boolean {
   const { draft, choices, reports, semantic, basis, importedCanonical, downloadedCanonical, formatEnvelope, paragraphProtection, entityProfiles } = host.getState();

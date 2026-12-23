@@ -127,7 +127,7 @@ test('a failed segment stops the segment translation in order and continuing res
     translate: body => `T:${Array.from(body.text).slice(0, 3).join('')}` });
   await fillEditor(page, '#review-source', source);
   await page.getByRole('button', { name: S.translateLong, exact: true }).click();
-  await expect(page.locator('.run-phase')).toContainText(S.translateStopped, { timeout: 30_000 });
+  await expect(page.locator('.run-phase')).toContainText(S.translateUnavailable, { timeout: 30_000 });
   // Only the first segment is in the translation: nothing after the failed one was appended.
   await expectEditorValue(page, '#review-target', `T:${Array.from(zhParagraph(1)).slice(0, 3).join('')}\n\n`);
   expect(rec.translations).toHaveLength(2);

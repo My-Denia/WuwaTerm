@@ -30,7 +30,7 @@ import {
 import { createWorkbenchController, currentSubtitleQaView, effectiveSubtitleQaPreset } from '../lib/workbench-controller.ts';
 import { captureSegmentRowSnapshotStamp } from '../lib/workbench-segment-filter.ts';
 import { scalarOffset } from '../lib/workbench-model.ts';
-import { directionOf } from '../lib/direction.ts';
+import { directionOf } from '../lib/direction.js';
 
 function fileFromText(name, text) {
   const bytes = new TextEncoder().encode(text);

@@ -6,7 +6,7 @@ import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { RuntimeStore } from '../lib/runtime-store.ts';
 import { addSegmentResult, emptySemantic, freshSemantic, placedOccurrence } from '../lib/semantic-state.js';
 import { revisionOf } from '../lib/review-report.js';
-import { directionOf } from '../lib/direction.ts';
+import { directionOf } from '../lib/direction.js';
 
 const quiet = { setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {} };
 const clock = (now = 1_700_000_000_000) => ({ now: () => now, ...quiet });
@@ -304,6 +304,24 @@ test('a long source keeps the automatic direction and translates by segment; onl
   doc.undo();
   assert.equal(doc.getSnapshot().draft.target, translated);
   doc.dispose();
+});
+
+test('a request that never got a response is a network failure, for one translation and for a run', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new TypeError('fetch failed'); };
+  try {
+    const doc = controller();
+    doc.editText('source', '今汐。');
+    await doc.translateInReview();
+    assert.equal(doc.getSnapshot().error?.code, 'networkFailed');
+    doc.editText('source', '甲'.repeat(2001));
+    await doc.translateInReview();
+    for (let i = 0; i < 200 && doc.getSnapshot().run.phase === 'running'; i += 1) await new Promise(setImmediate);
+    assert.equal(doc.getSnapshot().run.stopCode, 'networkFailed');
+    doc.dispose();
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 const effective = doc => directionOf(doc.getSnapshot().draft);

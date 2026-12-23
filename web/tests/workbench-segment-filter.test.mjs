@@ -28,7 +28,7 @@ import {
   isSegmentRowSnapshotCurrent,
   selectBatchConfirmEligible,
 } from '../lib/workbench-segment-filter.ts';
-import { directionOf } from '../lib/direction.ts';
+import { directionOf } from '../lib/direction.js';
 
 const STAMP = new Date('2026-12-14T00:00:00Z');
 

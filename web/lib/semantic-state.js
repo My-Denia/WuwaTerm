@@ -9,7 +9,7 @@ import { diffSplice, mapRegion, mapSpan, placeSegmentIssues, segmentKey } from '
 import { reconcileSemanticDecisions } from './semantic-decisions.js';
 import { MAX_SEMANTIC_DECISIONS } from './manuscript.js';
 import { emptyLong, reconcileLong, recordView, segmentInputs, termSegmentKey } from './long-review.ts';
-import { directionOf } from './direction.ts';
+import { directionOf } from './direction.js';
 
 export const DECIDED = Object.freeze(['accepted', 'adjusted', 'ignored']);
 

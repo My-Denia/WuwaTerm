@@ -8,7 +8,7 @@
 import { DOCUMENT_ANCHOR_ENTITY_PROFILE_PRONOUNS, LONG_DOC_LEDGER_LIMITS, USER_MEMORY_CONTEXT_LIMITS } from './knowledge-query.js';
 import { highlightSegments } from './review-report.js';
 import { SEMANTIC_CATEGORIES, SEMANTIC_REVIEW_VERSION, validSemanticReviewResponse } from './semantic-review.js';
-import { directionOf } from './direction.ts';
+import { directionOf } from './direction.js';
 
 /**
  * @typedef {import('./workbench-model.ts').Alignment} Alignment
