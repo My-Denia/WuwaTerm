@@ -1,0 +1,24 @@
+# WuwaTerm 产品入口
+
+查《鸣潮》官方译名，直接打开[公共工作台](https://wuwaterm.denia-official.chatgpt.site)。公共站共用额度。要在本机查词、管理稿件或自己配置模型，选 Windows 便携包或独立 Core 工作台。
+
+## 版本与兼容
+
+| 产品 | 发布提交 | 下载与校验 | 当前使用情况 |
+| --- | --- | --- | --- |
+| Core / API | `25d723af` | [v0.37.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.37.0) | 生产 API 已部署，使用 4.0.0 词库和知识库。回退点为 0.36.0，双库相同。 |
+| Web | `150433f8` | [web-v0.21.0](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v0.21.0) | 公共站运行 Sites 版本 55，回退时在原项目重新部署版本 54，沿用 D1。 |
+| Windows | `8ec08b19` | [v0.25.1](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.25.1) | 未签名便携包内置 Core 0.37.0 和本地 Web 0.20.0。远程模式要求 Core 0.32.0 或更高版本。 |
+| Telegram | `8845e105` | [v0.18.0](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.18.0) | 生产机器人通过 HTTP 连接 Core。回退到 0.17.0 时保留 HTTP 配置和状态，只运行一个轮询进程。 |
+
+## 安装与升级
+
+- **Windows**：在上表下载 ZIP 和 `SHA256SUMS`，核对后解压到新目录，运行 `WuwaTerm.exe`。首次在「查词」页点击「下载并准备词库」。应用内只检查 Core 更新，升级桌面端请保存稿件、退出并下载新整包。若曾单独安装 Core，可在「设置 → 本地词库与 Core」查看运行版本，选择「恢复内置」后重启。
+- **独立 Core**：下载对应系统的 `wuwaterm-core` 归档，按[本地工作台指南](standalone-core.md#start-the-local-workbench)启动并准备词库。查词和术语检查无需模型。整句翻译和 AI 检查需配置模型。
+- **自托管 API 和 Web**：在发布标签的检出目录运行 `./deploy/setup.sh`。加上 `--with-web --web-origin https://wuwaterm.example` 可安装网页，请换成自己的 HTTPS 地址并配置认证反向代理。根路径与路径前缀分别选用对应的发布包。详见[自托管指南](self-hosting.md)和[网页安装说明](../web/docs/self-hosting.md)。
+- **Telegram**：准备自己的 bot token，运行 `./deploy/setup.sh --with-telegram`。单独安装时按[机器人指南](https://github.com/My-Denia/WuwaTerm-Telegram#readme)设置可访问的 Core API 地址及具有 `meta` 和 `translate` 权限的设备令牌。
+- **已有词库**：从 3.8 升到 4.0，桌面端点击「更新本地词库」，自托管按[升级步骤](self-hosting.md#upgrade)一起重建双库。当前 Core 可沿用 0.34.0 起构建的 4.0 双库。更换客户端前请先保存稿件，导出的 Markdown 报告不能用于续作。
+
+## 查找旧版本
+
+[机器可读清单](../contracts/products.json)记录当前发布和资产 SHA-256。旧版摘要看对应 GitHub Release，旧安装默认值看该 Core 标签下的 `contracts/products.json` 和 `deploy/setup.sh`。Web 0.17.x 及更早的包在[原 Web 仓库](https://github.com/My-Denia/WuwaTerm-Web/releases)。生产实测、故障和回退记录见[发布历史](release-history.md)。
