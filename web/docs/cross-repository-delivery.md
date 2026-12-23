@@ -29,8 +29,7 @@ feature alone; the same steps without them give the same v3 or v4 bytes. In each
 cases each client keeps the other's file unchanged and derives
 the same reuse state for every record. The v4 and v5 cases carry no transitional
 expectation: the pinned consumer reads, writes and rejects the same files as the Web, in
-both directions. Rejection by older readers is asserted against the frozen Web 0.4.5
-reader and the v4 schema (`tests/manuscript-v5.test.mjs`).
+both directions. The v4 schema rejects v5 content (`tests/manuscript-v5.test.mjs`).
 
 `contracts/manuscript-v6/` is the container contract that persists a structured
 localization skeleton and the paragraphs a person edited or confirmed, and still writes a

@@ -841,8 +841,7 @@ test('every invalid v4 fixture: Web and Windows give its code', () => {
 });
 
 // ---- Manuscript v5: both consumers read, write and reject it alike -----------------------------------------------------------
-// Older readers still refuse v5: tests/manuscript-v5.test.mjs asserts every fixture against the frozen Web 0.4.5 reader and the v4
-// schema, and the runtime test below puts the files built here through that reader too.
+// The v4 schema still rejects v5 content: tests/manuscript-v5.test.mjs.
 
 const v5Dir = fileURLToPath(new URL('../../contracts/manuscript-v5/', import.meta.url));
 const v5Cases = JSON.parse(readFileSync(join(v5Dir, 'cases.json'), 'utf8'));

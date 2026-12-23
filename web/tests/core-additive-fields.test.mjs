@@ -164,14 +164,14 @@ test('grown stream events and error bodies are read the same way', async () => {
     ['segment', { index: 0, start: 0, end: 2, text: 'Jinhsi.', kind: 'llm', dictionary_miss: false, preview: true }],
     ['complete', translation],
   ];
-  const stream = async extend => {
+  const stream = async (extend, list = events) => {
     const DB = createPool();
     try {
       const response = await proxy.proxyTranslationStreamRequest({
         environment: fixtureEnvironment(DB), input: { text: '今汐', to: 'en' },
         fetchImpl: async url => (url.pathname.endsWith('/v1/capabilities')
           ? json({ api_version: 'v1', capabilities: CAPABILITIES, request_id: 'req-caps' })
-          : sse(events.map(([event, data]) => [event, extend(data)]))),
+          : sse(list.map(([event, data]) => [event, extend(data)]))),
       });
       return { status: response.status, text: await response.text() };
     } finally { DB.close(); }
@@ -180,6 +180,11 @@ test('grown stream events and error bodies are read the same way', async () => {
   assert.equal(plain.status, 200);
   assert.match(plain.text, /event: complete/u);
   assert.deepEqual(await stream(grow), plain);
+
+  const failed = [events[0], ['error', { request_id: 'req', code: 'llm_unavailable', message: 'cut', completed_segments: 0, retryable: true }]];
+  const cut = await stream(value => value, failed);
+  assert.match(cut.text, /"code":"llm_unavailable"/u);
+  assert.deepEqual(await stream(grow, failed), cut);
 
   const refusal = async extend => answer(
     (environment, fetchImpl) => proxy.proxyTranslationRequest({ environment, input: { text: '今汐' }, fetchImpl: async (...args) => {

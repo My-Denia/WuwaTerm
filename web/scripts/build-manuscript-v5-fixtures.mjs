@@ -7,7 +7,6 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-// The frozen Web 0.4.5 reader (the last reader without v5) stands for every client that predates this contract.
 import { makeChoice } from '../lib/manuscript.js';
 import { pairSegments, pairSegmentsWithGaps } from '../lib/segmentation.ts';
 import { padContent } from './build-manuscript-v3-fixtures.mjs';

@@ -5,8 +5,7 @@ source-vendored fork of `braces@3.0.3`, installed under the `braces` import name
 with npm's direct dependency override. Both locked `fast-glob` versions still
 use their original `micromatch` implementation and resolve this patched copy.
 No third-party fork, postinstall patch, downloaded patch or audit exception is
-used. `npm test` runs behavioral security checks on every CI run, while
-`npm audit` runs in the `Web dependency audit` workflow.
+used. `npm audit` runs in the `Web dependency audit` workflow.
 
 ## Provenance and maintenance responsibility
 
@@ -25,7 +24,7 @@ used. `npm test` runs behavioral security checks on every CI run, while
 The repository maintainer owns this patch until it is removed. npm audit knows
 the registry dependency graph but does **not** establish that this private fork
 is safe: changing package identity alone is not remediation. The source changes
-and behavioral security tests below are the evidence for this specific fix.
+below are the evidence for this specific fix.
 Continue checking upstream `braces` advisories while this fork is present.
 
 ## Security boundary and exact source changes
