@@ -80,6 +80,9 @@ test('on a phone the draft stays in view until the reader scrolls, and a dropped
   await first.draft('The Midnight Rangers');
   await expect(draft).toContainText(M.streaming.previewTag);
   await expect(draft).toBeInViewport();
+  const source = page.locator('[data-editor-id="review-source"] .cm-scroller');
+  const tops = () => Promise.all([source, scroller].map(box => box.evaluate(el => el.scrollTop)));
+  const [sourceTop] = await tops();
   await first.finish(TALL);
 
   // The first segment fills the box: the second draft is below it, and comes into view by itself.
@@ -89,6 +92,9 @@ test('on a phone the draft stays in view until the reader scrolls, and a dropped
   await expect.poll(endOfDraftShows).toBe(true);
   await expect(draft).toBeInViewport();
   await expectEditorValue(page, '#review-target', `${TALL}\n\n`);
+  // Following moves the translation box alone, not the source beside it.
+  await twoFrames(page);
+  expect((await tops())[0]).toBe(sourceTop);
 
   await scroller.hover();
   await page.mouse.wheel(0, -5_000);
@@ -100,7 +106,21 @@ test('on a phone the draft stays in view until the reader scrolls, and a dropped
   await second.drop();
   await expect(draft).toHaveCount(0);
   await expectEditorValue(page, '#review-target', `${TALL}\n\n`);
-  await expect(page.getByRole('button', { name: semanticMsg('zh').resumeTranslate, exact: true })).toBeVisible();
+
+  // Continuing follows again. Scrolling the source, which takes the translation box with it, ends that as well.
+  await page.getByRole('button', { name: semanticMsg('zh').resumeTranslate, exact: true }).click();
+  const third = await heldStream(page, 3);
+  await third.draft('The Shorekeeper');
+  await expect.poll(endOfDraftShows).toBe(true);
+  await source.hover();
+  await page.mouse.wheel(0, 200);
+  await expect.poll(async () => (await tops())[0]).toBeGreaterThan(sourceTop);
+  await twoFrames(page);
+  const held = await tops();
+  await third.draft('The Shorekeeper hands the record to the Rover. '.repeat(6));
+  await expect(draft).toContainText('Rover');
+  await twoFrames(page);
+  expect(await tops()).toEqual(held);
 });
 
 test('a retranslation that fails before its first segment leaves the previous translation in the box', async ({ page }) => {

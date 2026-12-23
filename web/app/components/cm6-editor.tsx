@@ -108,7 +108,7 @@ class DraftWidget extends WidgetType {
 }
 
 /** Scrolls the editor, never the page, so that the end of the draft is on screen. */
-function followDraft(view: EditorView, at: number) {
+function followDraft(view: EditorView, at: number, beforeScroll: () => void) {
   view.requestMeasure({
     key: followDraft,
     read: () => {
@@ -119,7 +119,12 @@ function followDraft(view: EditorView, at: number) {
       if (box.bottom > frame.bottom) return box.bottom - frame.bottom;
       return box.bottom <= frame.top ? box.top - frame.top : 0;
     },
-    write: by => { view.scrollDOM.scrollTop += by; },
+    write: by => {
+      if (!by) return;
+      // A scroll of our own: it must not carry the other box along as the reader's scrolling does.
+      beforeScroll();
+      view.scrollDOM.scrollTop += by;
+    },
   });
 }
 
@@ -581,9 +586,13 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
 
     const view = new EditorView({ state, parent });
     viewRef.current = view;
-    for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) {
-      view.dom.addEventListener(type, () => { tookOver.current = true; }, { passive: true });
-    }
+    // Scrolling or clicking in either box says where the reader wants to look, so the draft is not followed past that.
+    const panes = view.dom.closest('.editor-panes') ?? view.dom;
+    const takeOverEvents = ['wheel', 'touchmove', 'pointerdown', 'keydown'];
+    const takeOver = (event: Event) => {
+      if ((event.target as Element).closest('.cm-editor')) tookOver.current = true;
+    };
+    for (const type of takeOverEvents) panes.addEventListener(type, takeOver, { passive: true });
     lastViewRawRef.current = latestRaw.current;
     Object.defineProperty(view.contentDOM, '__cm6View', { value: view, configurable: true });
 
@@ -712,6 +721,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       view.contentDOM.removeEventListener('focus', onFocus);
       view.contentDOM.removeEventListener('blur', onBlur);
       view.scrollDOM.removeEventListener('scroll', onScroll);
+      for (const type of takeOverEvents) panes.removeEventListener(type, takeOver);
       if (editContext) {
         editContext.removeEventListener('compositionstart', onCompositionStartCapture);
         editContext.removeEventListener('compositionend', onEditContextCompositionEnd);
@@ -834,11 +844,13 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       const side = view.state.doc.lineAt(at).from === at ? -1 : 1;
       decorations = Decoration.set(Decoration.widget({ widget: new DraftWidget(draft.text, draftLabel), block: true, side }).range(at));
       view.dispatch({ effects: setDraftEffect.of(decorations), annotations: externalSync.of(true) });
-      if (!tookOver.current) followDraft(view, at);
+      if (!tookOver.current) followDraft(view, at, suppressScrollBriefly);
     } else if (view.state.field(draftField) !== Decoration.none) {
+      // A box that gets shorter as the draft goes may be scrolled by the browser; that is not the reader either.
+      suppressScrollBriefly();
       view.dispatch({ effects: setDraftEffect.of(decorations), annotations: externalSync.of(true) });
     }
-  }, [draft, draftLabel, props.value]);
+  }, [draft, draftLabel, props.value, suppressScrollBriefly]);
 
   // Sync disabled / placeholder / aria-describedby / aria-labelledby compartments.
   const { disabled, placeholder, describedBy, labelledBy, id } = props;
