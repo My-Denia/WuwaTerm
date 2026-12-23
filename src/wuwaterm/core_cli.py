@@ -45,6 +45,7 @@ from wuwaterm.local_data import (
     TERMS_SCHEMA_VERSION,
     user_data_root,
 )
+from wuwaterm.name_boundary import load_name_boundary_table
 from wuwaterm.native_kernel import load_native_module
 
 # Written beside a frozen Core executable by scripts/build_core_bundle.py; the
@@ -176,7 +177,11 @@ def _check_data_resources() -> dict[str, object]:
     )
     if not isinstance(aliases, (dict, list)):
         raise RuntimeError("curated_aliases.json has an unexpected shape")
-    return {"cjk_words": len(words.splitlines()), "curated_aliases": len(aliases)}
+    return {
+        "cjk_words": len(words.splitlines()),
+        "curated_aliases": len(aliases),
+        "name_boundary_source": load_name_boundary_table().source_commit,
+    }
 
 
 def _check_app_assembly() -> dict[str, object]:

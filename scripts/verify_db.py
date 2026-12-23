@@ -24,6 +24,7 @@ from wuwaterm.db import (  # noqa: E402
     SCHEMA_VERSION,
     compute_localized_terms_revision,
 )
+from wuwaterm.name_boundary import TABLE_RESOURCE, load_name_boundary_table  # noqa: E402
 from wuwaterm.normalize import normalize_text  # noqa: E402
 from wuwaterm.exclusion_metadata import (  # noqa: E402
     parse_free_text_lock_exclusions,
@@ -399,6 +400,25 @@ def _localized_term_errors(
     return errors
 
 
+def _check_name_boundary_table(profile_name: str) -> None:
+    """The shipped cut-name table must be measured on the pinned game data.
+
+    A table left behind by a data upgrade does not know the new names yet and
+    withdraws some of them, so no candidate may be promoted with it. This is
+    about the program, not the database: ``verify_database`` also serves the
+    historical replay, which moves the pin.
+    """
+    if profile_name != DEFAULT_SOURCE_PROFILE_NAME:
+        return
+    measured = load_name_boundary_table().source_commit
+    pinned = get_source_profile(profile_name).pinned_commit
+    if measured != pinned:
+        raise VerificationError(
+            f"{TABLE_RESOURCE} was measured on {measured}, the pin is {pinned}; "
+            "run scripts/build_name_boundary.py on this candidate"
+        )
+
+
 def verify_database(
     path: str | Path,
     *,
@@ -537,6 +557,7 @@ def main() -> int:
     categories = tuple(dict.fromkeys((*REQUIRED_CATEGORIES, *args.min_category)))
     exact_hits = tuple(args.exact_hit) or profile.representative_exact_hits
     try:
+        _check_name_boundary_table(profile.name)
         counts, metadata = verify_database(
             args.db,
             profile_name=profile.name,

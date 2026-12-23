@@ -35,6 +35,7 @@ from .models import (
     LookupResult,
     TermEntry,
 )
+from .name_boundary import NameBoundary
 from .normalize import normalize_text
 from .skill_references import SkillReference, skill_references
 from .term_classification import (
@@ -136,6 +137,7 @@ class ReviewSnapshotCache:
     __slots__ = (
         "lock",
         "derived_reference_only",
+        "name_boundary",
         "review_index",
         "auto_exclusions_entry",
         "matcher_revision",
@@ -145,6 +147,7 @@ class ReviewSnapshotCache:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.derived_reference_only: frozenset[str] | None = None
+        self.name_boundary: NameBoundary | None = None
         self.review_index: object = None
         self.auto_exclusions_entry: (
             tuple[tuple[str | None, str | None], frozenset[str]] | None
@@ -320,6 +323,7 @@ class LockableSnapshot:
                         nfkc_spellings=self.nfkc_spellings,
                         include_plural=True,
                         official_equivalent_sources=self.hant_official_sources,
+                        name_boundary=self.matcher.name_boundary,
                     )
                 )
             return self._extended_matcher_cache[0]
@@ -473,6 +477,7 @@ def build_lockable_snapshot(
     logger: logging.Logger | None = None,
     reference_only: frozenset[str] | None = None,
     zh_hant_surfaces: Sequence[tuple[int, str, str]] = (),
+    name_boundary: NameBoundary | None = None,
 ) -> LockableSnapshot:
     """Build an immutable :class:`LockableSnapshot` from one dictionary view.
 
@@ -604,6 +609,7 @@ def build_lockable_snapshot(
         nfkc_spellings=nfkc_spellings,
         include_plural=True,
         official_equivalent_sources=hant_official_sources,
+        name_boundary=name_boundary or NameBoundary(entries, zh_hant_surfaces),
     )
     eligible_keys = {source for source, _official in eligible_lockable}
     soft_sources = frozenset(candidates.keys() - eligible_keys) if candidates else frozenset()
@@ -826,6 +832,19 @@ class DictionarySnapshot:
             return cached
 
     @property
+    def name_boundary(self) -> NameBoundary:
+        """The cut-name rule translation matching and review-v2 share."""
+        cached = self._review_cache.name_boundary
+        if cached is not None:
+            return cached
+        with self._review_cache.lock:
+            cached = self._review_cache.name_boundary
+            if cached is None:
+                cached = NameBoundary(self._entries, self._zh_hant_surfaces)
+                self._review_cache.name_boundary = cached
+            return cached
+
+    @property
     def review_snapshot(self) -> ReviewSnapshot:
         """Return a ReviewSnapshot with an isolated copy of metadata."""
         identity = self.dictionary_identity
@@ -886,6 +905,7 @@ class DictionarySnapshot:
                     logger=logger,
                     reference_only=self.derived_reference_only_sources,
                     zh_hant_surfaces=self._zh_hant_surfaces,
+                    name_boundary=self.name_boundary,
                 )
             return self._lockable_snapshot
 

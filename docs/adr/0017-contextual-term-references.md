@@ -269,3 +269,24 @@ withhold three of them. The matcher label moves to
 `wuwaterm-cjk-matcher-v15`, which also carries the dictionary-surface
 admission merged from main, so stored v12 resolution contexts go stale by
 the existing freshness rule.
+
+## Amendment: a short name inside a longer, unrecorded one (2026-12-23)
+
+A reference that names the wrong person is worse than none: the model copied
+`卡洛 = Carlow` for a character the text calls `卡洛娅`. The reference set now
+leaves out a name hit that only cuts a longer, unrecorded name. The rule is
+statistical and holds no list of names, exceptions or replacements; it is
+described in
+[translation reference admission](../translation-reference-admission.md#a-short-name-inside-a-longer-unrecorded-name).
+
+Two signals were measured. "The rest already stands on its own as a
+two-character piece" was kept: it removed two thirds of the wrong withdrawals
+and lost no catch on the 4.0 names. "The same neighbour at every occurrence in
+the document" was rejected: it caught nothing more and raised the wrong
+withdrawals. Names of four or more characters are not judged: official text gave
+no cut among them, only wrong withdrawals. The older two-sided word veto stays,
+because it blocks other terms and other positions.
+
+The table ships with the package instead of being built into `terms.db`: the
+data pin already lives in the package, so both move in one pull request, and an
+existing database needs no rebuild.

@@ -78,7 +78,7 @@ constraint-dependencies = ["certifi>=2026.10.19"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-wuwaterm = ["cjk_words.txt", "curated_aliases.json"]
+wuwaterm = ["cjk_words.txt", "curated_aliases.json", "name_boundary.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
