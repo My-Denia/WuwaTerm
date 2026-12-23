@@ -60,6 +60,26 @@ test('entry scripts that are missing once come back with one reload', async ({ p
   // Every missing file had to answer twice: one good answer was not reliable on the night this happened.
   expect(asked.size).toBeGreaterThan(0);
   expect(Math.min(...asked.values())).toBeGreaterThanOrEqual(2);
+  // A page that names no file of the build, so the app cannot start and there is nothing to ask about.
+  await page.route(url => url.search === '?bare', route => route.fulfill({
+    contentType: 'text/html; charset=utf-8',
+    body: html.replace(/<(?:script|link)\b[^>]*\s(?:src|href)="\/_next\/static\/[^>]*>(?:<\/script>)?/gu, ''),
+  }));
+  await page.goto(BASE + '/?bare');
+  const before = { ...seen };
+  // An extension's own failed import, in the same words, is not a failure of this site.
+  await page.evaluate(() => ['content.js', '_next/static/content.js'].forEach(path => dispatchEvent(new ErrorEvent('error', {
+    message: `TypeError: Failed to fetch dynamically imported module: chrome-extension://abcdefgh/${path}`,
+    filename: 'chrome-extension://abcdefgh/content.js',
+  }))));
+  await expect(notice(page)).toHaveCount(0);
+  // Safari names no address. With nothing to ask about there is no reload, only the message at the deadline.
+  await page.evaluate(() => dispatchEvent(new ErrorEvent('error', { message: 'TypeError: Importing a module script failed.' })));
+  await expectQuiet(page, seen);
+  expect(seen).toEqual(before);
+  await expect(notice(page)).toContainText(words.loadRetrying);
+  await page.evaluate(() => { const now = Date.now; Date.now = () => now() + 60_000; });
+  await expect(notice(page)).toContainText(words.title);
 });
 
 // The words are shared with the framework's error pages, so without that file those cannot render either.

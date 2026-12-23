@@ -251,7 +251,12 @@ export function DocumentWorkspace() {
   const fileBox = useRef<HTMLInputElement>(null);
 
   // Once mounted a reload can lose work, so a file that fails to load is only reported (lib/load-guard.ts).
-  useEffect(() => { window.wuwatermStarted = true; doc.activate(); void doc.loadCapabilities(); return () => doc.dispose(); }, [doc]);
+  useEffect(() => {
+    window.wuwatermStarted = true;
+    doc.activate();
+    void doc.loadCapabilities();
+    return () => doc.dispose();
+  }, [doc]);
   useEffect(() => { doc.setLang(lang); }, [doc, lang]);
   useEffect(() => { if (runtimeCapabilities !== null) doc.setCapabilities(runtimeCapabilities); }, [doc, runtimeCapabilities]);
   useEffect(() => () => { if (syncSuspendRaf.current !== null) cancelAnimationFrame(syncSuspendRaf.current); }, []);

@@ -31,6 +31,8 @@ export function loadGuardScript(words: { zh: LoadNoticeWords; en: LoadNoticeWord
   const text = JSON.stringify(words).replace(/</gu, '\\u003c');
   return `(function (words) {
   var pending = [], touched = false, until = 0, good = 0, bar = null, state = '';
+  var assetUrl = ${ASSET_URL.toString()};
+  var loadError = ${LOAD_ERROR.toString()};
   ['input', 'change', 'paste', 'drop'].forEach(function (type) { addEventListener(type, function () { touched = true; }, true); });
   // Before the app starts, the server-rendered inputs are all a reader can have put work into.
   function mustKeep() {
@@ -38,9 +40,22 @@ export function loadGuardScript(words: { zh: LoadNoticeWords; en: LoadNoticeWord
       return /^(textarea|text|search)$/.test(field.type) && field.value !== field.defaultValue;
     });
   }
-  function want(url) { if (url && url.indexOf('/_next/static/') >= 0 && pending.indexOf(url) < 0) good = 0, pending.push(url); }
+  function addressIn(message) {
+    return (assetUrl.exec(message) || [])[0];
+  }
+  // A build file of this site: an extension or a user script can fail with the same words and the same paths.
+  function ours(url) {
+    return url.indexOf('/_next/static/') >= 0 && new URL(url, location.href).origin === location.origin;
+  }
+  function want(url) {
+    if (url && ours(url) && pending.indexOf(url) < 0) {
+      pending.push(url);
+      good = 0;
+    }
+  }
   function place() {
-    if (bar && !bar.isConnected && document.body && document.readyState !== 'loading' && !document.querySelector('[data-load-failed]')) document.body.appendChild(bar);
+    if (!bar || bar.isConnected || !document.body || document.readyState === 'loading') return;
+    if (!document.querySelector('[data-error-page]')) document.body.appendChild(bar);
   }
   // A module whose own dependency is missing fails under its own name, so every file the page names is asked for too.
   // They are noted now: the framework's full error page drops the preload links.
@@ -68,12 +83,14 @@ export function loadGuardScript(words: { zh: LoadNoticeWords; en: LoadNoticeWord
     place();
   }
   function probe() {
+    if (mustKeep()) return notice('loadKeep');
     // no-cache: a conditional request, so the files that are fine are not downloaded again in every round.
     Promise.all(pending.map(function (url) {
       return fetch(url, { cache: 'no-cache' }).then(function (response) { return response.ok; }, function () { return false; });
     })).then(function (answers) {
       if (mustKeep()) return notice('loadKeep');
-      good = answers.indexOf(false) < 0 ? good + 1 : 0;
+      // A round with nothing to ask about is not a good one.
+      good = answers.length && answers.indexOf(false) < 0 ? good + 1 : 0;
       // Two good rounds, the second even past the deadline: an address was seen answering 200 and then 404 again.
       if (good > 1) return location.reload();
       if (good || Date.now() < until) return setTimeout(probe, 3000);
@@ -93,12 +110,22 @@ export function loadGuardScript(words: { zh: LoadNoticeWords; en: LoadNoticeWord
   }
   addEventListener('error', function (event) {
     var element = event.target || {};
-    var url = element.tagName === 'SCRIPT' ? element.src : element.tagName === 'LINK' && element.rel === 'stylesheet' ? element.href : '';
-    if (url && url.indexOf('/_next/static/') >= 0) failed(url);
+    var url = '';
+    if (element.tagName === 'SCRIPT') url = element.src;
+    if (element.tagName === 'LINK' && element.rel === 'stylesheet') url = element.href;
+    if (url && ours(url)) return failed(url);
     // With the error page's own files missing too, React can only report the failed import on the window.
-    else if (${LOAD_ERROR.toString()}.test(event.message)) failed((${ASSET_URL.toString()}.exec(event.message) || [])[0]);
+    var message = String(event.message);
+    if (!loadError.test(message)) return;
+    var named = addressIn(message);
+    // Safari names no address; the reporting script, if the event names one, then has to be this site's.
+    var anonymous = message.indexOf('://') < 0 && (!event.filename || event.filename.indexOf(location.origin + '/') === 0);
+    if ((named && ours(named)) || anonymous) failed(named);
   }, true);
-  addEventListener('vite:preloadError', function (event) { failed((${ASSET_URL.toString()}.exec(String(event.payload && event.payload.message)) || [])[0]); });
+  addEventListener('vite:preloadError', function (event) {
+    var message = String(event.payload && event.payload.message);
+    failed(addressIn(message));
+  });
   window.wuwatermLoadFailed = failed;
 })(${text});`;
 }

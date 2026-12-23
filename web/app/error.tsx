@@ -12,7 +12,7 @@ export default function ErrorPage({ error, reset }: { error: Error & { digest?: 
   const load = useLoadFailure(error);
   useEffect(() => { console.error(error); }, [error]);
   return (
-    <main id="top" className="site-main" data-load-failed={load || undefined}>
+    <main id="top" className="site-main" data-error-page>
       <section className="workspace-card not-found-card">
         <p className="eyebrow">{m.errorPage.kicker}</p>
         <h1>{m.errorPage.title}</h1>
