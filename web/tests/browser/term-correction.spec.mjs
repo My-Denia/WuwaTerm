@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { expectEditorValue, fillEditor, setEditorSelection } from '../helpers/editor.mjs';
+import { expectEditorValue, fillEditor, openMenu, setEditorSelection, openInspectorTab } from '../helpers/editor.mjs';
 import { fillPair, openWorkbench } from '../helpers/semantic-routes.mjs';
 import { serializeWorkfile } from '../../lib/manuscript.js';
 import { addParagraphProtection } from '../../lib/workbench-protection.ts';
@@ -30,6 +30,7 @@ for (const [name, width, height] of [['desktop', 1440, 900], ['mobile', 390, 844
       }
     };
     await setEditorSelection(page, '#review-source', 0, 2);
+    await openMenu(page, 'tools-menu');
     await page.getByTestId('lookup-selection').press('Enter');
     await expect(page.locator('#term-query')).toHaveValue('秧秧');
     const choose = page.getByTestId('use-term-pair');
@@ -62,7 +63,7 @@ for (const [name, width, height] of [['desktop', 1440, 900], ['mobile', 390, 844
     await expect.poll(() => rec.reviews.length).toBe(1);
     await done.getByRole('button', { name: '撤回本批改动' }).press('Enter');
     await expectEditorValue(page, '#review-target', target);
-    await page.locator('#inspector-tab-terms').click();
+    await openInspectorTab(page, 'terms');
     await expect(page.locator('[aria-labelledby="my-terms-title"]')).toContainText('Yangyang');
     await page.route('**/api/terms/localized?*', route => route.fulfill({ json: {
       query: '秧秧', source_lang: 'zh', request_id: 'synthetic-exact',
@@ -108,7 +109,7 @@ test('official collision preview distinguishes a protected hit from no hit', asy
   await dialog.getByRole('button', { name: '导入并替换', exact: true }).click();
   await expect(dialog).toBeHidden();
   await expectEditorValue(page, '#review-source', source);
-  await page.locator('#inspector-tab-terms').click();
+  await openInspectorTab(page, 'terms');
   await page.getByTestId('term-mode-localized').click();
   await page.getByTestId('term-lang-zh').click();
   await page.locator('#term-query').fill('秧秧');

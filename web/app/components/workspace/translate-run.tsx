@@ -4,6 +4,7 @@
 // running translation's progress. It subscribes by itself so the run clock does not re-render the editors.
 import { memo, useDeferredValue, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { scalarLength } from '../../../lib/editor-coords';
+import { isLong } from '../../../lib/long-review.ts';
 import { fill, msg } from '../../../lib/messages';
 import { runProgress } from '../../../lib/semantic-run.js';
 import { semanticMsg } from '../../../lib/semantic-messages';
@@ -56,7 +57,7 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
     onClick={() => { if (resumeRun) doc.resumeRun(); else void doc.startTranslateRun(); }}>{s.resumeTranslate}</button>;
 
   // Once nothing is left to translate, the whole result can be taken from where the progress was.
-  const copyable = !!draft.target.trim() && !runActive && !resumeRun && !resumeText;
+  const copyable = !!draft.target.trim() && !runActive && !resumeRun && !resumeText && (translating || isLong(draft) || lastTranslation?.text === draft.target);
   const m = msg(lang);
   const copyControls = copyable && <>
     <button type="button" className="secondary-button" onClick={onCopy}>{copied === 'done' ? m.translation.copied : m.translation.copy}</button>

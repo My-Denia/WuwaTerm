@@ -1145,7 +1145,11 @@ export function DocumentWorkspace() {
           onConcordanceSelection={openConcordanceFromSelection}
           sourceHighlights={sourceHighlights} targetHighlights={targetHighlights} omittedHighlights={omittedHighlights}
           sourceEditor={sourceEditor} targetEditor={targetEditor} fileBox={fileBox}
-          onSubmit={(e: FormEvent) => { e.preventDefault(); openPanel('review'); void doc.check(true, { reviewsClosed }); }}
+          onSubmit={(e: FormEvent) => {
+            e.preventDefault(); openPanel('review'); void doc.check(true, { reviewsClosed });
+            // The check button gives way to the panel's own button, which takes over the focus.
+            requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="review-toggle"]')?.focus({ preventScroll: true }));
+          }}
           reviewOpen={reviewOpen} reviewCount={reviewBadgeCount} onOpenPanel={openPanel}
           onToggleReview={() => { if (reviewOpen) setReview({ epoch: documentEpoch, open: false }); else openPanel('review'); }}
           hasPersonalEntries={termbase.termbaseEntries.length + tm.tmEntries.length > 0}

@@ -55,6 +55,8 @@ const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
   entityProfiles: s.entityProfiles,
 });
 
+const selectSendingRun = (s: WorkbenchSnapshot) => s.run.kind === 'translate' && (s.run.phase === 'running' || s.run.phase === 'waiting');
+
 /** Rarely used tools, exports and switches, folded so the main actions stay few. */
 function MoreActions({ label, testId, children }: { label: string; testId: 'tools-menu' | 'export-menu'; children: ReactNode }) {
   return (
@@ -331,12 +333,14 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const translationClosedNotice = translationClosed && <p className="notice-state">{pool.kind === 'success' && !pool.data.translation_enabled ? m.tMsg.translation_disabled : m.tMsg.translation_pool_exhausted}</p>;
   const translateButton = !quick && !canResumeRun && ((!!source.trim() && (!target.trim() || sourceDirtyForTranslation)) || translating)
     && <button className={translatePrimary ? undefined : 'secondary-button'} type="button" disabled={!source.trim() || phase === 'loading' || translating || semanticRunActive || snapshot.tmPreparing || translationClosed} onClick={onTranslateInReview}>{translating || snapshot.tmPreparing ? m.review.translateLoading : target.trim() ? m.review.translateUpdate : longSource ? semanticMsg(lang).translateLong : m.review.translateIdle}</button>;
+  const sendingRun = useWorkbenchSelector(doc, selectSendingRun);
   const hasText = Boolean(source.trim() || target.trim());
   const bothTexts = !!source.trim() && !!target.trim();
   // One way into the review at a time: texts that did not come from this page and have no result yet keep the check
   // button, which asks for one; otherwise a button that only opens and closes the panel.
   const checkSubmit = !quick && !longInput && bothTexts && !latest && !reviewOpen && reviewCount === 0 && validInput && !reviewsClosed && lastTranslation?.text !== target;
-  const reviewToggle = !quick && !checkSubmit && (reviewOpen || reviewCount > 0 || bothTexts)
+  // A translation on its way is not offered for checking yet; an open panel can still be closed.
+  const reviewToggle = !quick && !checkSubmit && (reviewOpen || (!sendingRun && !translating && (reviewCount > 0 || bothTexts)))
     && <button type="button" className="secondary-button" data-testid="review-toggle" aria-expanded={reviewOpen} aria-controls="workspace-inspector" onClick={onToggleReview}>
       {reviewOpen ? w.reviewClose : w.reviewOpen}{reviewCount > 0 && ` · ${reviewCount}`}
     </button>;

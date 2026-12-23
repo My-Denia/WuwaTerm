@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { expectEditorContains, expectEditorNotValue, expectEditorValue, fillEditor } from '../helpers/editor.mjs';
+import { expectEditorContains, expectEditorNotValue, expectEditorValue, fillEditor, openReview } from '../helpers/editor.mjs';
 import { serializeWorkfile } from '../../lib/manuscript.js';
 import { fixture as savedFixture } from '../fixtures/manuscript.mjs';
 import { S, failure, fill, openWorkbench, fillPair, longPair, zhParagraph, enParagraph } from '../helpers/semantic-routes.mjs';
@@ -227,6 +227,7 @@ test('an in-flight pair translation survives the first term-basis check and rema
     await page.getByLabel('选择稿件文件').setInputFiles({ name: 'partially-translated.json', mimeType: 'application/json', buffer: Buffer.from(file) });
     await expect(chips(page)).toHaveCount(2);
     await expect(chips(page).nth(1)).toContainText(S.segUntranslated);
+    await openReview(page);
     await chips(page).nth(1).getByRole('button', { name: S.segTranslate, exact: true }).click();
     await expect.poll(() => rec.translations.length).toBe(1);
     await page.locator('.long-tools .long-terms button').click();
@@ -267,6 +268,7 @@ test('the second pair translation still carries the previous pair as its before 
   });
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'manuscript.json', mimeType: 'application/json', buffer: Buffer.from(file) });
   await expectEditorValue(page, '#review-source', source);
+  await openReview(page);
   await page.locator('.segment-chip').nth(1).getByRole('button', { name: S.segTranslate, exact: true }).click();
   await expectEditorContains(page, '#review-target', 'Translated 1.', { timeout: 30_000 });
   expect(rec.translations).toEqual([{ text: '甲二。', to: 'en', context: { before: { source: '甲一。', target } } }]);
@@ -287,6 +289,7 @@ test('translating one untranslated pair preserves alignments so remaining untran
   });
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'manuscript.json', mimeType: 'application/json', buffer: Buffer.from(file) });
   await expectEditorValue(page, '#review-source', source);
+  await openReview(page);
   const untranslated = chips(page).filter({ hasText: S.segUntranslated });
   await expect(untranslated).toHaveCount(2);
   await untranslated.first().getByRole('button', { name: S.segTranslate, exact: true }).click();
@@ -319,6 +322,7 @@ test('reopened partial manuscript batch-resumes, ready segment retranslate prese
   });
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'resume-partial.json', mimeType: 'application/json', buffer: Buffer.from(file) });
   await expectEditorValue(page, '#review-source', source);
+  await openReview(page);
   await page.getByRole('button', { name: S.resumeTranslate, exact: true }).click();
   await expectEditorValue(page, '#review-target', `${target}\n\nTranslated 1.\n\nTranslated 2.`, { timeout: 30_000 });
   await expect(page.locator('.alignment-recovery')).toHaveCount(0);

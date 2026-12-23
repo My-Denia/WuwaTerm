@@ -1,7 +1,7 @@
 // The manuscript workbench shows one thing to do at each step; the review panel stays closed until it is asked for.
 import { test, expect } from '@playwright/test';
 import { BASE, S, SE, installRoutes, longPair, openManuscript, switchTo } from '../helpers/semantic-routes.mjs';
-import { fillEditor } from '../helpers/editor.mjs';
+import { expectEditorContains, fillEditor } from '../helpers/editor.mjs';
 
 const SIZES = [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
 
@@ -55,6 +55,8 @@ for (const size of SIZES) {
     await start.click();
     await expect.poll(() => rec.translations.length).toBe(2);
     await expect(page.getByRole('button', { name: S.pause, exact: true })).toBeVisible();
+    await expectEditorContains(page, '#review-target', 'Translated 1.');
+    await expect(toggle(page)).toHaveCount(0);
     await expect(panel(page)).toBeHidden();
     await shot(page, testInfo, `3-translating-${tag}`);
     release();

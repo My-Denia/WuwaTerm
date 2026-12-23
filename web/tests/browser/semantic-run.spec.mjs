@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { serializeWorkfile } from '../../lib/manuscript.js';
+import { openReview } from '../helpers/editor.mjs';
 import { S, SE, fill, busy, failure, openWorkbench, switchTo, fillPair, longPair, zhParagraph, enParagraph, TRIO, trioResponse, semanticResponse } from '../helpers/semantic-routes.mjs';
 
 const status = page => page.locator('.run-phase');
@@ -66,6 +67,7 @@ test('an obsolete not-reviewed result cannot fail a new run for the same manuscr
     await page.getByLabel('选择稿件文件').setInputFiles({ name: 'same-text.json', mimeType: 'application/json', buffer: Buffer.from(file) });
     await page.getByRole('dialog', { name: '用导入的稿件替换当前稿件？' }).getByRole('button', { name: '导入并替换', exact: true }).click();
     await expect(page.locator('.notice-state')).toContainText('已在本地恢复稿件');
+    await openReview(page);
     await start(page).click();
     await expect.poll(() => rec.semantic.length).toBe(2);
     await page.evaluate(() => { window.__holdDigest = false; window.__releaseDigest(); });

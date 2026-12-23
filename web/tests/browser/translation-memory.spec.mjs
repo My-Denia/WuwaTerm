@@ -487,6 +487,7 @@ test('skip-segment fill never overwrites later segment, multi-paragraph suggesti
     buffer: Buffer.from('第一段CRLF。\r\n\r\n第二段CRLF。', 'utf8'),
   });
   await page.getByRole('button', { name: m.review.importReplaceConfirm, exact: true }).click();
+  await openInspectorTab(page, 'memory');
   await expect(panel(page).getByTestId('my-memory-segment-scope')).toContainText(
     tmMsg.segmentScope.replace('{i}', '1').replace('{n}', '2'),
   );
