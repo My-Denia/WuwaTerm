@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from wuwaterm.doc_ledger import DocLedgerEntry, bounded_established_renderings
 from wuwaterm.document_anchor import (
     MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS,
     MAX_DOCUMENT_ANCHOR_SCALARS,
@@ -13,8 +14,6 @@ from wuwaterm.document_anchor import (
     build_document_anchor,
     extract_document_anchor,
 )
-from wuwaterm.document_brief import bounded_established_renderings
-from wuwaterm.evidence import DocLedgerEntry
 
 
 def test_document_anchor_legacy_wire_authority_is_unchanged() -> None:

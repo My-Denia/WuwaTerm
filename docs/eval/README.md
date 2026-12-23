@@ -61,7 +61,8 @@ git history at commit `0639a778`.
   8-document corpus, 4,500 characters cut 12 calls to 8 and 748 repeated prompt
   tokens compared with 1,800. Latency and quality were not measured by the
   probe. The measured `DocumentBrief` result (0 of 4 briefs accepted) is in the
-  [unseen-v3 report](unseen-v3-holdout-20261221.md).
+  [unseen-v3 report](unseen-v3-holdout-20261221.md); the brief was removed on
+  2026-12-23.
 - **Knowledge supply.** One-pass archive extraction and mining over the 3.8.0
   data produced 4,007 entity cards in 14.81 s with 428.7 MiB peak RSS and
   13.00 MiB of artifacts. The extraction and mining modules remain in the

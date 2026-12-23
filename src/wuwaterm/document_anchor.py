@@ -123,7 +123,7 @@ class EstablishedRendering:
     """One earlier (source, target) rendering and who stands behind it.
 
     ``authority`` separates a confirmed rendering (``human``; Core maps both
-    ``official`` and ``user`` confirmations from the document brief/ledger to
+    ``official`` and ``user`` confirmations from the document ledger to
     this prompt group) from one an earlier segment's model output established
     (``auto``), because the two must reach the prompt with different weight.
     ``auto`` is the default for legacy wire compatibility: every pair
@@ -974,7 +974,7 @@ def extract_document_anchor(
 
     ``established_renderings`` are projected by the caller: Core's long-document
     loop passes only confirmed renderings through
-    :func:`wuwaterm.document_brief.bounded_established_renderings`, so an
+    :func:`wuwaterm.doc_ledger.bounded_established_renderings`, so an
     automatic harvest never becomes cross-segment authority. Explicit client
     anchors may still send both ``human`` and ``auto`` entries.
 

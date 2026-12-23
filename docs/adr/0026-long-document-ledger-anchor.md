@@ -194,3 +194,18 @@ Three measured changes refine the original decision without changing the
   and 4,500-window single-shot coverage.
 - `scripts/check_architecture_boundaries.py`, `docs/architecture.md` — module
   layer registration.
+
+## Revision (2026-12-23): DocumentBrief retired
+
+`DocumentBrief`, `DocState` and `WUWATERM_TRANSLATION_DOCUMENT_BRIEF` are
+removed. The pass never left its default `off`: the measured run that exercised
+it accepted 0 of 4 briefs and spent 21,161 extra tokens plus one extra timeout
+([unseen-v3 report](../eval/unseen-v3-holdout-20261221.md)), so no translation
+gain was ever shown. Items 2 and 3 of the 2026-12-20 revision stand. `DocLedger`,
+`DocLedgerEntry` and `bounded_established_renderings` now live in
+`src/wuwaterm/doc_ledger.py`.
+
+A later document-level pass can take the whole-document candidate scan
+(`collect_entity_candidates`), the strict single-object JSON parser
+(`parse_brief_json`) and the attested-target validation (`validate_brief`) from
+`src/wuwaterm/document_brief.py` at commit `6c663f44`.

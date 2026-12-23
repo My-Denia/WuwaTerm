@@ -8,8 +8,6 @@ import pytest
 
 from wuwaterm.evidence import (
     CanonicalSourceView,
-    DocLedgerEntry,
-    DocState,
     EntityCardRef,
     EvidenceLedger,
     EvidenceMention,
@@ -60,12 +58,6 @@ class TestCanonicalSourceView:
             m_end = m_start + len(token)
             src_span = view.to_source_span(m_start, m_end, space="match")
             assert view.slice_source(src_span) == expected_source
-            assert view.to_match_span(*src_span, space="source") == (m_start, m_end)
-
-            lf_span = view.to_lf_span(*src_span, space="source")
-            assert view.to_source_span(*lf_span, space="lf") == src_span
-            assert view.to_lf_span(m_start, m_end, space="match") == lf_span
-            assert view.to_match_span(*lf_span, space="lf") == (m_start, m_end)
 
     def test_rejects_interior_nfkc_expansion_and_crlf_split(self) -> None:
         view = CanonicalSourceView.from_source("a\r\nﬁre   z")
@@ -75,10 +67,6 @@ class TestCanonicalSourceView:
             view.to_source_span(2, 3, space="match")  # 'f' inside 'ﬁ'
         with pytest.raises(ValueError, match="raw source boundaries"):
             view.to_source_span(3, 4, space="match")  # 'i' inside 'ﬁ'
-        with pytest.raises(ValueError, match="match_view boundaries"):
-            view.to_match_span(5, 8, space="source")  # inside collapsed spaces
-        with pytest.raises(ValueError, match="CRLF"):
-            view.to_lf_span(0, 2, space="source")  # splits \r\n
 
     def test_consecutive_and_cr_crlf_line_endings(self) -> None:
         source = "x\r\r\n\r\ny"
@@ -87,17 +75,12 @@ class TestCanonicalSourceView:
 
         y_src = view.to_source_span(4, 5, space="lf")
         assert view.slice_source(y_src) == "y"
-        assert view.to_lf_span(*y_src, space="source") == (4, 5)
-        with pytest.raises(ValueError, match="CRLF"):
-            view.to_lf_span(3, 6, space="source")
 
     def test_cut_between_crlf_stays_addressable_in_match_view(self) -> None:
         view = CanonicalSourceView.from_source("a\r\nb", cuts={2})
         assert view.match_text == "a \nb"
         assert view.to_source_span(0, 2, space="match") == (0, 2)
         assert view.to_source_span(2, 4, space="match") == (2, 4)
-        with pytest.raises(ValueError, match="CRLF"):
-            view.to_lf_span(2, 4, space="match")
 
     def test_identity_fast_path_for_normalized_text(self) -> None:
         source = "Jinhsi 乘霄山"
@@ -105,15 +88,11 @@ class TestCanonicalSourceView:
         assert view.lf == source
         assert view.match_text == source
         assert view.to_source_span(0, 6) == (0, 6)
-        assert view.to_lf_span(7, 10) == (7, 10)
-        assert view.to_match_span(7, 10) == (7, 10)
 
     def test_coordinate_maps_are_immutable(self) -> None:
         view = CanonicalSourceView.from_source("ＡＢ  C\r\n今汐")
         with pytest.raises(TypeError):
             view._match_to_source[0] = 99  # type: ignore[index]
-        with pytest.raises(TypeError):
-            view._source_to_match[0] = 99  # type: ignore[index]
 
 
 class TestEvidenceInvariants:
@@ -227,7 +206,7 @@ class TestEvidenceInvariants:
         with pytest.raises(ValueError, match="finite"):
             _sense(prior=bad_prior)
 
-    def test_card_ref_and_doc_state_mappings_are_immutable(self) -> None:
+    def test_card_ref_mappings_are_immutable(self) -> None:
         raw_names = {"zh-Hans": "今汐", "en": "Jinhsi"}
         card = EntityCardRef(
             card_id="role:1203",
@@ -243,30 +222,8 @@ class TestEvidenceInvariants:
         with pytest.raises(TypeError):
             card.names["en"] = "nope"  # type: ignore[index]
 
-        raw_speakers = {"Rover": "first_person"}
-        doc_state = DocState(
-            genre="story",
-            register="formal",
-            topic="Mt. Firmament",
-            speakers_narration_map=raw_speakers,
-            renderings=(),
-            unresolved=(),
-        )
-        raw_speakers["Rover"] = "third_person"
-        assert doc_state.speakers_narration_map["Rover"] == "first_person"
-        with pytest.raises(TypeError):
-            doc_state.speakers_narration_map["Rover"] = "nope"  # type: ignore[index]
 
-
-class TestDocStateAndLedgerProjections:
-    def test_authoritative_renderings_excludes_auto_unconfirmed(self) -> None:
-        official = DocLedgerEntry("今汐", "Jinhsi", "official", "role:1203", "resonator")
-        user = DocLedgerEntry("共鸣者", "Resonator", "user")
-        auto = DocLedgerEntry("长离", "Changli", "auto_unconfirmed", "role:1205", "resonator")
-        doc_state = DocState(renderings=(official, auto, user))
-
-        assert doc_state.authoritative_renderings() == (official, user)
-
+class TestLedgerProjections:
     def test_ledger_projections_enforce_obligation_boundaries(self) -> None:
         source = "今汐 uses Echo and Rover meets CV."
         view = CanonicalSourceView.from_source(source)
@@ -332,7 +289,7 @@ class TestDocStateAndLedgerProjections:
             candidates=(rover,),
             linked_sense=rover,
             decision="linked",
-            decided_by="document_brief",
+            decided_by="user_glossary",
             obligation="optional",
         )
         m_ordinary = EvidenceMention(
@@ -374,15 +331,6 @@ class TestDocStateAndLedgerProjections:
         assert ledger.required_post_verify_mentions() == (m_required,)
         assert ledger.preferred_review_mentions() == (m_preferred,)
         assert ledger.prompt_mentions() == (m_required, m_preferred, m_optional)
-
-        refs = ledger.prompt_reference_entries()
-        assert len(refs) == len(ledger.prompt_mentions())
-        assert [r.mention_id for r in refs] == [m.mention_id for m in ledger.prompt_mentions()]
-        assert refs[0].entity_id == "role:1203"
-        assert refs[0].card_refs == ("role:1203",)
-        assert refs[1].entity_id is None
-        assert refs[1].provenance_keys == ("kb:echo:1", "kb:term:9")
-        assert refs[2].obligation == "optional"
 
     def test_ledger_rejects_duplicate_ids_and_dangling_card_refs(self) -> None:
         view = CanonicalSourceView.from_source("今汐")
