@@ -129,7 +129,7 @@ def test_zh_hans_exact_surface_keeps_ownership_over_zh_hant_alias(
     translator = SentenceTranslator(db_path)
     try:
         bundle = translator._lockable_bundle()
-        assert dict(bundle.rows)["星炬學院"][:2] == ("星炬學院", "Simplified Owner")
+        assert dict(bundle.eligible_lockable)["星炬學院"] == ("星炬學院", "Simplified Owner")
 
         # The canonical row owns the surface and is the only pair the no-model
         # path can substitute; the traditional alias never replaces it.
@@ -241,7 +241,7 @@ def test_zh_hant_inherits_reference_only_policy() -> None:
     assert "聲骸" in snapshot.reference_only_sources
     assert "聲骸" in snapshot.context_gated_reference_only_sources
     assert "長離" not in snapshot.reference_only_sources
-    assert dict(snapshot.rows)["聲骸"][:2] == ("声骸", "Echo")
+    assert dict(snapshot.eligible_lockable)["聲骸"] == ("声骸", "Echo")
 
 
 def test_zh_hant_inherits_exclusion_policy(tmp_path: Path) -> None:
@@ -257,7 +257,7 @@ def test_zh_hant_inherits_exclusion_policy(tmp_path: Path) -> None:
     service = TermService(db_path)
     try:
         snapshot = service.snapshot().lockable_snapshot()
-        assert "聲骸" not in dict(snapshot.rows)
+        assert "聲骸" not in snapshot.source_categories
         assert "聲骸" in snapshot.eligible_lockable.excluded_sources
         assert "聲骸" not in snapshot.reference_candidates
     finally:
@@ -278,7 +278,7 @@ def test_single_character_zh_hant_gate_is_not_bypassed() -> None:
     # A one-character alias that is not the simplified character itself stays
     # out of the matcher; the gate is the same one the simplified path uses.
     assert "燈" not in eligible
-    assert "燈" in dict(snapshot.rows)
+    assert "燈" in snapshot.source_categories
     assert "椿" in eligible
 
 
@@ -320,7 +320,7 @@ def test_database_without_zh_hant_rows_keeps_the_previous_snapshot(
         assert snapshot.zh_hant_exact_index == {}
         bundle = snapshot.lockable_snapshot()
         manual = build_lockable_snapshot(service.metadata(), service.entries())
-        assert bundle.rows == manual.rows
+        assert bundle.source_categories == manual.source_categories
         assert bundle.reference_candidates == manual.reference_candidates
         assert bundle.reference_only_sources == manual.reference_only_sources
         assert bundle.eligible_lockable == manual.eligible_lockable
@@ -348,7 +348,7 @@ def test_database_without_localization_table_still_reads(tmp_path: Path) -> None
     try:
         snapshot = service.snapshot()
         assert snapshot.zh_hant_exact_index == {}
-        assert dict(snapshot.lockable_snapshot().rows)["声骸"][:2] == (
+        assert dict(snapshot.lockable_snapshot().eligible_lockable)["声骸"] == (
             "声骸",
             "Echo",
         )

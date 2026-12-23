@@ -90,7 +90,6 @@ def _prepare(
         soft_sources=snapshot.soft_sources,
         context_gated_reference_only=snapshot.context_gated_reference_only_sources,
         matcher=snapshot.matcher,
-        extended_lockable=snapshot.extended_lockable,
         extended_matcher_factory=snapshot.extended_matcher,
         soft_casing_index=snapshot.soft_casing_index if to_chinese else None,
     )
@@ -122,7 +121,6 @@ def _prepare_protected(
         soft_sources=snapshot.soft_sources,
         context_gated_reference_only=snapshot.context_gated_reference_only_sources,
         matcher=snapshot.matcher,
-        extended_lockable=snapshot.extended_lockable,
         extended_matcher_factory=snapshot.extended_matcher,
         soft_casing_index=snapshot.soft_casing_index,
     )

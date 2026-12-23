@@ -3,6 +3,21 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
+## Unreleased
+
+- First-time setup of the official dictionary is faster.
+- The first translation after a start or a dictionary change waits less and
+  leaves less memory behind. With the WutheringData 4.0.0 dictionary on one CPU,
+  preparing the terms takes about 0.34 s instead of 0.68 s and adds 42 MiB
+  instead of 66 MiB. The case-relaxed English index is now built by the first
+  English request, and each review scanner by the first review that needs it.
+  Matches, references, review findings and `MATCHER_REVISION` are unchanged, and
+  no database rebuild is needed.
+- The number check raises fewer false alarms. A Chinese `1` that the English
+  writes as `a`, or leaves out, is no longer reported (a wrongly dropped one
+  included; a wrong digit still is). `上半`/`下半` now match `Phase 1`/`Phase 2`,
+  and `120 million下载` is read as 120,000,000.
+
 ## 0.36.0 - 2026-12-23
 
 - Fixed an intermittent failure when setting up the official dictionary

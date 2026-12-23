@@ -145,6 +145,14 @@ def findings(source: str, target: str) -> list[tuple[str, str | None]]:
         ("{Male=他;Female=她}来了", "{Male=He;Female=She} is here"),
         ("今汐", "Jinhsi"),
         ("", "Anything 5"),
+        # A bare `1` written in Chinese is not reported on its own.
+        ("添加任意1个<ano=角色>角色</ano>", "Add any <ano=角色>Resonator</ano>"),
+        ("每2秒可触发1次", "Can be triggered every 2s"),
+        # `上半`/`下半` are `Phase 1`/`Phase 2`.
+        ("上半卡池", "Phase 1 banners"),
+        ("下半卡池", "Phase 2 banners"),
+        # Han text touching the scale word does not hide it.
+        ("120 million下载", "120 million downloads"),
     ],
 )
 def test_structure_checks_accept_equivalent_pairs(source, target):
@@ -255,6 +263,19 @@ def test_structure_checks_report_breaks_in_a_fixed_order(source, target, expecte
         ),
         ("5 million, 5", "500万", [("number_missing", "5")]),
         ("5–10 km", "5000秒至10000米", [("number_missing", "5"), ("number_unexpected", "5000秒")]),
+        ("下半卡池", "Phase 3 banners", [("number_unexpected", "3")]),
+        # A bare `1` in Chinese is reported when the other side has a number of its own.
+        ("添加任意1个角色", "Add any 2 Resonators", [("number_missing", "1"), ("number_unexpected", "2")]),
+        (
+            "每2秒可触发1次",
+            "Can be triggered 3 times every 2s",
+            [("number_missing", "1"), ("number_unexpected", "3 times")],
+        ),
+        # A `1` written in English, or carrying a percent sign, is always reported.
+        ("Obtain 1 「星声」", "获得「星声」", [("number_missing", "1")]),
+        # `01` belongs to a time or a date, not to `1个`.
+        ("活动将于12:01结束", "Event ends at 12:00", [("number_missing", "01")]),
+        ("提升1%", "Grants a bonus", [("number_missing", "1%")]),
     ],
 )
 def test_structure_checks_report_changed_numeric_facts(source, target, expected):
@@ -388,14 +409,14 @@ def test_cus_and_sap_tag_masking_ignores_wrapper_and_keeps_real_numbers():
     # `SapTag=1` inside `{Cus:Sap,...}` and `<SapTag=1>`/`</SapTag>` must neither
     # raise placeholder/number findings on their own nor excuse missing numbers.
     result = findings(
-        "每2秒可触发1次",
-        "triggered <SapTag=1>{1}</SapTag> {Cus:Sap,S=time P=times SapTag=1} every {0}s",
+        "每2秒可触发3次",
+        "triggered <SapTag=3>{1}</SapTag> {Cus:Sap,S=time P=times SapTag=3} every {0}s",
     )
     assert result == [
         ("placeholder_unexpected", "{1}"),
         ("placeholder_unexpected", "{0}"),
         ("number_missing", "2秒"),
-        ("number_missing", "1"),
+        ("number_missing", "3"),
     ]
     assert findings(
         "每2秒可触发1次",
@@ -432,8 +453,8 @@ def test_letter_glued_digits_and_roman_boundaries():
     ) == [("number_missing", "4"), ("number_unexpected", "3")]
     # Pronoun `I` followed by English prose does not excuse `1`, and `I have 1 apple` still flags `1`.
     assert findings("我有苹果", "I have 1 apple") == [("number_unexpected", "1")]
-    assert findings("我有1个苹果", "I have an apple") == [("number_missing", "1")]
-    assert findings("我有1个苹果", "I’ve got an apple") == [("number_missing", "1")]
+    assert findings("提升1%", "I have an apple") == [("number_missing", "1%")]
+    assert findings("提升1%", "I’ve got an apple") == [("number_missing", "1%")]
     # `LVIV` is not a Roman numeral (preceded/joined with letters); only `II` excuses 2.
     assert findings("挑战4", "LVIV_A_II") == [("number_missing", "4")]
     # L/C/D/M are excluded from ASCII Roman numeral excuses.
