@@ -70,8 +70,8 @@ WuwaTerm 面向需要在中英文之间阅读或书写《鸣潮》内容的人�
 | --- | --- | --- |
 | 公测站 | 查术语、整句翻译、审校、稿件文件 | 浏览器 |
 | [Windows 便携客户端](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.24.0)（`v0.24.0`） | 查术语、整句翻译、审校、稿件文件，默认单机运行 | 下载便携包，首次运行下载并准备词库；词库准备好后，查词与术语审校无需服务端、设备令牌或模型 Key，自由文本翻译与可选的 AI 语义审校需要在设置里配置模型，远程服务器模式可选 |
-| [独立 Core 工作台](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.33.0)（`v0.33.0`） | 同一浏览器工作台与本地 `/v1` API，在本机运行 | 下载对应平台的 Core 归档后，按[启动本地工作台](docs/standalone-core.md#start-the-local-workbench)首次启动并初始化词库；之后查词与术语审校无需模型，自由文本翻译与可选的 AI 语义审校需要自行配置模型 |
-| Telegram bot（[WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram)） | 查术语、整句翻译、关联频道自动翻译 | 独立仓库；自己的服务器、bot token 与 Core HTTP API（或本地 `terms.db`） |
+| [独立 Core 工作台](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.34.0)（`v0.34.0`） | 同一浏览器工作台与本地 `/v1` API，在本机运行 | 下载对应平台的 Core 归档后，按[启动本地工作台](docs/standalone-core.md#start-the-local-workbench)首次启动并初始化词库；之后查词与术语审校无需模型，自由文本翻译与可选的 AI 语义审校需要自行配置模型 |
+| Telegram bot（[WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram)） | 查术语、整句翻译、关联频道自动翻译 | 独立仓库；自己的服务器、bot token 与 Core HTTP API |
 | 自托管服务器 | HTTP API、Web 工作台、可选 Telegram | 自己的服务器；从 `./deploy/setup.sh` 开始（见下文） |
 
 <sub>公测站以外的自由文本翻译与可选的 AI 语义审校需要模型（Windows 与独立 Core 工作台在本地设置里配置，服务器模式在服务端配置）；查词与术语审校不依赖模型。</sub>
@@ -80,7 +80,7 @@ WuwaTerm 面向需要在中英文之间阅读或书写《鸣潮》内容的人�
 
 <img src="docs/assets/readme/how-it-works-zh.png" alt="WuwaTerm 工作原理：命中词典时不调用模型、直接返回官方译名；自由文本先匹配官方术语参考，再交给 OpenAI 兼容模型翻译；词典在本地由固定版本的公开游戏文本数据构建">
 
-HTTP API 暴露词典优先的应用层，供公测站、Windows 客户端以及纯 HTTP 模式下的独立仓库 [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) 访问（`WuwaTerm-Telegram` 也可直接使用其固定版本的 Core wheel 与本地 `terms.db`）；关联频道自动翻译在独立 bot 中编排，但使用同一套词典查询与术语参考。术语数据库是一份本地 SQLite 文件，由你用固定版本的公开游戏文本数据自行构建，不随任何发布包或容器镜像分发。模型是可选的：没有模型时，词典查询照常可用。模块划分、信任边界与请求流程见[架构文档](docs/architecture.md)。
+HTTP API 暴露词典优先的应用层，供公测站、Windows 客户端以及独立机器人 [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) 访问；关联频道自动翻译在独立 bot 中编排，但使用同一套词典查询与术语参考。术语数据库是一份本地 SQLite 文件，由你用固定版本的公开游戏文本数据自行构建，不随任何发布包或容器镜像分发。模型是可选的：没有模型时，词典查询照常可用。模块划分、信任边界与请求流程见[架构文档](docs/architecture.md)。
 
 ## 开始使用
 
