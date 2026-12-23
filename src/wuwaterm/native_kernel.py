@@ -8,7 +8,7 @@ unconditionally to the compiled PyO3 extension.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 import importlib
 import json
 from types import ModuleType
@@ -264,15 +264,31 @@ def build_lexicon_gate(
     )
 
 
+class _ReadOnce:
+    """Rows handed to the kernel while they are made, so they never all live at once.
+
+    The binding accepts any object with the sequence protocol and iterates it once.
+    """
+
+    def __init__(self, rows: Iterable[Any]) -> None:
+        self._rows = rows
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._rows)
+
+    def __getitem__(self, index: int) -> Any:
+        raise TypeError("rows are read once, in order")
+
+
 def build_gated_matcher(
-    patterns: Sequence[
+    patterns: Iterable[
         tuple[str, tuple[int, int, int, str, tuple[str, str], str]]
     ],
     lexicon_gate: Any,
 ) -> Any:
     """Build the Rust gated term matcher."""
     mod = require_native_module()
-    return mod.GatedTermMatcher(patterns, lexicon_gate)
+    return mod.GatedTermMatcher(_ReadOnce(patterns), lexicon_gate)
 
 
 def harvest_established_renderings(
@@ -320,7 +336,7 @@ def harvest_established_renderings(
 
 
 def build_review_scanner(
-    patterns: Sequence[tuple[str, int, int, str, int]],
+    patterns: Iterable[tuple[str, int, int, str, int]],
     lexicon_gate: Any,
 ) -> Any:
     """Build the Rust batch review scanner.
@@ -330,7 +346,7 @@ def build_review_scanner(
     2=nfkc).
     """
     mod = require_native_module()
-    return mod.ReviewScanner(patterns, lexicon_gate)
+    return mod.ReviewScanner(_ReadOnce(patterns), lexicon_gate)
 
 
 class TermScanner:

@@ -756,7 +756,7 @@ def test_prepare_protected_terms_batches_visible_segments_in_one_call(sample_db:
             placeholder_prefix="__WUWA_TERM_0123456789abcdef_", reference_candidates=bundle.reference_candidates,
             soft_sources=bundle.soft_sources, context_gated_reference_only=bundle.context_gated_reference_only_sources,
             matcher=matcher, nfkc_spellings=bundle.nfkc_spellings,
-            extended_lockable=bundle.extended_lockable, soft_casing_index=bundle.soft_casing_index,
+            soft_casing_index=bundle.soft_casing_index,
         )
 
     assert _run(batched_matcher) == _run(baseline_matcher)

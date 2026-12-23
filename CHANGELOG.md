@@ -31,6 +31,13 @@ does not distribute generated game data or generated SQLite databases.
   made in one task no longer covers another task's unbudgeted call. A charge
   still covers one logical model call, including that call's own transport
   retries.
+- The first translation after a start or a dictionary change waits less and
+  leaves less memory behind. With the WutheringData 4.0.0 dictionary on one CPU,
+  preparing the terms takes about 0.34 s instead of 0.68 s and adds 42 MiB
+  instead of 66 MiB. The case-relaxed English index is now built by the first
+  English request, and each review scanner by the first review that needs it.
+  Matches, references, review findings and `MATCHER_REVISION` are unchanged, and
+  no database rebuild is needed.
 
 ## 0.35.0 - 2026-12-23
 

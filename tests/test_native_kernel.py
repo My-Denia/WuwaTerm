@@ -57,7 +57,7 @@ def test_missing_native_kernel_raises_clear_runtime_error(
         lambda: native_kernel.TermScanner(["声骸"]),
         lambda: cjk_span.crosses_cjk_word_boundary("回声骸骨", 1, 3),
         lambda: term_matching.TermSpanMatcher.build((("声骸", ("声骸", "Echo")),)),
-        lambda: review._ReviewIndex.build(()),
+        lambda: review._ReviewIndex.build(())._review_scanner(False),
         lambda: document_anchor.extract_established_renderings("心", "Heart"),
     ):
         with pytest.raises(RuntimeError, match="wuwaterm-text-kernel"):
@@ -270,11 +270,10 @@ def test_native_review_scanner_wires_review_v2_without_dual_automaton(
     target = "Welcome Camellya, Jinhsi uses Echo, Camellia bud in Echo." * 4
     snap = lookup.ReviewSnapshot({}, entries, derived_cache=lookup.ReviewSnapshotCache())
     index = review._review_index_for(snap)
-    assert index._scanner is not None
-    real_scanner, scanner_calls = index._scanner, []
-    monkeypatch.setattr(
-        index,
-        "_scanner",
+    real_scanner, scanner_calls = index._review_scanner(True), []
+    monkeypatch.setitem(
+        index._scanners,
+        False,
         SimpleNamespace(
             collect_mentions=lambda t, v2, pl, nf, ex: (
                 scanner_calls.append(v2),
