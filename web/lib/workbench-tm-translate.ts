@@ -1199,7 +1199,7 @@ export async function startTranslateRun(host: WorkbenchHost, options: { undoReco
     && d.alignments!.some(item => item.target === null);
 
   if (tmEntries.length > 0 && (blankMultiParagraph || explicitUntranslatedEligible)) {
-    const handled = await startIncrementalTmTranslateRun(host, d, tmEntries, blankMultiParagraph);
+    const handled = await startIncrementalTmTranslateRun(host, d, tmEntries, blankMultiParagraph, options);
     if (handled) return;
   }
 
@@ -1219,7 +1219,8 @@ export async function startIncrementalTmTranslateRun(
   startDraft: Draft,
   tmEntries: readonly TmEntry[],
   isBlankMode: boolean,
-  options: { requireReuse?: boolean; stageUntilFirstSuccess?: boolean } = {},
+  /** `undoRecorded`: the caller already put the previous translation on the undo stack; nothing here adds another step. */
+  options: { requireReuse?: boolean; stageUntilFirstSuccess?: boolean; undoRecorded?: boolean } = {},
 ): Promise<boolean> {
   host.rt.tmPrepareAbort?.abort();
   const abort = new AbortController();
@@ -1611,7 +1612,7 @@ export async function startIncrementalTmTranslateRun(
       );
       host.commit({
         draft: updatedDraft,
-        remember: true,
+        remember: !options.undoRecorded,
         notice: 'sem:translateRunDone',
         extraPatch: () => ({
           structure: nextStructure,
@@ -1636,7 +1637,7 @@ export async function startIncrementalTmTranslateRun(
       );
       host.commit({
         draft: updatedDraft,
-        remember: true,
+        remember: !options.undoRecorded,
         notice: null,
         extraPatch: () => ({
           structure: nextStructure,
@@ -1677,7 +1678,7 @@ export async function startIncrementalTmTranslateRun(
     if (built.plan.kind === 'blank') {
       host.commit({
         draft: { ...updatedDraft, target: '' },
-        remember: true,
+        remember: !options.undoRecorded,
         notice: null,
         extraPatch: () => ({ structure: nextStructure, tmReceipt }),
       });
@@ -1696,7 +1697,7 @@ export async function startIncrementalTmTranslateRun(
       }
       host.commit({
         draft: committedDraft,
-        remember: true,
+        remember: !options.undoRecorded,
         notice: null,
         extraPatch: () => ({
           structure: nextStructure,
