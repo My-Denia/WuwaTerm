@@ -81,6 +81,6 @@ artifacts, so a rare stall leaves evidence instead of only a reporter message.
 ## Node requirement
 
 `npm test` imports the TypeScript message catalog and Markdown renderer
-directly (node-side type stripping), so the suite needs Node >= 22.18.0
-(the version where type stripping no longer requires a flag). CI runs
-Node 24.
+directly (node-side type stripping, which needs no flag from Node 22.18.0).
+The pinned `wrangler` and `miniflare` require Node >= 22.19.0, so that is the
+floor. CI runs Node 24.

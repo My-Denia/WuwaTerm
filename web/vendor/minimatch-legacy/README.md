@@ -2,7 +2,7 @@
 
 This adapter keeps `require('minimatch')(path, pattern)` available to the older
 ESLint plugins in this project. It delegates every matching operation to the
-unmodified npm `minimatch` 11.0.3 package, installed under `minimatch-modern`.
+unmodified npm `minimatch` 11.0.13 package, installed under `minimatch-modern`.
 Named exports remain available to consumers of the modern API.
 
 The patched implementation addresses
@@ -18,6 +18,6 @@ Its Satori dependency pins fflate 0.7.3, so fflate remains on the compatible
 0.7.5 patch to avoid reintroducing
 [GHSA-px8p-9vwx-vf98](https://github.com/advisories/GHSA-px8p-9vwx-vf98).
 
-`site/.npmrc` packs local file dependencies during installation. This avoids
+`web/.npmrc` packs local file dependencies during installation. This avoids
 npm creating broken nested links relative to consumer package directories.
 The lockfile is verified with the project-pinned npm 11.21.3 and `npm ci`.
