@@ -38,7 +38,7 @@ from .models import (
     TermEntry,
 )
 from .name_boundary import NameBoundary
-from .normalize import has_cjk, normalize_text
+from .normalize import normalize_text
 from .skill_references import SkillReference, skill_references
 from .term_classification import (
     derived_context_gated_sources,
@@ -461,21 +461,24 @@ def build_lockable_snapshot(
     entries = tuple(entries)
     pre_exclusion_sources = exact_lockable_source_records(entries)
     hant_owners = zh_hant_source_records(entries, zh_hant_surfaces)
-    census = free_text_exclusions(metadata, logger=logger)
+    base_excluded = free_text_exclusions(
+        metadata, logger=logger
+    ) | generic_speaker_system_label_sources(entries)
     blocked = excluded_pairs(metadata.get(PAIR_KEY))
-    base_excluded = generic_speaker_system_label_sources(entries)
-    if PAIR_KEY in metadata:
-        # Keep whole matches in the overlap decision. Expand the legacy wire
-        # format into the same pair filter used for minority translations.
-        blocked |= frozenset(
-            (source_key(source), target.lower())
-            for entry in entries
-            for source, target in ((entry.zh, entry.en), (entry.en, entry.zh))
-            if source in census
-        )
-    else:
-        # Older dictionaries excluded surfaces before matching.
-        base_excluded |= census
+    if blocked:
+        # A surface with no remaining meaning must yield to shorter matches
+        # before spelling variants, aliases and paragraph context are built.
+        keys = {source for source, _ in blocked}
+        rejected: set[str] = set()
+        retained: set[str] = set()
+        for entry in entries:
+            for source, target in ((entry.zh, entry.en), (entry.en, entry.zh)):
+                if source_key(source) in keys:
+                    if admitted(blocked, source, target):
+                        retained.add(source)
+                    else:
+                        rejected.add(source)
+        base_excluded |= rejected - retained
     # Exclusion is keyed by surface. A traditional alias inherits its
     # simplified owner's exclusion, but a surface an exact row already owns
     # keeps that row's policy: one ordinary-word alias must not withdraw an
@@ -558,16 +561,6 @@ def build_lockable_snapshot(
         entries, sources, excluded, pre_exclusion_sources=pre_exclusion_sources
     )
     _merge_zh_hant_reference_candidates(candidates, hant_owners, sources, excluded)
-    # A reserved span cannot supply the positive context for unrelated hints.
-    if blocked:
-        resolved_reference_only |= {
-            surface for surface, choices in candidates.items()
-            if all(
-                not admitted(blocked, zh, en) if has_cjk(surface)
-                else not admitted(blocked, en, zh)
-                for zh, en, _ in choices
-            )
-        }
     skills = skill_references(entries, pre_exclusion_sources, excluded)
     soft_sources = frozenset(candidates.keys() - {source for source, _pair in rows})
     source_categories = MappingProxyType(

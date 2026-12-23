@@ -1205,8 +1205,7 @@ def _paragraphs_with_official_terms(
     qualifying: set[int] = {
         _paragraph_index(para_spans, span.start)
         for span in primary_spans
-        # An inflected match inherits the dictionary owner’s admission.
-        if lockable[span.order][0] not in reference_only
+        if span.source not in reference_only
     }
     for source, _official in (
         _single_char_sources(lockable)
@@ -1710,6 +1709,13 @@ def without_cut_names(text: str, matcher: TermSpanMatcher) -> str:
     return text
 
 
+def _pair_admitted(
+    blocked: frozenset[tuple[str, str]], surface: str, zh: str, en: str
+) -> bool:
+    # A mixed-language sentence can contain terms in either direction.
+    return admitted(blocked, zh, en) if has_cjk(surface) else admitted(blocked, en, zh)
+
+
 def prepare_term_segment(
     text: str,
     *,
@@ -1927,9 +1933,7 @@ def prepare_term_segment(
             # dictionary owner's category, not the candidate table's rank.
             owner = categories.get(en) or categories.get(zh) or category or "core_term"
             choices = ((zh, en, owner),)
-        if decision == "lock" and not admitted(
-            blocked_pairs, zh if has_cjk(span.source) else en, en if has_cjk(span.source) else zh
-        ):
+        if decision == "lock" and not _pair_admitted(blocked_pairs, span.source, zh, en):
             decision = "keep"
         if decision == "lock":
             placeholder = f"{placeholder_prefix}{placeholder_offset + len(locks):04d}__"
@@ -2052,8 +2056,7 @@ def prepare_term_segment(
     if blocked_pairs:
         references = [
             ref for ref in references
-            if admitted(blocked_pairs, ref.en if to_chinese else ref.zh,
-                        ref.zh if to_chinese else ref.en)
+            if _pair_admitted(blocked_pairs, ref.source, ref.zh, ref.en)
         ]
     assembled_text = "".join(parts)
     if to_chinese is False and not defer_mixed_single_char_locking:

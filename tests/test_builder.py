@@ -244,26 +244,26 @@ def test_longer_matches_do_not_credit_the_shorter_term(tmp_path):
     ]
 
 
-def test_suppressed_phrase_keeps_its_span_without_hiding_separate_mentions(tmp_path):
+def test_suppressed_phrase_does_not_hide_an_official_name_inside_it(tmp_path):
     from wuwaterm.sentence import SentenceTranslator
 
     db = _make_terms_db(tmp_path, "phrase.db", [
-        TermRecord("core_term", "fixture", "1", "1", "船长", "Captain"),
-        TermRecord("core_term", "fixture", "2", "2", "守卫长", "Guard Captain"),
+        TermRecord("resonator", "fixture", "1", "1", "薇拉", "Vera"),
+        TermRecord("core_term", "fixture", "2", "2", "守卫长", "Guard Vera"),
     ])
     metadata = measure_free_text_exclusions(
         db,
         {str(i): "有人来了。" for i in range(12)},
-        {str(i): "Guard Captain arrived." for i in range(12)},
+        {str(i): "Guard Vera arrived." for i in range(12)},
     )
     with connect(db) as conn:
         conn.executemany("INSERT INTO metadata VALUES (?,?)", metadata.items())
     translator = SentenceTranslator(db)
     prepared = translator._lock_terms_with_references(
-        "Guard Captain met Captain.", to_chinese=True,
+        "Guard Vera arrived.", to_chinese=True,
     )
     assert [(r.zh, [o.start for o in r.occurrences]) for r in prepared.references] == [
-        ("船长", [18])
+        ("薇拉", [6])
     ]
     assert not prepared.locks
 

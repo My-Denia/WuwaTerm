@@ -93,8 +93,9 @@ directions. It must pass before any production promotion.
 Both builders measure official renderings in aligned Chinese and English
 MultiText. Each direction skips self-definitions. English matching groups
 case and leading articles, and accepts singular and plural renderings.
-A longer match owns its span even when its rendering is suppressed.
-Only independent occurrences contribute evidence for the shorter term.
+A fully suppressed surface leaves the matcher before overlap selection,
+so an eligible shorter name inside it remains available. The census counts
+each selected surface independently.
 A source seen at least ten times with fewer than one in five aligned lines
 loses automatic references. Dictionary alternatives count together for
 this threshold. A phrase outside the dictionary is measured on its own.
