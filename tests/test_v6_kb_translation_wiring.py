@@ -340,6 +340,57 @@ def test_completely_evicted_background_leaves_no_kb_revision() -> None:
     assert built.rendered_references.knowledge_revision is None
 
 
+@pytest.mark.parametrize(
+    ("entity_type", "gloss", "renderings", "offered"),
+    [
+        ("exploration_tool", "", ("gallery", "index"), False),
+        ("exploration_tool", "", ("gallery",), True),
+        ("exploration_tool", "Lists every Echo.", ("gallery", "index"), True),
+        ("area", "", ("gallery", "index"), True),
+    ],
+)
+def test_bare_title_with_several_official_renderings_is_not_offered(
+    v6_artifact, entity_type, gloss, renderings, offered
+) -> None:
+    kb_path, terms_db = v6_artifact
+    with closing(sqlite3.connect(kb_path)) as conn:
+        conn.execute(
+            "INSERT INTO kb_entities VALUES (?,?,?,?,?,?,?,?,?,?)",
+            ("extra:1", entity_type, "fixture", "1", "图鉴", "Gallery",
+             "图鉴", "gallery", "official_authoritative", gloss),
+        )
+        conn.execute(
+            "INSERT INTO kb_aliases(entity_id, alias_surface, alias_norm, lang, "
+            "alias_kind, trust_tier) VALUES (?,?,?,?,?,?)",
+            ("extra:1", "图鉴", "图鉴", "zh", "test_alias", "official_authoritative"),
+        )
+        conn.executemany(
+            "INSERT INTO kb_senses VALUES (?,?,?,?,?,?,?,?)",
+            [
+                ("图鉴", en, "ui_label", "fixture", 1, len(renderings) > 1, 0, "")
+                for en in renderings
+            ],
+        )
+        # The phrase table may hold the same pair; it must not bring it back.
+        conn.execute(
+            "INSERT INTO kb_phrases VALUES (?,?,?,?,?)", ("图鉴", "gallery", 9, 1, 9)
+        )
+        conn.commit()
+    translator = _translator(terms_db, kb_path)
+    try:
+        _exact, plan = translator.plan_translation(
+            "清风在鸣潮中打开图鉴。", to_chinese=False
+        )
+        assert plan is not None
+        built = build_translation_prompt(plan)
+        assert ("gallery" in built.messages[0]["content"].casefold()) is offered
+        assert (
+            "Gallery" in {item.en for item in built.rendered_references.items}
+        ) is offered
+    finally:
+        translator.close_knowledge_reader()
+
+
 def test_hard_negative_shield_stays_out_of_prompt_and_references(
     v6_artifact,
 ) -> None:

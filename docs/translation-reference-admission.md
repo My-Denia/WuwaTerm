@@ -531,6 +531,15 @@ only `core_term` `soft_reference` entries and the capitalized generic `Fusion`
 is not a prompt-only marker. The query API, canonical work-name behavior and
 the existing prompt-reference paths remain unchanged.
 
+A Chinese source also drops contested titles
+(`knowledge_runtime._is_contested_title`). An archive page, quest step, utility,
+item or weapon passive has a title worded in ordinary Chinese. When the entry
+has no description and `kb_senses` records several official English renderings
+of that wording, the line only asserts one of them: `图鉴` was offered as
+`Gallery`, while the game also writes Collection and Index. People, places,
+weapons and creatures keep their lines, and so does a title with a description
+or with one rendering. `/v1/knowledge/query` still returns every entry.
+
 ## Context fidelity
 
 When a request opts into `translation-context-v1` (`context is not None`), the

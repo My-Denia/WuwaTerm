@@ -328,6 +328,22 @@ _MAX_HINT_CHARS = 64
 _MAX_SENSE_SURFACES = 6
 _MAX_ANCHOR_SURFACES = 8
 _MAX_PHRASE_CANDIDATES = 4
+# Entries whose title is worded in ordinary Chinese (an archive page, a quest
+# step, a utility, a weapon passive) instead of naming a person, place, weapon
+# or creature.
+_TITLE_ENTITY_TYPES: frozenset[str] = frozenset(
+    {
+        "exploration_tool",
+        "item",
+        "lore_doc",
+        "lore_item",
+        "lore_story",
+        "lore_term",
+        "lore_tip",
+        "plot_quest",
+        "weapon_passive",
+    }
+)
 _EN_PHRASE_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:['\u2019-][A-Za-z0-9]+)*")
 _CJK_START = "\u3400"
 _CJK_END = "\u9fff"
@@ -506,6 +522,24 @@ def _sense_hint(senses: Sequence[KnowledgeSense], *, to_chinese: bool) -> str:
     if len(roles) > 1:
         hint += f" [{'/'.join(roles[:3])}]"
     return hint[:_MAX_HINT_CHARS].rstrip()
+
+
+def _is_contested_title(
+    reader: KnowledgeBaseReader, candidate: DomainKnowledgeCandidate
+) -> bool:
+    """A bare title that official text itself renders in more than one way.
+
+    Without a description the entry only asserts one English wording, and the
+    model copies it into sentences where the game uses another (``图鉴`` is
+    Gallery, Collection or Index).
+    """
+    return (
+        candidate.entity_type in _TITLE_ENTITY_TYPES
+        and not candidate.context_gloss.strip()
+        and any(
+            sense.is_multi_translation for sense in reader.query_senses(candidate.zh)
+        )
+    )
 
 
 def _literal_spans(text: str, surface: str) -> tuple[tuple[int, int], ...]:
@@ -695,8 +729,21 @@ def _enrich_with_structured_evidence(
     same ``knowledge_revision`` as the lexical candidates. Facts are collected
     for real entity-level exact hits and for locked/referenced official
     surfaces resolved through the bounded indexed helper; all reads are capped
-    by the module limits. Nothing here changes admission, locks or obligations.
+    by the module limits. A Chinese source loses its contested titles here, as
+    ``kb_senses`` only competes on the English side; nothing else changes
+    admission, locks or obligations.
     """
+    # Read against the full result: a phrase must not bring back the wording of a
+    # contested title dropped below.
+    phrases = _official_phrase_candidates(
+        reader, text, candidates, to_chinese=to_chinese
+    )
+    if to_chinese is False:
+        candidates = tuple(
+            candidate
+            for candidate in candidates
+            if not _is_contested_title(reader, candidate)
+        )
     facts: list[StructuredEntityFact] = []
     # Only real entity-level exact hits may spend the structured quota. A
     # partial or graph hit is not an official name, and a synthesized phrase
@@ -768,15 +815,7 @@ def _enrich_with_structured_evidence(
                     anchored=True,
                 )
             )
-    return (
-        (
-            *candidates,
-            *_official_phrase_candidates(
-                reader, text, candidates, to_chinese=to_chinese
-            ),
-        ),
-        tuple(facts),
-    )
+    return (*candidates, *phrases), tuple(facts)
 
 
 def _cap_domain_knowledge_candidates(

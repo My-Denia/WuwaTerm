@@ -30,6 +30,13 @@ does not distribute generated game data or generated SQLite databases.
   `wuwaterm-cjk-matcher-v17` (`MATCHER_REVISION =
   9841e27d825cdf3ef075f6a31c205e963e7f8a04a3afcceb37f0937f3759d360`), so stored
   resolution contexts and saved manuscript results are reviewed again.
+- Chinese-to-English translation no longer suggests one English wording for a
+  knowledge entry whose title the game itself translates in several ways. The
+  model often copied it, so `声骸图鉴` became Echo Gallery where the game writes
+  Echo Collection. This covers titles of archive pages, quests, utilities,
+  items and weapon passives that have no description. Names of characters,
+  places, weapons and creatures are not affected, and knowledge queries still
+  return every entry.
 - An answer that the model provider reports as interrupted is requested again.
   Core used to accept the half answer as a finished one.
 - A streamed translation that is cancelled while its client has stopped
