@@ -11,7 +11,7 @@ import re
 import threading
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -90,6 +90,7 @@ def is_eligible_lockable(source: str, official: tuple[str, str, str]) -> bool:
 
 
 _MIDDLE_DOTS = ("\u00b7", "\u30fb", "\uff65")
+_ANY_MIDDLE_DOT = frozenset(_MIDDLE_DOTS)
 
 
 def _nfkc_spelling(source: str) -> str:
@@ -123,11 +124,15 @@ def spelling_candidates(source: str) -> tuple[str, ...]:
     into ``・`` while protected and reviewed text stay raw. The rewritings are
     uniform and never combined.
     """
+    if source.isascii():
+        return ()
     prepared = _nfkc_spelling(source)
+    if prepared == source and _ANY_MIDDLE_DOT.isdisjoint(source):
+        return ()
     candidates: list[str] = [] if prepared == source else [prepared]
     bases = (source,) if prepared == source else (source, prepared)
     for base in bases:
-        if not any(dot in base for dot in _MIDDLE_DOTS):
+        if _ANY_MIDDLE_DOT.isdisjoint(base):
             continue
         for dot in _MIDDLE_DOTS:
             spelling = _written_with_dot(base, dot)
@@ -168,9 +173,8 @@ def admissible_nfkc_spellings(
     owners: dict[str, set[tuple[str, str]]] = {}
     offered: set[str] = set()
     for source, official in sources.items():
-        pair = (official[0], official[1])
         for spelling in spelling_candidates(source):
-            owners.setdefault(spelling, set()).add(pair)
+            owners.setdefault(spelling, set()).add((official[0], official[1]))
             if source not in excluded:
                 offered.add(spelling)
     for surface, official in variants:
@@ -194,11 +198,29 @@ def admissible_nfkc_spellings(
 CASE_VARIANT_CATEGORIES = frozenset({"resonator"})
 
 
-def _has_latin_letter(text: str) -> bool:
-    return any(
+def _is_latin_surface(text: str) -> bool:
+    """Whether ``text`` carries a Latin letter and no Chinese character."""
+    if text.isascii():
+        return any(map(str.isalpha, text))
+    return not any(map(is_cjk_character, text)) and any(
         char.isalpha() and unicodedata.name(char, "").startswith("LATIN ")
         for char in text
     )
+
+
+def _same_casefold(
+    names: Iterable[str], sources: Mapping[str, tuple[str, str, str]]
+) -> Iterator[tuple[str, str, tuple[str, str, str]]]:
+    """Yield ``(key, surface, official)`` for every surface spelled like one of ``names``.
+
+    Only the few names that may gain a synthesized casing ask who else owns
+    their casefold key, so the rest of the dictionary is never grouped by it.
+    """
+    keys = {name.casefold() for name in names}
+    for surface, official in sources.items():
+        key = surface.casefold()
+        if key in keys:
+            yield key, surface, official
 
 
 def case_variant_sources(
@@ -216,23 +238,23 @@ def case_variant_sources(
     variant that is itself a dictionary source is left to that exact entry.
     A surface in ``excluded`` gets no variant but still counts for both checks.
     """
+    names = [
+        (source, official)
+        for source, official in sources.items()
+        if official[2] in CASE_VARIANT_CATEGORIES
+        and source == official[1]
+        and source not in excluded
+    ]
     records_by_key: dict[str, set[tuple[str, str]]] = {}
-    for source, official in sources.items():
-        if not is_eligible_lockable(source, official):
-            continue
-        if not _has_latin_letter(source) or any(map(is_cjk_character, source)):
-            continue
-        records_by_key.setdefault(source.casefold(), set()).add(
-            (official[0], official[1])
-        )
+    for key, source, official in _same_casefold(
+        (name for name, _official in names), sources
+    ):
+        if is_eligible_lockable(source, official) and _is_latin_surface(source):
+            records_by_key.setdefault(key, set()).add((official[0], official[1]))
 
     variants: list[tuple[str, tuple[str, str, str]]] = []
     emitted: set[str] = set()
-    for source, official in sources.items():
-        if source != official[1] or official[2] not in CASE_VARIANT_CATEGORIES:
-            continue
-        if source in excluded:
-            continue
+    for source, official in names:
         if len(records_by_key.get(source.casefold(), ())) != 1:
             continue
         for variant in (source.lower(), source.upper()):
@@ -346,71 +368,39 @@ class TermSpanMatcher:
         :meth:`_rows_to_spans` still reports the canonical pair from
         ``lockable``.
         """
-        patterns: list[tuple[str, _ACPattern]] = []
-
-        for order, (source, official) in enumerate(lockable):
-            if source:
-                gate_official = (
-                    (source, official[1])
-                    if source in official_equivalent_sources
-                    else official
+        def rows() -> Iterator[tuple[str, _ACPattern]]:
+            for order, (source, official) in enumerate(lockable):
+                if not source:
+                    continue
+                # The gate only asks whether the matched spelling is one of
+                # these two, so the owner's own surface stands for both.
+                exact = (
+                    (source, "")
+                    if source in official or source in official_equivalent_sources
+                    else ("", "")
                 )
-                patterns.append(
-                    (
-                        source,
-                        (_KIND_EXACT, order, len(source), source, gate_official, source),
-                    )
-                )
-
+                yield source, (_KIND_EXACT, order, len(source), source, exact, "")
                 # Unlike a compatibility alias, a literal owner can compete
                 # even when several dictionary surfaces fold to this spelling.
                 folded = _nfkc_spelling(source)
                 if folded != source:
-                    patterns.append(
-                        (
-                            folded,
-                            (
-                                _KIND_PROJECTED,
-                                order,
-                                len(folded),
-                                source,
-                                gate_official,
-                                folded,
-                            ),
-                        )
+                    yield folded, (
+                        _KIND_PROJECTED, order, len(folded), source, exact, folded
                     )
-
-        if nfkc_spellings:
-            for order, (source, official) in enumerate(lockable):
-                for spelling in spelling_candidates(source):
-                    if spelling not in nfkc_spellings:
-                        continue
-                    patterns.append(
-                        (
-                            spelling,
-                            (_KIND_NFKC, order, len(spelling), source, official, spelling),
+                if nfkc_spellings:
+                    for spelling in spelling_candidates(source):
+                        if spelling in nfkc_spellings:
+                            yield spelling, (
+                                _KIND_NFKC, order, len(spelling), source, official, spelling
+                            )
+                if include_plural:
+                    for suffix in _plural_suffix_candidates(source, official):
+                        inflected = source + suffix
+                        yield inflected, (
+                            _KIND_PLURAL, order, len(inflected), inflected, (source, ""), source
                         )
-                    )
 
-        if include_plural:
-            for order, (source, official) in enumerate(lockable):
-                for suffix in _plural_suffix_candidates(source, official):
-                    inflected = source + suffix
-                    patterns.append(
-                        (
-                            inflected,
-                            (
-                                _KIND_PLURAL,
-                                order,
-                                len(inflected),
-                                inflected,
-                                official,
-                                source,
-                            ),
-                        )
-                    )
-
-        native = build_gated_matcher(patterns, native_lexicon_gate())
+        native = build_gated_matcher(rows(), native_lexicon_gate())
         return cls(
             lockable=lockable,
             nfkc_spellings=nfkc_spellings,
@@ -691,6 +681,19 @@ def exact_lockable_source_records(
     return sources
 
 
+def with_meaning(
+    choices: tuple[tuple[str, str, str], ...], official: tuple[str, str, str]
+) -> tuple[tuple[str, str, str], ...]:
+    """``choices`` plus one official pair; a known pair keeps its highest-ranked category."""
+    zh, en, category = official
+    for index, (known_zh, known_en, known) in enumerate(choices):
+        if known_zh == zh and known_en == en:
+            if CATEGORY_ORDER.get(category, 999) < CATEGORY_ORDER.get(known, 999):
+                return (*choices[:index], official, *choices[index + 1 :])
+            return choices
+    return (*choices, official)
+
+
 def model_reference_candidates(
     entries: Iterable[TermEntry],
     sources: dict[str, tuple[str, str, str]],
@@ -719,61 +722,54 @@ def model_reference_candidates(
         if pre_exclusion_sources is None
         else pre_exclusion_sources
     )
-    # (zh, en) -> category; the pair is the meaning, the category is its rank.
-    groups: dict[str, dict[tuple[str, str], str]] = {}
-    folded_owners: dict[str, set[tuple[str, str]]] = {}
-    for mapping in (folded_sources, sources):
-        for surface, official in mapping.items():
-            folded_owners.setdefault(surface.casefold(), set()).add(
-                (official[0], official[1])
-            )
-
-    def add(surface: str, official: tuple[str, str, str]) -> None:
-        if surface in excluded or not is_eligible_lockable(surface, official):
-            return
-        pair = (official[0], official[1])
-        bucket = groups.setdefault(surface, {})
-        current = bucket.get(pair)
-        if current is None or CATEGORY_ORDER.get(
-            official[2], 999
-        ) < CATEGORY_ORDER.get(current, 999):
-            bucket[pair] = official[2]
-
+    candidates: ReferenceCandidates = {}
     for entry in ordered_entries:
         official = (entry.zh, entry.en, entry.category)
+        alone = (official,)
         for surface in (entry.zh, entry.en):
-            if surface in sources:
-                add(surface, official)
-    for entry in ordered_entries:
-        if not is_derived_name_entry(entry) or entry.en in excluded:
-            continue
-        if not _has_latin_letter(entry.en) or any(map(is_cjk_character, entry.en)):
-            continue
+            if (
+                surface in sources
+                and surface not in excluded
+                and is_eligible_lockable(surface, official)
+            ):
+                known = candidates.get(surface)
+                candidates[surface] = with_meaning(known, official) if known else alone
+
+    derived = [
+        entry
+        for entry in ordered_entries
+        if is_derived_name_entry(entry)
+        and entry.en not in excluded
+        and _is_latin_surface(entry.en)
+    ]
+    folded_owners: dict[str, set[tuple[str, str]]] = {}
+    for mapping in (folded_sources, sources):
+        for key, _surface, owner in _same_casefold((e.en for e in derived), mapping):
+            folded_owners.setdefault(key, set()).add((owner[0], owner[1]))
+    for entry in derived:
         if len(folded_owners.get(entry.en.casefold(), ())) > 1:
             continue
-        forms = [entry.en] + [
-            entry.en + suffix
-            for suffix in _plural_suffix_candidates(entry.en, (entry.zh, entry.en))
-        ]
-        for form in forms:
+        # Include established meanings with the same original surface
+        # (Tuner the speaker and Tuner the material), not one winner.
+        meanings = candidates.get(
+            entry.en, ((entry.zh, entry.en, entry.category),)
+        )
+        for form in (entry.en, *plural_forms(entry.en)):
             for spelling in (form.lower(), form.upper()):
                 if (
                     spelling == form
                     or spelling in sources
                     or spelling in folded_sources
+                    or spelling in excluded
                     or len(spelling) != len(form)
                 ):
                     continue
-                # Include established meanings with the same original surface
-                # (Tuner the speaker and Tuner the material), not one winner.
-                for (zh, en), category in groups.get(
-                    entry.en, {(entry.zh, entry.en): entry.category}
-                ).items():
-                    add(spelling, (zh, en, category))
-    return {
-        surface: tuple((zh, en, category) for (zh, en), category in bucket.items())
-        for surface, bucket in groups.items()
-    }
+                for official in meanings:
+                    if is_eligible_lockable(spelling, official):
+                        candidates[spelling] = with_meaning(
+                            candidates.get(spelling, ()), official
+                        )
+    return candidates
 
 
 # A case-relaxed spelling is looked up per word sequence, never per character,
@@ -892,17 +888,19 @@ def soft_casing_reference_index(
     caller renders one reference line per meaning instead of choosing by
     iteration order.
     """
-    collected: dict[str, dict[tuple[str, str], None]] = {}
+    spellings: dict[str, tuple[tuple[str, str], ...]] = {}
+    max_words = 1
     for entry in entries:
         english = entry.en
         if not english or "\n" in english or english in excluded:
             continue
         if is_derived_name_entry(entry):
             continue
-        if not _has_latin_letter(english) or any(map(is_cjk_character, english)):
+        if not _is_latin_surface(english):
             continue
         if not is_eligible_lockable(english, (entry.zh, entry.en, entry.category)):
             continue
+        pair = (entry.zh, entry.en)
         for form in (english, *plural_forms(english)):
             words = _SOFT_CASING_WORD_RE.findall(form)
             # A spelling is only referenced when its own words, joined the way
@@ -916,16 +914,11 @@ def soft_casing_reference_index(
                 or " ".join(words) != form
             ):
                 continue
-            key = " ".join(word.casefold() for word in words)
-            if key:
-                collected.setdefault(key, {})[(entry.zh, entry.en)] = None
-    spellings: dict[str, tuple[tuple[str, str], ...]] = {}
-    max_words = 1
-    for key, pairs in collected.items():
-        spellings[key] = tuple(pairs)
-        word_count = key.count(" ") + 1
-        if word_count > max_words:
-            max_words = word_count
+            key = " ".join(words).casefold()
+            known = spellings.get(key, ())
+            if pair not in known:
+                spellings[key] = (*known, pair)
+                max_words = max(max_words, len(words))
     return SoftCasingReferenceIndex(spellings=spellings, max_words=max_words)
 
 

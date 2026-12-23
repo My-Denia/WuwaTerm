@@ -13,8 +13,9 @@ import hashlib
 import json
 import logging
 import threading
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import islice
 from typing import Any
 
 from .cjk_span import (
@@ -502,41 +503,31 @@ def _zh_hant_variant_forms(
     return {pair: tuple(sorted(surfaces)) for pair, surfaces in grouped.items()}
 
 
-def _build_review_patterns(
-    surfaces: Mapping[str, Sequence[TermEntry]],
+def _single_char_resonator(
+    surface: str, surface_entries: Sequence[TermEntry]
+) -> TermEntry | None:
+    """The resonator a one-character Chinese surface names first, if any."""
+    if len(surface) != 1 or not _is_cjk_character(surface):
+        return None
+    winner = _winning_entry(surface_entries)
+    return winner if surface == winner.zh and winner.category == "resonator" else None
+
+
+def _review_patterns(
+    surfaces: Iterable[tuple[str, Sequence[TermEntry]]],
     nfkc_spellings: frozenset[str],
-) -> tuple[
-    list[tuple[str, int, int, str, int]],
-    list[tuple[int, str, str]],
-]:
-    patterns: list[tuple[str, int, int, str, int]] = []
-    single_char: list[tuple[int, str, str]] = []
-    for order, (surface, surface_entries) in enumerate(surfaces.items()):
-        if len(surface) != 1:
-            one_char_mode = 0
-        else:
-            winner = _winning_entry(surface_entries)
-            is_single_char_resonator = (
-                surface == winner.zh
-                and winner.category == "resonator"
-                and _is_cjk_character(surface)
-            )
-            one_char_mode = 1 if is_single_char_resonator else 2
-            if is_single_char_resonator:
-                single_char.append((order, surface, winner.en))
-        patterns.append((surface, _REVIEW_AC_EXACT, order, surface, one_char_mode))
+) -> Iterator[tuple[str, int, int, str, int]]:
+    for order, (surface, surface_entries) in enumerate(surfaces):
+        one_char_mode = 0
+        if len(surface) == 1:
+            one_char_mode = 1 if _single_char_resonator(surface, surface_entries) else 2
+        yield surface, _REVIEW_AC_EXACT, order, surface, one_char_mode
         for spelling in spelling_candidates(surface):
-            if spelling not in nfkc_spellings:
-                continue
-            patterns.append(
-                (spelling, _REVIEW_AC_NFKC, order, surface, one_char_mode)
-            )
+            if spelling in nfkc_spellings:
+                yield spelling, _REVIEW_AC_NFKC, order, surface, one_char_mode
         if any(entry.en == surface for entry in surface_entries):
             for inflected in plural_forms(surface):
-                patterns.append(
-                    (inflected, _REVIEW_AC_PLURAL, order, surface, one_char_mode)
-                )
-    return patterns, single_char
+                yield inflected, _REVIEW_AC_PLURAL, order, surface, one_char_mode
 
 
 class _ReviewIndex:
@@ -553,11 +544,9 @@ class _ReviewIndex:
         "zh_hant_by_zh",
         "exact_surfaces",
         "name_boundary",
-        "_scanner",
-        "_scanner_zh_hant",
-        "_hant_scanner_lock",
+        "_scanners",
+        "_scanner_lock",
         "_nfkc_spellings",
-        "_has_patterns",
     )
 
     def __init__(
@@ -573,8 +562,6 @@ class _ReviewIndex:
         zh_hant_by_zh: Mapping[str, tuple[str, ...]],
         exact_surfaces: frozenset[str],
         nfkc_spellings: frozenset[str],
-        scanner: Any,
-        has_patterns: bool,
         name_boundary: NameBoundary,
     ) -> None:
         self.surfaces = surfaces
@@ -587,14 +574,12 @@ class _ReviewIndex:
         self.zh_hant_by_zh = zh_hant_by_zh
         self.exact_surfaces = exact_surfaces
         self.name_boundary = name_boundary
-        self._scanner = scanner
-        # Built on the first v2 call that actually has native Hant surfaces:
-        # v1 keeps the exact scanner above, and a Hant-free database never
-        # pays for a second automaton.
-        self._scanner_zh_hant: Any = None
-        self._hant_scanner_lock = threading.Lock()
+        # One automaton per surface set (without, with Hant), each built by the
+        # first review that scans it: v1 never reads the Hant one, v2 never the
+        # base one, and a Hant-free database only ever has the base one.
+        self._scanners: dict[bool, Any] = {}
+        self._scanner_lock = threading.Lock()
         self._nfkc_spellings = nfkc_spellings
-        self._has_patterns = has_patterns
 
     @classmethod
     def build(
@@ -617,12 +602,9 @@ class _ReviewIndex:
         nfkc_spellings = admissible_nfkc_spellings(
             exact_lockable_source_records(entries), [], frozenset()
         )
-        patterns, single_char = _build_review_patterns(surfaces, nfkc_spellings)
-        scanner = build_review_scanner(patterns, native_lexicon_gate())
         # The same native Hant attribution translation locking uses: one
-        # surface per owner row, grouped in exact-index order. The base scanner
-        # above stays byte-identical for review-v1; v2 may also scan these
-        # surfaces on the source side and read them on the target side.
+        # surface per owner row, grouped in exact-index order. review-v1 never
+        # scans them; v2 may, and also reads them on the target side.
         zh_hant_owners = zh_hant_source_records(entries, zh_hant_surfaces)
         # _surface_index already drops newline rows and empty sides, so its
         # keys are exactly the exact zh/English surfaces - read before merging.
@@ -647,7 +629,11 @@ class _ReviewIndex:
         return cls(
             surfaces=merged_surfaces,
             reference_only_sources=ref_only,
-            single_char_resonators=tuple(single_char),
+            single_char_resonators=tuple(
+                (order, surface, winner.en)
+                for order, (surface, rows) in enumerate(surfaces.items())
+                if (winner := _single_char_resonator(surface, rows)) is not None
+            ),
             target_lookup_en=_TargetSurfaceLookup.build(
                 entry.en for entry in entries if entry.en
             ),
@@ -659,8 +645,6 @@ class _ReviewIndex:
             zh_hant_by_zh=hant_by_zh,
             exact_surfaces=exact_surfaces,
             nfkc_spellings=nfkc_spellings,
-            scanner=scanner,
-            has_patterns=bool(patterns),
             name_boundary=name_boundary or NameBoundary(entries, zh_hant_surfaces),
         )
 
@@ -704,27 +688,27 @@ class _ReviewIndex:
         return frozenset(found)
 
     def _review_scanner(self, include_hant: bool) -> Any:
-        """The base scanner, or the Hant-inclusive one built on first use.
+        """The base scanner, or the Hant-inclusive one, built on first use.
 
         One automaton selects globally, so a long Hant term still occludes a
         shorter simplified one and equal-length overlaps keep the dictionary
-        order. v1 never asks for it and a Hant-free database falls back to
-        the base scanner unchanged.
+        order.
         """
-        if not include_hant or not self.zh_hant_owners:
-            return self._scanner
-        scanner = self._scanner_zh_hant
+        with_hant = include_hant and bool(self.zh_hant_owners)
+        scanner = self._scanners.get(with_hant)
         if scanner is not None:
             return scanner
-        with self._hant_scanner_lock:
-            if self._scanner_zh_hant is None:
-                patterns, _single_char = _build_review_patterns(
-                    self.surfaces, self._nfkc_spellings
+        with self._scanner_lock:
+            if with_hant not in self._scanners:
+                # The exact surfaces come first, so the base set is a prefix.
+                size = len(self.surfaces if with_hant else self.exact_surfaces)
+                self._scanners[with_hant] = build_review_scanner(
+                    _review_patterns(
+                        islice(self.surfaces.items(), size), self._nfkc_spellings
+                    ),
+                    native_lexicon_gate(),
                 )
-                self._scanner_zh_hant = build_review_scanner(
-                    patterns, native_lexicon_gate()
-                )
-            return self._scanner_zh_hant
+            return self._scanners[with_hant]
 
     def collect_mentions(
         self,
@@ -736,7 +720,7 @@ class _ReviewIndex:
         excluded_sources: frozenset[str] = frozenset(),
         include_hant: bool = False,
     ) -> list[_TermSpan]:
-        if not source or not self._has_patterns:
+        if not source or not self.exact_surfaces:
             return []
         rows = self._review_scanner(include_hant).collect_mentions(
             source,

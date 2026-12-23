@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Container, Iterable
 from dataclasses import dataclass
 import re
 
@@ -38,7 +38,7 @@ class SkillOccurrence:
 
 def skill_references(
     entries: Iterable[TermEntry],
-    existing_sources: set[str],
+    existing_sources: Container[str],
     excluded: frozenset[str],
 ) -> tuple[SkillReference, ...]:
     """Build short forms from the five documented official skill-type rows."""
