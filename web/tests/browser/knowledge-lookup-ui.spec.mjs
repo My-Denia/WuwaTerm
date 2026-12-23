@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { msg } from '../../lib/messages.ts';
 import { semanticMsg } from '../../lib/semantic-messages.ts';
 import { expectEditorValue, fillEditor, setEditorSelection } from '../helpers/editor.mjs';
-import { BASE, openManuscript, poolBody, switchTo } from '../helpers/semantic-routes.mjs';
+import { BASE, openManuscript, openMoreActions, poolBody, switchTo } from '../helpers/semantic-routes.mjs';
 
 const M_ZH = msg('zh');
 const M_EN = msg('en');
@@ -507,6 +507,7 @@ test.describe('WC desktop (1440x900)', () => {
     await expect(toggle).toBeChecked({ timeout: 30_000 });
 
     // 1. Uncheck before first LLM translation: panel must NOT appear or claim no model called.
+    await openMoreActions(page);
     await toggle.uncheck();
     await page.locator('#review-source').fill('夜归驻守今州北境。');
     await page.getByRole('button', { name: M_ZH.translation.submitIdle, exact: true }).click();

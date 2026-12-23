@@ -1091,7 +1091,8 @@ export function DocumentWorkspace() {
       pendingImport={pendingImport} importDialog={importDialog} keepImportButton={keepImportButton}
       onCancelImport={() => setPendingImport(null)}
       onConfirmImport={pending => {
-        if (pending.kind === 'text') replaceWithText(pending.text);
+        if (pending.kind === 'retranslate') { importDialog.current?.close(); setPendingImport(null); void doc.replaceTranslationByRun(); }
+        else if (pending.kind === 'text') replaceWithText(pending.text);
         else if (pending.kind === 'query') { replaceWithText(pending.text, 'movedQuery'); sourceEditor.current?.focus(); }
         else if (pending.kind === 'structured' || pending.kind === 'structured_columns') replaceWithStructured(pending.structured);
         else replaceWithWorkfile(pending.workfile);
@@ -1132,7 +1133,11 @@ export function DocumentWorkspace() {
           onSubmit={(e: FormEvent) => { e.preventDefault(); void doc.check(true, { reviewsClosed }); }}
           onTranslateQuick={(e: FormEvent) => { e.preventDefault(); setCopied(null); void doc.translateInReview({ translationClosed }); }}
           onCheckFreshBasis={() => void doc.check(false, { reviewsClosed })}
-          onTranslateInReview={() => { setCopied(null); void doc.translateInReview({ translationClosed }); }}
+          onTranslateInReview={() => {
+            setCopied(null);
+            if (doc.retranslationNeedsConfirm()) setPendingImport({ kind: 'retranslate' });
+            else void doc.translateInReview({ translationClosed });
+          }}
           onEditorScroll={handleEditorScroll}
           onCursorChange={(side, offset) => {
             if (side === 'source') lastSourceCaretRef.current = offset;

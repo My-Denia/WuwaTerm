@@ -1,9 +1,10 @@
 'use client';
 
-import { memo, useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { memo, useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { detectSingleTermCandidate } from '../../../lib/content-intent';
 import { fill, msg } from '../../../lib/messages';
 import type { PoolView } from '../../../lib/runtime-store';
+import { semanticMsg } from '../../../lib/semantic-messages';
 import type { ProofsheetDelimiter } from '../../../lib/structured-formats';
 import type { TmActiveSegment } from '../../../lib/tm-segment';
 import type { UiLanguage } from '../../../lib/ui-language';
@@ -22,6 +23,7 @@ import {
 import type { TermbaseExternalFeedback } from '../my-terms';
 import { PromptReferencesPanel, RetrievalModeControl } from '../prompt-references-panel';
 import { RequestId } from '../request-feedback';
+import { TranslateRun } from './translate-run';
 import { WORKSPACE_HIGHLIGHT_CAP } from './workspace-highlights';
 
 const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
@@ -53,6 +55,16 @@ const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
   paragraphProtection: s.paragraphProtection,
   entityProfiles: s.entityProfiles,
 });
+
+/** Rarely used exports and debugging switches, folded so the main actions stay few. */
+function MoreActions({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <details className="more-actions-menu" data-testid="more-actions-menu">
+      <summary className="secondary-button">{label}</summary>
+      <div className="more-actions-list">{children}</div>
+    </details>
+  );
+}
 
 type Props = {
   lang: UiLanguage;
@@ -266,7 +278,9 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   // The last whole-text translation describes the editors only while both texts are still the ones it produced.
   const quickResult = lastTranslation && lastTranslation.source === source && lastTranslation.text === target ? lastTranslation : null;
   const translatePrimary = !!source.trim() && !target.trim();
-  // Over 2,000 characters the whole-text check and translation are disabled; the segment panel's run buttons are the main action.
+  // Over 2,000 characters the translate button runs the segment-by-segment translation.
+  const longSource = sourceLength > 2000;
+  // Over 2,000 characters the whole-text check is disabled; the segment panel checks segment by segment.
   const longInput = sourceLength > 2000 || targetLength > 2000;
   const kindLabel = quickResult?.kind
     ? ({ exact: m.translation.kindExact, fuzzy: m.translation.kindFuzzy, noop: m.translation.kindNoop, llm: m.translation.kindLlm })[quickResult.kind]
@@ -293,6 +307,18 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
 
   const lastSide = useRef<'source' | 'target'>('source');
   const localQuick = quick && isLocalCore();
+  const promptRefsToggle = (
+    <label className="inline-check prompt-refs-toggle">
+      <input
+        type="checkbox"
+        data-testid="prompt-references-include-toggle"
+        checked={snapshot.includePromptReferences}
+        disabled={phase === 'loading' || translating || semanticRunActive}
+        onChange={e => doc.setIncludePromptReferences(e.target.checked)}
+      />
+      {m.promptRefs.includeToggle}
+    </label>
+  );
   const quickActions = quick && <>
     <button type="submit" disabled={!source.trim() || sourceLength > 2000 || phase === 'loading' || translating || translationClosed}>{translating ? m.translation.submitLoading : m.translation.submitIdle}</button>
     {translating && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.translation.cancelWait}</button>}
@@ -476,7 +502,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         </div>
       )}
       {!quick && (sourceLength > 2000 || targetLength > 2000) && <p role="status">{m.review.longManuscript}</p>}
-      {quick && translationClosed && <p className="notice-state">{pool.kind === 'success' && !pool.data.translation_enabled ? m.tMsg.translation_disabled : m.tMsg.translation_pool_exhausted}</p>}
+      {(quick || longSource) && translationClosed && <p className="notice-state">{pool.kind === 'success' && !pool.data.translation_enabled ? m.tMsg.translation_disabled : m.tMsg.translation_pool_exhausted}</p>}
       {!quick && <details className="alignment-panel"><summary>{alignments === null ? m.review.alignmentSummaryNone : fill(m.review.alignmentSummaryCount, { n: alignments.length })}</summary>
         <p>{m.review.alignmentIntro}</p>
         <div className="actions">
@@ -494,7 +520,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           {reviewsClosed && <p>{m.rMsg.reviews_pool_exhausted}</p>}
         </> : <p>{pool.kind === 'error' ? m.pool.unavailable : m.pool.loading}</p>}
       </div>}
-      {(knowledgeOn || promptRefsOn || userMemoryContextOn) && (
+      {(knowledgeOn || userMemoryContextOn) && (
         <div className="translation-knowledge-bar" data-testid="translation-knowledge-bar">
           <RetrievalModeControl
             knowledgeOn={knowledgeOn}
@@ -515,18 +541,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
               <span>{m.promptRefs.sendUserMemory} · {m.promptRefs.sendUserMemoryHint}</span>
             </label>
           )}
-          {promptRefsOn && (
-            <label className="inline-check prompt-refs-toggle">
-              <input
-                type="checkbox"
-                data-testid="prompt-references-include-toggle"
-                checked={snapshot.includePromptReferences}
-                disabled={phase === 'loading' || translating || semanticRunActive}
-                onChange={e => doc.setIncludePromptReferences(e.target.checked)}
-              />
-              {m.promptRefs.includeToggle}
-            </label>
-          )}
         </div>
       )}
       <div className="actions">
@@ -536,13 +550,14 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           <button className="secondary-button" type="button" onClick={() => doc.setWorkspaceMode('manuscript')}>{w.openManuscript}</button>
         </> : <>
           <button type="submit" className={translatePrimary || longInput ? 'secondary-button' : undefined} disabled={!validInput || phase === 'loading' || translating || reviewsClosed}>{phase === 'loading' ? m.review.checkLoading : m.review.checkIdle}</button>
-          <button className="secondary-button" type="button" disabled={!validInput || phase === 'loading' || translating || reviewsClosed} onClick={onCheckFreshBasis}>{m.review.freshBasis}</button>
-          {((!!source.trim() && (!target.trim() || sourceDirtyForTranslation)) || translating) && <button className={translatePrimary && !longInput ? undefined : 'secondary-button'} type="button" disabled={!source.trim() || sourceLength > 2000 || phase === 'loading' || translating || semanticRunActive || snapshot.tmPreparing || translationClosed} onClick={onTranslateInReview}>{translating || snapshot.tmPreparing ? m.review.translateLoading : target.trim() ? m.review.translateUpdate : m.review.translateIdle}</button>}
+          {((!!source.trim() && (!target.trim() || sourceDirtyForTranslation)) || translating) && <button className={translatePrimary || longSource ? undefined : 'secondary-button'} type="button" disabled={!source.trim() || phase === 'loading' || translating || semanticRunActive || snapshot.tmPreparing || translationClosed} onClick={onTranslateInReview}>{translating || snapshot.tmPreparing ? m.review.translateLoading : target.trim() ? m.review.translateUpdate : longSource ? semanticMsg(lang).translateLong : m.review.translateIdle}</button>}
           {(phase === 'loading' || translating) && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.review.cancelWait}</button>}
         </>}
         <button className="secondary-button" type="button" onClick={() => doc.undo()} disabled={historyLength === 0}>{m.review.undo}</button>
         <button className="secondary-button" type="button" onClick={() => doc.redo()} disabled={redoCount === 0}>{w.redo}</button>
       </div>
+      {quick ? promptRefsOn && <MoreActions label={m.review.moreActions}>{promptRefsToggle}</MoreActions>
+        : <TranslateRun doc={doc} lang={lang} translationClosed={translationClosed} />}
     </form>
     {/* One hidden file input for both modes, opened by the visible import buttons and kept out of the tab order. */}
     <input ref={fileBox} className="visually-hidden" type="file" tabIndex={-1} accept=".json,.txt,.md,.srt,.csv,.tsv,application/json,text/plain,text/markdown,text/csv,text/tab-separated-values,application/x-subrip" aria-label={m.review.importFileAria} onChange={e => {
@@ -655,7 +670,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
               type="button"
               className="secondary-button"
               data-testid="stream-incomplete-retry"
-              disabled={!source.trim() || sourceLength > 2000 || phase === 'loading' || translating || translationClosed}
+              disabled={!source.trim() || phase === 'loading' || translating || translationClosed}
               onClick={onTranslateInReview}
             >
               {m.streaming.incompleteRetry}
@@ -703,25 +718,28 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         <div className="draft-primary-actions">
           <button type="button" className="secondary-button" onClick={onClearDraft} disabled={!holdsWork}>{m.review.clearDraft}</button>
           <button type="button" className="secondary-button" onClick={onSave}>{m.review.save}</button>
-          {(snapshot.formatEnvelope || snapshot.paragraphProtection.length > 0 || snapshot.entityProfiles.length > 0) && (
-            <details className="compatible-copy-menu" data-testid="compatible-copy-menu">
-              <summary className="secondary-button">{m.review.saveCompatibleMenu}</summary>
-              <div className="compatible-copy-list">
-                {snapshot.entityProfiles.length > 0 && (snapshot.formatEnvelope || snapshot.paragraphProtection.length > 0) && (
-                  <button type="button" className="secondary-button" onClick={() => onSaveCompatible('v6')} title={m.review.saveCompatibleV6Hint}>{m.review.saveCompatibleV6}</button>
-                )}
-                <button type="button" className="secondary-button" onClick={() => onSaveCompatible('v5')} title={m.review.saveCompatibleHint}>{m.review.saveCompatible}</button>
-              </div>
-            </details>
-          )}
           <button type="button" className="secondary-button" onClick={() => fileBox.current?.click()}>{m.review.import}</button>
           {documentCheckpoint && <button type="button" className="secondary-button" onClick={() => doc.restoreDocumentCheckpoint()}>{m.review.restoreCheckpoint}</button>}
         </div>
         <div className="export-actions">
           <button type="button" className="secondary-button" onClick={onExportTxt}>{m.review.exportTxt}</button>
+        </div>
+        <MoreActions label={m.review.moreActions}>
           <button type="button" className="secondary-button" onClick={onExportResult}>{m.review.exportResult}</button>
           <button type="button" className="secondary-button" onClick={onExportMarkdown}>{m.review.exportMarkdown}</button>
-        </div>
+          {structuredFormat?.kind === 'srt' && (
+            <button type="button" className="secondary-button" onClick={() => onExportStructured(true)}>{m.structured.exportBilingualSrt}</button>
+          )}
+          {structuredFormat && <button type="button" className="secondary-button" data-testid="export-proofsheet-csv" onClick={() => onExportProofsheet(',')}>{m.structured.exportProofsheetCsv}</button>}
+          {snapshot.entityProfiles.length > 0 && (snapshot.formatEnvelope || snapshot.paragraphProtection.length > 0) && (
+            <button type="button" className="secondary-button" onClick={() => onSaveCompatible('v6')} title={m.review.saveCompatibleV6Hint}>{m.review.saveCompatibleV6}</button>
+          )}
+          {(snapshot.formatEnvelope || snapshot.paragraphProtection.length > 0 || snapshot.entityProfiles.length > 0) && (
+            <button type="button" className="secondary-button" onClick={() => onSaveCompatible('v5')} title={m.review.saveCompatibleHint}>{m.review.saveCompatible}</button>
+          )}
+          <button type="button" className="secondary-button" disabled={!validInput || phase === 'loading' || translating || reviewsClosed} onClick={onCheckFreshBasis}>{m.review.freshBasis}</button>
+          {promptRefsOn && promptRefsToggle}
+        </MoreActions>
       </div>
       {structuredFormat && structuredPillText && structuredExportLabel && (
         <div className="structured-format-bar" role="region" aria-label={m.structured.barAria} data-testid="structured-format-bar">
@@ -766,10 +784,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           )}
           <div className="structured-export-actions">
             <button type="button" className="secondary-button structured-export-primary" onClick={() => onExportStructured(false)}>{structuredExportLabel}</button>
-            {structuredFormat.kind === 'srt' && (
-              <button type="button" className="secondary-button" onClick={() => onExportStructured(true)}>{m.structured.exportBilingualSrt}</button>
-            )}
-            <button type="button" className="secondary-button" data-testid="export-proofsheet-csv" onClick={() => onExportProofsheet(',')}>{m.structured.exportProofsheetCsv}</button>
           </div>
         </div>
       )}

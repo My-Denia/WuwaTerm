@@ -18,7 +18,7 @@ import { emptySemantic, mapSemanticEdit, reconcileState, semanticSegmentViews } 
 import { emptyStructure } from './structure-layer.ts';
 import { releaseStructuredDocument, type SrtQaData, type SrtQaPreset } from './structured-formats.ts';
 import { createStructureKernelClient, type LocalStructureChecker } from './structure-worker-client.ts';
-import type { TermbaseEntry } from './termbase.ts';
+import { inferAutoTranslationDirection, type TermbaseEntry } from './termbase.ts';
 import type { TmServiceBasis } from './tm-live-provenance.ts';
 import type { TmEntry } from './translation-memory.ts';
 import type { TmApplySegmentResult } from './tm-segment.ts';
@@ -115,6 +115,7 @@ import {
   effectiveSubtitleQaPreset,
   emptySubtitleQa,
   historyEntryMatchesLive,
+  chars,
   isRunActive,
   liveSegmentMatchesView,
   manuscriptBody,
@@ -147,6 +148,7 @@ import {
   hasResumableTranslate as tmHasResumableTranslate,
   sendTranslate,
   startIncrementalTmTranslateRun as tmStartIncrementalRun,
+  replaceTranslationByRun as tmReplaceTranslationByRun,
   startTranslateRun as tmStartTranslateRun,
   translatePair as tmTranslatePair,
 } from './workbench-tm-translate.ts';
@@ -383,6 +385,7 @@ export class WorkbenchController {
       undo: () => this.undo(),
       executeRunItem: (kind, item, signal, generation, epoch) => this.executeRunItem(kind, item, signal, generation, epoch),
       startTranslateRun: () => this.startTranslateRun(),
+      replaceTranslationByRun: () => this.replaceTranslationByRun(),
       startIncrementalTmTranslateRun: (startDraft, entries, isBlankMode, opts) =>
         tmStartIncrementalRun(this.host, startDraft, entries, isBlankMode, opts),
     };
@@ -485,6 +488,12 @@ export class WorkbenchController {
     if (update.draft && update.draft !== prev.draft && prev.workspaceMode === 'quick' && update.workspaceMode !== 'quick' && isLong(update.draft)) {
       patch.workspaceMode = 'manuscript';
       if (!update.notice) patch.notice = 'switchedToManuscript';
+      // Manuscript review has no automatic direction, so keep the one quick translation would have used.
+      // An imported manuscript sets its own mode and direction.
+      if (update.workspaceMode === undefined && prev.autoDirection && update.draft.source.trim()) {
+        const direction = inferAutoTranslationDirection(update.draft.source);
+        if (direction !== update.draft.direction) patch.draft = { ...update.draft, direction };
+      }
     }
     let changed = false;
     for (const key of Object.keys(patch) as (keyof WorkbenchSnapshot)[]) {
@@ -1129,6 +1138,12 @@ export class WorkbenchController {
     runStartTerm(this.host, onlyIndices);
   }
   startTranslateRun(): Promise<void> { return tmStartTranslateRun(this.host); }
+  replaceTranslationByRun(): Promise<void> { return tmReplaceTranslationByRun(this.host); }
+  /** Translating this long source would replace a translation that is not just the last quick result. */
+  retranslationNeedsConfirm(): boolean {
+    const { draft, lastTranslation } = this.state;
+    return chars(draft.source).length > 2000 && !!draft.target.trim() && lastTranslation?.text !== draft.target;
+  }
   translatePair(viewOrIndex: PairView | number): Promise<void> { return tmTranslatePair(this.host, viewOrIndex); }
 }
 

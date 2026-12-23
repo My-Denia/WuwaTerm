@@ -1018,13 +1018,19 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
   const { source, target, direction, alignments } = draft;
   if (
     !source.trim()
-    || chars(source).length > 2000
     || phase === 'loading'
     || translating
     || tmPreparing
     || isRunActive(run, pairTranslating)
     || options.translationClosed
   ) return;
+  // Over 2,000 characters the same button runs the segment-by-segment translation. A translation the user may have
+  // worked on is replaced only through replaceTranslationByRun, after the caller has asked.
+  if (chars(source).length > 2000) {
+    if (!target.trim()) await host.startTranslateRun();
+    else if (state.lastTranslation?.text === target) await host.replaceTranslationByRun();
+    return;
+  }
   const tmEntries = host.currentTmEntries();
   if (
     state.workspaceMode === 'manuscript'

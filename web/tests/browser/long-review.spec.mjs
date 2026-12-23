@@ -6,7 +6,7 @@ import { msg } from '../../lib/messages.ts';
 import { serializeWorkfile } from '../../lib/manuscript.js';
 import { candidate } from '../fixtures/manuscript.mjs';
 import {
-  S, busy, downloadFrom, enParagraph, failure, fill, fillPair, longPair, openWorkbench, termPair, termParagraph, termTargetParagraph, zhParagraph,
+  S, busy, downloadFrom, enParagraph, failure, fill, fillPair, longPair, openMoreActions, openWorkbench, termPair, termParagraph, termTargetParagraph, zhParagraph,
 } from '../helpers/semantic-routes.mjs';
 
 const M = msg('zh');
@@ -484,6 +484,7 @@ test('the Markdown export follows the long-mode state like the JSON export, with
   const { source, target } = termPair(2);
   await fillPair(page, source, target);
   await run(page, rec, 3);
+  await openMoreActions(page);
   const exports = async () => ({
     md: (await downloadFrom(page, M.review.exportMarkdown)).text,
     json: JSON.parse((await downloadFrom(page, '导出当前结果')).text),

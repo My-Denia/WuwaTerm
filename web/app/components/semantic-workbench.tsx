@@ -6,7 +6,7 @@ import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMem
 import { createRawTextMapper, isBmpText, scalarLength, scalarToRawUtf16, type RawTextMapper } from '../../lib/editor-coords';
 import { SEGMENT_LIMIT } from '../../lib/segmentation.ts';
 import {
-  classifyFailure, isQuotaPause, itemDisplayState, runDisplayState, runProgress,
+  itemDisplayState, runProgress,
 } from '../../lib/semantic-run.js';
 import {
   TERM_GROUP_FILTERS, filterTermGroups, groupTermOccurrences, isLong, restorableHistory, sessionReviewFeatures, splitAmbiguousSegments,
@@ -19,12 +19,13 @@ import {
 } from '../../lib/semantic-review.js';
 import { PromptReferencesPanel } from './prompt-references-panel';
 import { RepairPreviewBox } from './review-layers';
+import { RunActions, RunProgress } from './run-status';
 import { isHandled, issueStatus, semanticSegmentViews } from '../../lib/semantic-state.js';
 import { pairShape, singleBreaks, splitLayout } from '../../lib/manual-split.ts';
 import { categoryLabel, labelJoiner } from '../../lib/dictionary-labels';
 import { highlightSegments } from '../../lib/review-report.js';
 import { compactScalarContext } from '../../lib/review-navigation.js';
-import { failureDetails, fill, msg } from '../../lib/messages';
+import { fill, msg } from '../../lib/messages';
 import { semanticMsg, type SemanticMessages } from '../../lib/semantic-messages';
 import type { PoolView } from '../../lib/runtime-store';
 import { numberLocale, type UiLanguage } from '../../lib/ui-language';
@@ -517,9 +518,6 @@ export function SemanticWorkbench(props: Props) {
     () => (panelActive && long ? termPlan(deferredSemantic.long, longCtx) : null),
     [panelActive, long, deferredSemantic.long, longCtx],
   );
-  const sendingItem = run.items.find(i => i.status === 'sending') ?? null;
-  const runState = runDisplayState(run) as 'idle' | 'running' | 'retrying' | 'waiting' | 'paused' | 'failed' | 'done';
-  const waitSeconds = run.waitUntil ? Math.max(0, Math.ceil((run.waitUntil - now) / 1000)) : 0;
   const poolData = pool.kind === 'success' ? pool.data : null;
   const runItemsByKey = useMemo(() => {
     if (run.kind !== 'term' && run.kind !== 'semantic') return null;
@@ -527,22 +525,6 @@ export function SemanticWorkbench(props: Props) {
     for (const item of run.items) map.set(item.key, item);
     return map;
   }, [run]);
-  const stopDetails = () => failureDetails(lang, {
-    kind: run.kind === 'translate' ? 'translation' : 'review', reason: run.stopCode,
-    requestId: run.stopRequestId, inRun: true,
-  });
-  const stopText = (code: string | null) => {
-    if (!code) return s.stopGeneric;
-    if (['llm_unavailable', 'semantic_review_unavailable', 'site_not_configured'].includes(code)) return run.kind === 'semantic' ? s.stopUnavailable : (m.rMsg as Record<string, string>)[code] ?? s.stopGeneric;
-    if (code === 'translateTargetChanged') return s.notices.translateTargetChanged;
-    if (code === 'upstream_rate_limited' && run.stopRetryAfter) {
-      return fill(s.translationRateLimit, { n: run.stopRetryAfter, button: s.resumeTranslate });
-    }
-    if (run.kind === 'translate') return `${(m.tMsg as Record<string, string>)[code] ?? s.stopGeneric} ${s.translateStopped}`;
-    if (['upstream_rate_limited', 'rate_limited'].includes(code)) return `${(m.tMsg as Record<string, string>)[code] ?? s.stopGeneric} ${s.chargedNoResend}`;
-    if ((classifyFailure({ reason: code }) as { action: string }).action === 'stop') return (m.tMsg as Record<string, string>)[code] ?? (m.rMsg as Record<string, string>)[code] ?? s.stopGeneric;
-    return code === 'upstream_timeout' ? `${s.stopRepeated} ${s.phaseTimeout}` : s.stopRepeated;
-  };
   const deferredSourceLength = useMemo(() => scalarLength(deferredSource), [deferredSource]);
   const translateBlankLong = useMemo(
     () => deferredSourceLength > 2000 && !deferredTarget.trim() && !!deferredSource.trim(),
@@ -556,36 +538,6 @@ export function SemanticWorkbench(props: Props) {
   const showSegments = panelActive && (pairs.length > 1 || long || deferredSemantic.results.length > 0 || hasNonReady || run.kind !== null);
   const translationClosed = !!poolData && (!poolData.translation_enabled || poolData.translations.remaining === 0 || poolData.characters.remaining === 0);
   const reviewsClosed = !!poolData && poolData.reviews.remaining === 0;
-  const runPhaseLine = (() => {
-    if (runState === 'idle') return null;
-    const done = progress.done; const total = progress.total;
-    const i = (sendingItem?.index ?? 0) + 1;
-    if (runState === 'running') return fill(run.kind === 'term' ? s.phaseTermRunning : run.kind === 'translate' ? s.phaseTranslateRunning : s.phaseRunning, { i });
-    if (runState === 'retrying') {
-      const waited = sendingItem?.waited;
-      return waited ? fill(s.phaseRetryingAfterWait, { i, a: sendingItem?.attempt ?? 2, w: waited }) : fill(s.phaseRetrying, { i, a: sendingItem?.attempt ?? 2 });
-    }
-    if (runState === 'waiting') return fill(s.phaseWaiting, { s: waitSeconds });
-    if (runState === 'paused') {
-      if (run.stopCode && isQuotaPause(run.stopCode)) return fill(run.kind === 'term' ? s.phaseTermQuota : s.phaseQuota, { done, total });
-      if (sendingItem) return fill(s.phasePausedInFlight, { done, total, i });
-      if (run.stopCode) {
-        const failedItem = run.items.find(item => item.status === 'queued' && (item.attempt ?? 0) > 0);
-        // The paused line already says that continuing resends the segment; the run advice would say it twice.
-        const details = stopDetails()
-          .filter(line => line !== m.failure.adviceTranslationRun);
-        return [fill(s.phasePausedFailed, { done, total, i: (failedItem?.index ?? 0) + 1, reason: stopText(run.stopCode) }), ...details].join(' ');
-      }
-      return fill(s.phasePaused, { done, total });
-    }
-    if (runState === 'failed') {
-      if (run.phase !== 'stopped') return fill(s.phaseDoneFailed, { n: progress.failed });
-      const details = stopDetails();
-      return [fill(s.phaseStopped, { reason: stopText(run.stopCode) }), ...details].join(' ');
-    }
-    if (run.kind === 'term') return needsRecheck > 0 ? fill(s.phaseTermDoneRecheck, { n: needsRecheck }) : s.phaseTermDone;
-    return run.kind === 'translate' ? s.phaseTranslateDone : s.phaseDone;
-  })();
   const issueRegion = activeView ?? null;
 
   // ---- long manuscripts: term findings, choices and history per segment ----
@@ -931,19 +883,7 @@ export function SemanticWorkbench(props: Props) {
         </p>
       </section>
     )}
-    {panelActive && (long || translateResumable) && <div className="long-tools" role="group" aria-label={s.segmentsTitle}>
-      {translateBlankLong && <div className="long-translate">
-        <p>{s.translateLongHint}</p>
-        <div className="actions">
-          <button type="button" className="primary-button" disabled={runActive || snapshot.tmPreparing || translationClosed} onClick={() => void doc.startTranslateRun()}>{s.translateLong}</button>
-        </div>
-      </div>}
-      {translateResumable && <div className="long-translate">
-        <p>{s.translateResumeHint}</p>
-        <div className="actions">
-          <button type="button" className="primary-button" disabled={pairTranslating !== null || runActive || snapshot.tmPreparing || translationClosed} onClick={() => void doc.startTranslateRun()}>{s.translateResume}</button>
-        </div>
-      </div>}
+    {panelActive && long && (!translateBlankLong || deferredDraft.alignments !== null) && <div className="long-tools" role="group" aria-label={s.segmentsTitle}>
       {long && !translateBlankLong && <div className="long-terms">
         <p>{s.runTermHint}</p>
         <div className="actions">
@@ -962,8 +902,7 @@ export function SemanticWorkbench(props: Props) {
           ? <p>{fill(s.translateProgress, { done: progress.done, total: progress.total })}</p>
           : <p>{semanticOn ? fill(s.progress, { done: reviewedCount, total: ready.length }) : fill(s.termProgress, { done: termCounts.current, total: ready.length })}{progress.failed ? fill(s.progressFailed, { n: progress.failed }) : ''}{progress.skipped ? fill(s.progressSkipped, { n: progress.skipped }) : ''}{semanticOn && long ? ` · ${fill(s.termProgress, { done: termCounts.current, total: ready.length })}` : ''}{long && termCounts.saved ? fill(s.termProgressSaved, { n: termCounts.saved }) : ''}{long && termCounts.stale ? fill(s.termProgressStale, { n: termCounts.stale }) : ''}{long && termCounts.finished ? fill(s.termProgressFinished, { n: termCounts.finished }) : ''}</p>}
       </div>
-      {runState !== 'idle' && <progress max={Math.max(1, progress.total)} value={progress.done} aria-label={runPhaseLine ?? ''} />}
-      {runPhaseLine && <p className="run-phase" role="status" aria-live="polite" data-run-state={runState} data-run-kind={run.kind ?? undefined}>{runPhaseLine}</p>}
+      {run.kind !== 'translate' && <RunProgress lang={lang} run={run} now={now} needsRecheck={needsRecheck} />}
       {manualViews.length > 0 && <div className="mismatch-banner" role="status" aria-live="polite" data-mismatch-count={manualViews.length}>
         <p className="mismatch-title"><strong>{fill(s.mismatchTitle, { n: manualViews.length })}</strong></p>
         <p>{s.mismatchBody}</p>
@@ -971,13 +910,7 @@ export function SemanticWorkbench(props: Props) {
         <button type="button" className="secondary-button" onClick={jumpToManual}>{s.mismatchJump}</button>
       </div>}
       {(semanticOn || contextOn) && <label className="inline-check"><input type="checkbox" checked={usePrecedents} onChange={e => doc.setUsePrecedents(e.target.checked)} />{s.precedents}</label>}
-      <div className="actions">
-        {(run.phase === 'running' || run.phase === 'waiting') && <button type="button" className="secondary-button" onClick={() => doc.pauseRun()}>{s.pause}</button>}
-        {/* Also while the request sent before a pause is still out: continuing then sends nothing until it answers. */}
-        {(run.phase === 'paused' || run.phase === 'stopped') && run.items.some(i => i.status === 'queued' || i.status === 'sending')
-          && <button type="button" className="secondary-button" onClick={() => doc.resumeRun()}>{run.kind === 'translate' ? s.resumeTranslate : s.resume}</button>}
-        {progress.failed > 0 && !runActive && <button type="button" className="secondary-button" onClick={() => doc.retryFailedRunItems()}>{s.retryFailed}</button>}
-      </div>
+      {run.kind !== 'translate' && <RunActions doc={doc} lang={lang} run={run} />}
       {manualViews.length > 0 && (singleBreakCounts.source > 0 || singleBreakCounts.target > 0) && <div className="split-lines">
         <p>{fill(s.linesEverywhereHint, { n: manualViews.length, s: singleBreakCounts.source, t: singleBreakCounts.target })}</p>
         <button type="button" className="secondary-button" onClick={linesEverywhere}>{s.linesEverywhere}</button>

@@ -157,6 +157,12 @@ export async function downloadFrom(page, name) {
   return { name: download.suggestedFilename(), text: Buffer.concat(parts).toString('utf-8') };
 }
 
+/** Open the fold that holds the rarely used exports and switches. */
+export async function openMoreActions(page) {
+  const menu = page.getByTestId('more-actions-menu');
+  if (!await menu.evaluate(node => node.open)) await menu.locator('summary').click();
+}
+
 /** Move focus off any button so the J/K/Enter shortcuts apply. */
 export const blurFocus = page => page.evaluate(() => document.activeElement && document.activeElement.blur());
 

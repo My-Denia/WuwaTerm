@@ -1159,7 +1159,15 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   }
 }
 
-export async function startTranslateRun(host: WorkbenchHost): Promise<void> {
+/** Translates the whole source segment by segment, replacing the current translation as one undo step. */
+export async function replaceTranslationByRun(host: WorkbenchHost): Promise<void> {
+  const state = host.getState();
+  if (state.tmPreparing || isRunActive(state.run, state.pairTranslating) || !state.draft.source.trim()) return;
+  host.commit({ draft: { ...state.draft, target: '', alignments: null }, remember: true, notice: null, extraPatch: () => ({ tmReceipt: null }) });
+  await startTranslateRun(host, { undoRecorded: true });
+}
+
+export async function startTranslateRun(host: WorkbenchHost, options: { undoRecorded?: boolean } = {}): Promise<void> {
   const state = host.getState();
   if (state.tmPreparing || isRunActive(state.run, state.pairTranslating)) return;
   const d = state.draft;
@@ -1181,7 +1189,7 @@ export async function startTranslateRun(host: WorkbenchHost): Promise<void> {
   if (!built) return;
   host.rt.translateRun = built.plan;
   if (built.plan.kind === 'blank') {
-    host.commit({ draft: { ...host.getState().draft, target: '' }, remember: true, notice: null, extraPatch: () => ({ tmReceipt: null }) });
+    host.commit({ draft: { ...host.getState().draft, target: '' }, remember: !options.undoRecorded, notice: null, extraPatch: () => ({ tmReceipt: null }) });
   } else {
     host.commit({ remember: true, notice: null, extraPatch: () => ({ tmReceipt: null }) });
   }

@@ -536,6 +536,7 @@ export type WorkbenchHost = {
   undo(): void;
   executeRunItem(kind: RunKind, item: RunItem, signal: AbortSignal, generation: number, epoch: number): Promise<void>;
   startTranslateRun(): Promise<void>;
+  replaceTranslationByRun(): Promise<void>;
   startIncrementalTmTranslateRun(
     startDraft: Draft,
     tmEntries: readonly TmEntry[],

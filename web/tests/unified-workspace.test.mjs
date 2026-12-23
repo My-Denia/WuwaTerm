@@ -263,3 +263,44 @@ test('dictionary provenance is read only on request, joined while in flight, kep
   await bad.loadMeta();
   assert.equal(bad.getSnapshot().meta.kind, 'error');
 });
+
+test('a long source keeps the automatic direction and translates by segment; only an untouched quick result is replaced without asking', async () => {
+  const sent = [];
+  const doc = controller({
+    fetchCapabilities: async () => ['translation-context-v1', 'knowledge-retrieval-v1'],
+    post: async (path, body) => {
+      sent.push(body);
+      return reply({ kind: 'llm', text: `译文${sent.length}。`, direction: body.to ?? 'zh', dictionary_miss: false, request_id: 'req-long' });
+    },
+  });
+  await doc.loadCapabilities();
+  doc.setRetrievalMode('lexical');
+  const settled = async () => {
+    for (let i = 0; i < 200 && doc.getSnapshot().run.items.some(item => item.status !== 'done'); i += 1) await new Promise(setImmediate);
+  };
+  // A quick result is on screen, then a long English article is pasted over its source.
+  doc.editText('source', 'Jinhsi');
+  await doc.translateInReview();
+  doc.editText('source', 'A synthetic sentence. '.repeat(100));
+  assert.equal(doc.getSnapshot().workspaceMode, 'manuscript');
+  assert.equal(doc.getSnapshot().draft.direction, 'zh');
+  assert.equal(doc.retranslationNeedsConfirm(), false);
+  await doc.translateInReview();
+  await settled();
+  assert.equal(sent.length, 3);
+  assert.deepEqual(sent.slice(1).map(body => [body.to, body.context.retrieval_mode]), [['zh', 'lexical'], ['zh', 'lexical']]);
+  const translated = doc.getSnapshot().draft.target;
+  assert.match(translated, /^译文2。\s+译文3。\s*$/u);
+
+  // That translation may have been worked on: the same button leaves it alone until the replacement is confirmed.
+  assert.equal(doc.retranslationNeedsConfirm(), true);
+  await doc.translateInReview();
+  assert.equal(sent.length, 3);
+  assert.equal(doc.getSnapshot().draft.target, translated);
+  await doc.replaceTranslationByRun();
+  await settled();
+  assert.match(doc.getSnapshot().draft.target, /^译文4。\s+译文5。\s*$/u);
+  doc.undo();
+  assert.equal(doc.getSnapshot().draft.target, translated);
+  doc.dispose();
+});
