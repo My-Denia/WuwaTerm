@@ -357,13 +357,12 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       banner?.querySelector('button')?.focus({ preventScroll: true });
     });
   };
-  const translateRun = !quick && <>
-    {!reviewOpen && manualSplits > 0 && <p className="notice-state manual-split-notice" role="status">
-      {fill(semanticMsg(lang).mismatchInEditor, { n: manualSplits })}{' '}
-      <button type="button" className="text-button" onClick={showManualSplits}>{semanticMsg(lang).mismatchOpen}</button>
-    </p>}
-    <TranslateRun doc={doc} lang={lang} translationClosed={translationClosed} copied={copied} onCopy={onCopyTranslation}>{reviewToggle}</TranslateRun>
-  </>;
+  const mismatchNotice = !reviewOpen && manualSplits > 0 && <p className="notice-state manual-split-notice" role="status">
+    {fill(semanticMsg(lang).mismatchInEditor, { n: manualSplits })}{' '}
+    <button type="button" className="text-button" onClick={showManualSplits}>{semanticMsg(lang).mismatchOpen}</button>
+  </p>;
+  const translateRun = !quick && <TranslateRun doc={doc} lang={lang} translationClosed={translationClosed} copied={copied}
+    onCopy={onCopyTranslation} translate={longSource && translateButton} mismatch={mismatchNotice}>{reviewToggle}</TranslateRun>;
   const viewTools = <>
     <button
       type="button"
@@ -517,7 +516,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         </div>
         {!quick && longSource && <div className="long-run">
           {translationClosedNotice}
-          {translateButton && <div className="actions">{translateButton}</div>}
           {translateRun}
         </div>}
         <div className="editor-pane">

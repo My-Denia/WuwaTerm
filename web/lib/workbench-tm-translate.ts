@@ -170,20 +170,6 @@ export function buildTranslatePlan(
   };
 }
 
-/** Whether the boxes themselves hold an unfinished translation that a new run can pick up. */
-export function hasResumableTranslate(
-  host: WorkbenchHost,
-  d: Draft = host.getState().draft,
-  semanticState: SemanticState = host.getState().semantic,
-  basis: SessionBasis = host.getState().basis,
-  last: WorkbenchSnapshot['lastTranslation'] = host.getState().lastTranslation,
-): boolean {
-  if (!d.source.trim() || !d.target.trim()) return false;
-  // A quick result left over from another source is not the start of this one.
-  if (last && last.text === d.target && last.source !== d.source) return false;
-  return buildTranslatePlan(host, d, semanticState, basis) !== null;
-}
-
 /**
  * Whether the run in memory can go on where it paused or stopped: the draft is still the one it was writing. The same
  * test `sendTranslate` makes before each segment.
@@ -196,16 +182,50 @@ export function canResumeTranslateRun(host: WorkbenchHost): boolean {
     && !!plan && draft.source === plan.source && directionOf(draft) === plan.direction && draft.target === plan.expectedTarget;
 }
 
+/** The plan of the translation run in memory, when it was writing the translation of this source. */
+const paragraphCount = (text: string) => paragraphRanges(chars(text)).length;
+
+/** Whether the run's progress still counts what is in the translation box: merged or added paragraphs outdate it. */
+export function translateRunMatches(host: WorkbenchHost, d: Draft = host.getState().draft): boolean {
+  const plan = host.rt.translateRun;
+  return !!plan && paragraphCount(d.target) === paragraphCount(plan.expectedTarget);
+}
+
+function runPlanFor(host: WorkbenchHost, d: Draft): TranslateRunPlan | null {
+  const plan = host.rt.translateRun;
+  return host.getState().run.kind === 'translate' && plan && d.source === plan.source && directionOf(d) === plan.direction ? plan : null;
+}
+
 /**
  * Whether the boxes hold exactly what a translation finished writing: one whole-text reply, or a run with every segment
  * done. Not while a run is unfinished, and not once either box has been edited.
  */
-export function holdsFinishedTranslation(host: WorkbenchHost): boolean {
-  const { run, draft, lastTranslation } = host.getState();
-  if (lastTranslation?.source === draft.source && lastTranslation.text === draft.target) return true;
-  const plan = host.rt.translateRun;
-  return run.kind === 'translate' && !!plan && run.items.every(item => item.status === 'done')
-    && draft.source === plan.source && directionOf(draft) === plan.direction && draft.target === plan.expectedTarget;
+export function holdsFinishedTranslation(host: WorkbenchHost, d: Draft = host.getState().draft): boolean {
+  const { run, lastTranslation } = host.getState();
+  if (lastTranslation?.source === d.source && lastTranslation.text === d.target) return true;
+  return runPlanFor(host, d)?.expectedTarget === d.target && run.items.every(item => item.status === 'done');
+}
+
+/**
+ * How a new run could go on from the boxes, if at all. 'known' when something says which part is missing: the manuscript
+ * marks it untranslated, or this session's run stopped short of it - and still has as many translated paragraphs as the
+ * run wrote, whatever words were touched up since. 'guess' when only the paragraph counts say so, which a finished
+ * translation that lost its blank lines matches just as well.
+ */
+export function resumableTranslate(
+  host: WorkbenchHost,
+  d: Draft = host.getState().draft,
+  semanticState: SemanticState = host.getState().semantic,
+  basis: SessionBasis = host.getState().basis,
+  last: WorkbenchSnapshot['lastTranslation'] = host.getState().lastTranslation,
+): 'known' | 'guess' | null {
+  if (!d.source.trim() || !d.target.trim()) return null;
+  // A quick result left over from another source is not the start of this one.
+  if (last && last.text === d.target && last.source !== d.source) return null;
+  if (holdsFinishedTranslation(host, d) || !buildTranslatePlan(host, d, semanticState, basis)) return null;
+  if (d.alignments !== null) return 'known';
+  return runPlanFor(host, d) && host.getState().run.items.some(item => item.status !== 'done')
+    && translateRunMatches(host, d) ? 'known' : 'guess';
 }
 
 /**
