@@ -1353,36 +1353,6 @@ class KnowledgeRuntime:
             structured_facts=structured_facts,
         )
 
-    def query_candidates(
-        self,
-        service: TermService,
-        text: str,
-        *,
-        locked_surfaces: Collection[str] = (),
-        reference_surfaces: Collection[str] = (),
-        anchor_surfaces: Collection[str] = (),
-        use_graph: bool = True,
-        max_candidates: int = DEFAULT_MAX_CANDIDATES,
-        max_scalars: int = DEFAULT_MAX_SCALARS,
-        source_to_chinese: bool | None = None,
-    ) -> tuple[DomainKnowledgeCandidate, ...]:
-        """Retrieve soft read-only candidates for translation prompts.
-
-        Degrades safely to ``()`` on any unavailability or SQLite error without
-        blocking translation or leaking filesystem paths.
-        """
-        return self.query_candidates_with_revision(
-            service,
-            text,
-            locked_surfaces=locked_surfaces,
-            reference_surfaces=reference_surfaces,
-            anchor_surfaces=anchor_surfaces,
-            use_graph=use_graph,
-            max_candidates=max_candidates,
-            max_scalars=max_scalars,
-            source_to_chinese=source_to_chinese,
-        ).candidates
-
     def query_domain_knowledge(
         self,
         service: TermService,
@@ -1514,20 +1484,4 @@ class KnowledgeRuntime:
         """Read verified official compound phrases occurring in ``text``."""
         return self._read_structured(
             service, lambda reader: reader.query_phrases(text)
-        )
-
-    def query_dossiers(
-        self,
-        service: TermService,
-        entity_ids: Sequence[str],
-        *,
-        max_hops: int = 2,
-        max_dossiers: int = 64,
-    ) -> tuple[KnowledgeDossier, ...]:
-        """Read archive dossiers for anchored entities and bounded relation hops."""
-        return self._read_structured(
-            service,
-            lambda reader: reader.query_dossiers_for_entities(
-                entity_ids, max_hops=max_hops, max_dossiers=max_dossiers
-            ),
         )

@@ -1400,9 +1400,11 @@ def test_knowledge_query_contexts_relations_caps_and_sql_batching(
         assert zero_hits.hits == ()
         assert not [s for s in traced_sql if "kb_contexts" in s or "kb_relations" in s]
 
-        # (d) Translation query_candidates() executes 0 kb_contexts/kb_relations queries.
+        # (d) Translation candidate retrieval executes 0 kb_contexts/kb_relations queries.
         traced_sql.clear()
-        tr_cands = runtime.query_candidates(service, "ResonatorUnit0 ResonatorUnit1")
+        tr_cands = runtime.query_candidates_with_revision(
+            service, "ResonatorUnit0 ResonatorUnit1"
+        ).candidates
         assert len(tr_cands) >= 2
         assert not [s for s in traced_sql if "kb_contexts" in s or "kb_relations" in s]
     finally:
@@ -2007,7 +2009,7 @@ def test_query_failure_cooldown_retries_instead_of_latching_until_restart(
 
         monkeypatch.setattr(KnowledgeBaseReader, "query", locked)
         with caplog.at_level(logging.WARNING, logger="wuwaterm.knowledge_runtime"):
-            assert runtime.query_candidates(service, "Camellya") == ()
+            assert runtime.query_candidates_with_revision(service, "Camellya").candidates == ()
             assert runtime.status(service).reason == "unreadable"
 
             # Inside the cooldown the artifact is not re-opened ...
@@ -2017,7 +2019,7 @@ def test_query_failure_cooldown_retries_instead_of_latching_until_restart(
             # ... and every consecutive failure extends the interval.
             for _ in range(4):
                 clock[0] += 600.0
-                assert runtime.query_candidates(service, "Camellya") == ()
+                assert runtime.query_candidates_with_revision(service, "Camellya").candidates == ()
 
             # At the cap the artifact is tried again rather than latched, and
             # not before: 60 s is the longest the wait ever becomes.
@@ -2118,7 +2120,7 @@ def test_knowledge_runtime_skips_full_file_hash_on_revision_mismatch(
             st = runtime.status(service)
             assert st.available is False
             assert st.reason == "revision_mismatch"
-            assert runtime.query_candidates(service, "夜归") == ()
+            assert runtime.query_candidates_with_revision(service, "夜归").candidates == ()
             with pytest.raises(KnowledgeUnavailableError):
                 runtime.query_domain_knowledge(service, "夜归")
         assert hash_calls == 0

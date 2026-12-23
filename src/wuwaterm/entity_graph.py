@@ -547,42 +547,6 @@ class EntityGraph:
             return 0
         return int(self._adj_offsets[idx + 1] - self._adj_offsets[idx])
 
-    def one_hop_edges(self, entity_id: str) -> tuple[RelationEdge, ...]:
-        idx = self._id_to_idx.get(entity_id)
-        if idx is None:
-            return ()
-        start = self._adj_offsets[idx]
-        end = self._adj_offsets[idx + 1]
-        return tuple(
-            RelationEdge(
-                neighbor_id=self._entity_ids[self._adj_neighbors[pos]],
-                relation_type=self._rel_types[self._adj_rel_idx[pos]],
-                direction="out" if self._adj_dir_out[pos] else "in",
-            )
-            for pos in range(start, end)
-        )
-
-    def one_hop_neighbors(
-        self, entity_id: str
-    ) -> tuple[tuple[EntityNode, RelationEdge], ...]:
-        """Return deterministic ``(neighbor_node, edge)`` pairs 1 hop away."""
-        idx = self._id_to_idx.get(entity_id)
-        if idx is None:
-            return ()
-        start = self._adj_offsets[idx]
-        end = self._adj_offsets[idx + 1]
-        return tuple(
-            (
-                self._node_at(self._adj_neighbors[pos]),
-                RelationEdge(
-                    neighbor_id=self._entity_ids[self._adj_neighbors[pos]],
-                    relation_type=self._rel_types[self._adj_rel_idx[pos]],
-                    direction="out" if self._adj_dir_out[pos] else "in",
-                ),
-            )
-            for pos in range(start, end)
-        )
-
     def resolve_anchor_entity_ids(
         self,
         *,

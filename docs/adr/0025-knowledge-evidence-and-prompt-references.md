@@ -123,7 +123,7 @@ section records the invariants the schema alone cannot enforce.
   large per-entity partitions; SQL statement count stays constant (`<= 2`) and
   SQLite VM steps stay O(1) as per-entity evidence grows.
 - `DomainKnowledgeCandidate` is unchanged. Translation prompt retrieval
-  (`KnowledgeRuntime.query_candidates`) continues calling `reader.query()` and
+  (`KnowledgeRuntime.query_candidates_with_revision`) continues calling `reader.query()` and
   never reads `kb_contexts` or `kb_relations`; prompt bytes are unchanged.
 - Unused placeholder definitions (`KnowledgeQuery`, `KnowledgeHit`,
   `KnowledgeQueryOutcome`, `KnowledgeRetriever`) are removed from

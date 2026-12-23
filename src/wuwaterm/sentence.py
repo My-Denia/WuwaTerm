@@ -323,42 +323,6 @@ TERM_REVIEW_INSTRUCTION = (
     "every number exactly as often as the source writes it: never restate a "
     "qualifier (a rarity, a stat, a unit) that the source states once."
 )
-# Prefixes that identify the post-verify corrective call in a captured
-# request. Eval harnesses and reproducers read them from here instead of
-# repeating the wording, so a reworded repair cannot quietly look like an
-# ordinary translation. Only a system message is matched (see
-# ``is_post_verify_repair_request``): source text and drafts travel in their
-# own messages, so a user's wording can never be mistaken for the instruction.
-POST_VERIFY_REPAIR_PREFIX = (
-    "A deterministic checker flagged these defects in the draft:"
-)
-TERM_REVIEW_REPAIR_PREFIX = (
-    "The draft does not use these dictionary references:"
-)
-POST_VERIFY_REPAIR_PREFIXES = (
-    POST_VERIFY_REPAIR_PREFIX,
-    TERM_REVIEW_REPAIR_PREFIX,
-)
-
-
-def is_post_verify_repair_request(messages: object) -> bool:
-    """Whether captured chat messages carry this module's repair instruction.
-
-    Both the defect-list form and the conditional term-review form count.
-    Only system messages are read: the source text is a user message, so a
-    user's own words can never be classified as a repair instruction.
-    """
-    if not isinstance(messages, (list, tuple)):
-        return False
-    for message in messages:
-        if not isinstance(message, dict) or message.get("role") != "system":
-            continue
-        content = message.get("content")
-        if isinstance(content, str) and any(
-            prefix in content for prefix in POST_VERIFY_REPAIR_PREFIXES
-        ):
-            return True
-    return False
 
 
 # The tag sentence is shared by every repair that may have to restore tags; it
@@ -2013,29 +1977,6 @@ class SentenceTranslator:
             ),
             before_source=before.source if before else "",
         )
-
-    def retrieve_domain_knowledge(
-        self,
-        prepared_text: str,
-        *,
-        locked: LockedSentence,
-        to_chinese: bool,
-        context: TranslationContextProtocol | None = None,
-        retrieval_mode: str | None = None,
-    ) -> tuple[DomainKnowledgeCandidate, ...]:
-        """Retrieve soft read-only KB candidates when ``knowledge_db_path`` is enabled.
-
-        Strictly returns ``()`` when disabled, explicitly turned off
-        (``retrieval_mode == "off"``), or degraded; never raises to block normal
-        translation and never mutates ``locked.locks``.
-        """
-        return self.retrieve_domain_knowledge_with_revision(
-            prepared_text,
-            locked=locked,
-            to_chinese=to_chinese,
-            context=context,
-            retrieval_mode=retrieval_mode,
-        ).candidates
 
     def request_policy(
         self,

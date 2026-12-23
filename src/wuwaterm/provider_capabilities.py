@@ -580,20 +580,6 @@ class ProviderProfile:
             payload["max_reasoning_effort"] = self.max_reasoning_effort
         return payload
 
-    def to_capability_dict(self) -> dict[str, Any]:
-        """Full declarative capability view for offline diagnostics and manifests."""
-        return {
-            "name": self.name,
-            "thinking_protocol": self.thinking_protocol,
-            "supports_structured_output": self.supports_structured_output,
-            "supports_disable_thinking": self.supports_disable_thinking,
-            "effort_field": self.effort_field,
-            "effort_mapping": self.effective_effort_mapping(),
-            "enabled_extra_body": _thaw_pairs(self.enabled_extra_body),
-            "disabled_extra_body": _thaw_pairs(self.disabled_extra_body),
-            "max_reasoning_effort": self.max_reasoning_effort,
-        }
-
 
 DEFAULT_PROVIDER_PROFILE = ProviderProfile()
 DEEPSEEK_PROVIDER_PROFILE = DEFAULT_PROVIDER_PROFILE

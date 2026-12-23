@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from contextlib import closing
 import json
 from pathlib import Path
-import sqlite3
 
 from wuwaterm.knowledge_archive import (
     ENTITY_CARD_SCHEMA_VERSION,
@@ -20,7 +18,6 @@ from wuwaterm.knowledge_archive import (
 from wuwaterm.knowledge_mining import (
     classify_key_family,
     mine_aligned_corpus,
-    write_mining_sqlite,
 )
 
 
@@ -367,14 +364,6 @@ def test_archive_extraction_and_mining_roundtrip(tmp_path: Path) -> None:
         r["phrase_zh"] == "卫队巡查官" and r["phrase_en"] == "wind guard inspector"
         for r in mining.phrase_rows
     )
-
-    # SQLite roundtrip
-    db_path = tmp_path / "mined.sqlite"
-    write_mining_sqlite(mining, db_path)
-    with closing(sqlite3.connect(str(db_path))) as conn:
-        assert conn.execute("SELECT COUNT(*) FROM surface_prior").fetchone()[0] == len(mining.surface_prior_rows)
-        assert conn.execute("SELECT COUNT(*) FROM senses").fetchone()[0] == len(mining.sense_rows)
-        assert conn.execute("SELECT COUNT(*) FROM phrases").fetchone()[0] == len(mining.phrase_rows)
 
 
 def test_classify_key_family_generic_rules() -> None:

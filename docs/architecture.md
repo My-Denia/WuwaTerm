@@ -538,8 +538,8 @@ any forbidden higher-layer dynamic dependency.
 The application layer holds the shared API/CLI/library pipeline (prepare →
 direction → exact hit → trusted fuzzy hit → length gate → chunked
 LLM call with contextual term references) and knows nothing about Telegram or HTTP. Its adapter-shaped steps
-are injected by the caller: external chat adapters (such as standalone `WuwaTerm-Telegram`) can inject a markup translator and
-UTF-16-aware splitter; the HTTP API injects neither, which is why its answers are
+are injected by the caller: external chat adapters (such as standalone `WuwaTerm-Telegram`) can inject a markup translator;
+the HTTP API injects none, which is why its answers are
 plain text by construction. Callers receive a `TranslationOutcome` and
 own their wording.
 

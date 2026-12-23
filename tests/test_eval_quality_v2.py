@@ -299,8 +299,6 @@ def test_build_corpus_splits_without_leakage_and_is_deterministic(tmp_path: Path
 
 
 def test_segment_evidence_keeps_empty_answers_and_separates_repairs_from_retries() -> None:
-    from wuwaterm.sentence import POST_VERIFY_REPAIR_PREFIX
-
     replies = iter([
         (200, "unassigned"), (200, ""), (200, "repair"), (503, "ignored"), (200, "draft"), (200, "extra")
     ])
@@ -317,12 +315,12 @@ def test_segment_evidence_keeps_empty_answers_and_separates_repairs_from_retries
                 messages = [{"role": "system", "content": instruction}]
                 await client.post("https://example.invalid", json={"messages": messages})
 
-            await send(POST_VERIFY_REPAIR_PREFIX)
+            await send("repair instruction")
             transport.start_segment()
             transport.before_model_call()
             await send()
             transport.before_model_call()
-            await send(POST_VERIFY_REPAIR_PREFIX)
+            await send("repair instruction")
             assert transport.single_response("repair") == ""
             transport.start_segment()  # dictionary hit, no HTTP request
             transport.start_segment()

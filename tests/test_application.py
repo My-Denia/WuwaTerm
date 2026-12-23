@@ -53,7 +53,6 @@ from wuwaterm.application import (
     probe_database,
     review_pair,
     service_metadata,
-    split_plain_text,
     translate_request_async,
 )
 from wuwaterm.db import connect
@@ -255,13 +254,11 @@ def test_input_over_limit_and_splitting(monkeypatch, sample_db):
 
     calls.clear()
     enable_mock_llm(monkeypatch, calls, lambda lt, _locks: f"<{len(lt)}>")
-    seen_limits: list[int] = []
     no_lb = _run_job(
         service, translator, "拓" * (LLM_INPUT_CHAR_LIMIT + 5),
         input_limit=LLM_INPUT_CHAR_LIMIT * 4,
-        splitter=lambda _t, lim: (seen_limits.append(lim), ["alpha", "beta"])[1],
     )
-    assert seen_limits == [] and no_lb.kind == KIND_LLM and [len(t) for t, _ in calls] == [1800, 205]
+    assert no_lb.kind == KIND_LLM and [len(t) for t, _ in calls] == [1800, 205]
     assert no_lb.text == "<1800><205>" and "\n" not in no_lb.text
 
 
@@ -1116,22 +1113,8 @@ def test_markup_hook_contract(
 
 
 # --------------------------------------------------------------------------
-# Splitter, lookup, metadata, budgets
+# Lookup, metadata, budgets
 # --------------------------------------------------------------------------
-
-
-def test_split_plain_text_contracts():
-    text = "\n".join(["short line", "x" * 25, "another"])
-    chunks = split_plain_text(text, limit=10)
-    assert chunks and all(len(c) <= 10 for c in chunks)
-    assert "".join(c.replace("\n", "") for c in chunks) == text.replace("\n", "")
-    assert split_plain_text("", limit=10) == []
-
-
-@pytest.mark.parametrize("text", ["\n" * 50, "   ", "single", "a\n\nb", "x" * 40])
-def test_split_plain_text_is_never_empty_for_non_empty_input(text: str):
-    chunks = split_plain_text(text, limit=10)
-    assert chunks and all(len(c) <= 10 for c in chunks)
 
 
 def test_lookup_terms_exact_fuzzy_and_category_order(sample_db):

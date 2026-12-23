@@ -219,8 +219,8 @@ resolution contexts go stale by the existing freshness contract.
 `ambiguous_mention` or `ordinary_word`. Translation reference admission
 (`term_matching`, `term_preparation`) and `review-v2` admit a one-character
 name only on `name_mention`, so an `ambiguous_mention` is withheld exactly as
-the boolean predicate `single_character_name_mention_at` (kept for
-compatibility) withheld it under `v9`. No admission outcome changed from `v9`;
+the boolean predicate `single_character_name_mention_at` (kept then for
+compatibility and since removed) withheld it under `v9`. No admission outcome changed from `v9`;
 the `MATCHER_REVISION` label moved to `57428b88…`, and stored `v9` resolution
 contexts and saved manuscript results went stale by the same freshness
 contract and were re-reviewed with the same outcome.

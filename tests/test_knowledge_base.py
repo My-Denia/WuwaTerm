@@ -710,16 +710,17 @@ def test_fts5_trigram_recall_and_te_anchor_aliases_and_relations(tmp_path: Path)
         assert ("term:850099", "共鸣核心", "zh", 0) in te_aliases
         assert ("term:850099", "Forte Core", "en", 0) in te_aliases
 
-        te_relations = {
+        relations = {
             (str(r[0]), str(r[1]), str(r[2]))
             for r in conn.execute(
-                "SELECT src_entity_id, relation_type, dst_entity_id "
-                "FROM kb_relations WHERE relation_type = 'mentions_term'"
+                "SELECT src_entity_id, relation_type, dst_entity_id FROM kb_relations"
             )
         }
-        assert ("resonator:1402", "mentions_term", "term:850086") in te_relations
-        assert ("resonator:1603", "mentions_term", "term:850099") in te_relations
-        assert ("skill:1000101", "mentions_term", "term:850099") in te_relations
+        assert ("resonator:1402", "mentions_term", "term:850086") in relations
+        assert ("resonator:1603", "mentions_term", "term:850099") in relations
+        assert ("skill:1000101", "mentions_term", "term:850099") in relations
+        assert ("resonator:1402", "has_element", "element:1") in relations
+        assert ("skill:1000101", "skill_of", "resonator:1402") in relations
 
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=revision) as reader:
         # >=3 scalar substring query via FTS5 trigram against nickname alias "风声羽息"
@@ -749,16 +750,6 @@ def test_fts5_trigram_recall_and_te_anchor_aliases_and_relations(tmp_path: Path)
             c.entity_id == "term:850086" and c.lock_eligible is False
             for c in super_hits
         ), super_hits
-
-        # 1-hop graph neighbors ready for P2 consumption
-        neighbors = reader.neighbors("resonator:1402")
-        rel_triples = {
-            (rel.src_entity_id, rel.relation_type, rel.dst_entity_id)
-            for rel in neighbors
-        }
-        assert ("resonator:1402", "has_element", "element:1") in rel_triples
-        assert ("resonator:1402", "mentions_term", "term:850086") in rel_triples
-        assert ("skill:1000101", "skill_of", "resonator:1402") in rel_triples
 
 
 def test_pure_selection_gate_conflicts_and_budgets():
@@ -3263,7 +3254,7 @@ def test_knowledge_runtime_warns_once_on_drifted_builder_fingerprint_without_blo
 
             s1 = drifted_runtime.status(service)
             s2 = drifted_runtime.status(service)
-            hits = drifted_runtime.query_candidates(service, "欢迎椿")
+            hits = drifted_runtime.query_candidates_with_revision(service, "欢迎椿").candidates
         assert s1.available is True and s2.available is True
         assert hits  # Startup and queries remain unblocked on stale artifacts.
         stale_warnings = [
@@ -4356,7 +4347,6 @@ def test_runtime_structured_queries_delegate_and_degrade(tmp_path: Path):
         assert runtime.is_negative_shield(service, "聲優甲") == "hard"
         assert runtime.query_senses(service, "风刃")
         assert runtime.query_phrases(service, "风卫队巡查官守护此处。")
-        assert runtime.query_dossiers(service, ["resonator:1001"], max_hops=2)
     finally:
         runtime.close()
 
@@ -4365,7 +4355,6 @@ def test_runtime_structured_queries_delegate_and_degrade(tmp_path: Path):
     try:
         assert empty_runtime.query_senses(service, "风刃") == ()
         assert empty_runtime.is_negative_shield(service, "聲優甲") == "none"
-        assert empty_runtime.query_dossiers(service, ["resonator:1001"]) == ()
     finally:
         empty_runtime.close()
         service.close()

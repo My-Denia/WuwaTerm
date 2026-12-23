@@ -636,34 +636,6 @@ def select_term_spans(
     )
 
 
-def select_term_spans_batch(
-    context_text: str,
-    segments: Sequence[tuple[str, int]],
-    lockable: tuple[tuple[str, tuple[str, str]], ...],
-    *,
-    allow_plural_inflection: bool = False,
-    nfkc_spellings: frozenset[str] = frozenset(),
-    matcher: TermSpanMatcher | None = None,
-) -> list[list[TermSpan]]:
-    """Batch variant of :func:`select_term_spans` for segments sharing ``context_text``."""
-    if not segments:
-        return []
-    if not lockable or not any(text for text, _offset in segments):
-        return [[] for _ in segments]
-    active = resolve_matcher(
-        lockable,
-        allow_plural_inflection=allow_plural_inflection,
-        nfkc_spellings=nfkc_spellings,
-        matcher=matcher,
-    )
-    return active.select_spans_batch(
-        context_text,
-        segments,
-        allow_plural_inflection=allow_plural_inflection,
-        nfkc_spellings=nfkc_spellings,
-    )
-
-
 def exact_lockable_source_records(
     entries: Iterable[TermEntry],
 ) -> dict[str, tuple[str, str, str]]:
