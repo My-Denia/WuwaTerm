@@ -114,6 +114,13 @@ lockable. A promoted database is what changes runtime behaviour: the code
 alone does not. Generated candidates
 remain ignored and are not distributed.
 
+Dialogue rows from `speaker.json` are not all names. The builder drops rows
+holding a runtime substitution slot (`{PlayerName}`, `{message}`), rows
+upstream marks `dnt/` (performance labels) and development placeholders
+(`[临时名]`, `空说话人`). A status marker (`（通讯中）`, or `过去的X` with
+`X (Past)`) is removed only when the plain pair does not collide with another
+record.
+
 ## Lookup
 
 ```bash
@@ -124,7 +131,7 @@ remain ignored and are not distributed.
 ## Refresh Checks
 
 `景燃 -> Jingran` remains the required representative exact check. It was
-re-measured on the built 3.8.0 candidate and is still single-valued in both
+re-measured on the built 4.0.0 candidate and is still single-valued in both
 directions, as is `棠宁 -> Tangning`. A representative pair must stay
 single-valued in both directions in the built database; pick or keep it by
 measuring the candidate, not by reading upstream release notes.

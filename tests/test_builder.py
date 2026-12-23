@@ -1010,8 +1010,17 @@ def test_iter_records_cleans_speaker_comm_suffix_and_preserves_exact_lookup(
         "Speaker_50092_Name": ("？？？（通讯中）", "???"),
         "Speaker_50121_Name": ("{PlayerName}（通讯中）", "{PlayerName}"),
         "Speaker_1001_Name": ("景燃", "Jingran"),
+        # Runtime slots, upstream ``dnt/`` labels and placeholders are dropped.
+        "Speaker_50290_Name": ("{message}露希尔", "{message} Lucielle"),
+        "Speaker_700167_Name": ("dnt/弗洛洛思考", "Phrolova (Contemplating)"),
+        "Speaker_700001_Name": ("幸存者[临时名]", "Survivor"),
+        # A past-state label folds into the plain name; a word "past" does not.
+        "Speaker_50269_Name": ("露希尔", "Lucielle"),
+        "Speaker_50384_Name": ("过去的露希尔", "Lucielle (Past)"),
+        "Speaker_50385_Name": ("过去的拉比卢", "Larabel (Past)"),
+        "Speaker_300091_Name": ("过去的声音", "Past Frequency"),
     }
-    speaker_ids = [288, 900220, 800498, 1110, 850656, 858, 850632, 250069, 200014, 750563, 100058, 50092, 50121, 1001]
+    speaker_ids = [288, 900220, 800498, 1110, 850656, 858, 850632, 250069, 200014, 750563, 100058, 50092, 50121, 1001, 50290, 700167, 700001, 50269, 50384, 50385, 300091]
     root = _write_speaker_json(_write_arikatsu(tmp_path / "arikatsu", texts, {}), speaker_ids)
 
     records = [r for r in iter_records(root, "arikatsu") if r.source_file != "official_announcement"]
@@ -1020,11 +1029,14 @@ def test_iter_records_cleans_speaker_comm_suffix_and_preserves_exact_lookup(
         ("858", "致远", "Zhiyuan"),
         ("250069", "残星会会长", "Grand Architect"),
         ("1001", "景燃", "Jingran"),
+        ("50269", "露希尔", "Lucielle"),
+        ("300091", "过去的声音", "Past Frequency"),
         ("850656", "知远（通讯中）", "Zhiyuan"),
         ("850632", "残星会会长（通讯中）", "Fractsidus Grand Architect"),
         ("200014", "阿尔伯特先生", "Mr. Alberto"),
         ("750563", "认真的天工匠", "Focused Artisan"),
         ("100058", "布兰特", "Brant"),
+        ("50385", "拉比卢", "Larabel"),
     ]
 
     db_path = _make_terms_db(tmp_path, "speaker_lookup.db", iter_records(root, "arikatsu"), profile_name="arikatsu")

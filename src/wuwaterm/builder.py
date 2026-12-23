@@ -47,7 +47,7 @@ from .data_source import inspect_data_source
 from .db import connect, create_database
 from .english_plural import number_variants
 from .models import TermRecord
-from .normalize import clean_source_text, normalize_text
+from .normalize import clean_source_text, normalize_text, strip_markup
 
 
 @dataclass(frozen=True)
@@ -223,7 +223,10 @@ def load_multitext(data_dir: Path, lang: str) -> dict[str, str]:
     return {str(k): str(v) for k, v in raw.items()}
 
 
-def load_arikatsu_string_texts(data_dir: Path, lang: str) -> dict[str, str]:
+def load_arikatsu_string_texts(
+    data_dir: Path, lang: str, *, internal_keys: set[str] | None = None
+) -> dict[str, str]:
+    """Cleaned text by key; ``internal_keys`` collects the ``dnt/`` marked ones."""
     path = data_dir / "Textmaps" / lang / "multi_text" / "MultiText.json"
     if not path.exists():
         raise BuildError(f"missing Arikatsu multi_text file: {path}")
@@ -236,7 +239,10 @@ def load_arikatsu_string_texts(data_dir: Path, lang: str) -> dict[str, str]:
             continue
         if "Id" not in row or "Content" not in row:
             continue
-        text = clean_source_text(str(row["Content"]))
+        content = str(row["Content"])
+        if internal_keys is not None and strip_markup(content).startswith("dnt/"):
+            internal_keys.add(str(row["Id"]))
+        text = clean_source_text(content)
         if text:
             mapping[str(row["Id"])] = text
     return mapping
@@ -368,10 +374,16 @@ _UPPER_ACRONYM_RE = re.compile(r"[A-Z]{2,}")
 _DOTTED_INITIALISM_RE = re.compile(r"(?:[A-Z0-9]+\.)+[A-Z0-9]*")
 _SPEAKER_COMM_ZH_RE = re.compile(r"[（(]通讯中?[）)]$")
 _SPEAKER_COMM_EN_RE = re.compile(r"\s*[（(]Contacting[）)]$")
+_SPEAKER_PAST_ZH_PREFIX = "过去的"
+_SPEAKER_PAST_EN_RE = re.compile(r"\s*\(Past\)$")
+# Runtime substitution slots (``{PlayerName}``, ``{message}``): never typed text.
+_TEMPLATE_SLOT_RE = re.compile(r"\{[^{}]*\}")
 _PRONOUN_SPEAKERS = frozenset({"我", "你", "他", "她", "它", "我们", "你们", "他们", "她们", "它们"})
 _TEST_MARKER_ZH_SUBSTRINGS = ("test/", "测试用例")
 _TEST_MARKER_EN_SUBSTRINGS = ("test/", "test case")
-_ERROR_PLACEHOLDER_ZH_SUBSTRINGS = ("存在异常", "联系官方客服", "暂时空置")
+_ERROR_PLACEHOLDER_ZH_SUBSTRINGS = (
+    "存在异常", "联系官方客服", "暂时空置", "[临时名]", "空说话人",
+)
 _ERROR_PLACEHOLDER_EN_SUBSTRINGS = (
     "an error happened",
     "an error occurred",
@@ -395,20 +407,34 @@ def _is_allowed_non_cjk_zh(zh: str) -> bool:
     return False
 
 
-def _has_speaker_comm_suffix(zh: str, en: str) -> bool:
-    return bool(_SPEAKER_COMM_ZH_RE.search(zh) or _SPEAKER_COMM_EN_RE.search(en))
+def _is_past_speaker(zh: str, en: str) -> bool:
+    return zh.startswith(_SPEAKER_PAST_ZH_PREFIX) and bool(_SPEAKER_PAST_EN_RE.search(en))
+
+
+def _has_speaker_state_marker(zh: str, en: str) -> bool:
+    """A dialogue label showing a speaker's state: on comms, or in the past."""
+    return bool(
+        _SPEAKER_COMM_ZH_RE.search(zh)
+        or _SPEAKER_COMM_EN_RE.search(en)
+        or _is_past_speaker(zh, en)
+    )
 
 
 def _clean_speaker_text(zh: str, en: str) -> tuple[str, str]:
-    """Strip speaker communication-status suffixes from both sides."""
+    """Strip speaker state markers; a past-state marker needs both sides."""
+    if _is_past_speaker(zh, en):
+        zh = zh.removeprefix(_SPEAKER_PAST_ZH_PREFIX)
+        en = _SPEAKER_PAST_EN_RE.sub("", en)
     zh = _SPEAKER_COMM_ZH_RE.sub("", zh).strip()
     en = _SPEAKER_COMM_EN_RE.sub("", en).strip()
     return zh, en
 
 
 def _keep_record(*, category: str, zh: str, en: str) -> bool:
-    """Reject test markers, error placeholders, non-CJK noise, and bad speakers."""
+    """Reject templates, test markers, placeholders, noise, and bad speakers."""
     if not zh or not en:
+        return False
+    if _TEMPLATE_SLOT_RE.search(zh) or _TEMPLATE_SLOT_RE.search(en):
         return False
     zh_cf = zh.casefold()
     en_cf = en.casefold()
@@ -562,8 +588,9 @@ def iter_arikatsu_records(
     bin_root = root / "BinData"
     if not bin_root.exists():
         raise BuildError(f"missing BinData directory: {bin_root}")
-    zh_map = load_arikatsu_string_texts(root, "zh-Hans")
-    en_map = load_arikatsu_string_texts(root, "en")
+    internal_keys: set[str] = set()
+    zh_map = load_arikatsu_string_texts(root, "zh-Hans", internal_keys=internal_keys)
+    en_map = load_arikatsu_string_texts(root, "en", internal_keys=internal_keys)
     if loaded_text_maps is not None:
         loaded_text_maps.append((zh_map, en_map))
     records: list[TermRecord] = []
@@ -688,9 +715,12 @@ def iter_arikatsu_records(
                 continue
             source_id = str(row["Id"])
             text_key = f"Speaker_{source_id}_Name"
+            # ``dnt/`` speaker rows are internal performance labels, not names.
+            if text_key in internal_keys:
+                continue
             zh_raw = zh_map.get(text_key)
             en_raw = en_map.get(text_key)
-            if zh_raw is not None and en_raw is not None and _has_speaker_comm_suffix(
+            if zh_raw is not None and en_raw is not None and _has_speaker_state_marker(
                 clean_source_text(zh_raw), clean_source_text(en_raw)
             ):
                 comm_speakers.append((source_id, text_key))

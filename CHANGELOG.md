@@ -5,6 +5,11 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
+- The official game data pin moves to WutheringData 4.0.0 (`fb2fb23e`).
+  Builders read `RedirectDbIndex` 2 text from `multi_text_2ndhalf`, and managed
+  data installs download it. Both databases need a rebuild.
+- Dictionary builds drop dialogue rows with runtime slots, `dnt/` labels and
+  development placeholders, and fold `过去的X` / `X (Past)` speaker states.
 - Each `llm call` log line now also records `direction`, `completion_tokens`,
   `reasoning_tokens` (only when the provider reports it) and `output_chars`. A
   high completion-token-to-character ratio can suggest hidden reasoning; without
