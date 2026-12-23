@@ -78,8 +78,8 @@ name as X". Those decisions are lost on the next model call.
      "old path".
    - Core's own long-text path (decision 1) always runs with context, so a
      long text gets the rules and the previous segment on every segment.
-     `translate_request_async`'s `splitter` hook is still accepted and no
-     longer used; segmentation-v1 is the one long-text rule.
+     `translate_request_async`'s `splitter` hook stopped being used here and has
+     since been removed; segmentation-v1 is the one long-text rule.
 6. **Precedents are off by default until the M′ gates pass** (below). A client
    keeps the option; by default it sends no precedents.
 

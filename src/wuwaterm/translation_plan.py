@@ -3632,35 +3632,6 @@ def assemble_request_evidence(
     )
 
 
-def assemble_evidence_ledger(
-    *,
-    source_text: str,
-    prepared_text: str | None = None,
-    locked_text: str | None = None,
-    locks: Sequence[tuple[str, str, str]] = (),
-    references: Sequence[TermReference | tuple[str, str, str, str]] = (),
-    to_chinese: bool = False,
-    domain_knowledge_candidates: Sequence[object] = (),
-    context_domain_knowledge_candidates: Sequence[object] = (),
-    ambiguous: Sequence[AmbiguousMention] = (),
-    segment_offsets: Sequence[int] = (0,),
-    single_newline_paragraphs: bool = False,
-) -> EvidenceLedger:
-    """Compatibility wrapper returning only the ledger of the single assembly."""
-    return assemble_request_evidence(
-        source_text=source_text,
-        prepared_text=prepared_text,
-        locked_text=locked_text,
-        locks=locks,
-        references=references,
-        to_chinese=to_chinese,
-        domain_knowledge_candidates=domain_knowledge_candidates,
-        context_domain_knowledge_candidates=context_domain_knowledge_candidates,
-        ambiguous=ambiguous,
-        segment_offsets=segment_offsets,
-        single_newline_paragraphs=single_newline_paragraphs,
-    ).ledger
-
 def render_context_instruction(
     context: TranslationContextProtocol,
     *,

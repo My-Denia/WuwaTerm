@@ -34,7 +34,6 @@ from wuwaterm.cjk_span import (
     native_lexicon_gate,
     single_character_compound_at,
     single_character_name_context_ok,
-    single_character_name_mention_at,
     span_inside_known_word,
 )
 from wuwaterm.lookup import TermService
@@ -240,7 +239,8 @@ def test_target_single_character_compound_qualification(text, name, compound):
 )
 def test_single_character_name_mention_qualification(text, name, mention):
     start = text.index(name)
-    assert single_character_name_mention_at(text, start, start + 1) is mention
+    kind = classify_single_character_mention(text, start, start + 1)
+    assert (kind == SINGLE_CHAR_NAME_MENTION) is mention
 
 
 @pytest.mark.parametrize(
@@ -253,7 +253,10 @@ def test_middle_dot_closes_both_boundaries(text):
     # which is what keeps one half of an invented compound out of the name set.
     character = "心" if "心" in text else "椿"
     start = text.index(character)
-    assert single_character_name_mention_at(text, start, start + 1) is False
+    assert (
+        classify_single_character_mention(text, start, start + 1)
+        == SINGLE_CHAR_ORDINARY_WORD
+    )
     assert single_character_name_context_ok(text, start, start + 1) is False
 
 
@@ -263,8 +266,14 @@ def test_honorific_and_boundary_rule_share_one_admission():
     # ordinary word in both.
     assert single_character_name_context_ok("心大人来了。", 0, 1) is True
     assert single_character_name_context_ok("心很重要。", 0, 1) is False
-    assert single_character_name_mention_at("心情不错。", 0, 1) is False
-    assert single_character_name_mention_at("心大人来了。", 0, 1) is True
+    assert (
+        classify_single_character_mention("心情不错。", 0, 1)
+        == SINGLE_CHAR_ORDINARY_WORD
+    )
+    assert (
+        classify_single_character_mention("心大人来了。", 0, 1)
+        == SINGLE_CHAR_NAME_MENTION
+    )
 
 
 def test_span_inside_known_word_guards_longer_ordinary_words():
@@ -294,9 +303,6 @@ def test_classify_single_character_mention_three_way(text, target, expected):
     start = text.index(target)
     end = start + 1
     assert classify_single_character_mention(text, start, end) == expected
-    assert single_character_name_mention_at(text, start, end) is (
-        expected == SINGLE_CHAR_NAME_MENTION
-    )
 
 
 def test_ambiguous_and_ordinary_single_char_stay_out_of_review_v2(sample_db):
