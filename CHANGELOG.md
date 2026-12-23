@@ -13,9 +13,10 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   them. The model's answer goes through the same checks and repairs as before,
   with the same prompt and segments, and a client that does not ask receives
   the stream it always did. Protected requests, dictionary hits and cached
-  translations send no drafts. In six test calls on segments of 1,361 to 1,798
-  characters, the first sentence was complete after 1.9 seconds and the whole
-  answer after 7.7 seconds (medians).
+  translations send no drafts. In six test calls to an evaluation endpoint,
+  not the production provider, on segments of 1,361 to 1,798 characters, the
+  first sentence was complete after 1.9 seconds and the whole answer after 7.7
+  seconds (medians).
 - An answer that the model provider reports as interrupted is requested again,
   within the usual retry limit. Core used to accept the half answer as a
   finished one.
@@ -44,6 +45,8 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   `0.4.0`.
 - Web `0.22.0` already asks for drafts. They appear once it is connected to
   Core 0.38.0.
+- To return to Core 0.37.0, keep both databases. Drafts stop, and saved review
+  results are checked again because the matcher revision changes back.
 
 ## 0.37.0 - 2026-12-23
 
