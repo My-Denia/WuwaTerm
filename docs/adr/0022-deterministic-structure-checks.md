@@ -207,15 +207,18 @@ section records the rules a schema cannot express.
   they do so whatever its facts. The fullwidth comma `，` separates list
   items, so `100，200` is two numbers, and an ASCII `100,200` also matches the
   list `100、200`.
-- **A lone bare `1` in Chinese.** A `1` with no percent sign, multiplier, unit,
-  sign or comparison, written in a text that holds Han characters, is not
-  reported on its own: English writes `a`, or nothing, for `1个`, `1次` and
-  `1层`. It is still reported when the other side has a number or build marker
-  nothing accounts for, so `1→3` raises `number_missing` and
-  `number_unexpected` as before. A `1` written in English is not affected.
-  What now goes unreported: a `1` that was simply dropped, an ordinal or label
-  included (`第1层`, `阶段1`), and a `1` rewritten as a spelled number (`1个`
-  as `two` or `a hundred`), since a spelled number is never reported.
+- **A lone bare `1` in Chinese.** Bare means written exactly `1` (fullwidth
+  `１` included), with no percent sign, multiplier, scale, unit, sign or
+  comparison; `01` and `1.0` are not bare. Such a `1` is not reported on its own
+  when its text has Han characters outside markup and the other text has none:
+  English writes `a`, or nothing, for `1个`, `1次` and `1层`. It is still
+  reported when the other side has a number or build marker nothing accounts
+  for, so `1→3` raises `number_missing` and `number_unexpected` as before. A `1`
+  in a text without Han characters, or in a pair where both texts have them, is
+  reported as before. What now goes unreported: a `1` that was simply dropped,
+  an ordinal, label or month included (`第1层`, `阶段1`, `1月`), and a `1`
+  rewritten as a spelled number (`1个` as `two` or `a hundred`), since a spelled
+  number is never reported.
 
 ## Consequences
 
@@ -229,7 +232,8 @@ section records the rules a schema cannot express.
   spelled word or a list label on the other side could account for is not
   reported, even when that word meant something else. A false alarm on every
   `三个`/`3` pair would teach users to ignore the check. For the same reason a
-  lone bare `1` in Chinese text is not reported.
+  lone bare `1` in a Chinese text checked against one without Han characters is
+  not reported.
 - The numeric facts (MY-504) add no rule id, no check name and no field:
   they still answer `number_missing` and `number_unexpected`, so the Web and
   Windows allow-lists of `STRUCTURE_RULES` and `STRUCTURE_CHECKS` accept
@@ -250,23 +254,23 @@ number rule offline with no model call. Numbers below cover both the initial
 numeric-facts rollout (MY-504) and the subsequent false-alarm reduction and
 boundary fixes (MY-515).
 
-- **Fixture.** `tests/fixtures/structure-numeric-facts.json` holds 110
+- **Fixture.** `tests/fixtures/structure-numeric-facts.json` holds 109
   hand-written guide, announcement, skill and story pairs, labelled before the
   rules they measure were implemented (MY-785 below is the exception): the
   original 96 pairs from MY-504 (57
   natural translations including 27 hard negatives, 36 pairs with one injected
-  error each, and 3 attribution swaps) plus 12 synthetic pairs for `{Cus:Sap,…}`
+  error each, and 3 attribution swaps) plus 11 synthetic pairs for `{Cus:Sap,…}`
   masking, ASCII letter-glued digits (`SOL3`, `T-G0NG`, `HP50%`, `Kernel x2`),
   `5+1x` arithmetic, tagged trailing comparison lookahead, and uppercase ASCII
-  Roman numerals with pronoun `I` protection (7 hard negatives and 5 positives),
+  Roman numerals with pronoun `I` protection (7 hard negatives and 4 positives),
   and 2 hard negatives for the lone bare `1` (MY-785, below).
   Every case runs in both directions. A positive counts as found only when a
   number finding overlaps the injected error.
 
-  | | Before MY-504 (`fe4555f`, 96 cases) | After MY-504 (`1550de7`, 108 cases) | Current (110 cases) |
+  | | Before MY-504 (`fe4555f`, 96 cases) | After MY-504 (`1550de7`, 108 cases) | Current (109 cases) |
   |---|---|---|---|
   | False alarms on natural pairs | 2 / 114 (1.8%) | 14 / 128 (10.9%; 0 / 114 on original 96) | 0 / 132 (0%) |
-  | Missed errors | 48 / 72 (66.7%) | 2 / 82 (2.4%; 0 / 72 on original 96) | 0 / 82 (0%) |
+  | Missed errors | 48 / 72 (66.7%) | 2 / 82 (2.4%; 0 / 72 on original 96) | 0 / 80 (0%) |
   | Attribution swaps found (not claimed) | 0 / 6 | 0 / 6 | 0 / 6 |
 
   In MY-504, the two earlier false alarms were the month name in `11月26日` /
@@ -278,8 +282,9 @@ boundary fixes (MY-515).
   All 96 original cases remain 0 / 114 false alarms and 72 / 72 detections.
   When a lone bare `1` in Chinese stopped being reported (MY-785), the pairs
   of `E37` and `E40`, each a `1` the English left out, became hard negatives
-  (`N65`, `N66`). The two ids now hold the errors that must still be found: a
-  `1` turned into `3`, and an English `1` missing from the Chinese.
+  (`N65`, `N66`). `E37` now holds a `1` turned into `3`, which must still be
+  found. `E40` is gone: an English `1` missing from the Chinese is `E41` run
+  backwards.
 - **Official corpus.** With `--textmap-root data/wutheringdata/Textmaps`, the
   27,385 zh-Hans/en pairs of the official game text (data `9218d61`, 3.7.8)
   that hold a digit are read in both directions.
@@ -315,7 +320,7 @@ boundary fixes (MY-515).
 
     | zh→en / en→zh | Segment, before | Segment, after | Sentence, before | Sentence, after |
     |---|---|---|---|---|
-    | A dropped bare `1` found | 43.3% / 20.0% | 1.7% / 20.0% | 86.0% / 78.3% | 0.7% / 78.3% |
+    | A dropped bare `1` found | 43.3% / 20.0% | 2.3% / 20.0% | 86.0% / 78.3% | 1.0% / 78.3% |
     | `1→N` still raising `number_missing` | 40.0% / 14.3% | 36.3% / 14.3% | 87.3% / 76.7% | 87.0% / 76.7% |
 
     On a segment, `number_missing` was already often lost for `1→N` before

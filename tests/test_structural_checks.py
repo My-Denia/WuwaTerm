@@ -146,7 +146,7 @@ def findings(source: str, target: str) -> list[tuple[str, str | None]]:
         ("今汐", "Jinhsi"),
         ("", "Anything 5"),
         # A bare `1` written in Chinese is not reported on its own.
-        ("添加任意1个角色", "Add any Resonator"),
+        ("添加任意1个<ano=角色>角色</ano>", "Add any <ano=角色>Resonator</ano>"),
         ("每2秒可触发1次", "Can be triggered every 2s"),
         # `上半`/`下半` are `Phase 1`/`Phase 2`.
         ("上半卡池", "Phase 1 banners"),
@@ -272,7 +272,9 @@ def test_structure_checks_report_breaks_in_a_fixed_order(source, target, expecte
             [("number_missing", "1"), ("number_unexpected", "3 times")],
         ),
         # A `1` written in English, or carrying a percent sign, is always reported.
-        ("I have 1 apple", "我有苹果", [("number_missing", "1")]),
+        ("Obtain 1 「星声」", "获得「星声」", [("number_missing", "1")]),
+        # `01` belongs to a time or a date, not to `1个`.
+        ("活动将于12:01结束", "Event ends at 12:00", [("number_missing", "01")]),
         ("提升1%", "Grants a bonus", [("number_missing", "1%")]),
     ],
 )

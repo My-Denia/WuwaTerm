@@ -109,7 +109,6 @@
     {"id": "E37", "bucket": "count", "genre": "skill", "source": "每2秒可触发1次。", "target": "Can be triggered 3 times {Cus:Sap,S=time P=times SapTag=1} every 2s.", "marks": [{"side": "source", "text": "1"}, {"side": "target", "text": "3"}]},
     {"id": "E38", "bucket": "percent", "genre": "skill", "source": "生命值40%。", "target": "HP50%.", "marks": [{"side": "target", "text": "50%"}]},
     {"id": "E39", "bucket": "multiplier", "genre": "guide", "source": "获得枢芯×1。", "target": "Obtain Kernel x2.", "marks": [{"side": "target", "text": "x2"}]},
-    {"id": "E40", "bucket": "count", "genre": "story", "source": "I have 1 apple.", "target": "我有苹果。", "marks": [{"side": "source", "text": "1"}]},
     {"id": "E41", "bucket": "count", "genre": "story", "source": "我有苹果。", "target": "I have 1 apple.", "marks": [{"side": "target", "text": "1"}]},
 
     {"id": "A01", "bucket": "attribution", "genre": "skill", "source": "攻击力20%，暴击率10%", "target": "ATK 10%, CRIT Rate 20%", "marks": [{"side": "target", "text": "10%"}, {"side": "target", "text": "20%"}]},

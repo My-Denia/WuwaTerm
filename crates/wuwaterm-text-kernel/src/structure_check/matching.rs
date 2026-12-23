@@ -344,8 +344,10 @@ pub(super) fn number_findings(
     source_markup: &[MarkupToken],
     target_markup: &[MarkupToken],
 ) -> Vec<StructureFinding> {
-    let (source_numbers, source_builds, source_excuses) = number_tokens(source, source_markup);
-    let (target_numbers, target_builds, target_excuses) = number_tokens(target, target_markup);
+    let (source_numbers, source_builds, source_excuses, source_han) =
+        number_tokens(source, source_markup);
+    let (target_numbers, target_builds, target_excuses, target_han) =
+        number_tokens(target, target_markup);
     let (mut source_used, mut target_used) = pair_tokens(&source_numbers, &target_numbers);
     let (mut source_built, mut target_built) = pair_builds(&source_builds, &target_builds);
     builds_spelled_out(&source_builds, &mut source_built, &target_numbers, &mut target_used);
@@ -353,16 +355,18 @@ pub(super) fn number_findings(
     apply_excuses(&source_numbers, &mut source_used, &source_builds, &mut source_built, &target_excuses);
     apply_excuses(&target_numbers, &mut target_used, &target_builds, &mut target_built, &source_excuses);
 
-    // English writes `a`, or nothing, for the `1` of `1个`, so a bare `1` in
-    // Chinese text is not reported on its own. It still is when the other side
-    // has an unaccounted number: `1→3` shows both.
-    let unreported_one = |text: &str, other_used: &[bool], other_built: &[bool]| {
-        text.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
-            && other_used.iter().chain(other_built).all(|&used| used)
+    // English writes `a`, or nothing, for the `1` of `1个`, so a bare `1` in a
+    // Chinese text checked against a text without Han characters is not
+    // reported on its own. It still is when the other side has an unaccounted
+    // number: `1→3` shows both.
+    let quiet = |own_han: bool, other_han: bool, other_used: &[bool], other_built: &[bool]| {
+        own_han && !other_han && other_used.iter().chain(other_built).all(|&used| used)
     };
-    let source_quiet = unreported_one(source, &target_used, &target_built);
-    let target_quiet = unreported_one(target, &source_used, &source_built);
-    let bare_one = |t: &NumberToken| t.key == "1" && t.facets == PLAIN_FACETS;
+    let source_quiet = quiet(source_han, target_han, &target_used, &target_built);
+    let target_quiet = quiet(target_han, source_han, &source_used, &source_built);
+    // `01` and `1.0` belong to a time, a date or a version, not to `1个`.
+    let bare_one =
+        |t: &NumberToken| t.key == "1" && t.folded == "1" && t.facets == PLAIN_FACETS;
 
     let mut findings = Vec::new();
     let mut push = |rule_id: &'static str, is_source: bool, span: &StructureSpan, used: bool| {

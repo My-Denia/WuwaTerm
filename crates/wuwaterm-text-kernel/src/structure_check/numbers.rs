@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
 use regex::Regex;
 
+use crate::gating::is_cjk;
 use crate::text_spans::is_py_isdigit;
 
 use super::markup::MarkupToken;
@@ -907,7 +908,7 @@ fn scan_digit_numbers(view: &str) -> Vec<(usize, usize)> {
             && pos > 0
             && bytes[pos - 1] == b'.'
             && prev_char(view, pos - 1).is_none_or(|(_, c)| {
-                c != '.' && (!is_py_word_char(c) || ('\u{3400}'..='\u{9fff}').contains(&c))
+                c != '.' && (!is_py_word_char(c) || is_cjk(c))
             }) {
             pos - 1
         } else {
@@ -951,7 +952,7 @@ fn match_en_scale_after(fence: &str, pos: usize) -> Option<(usize, usize, usize)
     const SCALES: &[(&[&str], usize)] = &[(&["thousand"], 3), (&["million"], 6), (&["billion"], 9)];
     let start = skip_ascii_ws(fence, pos);
     // Han text may touch the word, as in `120 million下载`.
-    let glued = |c| is_py_word_char(c) && !('\u{3400}'..='\u{9fff}').contains(&c);
+    let glued = |c| is_py_word_char(c) && !is_cjk(c);
     match_ci_groups(fence, start, SCALES, glued).map(|(shift, end)| (shift, start, end))
 }
 
@@ -1260,7 +1261,7 @@ fn match_en_polarity_after_at(fence: &str, pos: usize) -> Option<(u8, usize)> {
 fn match_polarity_after(fence: &str, pos: usize) -> Option<(u8, usize)> {
     let p0 = skip_ascii_ws(fence, pos);
     // Branch 1 (CN): `[ \t]*(?:[\u3400-\u9fff][ \t]*)?(?P<cn>[及或]?以[上下内])`
-    if let Some(c) = next_char(fence, p0).filter(|c| ('\u{3400}'..='\u{9FFF}').contains(c)) {
+    if let Some(c) = next_char(fence, p0).filter(|&c| is_cjk(c)) {
         let p1 = skip_ascii_ws(fence, p0 + c.len_utf8());
         if let Some(hit) = match_cn_polarity_after_at(fence, p1) {
             return Some(hit);
@@ -1430,7 +1431,7 @@ fn read_facets(fence: &str, start: usize, end: usize, scale_allowed: bool) -> Fa
 pub(super) fn number_tokens(
     text: &str,
     markup: &[MarkupToken],
-) -> (Vec<NumberToken>, Vec<BuildToken>, Vec<Vec<String>>) {
+) -> (Vec<NumberToken>, Vec<BuildToken>, Vec<Vec<String>>, bool) {
     let mut nv = build_numeric_view(text, markup);
     let mut builds = Vec::new();
     let mut in_build = vec![false; nv.view.len()];
@@ -1637,7 +1638,9 @@ pub(super) fn number_tokens(
     }
 
     excuses.retain(|vals| !vals.is_empty());
-    (reportable, builds, excuses)
+    // The view has markup blanked, so this asks about the visible text only.
+    let has_han = nv.view.chars().any(is_cjk);
+    (reportable, builds, excuses, has_han)
 }
 
 #[cfg(test)]
