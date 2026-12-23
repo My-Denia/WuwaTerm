@@ -6,6 +6,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 import json
+import logging
 import re
 
 from .constants import FREE_TEXT_LOCK_MIN_OCCURRENCES, FREE_TEXT_LOCK_MAX_ALIGNED_RATIO
@@ -56,20 +57,21 @@ class ReferencePolicy:
 
 
 def excluded_pairs(value: str | None) -> frozenset[tuple[str, str]]:
-    if not value:
+    if value is None:
         return frozenset()
     try:
         pairs = json.loads(value)
         if isinstance(pairs, list) and all(
             isinstance(pair, list)
             and len(pair) == 2
-            and all(isinstance(v, str) for v in pair)
+            and all(isinstance(v, str) and v.strip() for v in pair)
             for pair in pairs
         ):
             return frozenset((s, t) for s, t in pairs)
-        return frozenset()
-    except (ValueError, TypeError):
-        return frozenset()
+    except (ValueError, TypeError, RecursionError):
+        pass
+    logging.getLogger(__name__).warning("Ignoring invalid %s metadata", PAIR_KEY)
+    return frozenset()
 
 
 def admitted(blocked: frozenset[tuple[str, str]], surface: str, target: str) -> bool:

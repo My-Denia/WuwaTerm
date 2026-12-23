@@ -5,8 +5,8 @@ does not distribute generated game data or generated SQLite databases.
 
 ## Unreleased
 
-- After a dictionary update, translation suggestions omit rare official
-  meanings of ordinary words more often. Lookup still shows every official name.
+- After a dictionary update, translations are less likely to turn ordinary
+  words into game terms. Lookup still shows every official name.
 - In the local workbench and the Core built into the Windows client, updating
   the dictionary or saving model settings no longer holds up other requests.
   Before, a switch waited for every running translation, and term lookups

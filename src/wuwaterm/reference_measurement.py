@@ -96,16 +96,20 @@ def measure_reference_evidence(
     check_cancelled: Callable[[], None] | None = None,
 ) -> list[Evidence]:
     rows: dict[str, dict[str, Evidence]] = defaultdict(dict)
-    reverse: dict[str, dict[str, Evidence]] = defaultdict(dict)
+    reverse: dict[str, set[str]] = defaultdict(set)
+    chinese: set[str] = set()
     for z, e, term in pairs:
         z, e = z.strip(), e.strip()
         if not _CJK.search(z) or not _LATIN.search(e):
             continue
         rows[z].setdefault(e, Evidence(z, e, term)).term |= term
-        reverse[e].setdefault(z, Evidence(source_key(e), z, term)).term |= term
+        chinese.add(z)
+        folded = source_key(e)
+        reverse[e].add(z)
+        rows[folded].setdefault(z, Evidence(folded, z, term)).term |= term
     if not rows:
         return []
-    zh_keys = [z for z in rows if len(z) >= 2]
+    zh_keys = [z for z in chinese if len(z) >= 2]
     zh_scan = TermScanner(zh_keys)
     spellings: dict[str, list[str]] = defaultdict(list)
     for e in reverse:
@@ -142,7 +146,8 @@ def measure_reference_evidence(
                     row.written += patterns[e].search(en) is not None
         if len(en) >= 1200:
             continue
-        seen: set[tuple[str, bool]] = set()
+        seen: set[str] = set()
+        credited: set[tuple[str, str]] = set()
         for clause in _BREAK.split(en):
             words = _WORD.findall(clause)
             if not words:
@@ -156,30 +161,21 @@ def measure_reference_evidence(
                     continue
                 end = b - 1
                 for e in spellings[names[en_keys[index][1:-1]]]:
-                    form = e, text.startswith(e, a + 1)
-                    if form in seen or en.strip("\"'“”. ").lower() == e.lower():
+                    # One vote per aligned line, including mixed case and article variants.
+                    if en.strip("\"'“”. ").lower() == e.lower():
                         continue
-                    seen.add(form)
-                    for z, row in reverse[e].items():
-                        row.occurrences += 1
-                        row.written += z.strip(_ZH_QUOTES).replace(
-                            "·", ""
-                        ) in zh.replace("·", "")
-
-    # Casing variants share observations. Distinct article forms contribute
-    # separately to the folded source and its alternatives.
-    totals: dict[str, dict[str, int]] = defaultdict(dict)
-    hits: dict[tuple[str, str], dict[str, int]] = defaultdict(dict)
-    for e, alternatives in reverse.items():
-        k, spelling = source_key(e), e.lower()
-        for z, row in alternatives.items():
-            totals[k][spelling] = max(totals[k].get(spelling, 0), row.occurrences)
-            h = hits[k, z]
-            h[spelling] = max(h.get(spelling, 0), row.written)
-            rows[k].setdefault(z, Evidence(k, z, row.term)).term |= row.term
-    for (k, z), h in hits.items():
-        rows[k][z].occurrences = sum(totals[k].values())
-        rows[k][z].written = sum(h.values())
+                    folded = source_key(e)
+                    if folded not in seen:
+                        seen.add(folded)
+                        for row in rows[folded].values():
+                            row.occurrences += 1
+                    # Only credit translations attached to the spelling we saw.
+                    for z in reverse[e]:
+                        if (folded, z) not in credited:
+                            credited.add((folded, z))
+                            rows[folded][z].written += z.strip(_ZH_QUOTES).replace(
+                                "·", ""
+                            ) in zh.replace("·", "")
     _inherit(rows)
     return [row for targets in rows.values() for row in targets.values()]
 

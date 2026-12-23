@@ -204,6 +204,33 @@ def test_rare_renderings_stay_searchable_but_leave_model_references(tmp_path):
     assert {r.zh for r in prepared.references} == {"雷恩", "维米拉"}
 
 
+def test_invalid_pair_metadata_warns_without_suppressing_references(tmp_path, caplog):
+    from wuwaterm.sentence import SentenceTranslator
+
+    db = _records_only_db(tmp_path)
+    with connect(db) as conn:
+        conn.execute(
+            "INSERT INTO metadata VALUES ('excluded_reference_pairs', ?)",
+            (json.dumps([["wren", "雷恩"], ["private-content"]]),),
+        )
+    translator = SentenceTranslator(db)
+    prepared = translator._lock_terms_with_references("Wren arrived.", to_chinese=True)
+    assert [ref.zh for ref in prepared.references] == ["雷恩"]
+    assert caplog.messages.count("Ignoring invalid excluded_reference_pairs metadata") == 1
+    assert "private-content" not in caplog.text
+
+
+def test_mixed_case_mentions_count_once_per_parallel_line():
+    from wuwaterm.reference_measurement import measure_reference_evidence
+
+    rows = measure_reference_evidence(
+        [("雷恩", "Wren", True), ("雷恩", "The Wren", True)],
+        [("雷恩来了。", "Wren saw a wren and the Wren.")],
+    )
+    row = next(r for r in rows if r.source == "wren")
+    assert (row.occurrences, row.written) == (1, 1)
+
+
 def test_nested_rendering_credits_the_shorter_term(tmp_path):
     db = _make_terms_db(tmp_path, "nested.db", [
         TermRecord("core_term", "fixture", "1", "1", "海蚀", "Waveworn"),
