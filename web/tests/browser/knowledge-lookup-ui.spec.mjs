@@ -447,7 +447,7 @@ test.describe('WC desktop (1440x900)', () => {
     await expect(page.getByTestId('prompt-references-included')).toContainText('本次提示词包含的内容');
     await expect(page.getByTestId('prompt-references-adoption-boundary')).toContainText('系统未判断译文是否采用了这些内容');
     await expect(page.getByTestId('prompt-references-truncated')).toContainText('截断');
-    await expect(page.getByTestId('prompt-references-multi-call')).toContainText('不将其中某一次标为最终译文的来源');
+    await expect(page.getByTestId('prompt-references-multi-call')).toContainText('按次列出');
     await expect(page.getByTestId('prompt-references-group-locked_term')).toContainText('今汐');
     await expect(page.getByTestId('prompt-references-group-dictionary_reference')).toContainText('声骸');
     await expect(page.getByTestId('prompt-references-group-domain_knowledge')).toContainText('<b>plain</b>');
@@ -650,7 +650,7 @@ test.describe('WC desktop (1440x900)', () => {
 
     await switchTo(page, 'English');
     await expect(page.getByTestId('tm-receipt-no-model')).toHaveText(S_EN.tmReceipt.noModelCalledGeneral);
-    await expect(page.getByTestId('tm-receipt-no-model')).not.toContainText('all segments reused');
+    await expect(page.getByTestId('tm-receipt-no-model')).not.toContainText('All reused from memory');
 
     // Now confirm seg 2 as well, clear target, and re-run: all 2 reused from TM (retranslated === 0).
     await switchTo(page, '中文');

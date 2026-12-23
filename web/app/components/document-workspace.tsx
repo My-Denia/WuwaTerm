@@ -590,7 +590,7 @@ export function DocumentWorkspace() {
     pendingReview: (lookupPersisted.pendingReview?.length ?? 0) > 0,
   }), [termbase.termbaseDirty, tm.tmDirty, lookupPersisted.pendingReview]);
 
-  const { saveView, guard, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
+  const { saveView, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
     holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, paragraphProtection, entityProfiles,
     importedCanonical, downloadedCanonical, resetSignal, checkInFlight, sidebarUnsaved,
   });
@@ -1134,7 +1134,7 @@ export function DocumentWorkspace() {
           sourceLength={sourceLength} targetLength={targetLength} charCountText={charCountText}
           validInput={validInput} reviewsClosed={reviewsClosed} translationClosed={translationClosed}
           semanticRunActive={semanticRunActive} holdsWork={holdsWork} basisChanged={basisChanged}
-          waitedSeconds={waitedSeconds} copied={copy?.text === target ? copy.result : null} saveStateText={saveStateText} guard={guard}
+          waitedSeconds={waitedSeconds} copied={copy?.text === target ? copy.result : null} saveStateText={saveStateText}
           noticeText={noticeText} errorTextValue={errorTextValue} errorDetails={errorDetails}
           termbaseFeedback={termbase.termbaseFeedback} editorLayout={editorLayout}
           onToggleEditorLayout={() => setEditorLayout(prev => (prev === 'split' ? 'stacked' : 'split'))}

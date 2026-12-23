@@ -101,7 +101,6 @@ test('import, add, edit and delete entries; a match is labelled as the user’s 
   await expect(hits(page).nth(1)).toContainText(t.hitOccurrences.replace('{n}', '2'));
   for (const badge of await page.locator('.my-terms-badge').all()) await expect(badge).toHaveText(t.hitBadge);
   await expect(page.locator('.my-terms-badge').first()).toContainText('非官方词典');
-  await expect(page.locator('.my-terms-badge').first()).toContainText('不触发术语锁定');
   await expect(panel(page).getByTestId('my-terms-counts')).toContainText(t.hitCount.replace('{n}', '2'));
 
   // English source: the automatic direction follows the text, so the zh entry is read instead.

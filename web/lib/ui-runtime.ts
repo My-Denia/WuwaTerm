@@ -25,6 +25,11 @@ export function isLocalCore() {
   return localTransport !== undefined;
 }
 
+// Only the public site spends a shared allowance: a self-hosted instance has its own and local Core has none.
+export function usesSharedQuota() {
+  return !isSelfHosted() && !isLocalCore();
+}
+
 export function workbenchFetch(path: string, init: RequestInit) {
   return localTransport ? localTransport(path, init) : fetch(workbenchPath(path), init);
 }

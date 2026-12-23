@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { msg } from '../../lib/messages.ts';
-import { expectEditorValue, fillEditor, setEditorSelection } from '../helpers/editor.mjs';
+import { expectEditorValue, fillEditor, openMoreLookups, setEditorSelection } from '../helpers/editor.mjs';
 import { BASE, fillPair, openManuscript, poolBody, switchTo } from '../helpers/semantic-routes.mjs';
 import { dictionary, echo, FRESH_MATCHER_REVISION, hash } from '../fixtures/manuscript.mjs';
 
@@ -219,6 +219,7 @@ for (const [label, viewport] of [
     await expect(page.locator('.pool-strip')).toContainText('100', { timeout: 30_000 });
 
     if (label === 'mobile') {
+      await openMoreLookups(page);
       await expect(page.getByTestId('knowledge-lookup')).toBeVisible();
       for (const [language, name] of [['中文', '翻译全文'], ['English', 'Translate all']]) {
         await switchTo(page, language);

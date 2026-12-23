@@ -27,6 +27,7 @@ import { highlightSegments } from '../../lib/review-report.js';
 import { compactScalarContext } from '../../lib/review-navigation.js';
 import { fill, msg } from '../../lib/messages';
 import { semanticMsg, type SemanticMessages } from '../../lib/semantic-messages';
+import { usesSharedQuota } from '../../lib/ui-runtime';
 import type { PoolView } from '../../lib/runtime-store';
 import { numberLocale, type UiLanguage } from '../../lib/ui-language';
 import { longExportRows as rowsOf } from '../../lib/workbench-persistence';
@@ -979,7 +980,7 @@ export function SemanticWorkbench(props: Props) {
         )}
       </div>
       {<>
-        {pool.kind !== 'off' && pendingViews.length > 0 && !runActive && <p className="run-estimate">{fill(s.estimate, { n: pendingViews.length, chars: estimateChars.toLocaleString(locale) })}
+        {usesSharedQuota() && pendingViews.length > 0 && !runActive && <p className="run-estimate">{fill(s.estimate, { n: pendingViews.length, chars: estimateChars.toLocaleString(locale) })}
           {poolData ? ` ${fill(s.estimateRemaining, { n: poolData.translations.remaining.toLocaleString(locale), chars: poolData.characters.remaining.toLocaleString(locale) })}` : ''}
           {poolData && (poolData.translations.remaining < pendingViews.length || poolData.characters.remaining < estimateChars) ? ` ${s.estimateShort}` : ''}</p>}
         <div className="actions">

@@ -188,9 +188,9 @@ export function workbenchTerminalGuide(
 export function workbenchChecklist(lang: LocalLang): string[] {
   if (lang === 'zh') {
     return [
-      '先保存术语编辑，下载稿件、TM 和个人词表并确认已保存。',
+      '先保存术语修改，下载稿件、翻译记忆和我的术语并确认已保存。',
       '保留旧页，在新地址打开并导入核对后再关旧页。',
-      '官方词库会保留；本次模型设置重启后需重填。',
+      '官方词典会保留；本次模型设置重启后需重填。',
       '本页不会自动停机或刷新；断连后仍可查看和复制命令。',
     ];
   }

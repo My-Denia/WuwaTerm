@@ -69,7 +69,7 @@ test('markdown export is a request-free local snapshot consistent with the resul
 
   const markdown = await download(page, '导出 Markdown 报告');
   expect(markdown.name).toBe('wuwaterm-report.md');
-  expect(markdown.text).toContain('当前报告');
+  expect(markdown.text).toContain('结果是最新的');
   expect(markdown.text).toContain('术语发现（2）');
   expect(markdown.text).toContain('`今汐`');
   expect(markdown.text).toContain('`Jinhsi`');
@@ -85,7 +85,7 @@ test('markdown export is a request-free local snapshot consistent with the resul
   expect(markdown.text).toContain('术语发现（2）');
 
   const english = await download(page, 'Export Markdown report', 'English');
-  expect(english.text).toContain('Current report');
+  expect(english.text).toContain('Up to date');
   expect(english.text).toContain('Term findings (2)');
   expect(english.text).toContain('`今汐`');
   expect(apiRequests).toHaveLength(0);
@@ -115,9 +115,9 @@ test('edited manuscripts export with stale wording, imported history with untrus
   const content = serializeWorkfile({ source: saved.source, target: saved.target, direction: saved.direction, alignments: null, choices: [choice], history });
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'draft.json', mimeType: 'application/json', buffer: Buffer.from(content) });
   await page.getByRole('dialog', { name: '用导入的稿件替换当前稿件？' }).getByRole('button', { name: '导入并替换', exact: true }).click();
-  await expect(page.locator('.review-summary')).toContainText('历史报告');
+  await expect(page.locator('.review-summary')).toContainText('旧报告');
   const imported = await download(page, '导出 Markdown 报告');
-  expect(imported.text).toContain('导入的历史报告');
+  expect(imported.text).toContain('导入的旧报告');
   expect(imported.text).toContain('本地保留的局部选择（1）');
   expect(reviews).toHaveLength(1);
 });

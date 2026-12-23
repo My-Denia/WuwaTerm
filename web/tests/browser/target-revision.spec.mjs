@@ -40,7 +40,7 @@ async function open(page, data = engine.cases[0], responder) {
   await fillEditor(page, '#review-target', data.before_request.target);
   if (data.before_request.direction === 'zh') await page.getByLabel('译文语言').selectOption('zh');
   await page.getByRole('button', { name: '检查术语', exact: true }).click();
-  await expect(page.locator('.review-summary')).toContainText('当前报告');
+  await expect(page.locator('.review-summary')).toContainText('结果是最新的');
   return requests;
 }
 async function start(page, index = 0) {
@@ -126,7 +126,7 @@ for (const [caseIndex, fragment] of [[0, 'sound shell'], [1, 'Jinxi'], [2, '回�
     await start(page, findingIndex); await select(page, fragment, caseIndex === 3 ? 1 : 0);
     await dialog(page).getByRole('button', { name: confirmName }).click();
     await page.getByRole('button', { name: '检查术语', exact: true }).click();
-    await expect(page.locator('.review-summary')).toContainText('当前报告');
+    await expect(page.locator('.review-summary')).toContainText('结果是最新的');
     expect(requests.length).toBe(2); expect(requests[1]).toEqual(data.after_request);
     await info.attach('request-response-map-real-engine', { body: JSON.stringify({ requests, after_report: data.after_report }, null, 2), contentType: 'application/json' });
   });
@@ -161,7 +161,7 @@ test('adoption is separate; unchanged-text staged choice can revise and explicit
   await start(page); await select(page, 'sound shell'); await dialog(page).getByRole('button', { name: confirmName }).click();
   expect(JSON.parse(await download(page, '保存稿件')).choices).toEqual(adopted.choices); expect(requests.length).toBe(1);
   await page.getByRole('button', { name: '检查术语', exact: true }).click();
-  await expect(page.locator('.review-summary')).toContainText('当前报告');
+  await expect(page.locator('.review-summary')).toContainText('结果是最新的');
   expect(requests[1]).toEqual(data.choice_recheck_request);
 });
 

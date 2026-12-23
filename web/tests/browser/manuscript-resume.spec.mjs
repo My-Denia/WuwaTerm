@@ -130,7 +130,7 @@ test('Chinese UI: disk-save -> close session -> fresh context -> reopen from fil
   await page2.locator('.alignment-panel > summary').click();
   await expect(page2.locator('.alignment-row')).toHaveCount(1);
   // Verify reports are untrusted historical reports (summaryImported)
-  await expect(page2.locator('.review-stale')).toContainText('来自文件的历史报告，仅供参考，不是当前认证。');
+  await expect(page2.locator('.review-stale')).toContainText('这是文件里的旧报告，重新检查可看当前结果。');
 
   // Verify NO automatic check was made upon import (reviews request count remains 0 in session 2)
   const reviewCallsSession2 = requests2.filter(r => r.pathname === '/api/reviews');

@@ -347,7 +347,7 @@ test('source/target edit, clear, check initiation during read preserve newer wor
   // Read resolves: generation changed, so A must NOT replace newer work
   await page.evaluate(() => window.__resolveRead('file-a.json'));
   await expectEditorValue(page, '#review-source', '初始1已修改。');
-  await expect(page.locator('.notice-state')).toHaveText('读取文件期间稿件发生变化，未覆盖当前内容，请重新导入。');
+  await expect(page.locator('.notice-state')).toHaveText('读取时稿件改过，没有导入，请重试。');
 
   // 2. Clear draft during read
   await page.getByLabel('选择稿件文件').setInputFiles({
@@ -361,7 +361,7 @@ test('source/target edit, clear, check initiation during read preserve newer wor
   await page.evaluate(() => window.__resolveRead('file-b.json'));
   // Newer clear is preserved
   await expectEditorValue(page, '#review-source', '');
-  await expect(page.locator('.notice-state')).toHaveText('读取文件期间稿件发生变化，未覆盖当前内容，请重新导入。');
+  await expect(page.locator('.notice-state')).toHaveText('读取时稿件改过，没有导入，请重试。');
 
   // Undo restores the draft before clear
   await page.getByRole('button', { name: '撤销修订', exact: true }).click();
@@ -381,7 +381,7 @@ test('source/target edit, clear, check initiation during read preserve newer wor
   // C resolves while check is in flight: check initiation changed generation
   await page.evaluate(() => window.__resolveRead('file-c.json'));
   await expectEditorValue(page, '#review-source', '初始1已修改。');
-  await expect(page.locator('.notice-state')).toHaveText('读取文件期间稿件发生变化，未覆盖当前内容，请重新导入。');
+  await expect(page.locator('.notice-state')).toHaveText('读取时稿件改过，没有导入，请重试。');
   releaseCheck();
 });
 
@@ -460,12 +460,12 @@ test('owning read error and changed-during-read relocalize correctly on Chinese/
 
   await fillEditor(page, '#review-source', '测试变动。');
   await page.evaluate(() => window.__resolveRead('file-a.json'));
-  await expect(page.locator('.notice-state')).toHaveText('读取文件期间稿件发生变化，未覆盖当前内容，请重新导入。');
+  await expect(page.locator('.notice-state')).toHaveText('读取时稿件改过，没有导入，请重试。');
 
   // Switch language to English
   await page.getByRole('button', { name: 'English', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-  await expect(page.locator('.notice-state')).toHaveText('The manuscript changed while the file was being read; nothing was overwritten. Please import again.');
+  await expect(page.locator('.notice-state')).toHaveText('The manuscript changed while reading; import again.');
 
   // Trigger owning read error
   await page.getByLabel('Choose a manuscript file').setInputFiles({

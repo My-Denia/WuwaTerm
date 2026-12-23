@@ -183,6 +183,7 @@ export async function openInspectorTab(page, tab) {
 
 /** On an empty quick page the saved-term, concordance and memory cards wait behind one line. */
 export async function openMoreLookups(page) {
-  const summary = page.locator('.more-lookups > summary');
-  if (await summary.isVisible()) await summary.click();
+  const more = page.locator('.more-lookups');
+  const summary = more.locator('summary').first();
+  if (await summary.isVisible() && await more.getAttribute('open') === null) await summary.click();
 }

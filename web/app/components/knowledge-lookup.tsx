@@ -343,7 +343,6 @@ export function KnowledgeLookup({
       </div>
 
       <div id={bodyId} hidden={!shown}>
-        <p className="track-note" data-testid="knowledge-lookup-note">{k.subtitle}</p>
         <form onSubmit={submit}>
           <label htmlFor={inputId} className="visually-hidden">{k.label}</label>
           <div className="input-row">

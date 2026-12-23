@@ -36,6 +36,7 @@ import {
 import { segmentParagraphs } from '../../lib/tm-segment';
 import { fill, failureDetails, msg } from '../../lib/messages';
 import { semanticMsg } from '../../lib/semantic-messages';
+import { usesSharedQuota } from '../../lib/ui-runtime';
 import type { PoolView } from '../../lib/runtime-store';
 import type { UiLanguage } from '../../lib/ui-language';
 import { currentSubtitleQaView, isRunActive, type WorkbenchController, type WorkbenchSnapshot } from '../../lib/workbench-controller';
@@ -546,7 +547,7 @@ export const TargetedReviewLayer = memo(function TargetedReviewLayer({ doc, snap
     {expanded && <>
       <p className="track-note">{l.trNote}</p>
       {plan.items.length === 0 ? <p className="track-note">{l.trNone}</p> : <>
-        {pool.kind !== 'off' && <p className="run-estimate">{fill(l.trCost, { n: plan.batches.length })}</p>}
+        {usesSharedQuota() && <p className="run-estimate">{fill(l.trCost, { n: plan.batches.length })}</p>}
         <div className="actions">
           <button type="button" className="secondary-button" disabled={running || reviewsClosed || plan.batches.length === 0} onClick={() => void doc.runTargetedReview()}>
             {running ? l.trRunning : fill(summary.checked ? l.trRerun : l.trRun, { n: plan.items.length - plan.skipped.length })}

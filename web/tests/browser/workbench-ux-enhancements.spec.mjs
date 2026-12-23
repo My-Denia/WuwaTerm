@@ -240,7 +240,7 @@ test('promote term finding, semantic issue, and editor selection to in-memory pe
   const alreadyBtn = page.locator('.review-findings .term-result').first().getByRole('button', { name: M.termbase.alreadyInTermbase, exact: true });
   await expect(alreadyBtn).toBeVisible();
   await alreadyBtn.click();
-  await expect(page.locator('.termbase-promote-status')).toContainText('已有相同条目');
+  await expect(page.locator('.termbase-promote-status')).toContainText('已在我的术语里');
   await expect(page.locator('[data-inspector-tab="terms"] .inspector-badge')).toHaveText('1');
 
   // 2) Promote from semantic issue -> uses suggested replacement.

@@ -78,7 +78,7 @@ export function summarizeReview(report) {
   const segments = [`术语通过 ${parts.verified}`, `冲突 ${parts.conflicts}`, `待确认 ${parts.needs}`];
   if (parts.notEvaluated > 0) segments.push(`未评估 ${parts.notEvaluated}`);
   if (parts.truncated) segments.push('结果已截断');
-  if (parts.zeroCoverage) segments.push('零覆盖');
+  if (parts.zeroCoverage) segments.push('没检查到内容');
   const headline = parts.headline === 'fail' ? '未通过' : parts.headline === 'needs_check' ? '待确认' : '部分通过';
   return {
     headline,

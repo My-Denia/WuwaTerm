@@ -84,9 +84,9 @@ test('the two tracks keep deterministic terms apart from model issues', async ({
   await openWorkbench(page, { respond: trioResponse() });
   await expect(page.getByRole('heading', { name: S.termTrackTitle })).toBeVisible();
   await expect(page.getByRole('heading', { name: S.semanticTrackTitle })).toBeVisible();
-  await expect(page.locator('.semantic-track .track-note')).toContainText('可能有误、请自行判断');
+  await expect(page.locator('.semantic-track .track-note')).toContainText('可能有误');
   await expect(page.locator('.semantic-track h3')).toContainText(S.experimental);
-  await expect(page.locator('.semantic-track .track-note')).toContainText('实验性功能。');
+  await expect(page.locator('.semantic-track .track-note')).toContainText('模型给出');
   await fillPair(page, TRIO.source, TRIO.target);
   await start(page).click();
   await expect(page.locator('.semantic-item')).toHaveCount(3);

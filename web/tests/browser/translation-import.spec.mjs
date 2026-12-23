@@ -9,7 +9,7 @@ const BASE = process.env.WUWATERM_BROWSER_URL ?? '';
 const NEW = { source: '今汐。', target: 'Jinhsi.' };
 const NEXT = { source: '声骸。', target: 'Echo.' };
 const STALE = '迟到文件原文。';
-const CHANGED = '读取文件期间稿件发生变化，未覆盖当前内容，请重新导入。';
+const CHANGED = '读取时稿件改过，没有导入，请重试。';
 
 const POOL = {
   status: 'available',

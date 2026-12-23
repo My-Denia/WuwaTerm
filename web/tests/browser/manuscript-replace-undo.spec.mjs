@@ -367,7 +367,7 @@ for (const origin of ['checked', 'imported']) test(`import undo restores both ${
   const markdown = await downloadText(page, '导出 Markdown 报告');
   expect(markdown).toContain(A.source);
   expect(markdown).not.toContain(B.source);
-  expect(markdown).toContain(origin === 'imported' ? '导入的历史报告' : '报告已过期');
+  expect(markdown).toContain(origin === 'imported' ? '导入的旧报告' : '报告已过期');
   await expect(page.locator('.review-current')).toHaveCount(0);
   if (origin === 'imported') await expect(page.locator('.choice-records')).toContainText('待确认');
   // The earlier ordinary choice undo entry still exists beneath both imports.

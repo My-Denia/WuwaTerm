@@ -170,7 +170,7 @@ test('503 localized_terms_unavailable degrades cleanly and never falls back to b
   await page.locator('#term-query').fill('금희');
   await page.locator('.term-lookup').getByRole('button', { name: '查术语', exact: true }).click();
 
-  await expect(page.locator('.term-lookup .error-panel')).toContainText('四语官方词表');
+  await expect(page.locator('.term-lookup .error-panel')).toContainText('没有四语词典');
   await expect(page.locator('.term-lookup .request-id code')).toHaveText('req-503-loc');
   await expect(page.getByTestId('localized-conclusion')).toHaveCount(0);
   await expect(page.getByTestId('localized-review-later')).toHaveCount(0);
@@ -210,8 +210,8 @@ test('localized-terms-candidates-v1 sends match=candidates, displays natural tie
   await page.locator('.term-lookup').getByRole('button', { name: '查术语', exact: true }).click();
 
   expect(traffic.localized).toEqual([{ q: '音骸', sourceLang: 'ja', match: 'candidates' }]);
-  await expect(page.getByTestId('localized-conclusion')).toContainText('1 条精确官方词条');
-  await expect(page.getByTestId('localized-conclusion')).toContainText('2 条相近候选');
+  await expect(page.getByTestId('localized-conclusion')).toContainText('精确 1 条');
+  await expect(page.getByTestId('localized-conclusion')).toContainText('相近 2 条');
 
   const badges = page.getByTestId('localized-match-kind');
   await expect(badges).toHaveCount(3);
@@ -337,7 +337,7 @@ test('zh/en misses prefill My terms with right direction and refuse silent trunc
 
   await page.getByTestId('term-mode-localized').click();
 
-  // 1. Japanese miss & pending item must NEVER offer "添加个人术语".
+  // 1. Japanese miss & pending item must NEVER offer "加入我的术语".
   await page.getByTestId('term-lang-ja').click();
   await page.locator('#term-query').fill('未収録の日本語用語');
   await page.locator('.term-lookup').getByRole('button', { name: '查术语', exact: true }).click();
@@ -346,7 +346,7 @@ test('zh/en misses prefill My terms with right direction and refuse silent trunc
   await page.getByTestId('localized-review-later').click();
   await expect(page.getByTestId('localized-review-item').first().getByTestId('localized-review-add-term')).toHaveCount(0);
 
-  // 2. Korean miss & pending item must NEVER offer "添加个人术语".
+  // 2. Korean miss & pending item must NEVER offer "加入我的术语".
   await page.getByTestId('term-lang-ko').click();
   await page.locator('#term-query').fill('미등록한국어용어');
   await page.locator('.term-lookup').getByRole('button', { name: '查术语', exact: true }).click();
@@ -354,7 +354,7 @@ test('zh/en misses prefill My terms with right direction and refuse silent trunc
   await page.getByTestId('localized-review-later').click();
   await expect(page.locator('[data-testid="localized-review-item"][data-lang="ko"]').getByTestId('localized-review-add-term')).toHaveCount(0);
 
-  // 3. Chinese miss offers "添加个人术语" -> opens My terms, prefills source & direction 'en', waits for user target.
+  // 3. Chinese miss offers "加入我的术语" -> opens My terms, prefills source & direction 'en', waits for user target.
   await page.getByTestId('term-lang-zh').click();
   await page.locator('#term-query').fill('黑海岸新词');
   await page.locator('.term-lookup').getByRole('button', { name: '查术语', exact: true }).click();

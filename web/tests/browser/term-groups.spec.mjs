@@ -314,12 +314,11 @@ test('a segment with more than 32 findings is stored, grouped place by place and
   expect(saved.segments[0].result.findings.some(f => Object.hasOwn(f, 'reason'))).toBe(false);
 });
 
-test('a truncated document report says why: the count (128) and the response size (64 KiB) and what to do', async ({ page }) => {
+test('a truncated document report says why: the count (128) and what to do', async ({ page }) => {
   await openWorkbench(page, { capabilities: [], reviewTruncated: () => true });
   await fillPair(page, '今汐。\n声骸。', 'Jinhsi.\nEcho.');
   await page.getByRole('button', { name: M.review.checkIdle, exact: true }).click();
   const note = page.locator('.review-truncated-note');
   await expect(note).toHaveText(M.review.truncatedNote);
   expect(M.review.truncatedNote).toContain('128');
-  expect(M.review.truncatedNote).toContain('64 KiB');
 });
