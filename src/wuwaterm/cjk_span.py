@@ -176,8 +176,9 @@ and translation cache keys change with the revision.
 
 wuwaterm-cjk-matcher-v16 withdraws a two- or three-character name that only
 cuts a longer, unrecorded name (卡洛 = Carlow inside 卡洛娅), see
-``name_boundary``. Translation references, no-model locks, knowledge
-retrieval and review-v2's source side read the same decision. The matcher
+``name_boundary``. Translation references, no-model locks, the knowledge
+cards of a translation and review-v2's source side read the same decision;
+/v1/knowledge/query does not. The matcher
 functions, lexicon slice and single-character name sets are the v12 ones, so
 the measured table is not hashed here: a table for new game data normally ships
 with a database rebuilt from it, whose dictionary revision separates the two. A

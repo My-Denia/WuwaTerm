@@ -3,10 +3,10 @@
 
 Intended layers (must stay aligned with docs/architecture.md):
 
-  domain core:     attribution_candidates, corpus_retrieval, dialogue_corpus, domain_knowledge,
+  domain core:     attribution_candidates, dialogue_corpus, domain_knowledge,
                    entity_graph, evidence, fuzzy_index, knowledge_db, knowledge_inspect,
                    knowledge_probes, knowledge_runtime, lookup, normalize, models, review,
-                   parallel_example, cjk_span, document_anchor, doc_ledger,
+                   cjk_span, document_anchor, doc_ledger,
                    protected_text, english_plural, segmentation,
                    semantic_review_contract, single_char_context,
                    skill_references, structural_checks, term_classification,
@@ -43,7 +43,6 @@ API_ALLOWED_WUWATERM_MODULES = frozenset(
 DOMAIN_CORE = frozenset(
     {
         "attribution_candidates",
-        "corpus_retrieval",
         "dialogue_corpus",
         "domain_knowledge",
         "entity_graph",
@@ -55,7 +54,6 @@ DOMAIN_CORE = frozenset(
         "knowledge_runtime",
         "lookup",
         "native_kernel",
-        "parallel_example",
         "normalize",
         "models",
         "name_boundary",
@@ -98,7 +96,6 @@ PURE_MATCHING = frozenset(
         "knowledge_probes",
         "name_boundary",
         "native_kernel",
-        "parallel_example",
         "term_matching",
         "term_preparation",
         "cjk_span",
@@ -116,7 +113,7 @@ PURE_MATCHING = frozenset(
 )
 PURE_MATCHING_FORBIDDEN_STORAGE = frozenset(
     {
-        "corpus_retrieval", "db", "dialogue_corpus", "entity_graph", "knowledge_db",
+        "db", "dialogue_corpus", "entity_graph", "knowledge_db",
         "knowledge_runtime", "lookup", "review",
     }
 )
