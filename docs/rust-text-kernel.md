@@ -22,8 +22,8 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 
 The Python loader checks for callable methods, not a package version.
 Wheel 0.4.2 passes this check but lacks the numeric scale fixes in 0.4.3.
-The released 0.4.3 wheel also passes. Upgrade to 0.4.4 for the fix that
-preserves the decimal point in numbers such as `.5`.
+Wheel 0.4.4 preserves the decimal point in numbers such as `.5`. Upgrade
+to 0.4.5 for the Chinese number checks shipped with Core 0.37.0.
 The required methods are
 `GatedTermMatcher.select_projected_spans_batch`, `paired_tag_integrity` and
 `attribute_signature`. Install the native wheel
