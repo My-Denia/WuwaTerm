@@ -484,11 +484,8 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
     _, plan_a = tr_a.plan_translation("夜归释放了冷凝技能。", to_chinese=False)
     _, plan_b = tr_b.plan_translation("夜归释放了冷凝技能。", to_chinese=False)
     assert plan_a is not None and plan_b is not None
-    assert tr_a.build_request_spec(plan_a, policy=policy_a).request_identity() == (
-        tr_b.build_request_spec(plan_b, policy=policy_b).request_identity()
-    )
-    assert tr_a.build_request_spec(plan_a, policy=policy_a).messages == (
-        tr_b.build_request_spec(plan_b, policy=policy_b).messages
+    assert tr_a.build_request_spec(plan_a, policy=policy_a).wire_payload() == (
+        tr_b.build_request_spec(plan_b, policy=policy_b).wire_payload()
     )
 
     # 2. Mounted knowledge.db: protected HTML path injects soft KB from visible text only,

@@ -2222,15 +2222,8 @@ def test_paragraph_repair_trigger_and_fallback_outcomes(monkeypatch, sample_db, 
         assert posts[1]["user"] == source
 
 
-@pytest.mark.parametrize(
-    ("script", "source", "with_context", "expected_out"),
-    [
-        ([MERGED_ANSWER, INSERT_TITLE], SMALL_SOURCE, True, MERGED_ANSWER),
-        ([httpx.ReadTimeout("slow"), "译文"], "A short English line.", False, None),
-    ],
-)
-def test_the_admission_guard_runs_before_corrective_call(monkeypatch, sample_db, script, source, with_context, expected_out):
-    translator, posts = _thinking_llm(monkeypatch, sample_db, script, thinking_en_zh="auto")
+def test_the_admission_guard_runs_before_corrective_call(monkeypatch, sample_db):
+    translator, posts = _thinking_llm(monkeypatch, sample_db, [MERGED_ANSWER, INSERT_TITLE])
     calls: list[int] = []
 
     def guard():
@@ -2238,17 +2231,12 @@ def test_the_admission_guard_runs_before_corrective_call(monkeypatch, sample_db,
         if len(calls) > 1:
             raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="budget")
 
-    ctx = _empty_context() if with_context else None
-    if expected_out is not None:
-        assert _run_with_deadline(translator, source, None, context=ctx, before_llm_call=guard) == expected_out
-    else:
-        with pytest.raises(LLMTranslationError) as caught:
-            _run_with_deadline(translator, source, None, context=ctx, before_llm_call=guard)
-        assert caught.value.reason == "timeout"
+    out = _run_with_deadline(translator, SMALL_SOURCE, None, context=_empty_context(), before_llm_call=guard)
+    assert out == MERGED_ANSWER
     assert len(calls) == 2 and len(posts) == 1
 
 
-def test_the_repair_steps_thinking_up_when_the_first_attempt_had_none(monkeypatch, sample_db):
+def test_a_long_tagged_document_is_repaired_by_a_second_full_request(monkeypatch, sample_db):
     from wuwaterm.sentence import _paragraph_line_counts
 
     source = "\n\n".join(f"Line {i}." for i in range(25))
@@ -2257,60 +2245,16 @@ def test_the_repair_steps_thinking_up_when_the_first_attempt_had_none(monkeypatc
     repaired = "\n\n".join(f"第{i}行。" for i in range(25)).replace(
         "第0行。", "<te href=1>第0行。</te>"
     )
-    translator, posts = _thinking_llm(monkeypatch, sample_db, [merged, repaired], thinking_en_zh="auto")
+    translator, posts = _thinking_llm(monkeypatch, sample_db, [merged, repaired])
     out = _translate_opt(translator, source, _empty_context(), to_chinese=True)
     assert len(_paragraph_line_counts(out)) == len(_paragraph_line_counts(source)) == 25
-    assert len(posts) == 2 and posts[0]["reasoning"] == THINKING_DISABLED and posts[1]["reasoning"] == THINKING_LOW
+    assert len(posts) == 2
 
 
-def test_auto_timeout_fallback_and_budget_bounds(monkeypatch, sample_db):
-    t1, p1 = _thinking_llm(monkeypatch, sample_db, [httpx.ReadTimeout("slow"), "译文"], thinking_en_zh="auto")
-    assert _translate_opt(t1, "A short English line.", None, to_chinese=True) == "译文"
-    assert [p["reasoning"] for p in p1] == [THINKING_LOW, THINKING_DISABLED]
-    assert (p1[0]["read_timeout"], p1[1]["read_timeout"]) == (DEFAULT_LLM_TIMEOUT_SECONDS, 20.0)
-
-    t2, p2 = _thinking_llm(monkeypatch, sample_db, [httpx.ReadTimeout("slow"), "译文"], thinking_en_zh="auto")
-    assert _run_with_deadline(t2, "A short English line.", 19.0) == "译文"
-    assert len(p2) == 2 and 15.0 <= p2[1]["read_timeout"] < 17.5
-
-    t3, p3 = _thinking_llm(monkeypatch, sample_db, [httpx.ReadTimeout("slow")], thinking_en_zh="auto")
-    with pytest.raises(LLMTranslationError) as c3:
-        _run_with_deadline(t3, "A short English line.", 8.0)
-    assert c3.value.reason == "timeout" and len(p3) == 1
-
-    t4, p4 = _thinking_llm(monkeypatch, sample_db, [MERGED_ANSWER])
-    assert _run_with_deadline(t4, SMALL_SOURCE, 12.0, context=_empty_context()) == MERGED_ANSWER and len(p4) == 1
-
-    t5, p5 = _thinking_llm(monkeypatch, sample_db, [httpx.ReadTimeout("slow"), httpx.ReadTimeout("slow")], thinking_en_zh="auto")
-    with pytest.raises(LLMTranslationError) as c5:
-        _translate_opt(t5, "A short English line.", None, to_chinese=True)
-    assert c5.value.reason == "timeout" and c5.value.user_message == TRANSLATION_UNAVAILABLE_NOTICE and len(p5) == 2
-
-
-@pytest.mark.parametrize("mode", ["omit", "low", "high", "disabled"])
-def test_an_explicit_en_zh_mode_never_falls_back(monkeypatch, sample_db, mode):
-    translator, posts = _thinking_llm(monkeypatch, sample_db, [httpx.ReadTimeout("slow")], thinking_en_zh=mode)
-    with pytest.raises(LLMTranslationError) as caught:
-        _translate_opt(translator, "A short English line.", None, to_chinese=True)
-    assert caught.value.reason == "timeout" and len(posts) == 1
-
-
-def test_a_chinese_to_english_timeout_never_falls_back(monkeypatch, sample_db):
-    translator, posts = _thinking_llm(monkeypatch, sample_db, [httpx.ReadTimeout("slow")])
-    with pytest.raises(LLMTranslationError) as caught:
-        _translate_opt(translator, "需要翻译的一句中文。", None, to_chinese=False)
-    assert caught.value.reason == "timeout" and len(posts) == 1
-
-
-def test_auto_timeout_fallback_never_chains_and_standalone_repair_runs_once(monkeypatch, sample_db):
-    t1, p1 = _thinking_llm(monkeypatch, sample_db, [httpx.ReadTimeout("slow"), MERGED_ANSWER], thinking_en_zh="auto")
-    assert _translate_opt(t1, SMALL_SOURCE, _empty_context(), to_chinese=True) == MERGED_ANSWER
-    assert len(p1) == 2 and [p["reasoning"] for p in p1] == [THINKING_LOW, THINKING_DISABLED]
-    assert all("paragraphs separated by blank lines" not in p["system"] for p in p1)
-
-    t2, p2 = _thinking_llm(monkeypatch, sample_db, [MERGED_ANSWER, INSERT_TITLE, REPAIRED_ANSWER], thinking_en_zh="auto")
-    assert _translate_opt(t2, SMALL_SOURCE, _empty_context(), to_chinese=True) == REPAIRED_ANSWER
-    assert len(p2) == 2 and [p["reasoning"] for p in p2] == [THINKING_LOW, THINKING_DISABLED]
+def test_a_paragraph_repair_is_skipped_when_the_deadline_is_too_close(monkeypatch, sample_db):
+    translator, posts = _thinking_llm(monkeypatch, sample_db, [MERGED_ANSWER])
+    assert _run_with_deadline(translator, SMALL_SOURCE, 12.0, context=_empty_context()) == MERGED_ANSWER
+    assert len(posts) == 1
 
 
 def test_default_and_explicit_disabled_into_chinese_modes(monkeypatch, sample_db):

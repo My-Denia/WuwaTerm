@@ -47,15 +47,13 @@ from wuwaterm.prompt_references import (
     PromptReferencesSnapshot,
 )
 from wuwaterm.sentence import LLMTranslationError, SentenceTranslator
-from wuwaterm.single_char_context import ContextEvaluation
-from wuwaterm.term_preparation import AmbiguousMention, TermOccurrence, TermReference
+from wuwaterm.term_preparation import TermOccurrence, TermReference
 from wuwaterm.translation_plan import (
     CONTEXTUAL_REFERENCE_INSTRUCTION,
     RequestPolicy,
     TranslationPlan,
     build_translation_prompt,
     build_translation_request_spec,
-    normalize_term_placeholders,
 )
 from wuwaterm_api.app import create_app
 from wuwaterm_api.auth import SCOPE_META, DeviceStore
@@ -384,7 +382,7 @@ def test_build_translation_prompt_single_source_of_truth_and_identity_invariance
     policy = RequestPolicy()
     spec_a = build_translation_request_spec(plan, policy=policy, model="m")
     spec_b = build_translation_request_spec(plan_no_rev, policy=policy, model="m")
-    assert spec_a.request_identity() == spec_b.request_identity()
+    assert spec_a.wire_payload() == spec_b.wire_payload()
 
 
 def test_api_prompt_references_matches_system_prompt_and_preserves_defaults(
@@ -511,55 +509,16 @@ def test_non_llm_paths_return_empty_prompt_references_without_querying_kb(
     assert kb_queries == 0
 
 
-def test_timeout_fallback_paragraph_repair_and_pre_transport_failure(
+def test_paragraph_repair_and_pre_transport_failure(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     db_path = tmp_path / "terms.db"
     _create_terms_db(db_path)
     _configure_llm(monkeypatch)
-    monkeypatch.setenv("WUWATERM_TRANSLATION_THINKING_EN_ZH", "auto")
-
-    # (a) Timeout fallback: initial fails with timeout, timeout_fallback succeeds
-    calls_seen = 0
-
-    def timeout_then_ok(request: httpx.Request) -> httpx.Response:
-        nonlocal calls_seen
-        calls_seen += 1
-        if calls_seen == 1:
-            raise httpx.ReadTimeout("simulated timeout")
-        return httpx.Response(
-            200, json={"choices": [{"message": {"content": "今汐准备好了。"}}]}
-        )
 
     service = TermService(db_path)
-    translator = SentenceTranslator(
-        db_path,
-        service=service,
-        llm_transport=httpx.MockTransport(timeout_then_ok),
-    )
-    with collect_prompt_references() as collector:
-        out = run(
-            translate_request_async(
-                service,
-                translator,
-                TranslationJob(text="Jinhsi is ready.", forced_to_chinese=True),
-            )
-        )
-    assert out.kind == "llm"
-    snap = collector.snapshot()
-    assert [(c.index, c.attempt_kind, c.outcome, c.knowledge_revision) for c in snap.calls] == [
-        (0, "initial", "failed", None),
-        (1, "timeout_fallback", "response_received", None),
-    ]
-    assert any(
-        item.kind == "dictionary_reference"
-        and item.source == "Jinhsi"
-        and item.call_indexes == (0, 1)
-        for item in snap.items
-    )
-    assert current_prompt_reference_collector() is None
 
-    # (b) Paragraph repair: initial returns 1 paragraph for 2-paragraph source, repair returns 2
+    # (a) Paragraph repair: initial returns 1 paragraph for 2-paragraph source, repair returns 2
     repair_calls = 0
 
     def merge_then_repair(request: httpx.Request) -> httpx.Response:
@@ -598,7 +557,7 @@ def test_timeout_fallback_paragraph_repair_and_pre_transport_failure(
         (1, "paragraph_repair", "response_received"),
     ]
 
-    # (c) Pre-transport failure (before_llm_call guard raises) -> 0 calls recorded
+    # (b) Pre-transport failure (before_llm_call guard raises) -> 0 calls recorded
     def reject_guard() -> None:
         raise LLMTranslationError("budget exhausted", reason="budget")
 
@@ -615,7 +574,7 @@ def test_timeout_fallback_paragraph_repair_and_pre_transport_failure(
     assert collector3.snapshot().calls == ()
     assert collector3.snapshot().items == ()
 
-    # (d) Cancellation in transport -> recorded as failed and CancelledError preserved
+    # (c) Cancellation in transport -> recorded as failed and CancelledError preserved
     async def cancel_in_transport() -> None:
         started = asyncio.Event()
 
@@ -802,17 +761,12 @@ def test_truncation_60kib_budget_and_oversized_translation_never_truncated():
     assert len(att_wire) <= PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES and projected_att["truncated"] is True
 
 
-def test_scoped_competing_senses_unrendered_ambiguous_and_zero_kb_revision():
+def test_scoped_competing_senses_and_zero_kb_revision():
     locked_text = "欢迎椿和红椿蕊，延奏释放后用__WUWA_TERM_0123456789abcdef_0000__"
     scoped_camellya = _scoped_ref("椿", "椿", "Camellya", "resonator", 2, 3)
     scoped_skill = _scoped_ref("延奏", "延奏技能", "Outro Skill", "skill", 8, 10, origin="scoped_skill_stem", reason="local_skill_action")
     competing_speaker = TermReference(source="Tuner", zh="调音师", en="Tuner", category="speaker")
     competing_item = TermReference(source="Tuner", zh="调谐器", en="Tuner", category="item")
-    unrendered_ambiguous = AmbiguousMention(
-        source="椿", zh="椿", en="Camellya", category="resonator",
-        occurrence=TermOccurrence(start=5, end=6, matched_text="椿", model_start=5, model_end=6),
-        evaluation=ContextEvaluation(),
-    )
     blocked_kb = _kb_cand("item:astrite", "星声", "星声", "Astrite", "item", gloss="Blocked by locked term.", score=0.99)
     plan = TranslationPlan(
         source_text="欢迎椿和红椿蕊，延奏释放后用星声",
@@ -820,7 +774,7 @@ def test_scoped_competing_senses_unrendered_ambiguous_and_zero_kb_revision():
         locked_text=locked_text,
         locks=(("__WUWA_TERM_0123456789abcdef_0000__", "星声", "Astrite"),),
         references=(competing_speaker, competing_item, scoped_camellya, scoped_skill),
-        to_chinese=False, ambiguous=(unrendered_ambiguous,),
+        to_chinese=False,
         domain_knowledge_candidates=(blocked_kb,), knowledge_revision="c" * 64,
     )
 
@@ -975,9 +929,8 @@ def test_http_oversized_ordinary_translation_keeps_text_intact_and_prompt_invari
         token=token,
     )
     assert r_off.status_code == 200 and r_on.status_code == 200
-    assert normalize_term_placeholders(seen_prompts[0]) == normalize_term_placeholders(
-        seen_prompts[1]
-    )
+    nonce = re.compile(r"__WUWA_TERM_[0-9a-f]{16}_")
+    assert nonce.sub("", seen_prompts[0]) == nonce.sub("", seen_prompts[1])
     assert set(r_off.json()) == _TRANSLATION_EXACT_5_KEYS
     assert "prompt_references" in r_on.json()
 

@@ -159,7 +159,7 @@ ADMISSION_FORBIDDEN_DYNAMIC_TOOLS = frozenset(
 # Same-layer edges the layer sets cannot express: the importer names a module
 # that sits in its own layer, but the dependency would leak state across a
 # boundary. review runs its own request-local evaluation; it must never consume
-# the translation side's prepared ambiguous state.
+# the translation side's prepared state.
 FORBIDDEN_IMPORT_EDGES: dict[str, frozenset[str]] = {
     "review": frozenset({"term_preparation"}),
 }

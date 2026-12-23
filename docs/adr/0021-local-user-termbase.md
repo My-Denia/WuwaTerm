@@ -160,6 +160,9 @@ Core carries the prompt-side half of the format and the two context members
   (`select_zh_en_auto_thinking`, `RequestPolicy.zh_en_auto_thinking`) was
   retired on 2026-12-13; `WUWATERM_TRANSLATION_THINKING_ZH_EN` keeps its
   explicit modes and `auto` now falls back to `disabled` with a warning.
+  Revision 2026-12-23: the `en->zh` `auto` routing was retired as well. Since
+  the 2026-12-14 same-thinking evaluation both directions default to
+  `disabled`; `auto` in either variable runs that default with a warning.
 
 Adoption differs between the two context members:
 

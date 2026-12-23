@@ -1,10 +1,10 @@
-"""Immutable translation plan, execution policy, provider profile, and request identity.
+"""Immutable translation plan, execution policy, provider profile, and request spec.
 
 This module separates *what* a translation call asks for (``TranslationPlan``),
-*how* retries, fallbacks, and timeouts are governed (``RequestPolicy`` and
+*how* retries and timeouts are governed (``RequestPolicy`` and
 ``SegmentExecutionBudget``), *how* a model gateway represents capabilities such
 as reasoning fields (``ProviderProfile``), and the exact wire request
-identity derived from them (``TranslationRequestSpec``, ``RequestIdentity``).
+derived from them (``TranslationRequestSpec``).
 
 Production execution builds its requests through this exact path, so prompts
 and provider options are assembled in one place.
@@ -23,7 +23,7 @@ import unicodedata
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Protocol
 
 from . import llm_transport
@@ -72,24 +72,16 @@ from .prompt_references import (
 )
 from .provider_capabilities import (
     BUILTIN_PROVIDER_PROFILES as BUILTIN_PROVIDER_PROFILES,
-    CONFIGURED_THINKING_MODES,
     DEEPSEEK_EFFORT_MAPPING as DEEPSEEK_EFFORT_MAPPING,
     DEFAULT_PROVIDER_PROFILE as DEFAULT_PROVIDER_PROFILE,
     ConcreteThinkingMode as ConcreteThinkingMode,
-    ConfiguredThinkingMode as ConfiguredThinkingMode,
     EffortResolution as EffortResolution,
     ProviderProfile as ProviderProfile,
-    REASONING_ACTIVE_MODES,
-    SEMANTIC_EFFORT_LEVELS,
     ThinkingProtocol as ThinkingProtocol,
-    clamp_effort_to_ceiling,
     parse_concrete_thinking_mode,
-    parse_configured_thinking_mode,
-    redact_effective_effort,
-    redact_provider_profile_name,
     resolve_provider_profile_from_env as resolve_provider_profile_from_env,
 )
-from .normalize import layout_text, normalize_text
+from .normalize import normalize_text
 from .semantic_review_contract import PRECEDENT_WORDING
 from .structural_checks import (
     extract_placeholders,
@@ -97,13 +89,8 @@ from .structural_checks import (
     paragraph_line_counts as paragraph_line_counts,
 )
 from .term_preparation import (
-    CONTEXTUAL_REFERENCE_CATEGORIES,
-    AmbiguousMention,
-    TermOccurrence,
     TermReference,
-    format_ambiguous_mention_lines,
     format_scoped_reference_lines,
-    is_occurrence_scoped_reference,
     modified_title_spans,
     partition_references,
     references_need_scope_instruction,
@@ -121,41 +108,27 @@ Direction = Literal["zh->en", "en->zh"]
 AttemptKind = Literal[
     "initial", "timeout_fallback", "paragraph_repair", "placeholder_repair"
 ]
-AmbiguousMentionExposure = Literal["off", "scoped_alternative"]
-AMBIGUOUS_MENTION_EXPOSURES: tuple[AmbiguousMentionExposure, ...] = ("off", "scoped_alternative")
 
 DEFAULT_LLM_TIMEOUT_SECONDS = 45.0
-AUTO_HIGH_MIN_TIMEOUT_SECONDS = 30.0
 TRANSLATION_THINKING_ZH_EN_ENV = "WUWATERM_TRANSLATION_THINKING_ZH_EN"
 TRANSLATION_THINKING_EN_ZH_ENV = "WUWATERM_TRANSLATION_THINKING_EN_ZH"
-TRANSLATION_THINKING_AUTO_CEILING_ENV = "WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT"
-TRANSLATION_THINKING_MODES: tuple[ConcreteThinkingMode, ...] = SEMANTIC_EFFORT_LEVELS
-TRANSLATION_THINKING_AUTO: Literal["auto"] = "auto"
-TRANSLATION_THINKING_EN_ZH_MODES: tuple[ConfiguredThinkingMode, ...] = (
-    CONFIGURED_THINKING_MODES
-)
-# Chinese-to-English has no ``auto``: only the explicit modes route there.
-TRANSLATION_THINKING_ZH_EN_MODES: tuple[ConfiguredThinkingMode, ...] = tuple(
-    mode for mode in CONFIGURED_THINKING_MODES if mode != TRANSLATION_THINKING_AUTO
-)
 TRANSLATION_THINKING_ZH_EN_DEFAULT: ConcreteThinkingMode = "disabled"
 # 2026-12-14 same-thinking evaluation over real channel posts and long
 # manuscripts: ``omit`` let the provider default (high-effort thinking) run,
 # timing out 3/7 long English-to-Chinese samples at the 45 s request timeout,
 # while ``disabled`` finished all of them with the same or better quality.
 # ``WUWATERM_TRANSLATION_THINKING_EN_ZH`` still accepts every explicit mode,
-# including ``omit`` and ``auto``, for a deployment that wants them back.
+# including ``omit``, for a deployment that wants thinking back.
 TRANSLATION_THINKING_EN_ZH_DEFAULT: ConcreteThinkingMode = "disabled"
-TRANSLATION_THINKING_AUTO_CEILING_DEFAULT: ConcreteThinkingMode = "high"
-TRANSLATION_THINKING_REASONING_MODES: tuple[ConcreteThinkingMode, ...] = (
-    REASONING_ACTIVE_MODES
-)
-EN_ZH_AUTO_LOCK_LIMIT = 4
-EN_ZH_AUTO_PARAGRAPH_LIMIT = 25
+# Settings of the retired per-request ``auto`` effort routing. A deployment that
+# still carries one starts normally and is told what runs instead.
+_RETIRED_AUTO_MODE = "auto"
+_RETIRED_AUTO_CEILING_ENV = "WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT"
+# The policy is resolved for every request, so a leftover setting is reported
+# once per process for each variable that carries it.
+_reported_retired_settings: set[str] = set()
 
 STRUCTURAL_RETRY_MIN_REMAINING_SECONDS = 15.0
-TIMEOUT_FALLBACK_MIN_REMAINING_SECONDS = 10.0
-TIMEOUT_FALLBACK_TIMEOUT_SECONDS = 20.0
 RETRY_BUDGET_HEADROOM_SECONDS = 2.0
 POSTPROCESS_POLICY_VERSION = (
     "paragraph-regroup-v2+restore-v2+tag-integrity-v2+mention-evidence-v2"
@@ -259,17 +232,6 @@ SCOPED_REFERENCE_INSTRUCTION_WITH_POSSIBLY = (
 )
 SCOPED_REFERENCE_HEADER = "Scoped term references:\n"
 
-# Offline/experimental only (RequestPolicy.ambiguous_mention_exposure). Not a
-# PromptTemplates field: the default prompt bytes and template identity stay
-# exactly as they are while exposure is "off".
-AMBIGUOUS_MENTION_INSTRUCTION = (
-    "Low-confidence name candidates below are NOT confirmed names. At each "
-    "listed spot the character may be an ordinary word or part of a longer "
-    "word. Use the listed official name only when that occurrence clearly "
-    "refers to the character in this text; otherwise translate its ordinary "
-    "meaning. Never apply a candidate outside its 'POSSIBLY at:' contexts.\n"
-)
-AMBIGUOUS_MENTION_HEADER = "Low-confidence name candidates:\n"
 CONTEXT_RULES_INSTRUCTION = (
     "\nContext rules: keep pronouns and elided subjects pointing at the same "
     "person or thing as the source; keep every negation, number (3+1, S0R1), "
@@ -412,10 +374,6 @@ SHORT_SURFACE_SENSES_INSTRUCTION = (
 )
 # The line goes into a prompt, so the longer terms it names are bounded.
 MAX_SHADOWING_LONGER_TERMS = 3
-
-_TERM_PLACEHOLDER_RE = re.compile(r"__WUWA_TERM_[0-9a-f]{16}_([0-9]{4,}__)")
-_NORMALIZED_PLACEHOLDER = r"__WUWA_TERM_0000000000000000_\1"
-
 
 def _has_isolated_surrogate(text: str) -> bool:
     return any("\ud800" <= char <= "\udfff" for char in text)
@@ -734,259 +692,15 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def sha256_text(text: str) -> str:
-    return sha256_bytes(text.encode("utf-8"))
-
-
-def normalize_term_placeholders(text: str) -> str:
-    """Normalize random 16-hex lock nonces for structural diffing only.
-
-    Never use normalized text or hashes to relax archived response reuse.
-    """
-    return _TERM_PLACEHOLDER_RE.sub(_NORMALIZED_PLACEHOLDER, text)
-
-
-# Game terms whose surface directly overlaps everyday Chinese or English words
-# and therefore requires contextual disambiguation instead of blind locking.
+# Game terms whose surface is also an everyday Chinese or English word. Post-verify
+# does not treat a disagreement about one of them as proof of a missing term.
 ORDINARY_WORD_OVERLAP_SURFACES: frozenset[str] = frozenset(
     {
         "encore", "安可", "echo", "echoes", "tuner", "tuners",
         "forte", "intro", "outro", "liberation", "resonance",
     }
 )
-_AMBIGUOUS_REFERENCE_ORIGINS: frozenset[str] = frozenset(
-    {"scoped_skill_stem", "derived_soft_casing", "ambiguous_candidate"}
-)
-_AMBIGUOUS_REFERENCE_REASONS: frozenset[str] = frozenset(
-    {
-        "single_char_name_mention", "ambiguous_alternative", "soft_casing",
-        "local_skill_action", "reference_only", "ordinary_word_overlap",
-    }
-)
-_HIGH_EFFORT_MODES: frozenset[str] = frozenset({"medium", "high", "xhigh", "max", "ultra"})
-_CONTEXT_SIGNAL_WEIGHTS: dict[str, int] = {
-    "context_precedents": 2,
-    "context_before": 1,
-    "context_document_anchor": 1,
-    "context_user_glossary": 1,
-    "context_memory_references": 1,
-}
-_CLAUSE_MARKER_RE = re.compile(r"[，,；;：:（）()「」『』“”\"？?！!—]|--")
 _SENTENCE_END_RE = re.compile(r"[。！？.!?]+")
-
-
-@dataclass(frozen=True)
-class CandidateTermMetadata:
-    """Planning metadata for one non-locking contextual or ambiguous term candidate."""
-
-    source: str
-    zh: str
-    en: str
-    category: str
-    guidance_kind: Literal[
-        "contextual_reference",
-        "ambiguous_candidate",
-        "low_confidence_mention",
-    ]
-    disambiguation_reasons: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class TermPlanningMetadata:
-    """Explicit separation between deterministic locks and model-judged candidates.
-
-    ``deterministic_locks`` are immutable placeholder substitutions restored
-    mechanically after model output. ``contextual_candidates`` (and the subset
-    ``ambiguous_candidates``) remain visible source text accompanied by
-    reference guidance so the model can judge whether each occurrence names an
-    official game concept or an ordinary word in context.
-    """
-
-    deterministic_locks: tuple[tuple[str, str, str], ...]
-    contextual_candidates: tuple[CandidateTermMetadata, ...]
-    ambiguous_candidates: tuple[CandidateTermMetadata, ...]
-    locked_surfaces: tuple[str, ...]
-    candidate_only_surfaces: tuple[str, ...]
-    lock_candidate_collisions: tuple[str, ...]
-
-    @property
-    def has_ambiguous_candidates(self) -> bool:
-        return bool(self.ambiguous_candidates)
-
-    @property
-    def disambiguation_required(self) -> bool:
-        return bool(self.ambiguous_candidates)
-
-    @property
-    def guidance_mode(
-        self,
-    ) -> Literal["none", "deterministic_locks_only", "contextual_candidates", "mixed"]:
-        has_locks = bool(self.deterministic_locks)
-        has_candidates = bool(self.contextual_candidates)
-        if has_locks and has_candidates:
-            return "mixed"
-        if has_candidates:
-            return "contextual_candidates"
-        if has_locks:
-            return "deterministic_locks_only"
-        return "none"
-
-    def to_metadata_dict(self) -> dict[str, Any]:
-        """Return non-sensitive summary counts (never raw source text)."""
-        return {
-            "lock_count": len(self.deterministic_locks),
-            "contextual_candidate_count": len(self.contextual_candidates),
-            "ambiguous_candidate_count": len(self.ambiguous_candidates),
-            "disambiguation_required": self.disambiguation_required,
-            "guidance_mode": self.guidance_mode,
-            "lock_candidate_collision_count": len(self.lock_candidate_collisions),
-        }
-
-
-def _reference_disambiguation_reasons(
-    ref: TermReference,
-    *,
-    competing_sources: frozenset[str],
-) -> tuple[str, ...]:
-    reasons: list[str] = []
-    source_cf = ref.source.casefold()
-    zh_cf = ref.zh.casefold()
-    en_cf = ref.en.casefold()
-    if (
-        source_cf in ORDINARY_WORD_OVERLAP_SURFACES
-        or zh_cf in ORDINARY_WORD_OVERLAP_SURFACES
-        or en_cf in ORDINARY_WORD_OVERLAP_SURFACES
-    ):
-        reasons.append("ordinary_word_overlap")
-    if source_cf in competing_sources:
-        reasons.append("competing_senses")
-    if (
-        ref.origin in _AMBIGUOUS_REFERENCE_ORIGINS
-        or ref.reason in _AMBIGUOUS_REFERENCE_REASONS
-        or is_occurrence_scoped_reference(ref)
-    ):
-        reasons.append("occurrence_scoped")
-    # Lowercase or non-exact casing of an English official name (e.g. "encore"
-    # or "rover" in running prose) strongly signals ordinary-word ambiguity.
-    if (
-        ref.en
-        and ref.source.isascii()
-        and ref.source.casefold() == ref.en.casefold()
-        and ref.source != ref.en
-    ):
-        reasons.append("case_mismatch")
-    return tuple(reasons)
-
-
-def analyze_term_planning(
-    locks: Sequence[tuple[str, str, str]],
-    references: Sequence[TermReference],
-    *,
-    to_chinese: bool,
-    ambiguous: Sequence[AmbiguousMention] = (),
-) -> TermPlanningMetadata:
-    """Inspect locks, references, and ambiguous mentions as distinct planning roles."""
-    coerced = tuple(coerce_term_reference(ref) for ref in references)
-    pairs_by_source: dict[str, set[tuple[str, str, str]]] = {}
-    for ref in coerced:
-        pairs_by_source.setdefault(ref.source.casefold(), set()).add(
-            (ref.zh, ref.en, ref.category)
-        )
-    competing_sources = frozenset(
-        src for src, pairs in pairs_by_source.items() if len(pairs) > 1
-    )
-
-    contextual: list[CandidateTermMetadata] = []
-    ambiguous_items: list[CandidateTermMetadata] = []
-    for ref in coerced:
-        reasons = _reference_disambiguation_reasons(
-            ref, competing_sources=competing_sources
-        )
-        kind: Literal[
-            "contextual_reference",
-            "ambiguous_candidate",
-            "low_confidence_mention",
-        ] = "ambiguous_candidate" if reasons else "contextual_reference"
-        item = CandidateTermMetadata(
-            source=ref.source,
-            zh=ref.zh,
-            en=ref.en,
-            category=ref.category,
-            guidance_kind=kind,
-            disambiguation_reasons=reasons,
-        )
-        contextual.append(item)
-        if reasons:
-            ambiguous_items.append(item)
-
-    for mention in ambiguous:
-        item = CandidateTermMetadata(
-            source=mention.source,
-            zh=mention.zh,
-            en=mention.en,
-            category=mention.category,
-            guidance_kind="low_confidence_mention",
-            disambiguation_reasons=("low_confidence_mention",),
-        )
-        contextual.append(item)
-        ambiguous_items.append(item)
-
-    lock_index = 2 if to_chinese else 1
-    locked_surfaces_map: dict[str, None] = {}
-    for lock in locks:
-        if len(lock) > lock_index and lock[lock_index]:
-            locked_surfaces_map.setdefault(lock[lock_index], None)
-    locked_surfaces = tuple(locked_surfaces_map)
-    locked_cf = {surface.casefold() for surface in locked_surfaces}
-
-    candidate_surfaces_map: dict[str, None] = {}
-    collisions_map: dict[str, None] = {}
-    for item in (*ambiguous_items, *(c for c in contextual if c.category in CONTEXTUAL_REFERENCE_CATEGORIES)):
-        candidate_surfaces_map.setdefault(item.source, None)
-        if item.source.casefold() in locked_cf:
-            collisions_map.setdefault(item.source, None)
-
-    return TermPlanningMetadata(
-        deterministic_locks=tuple(locks),
-        contextual_candidates=tuple(contextual),
-        ambiguous_candidates=tuple(ambiguous_items),
-        locked_surfaces=locked_surfaces,
-        candidate_only_surfaces=tuple(candidate_surfaces_map),
-        lock_candidate_collisions=tuple(collisions_map),
-    )
-
-
-def _remap_occurrence_for_edits(
-    occ: TermOccurrence,
-    edits: Sequence[tuple[int, int, int]],
-) -> TermOccurrence:
-    if type(occ.model_start) is not int or type(occ.model_end) is not int:
-        return occ
-    start_shift = sum(delta for _s, edit_end, delta in edits if edit_end <= occ.model_start)
-    end_shift = sum(delta for _s, edit_end, delta in edits if edit_end <= occ.model_end)
-    if start_shift == 0 and end_shift == 0:
-        return occ
-    return replace(occ, model_start=occ.model_start + start_shift, model_end=occ.model_end + end_shift)
-
-
-def _remap_reference_for_edits(
-    ref: TermReference,
-    edits: Sequence[tuple[int, int, int]],
-) -> TermReference:
-    if not edits or not ref.occurrences:
-        return ref
-    remapped = tuple(_remap_occurrence_for_edits(occ, edits) for occ in ref.occurrences)
-    return ref if remapped == ref.occurrences else replace(ref, occurrences=remapped)
-
-
-def _remap_ambiguous_for_edits(
-    mention: AmbiguousMention,
-    edits: Sequence[tuple[int, int, int]],
-) -> AmbiguousMention:
-    if not edits:
-        return mention
-    remapped = _remap_occurrence_for_edits(mention.occurrence, edits)
-    return mention if remapped == mention.occurrence else replace(mention, occurrence=remapped)
 
 
 def normalize_soft_reference_categories(
@@ -1012,405 +726,12 @@ def normalize_soft_reference_categories(
     return tuple(normalized)
 
 
-def _demote_locks_matching(
-    locked_text: str,
-    locks: Sequence[tuple[str, str, str]],
-    references: Sequence[TermReference],
-    *,
-    ambiguous: Sequence[AmbiguousMention] = (),
-    select_demotion: Callable[[str, str, str], TermReference | None],
-) -> tuple[
-    str,
-    tuple[tuple[str, str, str], ...],
-    tuple[TermReference, ...],
-    tuple[AmbiguousMention, ...],
-]:
-    coerced_refs = [coerce_term_reference(ref) for ref in references]
-    existing_keys = {ref.dedupe_key() for ref in coerced_refs}
-    kept_locks: list[tuple[str, str, str]] = []
-    replacements: list[tuple[int, int, str]] = []
-    demoted_refs: list[TermReference] = []
-
-    for lock in locks:
-        placeholder, zh, en = lock
-        demoted = select_demotion(placeholder, zh, en)
-        if demoted is None:
-            kept_locks.append(lock)
-            continue
-        pos = locked_text.find(placeholder)
-        while pos != -1:
-            replacements.append((pos, pos + len(placeholder), demoted.source))
-            pos = locked_text.find(placeholder, pos + len(placeholder))
-        if demoted.dedupe_key() not in existing_keys:
-            existing_keys.add(demoted.dedupe_key())
-            demoted_refs.append(demoted)
-
-    if not replacements:
-        return (
-            locked_text,
-            tuple(kept_locks),
-            tuple([*coerced_refs, *demoted_refs]),
-            tuple(ambiguous),
-        )
-
-    replacements.sort(key=lambda item: (item[0], item[1]))
-    pieces: list[str] = []
-    edits: list[tuple[int, int, int]] = []
-    cursor = 0
-    for start, end, surface in replacements:
-        if start < cursor:
-            continue
-        pieces.append(locked_text[cursor:start])
-        pieces.append(surface)
-        edits.append((start, end, len(surface) - (end - start)))
-        cursor = end
-    pieces.append(locked_text[cursor:])
-    new_text = "".join(pieces)
-
-    remapped_refs = [
-        _remap_reference_for_edits(ref, edits) for ref in coerced_refs
-    ]
-    remapped_refs.extend(demoted_refs)
-    remapped_ambiguous = tuple(
-        _remap_ambiguous_for_edits(mention, edits) for mention in ambiguous
-    )
-    return new_text, tuple(kept_locks), tuple(remapped_refs), remapped_ambiguous
-
-
-def demote_ambiguous_locks_with_mentions(
-    locked_text: str,
-    locks: Sequence[tuple[str, str, str]],
-    references: Sequence[TermReference],
-    *,
-    to_chinese: bool,
-    ambiguous: Sequence[AmbiguousMention] = (),
-) -> tuple[
-    str,
-    tuple[tuple[str, str, str], ...],
-    tuple[TermReference, ...],
-    tuple[AmbiguousMention, ...],
-]:
-    """Convert any ambiguous/ordinary-word lock back into a contextual candidate.
-
-    Replaces demoted placeholders in ``locked_text`` and remaps ``model_start`` /
-    ``model_end`` coordinates on every existing ``TermReference`` and
-    ``AmbiguousMention`` so scoped range validation stays exact.
-    """
-    coerced_refs = [coerce_term_reference(ref) for ref in references]
-    candidate_surfaces_cf = {
-        ref.source.casefold() for ref in coerced_refs
-    } | {mention.source.casefold() for mention in ambiguous}
-
-    def select_demotion(_placeholder: str, zh: str, en: str) -> TermReference | None:
-        surface = en if to_chinese else zh
-        is_ambiguous_lock = (
-            surface.casefold() in ORDINARY_WORD_OVERLAP_SURFACES
-            or zh.casefold() in ORDINARY_WORD_OVERLAP_SURFACES
-            or en.casefold() in ORDINARY_WORD_OVERLAP_SURFACES
-            or surface.casefold() in candidate_surfaces_cf
-        )
-        if not is_ambiguous_lock:
-            return None
-        return TermReference(
-            source=surface,
-            zh=zh,
-            en=en,
-            category="resonator"
-            if surface.casefold() in {"encore", "安可"}
-            else "core_term",
-            origin="ambiguous_candidate",
-            reason="ordinary_word_overlap",
-        )
-
-    return _demote_locks_matching(
-        locked_text,
-        locks,
-        coerced_refs,
-        ambiguous=ambiguous,
-        select_demotion=select_demotion,
-    )
-
-
-@dataclass(frozen=True)
-class ReasoningComplexitySignals:
-    """Structured semantic & structural signals driving dynamic ``auto`` effort."""
-
-    direction: Direction
-    char_count: int
-    paragraph_count: int
-    lock_count: int
-    reference_count: int
-    ambiguous_candidate_count: int
-    competing_sense_count: int
-    has_multi_segment_context: bool
-    context_signal_count: int
-    clause_marker_count: int
-    max_paragraph_chars: int
-    complexity_score: int
-    reasons: tuple[str, ...]
-
-    def to_metadata_dict(self) -> dict[str, Any]:
-        out = {f.name: getattr(self, f.name) for f in fields(self)}
-        out["reasons"] = list(self.reasons)
-        return out
-
-
-@dataclass(frozen=True)
-class ReasoningDecision:
-    """Full explainable decision for one request's semantic reasoning effort."""
-
-    configured_mode: ConfiguredThinkingMode
-    requested_effort: ConcreteThinkingMode
-    ceiling_effort: ConcreteThinkingMode
-    signals: ReasoningComplexitySignals
-    reasons: tuple[str, ...]
-    capped_by_timeout_or_budget: bool = False
-    capped_by_ceiling: bool = False
-
-    def to_metadata_dict(self) -> dict[str, Any]:
-        return {
-            "configured_mode": self.configured_mode,
-            "requested_effort": self.requested_effort,
-            "ceiling_effort": self.ceiling_effort,
-            "reasons": list(self.reasons),
-            "capped_by_timeout_or_budget": self.capped_by_timeout_or_budget,
-            "capped_by_ceiling": self.capped_by_ceiling,
-            "signals": self.signals.to_metadata_dict(),
-        }
-
-
-def _active_context_signals(
-    context: TranslationContextProtocol | None,
-) -> tuple[int, tuple[str, ...]]:
-    if context is None:
-        return 0, ()
-    reasons: list[str] = []
-    if getattr(context, "before", None) is not None:
-        reasons.append("context_before")
-    precedents = tuple(getattr(context, "precedents", ()) or ())
-    if precedents:
-        reasons.append("context_precedents")
-    anchor = getattr(context, "document_anchor", None)
-    if anchor is not None:
-        topic, heading, entities, renderings, path, profiles = bounded_anchor_parts(
-            anchor
-        )
-        if topic or heading or entities or renderings or path or profiles:
-            reasons.append("context_document_anchor")
-    glossary = tuple(getattr(context, "user_glossary_references", ()) or ())
-    if glossary:
-        reasons.append("context_user_glossary")
-    memory_refs = select_memory_references(
-        tuple(getattr(context, "memory_references", ()) or ())
-    )
-    if memory_refs:
-        reasons.append("context_memory_references")
-    return len(reasons), tuple(reasons)
-
-
-_PARAGRAPH_SPLIT_RE = re.compile(r"\n[^\S\n]*\n")
-
-
-def extract_reasoning_complexity_signals(
-    prepared_text: str,
-    *,
-    to_chinese: bool,
-    lock_count: int,
-    references: Sequence[TermReference] = (),
-    ambiguous: Sequence[AmbiguousMention] = (),
-    context: TranslationContextProtocol | None = None,
-) -> ReasoningComplexitySignals:
-    """Compute bounded semantic complexity signals for ``auto`` reasoning routing."""
-    direction: Direction = "en->zh" if to_chinese else "zh->en"
-    layout = layout_text(prepared_text)
-    para_counts = paragraph_line_counts(layout)
-    paragraph_count = len(para_counts)
-    paragraphs = [
-        chunk.strip()
-        for chunk in _PARAGRAPH_SPLIT_RE.split(layout)
-        if chunk.strip()
-    ]
-    max_paragraph_chars = max((len(chunk) for chunk in paragraphs), default=0)
-    clause_marker_count = len(_CLAUSE_MARKER_RE.findall(prepared_text))
-    sentence_count = len(_SENTENCE_END_RE.findall(prepared_text))
-
-    planning = analyze_term_planning(
-        (),
-        references,
-        to_chinese=to_chinese,
-        ambiguous=ambiguous,
-    )
-    ambiguous_candidate_count = len(planning.ambiguous_candidates)
-    competing_sense_count = sum(
-        1
-        for item in planning.ambiguous_candidates
-        if "competing_senses" in item.disambiguation_reasons
-    )
-
-    context_signal_count, context_reasons = _active_context_signals(context)
-    has_multi_segment_context = context_signal_count > 0
-
-    score = 0
-    reasons: list[str] = []
-
-    if ambiguous_candidate_count >= 1:
-        score += 2
-        reasons.append("ambiguous_candidates")
-        if ambiguous_candidate_count >= 2 or competing_sense_count >= 1:
-            score += 1
-            reasons.append("multi_ambiguous_candidates")
-
-    if context_reasons:
-        reasons.extend(context_reasons)
-        score += sum(_CONTEXT_SIGNAL_WEIGHTS.get(r, 0) for r in context_reasons)
-
-    # Complex syntax / dense prose: multi-clause sentences or long dense
-    # paragraphs with rich punctuation/dialogue structure (not short repeating
-    # one-sentence lines).
-    if (
-        (max_paragraph_chars >= 180 and clause_marker_count >= 4)
-        or (clause_marker_count >= 6 and sentence_count >= 2)
-    ):
-        score += 2
-        reasons.append("complex_syntax")
-    if (
-        paragraph_count >= 3
-        and len(prepared_text) >= 450
-        and max_paragraph_chars >= 120
-        and clause_marker_count >= 4
-    ):
-        score += 1
-        reasons.append("long_complex_prose")
-
-    return ReasoningComplexitySignals(
-        direction=direction,
-        char_count=len(prepared_text),
-        paragraph_count=paragraph_count,
-        lock_count=lock_count,
-        reference_count=len(references),
-        ambiguous_candidate_count=ambiguous_candidate_count,
-        competing_sense_count=competing_sense_count,
-        has_multi_segment_context=has_multi_segment_context,
-        context_signal_count=context_signal_count,
-        clause_marker_count=clause_marker_count,
-        max_paragraph_chars=max_paragraph_chars,
-        complexity_score=score,
-        reasons=tuple(reasons),
-    )
-
-
-def _effective_window_seconds(
-    timeout_seconds: float, remaining_budget_seconds: float | None
-) -> float:
-    return (
-        float(timeout_seconds)
-        if remaining_budget_seconds is None
-        else min(float(timeout_seconds), float(remaining_budget_seconds))
-    )
-
-
-def select_auto_thinking_decision(
-    prepared_text: str,
-    *,
-    to_chinese: bool,
-    lock_count: int,
-    lock_limit: int = EN_ZH_AUTO_LOCK_LIMIT,
-    paragraph_limit: int = EN_ZH_AUTO_PARAGRAPH_LIMIT,
-    references: Sequence[TermReference] = (),
-    ambiguous: Sequence[AmbiguousMention] = (),
-    context: TranslationContextProtocol | None = None,
-    ceiling: ConcreteThinkingMode = TRANSLATION_THINKING_AUTO_CEILING_DEFAULT,
-    timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS,
-    high_min_timeout_seconds: float = AUTO_HIGH_MIN_TIMEOUT_SECONDS,
-    remaining_budget_seconds: float | None = None,
-) -> ReasoningDecision:
-    """Resolve ``auto`` reasoning effort from semantic complexity and budget guards."""
-    signals = extract_reasoning_complexity_signals(
-        prepared_text,
-        to_chinese=to_chinese,
-        lock_count=lock_count,
-        references=references,
-        ambiguous=ambiguous,
-        context=context,
-    )
-    decision_reasons: list[str] = list(signals.reasons)
-
-    # Hard latency / shape guards (measured timeout-prone shapes stay disabled).
-    guard_reason = (
-        "lock_density_guard"
-        if lock_count >= lock_limit
-        else (
-            "paragraph_limit_guard"
-            if signals.paragraph_count >= paragraph_limit
-            else None
-        )
-    )
-    if guard_reason is not None:
-        decision_reasons.append(guard_reason)
-        return ReasoningDecision(
-            configured_mode=TRANSLATION_THINKING_AUTO,
-            requested_effort="disabled",
-            ceiling_effort=ceiling,
-            signals=signals,
-            reasons=tuple(decision_reasons),
-            capped_by_timeout_or_budget=True,
-        )
-
-    target: ConcreteThinkingMode = (
-        "max" if signals.complexity_score >= 5 else ("high" if signals.complexity_score >= 2 else "low")
-    )
-    capped_by_timeout = False
-    if (
-        _effective_window_seconds(timeout_seconds, remaining_budget_seconds)
-        < float(high_min_timeout_seconds)
-        and target in _HIGH_EFFORT_MODES
-    ):
-        target = "low"
-        capped_by_timeout = True
-        decision_reasons.append("timeout_budget_guard")
-
-    final_effort, capped_by_ceiling = clamp_effort_to_ceiling(target, ceiling)
-    if capped_by_ceiling:
-        decision_reasons.append("ceiling_clamped")
-
-    return ReasoningDecision(
-        configured_mode=TRANSLATION_THINKING_AUTO,
-        requested_effort=final_effort,
-        ceiling_effort=ceiling,
-        signals=signals,
-        reasons=tuple(decision_reasons),
-        capped_by_timeout_or_budget=capped_by_timeout,
-        capped_by_ceiling=capped_by_ceiling,
-    )
-
-
-def select_en_zh_auto_thinking(
-    prepared_text: str,
-    *,
-    lock_count: int,
-    lock_limit: int = EN_ZH_AUTO_LOCK_LIMIT,
-    paragraph_limit: int = EN_ZH_AUTO_PARAGRAPH_LIMIT,
-    references: Sequence[TermReference] = (),
-    ambiguous: Sequence[AmbiguousMention] = (),
-    context: TranslationContextProtocol | None = None,
-    ceiling: ConcreteThinkingMode = TRANSLATION_THINKING_AUTO_CEILING_DEFAULT,
-    timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS,
-    remaining_budget_seconds: float | None = None,
-) -> ConcreteThinkingMode:
-    """The concrete thinking mode an ``auto`` English-to-Chinese request runs under."""
-    return select_auto_thinking_decision(
-        prepared_text,
-        to_chinese=True,
-        lock_count=lock_count,
-        lock_limit=lock_limit,
-        paragraph_limit=paragraph_limit,
-        references=references,
-        ambiguous=ambiguous,
-        context=context,
-        ceiling=ceiling,
-        timeout_seconds=timeout_seconds,
-        remaining_budget_seconds=remaining_budget_seconds,
-    ).requested_effort
+def _warn_retired_setting(
+    logger: logging.Logger, name: str, message: str, *args: object
+) -> None:
+    if name not in _reported_retired_settings:
+        _reported_retired_settings.add(name)
+        logger.warning(message, *args)
 
 
 def resolve_configured_thinking_mode(
@@ -1418,13 +739,13 @@ def resolve_configured_thinking_mode(
     to_chinese: bool,
     logger: logging.Logger | None = None,
     llm_config: llm_transport.LlmRuntimeConfig | None = None,
-) -> ConfiguredThinkingMode:
+) -> ConcreteThinkingMode:
     """Read and validate the configured thinking mode from config or environment."""
     active_logger = LOGGER if logger is None else logger
     env_name = (
         TRANSLATION_THINKING_EN_ZH_ENV if to_chinese else TRANSLATION_THINKING_ZH_EN_ENV
     )
-    default_mode: ConfiguredThinkingMode = (
+    default_mode: ConcreteThinkingMode = (
         TRANSLATION_THINKING_EN_ZH_DEFAULT
         if to_chinese
         else TRANSLATION_THINKING_ZH_EN_DEFAULT
@@ -1438,39 +759,21 @@ def resolve_configured_thinking_mode(
         raw = os.getenv(env_name, "").strip()
     if not raw:
         return default_mode
-    parsed = parse_configured_thinking_mode(raw)
+    parsed = parse_concrete_thinking_mode(raw)
     if parsed is not None:
         return parsed
-    active_logger.warning(
-        "unknown %s; using %s",
-        env_name,
-        default_mode,
-    )
-    return default_mode
-
-
-def resolve_auto_thinking_ceiling(
-    *,
-    logger: logging.Logger | None = None,
-    llm_config: llm_transport.LlmRuntimeConfig | None = None,
-) -> ConcreteThinkingMode:
-    """Read the configured maximum effort ceiling for ``auto`` reasoning routing."""
-    active_logger = LOGGER if logger is None else logger
-    if llm_config is not None:
-        raw = (llm_config.thinking_auto_max_effort or "").strip()
+    if raw == _RETIRED_AUTO_MODE:
+        _warn_retired_setting(
+            active_logger,
+            env_name,
+            "%s=%s is no longer supported; using %s",
+            env_name,
+            _RETIRED_AUTO_MODE,
+            default_mode,
+        )
     else:
-        raw = os.getenv(TRANSLATION_THINKING_AUTO_CEILING_ENV, "").strip()
-    if not raw:
-        return TRANSLATION_THINKING_AUTO_CEILING_DEFAULT
-    parsed = parse_concrete_thinking_mode(raw)
-    if parsed is not None and parsed != "omit":
-        return parsed
-    active_logger.warning(
-        "unknown %s; using %s",
-        TRANSLATION_THINKING_AUTO_CEILING_ENV,
-        TRANSLATION_THINKING_AUTO_CEILING_DEFAULT,
-    )
-    return TRANSLATION_THINKING_AUTO_CEILING_DEFAULT
+        active_logger.warning("unknown %s; using %s", env_name, default_mode)
+    return default_mode
 
 
 @dataclass(frozen=True)
@@ -1480,33 +783,16 @@ class RequestPolicy:
     configured_thinking_zh_en: ConcreteThinkingMode = (
         TRANSLATION_THINKING_ZH_EN_DEFAULT
     )
-    configured_thinking_en_zh: ConfiguredThinkingMode = (
+    configured_thinking_en_zh: ConcreteThinkingMode = (
         TRANSLATION_THINKING_EN_ZH_DEFAULT
     )
     timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS
     en_zh_protocol: bool = False
     max_corrective_calls: int = 1
-    auto_lock_limit: int = EN_ZH_AUTO_LOCK_LIMIT
-    auto_paragraph_limit: int = EN_ZH_AUTO_PARAGRAPH_LIMIT
     structural_retry_min_remaining_seconds: float = (
         STRUCTURAL_RETRY_MIN_REMAINING_SECONDS
     )
-    timeout_fallback_min_remaining_seconds: float = (
-        TIMEOUT_FALLBACK_MIN_REMAINING_SECONDS
-    )
-    timeout_fallback_timeout_seconds: float = TIMEOUT_FALLBACK_TIMEOUT_SECONDS
     retry_budget_headroom_seconds: float = RETRY_BUDGET_HEADROOM_SECONDS
-    # "off" (default) keeps ambiguous one-character mentions out of the prompt
-    # and out of the policy identity entirely. "scoped_alternative" is for
-    # offline tests and future experiments only; production never sets it.
-    ambiguous_mention_exposure: AmbiguousMentionExposure = "off"
-    # Upper effort bound for dynamic ``auto`` routing. Default ``high`` lets
-    # ``auto`` escalate semantically complex/ambiguous segments without crossing
-    # into ``max`` unless an operator explicitly raises the ceiling.
-    auto_reasoning_ceiling: ConcreteThinkingMode = (
-        TRANSLATION_THINKING_AUTO_CEILING_DEFAULT
-    )
-    auto_high_min_timeout_seconds: float = AUTO_HIGH_MIN_TIMEOUT_SECONDS
     # Controlled A/B experiment switch (default empty/off). When non-empty on
     # en->zh, only locks in these categories are demoted to contextual
     # references; empty means every en->zh official lock is soft (the G4
@@ -1520,160 +806,11 @@ class RequestPolicy:
             "en_zh_soft_reference_categories",
             normalize_soft_reference_categories(self.en_zh_soft_reference_categories),
         )
-        if self.ambiguous_mention_exposure not in AMBIGUOUS_MENTION_EXPOSURES:
-            raise ValueError(
-                "ambiguous_mention_exposure must be one of "
-                f"{AMBIGUOUS_MENTION_EXPOSURES}, "
-                f"got {self.ambiguous_mention_exposure!r}"
-            )
-        if parse_concrete_thinking_mode(self.auto_reasoning_ceiling) is None or (
-            self.auto_reasoning_ceiling == "omit"
-        ):
-            raise ValueError(
-                "auto_reasoning_ceiling must be a concrete non-omit effort level, "
-                f"got {self.auto_reasoning_ceiling!r}"
-            )
-        if self.configured_thinking_zh_en == TRANSLATION_THINKING_AUTO:
-            raise ValueError(
-                "Chinese-to-English does not support auto; "
-                "choose an explicit thinking mode"
-            )
 
-    def configured_mode(self, *, to_chinese: bool) -> ConfiguredThinkingMode:
+    def configured_mode(self, *, to_chinese: bool) -> ConcreteThinkingMode:
         if to_chinese:
             return self.configured_thinking_en_zh
         return self.configured_thinking_zh_en
-
-    def plan_reasoning(
-        self,
-        *,
-        to_chinese: bool,
-        locked_text: str,
-        lock_count: int,
-        references: Sequence[TermReference] = (),
-        ambiguous: Sequence[AmbiguousMention] = (),
-        context: TranslationContextProtocol | None = None,
-        remaining_budget_seconds: float | None = None,
-    ) -> ReasoningDecision:
-        """Produce a structured reasoning decision for this request."""
-        configured = self.configured_mode(to_chinese=to_chinese)
-        if configured != TRANSLATION_THINKING_AUTO:
-            signals = extract_reasoning_complexity_signals(
-                locked_text,
-                to_chinese=to_chinese,
-                lock_count=lock_count,
-                references=references,
-                ambiguous=ambiguous,
-                context=context,
-            )
-            return ReasoningDecision(
-                configured_mode=configured,
-                requested_effort=configured,
-                ceiling_effort=self.auto_reasoning_ceiling,
-                signals=signals,
-                reasons=("explicit_override",),
-            )
-        return select_auto_thinking_decision(
-            locked_text,
-            to_chinese=to_chinese,
-            lock_count=lock_count,
-            lock_limit=self.auto_lock_limit,
-            paragraph_limit=self.auto_paragraph_limit,
-            references=references,
-            ambiguous=ambiguous,
-            context=context,
-            ceiling=self.auto_reasoning_ceiling,
-            timeout_seconds=self.timeout_seconds,
-            high_min_timeout_seconds=self.auto_high_min_timeout_seconds,
-            remaining_budget_seconds=remaining_budget_seconds,
-        )
-
-    def resolve_initial_thinking_mode(
-        self,
-        *,
-        to_chinese: bool,
-        locked_text: str,
-        lock_count: int,
-        references: Sequence[TermReference] = (),
-        ambiguous: Sequence[AmbiguousMention] = (),
-        context: TranslationContextProtocol | None = None,
-        remaining_budget_seconds: float | None = None,
-    ) -> ConcreteThinkingMode:
-        return self.plan_reasoning(
-            to_chinese=to_chinese,
-            locked_text=locked_text,
-            lock_count=lock_count,
-            references=references,
-            ambiguous=ambiguous,
-            context=context,
-            remaining_budget_seconds=remaining_budget_seconds,
-        ).requested_effort
-
-    def allows_timeout_fallback(
-        self,
-        *,
-        to_chinese: bool,
-        initial_thinking_mode: ConcreteThinkingMode,
-        provider_profile: ProviderProfile = DEFAULT_PROVIDER_PROFILE,
-    ) -> bool:
-        configured = self.configured_mode(to_chinese=to_chinese)
-        return (
-            configured == TRANSLATION_THINKING_AUTO
-            and initial_thinking_mode in TRANSLATION_THINKING_REASONING_MODES
-            and provider_profile.has_explicit_disable_thinking()
-            and provider_profile.distinguishes_thinking_modes(
-                initial_thinking_mode, "disabled"
-            )
-        )
-
-    def timeout_fallback_seconds(
-        self, remaining_budget_seconds: float | None
-    ) -> float | None:
-        if (
-            remaining_budget_seconds is not None
-            and remaining_budget_seconds < self.timeout_fallback_min_remaining_seconds
-        ):
-            return None
-        return min(
-            self.timeout_fallback_timeout_seconds,
-            self.timeout_seconds
-            if remaining_budget_seconds is None
-            else remaining_budget_seconds - self.retry_budget_headroom_seconds,
-        )
-
-    def paragraph_repair_thinking_mode(
-        self,
-        *,
-        to_chinese: bool,
-        initial_thinking_mode: ConcreteThinkingMode,
-        lock_count: int,
-        provider_profile: ProviderProfile = DEFAULT_PROVIDER_PROFILE,
-        remaining_budget_seconds: float | None = None,
-    ) -> ConcreteThinkingMode:
-        if (
-            self.configured_mode(to_chinese=to_chinese)
-            != TRANSLATION_THINKING_AUTO
-        ):
-            return initial_thinking_mode
-        target_mode, _ = clamp_effort_to_ceiling("low", self.auto_reasoning_ceiling)
-        if (
-            initial_thinking_mode == "disabled"
-            and target_mode != "disabled"
-            and lock_count < self.auto_lock_limit
-            and provider_profile.distinguishes_thinking_modes("disabled", target_mode)
-            and to_chinese
-        ):
-            return target_mode
-        bounded_mode, _ = clamp_effort_to_ceiling(
-            initial_thinking_mode, self.auto_reasoning_ceiling
-        )
-        if (
-            _effective_window_seconds(self.timeout_seconds, remaining_budget_seconds)
-            < float(self.auto_high_min_timeout_seconds)
-            and bounded_mode in _HIGH_EFFORT_MODES
-        ):
-            bounded_mode, _ = clamp_effort_to_ceiling("low", self.auto_reasoning_ceiling)
-        return bounded_mode
 
     def paragraph_repair_timeout_seconds(
         self, remaining_budget_seconds: float | None
@@ -1698,37 +835,12 @@ class RequestPolicy:
         payload = self._base_identity_dict(to_chinese=to_chinese)
         if self.parallel_examples_enabled:
             payload["parallel_examples_enabled"] = True
-        if self.ambiguous_mention_exposure != "off":
-            # Absent while "off" so every existing policy hash is unchanged.
-            payload["ambiguous_mention_exposure"] = self.ambiguous_mention_exposure
         if (to_chinese is None or to_chinese is True) and self.en_zh_soft_reference_categories:
             # Absent while empty so existing policy hashes stay unchanged.
             payload["en_zh_soft_reference_categories"] = list(
                 self.en_zh_soft_reference_categories
             )
-        auto_active = (
-            to_chinese is not False
-            and self.configured_thinking_en_zh == TRANSLATION_THINKING_AUTO
-        )
-        if auto_active and self.auto_reasoning_ceiling != TRANSLATION_THINKING_AUTO_CEILING_DEFAULT:
-            payload["auto_reasoning_ceiling"] = self.auto_reasoning_ceiling
-        if auto_active and float(self.auto_high_min_timeout_seconds) != AUTO_HIGH_MIN_TIMEOUT_SECONDS:
-            payload["auto_high_min_timeout_seconds"] = float(
-                self.auto_high_min_timeout_seconds
-            )
         return payload
-
-    def _auto_bound_identity_fields(self) -> dict[str, Any]:
-        return {
-            "auto_lock_limit": self.auto_lock_limit,
-            "auto_paragraph_limit": self.auto_paragraph_limit,
-            "timeout_fallback_min_remaining_seconds": float(
-                self.timeout_fallback_min_remaining_seconds
-            ),
-            "timeout_fallback_timeout_seconds": float(
-                self.timeout_fallback_timeout_seconds
-            ),
-        }
 
     def _base_identity_dict(self, *, to_chinese: bool | None) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -1744,14 +856,12 @@ class RequestPolicy:
                 configured_thinking_zh_en=self.configured_mode(to_chinese=False),
                 configured_thinking_en_zh=self.configured_thinking_en_zh,
                 en_zh_protocol=self.en_zh_protocol,
-                **self._auto_bound_identity_fields(),
             )
         elif to_chinese:
             payload.update(
                 direction="en->zh",
                 configured_thinking=self.configured_thinking_en_zh,
                 en_zh_protocol=self.en_zh_protocol,
-                **self._auto_bound_identity_fields(),
             )
         else:
             payload.update(
@@ -1773,39 +883,36 @@ def resolve_request_policy_from_env(
 ) -> RequestPolicy:
     """Resolve a ``RequestPolicy`` using explicit ``llm_config`` or environment.
 
-    ``WUWATERM_TRANSLATION_THINKING_ZH_EN`` accepts the explicit modes only
-    (``disabled``/``minimal``/``low``/``medium``/``high``/``xhigh``/``max``/
-    ``ultra``/``omit``); ``auto`` was retired for Chinese-to-English and falls
-    back to the default with a warning, while ``en->zh`` keeps ``auto``.
+    Both direction settings accept the explicit modes (``disabled``/``minimal``/
+    ``low``/``medium``/``high``/``xhigh``/``max``/``ultra``/``omit``); anything
+    else, the retired ``auto`` included, falls back to the default with a
+    warning.
     """
     zh_en_mode: ConcreteThinkingMode = TRANSLATION_THINKING_ZH_EN_DEFAULT
-    en_zh_mode: ConfiguredThinkingMode = TRANSLATION_THINKING_EN_ZH_DEFAULT
+    en_zh_mode: ConcreteThinkingMode = TRANSLATION_THINKING_EN_ZH_DEFAULT
     cfg_kwargs: dict[str, Any] = (
         {"llm_config": llm_config} if llm_config is not None else {}
     )
     if to_chinese is None or not to_chinese:
-        configured_zh_en = resolve_configured_thinking_mode(
+        zh_en_mode = resolve_configured_thinking_mode(
             to_chinese=False, logger=logger, **cfg_kwargs
         )
-        if configured_zh_en == TRANSLATION_THINKING_AUTO:
-            (logger or LOGGER).warning(
-                "%s=auto is not supported for Chinese-to-English; using %s",
-                TRANSLATION_THINKING_ZH_EN_ENV,
-                TRANSLATION_THINKING_ZH_EN_DEFAULT,
-            )
-        else:
-            zh_en_mode = configured_zh_en
     if to_chinese is None or to_chinese:
         en_zh_mode = resolve_configured_thinking_mode(
             to_chinese=True, logger=logger, **cfg_kwargs
         )
-    ceiling = resolve_auto_thinking_ceiling(logger=logger, **cfg_kwargs)
+    if llm_config is None and os.getenv(_RETIRED_AUTO_CEILING_ENV, "").strip():
+        _warn_retired_setting(
+            logger or LOGGER,
+            _RETIRED_AUTO_CEILING_ENV,
+            "%s is no longer supported and has no effect",
+            _RETIRED_AUTO_CEILING_ENV,
+        )
     return RequestPolicy(
         configured_thinking_zh_en=zh_en_mode,
         configured_thinking_en_zh=en_zh_mode,
         timeout_seconds=max(0.1, float(timeout_seconds)),
         en_zh_protocol=en_zh_protocol,
-        auto_reasoning_ceiling=ceiling,
         en_zh_soft_reference_categories=tuple(en_zh_soft_reference_categories),
         parallel_examples_enabled=parallel_examples_enabled,
     )
@@ -2111,10 +1218,6 @@ class TranslationPlan:
     html_mode: bool = False
     context: TranslationContextProtocol | None = None
     prompt_templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES
-    # Ambiguous one-character mentions recorded by term preparation. They are
-    # rendered only under ``ambiguous_mention_exposure="scoped_alternative"``
-    # and only from this precomputed state, never re-evaluated from ``context``.
-    ambiguous: tuple[AmbiguousMention, ...] = ()
     # Opt-in companion knowledge-base soft background candidates (default empty).
     # Never enters ``locks`` or placeholder substitution; empty keeps all prompt
     # bytes and request identities byte-for-byte identical.
@@ -2136,55 +1239,6 @@ class TranslationPlan:
     @property
     def direction(self) -> Direction:
         return "en->zh" if self.to_chinese else "zh->en"
-
-    @property
-    def has_random_locks(self) -> bool:
-        return bool(self.locks) or ("__WUWA_TERM_" in self.locked_text)
-
-    def term_planning_metadata(self) -> TermPlanningMetadata:
-        """Return structured separation of deterministic locks vs model-judged candidates."""
-        return analyze_term_planning(
-            self.locks,
-            self.references,
-            to_chinese=self.to_chinese,
-            ambiguous=self.ambiguous,
-        )
-
-    @property
-    def has_ambiguous_candidates(self) -> bool:
-        return self.term_planning_metadata().has_ambiguous_candidates
-
-    @property
-    def ambiguous_candidate_count(self) -> int:
-        return len(self.term_planning_metadata().ambiguous_candidates)
-
-    def without_ambiguous_locks(self) -> TranslationPlan:
-        """Return a plan with any ambiguous/ordinary-word locks demoted to candidates."""
-        new_text, new_locks, new_refs, new_ambiguous = (
-            demote_ambiguous_locks_with_mentions(
-                self.locked_text,
-                self.locks,
-                self.references,
-                to_chinese=self.to_chinese,
-                ambiguous=self.ambiguous,
-            )
-        )
-        if (
-            new_locks == self.locks
-            and new_refs == self.references
-            and new_ambiguous == self.ambiguous
-        ):
-            return self
-        return replace(
-            self,
-            locked_text=new_text,
-            locks=new_locks,
-            references=new_refs,
-            ambiguous=new_ambiguous,
-            evidence_ledger=None,
-            domain_knowledge_render=None,
-        )
-
 
 def coerce_term_reference(
     ref: TermReference | tuple[str, str, str, str],
@@ -2232,8 +1286,6 @@ _OPTIONAL_REFERENCE_REASONS = frozenset(
         "reference_only",
         "single_char_name_mention",
         "local_skill_action",
-        "ordinary_word_overlap",
-        "ambiguous_candidate",
     }
 )
 
@@ -3286,7 +2338,6 @@ def assemble_request_evidence(
     to_chinese: bool = False,
     domain_knowledge_candidates: Sequence[object] = (),
     context_domain_knowledge_candidates: Sequence[object] = (),
-    ambiguous: Sequence[AmbiguousMention] = (),
     segment_offsets: Sequence[int] = (0,),
     single_newline_paragraphs: bool = False,
     templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
@@ -3595,35 +2646,6 @@ def assemble_request_evidence(
             decided_by="exact_official",
             obligation=REFERENCE_OBLIGATION_OPTIONAL,
             semantic_note=fact.hint,
-        )
-
-    for mention in ambiguous:
-        occurrence = mention.occurrence
-        segment_index = occurrence.segment_index
-        base = (
-            segment_offsets[segment_index]
-            if 0 <= segment_index < len(segment_offsets)
-            else 0
-        )
-        span = (base + occurrence.start, base + occurrence.end)
-        start, end = span
-        if not (0 <= start < end <= len(source_text)):
-            continue
-        sense = SenseCandidate(
-            entity_id=f"ambiguous:{mention.category}:{mention.source}",
-            entity_type=mention.category or "term",
-            field_role=_field_role_for_category(mention.category),  # type: ignore[arg-type]
-            zh_hans=mention.zh,
-            zh_hant=mention.zh,
-            en=mention.en,
-        )
-        _add_mention(
-            mention_id=f"ambiguous:{len(mentions):04d}:{start}:{end}",
-            span=span,
-            sense=sense,
-            decision="ambiguous",
-            decided_by="exact_official",
-            obligation=REFERENCE_OBLIGATION_OPTIONAL,
         )
 
     return RequestEvidence(
@@ -4057,17 +3079,8 @@ def build_translation_prompt(
     *,
     en_zh_protocol: bool = False,
     prompt_suffix: str = "",
-    ambiguous_mention_exposure: AmbiguousMentionExposure = "off",
 ) -> BuiltTranslationPrompt:
-    """Assemble the exact messages and structured rendered references for ``plan``.
-
-    With ``ambiguous_mention_exposure="off"`` (the default) ``plan.ambiguous``
-    is not read and the messages are byte-identical to a plan without it.
-    """
-    if ambiguous_mention_exposure not in AMBIGUOUS_MENTION_EXPOSURES:
-        raise ValueError(
-            f"unknown ambiguous_mention_exposure {ambiguous_mention_exposure!r}"
-        )
+    """Assemble the exact messages and structured rendered references for ``plan``."""
     ledger = plan.evidence_ledger
     kb_render = plan.domain_knowledge_render
     if ledger is None:
@@ -4085,7 +3098,6 @@ def build_translation_prompt(
             to_chinese=plan.to_chinese,
             domain_knowledge_candidates=plan.domain_knowledge_candidates,
             context_domain_knowledge_candidates=context_kb,
-            ambiguous=plan.ambiguous,
             context=plan.context,
             single_newline_paragraphs=(
                 plan.context is None and not plan.html_mode
@@ -4204,9 +3216,7 @@ def build_translation_prompt(
             system_content += (
                 prefix + templates.scoped_reference_header + "\n".join(scoped_lines)
             )
-    # Register routing sits before the ambiguous-mention block so the
-    # exposure-on prompt stays exactly the exposure-off prompt plus that
-    # block; ``general`` registers (and no explicit override) append nothing.
+    # ``general`` registers (and no explicit override) append nothing.
     explicit_register = (
         getattr(plan.context, "register", None) if plan.context is not None else None
     )
@@ -4218,17 +3228,6 @@ def build_translation_prompt(
     register_instruction = _REGISTER_INSTRUCTIONS.get(register, "")
     if register_instruction:
         system_content += register_instruction
-    if ambiguous_mention_exposure == "scoped_alternative" and plan.ambiguous:
-        ambiguous_lines = format_ambiguous_mention_lines(
-            plan.locked_text, plan.ambiguous, to_chinese=plan.to_chinese
-        )
-        if ambiguous_lines:
-            system_content += (
-                "\n"
-                + AMBIGUOUS_MENTION_INSTRUCTION
-                + AMBIGUOUS_MENTION_HEADER
-                + "\n".join(ambiguous_lines)
-            )
     lock_source_index = 2 if plan.to_chinese else 1
     locked_source_surfaces = tuple(
         lock[lock_source_index]
@@ -4405,36 +3404,6 @@ def build_translation_prompt(
 
 
 @dataclass(frozen=True)
-class RequestIdentity:
-    """Identity of one concrete wire request (messages, model, options, timeout)."""
-
-    model: str
-    direction: Direction
-    thinking_mode: ConcreteThinkingMode
-    thinking_wire: Any
-    extra_body: dict[str, Any]
-    timeout_seconds: float | None
-    system_prompt_sha256: str
-    user_prompt_sha256: str
-    payload_sha256: str
-    normalized_system_prompt_sha256: str
-    normalized_user_prompt_sha256: str
-    normalized_payload_sha256: str
-    has_random_locks: bool
-    request_sha256: str
-    normalized_request_sha256: str
-
-    @property
-    def exact_reuse_allowed(self) -> bool:
-        return not self.has_random_locks
-
-    def to_dict(self) -> dict[str, Any]:
-        out = {f.name: getattr(self, f.name) for f in fields(self)}
-        out["exact_reuse_allowed"] = self.exact_reuse_allowed
-        return out
-
-
-@dataclass(frozen=True)
 class TranslationRequestSpec:
     """Final constructed translation request ready for transport."""
 
@@ -4445,17 +3414,13 @@ class TranslationRequestSpec:
     timeout_seconds: float | None
     direction: Direction
     thinking_mode: ConcreteThinkingMode
-    configured_thinking_mode: ConfiguredThinkingMode
     attempt_kind: AttemptKind = "initial"
     purpose: str = "translation"
-    has_random_locks: bool = False
     provider_profile_name: str = DEFAULT_PROVIDER_PROFILE.name
     requested_effort: ConcreteThinkingMode | None = None
     effective_effort: str | None = None
     effort_omitted: bool = False
     effort_passthrough: bool = False
-    reasoning_decision: ReasoningDecision | None = None
-    term_planning: TermPlanningMetadata | None = None
     rendered_prompt_references: RenderedPromptReferences = RenderedPromptReferences()
 
     @property
@@ -4491,47 +3456,6 @@ class TranslationRequestSpec:
             direction=self.direction,
         )
 
-    def execution_metadata_dict(
-        self,
-        *,
-        effective_timeout_seconds: float | None = None,
-        cancelled: bool = False,
-        cancel_reason: str | None = None,
-    ) -> dict[str, Any]:
-        """Non-sensitive request planning/execution metadata for offline analysis."""
-        safe_cancel_reason = (
-            None
-            if cancel_reason is None
-            else (
-                cancel_reason
-                if cancel_reason in llm_transport.CONTROLLED_CANCEL_REASONS
-                else "custom"
-            )
-        )
-        return {
-            "direction": self.direction,
-            "attempt_kind": self.attempt_kind,
-            "configured_thinking_mode": self.configured_thinking_mode,
-            "requested_effort": self.resolved_requested_effort,
-            "effective_effort": redact_effective_effort(self.effective_effort),
-            "effort_omitted": self.effort_omitted,
-            "effort_passthrough": self.effort_passthrough,
-            "provider_profile": redact_provider_profile_name(self.provider_profile_name),
-            "timeout_seconds": self._effective_timeout(effective_timeout_seconds),
-            "cancelled": cancelled,
-            "cancel_reason": safe_cancel_reason,
-            "reasoning_decision": (
-                self.reasoning_decision.to_metadata_dict()
-                if self.reasoning_decision is not None
-                else None
-            ),
-            "term_planning": (
-                self.term_planning.to_metadata_dict()
-                if self.term_planning is not None
-                else None
-            ),
-        }
-
     @property
     def system_prompt(self) -> str:
         return self.messages[0]["content"]
@@ -4553,18 +3477,6 @@ class TranslationRequestSpec:
             payload[key] = value
         return payload
 
-    def normalized_wire_payload(self) -> dict[str, Any]:
-        """Wire payload with random placeholder nonces normalized for diffing only."""
-        payload = self.wire_payload()
-        payload["messages"] = [
-            {
-                "role": msg["role"],
-                "content": normalize_term_placeholders(msg["content"]),
-            }
-            for msg in payload["messages"]
-        ]
-        return payload
-
     def transport_options(self) -> dict[str, Any]:
         """Keyword arguments for ``llm_transport.post_chat_completion``."""
         options: dict[str, Any] = {}
@@ -4573,44 +3485,6 @@ class TranslationRequestSpec:
         if self.timeout_seconds is not None:
             options["timeout_seconds"] = self.timeout_seconds
         return options
-
-    def request_identity(
-        self, effective_timeout_seconds: float | None = None
-    ) -> RequestIdentity:
-        """Compute the wire request identity (distinguishing normalized vs exact)."""
-        wire = self.wire_payload()
-        norm_wire = self.normalized_wire_payload()
-        sys_text, usr_text = self.system_prompt, self.user_prompt
-        timeout_value = self._effective_timeout(effective_timeout_seconds)
-        payload_sha = sha256_bytes(canonical_json(wire))
-        norm_payload_sha = sha256_bytes(canonical_json(norm_wire))
-        base_envelope: dict[str, Any] = {
-            "purpose": self.purpose,
-            "attempt_kind": self.attempt_kind,
-            "direction": self.direction,
-            "thinking_mode": self.thinking_mode,
-            "timeout_seconds": timeout_value,
-        }
-        return RequestIdentity(
-            model=self.model,
-            direction=self.direction,
-            thinking_mode=self.thinking_mode,
-            thinking_wire=wire.get("thinking", "omitted"),
-            extra_body=dict(self.extra_body),
-            timeout_seconds=timeout_value,
-            system_prompt_sha256=sha256_text(sys_text),
-            user_prompt_sha256=sha256_text(usr_text),
-            payload_sha256=payload_sha,
-            normalized_system_prompt_sha256=sha256_text(normalize_term_placeholders(sys_text)),
-            normalized_user_prompt_sha256=sha256_text(normalize_term_placeholders(usr_text)),
-            normalized_payload_sha256=norm_payload_sha,
-            has_random_locks=self.has_random_locks,
-            request_sha256=sha256_bytes(canonical_json({**base_envelope, "payload_sha256": payload_sha})),
-            normalized_request_sha256=sha256_bytes(
-                canonical_json({**base_envelope, "payload_sha256": norm_payload_sha})
-            ),
-        )
-
 
 def build_translation_request_spec(
     plan: TranslationPlan,
@@ -4648,38 +3522,13 @@ def build_translation_request_spec(
             plan if attempt_kind == "initial" else replace(plan, parallel_examples=()),
             en_zh_protocol=policy.en_zh_protocol,
             prompt_suffix=prompt_suffix,
-            ambiguous_mention_exposure=policy.ambiguous_mention_exposure,
         )
     messages = built_prompt.messages
-    term_planning = plan.term_planning_metadata()
-    if thinking_mode_override is not None:
-        signals = extract_reasoning_complexity_signals(
-            plan.locked_text,
-            to_chinese=plan.to_chinese,
-            lock_count=len(plan.locks),
-            references=plan.references,
-            ambiguous=plan.ambiguous,
-            context=plan.context,
-        )
-        reasoning_decision = ReasoningDecision(
-            configured_mode=policy.configured_mode(to_chinese=plan.to_chinese),
-            requested_effort=thinking_mode_override,
-            ceiling_effort=policy.auto_reasoning_ceiling,
-            signals=signals,
-            reasons=(f"override:{attempt_kind}",),
-        )
-        thinking_mode: ConcreteThinkingMode = thinking_mode_override
-    else:
-        reasoning_decision = policy.plan_reasoning(
-            to_chinese=plan.to_chinese,
-            locked_text=plan.locked_text,
-            lock_count=len(plan.locks),
-            references=plan.references,
-            ambiguous=plan.ambiguous,
-            context=plan.context,
-            remaining_budget_seconds=timeout_override,
-        )
-        thinking_mode = reasoning_decision.requested_effort
+    thinking_mode: ConcreteThinkingMode = (
+        policy.configured_mode(to_chinese=plan.to_chinese)
+        if thinking_mode_override is None
+        else thinking_mode_override
+    )
     effort_resolution = provider_profile.resolve_effort(thinking_mode)
     return TranslationRequestSpec(
         model=resolved_model,
@@ -4692,69 +3541,12 @@ def build_translation_request_spec(
         timeout_seconds=timeout_override,
         direction=plan.direction,
         thinking_mode=thinking_mode,
-        configured_thinking_mode=policy.configured_mode(to_chinese=plan.to_chinese),
         attempt_kind=attempt_kind,
         purpose="translation",
-        has_random_locks=plan.has_random_locks,
         provider_profile_name=effort_resolution.provider_profile,
         requested_effort=effort_resolution.requested_effort,
         effective_effort=effort_resolution.effective_effort,
         effort_omitted=effort_resolution.omitted,
         effort_passthrough=effort_resolution.passthrough,
-        reasoning_decision=reasoning_decision,
-        term_planning=term_planning,
         rendered_prompt_references=built_prompt.rendered_references,
-    )
-
-
-def build_timeout_fallback_request_spec(
-    plan: TranslationPlan,
-    *,
-    policy: RequestPolicy,
-    provider_profile: ProviderProfile = DEFAULT_PROVIDER_PROFILE,
-    model: str | None = None,
-    timeout_override: float | None = None,
-) -> TranslationRequestSpec:
-    """Construct the concrete request spec for a timeout-fallback retry."""
-    return build_translation_request_spec(
-        plan,
-        policy=policy,
-        provider_profile=provider_profile,
-        model=model,
-        thinking_mode_override="disabled",
-        timeout_override=timeout_override,
-        attempt_kind="timeout_fallback",
-    )
-
-
-def build_paragraph_repair_request_spec(
-    plan: TranslationPlan,
-    *,
-    policy: RequestPolicy,
-    paragraphs: int,
-    initial_thinking_mode: ConcreteThinkingMode,
-    provider_profile: ProviderProfile = DEFAULT_PROVIDER_PROFILE,
-    model: str | None = None,
-    timeout_override: float | None = None,
-) -> TranslationRequestSpec:
-    """Construct the concrete request spec for a paragraph-repair retry."""
-    retry_mode = policy.paragraph_repair_thinking_mode(
-        to_chinese=plan.to_chinese,
-        initial_thinking_mode=initial_thinking_mode,
-        lock_count=len(plan.locks),
-        provider_profile=provider_profile,
-        remaining_budget_seconds=timeout_override,
-    )
-    prompt_suffix = plan.prompt_templates.format_paragraph_repair_instruction(
-        paragraphs
-    )
-    return build_translation_request_spec(
-        plan,
-        policy=policy,
-        provider_profile=provider_profile,
-        model=model,
-        thinking_mode_override=retry_mode,
-        prompt_suffix=prompt_suffix,
-        timeout_override=timeout_override,
-        attempt_kind="paragraph_repair",
     )
