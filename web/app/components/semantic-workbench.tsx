@@ -100,12 +100,15 @@ const EMPTY_OCCURRENCES: Occurrence[] = [];
 const EMPTY_GROUP_COUNTS: Record<GroupFilter, number> = termGroupCounts([]);
 
 /**
- * A folded section that its first results unfold, once; after that it is the user's. `judge` is false while the tab is
- * away, where the lists are empty, so coming back is not taken for results appearing again.
+ * A folded section that opens when it gets a first or a further result, and is the user's otherwise. A replaced document
+ * (`key`) starts over. `judge` is false while the lists still show the previous state.
  */
-function useUnfoldOnce(has: boolean, judge: boolean): [boolean, (open: boolean) => void] {
-  const [state, setState] = useState({ open: false, had: false });
-  if (judge && has !== state.had) setState({ open: state.open || has, had: has });
+function useUnfoldOnGrowth(count: number, judge: boolean, key: number): [boolean, (open: boolean) => void] {
+  const [state, setState] = useState({ key, open: false, count: 0 });
+  if (judge && (key !== state.key || count !== state.count)) {
+    const seen = key === state.key ? state : { open: false, count: 0 };
+    setState({ key, open: seen.open || count > seen.count, count });
+  }
   return [state.open, open => setState(prev => ({ ...prev, open }))];
 }
 
@@ -360,15 +363,19 @@ export function SemanticWorkbench(props: Props) {
   const activeIndex = visible.findIndex(r => r.placed.id === activeId);
   const active = activeIndex >= 0 ? visible[activeIndex] : visible[0] ?? null;
   const activeView = active ? segmentOfPlaced(active.placed) : null;
-  const omittedSemanticIssues = useMemo(() => {
-    let total = 0;
+  const [omittedSemanticIssues, omittedInAll] = useMemo(() => {
+    let shown = 0;
+    let all = 0;
     for (const res of deferredSemantic.results) {
-      if (segmentFilter !== 'all' && res.index !== segmentFilter) continue;
       const omitted = (res.report as { omitted_issues?: unknown } | null)?.omitted_issues;
-      if (typeof omitted === 'number' && omitted > 0) total += omitted;
+      if (typeof omitted !== 'number' || omitted <= 0) continue;
+      all += omitted;
+      if (segmentFilter === 'all' || res.index === segmentFilter) shown += omitted;
     }
-    return total;
+    return [shown, all] as const;
   }, [deferredSemantic.results, segmentFilter]);
+  // Counted before the structure-check cover and the filters, which move what is listed without bringing anything new.
+  const [aiOpen, setAiOpen] = useUnfoldOnGrowth(deferredSemantic.placed.length + omittedInAll, !isDeferred, resetSignal);
   const choice = active && choiceState.id === active.placed.id ? choiceState.value : 'suggestion';
   const setChoice = (value: 'suggestion' | 'alternative') => setChoiceState({ id: active?.placed.id ?? null, value });
   useEffect(() => {
@@ -399,7 +406,7 @@ export function SemanticWorkbench(props: Props) {
       || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'button'].includes((el as HTMLInputElement).type)));
     if (typing || document.querySelector('dialog[open]') || !rows.length) return;
     const key = event.key.toLowerCase();
-    if (key === 'j' || key === 'k') { event.preventDefault(); onReveal?.(); move(key === 'j' ? 1 : -1); }
+    if (key === 'j' || key === 'k') { event.preventDefault(); onReveal?.(); setAiOpen(true); move(key === 'j' ? 1 : -1); }
     else if (event.key === 'Enter' && !onReveal && !(el && ['BUTTON', 'A', 'SUMMARY', 'INPUT'].includes(el.tagName))) { event.preventDefault(); locateActive(); }
   }
   useLayoutEffect(() => { keyHandler.current = onKey; });
@@ -856,8 +863,7 @@ export function SemanticWorkbench(props: Props) {
     </details>}
   </div> : null;
 
-  const [aiOpen, setAiOpen] = useUnfoldOnce(rows.length > 0 || omittedSemanticIssues > 0, panelActive);
-  const [partsOpen, setPartsOpen] = useUnfoldOnce(progress.failed > 0, panelActive);
+  const [partsOpen, setPartsOpen] = useUnfoldOnGrowth(progress.failed, !isDeferred, resetSignal);
 
   return <>
     {choicesWaiting && longChoicesList}
