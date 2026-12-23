@@ -1205,7 +1205,8 @@ def _paragraphs_with_official_terms(
     qualifying: set[int] = {
         _paragraph_index(para_spans, span.start)
         for span in primary_spans
-        if span.source not in reference_only
+        # An inflected match inherits the dictionary owner’s admission.
+        if lockable[span.order][0] not in reference_only
     }
     for source, _official in (
         _single_char_sources(lockable)
