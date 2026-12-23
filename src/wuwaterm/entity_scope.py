@@ -211,6 +211,24 @@ def _form_is_colliding(surface: str) -> bool:
     )
 
 
+def is_weak_name(category: str, zh: str, en: str) -> bool:
+    """True when a pair's spelling alone cannot be attributed to this game.
+
+    A speaker row is a dialogue label (a person's name, a job title, a
+    bystander description such as ``Drunk Customer``), a common given name is
+    shared by every work (``Anna``), and a skill named by an ordinary phrase is
+    just that phrase in other text. Such a pair needs the document itself to
+    show which game it is about. Category and spelling decide; no roster is
+    listed anywhere.
+    """
+    english = en.strip()
+    if category == "speaker" or english.casefold() in _COMMON_ENGLISH_GIVEN_NAMES:
+        return True
+    return category == "skill" and (
+        classify_surface(zh, aliases=(english,)) is SurfaceScope.COLLIDING
+    )
+
+
 def _name_key(value: str) -> str:
     """Casefolded alphanumeric key; punctuation and spacing never matter."""
     folded = unicodedata.normalize("NFKC", value).casefold()

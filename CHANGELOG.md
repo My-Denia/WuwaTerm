@@ -10,6 +10,12 @@ does not distribute generated game data or generated SQLite databases.
   data installs download it. Both databases need a rebuild.
 - Dictionary builds drop dialogue rows with runtime slots, `dnt/` labels and
   development placeholders, and fold `过去的X` / `X (Past)` speaker states.
+- Names that their spelling cannot attribute to the game (dialogue labels,
+  common given names, skills named by ordinary phrases) reach the model only
+  when the document shows it is about Wuthering Waves, in both translation
+  directions; unanchored Chinese prose now gets the same scoping as English.
+  残星会 / `Fractsidus` joins the game's domain markers.
+  `POSTPROCESS_POLICY_VERSION` advances to `+domain-scope-v4`.
 - Each `llm call` log line now also records `direction`, `completion_tokens`,
   `reasoning_tokens` (only when the provider reports it) and `output_chars`. A
   high completion-token-to-character ratio can suggest hidden reasoning; without

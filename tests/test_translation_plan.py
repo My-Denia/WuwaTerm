@@ -852,6 +852,40 @@ def test_archive_scope_keeps_pronouns_across_work_switches(prefix, surface, allo
     assert ("衣装:" in evidence.domain_knowledge.body) is allowed
 
 
+@pytest.mark.parametrize(
+    ("source", "zh", "en", "category", "allowed"),
+    [
+        ("本杰明下雨前到家了吗？", "本杰明", "Benjamin", "speaker", False),
+        ("安娜下雨前到家了吗？", "安娜", "Anna", "resonator", False),
+        ("安娜的共鸣链有必要抽满吗？", "安娜", "Anna", "resonator", True),
+        ("露希尔值得抽吗？", "露希尔", "Lucielle", "resonator", True),
+        # ADR 0017: a faction of the game is evidence for a dialogue label.
+        ("伤痕加入了残星会", "伤痕", "Scar", "speaker", True),
+        (
+            "黑石集团周四公布第三季度财报，管理资产规模再创新高。公司首席执行官表示，"
+            "房地产基金的赎回压力正在缓解。受此消息影响，股价盘前上涨。",
+            "黑石", "Tacetite", "core_term", False,
+        ),
+    ],
+)
+def test_names_need_document_evidence_in_chinese_sources(source, zh, en, category, allowed):
+    from wuwaterm.translation_plan import assemble_request_evidence
+
+    occurrence = TermOccurrence(source.index(zh), source.index(zh) + len(zh), zh)
+    evidence = assemble_request_evidence(
+        source_text=source, to_chinese=False,
+        references=(TermReference(zh, zh, en, category, occurrences=(occurrence,)),),
+    )
+    assert bool(evidence.domain_knowledge.admitted_references) is allowed
+    # A hard lock already confirms the request.
+    locked = assemble_request_evidence(
+        source_text=source, to_chinese=False,
+        locks=(("__WUWA_TERM_0__", "声骸", "Echo"),),
+        references=(TermReference(zh, zh, en, category, occurrences=(occurrence,)),),
+    )
+    assert locked.domain_knowledge.admitted_references
+
+
 def test_collision_references_need_document_evidence():
     from wuwaterm.document_anchor import DocumentAnchor
     from wuwaterm.domain_knowledge import DomainKnowledgeCandidate, StructuredEntityFact
@@ -873,6 +907,7 @@ def test_collision_references_need_document_evidence():
         (nasa + " Rover fights an Echo.", True),
         (nasa + " Rover and Encore arrive.", True),
         (nasa + " Jinhsi arrives.", True),
+        (nasa + " Rover left the Fractsidus's camp.", True),
     ):
         refs = tuple(
             TermReference(

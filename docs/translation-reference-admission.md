@@ -152,7 +152,9 @@ paragraph of a multi-paragraph request gains nothing. The consequence is
 deliberate: the cheaper rule — a lowercase multi-word phrase, or any
 non-homograph single word, vouching for itself — would admit thousands of
 ordinary English phrases (`old man`, `solemn voices`, `silver bullets`), which is
-the selective admission this channel exists to avoid.
+the selective admission this channel exists to avoid. Passing this paragraph
+gate is necessary and not sufficient: a soft-casing hit also needs the
+document's evidence (see "Names that need the document's evidence").
 
 Exact behavior is untouched. An exact `Echo`/`Echoes` keeps its existing
 decision and may still lock, `zh->en` never consults the index, and both
@@ -186,12 +188,51 @@ The labels are an explicit list, not a lexicon-wide ordinary-word test: the
 lexicon such a test reads also contains names, so it dropped them from the
 prompt (`伤痕 = Scar`). A label the list does not carry (`调音师 = Tuner`), a
 listed label whose surface another category also carries and every name stay
-admitted; ADR 0017's 2026-12-12 amendment records the evidence. Exact
+admitted by these lists; ADR 0017's 2026-12-12 amendment records the
+evidence. Every `speaker` pair, listed or not, is still subject to the
+document-evidence rule in the next section. Exact
 whole-input lookup still returns the official pair, and the plain-text
 speaker-prefix rewrite is unaffected; the no-model path no longer
 substitutes the three system/interface labels locally, and an HTML label
 line such as `视界：` loses its hint. A role label keeps both its reference
 and its local substitution.
+
+## Names that need the document's evidence
+
+A new game version adds dialogue labels that are ordinary people's names,
+job titles and bystander descriptions (`本杰明 = Benjamin`, `Kitty = 咪咪`,
+`Drunk Customer`), and playable names that are common given names
+(`安娜 = Anna`). Exact lookup returns them as before. In translation,
+`entity_scope.is_weak_name` marks a pair that its spelling alone cannot
+attribute to the game: every `speaker` row, a common English given name in any
+category, and a `skill` whose name is an ordinary phrase. A weak name reaches
+the model only when the document shows it is about Wuthering Waves, and so
+does a soft-casing reference. That evidence
+(`translation_plan._has_work_evidence`) is a domain marker (the game's own
+terms, places and factions such as 黑海岸 and 残星会 / `Fractsidus`), a
+confirmed term, a distinctive resonator, two core concepts, or two distinctive
+official concepts; weak names and lowercase English words never count. A
+request that already carries a hard lock is confirmed by it. The rule applies
+in both directions and at any length, and it also withholds the matching
+knowledge-base candidate and its dossier lines. In a short query a weak pair
+that shares its surface with a non-weak one (`Tuner`: the speaker 调音师 and
+the material 调谐器) is still listed beside it, because withholding one side
+would steer the model to the other.
+
+Without evidence, extended prose (two sentences and at least 120 characters of
+English or 60 of Chinese, or a text naming another game) gets no dictionary
+reference at all. A short query keeps its other references, so a game term that
+is also a real name (`黑石 = Tacetite`, as in 黑石集团) is still offered there:
+a new version's item, place and skill names that are ordinary phrases
+elsewhere (`High Noon`, `Ground Zero`, 伊甸之东) keep their reference in a
+short non-game line. A longer text about something else that happens to
+contain two different such words counts as game text.
+
+The cost is the other way round. A line that names only an NPC or a
+given-name resonator and nothing else from the game gets no official pair, and
+running game text that shows none of that evidence gets no dictionary reference
+at all. ADR 0017's 2026-12-23 amendment records the measured size of that loss
+and the looser rules that were rejected.
 
 ## A one-character name does not name every compound containing it
 

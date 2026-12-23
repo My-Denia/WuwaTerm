@@ -269,3 +269,44 @@ withhold three of them. The matcher label moves to
 `wuwaterm-cjk-matcher-v15`, which also carries the dictionary-surface
 admission merged from main, so stored v12 resolution contexts go stale by
 the existing freshness rule.
+
+## Amendment: names need the document's evidence (2026-12-23)
+
+**What went wrong.** WutheringData 4.0.0 adds several hundred dialogue labels,
+many of them ordinary people's names and job titles (`Benjamin`, `Chase`,
+`Kitty`, `Drunk Customer`), and playable names that are common given names
+(`Anna`). On 27 texts that have nothing to do with the game, the previous rule
+put 16 official pairs into prompts with the 3.8.0 dictionary and 42 with the
+4.0.0 dictionary. It only filtered extended `en->zh` prose, and one
+distinctive surface was enough to skip the filter.
+
+**What the earlier rule solves.** The 2026-12-12 amendment withholds only an
+explicit list of system labels, because dropping labels by a lexicon test
+removed real names from game text: `伤痕 = Scar` was lost from
+`漂泊者遇到了伤痕` and `伤痕加入了残星会`.
+
+**What changes.** That list stays as it is. Separately, a `speaker` pair, a
+common English given name and a skill named by an ordinary phrase reach the
+model only when the text shows it is about this game
+(`translation_plan._has_work_evidence`, described in the admission
+supplement). Both sentences above still receive `伤痕 = Scar`: the first names
+漂泊者, and the second names 残星会, which joins the domain markers together
+with `Fractsidus` (a Latin marker now also matches in its possessive form). A
+line with no such evidence, such as `伤痕还没有出现。` or `调音师正在检查设备。`,
+no longer receives the pair; exact lookup still returns it. This narrows the
+2026-12-12 amendment, under which a label the list does not carry kept its
+reference wherever it appeared.
+
+**Cost.** Measured on official 4.0.0 story text against the previous rule,
+counting the references whose official wording appears in the official
+translation: 12-line scenes keep 983 of 1,065 (92.3%) and single lines 267 of
+309 (86.4%). The losses are speaker names and single terms in passages that
+name fewer than two concepts.
+
+**Rejected.** Treating one official concept as evidence keeps 97.8% in scenes,
+but a 4.0.0 term such as `High Noon`, `Ground Zero` or 伊甸之东 then vouches
+for every name beside it in text about something else. Letting a dialogue
+label pass beside one concept, in short queries only, admits `Benjamin`,
+`Chase`, `Coco` and `Kitty` (咪咪) in the same way, because no list separates
+them from a game's own characters.
+

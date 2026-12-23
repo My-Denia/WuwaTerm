@@ -201,7 +201,7 @@ _WUWA_DOMAIN_CJK_TERMS: tuple[str, ...] = (
     "风蚀", "残象", "无音区", "鸣潮", "音感仪", "长刃", "迅刀", "佩枪", "臂铠",
     "漂泊者", "黑海岸", "瑝珑", "今州", "黎那汐塔", "拉古那", "七丘", "乘霄山",
     "索拉里斯", "岁主", "鸣式", "悲鸣", "声痕", "令尹", "轮切", "速切",
-    "协同攻击", "伤害加深",
+    "协同攻击", "伤害加深", "残星会",
 )
 _WUWA_EXCLUSIVE_LATIN_PHRASES: tuple[str, ...] = (
     r"resonance\s+skill",
@@ -234,7 +234,7 @@ _WUWA_DOMAIN_LATIN_UNAMBIGUOUS: frozenset[str] = frozenset(
         "broadblade", "broadblades", "gauntlets", "havoc", "spectro", "glacio",
         "electro", "aero", "tacet", "frazzle", "wuwa", "wuthering", "solaris",
         "huanglong", "jinzhou", "rinascita", "ragunna", "concerto", "overworld",
-        "tds",
+        "tds", "fractsidus",
     }
 )
 _WUWA_DOMAIN_LATIN_CAPITALIZED_ONLY: frozenset[str] = frozenset(
@@ -261,7 +261,7 @@ _PROMPT_WUWA_DOMAIN_LATIN_MARKERS: frozenset[str] = frozenset(
     {
         "resonator", "resonators", "broadblade", "broadblades",
         "spectro", "glacio", "tacet", "wuwa",
-        "huanglong", "jinzhou", "rinascita", "ragunna",
+        "huanglong", "jinzhou", "rinascita", "ragunna", "fractsidus",
     }
 )
 # Cross-game or generic Latin terms excluded from prompt-only markers also
@@ -818,6 +818,10 @@ def _text_has_wuwa_domain_marker(
         token = match.group(0).strip("'")
         if not token:
             continue
+        # A possessive is the same word: ``Fractsidus's`` names the faction.
+        # The curly apostrophe already ends the token.
+        if token[-2:].casefold() == "'s":
+            token = token[:-2]
         tok_cf = token.casefold()
         if tok_cf in latin_markers:
             return True

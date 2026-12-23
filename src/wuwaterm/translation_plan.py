@@ -43,6 +43,7 @@ from .entity_scope import (
     classify_surface,
     declared_works,
     document_wuwa_anchors,
+    is_weak_name,
     scope_archive_facts,
 )
 from .domain_knowledge import (
@@ -160,7 +161,7 @@ RETRY_BUDGET_HEADROOM_SECONDS = 2.0
 POSTPROCESS_POLICY_VERSION = (
     "paragraph-regroup-v2+restore-v2+tag-integrity-v2+mention-evidence-v2"
     "+term-review-v4+contextual-position-v1+kb-full-name-v2"
-    "+entity-position-v2+paragraph-patch-v1+hard-repair-v2+domain-scope-v3"
+    "+entity-position-v2+paragraph-patch-v1+hard-repair-v2+domain-scope-v4"
 )
 PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE = (
     "\nThe source has exactly {paragraphs} paragraphs separated by "
@@ -3194,43 +3195,81 @@ def _document_scope(source: str, context: TranslationContextProtocol | None) -> 
 
 
 _MULTI_SENTENCE_PROSE_MIN_CHARS = 120
-_DICTIONARY_ORIGINS = frozenset({"dictionary", "", "derived_soft_casing"})
+# Chinese says in about half the characters what English does.
+_MULTI_SENTENCE_CJK_PROSE_MIN_CHARS = 60
+# Rows that can show which game a text is about. A soft-casing row is a
+# lowercase common noun that itself depends on that evidence.
+_EVIDENCE_ORIGINS = frozenset({"dictionary", "", "derived_soft_casing"})
+_SOFT_CASING_ORIGINS = frozenset({"derived_soft_casing", "dictionary_soft_casing"})
 
 
-def _unanchored_prose(
+def _has_work_evidence(
     document: _DocumentScope,
     refs: Sequence[TermReference],
     candidates: Sequence[object],
     names: Sequence[tuple[str, str]],
+    *,
+    to_chinese: bool,
 ) -> bool:
-    """Require positive evidence of prose outside the game before withholding hints."""
-    text = document.text
-    if not declared_works(text) - {WUWA_WORK} and (
-        len(text) < _MULTI_SENTENCE_PROSE_MIN_CHARS or len(_SENTENCE_END_RE.findall(text)) < 2
-    ):
-        return False
-    dictionary = [r for r in refs if r.origin in _DICTIONARY_ORIGINS]
-    # Count concepts, not occurrences, spelling variants or speaker homonyms.
+    """True when the document itself shows it is about Wuthering Waves.
+
+    A domain marker, a confirmed term, a distinctive resonator or two different
+    official concepts. One other term is not enough, because a company, a film
+    or a place can share its name. Weak names (dialogue labels among them) and
+    lowercase English words (used as words, not as names) never count.
+    """
+    dictionary = [
+        r for r in refs
+        if r.origin in _EVIDENCE_ORIGINS
+        and not r.source[:1].islower()
+        and not is_weak_name(r.category, r.zh, r.en)
+    ]
+    # Count concepts, not occurrences or spelling variants.
     core = {
         r.en.casefold() for r in dictionary
         if r.category in ("core_term", "resonator", "echo") and r.en
     }
     if len(core) >= 2:
-        return False
+        return True
+    text = document.text
     folded = text.casefold()
-    # Dialogue labels alone do not identify the work. Only independently
-    # authorizing KB hits may establish context for other references.
-    return not document_wuwa_anchors(
-        text,
-        official_surfaces=(
-            *(r.source for r in dictionary if r.category != "speaker"),
-            *(en for en, _ in names if en.casefold() in folded),
-            *archive_anchor_surfaces(tuple(
-                c for c in candidates if isinstance(c, DomainKnowledgeCandidate)
-            )),
-        ),
-        confirmed_terms=document.confirmed,
+    resonators = [r.source for r in dictionary if r.category == "resonator"]
+    for en, zh in names:
+        surface = en if to_chinese else zh
+        if surface.casefold() in folded and not is_weak_name("resonator", zh, en):
+            resonators.append(surface)
+    if document_wuwa_anchors(
+        text, official_surfaces=resonators, confirmed_terms=document.confirmed
+    ):
+        return True
+    archive = tuple(
+        c for c in candidates
+        if isinstance(c, DomainKnowledgeCandidate)
+        and not c.source_surface[:1].islower()
+        and not is_weak_name(c.entity_type, c.zh, c.en)
     )
+    anchoring = set(archive_anchor_surfaces(archive))
+    concepts = {
+        en.casefold()
+        for source, zh, en in (
+            *((r.source, r.zh, r.en) for r in dictionary),
+            *((c.source_surface, c.zh, c.en) for c in archive if c.source_surface in anchoring),
+        )
+        if classify_surface(source, aliases=(zh, en)) is SurfaceScope.DISTINCTIVE
+    }
+    return len(concepts) >= 2
+
+
+def _is_extended_prose(document: _DocumentScope, *, to_chinese: bool) -> bool:
+    """Running text, or a text about another work, rather than a short query."""
+    text = document.text
+    if declared_works(text) - {WUWA_WORK}:
+        return True
+    minimum = (
+        _MULTI_SENTENCE_PROSE_MIN_CHARS if to_chinese
+        else _MULTI_SENTENCE_CJK_PROSE_MIN_CHARS
+    )
+    return len(text) >= minimum and len(_SENTENCE_END_RE.findall(text)) >= 2
 
 
 def _scope_background(
@@ -3310,22 +3349,47 @@ def assemble_request_evidence(
     refs = tuple(coerce_term_reference(item) for item in references)
     merged_kb = (*context_domain_knowledge_candidates, *domain_knowledge_candidates)
     document = _document_scope(source_text, context)
+    # Without evidence of the game, a weak name or a lowercase common noun is
+    # just a word, and in extended prose so is every other dictionary surface.
     # Hard locks are already confirmed, even when the model input only has
-    # placeholders. Personal glossary references never enter this filter.
-    if to_chinese and not locks and (refs or merged_kb) and _unanchored_prose(
-        document, refs, merged_kb, official_names
+    # placeholders, and they confirm the request. Personal glossary references
+    # never enter this filter.
+    if not locks and (refs or merged_kb) and not _has_work_evidence(
+        document, refs, merged_kb, official_names, to_chinese=to_chinese
     ):
-        refs = tuple(r for r in refs if r.origin not in _DICTIONARY_ORIGINS)
-        # Keep independently reliable complete names eligible for ordinary
-        # prompt admission. An isolated alias cannot authorize its parent.
-        merged_kb = tuple(
+        refs = tuple(r for r in refs if r.origin not in _SOFT_CASING_ORIGINS)
+        # A weak pair that competes with another meaning of the same surface
+        # stays: withholding one side would steer the model to the other.
+        established = {
+            r.source.casefold() for r in refs
+            if not is_weak_name(r.category, r.zh, r.en)
+        }
+        refs = tuple(r for r in refs if r.source.casefold() in established)
+        kept = tuple(
             c for c in merged_kb
-            if isinstance(c, DomainKnowledgeCandidate)
-            and is_reliable_complete_official_candidate(c)
-            and c.entity_type != "speaker"
-            and classify_surface(c.source_surface) is SurfaceScope.DISTINCTIVE
-            and c.source_surface.casefold() == c.en.casefold()
+            if not (isinstance(c, DomainKnowledgeCandidate)
+                    and is_weak_name(c.entity_type, c.zh, c.en))
         )
+        if _is_extended_prose(document, to_chinese=to_chinese):
+            refs = ()
+            # Keep independently reliable complete names eligible for ordinary
+            # prompt admission. An isolated alias cannot authorize its parent.
+            kept = tuple(
+                c for c in kept
+                if isinstance(c, DomainKnowledgeCandidate)
+                and is_reliable_complete_official_candidate(c)
+                and classify_surface(c.source_surface) is SurfaceScope.DISTINCTIVE
+                and c.source_surface.casefold() == (c.en if to_chinese else c.zh).casefold()
+            )
+        # Candidate dossier lines follow their candidate out.
+        withdrawn = {
+            c.source_surface for c in merged_kb
+            if isinstance(c, DomainKnowledgeCandidate) and c not in kept
+        }
+        structured_facts = tuple(
+            f for f in structured_facts if f.anchored or f.surface not in withdrawn
+        )
+        merged_kb = kept
     archive_spans = _confirmed_archive_spans(
         source_text, locks, refs, to_chinese=to_chinese, segment_offsets=segment_offsets,
     )
