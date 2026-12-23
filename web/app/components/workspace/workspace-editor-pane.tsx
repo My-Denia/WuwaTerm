@@ -362,7 +362,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
     <button type="button" className="text-button" onClick={showManualSplits}>{semanticMsg(lang).mismatchOpen}</button>
   </p>;
   const translateRun = !quick && <TranslateRun doc={doc} lang={lang} translationClosed={translationClosed} copied={copied}
-    onCopy={onCopyTranslation} mismatch={mismatchNotice}>{reviewToggle}</TranslateRun>;
+    onCopy={onCopyTranslation} translate={longSource && translateButton} mismatch={mismatchNotice}>{reviewToggle}</TranslateRun>;
   const viewTools = <>
     <button
       type="button"
@@ -516,7 +516,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         </div>
         {!quick && longSource && <div className="long-run">
           {translationClosedNotice}
-          {translateButton && <div className="actions">{translateButton}</div>}
           {translateRun}
         </div>}
         <div className="editor-pane">

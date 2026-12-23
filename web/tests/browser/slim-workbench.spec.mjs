@@ -153,6 +153,10 @@ test('a reopened half translation goes on from the next paragraph, and only when
   await next.click();
   await expectEditorValue(page, '#review-target', 'Kept.\n\nTranslated 1.\n\nTranslated 2.');
   expect(rec.translations.map(body => body.text)).toEqual(source.split('\n\n').slice(1));
+  // Two of its paragraphs merged by hand: the finished run's report gives way to the offer.
+  await fillEditor(page, '#review-target', 'Kept.\n\nTranslated 1. Translated 2.');
+  await expect(page.getByRole('button', { name: fill(S.translateFrom, { n: 3 }), exact: true })).toBeVisible();
+  await expect(page.locator('.run-phase')).toHaveCount(0);
 });
 
 test('a run that ends with parts that do not pair says why beside the texts', async ({ page }) => {

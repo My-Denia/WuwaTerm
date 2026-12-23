@@ -183,6 +183,14 @@ export function canResumeTranslateRun(host: WorkbenchHost): boolean {
 }
 
 /** The plan of the translation run in memory, when it was writing the translation of this source. */
+const paragraphCount = (text: string) => paragraphRanges(chars(text)).length;
+
+/** Whether the run's progress still counts what is in the translation box: merged or added paragraphs outdate it. */
+export function translateRunMatches(host: WorkbenchHost, d: Draft = host.getState().draft): boolean {
+  const plan = host.rt.translateRun;
+  return !!plan && paragraphCount(d.target) === paragraphCount(plan.expectedTarget);
+}
+
 function runPlanFor(host: WorkbenchHost, d: Draft): TranslateRunPlan | null {
   const plan = host.rt.translateRun;
   return host.getState().run.kind === 'translate' && plan && d.source === plan.source && directionOf(d) === plan.direction ? plan : null;
@@ -216,10 +224,8 @@ export function resumableTranslate(
   if (last && last.text === d.target && last.source !== d.source) return null;
   if (holdsFinishedTranslation(host, d) || !buildTranslatePlan(host, d, semanticState, basis)) return null;
   if (d.alignments !== null) return 'known';
-  const plan = runPlanFor(host, d);
-  const paragraphs = (text: string) => paragraphRanges(chars(text)).length;
-  return plan && host.getState().run.items.some(item => item.status !== 'done')
-    && paragraphs(d.target) === paragraphs(plan.expectedTarget) ? 'known' : 'guess';
+  return runPlanFor(host, d) && host.getState().run.items.some(item => item.status !== 'done')
+    && translateRunMatches(host, d) ? 'known' : 'guess';
 }
 
 /**

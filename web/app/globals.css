@@ -191,8 +191,6 @@ footer div { display:flex; gap:20px; }
 .long-run .long-translate { flex:1 1 240px; }
 .long-run .long-translate p { margin:0; }
 .long-run .long-translate .actions { margin-top:8px; }
-/* The update button shares the button row of the block beside it. */
-.long-run > .actions:not(.run-copy) { align-self:flex-end; }
 .long-run .translate-run { flex:1 1 100%; }
 /* Side by side, it spans the row above both editors. */
 @media(min-width:1240px) { .document-workspace[data-mode="manuscript"] .editor-panes[data-layout="split"] > .long-run { grid-column:1 / -1; order:-1; } }

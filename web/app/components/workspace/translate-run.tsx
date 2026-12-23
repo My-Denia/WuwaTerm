@@ -25,12 +25,14 @@ const selectTranslateRun = (s: WorkbenchSnapshot) => ({
   lastTranslation: s.lastTranslation,
 });
 
-export const TranslateRun = memo(function TranslateRun({ doc, lang, translationClosed, copied, onCopy, mismatch, children }: {
+export const TranslateRun = memo(function TranslateRun({ doc, lang, translationClosed, copied, onCopy, translate, mismatch, children }: {
   doc: WorkbenchController;
   lang: UiLanguage;
   translationClosed: boolean;
   copied: 'done' | 'failed' | null;
   onCopy: () => void;
+  /** The translate button of a long source: in the button row of the block that explains the state, else before it. */
+  translate?: ReactNode;
   /** Why two texts do not pair, unless the block that offers to go on from the next paragraph already says so. */
   mismatch?: ReactNode;
   /** The way into the review, beside copying the result. */
@@ -65,6 +67,10 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
     target: paragraphRanges(Array.from(deferred.draft.target)).length,
   };
 
+  // One explanation at a time: the run's report gives way once the boxes no longer match it.
+  const showRun = translating && !guess && (runActive || doc.translateRunMatches());
+  const inBlock = !!guess || (resumeText === 'known' && !showRun);
+
   // Once nothing is left to translate, the whole result can be taken from where the progress was.
   const copyable = !!draft.target.trim() && !runActive && !resumeRun && resumeText !== 'known' && (translating || isLong(draft) || lastTranslation?.text === draft.target);
   const m = msg(lang);
@@ -84,21 +90,22 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   }, [sending]);
 
   return <>
+    {translate && !inBlock && <div className="actions">{translate}</div>}
     {guess ? <div className="long-translate">
       <p>{fill(s.translateGuessHint, guess)}</p>
-      <div className="actions"><button type="button" className="secondary-button" disabled={tmPreparing || translationClosed}
-        onClick={() => void doc.startTranslateRun()}>{fill(s.translateFrom, { n: guess.target + 1 })}</button>{!translating && <>{copyControls}{children}</>}</div>
+      <div className="actions">{translate}<button type="button" className="secondary-button" disabled={tmPreparing || translationClosed}
+        onClick={() => void doc.startTranslateRun()}>{fill(s.translateFrom, { n: guess.target + 1 })}</button>{copyControls}{children}</div>
     </div> : mismatch}
     {blankLong && !runActive && !resumeRun && <div className="long-translate"><p>{s.translateLongHint}</p></div>}
-    {resumeText === 'known' && !translating && <div className="long-translate">
+    {resumeText === 'known' && !showRun && <div className="long-translate">
       <p>{s.translateResumeHint}</p>
-      <div className="actions">{continueButton}{children}</div>
+      <div className="actions">{translate}{continueButton}{children}</div>
     </div>}
-    {translating && <div className="translate-run" data-testid="translate-run">
+    {showRun && <div className="translate-run" data-testid="translate-run">
       <RunProgress lang={lang} run={run} now={now} />
       <p className="run-count">{fill(s.translateProgress, runProgress(run) as { done: number; total: number })}</p>
       <RunActions doc={doc} lang={lang} run={run} pauseRef={pauseRef} continueButton={(continueButton || copyControls || children) && <>{continueButton || copyControls}{children}</>} />
     </div>}
-    {!translating && !resumeText && (copyControls || children) && <div className="actions run-copy">{copyControls}{children}</div>}
+    {!showRun && !resumeText && (copyControls || children) && <div className="actions run-copy">{copyControls}{children}</div>}
   </>;
 });

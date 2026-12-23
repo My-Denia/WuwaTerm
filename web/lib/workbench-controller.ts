@@ -146,6 +146,7 @@ import { shallowEqual } from './workbench-selector.ts';
 import { paragraphProtectionNeeded, remapParagraphProtection } from './workbench-protection.ts';
 import {
   canResumeTranslateRun as tmCanResumeTranslateRun,
+  translateRunMatches as tmTranslateRunMatches,
   holdsFinishedTranslation as tmHoldsFinishedTranslation,
   resumableTranslate as tmResumableTranslate,
   pendingTranslateSources as tmPendingTranslateSources,
@@ -1120,6 +1121,7 @@ export class WorkbenchController {
     return tmResumableTranslate(this.host, d, semanticState, basis, last);
   }
   canResumeTranslateRun(): boolean { return tmCanResumeTranslateRun(this.host); }
+  translateRunMatches(): boolean { return tmTranslateRunMatches(this.host); }
   holdsFinishedTranslation(): boolean { return tmHoldsFinishedTranslation(this.host); }
   pendingTranslateSources(run: RunState): { start: number; end: number }[] { return tmPendingTranslateSources(this.host, run); }
   startSemanticRun(only?: PairView[], lang?: UiLanguage): void { runStartSemantic(this.host, only, lang); }
