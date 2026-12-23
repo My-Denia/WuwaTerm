@@ -112,7 +112,7 @@ test('the fixtures include the 56,651-byte max response and the byte-limit respo
   assert.ok(bytes('max-response.json').length > 56_000);
 });
 
-test('Web wire key sets equal Core OpenAPI schemas', () => {
+test('every Web wire key is published by Core OpenAPI; Core may add fields the BFF drops', () => {
   const openapi = JSON.parse(readFileSync(join(root, 'docs/api/openapi.json'), 'utf8'));
   const schemas = openapi.components.schemas;
   const capabilitiesEnum = schemas.CapabilitiesResponseBody?.properties?.capabilities?.items?.enum ?? [];
@@ -139,7 +139,8 @@ test('Web wire key sets equal Core OpenAPI schemas', () => {
   };
   for (const [name, keys] of Object.entries(wireKeys)) {
     assert.ok(schemas[name], `${name} missing from Core OpenAPI`);
-    assert.deepEqual([...keys].sort(), Object.keys(schemas[name].properties).sort(), name);
+    const published = Object.keys(schemas[name].properties);
+    assert.deepEqual(keys.filter(key => !published.includes(key)), [], name);
   }
   // structure-check-v1: the rule ids and check names the BFF accepts are exactly the published enums.
   assert.deepEqual([...STRUCTURE_RULES], schemas.StructureFindingBody.properties.rule_id.enum);

@@ -7,8 +7,6 @@ import {
   CAPABILITY_PROMPT_REFERENCES,
   KNOWLEDGE_LIMITS,
   buildUpstreamKnowledgeQueryBody,
-  projectKnowledgeQueryResponse,
-  projectPromptReferences,
   validKnowledgeQueryRequest,
   validKnowledgeQueryResponse,
   validPromptReferences,
@@ -39,7 +37,7 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), {
   headers: { 'content-type': 'application/json' },
 });
 
-const legacyHit = (over = {}) => ({
+const baseHit = () => ({
   entity_id: 'faction:midnight_rangers',
   source_surface: '夜归',
   zh: '夜归',
@@ -50,11 +48,10 @@ const legacyHit = (over = {}) => ({
   score: 0.91,
   context_gloss: 'Huanglong military defense corps.',
   lock_eligible: false,
-  ...over,
 });
 
 const k1Hit = (over = {}) => ({
-  ...legacyHit(),
+  ...baseHit(),
   source_file: 'BinData/faction.json',
   source_id: '2',
   match_reason: {
@@ -85,14 +82,6 @@ const k1Hit = (over = {}) => ({
   ...over,
 });
 
-const legacyResponse = (over = {}) => ({
-  request_id: 'req-kb-legacy',
-  knowledge_revision: KB_REV,
-  mode_used: 'lexical',
-  hits: [legacyHit()],
-  ...over,
-});
-
 const k1Response = (over = {}) => ({
   request_id: 'req-kb-k1',
   knowledge_revision: KB_REV,
@@ -105,11 +94,12 @@ const k1Response = (over = {}) => ({
     source_changelist: '8975829',
     terms_db_revision: TERMS_REV,
   },
+  abstained: false,
+  decision_reason: 'matched',
   hits: [k1Hit()],
   ...over,
 });
 
-// Core MY-558: the abstain decision that adds `abstained` and `decision_reason` to the K1 shape.
 const abstainResponse = (over = {}) => ({
   ...k1Response({ hits: [] }),
   abstained: true,
@@ -297,10 +287,10 @@ test('knowledge query request validation: allowed keys, server-fixed lexical mod
   assert.equal((await hugeBody.response.json()).reason, 'site_request_too_large');
 });
 
-test('knowledge query BFF: v0.17.0 legacy shape and K1 full shape both pass; partial/mixed shapes are rejected', async () => {
+test('knowledge query BFF: the current shape passes; missing, mistyped or contradictory fields are rejected', async () => {
   const queryInput = { query: '夜归', top_k: 3, categories: ['faction'] };
 
-  // K1 full response passes and server fixes mode: "lexical"; reuses terms quota with 0 characters.
+  // A full response passes and server fixes mode: "lexical"; reuses terms quota with 0 characters.
   await withPool(async (DB, environment) => {
     const up = makeUpstream({ knowledge: () => json(k1Response()) });
     const res = await proxyKnowledgeQueryRequest({ environment, input: queryInput, fetchImpl: up.fetchImpl });
@@ -321,41 +311,16 @@ test('knowledge query BFF: v0.17.0 legacy shape and K1 full shape both pass; par
     assert.equal(row.meta_used, 0);
   });
 
-  // v0.17.0 legacy response (4 top-level keys, 10 hit keys) passes cleanly.
-  await withPool(async (_DB, environment) => {
-    const up = makeUpstream({ knowledge: () => json(legacyResponse()) });
-    const res = await proxyKnowledgeQueryRequest({ environment, input: queryInput, fetchImpl: up.fetchImpl });
-    assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), legacyResponse());
-  });
+  // An empty kept list contradicts "matched", so an empty result is an abstention.
+  assert.equal(validKnowledgeQueryResponse(abstainResponse(), queryInput), true);
 
-  // Empty hits are valid in both v0.17.0 and K1 shapes.
-  assert.equal(validKnowledgeQueryResponse(legacyResponse({ hits: [] }), queryInput), true);
-  assert.equal(validKnowledgeQueryResponse(k1Response({ hits: [] }), queryInput), true);
-  assert.deepEqual(projectKnowledgeQueryResponse(legacyResponse({ hits: [] })), legacyResponse({ hits: [] }));
-  assert.deepEqual(projectKnowledgeQueryResponse(k1Response({ hits: [] })), k1Response({ hits: [] }));
-
-  // Half-baked / partial / mixed shapes MUST all be rejected with 502 upstream_schema_mismatch.
+  // Missing or contradictory fields MUST be rejected with 502 upstream_schema_mismatch.
+  const without = (value, key) => { const copy = { ...value }; delete copy[key]; return copy; };
   const halfBaked = [
-    // Top-level has source_provenance, but hit is legacy (missing K1 hit fields).
-    k1Response({ hits: [legacyHit()] }),
-    // Top-level lacks source_provenance, but hit has K1 fields.
-    legacyResponse({ hits: [k1Hit()] }),
-    // Mixed hits array (one K1 hit, one legacy hit).
-    k1Response({ hits: [k1Hit(), legacyHit()] }),
-    // K1 hit missing just one of the 5 K1 fields.
-    k1Response({ hits: [(() => { const h = k1Hit(); delete h.relations; return h; })()] }),
-    k1Response({ hits: [(() => { const h = k1Hit(); delete h.contexts; return h; })()] }),
-    k1Response({ hits: [(() => { const h = k1Hit(); delete h.match_reason; return h; })()] }),
-    k1Response({ hits: [(() => { const h = k1Hit(); delete h.source_id; return h; })()] }),
-    k1Response({ hits: [(() => { const h = k1Hit(); delete h.source_file; return h; })()] }),
-    // Legacy hit with only one K1 field added.
-    legacyResponse({ hits: [{ ...legacyHit(), source_file: 'BinData/faction.json' }] }),
-    // Partial source_provenance (missing one field).
+    ...['source_provenance', 'abstained', 'decision_reason'].map(key => without(k1Response(), key)),
+    ...['relations', 'contexts', 'match_reason', 'source_id', 'source_file'].map(key => k1Response({ hits: [without(k1Hit(), key)] })),
+    // Partial source_provenance (missing fields).
     k1Response({ source_provenance: { source_profile: 'arikatsu', terms_db_revision: TERMS_REV } }),
-    // Extra unknown key at top-level or hit.
-    k1Response({ extra: 1 }),
-    k1Response({ hits: [k1Hit({ extra: 1 })] }),
     // lock_eligible !== false or mode_used !== 'lexical'.
     k1Response({ hits: [k1Hit({ lock_eligible: true })] }),
     k1Response({ mode_used: 'hybrid' }),
@@ -382,14 +347,13 @@ test('knowledge query BFF: v0.17.0 legacy shape and K1 full shape both pass; par
   }
 });
 
-test('knowledge query BFF: Core MY-558 abstain shape passes and is projected verbatim; partial or contradictory decisions are rejected', async () => {
+test('knowledge query BFF: an abstention reaches the client with its reason; contradictory decisions are rejected', async () => {
   const queryInput = { query: '夜归', top_k: 3 };
 
   // Every refusal passes and reaches the client with the reason that explains it.
   for (const decision_reason of ['no_candidates', 'below_evidence_threshold', 'homograph_suppressed']) {
     const refused = abstainResponse({ decision_reason });
     assert.equal(validKnowledgeQueryResponse(refused, queryInput), true, decision_reason);
-    assert.deepEqual(projectKnowledgeQueryResponse(refused), refused);
     await withPool(async (_DB, environment) => {
       const up = makeUpstream({ knowledge: () => json(refused) });
       const res = await proxyKnowledgeQueryRequest({ environment, input: queryInput, fetchImpl: up.fetchImpl });
@@ -398,26 +362,9 @@ test('knowledge query BFF: Core MY-558 abstain shape passes and is projected ver
     });
   }
 
-  // A kept result says so and carries the K1 hits unchanged.
-  const matched = { ...k1Response(), abstained: false, decision_reason: 'matched' };
-  assert.equal(validKnowledgeQueryResponse(matched, queryInput), true);
-  assert.deepEqual(projectKnowledgeQueryResponse(matched), matched);
-  await withPool(async (_DB, environment) => {
-    const up = makeUpstream({ knowledge: () => json(matched) });
-    const res = await proxyKnowledgeQueryRequest({ environment, input: queryInput, fetchImpl: up.fetchImpl });
-    assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), matched);
-  });
-
-  // The two older complete shapes keep their exact projection: nothing is added to them.
-  assert.deepEqual(projectKnowledgeQueryResponse(legacyResponse()), legacyResponse());
-  assert.deepEqual(projectKnowledgeQueryResponse(k1Response()), k1Response());
-
   // Half an abstain field, an unknown reason, or a decision that contradicts the hits is a wire
   // mismatch: the BFF never repairs it and never shows the user a reason Core did not send.
   const bad = [
-    { ...k1Response({ hits: [] }), abstained: true },
-    { ...k1Response({ hits: [] }), decision_reason: 'no_candidates' },
     abstainResponse({ decision_reason: 'maybe' }),
     abstainResponse({ decision_reason: null }),
     abstainResponse({ hits: [k1Hit()] }),
@@ -426,10 +373,8 @@ test('knowledge query BFF: Core MY-558 abstain shape passes and is projected ver
     { ...k1Response(), abstained: true, decision_reason: 'matched' },
     // Not abstained and named a match, yet nothing came back: the reason contradicts the hits.
     { ...k1Response({ hits: [] }), abstained: false, decision_reason: 'matched' },
-    { ...legacyResponse({ hits: [] }), abstained: true, decision_reason: 'no_candidates' },
     abstainResponse({ abstained: 'true' }),
     abstainResponse({ abstained: 1 }),
-    abstainResponse({ extra: 1 }),
   ];
   for (const body of bad) {
     assert.equal(validKnowledgeQueryResponse(body, queryInput), false, JSON.stringify(body));
@@ -443,7 +388,7 @@ test('knowledge query BFF: Core MY-558 abstain shape passes and is projected ver
 });
 
 test('knowledge query BFF: absent capability returns 503 knowledge_unavailable with 0 upstream calls and 0 quota', async () => {
-  for (const opts of [{ capabilities: [] }, { capabilities: [CAPABILITY_PROMPT_REFERENCES] }, { capStatus: 404 }]) {
+  for (const opts of [{ capabilities: [] }, { capabilities: [CAPABILITY_PROMPT_REFERENCES] }]) {
     await withPool(async (DB, environment) => {
       const up = makeUpstream(opts);
       const res = await proxyKnowledgeQueryRequest({ environment, input: { query: '夜归' }, fetchImpl: up.fetchImpl });
@@ -679,8 +624,8 @@ test('translation BFF: include_prompt_references strict capability gating and st
     });
   }
 
-  // 5. include_prompt_references: true WITHOUT prompt-references-v1: stripped on forward, 5-key response passes,
-  //    and unexpected prompt_references in response is REJECTED with 502!
+  // 5. include_prompt_references: true WITHOUT prompt-references-v1: stripped on forward, and references the
+  //    browser was not offered are dropped from the response.
   await withPool(async (_DB, environment) => {
     const up = makeUpstream({
       capabilities: [CAPABILITY_TRANSLATION_CONTEXT],
@@ -696,29 +641,18 @@ test('translation BFF: include_prompt_references strict capability gating and st
     assert.deepEqual(up.calls.find(c => c.path === 'v1/translations').body, { text: '今汐', to: 'en' });
   });
 
-  await withPool(async (_DB, environment) => {
-    const up = makeUpstream({
-      capabilities: [],
-      translation: () => json(plainTranslation({ prompt_references: samplePromptReferences() })),
+  // 6. Plain translation where upstream returns prompt_references nobody asked for: not forwarded.
+  for (const [capabilities, input] of [[[], { text: '今汐', include_prompt_references: true }], [[CAPABILITY_PROMPT_REFERENCES], { text: '今汐' }]]) {
+    await withPool(async (_DB, environment) => {
+      const up = makeUpstream({
+        capabilities,
+        translation: () => json(plainTranslation({ prompt_references: samplePromptReferences() })),
+      });
+      const res = await proxyTranslationRequest({ environment, input, fetchImpl: up.fetchImpl });
+      assert.equal(res.status, 200);
+      assert.deepEqual(await res.json(), plainTranslation());
     });
-    const res = await proxyTranslationRequest({
-      environment,
-      input: { text: '今汐', include_prompt_references: true },
-      fetchImpl: up.fetchImpl,
-    });
-    assert.equal(res.status, 502);
-    assert.equal((await res.json()).reason, 'upstream_schema_mismatch');
-  });
-
-  // 6. Plain translation where upstream unexpectedly returns prompt_references -> REJECTED with 502!
-  await withPool(async (_DB, environment) => {
-    const up = makeUpstream({
-      translation: () => json(plainTranslation({ prompt_references: samplePromptReferences() })),
-    });
-    const res = await proxyTranslationRequest({ environment, input: { text: '今汐' }, fetchImpl: up.fetchImpl });
-    assert.equal(res.status, 502);
-    assert.equal((await res.json()).reason, 'upstream_schema_mismatch');
-  });
+  }
 
   // 7. Sensitive value inside prompt_references fails closed with 502.
   await withPool(async (_DB, environment) => {
@@ -806,7 +740,6 @@ test('translation BFF: retrieval_mode validation, no-context rejection, and capa
 test('prompt_references validator enforces K2 invariants (call indexes, revisions, per-kind nullability, bounds)', () => {
   const valid = samplePromptReferences();
   assert.equal(validPromptReferences(valid), true);
-  assert.deepEqual(projectPromptReferences(valid), valid);
 
   // Empty arrays for exact/fuzzy/noop translations are valid.
   const empty = { calls: [], items: [], knowledge_revisions: [], truncated: false };
@@ -826,7 +759,6 @@ test('prompt_references validator enforces K2 invariants (call indexes, revision
   assert.equal(validPromptReferences(multi), true);
 
   const badCases = [
-    { ...valid, extra: 1 },
     { ...valid, knowledge_revisions: [] }, // inconsistent with call 0's knowledge_revision
     { ...valid, knowledge_revisions: [KB_REV_2] },
     { ...valid, calls: [{ ...valid.calls[0], index: 1 }] }, // non-contiguous call index
