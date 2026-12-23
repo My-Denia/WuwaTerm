@@ -11,6 +11,8 @@ import re
 import secrets
 
 
+# Every internal placeholder starts with this, for a term lock or a structure.
+PLACEHOLDER_PREFIX = "__WUWA_"
 _RESERVED_PLACEHOLDER = re.compile(r"__WUWA_HTML_[0-9a-f]{16}_[0-9]{4,}__")
 # English word separation across an opaque structure. The structure is never
 # inspected: only an ASCII word character on the right, and on the left either
@@ -66,7 +68,7 @@ class ProtectedText:
         # Retain the existing token spelling during the Telegram compatibility
         # period; its contents and interpretation are protocol-neutral.
         while True:
-            prefix = f"__WUWA_HTML_{secrets.token_hex(8)}_"
+            prefix = f"{PLACEHOLDER_PREFIX}HTML_{secrets.token_hex(8)}_"
             if prefix not in source:
                 break
         object.__setattr__(self, "_prefix", prefix)

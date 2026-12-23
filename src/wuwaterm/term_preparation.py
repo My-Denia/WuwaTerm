@@ -23,7 +23,7 @@ from .english_plural import plural_forms
 from .knowledge_probes import iter_latin_token_spans
 from .normalize import LINE_BREAK_RE, LINE_BREAKS, has_cjk, match_view
 from .text_spans import clause_units
-from .protected_text import ProtectedText
+from .protected_text import PLACEHOLDER_PREFIX, ProtectedText
 from .skill_references import SkillReference, skill_occurrences
 from .text_spans import paragraph_spans
 from .term_matching import (
@@ -183,7 +183,7 @@ class PreparedTerms:
 
 def new_placeholder_prefix(source_text: str) -> str:
     while True:
-        prefix = f"__WUWA_TERM_{secrets.token_hex(8)}_"
+        prefix = f"{PLACEHOLDER_PREFIX}TERM_{secrets.token_hex(8)}_"
         if prefix not in source_text:
             return prefix
 

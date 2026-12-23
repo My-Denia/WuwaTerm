@@ -263,6 +263,15 @@ class TranslationRequestBody(BaseModel):
             "so older servers ignore it safely."
         ),
     )
+    include_drafts: bool = Field(
+        default=False,
+        description=(
+            "Opt-in for POST /v1/translations/stream only. When true, the "
+            "stream adds `draft` events while the model is still writing a "
+            "segment. The other events and the checks stay the same. "
+            "Kept at top level so older servers ignore it safely."
+        ),
+    )
 
     @model_validator(mode="after")
     def validate_request_combinations(self) -> "TranslationRequestBody":
@@ -1697,6 +1706,16 @@ class TranslationStreamSegmentEventBody(BaseModel):
         description=(
             "Preview segment only. Clients must not auto-commit preview segments "
             "to translation memory until `event: complete` arrives."
+        ),
+    )
+
+
+class TranslationStreamDraftEventBody(TranslationStreamSegmentSpanBody):
+    text: str = Field(
+        min_length=1,
+        description=(
+            "All finished sentences of this segment so far, unchecked. Replaces "
+            "the previous draft of the segment; `segment` replaces it in turn."
         ),
     )
 
