@@ -59,7 +59,11 @@ for (const size of SIZES) {
     await expect(toggle(page)).toHaveCount(0);
     await expect(panel(page)).toBeHidden();
     await shot(page, testInfo, `3-translating-${tag}`);
+    // Paused, the check is offered again at once, even with a segment still on its way.
+    await page.getByRole('button', { name: S.pause, exact: true }).click();
+    await expect(toggle(page)).toHaveText('检查译文');
     release();
+    await page.getByRole('button', { name: S.resumeTranslate, exact: true }).click();
 
     // Translated: copy or check, side by side; checking is offered, not opened.
     const copy = page.getByRole('button', { name: '复制译文', exact: true });
@@ -98,7 +102,11 @@ test('a part that has to be split by hand is counted on the closed panel and is 
   await fillEditor(page, '#review-target', 'All of it in one paragraph.');
   await expect(toggle(page)).toHaveText('检查译文 · 1');
   await expect(panel(page)).toBeHidden();
-  await toggle(page).click();
+  // The reason and the next step are said next to the texts, not only counted.
+  const notice = page.locator('.manual-split-notice');
+  await expect(notice).toContainText('没有对上');
+  await notice.getByRole('button', { name: S.mismatchOpen, exact: true }).click();
+  await expect(notice).toHaveCount(0);
   const banner = page.locator('.mismatch-banner');
   await expect(banner).toBeInViewport();
   const [bannerBox, checksBox] = [await banner.boundingBox(), await page.locator('.term-track').boundingBox()];

@@ -239,7 +239,7 @@ type InspectorProps = {
   open: boolean;
   /** Set while closed: the review's own keys open the panel before moving. */
   onReveal?: () => void;
-  onAttentionChange: (count: number) => void;
+  onAttentionChange: (manualSplits: number, openPlaces: number) => void;
   onSelectTab: (tab: 'review' | 'terms' | 'memory') => void;
   reviewBadgeCount: number;
   reconciled: { status: string; reason: string; code?: string; resolution: unknown }[];

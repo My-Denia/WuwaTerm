@@ -187,7 +187,8 @@ export function DocumentWorkspace() {
   const [inspectorTab, setInspectorTab] = useState<'review' | 'terms' | 'memory'>('review');
   const [inspectorOpen, setInspectorOpen] = useState({ epoch: -1, open: false });
   // What only the review panel computes: parts to split by hand and long-document places still to handle.
-  const [panelAttention, setPanelAttention] = useState(0);
+  const [panelAttention, setPanelAttention] = useState({ manualSplits: 0, openPlaces: 0 });
+  const reportAttention = useCallback((manualSplits: number, openPlaces: number) => setPanelAttention({ manualSplits, openPlaces }), []);
   if (inspectorOpen.epoch !== documentEpoch) {
     setInspectorOpen({
       epoch: documentEpoch,
@@ -927,7 +928,7 @@ export function DocumentWorkspace() {
     + (longDocument ? 0 : findingCounts.actionable)
     + layer2.pending
     + reconciled.filter(item => item.status === 'pending').length
-    + panelAttention;
+    + panelAttention.manualSplits + panelAttention.openPlaces;
   const { setTermbaseOpen } = termbase;
   const { setTmOpen } = tm;
   const selectInspectorTab = useCallback((tab: 'review' | 'terms' | 'memory') => {
@@ -1150,7 +1151,7 @@ export function DocumentWorkspace() {
             // The check button gives way to the panel's own button, which takes over the focus.
             requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="review-toggle"]')?.focus({ preventScroll: true }));
           }}
-          reviewOpen={reviewOpen} reviewCount={reviewBadgeCount} onOpenPanel={openPanel}
+          reviewOpen={reviewOpen} reviewCount={reviewBadgeCount} manualSplits={panelAttention.manualSplits} onOpenPanel={openPanel}
           onToggleReview={() => { if (reviewOpen) setInspectorOpen({ epoch: documentEpoch, open: false }); else openPanel('review'); }}
           hasPersonalEntries={termbase.termbaseEntries.length + tm.tmEntries.length > 0}
           onTranslateQuick={(e: FormEvent) => { e.preventDefault(); setCopy(null); void doc.translateInReview({ translationClosed }); }}
@@ -1213,7 +1214,7 @@ export function DocumentWorkspace() {
         />
         {!quick && <WorkspaceInspector
           lang={lang} doc={doc} reviewDraft={effectiveReviewDraft} pool={pool} inspectorTab={activeTab}
-          open={reviewOpen} onReveal={reviewOpen ? undefined : () => showInspector('review')} onAttentionChange={setPanelAttention}
+          open={reviewOpen} onReveal={reviewOpen ? undefined : () => showInspector('review')} onAttentionChange={reportAttention}
           onSelectTab={selectInspectorTab} reviewBadgeCount={reviewBadgeCount} reconciled={reconciled}
           readyCount={ready.length} longDocLedgerOn={longDocLedgerOn}
           scanReady={consistencyScanReady}

@@ -77,7 +77,8 @@ type Props = {
   /** Set while the panel is closed: the review keys open it first. */
   onReveal?: () => void;
   /** Parts to split by hand and long-document places still to handle, for the number on the panel's button. */
-  onAttentionChange: (count: number) => void;
+  /** What waits in the panel: parts to split by hand, and long-document places still to handle. */
+  onAttentionChange: (manualSplits: number, openPlaces: number) => void;
   termbaseEntries: readonly TermbaseEntry[];
   onPromoteToTermbase: (item: { source: string; target: string; direction?: TermbaseDirection }) => void;
   onActiveSemanticChange?: (placedId: string | null) => void;
@@ -596,8 +597,8 @@ export function SemanticWorkbench(props: Props) {
   );
   const openPlaces = useMemo(() => termGroups.reduce((n, g) => n + g.occurrences.filter(o => o.attention !== 'ok' && o.attention !== 'settled'
     && (o.verdict !== 'verified_constraint' || o.choice)).length, 0), [termGroups]);
-  const attention = (translationUnfinished ? 0 : manualViews.length) + openPlaces;
-  useEffect(() => { if (panelActive && !isDeferred) onAttentionChange(attention); }, [panelActive, isDeferred, attention, onAttentionChange]);
+  const manualSplits = translationUnfinished ? 0 : manualViews.length;
+  useEffect(() => { if (panelActive && !isDeferred) onAttentionChange(manualSplits, openPlaces); }, [panelActive, isDeferred, manualSplits, openPlaces, onAttentionChange]);
   const placeCount = filteredGroups.reduce((n, g) => n + g.occurrences.length, 0);
   const collapsedCount = filteredGroups.reduce((n, g) => n + (openGroups.has(g.key) ? 0 : g.hidden), 0);
   let budget = selectedSegment === null ? LONG_ROWS : Infinity;

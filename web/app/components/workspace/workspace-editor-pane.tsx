@@ -114,8 +114,10 @@ type Props = {
   /** The review panel beside the manuscript: closed until asked for, with the number of things it holds to handle. */
   reviewOpen: boolean;
   reviewCount: number;
+  /** Parts that have to be split by hand; said next to the texts while the panel is closed. */
+  manualSplits: number;
   onToggleReview: () => void;
-  onOpenPanel: (tab: 'terms' | 'memory') => void;
+  onOpenPanel: (tab: 'review' | 'terms' | 'memory') => void;
   hasPersonalEntries: boolean;
   semanticOn: boolean;
   onTranslateInReview: () => void;
@@ -184,6 +186,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   onTranslateQuick,
   reviewOpen,
   reviewCount,
+  manualSplits,
   onToggleReview,
   onOpenPanel,
   hasPersonalEntries,
@@ -344,7 +347,21 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
     && <button type="button" className="secondary-button" data-testid="review-toggle" aria-expanded={reviewOpen} aria-controls="workspace-inspector" onClick={onToggleReview}>
       {reviewOpen ? w.reviewClose : w.reviewOpen}{reviewCount > 0 && ` · ${reviewCount}`}
     </button>;
-  const translateRun = !quick && <TranslateRun doc={doc} lang={lang} translationClosed={translationClosed} copied={copied} onCopy={onCopyTranslation}>{reviewToggle}</TranslateRun>;
+  const showManualSplits = () => {
+    onOpenPanel('review');
+    requestAnimationFrame(() => {
+      const banner = document.querySelector('.mismatch-banner');
+      banner?.scrollIntoView({ block: 'nearest' });
+      banner?.querySelector('button')?.focus({ preventScroll: true });
+    });
+  };
+  const translateRun = !quick && <>
+    {!reviewOpen && manualSplits > 0 && <p className="notice-state manual-split-notice" role="status">
+      {fill(semanticMsg(lang).mismatchInEditor, { n: manualSplits })}{' '}
+      <button type="button" className="text-button" onClick={showManualSplits}>{semanticMsg(lang).mismatchOpen}</button>
+    </p>}
+    <TranslateRun doc={doc} lang={lang} translationClosed={translationClosed} copied={copied} onCopy={onCopyTranslation}>{reviewToggle}</TranslateRun>
+  </>;
   const viewTools = <>
     <button
       type="button"
