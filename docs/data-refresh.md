@@ -93,7 +93,8 @@ directions. It must pass before any production promotion.
 Both builders measure official renderings in aligned Chinese and English
 MultiText. Each direction skips self-definitions. English matching groups
 case and leading articles, and accepts singular and plural renderings.
-Longer matches also credit a contained term when both translations agree.
+A longer match owns its span even when its rendering is suppressed.
+Only independent occurrences contribute evidence for the shorter term.
 A source seen at least ten times with fewer than one in five aligned lines
 loses automatic references. Dictionary alternatives count together for
 this threshold. A phrase outside the dictionary is measured on its own.
@@ -108,7 +109,7 @@ dictionary, entity and phrase vocabulary for its own prompt candidates.
 
 Terms builder 2 takes effect on an explicit data update. Existing artifacts
 remain readable. Rebuild the companion against the new terms file because
-its binding covers the complete file. Older Core releases read the two
+its binding tracks the dictionary entries. Older Core releases read the two
 surface lists and ignore the optional pair metadata.
 
 Both surface lists are sorted compact JSON, so the idempotent-build check still

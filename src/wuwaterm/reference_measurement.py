@@ -50,46 +50,6 @@ def _matches(
             end = stop
 
 
-def _inherit(rows: dict[str, dict[str, Evidence]]) -> None:
-    # Credit a nested term only when the longer rendering contains its
-    # translation too. Visit short keys first so inherited hits never cascade.
-    keys = [key for key in rows if len(key) >= 2]
-    if not keys:
-        return
-    scan = TermScanner(keys)
-    for parent in sorted(rows, key=len):
-        chinese = _CJK.search(parent)
-        children = {
-            keys[i]
-            for a, b, i in scan.find_all(parent)
-            if keys[i] != parent
-            and (
-                chinese
-                or (
-                    (not a or parent[a - 1] == " ")
-                    and (b == len(parent) or parent[b] == " ")
-                )
-            )
-        }
-        for child in children:
-            credit = 0
-            for row in rows[child].values():
-                core = row.target.strip(_QUOTES).lower()
-                forms = (core, *number_variants(core))
-                count = max(
-                    (
-                        r.written
-                        for r in rows[parent].values()
-                        if any(v in r.target.strip(_QUOTES).lower() for v in forms)
-                    ),
-                    default=0,
-                )
-                row.written += count
-                credit = max(credit, count)
-            for row in rows[child].values():
-                row.occurrences += credit
-
-
 def measure_reference_evidence(
     pairs: Iterable[tuple[str, str, bool]],
     lines: Iterable[tuple[str, str]],
@@ -176,7 +136,6 @@ def measure_reference_evidence(
                             rows[folded][z].written += z.strip(_ZH_QUOTES).replace(
                                 "·", ""
                             ) in zh.replace("·", "")
-    _inherit(rows)
     return [row for targets in rows.values() for row in targets.values()]
 
 
