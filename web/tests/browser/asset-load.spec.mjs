@@ -31,7 +31,7 @@ test('entry scripts that are missing once come back with one reload', async ({ p
   await page.route('**/_next/static/**', route => {
     const path = new URL(route.request().url()).pathname;
     const probe = route.request().resourceType() === 'fetch';
-    if (probe) asked.set(path, (asked.get(path) ?? 0) + 1);
+    if (probe && entries.includes(path)) asked.set(path, (asked.get(path) ?? 0) + 1);
     return seen.documents === 1 && !probe && entries.includes(path) ? route.fulfill({ status: 404, body: '' }) : route.continue();
   });
   await page.goto(BASE + '/');
