@@ -41,7 +41,7 @@ test('v2 invalid maps/context/choices reject before quota admission or upstream 
   }
 });
 test('v2 strict success validation rejects stale protocol, altered candidate keys and secret collisions', async () => {
-  for (const mutate of [x => x.rule_version = 'review-v1', x => x.dictionary.revision = 'fake', x => delete x.matcher_revision, x => x.findings[0].candidates[0].extra = 'not allowed',
+  for (const mutate of [x => x.rule_version = 'review-v1', x => x.dictionary.revision = 'fake', x => delete x.matcher_revision,
     x => x.findings[0].candidates[0].sources[0].source_id = 'SYNTHETIC_PRODUCT_TOKEN_61E8']) {
     const DB = createPool(); const body = structuredClone(freshReport); mutate(body);
     try {

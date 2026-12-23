@@ -169,7 +169,7 @@ test('root API mount permits ordinary slash-containing metadata while keeping be
     seen = { url, init };
     return Response.json({ api_version: 'v1', service_version: 'test', term_count: 1,
       request_id: 'test/request', llm_configured: false, schema_version: '2',
-      source_profile: null, source_commit: null });
+      source_profile: null, source_commit: null, source_game_version: null, source_resource_version: null, source_changelist: null });
   } });
   assert.equal(response.status, 200);
   assert.equal((await response.text()).includes(environment.WUWATERM_SITE_DEVICE_TOKEN), false);

@@ -4,7 +4,6 @@
 
 import { decodeStreamFrame, FRAME_SEPARATOR, TranslationStreamParseError } from './translation-frame.js';
 import {
-  projectTranslationStreamErrorEvent,
   validTranslationStreamErrorEvent,
 } from './knowledge-inspect.js';
 
@@ -97,12 +96,9 @@ function parseEventBlock(rawBlock: string): TranslationStreamEvent | null {
     if (!validTranslationStreamErrorEvent(parsed)) {
       throw new TranslationStreamParseError('invalid_error', 'Invalid translation stream error event');
     }
-    return {
-      type: 'error',
-      ...(projectTranslationStreamErrorEvent(parsed as Record<string, unknown>) as Omit<TranslationStreamErrorEvent, 'type'>),
-    };
+    return { ...(parsed as Omit<TranslationStreamErrorEvent, 'type'>), type: 'error' };
   }
-  // Nonterminal payloads have already passed exact-key validation.
+  // Nonterminal payloads are already cut to their wire fields and validated.
   return { ...parsed, type: eventName };
 }
 

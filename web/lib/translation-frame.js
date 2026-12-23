@@ -1,5 +1,7 @@
 // @ts-check
+import { pickWire } from './wire-pick.js';
 import {
+  TRANSLATION_STREAM_SHAPES,
   validTranslationStreamProgressEvent,
   validTranslationStreamSegmentEvent,
   validTranslationStreamStartEvent,
@@ -16,7 +18,8 @@ export class TranslationStreamParseError extends Error {
   }
 }
 
-/** Decode one block. Terminal payloads have different upstream and browser contracts.
+/** Decode one block. `parsed` is the event cut to the fields this Web reads; `raw` is all of it, for the sensitive-value check.
+ * Terminal payloads have different upstream and browser contracts, so their caller judges them.
  * @param {string} rawBlock
  */
 export function decodeStreamFrame(rawBlock) {
@@ -37,16 +40,19 @@ export function decodeStreamFrame(rawBlock) {
     if (field === 'event') eventName = value;
     else if (field === 'data') dataLines.push(value);
   }
-  if (!eventName && dataLines.length === 0) return { eventName, hasComment, parsed: null };
+  if (!eventName && dataLines.length === 0) return { eventName, hasComment, parsed: null, raw: null };
   if (!eventName || dataLines.length === 0) {
     throw new TranslationStreamParseError('malformed_frame', 'SSE frame missing event or data field');
   }
-  let parsed;
+  let raw;
   try {
-    parsed = JSON.parse(dataLines.join('\n'));
+    raw = JSON.parse(dataLines.join('\n'));
   } catch {
     throw new TranslationStreamParseError('invalid_json', `Invalid JSON in SSE ${eventName} event`);
   }
+  const parsed = Object.hasOwn(TRANSLATION_STREAM_SHAPES, eventName)
+    ? pickWire(raw, TRANSLATION_STREAM_SHAPES[/** @type {keyof typeof TRANSLATION_STREAM_SHAPES} */ (eventName)])
+    : raw;
   switch (eventName) {
     case 'start':
       if (!validTranslationStreamStartEvent(parsed)) throw new TranslationStreamParseError('invalid_start', 'Invalid start event');
@@ -63,5 +69,5 @@ export function decodeStreamFrame(rawBlock) {
     default:
       throw new TranslationStreamParseError('unknown_event', 'Unsupported SSE event');
   }
-  return { eventName, parsed, hasComment };
+  return { eventName, parsed, raw, hasComment };
 }

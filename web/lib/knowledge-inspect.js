@@ -1,6 +1,7 @@
 // @ts-check
 // knowledge-inspect-v1 and translation-stream-v1 wire rules (Core PR #668).
 // Pure and browser-safe: zero runtime .ts imports; every length is counted in Unicode scalars (Array.from), as Core does.
+import { wireShape } from './wire-pick.js';
 
 export const CAPABILITY_KNOWLEDGE_INSPECT = 'knowledge-inspect-v1';
 export const CAPABILITY_TRANSLATION_STREAM = 'translation-stream-v1';
@@ -152,6 +153,22 @@ export const TRANSLATION_STREAM_WIRE_KEYS = Object.freeze({
 
 const K = KNOWLEDGE_INSPECT_WIRE_KEYS;
 const S = TRANSLATION_STREAM_WIRE_KEYS;
+
+export const KNOWLEDGE_INSPECT_SHAPE = wireShape(K.KnowledgeInspectResponseBody, {
+  official: wireShape(K.InspectOfficialMatchBody, { dictionary: wireShape(K.InspectDictionaryMetaBody) }),
+  dossiers: wireShape(K.InspectDossierBody, { relations: wireShape(K.InspectDossierRelationBody) }),
+  senses: wireShape(K.InspectSenseBody),
+  phrases: wireShape(K.InspectPhraseBody),
+  relations: wireShape(K.InspectRelationBody),
+  examples: wireShape(K.InspectExampleBody, { dialogue: wireShape(K.InspectDialogueInfoBody) }),
+});
+
+export const TRANSLATION_STREAM_SHAPES = Object.freeze({
+  start: wireShape(S.TranslationStreamStartEventBody, { segments: wireShape(S.TranslationStreamSegmentSpanBody) }),
+  segment: wireShape(S.TranslationStreamSegmentEventBody),
+  progress: wireShape(S.TranslationStreamProgressEventBody),
+  error: wireShape(S.TranslationStreamErrorEventBody),
+});
 const HEX64 = /^[0-9a-f]{64}$/u;
 const ISOLATED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
@@ -397,46 +414,7 @@ export function validKnowledgeInspectResponse(body, input) {
   return true;
 }
 
-/**
- * Only copy scalar leaves from the same allowlists used by exactKeys.
- * Nested objects and arrays must be rebuilt explicitly below.
- * @param {Record<string, any>} row
- * @param {readonly string[]} keys
- */
-function scalarFields(row, keys) {
-  /** @type {Record<string, string | number | boolean | null>} */
-  const result = {};
-  for (const key of keys) {
-    const value = row[key];
-    if (value === null || typeof value !== 'object') result[key] = value;
-  }
-  return result;
-}
-
-/** @param {Record<string, any>} body Already validated by validKnowledgeInspectResponse. */
-export function projectKnowledgeInspectResponse(body) {
-  const { official } = body;
-  return {
-    ...scalarFields(body, K.KnowledgeInspectResponseBody),
-    official: official === null ? null : {
-      ...scalarFields(official, K.InspectOfficialMatchBody),
-      dictionary: scalarFields(official.dictionary, K.InspectDictionaryMetaBody),
-    },
-    dossiers: body.dossiers.map((/** @type {Record<string, any>} */ d) => ({
-      ...scalarFields(d, K.InspectDossierBody),
-      relations: d.relations.map((/** @type {Record<string, any>} */ r) => scalarFields(r, K.InspectDossierRelationBody)),
-    })),
-    senses: body.senses.map((/** @type {Record<string, any>} */ s) => scalarFields(s, K.InspectSenseBody)),
-    phrases: body.phrases.map((/** @type {Record<string, any>} */ p) => scalarFields(p, K.InspectPhraseBody)),
-    relations: body.relations.map((/** @type {Record<string, any>} */ r) => scalarFields(r, K.InspectRelationBody)),
-    examples: body.examples.map((/** @type {Record<string, any>} */ ex) => ({
-      ...scalarFields(ex, K.InspectExampleBody),
-      dialogue: ex.dialogue === null ? null : scalarFields(ex.dialogue, K.InspectDialogueInfoBody),
-    })),
-  };
-}
-
-// ---- translation-stream-v1 SSE event validators and projectors ----
+// ---- translation-stream-v1 SSE event validators ----
 
 /**
  * Allows zero-length protected segments (`0 <= start <= end`).
@@ -463,21 +441,6 @@ export function validTranslationStreamStartEvent(value) {
     && value.segments.every(validStreamSegmentSpan);
 }
 
-/** @param {Record<string, any>} value */
-export function projectTranslationStreamStartEvent(value) {
-  return {
-    request_id: value.request_id,
-    protocol_version: 1,
-    direction: value.direction,
-    total_segments: value.total_segments,
-    segments: value.segments.map((/** @type {{index: number, start: number, end: number}} */ span) => ({
-      index: span.index,
-      start: span.start,
-      end: span.end,
-    })),
-  };
-}
-
 /** @param {unknown} value @returns {boolean} */
 export function validTranslationStreamSegmentEvent(value) {
   return exactKeys(value, S.TranslationStreamSegmentEventBody)
@@ -491,19 +454,6 @@ export function validTranslationStreamSegmentEvent(value) {
     && value.preview === true;
 }
 
-/** @param {Record<string, any>} value */
-export function projectTranslationStreamSegmentEvent(value) {
-  return {
-    index: value.index,
-    start: value.start,
-    end: value.end,
-    text: value.text,
-    kind: value.kind,
-    dictionary_miss: value.dictionary_miss,
-    preview: true,
-  };
-}
-
 /** @param {unknown} value @returns {boolean} */
 export function validTranslationStreamProgressEvent(value) {
   return exactKeys(value, S.TranslationStreamProgressEventBody)
@@ -511,15 +461,6 @@ export function validTranslationStreamProgressEvent(value) {
     && Number.isSafeInteger(value.total_segments) && value.total_segments >= 1
     && value.completed_segments <= value.total_segments
     && safeNoControl(value.stage, 64) && value.stage.trim().length > 0;
-}
-
-/** @param {Record<string, any>} value */
-export function projectTranslationStreamProgressEvent(value) {
-  return {
-    completed_segments: value.completed_segments,
-    total_segments: value.total_segments,
-    stage: value.stage,
-  };
 }
 
 /** @param {unknown} value @returns {boolean} */
@@ -530,15 +471,4 @@ export function validTranslationStreamErrorEvent(value) {
     && safeText(value.message, 2_000)
     && nonNegInt(value.completed_segments)
     && typeof value.retryable === 'boolean';
-}
-
-/** @param {Record<string, any>} value */
-export function projectTranslationStreamErrorEvent(value) {
-  return {
-    request_id: value.request_id,
-    code: value.code,
-    message: value.message,
-    completed_segments: value.completed_segments,
-    retryable: value.retryable,
-  };
 }

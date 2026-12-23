@@ -8,8 +8,8 @@ import {
 import { padContent } from '../scripts/build-manuscript-v3-fixtures.mjs';
 import { REASON_VALUES as REFERENCE_REASONS } from '../scripts/build-manuscript-v4-fixtures.mjs';
 
-// The real lib/manuscript.js against the shared v4 fixtures. tests/manuscript-v4.test.mjs checks the fixtures with the frozen Web 0.3.1
-// reader and a reference writer; this file checks that the shipped reader and writer agree with contracts/manuscript-v4/SPEC.md.
+// The real lib/manuscript.js against the shared v4 fixtures. tests/manuscript-v4.test.mjs checks the fixtures with a
+// reference writer; this file checks that the shipped reader and writer agree with contracts/manuscript-v4/SPEC.md.
 
 const dir = new URL('../contracts/manuscript-v4/', import.meta.url);
 const v3dir = new URL('../contracts/manuscript-v3/', import.meta.url);

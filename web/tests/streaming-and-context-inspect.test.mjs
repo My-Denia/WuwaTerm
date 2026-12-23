@@ -17,7 +17,6 @@ import {
   CAPABILITY_KNOWLEDGE_INSPECT,
   CAPABILITY_TRANSLATION_STREAM,
   KNOWLEDGE_INSPECT_LIMITS,
-  projectKnowledgeInspectResponse,
   validKnowledgeInspectRequest,
   validKnowledgeInspectResponse,
 } from '../lib/knowledge-inspect.js';
@@ -244,7 +243,6 @@ test('knowledge-inspect BFF: request validation, strict whitelisted projection, 
     truncated_reason: 'byte_limit',
   });
   assert.equal(validKnowledgeInspectResponse(kbUnavailableBody), true);
-  assert.deepEqual(projectKnowledgeInspectResponse(kbUnavailableBody), kbUnavailableBody);
 
   // Absent capability returns 503 knowledge_inspect_unavailable with 0 upstream calls and 0 pool debit.
   await withPool(async (DB, environment) => {

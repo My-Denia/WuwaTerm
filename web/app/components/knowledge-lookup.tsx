@@ -72,9 +72,9 @@ export type KnowledgeQueryResult = {
   request_id: string;
   knowledge_revision: string;
   mode_used: 'lexical';
-  source_provenance?: KnowledgeSourceProvenance;
-  abstained?: boolean;
-  decision_reason?: 'no_candidates' | 'below_evidence_threshold' | 'homograph_suppressed' | 'matched';
+  source_provenance: KnowledgeSourceProvenance;
+  abstained: boolean;
+  decision_reason: 'no_candidates' | 'below_evidence_threshold' | 'homograph_suppressed' | 'matched';
   hits: KnowledgeHit[];
 };
 
@@ -208,9 +208,8 @@ export function KnowledgeLookup({
   const bodyId = `${baseId}-body`;
   const inputId = `${baseId}-query`;
   const titleId = `${baseId}-title`;
-  // An abstained response states why Core kept nothing; shapes without the decision keep the plain
-  // "no entries matched" line.
-  const emptyNote = state.kind === 'success' && state.data.abstained && state.data.decision_reason
+  // An abstained response states why Core kept nothing.
+  const emptyNote = state.kind === 'success' && state.data.abstained
     ? k.abstainReasons[state.data.decision_reason] ?? k.noneFound
     : k.noneFound;
 
@@ -609,40 +608,35 @@ export function KnowledgeLookup({
 
             <div className="finding-basis" data-testid="knowledge-provenance">
               <p><strong>{k.provenanceHeading}</strong></p>
-              {!state.data.source_provenance && <p>{k.provenanceMissing}</p>}
               <dl>
                 <div className="provenance-row">
                   <dt>{k.provenanceKnowledgeRev}</dt>
                   <dd>{state.data.knowledge_revision}</dd>
                 </div>
-                {state.data.source_provenance && (
-                  <>
-                    <div className="provenance-row">
-                      <dt>{k.provenanceGame}</dt>
-                      <dd>{state.data.source_provenance.source_game_version ?? k.provenanceNotProvided}</dd>
-                    </div>
-                    <div className="provenance-row">
-                      <dt>{k.provenanceResource}</dt>
-                      <dd>{state.data.source_provenance.source_resource_version ?? k.provenanceNotProvided}</dd>
-                    </div>
-                    <div className="provenance-row">
-                      <dt>{k.provenanceChangelist}</dt>
-                      <dd>{state.data.source_provenance.source_changelist ?? k.provenanceNotProvided}</dd>
-                    </div>
-                    <div className="provenance-row">
-                      <dt>{k.provenanceCommit}</dt>
-                      <dd>{state.data.source_provenance.source_commit ?? k.provenanceNotProvided}</dd>
-                    </div>
-                    <div className="provenance-row">
-                      <dt>{k.provenanceProfile}</dt>
-                      <dd>{state.data.source_provenance.source_profile ?? k.provenanceNotProvided}</dd>
-                    </div>
-                    <div className="provenance-row">
-                      <dt>{k.provenanceTermsRev}</dt>
-                      <dd>{state.data.source_provenance.terms_db_revision}</dd>
-                    </div>
-                  </>
-                )}
+                <div className="provenance-row">
+                  <dt>{k.provenanceGame}</dt>
+                  <dd>{state.data.source_provenance.source_game_version ?? k.provenanceNotProvided}</dd>
+                </div>
+                <div className="provenance-row">
+                  <dt>{k.provenanceResource}</dt>
+                  <dd>{state.data.source_provenance.source_resource_version ?? k.provenanceNotProvided}</dd>
+                </div>
+                <div className="provenance-row">
+                  <dt>{k.provenanceChangelist}</dt>
+                  <dd>{state.data.source_provenance.source_changelist ?? k.provenanceNotProvided}</dd>
+                </div>
+                <div className="provenance-row">
+                  <dt>{k.provenanceCommit}</dt>
+                  <dd>{state.data.source_provenance.source_commit ?? k.provenanceNotProvided}</dd>
+                </div>
+                <div className="provenance-row">
+                  <dt>{k.provenanceProfile}</dt>
+                  <dd>{state.data.source_provenance.source_profile ?? k.provenanceNotProvided}</dd>
+                </div>
+                <div className="provenance-row">
+                  <dt>{k.provenanceTermsRev}</dt>
+                  <dd>{state.data.source_provenance.terms_db_revision}</dd>
+                </div>
               </dl>
             </div>
 

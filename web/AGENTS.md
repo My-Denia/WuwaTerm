@@ -38,9 +38,9 @@ pull requests run none of the build jobs; app (`app/**`), `lib/**`,
 and `browser`, and also `selfhost` because both builds compile that
 surface (pure `contracts/**`, `tests/contracts/**`, `tests/built/**`
 and `tests/browser/**` changes skip `selfhost`); `lib/**` including
-`lib/runtime/**`, `tests/helpers/**`, `tests/fixtures/**` and
-`tests/legacy/**` also run `contract` because the cross-repository
-contract job imports and executes them, as do contract data, API/BFF
+`lib/runtime/**`, `tests/helpers/**` and `tests/fixtures/**` also run
+`contract` because the cross-repository contract job imports and executes
+them, as do contract data, API/BFF
 and dependency changes. Pushes to `main`
 and manual runs always take the full set. `build-public` runs
 `npm run build` once, verifies the client bundle, checks public/self-host
@@ -55,7 +55,10 @@ Registry advisory checks (`npm audit --json`) run in the scheduled, manual, and
 Dependabot `audit` CI job; the `Dependency audit` workflow gates the production
 tree on pull requests that change a dependency file.
 The `contract` job also installs the pinned backend and runs real API-to-BFF and
-label checks. Keep strict response filtering and record both repository SHAs.
+label checks. The BFF forwards only the response fields it reads: drop unknown
+fields without failing, keep required fields and types strict, and record both
+repository SHAs. Manuscript, import and share files are untrusted input and stay
+exact.
 
 Do not send test Telegram messages or use live production quota for tests.
 Do not commit credentials, private endpoints, identifiable logs, generated
@@ -76,7 +79,8 @@ process or defensive code.
 - A secret, private endpoint or user text reaching the client bundle, logs or an
   outgoing request it should not.
 - The same-origin proxy (BFF) breaking against the real backend: a `/v1` response
-  shape or dictionary label key that the strict filtering now drops or passes unfiltered.
+  field or dictionary label key that the filtering drops although the Web reads it,
+  or passes although it does not.
 - Silent loss or corruption of user work: manuscripts, imports, exports, or
   translations that ignore locked official terms or report success on a failed upstream call.
 - Tests or scripts that consume live production quota or send Telegram messages.

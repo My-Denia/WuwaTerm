@@ -6,8 +6,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-// The frozen Web 0.3.1 reader and writer: the generator stays independent of lib/manuscript.js, which writes v4 now.
-import { makeChoice, parseWorkfile as parseWeb031 } from '../tests/legacy/web-0.3.1/manuscript.js';
+import { makeChoice } from '../lib/manuscript.js';
 import { pairSegments } from '../lib/segmentation.ts';
 import { buildFixtures as buildV3Fixtures, canonicalV3, padContent } from './build-manuscript-v3-fixtures.mjs';
 
@@ -307,16 +306,6 @@ function segmentsPayload() {
 
 // ---- the cases ----
 
-/**
- * What the frozen Web 0.3.1 reader gives a file (the last reader without v4): the error code, or null when it accepts it.
- * `tests/manuscript-v4.test.mjs` asserts every case against that reader, and Windows 0.5.1, at the same contract level, gives the
- * same code. The Windows client pinned in `contracts/windows-ref.txt` reads and writes v4, so
- * `tests/contracts/windows-manuscript.test.mjs` asserts the shared codes against it instead of a legacy one.
- */
-function legacyCode(content) {
-  try { parseWeb031(content); return null; } catch (error) { return error.code; }
-}
-
 export async function buildFixtures() {
   const files = new Map();
   const cases = { format: V4_FORMAT, spec: 'SPEC.md', codes: CODES, limits: LIMITS, valid: [], invalid: [] };
@@ -325,7 +314,7 @@ export async function buildFixtures() {
 
   const ok = (file, content, note, canonical = file) => {
     files.set(file, content);
-    cases.valid.push({ file, canonical, legacy_error: legacyCode(content), note });
+    cases.valid.push({ file, canonical, note });
   };
   // A case that reads an existing file padded with spaces (JSON whitespace: the parsed value is unchanged).
   const padded = (file, bytes, listing, extra) => {
@@ -334,7 +323,7 @@ export async function buildFixtures() {
   };
   const bad = (file, content, code, note) => {
     files.set(file, content);
-    cases.invalid.push({ file, error: code, legacy_error: legacyCode(content), note });
+    cases.invalid.push({ file, error: code, note });
   };
   const mutate = (base, fn) => { const x = JSON.parse(base); fn(x); return minify(x); };
   const noEntries = 'workfile_too_many_entries';
@@ -348,7 +337,7 @@ export async function buildFixtures() {
   ok('valid-v4-document-dense.json', documentContent,
     'document mode: a history report with 40 findings (five not_evaluated, one per reason code, each with `reason` last), 40 resolutions and 40 choices; every list is over the 32 of v1 to v3, so v4 is the lowest format that holds it');
   padded('valid-v4-document-dense.json', MAX_V2_BYTES + 1, cases.valid, content => ({
-    canonical: 'valid-v4-document-dense.json', legacy_error: legacyCode(content),
+    canonical: 'valid-v4-document-dense.json',
     note: 'the same v4 file padded with spaces to 1 MiB plus one byte: a v4 reader accepts it (v4 has the 44 MiB cap); a v1 to v3 reader stops at its 1 MiB check',
   }));
 
@@ -448,7 +437,7 @@ export async function buildFixtures() {
     x.choices = x.choices.slice(0, 33);
   }), invalidContent, 'the v2 label keeps the limit of 32 choices (33 choices, within the v2 array cap of 128)');
   padded('valid-v4-document-dense.json', MAX_V4_BYTES + 1, cases.invalid, content => ({
-    error: 'workfile_too_large', legacy_error: legacyCode(content), note: 'a v4 file one byte over 44 MiB (46,137,345 bytes)',
+    error: 'workfile_too_large', note: 'a v4 file one byte over 44 MiB (46,137,345 bytes)',
   }));
 
   files.set('cases.json', `${JSON.stringify(cases, null, 2)}\n`);

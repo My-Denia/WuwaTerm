@@ -114,9 +114,8 @@ export async function buildFixtures() {
     paragraph_protection: [],
   }));
 
-  const legacy = content => (Buffer.byteLength(content, 'utf8') > 1_048_576 ? 'workfile_too_large' : 'workfile_unsupported_format');
   /** @param {string} file @param {string} [note] */
-  const valid = (file, canonical, note) => ({ file, canonical, legacy_error: legacy(files.get(file)), ...(note ? { note } : {}) });
+  const valid = (file, canonical, note) => ({ file, canonical, ...(note ? { note } : {}) });
 
   const cases = {
     format: WORKFILE_FORMAT_V6,
@@ -136,17 +135,17 @@ export async function buildFixtures() {
       valid('valid-v6-fits-v5.json', 'valid-v5-fits-v6.json', 'Empty v6 fields: a writer writes the v5 file back.'),
     ],
     tampered: [
-      { file: 'tampered-v6-raw-sha256.json', check: 'raw_sha256', legacy_error: legacy(files.get('tampered-v6-raw-sha256.json')), note: 'The raw digest does not match: the skeleton is rejected, the bilingual draft opens.' },
-      { file: 'tampered-v6-source-slots.json', check: 'source_slots_sha256', legacy_error: legacy(files.get('tampered-v6-source-slots.json')), note: 'The slot digest does not match: the skeleton is rejected, the bilingual draft opens.' },
+      { file: 'tampered-v6-raw-sha256.json', check: 'raw_sha256', note: 'The raw digest does not match: the skeleton is rejected, the bilingual draft opens.' },
+      { file: 'tampered-v6-source-slots.json', check: 'source_slots_sha256', note: 'The slot digest does not match: the skeleton is rejected, the bilingual draft opens.' },
     ],
     invalid: [
-      { file: 'invalid-v6-unknown-field.json', error: 'workfile_unsupported_format', schema: 'invalid', legacy_error: legacy(files.get('invalid-v6-unknown-field.json')) },
-      { file: 'invalid-v6-protection-order.json', error: 'workfile_invalid_content', schema: 'reader-only', legacy_error: legacy(files.get('invalid-v6-protection-order.json')) },
-      { file: 'invalid-v6-columns-same.json', error: 'workfile_invalid_content', schema: 'reader-only', legacy_error: legacy(files.get('invalid-v6-columns-same.json')) },
-      { file: 'invalid-v6-srt-columns.json', error: 'workfile_invalid_content', schema: 'reader-only', legacy_error: legacy(files.get('invalid-v6-srt-columns.json')) },
-      { file: 'invalid-v6-confirmed-missing-source.json', error: 'workfile_invalid_content', schema: 'reader-only', legacy_error: legacy(files.get('invalid-v6-confirmed-missing-source.json')) },
-      { file: 'invalid-v6-raw-too-large.json', error: 'workfile_invalid_content', schema: 'invalid', legacy_error: legacy(files.get('invalid-v6-raw-too-large.json')) },
-      { file: 'invalid-v6-format-v5.json', error: 'workfile_unsupported_format', schema: 'invalid', legacy_error: legacy(files.get('invalid-v6-format-v5.json')) },
+      { file: 'invalid-v6-unknown-field.json', error: 'workfile_unsupported_format', schema: 'invalid' },
+      { file: 'invalid-v6-protection-order.json', error: 'workfile_invalid_content', schema: 'reader-only' },
+      { file: 'invalid-v6-columns-same.json', error: 'workfile_invalid_content', schema: 'reader-only' },
+      { file: 'invalid-v6-srt-columns.json', error: 'workfile_invalid_content', schema: 'reader-only' },
+      { file: 'invalid-v6-confirmed-missing-source.json', error: 'workfile_invalid_content', schema: 'reader-only' },
+      { file: 'invalid-v6-raw-too-large.json', error: 'workfile_invalid_content', schema: 'invalid' },
+      { file: 'invalid-v6-format-v5.json', error: 'workfile_unsupported_format', schema: 'invalid' },
     ],
   };
 

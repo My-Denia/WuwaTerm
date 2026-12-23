@@ -55,7 +55,7 @@ async function withPool(run) {
 }
 const reason = async (response) => (await response.json()).reason;
 
-test('capabilities: unknown names are dropped, 404 means an empty list, a schema mismatch is a 502, nothing is charged', async () => {
+test('capabilities: unknown names are dropped, a missing document or a schema mismatch is a 502, nothing is charged', async () => {
   await withPool(async (DB, environment) => {
     const up = upstream({ capabilities: [SEM, 'future-thing-v9', CTX] });
     const response = await proxyCapabilitiesRequest({ environment, fetchImpl: up.fetchImpl });
@@ -64,9 +64,9 @@ test('capabilities: unknown names are dropped, 404 means an empty list, a schema
     assert.equal(DB.count(), 0);
   });
   const old = await proxyCapabilitiesRequest({ environment: fixtureEnvironment(null), fetchImpl: upstream({ capStatus: 404 }).fetchImpl });
-  assert.equal(old.status, 200);
-  assert.deepEqual(await old.json(), { capabilities: [], request_id: null });
-  const bad = await proxyCapabilitiesRequest({ environment: fixtureEnvironment(null), fetchImpl: async () => json({ ...caps([]), extra: 1 }) });
+  assert.equal(old.status, 502);
+  assert.equal(await reason(old), 'upstream_not_found');
+  const bad = await proxyCapabilitiesRequest({ environment: fixtureEnvironment(null), fetchImpl: async () => json({ ...caps([]), capabilities: 'all' }) });
   assert.equal(bad.status, 502);
   assert.equal(await reason(bad), 'upstream_schema_mismatch');
   const down = await proxyCapabilitiesRequest({ environment: {}, fetchImpl: upstream().fetchImpl });
@@ -99,7 +99,7 @@ test('capabilities are cached per environment: successes for 300 s, failures for
 });
 
 test('semantic review is refused without charging when the service does not list it', async () => {
-  for (const options of [{ capabilities: [] }, { capabilities: [CTX] }, { capStatus: 404 }]) {
+  for (const options of [{ capabilities: [] }, { capabilities: [CTX] }]) {
     await withPool(async (DB, environment) => {
       const up = upstream(options);
       const response = await proxySemanticReviewRequest({ environment, input, fetchImpl: up.fetchImpl });

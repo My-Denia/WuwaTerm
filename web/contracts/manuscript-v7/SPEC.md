@@ -201,9 +201,7 @@ else is v6 "Runtime".
 - **Older clients** read a v7 file as unsupported and keep the manuscript that is
   already open: `workfile_too_large` over 1 MiB, otherwise
   `workfile_unsupported_format` (a dangerous key is `workfile_forbidden_field`, as in every
-  old reader). `cases.json` records the Web 0.4.5 code of each case
-  as `legacy_error`, and the v7 test asserts it against
-  `tests/legacy/web-0.4.5/manuscript.js`, a frozen copy of that reader (tag `v0.4.5`).
+  old reader).
 - **v6 contract.** `contracts/manuscript-v6/` does not change. Its reader rejects a
   v7 file, and the v7 schema is a separate cut of the same source schema.
 - **Windows** consumes this contract at the Web commit recorded in

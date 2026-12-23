@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { WORKFILE_FORMAT, WORKFILE_FORMAT_V2, WORKFILE_FORMAT_V3, WORKFILE_FORMAT_V7, makeChoice, parseWorkfile, reconcileChoice, reconcileChoices, semanticPartsOf, serializeWorkfile } from '../../lib/manuscript.js';
 import * as L from '../../lib/long-review.ts';
-import { parseWorkfile as parseWeb045 } from '../legacy/web-0.4.5/manuscript.js';
 import { runWebTrace } from '../helpers/operation-trace-runner.mjs';
 import { FRESH_MATCHER_REVISION, dictionary, fixture, freshApiReport, hash } from '../fixtures/manuscript.mjs';
 import { requireWindowsRoot } from './windows-source.mjs';
@@ -842,8 +841,7 @@ test('every invalid v4 fixture: Web and Windows give its code', () => {
 });
 
 // ---- Manuscript v5: both consumers read, write and reject it alike -----------------------------------------------------------
-// Older readers still refuse v5: tests/manuscript-v5.test.mjs asserts every fixture against the frozen Web 0.4.5 reader and the v4
-// schema, and the runtime test below puts the files built here through that reader too.
+// The v4 schema still rejects v5 content: tests/manuscript-v5.test.mjs.
 
 const v5Dir = fileURLToPath(new URL('../../contracts/manuscript-v5/', import.meta.url));
 const v5Cases = JSON.parse(readFileSync(join(v5Dir, 'cases.json'), 'utf8'));
@@ -998,9 +996,6 @@ for (const c of LAYERED_CASES) {
     assert.equal(onWeb.rewritten, built.result.content, 'Web rewrite changes the Windows file');
     assert.deepEqual(onWindows.result.states, states, 'Windows reuse states');
     assert.deepEqual(onWeb.states, states, 'Web reuse states');
-    // Web 0.4.5, the older reader, refuses the v5 bytes and reads the lower formats.
-    if (c.format === 5) assert.throws(() => parseWeb045(built.result.content), { code: 'workfile_unsupported_format' });
-    else assert.deepEqual(parseWeb045(built.result.content), onWeb.parsed);
   });
 }
 

@@ -23,6 +23,9 @@ function metaBody(overrides = {}) {
     schema_version: '3.6.0',
     source_profile: 'official',
     source_commit: 'abc123',
+    source_game_version: null,
+    source_resource_version: null,
+    source_changelist: null,
     term_count: 12_345,
     llm_configured: true,
     request_id: 'req-test-001',
@@ -436,16 +439,9 @@ test('schema mismatch is stable and allowlists no upstream fields', async () => 
     { llm_configured: 'yes' },
     { schema_version: 1 },
     { source_profile: { secret: TOKEN } },
-    { source_repo_url: 'https://example.invalid' },
-    { source_game_version: '3.7.0' },
+    { source_game_version: undefined },
     { source_game_version: 1, source_resource_version: '3.7.8', source_changelist: '8975829' },
     { source_game_version: '', source_resource_version: '3.7.8', source_changelist: '8975829' },
-    {
-      source_game_version: '9.9.9',
-      source_resource_version: '8.8.8',
-      source_changelist: '111',
-      source_repo_url: 'https://example.invalid',
-    },
   ]) {
     const response = await proxyMetaRequest({
       environment: ENVIRONMENT,

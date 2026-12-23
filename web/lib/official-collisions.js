@@ -1,6 +1,7 @@
 // @ts-check
 // official-term-collisions-v1 wire rules for POST /v1/terms/official-collisions.
 // Pure and browser-safe: the BFF validates with it and the local workbench transport reuses it.
+import { wireShape } from './wire-pick.js';
 
 export const CAPABILITY_OFFICIAL_TERM_COLLISIONS = 'official-term-collisions-v1';
 
@@ -24,6 +25,8 @@ export const OFFICIAL_COLLISIONS_WIRE_KEYS = Object.freeze({
   OfficialCollisionMatchBody: MATCH_KEYS,
   OfficialCollisionsResponseBody: RESPONSE_KEYS,
 });
+
+export const OFFICIAL_COLLISIONS_SHAPE = wireShape(RESPONSE_KEYS, { matches: wireShape(MATCH_KEYS) });
 
 const ISOLATED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
@@ -101,21 +104,4 @@ export function validOfficialCollisionsResponse(value, request) {
     && value.matches.length <= request.sources.length
     && value.matches.every(match => validOfficialCollisionMatch(match, expectedSide))
     && boundedText(value.request_id, 256);
-}
-
-/**
- * Whitelist projection of a validated `POST /v1/terms/official-collisions` response.
- * @param {{ direction: 'en_to_zh' | 'zh_to_en', matches: Array<{ source: string, zh: string, en: string, direction: 'en' | 'zh' }>, request_id: string }} body
- */
-export function projectOfficialCollisionsResponse(body) {
-  return {
-    direction: body.direction,
-    matches: body.matches.map(match => ({
-      source: match.source,
-      zh: match.zh,
-      en: match.en,
-      direction: match.direction,
-    })),
-    request_id: body.request_id,
-  };
 }

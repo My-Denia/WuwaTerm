@@ -29,8 +29,7 @@ feature alone; the same steps without them give the same v3 or v4 bytes. In each
 cases each client keeps the other's file unchanged and derives
 the same reuse state for every record. The v4 and v5 cases carry no transitional
 expectation: the pinned consumer reads, writes and rejects the same files as the Web, in
-both directions. Rejection by older readers is asserted against the frozen Web 0.4.5
-reader and the v4 schema (`tests/manuscript-v5.test.mjs`).
+both directions. The v4 schema rejects v5 content (`tests/manuscript-v5.test.mjs`).
 
 `contracts/manuscript-v6/` is the container contract that persists a structured
 localization skeleton and the paragraphs a person edited or confirmed, and still writes a
@@ -62,10 +61,12 @@ The label contract compares the Python category/reason keys and existing Windows
 Chinese labels with Web projections. Web-only unit and browser tests do not need
 a backend checkout. Missing contract inputs fail the explicit contract command.
 
-The BFF rejects unapproved response keys. An additive API change can therefore
-break an older consumer. Keep the public allowlist; decide the order for each
-schema change. For a consumer accepting an expanded shape, release that compatible
-consumer first. For matcher/report capabilities required by a new consumer,
+The BFF forwards only the response keys it reads and drops the rest, so an added
+response key is compatible. Web releases up to 0.19.0 reject unapproved keys, so
+release a newer Web before an API that adds one reaches them. Removing or
+retyping a key, or adding an enum value the Web validates, can still break an
+older consumer: keep the public allowlist and decide the order for each schema
+change. For matcher/report capabilities required by a new consumer,
 release a backward-compatible API first, then the Web. Roll back in reverse order
 only while the paired versions remain compatible. Do not assume these two cases
 have the same deployment order.

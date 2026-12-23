@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
-import { parseWorkfile as parseWeb045 } from './legacy/web-0.4.5/manuscript.js';
 import {
   ENTITY_PROFILE_PRONOUNS, MAX_ENTITY_PROFILE_ADDRESS_SCALARS, MAX_ENTITY_PROFILE_NAME_SCALARS,
   MAX_ENTITY_PROFILE_RENDERING_SCALARS, MAX_ENTITY_PROFILE_SCALARS, MAX_ENTITY_PROFILES, MAX_V7_WORKFILE_BYTES,
@@ -13,8 +12,8 @@ import { buildFixtures } from '../scripts/build-manuscript-v7-fixtures.mjs';
 import { padContent } from '../scripts/build-manuscript-v3-fixtures.mjs';
 import { validateJsonSchema } from '../scripts/validate-json-schema.mjs';
 
-// contracts/manuscript-v7/SPEC.md: the shared fixtures, their generator, the shipped reader and writer, the frozen Web 0.4.5
-// reader that stands for every older client, both JSON Schemas, and the unchanged v1-v6 canonicals.
+// contracts/manuscript-v7/SPEC.md: the shared fixtures, their generator, the shipped reader and writer, both JSON Schemas,
+// and the unchanged v1-v6 canonicals.
 
 const dir = new URL('../contracts/manuscript-v7/', import.meta.url);
 const root = new URL('../', import.meta.url);
@@ -80,16 +79,6 @@ test('d. entity profiles survive a read/write round trip, and clearing them writ
   }
   const withEnvelope = parseWorkfile(read('valid-v7-fits-v6.json'));
   assert.equal(JSON.parse(serializeWorkfile({ ...withEnvelope, entity_profiles: [] })).format, WORKFILE_FORMAT_V6);
-});
-
-test('e. the frozen Web 0.4.5 reader rejects every v7 file: unsupported up to 1 MiB, too large over it', () => {
-  for (const c of [...cases.valid, ...cases.invalid]) {
-    assert.equal(codeOf(parseWeb045, contentOf(c)), c.legacy_error, c.file);
-    const bytes = Buffer.byteLength(contentOf(c), 'utf8');
-    if (c.legacy_error !== 'workfile_forbidden_field') {
-      assert.equal(c.legacy_error, bytes > 1_048_576 ? 'workfile_too_large' : 'workfile_unsupported_format', c.file);
-    }
-  }
 });
 
 test('f. the v1-v7 and standalone v7 schemas accept every valid case; the v6 schema rejects a v7 file', () => {

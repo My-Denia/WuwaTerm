@@ -1,6 +1,7 @@
 import { decodeStreamFrame, FRAME_SEPARATOR } from './translation-frame.js';
 import { admitRequest, configuredUpstream, coreAuth, sensitiveToUpstream } from './hosted-core.js';
 import { boundedText, nonEmptyString, retryAfterSeconds } from './wire-text.js';
+import { pickWire, wireShape } from './wire-pick.js';
 export { configuredUpstream, runtimeEnvironment } from './hosted-core.js';
 import { MAX_CHOICES, MAX_V4_CHOICES, REASON_VALUES, REASON_VALUES_V5, validAlignments, validReport } from './manuscript.js';
 import { revisionOf } from './review-report.js';
@@ -12,9 +13,10 @@ import {
   CAPABILITY_SEMANTIC_REVIEW,
   CAPABILITY_TRANSLATION_CONTEXT,
   CAPABILITY_USER_MEMORY_CONTEXT,
+  CAPABILITIES_SHAPE,
+  SEMANTIC_REVIEW_SHAPE,
   projectCapabilities,
   projectDocumentAnchorForCore,
-  projectSemanticReviewResponse,
   validCapabilitiesResponse,
   validSemanticReviewRequest,
   validSemanticReviewResponse,
@@ -23,9 +25,9 @@ import {
 } from './semantic-review.js';
 import {
   KNOWLEDGE_LIMITS,
+  KNOWLEDGE_QUERY_SHAPE,
+  PROMPT_REFERENCES_SHAPE,
   buildUpstreamKnowledgeQueryBody,
-  projectKnowledgeQueryResponse,
-  projectPromptReferences,
   validKnowledgeQueryRequest,
   validKnowledgeQueryResponse,
   validPromptReferences,
@@ -34,12 +36,8 @@ import {
   CAPABILITY_KNOWLEDGE_INSPECT,
   CAPABILITY_TRANSLATION_STREAM,
   KNOWLEDGE_INSPECT_LIMITS,
+  KNOWLEDGE_INSPECT_SHAPE,
   buildUpstreamKnowledgeInspectBody,
-  projectKnowledgeInspectResponse,
-  projectTranslationStreamErrorEvent,
-  projectTranslationStreamProgressEvent,
-  projectTranslationStreamSegmentEvent,
-  projectTranslationStreamStartEvent,
   validKnowledgeInspectRequest,
   validKnowledgeInspectResponse,
   validTranslationStreamErrorEvent,
@@ -47,11 +45,11 @@ import {
 import {
   CAPABILITY_LOCALIZED_TERMS,
   CAPABILITY_LOCALIZED_TERMS_CANDIDATES,
+  LOCALIZED_TERM_CANDIDATES_SHAPE,
   LOCALIZED_TERM_LIMITS,
+  LOCALIZED_TERMS_SHAPE,
   isLocalizedMatchMode,
   isLocalizedSourceLang,
-  projectLocalizedTermCandidatesBody,
-  projectLocalizedTermsBody,
   validLocalizedTermCandidatesBody,
   validLocalizedTermLimit,
   validLocalizedTermQuery,
@@ -60,14 +58,14 @@ import {
 import {
   CAPABILITY_OFFICIAL_TERM_COLLISIONS,
   OFFICIAL_COLLISION_LIMITS,
-  projectOfficialCollisionsResponse,
+  OFFICIAL_COLLISIONS_SHAPE,
   validOfficialCollisionsRequest,
   validOfficialCollisionsResponse,
 } from './official-collisions.js';
 import {
   CAPABILITY_STRUCTURE_CHECK,
+  STRUCTURE_CHECK_SHAPE,
   STRUCTURE_LIMITS,
-  projectStructureCheckResponse,
   validStructureCheckRequest,
   validStructureCheckResponse,
 } from './structure-check.js';
@@ -75,9 +73,9 @@ import {
   CAPABILITY_TARGETED_REPAIR,
   CAPABILITY_TARGETED_REVIEW,
   TARGETED_REPAIR_LIMITS,
+  TARGETED_REPAIR_SHAPE,
   TARGETED_REVIEW_LIMITS,
-  projectTargetedRepairResponse,
-  projectTargetedReviewResponse,
+  TARGETED_REVIEW_SHAPE,
   validTargetedRepairRequest,
   validTargetedRepairResponse,
   validTargetedReviewRequest,
@@ -210,40 +208,34 @@ function plainOutputText(value) {
     && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value);
 }
 
-const META_BASE_KEYS = [
-  'api_version', 'llm_configured', 'request_id', 'schema_version',
-  'service_version', 'source_commit', 'source_profile', 'term_count',
-];
-const META_VERSION_KEYS = [
-  'source_changelist', 'source_game_version', 'source_resource_version',
-];
+const META_SHAPE = wireShape([
+  'api_version', 'llm_configured', 'request_id', 'schema_version', 'service_version', 'source_changelist',
+  'source_commit', 'source_game_version', 'source_profile', 'source_resource_version', 'term_count',
+]);
 
 function validMetaBody(value) {
-  if (!plainObject(value)) return false;
-  if (
-    !boundedText(value.api_version, 128) ||
-    !boundedText(value.service_version, 128) ||
-    !Number.isInteger(value.term_count) ||
-    value.term_count < 0 ||
-    !boundedText(value.request_id) ||
-    typeof value.llm_configured !== 'boolean' ||
-    !nullableText(value.schema_version) ||
-    !nullableText(value.source_profile) ||
-    !nullableText(value.source_commit)
-  ) return false;
-  const versionCount = META_VERSION_KEYS.filter((key) => Object.hasOwn(value, key)).length;
-  if (versionCount !== 0 && versionCount !== META_VERSION_KEYS.length) return false;
-  if (versionCount === META_VERSION_KEYS.length && !META_VERSION_KEYS.every((key) => nullableText(value[key]))) return false;
-  return exactKeys(value, versionCount === 0 ? META_BASE_KEYS : [...META_BASE_KEYS, ...META_VERSION_KEYS]);
+  return plainObject(value)
+    && boundedText(value.api_version, 128)
+    && boundedText(value.service_version, 128)
+    && Number.isInteger(value.term_count)
+    && value.term_count >= 0
+    && boundedText(value.request_id)
+    && typeof value.llm_configured === 'boolean'
+    && nullableText(value.schema_version)
+    && nullableText(value.source_profile)
+    && nullableText(value.source_commit)
+    && nullableText(value.source_game_version)
+    && nullableText(value.source_resource_version)
+    && nullableText(value.source_changelist);
 }
 
-const DICTIONARY_KEYS = [
+const DICTIONARY_SHAPE = wireShape([
   'request_id', 'revision', 'schema_version', 'source_commit', 'source_game_version', 'term_count',
-];
+]);
 
 function validDictionaryBody(value) {
-  if (!plainObject(value) || !exactKeys(value, DICTIONARY_KEYS)) return false;
-  return typeof value.revision === 'string'
+  return plainObject(value)
+    && typeof value.revision === 'string'
     && /^[0-9a-f]{64}$/u.test(value.revision)
     && nullableText(value.schema_version)
     && nullableText(value.source_commit)
@@ -253,6 +245,10 @@ function validDictionaryBody(value) {
     && boundedText(value.request_id);
 }
 
+const TERMS_SHAPE = wireShape(['matches', 'query', 'request_id'], {
+  matches: wireShape(['category', 'en', 'reason', 'score', 'zh']),
+});
+
 function validTermMatch(value) {
   return plainObject(value)
     && boundedText(value.zh, 2_000)
@@ -261,8 +257,7 @@ function validTermMatch(value) {
     && Number.isFinite(value.score)
     && value.score >= 0
     && value.score <= 100
-    && boundedText(value.reason, 256)
-    && exactKeys(value, ['category', 'en', 'reason', 'score', 'zh']);
+    && boundedText(value.reason, 256);
 }
 
 function validTermsBody(value) {
@@ -271,9 +266,18 @@ function validTermsBody(value) {
     && Array.isArray(value.matches)
     && value.matches.length <= 5
     && value.matches.every(validTermMatch)
-    && boundedText(value.request_id)
-    && exactKeys(value, ['matches', 'query', 'request_id']);
+    && boundedText(value.request_id);
 }
+
+// `prompt_references` is read only when this request asked for it.
+const TRANSLATION_KEYS = [
+  'dictionary_miss', 'direction', 'kind', 'request_id', 'text', 'protected_used', 'translated_segments', 'visible_segments',
+];
+const TRANSLATION_SHAPE = wireShape(TRANSLATION_KEYS);
+const TRANSLATION_REFERENCES_SHAPE = wireShape([...TRANSLATION_KEYS, 'prompt_references'], {
+  prompt_references: PROMPT_REFERENCES_SHAPE,
+});
+const translationShape = (expectPromptReferences) => (expectPromptReferences ? TRANSLATION_REFERENCES_SHAPE : TRANSLATION_SHAPE);
 
 function validTranslationBody(value, { expectPromptReferences = false, allowUserMemoryPromptReferences = true } = {}) {
   if (
@@ -284,36 +288,41 @@ function validTranslationBody(value, { expectPromptReferences = false, allowUser
     || typeof value.dictionary_miss !== 'boolean'
     || !boundedText(value.request_id)
   ) return false;
-  const keys = ['dictionary_miss', 'direction', 'kind', 'request_id', 'text'];
-  if (expectPromptReferences) keys.push('prompt_references');
-  if (Object.hasOwn(value, 'protected_used')) {
-    if (value.protected_used !== null && typeof value.protected_used !== 'boolean') return false;
-    keys.push('protected_used');
+  if (value.protected_used !== undefined && value.protected_used !== null && typeof value.protected_used !== 'boolean') return false;
+  for (const segments of [value.translated_segments, value.visible_segments]) {
+    if (segments !== undefined && segments !== null && (!Array.isArray(segments) || !segments.every(plainOutputText))) return false;
   }
-  if (Object.hasOwn(value, 'translated_segments')) {
-    if (value.translated_segments !== null
-      && (!Array.isArray(value.translated_segments) || !value.translated_segments.every(plainOutputText))) {
-      return false;
-    }
-    keys.push('translated_segments');
-  }
-  if (Object.hasOwn(value, 'visible_segments')) {
-    if (value.visible_segments !== null
-      && (!Array.isArray(value.visible_segments) || !value.visible_segments.every(plainOutputText))) {
-      return false;
-    }
-    keys.push('visible_segments');
-  }
-  if (!exactKeys(value, keys)) return false;
-  if (expectPromptReferences) {
-    return validPromptReferences(value.prompt_references, { allowUserMemoryKinds: allowUserMemoryPromptReferences });
-  }
-  return true;
+  return !expectPromptReferences
+    || validPromptReferences(value.prompt_references, { allowUserMemoryKinds: allowUserMemoryPromptReferences });
 }
+
+// The Core review report as this Web reads it. `review-v1` has no matcher basis, candidate ids or finding reasons.
+function reviewShape(v2) {
+  const only = (key) => (v2 ? [key] : []);
+  const span = wireShape(['end', 'start', 'text']);
+  return wireShape([
+    'coverage', 'dictionary', 'findings', 'request_id', 'rule_version', 'source_revision', 'target_revision', 'truncated',
+    ...only('matcher_revision'),
+  ], {
+    dictionary: wireShape(['schema_version', 'source_commit', 'term_count', ...only('revision')]),
+    coverage: wireShape(['evaluated', 'not_evaluated', 'rules']),
+    findings: wireShape([
+      'candidates', 'candidates_truncated', 'id', 'rule_id', 'source_span', 'target_span', 'verdict', ...only('reason'),
+    ], {
+      source_span: span,
+      target_span: span,
+      candidates: wireShape(['category', 'en', 'sources', 'zh', ...only('candidate_id')], {
+        sources: wireShape(['source_file', 'source_id']),
+      }),
+    }),
+  });
+}
+const REVIEW_V1_SHAPE = reviewShape(false);
+const REVIEW_V2_SHAPE = reviewShape(true);
 
 function validReviewSpan(value, haystack) {
   if (value === null) return true;
-  if (!plainObject(value) || !exactKeys(value, ['end', 'start', 'text'])) return false;
+  if (!plainObject(value)) return false;
   if (!Number.isInteger(value.start) || !Number.isInteger(value.end) || value.start < 0 || value.end < value.start) return false;
   if (typeof value.text !== 'string' || value.text.length > 8_000) return false;
   const scalars = Array.from(haystack);
@@ -324,8 +333,7 @@ function validReviewSpan(value, haystack) {
 function validReviewSource(value) {
   return plainObject(value)
     && boundedText(value.source_file, 4_096)
-    && boundedText(value.source_id, 1_024)
-    && exactKeys(value, ['source_file', 'source_id']);
+    && boundedText(value.source_id, 1_024);
 }
 
 function validReviewCandidate(value) {
@@ -335,14 +343,11 @@ function validReviewCandidate(value) {
     && boundedText(value.category, 256)
     && Array.isArray(value.sources)
     && value.sources.length <= 8
-    && value.sources.every(validReviewSource)
-    && exactKeys(value, ['category', 'en', 'sources', 'zh']);
+    && value.sources.every(validReviewSource);
 }
 
 function validReviewFinding(value, source, target) {
-  if (!plainObject(value) || !exactKeys(value, [
-    'candidates', 'candidates_truncated', 'id', 'rule_id', 'source_span', 'target_span', 'verdict',
-  ])) return false;
+  if (!plainObject(value)) return false;
   if (!['verified_constraint', 'confirmed_conflict', 'needs_review', 'not_evaluated'].includes(value.verdict)) return false;
   if (!boundedText(value.id, 8_192) || !boundedText(value.rule_id, 256)) return false;
   if (typeof value.candidates_truncated !== 'boolean') return false;
@@ -362,17 +367,14 @@ function validReviewBody(value, input, features = NO_REVIEW_FEATURES) {
     return validReport(value, input.source, input.target, limits) && value.rule_version === 'review-v2'
       && typeof value.matcher_revision === 'string' && /^[0-9a-f]{64}$/u.test(value.matcher_revision);
   }
-  if (!plainObject(value) || !exactKeys(value, [
-    'coverage', 'dictionary', 'findings', 'request_id', 'rule_version',
-    'source_revision', 'target_revision', 'truncated',
-  ])) return false;
+  if (!plainObject(value)) return false;
   if (!boundedText(value.request_id) || value.rule_version !== 'review-v1') return false;
   if (!/^[0-9a-f]{64}$/u.test(value.source_revision) || !/^[0-9a-f]{64}$/u.test(value.target_revision)) return false;
   if (typeof value.truncated !== 'boolean') return false;
-  if (!plainObject(value.dictionary) || !exactKeys(value.dictionary, ['schema_version', 'source_commit', 'term_count'])) return false;
+  if (!plainObject(value.dictionary)) return false;
   if (!nullableText(value.dictionary.schema_version) || !nullableText(value.dictionary.source_commit)) return false;
   if (!Number.isInteger(value.dictionary.term_count) || value.dictionary.term_count < 0) return false;
-  if (!plainObject(value.coverage) || !exactKeys(value.coverage, ['evaluated', 'not_evaluated', 'rules'])) return false;
+  if (!plainObject(value.coverage)) return false;
   if (!Number.isInteger(value.coverage.evaluated) || value.coverage.evaluated < 0) return false;
   if (!Number.isInteger(value.coverage.not_evaluated) || value.coverage.not_evaluated < 0) return false;
   if (!Array.isArray(value.coverage.rules) || !value.coverage.rules.every((rule) => boundedText(rule, 256))) return false;
@@ -430,14 +432,14 @@ function validReviewInput(value, features = NO_REVIEW_FEATURES) {
   return Array.isArray(value.resolutions) && value.resolutions.every(validReviewResolution);
 }
 
+const ERROR_SHAPE = wireShape(['error', 'request_id'], { error: wireShape(['code', 'message']) });
+
 function validErrorBody(value) {
   return plainObject(value)
     && plainObject(value.error)
     && API_ERROR_CODES.has(value.error.code)
     && boundedText(value.error.message, 2_000)
-    && exactKeys(value.error, ['code', 'message'])
-    && boundedText(value.request_id)
-    && exactKeys(value, ['error', 'request_id']);
+    && boundedText(value.request_id);
 }
 
 // A private Web session must not outlive revocation of its server-held device
@@ -593,7 +595,7 @@ async function projectApiError(upstream, controller, configured, upstreamUrl, en
   if (!raw.ok) return errorResponse(raw.reason);
   let body;
   try {
-    body = JSON.parse(raw.text);
+    body = pickWire(JSON.parse(raw.text), ERROR_SHAPE);
   } catch {
     return errorResponse('upstream_invalid_json');
   }
@@ -614,15 +616,28 @@ async function projectApiError(upstream, controller, configured, upstreamUrl, en
   return response;
 }
 
-// The generic read path: a Core route whose body the caller validates and projects, and whose errors stay coarse unless
+// Answers with Core's body cut to `shape`, judged by `valid`; the sensitive-value check reads everything Core sent, so a value
+// that must not leave the server is refused even in a field this Web would drop.
+function settleWith(configured, shape, valid, reply = (body) => jsonResponse(200, body)) {
+  return async (upstreamBody, context) => {
+    const body = pickWire(upstreamBody, shape);
+    if (!await valid(body) || sensitiveToUpstream(upstreamBody, configured, context.upstreamUrl)) {
+      return errorResponse('upstream_schema_mismatch');
+    }
+    return reply(body, context);
+  };
+}
+
+// The generic read path: a Core route whose body the caller shapes, validates and projects, and whose errors stay coarse unless
 // `projectErrors` asks for Core's own codes.
 async function proxyRequest({
   environment,
   endpoint,
   method,
   body,
+  shape,
   validator,
-  projector,
+  projector = (value) => value,
   fetchImpl,
   timeoutMs,
   projectErrors = false,
@@ -646,18 +661,13 @@ async function proxyRequest({
     body: body === undefined ? undefined : JSON.stringify(body),
     timeoutMs,
     projectErrors,
-    settle: (upstreamBody, { upstreamUrl }) => {
-      if (!validator(upstreamBody)) return errorResponse('upstream_schema_mismatch');
-      const clientBody = projector(upstreamBody);
-      if (sensitiveToUpstream(upstreamBody, configured, upstreamUrl)) return errorResponse('upstream_schema_mismatch');
-      return jsonResponse(200, clientBody);
-    },
+    settle: settleWith(configured, shape, validator, (checked) => jsonResponse(200, projector(checked))),
   });
 }
 
 // The one fetch -> timeout -> redirect -> error projection -> bounded body -> strict JSON path of the BFF (reviews, semantic reviews,
-// structure checks, knowledge queries, and the generic routes behind `proxyRequest`). `settle` validates the parsed body against the
-// request and returns the client projection, so nothing reaches the client unprojected; `responseLimit` is the route's response cap.
+// structure checks, knowledge queries, and the generic routes behind `proxyRequest`). `settle` (see `settleWith`) cuts the parsed
+// body to its shape and validates it against the request, so nothing reaches the client unfiltered; `responseLimit` is the route's response cap.
 /**
  * @param {{
  *   fetchImpl: typeof globalThis.fetch,
@@ -748,13 +758,14 @@ export async function proxyMetaRequest({
     environment,
     endpoint: 'v1/meta',
     method: 'GET',
+    shape: META_SHAPE,
     validator: validMetaBody,
     projector: (body) => ({
       schema_version: body.schema_version,
       source_commit: body.source_commit,
-      game_version: Object.hasOwn(body, 'source_game_version') ? body.source_game_version : null,
-      resource_version: Object.hasOwn(body, 'source_resource_version') ? body.source_resource_version : null,
-      changelist: Object.hasOwn(body, 'source_changelist') ? body.source_changelist : null,
+      game_version: body.source_game_version,
+      resource_version: body.source_resource_version,
+      changelist: body.source_changelist,
       term_count: body.term_count,
       request_id: body.request_id,
     }),
@@ -822,18 +833,8 @@ export async function proxyTermsRequest({
     environment,
     endpoint: `v1/terms?${search}`,
     method: 'GET',
+    shape: TERMS_SHAPE,
     validator: validTermsBody,
-    projector: (result) => ({
-      query: result.query,
-      matches: result.matches.map((match) => ({
-        zh: match.zh,
-        en: match.en,
-        category: match.category,
-        score: match.score,
-        reason: match.reason,
-      })),
-      request_id: result.request_id,
-    }),
     fetchImpl,
     timeoutMs,
     projectErrors: true,
@@ -915,21 +916,13 @@ export async function proxyLocalizedTermsRequest({
     method: 'GET',
     timeoutMs,
     projectErrors: true,
-    settle: (upstreamBody, { upstreamUrl }) => {
-      const expected = { query: normalizedQuery, sourceLang, limit: expectedLimit };
-      const valid = useCandidates
-        ? validLocalizedTermCandidatesBody(upstreamBody, expected)
-        : validLocalizedTermsBody(upstreamBody, expected);
-      if (!valid || sensitiveToUpstream(upstreamBody, configured, upstreamUrl)) {
-        return errorResponse('upstream_schema_mismatch');
-      }
-      return jsonResponse(
-        200,
-        useCandidates
-          ? projectLocalizedTermCandidatesBody(upstreamBody)
-          : projectLocalizedTermsBody(upstreamBody),
-      );
-    },
+    settle: settleWith(
+      configured,
+      useCandidates ? LOCALIZED_TERM_CANDIDATES_SHAPE : LOCALIZED_TERMS_SHAPE,
+      (body) => (useCandidates ? validLocalizedTermCandidatesBody : validLocalizedTermsBody)(
+        body, { query: normalizedQuery, sourceLang, limit: expectedLimit },
+      ),
+    ),
   });
 }
 
@@ -943,7 +936,7 @@ function projectTranslationBody(result, expectPromptReferences) {
     ...(typeof result.protected_used === 'boolean' ? { protected_used: result.protected_used } : {}),
     ...(Array.isArray(result.translated_segments) ? { translated_segments: result.translated_segments } : {}),
     ...(Array.isArray(result.visible_segments) ? { visible_segments: result.visible_segments } : {}),
-    ...(expectPromptReferences ? { prompt_references: projectPromptReferences(result.prompt_references) } : {}),
+    ...(expectPromptReferences ? { prompt_references: result.prompt_references } : {}),
   };
 }
 
@@ -1030,6 +1023,7 @@ export async function proxyTranslationRequest({
     endpoint: 'v1/translations',
     method: 'POST',
     body,
+    shape: translationShape(expectPromptReferences),
     validator: (result) => validTranslationBody(result, { expectPromptReferences, allowUserMemoryPromptReferences }),
     projector: (result) => projectTranslationBody(result, expectPromptReferences),
     fetchImpl,
@@ -1059,25 +1053,20 @@ function projectStreamFrame(rawBlock, {
   } catch {
     return { ok: false };
   }
-  const { eventName, parsed, hasComment } = decoded;
+  const { eventName, parsed, raw, hasComment } = decoded;
   if (!eventName) return { ok: true, frame: hasComment ? ': keepalive\n\n' : null, terminal: false };
-  if (sensitiveToUpstream(parsed, configured, upstreamUrl)) return { ok: false };
-  if (eventName === 'start') {
-    return { ok: true, frame: formatProjectedSseFrame('start', projectTranslationStreamStartEvent(parsed)), terminal: false };
-  }
-  if (eventName === 'segment') {
-    return { ok: true, frame: formatProjectedSseFrame('segment', projectTranslationStreamSegmentEvent(parsed)), terminal: false, isSegment: true };
-  }
-  if (eventName === 'progress') {
-    return { ok: true, frame: formatProjectedSseFrame('progress', projectTranslationStreamProgressEvent(parsed)), terminal: false };
+  if (sensitiveToUpstream(raw, configured, upstreamUrl)) return { ok: false };
+  if (eventName === 'start' || eventName === 'segment' || eventName === 'progress') {
+    return { ok: true, frame: formatProjectedSseFrame(eventName, parsed), terminal: false, isSegment: eventName === 'segment' };
   }
   if (eventName === 'complete') {
-    if (!validTranslationBody(parsed, { expectPromptReferences, allowUserMemoryPromptReferences })) return { ok: false };
-    return { ok: true, frame: formatProjectedSseFrame('complete', projectTranslationBody(parsed, expectPromptReferences)), terminal: true };
+    const complete = pickWire(parsed, translationShape(expectPromptReferences));
+    if (!validTranslationBody(complete, { expectPromptReferences, allowUserMemoryPromptReferences })) return { ok: false };
+    return { ok: true, frame: formatProjectedSseFrame('complete', projectTranslationBody(complete, expectPromptReferences)), terminal: true };
   }
   if (eventName === 'error') {
     if (!validTranslationStreamErrorEvent(parsed)) return { ok: false };
-    return { ok: true, frame: formatProjectedSseFrame('error', projectTranslationStreamErrorEvent(parsed)), terminal: true };
+    return { ok: true, frame: formatProjectedSseFrame('error', parsed), terminal: true };
   }
   return { ok: false };
 }
@@ -1086,7 +1075,7 @@ function projectStreamFrame(rawBlock, {
  * Streaming SSE proxy for `POST /v1/translations/stream` (`translation-stream-v1`).
  * Honors `WUWATERM_DISABLE_STREAM_PROXY=1`, requires `translation-stream-v1` before debiting the
  * shared `translations` pool, forwards caller disconnect cancellation, reuses standard JSON error
- * projection on pre-stream 4xx/5xx responses, and validates + whitelists every SSE frame.
+ * projection on pre-stream 4xx/5xx responses, and filters + validates every SSE frame.
  * @param {{
  *   environment?: Record<string, unknown>,
  *   input?: {text: string, to?: 'en' | 'zh', context?: Record<string, unknown>, include_prompt_references?: boolean},
@@ -1405,53 +1394,17 @@ export async function proxyReviewRequest({
       ...(input.review_version === 'review-v2' ? { 'X-WuwaTerm-Matcher-Basis': '1' } : {}),
       ...(tokens ? { 'X-WuwaTerm-Review-Features': tokens } : {}),
     },
-    settle: async (upstreamBody, { upstreamUrl, upstream }) => {
-      if (!validReviewBody(upstreamBody, input, features)) return errorResponse('upstream_schema_mismatch');
-      if (input.review_version === 'review-v2' && (upstreamBody.source_revision !== await revisionOf(input.source)
-        || upstreamBody.target_revision !== await revisionOf(input.target))) return errorResponse('upstream_schema_mismatch');
-      if (sensitiveToUpstream(upstreamBody, configured, upstreamUrl)) return errorResponse('upstream_schema_mismatch');
-      const honored = honoredReviewFeatures(upstream.headers.get(REVIEW_FEATURES_HEADER), features);
-      return jsonResponse(200, {
-        request_id: upstreamBody.request_id,
-        source_revision: upstreamBody.source_revision,
-        target_revision: upstreamBody.target_revision,
-        rule_version: upstreamBody.rule_version,
-        ...(input.review_version === 'review-v2'
-          ? { matcher_revision: upstreamBody.matcher_revision }
-          : {}),
-        dictionary: {
-          schema_version: upstreamBody.dictionary.schema_version,
-          source_commit: upstreamBody.dictionary.source_commit,
-          term_count: upstreamBody.dictionary.term_count,
-          ...(input.review_version === 'review-v2' ? { revision: upstreamBody.dictionary.revision } : {}),
-        },
-        coverage: {
-          evaluated: upstreamBody.coverage.evaluated,
-          not_evaluated: upstreamBody.coverage.not_evaluated,
-          rules: upstreamBody.coverage.rules,
-        },
-        findings: upstreamBody.findings.map((finding) => ({
-          id: finding.id,
-          verdict: finding.verdict,
-          rule_id: finding.rule_id,
-          source_span: finding.source_span,
-          target_span: finding.target_span,
-          candidates: finding.candidates.map((candidate) => ({
-            zh: candidate.zh,
-            en: candidate.en,
-            category: candidate.category,
-            ...(input.review_version === 'review-v2' ? { candidate_id: candidate.candidate_id } : {}),
-            sources: candidate.sources.map((source) => ({
-              source_file: source.source_file,
-              source_id: source.source_id,
-            })),
-          })),
-          candidates_truncated: finding.candidates_truncated,
-          ...(Object.hasOwn(finding, 'reason') ? { reason: finding.reason } : {}),
-        })),
-        truncated: upstreamBody.truncated,
-      }, honored ? { 'X-WuwaTerm-Review-Features': honored } : undefined);
-    },
+    settle: settleWith(
+      configured,
+      input.review_version === 'review-v2' ? REVIEW_V2_SHAPE : REVIEW_V1_SHAPE,
+      async (report) => validReviewBody(report, input, features)
+        && (input.review_version !== 'review-v2' || (report.source_revision === await revisionOf(input.source)
+          && report.target_revision === await revisionOf(input.target))),
+      (report, { upstream }) => {
+        const honored = honoredReviewFeatures(upstream.headers.get(REVIEW_FEATURES_HEADER), features);
+        return jsonResponse(200, report, honored ? { 'X-WuwaTerm-Review-Features': honored } : undefined);
+      },
+    ),
   });
 }
 
@@ -1481,11 +1434,7 @@ async function fetchCapabilities(configured, fetchImpl, timeoutMs) {
       signal: controller.signal,
     });
     if (upstream.status >= 300 && upstream.status < 400) return fail(rejectUpstream(upstream, 'upstream_redirect'));
-    // An older service has no such route: degrade to the old behaviour.
-    if (upstream.status === 404) {
-      cancelUpstreamBody(upstream);
-      return { ok: true, capabilities: [], request_id: null };
-    }
+    if (upstream.status === 404) return fail(rejectUpstream(upstream, 'upstream_not_found'));
     if (PROJECTED_ERROR_STATUSES.includes(upstream.status)) {
       if (!strictJsonContentType(upstream.headers.get('content-type') ?? '')) {
         return fail(rejectUpstream(upstream, 'upstream_invalid_content_type'));
@@ -1500,10 +1449,11 @@ async function fetchCapabilities(configured, fetchImpl, timeoutMs) {
     if (!raw.ok) return fail(errorResponse(raw.reason));
     let body;
     try { body = JSON.parse(raw.text); } catch { return fail(errorResponse('upstream_invalid_json')); }
-    if (!validCapabilitiesResponse(body) || sensitiveToUpstream(body, configured, upstreamUrl)) {
+    const listed = pickWire(body, CAPABILITIES_SHAPE);
+    if (!validCapabilitiesResponse(listed) || sensitiveToUpstream(body, configured, upstreamUrl)) {
       return fail(errorResponse('upstream_schema_mismatch'));
     }
-    return { ok: true, ...projectCapabilities(body) };
+    return { ok: true, ...projectCapabilities(listed) };
   } catch {
     return fail(errorResponse(controller.signal.aborted ? 'upstream_timeout' : 'upstream_network_error'));
   } finally {
@@ -1512,7 +1462,7 @@ async function fetchCapabilities(configured, fetchImpl, timeoutMs) {
 }
 
 /**
- * Cached capability lookup (300 s for success and 404, 30 s for failure).
+ * Cached capability lookup (300 s for success, 30 s for failure).
  * Failures keep only status and body text so every caller gets a fresh Response.
  * @returns {Promise<{ok: true, capabilities: string[], request_id: string | null}
  *   | {ok: false, response: Response}>}
@@ -1609,6 +1559,7 @@ export async function proxyDictionaryRequest({
       environment,
       endpoint: 'v1/dictionary',
       method: 'GET',
+      shape: DICTIONARY_SHAPE,
       validator: validDictionaryBody,
       projector: (body) => ({
         revision: body.revision,
@@ -1683,14 +1634,8 @@ export async function proxySemanticReviewRequest({
     endpoint: 'v1/semantic-reviews',
     body: JSON.stringify(input),
     timeoutMs,
-    settle: async (body, { upstreamUrl }) => {
-      if (!validSemanticReviewResponse(body, input.source, input.target)
-        || !await verifySemanticReviewIdentity(body, input.source, input.target)
-        || sensitiveToUpstream(body, configured, upstreamUrl)) {
-        return errorResponse('upstream_schema_mismatch');
-      }
-      return jsonResponse(200, projectSemanticReviewResponse(body));
-    },
+    settle: settleWith(configured, SEMANTIC_REVIEW_SHAPE, async (body) => validSemanticReviewResponse(body, input.source, input.target)
+      && verifySemanticReviewIdentity(body, input.source, input.target)),
   });
 }
 
@@ -1722,10 +1667,7 @@ export async function proxyStructureCheckRequest({
     body: JSON.stringify(input),
     timeoutMs,
     responseLimit: STRUCTURE_LIMITS.responseBytes,
-    settle: (body, { upstreamUrl }) => (
-      !validStructureCheckResponse(body, /** @type {any} */ (input)) || sensitiveToUpstream(body, configured, upstreamUrl)
-        ? errorResponse('upstream_schema_mismatch')
-        : jsonResponse(200, projectStructureCheckResponse(body))),
+    settle: settleWith(configured, STRUCTURE_CHECK_SHAPE, (body) => validStructureCheckResponse(body, /** @type {any} */ (input))),
   });
 }
 
@@ -1767,10 +1709,7 @@ export async function proxyTargetedReviewRequest({
     body: JSON.stringify(input),
     timeoutMs,
     responseLimit: TARGETED_REVIEW_LIMITS.responseBytes,
-    settle: (body, { upstreamUrl }) => (
-      !validTargetedReviewResponse(body, /** @type {any} */ (input)) || sensitiveToUpstream(body, configured, upstreamUrl)
-        ? errorResponse('upstream_schema_mismatch')
-        : jsonResponse(200, projectTargetedReviewResponse(body))),
+    settle: settleWith(configured, TARGETED_REVIEW_SHAPE, (body) => validTargetedReviewResponse(body, /** @type {any} */ (input))),
   });
 }
 
@@ -1812,14 +1751,8 @@ export async function proxyTargetedRepairPreviewRequest({
     body: JSON.stringify(input),
     timeoutMs,
     responseLimit: TARGETED_REPAIR_LIMITS.responseBytes,
-    settle: async (body, { upstreamUrl }) => {
-      if (!validTargetedRepairResponse(body, /** @type {any} */ (input))
-        || !await verifyTargetedRepairIdentity(body, /** @type {any} */ (input))
-        || sensitiveToUpstream(body, configured, upstreamUrl)) {
-        return errorResponse('upstream_schema_mismatch');
-      }
-      return jsonResponse(200, projectTargetedRepairResponse(body));
-    },
+    settle: settleWith(configured, TARGETED_REPAIR_SHAPE, async (body) => validTargetedRepairResponse(body, /** @type {any} */ (input))
+      && verifyTargetedRepairIdentity(body, /** @type {any} */ (input))),
   });
 }
 
@@ -1837,8 +1770,7 @@ export async function parseTargetedRepairPreviewRequest(request) {
  * Read-only companion domain knowledge retrieval (`POST /v1/knowledge/query`, capability
  * `knowledge-retrieval-v1`, Core ADR 0025). Modelled after `proxyStructureCheckRequest` (never
  * `proxyRequest`): requires `knowledge-retrieval-v1` before charging quota, pins `mode: "lexical"`
- * server-side, reuses `terms` quota with 0 characters (no DB migration), validates both v0.17.0
- * and K1 shapes strictly (all-or-nothing), and projects `503 knowledge_unavailable` separately
+ * server-side, reuses `terms` quota with 0 characters (no DB migration), validates the response, and projects `503 knowledge_unavailable` separately
  * from generic upstream errors when the companion KB degrades after capability caching.
  * @param {{
  *   environment?: Record<string, unknown>,
@@ -1875,10 +1807,7 @@ export async function proxyKnowledgeQueryRequest({
     body: upstreamPayload,
     timeoutMs,
     responseLimit: KNOWLEDGE_LIMITS.responseBytes,
-    settle: (body, { upstreamUrl }) => (
-      !validKnowledgeQueryResponse(body, input) || sensitiveToUpstream(body, configured, upstreamUrl)
-        ? errorResponse('upstream_schema_mismatch')
-        : jsonResponse(200, projectKnowledgeQueryResponse(body))),
+    settle: settleWith(configured, KNOWLEDGE_QUERY_SHAPE, (body) => validKnowledgeQueryResponse(body, input)),
   });
 }
 
@@ -1896,7 +1825,7 @@ export async function parseKnowledgeQueryRequest(request) {
 /**
  * Zero-LLM contextual inspection (`POST /v1/knowledge/inspect`, capability `knowledge-inspect-v1`).
  * Checks capability before debiting the shared `terms` pool (0 characters), enforces Core's 16 KiB
- * response ceiling, checks sensitive upstream values, and rebuilds strictly from whitelisted fields.
+ * response ceiling, checks sensitive upstream values, and passes on only the fields the Web reads.
  * @param {{
  *   environment?: Record<string, unknown>,
  *   input?: {
@@ -1938,10 +1867,7 @@ export async function proxyKnowledgeInspectRequest({
     body: upstreamPayload,
     timeoutMs,
     responseLimit: KNOWLEDGE_INSPECT_LIMITS.responseBytes,
-    settle: (body, { upstreamUrl }) => (
-      !validKnowledgeInspectResponse(body, input) || sensitiveToUpstream(body, configured, upstreamUrl)
-        ? errorResponse('upstream_schema_mismatch')
-        : jsonResponse(200, projectKnowledgeInspectResponse(body))),
+    settle: settleWith(configured, KNOWLEDGE_INSPECT_SHAPE, (body) => validKnowledgeInspectResponse(body, input)),
   });
 }
 
@@ -1962,8 +1888,8 @@ export async function parseKnowledgeInspectRequest(request) {
 /**
  * Batch exact official-term collision check (`POST /v1/terms/official-collisions`, capability
  * `official-term-collisions-v1`). Checks capability before debiting the shared `terms` pool,
- * validates the response strictly against the requested direction and source count, and projects
- * only whitelisted fields.
+ * validates the response against the requested direction and source count, and passes on only the
+ * fields the Web reads.
  * @param {{
  *   environment?: Record<string, unknown>,
  *   input?: { direction: 'en_to_zh' | 'zh_to_en', sources: string[] },
@@ -1999,10 +1925,7 @@ export async function proxyOfficialCollisionsRequest({
     timeoutMs,
     projectErrors: true,
     responseLimit: OFFICIAL_COLLISION_LIMITS.responseBytes,
-    settle: (upstreamBody, { upstreamUrl }) => (
-      !validOfficialCollisionsResponse(upstreamBody, input) || sensitiveToUpstream(upstreamBody, configured, upstreamUrl)
-        ? errorResponse('upstream_schema_mismatch')
-        : jsonResponse(200, projectOfficialCollisionsResponse(upstreamBody))),
+    settle: settleWith(configured, OFFICIAL_COLLISIONS_SHAPE, (body) => validOfficialCollisionsResponse(body, input)),
   });
 }
 

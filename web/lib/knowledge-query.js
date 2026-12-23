@@ -1,6 +1,7 @@
 // @ts-check
 // knowledge-retrieval-v1 and prompt-references-v1 wire rules (Core ADR 0025, MY-18).
 // Pure and browser-safe: zero runtime .ts imports; every length is counted in Unicode scalars (Array.from), as Core does.
+import { wireShape } from './wire-pick.js';
 
 export const CAPABILITY_KNOWLEDGE_RETRIEVAL = 'knowledge-retrieval-v1';
 export const CAPABILITY_PROMPT_REFERENCES = 'prompt-references-v1';
@@ -121,13 +122,6 @@ export const KNOWLEDGE_LIMITS = Object.freeze({
   promptReferenceItems: 128,
 });
 
-const LEGACY_RESPONSE_KEYS = Object.freeze(['request_id', 'knowledge_revision', 'mode_used', 'hits']);
-const K1_RESPONSE_KEYS = Object.freeze([...LEGACY_RESPONSE_KEYS, 'source_provenance']);
-const LEGACY_HIT_KEYS = Object.freeze([
-  'entity_id', 'source_surface', 'zh', 'en', 'entity_type', 'trust_tier',
-  'retrieval_channel', 'score', 'context_gloss', 'lock_eligible',
-]);
-const K1_HIT_EXTRA_KEYS = Object.freeze(['source_file', 'source_id', 'match_reason', 'contexts', 'relations']);
 const CLIENT_REQUEST_KEYS = Object.freeze(['query', 'top_k', 'categories']);
 
 /** Property-name sets of the Core OpenAPI wire schemas for knowledge query, prompt references, and translation context. */
@@ -141,7 +135,10 @@ export const KNOWLEDGE_WIRE_KEYS = Object.freeze({
     'source_profile', 'source_commit', 'source_game_version',
     'source_resource_version', 'source_changelist', 'terms_db_revision',
   ]),
-  KnowledgeHitBody: Object.freeze([...LEGACY_HIT_KEYS, ...K1_HIT_EXTRA_KEYS]),
+  KnowledgeHitBody: Object.freeze([
+    'entity_id', 'source_surface', 'zh', 'en', 'entity_type', 'trust_tier', 'retrieval_channel', 'score', 'context_gloss',
+    'lock_eligible', 'source_file', 'source_id', 'match_reason', 'contexts', 'relations',
+  ]),
   KnowledgeMatchReasonBody: Object.freeze([
     'primary_channel', 'channels', 'evidence_kind', 'matched_spans', 'graph_boosted', 'anchor_entity_ids',
   ]),
@@ -190,6 +187,19 @@ export const LONG_DOC_LEDGER_WIRE_KEYS = Object.freeze({
 });
 
 const K = KNOWLEDGE_WIRE_KEYS;
+
+export const KNOWLEDGE_QUERY_SHAPE = wireShape(K.KnowledgeQueryResponseBody, {
+  source_provenance: wireShape(K.KnowledgeSourceProvenanceBody),
+  hits: wireShape(K.KnowledgeHitBody, {
+    match_reason: wireShape(K.KnowledgeMatchReasonBody, { matched_spans: wireShape(K.KnowledgeMatchedSpanBody) }),
+    contexts: wireShape(K.KnowledgeContextBody),
+    relations: wireShape(K.KnowledgeRelationBody),
+  }),
+});
+export const PROMPT_REFERENCES_SHAPE = wireShape(K.PromptReferencesBody, {
+  calls: wireShape(K.PromptReferenceCallBody),
+  items: wireShape(K.PromptReferenceItemBody),
+});
 const HEX64 = /^[0-9a-f]{64}$/u;
 const ISOLATED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
@@ -332,12 +342,9 @@ function validRelation(value) {
     && safeNoControl(value.evidence_key, 512);
 }
 
-/** @param {unknown} hit @param {boolean} expectK1 @param {number | null} queryScalars @returns {boolean} */
-function validHit(hit, expectK1, queryScalars) {
-  if (!plain(hit)) return false;
-  const k1Count = K1_HIT_EXTRA_KEYS.filter(key => Object.hasOwn(hit, key)).length;
-  if (expectK1 ? k1Count !== K1_HIT_EXTRA_KEYS.length : k1Count !== 0) return false;
-  if (!exactKeys(hit, expectK1 ? K.KnowledgeHitBody : LEGACY_HIT_KEYS)) return false;
+/** @param {unknown} hit @param {number | null} queryScalars @returns {boolean} */
+function validHit(hit, queryScalars) {
+  if (!exactKeys(hit, K.KnowledgeHitBody)) return false;
   if (!nonBlankNoControl(hit.entity_id, 512)) return false;
   if (!safeText(hit.source_surface, 2_000) || !safeText(hit.zh, 2_000) || !safeText(hit.en, 2_000)) return false;
   if (!nonBlankNoControl(hit.entity_type, 256)) return false;
@@ -346,7 +353,6 @@ function validHit(hit, expectK1, queryScalars) {
   if (typeof hit.score !== 'number' || !Number.isFinite(hit.score) || hit.score < 0) return false;
   if (!safeText(hit.context_gloss, 4_000)) return false;
   if (hit.lock_eligible !== false) return false;
-  if (!expectK1) return true;
   if (!safeNoControl(hit.source_file, 1_024) || !safeNoControl(hit.source_id, 512)) return false;
   if (!validMatchReason(hit.match_reason, hit.retrieval_channel, queryScalars)) return false;
   if (!Array.isArray(hit.contexts) || hit.contexts.length > KNOWLEDGE_LIMITS.contextsPerHit
@@ -369,113 +375,22 @@ function validAbstainDecision(body) {
 }
 
 /**
- * Validate a Core POST /v1/knowledge/query response.
- * Exactly three complete shapes are accepted: the v0.17.0 legacy shape (4 top-level keys, 10 keys
- * per hit), the K1 full evidence shape (5 top-level keys, 15 keys per hit), and the K2 abstain
- * shape (K1 plus `abstained` and `decision_reason`, which selects it). Any partial/mixed shape is
- * rejected, so a Core that adds one new field without the other is a wire mismatch, not a guess.
+ * Validate a Core POST /v1/knowledge/query response: the source provenance, evidence-bearing hits and the abstain decision.
  * @param {unknown} body
  * @param {{query?: string, top_k?: number}} [input]
  * @returns {boolean}
  */
 export function validKnowledgeQueryResponse(body, input) {
-  if (!plain(body)) return false;
-  const hasK1 = Object.hasOwn(body, 'source_provenance');
-  const abstains = Object.hasOwn(body, 'abstained') || Object.hasOwn(body, 'decision_reason');
-  if (!exactKeys(body, abstains ? K.KnowledgeQueryResponseBody : hasK1 ? K1_RESPONSE_KEYS : LEGACY_RESPONSE_KEYS)) {
-    return false;
-  }
+  if (!exactKeys(body, K.KnowledgeQueryResponseBody)) return false;
   if (!requestId(body.request_id)) return false;
   if (typeof body.knowledge_revision !== 'string' || !HEX64.test(body.knowledge_revision)) return false;
   if (body.mode_used !== 'lexical') return false;
-  if (hasK1 && !validProvenance(body.source_provenance)) return false;
+  if (!validProvenance(body.source_provenance)) return false;
   const maxHits = input && input.top_k !== undefined ? input.top_k : (input ? KNOWLEDGE_LIMITS.defaultTopK : KNOWLEDGE_LIMITS.topKMax);
   if (!Array.isArray(body.hits) || body.hits.length > maxHits) return false;
   const queryScalars = typeof input?.query === 'string' ? scalarCount(input.query) : null;
-  if (!body.hits.every(hit => validHit(hit, hasK1, queryScalars))) return false;
-  return !abstains || validAbstainDecision(body);
-}
-
-/**
- * Rebuild a validated knowledge query response from whitelisted fields only, preserving the
- * v0.17.0 legacy shape, the K1 evidence shape, or the K2 abstain fields when Core sent them.
- * @param {Record<string, any>} body
- */
-export function projectKnowledgeQueryResponse(body) {
-  const hasK1 = Object.hasOwn(body, 'source_provenance');
-  const hits = body.hits.map((/** @type {Record<string, any>} */ hit) => {
-    const base = {
-      entity_id: hit.entity_id,
-      source_surface: hit.source_surface,
-      zh: hit.zh,
-      en: hit.en,
-      entity_type: hit.entity_type,
-      trust_tier: hit.trust_tier,
-      retrieval_channel: hit.retrieval_channel,
-      score: hit.score,
-      context_gloss: hit.context_gloss,
-      lock_eligible: false,
-    };
-    if (!hasK1) return base;
-    return {
-      ...base,
-      source_file: hit.source_file,
-      source_id: hit.source_id,
-      match_reason: {
-        primary_channel: hit.match_reason.primary_channel,
-        channels: [...hit.match_reason.channels],
-        evidence_kind: hit.match_reason.evidence_kind,
-        matched_spans: hit.match_reason.matched_spans.map((/** @type {{start: number, end: number}} */ span) => ({
-          start: span.start,
-          end: span.end,
-        })),
-        graph_boosted: hit.match_reason.graph_boosted,
-        anchor_entity_ids: [...hit.match_reason.anchor_entity_ids],
-      },
-      contexts: hit.contexts.map((/** @type {Record<string, any>} */ ctx) => ({
-        context_kind: ctx.context_kind,
-        source_file: ctx.source_file,
-        text_key: ctx.text_key,
-        zh_text: ctx.zh_text,
-        en_text: ctx.en_text,
-        truncated: ctx.truncated,
-      })),
-      relations: hit.relations.map((/** @type {Record<string, any>} */ rel) => ({
-        relation_type: rel.relation_type,
-        direction: rel.direction,
-        related_entity_id: rel.related_entity_id,
-        related_zh: rel.related_zh,
-        related_en: rel.related_en,
-        source_file: rel.source_file,
-        evidence_key: rel.evidence_key,
-      })),
-    };
-  });
-  if (!hasK1) {
-    return {
-      request_id: body.request_id,
-      knowledge_revision: body.knowledge_revision,
-      mode_used: body.mode_used,
-      hits,
-    };
-  }
-  return {
-    request_id: body.request_id,
-    knowledge_revision: body.knowledge_revision,
-    mode_used: body.mode_used,
-    source_provenance: {
-      source_profile: body.source_provenance.source_profile,
-      source_commit: body.source_provenance.source_commit,
-      source_game_version: body.source_provenance.source_game_version,
-      source_resource_version: body.source_provenance.source_resource_version,
-      source_changelist: body.source_provenance.source_changelist,
-      terms_db_revision: body.source_provenance.terms_db_revision,
-    },
-    hits,
-    ...(Object.hasOwn(body, 'abstained')
-      ? { abstained: body.abstained, decision_reason: body.decision_reason }
-      : {}),
-  };
+  if (!body.hits.every(hit => validHit(hit, queryScalars))) return false;
+  return validAbstainDecision(body);
 }
 
 /** @param {unknown} value @param {number} expectedIndex @returns {boolean} */
@@ -556,34 +471,4 @@ export function validPromptReferences(value, { allowUserMemoryKinds = true } = {
     if (value.knowledge_revisions[i] !== expectedRevisions[i]) return false;
   }
   return value.items.every(item => validPromptReferenceItem(item, value.calls.length, allowUserMemoryKinds));
-}
-
-/**
- * Rebuild a validated `prompt_references` payload from whitelisted fields only.
- * @param {Record<string, any>} value
- */
-export function projectPromptReferences(value) {
-  return {
-    calls: value.calls.map((/** @type {Record<string, any>} */ call) => ({
-      index: call.index,
-      attempt_kind: call.attempt_kind,
-      outcome: call.outcome,
-      knowledge_revision: call.knowledge_revision,
-    })),
-    items: value.items.map((/** @type {Record<string, any>} */ item) => ({
-      kind: item.kind,
-      source: item.source,
-      zh: item.zh,
-      en: item.en,
-      category: item.category,
-      entity_id: item.entity_id,
-      entity_type: item.entity_type,
-      trust_tier: item.trust_tier,
-      retrieval_channel: item.retrieval_channel,
-      gloss: item.gloss,
-      call_indexes: [...item.call_indexes],
-    })),
-    knowledge_revisions: [...value.knowledge_revisions],
-    truncated: value.truncated,
-  };
 }

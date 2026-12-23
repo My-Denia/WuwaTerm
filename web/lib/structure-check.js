@@ -3,6 +3,7 @@
 // the workbench uses: request batching, whole-text placement of findings and the rule by which a Layer 1 finding takes precedence
 // over a semantic (Layer 2) issue that describes the same break. Browser-safe; every length is in Unicode scalars, as Core counts.
 // Nothing here is stored: structure findings never enter a manuscript file (ADR 0022 "Deterministic and stateless").
+import { wireShape } from './wire-pick.js';
 
 export const CAPABILITY_STRUCTURE_CHECK = 'structure-check-v1';
 export const STRUCTURE_CHECK_VERSION = 'structure-check-v1';
@@ -36,6 +37,13 @@ export const STRUCTURE_WIRE_KEYS = Object.freeze({
   StructureSpanBody: Object.freeze(['start', 'end', 'text']),
 });
 const K = STRUCTURE_WIRE_KEYS;
+const SPAN_SHAPE = wireShape(K.StructureSpanBody);
+export const STRUCTURE_CHECK_SHAPE = wireShape(K.StructureCheckResponseBody, {
+  segments: wireShape(K.StructureSegmentResultBody, {
+    findings: wireShape(K.StructureFindingBody, { source_span: SPAN_SHAPE, target_span: SPAN_SHAPE }),
+    layout: wireShape(K.StructureLayoutBody),
+  }),
+});
 const SEGMENT_ID = /^[A-Za-z0-9._:-]{1,128}$/u;
 const ISOLATED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
@@ -117,33 +125,6 @@ export function validStructureCheckResponse(body, input) {
       && /** @type {readonly unknown[]} */ (STRUCTURE_RULES).includes(finding.rule_id)
       && validSpan(finding.source_span, source) && validSpan(finding.target_span, target));
   });
-}
-
-/** @param {Record<string, any> | null} span */
-const copySpan = span => (span === null ? null : { start: span.start, end: span.end, text: span.text });
-
-/**
- * The validated response rebuilt from whitelists, so no key the validator did not read reaches the browser.
- * @param {Record<string, any>} body
- */
-export function projectStructureCheckResponse(body) {
-  return {
-    request_id: body.request_id,
-    check_version: body.check_version,
-    checks: [...body.checks],
-    segments: body.segments.map((/** @type {Record<string, any>} */ segment) => ({
-      index: segment.index,
-      segment_id: segment.segment_id,
-      findings: segment.findings.map((/** @type {Record<string, any>} */ f) => ({ rule_id: f.rule_id, source_span: copySpan(f.source_span), target_span: copySpan(f.target_span) })),
-      omitted_findings: segment.omitted_findings,
-      layout: {
-        source_paragraphs: segment.layout.source_paragraphs,
-        target_paragraphs: segment.layout.target_paragraphs,
-        source_lines: segment.layout.source_lines,
-        target_lines: segment.layout.target_lines,
-      },
-    })),
-  };
 }
 
 /**

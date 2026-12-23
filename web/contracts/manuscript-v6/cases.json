@@ -23,31 +23,26 @@
     {
       "file": "valid-v6-srt-bom-crlf.json",
       "canonical": "valid-v6-srt-bom-crlf.json",
-      "legacy_error": "workfile_unsupported_format",
       "note": "SRT with a leading BOM and CRLF lines: raw keeps both."
     },
     {
       "file": "valid-v6-csv-columns.json",
       "canonical": "valid-v6-csv-columns.json",
-      "legacy_error": "workfile_unsupported_format",
       "note": "CSV with source column 1 and target column 2."
     },
     {
       "file": "valid-v6-json-bigint.json",
       "canonical": "valid-v6-json-bigint.json",
-      "legacy_error": "workfile_unsupported_format",
       "note": "JSON with a 64-bit integer the raw text keeps verbatim."
     },
     {
       "file": "valid-v6-protected.json",
       "canonical": "valid-v6-protected.json",
-      "legacy_error": "workfile_unsupported_format",
       "note": "A skeleton and both protection origins."
     },
     {
       "file": "valid-v6-fits-v5.json",
       "canonical": "valid-v5-fits-v6.json",
-      "legacy_error": "workfile_unsupported_format",
       "note": "Empty v6 fields: a writer writes the v5 file back."
     }
   ],
@@ -55,13 +50,11 @@
     {
       "file": "tampered-v6-raw-sha256.json",
       "check": "raw_sha256",
-      "legacy_error": "workfile_unsupported_format",
       "note": "The raw digest does not match: the skeleton is rejected, the bilingual draft opens."
     },
     {
       "file": "tampered-v6-source-slots.json",
       "check": "source_slots_sha256",
-      "legacy_error": "workfile_unsupported_format",
       "note": "The slot digest does not match: the skeleton is rejected, the bilingual draft opens."
     }
   ],
@@ -69,44 +62,37 @@
     {
       "file": "invalid-v6-unknown-field.json",
       "error": "workfile_unsupported_format",
-      "schema": "invalid",
-      "legacy_error": "workfile_unsupported_format"
+      "schema": "invalid"
     },
     {
       "file": "invalid-v6-protection-order.json",
       "error": "workfile_invalid_content",
-      "schema": "reader-only",
-      "legacy_error": "workfile_unsupported_format"
+      "schema": "reader-only"
     },
     {
       "file": "invalid-v6-columns-same.json",
       "error": "workfile_invalid_content",
-      "schema": "reader-only",
-      "legacy_error": "workfile_unsupported_format"
+      "schema": "reader-only"
     },
     {
       "file": "invalid-v6-srt-columns.json",
       "error": "workfile_invalid_content",
-      "schema": "reader-only",
-      "legacy_error": "workfile_unsupported_format"
+      "schema": "reader-only"
     },
     {
       "file": "invalid-v6-confirmed-missing-source.json",
       "error": "workfile_invalid_content",
-      "schema": "reader-only",
-      "legacy_error": "workfile_unsupported_format"
+      "schema": "reader-only"
     },
     {
       "file": "invalid-v6-raw-too-large.json",
       "error": "workfile_invalid_content",
-      "schema": "invalid",
-      "legacy_error": "workfile_too_large"
+      "schema": "invalid"
     },
     {
       "file": "invalid-v6-format-v5.json",
       "error": "workfile_unsupported_format",
-      "schema": "invalid",
-      "legacy_error": "workfile_unsupported_format"
+      "schema": "invalid"
     }
   ]
 }

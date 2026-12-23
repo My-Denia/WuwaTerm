@@ -57,7 +57,7 @@ test('dictionary-identity-v1 passes through projectCapabilities and proxyCapabil
 });
 
 test('proxyDictionaryRequest returns 503 dictionary_identity_unavailable without calling Core /v1/dictionary or charging quota when capability absent', async () => {
-  for (const opts of [{ capabilities: [] }, { capStatus: 404 }]) {
+  for (const opts of [{ capabilities: [] }]) {
     const DB = createPool();
     try {
       const env = fixtureEnvironment(DB);
@@ -149,7 +149,6 @@ test('proxyDictionaryRequest projects Core schema, charges meta quota, caches 60
     validCoreDict({ revision: 'not-hex' }),
     validCoreDict({ revision: 'A'.repeat(64) }),
     validCoreDict({ term_count: -1 }),
-    validCoreDict({ extra: 1 }),
     validCoreDict({ source_commit: fixtureEnvironment(null).WUWATERM_SITE_DEVICE_TOKEN }),
   ];
   for (const bad of badBodies) {

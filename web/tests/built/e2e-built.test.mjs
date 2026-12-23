@@ -141,10 +141,10 @@ test('built unknown routes expose the observed framework HTML 404, separately fr
   assert.equal(await counters(db), null);
 });
 
-test('built artifact routes capabilities and semantic review; an old service lists nothing and nothing is charged', async t => {
+test('built artifact routes capabilities and semantic review; a service that lists nothing is not charged', async t => {
   const { server, db, upstream } = await boot(t);
-  upstream.reply = () => new Response('not found', { status: 404 });
-  assert.deepEqual(await json(await server.fetch('/api/capabilities'), 200), { capabilities: [], request_id: null });
+  upstream.reply = () => Response.json({ api_version: 'v1', capabilities: [], request_id: 'synthetic-capabilities' });
+  assert.deepEqual(await json(await server.fetch('/api/capabilities'), 200), { capabilities: [], request_id: 'synthetic-capabilities' });
   const semantic = { source: '今汐', target: 'Jinhsi', direction: 'en', review_version: 'semantic-review-v1', explain_language: 'zh' };
   assert.equal((await json(await server.fetch('/api/semantic-reviews', post(semantic)), 503)).reason, 'semantic_review_unavailable');
   const structure = { check_version: 'structure-check-v1', segments: [{ segment_id: 's0', source: '获得 3 个声骸。', target: 'Obtain Echoes.' }] };

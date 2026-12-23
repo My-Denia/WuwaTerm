@@ -71,8 +71,6 @@ function classify(path) {
     // Shared test support: the contract job executes fixtures and
     // helpers against the pinned backend and Windows trees.
     enable(['public', 'checks', 'browser', 'contract']);
-  } else if (p.startsWith('tests/legacy/')) {
-    enable(['public', 'checks', 'contract']);
   } else if (p.startsWith('tests/')) {
     enable(['public', 'checks', 'browser']);
   } else if (p.startsWith('lib/')) {

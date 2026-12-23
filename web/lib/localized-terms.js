@@ -3,6 +3,7 @@
 // wire rules for GET /v1/terms/localized.
 // Pure and browser-safe: the BFF validates with it and the quick lookup UI reuses it.
 // Lengths are counted in Unicode scalars (Array.from), matching Core.
+import { wireShape } from './wire-pick.js';
 
 export const CAPABILITY_LOCALIZED_TERMS = 'localized-terms-v1';
 export const CAPABILITY_LOCALIZED_TERMS_CANDIDATES = 'localized-terms-candidates-v1';
@@ -39,6 +40,9 @@ export const LOCALIZED_TERM_CANDIDATES_WIRE_KEYS = Object.freeze({
   LocalizedTermCandidatesResponseBody: RESPONSE_KEYS,
   LocalizedTermCandidateMatchBody: CANDIDATE_MATCH_KEYS,
 });
+
+export const LOCALIZED_TERMS_SHAPE = wireShape(RESPONSE_KEYS, { matches: wireShape(MATCH_KEYS) });
+export const LOCALIZED_TERM_CANDIDATES_SHAPE = wireShape(RESPONSE_KEYS, { matches: wireShape(CANDIDATE_MATCH_KEYS) });
 
 const ISOLATED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
@@ -158,53 +162,6 @@ export function validLocalizedTermsBody(value, expected) {
  */
 export function validLocalizedTermCandidatesBody(value, expected) {
   return validLocalizedEnvelope(value, expected, validLocalizedTermCandidateMatch);
-}
-
-/**
- * @param {{
- *   query: string,
- *   source_lang: 'zh' | 'en' | 'ja' | 'ko',
- *   matches: Array<{ zh: string, en: string, ja: string | null, ko: string | null, category: string }>,
- *   request_id: string,
- * }} body
- */
-export function projectLocalizedTermsBody(body) {
-  return {
-    query: body.query,
-    source_lang: body.source_lang,
-    matches: body.matches.map((match) => ({
-      zh: match.zh,
-      en: match.en,
-      ja: match.ja,
-      ko: match.ko,
-      category: match.category,
-    })),
-    request_id: body.request_id,
-  };
-}
-
-/**
- * @param {{
- *   query: string,
- *   source_lang: 'zh' | 'en' | 'ja' | 'ko',
- *   matches: Array<{ zh: string, en: string, ja: string | null, ko: string | null, category: string, match_kind: 'exact' | 'prefix' | 'contains' }>,
- *   request_id: string,
- * }} body
- */
-export function projectLocalizedTermCandidatesBody(body) {
-  return {
-    query: body.query,
-    source_lang: body.source_lang,
-    matches: body.matches.map((match) => ({
-      zh: match.zh,
-      en: match.en,
-      ja: match.ja,
-      ko: match.ko,
-      category: match.category,
-      match_kind: match.match_kind,
-    })),
-    request_id: body.request_id,
-  };
 }
 
 /**

@@ -119,8 +119,10 @@ socket and sends `dense-128`/`reason-v1` requests through this repository's BFF,
 including one body above 32 KiB, so it needs an interpreter that can import the
 backend; the suite takes the checkout's `.venv` or `python3`, and
 `WUWATERM_CORE_PYTHON` names another one.
-Changes to strict response shapes require coordinated consumer/producer PRs;
-adding a `/v1` field is not automatically compatible with the strict BFF.
+The BFF keeps the response fields it reads and drops the rest, so an added `/v1`
+response field needs no Web change. Removing, renaming or retyping a field the
+Web reads, or adding an enum value it validates, still needs coordinated
+consumer and producer PRs.
 See [cross-repository delivery](docs/cross-repository-delivery.md).
 
 Work remains coordinated through the existing WuwaTerm Project and its
