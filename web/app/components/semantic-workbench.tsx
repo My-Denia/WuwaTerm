@@ -22,7 +22,7 @@ import { RepairPreviewBox } from './review-layers';
 import { RunActions, RunProgress } from './run-status';
 import { isHandled, issueStatus, semanticSegmentViews } from '../../lib/semantic-state.js';
 import { pairShape, singleBreaks, splitLayout } from '../../lib/manual-split.ts';
-import { categoryLabel, labelJoiner } from '../../lib/dictionary-labels';
+import { categoryLabel, categoryList, labelJoiner } from '../../lib/dictionary-labels';
 import { highlightSegments } from '../../lib/review-report.js';
 import { compactScalarContext } from '../../lib/review-navigation.js';
 import { fill, msg } from '../../lib/messages';
@@ -835,8 +835,7 @@ export function SemanticWorkbench(props: Props) {
         {g.savedCount > 0 && <p className="term-group-saved" data-saved={g.savedCount}><span className="group-status group-status-pending">{s.groupSaved}</span></p>}
         <p className="term-group-renderings">{fill(s.groupRenderings, { items: g.renderings.map(r => fill(s.renderingItem, { text: r.kind === 'not_evaluated' ? s.renderingNotEvaluated : r.text ?? s.renderingNone, n: r.count })).join(' · ') })}</p>
         {g.candidates.length > 0 && <p className="term-group-candidates">{fill(s.groupCandidates, { items: summarizeTermCandidates(g.candidates).map(c => {
-          const categories = c.categories.map((category: string) => categoryLabel(lang, category)).join(lang === 'en' ? ', ' : '、');
-          return `${c.zh} / ${c.en}${c.categories.length > 1 ? ` (${categories})` : ''}`;
+          return `${c.zh} / ${c.en}${c.categories.length > 1 ? ` (${categoryList(lang, c.categories)})` : ''}`;
         }).join(lang === 'en' ? '; ' : '；') })}</p>}
         {g.hidden > 0 && <button type="button" className="text-button group-rest-toggle" aria-expanded={openGroups.has(g.key)} onClick={() => toggleGroup(g.key)}>{fill(openGroups.has(g.key) ? s.groupHideRest : s.groupShowRest, { n: g.hidden })}</button>}
       </header>

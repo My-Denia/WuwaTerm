@@ -44,21 +44,23 @@ async function open(page, query = '', matches = DEFAULT_MATCHES) {
   return requests;
 }
 
-test('term results retain the response order and duplicate rows', async ({ page }) => {
+test('term results keep the response order, with one card for rows that read the same', async ({ page }) => {
   const matches = [
     { zh: '声骸', en: 'Echo', category: 'item', reason: 'fuzzy', score: 40 },
     { zh: '今汐', en: 'Jinhsi', category: 'character', reason: 'exact', score: 100 },
-    { zh: '声骸', en: 'Echo', category: 'item', reason: 'fuzzy', score: 40 },
+    { zh: '声骸', en: 'Echo', category: 'echo', reason: 'fuzzy', score: 40 },
     { zh: '穗波', en: 'Baizhi', category: 'character', reason: 'fuzzy', score: 72 },
   ];
   const requests = await open(page, '', matches);
   await page.locator('#term-query').fill('候选');
   await page.locator('.term-lookup').getByRole('button', { name: '查术语', exact: true }).click();
   const rows = page.locator('.terms-results .term-result');
-  await expect(rows).toHaveCount(matches.length);
-  await expect(rows.locator('.term-pair strong')).toHaveText(matches.map(match => match.zh));
-  await expect(rows.locator('.term-pair span')).toHaveText(matches.map(match => match.en));
-  await expect(rows.locator('dl > div:nth-child(3) dd')).toHaveText(matches.map(match => String(match.score)));
+  await expect(rows.locator('.term-pair strong')).toHaveText(['声骸', '今汐', '穗波']);
+  await expect(rows.locator('.term-pair span')).toHaveText(['Echo', 'Jinhsi', 'Baizhi']);
+  await expect(rows.locator('dl > div:nth-child(1) dd')).toHaveText(['物品、声骸', 'character', 'character']);
+  await expect(page.locator('.terms-results .result-summary')).toHaveText('找到 3 条匹配');
+  // Category and match type only: the score is a ranking number, not how sure the answer is.
+  await expect(rows.locator('dl > div')).toHaveCount(6);
   expect(requests.terms).toBe(1);
 });
 
