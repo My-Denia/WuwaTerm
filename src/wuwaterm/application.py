@@ -121,27 +121,15 @@ from .document_anchor import (
     EntityProfile as EntityProfile,
     EstablishedRendering as EstablishedRendering,
     SectionPathTracker as SectionPathTracker,
-    build_document_anchor as build_document_anchor,
     extract_document_anchor as extract_document_anchor,
     extract_established_renderings as extract_established_renderings,
 )
-from .document_brief import (
-    BRIEF_MAX_TOKENS as BRIEF_MAX_TOKENS,
-    BRIEF_WIRE_MAX_TOKENS as BRIEF_WIRE_MAX_TOKENS,
-    BriefParseError as BriefParseError,
+from .doc_ledger import (
     DocLedger as DocLedger,
+    DocLedgerEntry as DocLedgerEntry,
     bounded_established_renderings as bounded_established_renderings,
-    build_brief_prompt as build_brief_prompt,
-    clip_brief_document as clip_brief_document,
-    collect_entity_candidates as collect_entity_candidates,
-    needs_document_brief as needs_document_brief,
-    parse_brief_json as parse_brief_json,
-    to_doc_state as to_doc_state,
-    validate_brief as validate_brief,
 )
 from .domain_knowledge import DomainKnowledgeCandidate as DomainKnowledgeCandidate
-from .evidence import DocLedgerEntry as DocLedgerEntry
-from .evidence import DocState as DocState
 from .knowledge_inspect import (
     INSPECT_DEFAULT_EXAMPLES as INSPECT_DEFAULT_EXAMPLES,
     INSPECT_MAX_CONTEXT_EXCERPT_SCALARS as INSPECT_MAX_CONTEXT_EXCERPT_SCALARS,
@@ -262,7 +250,6 @@ DEFAULT_TRANSLATION_SEGMENT_LIMIT = 4500
 MIN_TRANSLATION_SEGMENT_LIMIT = 400
 MAX_TRANSLATION_SEGMENT_LIMIT = 12_000
 TRANSLATION_SEGMENT_LIMIT_ENV = "WUWATERM_TRANSLATION_SEGMENT_LIMIT"
-TRANSLATION_DOCUMENT_BRIEF_ENV = "WUWATERM_TRANSLATION_DOCUMENT_BRIEF"
 _TRANSLATION_SWITCH_ON = frozenset({"1", "true", "yes", "on"})
 _TRANSLATION_SWITCH_OFF = frozenset({"0", "false", "no", "off"})
 
@@ -419,10 +406,6 @@ class TranslationContext:
       unmounted); ``off`` disables KB retrieval for this request; ``lexical``
       and ``hybrid`` fail closed unless the server has the corresponding
       capability.
-    * ``doc_state`` — optional validated document-level state from the opt-in
-      ``DocumentBrief`` pre-analysis (genre, register, topic, confirmed
-      renderings, unresolved entities). Read-only background, ``None`` unless
-      the brief is enabled and accepted.
     """
 
     before: ContextBefore | None = None
@@ -437,7 +420,6 @@ class TranslationContext:
     # prompt-build time; an explicit value overrides that derivation and is
     # part of the translation-cache context identity when present.
     register: str | None = None
-    doc_state: DocState | None = None
     # Internal source coordinates only. Never serialized into the prompt.
     archive_document: tuple[str, int] | None = field(default=None, repr=False)
 
@@ -1025,21 +1007,6 @@ def _confirmed_official_terms(
     return ConfirmedOfficialTerms()
 
 
-def document_brief_enabled() -> bool:
-    """Opt-in DocumentBrief pre-analysis; off until the Dev live gate passes."""
-    raw = os.getenv(TRANSLATION_DOCUMENT_BRIEF_ENV, "").strip().casefold()
-    if not raw:
-        return False
-    if raw in _TRANSLATION_SWITCH_ON:
-        return True
-    if raw in _TRANSLATION_SWITCH_OFF:
-        return False
-    LOGGER.warning(
-        "unknown %s value; document brief stays off", TRANSLATION_DOCUMENT_BRIEF_ENV
-    )
-    return False
-
-
 def resolve_translation_segment_limit(explicit: int | None = None) -> int:
     """Resolve the long-text execution window with a bounded env override.
 
@@ -1083,143 +1050,6 @@ def resolve_translation_segment_limit(explicit: int | None = None) -> int:
         )
         return DEFAULT_TRANSLATION_SEGMENT_LIMIT
     return value
-
-
-def _callable_accepts_keyword(target: Callable[..., Any], name: str) -> bool:
-    """Whether ``target`` accepts ``name``, directly or through ``**kwargs``."""
-    try:
-        parameters = inspect.signature(target).parameters
-    except (TypeError, ValueError):
-        return False
-    if name in parameters:
-        return True
-    return any(
-        parameter.kind is inspect.Parameter.VAR_KEYWORD
-        for parameter in parameters.values()
-    )
-
-
-def _document_brief_extra_body(translator: object) -> dict[str, Any]:
-    """Provider wire fields that turn hidden reasoning off for the brief call.
-
-    Reuses the provider profile's own ``disabled`` resolution instead of
-    spelling a second thinking protocol here. A profile that cannot disable
-    thinking resolves to an empty body, and the request omits the field.
-    """
-    profile = getattr(translator, "provider_profile", None)
-    if not isinstance(profile, ProviderProfile):
-        profile = DEFAULT_PROVIDER_PROFILE
-    return dict(profile.reasoning_extra_body("disabled"))
-
-
-async def _maybe_document_brief(
-    translator: SentenceTranslator,
-    text: str,
-    *,
-    to_chinese: bool,
-    multi_segment: bool,
-    segment_count: int,
-    context: TranslationContext | None,
-    before_llm_call: LlmCallGuard | None,
-    execution_budget: OperationExecutionBudget,
-    llm_config: LlmRuntimeConfig | None,
-) -> DocState | None:
-    """One opt-in, bounded DocumentBrief request, validated before use.
-
-    Returns ``None`` without a call for a short single-segment document, a
-    translator without the shared chat completion interface, or a budget too
-    tight to leave one call per segment. A failed or malformed brief is
-    ignored: the optional background never blocks ordinary translation.
-    """
-    if not document_brief_enabled():
-        return None
-    if not needs_document_brief(text, multi_segment=multi_segment):
-        return None
-    complete = getattr(translator, "complete_chat_async", None)
-    if not callable(complete):
-        return None
-    remaining = execution_budget.remaining_calls
-    if remaining is not None and remaining <= segment_count:
-        return None
-    visible_text = clip_brief_document(text)
-    glossary_rows: list[tuple[str, str, str]] = []
-    if context is not None:
-        direction = "zh" if to_chinese else "en"
-        for reference in context.user_glossary_references:
-            if reference.direction == direction:
-                glossary_rows.append((reference.source, reference.target, "user"))
-    locked = None
-    lock_with_references = getattr(translator, "_lock_terms_with_references", None)
-    if callable(lock_with_references):
-        try:
-            locked = lock_with_references(
-                text,
-                to_chinese=to_chinese,
-                allow_plural_inflection=to_chinese,
-                allow_nfkc_spelling=True,
-            )
-        except Exception:
-            locked = None
-    if locked is None:
-        lock_terms = getattr(translator, "lock_terms", None)
-        if callable(lock_terms):
-            try:
-                locked = lock_terms(text, allow_plural_inflection=to_chinese)
-            except Exception:
-                locked = None
-    if locked is not None:
-        for _placeholder, zh, en in getattr(locked, "locks", ()):
-            if not isinstance(zh, str) or not isinstance(en, str):
-                continue
-            source, target = (en, zh) if to_chinese else (zh, en)
-            if source and target:
-                glossary_rows.append((source, target, "official"))
-        for reference in getattr(locked, "references", ()):
-            source = getattr(reference, "source", "")
-            target = getattr(reference, "zh" if to_chinese else "en", "")
-            if isinstance(source, str) and isinstance(target, str) and source and target:
-                glossary_rows.append((source, target, "official"))
-    try:
-        candidates = collect_entity_candidates(
-            visible_text, glossary=tuple(glossary_rows)
-        )
-        messages = build_brief_prompt(
-            visible_text,
-            candidates,
-            target_language="Chinese" if to_chinese else "English",
-        )
-        cfg_kwargs: dict[str, Any] = (
-            {"llm_config": llm_config} if llm_config is not None else {}
-        )
-        brief_kwargs: dict[str, Any] = {}
-        disabled_thinking = _document_brief_extra_body(translator)
-        if disabled_thinking and _callable_accepts_keyword(complete, "extra_body"):
-            brief_kwargs["extra_body"] = disabled_thinking
-        raw = await complete(
-            messages,
-            purpose="document_brief",
-            max_tokens=BRIEF_WIRE_MAX_TOKENS,
-            response_format={"type": "json_object"},
-            before_llm_call=before_llm_call,
-            execution_budget=execution_budget,
-            **brief_kwargs,
-            **cfg_kwargs,
-        )
-    except Exception:
-        LOGGER.warning("document brief request failed; continuing without a brief")
-        return None
-    try:
-        payload = parse_brief_json(raw)
-    except BriefParseError:
-        LOGGER.warning("document brief response was not a strict JSON object; ignoring it")
-        return None
-    validation = validate_brief(
-        payload,
-        candidates=candidates,
-        source_text=visible_text,
-        max_tokens=BRIEF_MAX_TOKENS,
-    )
-    return to_doc_state(validation.brief, candidates=candidates)
 
 
 def _segment_register(
@@ -1276,9 +1106,6 @@ async def _translate_long_plain_text(
     register signal of its own inherits the document's dominant register, so
     adjacent segments do not flip between registers. A request's explicit
     context seeds the first segment and its precedents go with every one.
-    When ``WUWATERM_TRANSLATION_DOCUMENT_BRIEF`` is on, one bounded brief
-    pre-analysis runs first and its validated ``DocState`` is attached to
-    every segment context.
     """
     segments = (
         plan_translation_stream_segments(text, segment_limit=segment_limit)
@@ -1296,17 +1123,7 @@ async def _translate_long_plain_text(
         context.document_anchor if context is not None else None
     )
     derive_document_anchor = explicit_document_anchor is None and non_empty_segments > 1
-    # The opt-in brief pays one extra model call, so the internal per-operation
-    # budget reserves room beside every segment instead of eating a segment's
-    # corrective allowance.
-    use_document_brief = (
-        document_brief_enabled()
-        and callable(getattr(translator, "complete_chat_async", None))
-        and needs_document_brief(text, multi_segment=non_empty_segments > 1)
-    )
-    op_budget = execution_budget or OperationExecutionBudget.for_segments(
-        non_empty_segments + (1 if use_document_brief else 0)
-    )
+    op_budget = execution_budget or OperationExecutionBudget.for_segments(non_empty_segments)
     pieces: list[str] = []
     before = context.before if context is not None else None
     precedents = context.precedents if context is not None else ()
@@ -1341,26 +1158,6 @@ async def _translate_long_plain_text(
     )
     previous_core = ""
     with op_budget.activate(), (knowledge_scope or KnowledgeReadScope()).track():
-        document_state = (
-            await _maybe_document_brief(
-                translator,
-                text,
-                to_chinese=to_chinese,
-                multi_segment=non_empty_segments > 1,
-                segment_count=non_empty_segments,
-                context=context,
-                before_llm_call=before_llm_call,
-                execution_budget=op_budget,
-                llm_config=llm_config,
-            )
-            if use_document_brief
-            else None
-        )
-        if document_state is not None:
-            for entry in document_state.authoritative_renderings():
-                confirmed_ledger.record(
-                    entry.source_surface, entry.target_rendering, entry.authority
-                )
         for index, segment in enumerate(segments):
             if should_cancel is not None and should_cancel():
                 raise asyncio.CancelledError()
@@ -1412,19 +1209,6 @@ async def _translate_long_plain_text(
                     ),
                     section_path=section_tracker.path,
                 )
-                if (
-                    document_state is not None
-                    and document_state.topic
-                    and not document_anchor.topic
-                ):
-                    document_anchor = build_document_anchor(
-                        topic=document_state.topic,
-                        section_heading=document_anchor.section_heading,
-                        active_entities=document_anchor.active_entities,
-                        established_renderings=document_anchor.established_renderings,
-                        section_path=document_anchor.section_path,
-                        entity_profiles=document_anchor.entity_profiles,
-                    )
             else:
                 document_anchor = explicit_document_anchor
             refusal_reason = _deadline_refusal(op_budget)
@@ -1457,7 +1241,6 @@ async def _translate_long_plain_text(
                             explicit=explicit_register,
                             document=document_register,
                         ),
-                        doc_state=document_state,
                         archive_document=(text, segment.core_start),
                     ),
                     execution_budget=op_budget,
@@ -1718,13 +1501,11 @@ async def translate_request_async(
     scope = KnowledgeReadScope()
     cache_scope_kwargs: dict[str, Any] = {}
     if is_long_plain:
-        # Long-text output depends on the resolved execution window and
-        # whether the opt-in brief runs; both enter the cache key only for
-        # this request kind so plain/protected keys stay unchanged.
+        # Long-text output depends on the resolved execution window, which
+        # enters the cache key only for this request kind.
         cache_scope_kwargs = {
             "long_text_segment_limit": resolve_translation_segment_limit(),
             "stream_first_window": on_segment is not None,
-            "document_brief_enabled": document_brief_enabled(),
         }
     cache_key, collector, cached = await _lookup_translation_cache(
         translation_cache,

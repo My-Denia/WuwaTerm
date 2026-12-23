@@ -214,19 +214,19 @@ def test_evidence_ledger_single_admission_and_prompt_references_one_to_one(
 
     system = built.messages[0]["content"]
     records = built.rendered_references.items
-    ledger_entries = [
-        entry
-        for entry in ledger.prompt_reference_entries()
-        if not entry.mention_id.startswith("ambiguous:")
+    admitted = [
+        mention
+        for mention in ledger.prompt_mentions()
+        if not mention.mention_id.startswith("ambiguous:")
     ]
-    assert len(ledger_entries) == len(records)
+    assert len(admitted) == len(records)
     assert len([r for r in records if r.kind == "locked_term"]) == 1
     assert len([r for r in records if r.kind == "dictionary_reference"]) == 3
     assert len([r for r in records if r.kind == "domain_knowledge"]) == 1
     assert [
-        (e.source, e.zh_hans)
-        for e in ledger_entries
-        if e.mention_id.startswith("dictionary_reference:")
+        (m.surface, m.linked_sense.zh_hans)
+        for m in admitted
+        if m.mention_id.startswith("dictionary_reference:")
     ] == [
         ("Jinhsi", "今汐"),
         ("Camellya", "椿"),

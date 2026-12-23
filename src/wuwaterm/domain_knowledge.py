@@ -111,7 +111,7 @@ def compact_domain_knowledge_char_cap(
 
 
 def estimate_prompt_tokens(text: str) -> int:
-    """Tokenizer-free mixed-script prompt budget estimate (document_brief parity).
+    """Tokenizer-free mixed-script prompt budget estimate.
 
     Non-ASCII scalars count as one token each and ASCII scalars as a quarter
     token (four characters per token). It is a budget unit, never a billing

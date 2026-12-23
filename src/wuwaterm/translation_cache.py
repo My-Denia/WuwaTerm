@@ -261,11 +261,6 @@ def _serialize_context(context: Any) -> Any:
         # the hashed source text in the input payload.
         "register": getattr(context, "register", None),
     }
-    doc_state = getattr(context, "doc_state", None)
-    if doc_state is not None:
-        # A request without document state keeps its cache key bytes; one that
-        # carries a validated brief state separates genre/topic/renderings.
-        payload["doc_state"] = _serialize_context_value(doc_state)
     return payload
 
 
@@ -288,7 +283,6 @@ def build_translation_cache_key(
     knowledge_scope: KnowledgeReadScope | None = None,
     long_text_segment_limit: int | None = None,
     stream_first_window: bool = False,
-    document_brief_enabled: bool = False,
 ) -> str:
     """Build a 64-character SHA-256 cache key covering all output-affecting dimensions.
 
@@ -350,11 +344,9 @@ def build_translation_cache_key(
         "context_sha256": sha256_bytes(canonical_json(_serialize_context(context))),
     }
     if request_kind == "long_plain":
-        # Long-text segmentation and the opt-in document brief change the
-        # prompts sent and calls made. Only this request kind adds the fields,
-        # so plain/protected keys stay byte-identical for the same inputs.
+        # Long-text segmentation changes the prompts sent and calls made. Only
+        # this request kind adds the fields.
         key_payload["long_text_segment_limit"] = long_text_segment_limit
         if stream_first_window:
             key_payload["stream_first_window"] = True
-        key_payload["document_brief_enabled"] = bool(document_brief_enabled)
     return sha256_bytes(canonical_json(key_payload))

@@ -1,7 +1,8 @@
 # ADR 0029: Evidence ledger and structured domain knowledge
 
-- Status: Accepted (engine, data contracts and HTTP behavior); the document
-  brief stays opt-in and off by default
+- Status: Accepted (engine, data contracts and HTTP behavior); the opt-in
+  document brief was retired on 2026-12-23
+  ([ADR 0026 revision](0026-long-document-ledger-anchor.md))
 - Date: 2026-12-21
 - Extends: [ADR 0025](0025-knowledge-evidence-and-prompt-references.md),
   [ADR 0026](0026-long-document-ledger-anchor.md),
@@ -103,17 +104,8 @@ that were coupled, not independent:
    `WUWATERM_TRANSLATION_SEGMENT_LIMIT`, validated to 400..12000), while
    `segmentation.SEGMENT_LIMIT = 1800` stays the cross-repository
    `segmentation-v1` wire contract. Automatic renderings no longer propagate
-   across segments: only `official` and `user` entries cross through
-   `DocState.authoritative_renderings`. `DocumentBrief` is an opt-in
-   one-shot document pass (`WUWATERM_TRANSLATION_DOCUMENT_BRIEF=on`, default
-   `off`) that validates a strict JSON brief, keeps only attested entity
-   resolutions, and seeds the confirmed ledger. Its wire limit is
-   `BRIEF_WIRE_MAX_TOKENS = 2048` while the answer is parsed and trimmed to
-   `BRIEF_MAX_TOKENS = 400`: a wire limit equal to the answer budget can
-   starve the answer entirely (`finish_reason=length`, empty content), so the
-   wire keeps headroom and the strict parser enforces the 400-token answer.
-   It stays off by default until the Dev live latency/quality gate measures
-   it.
+   across segments: only `official` and `user` entries cross, through the
+   confirmed-only `DocLedger`.
 
 5. **Layer-1 structure checks feed the repair decision.** `check_tag_binding`
    verifies that an objective anchor (a number, percentage, Latin/code token
@@ -178,8 +170,8 @@ verified, not because a newer one exists. These stay:
   Chinese/English work, and the localized capability is the only part that
   needs schema 3. No new table, column or index is required.
 - **The `/v1` HTTP contract is unchanged.** `/v1/translations` keeps its
-  request and response shapes: the 4,500 window is internal segmentation, and
-  the document brief is off by default. `/v1/terms/localized` keeps its strict
+  request and response shapes: the 4,500 window is internal segmentation.
+  `/v1/terms/localized` keeps its strict
   exact key sets; `zh-Hant` only widens matching under `source_lang = "zh"`.
   `/v1/reviews` keeps `context_before`.
 - **The evaluation harness keeps its prod pin comparable.**
@@ -197,8 +189,7 @@ verified, not because a newer one exists. These stay:
 
 ## Evidence
 
-- `src/wuwaterm/evidence.py` - `EvidenceLedger`, obligation grades,
-  `authoritative_renderings`, prompt-reference entries.
+- `src/wuwaterm/evidence.py` - `EvidenceLedger`, obligation grades.
 - `src/wuwaterm/translation_plan.py` - `assemble_request_evidence`,
   `CompactDomainKnowledgeRender`, `build_translation_prompt` single render.
 - `src/wuwaterm/domain_knowledge.py` - mixed-script token estimate, 15%
@@ -217,12 +208,12 @@ verified, not because a newer one exists. These stay:
 - `src/wuwaterm/structural_checks.py` - `check_tag_binding`.
 - `src/wuwaterm/sentence.py` - post-verify acceptance, `_structure_damage`,
   `_collapse_blank_lines`.
-- `src/wuwaterm/document_brief.py` - brief protocol, `BRIEF_MAX_TOKENS`,
-  `BRIEF_WIRE_MAX_TOKENS`, confirmed-only `DocLedger`.
+- `src/wuwaterm/doc_ledger.py` - confirmed-only `DocLedger` and its bounded
+  anchor projection.
 - `src/wuwaterm/application.py` - `DEFAULT_TRANSLATION_SEGMENT_LIMIT`,
-  document brief opt-in, confirmed renderings into the segment ledger.
+  confirmed renderings into the segment ledger.
 - `tests/test_knowledge_base.py`, `tests/test_v6_kb_translation_wiring.py`,
-  `tests/test_localized_terms.py`, `tests/test_document_brief.py`,
+  `tests/test_localized_terms.py`, `tests/test_doc_ledger.py`,
   `tests/test_document_anchor.py`, `tests/test_structural_checks.py`,
   `tests/test_post_verify_repair.py`, `tests/test_application.py`,
   `tests/test_eval_quality_v2.py`.
