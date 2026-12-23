@@ -733,7 +733,6 @@ def fetch_pinned_source_http(
             prefix=f".{dest_path.name}.", suffix=".staging", dir=dest_path.parent
         )
     )
-    staging_root_resolved = staging_dir.resolve(strict=False)
     stop_event = threading.Event()
     total_files = len(manifest)
     progress_lock = threading.Lock()
@@ -769,10 +768,6 @@ def fetch_pinned_source_http(
     ) -> tuple[str, str]:
         """Write one response to disk while hashing it and enforcing the ceiling."""
         target_file = staging_dir / rel_path
-        if not target_file.resolve(strict=False).is_relative_to(staging_root_resolved):
-            # A local containment guard, not a source failure: it keeps the
-            # generic rendering because there is no trustworthy source reason.
-            raise DataSourceError(f"source file escapes staging directory: {rel_path!r}")
         target_file.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(
             prefix=f".{target_file.name}.", suffix=".tmp", dir=target_file.parent

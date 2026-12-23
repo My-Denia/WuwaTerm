@@ -62,6 +62,7 @@ from wuwaterm.local_data import (
     UpdateCancelled,
     describe_source_failure,
     import_terms_database,
+    local_update_diagnostic,
     pinned_source_commit,
     provider_profile_for_preset,
     source_failure_reason,
@@ -1036,12 +1037,11 @@ class LocalRuntime:
                 # callback, so a cancellation can arrive as a DataSourceError.
                 self._set_status(state="cancelled", error=None, progress=None)
                 return
-            # One classification for both sinks: a retry replaces the status,
-            # so the reason must already be in the log, and neither sink ever
-            # receives the exception's own message.
             safe_error = self._safe_error(exc)
+            reason = source_failure_reason(exc)
             self._logger.warning(
-                "local data update failed error=%s", safe_error
+                "local data update failed error=%s",
+                safe_error if reason else local_update_diagnostic(exc),
             )
             self._set_status(
                 state="error",
@@ -1050,7 +1050,7 @@ class LocalRuntime:
                 # text, computed from the exception's validated fields - the
                 # English rendering is never parsed back into a reason, and
                 # a LocalDataError or an unknown failure simply has none.
-                error_reason=source_failure_reason(exc),
+                error_reason=reason,
                 progress=None,
             )
 
