@@ -2084,14 +2084,17 @@ function foldPlural(word: string): string {
 }
 const candidateKey = (candidates: readonly Candidate[]): string => [...new Set(candidates.map(c => c.candidate_id))].sort().join(',');
 
-/** One displayed pair per spelling, retaining every category represented by its candidates. */
-export function summarizeTermCandidates(candidates: readonly Candidate[]): { zh: string; en: string; categories: string[] }[] {
-  const pairs = new Map<string, { zh: string; en: string; categories: string[] }>();
+/** One displayed row per spelling (also the Japanese and Korean one where a view shows them), at the place of its first,
+ *  with that first row's other fields and every category represented. */
+export function summarizeTermCandidates<T extends { zh: string; en: string; category: string; ja?: string | null; ko?: string | null }>(
+  candidates: readonly T[],
+): (T & { categories: string[] })[] {
+  const pairs = new Map<string, T & { categories: string[] }>();
   for (const candidate of candidates) {
-    const key = JSON.stringify([candidate.zh, candidate.en]);
+    const key = JSON.stringify([candidate.zh, candidate.en, candidate.ja, candidate.ko]);
     let pair = pairs.get(key);
     if (!pair) {
-      pair = { zh: candidate.zh, en: candidate.en, categories: [] };
+      pair = { ...candidate, categories: [] };
       pairs.set(key, pair);
     }
     if (!pair.categories.includes(candidate.category)) pair.categories.push(candidate.category);
