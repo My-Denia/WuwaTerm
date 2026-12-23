@@ -101,13 +101,13 @@ const EMPTY_GROUP_COUNTS: Record<GroupFilter, number> = termGroupCounts([]);
 
 /**
  * A folded section that opens when it gets a first or a further result, and is the user's otherwise. A replaced document
- * (`key`) starts over. `judge` is false while the lists still show the previous state.
+ * (`key`) is counted from zero and leaves the section as it was. `judge` is false while the lists still show the previous
+ * state.
  */
 function useUnfoldOnGrowth(count: number, judge: boolean, key: number): [boolean, (open: boolean) => void] {
   const [state, setState] = useState({ key, open: false, count: 0 });
   if (judge && (key !== state.key || count !== state.count)) {
-    const seen = key === state.key ? state : { open: false, count: 0 };
-    setState({ key, open: seen.open || count > seen.count, count });
+    setState({ key, open: state.open || count > (key === state.key ? state.count : 0), count });
   }
   return [state.open, open => setState(prev => ({ ...prev, open }))];
 }
