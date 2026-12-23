@@ -52,12 +52,12 @@ from ..dependencies import (
     PROTOCOL_VERSION_HEADER,
     active_device_window,
     capabilities_device,
+    core_services,
     current_capabilities,
     meta_features,
     require_scope,
 )
 from ..errors import ApiError
-from ..local import effective_llm_config
 from ..request_record import request_id
 from ..schemas import (
     ERROR_RESPONSES,
@@ -114,7 +114,7 @@ async def read_terms(
     if len(query) > TERM_QUERY_MAX_LENGTH:
         raise ApiError(ERROR_INVALID_REQUEST, "query parameter q is too long")
     matches = await asyncio.to_thread(
-        lookup_terms, request.app.state.term_service, query
+        lookup_terms, core_services(request).term_service, query
     )
     return TermsResponseBody(
         query=query,
@@ -199,7 +199,7 @@ async def read_localized_terms(
         if match == "candidates":
             candidates = await asyncio.to_thread(
                 lookup_localized_term_candidates,
-                request.app.state.term_service,
+                core_services(request).term_service,
                 query,
                 source_lang=source_lang,
                 limit=limit,
@@ -207,7 +207,7 @@ async def read_localized_terms(
         else:
             matches = await asyncio.to_thread(
                 lookup_localized_terms,
-                request.app.state.term_service,
+                core_services(request).term_service,
                 query,
                 source_lang=source_lang,
                 limit=limit,
@@ -276,7 +276,7 @@ async def read_official_collisions(
     direction = "en" if body.direction == "en_to_zh" else "zh"
     hits = await asyncio.to_thread(
         lookup_official_collisions,
-        request.app.state.term_service,
+        core_services(request).term_service,
         [(source, direction) for source in body.sources],
     )
     return OfficialCollisionsResponseBody(
@@ -303,7 +303,7 @@ async def read_meta(
 ) -> JSONResponse:
     """Service and data provenance. No paths, no secrets, no chat ids."""
     features = meta_features(request)
-    meta = await asyncio.to_thread(service_metadata, request.app.state.term_service)
+    meta = await asyncio.to_thread(service_metadata, core_services(request).term_service)
     payload: dict[str, Any] = {
         "service_version": request.app.version,
         "api_version": API_VERSION,
@@ -315,13 +315,13 @@ async def read_meta(
         "source_changelist": meta.source_changelist,
         "term_count": meta.term_count,
         "llm_configured": llm_configured(
-            llm_config=effective_llm_config(request.app)
+            llm_config=core_services(request).llm_config
         ),
         "request_id": request_id(request),
     }
     headers: dict[str, str] = {PROTOCOL_VERSION_HEADER: PROTOCOL_VERSION}
     if META_FEATURE_CAPABILITIES in features:
-        caps = await asyncio.to_thread(current_capabilities, request.app)
+        caps = await asyncio.to_thread(current_capabilities, core_services(request))
         payload["protocol_version"] = int(PROTOCOL_VERSION)
         payload["capabilities"] = list(caps)
         payload["limits"] = {
@@ -345,7 +345,7 @@ async def read_dictionary(
 ) -> DictionaryIdentityResponseBody:
     """Authoritative cryptographic dictionary identity and matching provenance."""
     identity = await asyncio.to_thread(
-        dictionary_identity, request.app.state.term_service
+        dictionary_identity, core_services(request).term_service
     )
     return DictionaryIdentityResponseBody(
         revision=identity.revision,
@@ -374,7 +374,7 @@ async def read_capabilities(
     this path answers 404, which a client treats as no optional
     capabilities. `/v1/meta` is unchanged.
     """
-    caps = await asyncio.to_thread(current_capabilities, request.app)
+    caps = await asyncio.to_thread(current_capabilities, core_services(request))
     return JSONResponse(
         content={
             "api_version": API_VERSION,
@@ -413,8 +413,8 @@ async def create_knowledge_query(
         try:
             result = await asyncio.to_thread(
                 query_domain_knowledge,
-                request.app.state.term_service,
-                request.app.state.knowledge_runtime,
+                core_services(request).term_service,
+                core_services(request).knowledge_runtime,
                 body.query,
                 top_k=body.top_k,
                 mode=body.mode,
@@ -457,8 +457,8 @@ async def create_knowledge_inspect(
         try:
             result = await asyncio.to_thread(
                 inspect_knowledge,
-                request.app.state.term_service,
-                request.app.state.knowledge_runtime,
+                core_services(request).term_service,
+                core_services(request).knowledge_runtime,
                 body.surface,
                 direction=body.direction,
                 context_excerpt=body.context_excerpt,

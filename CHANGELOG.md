@@ -3,6 +3,19 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
+## Unreleased
+
+- In the local workbench and the Core built into the Windows client, updating
+  the dictionary or saving model settings no longer holds up other requests.
+  Before, a switch waited for every running translation, and term lookups
+  waited with it. Now the switch applies at once: a running request finishes
+  with the dictionary, knowledge base and model settings it started with, and
+  new requests use the new ones. With a translation held for 12 seconds by a
+  test model, the slowest lookup during a dictionary switch fell from 11.5
+  seconds to 0.06 seconds.
+- A streamed translation that is cancelled while its client has stopped
+  reading now ends its model call together with the request.
+
 ## 0.37.0 - 2026-12-23
 
 - Preparing the official dictionary for the first time is faster. On Linux

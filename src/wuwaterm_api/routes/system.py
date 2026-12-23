@@ -23,7 +23,7 @@ from wuwaterm.application import ERROR_FORBIDDEN, ERROR_INTERNAL, probe_database
 
 from .. import API_VERSION
 from ..auth import Device, probe_device_store
-from ..dependencies import status_device
+from ..dependencies import core_services, status_device
 from ..errors import ApiError
 from ..metrics import CONTENT_TYPE as METRICS_CONTENT_TYPE, allow_scrape, render_metrics
 from ..request_record import request_id
@@ -78,7 +78,7 @@ async def readyz(request: Request) -> ReadyResponseBody:
     `knowledge` is reported without gating because the companion knowledge
     base is optional by design.
     """
-    service = request.app.state.term_service
+    services = core_services(request)
     # Every component is a cheap bounded read rather than a fresh diagnosis:
     # an in-memory row count, one read-only open of a single-row query, and a
     # stat of the companion file. Deliberately uncached: a cache would have
@@ -87,9 +87,9 @@ async def readyz(request: Request) -> ReadyResponseBody:
     # must really run, not queue behind one another — is worth more than the
     # reads it would save.
     dictionary_ok, devices_ok, knowledge_status = await asyncio.gather(
-        asyncio.to_thread(probe_database, service),
+        asyncio.to_thread(probe_database, services.term_service),
         asyncio.to_thread(probe_device_store, request.app.state.device_store),
-        asyncio.to_thread(request.app.state.knowledge_runtime.status, service),
+        asyncio.to_thread(services.knowledge_runtime.status, services.term_service),
     )
     components = ReadinessComponentsBody(
         dictionary="ok" if dictionary_ok else "unavailable",
@@ -170,7 +170,7 @@ async def metrics(request: Request) -> Response:
     # The same probe /readyz answers from: an in-memory row count, not a
     # query against the file, so a 30 s scrape costs nothing measurable.
     ready = await asyncio.to_thread(
-        probe_database, request.app.state.term_service
+        probe_database, core_services(request).term_service
     )
     return Response(
         content=render_metrics(

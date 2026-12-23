@@ -461,13 +461,9 @@ def _serve_local(args: argparse.Namespace) -> int:
         app = create_app(
             settings,
             device_store=LocalDeviceStore(bootstrap.session_token),
-            term_service=runtime.term_service,
-            translator=runtime.translator,
-            knowledge_runtime=runtime.knowledge_runtime,
             local_managed=True,
             local_runtime=runtime,
         )
-        runtime.attach(app)
 
         async def on_started(server) -> None:
             status = runtime.status()
@@ -704,9 +700,6 @@ def _cmd_workbench(args: argparse.Namespace) -> int:
         app = create_app(
             settings,
             device_store=LocalDeviceStore(workbench.session_token),
-            term_service=runtime.term_service,
-            translator=runtime.translator,
-            knowledge_runtime=runtime.knowledge_runtime,
             # The browser drives the managed runtime, so it is assembled
             # exactly as a desktop-managed process: same runtime, same /v1,
             # and the browser subset of /v1/local, with the workbench door in
@@ -715,7 +708,6 @@ def _cmd_workbench(args: argparse.Namespace) -> int:
             local_runtime=runtime,
             workbench=workbench,
         )
-        runtime.attach(app)
 
         async def on_started(server) -> None:
             if notice:

@@ -10,9 +10,8 @@ mode's process-local state:
   existing route guards work unchanged, and it holds no file: local managed
   mode never creates ``devices.db``.
 * :class:`LocalRuntime` - the active dictionary/knowledge/translator generation,
-  the live LLM configuration, hot swapping with in-flight request tracking,
-  and the background data update.
-* the middleware that counts in-flight requests so a swap can wait for them.
+  the live LLM configuration, hot swapping, and the background data update.
+* the middleware that gives each request one generation for its whole life.
 
 Nothing here is mounted in a normal or VPS deployment: ``create_app`` only
 registers the local control router when ``local_managed`` is true, and a
@@ -31,14 +30,13 @@ import logging
 import re
 import sqlite3
 import threading
-import time
-from collections.abc import Iterable, Mapping
+from collections import Counter
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-
-import anyio
 
 from wuwaterm.application import (
     KnowledgeRuntime,
@@ -71,7 +69,6 @@ from wuwaterm.local_data import (
 )
 
 from .auth import SCOPE_META, SCOPE_TRANSLATE, Device
-from .errors import ERROR_INTERNAL, error_body
 
 LOGGER = logging.getLogger("wuwaterm_api")
 
@@ -98,10 +95,6 @@ class LocalAuthError(ValueError):
 
 class LocalRuntimeError(RuntimeError):
     """The managed runtime cannot complete an operation right now."""
-
-
-class LocalRuntimeBusyError(LocalRuntimeError):
-    """A hot swap could not drain in-flight requests inside its bound."""
 
 
 def validate_session_token(token: object) -> str:
@@ -312,13 +305,14 @@ class LocalDeviceStore:
         return conn
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class CoreGeneration:
     """One immutable set of open resources a swap replaces as a unit.
 
     ``number`` and ``llm`` belong to the same value as the dictionary handle:
     a reader takes one snapshot and cannot see a new generation number beside
-    an old model configuration (or an old revision beside a new number).
+    an old model configuration (or an old revision beside a new number). Two
+    generations are never equal: holds are counted per generation.
     """
 
     revision: str | None
@@ -344,6 +338,10 @@ class CoreGeneration:
     number: int
     llm: LlmConfigState
 
+    @property
+    def llm_config(self) -> LlmRuntimeConfig:
+        return self.llm.config
+
 
 def _close_quietly(resource: Any) -> None:
     closer = getattr(resource, "close", None)
@@ -352,6 +350,20 @@ def _close_quietly(resource: Any) -> None:
             closer()
         except Exception:  # noqa: BLE001 - closing never replaces a result
             pass
+
+
+def _close_database(resource: Any) -> None:
+    """Close a database owner without making the event loop wait for it.
+
+    Closing takes the lock a lookup holds while it loads, and the worker thread
+    of a cancelled request can still be inside one.
+    """
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        _close_quietly(resource)
+    else:
+        loop.run_in_executor(None, _close_quietly, resource)
 
 
 def _consume_task_exception(task: asyncio.Task) -> None:
@@ -367,12 +379,12 @@ def _consume_future_exception(future: Any) -> None:
 class LocalRuntime:
     """The managed process's live generation, LLM config and data update.
 
-    Hot swapping is coordinated by a condition variable. A request acquires a
-    slot before it runs and releases it afterwards; a swap marks itself pending,
-    refuses new slots until it is done, and waits for the in-flight count to
-    reach zero before closing the old handles. A request that arrives during
-    the wait is delayed, not served by a half-closed generation, and the wait is
-    bounded by twice the request timeout.
+    A swap only replaces the current generation and never waits for a request.
+    Each request holds the generation that was current when it arrived, this
+    runtime holds the current one, and a generation is closed when its last
+    holder lets go. A model configuration swap keeps the dictionary and
+    knowledge handles, so two generations can share them: they close with the
+    last generation that refers to them.
     """
 
     def __init__(
@@ -388,12 +400,13 @@ class LocalRuntime:
         self.layout = LocalDataLayout(self.data_dir)
         self.settings = settings
         self._logger = logger or LOGGER
-        self._cond = threading.Condition()
+        # Serializes swaps, building the candidate included. A request never
+        # takes it.
         self._swap_lock = threading.Lock()
-        self._swapping = False
-        self._in_flight = 0
         self._closed = False
-        self._llm_update_lock = threading.Lock()
+        # Guards the current generation and the holds, for a few instructions
+        # at a time.
+        self._holds_lock = threading.Lock()
         initial_llm = LlmConfigState(
             llm_config or empty_llm_config(), provider_preset
         )
@@ -403,7 +416,7 @@ class LocalRuntime:
         self._generation = self._build_generation(
             self.layout.read_active(), initial_llm, 0
         )
-        self._app: Any | None = None
+        self._holds: Counter[CoreGeneration] = Counter({self._generation: 1})
         self._loop: asyncio.AbstractEventLoop | None = None
         self._shutdown = threading.Event()
         self._update_lock = threading.Lock()
@@ -419,7 +432,7 @@ class LocalRuntime:
         self._error_reason: str | None = None
         self._progress: dict[str, Any] | None = None
 
-    # -- Construction and attachment --------------------------------------
+    # -- Construction -----------------------------------------------------
 
     def _build_generation(
         self,
@@ -527,97 +540,56 @@ class LocalRuntime:
             llm_config=llm_config,
         )
 
-    def attach(self, app: Any) -> None:
-        """Point the application's mutable state at this runtime."""
-        self._app = app
-        app.state.local_runtime = self
-        self._publish(self._generation)
-
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
 
-    def _publish(self, generation: CoreGeneration) -> None:
-        if self._app is None:
-            return
-        self._app.state.term_service = generation.term_service
-        self._app.state.knowledge_runtime = generation.knowledge_runtime
-        self._app.state.translator = generation.translator
+    # -- Holding and swapping generations ---------------------------------
 
-    # -- In-flight tracking and swapping ----------------------------------
+    def acquire(self) -> CoreGeneration:
+        """Hold the current generation; pair with :meth:`release`."""
+        with self._holds_lock:
+            self._holds[self._generation] += 1
+            return self._generation
 
-    def _acquire(self, acquired: list[bool]) -> None:
-        bound = max(1.0, 2.0 * float(self.settings.request_timeout_seconds))
-        deadline = time.monotonic() + bound
-        with self._cond:
-            while self._swapping:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise LocalRuntimeBusyError(
-                        "the local runtime is switching data and did not settle"
-                    )
-                self._cond.wait(remaining)
-            self._in_flight += 1
-            acquired[0] = True
+    def release(self, generation: CoreGeneration) -> None:
+        """Let go of a generation; the last holder closes what only it used."""
+        with self._holds_lock:
+            self._holds[generation] -= 1
+            if self._holds[generation]:
+                return
+            del self._holds[generation]
+            data_in_use = any(
+                other.term_service is generation.term_service for other in self._holds
+            )
+        if not data_in_use:
+            _close_database(generation.term_service)
+            _close_database(generation.knowledge_runtime)
+        self._close_translator(generation.translator)
 
-    def release(self) -> None:
-        with self._cond:
-            if self._in_flight > 0:
-                self._in_flight -= 1
-            if self._in_flight == 0:
-                self._cond.notify_all()
+    @contextmanager
+    def _swapping(self) -> Iterator[None]:
+        """One swap at a time, and none once the runtime is closing.
 
-    def _swap_generation_locked(
-        self,
-        generation: CoreGeneration,
-        *,
-        close_terms: bool,
-        close_knowledge: bool,
-        close_translator: bool,
-    ) -> CoreGeneration:
-        """Swap while the caller already holds ``_swap_lock``.
-
-        Holding the lock across the caller's read of the current generation,
-        the swap and its own state update is what keeps a concurrent reload
-        from interleaving a different generation between them.
+        Nothing after this check can refuse the swap itself, so a caller may
+        move ``active.json`` first and never has to move it back.
         """
-        if self._closed:
-            raise LocalRuntimeError("the local runtime is shutting down")
-        bound = max(1.0, 2.0 * float(self.settings.request_timeout_seconds))
-        deadline = time.monotonic() + bound
-        with self._cond:
-            self._swapping = True
-            try:
-                while self._in_flight:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise LocalRuntimeBusyError(
-                            "in-flight requests did not drain before the"
-                            " local runtime switch deadline"
-                        )
-                    self._cond.wait(remaining)
-                previous = self._generation
-                generation = replace(generation, number=previous.number + 1)
-                self._generation = generation
-                self._publish(generation)
-            finally:
-                self._swapping = False
-                self._cond.notify_all()
-        if close_terms:
-            _close_quietly(previous.term_service)
-        if close_knowledge:
-            _close_quietly(previous.knowledge_runtime)
-        if close_translator:
-            self._close_translator(previous.translator)
+        with self._swap_lock:
+            if self._closed:
+                raise LocalRuntimeError("the local runtime is shutting down")
+            yield
+
+    def _swap(self, generation: CoreGeneration) -> CoreGeneration:
+        """Serve new requests from ``generation``, inside :meth:`_swapping`."""
+        with self._holds_lock:
+            previous = self._generation
+            generation = replace(generation, number=previous.number + 1)
+            self._generation = generation
+            self._holds[generation] = 1
+        self.release(previous)
         return generation
 
     def _close_translator(self, translator: SentenceTranslator) -> None:
         """Close a retired translator without leaving its HTTP client open."""
-        close_reader = getattr(translator, "close_knowledge_reader", None)
-        if callable(close_reader):
-            try:
-                close_reader()
-            except Exception:  # noqa: BLE001
-                pass
         aclose = getattr(translator, "aclose", None)
         if not callable(aclose):
             return
@@ -645,18 +617,6 @@ class LocalRuntime:
     def generation(self) -> CoreGeneration:
         return self._generation
 
-    @property
-    def term_service(self) -> TermService:
-        return self._generation.term_service
-
-    @property
-    def knowledge_runtime(self) -> KnowledgeRuntime:
-        return self._generation.knowledge_runtime
-
-    @property
-    def translator(self) -> SentenceTranslator:
-        return self._generation.translator
-
     def reload_from_disk(
         self, *, expected: ActiveRevision | None = None
     ) -> CoreGeneration:
@@ -668,7 +628,7 @@ class LocalRuntime:
         different pointer in between, this reload refuses instead of adopting
         a revision the caller never judged.
         """
-        with self._swap_lock:
+        with self._swapping():
             pointer = self.layout.read_active()
             if expected is not None and pointer != expected:
                 raise LocalRuntimeError(
@@ -676,75 +636,53 @@ class LocalRuntime:
                 )
             if pointer is None:
                 raise LocalRuntimeError("there is no active revision to load")
-            candidate = self._build_generation(
-                pointer, self._generation.llm, self._generation.number
-            )
-            try:
-                if not candidate.terms_ready:
-                    raise LocalRuntimeError(
-                        "the active dictionary could not be loaded"
-                    )
-                if pointer.knowledge and not candidate.knowledge_ready:
-                    raise LocalRuntimeError(
-                        "the active knowledge database could not be loaded"
-                    )
-                generation = self._swap_generation_locked(
-                    candidate,
-                    close_terms=True,
-                    close_knowledge=True,
-                    close_translator=True,
-                )
-            except BaseException:
-                self._discard_generation(candidate)
-                raise
+            generation = self._swap(self._build_candidate(pointer))
         self._set_status(state=None)
         return generation
+
+    def _build_candidate(self, pointer: ActiveRevision) -> CoreGeneration:
+        """Open a revision for a swap, or refuse one that cannot be read."""
+        candidate = self._build_generation(
+            pointer, self._generation.llm, self._generation.number
+        )
+        if not candidate.terms_ready:
+            refusal = "the prepared dictionary could not be loaded"
+        elif pointer.knowledge and not candidate.knowledge_ready:
+            refusal = "the prepared knowledge database could not be loaded"
+        else:
+            return candidate
+        self._discard_generation(candidate)
+        raise LocalRuntimeError(refusal)
 
     # -- LLM configuration ------------------------------------------------
 
     @property
     def llm_config(self) -> LlmRuntimeConfig:
-        return self._generation.llm.config
-
-    @property
-    def provider_preset(self) -> str | None:
-        return self._generation.llm.provider_preset
-
-    def llm_status(self) -> dict[str, Any]:
-        return self._generation.llm.public()
+        return self._generation.llm_config
 
     def update_llm_config(self, mapping: Mapping[str, Any]) -> dict[str, Any]:
-        """Merge, rebuild the translator, and swap it behind a drain barrier.
+        """Merge, rebuild the translator, and serve new requests with both.
 
         Only the translator is replaced: the dictionary and knowledge runtime
-        are untouched, so a configuration change never closes a database a
-        translation is reading. The key is kept in memory only.
+        are shared with the previous generation, and requests already running
+        keep the configuration they started with. The key is kept in memory
+        only.
         """
-        with self._llm_update_lock:
-            with self._swap_lock:
-                generation = self._generation
-                merged = merge_llm_config(generation.llm, mapping)
-                translator = self._make_translator(
-                    generation.term_service,
-                    generation.knowledge_runtime,
-                    generation.terms_db,
-                    merged.config,
-                    merged.provider_preset,
-                )
-                try:
-                    # One snapshot carries the new translator AND the model
-                    # configuration: a status poll cannot see the new
-                    # generation number beside the old ``llm``.
-                    self._swap_generation_locked(
-                        replace(generation, translator=translator, llm=merged),
-                        close_terms=False,
-                        close_knowledge=False,
-                        close_translator=True,
-                    )
-                except BaseException:
-                    self._close_translator(translator)
-                    raise
-            return merged.public()
+        with self._swapping():
+            generation = self._generation
+            merged = merge_llm_config(generation.llm, mapping)
+            translator = self._make_translator(
+                generation.term_service,
+                generation.knowledge_runtime,
+                generation.terms_db,
+                merged.config,
+                merged.provider_preset,
+            )
+            # One snapshot carries the new translator AND the model
+            # configuration: a status poll cannot see the new generation
+            # number beside the old ``llm``.
+            self._swap(replace(generation, translator=translator, llm=merged))
+        return merged.public()
 
     # -- Data status, update and import -----------------------------------
 
@@ -911,56 +849,25 @@ class LocalRuntime:
         _close_quietly(generation.knowledge_runtime)
         self._close_translator(generation.translator)
 
-    def _restore_active_pointer(self, previous: ActiveRevision | None) -> None:
-        """Put back the pointer a failed activation had replaced."""
-        try:
-            if previous is None:
-                self.layout.active_path.unlink(missing_ok=True)
-            else:
-                self.layout.write_active(
-                    previous.revision,
-                    terms=previous.terms,
-                    knowledge=previous.knowledge,
-                    source_game_version=previous.source_game_version,
-                    pinned_commit=previous.pinned_commit,
-                )
-        except Exception:  # noqa: BLE001 - rollback must not hide the original failure
-            self._logger.warning("local active pointer rollback failed")
-
     def _activate_pointer(
         self,
         pointer: ActiveRevision,
         *,
         cancel_event: threading.Event | None = None,
-    ) -> None:
+    ) -> set[str]:
         """Load a prepared revision, publish it, and swap the live generation.
 
         The candidate generation is built and probed BEFORE ``active.json``
         moves, so a dictionary (or a knowledge base the pointer claims) that
         cannot be loaded leaves both the pointer and the live generation
-        untouched. Once the pointer is written, a failed drain restores it:
-        activation either fully happens or not at all.
+        untouched. Returns the revisions running requests still read, which
+        the cleanup after an activation must not delete.
         """
-        with self._swap_lock:
-            candidate = self._build_generation(
-                pointer, self._generation.llm, self._generation.number
-            )
+        with self._swapping():
+            candidate = self._build_candidate(pointer)
             try:
-                if not candidate.terms_ready:
-                    raise LocalRuntimeError(
-                        "the prepared dictionary could not be loaded"
-                    )
-                if pointer.knowledge and not candidate.knowledge_ready:
-                    raise LocalRuntimeError(
-                        "the prepared knowledge database could not be loaded"
-                    )
                 if cancel_event is not None and cancel_event.is_set():
                     raise UpdateCancelled("update cancelled before activation")
-                if self._closed:
-                    # Writing the pointer and rolling it back during shutdown
-                    # is churn; the runtime cannot activate anything closed.
-                    raise LocalRuntimeError("the local runtime is shutting down")
-                previous = self.layout.read_active()
                 self.layout.write_active(
                     pointer.revision,
                     terms=pointer.terms,
@@ -968,20 +875,13 @@ class LocalRuntime:
                     source_game_version=pointer.source_game_version,
                     pinned_commit=pointer.pinned_commit,
                 )
-                try:
-                    self._swap_generation_locked(
-                        candidate,
-                        close_terms=True,
-                        close_knowledge=True,
-                        close_translator=True,
-                    )
-                except BaseException:
-                    self._restore_active_pointer(previous)
-                    raise
             except BaseException:
                 self._discard_generation(candidate)
                 raise
+            self._swap(candidate)
         self._set_status(state=None)
+        with self._holds_lock:
+            return {held.revision for held in self._holds if held.revision}
 
     def _run_update(
         self,
@@ -1083,26 +983,31 @@ class LocalRuntime:
         return self._shutdown.is_set()
 
     def close(self) -> None:
-        """Stop the update and close the generation this runtime owns."""
-        self._closed = True
+        """Stop the update and let go of the current generation.
+
+        The server has stopped by now, so this is the last hold and the handles
+        close before this returns.
+        """
         self.cancel_update()
         thread = self._update_thread
         if thread is not None and thread.is_alive():
             thread.join(timeout=5.0)
         self._shutdown.set()
         with self._swap_lock:
-            generation = self._generation
-            _close_quietly(generation.term_service)
-            _close_quietly(generation.knowledge_runtime)
-            self._close_translator(generation.translator)
+            if not self._closed:
+                self._closed = True
+                self.release(self._generation)
 
 
 class LocalRuntimeMiddleware:
-    """Count in-flight requests so a hot swap can drain before closing.
+    """Serve each request, start to finish, from one generation.
 
-    Requests to ``/v1/local/*`` are deliberately not counted: the control
-    request that asks for an import or a configuration swap would otherwise
-    wait for itself to finish.
+    The generation is held until the response is complete and is what
+    :func:`~wuwaterm_api.dependencies.core_services` answers with, so a swap in
+    between can neither close it nor mix two of them in one request.
+
+    ``/v1/local/*`` drives the runtime itself and holds nothing: an import would
+    otherwise count as a reader of the revision it replaces.
     """
 
     def __init__(self, app, runtime: LocalRuntime) -> None:
@@ -1110,69 +1015,14 @@ class LocalRuntimeMiddleware:
         self.runtime = runtime
 
     async def __call__(self, scope, receive, send) -> None:
-        path = str(scope.get("path", ""))
-        if scope["type"] != "http" or path == _LOCAL_CONTROL_PREFIX or path.startswith(
+        if scope["type"] != "http" or scope["path"].startswith(
             f"{_LOCAL_CONTROL_PREFIX}/"
         ):
             await self.app(scope, receive, send)
             return
-        acquired = [False]
-        try:
-            await anyio.to_thread.run_sync(self.runtime._acquire, acquired)
-        except LocalRuntimeBusyError:
-            if acquired[0]:
-                self.runtime.release()
-            await _send_runtime_busy(send, scope)
-            return
-        except BaseException:
-            if acquired[0]:
-                self.runtime.release()
-            raise
+        generation = self.runtime.acquire()
+        scope.setdefault("state", {})["core_generation"] = generation
         try:
             await self.app(scope, receive, send)
         finally:
-            self.runtime.release()
-
-
-def effective_llm_config(app) -> LlmRuntimeConfig | None:
-    """The live managed LLM config, or ``None`` outside managed mode.
-
-    ``None`` keeps the pre-existing environment-driven behaviour of a normal
-    deployment; a managed runtime always returns an explicit value (possibly
-    the empty "not configured" one), so a hot update is visible immediately to
-    every route that asks about model availability.
-    """
-    runtime = getattr(app.state, "local_runtime", None)
-    if runtime is None:
-        return None
-    return runtime.llm_config
-
-
-async def _send_runtime_busy(send, scope) -> None:
-    """Answer 503 in the standard envelope when a swap cannot admit a request.
-
-    This layer sits outside the routing app's exception handlers, so it cannot
-    raise: it writes the same document the handlers would have written.
-    """
-    request_id = ""
-    state = scope.get("state")
-    if isinstance(state, dict):
-        request_id = str(state.get("request_id") or "")
-    body = json.dumps(
-        error_body(
-            ERROR_INTERNAL,
-            "the local runtime is switching data and did not settle",
-            request_id,
-        )
-    ).encode("utf-8")
-    await send(
-        {
-            "type": "http.response.start",
-            "status": 503,
-            "headers": [
-                (b"content-type", b"application/json"),
-                (b"cache-control", b"no-store"),
-            ],
-        }
-    )
-    await send({"type": "http.response.body", "body": body})
+            self.runtime.release(generation)

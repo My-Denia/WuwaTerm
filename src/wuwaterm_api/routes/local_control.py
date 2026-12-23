@@ -36,7 +36,6 @@ from ..errors import (
 from ..local import (
     LocalAuthError,
     LocalRuntime,
-    LocalRuntimeBusyError,
     LocalRuntimeError,
 )
 from ..request_record import request_id
@@ -154,12 +153,6 @@ async def llm_config(
         )
     except LocalAuthError as exc:
         raise ApiError("invalid_request", str(exc)) from None
-    except LocalRuntimeBusyError:
-        raise ApiError(
-            "internal",
-            "the local runtime could not switch configuration in time",
-            status_code=503,
-        ) from None
     except LocalRuntimeError as exc:
         raise ApiError("internal", str(exc), status_code=503) from None
     warm_model_tls(runtime.llm_config)
@@ -233,12 +226,6 @@ async def data_import(
             "invalid_request",
             "another local data write is in progress",
             status_code=409,
-        ) from None
-    except LocalRuntimeBusyError:
-        raise ApiError(
-            "internal",
-            "the local runtime could not switch data in time",
-            status_code=503,
         ) from None
     except LocalRuntimeError as exc:
         raise ApiError("internal", str(exc), status_code=503) from None

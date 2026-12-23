@@ -783,38 +783,43 @@ def create_app(
             guard_legacy_default=resolved.device_db_is_default,
         )
     )
-    app.state.term_service = term_service or build_term_service(resolved.db_path)
-    if knowledge_runtime is not None:
-        app.state.knowledge_runtime = knowledge_runtime
-    elif translator is not None and isinstance(
-        (translator_kb := getattr(translator, "knowledge_runtime", None)),
-        KnowledgeRuntime,
-    ) and (
-        resolved.knowledge_db_path is None
-        or translator_kb.path == resolved.knowledge_db_path
-    ):
-        app.state.knowledge_runtime = translator_kb
-    else:
-        kb_path = (
-            resolved.knowledge_db_path
-            if resolved.knowledge_db_path is not None
-            else (getattr(translator, "knowledge_db_path", None) if translator is not None else None)
+    if local_runtime is None:
+        # Under a managed runtime every request reads the generation it holds
+        # (dependencies.core_services), so nothing is left here to go stale.
+        app.state.term_service = term_service or build_term_service(resolved.db_path)
+        if knowledge_runtime is not None:
+            app.state.knowledge_runtime = knowledge_runtime
+        elif translator is not None and isinstance(
+            (translator_kb := getattr(translator, "knowledge_runtime", None)),
+            KnowledgeRuntime,
+        ) and (
+            resolved.knowledge_db_path is None
+            or translator_kb.path == resolved.knowledge_db_path
+        ):
+            app.state.knowledge_runtime = translator_kb
+        else:
+            kb_path = (
+                resolved.knowledge_db_path
+                if resolved.knowledge_db_path is not None
+                else (getattr(translator, "knowledge_db_path", None) if translator is not None else None)
+            )
+            app.state.knowledge_runtime = build_knowledge_runtime(kb_path, logger=LOGGER)
+            app_owns_knowledge_runtime = True
+        app.state.translator = translator or build_translator(
+            resolved.db_path,
+            service=app.state.term_service,
+            timeout=resolved.llm_timeout_seconds,
+            max_concurrency=resolved.llm_max_concurrency,
+            max_transient_retries=resolved.llm_max_transient_retries,
+            en_zh_protocol=True,
+            knowledge_runtime=app.state.knowledge_runtime,
         )
-        app.state.knowledge_runtime = build_knowledge_runtime(kb_path, logger=LOGGER)
-        app_owns_knowledge_runtime = True
-    app.state.translator = translator or build_translator(
-        resolved.db_path,
-        service=app.state.term_service,
-        timeout=resolved.llm_timeout_seconds,
-        max_concurrency=resolved.llm_max_concurrency,
-        max_transient_retries=resolved.llm_max_transient_retries,
-        en_zh_protocol=True,
-        knowledge_runtime=app.state.knowledge_runtime,
-    )
-    if app.state.knowledge_runtime.path is not None:
-        # Validate once at startup so missing or revision-mismatched files log a
-        # sanitized warning immediately and degrade safely without blocking serve.
-        app.state.knowledge_runtime.status(app.state.term_service)
+        if app.state.knowledge_runtime.path is not None:
+            # Validate once at startup so missing or revision-mismatched files log a
+            # sanitized warning immediately and degrade safely without blocking serve.
+            app.state.knowledge_runtime.status(app.state.term_service)
+        # No explicit configuration: the model settings come from the environment.
+        app.state.llm_config = None
     app.state.rate_limiter = SlidingWindowRateLimiter(
         limit=resolved.rate_limit_per_minute
     )
@@ -831,8 +836,8 @@ def create_app(
             limit=LOCAL_CONTROL_RATE_LIMIT_PER_MINUTE
         )
         if local_runtime is not None:
-            # In-flight tracking is what lets a hot swap wait for requests
-            # already reading the old generation before closing its handles.
+            # Holding one generation per request is what lets a hot swap take
+            # effect at once and close the old handles after their last reader.
             app.add_middleware(LocalRuntimeMiddleware, runtime=local_runtime)
     app.state.llm_budget = LlmCallBudget(resolved.llm_calls_per_minute)
     app.state.translation_cache = build_translation_cache(

@@ -10,7 +10,9 @@ It is separate from :mod:`wuwaterm_api.app` on purpose: the app factory mounts
 the routers, so a route that imported the factory would be a cycle. Everything
 here is written against ``request.app.state``; the device store, the three
 rate-limit windows, the LLM call budget and the bounded credential pool are all
-created by ``create_app`` and nothing in this module builds them.
+created by ``create_app`` and nothing in this module builds them. The
+dictionary, the knowledge base, the translator and the model settings are the
+exception: a handler reads those through :func:`core_services`.
 
 Blocking credential work runs on that dedicated pool rather than on the
 process-wide default executor, and the reasoning for that is on
@@ -25,7 +27,7 @@ import logging
 import sqlite3
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from typing import Annotated
+from typing import Annotated, Any
 
 import anyio
 import anyio.lowlevel
@@ -49,7 +51,6 @@ from wuwaterm.logging_utils import redact_id
 from wuwaterm.request_trace import STAGE_POSTPROCESS, deadline_expired, set_stage
 
 from .auth import SCOPE_META, Device, DeviceStore
-from .local import effective_llm_config
 from .errors import (
     RATE_LIMIT_CAUSE_AUTH_CAPACITY,
     RATE_LIMIT_CAUSE_DEVICE_WINDOW,
@@ -60,6 +61,17 @@ from .request_record import request_id, route_label
 
 
 LOGGER = logging.getLogger("wuwaterm_api")
+
+
+def core_services(request: Request) -> Any:
+    """The dictionary, knowledge base, translator and model settings to use.
+
+    In local managed mode these are the generation the request has held since it
+    arrived (:class:`~wuwaterm_api.local.LocalRuntimeMiddleware`), so a swap
+    cannot change them halfway; ``app.state`` does not carry them there. Every
+    other deployment opens them once, on ``app.state``, under the same names.
+    """
+    return getattr(request.state, "core_generation", request.app.state)
 
 
 # --------------------------------------------------------------------------
@@ -476,9 +488,9 @@ def require_dictionary_ready(request: Request) -> None:
     its generation points the term service at a path that deliberately does not
     exist (``LocalDataLayout.unready_terms_path``), so a query raises
     ``FileNotFoundError`` and would surface as a 500. The answer comes from the
-    live generation, read inside the request's in-flight slot, so a concurrent
-    import or update cannot swap it underneath this request and the next one
-    already sees the generation that was published.
+    generation this request holds, so a concurrent import or update cannot swap
+    it underneath this request and the next one already sees the generation that
+    was published.
 
     A process with no local runtime is left exactly as it was: a normal
     deployment has no generation to consult, so a genuinely broken database
@@ -486,8 +498,7 @@ def require_dictionary_ready(request: Request) -> None:
     ready". That is the line this guard must not cross - it refuses the known
     first-run state, it never turns an arbitrary failure into a 503.
     """
-    runtime = getattr(request.app.state, "local_runtime", None)
-    if runtime is None or runtime.generation.terms_ready:
+    if getattr(core_services(request), "terms_ready", True):
         return
     LOGGER.warning(
         "dictionary not ready route=%s request_id=%s",
@@ -522,24 +533,23 @@ def require_scope(scope: str, *, dictionary_backed: bool = True):
 # --------------------------------------------------------------------------
 
 
-def current_capabilities(app: FastAPI) -> tuple[str, ...]:
-    runtime = getattr(app.state, "local_runtime", None)
-    if runtime is not None and not runtime.generation.terms_ready:
+def current_capabilities(services: Any) -> tuple[str, ...]:
+    if not getattr(services, "terms_ready", True):
         # First run: no dictionary exists yet, so only the capabilities that
         # answer from memory can actually work - whatever model happens to be
         # configured. After the first import the generation is ready and the
         # full probe below runs again.
         return service_capabilities(
             dictionary_ready=False,
-            llm_config=effective_llm_config(app),
+            llm_config=services.llm_config,
         )
-    kb_status = app.state.knowledge_runtime.status(app.state.term_service)
-    probe = getattr(app.state.term_service, "localized_terms_available", None)
+    kb_status = services.knowledge_runtime.status(services.term_service)
+    probe = getattr(services.term_service, "localized_terms_available", None)
     localized_terms = bool(probe()) if callable(probe) else False
     return service_capabilities(
         knowledge_retrieval_available=kb_status.available,
         localized_terms_available=localized_terms,
-        llm_config=effective_llm_config(app),
+        llm_config=services.llm_config,
     )
 
 
@@ -548,7 +558,7 @@ async def check_retrieval_mode_capabilities(
 ) -> None:
     if requested_mode not in ("lexical", "hybrid"):
         return
-    caps = await asyncio.to_thread(current_capabilities, request.app)
+    caps = await asyncio.to_thread(current_capabilities, core_services(request))
     if requested_mode == "lexical" and CAPABILITY_KNOWLEDGE_RETRIEVAL not in caps:
         raise ApiError(
             ERROR_INVALID_REQUEST,

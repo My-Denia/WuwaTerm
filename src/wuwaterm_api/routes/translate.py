@@ -15,7 +15,7 @@ import contextlib
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Annotated, Any
 
@@ -23,6 +23,7 @@ import anyio
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
+from starlette.types import Receive, Scope, Send
 
 from wuwaterm.application import (
     ERROR_INPUT_TOO_LONG,
@@ -59,6 +60,7 @@ from ..auth import SCOPE_TRANSLATE, Device
 from ..dependencies import (
     active_device_window,
     check_retrieval_mode_capabilities,
+    core_services,
     device_llm_guard,
     finish_llm_stage,
     raise_if_llm_error,
@@ -66,7 +68,6 @@ from ..dependencies import (
     require_scope,
 )
 from ..errors import MESSAGE_BY_CODE, ApiError
-from ..local import effective_llm_config
 from ..request_record import request_id
 from ..schemas import (
     ERROR_RESPONSES,
@@ -199,7 +200,8 @@ async def _execute_translation(
     raised as ``ApiError`` so each route maps it to its own transport: the JSON
     route to the error envelope, the SSE producer to an ``error`` event.
     """
-    state = request.app.state
+    services = core_services(request)
+    translation_cache = request.app.state.translation_cache
     async with active_device_window(request, device):
         set_stage(STAGE_PREPARE_TERMS)
         collector_cm = (
@@ -210,17 +212,17 @@ async def _execute_translation(
         with collector_cm as prompt_ref_collector:
             if translation_input.is_protected:
                 outcome: Any = await translate_protected_request_async(
-                    state.term_service,
-                    state.translator,
+                    services.term_service,
+                    services.translator,
                     translation_input.protected_job(body),
                     before_llm_call=device_llm_guard(request, device),
                     offload=asyncio.to_thread,
-                    translation_cache=state.translation_cache,
+                    translation_cache=translation_cache,
                 )
             else:
                 outcome = await translate_request_async(
-                    state.term_service,
-                    state.translator,
+                    services.term_service,
+                    services.translator,
                     translation_input.plain_job(body),
                     input_limit=translation_input.input_limit,
                     before_llm_call=device_llm_guard(request, device),
@@ -228,7 +230,7 @@ async def _execute_translation(
                     should_cancel=should_cancel,
                     offload=asyncio.to_thread,
                     allow_dictionary_fallback=translation_input.use_dictionary_fallback,
-                    translation_cache=state.translation_cache,
+                    translation_cache=translation_cache,
                     dictionary_preparation=dictionary_preparation,
                 )
             prompt_snapshot = (
@@ -242,7 +244,7 @@ async def _execute_translation(
         if (
             not translation_input.is_protected
             and outcome.kind == KIND_LLM
-            and not llm_configured(llm_config=effective_llm_config(request.app))
+            and not llm_configured(llm_config=services.llm_config)
         ):
             LOGGER.info(
                 "translation refused: no model configured request_id=%s",
@@ -344,6 +346,22 @@ def _format_sse_event(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {data}\n\n"
 
 
+class _TranslationStreamResponse(StreamingResponse):
+    """End the event generator, and the translation it runs, with the response.
+
+    Cancelled while ``send`` is blocked on a client that stopped reading, the
+    generator is left suspended at its ``yield``. Until it was garbage collected
+    its producer would keep calling the model for a request that is over, with a
+    dictionary that request no longer holds.
+    """
+
+    body_iterator: AsyncGenerator[str, None]
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async with contextlib.aclosing(self.body_iterator):
+            await super().__call__(scope, receive, send)
+
+
 @router.post(
     "/translations/stream",
     tags=["translation"],
@@ -371,6 +389,7 @@ async def create_translation_stream(
 ) -> StreamingResponse:
     """Stream segment-level translation previews followed by validated completion."""
     state = request.app.state
+    services = core_services(request)
     req_id = request_id(request)
     await check_retrieval_mode_capabilities(
         request, body.context.retrieval_mode if body.context is not None else None
@@ -382,7 +401,7 @@ async def create_translation_stream(
     )
     is_protected = translation_input.is_protected
     is_compat = translation_input.is_compat
-    model_ready = llm_configured(llm_config=effective_llm_config(request.app))
+    model_ready = llm_configured(llm_config=services.llm_config)
     dictionary_preparation: TranslationPreparation | None = None
 
     if is_protected:
@@ -417,8 +436,8 @@ async def create_translation_stream(
     else:
         assert body.text is not None
         preflight = await preflight_translation_stream(
-            state.term_service,
-            state.translator,
+            services.term_service,
+            services.translator,
             translation_input.plain_job(body),
             input_limit=translation_input.input_limit,
             offload=asyncio.to_thread,
@@ -681,7 +700,7 @@ async def create_translation_stream(
                 with contextlib.suppress(asyncio.CancelledError):
                     await queue.put(None)
 
-    async def event_stream():
+    async def event_stream() -> AsyncGenerator[str, None]:
         task = asyncio.create_task(producer())
         last_sent = time.monotonic()
         try:
@@ -713,7 +732,7 @@ async def create_translation_stream(
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
 
-    return StreamingResponse(
+    return _TranslationStreamResponse(
         event_stream(),
         media_type="text/event-stream; charset=utf-8",
         headers={

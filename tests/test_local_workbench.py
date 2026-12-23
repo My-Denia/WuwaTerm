@@ -78,14 +78,10 @@ def _workbench_app(
     app = create_app(
         settings,
         device_store=LocalDeviceStore(TOKEN),
-        term_service=runtime.term_service,
-        translator=runtime.translator,
-        knowledge_runtime=runtime.knowledge_runtime,
         local_managed=True,
         local_runtime=runtime,
         workbench=workbench,
     )
-    runtime.attach(app)
     return runtime, app, workbench
 
 
