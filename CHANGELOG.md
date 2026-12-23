@@ -3,6 +3,16 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
+## Unreleased
+
+- Removed the opt-in `DocumentBrief` pre-analysis and `DocState`.
+  `WUWATERM_TRANSLATION_DOCUMENT_BRIEF` is no longer read: a deployment that
+  set it to `on` loses the extra model call and the confirmed renderings the
+  brief added to later segments of a long text. With the default (`off`),
+  translation requests are unchanged. Long-text cache keys drop the brief
+  field; the cache is in memory only. In the Python API,
+  `TranslationContext.doc_state` is gone.
+
 ## 0.34.0 - 2026-12-23
 
 - You can now look up and translate the official names of new characters,

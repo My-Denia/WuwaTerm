@@ -309,7 +309,7 @@ knowledge_runtime (thread-safe revision-checked runtime + query)
 
 | Layer | Modules | Must not import |
 |-------|---------|-----------------|
-| Domain core | `attribution_candidates`, `corpus_retrieval`, `dialogue_corpus`, `domain_knowledge`, `entity_graph`, `evidence`, `fuzzy_index`, `knowledge_db`, `knowledge_probes`, `knowledge_runtime`, `lookup`, `native_kernel`, `parallel_example`, `normalize`, `models`, `review`, `cjk_span`, `document_anchor`, `document_brief`, `english_plural`, `protected_text`, `segmentation`, `semantic_review_contract`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `term_matching`, `term_preparation`, `termbase`, `text_spans` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules; `sentence` |
+| Domain core | `attribution_candidates`, `corpus_retrieval`, `dialogue_corpus`, `domain_knowledge`, `entity_graph`, `evidence`, `fuzzy_index`, `knowledge_db`, `knowledge_probes`, `knowledge_runtime`, `lookup`, `native_kernel`, `parallel_example`, `normalize`, `models`, `review`, `cjk_span`, `document_anchor`, `doc_ledger`, `english_plural`, `protected_text`, `segmentation`, `semantic_review_contract`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `term_matching`, `term_preparation`, `termbase`, `text_spans` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules; `sentence` |
 | Pure matching (subset of Domain core) | `attribution_candidates`, `domain_knowledge`, `fuzzy_index`, `knowledge_probes` (pure probe/span extraction for `knowledge_db`: no `sqlite3`, no I/O), `native_kernel`, `parallel_example`, `term_matching`, `term_preparation`, `cjk_span`, `document_anchor`, `protected_text`, `segmentation`, `english_plural`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `termbase`, `text_spans` | `corpus_retrieval`, `db`, `dialogue_corpus`, `entity_graph`, `knowledge_db`, `knowledge_runtime`, `lookup`, `review`, `sqlite3` (including under `TYPE_CHECKING`) |
 | Domain + provider | `sentence`, `prompt_references` (per-request `ContextVar` collector and bounded payload shaper for opt-in `prompt-references-v1`), `provider_capabilities`, `translation_cache` (bounded in-memory LRU+TTL cache for exact repeated LLM translations), `translation_plan` (plan, policy, `ProviderProfile`, `SegmentExecutionBudget`, `OperationExecutionBudget`, `TranslationRequestSpec`, request/operation identity, single-source `build_translation_prompt`), `llm_transport` (chat-completion HTTP transport: env resolution, one POST path, error mapping, transport-level execution-budget choke point, redacted per-attempt log), `semantic_review` (semantic-review-v1 engine: prompt, JSON parsing, anchoring, `term_effect`) | presentation and Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Application | `application` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
@@ -633,12 +633,9 @@ term review entirely; this path now checks it, and the retired dictionary
 review is gone with its 2,000-scalar cap. The postprocess
 version that keys the translation cache covers the change.
 
-**One evidence assembly per request.** `document_brief` (DOMAIN_CORE)
-validates the optional document-level brief: strict JSON only, entity
-resolutions attested by the document's own surfaces plus official/user
-glossary rows, a fixed least-load-bearing trimming order to a conservative
-400-token budget, and a confirmed-only `DocLedger` that lets only official and
-user renderings cross a segment boundary. `evidence.EvidenceLedger` is the
+**One evidence assembly per request.** `doc_ledger` (DOMAIN_CORE) keeps the
+confirmed-only `DocLedger` that lets only official and user renderings cross a
+segment boundary. `evidence.EvidenceLedger` is the
 single immutable record of one request's mentions, each graded `required`,
 `preferred`, `optional` or `none`: post-verify reads only `required`,
 conditional review wording only `preferred`, and soft dictionary/KB evidence
