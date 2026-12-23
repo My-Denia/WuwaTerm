@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._product_test_helpers import pin_version_fields
 from wuwaterm.application import service_metadata
 from wuwaterm.db import connect
 from wuwaterm.lookup import TermService
@@ -56,7 +57,7 @@ RECORDED = {
     "source_resource_version": "9.9-resource-test",
     "source_changelist": "123456-test",
 }
-PIN_TEXT = ("3.8.0", "3.8.9", "9436312")
+PIN_TEXT = pin_version_fields()
 BFF_SENTINELS = (
     "SYNTHETIC_SITE_PROVENANCE_TOKEN_74A1C9",
     "provenance-bff.invalid",

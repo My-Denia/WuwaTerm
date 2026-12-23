@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests._product_test_helpers import make_terms_db
+from tests._product_test_helpers import make_terms_db, pin_readme
 from tests.conftest import get, post
 from tests.test_api import bearer, build_settings, call, disable_llm, issue_device, run
 from wuwaterm import data_source
@@ -851,10 +851,7 @@ def test_fetch_pinned_source_http_on_progress_callback_accuracy(
     )
     monkeypatch.setattr(data_source, "ARIKATSU_REQUIRED_SOURCE_FILES", manifest)
     commit = SOURCE_PROFILES["arikatsu"].pinned_commit
-    readme = (
-        b"# WW_Data\n\n> Game Version: 3.8.0</br>\n"
-        b"> Resource Version: 3.8.9</br>\n> Changelist: 9436312\n"
-    )
+    readme = pin_readme()
     role_chunks = [b'[{"Id": 1},', b' {"Id": 2}]\n']
     term_payload = b'[{"Id": 850082, "Term": "Echo"}]\n'
     expected_total_bytes = len(readme) + sum(len(c) for c in role_chunks) + len(term_payload)

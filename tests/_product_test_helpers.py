@@ -11,6 +11,7 @@ from typing import Any
 
 import httpx
 
+from wuwaterm.constants import SOURCE_PROFILES
 from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.models import TermRecord
 
@@ -25,6 +26,25 @@ DEFAULT_LLM_ENV_VARS = (
     "WUWATERM_OPENAI_MODEL",
     "WUWATERM_SEMANTIC_REVIEW_MODEL",
 )
+
+
+def pin_version_fields() -> tuple[str, str, str]:
+    """Game version, resource version and changelist of the active source pin."""
+    pin = SOURCE_PROFILES["arikatsu"]
+    return (
+        pin.expected_game_version,
+        pin.expected_resource_version,
+        pin.expected_changelist,
+    )
+
+
+def pin_readme() -> bytes:
+    """Upstream root README stating the active source pin's version fields."""
+    game, resource, changelist = pin_version_fields()
+    return (
+        f"# WW_Data\n\n> Game Version: {game}</br>\n"
+        f"> Resource Version: {resource}</br>\n> Changelist: {changelist}\n"
+    ).encode("utf-8")
 
 
 def enable_llm_env(

@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from .constants import TEXTMAP_REDIRECT_DIRS
 from .normalize import TAG_RE
 
 ENTITY_CARD_SCHEMA_VERSION = "wuwaterm.entity_card.v1"
@@ -50,7 +51,6 @@ _DIRTY_SUBSTRINGS = (
     "test1-",
 )
 _MAX_SEMANTIC_CHARS = 1200
-_REDIRECT_TABLE_DIRS: dict[int, str] = {1: "multi_text_1sthalf"}
 _MASK_ONLY_RE = re.compile(r"[\s*]+")
 _SEX_PRONOUN_MAP: dict[str, tuple[str, str]] = {
     "女": ("she/her", "Female"),
@@ -147,7 +147,7 @@ def _is_mask_only(value: str) -> bool:
 
 
 def _load_redirect_table(source_path: Path, redirect_index: int) -> dict[str, str]:
-    table_dir = _REDIRECT_TABLE_DIRS.get(redirect_index)
+    table_dir = TEXTMAP_REDIRECT_DIRS.get(redirect_index)
     if table_dir is None:
         return {}
     redirect_path = source_path.parent.parent / table_dir / "MultiText.json"
@@ -238,7 +238,7 @@ def iter_multitext(path: Path) -> Iterator[tuple[str, str]]:
                                 if (
                                     isinstance(redirect, bool)
                                     or not isinstance(redirect, int)
-                                    or redirect not in _REDIRECT_TABLE_DIRS
+                                    or redirect not in TEXTMAP_REDIRECT_DIRS
                                 ):
                                     continue
                                 table = redirect_tables.get(redirect)
