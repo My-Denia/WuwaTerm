@@ -23,6 +23,7 @@ from .constants import (
     LOCALIZED_TERM_LANGS,
 )
 from .db import row_to_entry
+from .reference_evidence import PAIR_KEY, excluded_pairs
 from .exclusion_metadata import (
     parse_free_text_lock_exclusions,
     parse_free_text_zh_lock_exclusions,
@@ -283,6 +284,7 @@ class LockableSnapshot:
     hant_official_sources: frozenset[str]
     matcher: TermSpanMatcher
     soft_sources: frozenset[str]
+    blocked_pairs: frozenset[tuple[str, str]] = frozenset()
     _extended_matcher_lock: threading.Lock = field(
         default_factory=threading.Lock, repr=False, compare=False
     )
@@ -570,6 +572,7 @@ def build_lockable_snapshot(
         hant_official_sources=hant_official_sources,
         matcher=matcher,
         soft_sources=soft_sources,
+        blocked_pairs=excluded_pairs(metadata.get(PAIR_KEY)),
     )
 
 

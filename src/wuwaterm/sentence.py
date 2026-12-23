@@ -2328,6 +2328,7 @@ class SentenceTranslator:
                 else frozenset()
             ),
             single_newline_paragraphs=single_newline_paragraphs,
+            blocked_pairs=bundle.blocked_pairs,
             skill_refs=bundle.skill_references if to_chinese is False else (),
             matcher=bundle.matcher if uses_bundle_lockable else None,
             extended_matcher_factory=(
@@ -2388,6 +2389,7 @@ class SentenceTranslator:
                 if to_chinese is not None
                 else frozenset()
             ),
+            blocked_pairs=bundle.blocked_pairs,
             skill_refs=bundle.skill_references if to_chinese is False else (),
             matcher=bundle.matcher,
             nfkc_spellings=bundle.nfkc_spellings,

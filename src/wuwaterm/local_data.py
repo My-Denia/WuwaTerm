@@ -591,46 +591,22 @@ def terms_database_is_current_build(
 ) -> bool:
     """Whether a terms database was written by this terms build contract.
 
-    A database written by this build records ``terms_builder_version``. Older
-    schema-3 databases have no such flag: those created after native zh-Hant
-    support used the current DDL whose ``term_localizations`` CHECK admits
-    ``zh-Hant`` and stay current, while pre-zh-Hant schema-3 databases (CHECK
-    only ja/ko) are readable but need one rebuild. This follows the table
-    contract, not which localized rows happen to be present, so a legitimate
-    localized subset is not rebuilt forever. Callers pass already-read
-    metadata to avoid opening the database twice; without it this performs
-    only one small metadata/DDL lookup, never a table scan.
+    Pre-flag dictionaries are readable but predate pair evidence. Only an
+    explicit update replaces them, including those with zh-Hant support.
     """
-    path = Path(terms_db)
-    if metadata is not None:
-        if metadata.get("schema_version") != TERMS_SCHEMA_VERSION:
+    if metadata is None:
+        try:
+            with contextlib.closing(_readonly_connection(Path(terms_db))) as conn:
+                metadata = dict(conn.execute(
+                    "SELECT key, value FROM metadata WHERE key IN ('schema_version', ?)",
+                    (TERMS_BUILDER_VERSION_KEY,),
+                ))
+        except (OSError, sqlite3.Error):
             return False
-        flag = metadata.get(TERMS_BUILDER_VERSION_KEY)
-        if flag is not None:
-            return flag == TERMS_BUILDER_VERSION
-    try:
-        with contextlib.closing(_readonly_connection(path)) as conn:
-            if metadata is None:
-                rows = {
-                    str(row[0]): str(row[1])
-                    for row in conn.execute(
-                        "SELECT key, value FROM metadata "
-                        "WHERE key IN ('schema_version', ?)",
-                        (TERMS_BUILDER_VERSION_KEY,),
-                    )
-                }
-                if rows.get("schema_version") != TERMS_SCHEMA_VERSION:
-                    return False
-                flag = rows.get(TERMS_BUILDER_VERSION_KEY)
-                if flag is not None:
-                    return flag == TERMS_BUILDER_VERSION
-            row = conn.execute(
-                "SELECT sql FROM sqlite_master "
-                "WHERE type = 'table' AND name = 'term_localizations'"
-            ).fetchone()
-            return row is not None and "zh-Hant" in str(row[0] or "")
-    except (OSError, sqlite3.Error):
-        return False
+    return (
+        metadata.get("schema_version") == TERMS_SCHEMA_VERSION
+        and metadata.get(TERMS_BUILDER_VERSION_KEY) == TERMS_BUILDER_VERSION
+    )
 
 
 def _localized_terms_content_revision(path: Path) -> str:
@@ -660,7 +636,7 @@ def _terms_import_signature(
 
     The dictionary revision covers the Chinese/English terms, the computed
     localization digest covers the actual side-table rows rather than only the
-    recorded metadata value, the build-contract result distinguishes old and
+    recorded metadata value, the localization CHECK distinguishes old and
     current schema-3 tables even when both lack a builder flag, and every
     metadata key that can change a result - schema, source provenance,
     builder-written lock exclusions - is kept. The derived
@@ -685,9 +661,15 @@ def _terms_import_signature(
         finally:
             service.close()
     localized = _localized_terms_content_revision(path)
-    current_build = terms_database_is_current_build(
-        path, metadata=resolved_metadata
-    )
+    # Preserve the import distinction between the two pre-flag schema-3
+    # layouts until those files can no longer be imported.
+    supports_hant = True
+    if TERMS_BUILDER_VERSION_KEY not in resolved_metadata:
+        with contextlib.closing(_readonly_connection(path)) as conn:
+            row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='term_localizations'"
+            ).fetchone()
+            supports_hant = row is not None and "zh-Hant" in str(row[0] or "")
     result_metadata = tuple(
         sorted(
             (key, value)
@@ -695,7 +677,7 @@ def _terms_import_signature(
             if key != LOCALIZED_TERMS_REVISION_KEY
         )
     )
-    return resolved_identity, localized, current_build, result_metadata
+    return resolved_identity, localized, supports_hant, result_metadata
 
 
 def _matches_import_signature(

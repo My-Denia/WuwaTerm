@@ -9,7 +9,6 @@ import sqlite3
 import sys
 import tempfile
 import threading
-import unicodedata
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
@@ -22,7 +21,7 @@ if sys.platform != "win32":
 else:  # pragma: no cover - Windows fallback
     fcntl = None  # type: ignore[assignment]
 
-from .cancellation import CANCEL_CHECK_BATCH, observe_cancellation
+from .cancellation import observe_cancellation
 from .constants import (
     AREA_TITLE_KEY_RE,
     ARIKATSU_MULTITEXT_SOURCE_FILE,
@@ -45,7 +44,8 @@ from .constants import (
 )
 from .data_source import inspect_data_source
 from .db import connect, create_database
-from .english_plural import number_variants
+from .reference_measurement import census_text, measure_reference_evidence, prompt_metadata
+from .reference_evidence import ReferencePolicy, source_key
 from .models import TermRecord
 from .normalize import clean_source_text, normalize_text, strip_markup
 
@@ -224,7 +224,8 @@ def load_multitext(data_dir: Path, lang: str) -> dict[str, str]:
 
 
 def load_arikatsu_string_texts(
-    data_dir: Path, lang: str, *, internal_keys: set[str] | None = None
+    data_dir: Path, lang: str, *, internal_keys: set[str] | None = None,
+    census_overrides: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Cleaned text by key; ``internal_keys`` collects the ``dnt/`` marked ones."""
     path = data_dir / "Textmaps" / lang / "multi_text" / "MultiText.json"
@@ -243,6 +244,10 @@ def load_arikatsu_string_texts(
         if internal_keys is not None and strip_markup(content).startswith("dnt/"):
             internal_keys.add(str(row["Id"]))
         text = clean_source_text(content)
+        if census_overrides is not None and ("<" in content or content.startswith("dnt/")):
+            raw = census_text(content)
+            if text != raw:
+                census_overrides[str(row["Id"])] = raw
         if text:
             mapping[str(row["Id"])] = text
     return mapping
@@ -589,10 +594,14 @@ def iter_arikatsu_records(
     if not bin_root.exists():
         raise BuildError(f"missing BinData directory: {bin_root}")
     internal_keys: set[str] = set()
-    zh_map = load_arikatsu_string_texts(root, "zh-Hans", internal_keys=internal_keys)
-    en_map = load_arikatsu_string_texts(root, "en", internal_keys=internal_keys)
-    if loaded_text_maps is not None:
-        loaded_text_maps.append((zh_map, en_map))
+    zh_overrides: dict[str, str] = {}
+    en_overrides: dict[str, str] = {}
+    zh_map = load_arikatsu_string_texts(
+        root, "zh-Hans", internal_keys=internal_keys, census_overrides=zh_overrides
+    )
+    en_map = load_arikatsu_string_texts(
+        root, "en", internal_keys=internal_keys, census_overrides=en_overrides
+    )
     records: list[TermRecord] = []
 
     # The pinned Term table is the game's official glossary: 655
@@ -793,6 +802,10 @@ def iter_arikatsu_records(
     # they can only be attached once every record (including derived rows) is
     # known, and derived rows with a synthetic key correctly stay unlocalized.
     records = attach_arikatsu_localizations(root, records)
+    if loaded_text_maps is not None:
+        zh_map.update(zh_overrides)
+        en_map.update(en_overrides)
+        loaded_text_maps.append((zh_map, en_map))
 
     if not records:
         raise BuildError("no term records were extracted")
@@ -858,195 +871,46 @@ def iter_dimbreath_records(
     return records
 
 
-class _ExclusionDictionary:
-    """The same exact, uninflected surfaces serve both corpus scans."""
-
-    def __init__(self, db_path: str | Path) -> None:
-        from .lookup import TermService
-        from .term_matching import TermSpanMatcher, exact_lockable_sources
-
-        with closing(TermService(db_path)) as service:
-            self.entries = service.entries()
-        self.matcher = TermSpanMatcher.build(
-            exact_lockable_sources(self.entries), include_plural=False
-        )
-
-
-def _exclusion_dictionary(source: str | Path | _ExclusionDictionary) -> _ExclusionDictionary:
-    return source if isinstance(source, _ExclusionDictionary) else _ExclusionDictionary(source)
-
-
 def _is_cjk_text(text: str) -> bool:
     return any("\u3400" <= char <= "\u9fff" for char in text)
 
 
-def _is_latin_surface(text: str) -> bool:
-    return not _is_cjk_text(text) and any(
-        char.isalpha() and unicodedata.name(char, "").startswith("LATIN ")
-        for char in text
-    )
-
-
 def measure_free_text_exclusions(
-    db_path: str | Path | _ExclusionDictionary,
-    en_map: dict[str, str],
-    zh_map: dict[str, str],
-    *,
-    check_cancelled: Callable[[], None] | None = None,
-) -> str:
-    """Return the free-text lock exclusion metadata value for a built DB.
-
-    Every official English string with a Chinese counterpart goes through
-    the runtime span selection over the exact lockable surfaces (no case
-    variants, no exclusions). Each selected Latin-script surface counts one
-    occurrence, and is aligned when the parallel Chinese string contains
-    the locked official Chinese or the Chinese of any record carrying that
-    surface. A surface is excluded when it occurs at least
-    FREE_TEXT_LOCK_MIN_OCCURRENCES times and its aligned share is below
-    FREE_TEXT_LOCK_MAX_ALIGNED_RATIO. The value is compact, key-sorted JSON
-    with surfaces sorted, so equal inputs give equal bytes.
-    """
-    dictionary = _exclusion_dictionary(db_path)
-    aligned_zh: dict[str, set[str]] = defaultdict(set)
-    for entry in dictionary.entries:
-        if entry.en and entry.zh:
-            aligned_zh[entry.en].add(entry.zh)
-            aligned_zh[entry.zh].add(entry.zh)
-
-    counts: dict[str, list[int]] = defaultdict(lambda: [0, 0])
-    for index, (text_key, text) in enumerate(en_map.items(), 1):
-        if index % CANCEL_CHECK_BATCH == 0:
-            observe_cancellation(check_cancelled)
-        zh_text = zh_map.get(text_key)
-        if zh_text is None:
-            continue
-        for span in dictionary.matcher.select_spans(text, text, 0):
-            surface = span.source
-            if not _is_latin_surface(surface):
-                continue
-            count = counts[surface]
-            count[0] += 1
-            if span.official[0] in zh_text or any(
-                zh in zh_text for zh in aligned_zh.get(surface, ())
-            ):
-                count[1] += 1
-
-    numerator, denominator = FREE_TEXT_LOCK_MAX_ALIGNED_RATIO
-    surfaces = [
-        [surface, occurrences, aligned]
-        for surface, (occurrences, aligned) in sorted(counts.items())
-        if occurrences >= FREE_TEXT_LOCK_MIN_OCCURRENCES
-        and aligned * denominator < occurrences * numerator
-    ]
-    return json.dumps(
-        {
-            "version": FREE_TEXT_LOCK_EXCLUSIONS_VERSION,
-            "min_occurrences": FREE_TEXT_LOCK_MIN_OCCURRENCES,
-            "max_aligned_ratio": list(FREE_TEXT_LOCK_MAX_ALIGNED_RATIO),
-            "surfaces": surfaces,
-        },
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    )
-
-
-# Quote characters stripped from candidate English values before the zh
-# alignment check: official English often wraps a name in quotes ("Jué",
-# «Rinascita», 「Jue」) while the parallel line renders it bare. The zh
-# direction needs this because the English side it checks carries quoting
-# the English rule's Chinese side never faced.
-_ZH_ALIGNMENT_QUOTE_CHARS = "\"'“”‘’«»『』「」"
-
-
-def measure_free_text_zh_exclusions(
-    db_path: str | Path | _ExclusionDictionary,
+    db_path: str | Path,
     zh_map: dict[str, str],
     en_map: dict[str, str],
     *,
     check_cancelled: Callable[[], None] | None = None,
-) -> str:
-    """Return the Chinese-surface lock exclusion metadata value for a DB.
-
-    Every official Chinese string with an English counterpart goes through
-    the runtime span selection over the exact lockable surfaces (no case
-    variants, no exclusions). Each selected surface containing a CJK
-    character counts one occurrence, and is aligned when the parallel
-    English string, casefolded, contains the surface's official English or
-    the English of any record carrying that surface — each candidate also
-    tried with surrounding quote characters stripped, because case-sensitive
-    and un-stripped checks were measured to wrongly exclude 99 real-term
-    surfaces (黑海岸 -> The Black Shores, 「角」 -> "Jué"). A surface is
-    excluded when it occurs at least FREE_TEXT_LOCK_ZH_MIN_OCCURRENCES times
-    and its aligned share is below FREE_TEXT_LOCK_ZH_MAX_ALIGNED_RATIO. The
-    value is compact, key-sorted JSON with surfaces sorted, so equal inputs
-    give equal bytes.
-    """
-    dictionary = _exclusion_dictionary(db_path)
-    aligned_en: dict[str, set[str]] = defaultdict(set)
-    for entry in dictionary.entries:
-        if entry.en and entry.zh:
-            aligned_en[entry.zh].add(entry.en)
-            aligned_en[entry.en].add(entry.en)
-
-    variant_cache: dict[str, tuple[str, ...]] = {}
-
-    def aligned_variants(surface: str, official_en: str) -> tuple[str, ...]:
-        # A given surface always locks to the same official record, so the
-        # variant set depends only on the surface.
-        cached = variant_cache.get(surface)
-        if cached is None:
-            values: set[str] = set()
-            for value in set(aligned_en.get(surface, ())) | {official_en}:
-                if not value:
-                    continue
-                candidates = [value]
-                stripped = value.strip(_ZH_ALIGNMENT_QUOTE_CHARS)
-                if stripped and stripped != value:
-                    candidates.append(stripped)
-                for candidate in candidates:
-                    values.add(candidate.casefold())
-                    for variant in number_variants(candidate):
-                        values.add(variant.casefold())
-            cached = tuple(values)
-            variant_cache[surface] = cached
-        return cached
-
-    counts: dict[str, list[int]] = defaultdict(lambda: [0, 0])
-    for index, (text_key, text) in enumerate(zh_map.items(), 1):
-        if index % CANCEL_CHECK_BATCH == 0:
-            observe_cancellation(check_cancelled)
-        en_text = en_map.get(text_key)
-        if en_text is None:
-            continue
-        en_folded = en_text.casefold()
-        for span in dictionary.matcher.select_spans(text, text, 0):
-            surface = span.source
-            if not _is_cjk_text(surface):
-                continue
-            count = counts[surface]
-            count[0] += 1
-            if any(value in en_folded for value in aligned_variants(surface, span.official[1])):
-                count[1] += 1
-
-    numerator, denominator = FREE_TEXT_LOCK_ZH_MAX_ALIGNED_RATIO
-    surfaces = [
-        [surface, occurrences, aligned]
-        for surface, (occurrences, aligned) in sorted(counts.items())
-        if occurrences >= FREE_TEXT_LOCK_ZH_MIN_OCCURRENCES
-        and aligned * denominator < occurrences * numerator
-    ]
-    return json.dumps(
-        {
-            "version": FREE_TEXT_LOCK_ZH_EXCLUSIONS_VERSION,
-            "min_occurrences": FREE_TEXT_LOCK_ZH_MIN_OCCURRENCES,
-            "max_aligned_ratio": list(FREE_TEXT_LOCK_ZH_MAX_ALIGNED_RATIO),
-            "surfaces": surfaces,
-        },
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
+) -> dict[str, str]:
+    """Project pair evidence onto the two existing versioned surface lists."""
+    with closing(connect(db_path)) as conn:
+        pairs = [(z, e, True) for z, e in conn.execute("SELECT DISTINCT zh, en FROM terms")]
+    rows = measure_reference_evidence(
+        pairs,
+        ((zh, en_map[key]) for key, zh in zh_map.items()
+         if key in en_map and "***" not in zh and "***" not in en_map[key]),
+        check_cancelled,
     )
+    policy = ReferencePolicy(rows)
+    result = prompt_metadata(policy, dictionary=True)
+    for key, surfaces, version, minimum, ratio in (
+        (FREE_TEXT_LOCK_EXCLUSIONS_KEY, {e for _, e, _ in pairs},
+         FREE_TEXT_LOCK_EXCLUSIONS_VERSION, FREE_TEXT_LOCK_MIN_OCCURRENCES,
+         FREE_TEXT_LOCK_MAX_ALIGNED_RATIO),
+        (FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY, {z for z, _, _ in pairs},
+         FREE_TEXT_LOCK_ZH_EXCLUSIONS_VERSION, FREE_TEXT_LOCK_ZH_MIN_OCCURRENCES,
+         FREE_TEXT_LOCK_ZH_MAX_ALIGNED_RATIO),
+    ):
+        excluded = [
+            [surface, *counts] for surface in sorted(surfaces)
+            if (counts := policy.excluded.get(source_key(surface))) and "\n" not in surface
+            and _is_cjk_text(surface) == (key == FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY)
+        ]
+        result[key] = json.dumps(
+            dict(version=version, min_occurrences=minimum, max_aligned_ratio=ratio, surfaces=excluded),
+            ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        )
+    return result
 
 
 def build_database(
@@ -1081,23 +945,18 @@ def build_database(
     if not text_maps:
         return len(records)
     zh_map, en_map = text_maps[0]
-    dictionary = _ExclusionDictionary(db_path)
-    exclusions = measure_free_text_exclusions(
-        dictionary, en_map, zh_map, check_cancelled=check_cancelled
-    )
-    zh_exclusions = measure_free_text_zh_exclusions(
-        dictionary, zh_map, en_map, check_cancelled=check_cancelled
+    # Resolve masked dialogue only for the census, after extracting records.
+    if profile.name == "arikatsu":
+        for lang, texts in (("zh-Hans", zh_map), ("en", en_map)):
+            masked = {key for key, text in texts.items() if "***" in text}
+            for index in TEXTMAP_REDIRECT_DIRS:
+                texts.update(_load_localization_redirect_texts(Path(data_dir), lang, index, masked))
+    metadata = measure_free_text_exclusions(
+        db_path, zh_map, en_map, check_cancelled=check_cancelled
     )
     observe_cancellation(check_cancelled)
     with closing(connect(db_path)) as conn:
-        conn.execute(
-            "INSERT INTO metadata(key, value) VALUES (?, ?)",
-            (FREE_TEXT_LOCK_EXCLUSIONS_KEY, exclusions),
-        )
-        conn.execute(
-            "INSERT INTO metadata(key, value) VALUES (?, ?)",
-            (FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY, zh_exclusions),
-        )
+        conn.executemany("INSERT INTO metadata(key, value) VALUES (?, ?)", metadata.items())
         conn.commit()
     return len(records)
 

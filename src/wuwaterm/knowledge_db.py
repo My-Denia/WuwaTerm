@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Literal, TypeVar, cast, overload
 
 from .dialogue_corpus import DIALOGUE_SCHEMA
+from .reference_evidence import PAIR_KEY, excluded_pairs
 from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_MAX_SCALARS,
@@ -1052,6 +1053,7 @@ class KnowledgeBaseReader:
         try:
             with self.session():
                 self._metadata = self._load_and_validate_metadata()
+                self.blocked_pairs = excluded_pairs(self._metadata.get(PAIR_KEY))
                 self._entity_count = self.entity_count()
                 # Old retrieval scales by the non-tool corpus only; tools
                 # are matched outside that pipeline and must not shift it.

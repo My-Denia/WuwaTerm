@@ -155,12 +155,12 @@ def test_builder_measures_real_term_spans_without_importing_translator(sample_db
     code = '''
 import json
 import sys
-from wuwaterm.builder import measure_free_text_exclusions, measure_free_text_zh_exclusions
+from wuwaterm.builder import measure_free_text_exclusions
 assert "wuwaterm.sentence" not in sys.modules
 english = {"example": "Jinhsi found Echo."}
 chinese = {"example": "今汐找到了声骸。"}
-for measure in (measure_free_text_exclusions, measure_free_text_zh_exclusions):
-    assert json.loads(measure(sys.argv[1], english, chinese))["surfaces"] == []
+metadata = measure_free_text_exclusions(sys.argv[1], chinese, english)
+assert json.loads(metadata["free_text_lock_exclusions"])["surfaces"] == []
 assert "wuwaterm.sentence" not in sys.modules
 '''
     result = subprocess.run(

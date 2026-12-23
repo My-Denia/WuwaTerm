@@ -22,6 +22,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+from .reference_measurement import census_text, measure_reference_evidence, prompt_metadata
+from .reference_evidence import Evidence, ReferencePolicy
 from .cancellation import CANCEL_CHECK_BATCH, observe_cancellation
 from .cjk_span import is_ordinary_cjk_word
 from .constants import (
@@ -1199,6 +1201,7 @@ def _build_surface_prior_rows(
     archive: ArchiveExtractionResult | None,
     mining: MiningResult | None,
     archive_entity_by_card: dict[str, str],
+    evidence: list[Evidence],
 ) -> list[tuple[str, str, str, str, int, int, float]]:
     """Map mined prior rows onto the KB schema, keeping CV rows at ``prior=0``.
 
@@ -1211,6 +1214,20 @@ def _build_surface_prior_rows(
     card_by_id = {card.card_id: card for card in (archive.cards if archive else ())}
     cv_by_id = {row["card_id"]: row for row in (archive.cv_names if archive else ())}
     rows: dict[tuple[str, str, str, str], tuple[str, str, str, str, int, int, float]] = {}
+    counts = {(r.source, r.target): r for r in evidence if r.occurrences}
+    for card in card_by_id.values():
+        zh, en = card.names.get("zh-Hans", ""), card.names.get("en", "")
+        pair = counts.get((zh, en))
+        if not pair or card.entity_type == "cv":
+            continue
+        entity = archive_entity_by_card.get(card.card_id, card.card_id)
+        for lang, script in (("zh-Hans", KB_SCRIPT_HANS), ("zh-Hant", KB_SCRIPT_HANT)):
+            surface = card.names.get(lang)
+            if surface:
+                rows[surface.casefold(), script, entity, card.field_role] = (
+                    surface, script, entity, card.field_role, pair.written,
+                    pair.occurrences, round(pair.written / pair.occurrences, 6),
+                )
     for row in mining.surface_prior_rows:
         surface = str(row["surface_zh"])
         source_card_id = str(row["source_card_id"])
@@ -1369,6 +1386,7 @@ def create_knowledge_database(
     flow_path: Path | None = None,
     archive: ArchiveExtractionResult | None = None,
     mining: MiningResult | None = None,
+    evidence_lines: Iterable[tuple[str, str]] = (),
     check_cancelled: Callable[[], None] | None = None,
 ) -> KnowledgeBuildStats:
     """Create a deterministic ``knowledge.db`` atomically from extracted specs.
@@ -1557,6 +1575,14 @@ def create_knowledge_database(
         **{spec.entity_id: spec for spec in admitted_tools},
     }
 
+    pairs = [(spec.zh, spec.en, True) for spec in entity_by_id.values()]
+    phrase_rows = _build_phrase_rows(mining)
+    pairs.extend((z, e, False) for z, e, *_ in phrase_rows)
+    if terms_db_path is not None:
+        with closing(_open_terms_db_read_only(terms_db_path)) as terms:
+            pairs.extend((z, e, True) for z, e in terms.execute("SELECT zh,en FROM terms"))
+    evidence = measure_reference_evidence(pairs, evidence_lines, check_cancelled)
+
     path = Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(
@@ -1585,6 +1611,7 @@ def create_knowledge_database(
                 "source_resource_version": source_provenance.resource_version,
                 "source_changelist": source_provenance.changelist,
             }
+            metadata.update(prompt_metadata(ReferencePolicy(evidence), dictionary=False))
             if include_parallel_corpus:
                 metadata.update(
                     {
@@ -1678,7 +1705,7 @@ def create_knowledge_database(
                 dossier_rows,
             )
             surface_prior_rows = _build_surface_prior_rows(
-                archive, mining, archive_entity_by_card
+                archive, mining, archive_entity_by_card, evidence
             )
             conn.executemany(
                 """
@@ -1699,7 +1726,6 @@ def create_knowledge_database(
                 """,
                 sense_rows,
             )
-            phrase_rows = _build_phrase_rows(mining)
             conn.executemany(
                 """
                 INSERT INTO kb_phrases(phrase_zh, phrase_en, support, dice, pmi)
@@ -2049,8 +2075,13 @@ def build_knowledge_database(
         flow = root / FLOW_STATE_SOURCE
         flow_path = flow if flow.is_file() else None
         sources = textmaps.sources + ((FLOW_STATE_SOURCE,) if flow_path else ())
-    # Release the two large in-memory TextMaps before the archive and mining
-    # passes, which stream the same files from disk themselves.
+
+    # Drop both key indexes before the archive and phrase passes.
+    aligned = [
+        (zh, en) for key in textmaps.zh.texts
+        if (zh := textmaps.zh.text(key)) and (en := textmaps.en.text(key))
+        and "***" not in zh and "***" not in en
+    ]
     del textmaps
     archive_mining = extract_archive_and_mining(root, check_cancelled=check_cancelled)
     stats = create_knowledge_database(
@@ -2069,6 +2100,7 @@ def build_knowledge_database(
         flow_path=flow_path,
         archive=archive_mining.archive,
         mining=archive_mining.mining,
+        evidence_lines=((census_text(z), census_text(e)) for z, e in aligned),
         check_cancelled=check_cancelled,
     )
     return replace(stats, parallel_redirects_excluded=redirects_excluded)

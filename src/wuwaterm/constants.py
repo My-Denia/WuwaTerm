@@ -240,12 +240,10 @@ REQUIRED_LOCALIZED_TERM_LANGS: tuple[str, ...] = ("ja", "ko")
 # neither `schema_version` nor the dictionary revision and leaves them valid.
 LOCALIZED_TERMS_REVISION_KEY = "localized_terms_revision"
 LOCALIZED_TERMS_REVISION_VERSION = "wuwaterm-localized-terms-v1"
-# Terms-database builder contract recorded by ``create_database``. Databases
-# from before this flag existed are classified by their schema-3 localization
-# CHECK: DDL admitting ``zh-Hant`` is current, the older ja/ko-only CHECK
-# needs one rebuild. The flag does not enter either dictionary revision.
+# A different build remains readable and is replaced on explicit update.
+# This version is independent of the schema and the dictionary revision.
 TERMS_BUILDER_VERSION_KEY = "terms_builder_version"
-TERMS_BUILDER_VERSION = "1"
+TERMS_BUILDER_VERSION = "2"
 
 # Official BinData tables imported strictly as contextual references
 # (term_classification.derived_reference_only_sources): never hard-locked on
@@ -283,19 +281,16 @@ OFFICIAL_ANNOUNCEMENT_TERMS: tuple[tuple[str, str, str, str], ...] = (
     ("月影溯环", "Moonlit Ring", "item", "moonlit_ring"),
 )
 
-# Free-text lock exclusions. The builder counts how often each English
-# dictionary surface is locked in official English text and how often the
-# parallel official Chinese text carries its official Chinese name. Surfaces
-# locked at least FREE_TEXT_LOCK_MIN_OCCURRENCES times with an aligned share
-# below FREE_TEXT_LOCK_MAX_ALIGNED_RATIO (numerator, denominator) are stored
-# under the metadata key and do not lock in free-text sentence translation.
+# Both directional lists count official parallel lines containing a source
+# and any of its dictionary renderings. Their version-1 wire format stays
+# readable by older clients.
 FREE_TEXT_LOCK_EXCLUSIONS_KEY = "free_text_lock_exclusions"
 FREE_TEXT_LOCK_EXCLUSIONS_VERSION = 1
 FREE_TEXT_LOCK_MIN_OCCURRENCES = 10
 FREE_TEXT_LOCK_MAX_ALIGNED_RATIO = (1, 5)
 
 # Chinese-surface free-text lock exclusions, measured in the zh direction: the
-# builder counts how often each Chinese dictionary surface locks in official
+# builder counts how often each Chinese dictionary surface occurs in official
 # Chinese lines that have a parallel English line, and counts a line aligned
 # when the parallel English (casefolded, quote-stripped) carries the surface's
 # official English or the English of any record carrying that surface. On the

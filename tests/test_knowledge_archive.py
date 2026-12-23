@@ -333,17 +333,6 @@ def test_archive_extraction_and_mining_roundtrip(tmp_path: Path) -> None:
     # an en-source document contains "VA Alpha", not "声优甲".
     assert any(r["surface_zh"] == "VA Alpha" and r["prior"] == 0.0 for r in cv_rows)
 
-    # Resonator contextual prior should be positive and high for both zh-Hans and zh-Hant-only surfaces
-    qingfeng_prior = [
-        r for r in mining.surface_prior_rows if r["surface_zh"] == "清风" and r["field_family"] == "resonator"
-    ]
-    assert qingfeng_prior and qingfeng_prior[0]["prior"] == 1.0
-    qingfeng_hant_prior = [
-        r for r in mining.surface_prior_rows if r["surface_zh"] == "清風" and r["field_family"] == "resonator"
-    ]
-    assert qingfeng_hant_prior and qingfeng_hant_prior[0]["total_count"] > 0
-    assert qingfeng_hant_prior[0]["prior"] == 1.0
-
     # Single-role Country_2_Title ("南境") and Term850001_Title ("星辉") must not be flagged multi-role
     assert not any(r["surface_zh"] == "南境" and r["is_multi_role"] for r in mining.sense_rows)
     assert not any(r["surface_zh"] == "星辉" and r["is_multi_role"] for r in mining.sense_rows)

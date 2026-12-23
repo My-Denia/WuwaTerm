@@ -90,18 +90,28 @@ exact tables/columns/indexes, schema and source metadata, every required
 category, and the representative exact pair `景燃 -> Jingran` in both
 directions. It must pass before any production promotion.
 
-`build-db` also reads every official English string that has a Chinese
-counterpart and records, in the `free_text_lock_exclusions` metadata key, the
-English dictionary surfaces that free-text sentence translation must not lock:
-a surface locked at least 10 times whose parallel Chinese string carries its
-official Chinese name in fewer than one in five of those lines (for example a
-speaker label that is also the ordinary word `It`). It likewise reads every
-official Chinese string that has an English counterpart and records, in the
-`free_text_lock_exclusions_zh` metadata key, the Chinese surfaces measured the
-same way — a line counts as aligned when the parallel English, casefolded and
-with surrounding quote characters stripped, carries the surface's official
-English (for example the speaker label that is also the ordinary word `大人`).
-Both values are sorted compact JSON, so the idempotent-build check still
+Both builders measure official renderings in aligned Chinese and English
+MultiText. Each direction skips self-definitions. English matching groups
+case and leading articles, and accepts singular and plural renderings.
+Longer matches also credit a contained term when both translations agree.
+A source seen at least ten times with fewer than one in five aligned lines
+loses automatic references. Dictionary alternatives count together for
+this threshold. A phrase outside the dictionary is measured on its own.
+
+`build-db` projects those counts onto the original spellings in
+`free_text_lock_exclusions` and `free_text_lock_exclusions_zh`.
+For sources seen at least ten times, the optional `excluded_reference_pairs`
+key also suppresses a specific rendering with fewer than one tenth as many
+hits as the leader when the leader has at least five hits. Unmeasured
+pairs remain available. `build-kb` uses the same rules over the combined
+dictionary, entity and phrase vocabulary for its own prompt candidates.
+
+Terms builder 2 takes effect on an explicit data update. Existing artifacts
+remain readable. Rebuild the companion against the new terms file because
+its binding covers the complete file. Older Core releases read the two
+surface lists and ignore the optional pair metadata.
+
+Both surface lists are sorted compact JSON, so the idempotent-build check still
 holds. The verifier rejects a malformed key, a key built with other
 parameters, or a surface that is not a term, for each key separately;
 `--require-free-text-exclusions` and `--require-free-text-zh-exclusions`

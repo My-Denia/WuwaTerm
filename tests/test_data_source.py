@@ -379,9 +379,6 @@ def test_fetch_pinned_source_http_writes_manifest_and_builds_non_git(
     assert inspect_data_source(dest, "arikatsu") == provenance
 
     # A non-git HTTP-fetched directory builds both databases.
-    exclusion_meta = '{"max_aligned_ratio":[1,5],"min_occurrences":10,"surfaces":[],"version":1}'
-    monkeypatch.setattr(builder_mod, "measure_free_text_exclusions", lambda *_a, **_kw: exclusion_meta)
-    monkeypatch.setattr(builder_mod, "measure_free_text_zh_exclusions", lambda *_a, **_kw: exclusion_meta)
     monkeypatch.setattr(kb_mod, "load_curated_aliases", lambda *_a, **_kw: ())
     monkeypatch.setattr(kb_mod, "is_ordinary_cjk_word", lambda _s: False)
     terms_db = tmp_path / "terms.db"

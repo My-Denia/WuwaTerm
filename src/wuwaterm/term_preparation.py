@@ -18,6 +18,7 @@ from .cjk_span import (
     SINGLE_CHAR_NAME_MENTION,
     classify_single_character_mention,
 )
+from .reference_evidence import admitted
 from .domain_knowledge import has_query_domain_context
 from .english_plural import plural_forms
 from .knowledge_probes import iter_latin_token_spans
@@ -1724,6 +1725,7 @@ def prepare_term_segment(
     placeholder_offset: int = 0,
     segment_index: int = 0,
     reference_candidates: ReferenceCandidates | None = None,
+    blocked_pairs: frozenset[tuple[str, str]] = frozenset(),
     soft_sources: frozenset[str] | None = None,
     context_gated_reference_only: frozenset[str] = frozenset(),
     official_context_paragraphs: frozenset[int] | None = None,
@@ -1924,6 +1926,10 @@ def prepare_term_segment(
             # dictionary owner's category, not the candidate table's rank.
             owner = categories.get(en) or categories.get(zh) or category or "core_term"
             choices = ((zh, en, owner),)
+        if decision == "lock" and not admitted(
+            blocked_pairs, zh if has_cjk(span.source) else en, en if has_cjk(span.source) else zh
+        ):
+            decision = "keep"
         if decision == "lock":
             placeholder = f"{placeholder_prefix}{placeholder_offset + len(locks):04d}__"
             parts.append(placeholder)
@@ -2042,6 +2048,12 @@ def prepare_term_segment(
             index_by_key,
         )
     parts.append(source[index:])
+    if blocked_pairs:
+        references = [
+            ref for ref in references
+            if admitted(blocked_pairs, ref.en if to_chinese else ref.zh,
+                        ref.zh if to_chinese else ref.en)
+        ]
     assembled_text = "".join(parts)
     if to_chinese is False and not defer_mixed_single_char_locking:
         return PreparedTerms(
@@ -2067,6 +2079,7 @@ def prepare_protected_terms(
     placeholder_prefix: str,
     en_zh_soft_categories: Sequence[str] = (),
     reference_candidates: ReferenceCandidates | None = None,
+    blocked_pairs: frozenset[tuple[str, str]] = frozenset(),
     soft_sources: frozenset[str] | None = None,
     context_gated_reference_only: frozenset[str] = frozenset(),
     skill_refs: tuple[SkillReference, ...] = (),
@@ -2238,6 +2251,7 @@ def prepare_protected_terms(
             placeholder_offset=len(locks),
             segment_index=segment_index,
             reference_candidates=candidates,
+            blocked_pairs=blocked_pairs,
             soft_sources=resolved_soft_sources,
             context_gated_reference_only=context_gated_reference_only,
             official_context_paragraphs=official_paragraphs,

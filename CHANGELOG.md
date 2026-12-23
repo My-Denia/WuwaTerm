@@ -3,6 +3,11 @@
 All notable source changes for this project are tracked here. This repository
 does not distribute generated game data or generated SQLite databases.
 
+## Unreleased
+
+- After a dictionary update, translation suggestions omit rare official
+  meanings of ordinary words more often. Lookup still shows every official name.
+
 ## 0.37.0 - 2026-12-23
 
 - Preparing the official dictionary for the first time is faster. On Linux

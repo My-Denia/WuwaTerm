@@ -290,3 +290,13 @@ because it blocks other terms and other positions.
 The table ships with the package instead of being built into `terms.db`: the
 data pin already lives in the package, so both move in one pull request, and an
 existing database needs no rebuild.
+
+## Amendment (2026-12-23) · Official rendering evidence
+
+The builder now measures both directions with the same aligned-line
+counter. A rare alternative can be withheld independently of a well-attested
+translation of the same source. The two surface lists keep their original
+wire format. The additional pair decisions apply to automatic references
+and locks. They never remove a record from exact lookup or change its
+official spelling in review. The three generic speaker labels remain in
+force. See [data refresh](../data-refresh.md) for the thresholds.

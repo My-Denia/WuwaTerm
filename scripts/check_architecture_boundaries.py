@@ -118,7 +118,7 @@ PURE_MATCHING_FORBIDDEN_STORAGE = frozenset(
     }
 )
 APPLICATION = frozenset({"application"})
-SHARED = frozenset({"translation_policy", "constants", "exclusion_metadata"})
+SHARED = frozenset({"translation_policy", "constants", "exclusion_metadata", "reference_evidence"})
 LOCAL_STATE = frozenset({"logging_utils", "request_trace"})
 STORAGE = frozenset({"db"})
 BUILDER = frozenset(
@@ -131,6 +131,7 @@ BUILDER = frozenset(
         "cancellation",
         "knowledge_archive",
         "knowledge_mining",
+        "reference_measurement",
     }
 )
 BOOTSTRAP = frozenset(

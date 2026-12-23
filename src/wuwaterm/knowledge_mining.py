@@ -2,8 +2,7 @@
 
 Pure builder-layer module: not imported by translation runtime modules.
 Builds three compact offline tables in SQLite:
-  - ``surface_prior``: contextual official-name grounding rate (``linked / total``),
-    plus ``field_family='cv_name', prior=0.0`` negative-shield entries from archives.
+  - ``surface_prior``: ``field_family='cv_name', prior=0.0`` negative-shield entries from archives.
   - ``senses``: ambiguous surfaces clustered by TextMap key family and ``field_role``
     (preserves competing senses instead of picking a single default).
   - ``phrases``: archive-derived compound CJK-EN n-gram pairs verified by full-corpus
@@ -13,13 +12,14 @@ Builds three compact offline tables in SQLite:
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 import math
 from pathlib import Path
 import re
 from typing import Any
 
+from .native_kernel import TermScanner
 from .knowledge_archive import (
     DEFAULT_LANGUAGES,
     EntityCard,
@@ -380,43 +380,6 @@ def _extract_en_ngrams(text: str, min_words: int = 1, max_words: int = 4) -> lis
     return grams
 
 
-def _build_two_char_index(surfaces: Iterable[str]) -> dict[str, tuple[str, ...]]:
-    buckets: dict[str, list[str]] = defaultdict(list)
-    seen: set[str] = set()
-    for s in surfaces:
-        if len(s) >= 2 and s not in seen:
-            seen.add(s)
-            buckets[s[:2]].append(s)
-    return {k: tuple(sorted(v, key=len, reverse=True)) for k, v in buckets.items()}
-
-
-def _find_indexed_surfaces(text: str, index: Mapping[str, tuple[str, ...]]) -> set[str]:
-    found: set[str] = set()
-    n = len(text)
-    if n < 2:
-        return found
-    for i in range(n - 1):
-        candidates = index.get(text[i : i + 2])
-        if candidates is None:
-            continue
-        for cand in candidates:
-            if cand not in found and text.startswith(cand, i):
-                found.add(cand)
-    return found
-
-
-@dataclass(slots=True)
-class _PriorTarget:
-    surface_zh: str
-    official_en: str
-    official_en_lower: str
-    field_family: str
-    entity_type: str
-    source_card_id: str
-    total_count: int = 0
-    linked_count: int = 0
-
-
 @dataclass(slots=True)
 class PhraseCandidateSpec:
     """Candidate CJK-EN phrase pairs discovered from archive/encyclopedia texts."""
@@ -565,57 +528,6 @@ def _is_sense_candidate(zh: str, en: str) -> bool:
     return True
 
 
-def _build_prior_targets(cards: Sequence[EntityCard]) -> tuple[list[_PriorTarget], list[_PriorTarget]]:
-    """Split surface-prior targets into ``zh-Hans`` and ``zh-Hant``-only sets.
-
-    Keeping ``zh-Hant`` targets that differ from ``zh-Hans`` in a separate
-    index lets us scan both scripts against their own text without
-    double-counting shared spellings.
-    """
-    hans_targets: list[_PriorTarget] = []
-    hant_only_targets: list[_PriorTarget] = []
-    seen_hans: set[tuple[str, str, str]] = set()
-    seen_hant: set[tuple[str, str, str]] = set()
-    for card in cards:
-        if card.entity_type == "cv":
-            continue
-        en = card.names.get("en", "").strip()
-        if not en or is_dirty_text(en):
-            continue
-        en_lower = en.casefold()
-        zh_hans = card.names.get("zh-Hans", "").strip()
-        if 2 <= len(zh_hans) <= 20 and not is_dirty_text(zh_hans):
-            dedupe_hans = (zh_hans, en_lower, card.field_role)
-            if dedupe_hans not in seen_hans:
-                seen_hans.add(dedupe_hans)
-                hans_targets.append(
-                    _PriorTarget(
-                        surface_zh=zh_hans,
-                        official_en=en,
-                        official_en_lower=en_lower,
-                        field_family=card.field_role,
-                        entity_type=card.entity_type,
-                        source_card_id=card.card_id,
-                    )
-                )
-        zh_hant = card.names.get("zh-Hant", "").strip()
-        if zh_hant and zh_hant != zh_hans and 2 <= len(zh_hant) <= 20 and not is_dirty_text(zh_hant):
-            dedupe_hant = (zh_hant, en_lower, card.field_role)
-            if dedupe_hant not in seen_hant:
-                seen_hant.add(dedupe_hant)
-                hant_only_targets.append(
-                    _PriorTarget(
-                        surface_zh=zh_hant,
-                        official_en=en,
-                        official_en_lower=en_lower,
-                        field_family=card.field_role,
-                        entity_type=card.entity_type,
-                        source_card_id=card.card_id,
-                    )
-                )
-    return hans_targets, hant_only_targets
-
-
 def _build_cv_shield_rows(cv_names: Sequence[Mapping[str, str]]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
@@ -678,29 +590,20 @@ def mine_aligned_corpus(
     """Run one streaming pass over aligned MultiText to mine all 3 tables."""
     root = Path(wutheringdata_root)
 
-    # 1. Prepare surface_prior matchers (separate zh-Hans and zh-Hant-only indices)
-    hans_targets, hant_only_targets = _build_prior_targets(cards)
-    hans_by_surface: dict[str, list[_PriorTarget]] = defaultdict(list)
-    for target in hans_targets:
-        hans_by_surface[target.surface_zh].append(target)
-
-    hant_by_surface: dict[str, list[_PriorTarget]] = defaultdict(list)
-    for target in hant_only_targets:
-        hant_by_surface[target.surface_zh].append(target)
-    hant_index = _build_two_char_index(hant_by_surface.keys())
-
-    # 2. Prepare archive-seeded phrase candidates
+    # Prepare archive-seeded phrase candidates
     phrase_spec = extract_phrase_candidates(cards)
-    hans_index = _build_two_char_index(hans_by_surface.keys() | phrase_spec.zh_cands)
+    zh_keys, en_keys = list(phrase_spec.zh_cands), list(phrase_spec.en_cands)
+    zh_scan = TermScanner(zh_keys)
+    en_scan = TermScanner([f" {key} " for key in en_keys])
     phrase_en_by_zh: dict[str, list[str]] = defaultdict(list)
     for zg, eg in phrase_spec.pairs:
         phrase_en_by_zh[zg].append(eg)
     phrase_zh_counts: Counter[str] = Counter()
     phrase_en_counts: Counter[str] = Counter()
     phrase_both_counts: Counter[tuple[str, str]] = Counter()
-    max_en_words = max((eg.count(" ") + 1 for eg in phrase_spec.en_cands), default=0)
 
-    # 3. Prepare compact sense aggregator: zh -> (key_family, field_role, en_norm) -> [count, display, keys]
+
+    # Prepare compact sense aggregator: zh -> (key_family, field_role, en_norm) -> [count, display, keys]
     # To limit RAM, track counts and keep at most 3 example keys per sense bucket.
     sense_buckets: dict[str, dict[tuple[str, str, str], list[Any]]] = defaultdict(dict)
 
@@ -718,42 +621,11 @@ def mine_aligned_corpus(
         aligned_rows += 1
         en_lower = en_clean.casefold()
 
-        # (a) surface_prior: contextual occurrences (exclude exact self-definition rows)
-        hit_hans = _find_indexed_surfaces(zh_clean, hans_index)
-        for surface in hit_hans:
-            if zh_clean == surface:
-                continue
-            for target in hans_by_surface.get(surface, ()):
-                target.total_count += 1
-                if _contains_en_phrase(en_lower, target.official_en_lower):
-                    target.linked_count += 1
-
-        raw_hant = entry.get("zh-Hant", "")
-        if hant_index and raw_hant and raw_hant != raw_zh:
-            hant_clean = clean_archive_text(raw_hant)
-            if hant_clean and not is_dirty_text(hant_clean):
-                hit_hant = _find_indexed_surfaces(hant_clean, hant_index)
-                for surface in hit_hant:
-                    if hant_clean == surface:
-                        continue
-                    for target in hant_by_surface[surface]:
-                        target.total_count += 1
-                        if _contains_en_phrase(en_lower, target.official_en_lower):
-                            target.linked_count += 1
-
-        # (b) phrases: full-corpus co-occurrence stats for Dice/PMI
+        # phrases: full-corpus co-occurrence stats for Dice/PMI
         if phrase_spec.pairs:
-            hit_pzh = hit_hans & phrase_spec.zh_cands
-            tokens = _EN_WORD_RE.findall(en_lower)
-            hit_pen: set[str] = set()
-            if tokens and max_en_words > 0:
-                tlen = len(tokens)
-                upper_w = min(max_en_words, tlen)
-                for width in range(1, upper_w + 1):
-                    for i in range(tlen - width + 1):
-                        cand = " ".join(tokens[i : i + width])
-                        if cand in phrase_spec.en_cands:
-                            hit_pen.add(cand)
+            hit_pzh = {zh_keys[i] for _, _, i in zh_scan.find_all(zh_clean)}
+            words = " " + " ".join(_EN_WORD_RE.findall(en_lower)) + " "
+            hit_pen = {en_keys[i] for _, _, i in en_scan.find_all(words)}
             for zg in hit_pzh:
                 phrase_zh_counts[zg] += 1
             for eg in hit_pen:
@@ -764,7 +636,7 @@ def mine_aligned_corpus(
                         if eg in hit_pen:
                             phrase_both_counts[(zg, eg)] += 1
 
-        # (c) senses: group short surfaces by (key_family, field_role, en_norm)
+        # senses: group short surfaces by (key_family, field_role, en_norm)
         if _is_sense_candidate(zh_clean, en_clean):
             key_family, field_role = classify_key_family(key)
             en_norm = _normalize_en(en_clean)
@@ -780,29 +652,7 @@ def mine_aligned_corpus(
                 if len(slot[2]) < 3 and key not in slot[2]:
                     slot[2].append(key)
 
-    # Finalize surface_prior (including cv_name prior=0.0 negative shield)
-    surface_prior_rows: list[dict[str, Any]] = []
-    for target in (*hans_targets, *hant_only_targets):
-        if target.total_count <= 0:
-            continue
-        surface_prior_rows.append(
-            {
-                "surface_zh": target.surface_zh,
-                "official_en": target.official_en,
-                "field_family": target.field_family,
-                "entity_type": target.entity_type,
-                "source_card_id": target.source_card_id,
-                "total_count": target.total_count,
-                "linked_count": target.linked_count,
-                "prior": round(target.linked_count / target.total_count, 6),
-            }
-        )
     cv_shield_rows = _build_cv_shield_rows(cv_names)
-    surface_prior_rows.extend(cv_shield_rows)
-    surface_prior_rows.sort(
-        key=lambda r: (r["field_family"] != "cv_name", -r["total_count"], r["surface_zh"], r["official_en"])
-    )
-
     # Finalize senses (retain competing translations AND multi-role collisions)
     sense_rows: list[dict[str, Any]] = []
     multi_translation_surfaces = 0
@@ -916,8 +766,7 @@ def mine_aligned_corpus(
     stats = {
         "schema_version": MINING_SCHEMA_VERSION,
         "aligned_rows": aligned_rows,
-        "surface_prior_rows": len(surface_prior_rows),
-        "surface_prior_non_cv_rows": len(surface_prior_rows) - len(cv_shield_rows),
+        "surface_prior_rows": len(cv_shield_rows),
         "cv_shield_rows": len(cv_shield_rows),
         "sense_rows": len(sense_rows),
         "multi_translation_surfaces": multi_translation_surfaces,
@@ -930,7 +779,7 @@ def mine_aligned_corpus(
 
     return MiningResult(
         aligned_rows=aligned_rows,
-        surface_prior_rows=surface_prior_rows,
+        surface_prior_rows=cv_shield_rows,
         sense_rows=sense_rows,
         phrase_rows=phrase_rows,
         stats=stats,

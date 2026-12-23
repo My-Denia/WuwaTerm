@@ -225,3 +225,13 @@ verified, not because a newer one exists. These stay:
   `tests/test_document_anchor.py`, `tests/test_structural_checks.py`,
   `tests/test_post_verify_repair.py`, `tests/test_application.py`,
   `tests/test_eval_quality_v2.py`.
+
+## Amendment (2026-12-23) · Official rendering evidence
+
+The dictionary and companion builders use the same directional evidence
+counter. The companion measures the union of dictionary, entity and verified
+phrase pairs. Archive priors use the corresponding simplified Chinese pair
+counts for both script aliases. Voice-actor shields are still independent.
+The positive-context homograph rule and the three generic speaker labels
+remain unchanged. Optional metadata preserves the existing schema and
+knowledge builder contract.

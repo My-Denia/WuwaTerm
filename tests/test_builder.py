@@ -20,7 +20,6 @@ from wuwaterm.builder import (
     build_database_atomic,
     iter_records,
     measure_free_text_exclusions,
-    measure_free_text_zh_exclusions,
     source_profile_for_data_dir,
 )
 from wuwaterm.db import SCHEMA_VERSION, category_counts, connect, create_database
@@ -182,43 +181,38 @@ def _records_only_db(tmp_path: Path) -> Path:
     )
 
 
-def _exclusion_corpus() -> tuple[dict[str, str], dict[str, str]]:
-    en: dict[str, str] = {}
-    zh: dict[str, str] = {}
-    for index in range(12):
-        # Wren is an ordinary word in its official lines: never 雷恩 in zh.
-        en[f"wren_{index}"] = f"Wren is raining, line {index}."
-        zh[f"wren_{index}"] = f"在下雨，第{index}行。"
-        # Velmira is a name: the parallel line always carries 维米拉.
-        en[f"velmira_{index}"] = f"Velmira waves, line {index}."
-        zh[f"velmira_{index}"] = f"维米拉挥手，第{index}行。"
-        # Only the longer Brook Vale span is selected in these unaligned
-        # lines; were the inner Brook counted, it would reach 15 unaligned.
-        en[f"vale_{index}"] = f"Brook Vale is quiet, line {index}."
-        zh[f"vale_{index}"] = f"第{index}行，很安静。"
-        # Case variants are not measured, and lines without zh are skipped.
-        en[f"lower_{index}"] = f"velmira and wren, line {index}."
-        zh[f"lower_{index}"] = f"第{index}行。"
-        en[f"no_zh_{index}"] = f"Wren has no zh line {index}."
-    for index in range(3):
-        en[f"brook_{index}"] = f"Brook runs, line {index}."
-        zh[f"brook_{index}"] = f"溪流在流，第{index}行。"
-    en["mixed"] = "Wren 说话了。"
-    zh["mixed"] = "有人说话了。"
-    return en, zh
+def test_rare_renderings_stay_searchable_but_leave_model_references(tmp_path):
+    from wuwaterm.sentence import SentenceTranslator
 
-
-def test_measure_free_text_exclusions_counts_exact_selected_spans(tmp_path):
-    db_path = _records_only_db(tmp_path)
-    en, zh = _exclusion_corpus()
-
-    value = measure_free_text_exclusions(db_path, en, zh)
-
-    assert value == (
-        '{"max_aligned_ratio":[1,5],"min_occurrences":10,'
-        '"surfaces":[["Brook Vale",12,0],["Wren",13,0]],"version":1}'
+    db = _make_terms_db(tmp_path, "pairs.db", [
+        TermRecord("speaker", "fixture", "1", "1", "雷恩", "Wren"),
+        TermRecord("speaker", "fixture", "2", "2", "雷文", "Wren"),
+        TermRecord("speaker", "fixture", "3", "3", "维米拉", "Velmira"),
+    ])
+    zh = {str(i): "雷恩来了。" for i in range(12)}
+    en = {str(i): "Wren arrived." for i in range(12)}
+    metadata = measure_free_text_exclusions(db, zh, en)
+    with connect(db) as conn:
+        conn.executemany("INSERT INTO metadata VALUES (?,?)", metadata.items())
+    translator = SentenceTranslator(db)
+    assert {item.entry.zh for item in translator.service.lookup_exact("Wren").candidates} == {
+        "雷文", "雷恩",
+    }
+    prepared = translator._lock_terms_with_references(
+        "Wren and Velmira arrived.", to_chinese=True,
     )
-    assert measure_free_text_exclusions(db_path, dict(reversed(en.items())), zh) == value
+    assert {r.zh for r in prepared.references} == {"雷恩", "维米拉"}
+
+
+def test_nested_rendering_credits_the_shorter_term(tmp_path):
+    db = _make_terms_db(tmp_path, "nested.db", [
+        TermRecord("core_term", "fixture", "1", "1", "海蚀", "Waveworn"),
+        TermRecord("core_term", "fixture", "2", "2", "海蚀现象", "Waveworn Phenomena"),
+    ])
+    zh = {str(i): "海蚀已至。" if i < 10 else "海蚀现象已至。" for i in range(20)}
+    en = {str(i): "It arrived." if i < 10 else "Waveworn Phenomena arrived." for i in range(20)}
+    metadata = measure_free_text_exclusions(db, zh, en)
+    assert json.loads(metadata["free_text_lock_exclusions_zh"])["surfaces"] == []
 
 
 class _CountingMap(dict[str, str]):
@@ -234,10 +228,7 @@ class _CountingMap(dict[str, str]):
             yield item
 
 
-@pytest.mark.parametrize(
-    "measure", [measure_free_text_exclusions, measure_free_text_zh_exclusions]
-)
-def test_free_text_exclusion_scan_aborts_mid_scan(tmp_path: Path, measure):
+def test_free_text_exclusion_scan_aborts_mid_scan(tmp_path: Path):
     db_path = _records_only_db(tmp_path)
     en = _CountingMap({f"line_{index}": "Wren" for index in range(1000)})
     zh = _CountingMap({f"line_{index}": "雷恩" for index in range(1000)})
@@ -247,7 +238,7 @@ def test_free_text_exclusion_scan_aborts_mid_scan(tmp_path: Path, measure):
             raise RuntimeError("stop")
 
     with pytest.raises(RuntimeError, match="stop"):
-        measure(db_path, en, zh, check_cancelled=check_cancelled)
+        measure_free_text_exclusions(db_path, zh, en, check_cancelled=check_cancelled)
     # The stop landed after some lines were consumed, not at either edge of
     # the scan; the exact count stays a batch-size detail.
     assert 0 < en.yielded + zh.yielded < 1000
@@ -258,99 +249,6 @@ def test_create_database_alone_writes_no_exclusions(tmp_path):
     with connect(db_path) as conn:
         keys = {row[0] for row in conn.execute("SELECT key FROM metadata")}
     assert "free_text_lock_exclusions" not in keys
-
-
-def _zh_records_only_db(tmp_path: Path) -> Path:
-    return _make_terms_db(
-        tmp_path,
-        "zh_exclusions.db",
-        [
-            TermRecord("speaker", "fixture", "1", "1", "雷恩", "Wren"),
-            TermRecord("speaker", "fixture", "2", "2", "布鲁克", "Brook"),
-            TermRecord("location", "fixture", "3", "3", "布鲁克谷", "Brook Vale"),
-            TermRecord("resonator", "fixture", "4", "4", "维米拉", "Velmira"),
-            TermRecord("speaker", "fixture", "5", "5", "角先生", '"Jue"'),
-            TermRecord("speaker", "fixture", "6", "6", "布鲁克", "Brook the Guard"),
-            TermRecord("speaker", "fixture", "7", "7", "小小", "Teensy"),
-            TermRecord("speaker", "fixture", "8", "8", "岸鹭", "「Heron」"),
-        ],
-    )
-
-
-def _zh_exclusion_corpus() -> tuple[dict[str, str], dict[str, str]]:
-    zh: dict[str, str] = {}
-    en: dict[str, str] = {}
-    for index in range(12):
-        # 雷恩 is an ordinary word in its official lines: never Wren in en.
-        zh[f"wren_{index}"] = f"雷恩在下雨，第{index}行。"
-        en[f"wren_{index}"] = f"It is raining, line {index}."
-        # 维米拉 is a name: the parallel line carries it in another case.
-        zh[f"velmira_{index}"] = f"维米拉挥手，第{index}行。"
-        en[f"velmira_{index}"] = f"VELMIRA waves, line {index}."
-        # 角先生's official English is quote-wrapped; the parallel line is
-        # bare and lower-case, aligned only via casefold + quote-strip.
-        zh[f"jue_{index}"] = f"角先生说话，第{index}行。"
-        en[f"jue_{index}"] = f"mr jue spoke, line {index}."
-        # The owner of 布鲁克 is Brook, but these parallel lines render the
-        # other record carrying that surface; any record's English aligns.
-        zh[f"brook_{index}"] = f"布鲁克挥手，第{index}行。"
-        en[f"brook_{index}"] = f"Brook the Guard waves, line {index}."
-        # Only the longer 布鲁克谷 span is selected in these unaligned
-        # lines; were the inner 布鲁克 counted, it would reach 24.
-        zh[f"vale_{index}"] = f"布鲁克谷很安静，第{index}行。"
-        en[f"vale_{index}"] = f"Quiet valley, line {index}."
-        # 岸鹭's official English is wrapped in corner brackets; without
-        # stripping the closing 」 the bare parallel line never aligns and
-        # the surface would be wrongly excluded.
-        zh[f"heron_{index}"] = f"岸鹭飞过，第{index}行。"
-        en[f"heron_{index}"] = f"heron flew by, line {index}."
-    for index in range(4):
-        # Below the occurrence floor even with zero alignment.
-        zh[f"teensy_{index}"] = f"小小很生气，第{index}行。"
-        en[f"teensy_{index}"] = f"Someone is angry, line {index}."
-    # Lines without a parallel en are skipped.
-    for index in range(5):
-        zh[f"no_en_{index}"] = f"雷恩没有英文，第{index}行。"
-    # Only the CJK span counts in a mixed line.
-    zh["mixed"] = "雷恩 Wren 说话了。"
-    en["mixed"] = "Someone spoke."
-    return zh, en
-
-
-def test_measure_free_text_zh_exclusions_counts_exact_selected_spans(tmp_path):
-    db_path = _zh_records_only_db(tmp_path)
-    zh, en = _zh_exclusion_corpus()
-
-    value = measure_free_text_zh_exclusions(db_path, zh, en)
-
-    assert value == (
-        '{"max_aligned_ratio":[1,5],"min_occurrences":10,'
-        '"surfaces":[["布鲁克谷",12,0],["雷恩",13,0]],"version":1}'
-    )
-    assert measure_free_text_zh_exclusions(db_path, dict(reversed(zh.items())), en) == value
-
-
-def test_measure_free_text_zh_exclusions_keeps_high_alignment_surfaces(tmp_path):
-    db_path = _zh_records_only_db(tmp_path)
-    zh, en = _zh_exclusion_corpus()
-
-    surfaces = {
-        row[0]
-        for row in json.loads(measure_free_text_zh_exclusions(db_path, zh, en))["surfaces"]
-    }
-
-    # Casefolding aligns VELMIRA; quote-strip + casefold aligns bare jue;
-    # any record's English aligns 布鲁克; corner-bracket strip (both sides)
-    # aligns bare heron; 小小 stays under the floor.
-    assert surfaces == {"雷恩", "布鲁克谷"}
-    assert surfaces.isdisjoint({"维米拉", "角先生", "布鲁克", "小小", "岸鹭"})
-
-
-def test_create_database_alone_writes_no_zh_exclusions(tmp_path):
-    db_path = _zh_records_only_db(tmp_path)
-    with connect(db_path) as conn:
-        keys = {row[0] for row in conn.execute("SELECT key FROM metadata")}
-    assert "free_text_lock_exclusions_zh" not in keys
 
 
 def test_build_database_records_exclusions_deterministically(
@@ -374,17 +272,6 @@ def test_build_database_records_exclusions_deterministically(
     with connect(first) as conn:
         keys = [k for (k,) in conn.execute("SELECT key FROM metadata ORDER BY rowid") if k.startswith("free_text_lock_exclusions")]
     assert keys == ["free_text_lock_exclusions", "free_text_lock_exclusions_zh"]
-
-
-def test_measure_free_text_exclusions_stays_on_raw_surfaces(tmp_path: Path):
-    db_path = _make_terms_db(
-        tmp_path, "raw-surface-exclusions.db",
-        [TermRecord("term", "fixture", "1", "1", "回声（稀有）", "Echo（Rare）")],
-    )
-    en = {f"line_{index}": "Echo(Rare) appears here." for index in range(12)}
-    zh = {f"line_{index}": "这里没有对应内容。" for index in range(12)}
-
-    assert json.loads(measure_free_text_exclusions(db_path, en, zh))["surfaces"] == []
 
 
 def test_english_plural_number_variants_bidirectional_and_guards():
@@ -438,7 +325,7 @@ def test_measure_free_text_zh_exclusions_aligns_singular_and_plural_variants(tmp
         zh[f"s_{index}"] = f"索拉里斯记录，第{index}行。"
         en[f"s_{index}"] = f"Solari log entry, line {index}."
 
-    excluded = json.loads(measure_free_text_zh_exclusions(db_path, zh, en))["surfaces"]
+    excluded = json.loads(measure_free_text_exclusions(db_path, zh, en)["free_text_lock_exclusions_zh"])["surfaces"]
     assert excluded == [["索拉里斯", 12, 0]]
 
 

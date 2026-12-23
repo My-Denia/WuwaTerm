@@ -273,3 +273,11 @@ When `include_prompt_references` is `true`, the response includes:
 - Verification tests: `tests/test_prompt_references.py`,
   `tests/test_translation_plan.py`, `tests/test_rag_runtime_closure.py`,
   `tests/test_parallel_translation.py`, `tests/test_api.py`
+
+## Amendment (2026-12-23) · Official rendering evidence
+
+The translation path filters candidate pairs after structured enrichment,
+including official phrases, before the final prompt budget. The query
+endpoint continues to expose official entity spellings. Prompt references
+describe the rows actually supplied. The surface evidence and CV shield
+still contribute to retrieval, independently of this prompt-only filter.

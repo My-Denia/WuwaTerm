@@ -1330,7 +1330,7 @@ def test_plain_update_rebuilds_an_old_terms_revision_another_instance_published(
         ),
     ],
 )
-def test_current_schema_partial_or_unflagged_dictionary_is_not_stale(
+def test_only_flagged_current_build_skips_an_explicit_update(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     records,
@@ -1358,8 +1358,12 @@ def test_current_schema_partial_or_unflagged_dictionary_is_not_stale(
         pinned_commit=profile.pinned_commit,
     )
     runtime, _app = _managed_app(tmp_path, data_dir=data, db_path=terms)
-    assert runtime.generation.terms_builder_current is True
+    assert runtime.generation.terms_builder_current is not strip_flag
     assert runtime.generation.knowledge_ready is True
+    if strip_flag:
+        assert runtime.status()["state"] == "ready"
+        assert not runtime.is_updating()
+        return
 
     def must_not_rebuild(*args, **kwargs):
         raise AssertionError("a current schema dictionary must not rebuild")
@@ -1456,10 +1460,10 @@ def test_import_distinguishes_unflagged_schema3_localization_check(
     assert active is not None and active.revision == second.revision
     assert terms_database_is_current_build(
         layout.terms_db_path(second.revision)
-    ) is (not second_legacy)
+    ) is False
     assert terms_database_is_current_build(
         layout.terms_db_path(first.revision)
-    ) is (not first_legacy)
+    ) is False
 
 
 def test_import_switches_same_terms_when_result_metadata_differs(tmp_path: Path):
