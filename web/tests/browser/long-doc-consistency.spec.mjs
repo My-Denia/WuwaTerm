@@ -29,6 +29,16 @@ const marks = page => page.locator('#review-source').evaluate(el => {
   const view = el.__cm6View ?? el.cmView?.view;
   return Array.from(el.querySelectorAll('.cm-wt-hl-structure')).map(node => ({ text: node.textContent, from: view.posAtDOM(node, 0) }));
 });
+/** Offsets of every structure highlight the editor holds, rendered or not. */
+const records = page => page.locator('#review-source').evaluate(el => {
+  const view = el.__cm6View ?? el.cmView?.view;
+  const found = [];
+  for (const set of view.state.facet(view.constructor.decorations)) {
+    if (typeof set === 'function') continue;
+    for (const at = set.iter(); at.value; at.next()) if (String(at.value.spec.class).includes('cm-wt-hl-structure')) found.push(at.from);
+  }
+  return found;
+});
 const states = page => page.locator('.segment-chip').evaluateAll(list => list.map(chip => chip.getAttribute('data-term-state')));
 const rows = page => page.locator('.layer-structure .structure-segment');
 const offsetsOf = text => {
@@ -42,6 +52,14 @@ const dispatch = (page, change) => page.locator('#review-source').evaluate((el, 
   const view = el.__cm6View ?? el.cmView?.view;
   view.dispatch({ changes: spec });
 }, change);
+/** Bring an offset into the rendered part of the editor without moving the caret. */
+const show = async (page, offset) => {
+  await page.locator('#review-source').evaluate((el, at) => {
+    const view = el.__cm6View ?? el.cmView?.view;
+    view.dispatch({ effects: view.constructor.scrollIntoView(at, { y: 'start' }) });
+  }, offset);
+  await settle(page);
+};
 async function runStructure(page, expectedRows) {
   await page.locator('.layer-structure .actions button').click();
   await expect(page.locator('.layer-structure')).toHaveAttribute('data-phase', 'done');
@@ -58,9 +76,15 @@ test('structure highlights stay aligned through separator, in-core, cross-segmen
   await runStructure(page, 4);
   expect(rec.structure).toHaveLength(0);
 
+  // CM6 also renders the caret's line when it is out of view. With the caret on the last paragraph its mark is in the
+  // DOM beside the first one, so the edits below have a mark after them to move or drop.
+  await page.locator('#review-source').evaluate(el => {
+    const view = el.__cm6View ?? el.cmView?.view;
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+  });
   const offsets = offsetsOf(source);
   const base = await marks(page);
-  expect(base.length).toBeGreaterThan(0);
+  expect(base.map(mark => mark.from)).toContain(offsets[3]);
   expect(base.map(mark => mark.text)).toEqual(base.map(() => '{0}'));
   for (const mark of base) expect(offsets).toContain(mark.from);
 
@@ -103,10 +127,14 @@ test('structure highlights stay aligned through separator, in-core, cross-segmen
   //    offsets the two changes put them at (the deletion shifts both, the insertion shifts the last one back).
   await dispatch(page, [{ from: offsets[0] + 5, to: offsets[0] + 6, insert: '' }, { from: offsets[2] + 5, to: offsets[2] + 5, insert: 'q' }]);
   await expect(rows(page)).toHaveCount(2);
+  const survivors = [offsets[1] - 1, offsets[3]];
+  // The editor holds both surviving records; the DOM has only those near the view or the caret.
+  await expect.poll(() => records(page)).toEqual(survivors);
+  await show(page, survivors[0]);
   const multi = await marks(page);
   expect(multi.length).toBeGreaterThan(0);
-  const survivors = [offsets[1] - 1, offsets[3]];
   for (const mark of multi) expect(survivors).toContain(mark.from);
+  await show(page, 0);
   await undo(page);
   await expect(rows(page)).toHaveCount(4);
   await expect.poll(() => marks(page)).toEqual(base);

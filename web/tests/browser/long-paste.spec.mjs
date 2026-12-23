@@ -1,7 +1,7 @@
 // Pasting a text over 2,000 characters: one press translates it, with progress and translation in the editor pane.
 import { test, expect } from '@playwright/test';
 import { BASE, S, SE, installRoutes, longPair, switchTo } from '../helpers/semantic-routes.mjs';
-import { expectEditorContains, expectEditorValue, fillEditor } from '../helpers/editor.mjs';
+import { expectEditorContains, expectEditorValue, fillEditor, readEditorSelection } from '../helpers/editor.mjs';
 
 const CAPABILITIES = ['semantic-review-v1', 'translation-context-v1', 'knowledge-retrieval-v1', 'prompt-references-v1'];
 const SIZES = [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
@@ -160,6 +160,11 @@ test('a revised translation is replaced only after confirming, and undo brings i
   const [zh] = LANGUAGES;
   const rec = await openQuick(page, SIZES[0], zh);
   const source = longPair(3).source;
+  await paste(page, source);
+  // One undo takes the pasted article back out, with the caret where it was before the paste.
+  await page.getByRole('button', { name: '撤销修订', exact: true }).click();
+  await expectEditorValue(page, '#review-source', '');
+  expect(await readEditorSelection(page, '#review-source')).toMatchObject({ start: 0, end: 0 });
   await paste(page, source);
   await startButton(page, zh).click();
   await finished(page);
