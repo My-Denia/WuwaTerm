@@ -1063,10 +1063,11 @@ export function DocumentWorkspace() {
     () => scalarLength(effectiveReviewDraft.draft.target),
     [effectiveReviewDraft.draft.target],
   );
+  const reviewDirection = directionOf(effectiveReviewDraft.draft);
   const termTrack = useCallback((longTerms: ReactNode): ReactNode => <WorkspaceTermTrack
     lang={lang} doc={doc} latest={latest} judged={judged} summaryParts={summaryParts} comparison={comparison}
     current={current} source={effectiveReviewDraft.draft.source} target={effectiveReviewDraft.draft.target}
-    direction={directionOf(effectiveReviewDraft.draft)}
+    direction={reviewDirection}
     sourceLength={reviewTrackSourceLength} targetLength={reviewTrackTargetLength}
     sourceCompatible={sourceCompatible} phase={phase} verdictFilter={verdictFilter} onVerdictFilterChange={handleVerdictFilterChange}
     visibleFindings={visibleFindings} findingCounts={findingCounts} activeFindingId={activeFindingId}
@@ -1075,7 +1076,7 @@ export function DocumentWorkspace() {
     onPromoteToTermbase={termbase.promoteToTermbase} longTerms={longTerms}
   />, [
     lang, doc, latest, judged, summaryParts, comparison, current,
-    effectiveReviewDraft.draft.source, effectiveReviewDraft.draft.target, directionOf(effectiveReviewDraft.draft),
+    effectiveReviewDraft.draft.source, effectiveReviewDraft.draft.target, reviewDirection,
     reviewTrackSourceLength, reviewTrackTargetLength,
     sourceCompatible, phase, verdictFilter, handleVerdictFilterChange,
     visibleFindings, findingCounts, activeFindingId, activeVisibleIndex,
