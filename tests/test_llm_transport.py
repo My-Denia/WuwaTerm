@@ -446,13 +446,33 @@ def test_declared_truncation_outranks_the_blank_output_diagnostic():
         pytest.param({"finish_reason": 7}, id="not-text"),
     ],
 )
-def test_finish_reason_without_a_cap_stop_signal_keeps_todays_behaviour(choice):
+def test_finish_reason_without_a_cap_stop_signal_keeps_todays_behaviour(choice, caplog):
     """Missing, null and unknown values must never reject a good answer."""
 
     def handler(request):
         return _completion("  Jinhsi equipped  ", **choice)
 
-    assert _post(handler, purpose="translation") == "Jinhsi equipped"
+    with caplog.at_level(logging.INFO, logger="wuwaterm.llm_transport"):
+        assert _post(handler, purpose="translation") == "Jinhsi equipped"
+    unknown = choice.get("finish_reason") == "max_new_tokens"
+    assert ("unknown finish_reason=max_new_tokens" in caplog.text) == unknown
+
+
+@pytest.mark.parametrize(
+    "finish_reason", ["insufficient_system_resource", "aborted", "error"]
+)
+def test_answer_its_provider_interrupted_is_retried_and_never_delivered(finish_reason):
+    def handler(request):
+        return answers.pop(0)
+
+    half = _completion("Jinhsi equ", finish_reason=finish_reason)
+    answers = [half, _completion("Jinhsi equipped")]
+    assert _post(handler, purpose="t", max_transient_retries=1) == "Jinhsi equipped"
+
+    answers = [half]
+    with pytest.raises(lt.LLMTranslationError) as excinfo:
+        _post(handler, purpose="t")
+    assert excinfo.value.reason == "request"
 
 
 def test_blank_output_without_a_cap_stop_signal_stays_empty_output():
@@ -774,7 +794,6 @@ def test_streamed_answer_equals_the_plain_one(seed, caplog):
         {"finish_reason": None, "done": False},
         {"finish_reason": None, "error": {"message": "x"}},
         {"finish_reason": "error"},
-        {"finish_reason": "insufficient_system_resource"},
     ],
 )
 def test_stream_that_breaks_off_is_retried_and_never_delivered(ending):

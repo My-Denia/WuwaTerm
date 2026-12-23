@@ -22,6 +22,8 @@ does not distribute generated game data or generated SQLite databases.
   In six probe calls to an evaluation endpoint, on segments of 1,361 to 1,798
   characters, the first sentence was complete after 1.9 seconds (median) and
   the whole answer after 7.7 seconds.
+- An answer that the model provider reports as interrupted is requested again.
+  Core used to accept the half answer as a finished one.
 - A streamed translation that is cancelled while its client has stopped
   reading now ends its model call together with the request.
 

@@ -89,11 +89,16 @@ _MAX_LLM_DIAGNOSTIC_COUNT = 2_147_483_647
 # The documented Chat Completions value for "hit the length/token cap" is
 # ``length``; some OpenAI-compatible gateways echo Anthropic's stop
 # vocabulary, where ``max_tokens`` names the same cap. Both mean the content is
-# a prefix of an answer, never a finished one. Every other value - ``stop``,
-# ``tool_calls``, ``content_filter``, a missing field, ``null`` or a value this
-# set does not know - keeps the pre-existing behaviour: only the content is
-# judged.
+# a prefix of an answer, never a finished one.
 _TRUNCATED_FINISH_REASONS = frozenset({"length", "max_tokens"})
+# The provider broke off by itself, so whatever content it sent is unfinished
+# and the same request may succeed: DeepSeek documents the first two, other
+# gateways send ``error``.
+_INTERRUPTED_FINISH_REASONS = frozenset(
+    {"insufficient_system_resource", "aborted", "error"}
+)
+# With these, as with a value no set here knows, only the content is judged.
+_NEUTRAL_FINISH_REASONS = frozenset({"stop", "tool_calls", "content_filter"})
 
 
 def _safe_diagnostic_value(value: object, allowed: frozenset[str], fallback: str) -> str:
@@ -338,14 +343,6 @@ def require_nonblank_llm_output(content: str) -> str:
 _require_nonblank_llm_output = require_nonblank_llm_output
 
 
-def _declares_truncation(choice: dict) -> bool:
-    """True when the choice says the provider stopped at a length cap."""
-    finish_reason = choice.get("finish_reason")
-    # Require a builtin str: a foreign string subclass must not reach the
-    # membership test's hash/equality.
-    return type(finish_reason) is str and finish_reason in _TRUNCATED_FINISH_REASONS
-
-
 def extract_llm_content(data: Any) -> str:
     if not isinstance(data, dict):
         raise ValueError("LLM response is not an object")
@@ -355,13 +352,21 @@ def extract_llm_content(data: Any) -> str:
     first = choices[0]
     if not isinstance(first, dict):
         raise ValueError("LLM choice is not an object")
+    finish_reason = first.get("finish_reason")
+    if not isinstance(finish_reason, str):
+        finish_reason = None
+    if finish_reason in _INTERRUPTED_FINISH_REASONS:
+        # Fails like a dropped connection, so ``max_transient_retries`` of each
+        # caller decides about a retry. Checked before the content, which an
+        # interrupted answer may not have at all.
+        raise httpx.RemoteProtocolError("the provider interrupted its answer")
     message = first["message"]
     if not isinstance(message, dict):
         raise ValueError("LLM message is not an object")
     content = message["content"]
     if not isinstance(content, str):
         raise ValueError("LLM content is not text")
-    if _declares_truncation(first):
+    if finish_reason in _TRUNCATED_FINISH_REASONS:
         # The provider says it stopped early, so whatever content survived is
         # a prefix. It must not reach a caller as a finished translation; the
         # reason stays ``invalid_response`` (unusable model output) and only
@@ -370,6 +375,12 @@ def extract_llm_content(data: Any) -> str:
             TRANSLATION_UNAVAILABLE_NOTICE,
             reason="invalid_response",
             detail="truncated_output",
+        )
+    if finish_reason and finish_reason not in _NEUTRAL_FINISH_REASONS:
+        safe = finish_reason.isascii() and finish_reason.isidentifier()
+        LOGGER.info(
+            "llm provider sent an unknown finish_reason=%s",
+            finish_reason[:40] if safe else "-",
         )
     return require_nonblank_llm_output(content)
 
@@ -879,12 +890,6 @@ def _client_read_timeout(client: httpx.AsyncClient) -> float | None:
     return None
 
 
-# A provider that breaks off after its 200 can only say so inside the stream:
-# DeepSeek documents the last two, other gateways send ``error``.
-_BROKEN_OFF_FINISH_REASONS = frozenset(
-    {"error", "insufficient_system_resource", "aborted"}
-)
-
 # The total for a streamed call that has no deadline around it, because every
 # chunk, also a keep-alive line, resets the read timeout.
 _STREAM_TOTAL_TIMEOUT_FACTOR = 2
@@ -913,10 +918,9 @@ async def _read_streamed_answer(
                 raise httpx.RemoteProtocolError("the provider reported an error")
             body["usage"] = event.get("usage") or body["usage"]
             for choice in event["choices"][:1]:
-                reason = choice.get("finish_reason")
-                if reason in _BROKEN_OFF_FINISH_REASONS:
-                    raise httpx.RemoteProtocolError("the provider broke off")
-                answer["finish_reason"] = reason or answer["finish_reason"]
+                answer["finish_reason"] = (
+                    choice.get("finish_reason") or answer["finish_reason"]
+                )
                 piece = (choice.get("delta") or {}).get("content")
                 if piece:
                     message["content"] += piece
@@ -936,7 +940,7 @@ async def _post_streamed(
 ) -> httpx.Response:
     """POST a ``stream: true`` payload and return the response it adds up to.
 
-    Status mapping, accounting and content checks then stay one path. An answer
+    Status mapping, accounting and content checks then stay one path. A stream
     that breaks off fails like a dropped connection, so it is retried.
     ``on_content`` gets the whole answer so far after every new piece. It runs
     inside the read, so it must neither wait nor raise.
