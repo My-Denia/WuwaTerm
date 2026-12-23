@@ -309,11 +309,25 @@ serve the generated static directory directly from an unauthenticated route.
 ## Limits, sessions and data
 
 The local SQLite database stores aggregate admission windows and counts, not
-manuscripts. Defaults are 6 upstream requests per minute, at most one per second;
-one translation per minute; and per UTC day 240 term lookups, 30 translations,
-12,000 translation input characters, 60 metadata requests and 60 reviews.
-Admissions count even if the upstream request later fails. Configure positive
-integer overrides before starting the process:
+manuscripts. A self-hosted instance has its own defaults, separate from the
+public site's shared pool: 15 upstream requests per calendar minute, at most one
+per second; 12 translations per calendar minute; and per UTC day 5,000 term
+lookups, 1,000 translations, 500,000 translation input characters, 1,000
+metadata requests and 2,000 reviews. Admissions count even if the upstream
+request later fails.
+
+The per-minute defaults are meant to sit under Core's own, so that a long
+manuscript is slowed rather than interrupted. Core allows 30 requests per device
+and 30 model calls in any 60 seconds by default, and a calendar-minute window
+can admit up to twice its limit across a minute boundary. When this instance
+refuses a request the workbench waits and continues by itself; when Core refuses
+one, the run stops (`rate_limited`) or pauses (`llm_budget_exhausted`). The daily
+defaults cap what a runaway script can spend on your model account. If you change
+Core's `WUWATERM_API_RATE_LIMIT_PER_MINUTE` or
+`WUWATERM_API_LLM_CALLS_PER_MINUTE`, keep these in step, and remember that other
+clients of the same Core draw on its model-call budget too.
+
+Configure positive integer overrides before starting the process:
 
 ```text
 WUWATERM_LOCAL_LIMIT_UPSTREAM_PER_MINUTE
