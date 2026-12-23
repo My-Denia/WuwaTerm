@@ -833,6 +833,13 @@ footer div { display:flex; gap:20px; }
 .stream-preview-text { margin:10px 0 0; padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:var(--surface); color:var(--text); font-family:inherit; font-size:13.5px; line-height:1.7; white-space:pre-wrap; overflow-wrap:anywhere; max-height:240px; overflow-y:auto; }
 .stream-skeleton-list { display:grid; gap:6px; margin-top:8px; }
 .stream-skeleton-row { padding:6px 10px; border:1px dashed var(--line); border-radius:6px; color:var(--muted); font-size:12px; background:var(--surface); }
+/* The draft of the segment being written, where the translation will be. */
+.stream-skeleton-row.segment-draft { padding:10px 14px; font-size:14px; line-height:1.75; white-space:pre-wrap; overflow-wrap:anywhere; }
+.segment-draft > .streaming-preview-tag { display:table; margin-bottom:4px; }
+.draft-slot { display:contents; }
+.draft-stack { display:grid; grid-template-columns:minmax(0,1fr); }
+.draft-stack > * { grid-area:1 / 1; }
+.draft-stack > .segment-draft { pointer-events:none; border-color:var(--line-strong); border-radius:10px; }
 
 @media(max-width:639px) {
   .document-workspace[data-mode="quick"] .editor-pane textarea:placeholder-shown { min-height:84px; height:84px; padding-block:8px; }

@@ -21,6 +21,7 @@ import { applySelectedReplacements } from './content-intent.ts';
 import {
   assembleStreamPreview,
   consumeTranslationStream,
+  draftSlot,
   type TranslationStreamCompleteEvent,
   type TranslationStreamErrorEvent,
   type TranslationStreamSegmentEvent,
@@ -1089,6 +1090,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
   if (activeStream) host.rt.activeStream = activeStream;
   host.setState({ translating: true, translationStream: null, notice: null, contextTrimmed: false, inFlight: true, tmReceipt: null });
   const startedAt = host.clock.now();
+  const liveDraft = draftSlot(host, target.trim() ? null : chars(target).length);
 
   const auto = host.getState().workspaceMode === 'quick' && draft.direction === null;
   try {
@@ -1150,7 +1152,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
       let shouldFallbackToSync = false;
       let response: Response | null = null;
       try {
-        response = await host.streamPost('/api/translations/stream', body, { signal: abort.signal });
+        response = await host.streamPost('/api/translations/stream', { ...body, include_drafts: true }, { signal: abort.signal });
       } catch (cause) {
         if (host.rt.disposed || abort.signal.aborted || host.rt.docGeneration !== mine || host.rt.documentEpoch !== startEpoch) return;
         throw cause;
@@ -1229,7 +1231,11 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
                   userEditedTarget: streamTracker.userEditedTarget,
                 };
                 host.setState({ translationStream: streamView });
+              } else if (event.type === 'draft') {
+                // Core trims a draft; the checked text keeps the source's leading blank lines.
+                liveDraft.write(source.slice(0, source.length - source.trimStart().length) + event.text);
               } else if (event.type === 'segment') {
+                liveDraft.clear();
                 streamTracker.receivedAnySegment = true;
                 segmentMap.set(event.index, event);
                 const ordered = [...segmentMap.values()].sort((a, b) => a.index - b.index);
@@ -1426,6 +1432,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
       host.onPoolRefresh();
     }
   } finally {
+    liveDraft.clear();
     if (host.rt.activeStream && host.rt.activeStream.abort === abort) host.rt.activeStream = null;
     if (host.rt.docAbort === abort) host.rt.docAbort = null;
   }

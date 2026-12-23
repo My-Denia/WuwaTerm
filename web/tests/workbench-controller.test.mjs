@@ -10,6 +10,10 @@ import {
   makeChoice, remapAlignmentsForTargetFill, remapAlignmentsForTargetSplice, remapForSplice, remapForTargetFill, sanitizeDuplicateChoices, serializeWorkfile,
 } from '../lib/manuscript.js';
 import { freshSemantic, issueStatus } from '../lib/semantic-state.js';
+import { CAPABILITY_TRANSLATION_STREAM } from '../lib/knowledge-inspect.js';
+import { admitRequest } from '../lib/shared-pool.js';
+import { proxyTranslationRequest, proxyTranslationStreamRequest } from '../lib/wuwaterm-proxy.js';
+import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
 import { FRESH_MATCHER_REVISION, fixture, freshApiReport } from './fixtures/manuscript.mjs';
 import { defaultSemanticResponse, semanticResponse } from './helpers/semantic-fixture.mjs';
 
@@ -1347,4 +1351,200 @@ test('selectInspectorState ignores pure draft.target and draft.source typing edi
 
   unsub();
   doc.dispose();
+});
+
+// A manuscript of two pieces over the real Site proxy and shared pool, with Core stubbed behind either translation route.
+// `spent` uses up that many full-size translations of today's pool first; `refused` is Core's answer to the first send;
+// `site` stands in for the Site's stream route as the browser reaches it.
+const PIECES = [`第一段${'甲'.repeat(1100)}。`, `第二段${'乙'.repeat(1100)}。`];
+const sseFrame = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+const startFrame = (id, text) => sseFrame('start', { request_id: id, protocol_version: 1, direction: 'en', total_segments: 1, segments: [{ index: 0, start: 0, end: Array.from(text).length }] });
+
+async function manuscript(capabilities, { spent = 0, refused, stream, site, env } = {}) {
+  const DB = createPool();
+  const environment = { ...fixtureEnvironment(DB), ...env };
+  for (let i = 0; i < spent; i += 1) {
+    assert.ok((await admitRequest(environment, 'translations', 2000)).ok);
+    DB.advance(60);
+  }
+  const clock = makeClock();
+  const sent = [];
+  let refusal = refused;
+  const fetchImpl = async (url, init) => {
+    const respond = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+    const events = body => new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+    if (url.pathname.endsWith('v1/capabilities')) return respond({ api_version: 'v1', capabilities: [CAPABILITY_TRANSLATION_STREAM], request_id: 'caps' });
+    const body = JSON.parse(init.body);
+    const streamed = url.pathname.endsWith('/stream');
+    sent.push({ streamed, body });
+    const id = `req-${sent.length}`;
+    if (streamed && stream) return events(stream(id, body.text));
+    const error = refusal;
+    refusal = undefined;
+    // Core refuses before the stream opens, or, once it has, with an `error` event.
+    if (error && !(streamed && error.inStream)) return respond({ error: { code: error.code, message: 'no' }, request_id: id }, error.status, error.headers);
+    if (error) return events(startFrame(id, body.text) + sseFrame('error', { request_id: id, code: error.code, message: 'no', completed_segments: 0, retryable: true }));
+    const done = { kind: 'llm', text: `EN ${body.text.slice(0, 3)}`, direction: 'en', dictionary_miss: false, request_id: id };
+    if (!streamed) return respond(done);
+    return events(startFrame(id, body.text)
+      + sseFrame('segment', { index: 0, start: 0, end: Array.from(body.text).length, text: done.text, kind: 'llm', dictionary_miss: false, preview: true })
+      + sseFrame('complete', done));
+  };
+  const doc = createWorkbenchController({
+    clock,
+    initialCapabilities: capabilities,
+    onPoolRefresh: () => {},
+    post: async (_path, input) => {
+      const response = await proxyTranslationRequest({ environment, input, fetchImpl });
+      return { response, value: await response.clone().json() };
+    },
+    streamPost: site ?? (async (_path, input, options) => proxyTranslationStreamRequest({ environment, input, fetchImpl, signal: options?.signal })),
+  });
+  return { doc, DB, clock, sent };
+}
+
+test('a manuscript run is charged, paced and refused over the stream route as over the sync route', async () => {
+  const run = async (capabilities, scenario) => {
+    const { doc, DB, clock, sent } = await manuscript(capabilities, scenario);
+    doc.editText('source', PIECES.join('\n\n'));
+    doc.startTranslateRun();
+    const log = [];
+    for (let step = 0; step < 3; step += 1) {
+      await waitUntil(() => !['idle', 'running'].includes(doc.getSnapshot().run.phase), 500);
+      const { phase, stopCode, stopRequestId, stopRetryAfter, waitUntil: until } = doc.getSnapshot().run;
+      log.push({ phase, stopCode, stopRequestId, stopRetryAfter, waitFor: until && until - clock.now(), pool: DB.row(), target: doc.getSnapshot().draft.target });
+      if (phase === 'done') break;
+      DB.advance(60);
+      if (phase === 'waiting') await clock.advance(60_000);
+      else doc.resumeRun();
+    }
+    doc.dispose();
+    DB.close();
+    return { log, sends: sent.length, streamed: sent.filter(s => s.streamed).length };
+  };
+  const scenarios = [
+    [{}, { phase: 'waiting', stopCode: null, waitFor: 60_000 }],
+    [{ spent: 6 }, { phase: 'paused', stopCode: 'translation_pool_exhausted' }],
+    [{ refused: { code: 'rate_limited', status: 429, headers: { 'retry-after': '7' } } }, { phase: 'stopped', stopCode: 'upstream_rate_limited', stopRequestId: 'req-1', stopRetryAfter: 7 }],
+    [{ refused: { code: 'llm_unavailable', status: 503, inStream: true } }, { phase: 'stopped', stopCode: 'llm_unavailable', stopRequestId: 'req-1' }],
+    [{ refused: { code: 'llm_budget_exhausted', status: 503, inStream: true } }, { phase: 'paused', stopCode: 'llm_budget_exhausted', stopRequestId: 'req-1' }],
+    // The Site has its stream route off: nothing was charged, so the segment goes out once, over the other route.
+    [{ env: { WUWATERM_DISABLE_STREAM_PROXY: '1' } }, { phase: 'waiting' }],
+  ];
+  for (const [scenario, expected] of scenarios) {
+    const sync = await run([], scenario);
+    const stream = await run([CAPABILITY_TRANSLATION_STREAM], scenario);
+    for (const [key, value] of Object.entries(expected)) assert.equal(sync.log[0][key], value, key);
+    assert.deepEqual(stream.log, sync.log);
+    assert.equal(stream.sends, sync.sends);
+    assert.equal(sync.streamed, 0);
+    assert.equal(stream.streamed, scenario.env ? 0 : stream.sends);
+  }
+  // Core lost the route after the segment was charged: the run stops instead of paying for it a second time.
+  const gone = await run([CAPABILITY_TRANSLATION_STREAM], { refused: { code: 'not_found', status: 404 } });
+  assert.equal(gone.log[0].stopCode, 'upstream_not_found');
+  assert.equal(gone.log[0].pool.translation_used, 1);
+});
+
+test('a draft stays out of the manuscript and the saved file until its segment replaces it', async () => {
+  const run = async drafts => {
+    let channel;
+    const stream = (id, text) => new ReadableStream({
+      start(controller) {
+        const push = frame => controller.enqueue(new TextEncoder().encode(frame));
+        push(startFrame(id, text));
+        const at = { index: 0, start: 0, end: Array.from(text).length };
+        channel = {
+          draft: value => drafts && push(sseFrame('draft', { ...at, text: value })),
+          fail: () => { push(sseFrame('error', { request_id: id, code: 'llm_unavailable', message: 'no', completed_segments: 0, retryable: true })); controller.close(); },
+          finish: value => {
+            push(sseFrame('segment', { ...at, text: value, kind: 'llm', dictionary_miss: false, preview: true }));
+            push(sseFrame('complete', { kind: 'llm', text: value, direction: 'en', dictionary_miss: false, request_id: id }));
+            controller.close();
+          },
+        };
+      },
+    });
+    const { doc, DB, clock, sent } = await manuscript([CAPABILITY_TRANSLATION_STREAM], { stream });
+    const next = async () => { await waitUntil(() => channel, 500); const current = channel; channel = undefined; return current; };
+    // Publishes `value` as the draft and checks that nothing but the draft slot took it.
+    const show = async (open, value) => {
+      const before = doc.getSnapshot();
+      open.draft(value);
+      if (drafts) await waitUntil(() => doc.getSnapshot().segmentDraft?.text === value, 500);
+      assert.equal(doc.getSnapshot().draft, before.draft);
+      assert.equal(doc.getSnapshot().history, before.history);
+      assert.ok(!doc.save().content.includes('PROVISIONAL'));
+    };
+    const outcome = () => ({ target: doc.getSnapshot().draft.target, shown: doc.getSnapshot().segmentDraft });
+
+    doc.editText('source', PIECES.join('\n\n'));
+    doc.startTranslateRun();
+    const first = await next();
+    await show(first, 'PROVISIONAL, longer than what follows.');
+    await show(first, 'PROVISIONAL.');
+    first.finish('Final one.');
+    await waitUntil(() => doc.getSnapshot().run.phase === 'waiting', 500);
+    const results = [outcome()];
+    DB.advance(60);
+    await clock.advance(60_000);
+    const second = await next();
+    await show(second, 'PROVISIONAL two.');
+    second.fail();
+    await waitUntil(() => doc.getSnapshot().run.phase === 'stopped', 500);
+    results.push(outcome());
+
+    // Sent again by the user, then stopped while its draft shows.
+    DB.advance(60);
+    doc.resumeRun();
+    await show(await next(), 'PROVISIONAL again.');
+    doc.resetRun();
+    await waitUntil(() => doc.getSnapshot().segmentDraft === null, 500);
+    results.push(outcome());
+
+    // The short-text path takes the same drafts.
+    DB.advance(60);
+    doc.resetRun();
+    doc.editText('target', '');
+    doc.editText('source', '短句。');
+    const translating = doc.translateInReview();
+    const short = await next();
+    await show(short, 'PROVISIONAL short.');
+    short.finish('Short final.');
+    await translating;
+    results.push(outcome());
+    assert.equal(sent.every(s => s.body.include_drafts === true), true);
+    doc.dispose();
+    DB.close();
+    return results;
+  };
+  const results = await run(true);
+  const kept = { target: 'Final one.\n\n', shown: null };
+  assert.deepEqual(results, [kept, kept, kept, { target: 'Short final.', shown: null }]);
+  // A Core without the field sends no `draft` event: the manuscript ends up the same.
+  assert.deepEqual(await run(false), results);
+
+  // The browser loses the Site itself: no `error` event arrives, only a stream that ends or breaks.
+  for (const [lose, code] of [[c => c.close(), 'requestFailed'], [c => c.error(new TypeError('terminated')), 'networkFailed']]) {
+    let line;
+    const site = async () => new Response(new ReadableStream({
+      start(controller) {
+        line = controller;
+        const frames = startFrame('req-1', PIECES[0]) + sseFrame('draft', { index: 0, start: 0, end: Array.from(PIECES[0]).length, text: 'PROVISIONAL.' });
+        controller.enqueue(new TextEncoder().encode(frames));
+      },
+    }), { headers: { 'content-type': 'text/event-stream' } });
+    const { doc, DB } = await manuscript([CAPABILITY_TRANSLATION_STREAM], { site });
+    doc.editText('source', PIECES.join('\n\n'));
+    doc.startTranslateRun();
+    await waitUntil(() => doc.getSnapshot().segmentDraft, 500);
+    lose(line);
+    await waitUntil(() => doc.getSnapshot().run.phase === 'stopped', 500);
+    assert.equal(doc.getSnapshot().run.stopCode, code);
+    assert.equal(doc.getSnapshot().segmentDraft, null);
+    assert.equal(doc.getSnapshot().draft.target, '');
+    assert.equal(doc.getSnapshot().run.items[0].status, 'queued');
+    doc.dispose();
+    DB.close();
+  }
 });

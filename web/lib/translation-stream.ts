@@ -6,6 +6,7 @@ import { decodeStreamFrame, FRAME_SEPARATOR, TranslationStreamParseError } from 
 import {
   validTranslationStreamErrorEvent,
 } from './knowledge-inspect.js';
+import { NetworkError } from './workbench-transport.ts';
 
 export type TranslationStreamSpan = {
   index: number;
@@ -20,6 +21,14 @@ export type TranslationStreamStartEvent = {
   direction: 'en' | 'zh';
   total_segments: number;
   segments: TranslationStreamSpan[];
+};
+
+export type TranslationStreamDraftEvent = {
+  type: 'draft';
+  index: number;
+  start: number;
+  end: number;
+  text: string;
 };
 
 export type TranslationStreamSegmentEvent = {
@@ -64,6 +73,7 @@ export type TranslationStreamErrorEvent = {
 
 export type TranslationStreamEvent =
   | TranslationStreamStartEvent
+  | TranslationStreamDraftEvent
   | TranslationStreamSegmentEvent
   | TranslationStreamProgressEvent
   | TranslationStreamCompleteEvent
@@ -239,4 +249,66 @@ export function assembleStreamPreview(
     out += seg.text;
   }
   return out;
+}
+
+/**
+ * One translation over the stream, answered like the plain request so the caller reads both alike; `onDraft` gets the
+ * unchecked text while the model writes. Null when there is no stream to read and nothing was spent.
+ */
+export async function translateOverStream(
+  streamPost: (path: string, body: object, options?: { signal?: AbortSignal }) => Promise<Response>,
+  body: object,
+  signal: AbortSignal,
+  onDraft: (text: string) => void,
+): Promise<{ response: Response; value: unknown } | null> {
+  const response = await streamPost('/api/translations/stream', body, { signal });
+  if (!response.ok || !(response.headers.get('content-type') ?? '').startsWith('text/event-stream')) {
+    const value = await response.json().catch(() => null) as { reason?: unknown } | null;
+    // Fall back only when nothing was charged: the Site's own refusal comes before admission, and so does a server
+    // without this route. Anything else is the answer, or a second request would be charged again.
+    const unspent = value?.reason === 'translation_stream_unavailable'
+      || (!value?.reason && (response.status === 404 || response.status === 405));
+    return unspent ? null : { response, value };
+  }
+  const end: { complete?: TranslationStreamCompleteEvent; error?: TranslationStreamErrorEvent } = {};
+  await consumeTranslationStream(response, {
+    signal,
+    onEvent: event => {
+      if (event.type === 'draft') onDraft(event.text);
+      else if (event.type === 'complete') end.complete = event;
+      else if (event.type === 'error') end.error = event;
+    },
+  }).catch((cause: unknown) => {
+    // A connection lost while reading is reported like one lost while asking.
+    throw cause instanceof TypeError ? new NetworkError(cause.message, { cause }) : cause;
+  });
+  if (end.complete) return { response, value: end.complete };
+  if (!end.error) throw new TranslationStreamParseError('stream_incomplete', 'Translation stream ended early');
+  // The stream had already answered 200, so its failure takes the shape and the reason names of a refused plain request.
+  const { code, request_id: id } = end.error;
+  const reason = code === 'rate_limited' ? 'upstream_rate_limited' : code === 'internal' ? 'upstream_unavailable' : code;
+  return { response: new Response(null, { status: 502 }), value: { reason, ...(id === 'proxy' ? {} : { request_id: id }) } };
+}
+
+/** Unchecked text of the segment being translated. It is shown at `at` (a scalar offset of the translation; null when
+ * the box already holds an older translation) only while both texts read as when the request left, and is never part of
+ * the document, its history or anything saved. */
+export type SegmentDraft = { source: string; target: string; at: number | null; text: string };
+
+/** Publishes the draft of one request; `clear` removes it unless a later request has published its own. */
+export function draftSlot(host: {
+  getState(): { draft: { source: string; target: string }; segmentDraft: SegmentDraft | null };
+  setState(update: { segmentDraft: SegmentDraft | null }): void;
+}, at: number | null) {
+  const { source, target } = host.getState().draft;
+  let mine: SegmentDraft | null = null;
+  return {
+    write(text: string): void {
+      mine = { source, target, at, text };
+      host.setState({ segmentDraft: mine });
+    },
+    clear(): void {
+      if (mine && host.getState().segmentDraft === mine) host.setState({ segmentDraft: null });
+    },
+  };
 }

@@ -40,6 +40,7 @@ import type { TermbaseEntry } from './termbase.ts';
 import type { TmServiceBasis } from './tm-live-provenance.ts';
 import type { TmEntry, TmSimilarIndex } from './translation-memory.ts';
 import type {
+  SegmentDraft,
   TranslationStreamSegmentEvent,
   TranslationStreamSpan,
 } from './translation-stream.ts';
@@ -317,6 +318,7 @@ export type WorkbenchSnapshot = {
   lastTranslation: QuickTranslation | null;
   /** Session-only progressive streaming preview & edit-protected completion state; never persisted or auto-committed to TM. */
   translationStream: TranslationStreamState | null;
+  segmentDraft: SegmentDraft | null;
   /** How many undone steps redo can bring back; kept in the snapshot so a view re-renders when it changes. */
   redoCount: number;
   /**

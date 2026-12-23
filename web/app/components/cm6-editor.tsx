@@ -23,6 +23,7 @@ import {
   highlightActiveLine,
   keymap,
   placeholder as cmPlaceholder,
+  WidgetType,
   type DecorationSet,
 } from '@codemirror/view';
 import { defaultKeymap } from '@codemirror/commands';
@@ -58,6 +59,8 @@ export type Cm6EditorProps = {
   labelledBy?: string;
   hidden?: boolean;
   highlights?: readonly EditorHighlight[] | null;
+  draft?: { at: number | null; text: string } | null;
+  draftLabel?: string;
   /** Reads the latest handoff snapshot captured from the outgoing textarea immediately before CM6 mounts. */
   consumeInitialHandoff?: () => Cm6HandoffState | null;
   /** Called on focus/blur and right before CM6 unmounts so returning to textarea preserves live focus/selection/scroll. */
@@ -72,6 +75,44 @@ export type Cm6EditorProps = {
 
 const externalSync = Annotation.define<boolean>();
 const setHighlightsEffect = StateEffect.define<DecorationSet>();
+const setDraftEffect = StateEffect.define<DecorationSet>();
+
+/** A draft is drawn between the lines and is not in the document, so no edit, undo, copy or export reaches it. */
+class DraftWidget extends WidgetType {
+  constructor(readonly text: string, readonly label: string) {
+    super();
+  }
+
+  eq(other: DraftWidget) {
+    return other.text === this.text && other.label === this.label;
+  }
+
+  toDOM() {
+    const box = document.createElement('div');
+    box.className = 'stream-skeleton-row segment-draft';
+    box.setAttribute('aria-hidden', 'true');
+    box.dataset.testid = 'segment-draft';
+    box.appendChild(document.createElement('span')).className = 'streaming-preview-tag';
+    box.appendChild(document.createTextNode(''));
+    this.updateDOM(box);
+    return box;
+  }
+
+  updateDOM(box: HTMLElement) {
+    box.firstChild!.textContent = this.label;
+    box.lastChild!.textContent = this.text;
+    return true;
+  }
+}
+
+const draftField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, transaction) {
+    for (const effect of transaction.effects) if (effect.is(setDraftEffect)) return effect.value;
+    return value.map(transaction.changes);
+  },
+  provide: field => EditorView.decorations.from(field),
+});
 
 /**
  * Map existing highlight marks through a local CM6 transaction, immediately removing
@@ -422,6 +463,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
         highlightActiveLine(),
         editorTheme,
         highlightField,
+        draftField,
         workbenchKeymap,
         editableComp.current.of(EditorView.editable.of(!props.disabled)),
         readOnlyComp.current.of(EditorState.readOnly.of(!!props.disabled)),
@@ -754,6 +796,22 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
     if (decorationSetsEqual(currentDecos, nextDecos)) return;
     view.dispatch({ effects: setHighlightsEffect.of(nextDecos), annotations: externalSync.of(true) });
   }, [props.value, props.highlights]);
+
+  // Draw the draft after the value above is in the document. Selection and scrolling are not touched.
+  const { draft, draftLabel = '' } = props;
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const offset = draft && draft.at !== null ? scalarToDomUtf16(props.value, draft.at) : null;
+    let decorations: DecorationSet = Decoration.none;
+    if (draft && offset !== null) {
+      const at = Math.min(offset, view.state.doc.length);
+      // A block widget belongs above the line that starts here, else below the line that ends here.
+      const side = view.state.doc.lineAt(at).from === at ? -1 : 1;
+      decorations = Decoration.set(Decoration.widget({ widget: new DraftWidget(draft.text, draftLabel), block: true, side }).range(at));
+    } else if (view.state.field(draftField) === Decoration.none) return;
+    view.dispatch({ effects: setDraftEffect.of(decorations), annotations: externalSync.of(true) });
+  }, [draft, draftLabel, props.value]);
 
   // Sync disabled / placeholder / aria-describedby / aria-labelledby compartments.
   const { disabled, placeholder, describedBy, labelledBy, id } = props;

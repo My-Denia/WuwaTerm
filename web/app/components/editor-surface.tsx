@@ -80,6 +80,9 @@ type Props = {
   enhanced?: boolean;
   /** Inline highlight spans (raw Unicode scalar offsets) rendered in manuscript CM6 mode. `null` preserves mapped highlights while deferred results recompute; `[]` clears. */
   highlights?: readonly EditorHighlight[] | null;
+  /** The unfinished translation of one segment, drawn in manuscript CM6 mode between the lines at `at`. */
+  draft?: { at: number | null; text: string } | null;
+  draftLabel?: string;
   preview?: boolean;
   previewEmptyText?: string;
   previewAriaLabel?: string;
@@ -546,6 +549,8 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
         labelledBy={props.labelledBy}
         hidden={!!props.preview}
         highlights={props.highlights}
+        draft={props.draft}
+        draftLabel={props.draftLabel}
         consumeInitialHandoff={consumeInitialHandoff}
         onStateSnapshot={handleStateSnapshot}
         onScrollRatio={ratio => {

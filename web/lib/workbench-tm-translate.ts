@@ -11,6 +11,7 @@ import {
   type EstablishedRenderingPromptRef,
   type EstablishedRenderingSegment,
 } from './document-anchor.ts';
+import { CAPABILITY_TRANSLATION_STREAM } from './knowledge-inspect.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { contentHash, isLong, sameAlignments, segmentInputs } from './long-review.ts';
 import { remapForSplice, remapForTargetFill, validAlignments, type AlignmentRemap } from './manuscript.js';
@@ -58,6 +59,7 @@ import {
   type WorkbenchSnapshot,
 } from './workbench-store.ts';
 import { NetworkError, runFailure, thrownCode } from './workbench-transport.ts';
+import { draftSlot, translateOverStream } from './translation-stream.ts';
 import { directionOf } from './direction.js';
 
 function resumablePartialPrefix(d: Draft) {
@@ -762,6 +764,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   const { contextOn, retrievalOn, userMemoryContextOn, longDocLedgerOn, promptRefsOn } = translationRequestFlags(state.capabilities, state.includePromptReferences);
   let coreText = '';
   let contextPayload: Record<string, unknown> = {};
+  let draftAt = chars(d.target).length;
   if (step.kind === 'blank') {
     coreText = slice(sc, step.segment.core_start, step.segment.core_end);
     const prevStep = item.index > 0 ? plan.steps[item.index - 1] : null;
@@ -923,6 +926,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
       return;
     }
     coreText = pairView.sCore;
+    draftAt = pairView.pair.target.end;
     if (contextOn) {
       const segEntries = segmentInputs(pairDraft).items;
       const list = segEntries.map(entry => entry.pair);
@@ -986,19 +990,25 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     return;
   }
   applyLiveContextConsent(host, contextPayload);
+  const streams = !!state.capabilities?.includes(CAPABILITY_TRANSLATION_STREAM);
   const fitted = fitRequestBody({
     text: coreText,
     to: plan.direction,
     ...contextPayload,
     ...(promptRefsOn ? { include_prompt_references: true } : {}),
+    ...(streams ? { include_drafts: true } : {}),
   });
   if (!fitted.fits) {
     host.failRun({ type: 'failed', key: item.key, code: 'bodyTooLarge', classification: { action: 'stop' }, now: host.clock.now() });
     return;
   }
   if (fitted.contextTrimmed) host.setState({ contextTrimmed: true });
+  // The offsets of a staged plan belong to a text that is not on screen yet, so it shows no draft.
+  const liveDraft = draftSlot(host, draftAt);
   try {
-    const { response, value } = await host.post('/api/translations', fitted.body, { signal, allowInvalidJson: true });
+    const { response, value } = (streams
+      ? await translateOverStream(host.streamPost, fitted.body, signal, text => { if (live() && !plan.staged) liveDraft.write(text); })
+      : null) ?? await host.post('/api/translations', fitted.body, { signal, allowInvalidJson: true });
     const body = value && typeof value === 'object' ? value as Record<string, unknown> : null;
     if (!live()) return;
     host.onPoolRefresh();
@@ -1223,6 +1233,8 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     if (live() && !signal.aborted) {
       host.failRun({ type: 'failed', key: item.key, code: thrownCode(cause), classification: { action: 'stop' }, now: host.clock.now() });
     }
+  } finally {
+    liveDraft.clear();
   }
 }
 

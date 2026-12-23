@@ -324,6 +324,7 @@ export class WorkbenchController {
       workspaceMode: options.initialMode ?? 'quick',
       lastTranslation: null,
       translationStream: null,
+      segmentDraft: null,
       redoCount: 0,
       structure: emptyStructure(),
       targetedReview: emptyTargetedReview(),
