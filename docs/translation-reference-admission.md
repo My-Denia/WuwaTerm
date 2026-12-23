@@ -312,8 +312,8 @@ word and can withdraw the name.
 ## Official names in traditional and mixed Chinese
 
 Players write one name in several ways: `维里奈`, `維里奈`, `維裡奈`; `潛謀`, or
-`潜謀` with one character of each script. Translation matches all of them against
-one row, the simplified official name:
+`潜謀` with one character of each script. Translation finds all of them through
+the simplified official name:
 
 - The search reads a copy of the text in which `name_boundary.fold_script`
   replaces each traditional character by its simplified one. The copy is as long
@@ -325,15 +325,24 @@ one row, the simplified official name:
   traditional writing. A character that words of the simplified lexicon use as
   well (`著`, `乾`) is never replaced in a search, so a simplified text reads as
   before.
-- Two kinds of traditional surface stay rows of their own and match only as
-  written: a different wording (`迷霧` is `米丝蒂`), and one with several official
-  names (`父親`), which is offered to a model and never locked.
+- An official traditional surface needs no row of its own when it has one
+  official name and the simplified surface it folds to has that name only. Every
+  other surface keeps its row and matches only as written: another wording
+  (`迷霧` is `米丝蒂`), one of several names of the simplified surface (`巧手烹調`
+  is `Skillful Cooking`, `巧手烹调` also `Life Skill`), and one with several names
+  of its own (`父親`), which is offered to a model and never locked.
+- Where two names of one length overlap, one that the text spells out goes
+  before one that is only found by folding: `小九離開` has `小九`, not `九离`.
 - A two-character name that only speakers carry accepts only its official
   spellings: `賽裡` in `競賽裡` is not the speaker `赛里`, officially `賽里`.
 
 Exact lookup, the candidate search and `review-v2` still compare the official
 traditional surfaces as stored. A character the official text does not use (`説`,
 `妳`) has no pair and matches nothing.
+
+The knowledge search and card admission read the same text once more: folded,
+with withdrawn names blanked out. Term preparation returns it as `search_text`,
+so nothing scans the source a second time.
 
 ## Closed-class skill stem references (`zh->en` only)
 

@@ -28,6 +28,7 @@ from .english_plural import (
 from .models import TermEntry
 from .name_boundary import NameBoundary, fold_script
 from .native_kernel import build_gated_matcher
+from .normalize import has_cjk
 from .term_classification import is_derived_name_entry
 
 
@@ -315,8 +316,8 @@ class TermSpanMatcher:
 
     With a ``name_boundary`` a selected name that cuts a longer, unrecorded
     name (卡洛 in 卡洛娅) is withdrawn here, before any caller sees the span.
-    ``withdrawn=True`` asks for exactly those spans instead, for a reader that
-    searches the text by other means.
+    A ``withdrawn`` list receives where they were, as positions in the context
+    text, for a reader that searches the text by other means.
     """
 
     __slots__ = (
@@ -369,7 +370,7 @@ class TermSpanMatcher:
         ``lockable``.
         """
         def rows() -> Iterator[tuple[str, _ACPattern]]:
-            for order, (source, official) in enumerate(lockable):
+            for written, (source, official) in enumerate(lockable):
                 if not source:
                     continue
                 # The gate only asks whether the matched spelling is one of
@@ -379,7 +380,17 @@ class TermSpanMatcher:
                     if source in official or source in official_equivalent_sources
                     else ("", "")
                 )
+                # Order decides between overlapping names of one length. In a text
+                # that was changed for the search, the projected kind holds only
+                # where the source has these very characters, and there a name
+                # goes before every name the search only finds in the changed
+                # text: 小九離開 has 小九 (Jiu), not 九离 (Jiuli).
+                order = len(lockable) + written
                 yield source, (_KIND_EXACT, order, len(source), source, exact, "")
+                if len(source) > 1 and has_cjk(source):
+                    yield source, (
+                        _KIND_PROJECTED, written, len(source), source, exact, source
+                    )
                 # Unlike a compatibility alias, a literal owner can compete
                 # even when several dictionary surfaces fold to this spelling.
                 # The scanned text is folded, so every pattern is too; without a
@@ -389,7 +400,7 @@ class TermSpanMatcher:
                 ):
                     if folded != source:
                         yield folded, (
-                            _KIND_PROJECTED, order, len(folded), source, exact, folded
+                            _KIND_PROJECTED, written, len(folded), source, exact, folded
                         )
                 if nfkc_spellings:
                     for spelling in spelling_candidates(source):
@@ -445,32 +456,21 @@ class TermSpanMatcher:
         rows: Iterable[tuple[int, int, int, str]],
         context_text: str,
         context_offset: int,
-        withdrawn: bool,
+        withdrawn: list[tuple[int, int]] | None,
     ) -> list[TermSpan]:
-        lockable = self.lockable
         boundary = self.name_boundary
-        if boundary is None:
-            if withdrawn:
-                return []
-        else:
-            rows = [
-                row
-                for row in rows
-                if boundary.cuts_longer_name(
-                    context_text, context_offset + row[0], context_offset + row[1]
-                )
-                is withdrawn
-            ]
-        return [
-            TermSpan(
-                start=int(start),
-                end=int(end),
-                source=str(source),
-                official=lockable[int(order)][1],
-                order=int(order),
+        kept: list[TermSpan] = []
+        for start, end, rank, source in rows:
+            place = context_offset + start, context_offset + end
+            if boundary is not None and boundary.cuts_longer_name(context_text, *place):
+                if withdrawn is not None:
+                    withdrawn.append(place)
+                continue
+            order = rank % len(self.lockable)
+            kept.append(
+                TermSpan(start, end, source, self.lockable[order][1], order)
             )
-            for start, end, order, source in rows
-        ]
+        return kept
 
     def select_spans(
         self,
@@ -480,7 +480,6 @@ class TermSpanMatcher:
         *,
         allow_plural_inflection: bool = False,
         nfkc_spellings: frozenset[str] = frozenset(),
-        withdrawn: bool = False,
     ) -> list[TermSpan]:
         if not text or self.pattern_count == 0:
             return []
@@ -492,7 +491,7 @@ class TermSpanMatcher:
             bool(nfkc_spellings),
             self._native_nfkc_filter(nfkc_spellings),
         )
-        return self._rows_to_spans(rows, context_text, context_offset, withdrawn)
+        return self._rows_to_spans(rows, context_text, context_offset, None)
 
     def select_spans_batch(
         self,
@@ -501,7 +500,7 @@ class TermSpanMatcher:
         *,
         allow_plural_inflection: bool = False,
         nfkc_spellings: frozenset[str] = frozenset(),
-        withdrawn: bool = False,
+        withdrawn: list[tuple[int, int]] | None = None,
     ) -> list[list[TermSpan]]:
         """Select term spans across multiple segments sharing ``context_text``."""
         if not segments:
@@ -530,7 +529,7 @@ class TermSpanMatcher:
         *,
         allow_plural_inflection: bool,
         nfkc_spellings: frozenset[str],
-        withdrawn: bool = False,
+        withdrawn: list[tuple[int, int]] | None = None,
     ) -> list[list[TermSpan]]:
         """Admit literal and normalized hits before the native overlap decision."""
         rows = self._native.select_projected_spans_batch(

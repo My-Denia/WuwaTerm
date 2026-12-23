@@ -127,6 +127,11 @@ def test_zh_hant_surfaces_lock_and_reference_official_pairs(tmp_path: Path) -> N
         ("技能：佩洛，悠著點", "佩洛，悠著點", ["Pero, Easy"]),
         # Several official names: a model chooses, nothing is written without one.
         ("父親來了。", "父親", ["Father", "Chisa's Father"]),
+        # Of the two names of 巧手烹调 only one has this traditional spelling.
+        ("巧手烹調。", "巧手烹調", ["Skillful Cooking"]),
+        # A name as written goes before one of the same length found by folding.
+        ("小九離開了。", "小九", ["Jiu"]),
+        ("九離來了。", "九離", ["Jiuli"]),
     ],
 )
 def test_a_name_is_found_in_any_script_and_shown_as_written(
@@ -142,6 +147,10 @@ def test_a_name_is_found_in_any_script_and_shown_as_written(
         _entry(7, "佩洛，悠着点", "Pero, Easy", category="skill"),
         _entry(8, "父亲", "Father", category="speaker"),
         _entry(9, "父亲", "Chisa's Father", category="speaker"),
+        _entry(10, "巧手烹调", "Skillful Cooking", category="skill"),
+        _entry(11, "巧手烹调", "Life Skill", category="core_term"),
+        _entry(12, "九离", "Jiuli", category="resonator"),
+        _entry(13, "小九", "Jiu", category="resonator"),
     )
     bundle = build_lockable_snapshot(
         {},
@@ -154,6 +163,8 @@ def test_a_name_is_found_in_any_script_and_shown_as_written(
             (7, "佩洛，悠著點"),
             (8, "父親"),
             (9, "父親"),
+            (10, "巧手烹調"),
+            (12, "九離"),
         ),
     )
 
@@ -194,27 +205,33 @@ def test_zh_hans_exact_surface_keeps_ownership_over_zh_hant_alias(
         tmp_path / "terms.db",
         (
             _record(
-                "米丝蒂", "Misty", hant="神威", category="location", source_id="10"
+                "星炬学院",
+                "Startorch Academy",
+                hant="星炬學院",
+                category="location",
+                source_id="10",
             ),
-            _record("神威", "Simplified Owner", category="location", source_id="11"),
+            _record(
+                "星炬學院", "Simplified Owner", category="location", source_id="11"
+            ),
         ),
     )
     translator = SentenceTranslator(db_path)
     try:
         bundle = translator._lockable_bundle()
-        assert dict(bundle.eligible_lockable)["神威"] == ("神威", "Simplified Owner")
+        assert dict(bundle.eligible_lockable)["星炬學院"] == ("星炬學院", "Simplified Owner")
 
         # The canonical row owns the surface and is the only pair the no-model
         # path can substitute; the traditional alias never replaces it.
-        assert [(zh, en) for _, zh, en in translator.lock_terms("神威").locks] == [
-            ("神威", "Simplified Owner")
+        assert [(zh, en) for _, zh, en in translator.lock_terms("星炬學院").locks] == [
+            ("星炬學院", "Simplified Owner")
         ]
         references = translator._lock_terms_with_references(
-            "神威", to_chinese=False
+            "星炬學院", to_chinese=False
         ).references
         assert {ref.as_tuple() for ref in references} == {
-            ("神威", "神威", "Simplified Owner", "location"),
-            ("神威", "米丝蒂", "Misty", "location"),
+            ("星炬學院", "星炬學院", "Simplified Owner", "location"),
+            ("星炬學院", "星炬学院", "Startorch Academy", "location"),
         }
     finally:
         translator.service.close()

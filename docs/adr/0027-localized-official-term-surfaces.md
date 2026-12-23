@@ -195,13 +195,21 @@ text does. Players also write another variant (`維裡奈` for `維里奈`, `西
 Translation now folds the text once and searches it for the simplified name.
 `name_boundary.json` already carried a one-for-one character map read off the
 official parallel text; it is applied to the search copy only, which has the
-same length, so spans still point at the submitted text. The stored surfaces
-that fold to their own simplified row are no longer sources. Two kinds still
-are, matched as written:
+same length, so spans still point at the submitted text. A stored surface is no
+longer a source when it has one official name and the simplified surface it
+folds to has that name only. Every other surface still is one, matched as
+written:
 
 - another wording (`迷霧` for `米丝蒂`), which no character map can reach;
+- one of several names of the simplified surface: `巧手烹調` is `Skillful Cooking`,
+  while `巧手烹调` is also `Life Skill`;
 - a surface with several official names (`父親`, `母親`): offered to a model,
   never locked. Folding alone would have locked it as whichever row is preferred.
+
+Where two names of one length overlap, one the text spells out goes before one
+that only folding finds, so `小九離開` keeps `小九` (Jiu) and is not cut into `九离`
+(Jiuli). The other side of that rule: `歲主角` reads as `主角`, as it did before
+this change, although the simplified `岁主角` reads as `岁主`.
 
 A character that simplified lexicon words use too (`著`, `乾`) is not folded in a
 search, and a two-character name that only speakers carry accepts only its
@@ -213,17 +221,19 @@ nobody thought of, and the matcher would grow with it.
 
 Measured with the 4.0 databases:
 
-- All official traditional text: 385 references gained and 341 withdrawn. Four of
-  the gained ones are wrong (`遞歸` twice, `小小奇蹟`, `九離`), each a word the
+- All official traditional text: 375 references gained and 333 withdrawn. Three
+  of the gained ones are wrong (`遞歸` twice, `小小奇蹟`), each a word the
   simplified text misreads in the same way. Lines whose references differ from
-  those of their simplified line fell from 1,363 to 966. Without a model, 321
-  locks are gained and 338 withdrawn.
+  those of their simplified line fell from 1,363 to 975.
+- The same text without a model: 311 locks gained, the same three wrong, and 329
+  withdrawn. The simplified line locks 310 of the gained ones too, and one of the
+  withdrawn (`錄音` in `錄音機`).
 - All official simplified text: the 179,544 references are the same.
 - Thirteen traditional player manuscripts: eight mentions gained in two of them,
   all right, none lost.
-- The matcher holds 35,171 patterns instead of 44,495 and takes 20.5 MB instead
-  of 25.5 MB; preparing 10,000 characters takes as long as before, within the
-  spread of three runs.
+- Time and memory stay as they were: 10,000 characters take 25 to 28 ms from the
+  text to the knowledge query (before: 19 to 31), and a warmed process holds
+  86.4 MB (before: 88.2).
 
 Exact lookup, `localized-terms-v1`, its candidates and Review-v2 still compare
 the stored surfaces; the database and its revisions do not change.

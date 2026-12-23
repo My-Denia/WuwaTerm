@@ -2334,7 +2334,7 @@ def _scope_background(
 
 def _as_written(source_text: str, prepared: str, surface: str) -> str:
     """The spelling ``source_text`` uses where ``prepared`` spells ``surface``."""
-    span = _find_surface_span(prepared, surface)
+    span = None if surface in source_text else _find_surface_span(prepared, surface)
     return surface if span is None else source_text[span[0] : span[1]]
 
 
@@ -2365,9 +2365,10 @@ def assemble_request_evidence(
     ``knowledge_revision`` and post-verify; KB mentions in the ledger are
     created only for candidates and background facts that actually rendered.
 
-    ``prepared_text`` is ``source_text`` in the databases' spelling, position
-    for position. Cards are admitted against it, then carry the written
-    spelling, so the prompt and the ledger only ever show ``source_text``.
+    ``prepared_text`` is ``source_text`` as the knowledge search read it,
+    position for position: in the databases' spelling and without withdrawn
+    names. Cards are admitted against it, then carry the written spelling, so
+    the prompt and the ledger only ever show ``source_text``.
     """
     view = CanonicalSourceView.from_source(source_text)
     prepared = source_text if prepared_text is None else prepared_text

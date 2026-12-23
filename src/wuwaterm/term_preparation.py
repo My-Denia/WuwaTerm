@@ -10,7 +10,7 @@ from __future__ import annotations
 import bisect
 import re
 import secrets
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
@@ -180,6 +180,8 @@ class PreparedTerms:
     locked_text: str
     locks: tuple[Lock, ...]
     references: tuple[TermReference, ...]
+    # The whole visible text for the knowledge path; see ``_MatchView.search_text``.
+    search_text: str = ""
 
 
 def new_placeholder_prefix(source_text: str) -> str:
@@ -1659,7 +1661,7 @@ class _MatchView:
         *,
         allow_plural_inflection: bool,
         nfkc_spellings: frozenset[str],
-        withdrawn: bool = False,
+        withdrawn: list[tuple[int, int]] | None = None,
     ) -> list[list[TermSpan]]:
         """Select all channels together, using the original fast path when unchanged."""
         if not lockable:
@@ -1692,51 +1694,27 @@ class _MatchView:
             withdrawn=withdrawn,
         )
 
+    def search_text(
+        self,
+        spans: Iterable[TermSpan],
+        withdrawn: Iterable[tuple[int, int]],
+        offset: int = 0,
+    ) -> str:
+        """The source as the knowledge path reads it, position for position.
 
-def _spans_in_text(
-    text: str, matcher: TermSpanMatcher, *, withdrawn: bool
-) -> list[tuple[int, int, str]]:
-    """Every selected (or withdrawn) name as ``(start, end, matched surface)``."""
-    view = _MatchView(
-        text, excluded=getattr(matcher.lockable, "excluded_sources", frozenset())
-    )
-    spans, = view.select(
-        [(text, 0)],
-        matcher.lockable,
-        matcher,
-        allow_plural_inflection=False,
-        nfkc_spellings=matcher.nfkc_spellings,
-        withdrawn=withdrawn,
-    )
-    return [(*view.source_span(span.start, span.end), span.source) for span in spans]
-
-
-def matching_text(text: str, matcher: TermSpanMatcher) -> str:
-    """``text`` as the databases spell it, same length, for the knowledge path.
-
-    A traditional name with its own wording (迷霧 for 米丝蒂) is stored that way
-    and stays as written.
-    """
-    folded = fold_script(text)
-    if folded == text:
+        Traditional characters are simplified, except in a name that is stored
+        with its own traditional wording (迷霧 for 米丝蒂). A name the matcher
+        withdrew is blanked out: 卡洛 inside 卡洛娅 must not come back as a card.
+        """
+        text = fold_script(self.source)
+        for span in spans:
+            if fold_script(span.source) != span.source:
+                start, end = self.source_span(offset + span.start, offset + span.end)
+                text = text[:start] + self.source[start:end] + text[end:]
+        for place in withdrawn:
+            start, end = self.source_span(*place)
+            text = text[:start] + "\ufffc" * (end - start) + text[end:]
         return text
-    for start, end, surface in _spans_in_text(text, matcher, withdrawn=False):
-        if fold_script(surface) != surface:
-            folded = folded[:start] + text[start:end] + folded[end:]
-    return folded
-
-
-def without_cut_names(text: str, matcher: TermSpanMatcher) -> str:
-    """``text`` with every name the matcher withdrew blanked out, same length.
-
-    Knowledge retrieval searches the text itself, so it reads the matcher's
-    decision this way: 卡洛 inside 卡洛娅 must not bring Carlow back as a card.
-    """
-    if not has_cjk(text):
-        return text
-    for start, end, _surface in _spans_in_text(text, matcher, withdrawn=True):
-        text = text[:start] + "\ufffc" * (end - start) + text[end:]
-    return text
 
 
 def prepare_term_segment(
@@ -1795,12 +1773,19 @@ def prepare_term_segment(
         lo, hi = view.source_span(context_offset + left, context_offset + right)
         return lo - source_offset, hi - source_offset
 
+    search_text = ""
     if preselected_spans is None:
+        withdrawn: list[tuple[int, int]] = []
         selected, = view.select(
             [(source, source_offset)], lockable, matcher,
             allow_plural_inflection=allow_plural_inflection,
             nfkc_spellings=nfkc_spellings,
+            withdrawn=withdrawn,
         )
+        if to_chinese is not None:
+            search_text = view.search_text(selected, withdrawn, context_offset)[
+                source_offset : source_offset + len(source)
+            ]
     else:
         selected = list(preselected_spans)
     if to_chinese is not None:
@@ -2082,9 +2067,10 @@ def prepare_term_segment(
                 references,
                 placeholder_prefix=placeholder_prefix,
                 placeholder_offset=placeholder_offset,
-            )
+            ),
+            search_text,
         )
-    return PreparedTerms(assembled_text, tuple(locks), tuple(references))
+    return PreparedTerms(assembled_text, tuple(locks), tuple(references), search_text)
 
 
 def prepare_protected_terms(
@@ -2168,25 +2154,24 @@ def prepare_protected_terms(
         ):
             need_official_paragraphs = True
 
-    batch_results = view.select(
-        [(context_text, 0), *segment_pairs] if need_official_paragraphs else segment_pairs,
+    withdrawn: list[tuple[int, int]] = []
+    context_spans, *segment_primary_spans = view.select(
+        [(context_text, 0), *segment_pairs],
         lockable,
         matcher,
         allow_plural_inflection=allow_plural_inflection,
         nfkc_spellings=nfkc_spellings,
+        withdrawn=withdrawn,
     )
+    search_text = "" if to_chinese is None else view.search_text(context_spans, withdrawn)
+
     context_primary: list[TermSpan] | None = None
     if need_official_paragraphs:
         context_primary = [
             span
-            for span in batch_results[0]
+            for span in context_spans
             if reference_span_admitted(span, query_context, 0)
         ]
-        segment_primary_spans = batch_results[1:]
-    else:
-        segment_primary_spans = batch_results
-
-    if need_official_paragraphs:
         para_spans = _paragraph_spans(query_context)
         official_paragraphs = _paragraphs_with_official_terms(
             query_context,
@@ -2326,6 +2311,7 @@ def prepare_protected_terms(
                 references,
                 placeholder_prefix=placeholder_prefix,
                 placeholder_offset=0,
-            )
+            ),
+            search_text,
         )
-    return PreparedTerms(assembled, tuple(locks), tuple(references))
+    return PreparedTerms(assembled, tuple(locks), tuple(references), search_text)

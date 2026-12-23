@@ -95,7 +95,6 @@ from .term_preparation import (
     QUOTE_PAIRS,
     TermOccurrence as TermOccurrence,
     TermReference as TermReference,
-    matching_text,
     name_position_anchor,
     new_placeholder_prefix,
     prepare_protected_terms,
@@ -205,6 +204,8 @@ class LockedSentence:
     # default keeps every existing LockedSentence call site and every
     # deterministic restore bit-identical.
     references: tuple[TermReference, ...] = ()
+    # What the knowledge search and card admission read instead of the text.
+    search_text: str = ""
 
     def restore(self, translated: str, *, to_en: bool = True) -> str:
         result = translated
@@ -1990,10 +1991,6 @@ class SentenceTranslator:
             names = cached[1]
         return names
 
-    def _matching_text(self, text: str) -> str:
-        """What the knowledge search and card admission read instead of ``text``."""
-        return matching_text(text, self.service.snapshot().lockable_snapshot().matcher)
-
     def _assemble_request_evidence(
         self,
         *,
@@ -2055,9 +2052,8 @@ class SentenceTranslator:
             allow_nfkc_spelling=True,
             single_newline_paragraphs=(context is None),
         )
-        prepared_text = self._matching_text(text)
         kb_result = self.retrieve_domain_knowledge_with_revision(
-            prepared_text,
+            locked.search_text,
             locked=locked,
             to_chinese=to_chinese,
             context=context,
@@ -2065,7 +2061,7 @@ class SentenceTranslator:
         )
         evidence = self._assemble_request_evidence(
             source_text=text,
-            prepared_text=prepared_text,
+            prepared_text=locked.search_text,
             locked=locked,
             to_chinese=to_chinese,
             context=context,
@@ -2348,7 +2344,12 @@ class SentenceTranslator:
                 bundle.soft_casing_index if to_chinese else None
             ),
         )
-        return LockedSentence(prepared.locked_text, prepared.locks, prepared.references)
+        return LockedSentence(
+            prepared.locked_text,
+            prepared.locks,
+            prepared.references,
+            prepared.search_text,
+        )
 
     def _lock_protected_terms(
         self,
@@ -2405,7 +2406,12 @@ class SentenceTranslator:
             extended_matcher_factory=bundle.extended_matcher,
             soft_casing_index=bundle.soft_casing_index if to_chinese else None,
         )
-        return LockedSentence(prepared.locked_text, prepared.locks, prepared.references)
+        return LockedSentence(
+            prepared.locked_text,
+            prepared.locks,
+            prepared.references,
+            prepared.search_text,
+        )
 
     @staticmethod
     def _collapse_blank_lines(answer: str) -> str:
@@ -2542,9 +2548,8 @@ class SentenceTranslator:
             allow_nfkc_spelling=True,
             single_newline_paragraphs=(context is None),
         )
-        prepared_text = self._matching_text(text)
         kb_result = self.retrieve_domain_knowledge_with_revision(
-            prepared_text,
+            locked.search_text,
             locked=locked,
             to_chinese=to_chinese,
             context=context,
@@ -2554,7 +2559,7 @@ class SentenceTranslator:
         kb_revision = kb_result.knowledge_revision
         evidence = self._assemble_request_evidence(
             source_text=text,
-            prepared_text=prepared_text,
+            prepared_text=locked.search_text,
             locked=locked,
             to_chinese=to_chinese,
             context=context,
@@ -3641,10 +3646,9 @@ class SentenceTranslator:
             protected, to_chinese=to_chinese, allow_plural_inflection=to_chinese
         )
         visible_text = _protected_visible_query_text(protected)
-        prepared_text = self._matching_text(visible_text)
         kb_result = (
             self.retrieve_domain_knowledge_with_revision(
-                prepared_text,
+                locked.search_text,
                 locked=locked,
                 to_chinese=to_chinese,
                 context=context,
@@ -3656,7 +3660,7 @@ class SentenceTranslator:
         kb_candidates = kb_result.candidates
         evidence = self._assemble_request_evidence(
             source_text=visible_text,
-            prepared_text=prepared_text,
+            prepared_text=locked.search_text,
             locked=locked,
             to_chinese=to_chinese,
             context=context,

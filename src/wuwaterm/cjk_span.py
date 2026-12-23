@@ -193,9 +193,10 @@ single-character name sets are the v12 ones.
 wuwaterm-cjk-matcher-v18 reads the scanned text and the dictionary spellings
 through the traditional-to-simplified map of ``name_boundary.json``, so one
 simplified row matches every traditional or mixed spelling of a name (維裡奈).
-Only a traditional surface with its own wording (迷霧 for 米丝蒂) or with several
-official names (父親) is still a row of its own, matched as written; offsets and
-shown text stay those of the source.
+Only a traditional surface whose official names are not the one name of that
+simplified row (迷霧 for 米丝蒂, 父親) is still a row of its own, matched as
+written. A name as written goes before an overlapping one of the same length that
+only folding finds. Offsets and shown text stay those of the source.
 """
 
 from __future__ import annotations

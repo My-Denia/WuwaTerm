@@ -10,7 +10,7 @@ from wuwaterm.lookup import build_lockable_snapshot
 from wuwaterm.models import TermEntry
 from wuwaterm.name_boundary import load_name_boundary_table
 from wuwaterm.review import _ReviewIndex
-from wuwaterm.term_preparation import prepare_term_segment, without_cut_names
+from wuwaterm.term_preparation import prepare_term_segment
 
 ENTRIES = tuple(
     TermEntry(index, category, "fixture", str(index), f"Key_{index}", zh, en, "", "")
@@ -79,7 +79,7 @@ def test_every_channel_drops_only_the_cut_occurrence(text, names):
         locked = locked[:start] + "#" + locked[start + len(name) :]
     assert re.sub(r"__WUWA_TERM_\w+?__", "#", prepare(None).locked_text) == locked
 
-    retrieval_text = without_cut_names(text, bundle.matcher)
+    retrieval_text = prepare(False).search_text
     assert len(retrieval_text) == len(text)
     assert {
         start: name

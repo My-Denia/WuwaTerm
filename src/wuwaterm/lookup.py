@@ -457,21 +457,26 @@ def build_lockable_snapshot(
 
     ``zh_hant_surfaces`` are the native Traditional Chinese ``(term_id,
     surface, normalized)`` rows of ``term_localizations``. Matching reads its
-    text through ``fold_script``, so only two kinds of surface stay sources of
-    their own, in each way their dots and brackets are typed: one with its own
-    wording (迷霧 for 米丝蒂), and one with several official names (父親), which
-    is offered to a model but never locked. They match as written, never folded,
-    and resolve to the same official ``(zh, en)`` pairs as their simplified rows.
+    text through ``fold_script``, so a surface with one official name that is
+    also the one name of the simplified surface it folds to needs no source of
+    its own. Every other keeps one: 迷霧 is 米丝蒂, 巧手烹調 is only one of the two
+    names of 巧手烹调, and 父親 has two, so it is offered to a model but never
+    locked. Such a source matches as written, never folded, in each way its dots
+    and brackets are typed, and resolves to the official ``(zh, en)`` pairs of
+    its simplified rows.
     """
     # The snapshot reads the entries again later, so it needs its own fixed copy.
     entries = tuple(entries)
     pre_exclusion_sources = exact_lockable_source_records(entries)
-    own_rows = {
-        surface: owners
-        for surface, owners in zh_hant_source_records(entries, zh_hant_surfaces).items()
-        if {(owner.zh, owner.en) for owner in owners}
-        != {(fold_script(surface), owners[0].en)}
-    }
+    names: dict[str, set[tuple[str, str]]] = {}
+    for entry in entries:
+        if entry.en:
+            names.setdefault(entry.zh, set()).add((entry.zh, entry.en))
+    own_rows = {}
+    for surface, owners in zh_hant_source_records(entries, zh_hant_surfaces).items():
+        found = {(owner.zh, owner.en) for owner in owners} | names.get(surface, set())
+        if len(found) > 1 or found != names.get(fold_script(surface)):
+            own_rows[surface] = owners
     hant_owners = {
         spelling: owners
         for surface, owners in own_rows.items()
@@ -569,7 +574,7 @@ def build_lockable_snapshot(
         {source: official[2] for source, official in sources.items()}
     )
     # Compiling the matcher is the memory peak; let it reuse what these held.
-    del own_rows, hant_owners, aliases, pre_exclusion_sources, sources, pairs, rows
+    del names, own_rows, hant_owners, aliases, pre_exclusion_sources, sources, pairs, rows
     matcher = TermSpanMatcher.build(
         eligible_lockable,
         nfkc_spellings=nfkc_spellings,
