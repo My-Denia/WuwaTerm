@@ -26,12 +26,13 @@ from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 ROOT = Path(SPECPATH).resolve().parent
 SRC = ROOT / "src"
 
-# Only the two package data files the runtime reads from the installed
+# Only the package data files the runtime reads from the installed
 # package. The dictionary (``.db``) and upstream TextMaps are data a user
 # provides, never part of the program.
 datas = [
     (str(SRC / "wuwaterm" / "cjk_words.txt"), "wuwaterm"),
     (str(SRC / "wuwaterm" / "curated_aliases.json"), "wuwaterm"),
+    (str(SRC / "wuwaterm" / "name_boundary.json"), "wuwaterm"),
 ]
 try:
     # service_version() reads the installed distribution's metadata.

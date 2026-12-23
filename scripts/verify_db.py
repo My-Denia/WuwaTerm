@@ -24,6 +24,7 @@ from wuwaterm.db import (  # noqa: E402
     SCHEMA_VERSION,
     compute_localized_terms_revision,
 )
+from wuwaterm.name_boundary import TABLE_RESOURCE, load_name_boundary_table  # noqa: E402
 from wuwaterm.normalize import normalize_text  # noqa: E402
 from wuwaterm.exclusion_metadata import (  # noqa: E402
     parse_free_text_lock_exclusions,
@@ -399,6 +400,24 @@ def _localized_term_errors(
     return errors
 
 
+def _name_boundary_errors(profile_name: str) -> list[str]:
+    """The shipped cut-name table must be measured on the pinned game data.
+
+    A table left behind by a data upgrade does not know the new names yet and
+    withdraws some of them, so the candidate must not be promoted with it.
+    """
+    if profile_name != DEFAULT_SOURCE_PROFILE_NAME:
+        return []
+    measured = load_name_boundary_table().source_commit
+    pinned = get_source_profile(profile_name).pinned_commit
+    if measured == pinned:
+        return []
+    return [
+        f"{TABLE_RESOURCE} was measured on {measured}, the pin is {pinned}; "
+        "run scripts/build_name_boundary.py on this candidate"
+    ]
+
+
 def verify_database(
     path: str | Path,
     *,
@@ -445,6 +464,7 @@ def verify_database(
         if missing:
             errors.append(f"missing or empty categories: {', '.join(missing)}")
         errors.extend(_exact_hit_errors(conn, checks))
+        errors.extend(_name_boundary_errors(profile.name))
         errors.extend(
             _free_text_exclusion_errors(
                 conn, metadata, required=require_free_text_exclusions

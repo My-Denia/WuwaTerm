@@ -309,8 +309,8 @@ knowledge_runtime (thread-safe revision-checked runtime + query)
 
 | Layer | Modules | Must not import |
 |-------|---------|-----------------|
-| Domain core | `attribution_candidates`, `corpus_retrieval`, `dialogue_corpus`, `domain_knowledge`, `entity_graph`, `evidence`, `fuzzy_index`, `knowledge_db`, `knowledge_probes`, `knowledge_runtime`, `lookup`, `native_kernel`, `parallel_example`, `normalize`, `models`, `review`, `cjk_span`, `document_anchor`, `doc_ledger`, `english_plural`, `protected_text`, `segmentation`, `semantic_review_contract`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `term_matching`, `term_preparation`, `termbase`, `text_spans` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules; `sentence` |
-| Pure matching (subset of Domain core) | `attribution_candidates`, `domain_knowledge`, `fuzzy_index`, `knowledge_probes` (pure probe/span extraction for `knowledge_db`: no `sqlite3`, no I/O), `native_kernel`, `parallel_example`, `term_matching`, `term_preparation`, `cjk_span`, `document_anchor`, `protected_text`, `segmentation`, `english_plural`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `termbase`, `text_spans` | `corpus_retrieval`, `db`, `dialogue_corpus`, `entity_graph`, `knowledge_db`, `knowledge_runtime`, `lookup`, `review`, `sqlite3` (including under `TYPE_CHECKING`) |
+| Domain core | `attribution_candidates`, `corpus_retrieval`, `dialogue_corpus`, `domain_knowledge`, `entity_graph`, `evidence`, `fuzzy_index`, `knowledge_db`, `knowledge_probes`, `knowledge_runtime`, `lookup`, `name_boundary`, `native_kernel`, `parallel_example`, `normalize`, `models`, `review`, `cjk_span`, `document_anchor`, `doc_ledger`, `english_plural`, `protected_text`, `segmentation`, `semantic_review_contract`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `term_matching`, `term_preparation`, `termbase`, `text_spans` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules; `sentence` |
+| Pure matching (subset of Domain core) | `attribution_candidates`, `domain_knowledge`, `fuzzy_index`, `knowledge_probes` (pure probe/span extraction for `knowledge_db`: no `sqlite3`, no I/O), `name_boundary`, `native_kernel`, `parallel_example`, `term_matching`, `term_preparation`, `cjk_span`, `document_anchor`, `protected_text`, `segmentation`, `english_plural`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `termbase`, `text_spans` | `corpus_retrieval`, `db`, `dialogue_corpus`, `entity_graph`, `knowledge_db`, `knowledge_runtime`, `lookup`, `review`, `sqlite3` (including under `TYPE_CHECKING`) |
 | Domain + provider | `sentence`, `prompt_references` (per-request `ContextVar` collector and bounded payload shaper for opt-in `prompt-references-v1`), `provider_capabilities`, `translation_cache` (bounded in-memory LRU+TTL cache for exact repeated LLM translations), `translation_plan` (plan, policy, `ProviderProfile`, `SegmentExecutionBudget`, `OperationExecutionBudget`, `TranslationRequestSpec`, request/operation identity, single-source `build_translation_prompt`), `llm_transport` (chat-completion HTTP transport: env resolution, one POST path, error mapping, transport-level execution-budget choke point, redacted per-attempt log), `semantic_review` (semantic-review-v1 engine: prompt, JSON parsing, anchoring, `term_effect`) | presentation and Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Application | `application` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Shared policy | `translation_policy`, `constants`, `exclusion_metadata` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
@@ -460,7 +460,10 @@ source side can opt into the existing admissible NFKC and middle-dot
 spellings. The same module indexes the established rows' case-folded English
 spellings (plus the bounded plural from `english_plural`) for the `en->zh`
 reference channel, so a request looks up its own word sequences instead of the
-runtime doubling its Aho-Corasick matcher. `term_preparation` uses those spans and the supplied dictionary
+runtime doubling its Aho-Corasick matcher. Its matcher also withdraws a
+Chinese name that only cuts a longer, unrecorded one, by the rule in
+`name_boundary`; knowledge retrieval and `review-v2` read that same decision
+instead of judging again. `term_preparation` uses those spans and the supplied dictionary
 snapshot to choose locks, contextual references or unchanged text, then merges
 visible segments in order with one placeholder namespace. `sentence` retains
 the database snapshots, model calls and restoration.
@@ -716,12 +719,14 @@ Observed edges (static imports among shipped modules):
   (only for the opt-in `review-v2` feature `ambiguous-mention-v1`);
   `single_char_context` → `cjk_span` (request-local evidence for ambiguous
   one-character mentions; standard library otherwise); `term_matching` → `cjk_span`, `constants`,
-  `english_plural`, `models`, `term_classification` (no `lookup` or `db`);
+  `english_plural`, `models`, `name_boundary`, `term_classification` (no `lookup` or `db`);
+  `name_boundary` → `cjk_span`, `models` (plus its packaged table);
+  `knowledge_runtime` → `term_preparation` (`without_cut_names` only);
   `term_classification` → `constants`, `models`, `normalize`;
   `skill_references` → `cjk_span`, `models`;
   `builder` → `term_matching` for both free-text exclusion measurements.
-- `lookup` → `db` (read helpers), `models`, `normalize`, `constants`,
-  `term_classification`.
+- `lookup` → `db` (read helpers), `models`, `name_boundary`, `normalize`,
+  `constants`, `term_classification`.
 - `db.insert_records` lazily imports `build_pinyin` (builder-only dependency).
 - Runtime image refuses `bot` and `build-db` and excludes builder tooling,
   serving `api` and `device` commands only

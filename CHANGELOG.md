@@ -25,6 +25,15 @@ does not distribute generated game data or generated SQLite databases.
   it; review's `ambiguous-mention-v1` is unchanged. In the Python API,
   `LlmRuntimeConfig.thinking_auto_max_effort` is gone. Translation cache
   keys change; the cache is in memory only.
+- Translating from Chinese no longer gives a new character the official name of
+  another one whose name is shorter: in `卡洛娅来了`, `卡洛 = Carlow` is not
+  offered any more, because the dictionary does not know `卡洛娅`. The same hit is
+  also gone from no-model output, knowledge cards and `review-v2`, and stays
+  wherever the text uses `卡洛` on its own. A new name can still slip through, and
+  in rare cases a complete name loses its reference. The matcher label moves to
+  `wuwaterm-cjk-matcher-v16` (`MATCHER_REVISION =
+  6c464d95be844517dd6473f07f9dd363ac94dd9b4eedceec3fe41573e9e413b8`), so stored
+  `review-v2` resolution contexts are re-reviewed. No database rebuild is needed.
 - A protected-text request with `fallback_to_plain` now logs why the protected
   attempt was rejected before it retries as plain text.
 

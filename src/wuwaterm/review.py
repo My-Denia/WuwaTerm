@@ -43,6 +43,7 @@ from .lookup import (
     zh_hant_source_records,
 )
 from .models import TermEntry
+from .name_boundary import NameBoundary
 from .native_kernel import build_review_scanner
 from .single_char_context import (
     ContextEntity,
@@ -551,6 +552,7 @@ class _ReviewIndex:
         "zh_hant_variants",
         "zh_hant_by_zh",
         "exact_surfaces",
+        "name_boundary",
         "_scanner",
         "_scanner_zh_hant",
         "_hant_scanner_lock",
@@ -573,6 +575,7 @@ class _ReviewIndex:
         nfkc_spellings: frozenset[str],
         scanner: Any,
         has_patterns: bool,
+        name_boundary: NameBoundary,
     ) -> None:
         self.surfaces = surfaces
         self.reference_only_sources = reference_only_sources
@@ -583,6 +586,7 @@ class _ReviewIndex:
         self.zh_hant_variants = zh_hant_variants
         self.zh_hant_by_zh = zh_hant_by_zh
         self.exact_surfaces = exact_surfaces
+        self.name_boundary = name_boundary
         self._scanner = scanner
         # Built on the first v2 call that actually has native Hant surfaces:
         # v1 keeps the exact scanner above, and a Hant-free database never
@@ -599,6 +603,7 @@ class _ReviewIndex:
         *,
         reference_only_sources: frozenset[str] | None = None,
         zh_hant_surfaces: Sequence[tuple[int, str, str]] = (),
+        name_boundary: NameBoundary | None = None,
     ) -> _ReviewIndex:
         surfaces = _surface_index(entries)
         ref_only = (
@@ -656,6 +661,7 @@ class _ReviewIndex:
             nfkc_spellings=nfkc_spellings,
             scanner=scanner,
             has_patterns=bool(patterns),
+            name_boundary=name_boundary or NameBoundary(entries, zh_hant_surfaces),
         )
 
     def is_zh_hant_alias(self, surface: str) -> bool:
@@ -747,6 +753,10 @@ class _ReviewIndex:
                 order=int(order),
             )
             for start, end, order, surface in rows
+            # The translator is not given a name that only cuts a longer one,
+            # so review-v2 must not ask the target for it. v1 stays frozen.
+            if not apply_v2_gates
+            or not self.name_boundary.cuts_longer_name(source, int(start), int(end))
         ]
 
 
@@ -771,7 +781,9 @@ def _review_index_for(snapshot: ReviewSnapshot) -> _ReviewIndex:
             snapshot.entries,
             reference_only_sources=ref_only,
             zh_hant_surfaces=snapshot.zh_hant_surfaces,
+            name_boundary=cache.name_boundary,
         )
+        cache.name_boundary = built.name_boundary
         cache.review_index = built
         return built
 

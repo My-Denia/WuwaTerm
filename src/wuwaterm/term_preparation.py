@@ -21,7 +21,7 @@ from .cjk_span import (
 from .domain_knowledge import has_query_domain_context
 from .english_plural import plural_forms
 from .knowledge_probes import iter_latin_token_spans
-from .normalize import LINE_BREAK_RE, LINE_BREAKS, match_view
+from .normalize import LINE_BREAK_RE, LINE_BREAKS, has_cjk, match_view
 from .text_spans import clause_units
 from .protected_text import ProtectedText
 from .skill_references import SkillReference, skill_occurrences
@@ -39,7 +39,6 @@ from .term_matching import (
     resolve_matcher,
     spelling_candidates,
 )
-
 
 # Names can be ordinary words in English; the model needs context to choose.
 # In the other direction every term is a reference so English can inflect it.
@@ -1651,6 +1650,7 @@ class _MatchView:
         *,
         allow_plural_inflection: bool,
         nfkc_spellings: frozenset[str],
+        withdrawn: bool = False,
     ) -> list[list[TermSpan]]:
         """Select all channels together, using the original fast path when unchanged."""
         if not lockable:
@@ -1667,6 +1667,7 @@ class _MatchView:
                 parts,
                 allow_plural_inflection=allow_plural_inflection,
                 nfkc_spellings=nfkc_spellings,
+                withdrawn=withdrawn,
             )
         return active.select_projected_spans_batch(
             self.text,
@@ -1676,7 +1677,33 @@ class _MatchView:
             self.excluded,
             allow_plural_inflection=allow_plural_inflection,
             nfkc_spellings=nfkc_spellings,
+            withdrawn=withdrawn,
         )
+
+
+def without_cut_names(text: str, matcher: TermSpanMatcher) -> str:
+    """``text`` with every name the matcher withdrew blanked out, same length.
+
+    Knowledge retrieval searches the text itself, so it reads the matcher's
+    decision this way: 卡洛 inside 卡洛娅 must not bring Carlow back as a card.
+    """
+    if not has_cjk(text):
+        return text
+    view = _MatchView(
+        text, excluded=getattr(matcher.lockable, "excluded_sources", frozenset())
+    )
+    spans, = view.select(
+        [(text, 0)],
+        matcher.lockable,
+        matcher,
+        allow_plural_inflection=False,
+        nfkc_spellings=matcher.nfkc_spellings,
+        withdrawn=True,
+    )
+    for span in spans:
+        start, end = view.source_span(span.start, span.end)
+        text = text[:start] + "\ufffc" * (end - start) + text[end:]
+    return text
 
 
 def prepare_term_segment(

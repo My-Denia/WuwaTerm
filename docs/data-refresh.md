@@ -121,6 +121,21 @@ upstream marks `dnt/` (performance labels) and development placeholders
 `X (Past)`) is removed only when the plain pair does not collide with another
 record.
 
+## Move the pinned game data
+
+A pull request that moves the pin in `src/wuwaterm/constants.py` also re-measures
+`src/wuwaterm/name_boundary.json`, between the build and the verification above:
+
+```bash
+.venv/bin/python scripts/build_name_boundary.py data/terms.candidate.db --data-dir data/wutheringdata
+```
+
+The file records the commit it was measured on. `scripts/verify_db.py` rejects
+every candidate while that differs from the pin, and so do its tests in CI. A
+table left on older data withdraws some of the new characters' names. Rebuilding
+on unchanged data writes the same bytes, so nobody else needs this step. It takes
+about 20 seconds.
+
 ## Lookup
 
 ```bash

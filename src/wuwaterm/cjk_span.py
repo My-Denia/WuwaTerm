@@ -173,6 +173,14 @@ unchanged. The same request can give a different prompt and a different
 report than v12, so stored v12 resolution contexts and saved manuscript
 segment results go stale by the existing freshness rule and are re-reviewed,
 and translation cache keys change with the revision.
+
+wuwaterm-cjk-matcher-v16 withdraws a two- or three-character name that only
+cuts a longer, unrecorded name (卡洛 = Carlow inside 卡洛娅), see
+``name_boundary``. Translation references, no-model locks, knowledge
+retrieval and review-v2's source side read the same decision. The matcher
+functions, lexicon slice and single-character name sets are the v12 ones, so
+the measured table is not hashed here: it moves with the pinned game data, and
+the dictionary revision already separates those.
 """
 
 from __future__ import annotations
@@ -366,4 +374,4 @@ def crosses_cjk_word_boundary(text: str, start: int, end: int) -> bool:
     return bool(native_lexicon_gate().crosses_cjk_word_boundary(text, start, end))
 
 
-MATCHER_REVISION = "0134022f03002ef1092e0650968a03ab9a779d90509dfbec80c9a5baf2da2aca"
+MATCHER_REVISION = "6c464d95be844517dd6473f07f9dd363ac94dd9b4eedceec3fe41573e9e413b8"
