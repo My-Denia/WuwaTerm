@@ -71,8 +71,9 @@ for (const size of SIZES) {
       await expect(page.locator('#review-target')).toBeInViewport();
       await shot(page, testInfo, `3-translating-${tag}`, { dark: language.code === 'zh' });
 
-      // Segments not reached yet are not reported as unpaired.
+      // Segments not reached yet are not reported as unpaired, by the banner or by a segment card.
       await expect(page.locator('.mismatch-banner')).toHaveCount(0);
+      await expect(page.locator('.segment-chip').filter({ hasText: language.s.segManual })).toHaveCount(0);
       await expect(copyButton(page, language)).toHaveCount(0);
 
       release();
