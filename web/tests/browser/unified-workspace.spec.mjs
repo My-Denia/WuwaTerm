@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { serializeWorkfile } from '../../lib/manuscript.js';
 import { msg } from '../../lib/messages.ts';
 import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
-import { expectEditorValue, fillEditor } from '../helpers/editor.mjs';
+import { expectEditorValue, fillEditor, openReview } from '../helpers/editor.mjs';
 import { S, fillPair, openWorkbench, rng, semanticResponse } from '../helpers/semantic-routes.mjs';
 
 // One document workspace: quick translation and manuscript review are two layouts of one controller. A long text, an
@@ -101,6 +101,20 @@ test('quick translation fills the shared document, and passing 2,000 characters 
   expect(await storage(page)).toEqual({ local: 0, session: 0, idb: 0 });
 });
 
+test('updating a translation is the main button only while it is still the machine text', async ({ page }) => {
+  await open(page);
+  await page.locator('#review-source').fill('今汐。');
+  await page.getByRole('button', { name: m.translation.submitIdle, exact: true }).click();
+  await expect(page.locator('#review-target')).toHaveValue('Jinhsi.');
+  await page.getByRole('button', { name: w.openManuscript, exact: true }).click();
+  await fillEditor(page, '#review-source', '今汐。今汐。');
+  const update = page.getByRole('button', { name: m.review.translateUpdate, exact: true });
+  await expect(update).not.toHaveClass(/secondary-button/);
+  await fillEditor(page, '#review-target', 'My own wording.');
+  await fillEditor(page, '#review-source', '今汐。今汐。今汐。');
+  await expect(update).toHaveClass(/secondary-button/);
+});
+
 test('opening manuscript review keeps the quick translation and its direction, and a check runs on the same document', async ({ page }) => {
   await open(page);
   await page.getByLabel(m.translation.directionAria).selectOption('en');
@@ -111,6 +125,8 @@ test('opening manuscript review keeps the quick translation and its direction, a
   await expect(mode(page)).toHaveAttribute('data-mode', 'manuscript');
   await expectEditorValue(page, '#review-source', '今汐。');
   await expect(page.getByLabel(m.review.directionAria)).toHaveValue('en');
+  // The texts came from this page's translation, so the check is asked for inside the review panel.
+  await openReview(page);
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
   // Back to quick: still the same document.
@@ -141,6 +157,7 @@ test('redo brings back an edit that took alignments out, and undo restores them 
   ];
   const file = serializeWorkfile({ source: SOURCE, target: TARGET, direction: 'en', alignments, choices: [], history: [] });
   await page.getByLabel(m.review.importFileAria).setInputFiles({ name: 'aligned.json', mimeType: 'application/json', buffer: Buffer.from(file) });
+  await openReview(page);
   const summary = page.locator('.alignment-panel summary');
   const count = n => m.review.alignmentSummaryCount.replace('{n}', String(n));
   const redo = page.getByRole('button', { name: w.redo, exact: true });

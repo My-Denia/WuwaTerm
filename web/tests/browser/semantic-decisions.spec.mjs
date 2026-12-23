@@ -40,7 +40,6 @@ test('accept, adjust and ignore each rewrite or record, jump to the next open is
   await expect(notice(page)).toHaveText(S.notices.allHandled);
   await expect(filter(page, S.statusHandled, 3)).toBeVisible();
   await expect(filter(page, S.statusPending, 0)).toBeVisible();
-  await expect(page.getByRole('group', { name: S.overviewAria })).toContainText(fill(S.overviewSemantic, { n: 3, pending: 0 }));
   await filter(page, S.statusHandled, 3).click();
   await expect(page.locator('.semantic-item .semantic-state')).toHaveText([S.statuses.accepted, S.statuses.adjusted, S.statuses.ignored]);
 });

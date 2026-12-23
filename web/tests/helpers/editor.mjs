@@ -143,8 +143,37 @@ export async function editorSelectionInView(page, selector) {
   });
 }
 
+/** Open one of the two folded menus of manuscript mode: `tools-menu` above the editors, `export-menu` below them. */
+export async function openMenu(page, testId) {
+  const menu = page.getByTestId(testId);
+  if (!await menu.evaluate(node => node.open)) await menu.locator('> summary').click();
+}
+
+/** The manuscript review panel starts closed: open it without sending a request, with its folded sections unfolded. */
+export async function openReview(page) {
+  if (await page.locator('.document-workspace[data-mode="quick"]').count()) return;
+  const panel = page.locator('#workspace-inspector');
+  await expect(panel).toBeAttached();
+  await page.evaluate(() => {
+    // Sections that render later unfold as they appear, once each.
+    if (window.__unfoldReview) return;
+    const unfold = () => document.querySelectorAll('details.review-section:not([data-unfolded])')
+      .forEach(node => { node.dataset.unfolded = ''; node.open = true; });
+    window.__unfoldReview = new MutationObserver(unfold);
+    window.__unfoldReview.observe(document.documentElement, { childList: true, subtree: true });
+    unfold();
+  });
+  if (await panel.isVisible()) return;
+  await openMenu(page, 'tools-menu');
+  await page.getByTestId('tools-menu').locator('[data-open-panel="terms"]').click();
+  await page.getByTestId('tools-menu').locator('> summary').click();
+  await page.locator('[data-inspector-tab="review"]').click();
+  await expect(panel).toBeVisible();
+}
+
 /** Open one of the right-hand Unified Inspector tabs in manuscript mode (`review` | `terms` | `memory`). */
 export async function openInspectorTab(page, tab) {
+  await openReview(page);
   const btn = page.locator(`[data-inspector-tab="${tab}"]`);
   if (await btn.count()) {
     await btn.click();

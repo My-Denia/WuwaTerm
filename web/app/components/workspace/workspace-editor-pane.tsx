@@ -1,12 +1,11 @@
 'use client';
 
-import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { detectSingleTermCandidate } from '../../../lib/content-intent';
 import { fill, msg } from '../../../lib/messages';
 import type { PoolView } from '../../../lib/runtime-store';
 import { semanticMsg } from '../../../lib/semantic-messages';
 import type { ProofsheetDelimiter } from '../../../lib/structured-formats';
-import type { TmActiveSegment } from '../../../lib/tm-segment';
 import type { UiLanguage } from '../../../lib/ui-language';
 import { isLocalCore } from '../../../lib/ui-runtime';
 import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
@@ -21,7 +20,7 @@ import {
   type EditorSurfaceHandle,
 } from '../editor-surface';
 import type { TermbaseExternalFeedback } from '../my-terms';
-import { PromptReferencesPanel, RetrievalModeControl } from '../prompt-references-panel';
+import { PromptReferencesPanel } from '../prompt-references-panel';
 import { RequestId } from '../request-feedback';
 import { TranslateRun } from './translate-run';
 import { WORKSPACE_HIGHLIGHT_CAP } from './workspace-highlights';
@@ -31,7 +30,7 @@ const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
   capabilities: s.capabilities,
   includePromptReferences: s.includePromptReferences,
   sendUserMemoryReferences: s.sendUserMemoryReferences,
-  retrievalMode: s.retrievalMode,
+  usePrecedents: s.usePrecedents,
   draft: s.draft,
   choices: s.choices,
   reports: s.reports,
@@ -56,21 +55,12 @@ const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
   entityProfiles: s.entityProfiles,
 });
 
-const PHONE = '(max-width: 540px)';
-function watchPhoneWidth(onChange: () => void) {
-  const media = window.matchMedia(PHONE);
-  media.addEventListener('change', onChange);
-  return () => media.removeEventListener('change', onChange);
-}
-/** A phone keeps the two lookups in the toolbar row and folds the other tools into the manuscript's More menu. */
-function usePhoneWidth() {
-  return useSyncExternalStore(watchPhoneWidth, () => window.matchMedia(PHONE).matches, () => false);
-}
+const selectSendingRun = (s: WorkbenchSnapshot) => s.run.kind === 'translate' && (s.run.phase === 'running' || s.run.phase === 'waiting');
 
-/** Rarely used tools, exports and debugging switches, folded so the main actions stay few. */
-function MoreActions({ label, children }: { label: string; children: ReactNode }) {
+/** Rarely used tools, exports and switches, folded so the main actions stay few. */
+function MoreActions({ label, testId, children }: { label: string; testId: 'tools-menu' | 'export-menu'; children: ReactNode }) {
   return (
-    <details className="more-actions-menu" data-testid="more-actions-menu">
+    <details className="more-actions-menu" data-testid={testId}>
       <summary className="secondary-button">{label}</summary>
       <div className="more-actions-list">{children}</div>
     </details>
@@ -82,7 +72,6 @@ type Props = {
   doc: WorkbenchController;
   pool: PoolView;
   quick: boolean;
-  knowledgeOn: boolean;
   promptRefsOn: boolean;
   contextOn: boolean;
   sourceLength: number;
@@ -114,7 +103,6 @@ type Props = {
   onHighlightClick: (side: 'source' | 'target', info: EditorHighlightClickInfo) => void;
   onPromoteSelection: () => void;
   onConcordanceSelection: () => void;
-  activeTmSegment: TmActiveSegment;
   sourceHighlights: readonly EditorHighlight[] | null | undefined;
   targetHighlights: readonly EditorHighlight[] | null | undefined;
   omittedHighlights?: number;
@@ -123,7 +111,15 @@ type Props = {
   fileBox: RefObject<HTMLInputElement | null>;
   onSubmit: (event: FormEvent) => void;
   onTranslateQuick: (event: FormEvent) => void;
-  onCheckFreshBasis: () => void;
+  /** The review panel beside the manuscript: closed until asked for, with the number of things it holds to handle. */
+  reviewOpen: boolean;
+  reviewCount: number;
+  /** Parts that have to be split by hand; said next to the texts while the panel is closed. */
+  manualSplits: number;
+  onToggleReview: () => void;
+  onOpenPanel: (tab: 'review' | 'terms' | 'memory') => void;
+  hasPersonalEntries: boolean;
+  semanticOn: boolean;
   onTranslateInReview: () => void;
   onEditorScroll: (origin: 'source' | 'target', ratio: number) => void;
   onCursorChange: (side: 'source' | 'target', offset: ScalarOffset) => void;
@@ -149,7 +145,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   doc,
   pool,
   quick,
-  knowledgeOn,
   promptRefsOn,
   contextOn,
   sourceLength,
@@ -181,7 +176,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   onHighlightClick,
   onPromoteSelection,
   onConcordanceSelection,
-  activeTmSegment,
   sourceHighlights,
   targetHighlights,
   omittedHighlights = 0,
@@ -190,7 +184,13 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   fileBox,
   onSubmit,
   onTranslateQuick,
-  onCheckFreshBasis,
+  reviewOpen,
+  reviewCount,
+  manualSplits,
+  onToggleReview,
+  onOpenPanel,
+  hasPersonalEntries,
+  semanticOn,
   onTranslateInReview,
   onEditorScroll,
   onCursorChange,
@@ -290,7 +290,9 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const latest = reports.at(-1) ?? null;
   // The last whole-text translation describes the editors only while both texts are still the ones it produced.
   const quickResult = lastTranslation && lastTranslation.source === source && lastTranslation.text === target ? lastTranslation : null;
-  const translatePrimary = !!source.trim() && !target.trim();
+  // Translating leads with no translation yet, or when the source moved on from a translation still as the machine wrote
+  // it: an edited one must not be one click on the main button from being replaced.
+  const translatePrimary = !!source.trim() && (!target.trim() || (lastTranslation?.text === target && lastTranslation.source !== source));
   // Over 2,000 characters the translate button runs the segment-by-segment translation and sits, with the run's progress,
   // between the source and the translation (above both when they are side by side).
   const longSource = sourceLength > 2000;
@@ -335,9 +337,33 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   );
   const translationClosedNotice = translationClosed && <p className="notice-state">{pool.kind === 'success' && !pool.data.translation_enabled ? m.tMsg.translation_disabled : m.tMsg.translation_pool_exhausted}</p>;
   const translateButton = !quick && !canResumeRun && ((!!source.trim() && (!target.trim() || sourceDirtyForTranslation)) || translating)
-    && <button className={translatePrimary ? undefined : 'secondary-button'} type="button" disabled={!source.trim() || phase === 'loading' || translating || semanticRunActive || snapshot.tmPreparing || translationClosed} onClick={onTranslateInReview}>{translating || snapshot.tmPreparing ? m.review.translateLoading : target.trim() ? m.review.translateUpdate : longSource ? semanticMsg(lang).translateLong : m.review.translateIdle}</button>;
-  const translateRun = !quick && <TranslateRun doc={doc} lang={lang} translationClosed={translationClosed} copied={copied} onCopy={onCopyTranslation} />;
-  const foldTools = usePhoneWidth() && !quick;
+    && <button className={translatePrimary ? undefined : 'secondary-button'} type="button" disabled={!source.trim() || phase === 'loading' || translating || semanticRunActive || snapshot.tmPreparing || translationClosed} onClick={onTranslateInReview}>{translating || snapshot.tmPreparing ? m.review.translateLoading : target.trim() ? m.review.translateUpdate : semanticMsg(lang).translateLong}</button>;
+  const sendingRun = useWorkbenchSelector(doc, selectSendingRun);
+  const hasText = Boolean(source.trim() || target.trim());
+  const bothTexts = !!source.trim() && !!target.trim();
+  // One way into the review at a time, under one name: texts that did not come from this page and have no result yet
+  // get a submit button, which asks for one; otherwise a button that only opens and closes the panel.
+  const checkSubmit = !quick && !longInput && bothTexts && !latest && !reviewOpen && reviewCount === 0 && validInput && !reviewsClosed && lastTranslation?.text !== target;
+  // A translation on its way is not offered for checking yet; an open panel can still be closed.
+  const reviewToggle = !quick && !checkSubmit && (reviewOpen || (!sendingRun && !translating && (reviewCount > 0 || bothTexts)))
+    && <button type="button" className="secondary-button" data-testid="review-toggle" aria-expanded={reviewOpen} aria-controls="workspace-inspector" onClick={onToggleReview}>
+      {reviewOpen ? w.reviewClose : w.reviewOpen}{reviewCount > 0 && ` · ${reviewCount}`}
+    </button>;
+  const showManualSplits = () => {
+    onOpenPanel('review');
+    requestAnimationFrame(() => {
+      const banner = document.querySelector('.mismatch-banner');
+      banner?.scrollIntoView({ block: 'nearest' });
+      banner?.querySelector('button')?.focus({ preventScroll: true });
+    });
+  };
+  const translateRun = !quick && <>
+    {!reviewOpen && manualSplits > 0 && <p className="notice-state manual-split-notice" role="status">
+      {fill(semanticMsg(lang).mismatchInEditor, { n: manualSplits })}{' '}
+      <button type="button" className="text-button" onClick={showManualSplits}>{semanticMsg(lang).mismatchOpen}</button>
+    </p>}
+    <TranslateRun doc={doc} lang={lang} translationClosed={translationClosed} copied={copied} onCopy={onCopyTranslation}>{reviewToggle}</TranslateRun>
+  </>;
   const viewTools = <>
     <button
       type="button"
@@ -385,27 +411,11 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
     if (event.target.closest('#review-source, [data-editor-id="review-source"]')) lastSide.current = 'source';
   }}>
     {!quick && !latest && !source.trim() && !target.trim() && choices.length === 0 && (
-      <ol className="guide-steps" aria-label={m.review.guideAria} role="list">
-        {m.review.guide.map((step, i) => <li key={i}><strong>{step.title}</strong><span>{step.body}</span></li>)}
-      </ol>
+      <p className="track-note">{m.review.emptyGuide}</p>
     )}
     <form onSubmit={quick ? onTranslateQuick : onSubmit}>
-      <div className="editor-toolbar" role="group" aria-label={w.editorToolbarAria}>
-        {!quick && (
-          <button
-            type="button"
-            className="secondary-button toolbar-toggle layout-toggle"
-            aria-pressed={editorLayout === 'split'}
-            data-editor-layout={editorLayout}
-            onClick={onToggleEditorLayout}
-          >
-            {editorLayout === 'split' ? w.layoutSplit : w.layoutStacked}
-          </button>
-        )}
-        {!foldTools && viewTools}
-        {!quick && <button type="button" className="secondary-button toolbar-toggle" data-testid="lookup-selection"
-          onClick={() => onLookupSelection(lastSide.current)}>{m.consistency.lookup}</button>}
-        {(!quick || Boolean(source.trim() || target.trim())) && (
+      {(!quick || hasText) && <div className="editor-toolbar" role="group" aria-label={w.editorToolbarAria}>
+        {hasText && (
           <button
             type="button"
             className="secondary-button toolbar-toggle"
@@ -416,18 +426,40 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             {m.contextInspect.toolbarButton}
           </button>
         )}
-        {!foldTools && selectionTools}
-        {!quick && structuredPillText && (
-          <span className="toolbar-format-pill" data-testid="structured-format-pill">
-            {structuredPillText}
-          </span>
-        )}
-        {!quick && activeTmSegment.total > 1 && (
-          <span className="toolbar-segment-pill" data-testid="editor-segment-indicator">
-            {fill(w.segmentIndicator, { i: activeTmSegment.index + 1, n: activeTmSegment.total })}
-          </span>
-        )}
-      </div>
+        <MoreActions label={w.toolsMore} testId="tools-menu">
+          {!quick && (
+            <button
+              type="button"
+              className="secondary-button toolbar-toggle layout-toggle"
+              aria-pressed={editorLayout === 'split'}
+              data-editor-layout={editorLayout}
+              onClick={onToggleEditorLayout}
+            >
+              {editorLayout === 'split' ? w.layoutSplit : w.layoutStacked}
+            </button>
+          )}
+          {viewTools}
+          {!quick && <button type="button" className="secondary-button toolbar-toggle" data-testid="lookup-selection"
+            onClick={() => onLookupSelection(lastSide.current)}>{m.consistency.lookup}</button>}
+          {selectionTools}
+          {!quick && <>
+            <button type="button" className="secondary-button toolbar-toggle" data-open-panel="terms" onClick={() => onOpenPanel('terms')}>{w.inspectorTerms}</button>
+            <button type="button" className="secondary-button toolbar-toggle" data-open-panel="memory" onClick={() => onOpenPanel('memory')}>{w.inspectorMemory}</button>
+            {(semanticOn || contextOn) && <label className="inline-check"><input type="checkbox" checked={snapshot.usePrecedents} onChange={e => doc.setUsePrecedents(e.target.checked)} />{semanticMsg(lang).precedents}</label>}
+          </>}
+          {userMemoryContextOn && (hasPersonalEntries || snapshot.sendUserMemoryReferences) && (
+            <label className="inline-check prompt-refs-toggle">
+              <input
+                type="checkbox"
+                checked={snapshot.sendUserMemoryReferences}
+                onChange={e => doc.setSendUserMemoryReferences(e.target.checked)}
+              />
+              <span>{m.promptRefs.sendUserMemory} · {m.promptRefs.sendUserMemoryHint}</span>
+            </label>
+          )}
+          {!quick && promptRefsOn && promptRefsToggle}
+        </MoreActions>
+      </div>}
       {showHighlightLegend && (
         <div className="highlight-legend" role="note" aria-label={w.highlightLegendAria}>
           <span className="legend-dot legend-term">{w.highlightLegendTerm}</span>
@@ -441,7 +473,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           )}
         </div>
       )}
-      {localQuick && userMemoryContextOn && snapshot.sendUserMemoryReferences && (
+      {userMemoryContextOn && snapshot.sendUserMemoryReferences && (
         <p className="local-reference-notice" role="status">
           {lang === 'zh' ? '翻译时会将命中的个人参考发送给当前后端和模型。' : 'Translation will send matching personal references to the current backend and model.'}
         </p>
@@ -459,6 +491,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
               <option value="en">{quick ? m.translation.directionToEn : m.review.directionEn}</option>
               <option value="zh">{quick ? m.translation.directionToZh : m.review.directionZh}</option>
             </select>
+            {!quick && structuredPillText && <span className="toolbar-format-pill" data-testid="structured-format-pill">{structuredPillText}</span>}
             {localQuick && quickActions}
           </div>
           <EditorSurfaceAdapter
@@ -515,7 +548,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         </div>
       </div>
       <div className="field-hint">
-        <span>{m.review.hintSafety}{!quick && <span className="shortcut-hint"> · {w.shortcutBar}</span>}</span>
+        <span>{m.review.hintSafety}{reviewOpen && <span className="shortcut-hint"> · {w.shortcutBar}</span>}</span>
         <span aria-live="polite">{charCountText}</span>
       </div>
       {singleTerm?.isTermCandidate && (
@@ -531,9 +564,9 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           </button>
         </div>
       )}
-      {!quick && (sourceLength > 2000 || targetLength > 2000) && <p role="status">{m.review.longManuscript}</p>}
+      {reviewOpen && longInput && <p role="status">{m.review.longManuscript}</p>}
       {quick && translationClosedNotice}
-      {!quick && <details className="alignment-panel"><summary>{alignments === null ? m.review.alignmentSummaryNone : fill(m.review.alignmentSummaryCount, { n: alignments.length })}</summary>
+      {reviewOpen && <details className="alignment-panel"><summary>{alignments === null ? m.review.alignmentSummaryNone : fill(m.review.alignmentSummaryCount, { n: alignments.length })}</summary>
         <p>{m.review.alignmentIntro}</p>
         <div className="actions">
           <button type="button" className="secondary-button" onClick={() => onAddAlignment()}>{m.review.alignmentConfirm}</button>
@@ -544,49 +577,28 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         </div>
         {alignments?.map((a, i) => <div className="alignment-row" key={i}><p>{fill(m.review.alignmentRowSource, { start: a.source.start + 1, end: a.source.end, text: a.source.text })}</p><p>{a.target ? fill(m.review.alignmentRowTarget, { start: a.target.start + 1, end: a.target.end, text: a.target.text }) : m.review.alignmentRowOmit}</p><button type="button" className="text-button" onClick={() => doc.removeAlignment(i)}>{m.review.alignmentRemove}</button></div>)}
       </details>}
-      {!quick && pool.kind !== 'off' && <div className="review-quota">
+      {reviewOpen && pool.kind !== 'off' && <div className="review-quota">
         {pool.kind === 'success' ? <>
           <p>{fill(m.review.quotaSnapshot, { n: pool.data.reviews.remaining, limit: pool.data.reviews.limit })}</p>
           {reviewsClosed && <p>{m.rMsg.reviews_pool_exhausted}</p>}
         </> : <p>{pool.kind === 'error' ? m.pool.unavailable : m.pool.loading}</p>}
       </div>}
-      {(knowledgeOn || userMemoryContextOn) && (
-        <div className="translation-knowledge-bar" data-testid="translation-knowledge-bar">
-          <RetrievalModeControl
-            knowledgeOn={knowledgeOn}
-            contextOn={contextOn}
-            mode={snapshot.retrievalMode}
-            onChange={mode => doc.setRetrievalMode(mode)}
-            disabled={phase === 'loading' || translating || semanticRunActive}
-            id="editor-retrieval-mode"
-            localOnlyNote={!quick}
-          />
-          {userMemoryContextOn && (
-            <label className="inline-check prompt-refs-toggle">
-              <input
-                type="checkbox"
-                checked={snapshot.sendUserMemoryReferences}
-                onChange={e => doc.setSendUserMemoryReferences(e.target.checked)}
-              />
-              <span>{m.promptRefs.sendUserMemory} · {m.promptRefs.sendUserMemoryHint}</span>
-            </label>
-          )}
-        </div>
-      )}
+      {!quick && !longSource && translateRun}
       <div className="actions">
         {quick ? <>
           {!localQuick && quickActions}
           <button className="secondary-button" type="button" onClick={() => fileBox.current?.click()}>{m.translation.importFile}</button>
           <button className="secondary-button" type="button" onClick={() => doc.setWorkspaceMode('manuscript')}>{w.openManuscript}</button>
         </> : <>
-          <button type="submit" className={translatePrimary || longInput ? 'secondary-button' : undefined} disabled={!validInput || phase === 'loading' || translating || reviewsClosed}>{phase === 'loading' ? m.review.checkLoading : m.review.checkIdle}</button>
+          {checkSubmit && <button type="submit" disabled={phase === 'loading' || translating}>{w.reviewOpen}</button>}
           {!longSource && translateButton}
           {(phase === 'loading' || translating) && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.review.cancelWait}</button>}
         </>}
-        <button className="secondary-button" type="button" onClick={() => doc.undo()} disabled={historyLength === 0}>{m.review.undo}</button>
-        <button className="secondary-button" type="button" onClick={() => doc.redo()} disabled={redoCount === 0}>{w.redo}</button>
+        {(quick || holdsWork || historyLength > 0 || redoCount > 0) && <>
+          <button className="secondary-button" type="button" onClick={() => doc.undo()} disabled={historyLength === 0}>{m.review.undo}</button>
+          <button className="secondary-button" type="button" onClick={() => doc.redo()} disabled={redoCount === 0}>{w.redo}</button>
+        </>}
       </div>
-      {!quick && !longSource && translateRun}
     </form>
     {/* One hidden file input for both modes, opened by the visible import buttons and kept out of the tab order. */}
     <input ref={fileBox} className="visually-hidden" type="file" tabIndex={-1} accept=".json,.txt,.md,.srt,.csv,.tsv,application/json,text/plain,text/markdown,text/csv,text/tab-separated-values,application/x-subrip" aria-label={m.review.importFileAria} onChange={e => {
@@ -745,16 +757,15 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       <p className="manuscript-save-state" role="status">{saveStateText}{guard ? ` ${m.review.saveStateLeaveNote}` : ''}</p>
       <div className="actions draft-actions">
         <div className="draft-primary-actions">
-          <button type="button" className="secondary-button" onClick={onClearDraft} disabled={!holdsWork}>{m.review.clearDraft}</button>
-          <button type="button" className="secondary-button" onClick={onSave}>{m.review.save}</button>
+          {holdsWork && <>
+            <button type="button" className="secondary-button" onClick={onClearDraft}>{m.review.clearDraft}</button>
+            <button type="button" className="secondary-button" onClick={onSave}>{m.review.save}</button>
+          </>}
           <button type="button" className="secondary-button" onClick={() => fileBox.current?.click()}>{m.review.import}</button>
           {documentCheckpoint && <button type="button" className="secondary-button" onClick={() => doc.restoreDocumentCheckpoint()}>{m.review.restoreCheckpoint}</button>}
         </div>
-        <div className="export-actions">
+        {holdsWork && <MoreActions label={m.review.exportMenu} testId="export-menu">
           <button type="button" className="secondary-button" onClick={onExportTxt}>{m.review.exportTxt}</button>
-        </div>
-        <MoreActions label={m.review.moreActions}>
-          {foldTools && <>{viewTools}{selectionTools}</>}
           <button type="button" className="secondary-button" onClick={onExportResult}>{m.review.exportResult}</button>
           <button type="button" className="secondary-button" onClick={onExportMarkdown}>{m.review.exportMarkdown}</button>
           {structuredFormat?.kind === 'srt' && (
@@ -767,9 +778,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           {(snapshot.formatEnvelope || snapshot.paragraphProtection.length > 0 || snapshot.entityProfiles.length > 0) && (
             <button type="button" className="secondary-button" onClick={() => onSaveCompatible('v5')} title={m.review.saveCompatibleHint}>{m.review.saveCompatible}</button>
           )}
-          <button type="button" className="secondary-button" disabled={!validInput || phase === 'loading' || translating || reviewsClosed} onClick={onCheckFreshBasis}>{m.review.freshBasis}</button>
-          {promptRefsOn && promptRefsToggle}
-        </MoreActions>
+        </MoreActions>}
       </div>
       {structuredFormat && structuredPillText && structuredExportLabel && (
         <div className="structured-format-bar" role="region" aria-label={m.structured.barAria} data-testid="structured-format-bar">

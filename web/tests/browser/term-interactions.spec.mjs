@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { openManuscript } from '../helpers/semantic-routes.mjs';
-import { expectEditorValue, fillEditor, openInspectorTab } from '../helpers/editor.mjs';
+import { expectEditorValue, fillEditor, openInspectorTab, openReview } from '../helpers/editor.mjs';
 import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
 
 const BASE = process.env.WUWATERM_BROWSER_URL ?? '';
@@ -268,6 +268,7 @@ test('clear draft in review workbench empties manuscript and undo restores it', 
   await expectEditorValue(page, '#review-target', 'Test target');
 
   // Empty alignments array is also treated as clearable work
+  await openReview(page);
   await page.locator('.alignment-panel > summary').click();
   await page.getByRole('button', { name: '清空对应', exact: true }).click();
   await fillEditor(page, '#review-source', '');

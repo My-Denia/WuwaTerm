@@ -42,6 +42,8 @@ type Props = {
   termbaseEntries: readonly TermbaseEntry[];
   onPromoteToTermbase: (item: { source: string; target: string; direction?: TermbaseDirection }) => void;
   longTerms: ReactNode;
+  checkDisabled: boolean;
+  onCheck: (withChoices: boolean) => void;
 };
 
 export const WorkspaceTermTrack = memo(function WorkspaceTermTrack({
@@ -71,6 +73,8 @@ export const WorkspaceTermTrack = memo(function WorkspaceTermTrack({
   termbaseEntries,
   onPromoteToTermbase,
   longTerms,
+  checkDisabled,
+  onCheck,
 }: Props) {
   const m = msg(lang);
   const sm = semanticMsg(lang);
@@ -80,6 +84,10 @@ export const WorkspaceTermTrack = memo(function WorkspaceTermTrack({
   return <section className="term-track" aria-labelledby="term-track-title">
     <h3 id="term-track-title">{sm.termTrackTitle}</h3>
     <p className="track-note">{sm.termTrackNote}</p>
+    {sourceLength <= 2000 && targetLength <= 2000 && <div className="actions">
+      <button type="button" className="secondary-button" disabled={checkDisabled} onClick={() => onCheck(true)}>{phase === 'loading' ? m.review.checkLoading : m.review.checkIdle}</button>
+      <button type="button" className="text-button" disabled={checkDisabled} onClick={() => onCheck(false)}>{m.review.freshBasis}</button>
+    </div>}
     {latest ? <>
       <div className="review-summary" aria-live="polite">
         {summaryParts ? <p>{summarySentence(summaryParts, lang)}</p> : <p>{m.summary.detailMissing}</p>}

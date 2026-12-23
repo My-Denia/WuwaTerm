@@ -40,7 +40,7 @@ test('every en leaf is nonempty and free of untranslated CJK outside the term al
     if (!EN_EMPTY_ALLOWLIST.has(path)) {
       assert.equal(value.length > 0, true, `en ${path} must not be empty`);
     }
-    if (!EN_CJK_ALLOWLIST.has(path) && !path.startsWith('productNotes[') && !path.startsWith('review.guide[')) {
+    if (!EN_CJK_ALLOWLIST.has(path) && !path.startsWith('productNotes[')) {
       assert.equal(CJK.test(value), false, `en ${path} leaks CJK copy: ${value}`);
     }
   }

@@ -9,7 +9,6 @@ import type {
   PromptReferenceItem,
   PromptReferenceRecord,
   PromptReferencesData,
-  TranslationRetrievalMode,
 } from '../../lib/workbench-model';
 import { RequestId } from './request-feedback';
 import { useUiLanguage } from './ui-language-context';
@@ -40,10 +39,6 @@ function noModelReason(
     return fill(p.noModelCalledDict, { kind: kindLabel });
   }
   return p.noModelCalledDefault;
-}
-
-function isRetrievalMode(value: string): value is TranslationRetrievalMode {
-  return value === 'auto' || value === 'lexical' || value === 'off';
 }
 
 export function PromptReferencesPanel({
@@ -285,64 +280,5 @@ export function PromptReferencesPanel({
         <p className="field-hint" data-testid="prompt-references-ephemeral-note">{p.ephemeralNote}</p>
       </div>
     </section>
-  );
-}
-
-export function RetrievalModeControl({
-  knowledgeOn,
-  contextOn,
-  mode,
-  onChange,
-  disabled = false,
-  id,
-  localOnlyNote = false,
-}: {
-  knowledgeOn: boolean;
-  contextOn: boolean;
-  mode: TranslationRetrievalMode;
-  onChange: (mode: TranslationRetrievalMode) => void;
-  disabled?: boolean;
-  id?: string;
-  localOnlyNote?: boolean;
-}) {
-  const { lang } = useUiLanguage();
-  const p = msg(lang).promptRefs;
-  const fallbackId = useId();
-
-  if (!knowledgeOn) return null;
-
-  const selectId = id ?? `retrieval-mode-${fallbackId}`;
-  const noteId = `${selectId}-note`;
-  const isDisabled = disabled || !contextOn;
-  const describedBy = !contextOn || localOnlyNote ? noteId : undefined;
-
-  return (
-    <div className="retrieval-mode-control" data-testid="retrieval-mode-control">
-      <label htmlFor={selectId}>{p.retrievalModeLabel}</label>
-      <select
-        id={selectId}
-        data-testid="retrieval-mode-select"
-        value={mode}
-        disabled={isDisabled}
-        aria-describedby={describedBy}
-        onChange={event => {
-          const next = event.target.value;
-          if (isRetrievalMode(next)) onChange(next);
-        }}
-      >
-        <option value="auto">{p.retrievalModes.auto}</option>
-        <option value="lexical">{p.retrievalModes.lexical}</option>
-        <option value="off">{p.retrievalModes.off}</option>
-      </select>
-      {!contextOn ? (
-        <p id={noteId} className="field-hint" data-testid="retrieval-mode-disabled-reason">
-          {p.retrievalModeNoContext}
-        </p>
-      ) : localOnlyNote ? (
-        <p id={noteId} className="field-hint" data-testid="retrieval-mode-local-note">
-          {p.retrievalModeLocalOnly}
-        </p>
-      ) : null}
-    </div>
   );
 }

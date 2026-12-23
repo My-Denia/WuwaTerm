@@ -233,8 +233,6 @@ export type StructuredColumnChangeOutcome =
   | { status: 'updated' | 'unchanged' | 'error' }
   | { status: 'needs_confirm'; pendingStructured: PendingStructuredImport };
 
-export type TranslationRetrievalMode = 'auto' | 'off' | 'lexical';
-
 export type PromptReferenceCall = {
   index: number;
   attempt_kind: 'initial' | 'timeout_fallback' | 'paragraph_repair';

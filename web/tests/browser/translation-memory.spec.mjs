@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
 import { msg } from '../../lib/messages.ts';
+import { semanticMsg } from '../../lib/semantic-messages.ts';
 import {
   TM_FORMAT,
   TM_SCHEMA_VERSION,
@@ -234,6 +235,7 @@ test('import wuwaterm-tm-v1, match badges + numeric warning, undoable apply, exp
   await page.locator('#review-source').fill('今汐。');
   await page.locator('#review-target').fill('Jinhsi.');
   await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
+  await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
 
@@ -279,6 +281,7 @@ test('meta error retries after cooldown, TTL refresh drops stale verified_fresh,
   await page.locator('#review-source').fill('今汐。');
   await page.locator('#review-target').fill('Jinhsi.');
   await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
+  await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
 
@@ -443,6 +446,7 @@ test('skip-segment fill never overwrites later segment, multi-paragraph suggesti
 
   // Verify live TTL expiry while panel remains open (no collapse/reopen) + live re-check on confirm:
   await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
+  await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
 
@@ -484,6 +488,7 @@ test('skip-segment fill never overwrites later segment, multi-paragraph suggesti
     buffer: Buffer.from('第一段CRLF。\r\n\r\n第二段CRLF。', 'utf8'),
   });
   await page.getByRole('button', { name: m.review.importReplaceConfirm, exact: true }).click();
+  await openInspectorTab(page, 'memory');
   await expect(panel(page).getByTestId('my-memory-segment-scope')).toContainText(
     tmMsg.segmentScope.replace('{i}', '1').replace('{n}', '2'),
   );
@@ -523,6 +528,7 @@ test('three-state freshness badges after term check and merge 8 MiB overflow pro
   // Run term check so currentTermsDbRevision becomes fixtureDictionary.revision.
   await page.locator('#review-target').fill('Jinhsi.');
   await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
+  await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
 
@@ -590,6 +596,7 @@ test('gap-occupied handwritten draft blocks skip-fill, aligned extra paragraphs 
   await hits(page).first().getByRole('button', { name: tmMsg.applyButton, exact: true }).click();
   await expect(page.locator('#review-target')).toHaveValue('Uno (TM)');
   await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
+  await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
 
@@ -652,6 +659,7 @@ test('gap-occupied handwritten draft blocks skip-fill, aligned extra paragraphs 
 
   // Move to segment 1, advance Date.now() past 10m TTL without firing setTimeout, then click Apply immediately:
   // Apply must recompute live basis at click time, show the recheck notice, and degrade the hit badge!
+  await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await openInspectorTab(page, 'review');
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
@@ -683,6 +691,7 @@ test('gap-occupied handwritten draft blocks skip-fill, aligned extra paragraphs 
   await expect(panel(page).getByRole('button', { name: tmMsg.confirmButton, exact: true })).toBeEnabled();
   await hits(page).first().getByRole('button', { name: tmMsg.applyButton, exact: true }).click();
   await expectEditorValue(page, '#review-target', 'Uno (TM)');
+  await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await openInspectorTab(page, 'review');
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
@@ -732,6 +741,7 @@ for (const viewport of [
       await page.locator('#review-source').fill('今汐。');
       await page.locator('#review-target').fill('Jinhsi.');
       await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
+      await openInspectorTab(page, 'review');
       await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
       await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
 
@@ -857,7 +867,7 @@ test('direct /api/dictionary identity, P1-03 partial-target guard, and batch inc
   // Now clear target and run incremental translation on identical 3-paragraph source:
   // all 3 segments reuse from verified TM with 0 /api/translations calls, 0 /api/structure-checks HTTP calls (verified locally via WASM), and non-text receipt!
   await fillEditor(page, '#review-target', '');
-  await page.getByRole('button', { name: m.review.translateIdle, exact: true }).click();
+  await page.getByRole('button', { name: semanticMsg('zh').translateLong, exact: true }).click();
   await expectEditorValue(
     page,
     '#review-target',

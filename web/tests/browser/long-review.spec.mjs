@@ -1,7 +1,7 @@
 // Resumable long-manuscript term review (contracts/manuscript-v3/SPEC.md, "Runtime: reopening and re-checking").
 // Every request count below is derived from a SPEC step, named beside it. Synthetic text only; the routes are local fakes.
 import { test, expect } from '@playwright/test';
-import { expectEditorValue, fillEditor } from '../helpers/editor.mjs';
+import { expectEditorValue, fillEditor, openReview } from '../helpers/editor.mjs';
 import { msg } from '../../lib/messages.ts';
 import { serializeWorkfile } from '../../lib/manuscript.js';
 import { candidate } from '../fixtures/manuscript.mjs';
@@ -35,6 +35,7 @@ async function reopen(context, text, options = {}) {
   const rec = await openWorkbench(page, { capabilities: [], ...options });
   await page.getByLabel('选择稿件文件').setInputFiles(asFile(text));
   await expect(page.locator('.notice-state')).toContainText('已在本地恢复稿件');
+  await openReview(page);
   return { page, rec };
 }
 async function shot(page, testInfo, name) {
@@ -275,6 +276,7 @@ test('an admitted translation rate limit advises a wait and only continues manua
   const file = serializeWorkfile({ source, target, direction: 'en', alignments, choices: [], history: [] });
   await page.getByLabel('选择稿件文件').setInputFiles(asFile(file));
   await expectEditorValue(page, '#review-source', source);
+  await openReview(page);
   await page.getByRole('button', { name: S.resumeTranslate, exact: true }).click();
   const resume = page.getByRole('button', { name: S.resumeTranslate, exact: true });
   await expect(status(page)).toHaveAttribute('data-run-state', 'failed');
@@ -342,6 +344,7 @@ test('segment checks send alignments by the SPEC rule, and automatic corresponde
   const file = serializeWorkfile({ source, target, direction: 'en', alignments, choices: [], history: [] });
   await page.getByLabel('选择稿件文件').setInputFiles(asFile(file));
   await expectEditorValue(page, '#review-source', source);
+  await openReview(page);
   // Explicit alignments: each segment sends the alignments clipped to its cores, rebased, with the core text.
   await run(page, rec, 2);
   rec.reviews.forEach((body, i) => expect(body.alignments).toEqual([
@@ -370,7 +373,7 @@ test('a handled semantic suggestion stays handled after saving a v3 manuscript, 
   const rec = await openWorkbench(page);
   await fillPair(page, source, lines.join('\n\n'));
   await page.getByRole('button', { name: S.start, exact: true }).click();
-  await expect(page.locator('.segment-head p')).toContainText(fill(S.progress, { done: 2, total: 2 }), { timeout: 30_000 });
+  await expect(page.locator('.segment-progress')).toContainText(fill(S.progress, { done: 2, total: 2 }), { timeout: 30_000 });
   expect(rec.semantic).toHaveLength(2);
   await page.locator('.semantic-card').getByRole('button', { name: S.ignore, exact: true }).click();
   await expect(page.getByRole('button', { name: `${S.statusHandled} 1`, exact: true })).toBeVisible();

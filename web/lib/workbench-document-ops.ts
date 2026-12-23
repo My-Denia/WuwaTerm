@@ -1117,7 +1117,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
       ? {
           context: {
             ...userMemory,
-            ...(retrievalOn ? { retrieval_mode: beforePost.retrievalMode } : {}),
+            ...(retrievalOn ? { retrieval_mode: 'auto' } : {}),
           },
         }
       : {};

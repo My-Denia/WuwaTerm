@@ -253,6 +253,7 @@ test('Read back TXT, result JSON, Markdown outputs from actual saved disk paths'
   await expect(page.locator('.review-current')).toBeVisible();
 
   // 1. Export TXT to actual path
+  await revealAction(page, '导出译文');
   const [txtDownload] = await Promise.all([
     page.waitForEvent('download'),
     page.getByRole('button', { name: '导出译文', exact: true }).click(),

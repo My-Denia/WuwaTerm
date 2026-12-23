@@ -22,7 +22,7 @@ const chips = page => page.locator('.segment-chip');
 test('with translation-context-v1 a whole-text translation sends context {} and its paragraphs pair in review', async ({ page }) => {
   const rec = await openWorkbench(page, { capabilities: FULL, translate: echo });
   await fillEditor(page, '#review-source', SOURCE);
-  await page.getByRole('button', { name: M.review.translateIdle, exact: true }).click();
+  await page.getByRole('button', { name: S.translateLong, exact: true }).click();
   await expectEditorValue(page, '#review-target', ids.map(en).join('\n\n'));
   expect(rec.translations).toEqual([{ text: SOURCE, to: 'en', context: {} }]);
   await expect(chips(page)).toHaveCount(2);
@@ -32,7 +32,7 @@ test('with translation-context-v1 a whole-text translation sends context {} and 
 test('without translation-context-v1 no context is sent, and a folded translation needs a manual split', async ({ page }) => {
   const rec = await openWorkbench(page, { capabilities: [], translate: echo });
   await fillEditor(page, '#review-source', SOURCE);
-  await page.getByRole('button', { name: M.review.translateIdle, exact: true }).click();
+  await page.getByRole('button', { name: S.translateLong, exact: true }).click();
   await expectEditorValue(page, '#review-target', ids.map(en).join(' '));
   expect(rec.translations).toEqual([{ text: SOURCE, to: 'en' }]);
   await expect(chips(page)).toHaveCount(1);

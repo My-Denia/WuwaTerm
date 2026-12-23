@@ -80,14 +80,10 @@ test('layered review: structure findings first, semantic issues bucketed and ded
   await low.click();
   await expect(items).toHaveCount(1);
 
-  // The overview at the top of the pane names every layer's state.
-  const overview = page.locator('.layer-overview');
-  await expect(overview.locator('[data-layer="1"]')).toHaveText(fill(L.ovL1, { n: 1 }));
-  await expect(overview.locator('[data-layer="2"]')).toHaveText(fill(S.overviewSemantic, { n: 2, pending: 2 }));
-  await expect(overview.locator('[data-buckets]')).toHaveText(fill(L.ovBuckets, { high: 0, medium: 1 }));
-  await expect(overview.locator('[data-low]')).toHaveText(fill(L.ovLow, { n: 1 }));
-  await expect(overview.locator('[data-covered]')).toHaveText(fill(L.ovCovered, { n: 1 }));
-  await expect(overview.locator('[data-layer="3"]')).toHaveCount(0);
+  // Each layer's own header carries its numbers.
+  await expect(page.locator('.layer-structure .layer-count-pill')).toHaveText('1');
+  await expect(track.locator('[data-buckets]')).toHaveText(fill(L.ovBuckets, { high: 0, medium: 1 }));
+  await expect(page.locator('[data-layer="3"]')).toHaveCount(0);
   await expect(page.locator('.layer-style')).toHaveCount(0);
 });
 
@@ -105,7 +101,6 @@ test('an ambiguous single character is folded after the judged findings, not cou
   await expect(track.getByRole('button', { name: `${M.review.filters.not_evaluated} 0`, exact: true })).toBeVisible();
   const folded = track.locator('details.ambiguous-mentions');
   await expect(folded).toHaveAttribute('data-count', '1');
-  await expect(page.locator('.layer-overview [data-ambiguous]')).toHaveText(fill(S.layers.ovAmbiguous, { n: 1 }));
   await expect(folded).not.toHaveAttribute('open', '');
   await expect(folded.locator('summary')).toHaveText(fill(S.ambiguous.title, { n: 1 }));
   await folded.locator('summary').click();

@@ -108,7 +108,7 @@ test('two identical segments export their issues by place, each with its own sta
   const target = [enParagraph(1), enParagraph(1), enParagraph(3)].join('\n\n');
   await fillPair(page, source, target);
   await page.getByRole('button', { name: S.start, exact: true }).click();
-  await expect(page.locator('.segment-head p')).toContainText('已审 3/3 段', { timeout: 30_000 });
+  await expect(page.locator('.segment-progress')).toContainText('已审 3/3 段', { timeout: 30_000 });
   // The first issue of segment 1 is ignored; the identical issue in segment 2 stays open.
   await page.locator('.semantic-card').getByRole('button', { name: S.ignore, exact: true }).click();
   const result = JSON.parse((await downloadFrom(page, '导出当前结果')).text);
@@ -125,7 +125,7 @@ test('a partial term run exports the manuscript segment numbers, not positions i
   const target = [1, 2, 3].map(i => enParagraph(i)).join('\n\n');
   await fillPair(page, source, target);
   await page.getByRole('button', { name: fill(S.runTerm, { n: 3 }), exact: true }).click();
-  await expect(page.locator('.segment-head p')).toContainText('术语已核 2/3 段', { timeout: 30_000 });
+  await expect(page.locator('.segment-progress')).toContainText('术语已核 2/3 段', { timeout: 30_000 });
   const result = JSON.parse((await downloadFrom(page, '导出当前结果')).text);
   expect(result.segment_term_reports.map(r => r.segment)).toEqual([1, 3]);
   const markdown = (await downloadFrom(page, '导出 Markdown 报告')).text;

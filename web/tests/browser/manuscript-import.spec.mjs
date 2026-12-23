@@ -377,7 +377,7 @@ test('source/target edit, clear, check initiation during read preserve newer wor
   await expect.poll(() => page.evaluate(() => window.__pendingReads())).toContain('file-c.json');
 
   // Start check (increments generation)
-  await page.getByRole('button', { name: '核对术语', exact: true }).click();
+  await page.getByRole('button', { name: '检查译文', exact: true }).click();
   // C resolves while check is in flight: check initiation changed generation
   await page.evaluate(() => window.__resolveRead('file-c.json'));
   await expectEditorValue(page, '#review-source', '初始1已修改。');

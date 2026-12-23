@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { serializeWorkfile } from '../../lib/manuscript.js';
 import { msg } from '../../lib/messages.ts';
 import { downloadFrom, fill, openWorkbench } from '../helpers/semantic-routes.mjs';
-import { expectEditorValue, fillEditor } from '../helpers/editor.mjs';
+import { expectEditorValue, fillEditor, openReview } from '../helpers/editor.mjs';
 
 // Edit transactions in the review workbench (contracts/workbench-state/edit-transactions.json): an edit that crosses one
 // alignment boundary takes only the crossed entries out, says so, and one undo brings them back; a deleted translation keeps
@@ -24,6 +24,7 @@ async function openAligned(page) {
   const file = serializeWorkfile({ source: SOURCE, target: TARGET, direction: 'en', alignments: ALIGNMENTS, choices: [], history: [] });
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'aligned.json', mimeType: 'application/json', buffer: Buffer.from(file) });
   await expectEditorValue(page, '#review-source', SOURCE);
+  await openReview(page);
   await expect(summary(page)).toHaveText(fill(m.review.alignmentSummaryCount, { n: 3 }));
   await summary(page).click();
 }
@@ -94,6 +95,7 @@ test('CM6 local incremental edits (including multi-change and CRLF) remap alignm
   });
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'aligned-crlf.json', mimeType: 'application/json', buffer: Buffer.from(file) });
   await expect(page.locator('#review-source[data-editor-surface="cm6"]')).toBeVisible();
+  await openReview(page);
   await expect(summary(page)).toHaveText(fill(m.review.alignmentSummaryCount, { n: 3 }));
 
   // Local CM6 single edit and multi-change edit inside paragraph 1:

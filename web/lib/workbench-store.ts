@@ -50,7 +50,7 @@ import type {
   AutoPropagateFeedback, Choice, DocumentCheckpoint, DocumentPhase, Draft, DraftEditSplices, ErrorState,
   FormatEnvelopeV6, LongCtx, LongState, NoticeState, Pair, PairView, ParagraphProtectionEntry, PromptReferenceItem, PromptReferenceRecord, PromptReferencesData,
   Resolution, RunItem, RunKind, RunState, SemanticActionRecord, SemanticState, SessionBasis, Snapshot, Span,
-  TmRunReceipt, TranslationRetrievalMode, Undo,
+  TmRunReceipt, Undo,
 } from './workbench-model.ts';
 import { directionOf } from './direction.js';
 
@@ -336,8 +336,6 @@ export type WorkbenchSnapshot = {
   tmReceipt: TmRunReceipt | null;
   /** True while an incremental TM run is resolving dictionary identity or Layer 1 structure checks before batch translation. */
   tmPreparing: boolean;
-  /** Session-only retrieval mode for translation context (`auto` | `off` | `lexical`); never persisted. */
-  retrievalMode: TranslationRetrievalMode;
   /** Session-only toggle for requesting `prompt_references` on `/api/translations`; never persisted. */
   includePromptReferences: boolean;
   /** Opt-in for personal glossary and similar TM matches, independent of manuscript context. */

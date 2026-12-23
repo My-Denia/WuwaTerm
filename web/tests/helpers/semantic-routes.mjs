@@ -3,7 +3,7 @@
 import { expect } from '@playwright/test';
 import { FRESH_MATCHER_REVISION, fixture, freshApiReport } from '../fixtures/manuscript.mjs';
 import { capabilitiesBody, defaultSemanticResponse, semanticResponse } from './semantic-fixture.mjs';
-import { fillEditor } from './editor.mjs';
+import { fillEditor, openMenu, openReview } from './editor.mjs';
 import { semanticMsg } from '../../lib/semantic-messages.ts';
 
 export const BASE = process.env.WUWATERM_BROWSER_URL ?? '';
@@ -123,8 +123,11 @@ export async function openWorkbench(page, options = {}) {
   return rec;
 }
 
-/** Switch the document workspace to manuscript review (zh or en interface) and wait for CM6 editors to mount. */
-export async function openManuscript(page) {
+/**
+ * Switch the document workspace to manuscript review (zh or en interface) and wait for CM6 editors to mount. Most specs
+ * work in the review panel, so it is opened too; `review: false` keeps it closed.
+ */
+export async function openManuscript(page, { review = true } = {}) {
   // Retried like switchTo: a click that lands before hydration has no handler yet.
   await expect(async () => {
     await page.locator('.mode-switch button').nth(1).click();
@@ -132,6 +135,7 @@ export async function openManuscript(page) {
   }).toPass({ timeout: 15_000 });
   await expect(page.locator('#review-source')).toHaveAttribute('data-editor-surface', 'cm6', { timeout: 15_000 });
   await expect(page.locator('#review-target')).toHaveAttribute('data-editor-surface', 'cm6', { timeout: 15_000 });
+  if (review) await openReview(page);
 }
 
 export async function switchTo(page, language) {
@@ -158,15 +162,17 @@ export async function downloadFrom(page, name) {
   return { name: download.suggestedFilename(), text: Buffer.concat(parts).toString('utf-8') };
 }
 
-/** Open the fold that holds the rarely used exports and switches. */
+/** Open the fold below the manuscript that holds the exports. */
 export async function openMoreActions(page) {
-  const menu = page.getByTestId('more-actions-menu');
-  if (!await menu.evaluate(node => node.open)) await menu.locator('summary').click();
+  await openMenu(page, 'export-menu');
 }
 
-/** Open that fold only when the named button is not on screen without it. */
+/** Open whichever folded menu holds the named button, when it is not already on screen. */
 export async function revealAction(page, name) {
-  if (!await page.getByRole('button', { name, exact: true }).isVisible()) await openMoreActions(page);
+  if (await page.getByRole('button', { name, exact: true }).isVisible()) return;
+  for (const testId of ['export-menu', 'tools-menu']) {
+    if (await page.getByTestId(testId).getByRole('button', { name, exact: true, includeHidden: true }).count()) await openMenu(page, testId);
+  }
 }
 
 /** Move focus off any button so the J/K/Enter shortcuts apply. */
