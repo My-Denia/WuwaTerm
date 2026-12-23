@@ -46,7 +46,7 @@ for (const size of SIZES) {
     await fillEditor(page, '#review-source', longPair(3).source);
     const start = page.getByRole('button', { name: S.translateLong, exact: true });
     await expect(start).toBeEnabled();
-    await expect(page.locator('.editor-toolbar').getByRole('button', { name: '查词', exact: true })).toBeVisible();
+    await expect(page.locator('.editor-toolbar').getByRole('button', { name: '查证选区', exact: true })).toBeVisible();
     await expect(toggle(page)).toHaveCount(0);
     await expect(panel(page)).toBeHidden();
     await shot(page, testInfo, `2-pasted-${tag}`);
