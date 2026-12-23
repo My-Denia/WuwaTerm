@@ -143,7 +143,7 @@ latest resolves the newest stable web-v* release through the GitHub releases
 API at download time (default: the tag contracts/products.json records,
 web-v0.20.0 here; the script's own constant when that file is absent).
 WUWATERM_WINDOWS_VERSION selects the WuwaTerm-Windows release tag named in
-pairing instructions (default: the tag contracts/products.json records, v0.25.0
+pairing instructions (default: the tag contracts/products.json records, v0.25.1
 here; the script's own constant when that file is absent).
 EOF
 }
@@ -1003,7 +1003,7 @@ windows_product_repo=https://github.com/My-Denia/WuwaTerm-Windows
 # instead of three. The constants stay for a checkout or a host without python3.
 DEFAULT_TELEGRAM_VERSION=v0.18.0
 DEFAULT_WEB_VERSION=web-v0.20.0
-DEFAULT_WINDOWS_VERSION=v0.25.0
+DEFAULT_WINDOWS_VERSION=v0.25.1
 
 recorded_product_query() {
     [ -f "$code_root/contracts/products.json" ] || return 1
