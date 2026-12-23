@@ -87,7 +87,7 @@ add any combination of client surfaces.
                         and HTTPS reverse-proxy pairing instructions from
                         contracts/products.json.
   --with-telegram       Also orchestrate standalone WuwaTerm-Telegram in HTTP
-                        mode against Core (requires >= v0.7.0, default v0.17.0,
+                        mode against Core (requires >= v0.7.0, default v0.18.0,
                         or an explicit compatible --telegram-package; older
                         releases such as v0.6.1 have no HTTP backend and fail
                         closed): issues a dedicated telegram
@@ -134,7 +134,7 @@ single-database behaviour an existing .env may already have chosen. Missing or
 revision-mismatched knowledge.db at API runtime degrades safely to
 dictionary-only mode without blocking wuwaterm-api startup.
 WUWATERM_TELEGRAM_VERSION selects the WuwaTerm-Telegram release tag to install
-(default: the tag contracts/products.json of this checkout records, v0.17.0 here;
+(default: the tag contracts/products.json of this checkout records, v0.18.0 here;
 the script's own constant when that file is absent).
 WUWATERM_WEB_VERSION picks the WuwaTerm-Web release the Web install downloads:
 a tag (vX.Y.Z or web-vX.Y.Z) or latest. Releases up to 0.17.x are v* tags in
@@ -1001,7 +1001,7 @@ windows_product_repo=https://github.com/My-Denia/WuwaTerm-Windows
 # snapshot and docs/products.md points readers at it, so when that file can be
 # read its release tags ARE the default: a release bump then lands in one place
 # instead of three. The constants stay for a checkout or a host without python3.
-DEFAULT_TELEGRAM_VERSION=v0.17.0
+DEFAULT_TELEGRAM_VERSION=v0.18.0
 DEFAULT_WEB_VERSION=web-v0.19.0
 DEFAULT_WINDOWS_VERSION=v0.24.0
 
