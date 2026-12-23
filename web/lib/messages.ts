@@ -15,6 +15,9 @@ const zh = {
     body: '可以重试；如果仍然失败，返回首页继续使用。',
     retry: '重试',
     home: '返回 WuwaTerm',
+    reload: '重新加载',
+    loadRetrying: '页面没有完成加载，稍后自动重试。',
+    loadKeep: '页面有文件没加载成功，请先复制内容，再重新加载。',
   },
   notFound: {
     kicker: '404',
@@ -1421,6 +1424,9 @@ const en: typeof zh = {
     body: 'Retry once; if it still fails, go back home and continue there.',
     retry: 'Retry',
     home: 'Back to WuwaTerm',
+    reload: 'Reload',
+    loadRetrying: 'This page did not finish loading. Retrying shortly.',
+    loadKeep: 'A file of this page did not load: copy your text, then reload.',
   },
   notFound: {
     kicker: '404',

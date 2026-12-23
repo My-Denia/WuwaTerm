@@ -93,8 +93,9 @@ unavailable while the document is past the limit.
 The review panel of manuscript translation starts closed. The button under the
 translation opens it and shows how many items are waiting; a manuscript that
 arrives with results or choices opens it. The toolbar keeps **Inspect
-selection**; the layout, display, dictionary lookup, glossary and list tools are
-under **More**. Exports are under **Export** below the manuscript.
+selection**; the layout, display, dictionary lookup, My terms, translation memory
+and concordance tools are under **More**. Exports are under **Export** below the
+manuscript.
 
 In manuscript translation, select text and choose **Look up selection** under
 **More** to query the official dictionary. With four-language lookup enabled, check the detected language
