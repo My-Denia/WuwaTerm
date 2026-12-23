@@ -40,7 +40,9 @@ WSL checkout is enough.
 ## Desktop client and API compatibility
 
 [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows) owns the desktop source, builds, support and
-release process. The independent [v0.24.0 release](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.24.0) is unsigned.
+release process. The independent [v0.25.0 release](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.25.0) is unsigned.
+It bundles Core 0.36.0. Remote mode requires Core 0.32.0 or newer.
+The app checks for Core updates only. Desktop upgrades use the portable ZIP.
 Core CI tests the current `/v1` API and a real nonempty review report against
 the pinned Windows consumer, without importing Qt or the client transport.
 The `api_version` in `/v1/meta` identifies the protocol; `service_version`

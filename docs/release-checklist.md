@@ -12,10 +12,11 @@ release. That boundary has not moved.
 
 - Prospective release version: derive `v<project.version>` from
   `pyproject.toml` at the reviewed release commit; never copy the latest
-  published tag. The latest published Core release is `v0.35.0`. Its GitHub
-  Release page and `## 0.35.0` in `CHANGELOG.md` carry the notes and upgrade
+  published tag. The latest published Core release is `v0.37.0`. Its GitHub
+  Release page and `## 0.37.0` in `CHANGELOG.md` carry the notes and upgrade
   steps. The dated snapshot in `contracts/products.json` records Core
-  `v0.35.0`. From `v0.34.0`, update the runtime and keep both databases.
+  `v0.37.0` and `v0.36.0`. From `v0.34.0` through `v0.36.0`, update the
+  runtime and keep both databases. Core `v0.37.0` ships PyO3 wheel `0.4.5`.
   Check the release notes for retired settings and Python fields.
   Moving from `v0.33.0` or earlier to WutheringData 4.0.0 requires rebuilding
   both databases. Use the [full upgrade](self-hosting.md#upgrade).
@@ -58,7 +59,7 @@ release. That boundary has not moved.
   the shared text kernel and WebAssembly runtime stay `0.4.0`, and the PyO3
   native wheel stays `0.4.2`. Windows `v0.23.0` bundles Core `v0.31.0` with
   knowledge builder 3 and cannot cross directly to a builder 6 data set;
-  install the full Windows `v0.24.0` (or `v0.23.2` or `v0.23.1`) package and update local data
+  install the full Windows `v0.25.0` package and update local data
   before using the `v0.32.x` knowledge database. The preceding `v0.31.2` release fixes Core delivery verification
   for the standalone `wuwaterm-core` launcher. Upgrading from `v0.31.1`
   requires only a runtime update. Both databases carry over. See `## 0.31.2`
@@ -394,7 +395,7 @@ release. That boundary has not moved.
   and `README.zh-CN.md`. Update the latest release and supported lines in
   `SECURITY.md`, and check client requirements against their release notes.
 - `contracts/products.json` is a dated snapshot of releases that exist, not a
-  target-version file. Core `0.35.0` and its published asset hashes are recorded
+  target-version file. Core `0.37.0` and its published asset hashes are recorded
   there. For a future release, update `products.core.release` only after it is
   published, using its actual asset names and SHA-256 values; do not invent an
   asset name or SHA-256 for a release that does not exist yet. Leave the
@@ -403,7 +404,7 @@ release. That boundary has not moved.
   installer takes its default Telegram release from that entry.
   `products.web` records the published Web `web-v0.20.0`, because the installer
   takes its default Web release from that entry; `products.windows` records the
-  published Windows `v0.24.0`.
+  published Windows `v0.25.0`.
 - The Telegram release a checkout of this tag prints comes from
   `products.telegram.release.tag` in `contracts/products.json`, falling back to
   `DEFAULT_TELEGRAM_VERSION` in `deploy/setup.sh` only when that file cannot be
@@ -456,7 +457,7 @@ release. That boundary has not moved.
   records Web `v0.2.0`, which rejects manuscript v3 files, and needs
   `WUWATERM_WEB_VERSION=v0.3.1` to pair the tagged Core with a manuscript-v3
   Web. `docs/self-hosting.md` and `README.md` say the same.
-- Windows product: [v0.24.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.24.0), released independently.
+- Windows product: [v0.25.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.25.0), released independently.
 - Supported source profile: `arikatsu`
 - Supported game data version:
   `GameVer 4.0.0 | ResVer 4.0.8 | Changelist 9981458`
@@ -669,7 +670,7 @@ The 0.8.0 capability checks still apply to this release:
   and Windows `v0.23.1` (`118906cc1ffb94e41d47634695764d61ed4447f2`). The `v0.32.6` and `v0.33.0` tags pin Web `web-v0.18.6`,
   Windows `v0.23.2` and Telegram `v0.16.1`. On
   `main`, Web is `web-v0.20.0` (`517704688d38da6b4a6491973089e8f3eb0ab6ea`)
-  and Windows is `v0.24.0` (`513334d01b910f5422f719731c983b8b14902b85`); the `v0.14.0`
+  and Windows is `v0.25.0` (`018087ed867999fd58af644b55e193e449fe2ef1`); the `v0.14.0`
   tag pins Web `v0.4.3` (`ba8d01b26e7dd7d0ca3c1e28a61a847d5dc5a131`) and Windows
   `v0.6.3` (`d0bd6c4b2b4c6e55315dc1b804d379c02aebb854`). `ci_pins` in
   `contracts/products.json` names the same Web and Windows revisions as
