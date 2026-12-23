@@ -12,10 +12,12 @@ release. That boundary has not moved.
 
 - Prospective release version: derive `v<project.version>` from
   `pyproject.toml` at the reviewed release commit; never copy the latest
-  published tag. The latest published Core release is `v0.34.0`. Its GitHub
-  Release page and `## 0.34.0` in `CHANGELOG.md` carry the notes and upgrade
+  published tag. The latest published Core release is `v0.35.0`. Its GitHub
+  Release page and `## 0.35.0` in `CHANGELOG.md` carry the notes and upgrade
   steps. The dated snapshot in `contracts/products.json` records Core
-  `v0.34.0`. Moving from `v0.33.0` to WutheringData 4.0.0 requires rebuilding
+  `v0.35.0`. From `v0.34.0`, update the runtime and keep both databases.
+  Check the release notes for retired settings and Python fields.
+  Moving from `v0.33.0` or earlier to WutheringData 4.0.0 requires rebuilding
   both databases. Use the [full upgrade](self-hosting.md#upgrade).
   For `v0.33.0`, upgrade from `v0.32.6` by updating the runtime. Both databases
   carry over. Core adds `translation-stream-v1` and `knowledge-inspect-v1`
@@ -392,7 +394,7 @@ release. That boundary has not moved.
   and `README.zh-CN.md`. Update the latest release and supported lines in
   `SECURITY.md`, and check client requirements against their release notes.
 - `contracts/products.json` is a dated snapshot of releases that exist, not a
-  target-version file. Core `0.34.0` and its published asset hashes are recorded
+  target-version file. Core `0.35.0` and its published asset hashes are recorded
   there. For a future release, update `products.core.release` only after it is
   published, using its actual asset names and SHA-256 values; do not invent an
   asset name or SHA-256 for a release that does not exist yet. Leave the

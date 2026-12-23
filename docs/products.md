@@ -17,8 +17,8 @@ Core 已移除旧内置 Telegram Bot 与旧内置 Python Web 源码和依赖，�
 
 | 产品 | 已合并源码快照 | 独立发布状态 | 本次新交付的实际采用 |
 | --- | --- | --- | --- |
-| Core / API | `bc08fb18`（源码 `0.34.0`） | [v0.34.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.34.0) 支持鸣潮 4.0 官方译名。自托管升级请[重建双库](self-hosting.md#upgrade)。 | 生产 API 与双库已同步上线，双向精确查询和实译通过。 |
-| Telegram | `8845e105`（源码 `0.18.0`） | [v0.18.0](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.18.0) 已发布。固定 Core `0.33.0` 和原生 wheel `0.4.4`，运行时范围仍为 `>=0.32.2,<1.0`。 | 单实例通过 HTTP 连接 Core 0.34.0，健康检查通过。 |
+| Core / API | `88b995ca`（源码 `0.35.0`） | [v0.35.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.35.0) 从 0.34.0 升级可沿用双库。更早版本请[重建双库](self-hosting.md#upgrade)。 | 生产已更新运行镜像，双库哈希不变。 |
+| Telegram | `8845e105`（源码 `0.18.0`） | [v0.18.0](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.18.0) 已发布。固定 Core `0.33.0` 和原生 wheel `0.4.4`，运行时范围仍为 `>=0.32.2,<1.0`。 | 单实例通过 HTTP 连接 Core 0.35.0，健康检查通过。 |
 | Windows | `513334d0`（源码 `0.24.0`） | [v0.24.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.24.0) 已发布。未签名 ZIP 内置 Core `0.33.0`、Web `0.19.0` 和原生 wheel `0.4.4`。 | 隔离真机验收通过，用户采用未知（`unknown`）。 |
 | Web | `87446af8`（源码 `0.19.0`） | [web-v0.19.0](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v0.19.0) 已发布。支持逐段翻译、保护手动编辑和上下文知识卡片。 | 公开站已部署 Sites `version 53`，可回滚至 `version 52`。 |
 
@@ -34,7 +34,11 @@ Windows 0.24.0（及历史 0.23.2–0.6.0）与 Web 0.19.0（及历史 0.18.6–
 
 ## 附录：发布校验与部署核验记录
 
-- **Core / API（`v0.34.0`，来源 `bc08fb18`）**
+- **Core / API（`v0.35.0`，来源 `88b995ca`）**
+  - [v0.35.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.35.0) 于 `2026-12-23T12:09:28Z` 发布。[源码 CI](https://github.com/My-Denia/WuwaTerm/actions/runs/51325844772)、[预演](https://github.com/My-Denia/WuwaTerm/actions/runs/51325908931)、[发布](https://github.com/My-Denia/WuwaTerm/actions/runs/51327000800)和[镜像提升](https://github.com/My-Denia/WuwaTerm/actions/runs/51328641394)均通过。10 项资产下载后与草稿摘要一致。
+  - 默认安装从 0.34.0 升级只需更新运行时。自定义配置和 Python 调用方请核对[已移除的设置和字段](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.35.0)。生产 `/readyz` 返回 200，四组词条双向精确查询、短句实译、Web 能力接口和 Telegram 健康检查均通过。
+
+- **历史 Core / API（`v0.34.0`，来源 `bc08fb18`）**
   - [v0.34.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.34.0) 于 `2026-12-23T11:26:35Z` 发布。[源码 CI](https://github.com/My-Denia/WuwaTerm/actions/runs/51317663404) 和[预演](https://github.com/My-Denia/WuwaTerm/actions/runs/51317791293)通过。[正式构建](https://github.com/My-Denia/WuwaTerm/actions/runs/51318859156)推送镜像并生成 10 项资产后，创建草稿返回 HTTP 403。用同一批资产和发布提交的说明脚本创建草稿，发布前后逐项复核通过。[镜像提升](https://github.com/My-Denia/WuwaTerm/actions/runs/51320657446)成功。
   - 生产使用发布镜像和 WutheringData 4.0.0 双库。发布版 builder 验证通过，哈希见[索引](../contracts/products.json)。`/readyz` 返回 200，露希尔、洛瑟菈、安娜、今汐双向查询均精确命中，短句实译和 Web 能力接口通过。
 
