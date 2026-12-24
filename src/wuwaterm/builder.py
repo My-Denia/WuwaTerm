@@ -419,6 +419,8 @@ _ERROR_PLACEHOLDER_EN_SUBSTRINGS = (
     "contact our customer service",
     "placeholder",
 )
+_ERROR_PLACEHOLDER_ZH_EXACT = frozenset({"废弃", "已废弃", "弃用", "已弃用", "待定", "暂缺"})
+_ERROR_PLACEHOLDER_EN_EXACT = frozenset({"obsolete", "deprecated", "tba", "tbd", "todo"})
 
 
 def _is_allowed_non_cjk_zh(zh: str) -> bool:
@@ -470,8 +472,11 @@ def _keep_record(*, category: str, zh: str, en: str) -> bool:
         marker in en_cf for marker in _TEST_MARKER_EN_SUBSTRINGS
     ):
         return False
-    if any(marker in zh for marker in _ERROR_PLACEHOLDER_ZH_SUBSTRINGS) or any(
-        marker in en_cf for marker in _ERROR_PLACEHOLDER_EN_SUBSTRINGS
+    if (
+        any(marker in zh for marker in _ERROR_PLACEHOLDER_ZH_SUBSTRINGS)
+        or any(marker in en_cf for marker in _ERROR_PLACEHOLDER_EN_SUBSTRINGS)
+        or zh in _ERROR_PLACEHOLDER_ZH_EXACT
+        or en_cf in _ERROR_PLACEHOLDER_EN_EXACT
     ):
         return False
     if _PUNCT_DIGIT_NOISE_RE.fullmatch(zh) or _PUNCT_DIGIT_NOISE_RE.fullmatch(en):

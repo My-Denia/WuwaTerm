@@ -1339,6 +1339,7 @@ def test_official_mode_and_function_tables_keep_multi_sense_and_skip_ordinary_wo
         "FunctionCondition_10059_Title": ("声之领域", "Sonoro Sphere"),
         "FunctionCondition_10053_Title": ("活动", "Events"),
         "FunctionCondition_10027_Title": ("禁用入口", "Disabled Entry"),
+        "FunctionCondition_10036_Title": ("协奏作用", "Obsolete"),
     }
     table_rows = {
         "area/area.json": [{"AreaId": 1301, "Title": "Area_1301_Title"}],
@@ -1354,6 +1355,7 @@ def test_official_mode_and_function_tables_keep_multi_sense_and_skip_ordinary_wo
             {"FunctionId": 10059, "IsOn": True, "Title": "FunctionCondition_10059_Title"},
             {"FunctionId": 10053, "IsOn": True, "Title": "FunctionCondition_10053_Title"},
             {"FunctionId": 10027, "IsOn": False, "Title": "FunctionCondition_10027_Title"},
+            {"FunctionId": 10036, "IsOn": True, "Title": "FunctionCondition_10036_Title"},
         ],
     }
     root = _write_arikatsu(tmp_path / "arikatsu", texts, table_rows)
@@ -1375,9 +1377,10 @@ def test_official_mode_and_function_tables_keep_multi_sense_and_skip_ordinary_wo
         ("先约电台", "Pioneer Podcast"),
         ("声之领域", "Sonoro Sphere"),
     } <= pairs
-    # Retired (SortNumber==0), disabled (IsOn==False), and ordinary CJK rows are skipped.
+    # Retired (SortNumber==0 / Obsolete marker), disabled (IsOn==False), and ordinary CJK rows are skipped.
     assert ("中型无音区（废弃）", "Medium Tacet Field") not in pairs
     assert ("禁用入口", "Disabled Entry") not in pairs
+    assert ("协奏作用", "Obsolete") not in pairs
     assert ("人类", "Human") not in pairs
     assert ("活动", "Events") not in pairs
 
