@@ -39,6 +39,8 @@ When translating into Chinese, use `zh` as target and fall back to `en` for
 an empty source. When translating into English, use `en` as target and
 fall back to `zh` for an empty source.
 Supply only authorized local glossary hits and editor-paragraph examples.
+When multiple earlier `choices` exist for the same surface, the nearest earlier
+occurrence before the current unit wins, independent of request order.
 When document memory is off, omit choices, profiles, references and baselines.
 Only the immediately preceding translation is needed for bilingual context.
 See [privacy and data flow](../privacy-and-llm.md).
@@ -52,7 +54,17 @@ sends a `: keepalive` comment every 15 seconds.
 2. A `unit` announces offsets before a model call. A `draft` replaces the
    previous temporary preview and must never be saved.
 3. Commit only a `segment`, provided its destination still matches the editor.
-   Copy outer whitespace from the original around the translated core.
+   Copy outer whitespace from the original around the translated core. When a
+   single line splits into multiple units for English output
+   (`direction: "en"`) with no source whitespace between them, Core prefixes a
+   single ASCII space to the continuation unit's `draft`, `segment.text`, and
+   `parts[0].text` when the preceding translation does not end with whitespace
+   and the continuation starts with a letter, digit, opening quote, or opening
+   bracket, skipping cuts where both adjacent source characters are ASCII or
+   the continuation source starts with closing punctuation or a straight quote.
+   If the character immediately before the insertion point is already
+   whitespace (for example when retranslating only a later unit in the line),
+   the client should drop that leading space.
 4. `complete` reports done or partial and the actual model calls, including
    repairs and plain fallback. Transport retries do not count separately.
    Core starts a unit only if two calls remain so a correction can still

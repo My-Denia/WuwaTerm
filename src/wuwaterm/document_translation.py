@@ -29,6 +29,7 @@ from .document_selection import (
     Choice,
     Example,
     select_examples,
+    select_explicit_renderings,
     select_glossary,
     select_precedents,
 )
@@ -468,6 +469,34 @@ def plan_document(request: DocumentRequest) -> DocumentPlan:
 
 
 _WS = "".join(WHITESPACE)
+_OPENERS = frozenset('([{"\'“‘«‹')
+_CLOSERS = frozenset('"\'”’」』）】》〉)]}')
+
+
+def _inline_space(
+    request: DocumentRequest,
+    segments: tuple[Segment, ...],
+    index: int,
+    done: dict[int, Done],
+    text: str,
+) -> str:
+    """Leading ASCII space for a zh->en inline continuation with no source gap."""
+    if request.to_chinese or not text or index <= 0:
+        return ""
+    prev, curr = segments[index - 1], segments[index]
+    if prev.end != curr.start or request.source[prev.core_end : curr.core_start]:
+        return ""
+    if prev.core_start >= prev.core_end or curr.core_start >= curr.core_end:
+        return ""
+    if (
+        request.source[prev.core_end - 1 : curr.core_start + 1].isascii()
+        or request.source[curr.core_start] in _CLOSERS
+    ):
+        return ""
+    prior = done.get(prev.start)
+    if not prior or not prior.target or prior.target[-1].isspace():
+        return ""
+    return " " if text[0].isalnum() or text[0] in _OPENERS else ""
 
 
 class _History:
@@ -519,11 +548,9 @@ class _History:
             )
         if self.request.choices:
             self.ledger.set_explicit(
-                (self.request.source[c.start : c.end], c.rendering)
-                for c in self.request.choices
-                if c.choice != "not_a_term"
-                and c.rendering
-                and 0 <= c.start < c.end <= self.segments[index].core_start
+                select_explicit_renderings(
+                    self.request.source, self.segments, index, self.request.choices
+                )
             )
         # The last block can still grow. Project it without committing its
         # harvest twice if the next translation also fits.
@@ -697,34 +724,40 @@ async def translate_document(
 ) -> AsyncGenerator[Unit | Draft | CompletedSegment | Complete]:
     """Each call owns its runtime lease. No lease survives segment delivery."""
 
-    def prepare() -> tuple[DocumentPlan, _History, dict[int, Done], int]:
+    def prepare() -> tuple[DocumentPlan, _History, dict[int, Done]]:
         prepared = plan if plan is not None else plan_document(request)
-        segments, pending = prepared
-        history = _History(request, segments)
-        done = {d.start: d for d in request.done}
-        first = 0
-        while first < len(segments) and segments[first].start not in pending:
-            history.feed(
-                first, done.get(segments[first].start), ConfirmedOfficialTerms()
-            )
-            first += 1
-        return prepared, history, done, first
+        segments, _ = prepared
+        return prepared, _History(request, segments), {d.start: d for d in request.done}
 
     # The prefix can cover almost 200,000 scalars on the final resume.
-    (segments, pending), history, done, first = (
+    (segments, pending), history, done = (
         await offload(prepare) if offload else prepare()
     )
     budget = execution_budget or OperationExecutionBudget.for_segments(
         sum(s.start in pending and s.core_start < s.core_end for s in segments)
     )
+
+    def replay(start: int, stop: int) -> None:
+        for i in range(start, stop):
+            history.feed(i, done.get(segments[i].start), ConfirmedOfficialTerms())
+
     count = 0
-    for index in range(first, len(segments)):
-        s = segments[index]
+    index = 0
+    while index < len(segments):
         if should_cancel is not None and should_cancel():
             raise asyncio.CancelledError()
-        if s.start not in pending:
-            history.feed(index, done.get(s.start), ConfirmedOfficialTerms())
+        if segments[index].start not in pending:
+            stop = index + 1
+            while stop < len(segments) and segments[stop].start not in pending:
+                stop += 1
+            if stop < len(segments):
+                if offload:
+                    await offload(replay, index, stop)
+                else:
+                    replay(index, stop)
+            index = stop
             continue
+        s = segments[index]
         unit = Unit(s, index)
         yield unit
         call = UnitCall(
@@ -740,13 +773,20 @@ async def translate_document(
         ) as events:
             async for event in events:
                 if isinstance(event, Draft):
-                    yield event
+                    prefix = _inline_space(request, segments, index, done, event.text)
+                    yield Draft(event.unit, prefix + event.text)
                 else:
                     result = event
         if result.outcome.failed:
             yield Complete(budget.calls_used, "error", result.outcome)
             return
         text = result.outcome.text.strip(_WS) if call.core else ""
+        prefix = _inline_space(request, segments, index, done, text)
+        if prefix:
+            text = prefix + text
+            if result.parts:
+                head = replace(result.parts[0], text=prefix + result.parts[0].text)
+                result = replace(result, parts=(head, *result.parts[1:]))
         refs: tuple[Reference, ...] = ()
         if request.include_prompt_references and result.prompt_references:
             refs = tuple(
@@ -758,6 +798,7 @@ async def translate_document(
                 for item in result.prompt_references["items"]
             )
         finished = Done(s.start, s.end, text, refs=refs)
+        done[s.start] = finished
         history.feed(index, finished, result.official)
         count += 1
         yield CompletedSegment(unit, finished, result)
@@ -766,4 +807,5 @@ async def translate_document(
         if request.max_units is not None and count >= request.max_units:
             yield Complete(budget.calls_used, "unit_limit")
             return
+        index += 1
     yield Complete(budget.calls_used)
