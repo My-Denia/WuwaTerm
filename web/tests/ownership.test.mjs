@@ -128,3 +128,12 @@ test('alignments that miss translated source are written again on save', () => {
   setDocument(stale, documentOf(draft));
   assert.deepEqual(waitingAfterReopen(stale), []);
 });
+
+// Its alignments were all invalidated and the file cannot hold what replaced them: saved without a word, reopening
+// would no longer offer the paragraph that was still waiting.
+test('a manuscript whose waiting part the file cannot mark is saved with a warning', () => {
+  const first = `${'甲'.repeat(2100)}。`;
+  const draft = { source: `${first}\n\n乙。`, target: 'A.', direction: 'zh_en', alignments: [] };
+  setDocument(draft, Document.seed(draft.source, draft.target, [{ start: 0, end: 2101, left: 0, right: 2 }]));
+  assert.equal(draftForSave(draft).unaligned, true);
+});

@@ -433,9 +433,9 @@ export function draftForSave(draft: Draft): SavedDraft {
   const inferred = held === null && inferable(found.document);
   if (inferred && !hasWritten(draft)) return plain;
   const overstated = held !== null && overstates(held, found, draft.source);
-  // Where this page translated nothing, the alignments a file came with stay as the edits left them, unless they now
-  // call translated something that is not.
-  if (held !== null && !overstated && !wroteHere(draft)) return plain;
+  // Where this page translated nothing and nothing waits, the alignments a file came with stay as the edits left them,
+  // unless they now call translated something that is not.
+  if (held !== null && !overstated && !wroteHere(draft) && !found.pending.length) return plain;
   const rows = export_alignments(found.document) as Rows | null;
   if (!rows || !validAlignments(rows, draft.source, draft.target)) {
     // Saved plain without a word only where the page itself had nothing to say about the pairing.
