@@ -895,18 +895,17 @@ def extract_document_anchor(
     """The read-only anchor for segment ``current_index`` of ``segments``.
 
     Pure and deterministic, and bounded in work as well as in output: it reads
-    at most ``ANCHOR_SEGMENT_WINDOW`` preceding segments for the heading and the
-    entities, and the same number of segments at the start of the document for
-    the title, so no call touches more than ``2 * ANCHOR_SEGMENT_WINDOW``
-    segments however long the document is. ``topic`` is the first level-1
-    heading in the document head that reads as a title, or failing that the
-    first non-blank line of the first non-empty segment there. A line that
-    carries no word -- a standalone ellipsis, a rule, a bare marker, a template
-    field -- is not a title, and the search stops at it: the next line of a
-    narrative is dialogue, not a document name. ``section_heading`` is the nearest
-    Markdown heading in the window of preceding segments; ``active_entities``
-    are quoted spans and Latin names that occur at least twice in that same
-    window, most frequent and most recent first.
+    at most ``ANCHOR_SEGMENT_WINDOW`` preceding segments for the heading, and
+    the same number of segments at the start of the document for the title, so
+    no call touches more than ``2 * ANCHOR_SEGMENT_WINDOW`` segments however
+    long the document is. ``topic`` is the first level-1 heading in the
+    document head that reads as a title, or failing that the first non-blank
+    line of the first non-empty segment there. A line that carries no word -- a
+    standalone ellipsis, a rule, a bare marker, a template field -- is not a
+    title, and the search stops at it: the next line of a narrative is
+    dialogue, not a document name. ``section_heading`` is the nearest Markdown
+    heading in the window of preceding segments; ``active_entities`` is kept
+    empty as a wire-compatibility field.
 
     ``section_path`` is a caller-maintained breadcrumb (see
     :class:`SectionPathTracker`). It replaces ``section_heading`` when given,

@@ -460,12 +460,9 @@ def test_paragraph_gated_derived_ref_with_unadmitted_occurrence_routes_to_scoped
             )[0]
             assert "energy core = " not in global_block
         assert "Extra game terms (reference only):\n" in en_prompt
-        assert "energy core = 能源核心" in en_prompt.split("Extra game terms (reference only):\n", 1)[1]
-        scoped_lines = format_scoped_reference_lines(
-            plan.locked_text, plan.references, to_chinese=True
-        )
-        assert len(scoped_lines) == 1 and "energy core = 能源核心 (item) — ONLY at:" in scoped_lines[0]
-        only, excluded = scoped_lines[0].split("| NOT at:", 1)
+        extra_block = en_prompt.split("Extra game terms (reference only):\n", 1)[1]
+        assert "energy core = 能源核心 (item) — ONLY at:" in extra_block
+        only, excluded = extra_block.split("| NOT at:", 1)
         assert f"「{admitted}」" in only
         assert f"「{ordinary}」" in excluded
 

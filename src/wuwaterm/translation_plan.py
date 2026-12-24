@@ -1862,6 +1862,9 @@ def _prompt_reference_selections(
     demoted_scoped_refs = tuple(
         ref for ref, _line in rendered_scoped_pairs if ref.source in demoted_surfaces
     )
+    demoted_scoped_lines = tuple(
+        line for ref, line in rendered_scoped_pairs if ref.source in demoted_surfaces
+    )
 
     renderable_global_refs = renderable_references(
         global_refs, to_chinese=to_chinese
@@ -1878,22 +1881,31 @@ def _prompt_reference_selections(
     )
     rendered_global_refs = strong_global_refs if reference_lines else ()
 
-    all_demoted_refs = (*demoted_global_refs, *demoted_scoped_refs)
-    demoted_lines = _format_reference_lines(
-        all_demoted_refs, to_chinese=to_chinese
+    demoted_global_lines = _format_reference_lines(
+        demoted_global_refs, to_chinese=to_chinese
     )
-    rendered_demoted_refs = all_demoted_refs if demoted_lines else ()
+    rendered_demoted_global_refs = demoted_global_refs if demoted_global_lines else ()
+    demoted_line_parts: list[str] = []
+    if demoted_global_lines:
+        demoted_line_parts.extend(demoted_global_lines.splitlines())
+    demoted_line_parts.extend(demoted_scoped_lines)
+    demoted_lines = "\n".join(demoted_line_parts)
+    rendered_demoted_refs = (*rendered_demoted_global_refs, *demoted_scoped_refs)
 
-    strong_renderable_refs = tuple(
-        ref for ref in renderable_refs if ref.source not in demoted_surfaces
+    all_rendered_scoped_refs = (*strong_scoped_refs, *demoted_scoped_refs)
+    all_rendered_scoped_lines = (*strong_scoped_lines, *demoted_scoped_lines)
+    all_rendered_refs = (
+        *rendered_global_refs,
+        *strong_scoped_refs,
+        *rendered_demoted_refs,
     )
     needs_scope = (
-        references_need_scope_instruction(strong_renderable_refs)
-        or bool(strong_scoped_lines)
+        references_need_scope_instruction(all_rendered_refs)
+        or bool(all_rendered_scoped_lines)
     )
     has_uncertain = any(
         occ.uncertain
-        for reference in strong_scoped_refs
+        for reference in all_rendered_scoped_refs
         for occ in reference.occurrences
     )
     return _PromptReferenceSelections(
@@ -2961,11 +2973,22 @@ def build_translation_prompt(
     rendered_demoted_refs = selections.rendered_demoted_refs
     demoted_lines = selections.demoted_lines
     templates = plan.prompt_templates
+    scoped_instruction = (
+        SCOPED_REFERENCE_INSTRUCTION_WITH_POSSIBLY
+        if selections.has_uncertain
+        else templates.scoped_reference
+    )
     extra_lines: list[str] = list(kb_render.lines)
     if demoted_lines:
         extra_lines.extend(demoted_lines.splitlines())
+    extra_scope_instruction = (
+        scoped_instruction
+        if needs_scope and demoted_lines and not (reference_lines or scoped_lines)
+        else ""
+    )
     extra_block = (
         templates.domain_knowledge
+        + extra_scope_instruction
         + templates.domain_knowledge_header
         + "\n".join(extra_lines)
         + "\n"
@@ -3040,11 +3063,7 @@ def build_translation_prompt(
         if not plan.to_chinese:
             system_content += ZH_EN_ARTICLE_HINT
         if needs_scope:
-            system_content += (
-                SCOPED_REFERENCE_INSTRUCTION_WITH_POSSIBLY
-                if selections.has_uncertain
-                else templates.scoped_reference
-            )
+            system_content += scoped_instruction
         if reference_lines:
             system_content += f"Dictionary term references:\n{reference_lines}"
         if scoped_lines:

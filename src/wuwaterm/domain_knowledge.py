@@ -501,15 +501,7 @@ def _candidate_spans_lowercase_for_capitalized_official(
         return is_lowercase_english_for_capitalized_official(
             candidate.source_surface, candidate.en
         )
-    valid = [
-        text[start:end]
-        for start, end in spans
-        if 0 <= start < end <= len(text)
-    ]
-    return bool(valid) and all(
-        is_lowercase_english_for_capitalized_official(piece, candidate.en)
-        for piece in valid
-    )
+    return _spans_are_all_lowercase_latin(text, spans)
 
 
 def is_rejected_lowercase_single_latin_candidate(
@@ -1107,7 +1099,7 @@ def _spans_are_all_lowercase_latin(
         for ch in piece:
             if ch.isalpha():
                 saw_alpha = True
-                if ch.isupper():
+                if ch != ch.lower():
                     return False
     return saw_alpha
 
