@@ -13,14 +13,16 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   candidates by `dice` then `support`, instead of truncating at four longest
   phrases and sorting behind all entities at `score = -1.0`. Standalone
   shorter phrases still enter when a longer phrase is dictionary-covered,
-  hyphenated English compounds match their parts in `query_phrases`,
-  multi-word phrase spans stay on one line while allowing inline punctuation
-  (e.g. `Crit. DMG`), non-homograph compound phrases admit across paragraphs
-  only when the segment contains at least two other distinct official terms,
-  and rendered phrase lines omit the internal `[official_phrase]` tag while
-  reserving prompt token budget below 1,500 characters only for official
-  phrases when background dossiers and KB lines cannot both fit (with type
-  tags, hints, and glosses applied only from leftover budget).
+  `query_phrases` indexes and deduplicates phrase rows case-insensitively while
+  preserving table casing and matching hyphenated English parts, multi-word
+  phrase spans stay on one line while allowing inline punctuation (e.g.
+  `Crit. DMG`), term-styled non-homograph compound phrases (title-cased English
+  or Chinese phrases with capitalized official English) relax across paragraphs
+  when the segment carries independent game context, and compact KB rendering
+  now uses pure character ceilings (200 chars for short sources `<= 120` chars,
+  800 chars otherwise) filled in priority order (anchored dossiers, KB base
+  lines, type tags, then hints/glosses) without the 15% token ratio or
+  internal `[official_phrase]` tag.
 - For English output (`zh->en`), inline continuation units produced when a
   single paragraph exceeds 1,800 scalars without intervening whitespace now
   carry a single leading space on `draft`, `segment.text`, and protected

@@ -25,8 +25,7 @@ from wuwaterm.knowledge_db import KnowledgeBaseReader, compute_terms_db_revision
 from wuwaterm.domain_knowledge import (
     DomainKnowledgeCandidate,
     StructuredEntityFact,
-    domain_knowledge_prompt_token_budget,
-    estimate_prompt_tokens,
+    compact_domain_knowledge_char_cap,
     has_query_domain_context,
 )
 from wuwaterm.knowledge_builder import build_knowledge_database
@@ -112,10 +111,8 @@ def _add_outfit_dossier(kb_path: Path) -> None:
 
 
 def _within_compact_budget(body: str, source: str) -> bool:
-    """The documented render budget: 15% of source tokens, or the short floor."""
-    if estimate_prompt_tokens(body) <= domain_knowledge_prompt_token_budget(source):
-        return True
-    return len(source) <= 120 and len(body) <= 120
+    """The documented render ceiling: 200 chars for short sources, 800 otherwise."""
+    return len(body) <= compact_domain_knowledge_char_cap(source)
 
 
 def test_runtime_projects_v6_dossiers_senses_and_phrases(v6_artifact) -> None:
@@ -268,9 +265,10 @@ def test_dictionary_covered_long_phrases_do_not_crowd_out_reliable_short_phrases
                     (zh, en.casefold(), 120, 0.95, 11.0)
                     for zh, en in covered_long_phrases
                 ),
-                ("恒谐", "tune concord", 57, 1.0, 12.4),
-                ("共鸣模态", "resonance mode", 120, 0.98, 11.3),
-                ("音感仪", "rectifier", 71, 0.88, 11.7),
+                ("恒谐", "Tune Concord", 57, 1.0, 12.4),
+                ("恒谐", "tune concord", 10, 0.80, 9.0),
+                ("共鸣模态", "Resonance Mode", 120, 0.98, 11.3),
+                ("音感仪", "Rectifier", 71, 0.88, 11.7),
                 ("暴击率", "crit rate", 180, 0.85, 10.2),
                 ("谐度", "tune", 347, 0.63, 8.6),
                 ("黑石", "tacetite", 283, 0.91, 9.7),
@@ -324,14 +322,19 @@ def test_dictionary_covered_long_phrases_do_not_crowd_out_reliable_short_phrases
             assert all(surf.casefold() != en.casefold() for surf, _ in rendered)
 
         # A fragment alias ("恒谐" for "恒谐伤害") must not mask the complete
-        # official phrase "恒谐=tune concord" on the same span.
+        # official phrase "恒谐=Tune Concord" on the same span, and case-insensitive
+        # dedup preserves the table's official casing when rendering.
         _exact_zh, plan_zh = translator.plan_translation(
             "释放共鸣解放终结技触发恒谐。", to_chinese=False
         )
         assert plan_zh is not None and plan_zh.domain_knowledge_render is not None
         assert any(
-            cand.source_surface == "恒谐" and cand.en == "tune concord"
+            cand.source_surface == "恒谐" and cand.en == "Tune Concord"
             for cand in plan_zh.domain_knowledge_render.selected_candidates
+        )
+        assert any(
+            "恒谐=Tune Concord" in line
+            for line in plan_zh.domain_knowledge_render.lines
         )
     finally:
         translator.close_knowledge_reader()
@@ -481,13 +484,13 @@ def test_hard_negative_shield_stays_out_of_prompt_and_references(
 
 
 def test_hints_obey_the_compact_budget_and_never_leave_stale_references() -> None:
-    source = "TermA " + "a" * 1494
-    budget = domain_knowledge_prompt_token_budget(source)
-    assert budget == 56
+    source = "TermA " + "a" * 80
+    char_cap = compact_domain_knowledge_char_cap(source)
+    assert char_cap == 200
     candidate = DomainKnowledgeCandidate(
         entity_id="term:a",
         source_surface="TermA",
-        zh="甲" * 28,
+        zh="甲" * 130,
         en="TermA",
         entity_type="term",
         trust_tier="official_authoritative",
@@ -509,7 +512,7 @@ def test_hints_obey_the_compact_budget_and_never_leave_stale_references() -> Non
     )
     assert "TermA=" in render.body
     assert "ability:" not in render.body
-    assert estimate_prompt_tokens(render.body) <= budget
+    assert len(render.body) <= char_cap
     assert len(render.references) == 1
     # The trimmed hint is absent from the reference gloss too.
     assert render.references[0].gloss is None
@@ -543,7 +546,7 @@ def test_hints_obey_the_compact_budget_and_never_leave_stale_references() -> Non
     oversized = DomainKnowledgeCandidate(
         entity_id="term:b",
         source_surface="TermB",
-        zh="乙" * 120,
+        zh="乙" * 200,
         en="TermB",
         entity_type="term",
         trust_tier="official_authoritative",

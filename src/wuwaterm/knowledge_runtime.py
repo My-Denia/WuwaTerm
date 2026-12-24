@@ -628,8 +628,10 @@ def _official_phrase_candidates(
             continue
         # An ordinary lowercase single English word is not a title; inspect the
         # uncovered written forms so a capitalized mention still qualifies even
-        # when an earlier occurrence was lowercase.
-        if to_chinese and _is_single_lowercase_latin_word(source):
+        # when an earlier occurrence was lowercase (works for both lowercase
+        # and official-cased phrase tables).
+        source_stripped = source.strip()
+        if to_chinese and source_stripped.isascii() and source_stripped.isalpha():
             uncovered = tuple(
                 span
                 for span in uncovered

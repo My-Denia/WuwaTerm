@@ -75,19 +75,13 @@ KnowledgeDecisionReason = Literal[
 DEFAULT_MAX_CANDIDATES = 8
 DEFAULT_MAX_SCALARS = 400
 
-# Compact prompt knowledge block budget. The rendered lines (not the fixed
-# instruction/header) are capped to a hard fraction of the source text's
-# estimated tokens, with a small floor so a short sentence can still fit one
-# entry and the existing global scalar ceiling as the absolute cap.
-DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO = 0.15
-DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS = 120
-DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS = DEFAULT_MAX_SCALARS
-# A whole manuscript paragraph is not a sentence: past this source length the
-# compact block may grow with the source (one prompt char per five source
-# chars) up to the long-form ceiling. The 15% token ratio stays the hard limit,
-# so a long English source still renders far less than the ceiling.
-DEFAULT_PROMPT_KNOWLEDGE_LONG_MIN_CHARS = 1500
-DEFAULT_PROMPT_KNOWLEDGE_LONG_MAX_CHARS = 800
+# Compact prompt knowledge block character ceilings. Short sources (<= 120
+# chars) cap at 200 chars so one sentence never pulls in a long gloss block;
+# longer segments use a uniform 800-char ceiling. Upstream admission still
+# bounds candidate count (8) and scalar budget (400).
+DEFAULT_PROMPT_KNOWLEDGE_SHORT_SOURCE_CHARS = 120
+DEFAULT_PROMPT_KNOWLEDGE_SHORT_MAX_CHARS = 200
+DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS = 800
 
 
 def compact_domain_knowledge_char_cap(
@@ -95,46 +89,14 @@ def compact_domain_knowledge_char_cap(
 ) -> int:
     """Character ceiling for the compact KB block at this source length.
 
-    A caller-supplied ``max_chars`` is authoritative. Otherwise a short source
-    keeps the documented 400-scalar ceiling exactly, and a longer one scales
-    smoothly from it up to 800; the source-relative token budget is applied
-    separately and can only make the final block smaller.
+    A caller-supplied ``max_chars`` is authoritative. Otherwise short sources
+    (<= 120 chars) cap at 200 chars and longer sources cap at 800 chars.
     """
     if max_chars is not None:
         return max_chars
-    if len(source_text) <= DEFAULT_PROMPT_KNOWLEDGE_LONG_MIN_CHARS:
-        return DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS
-    return max(
-        DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS,
-        min(DEFAULT_PROMPT_KNOWLEDGE_LONG_MAX_CHARS, len(source_text) // 5),
-    )
-
-
-def estimate_prompt_tokens(text: str) -> int:
-    """Tokenizer-free mixed-script prompt budget estimate.
-
-    Non-ASCII scalars count as one token each and ASCII scalars as a quarter
-    token (four characters per token). It is a budget unit, never a billing
-    figure.
-    """
-    if not text:
-        return 0
-    total = 0.0
-    for char in text:
-        total += 1.0 if ord(char) > 127 else 0.25
-    return math.ceil(total)
-
-
-def domain_knowledge_prompt_token_budget(
-    source_text: str,
-    *,
-    token_ratio: float = DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
-) -> int:
-    """Hard token budget for the dynamic domain-knowledge prompt lines."""
-    tokens = estimate_prompt_tokens(source_text)
-    if tokens <= 0:
-        return 0
-    return max(1, int(tokens * token_ratio))
+    if source_text and len(source_text) <= DEFAULT_PROMPT_KNOWLEDGE_SHORT_SOURCE_CHARS:
+        return DEFAULT_PROMPT_KNOWLEDGE_SHORT_MAX_CHARS
+    return DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS
 
 PARTIAL_SURFACE_MIN_CJK_CHARS = 3
 PARTIAL_SURFACE_MIN_LATIN_CHARS = 4
@@ -894,46 +856,46 @@ def _covered_by_longer_span(
     )
 
 
-def _is_compound_official_phrase(candidate: DomainKnowledgeCandidate) -> bool:
-    """True for non-homograph compound official phrases (multi-word or CJK).
+_TERM_WORD_RE = re.compile(r"[A-Za-z]+")
 
-    Single Latin words (e.g. ``Development``) and ordinary-word homographs can
-    flip to a non-game meaning in an unrelated paragraph, so they still require
-    per-paragraph local evidence. Multi-word/hyphenated English compounds and
-    non-ordinary CJK compounds only require verified segment-level game context.
+
+def _is_term_styled_compound_official_phrase(
+    text: str,
+    candidate: DomainKnowledgeCandidate,
+    ungrounded_spans: Sequence[tuple[int, int]],
+) -> bool:
+    """True when a non-homograph compound official phrase is written as a term.
+
+    English source: every non-function word in each occurrence lacking local
+    paragraph evidence must be capitalized (``Tune Concord``, ``Off-Tune``;
+    not lowercase prose like ``new solar``).
+    Chinese source: the phrase table's official English rendering must contain
+    an uppercase letter (so lowercase ordinary phrases like ``certain
+    resonators`` never relax across paragraphs).
     """
     if candidate.entity_type != "official_phrase":
         return False
     surface = candidate.source_surface.strip()
     if not surface or is_homograph_risk_surface(surface):
         return False
-    return not is_single_latin_word(surface) or "-" in surface
-
-
-def _distinct_prompt_wuwa_markers(text: str) -> set[str]:
-    """Return distinct normalized prompt-only WuWa domain markers in ``text``."""
-    if not text:
-        return set()
-    found: set[str] = set()
-    covered: list[tuple[int, int]] = []
-    for marker in sorted(_WUWA_DOMAIN_CJK_TERMS, key=len, reverse=True):
-        pos = text.find(marker)
-        while pos >= 0:
-            span = (pos, pos + len(marker))
-            if not _is_span_covered(span, covered):
-                found.add(normalize_text(marker))
-                covered.append(span)
-            pos = text.find(marker, pos + len(marker))
-    for match in _PROMPT_WUWA_DOMAIN_LATIN_PHRASE_RE.finditer(text):
-        found.add(normalize_text(match.group(0)))
-        covered.append(match.span())
-    for match in _LATIN_WORD_RE.finditer(text):
-        if _is_span_covered(match.span(), covered):
-            continue
-        token = match.group(0).strip("'")
-        if token and token.casefold() in _PROMPT_WUWA_DOMAIN_LATIN_MARKERS:
-            found.add(normalize_text(token))
-    return found
+    if is_single_latin_word(surface) and "-" not in surface:
+        return False
+    if has_cjk(surface):
+        return any(ch.isupper() for ch in candidate.en)
+    if not ungrounded_spans:
+        return False
+    for start, end in ungrounded_spans:
+        words = _TERM_WORD_RE.findall(text[start:end])
+        saw_content = False
+        for word in words:
+            if word.casefold() in _PARTIAL_MISMATCH_STOPWORDS:
+                continue
+            saw_content = True
+            if not word[0].isupper():
+                return False
+        if not saw_content:
+            return False
+    return True
 
 
 def _prompt_candidate_has_domain_context(
@@ -955,11 +917,10 @@ def _prompt_candidate_has_domain_context(
     Unconfirmed or uncertain scoped references from the global collision set
     never mask positions here. If any valid occurrence lacks local evidence,
     the whole global candidate line is dropped rather than partially applied
-    to one paragraph, except that non-homograph compound ``official_phrase``
-    candidates may rely on segment-level evidence when the segment carries at
-    least two other distinct authorizing official surfaces. The candidate's own
-    surface is blanked before marker scanning; own and weak candidate surfaces
-    never vouch for it.
+    to one paragraph, except that term-styled non-homograph compound
+    ``official_phrase`` candidates may rely on independent segment-level game
+    evidence. The candidate's own surface is blanked before marker scanning;
+    own and weak candidate surfaces never vouch for it.
     """
     own_norm = normalize_text(candidate.source_surface)
     full_spans = _full_surface_variant_spans(
@@ -980,12 +941,13 @@ def _prompt_candidate_has_domain_context(
     )
     if not valid_spans:
         return False
-    location_indices: set[int] = set()
-    for span_start, span_end in valid_spans:
+    spans_by_paragraph: dict[int, list[tuple[int, int]]] = {}
+    for span in valid_spans:
+        span_start, span_end = span
         for index, (paragraph_start, paragraph_end) in enumerate(paragraphs):
             if paragraph_start < span_end and span_start < paragraph_end:
-                location_indices.add(index)
-    if not location_indices:
+                spans_by_paragraph.setdefault(index, []).append(span)
+    if not spans_by_paragraph:
         return False
     allow_self_marker = (
         is_canonical_official_surface(candidate)
@@ -994,8 +956,8 @@ def _prompt_candidate_has_domain_context(
         )
     )
     allow_gloss_grounded = _is_gloss_grounded_alias(candidate)
-    all_local_ok = True
-    for index in sorted(location_indices):
+    ungrounded_spans: list[tuple[int, int]] = []
+    for index in sorted(spans_by_paragraph):
         paragraph = paragraphs[index]
         paragraph_start, paragraph_end = paragraph
         masked = _mask_paragraph_spans(text, paragraph, valid_spans)
@@ -1027,23 +989,20 @@ def _prompt_candidate_has_domain_context(
             for entity_id, other_norm, other_spans in reliable_evidence
         ):
             continue
-        all_local_ok = False
-        break
-    if all_local_ok:
+        ungrounded_spans.extend(spans_by_paragraph[index])
+    if not ungrounded_spans:
         return True
-    if not _is_compound_official_phrase(candidate):
+    if not _is_term_styled_compound_official_phrase(text, candidate, ungrounded_spans):
         return False
     masked_segment = _mask_paragraph_spans(text, (0, len(text)), valid_spans)
-    distinct_official = _distinct_prompt_wuwa_markers(masked_segment)
-    for span_start, span_end in known_evidence_spans:
-        if 0 <= span_start < span_end <= len(text):
-            distinct_official.add(normalize_text(text[span_start:span_end]))
-    for entity_id, other_norm, _other_spans in reliable_evidence:
-        if entity_id != candidate.entity_id:
-            distinct_official.add(other_norm)
-    distinct_official.discard("")
-    distinct_official.discard(own_norm)
-    return len(distinct_official) >= 2
+    if _text_has_wuwa_domain_marker(masked_segment, prompt_only=True):
+        return True
+    if known_evidence_spans:
+        return True
+    return any(
+        entity_id != candidate.entity_id and other_norm != own_norm
+        for entity_id, other_norm, _other_spans in reliable_evidence
+    )
 
 
 def _effective_gloss_bm25_ceiling(corpus_size: int | None) -> float:

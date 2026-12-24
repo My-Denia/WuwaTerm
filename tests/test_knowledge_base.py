@@ -2071,27 +2071,35 @@ def test_prompt_context_gate_checks_independent_evidence_at_location():
         )
         assert evaluate_knowledge_admission(query_text, [query]).candidates == (query,)
 
-    # Cross-paragraph compound official phrases require at least two distinct
-    # other official terms in the segment; a single game mention in paragraph 1
-    # must not leak phrases into unrelated paragraph 2 prose.
+    # Cross-paragraph relaxation applies only to term-styled compound phrases:
+    # lowercase English prose and Chinese phrases with all-lowercase English
+    # renderings stay strictly per-paragraph even when paragraph 1 has multiple
+    # game terms.
     for leak_text, surface, zh_val, en_val, locked in (
         (
-            "I played Wuthering Waves.\n\nThe new solar panels power the school.",
+            "I visited Jinzhou in Wuthering Waves.\n\nThe new solar panels power the school.",
+            "new solar",
+            "换日",
+            "new solar",
+            ("Jinzhou",),
+        ),
+        (
+            "I like Tacet Discords and a Tacet Discord.\n\n"
+            "The new solar panels power the school.",
             "new solar",
             "换日",
             "new solar",
             (),
         ),
         (
-            "The editor reviewed a film about the Black Shores.\n\n"
-            "The new solar panels power the school.",
-            "new solar",
-            "换日",
-            "new solar",
-            ("Black Shores",),
+            "物理课上我们学习了衍射和导电。\n\n电影中部分角色的表演令人难忘。",
+            "部分角色",
+            "部分角色",
+            "certain resonators",
+            ("衍射", "导电"),
         ),
         (
-            "鸣潮是我喜欢的游戏。\n\n这部电影里部分角色的表演很出色。",
+            "我玩过鸣潮（Wuthering Waves）。\n\n这部电影里部分角色的表演很出色。",
             "部分角色",
             "部分角色",
             "certain resonators",
@@ -2114,13 +2122,41 @@ def test_prompt_context_gate_checks_independent_evidence_at_location():
             )
             == ()
         ), leak_text
-    two_term_text = (
-        "Wuthering Waves introduces the Black Shores.\n\n"
-        "This is a strong Tune Concord option."
-    )
+
+    # A title-cased English term ("Tune Concord") or Chinese phrase whose table
+    # rendering carries uppercase ("Tune Concord") relaxes across paragraphs
+    # when the segment has independent game context.
+    guide_text = "Wuthering Waves guide.\n\nUse Tune Concord first."
     tc_phrase = cand(
-        two_term_text,
+        guide_text,
         "Tune Concord",
+        "恒谐",
+        "official_phrase:恒谐:Tune Concord",
+        entity_type="official_phrase",
+        en="Tune Concord",
+        score=2.0,
+        evidence_tier="exact_surface",
+    )
+    assert prepare_prompt_domain_knowledge_candidates(guide_text, (tc_phrase,)) == (
+        tc_phrase,
+    )
+    zh_guide = "鸣潮攻略。\n\n优先触发恒谐。"
+    zh_tc_upper = cand(
+        zh_guide,
+        "恒谐",
+        "恒谐",
+        "official_phrase:恒谐:Tune Concord",
+        entity_type="official_phrase",
+        en="Tune Concord",
+        score=2.0,
+        evidence_tier="exact_surface",
+    )
+    assert prepare_prompt_domain_knowledge_candidates(zh_guide, (zh_tc_upper,)) == (
+        zh_tc_upper,
+    )
+    zh_tc_lower = cand(
+        zh_guide,
+        "恒谐",
         "恒谐",
         "official_phrase:恒谐:tune concord",
         entity_type="official_phrase",
@@ -2128,9 +2164,7 @@ def test_prompt_context_gate_checks_independent_evidence_at_location():
         score=2.0,
         evidence_tier="exact_surface",
     )
-    assert prepare_prompt_domain_knowledge_candidates(two_term_text, (tc_phrase,)) == (
-        tc_phrase,
-    )
+    assert prepare_prompt_domain_knowledge_candidates(zh_guide, (zh_tc_lower,)) == ()
 
     # Cross-game or generic English markers do not authorize prompt candidates,
     # while the standalone query API keeps its original marker behavior.

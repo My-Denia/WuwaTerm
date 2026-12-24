@@ -23,8 +23,6 @@ from wuwaterm.domain_knowledge import (
     DomainKnowledgeCandidate,
     StructuredEntityFact,
     compact_domain_knowledge_char_cap,
-    domain_knowledge_prompt_token_budget,
-    estimate_prompt_tokens,
     prepare_prompt_domain_knowledge_candidates,
 )
 from wuwaterm.evidence import (
@@ -252,14 +250,14 @@ def _english_source_with_terms(length: int = 1500) -> str:
 
 
 def test_budget_trimmed_kb_render_matches_prompt_and_references_one_to_one() -> None:
-    source = _english_source_with_terms(1500)
-    budget = domain_knowledge_prompt_token_budget(source)
-    assert budget == 56
+    source = _english_source_with_terms(100)
+    char_cap = compact_domain_knowledge_char_cap(source)
+    assert char_cap == 200
     candidate_a = _kb_candidate(
-        source, "TermA", "甲" * 28, "element", entity_id="element:a", gloss=""
+        source, "TermA", "甲" * 120, "element", entity_id="element:a", gloss=""
     )
     candidate_b = _kb_candidate(
-        source, "TermB", "乙" * 28, "element", entity_id="element:b", gloss=""
+        source, "TermB", "乙" * 120, "element", entity_id="element:b", gloss=""
     )
 
     partial_plan = TranslationPlan(
@@ -275,12 +273,12 @@ def test_budget_trimmed_kb_render_matches_prompt_and_references_one_to_one() -> 
     partial_built = build_translation_prompt(partial_plan)
     render = partial_built.domain_knowledge_render
     assert render is not None and partial_built.evidence_ledger is not None
-    # The second Chinese row would exceed 15% of the English source's tokens;
-    # only the first line, candidate and reference survive together.
+    # The second row would exceed the 200-char short-source ceiling; only the
+    # first line, candidate and reference survive together.
     assert len(render.lines) == 1
     assert [c.entity_id for c in render.selected_candidates] == ["element:a"]
     assert len(render.references) == 1
-    assert estimate_prompt_tokens(render.body) <= budget
+    assert len(render.body) <= char_cap
     kb_items = [i for i in partial_built.rendered_references.items if i.kind == "domain_knowledge"]
     assert kb_items == list(render.references)
     system = partial_built.messages[0]["content"]
@@ -297,10 +295,10 @@ def test_budget_trimmed_kb_render_matches_prompt_and_references_one_to_one() -> 
     # Every KB row is too expensive for the same budget: prompt, references,
     # ledger evidence and kb_revision all drop the KB together.
     candidate_a_big = _kb_candidate(
-        source, "TermA", "甲" * 60, "element", entity_id="element:a-big", gloss=""
+        source, "TermA", "甲" * 200, "element", entity_id="element:a-big", gloss=""
     )
     candidate_b_big = _kb_candidate(
-        source, "TermB", "乙" * 60, "element", entity_id="element:b-big", gloss=""
+        source, "TermB", "乙" * 200, "element", entity_id="element:b-big", gloss=""
     )
     dropped_plan = dataclasses.replace(
         partial_plan, domain_knowledge_candidates=(candidate_a_big, candidate_b_big)
@@ -322,8 +320,8 @@ def test_budget_trimmed_kb_render_matches_prompt_and_references_one_to_one() -> 
     )
 
 
-@pytest.mark.parametrize("source_len", [1500, 4000])
-def test_compact_knowledge_block_stays_within_mixed_token_budget(source_len: int) -> None:
+@pytest.mark.parametrize("source_len", [100, 1500])
+def test_compact_knowledge_block_stays_within_char_cap(source_len: int) -> None:
     source = ("源文内容 " * ((source_len + 4) // 5))[:source_len]
     candidates = tuple(
         DomainKnowledgeCandidate(
@@ -347,7 +345,6 @@ def test_compact_knowledge_block_stays_within_mixed_token_budget(source_len: int
     assert DOMAIN_KNOWLEDGE_HEADER in rendered
     body = rendered.split(DOMAIN_KNOWLEDGE_HEADER, 1)[1].strip()
     assert body
-    assert estimate_prompt_tokens(body) <= domain_knowledge_prompt_token_budget(source)
     assert len(body) <= compact_domain_knowledge_char_cap(source)
     assert len(body.splitlines()) >= 1
     assert all("=" in line for line in body.splitlines())
@@ -729,199 +726,96 @@ def test_kb_ledger_resolves_full_surface_span_from_truncated_probe_fragment() ->
         assert kb_mentions[0].surface == "科考摩托"
 
 
-def test_compact_kb_budget_reserves_complete_pair_before_optional_gloss() -> None:
-    # Minimal synthetic 39-token counterexample: the earlier surface's long
-    # optional gloss used to render first and evict the later complete pair.
-    source = "源" * 260
-    assert domain_knowledge_prompt_token_budget(source) == 39
-    early = DomainKnowledgeCandidate(
-        entity_id="term:a",
+def test_render_cap_drops_gloss_and_tags_before_base_and_dossier_and_ranks_reliable_first() -> None:
+    # At the 800-char ceiling, glosses and tags drop first so anchored dossiers
+    # and all fitting base lines survive, and reliable candidates stay ahead of
+    # weaker aliases.
+    source = (
+        "Wuthering Waves Changli TermA TermB TermC TermD TermE WeakX "
+        + "a" * 300
+    )
+    assert compact_domain_knowledge_char_cap(source) == 800
+    dossier = StructuredEntityFact(
+        entity_id="resonator:1205",
+        surface="Changli",
+        hint="性别: 女; 共鸣能力: 丹煌离火; 衣装: 桂枝宁芙; " + "档" * 80,
+        anchored=True,
+    )
+    reliable_phrase = DomainKnowledgeCandidate(
+        entity_id="official_phrase:甲:TermA",
         source_surface="TermA",
-        zh="甲",
+        zh="甲" * 100,
         en="TermA",
-        entity_type="term",
+        entity_type="official_phrase",
         trust_tier="official_authoritative",
         retrieval_channel="lexical_alias",
-        score=0.99,
-        context_gloss="释义" * 8,
+        score=2.0,
+        matched_source_spans=((source.index("TermA"), source.index("TermA") + 5),),
         evidence_tier="exact_surface",
         requires_domain_context=True,
     )
-    later = DomainKnowledgeCandidate(
-        entity_id="element:b",
-        source_surface="TermB",
-        zh="乙" * 30,
-        en="TermB",
-        entity_type="element",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.90,
-        evidence_tier="exact_surface",
-    )
-    render = render_compact_domain_knowledge(
-        (early, later), to_chinese=True, source_text=source
-    )
-    assert "TermB=" + "乙" * 30 in render.body
-    assert "释义" * 8 not in render.body
-    assert "[term]" in render.body
-    assert [c.entity_id for c in render.selected_candidates] == ["term:a", "element:b"]
-    assert estimate_prompt_tokens(render.body) <= 39
-
-
-def test_translation_prompt_render_budget_keeps_late_complete_pair() -> None:
-    # The upstream scalar cap admits both candidates; the render token budget
-    # must still keep both base pairs before keeping the earlier long gloss.
-    source = "TermA TermB " + "源" * 258
-    assert domain_knowledge_prompt_token_budget(source) == 39
-    early = DomainKnowledgeCandidate(
-        entity_id="term:a",
-        source_surface="TermA",
-        zh="甲",
-        en="TermA",
-        entity_type="term",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.99,
-        context_gloss="释义" * 8,
-        matched_source_spans=((0, 5),),
-        evidence_tier="exact_surface",
-        requires_domain_context=True,
-    )
-    later = DomainKnowledgeCandidate(
-        entity_id="element:b",
-        source_surface="TermB",
-        zh="乙" * 30,
-        en="TermB",
-        entity_type="element",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.90,
-        matched_source_spans=((6, 11),),
-        evidence_tier="exact_surface",
-    )
-    built = build_translation_prompt(
-        _kb_plan(source, (early, later), to_chinese=True)
-    )
-    render = built.domain_knowledge_render
-    assert render is not None
-    assert [c.entity_id for c in render.selected_candidates] == [
-        "term:a",
-        "element:b",
-    ]
-    system = built.messages[0]["content"]
-    assert "TermA=甲" in system
-    assert "TermB=" + "乙" * 30 in system
-    assert "释义" * 8 not in render.body
-    assert "[term]" in render.body
-    assert estimate_prompt_tokens(render.body) <= 39
-
-    weak_later = dataclasses.replace(
-        later, evidence_tier="exact_alias", trust_tier="community_curated"
-    )
-    # Without domain evidence a weak alias cannot authorize the
-    # context-requiring earlier entry.
-    weak_only_built = build_translation_prompt(
-        _kb_plan(source, (early, weak_later), to_chinese=True)
-    )
-    weak_only_render = weak_only_built.domain_knowledge_render
-    assert weak_only_render is not None
-    assert "term:a" not in {
-        candidate.entity_id for candidate in weak_only_render.selected_candidates
-    }
-
-    # With local game context the same two candidates still exercise render
-    # priority: the weak later alias is not protected and loses to the gloss.
-    marked_source = "TermA TermB " + "源" * 256 + " 鸣潮"
-    assert domain_knowledge_prompt_token_budget(marked_source) == 39
-    weak_built = build_translation_prompt(
-        _kb_plan(marked_source, (early, weak_later), to_chinese=True)
-    )
-    weak_render = weak_built.domain_knowledge_render
-    assert weak_render is not None and weak_built.evidence_ledger is not None
-    assert [c.entity_id for c in weak_render.selected_candidates] == ["term:a"]
-    weak_system = weak_built.messages[0]["content"]
-    assert "TermA=甲" in weak_system
-    assert "TermB=" not in weak_system
-    assert "释义" * 8 in weak_render.body
-    weak_mentions = [
-        mention
-        for mention in weak_built.evidence_ledger.prompt_mentions()
-        if mention.mention_id.startswith("domain_knowledge:")
-    ]
-    assert len(weak_mentions) == 1
-    assert weak_mentions[0].semantic_note == "释义" * 8
-
-
-def test_translation_prompt_render_priority_does_not_add_shorter_weak_item() -> None:
-    source = "TermA TermB TermC " + "源" * 256
-    assert domain_knowledge_prompt_token_budget(source) == 39
-    first = DomainKnowledgeCandidate(
-        entity_id="term:a",
-        source_surface="TermA",
-        zh="甲",
-        en="TermA",
-        entity_type="term",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.99,
-        context_gloss="释义" * 15,
-        matched_source_spans=((0, 5),),
-        evidence_tier="exact_surface",
-        requires_domain_context=True,
-    )
-    complete = DomainKnowledgeCandidate(
-        entity_id="element:b",
-        source_surface="TermB",
-        zh="译" * 20,
-        en="TermB",
-        entity_type="element",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.90,
-        matched_source_spans=((6, 11),),
-        evidence_tier="exact_surface",
+    reliable_entities = tuple(
+        DomainKnowledgeCandidate(
+            entity_id=f"term:{label}",
+            source_surface=label,
+            zh=f"译{label}" + "字" * 100,
+            en=label,
+            entity_type="term",
+            trust_tier="official_authoritative",
+            retrieval_channel="lexical_alias",
+            score=0.9 - idx * 0.05,
+            context_gloss="很长的补充释义" * 20,
+            matched_source_spans=((source.index(label), source.index(label) + len(label)),),
+            evidence_tier="exact_surface",
+            requires_domain_context=True,
+        )
+        for idx, label in enumerate(("TermB", "TermC", "TermD", "TermE"))
     )
     weak = DomainKnowledgeCandidate(
         entity_id="echo_skill:weak",
-        source_surface="TermC",
-        zh="弱" * 6,
-        en="TermC",
+        source_surface="WeakX",
+        zh="弱译" + "弱" * 30,
+        en="WeakX",
         entity_type="echo_skill",
         trust_tier="community_curated",
         retrieval_channel="lexical_alias",
-        score=0.80,
-        matched_source_spans=((12, 17),),
+        score=0.05,
+        matched_source_spans=((source.index("WeakX"), source.index("WeakX") + 5),),
         evidence_tier="exact_alias",
     )
-    built = build_translation_prompt(
-        _kb_plan(source, (first, complete, weak), to_chinese=True)
+    # Pass weak first in the unsorted input to verify admission ranks reliable
+    # official entries ahead of weak aliases before rendering.
+    admitted = prepare_prompt_domain_knowledge_candidates(
+        source,
+        (weak, *reliable_entities, reliable_phrase),
+        max_scalars=1600,
     )
-    render = built.domain_knowledge_render
-    assert render is not None and built.evidence_ledger is not None
-    assert [c.entity_id for c in render.selected_candidates] == [
-        "term:a",
-        "element:b",
+    render = render_compact_domain_knowledge(
+        admitted,
+        to_chinese=True,
+        source_text=source,
+        structured_facts=(dossier,),
+    )
+    assert len(render.body) <= 800
+    assert render.background_facts and render.lines[0].startswith("Changli — ")
+    ids = [c.entity_id for c in render.selected_candidates]
+    assert ids[:5] == [
+        "official_phrase:甲:TermA",
+        "term:TermB",
+        "term:TermC",
+        "term:TermD",
+        "term:TermE",
     ]
-    system = built.messages[0]["content"]
-    assert "TermA=甲" in system
-    assert "TermB=" + "译" * 20 in system
-    assert "TermC=" not in system
-    assert "释义" * 15 not in render.body
-    assert estimate_prompt_tokens(render.body) <= 39
-    kb_mentions = [
-        mention
-        for mention in built.evidence_ledger.prompt_mentions()
-        if mention.mention_id.startswith("domain_knowledge:")
-    ]
-    assert {mention.linked_sense.entity_id for mention in kb_mentions if mention.linked_sense} == {
-        "term:a",
-        "element:b",
-    }
+    if "echo_skill:weak" in ids:
+        assert ids.index("echo_skill:weak") > ids.index("term:TermE")
+    assert "很长的补充释义" not in render.body
+    # No tag may appear without its base line.
+    assert all("=" in line for line in render.lines[1:])
 
 
 def test_kb_reference_and_ledger_gloss_follow_rendered_text() -> None:
-    long_source = "鸣潮 TermA " + "a" * 1492
-    term_start = long_source.index("TermA")
+    short_capped_source = "鸣潮 TermA " + "a" * 80
+    term_start = short_capped_source.index("TermA")
     omitted = DomainKnowledgeCandidate(
         entity_id="term:omitted",
         source_surface="TermA",
@@ -931,13 +825,13 @@ def test_kb_reference_and_ledger_gloss_follow_rendered_text() -> None:
         trust_tier="official_authoritative",
         retrieval_channel="lexical_alias",
         score=0.9,
-        context_gloss="很长的释义" * 20,
+        context_gloss="很长的释义" * 45,
         matched_source_spans=((term_start, term_start + 5),),
         evidence_tier="exact_surface",
         requires_domain_context=True,
     )
     built = build_translation_prompt(
-        _kb_plan(long_source, (omitted,), to_chinese=True)
+        _kb_plan(short_capped_source, (omitted,), to_chinese=True)
     )
     render = built.domain_knowledge_render
     assert render is not None and built.evidence_ledger is not None
@@ -982,12 +876,12 @@ def test_kb_reference_and_ledger_gloss_follow_rendered_text() -> None:
 
 
 def test_long_source_scales_the_char_cap_and_shares_it_with_unlocked_kb_entities() -> None:
-    # A short source keeps the documented 400-scalar ceiling exactly; a long
-    # manuscript paragraph scales up to 800, and an explicit caller cap wins.
-    assert compact_domain_knowledge_char_cap("x" * 1500) == 400
-    assert compact_domain_knowledge_char_cap("x" * 1501) == 400
+    # Short sources (<= 120 chars) cap at 200 chars; longer sources use the
+    # uniform 800-char ceiling, and an explicit caller cap wins.
+    assert compact_domain_knowledge_char_cap("x" * 120) == 200
+    assert compact_domain_knowledge_char_cap("x" * 121) == 800
+    assert compact_domain_knowledge_char_cap("x" * 1500) == 800
     assert compact_domain_knowledge_char_cap("x" * 4000) == 800
-    assert compact_domain_knowledge_char_cap("x" * 10000) == 800
     assert compact_domain_knowledge_char_cap("x" * 100, max_chars=500) == 500
 
     names = ["漂泊者", "今汐", "椿", "守岸人", "长离", "珂莱塔"]
@@ -1005,9 +899,6 @@ def test_long_source_scales_the_char_cap_and_shares_it_with_unlocked_kb_entities
         evidence_tier="exact_surface",
         matched_source_spans=((source.index("科考摩托"), source.index("科考摩托") + 4),),
     )
-    # Six anchored dossier lines are longer than the short-form ceiling, so the
-    # old first-come render spent the whole budget on them and dropped the
-    # official KB entity.
     facts = tuple(
         StructuredEntityFact(
             entity_id=f"resonator:{1000 + index}",
@@ -1025,38 +916,13 @@ def test_long_source_scales_the_char_cap_and_shares_it_with_unlocked_kb_entities
     assert [c.entity_id for c in render.selected_candidates] == ["loading_tip:201107"]
     assert render.background_facts
     assert len(render.body) <= 800
-    assert estimate_prompt_tokens(render.body) <= domain_knowledge_prompt_token_budget(source)
     # Prompt lines, references, selected candidates and background facts stay 1:1.
     assert len(render.lines) == len(render.references)
     assert len(render.references) == len(render.background_facts) + len(
         render.selected_candidates
     )
 
-    # The same scenario below the long-source threshold still locks at 400.
-    short_source = (" ".join(names) + " 科考摩托 " + "a" * 1400)[:1500]
-    short_render = render_compact_domain_knowledge(
-        (
-            DomainKnowledgeCandidate(
-                entity_id="loading_tip:201107",
-                source_surface="科考摩托",
-                zh="科考摩托",
-                en="Expedition Motorbike",
-                entity_type="loading_tip",
-                trust_tier="official_authoritative",
-                retrieval_channel="lexical_alias",
-                score=0.95,
-                evidence_tier="exact_surface",
-                matched_source_spans=((short_source.index("科考摩托"), short_source.index("科考摩托") + 4),),
-            ),
-        ),
-        to_chinese=False,
-        source_text=short_source,
-        structured_facts=facts,
-    )
-    assert len(short_render.body) <= 400
-
-    # Below 1500 chars, when anchored dossier + ordinary entity candidate both
-    # fit, both render and type tags never evict a dossier or another base line.
+    # A 150-char segment keeps both the anchored dossier and the entity line.
     mid_source = (
         "长离谈及角。" + "坐在窗前谈论今天发生的事情，一直到太阳下山才出门。" * 10
     )[:150]
@@ -1089,30 +955,7 @@ def test_long_source_scales_the_char_cap_and_shares_it_with_unlocked_kb_entities
     assert any(line.startswith("角=Jué") for line in mid_render.lines)
 
 
-def test_english_source_with_chinese_knowledge_block_respects_mixed_budget() -> None:
-    source = "a" * 1500
-    assert estimate_prompt_tokens(source) == 375
-    assert domain_knowledge_prompt_token_budget(source) == 56
-    one_hundred_cjk = DomainKnowledgeCandidate(
-        entity_id="term:cjk",
-        source_surface="EnglishSurface",
-        zh="知" * 100,
-        en="EnglishSurface",
-        entity_type="term",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=1.0,
-        evidence_tier="exact_surface",
-    )
-    rendered = _format_selected_domain_knowledge_block(
-        (one_hundred_cjk,), to_chinese=True, source_text=source
-    )
-    assert rendered == ""
-    body = ""
-    assert estimate_prompt_tokens(body) <= 56
-
-
-def test_compact_knowledge_block_preserves_ambiguity_and_short_floor() -> None:
+def test_compact_knowledge_block_preserves_ambiguity_and_short_cap() -> None:
     source = "Forte 的作用"
     ambiguous = (
         DomainKnowledgeCandidate(
@@ -1147,6 +990,8 @@ def test_compact_knowledge_block_preserves_ambiguity_and_short_floor() -> None:
     assert "共鸣能力" in rendered and "旋律" in rendered
     assert "[0]" not in rendered
 
+    # Short sentences (<= 120 chars) cap at 200 chars, dropping an oversized
+    # gloss while keeping the base line.
     short = "短句。"
     candidate = DomainKnowledgeCandidate(
         entity_id="term:3",
@@ -1157,15 +1002,18 @@ def test_compact_knowledge_block_preserves_ambiguity_and_short_floor() -> None:
         trust_tier="official_authoritative",
         retrieval_channel="lexical_alias",
         score=1.0,
+        context_gloss="超长补充释义" * 40,
         evidence_tier="exact_surface",
+        requires_domain_context=True,
     )
     short_rendered = _format_selected_domain_knowledge_block(
         (candidate,), to_chinese=True, source_text=short
     )
     assert short_rendered
-    assert domain_knowledge_prompt_token_budget(short) == 1
     short_body = short_rendered.split(DOMAIN_KNOWLEDGE_HEADER, 1)[1].strip()
-    assert short_body and len(short_body) <= 120
+    assert "短句=短句译名" in short_body
+    assert "超长补充释义" not in short_body
+    assert len(short_body) <= 200
 
 
 def test_optional_soft_references_and_kb_candidates_never_trigger_missing_term(
