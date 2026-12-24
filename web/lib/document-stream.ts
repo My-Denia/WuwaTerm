@@ -82,7 +82,6 @@ export async function translateDocument(
         stop();
         outcome = { ok: true, start, segment };
       } else if (keep === 'pause') {
-        stop();
         draining = true;
       }
     } else if (eventName === 'draft') {
@@ -94,8 +93,7 @@ export async function translateDocument(
       if (keep === false) {
         stop();
         outcome = { ok: true, start, segment };
-      } else if (keep === 'pause' && !draining) {
-        stop();
+      } else if (keep === 'pause') {
         draining = true;
       }
     } else if (eventName === 'complete') {
@@ -118,8 +116,17 @@ export async function translateDocument(
     reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
+    let pendingRead: ReturnType<NonNullable<typeof reader>['read']> | null = null;
     for (;;) {
-      const { done, value } = await reader.read();
+      pendingRead ??= reader.read();
+      if (draining) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const ready = await Promise.race([pendingRead, new Promise<null>(r => { timer = setTimeout(() => r(null), 0); })]);
+        clearTimeout(timer);
+        if (ready === null) { stop(); break; }
+      }
+      const { done, value } = await pendingRead;
+      pendingRead = null;
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
       buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
       for (let match = FRAME_SEPARATOR.exec(buffer); match && !outcome; match = FRAME_SEPARATOR.exec(buffer)) {
@@ -128,7 +135,6 @@ export async function translateDocument(
         if (block.trim()) await read(block);
       }
       if (done && !outcome && buffer.trim()) await read(buffer);
-      if (draining && !outcome && start) outcome = { ok: true, start, segment };
       if (outcome || done) break;
     }
   } catch (cause) {
@@ -140,6 +146,7 @@ export async function translateDocument(
     void reader?.cancel().catch(() => {});
   }
   if (outcome) return outcome;
+  if (draining && start) return { ok: true, start, segment };
   if (!on.segment && segment) return { ok: true, start: start!, segment };
   throw new Error('document stream ended early');
 }

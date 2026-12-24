@@ -12,7 +12,8 @@ import type { Draft, PromptReferenceItem } from './workbench-model.ts';
 export type Range = { start: number; end: number };
 
 const DOCUMENT_REQUEST_LIMIT_BYTES = 4 * 1024 * 1024;
-const MAX_EXAMPLE_PARAGRAPHS = 200;
+const MAX_EXAMPLE_WORK = 2_000_000;
+const MIN_EXAMPLE_PARAGRAPHS = 200;
 const ENCODER = new TextEncoder();
 const utf8Bytes = (text: string) => ENCODER.encode(text).byteLength;
 const chars = (text: string) => Array.from(text);
@@ -79,9 +80,10 @@ function personalReferences(input: DocumentInput, budget: number) {
   let covered = paragraphs.length;
   let truncated = false;
   if (references.memory && paragraphs.length) {
+    const maxParagraphs = Math.max(MIN_EXAMPLE_PARAGRAPHS, Math.floor(MAX_EXAMPLE_WORK / Math.max(1, references.memory.size)));
     covered = 0;
     for (let i = 0; i < paragraphs.length; i += 1) {
-      if (i >= MAX_EXAMPLE_PARAGRAPHS) { truncated = true; break; }
+      if (i >= maxParagraphs) { truncated = true; break; }
       const p = paragraphs[i]!;
       const found = selectTmFewShotReferences(references.memory, p.text, direction, {
         currentTermsDbRevision: references.basis?.currentTermsDbRevision,
@@ -160,7 +162,7 @@ export function documentRequest(input: DocumentInput) {
   };
   const budget = input.references ? DOCUMENT_REQUEST_LIMIT_BYTES - utf8Bytes(JSON.stringify(base)) : 0;
   const { refs, limitEnd } = personalReferences(input, budget);
-  if (limitEnd === null) return { ...base, ...refs };
+  if (limitEnd === null || !input.maxUnits) return { ...base, ...refs };
   const clamped = (scope ?? [{ start: 0, end: source.length }])
     .flatMap(r => (r.start < limitEnd ? [{ start: r.start, end: Math.min(r.end, limitEnd) }] : []));
   return { ...base, ...(clamped.length ? { scope: clamped } : {}), ...refs };

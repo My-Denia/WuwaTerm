@@ -1788,7 +1788,7 @@ test('a typo fixed while a manuscript is being translated is undone after the un
   streamed.dispose();
 });
 
-test('source edits mid-stream (append, later paragraph, deletion, in-flight) keep unchanged segments and continue with a scope', async () => {
+test('source edits mid-stream keep unchanged segments, cap requests under continuous typing, and continue with a scope', async () => {
   const gates = [];
   const route = documentRoute(() => new Promise(resolve => gates.push(resolve)));
   const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
@@ -1805,7 +1805,40 @@ test('source edits mid-stream (append, later paragraph, deletion, in-flight) kee
   doc.pauseRun();
   doc.dispose();
 
-  // Editing or deleting a later paragraph, or editing the in-flight paragraph (0 segments landed), requeues cleanly instead of stopping.
+  // Continuous typing on paragraph 1 skips only that stale unit while untouched units still land;
+  // a follow-up stream where 0 segments land due to continued typing stops with translateSourceChanged instead of looping.
+  let typingReqs = 0;
+  const typingCtrl = createWorkbenchController({
+    onPoolRefresh: () => {},
+    streamPost: async (_p, body) => {
+      typingReqs += 1;
+      const all = frames(body, text => `TR-${text.slice(0, 2)}.`);
+      const enc = new TextEncoder();
+      return new Response(new ReadableStream({
+        async start(ctl) {
+          ctl.enqueue(enc.encode(all.slice(0, 2).join('')));
+          await new Promise(r => setTimeout(r, 10));
+          // User keeps typing in paragraph 0 on every request while it is in flight.
+          const parts = typingCtrl.getSnapshot().draft.source.split('\n\n');
+          parts[0] += '增';
+          typingCtrl.editText('source', parts.join('\n\n'));
+          ctl.enqueue(enc.encode(all.slice(2).join('')));
+          ctl.close();
+        },
+      }), { headers: SSE_HEADERS });
+    },
+  });
+  typingCtrl.editText('source', LONG_PARAGRAPHS.join('\n\n'));
+  typingCtrl.startTranslateRun();
+  await waitUntil(() => typingCtrl.getSnapshot().run.phase === 'stopped', 1000);
+  assert.equal(typingReqs, 2, 'request count is bounded and does not grow with keystrokes');
+  assert.equal(typingCtrl.getSnapshot().run.stopCode, 'translateSourceChanged');
+  assert.equal(typingCtrl.getSnapshot().notice, 'sem:translateSourceChanged');
+  assert.ok(typingCtrl.getSnapshot().draft.target.includes(`TR-${LONG_PARAGRAPHS[1].slice(0, 2)}.`));
+  assert.ok(typingCtrl.getSnapshot().draft.target.includes(`TR-${LONG_PARAGRAPHS[2].slice(0, 2)}.`));
+  typingCtrl.dispose();
+
+  // Editing or deleting a later paragraph, or editing the in-flight paragraph once, keeps unchanged segments and finishes cleanly.
   for (const [label, mutate, expectedTarget] of [
     ['edit-later', s => s.replace(LONG_PARAGRAPHS[2].slice(0, 6), '改后段落开头'), `EN-${LONG_PARAGRAPHS[0].slice(0, 2)}.\n\nEN-${LONG_PARAGRAPHS[1].slice(0, 2)}.\n\nEN-改后.`],
     ['delete-later', () => LONG_PARAGRAPHS.slice(0, 2).join('\n\n'), `EN-${LONG_PARAGRAPHS[0].slice(0, 2)}.\n\nEN-${LONG_PARAGRAPHS[1].slice(0, 2)}.`],
@@ -1841,8 +1874,8 @@ test('source edits mid-stream (append, later paragraph, deletion, in-flight) kee
   }
 });
 
-test('pause keeps already-buffered segments, resumed retry resets after next unit lands, and a late error after the final segment finishes done', async () => {
-  // Pause with all segments already received in one response lands every segment without double-requesting.
+test('pause keeps already-arrived chunked segments, resumed retry resets after next unit lands, and a late error after the final segment finishes done', async () => {
+  // Pause with all SSE frames already enqueued as separate chunks (as the proxy emits them) lands every segment without double-requesting.
   let release;
   const hold = new Promise(r => { release = r; });
   let burstReqs = 0;
@@ -1850,9 +1883,15 @@ test('pause keeps already-buffered segments, resumed retry resets after next uni
     onPoolRefresh: () => {},
     streamPost: async (_p, body) => {
       burstReqs += 1;
-      const payload = frames(body, (_t, _u, i) => `B-${i}.`).join('');
+      const all = frames(body, (_t, _u, i) => `B-${i}.`);
+      const enc = new TextEncoder();
       await hold;
-      return new Response(payload, { headers: SSE_HEADERS });
+      return new Response(new ReadableStream({
+        start(ctl) {
+          for (const f of all) ctl.enqueue(enc.encode(f));
+          ctl.close();
+        },
+      }), { headers: SSE_HEADERS });
     },
   });
   burst.editText('source', LONG_PARAGRAPHS.join('\n\n'));

@@ -36,6 +36,7 @@ function statusLine(lang: UiLanguage, run: RunState, now: number, needsRecheck: 
   const stopText = (code: string | null) => {
     if (!code) return s.stopGeneric;
     if (code === 'translateTargetChanged') return s.notices.translateTargetChanged;
+    if (code === 'translateSourceChanged') return s.notices.translateSourceChanged;
     if (code === 'upstream_rate_limited' && run.stopRetryAfter) {
       return fill(s.translationRateLimit, { n: run.stopRetryAfter, button: s.resumeTranslate });
     }
@@ -73,7 +74,7 @@ function statusLine(lang: UiLanguage, run: RunState, now: number, needsRecheck: 
     // A changed translation box and a timed rate limit are whole messages of their own, and so is the network line;
     // every other cause gets the one sentence that says what to do.
     const line = run.stopCode === 'networkFailed' ? s.translateNetworkStop
-      : run.stopCode === 'translateTargetChanged' || (run.stopCode === 'upstream_rate_limited' && !!run.stopRetryAfter) ? stopText(run.stopCode)
+      : run.stopCode === 'translateTargetChanged' || run.stopCode === 'translateSourceChanged' || (run.stopCode === 'upstream_rate_limited' && !!run.stopRetryAfter) ? stopText(run.stopCode)
       : fill(s.translateStopped, { cause: stopText(run.stopCode) });
     return [line, ...details].join(' ');
   }
