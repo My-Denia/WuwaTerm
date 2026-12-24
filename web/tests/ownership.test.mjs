@@ -1,7 +1,7 @@
 // Which text of a manuscript is translated already (lib/ownership.ts).
 //
 // fixtures/document-ownership.json is a byte-for-byte copy of contracts/document-ownership.json in
-// My-Denia/WuwaTerm-Windows at 6cda644c, the case table of the module this one is a port of. Both sides run the same
+// My-Denia/WuwaTerm-Windows at b27c7d0a, the case table of the module this one is a port of. Both sides run the same
 // file: change it there and copy it again. The driver below follows tests/test_document_ownership.py.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -48,7 +48,8 @@ for (const item of fixture.cases) {
     }
     const found = plan(doc);
     consistent(found.document);
-    const { alignments, inferable: inferred, ...expected } = item.expected;
+    // `translation_of` asks what a selection's translation is; only the Windows client has that command.
+    const { alignments, inferable: inferred, translation_of: _, ...expected } = item.expected;
     if (alignments !== undefined) assert.deepEqual(export_alignments(doc), alignments);
     if (inferred !== undefined) assert.equal(inferable(doc), inferred);
     assert.ok(found.pending.every(slot => found.done.every(row => slot.end <= row.start || slot.start >= row.end)));

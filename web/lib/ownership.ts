@@ -48,8 +48,11 @@ const SPACE = new RegExp(`[${WHITE}]`);
 const INK = new RegExp(`[^${WHITE}]`);
 const ROWS = new RegExp(`[^${WHITE}](?:[^\\r\\n]*[^${WHITE}])?`, 'g');
 const TOKENS = new RegExp(`[^${WHITE}]+|[${OTHER}]+|[\\r\\n]+`, 'g');
-const BLANK_LINE = new RegExp(`\\n[${OTHER}\\r]*\\n`);
-const PARAGRAPH = new RegExp(`[^\\r\\n]+(?:\\r?\\n(?![${OTHER}\\r]*\\n)[^\\r\\n]+)*`, 'g');
+// A line with nothing but spaces; CRLF is one break, never two.
+const BLANK_LINE = new RegExp(`(?:\\r\\n|\\r(?!\\n)|\\n)[${OTHER}]*(?:\\r\\n|\\r|\\n)`);
+const _LINE = `[${OTHER}]*[^${WHITE}][^\\r\\n]*`;
+const PARAGRAPH = new RegExp(`${_LINE}(?:(?:\\r\\n|\\r|\\n)${_LINE})*`, 'g');
+const _NEWLINE = /\r\n|\r|\n/g;
 const NONE: readonly Owner[] = [];
 
 const hasInk = (text: string) => INK.test(text);
@@ -295,7 +298,7 @@ export class Document {
       const to = offsets(target);
       pairs = tgt.map(([x, y], index) => [from.point(src[index]![0]), from.point(src[index]![1]), to.point(x), to.point(y)]);
       // Blank lines cut the source and none the translation: line by line.
-      byLine = BLANK_LINE.test(source) && !BLANK_LINE.test(target)
+      byLine = hasInk(target) && BLANK_LINE.test(source) && !BLANK_LINE.test(target)
         && !src.some(([a, b]) => /[\r\n]/.test(source.slice(a, b)));
     }
     const to = offsets(target);
@@ -430,11 +433,19 @@ function _line_span(pieces: Iterable<Piece>): number {
   return total;
 }
 
-const _live = (parts: Parts): Set<Owner> => {
-  const live = new Set<Owner>();
-  for (const run of parts.runs) for (const key of run.keys) live.add(key);
-  return live;
+/** The owners found on one side. */
+const _keys = (parts: Parts): Set<Owner> => {
+  const found = new Set<Owner>();
+  for (const run of parts.runs) for (const key of run.keys) found.add(key);
+  return found;
 };
+
+/** The cut lines whose owner is still on the other side; the rest can never be given back. */
+function _standing(records: readonly Removed[], other: Parts): Removed[] {
+  if (!records.length) return [];
+  const alive = _keys(other);
+  return records.filter(([, pieces]) => pieces.some(p => p.owners.some(key => alive.has(key))));
+}
 
 /** Match whole lines in document order, retaining unowned runs inside a cut line. */
 function _recover(
@@ -444,17 +455,30 @@ function _recover(
   const removed = side === 'source' ? 'removed_src' : 'removed_tgt';
   const text = doc[side];
   const parts = doc[name];
-  const records = doc[removed].concat(lost);
+  const other = doc[side === 'source' ? 'tgt' : 'src'];
+  let records: Removed[] = doc[removed].concat(lost);
   if (touched !== null && !records.length) return doc;
   if (touched === null && !parts.runs.some(run => run.loose)) return doc;
+  records = _standing(records, other);
+  const kept = records.length; // what follows is rebuilt each time, never remembered
   if (touched === null) {
     // Recover the originally written spelling after a character-at-a-time cut.
-    const seen = new Set(_live(parts));
-    for (const p of side === 'source' ? doc.tgt : doc.src) {
+    const seen = _keys(parts);
+    const known = new Map<Owner, Set<string>>();
+    for (const [value, pieces] of records) {
+      for (const p of pieces) {
+        for (const key of p.owners) {
+          const values = known.get(key);
+          if (values) values.add(value);
+          else known.set(key, new Set([value]));
+        }
+      }
+    }
+    for (const p of other) {
       for (const key of p.owners) {
         if (seen.has(key)) continue;
-        records.push([key[side], _pieces(key[side], [key], true)]);
         seen.add(key);
+        if (!known.get(key)?.has(key[side])) records.push([key[side], _pieces(key[side], [key], true)]);
       }
     }
   }
@@ -479,7 +503,7 @@ function _recover(
     used.add(i);
     patches.push([x, y, records[i]![1].map(p => piece(p.text, p.owners, p.original, p.mixed))]);
   }
-  const saved = records.filter((_, i) => !used.has(i));
+  const saved = records.slice(0, kept).filter((_, i) => !used.has(i));
   return doc.with({ [name]: _bind(parts, patches), [removed]: saved });
 }
 
@@ -514,17 +538,6 @@ function _edit(doc: Document, side: Side, start: number, end: number, text: stri
   const a = Math.max(rfind(old, '\n', start), rfind(old, '\r', start)) + 1;
   const ends = [old.indexOf('\n', end), old.indexOf('\r', end)].filter(found => found >= 0);
   const b = ends.length ? Math.min(...ends) : old.length;
-  // Remember each line this removes whole, and each that takes an owner with it, so the same line can come back as
-  // itself.
-  const records: Removed[] = [];
-  for (const [lo, hi] of _rows(old.slice(a, b))) {
-    const whole = start <= a + lo && a + hi <= end;
-    if (!whole && !lost.size) continue;
-    const group = [..._cut(_cut(doc[name], a + lo)[1], hi - lo)[0]];
-    if (group.some(p => (whole ? p.owners.length > 0 : p.owners.some(key => lost.has(key))))) {
-      records.push([old.slice(a + lo, a + hi), group]);
-    }
-  }
   const mixed = lost.size > 0 && [...deleted].some(p => (!p.owners.length || p.mixed) && hasInk(p.text));
   // Separate the touched line from untouched pieces on both sides.
   const [left, before_line] = _cut(head, head.size - _line_span(head.reversed()));
@@ -537,7 +550,8 @@ function _edit(doc: Document, side: Side, start: number, end: number, text: stri
   const moved: Span[] = [];
   let at = start;
   const lines = text.split(/(\r\n|\r|\n)/);
-  const gone = new Set(doc[removed].map(([value]) => value));
+  const other = doc[side === 'source' ? 'tgt' : 'src'];
+  const gone = new Set(_standing(doc[removed], other).map(([value]) => value));
   lines.forEach((line, index) => {
     const here = at;
     at += line.length;
@@ -566,6 +580,21 @@ function _edit(doc: Document, side: Side, start: number, end: number, text: stri
       combined[n] = { ...combined[n]!, owners: NONE, mixed: false };
     }
   }
+  // So that a cut line can come back as itself, remember it: each line removed whole by a cut or a paste of cut lines
+  // (a rewrite replaces it instead), and each that takes an owner with it.
+  const cut = lines.every((line, index) => index % 2 === 1 || !hasInk(line) || gone.has(strip(line)));
+  const stayed = new Set<Owner>();
+  if (lost.size) for (const p of combined) for (const key of p.owners) stayed.add(key);
+  const vanished = new Set([...lost].filter(key => !stayed.has(key)));
+  const records: Removed[] = [];
+  for (const [lo, hi] of _rows(old.slice(a, b))) {
+    const whole = cut && start <= a + lo && a + hi <= end;
+    if (!whole && !vanished.size) continue;
+    const group = [..._cut(_cut(doc[name], a + lo)[1], hi - lo)[0]];
+    if (group.some(p => (whole ? p.owners.length > 0 : p.owners.some(key => vanished.has(key))))) {
+      records.push([old.slice(a + lo, a + hi), group]);
+    }
+  }
   const next = doc.with({ [side]: old.slice(0, start) + text + old.slice(end), [name]: left.concat(combined).concat(right) });
   return _recover(next, side, [a, b + text.length - (end - start)], records, moved);
 }
@@ -588,7 +617,7 @@ type InnerPlan = Plan & { pending: InnerSlot[] };
 /** Lines, or with a blank line among them the stretches between blank lines. */
 function _paragraphs(text: string): Span[] {
   if (!BLANK_LINE.test(text)) return _rows(text);
-  return Array.from(text.matchAll(PARAGRAPH)).filter(m => hasInk(m[0])).map(m => [m.index, m.index + m[0].length]);
+  return Array.from(text.matchAll(PARAGRAPH), m => [m.index, m.index + m[0].length]);
 }
 
 /** Cut a gap of the source and its hand-written translation the same way. */
@@ -624,7 +653,7 @@ type Manual = [number, number, boolean];
 
 function _blocks(doc: Document, warn: Warn): [_Block[], Map<Owner, Target>, Manual[]] {
   const layout = doc.source.replaceAll('\r', '\n');
-  const live = _live(doc.src);
+  const live = _keys(doc.src);
   const targets = new Map<Owner, Target>();
   const manual: Manual[] = [];
   const blocks: _Block[] = [];
@@ -789,17 +818,11 @@ function _forward(text: string, from: number, count: number): number {
 const _longer = (text: string, a: number, b: number) => _forward(text, a, _MAX_ROW) < b;
 
 /**
- * Workfile rows in source order, or null when the format cannot hold them.
- *
- * Crossed pairs merge until their translations are in order, and adjacent pairs with matching line counts share a row
- * (reopening pairs them line by line again). An untranslated row keeps only where it starts.
- */
-/**
  * Put each translation whose source is gone into the translated row beside it: reopening reads text no row covers as
- * the translation of a waiting line. False when no row is translated.
+ * the translation of a waiting line. False when no row can take it without taking a person's own words too.
  */
-function _adopt_orphans(doc: Document, rows: _Row[]): boolean {
-  const live = new Set(doc.src.runs.flatMap(run => [...run.keys]));
+function _adopt_orphans(doc: Document, rows: _Row[], merged: Set<_Row>): boolean {
+  const live = _keys(doc.src);
   const revised = new Set([...doc.tgt].filter(p => !p.original).flatMap(p => p.owners.filter(k => !live.has(k))));
   const orphans: Span[] = [];
   const hand: Span[] = []; // text a person wrote that no row has claimed
@@ -812,22 +835,34 @@ function _adopt_orphans(doc: Document, rows: _Row[]): boolean {
     const said = rows.filter(row => row[2] !== null);
     const before = said.findLast(row => row[2]! < y);
     const after = said.find(row => row[3]! > x);
-    if (before && before[3]! >= y) continue;
-    // The row before it, unless that would take in a person's own words.
-    if (before && (!after || !hand.some(([i, j]) => before[3]! <= i && j <= x))) before[3] = y;
-    else if (after) after[2] = Math.min(after[2]!, x);
-    else return false;
+    let took: _Row;
+    if (before && before[3]! >= y) took = before;
+    else if (before && !hand.some(([i, j]) => before[3]! <= i && j <= x)) {
+      took = before;
+      before[3] = y;
+    } else if (after && !hand.some(([i, j]) => y <= i && j <= after[2]!)) {
+      took = after;
+      after[2] = Math.min(after[2]!, x);
+    } else return false;
+    merged.add(took);
   }
   return true;
 }
 
-export function export_alignments(given: Document) {
+/**
+ * The rows, and those of them that are not one pair or a run of pairs: they hold a crossing, or they took in an orphaned
+ * translation. Null when the format cannot hold the pairs.
+ */
+function _export(given: Document): { rows: _Row[]; merged: Set<_Row> } | null {
+  if (given.uncertain) return null;
   // Hand translations are paired first, as a press would.
-  const doc = given.uncertain ? given : plan(given).document;
+  const doc = plan(given).document;
   const s = doc.source;
   const t = doc.target;
   const rows: _Row[] = [];
-  for (const block of _blocks(doc, () => {})[0]) {
+  const merged = new Set<_Row>();
+  const crossed: number[] = []; // where the source is read out of its translation's order
+  for (const block of _blocks(doc, (a, _, kind) => { if (kind === 'order') crossed.push(a); })[0]) {
     if (!block.keys.size) {
       rows.push([block.start, block.end, null, null]);
       continue;
@@ -841,43 +876,66 @@ export function export_alignments(given: Document) {
       const [a, , x, y] = rows[last]!;
       rows.splice(last);
       row = [a, row[1], Math.min(x!, row[2]!), Math.max(y!, row[3]!)];
+      merged.add(row);
     }
+    const i = bisect(crossed, block.start);
+    if (i < crossed.length && crossed[i]! < block.end) merged.add(row); // lines of one unit changed places
     rows.push(row);
   }
 
-  if (!_adopt_orphans(doc, rows)) return null;
+  if (!_adopt_orphans(doc, rows, merged)) return null;
 
-  const even = ([a, b, x, y]: _Row) => _rows(s.slice(a, b)).length === _rows(t.slice(x!, y!)).length;
+  const even = (a: number, b: number, x: number, y: number) => _rows(s.slice(a, b)).length === _rows(t.slice(x, y)).length;
+
+  // Reopening cuts a row of equal line counts into lines and pairs them in order, which such a row does not promise.
+  if (rows.some(row => merged.has(row) && even(row[0], row[1], row[2]!, row[3]!) && _rows(s.slice(row[0], row[1])).length > 1)) {
+    return null;
+  }
 
   let joined: _Row[] = [];
   let open = false;
   for (const row of rows) {
     const prev = joined.at(-1);
-    const fits = row[2] !== null && even(row);
+    const fits = row[2] !== null && even(row[0], row[1], row[2], row[3]!);
     if (fits && open && !hasInk(s.slice(prev![1], row[0])) && !hasInk(t.slice(prev![3]!, row[2]!))
-        && !_longer(s, prev![0], row[1]) && !_longer(t, prev![2]!, row[3]!)) {
+        && !_longer(s, prev![0], row[1]) && !_longer(t, prev![2]!, row[3]!)
+        && even(prev![0], row[1], prev![2]!, row[3]!)) {
       prev![1] = row[1];
       prev![3] = row[3];
+      if (merged.has(row)) merged.add(prev!);
     } else {
-      joined.push([...row]);
+      joined.push(row);
       open = fits;
     }
   }
   if (joined.length > _MAX_ROWS) joined = joined.filter(row => row[2] !== null);
   if (joined.length > _MAX_ROWS
       || joined.some(([a, b, x, y]) => x !== null && (_longer(s, a, b) || _longer(t, x, y!)))) return null;
+  return { rows: joined, merged };
+}
 
+/**
+ * Workfile rows in source order, or null when the format cannot hold them.
+ *
+ * Crossed pairs merge until their translations are in order, and adjacent pairs with matching line counts share a row
+ * (reopening pairs them line by line again). An untranslated row keeps only where it starts.
+ */
+export function export_alignments(doc: Document) {
+  const built = _export(doc);
+  if (!built) return null;
+  const s = doc.source;
+  const t = doc.target;
   const from = offsets(s);
   const to = offsets(t);
   const span = (text: string, at: ReturnType<typeof offsets>, a: number, b: number) => (
     { start: at.point(a), end: at.point(b), text: text.slice(a, b) });
-  return joined.map(([a, b, x, y]) => ({
+  return built.rows.map(([a, b, x, y]) => ({
     source: span(s, from, a, x !== null ? b : Math.min(b, _forward(s, a, _MAX_ROW))),
     target: x === null ? null : span(t, to, x, y!),
   }));
 }
 
-const _newlines = (text: string): string[] => text.match(/\r\n|\r|\n/g) ?? [];
+const _newlines = (text: string): string[] => text.match(_NEWLINE) ?? [];
 
 /** For each non-blank translation line, the source lines it translates. */
 function _said(doc: Document): Set<number>[] {
@@ -986,7 +1044,7 @@ function _plan(given: Document): InnerPlan {
   const done: DoneRow[] = [];
   let breaks: number[] | null = null;
   const warn: Warn = (a, b, kind) => {
-    breaks ??= Array.from(s.matchAll(/\r\n|\r|\n/g), m => m.index);
+    breaks ??= Array.from(s.matchAll(_NEWLINE), m => m.index);
     let first = bisect(breaks, a) + 1;
     if (kind === 'rewrite' && notices.at(-1)?.kind === kind && notices.at(-1)!.last + 1 === first) first = notices.pop()!.first;
     notices.push({ kind, first, last: bisect(breaks, Math.max(a, b - 1)) + 1 });
@@ -994,8 +1052,6 @@ function _plan(given: Document): InnerPlan {
 
   doc = _recover(_recover(doc, 'source'), 'target');
   const [blocks, targets, manual] = _blocks(doc, warn);
-  const sourceLines = s.replaceAll('\r', '\n');
-  const targetLines = t.replaceAll('\r', '\n');
   const used = new Set<Owner>();
   const patches: Patch[] = [];
   const translations: Patch[] = [];
@@ -1042,12 +1098,12 @@ function _plan(given: Document): InnerPlan {
       }
       continue;
     }
-    let at = nxt ? Math.max(lo, rfind(targetLines, '\n', hi) + 1) : hi;
+    let at = nxt ? Math.max(lo, rfind(t, '\n', hi) + 1, rfind(t, '\r', hi) + 1) : hi;
     if (!hasInk(t.slice(lo, hi)) && nxt && _break(s.slice(b, nxt.start))) {
       const sep = _break(s.slice(b, nxt.start));
       if (t.slice(lo, at).endsWith(sep) && (!prev || _break(t.slice(lo, at - sep.length)))) at -= sep.length;
     } else if (hasInk(t.slice(at, hi))) at = hi;
-    const line = rfind(sourceLines, '\n', a) + 1;
+    const line = Math.max(rfind(s, '\n', a), rfind(s, '\r', a)) + 1;
     pending.push({
       start: prev ? Math.max(line, done.length ? done.at(-1)!.end : prev.end) : 0,
       end: nxt ? b : s.length,
@@ -1075,7 +1131,7 @@ function _plan(given: Document): InnerPlan {
 
 /** One notice for each stretch of lines that stays as already translated. The ranges count as `source` is indexed. */
 function _kept(source: string, done: readonly Range_[], pending: readonly Range_[]): Notice[] {
-  const breaks = Array.from(source.matchAll(/\r\n|\r|\n/g), match => match.index);
+  const breaks = Array.from(source.matchAll(_NEWLINE), match => match.index);
   const rows = [...done.map(row => [row.start, row.end, 1]), ...pending.map(slot => [slot.start, slot.end, 0])] as
     [number, number, number][];
   const stretches: Notice[] = [];
@@ -1159,7 +1215,7 @@ export function land(
   }
   if (!found) return null;
   const b = a + last - first;
-  if (doc.source.slice(a, b) !== sent.slice(first, last)) return null;
+  if (doc.source.slice(a, b) !== sent.slice(first, last) || !hasInk(doc.source.slice(a, b))) return null;
   for (const slot of _checked(doc).pending) {
     if (!(slot.start <= a && a < b && b <= slot.end) || !hasInk(text)) continue;
     const raw = doc.source.slice(a, b);
@@ -1232,9 +1288,9 @@ export function realign(doc: Document, alignments: readonly AlignmentRow[]): Doc
   const old = blocks.filter(block => block.keys.size)
     .map(block => [block, _done(block, targets, doc.source, doc.target, quiet, 0)] as const);
   const held = new Set<string>();
-  for (const row of export_alignments(doc) ?? []) {
-    if (!row.target) continue;
-    held.add(key(from.unit(row.source.start), from.unit(row.source.end), to.unit(row.target.start), to.unit(row.target.end)));
+  const built = _export(doc);
+  for (const row of built?.rows ?? []) {
+    if (row[2] !== null && !built!.merged.has(row)) held.add(key(row[0], row[1], row[2], row[3]!));
   }
   for (const [block] of old) held.add(key(block.start, block.end, block.left, block.right));
   const hand = _ranges(doc.tgt).filter(([, , p]) => !p.original);
