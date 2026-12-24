@@ -330,8 +330,11 @@ export type Cm6EditorHandle = EditorSurfaceHandle & {
 export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm6Editor(props, ref) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
-  // Whether this box is following a draft: from the start of a translation until the reader scrolls or clicks in either box.
+  // Whether this box is following a draft: from the start of a translation until the reader scrolls or clicks in either box,
+  // and again once the reader scrolls back to where it is being written.
   const leading = useRef(false);
+  const followingRef = useRef(false);
+  followingRef.current = Boolean(props.following);
   const editableComp = useRef(new Compartment());
   const readOnlyComp = useRef(new Compartment());
   const placeholderComp = useRef(new Compartment());
@@ -585,8 +588,12 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
     // Scrolling or clicking in either box says where the reader wants to look, so the draft is not followed past that.
     const panes = view.dom.closest('.editor-panes') ?? view.dom;
     const takeOverEvents = ['wheel', 'touchmove', 'pointerdown', 'keydown'];
+    // Whether the place being written was on screen at the reader's last scroll.
+    let writeShown = true;
     const takeOver = (event: Event) => {
-      if ((event.target as Element).closest('.cm-editor')) leading.current = false;
+      if (!(event.target as Element).closest('.cm-editor')) return;
+      if (leading.current) writeShown = true;
+      leading.current = false;
     };
     for (const type of takeOverEvents) panes.addEventListener(type, takeOver, { passive: true });
     lastViewRawRef.current = latestRaw.current;
@@ -641,7 +648,27 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       const snap = captureViewSnapshot(view);
       if (snap) onStateSnapshotRef.current?.(snap);
     };
+    let lastTop = view.scrollDOM.scrollTop;
+    const writeEndShown = () => {
+      const scroller = view.scrollDOM;
+      const draftBox = view.contentDOM.querySelector('.segment-draft')?.getBoundingClientRect();
+      if (draftBox) {
+        const frame = scroller.getBoundingClientRect();
+        return draftBox.bottom > frame.top && draftBox.bottom <= frame.bottom + 1;
+      }
+      // Between two units, a translation being appended is written at the end of the box.
+      return scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
+    };
     const onScroll = () => {
+      const top = view.scrollDOM.scrollTop;
+      const down = top > lastTop;
+      lastTop = top;
+      if (!leading.current && followingRef.current && !suppressScroll.current) {
+        // Scrolling down to it, or back to it from either side. A nudge that keeps it on screen does not count.
+        const shown = writeEndShown();
+        if (shown && (down || !writeShown)) leading.current = true;
+        writeShown = shown;
+      }
       // While the box follows the draft, its scrolling is not the reader's: the other box stays where it is, also when
       // the last segment's scroll arrives after the translation has ended.
       if (leading.current || suppressScroll.current || composingActiveRef.current || view.composing) return;
