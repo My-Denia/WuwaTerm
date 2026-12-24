@@ -1055,6 +1055,39 @@ def test_long_source_scales_the_char_cap_and_shares_it_with_unlocked_kb_entities
     )
     assert len(short_render.body) <= 400
 
+    # Below 1500 chars, when anchored dossier + ordinary entity candidate both
+    # fit, both render and type tags never evict a dossier or another base line.
+    mid_source = (
+        "长离谈及角。" + "坐在窗前谈论今天发生的事情，一直到太阳下山才出门。" * 10
+    )[:150]
+    changli_fact = StructuredEntityFact(
+        entity_id="resonator:1205",
+        surface="长离",
+        hint="pronoun: she/her; ability: Eternal Blaze; outfit: Laurel Nymph",
+        anchored=True,
+    )
+    jue_cand = DomainKnowledgeCandidate(
+        entity_id="monster:jue",
+        source_surface="角",
+        zh="角",
+        en="Jué",
+        entity_type="monster",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.04,
+        evidence_tier="exact_surface",
+        matched_source_spans=((4, 5),),
+    )
+    mid_render = render_compact_domain_knowledge(
+        (jue_cand,),
+        to_chinese=False,
+        source_text=mid_source,
+        structured_facts=(changli_fact,),
+    )
+    assert mid_render.background_facts
+    assert any(line.startswith("长离 — ") for line in mid_render.lines)
+    assert any(line.startswith("角=Jué") for line in mid_render.lines)
+
 
 def test_english_source_with_chinese_knowledge_block_respects_mixed_budget() -> None:
     source = "a" * 1500

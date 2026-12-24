@@ -277,6 +277,17 @@ def test_dictionary_covered_long_phrases_do_not_crowd_out_reliable_short_phrases
                 ("老大", "boss", 152, 0.39, 8.5),
             ],
         )
+        conn.execute(
+            "INSERT OR REPLACE INTO kb_entities(entity_id, entity_type, source_file, "
+            "source_id, zh, en, zh_norm, en_norm, trust_tier, context_gloss) "
+            "VALUES ('term:tc_dmg', 'term', 'fixture', 'tc_dmg', '恒谐伤害', "
+            "'Tune Concord DMG', '恒谐伤害', 'tuneconcorddmg', 'official_authoritative', '')"
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO kb_aliases(entity_id, alias_surface, alias_norm, "
+            "lang, alias_kind, trust_tier, lock_eligible) "
+            "VALUES ('term:tc_dmg', '恒谐', '恒谐', 'zh', 'fragment', 'official_derived', 0)"
+        )
         conn.commit()
 
     translator = _translator(terms_db, kb_path)
@@ -311,6 +322,17 @@ def test_dictionary_covered_long_phrases_do_not_crowd_out_reliable_short_phrases
         assert ("Boss", "老大") not in rendered
         for _zh, en in covered_long_phrases:
             assert all(surf.casefold() != en.casefold() for surf, _ in rendered)
+
+        # A fragment alias ("恒谐" for "恒谐伤害") must not mask the complete
+        # official phrase "恒谐=tune concord" on the same span.
+        _exact_zh, plan_zh = translator.plan_translation(
+            "释放共鸣解放终结技触发恒谐。", to_chinese=False
+        )
+        assert plan_zh is not None and plan_zh.domain_knowledge_render is not None
+        assert any(
+            cand.source_surface == "恒谐" and cand.en == "tune concord"
+            for cand in plan_zh.domain_knowledge_render.selected_candidates
+        )
     finally:
         translator.close_knowledge_reader()
 

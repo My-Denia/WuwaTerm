@@ -31,6 +31,7 @@ from .domain_knowledge import (
     StructuredEntityFact,
     build_normalized_index,
     find_normalized_spans,
+    is_canonical_official_surface,
     is_homograph_risk_surface,
 )
 from .knowledge_db import (
@@ -329,9 +330,8 @@ _MAX_DOSSIER_FACTS = 3
 _MAX_HINT_CHARS = 64
 _MAX_SENSE_SURFACES = 6
 _MAX_ANCHOR_SURFACES = 8
-# Minimum Dice score for a mined ``kb_phrases`` pair to enter translation
-# prompts: below this floor, rows are predominantly co-occurrence fragments
-# or generic words rather than reliable official bilingual equivalents.
+# Empirical Dice floor for mined ``kb_phrases`` rows entering translation
+# prompts (only 0.0 and 0.60 were compared on the offline corpus).
 _MIN_PHRASE_DICE = 0.60
 _EN_PHRASE_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:['\u2019-][A-Za-z0-9]+)*")
 _CJK_START = "\u3400"
@@ -587,6 +587,7 @@ def _official_phrase_candidates(
         if (
             candidate.evidence_tier in ("exact_surface", "exact_alias")
             and candidate.entity_type != "exploration_tool"
+            and is_canonical_official_surface(candidate)
         ):
             covered_spans.extend(
                 candidate.matched_source_spans

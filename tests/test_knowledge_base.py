@@ -2071,6 +2071,67 @@ def test_prompt_context_gate_checks_independent_evidence_at_location():
         )
         assert evaluate_knowledge_admission(query_text, [query]).candidates == (query,)
 
+    # Cross-paragraph compound official phrases require at least two distinct
+    # other official terms in the segment; a single game mention in paragraph 1
+    # must not leak phrases into unrelated paragraph 2 prose.
+    for leak_text, surface, zh_val, en_val, locked in (
+        (
+            "I played Wuthering Waves.\n\nThe new solar panels power the school.",
+            "new solar",
+            "换日",
+            "new solar",
+            (),
+        ),
+        (
+            "The editor reviewed a film about the Black Shores.\n\n"
+            "The new solar panels power the school.",
+            "new solar",
+            "换日",
+            "new solar",
+            ("Black Shores",),
+        ),
+        (
+            "鸣潮是我喜欢的游戏。\n\n这部电影里部分角色的表演很出色。",
+            "部分角色",
+            "部分角色",
+            "certain resonators",
+            (),
+        ),
+    ):
+        leak_phrase = cand(
+            leak_text,
+            surface,
+            zh_val,
+            f"official_phrase:{zh_val}:{en_val}",
+            entity_type="official_phrase",
+            en=en_val,
+            score=1.8,
+            evidence_tier="exact_surface",
+        )
+        assert (
+            prepare_prompt_domain_knowledge_candidates(
+                leak_text, (leak_phrase,), locked_surfaces=locked
+            )
+            == ()
+        ), leak_text
+    two_term_text = (
+        "Wuthering Waves introduces the Black Shores.\n\n"
+        "This is a strong Tune Concord option."
+    )
+    tc_phrase = cand(
+        two_term_text,
+        "Tune Concord",
+        "恒谐",
+        "official_phrase:恒谐:tune concord",
+        entity_type="official_phrase",
+        en="tune concord",
+        score=2.0,
+        evidence_tier="exact_surface",
+    )
+    assert prepare_prompt_domain_knowledge_candidates(two_term_text, (tc_phrase,)) == (
+        tc_phrase,
+    )
+
     # Cross-game or generic English markers do not authorize prompt candidates,
     # while the standalone query API keeps its original marker behavior.
     for cross_text in (

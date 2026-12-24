@@ -910,6 +910,32 @@ def _is_compound_official_phrase(candidate: DomainKnowledgeCandidate) -> bool:
     return not is_single_latin_word(surface) or "-" in surface
 
 
+def _distinct_prompt_wuwa_markers(text: str) -> set[str]:
+    """Return distinct normalized prompt-only WuWa domain markers in ``text``."""
+    if not text:
+        return set()
+    found: set[str] = set()
+    covered: list[tuple[int, int]] = []
+    for marker in sorted(_WUWA_DOMAIN_CJK_TERMS, key=len, reverse=True):
+        pos = text.find(marker)
+        while pos >= 0:
+            span = (pos, pos + len(marker))
+            if not _is_span_covered(span, covered):
+                found.add(normalize_text(marker))
+                covered.append(span)
+            pos = text.find(marker, pos + len(marker))
+    for match in _PROMPT_WUWA_DOMAIN_LATIN_PHRASE_RE.finditer(text):
+        found.add(normalize_text(match.group(0)))
+        covered.append(match.span())
+    for match in _LATIN_WORD_RE.finditer(text):
+        if _is_span_covered(match.span(), covered):
+            continue
+        token = match.group(0).strip("'")
+        if token and token.casefold() in _PROMPT_WUWA_DOMAIN_LATIN_MARKERS:
+            found.add(normalize_text(token))
+    return found
+
+
 def _prompt_candidate_has_domain_context(
     text: str,
     candidate: DomainKnowledgeCandidate,
@@ -929,8 +955,11 @@ def _prompt_candidate_has_domain_context(
     Unconfirmed or uncertain scoped references from the global collision set
     never mask positions here. If any valid occurrence lacks local evidence,
     the whole global candidate line is dropped rather than partially applied
-    to one paragraph. The candidate's own surface is blanked before marker
-    scanning; own and weak candidate surfaces never vouch for it.
+    to one paragraph, except that non-homograph compound ``official_phrase``
+    candidates may rely on segment-level evidence when the segment carries at
+    least two other distinct authorizing official surfaces. The candidate's own
+    surface is blanked before marker scanning; own and weak candidate surfaces
+    never vouch for it.
     """
     own_norm = normalize_text(candidate.source_surface)
     full_spans = _full_surface_variant_spans(
@@ -951,15 +980,6 @@ def _prompt_candidate_has_domain_context(
     )
     if not valid_spans:
         return False
-    if _is_compound_official_phrase(candidate):
-        if known_evidence_spans or any(
-            entity_id != candidate.entity_id and other_norm != own_norm
-            for entity_id, other_norm, _other_spans in reliable_evidence
-        ):
-            return True
-        masked_segment = _mask_paragraph_spans(text, (0, len(text)), valid_spans)
-        if _text_has_wuwa_domain_marker(masked_segment, prompt_only=True):
-            return True
     location_indices: set[int] = set()
     for span_start, span_end in valid_spans:
         for index, (paragraph_start, paragraph_end) in enumerate(paragraphs):
@@ -968,12 +988,13 @@ def _prompt_candidate_has_domain_context(
     if not location_indices:
         return False
     allow_self_marker = (
-        _is_canonical_official_surface(candidate)
+        is_canonical_official_surface(candidate)
         and _text_has_wuwa_domain_marker(
             candidate.source_surface, prompt_only=True
         )
     )
     allow_gloss_grounded = _is_gloss_grounded_alias(candidate)
+    all_local_ok = True
     for index in sorted(location_indices):
         paragraph = paragraphs[index]
         paragraph_start, paragraph_end = paragraph
@@ -1006,8 +1027,23 @@ def _prompt_candidate_has_domain_context(
             for entity_id, other_norm, other_spans in reliable_evidence
         ):
             continue
+        all_local_ok = False
+        break
+    if all_local_ok:
+        return True
+    if not _is_compound_official_phrase(candidate):
         return False
-    return True
+    masked_segment = _mask_paragraph_spans(text, (0, len(text)), valid_spans)
+    distinct_official = _distinct_prompt_wuwa_markers(masked_segment)
+    for span_start, span_end in known_evidence_spans:
+        if 0 <= span_start < span_end <= len(text):
+            distinct_official.add(normalize_text(text[span_start:span_end]))
+    for entity_id, other_norm, _other_spans in reliable_evidence:
+        if entity_id != candidate.entity_id:
+            distinct_official.add(other_norm)
+    distinct_official.discard("")
+    distinct_official.discard(own_norm)
+    return len(distinct_official) >= 2
 
 
 def _effective_gloss_bm25_ceiling(corpus_size: int | None) -> float:
@@ -1368,7 +1404,7 @@ def is_reliable_complete_official_candidate(
     )
 
 
-def _is_canonical_official_surface(candidate: DomainKnowledgeCandidate) -> bool:
+def is_canonical_official_surface(candidate: DomainKnowledgeCandidate) -> bool:
     """True when the candidate's surface is its own official pair side."""
     if _TRUST_TIER_PRIORITY[candidate.trust_tier] > _TRUST_TIER_PRIORITY["official_derived"]:
         return False
@@ -1437,7 +1473,7 @@ def _can_authorize_prompt_context(
         candidate.evidence_tier in ("exact_surface", "exact_alias")
         and candidate.entity_type not in _PROMPT_NON_AUTHORIZING_ENTITY_TYPES
         and not candidate_needs_domain_context(candidate)
-        and _is_canonical_official_surface(candidate)
+        and is_canonical_official_surface(candidate)
         and _is_prompt_authorizing_surface(candidate.source_surface)
     )
 

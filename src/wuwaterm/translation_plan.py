@@ -46,6 +46,7 @@ from .entity_scope import (
     scope_archive_facts,
 )
 from .domain_knowledge import (
+    DEFAULT_PROMPT_KNOWLEDGE_LONG_MIN_CHARS,
     DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS,
     DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
     DomainKnowledgeCandidate,
@@ -1602,39 +1603,7 @@ def render_compact_domain_knowledge(
         if fact.anchored:
             anchored_groups.setdefault(fact.entity_id, []).append(fact)
 
-    # A multi-sentence segment often carries both a locked entity's dossier
-    # background and unlocked official KB surfaces. Background facts are
-    # optional context, so they must not consume the whole budget first: past
-    # the short-sentence floor the soft KB keeps a reservation (at most half
-    # the cap and token budget, only as much as its base lines need) and the
-    # background renders inside what remains.
-    background_char_limit = char_cap
-    background_token_cap = token_limit
-    if (
-        len(source_text) > DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS
-        and grouped
-        and anchored_groups
-    ):
-        kb_base_body = "\n".join(
-            _kb_group_line(group, to_chinese=to_chinese)[0]
-            for group in grouped.values()
-        )
-        # +1 for the newline that joins a KB line to the background body (and
-        # for the token estimate's ceiling), so a full background never eats
-        # the reserved KB line by exactly the separator.
-        background_char_limit = max(
-            0, char_cap - min(char_cap // 2, len(kb_base_body) + 1)
-        )
-        background_token_cap = max(
-            0,
-            token_limit
-            - min(token_limit // 2, estimate_prompt_tokens(kb_base_body) + 1),
-        )
-
-    # Background facts for entities the request already names through a lock or
-    # a dictionary reference: the locked ``source=target`` line already exists,
-    # so this only adds the dossier slots that line cannot carry.
-    background_facts: list[StructuredEntityFact] = []
+    pending_background: list[tuple[list[StructuredEntityFact], str, str]] = []
     for entity_id in sorted(
         anchored_groups,
         key=lambda eid: (min(f.priority for f in anchored_groups[eid]), eid),
@@ -1648,7 +1617,52 @@ def render_compact_domain_knowledge(
             source_text, surface_forms(surface, group_facts[0].entity_type)
         ):
             continue
-        line = f"{surface} — {hint}"
+        pending_background.append((group_facts, hint, f"{surface} — {hint}"))
+
+    # Background facts are optional context, so when both background lines and
+    # soft KB lines cannot fit together, reserve up to half the budget for KB
+    # base lines: past the long-source threshold for all KB groups, and below
+    # it (past the short floor) only for official phrases so ordinary entity
+    # candidates never crowd out anchored dossiers.
+    background_char_limit = char_cap
+    background_token_cap = token_limit
+    if pending_background and grouped:
+        all_kb_base = [
+            base
+            for group in grouped.values()
+            if (base := _kb_group_line(group, to_chinese=to_chinese)[0])
+        ]
+        all_bg_lines = [line for _facts, _hint, line in pending_background]
+        if all_kb_base and not _fits_body("\n".join((*all_bg_lines, *all_kb_base))):
+            reserved_kb_lines: list[str] = []
+            if len(source_text) > DEFAULT_PROMPT_KNOWLEDGE_LONG_MIN_CHARS:
+                reserved_kb_lines = all_kb_base
+            elif len(source_text) > DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS:
+                reserved_kb_lines = [
+                    base
+                    for group in grouped.values()
+                    if any(c.entity_type == "official_phrase" for c in group)
+                    and (base := _kb_group_line(group, to_chinese=to_chinese)[0])
+                ]
+            if reserved_kb_lines:
+                kb_base_body = "\n".join(reserved_kb_lines)
+                # +1 for the newline that joins a KB line to the background body (and
+                # for the token estimate's ceiling), so a full background never eats
+                # the reserved KB line by exactly the separator.
+                background_char_limit = max(
+                    0, char_cap - min(char_cap // 2, len(kb_base_body) + 1)
+                )
+                background_token_cap = max(
+                    0,
+                    token_limit
+                    - min(token_limit // 2, estimate_prompt_tokens(kb_base_body) + 1),
+                )
+
+    # Background facts for entities the request already names through a lock or
+    # a dictionary reference: the locked ``source=target`` line already exists,
+    # so this only adds the dossier slots that line cannot carry.
+    background_facts: list[StructuredEntityFact] = []
+    for group_facts, hint, line in pending_background:
         if not _fits(
             line,
             char_limit=background_char_limit,
@@ -1724,9 +1738,16 @@ def render_compact_domain_knowledge(
             (base_line, False, False),
         )
         protected = (
-            not ambiguous
+            len({c.entity_id for c in group}) == 1
+            and len(targets) == 1
             and all(
-                is_reliable_complete_official_candidate(candidate)
+                (
+                    candidate.entity_type == "official_phrase"
+                    or (
+                        not candidate_needs_domain_context(candidate)
+                        and is_reliable_complete_official_candidate(candidate)
+                    )
+                )
                 and _kb_candidate_full_name(candidate, to_chinese=to_chinese) is None
                 for candidate in group
             )
@@ -1757,7 +1778,6 @@ def render_compact_domain_knowledge(
                     lines.append(line)
             return _fits_body("\n".join(lines))
 
-        reserved: set[int] = set()
         if reserve_protected:
             for index, entry in enumerate(entries):
                 if allowed is not None and index not in allowed:
@@ -1767,8 +1787,16 @@ def render_compact_domain_knowledge(
                 base_line = entry[1]
                 if _fits_planned(trial_index=index, trial_line=base_line):
                     planned[index] = base_line
-                    reserved.add(index)
 
+        for index, entry in enumerate(entries):
+            if (allowed is not None and index not in allowed) or planned[index] is not None:
+                continue
+            base_line = entry[1]
+            if _fits_planned(trial_index=index, trial_line=base_line):
+                planned[index] = base_line
+
+        # Tags, hints and glosses only spend leftover budget after every fitting
+        # base line is placed, so a type tag can never crowd out another line.
         for index, (
             _source,
             base_line,
@@ -1777,30 +1805,17 @@ def render_compact_domain_knowledge(
             variants,
             _protected,
         ) in enumerate(entries):
-            if allowed is not None and index not in allowed:
+            if planned[index] is None:
                 continue
-            if index in reserved:
-                for variant, includes_hint, includes_gloss in variants[:-1]:
-                    if not variant or variant == base_line:
-                        continue
-                    planned[index] = variant
-                    if _fits_planned():
-                        hinted[index] = includes_hint
-                        glossed[index] = includes_gloss
-                        break
-                    planned[index] = base_line
-                continue
-            for variant, includes_hint, includes_gloss in variants:
-                if not variant:
+            for variant, includes_hint, includes_gloss in variants[:-1]:
+                if not variant or variant == base_line:
                     continue
                 planned[index] = variant
                 if _fits_planned():
                     hinted[index] = includes_hint
                     glossed[index] = includes_gloss
                     break
-                planned[index] = None
-            else:
-                planned[index] = None
+                planned[index] = base_line
         return planned, hinted, glossed
 
     baseline_planned, _, _ = _layout(reserve_protected=False, allowed=None)

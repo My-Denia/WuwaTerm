@@ -8,16 +8,19 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 ## Unreleased
 
 - Official phrase candidates from `kb_phrases` (`dice >= 0.60`) now skip spans
-  already covered by dictionary terms or exact entities and rank ahead of
-  entity soft candidates by `dice` then `support`, instead of truncating at
-  four longest phrases and sorting behind all entities at `score = -1.0`.
-  Standalone shorter phrases still enter when a longer phrase is
-  dictionary-covered, hyphenated English compounds match their parts in
-  `query_phrases`, multi-word phrase spans stay on one line while allowing
-  inline punctuation (e.g. `Crit. DMG`), non-homograph compound phrases admit
-  on verified segment-level game context, and rendered phrase lines omit the
-  internal `[official_phrase]` tag while sharing the prompt token budget with
-  anchored dossier background facts past the short-sentence floor.
+  already covered by dictionary terms or canonical exact entities (fragment
+  aliases no longer mask complete phrases) and rank ahead of entity soft
+  candidates by `dice` then `support`, instead of truncating at four longest
+  phrases and sorting behind all entities at `score = -1.0`. Standalone
+  shorter phrases still enter when a longer phrase is dictionary-covered,
+  hyphenated English compounds match their parts in `query_phrases`,
+  multi-word phrase spans stay on one line while allowing inline punctuation
+  (e.g. `Crit. DMG`), non-homograph compound phrases admit across paragraphs
+  only when the segment contains at least two other distinct official terms,
+  and rendered phrase lines omit the internal `[official_phrase]` tag while
+  reserving prompt token budget below 1,500 characters only for official
+  phrases when background dossiers and KB lines cannot both fit (with type
+  tags, hints, and glosses applied only from leftover budget).
 - For English output (`zh->en`), inline continuation units produced when a
   single paragraph exceeds 1,800 scalars without intervening whitespace now
   carry a single leading space on `draft`, `segment.text`, and protected
