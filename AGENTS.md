@@ -85,6 +85,13 @@ Full validation runs on CI.
 
 ## Product Decisions
 
+- Core owns long-document translation. Web, Windows and Telegram must use
+  the shared Core engine. Do not split text into model requests, run a
+  translation loop or derive per-unit context and renderings in clients.
+  Clients may resume with the current manuscript, segment for editing and
+  review, and split output for delivery. Keep existing client paths only
+  until each client migrates to the document API. See
+  [ADR 0030](docs/adr/0030-document-translation-engine.md).
 - Stay on Python; no full Go/Rust rewrite. A narrow native extract needs
   profiling evidence.
 - Do not optimize without a fresh production baseline and pre-frozen success

@@ -1,10 +1,15 @@
-"""Confirmed-only cross-segment ledger and its bounded anchor projection."""
+"""Rendering authority, recurrence and bounded document anchor projection."""
 
 from __future__ import annotations
 
 import pytest
 
-from wuwaterm.doc_ledger import DocLedger, DocLedgerEntry, bounded_established_renderings
+from wuwaterm.doc_ledger import (
+    DocLedger,
+    DocLedgerEntry,
+    DocumentLedger,
+    bounded_established_renderings,
+)
 from wuwaterm.document_anchor import (
     MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS,
     MAX_DOCUMENT_ANCHOR_RENDERING_SIDE_SCALARS,
@@ -99,3 +104,41 @@ def test_build_document_anchor_accepts_bounded_projection_under_budget() -> None
     )
     assert anchor.scalar_count <= MAX_DOCUMENT_ANCHOR_SCALARS
     assert len(anchor.established_renderings) <= MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS
+
+
+def test_edit_promotes_only_the_renamed_pair_after_line_realignment() -> None:
+    ledger = DocumentLedger()
+    ledger.feed(
+        "秧秧：你好。\n星：出发。",
+        "Yangyang: Hello.\nStarlight: Go.",
+        human=True,
+        baseline="Yangyang: Hello. Star: Go.",
+        refs=(("dictionary_reference", "星", "Star"),),
+    )
+    # The old reference must not match inside Starlight. The unchanged
+    # speaker still has machine authority even though line counts now match.
+    star = EstablishedRendering("星", "Starlight", "human")
+    yangyang = EstablishedRendering("秧秧", "Yangyang", "auto")
+    assert ledger.project("秧秧", "") == (star, yangyang)
+    assert ledger.project("秧秧", "星", used_scalars=710) == (yangyang,)
+    ledger.add_explicit("星", "Nova")
+    assert ledger.project("", "") == (EstablishedRendering("星", "Nova", "human"), yangyang)
+
+
+def test_full_pool_preserves_recurring_names_when_a_human_pair_arrives() -> None:
+    ledger = DocumentLedger()
+    refs = tuple(("locked_term", f"名{i}", f"Name{i}") for i in range(256))
+    ledger.feed(
+        " ".join(src for _, src, _ in refs),
+        " ".join(tgt for _, _, tgt in refs),
+        human=False, baseline=None, refs=refs,
+    )
+    ledger.feed("名0与心：出发。", "Together.", human=False, baseline=None, refs=())
+    ledger.feed("心：你好。", "Xin: Hello.", human=True, baseline=None, refs=())
+    rows = ledger.project("名0 名1 名2", "心：你好。")
+    assert rows[:3] == (
+        EstablishedRendering("心", "Xin", "human"),
+        EstablishedRendering("名0", "Name0", "auto"),
+        EstablishedRendering("名2", "Name2", "auto"),
+    )
+    assert len(rows) == 12

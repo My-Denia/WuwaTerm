@@ -294,7 +294,7 @@ def test_long_text_derives_a_document_anchor_per_segment_but_not_for_one(monkeyp
 
     monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fake_call)
 
-    asyncio.run(app_mod._translate_long_plain_text(translator, "Jinhsi appears in Nimbus Sanctum.", to_chinese=False, segment_limit=1800))
+    asyncio.run(app_mod._collect_legacy_translation(translator, "Jinhsi appears in Nimbus Sanctum.", to_chinese=False, segment_limit=1800))
     assert [ctx.document_anchor for ctx in seen] == [None]
 
     seen.clear()
@@ -303,7 +303,7 @@ def test_long_text_derives_a_document_anchor_per_segment_but_not_for_one(monkeyp
         "Jinhsi returns. " * 60,
         "Rinascita waits. " * 60,
     ])
-    asyncio.run(app_mod._translate_long_plain_text(translator, text, to_chinese=False, segment_limit=1800))
+    asyncio.run(app_mod._collect_legacy_translation(translator, text, to_chinese=False, segment_limit=1800))
     anchors = [ctx.document_anchor for ctx in seen]
     assert len(anchors) == 3 and anchors[0] is None
     assert anchors[1] is not None and "Jinhsi" in anchors[1].active_entities
@@ -352,7 +352,7 @@ def test_long_text_carries_established_renderings_across_segments():
         ]
     )
     outcome = asyncio.run(
-        app_mod._translate_long_plain_text(FakeTranslator(), text, to_chinese=False, segment_limit=1800)  # type: ignore[arg-type]
+        app_mod._collect_legacy_translation(FakeTranslator(), text, to_chinese=False, segment_limit=1800)  # type: ignore[arg-type]
     )
     assert outcome.kind == KIND_LLM
     assert len(seen_anchors) == 3
@@ -390,7 +390,7 @@ def test_auto_harvest_never_pollutes_later_segment_anchors():
         ]
     )
     outcome = asyncio.run(
-        app_mod._translate_long_plain_text(  # type: ignore[arg-type]
+        app_mod._collect_legacy_translation(  # type: ignore[arg-type]
             FakeTranslator(), text, to_chinese=False, segment_limit=1800
         )
     )
@@ -433,7 +433,7 @@ def test_segment_limit_env_override_and_default_window(monkeypatch):
     text = "长文内容。" * 700
     assert len(text) == 3500
     outcome = asyncio.run(
-        app_mod._translate_long_plain_text(  # type: ignore[arg-type]
+        app_mod._collect_legacy_translation(  # type: ignore[arg-type]
             FakeTranslator(), text, to_chinese=False
         )
     )
@@ -443,7 +443,7 @@ def test_segment_limit_env_override_and_default_window(monkeypatch):
     monkeypatch.setenv("WUWATERM_TRANSLATION_SEGMENT_LIMIT", "1800")
     calls.clear()
     split_outcome = asyncio.run(
-        app_mod._translate_long_plain_text(  # type: ignore[arg-type]
+        app_mod._collect_legacy_translation(  # type: ignore[arg-type]
             FakeTranslator(), text, to_chinese=False
         )
     )
@@ -558,7 +558,7 @@ def test_routine_official_surfaces_never_take_anchor_slots():
             source_filler * 120,
         ]
     )
-    asyncio.run(app_mod._translate_long_plain_text(FakeTranslator(), text, to_chinese=False, segment_limit=1800))  # type: ignore[arg-type]
+    asyncio.run(app_mod._collect_legacy_translation(FakeTranslator(), text, to_chinese=False, segment_limit=1800))  # type: ignore[arg-type]
     # The opener confirmed only the context-sensitive official pair; routine
     # surfaces and the automatic first-pass harvest never take anchor slots.
     first = seen_anchors[1].established_renderings  # type: ignore[attr-defined]
@@ -643,7 +643,7 @@ def test_anchor_rendering_support_prefers_a_name_that_recurs():
             return ConfirmedOfficialTerms()
 
     asyncio.run(
-        app_mod._translate_long_plain_text(  # type: ignore[arg-type]
+        app_mod._collect_legacy_translation(  # type: ignore[arg-type]
             FakeTranslator(), "\n\n".join(blocks), to_chinese=False, segment_limit=1800
         )
     )
@@ -673,7 +673,7 @@ def test_long_text_register_inheritance_wiring():
     dialogue = "巡游者：站住。\n守岸人：退后，这里很危险。"
     neutral = "他慢慢地走进了房间，看了一眼窗外的天空。"
     text = "\n\n".join([dialogue * 200, neutral * 200, dialogue * 200])
-    asyncio.run(app_mod._translate_long_plain_text(FakeTranslator(), text, to_chinese=False, segment_limit=1800))  # type: ignore[arg-type]
+    asyncio.run(app_mod._collect_legacy_translation(FakeTranslator(), text, to_chinese=False, segment_limit=1800))  # type: ignore[arg-type]
     # Only segments without a strong local signal inherit; the rest keep
     # deriving their own register (None).
     assert {reg for core, reg in calls if detect_register(core) == "general"} == {"dialogue"}
@@ -681,7 +681,7 @@ def test_long_text_register_inheritance_wiring():
 
     calls.clear()
     asyncio.run(
-        app_mod._translate_long_plain_text(  # type: ignore[arg-type]
+        app_mod._collect_legacy_translation(  # type: ignore[arg-type]
             FakeTranslator(),
             text,
             to_chinese=False,
@@ -692,7 +692,7 @@ def test_long_text_register_inheritance_wiring():
     assert {reg for _core, reg in calls} == {"guide"}
 
     calls.clear()
-    asyncio.run(app_mod._translate_long_plain_text(FakeTranslator(), neutral * 5, to_chinese=False, segment_limit=1800))  # type: ignore[arg-type]
+    asyncio.run(app_mod._collect_legacy_translation(FakeTranslator(), neutral * 5, to_chinese=False, segment_limit=1800))  # type: ignore[arg-type]
     assert {reg for _core, reg in calls} == {None}
 
 

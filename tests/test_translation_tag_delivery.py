@@ -544,7 +544,7 @@ def test_protected_visible_tag_loss_is_not_delivered(monkeypatch, tmp_path):
 
 
 class _StubTranslator:
-    """Stands in for SentenceTranslator in ``_translate_long_plain_text``."""
+    """Stands in for SentenceTranslator in ``_collect_legacy_translation``."""
 
     def __init__(self, reply: str | None = None) -> None:
         self.reply = reply
@@ -561,7 +561,7 @@ def test_long_text_tag_loss_fails_the_whole_document():
     import wuwaterm.application as app_mod
 
     outcome = asyncio.run(
-        app_mod._translate_long_plain_text(  # type: ignore[arg-type]
+        app_mod._collect_legacy_translation(  # type: ignore[arg-type]
             _StubTranslator("The wind is quiet."), _long_text(), to_chinese=False
         )
     )
@@ -574,7 +574,7 @@ def test_long_text_with_intact_tags_still_delivers():
 
     text = _long_text()
     outcome = asyncio.run(
-        app_mod._translate_long_plain_text(  # type: ignore[arg-type]
+        app_mod._collect_legacy_translation(  # type: ignore[arg-type]
             _StubTranslator(), text, to_chinese=False
         )
     )

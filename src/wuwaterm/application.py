@@ -32,7 +32,6 @@ HTTP error envelopes) stays in the adapter; this layer returns a stable
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 import json
 import logging
@@ -41,7 +40,8 @@ import re
 import sys
 import time
 from collections import Counter, defaultdict, deque
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from contextlib import AbstractAsyncContextManager, aclosing, nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -83,15 +83,13 @@ from .review import (
 )
 from . import request_trace
 from . import semantic_review_contract as _semantic_contract
-from .text_spans import paragraph_spans
-from .segmentation import Segment
+from .segmentation import Segment as Segment
 from .segmentation import WHITESPACE as _SEGMENT_WHITESPACE
-from .segmentation import segment_text as _segment_text
 from .semantic_review import (
     SEMANTIC_MODEL_ENV,
     SEMANTIC_PURPOSE,
-    ContextBefore,
-    Precedent,
+    ContextBefore as ContextBefore,
+    Precedent as Precedent,
     SemanticReviewJob,
     TermReviewer,
     evaluate_targeted_triggers as _evaluate_targeted_triggers,
@@ -129,6 +127,20 @@ from .doc_ledger import (
     DocLedger as DocLedger,
     DocLedgerEntry as DocLedgerEntry,
     bounded_established_renderings as bounded_established_renderings,
+)
+from .document_translation import (
+    DEFAULT_TRANSLATION_SEGMENT_LIMIT as DEFAULT_TRANSLATION_SEGMENT_LIMIT,
+    MIN_TRANSLATION_SEGMENT_LIMIT as MIN_TRANSLATION_SEGMENT_LIMIT,
+    MAX_TRANSLATION_SEGMENT_LIMIT as MAX_TRANSLATION_SEGMENT_LIMIT,
+    TRANSLATION_SEGMENT_LIMIT_ENV as TRANSLATION_SEGMENT_LIMIT_ENV,
+    plan_translation_stream_segments as plan_translation_stream_segments,
+    resolve_translation_segment_limit as resolve_translation_segment_limit,
+    KNOWLEDGE_RETRIEVAL_MODES as KNOWLEDGE_RETRIEVAL_MODES,
+    KnowledgeRetrievalMode as KnowledgeRetrievalMode,
+    TranslationContext as TranslationContext,
+    _segment_register as _segment_register,
+    DocumentRequest, UnitCall, UnitResult, CompletedSegment, Draft, translate_document,
+    Complete, Unit,
 )
 from .domain_knowledge import DomainKnowledgeCandidate as DomainKnowledgeCandidate
 from .knowledge_inspect import (
@@ -222,8 +234,6 @@ from .translation_plan import (
     MemoryReference as MemoryReference,
     MemoryReferenceMatchKind as MemoryReferenceMatchKind,
     OperationExecutionBudget as OperationExecutionBudget,
-    detect_document_register,
-    detect_register,
 )
 from .termbase import (
     MAX_TERMBASE_ID_SCALARS as MAX_TERMBASE_ID_SCALARS,
@@ -240,16 +250,6 @@ from .translation_policy import LLM_FAILURE_NOTICES, LLM_INPUT_CHAR_LIMIT
 
 LOGGER = logging.getLogger(__name__)
 
-# Long-text translation execution window. ``segmentation-v1`` keeps its
-# cross-end wire contract at ``SEGMENT_LIMIT = 1800``; this is the
-# application's own per-call window for translating a long manuscript, where
-# 4,500 scalars lands ordinary long documents in a single call (the Dev-16
-# measurement: 16/16 single-shot, -52.9% calls, -53.1% repeated system tokens,
-# zero hard cuts). An operator may override it inside the safe range.
-DEFAULT_TRANSLATION_SEGMENT_LIMIT = 4500
-MIN_TRANSLATION_SEGMENT_LIMIT = 400
-MAX_TRANSLATION_SEGMENT_LIMIT = 12_000
-TRANSLATION_SEGMENT_LIMIT_ENV = "WUWATERM_TRANSLATION_SEGMENT_LIMIT"
 _TRANSLATION_SWITCH_ON = frozenset({"1", "true", "yes", "on"})
 _TRANSLATION_SWITCH_OFF = frozenset({"0", "false", "no", "off"})
 
@@ -363,65 +363,6 @@ def _safe_business_reason(value: object) -> str | None:
 # --------------------------------------------------------------------------
 # Request / result models
 # --------------------------------------------------------------------------
-
-
-KnowledgeRetrievalMode = Literal["auto", "off", "lexical", "hybrid"]
-KNOWLEDGE_RETRIEVAL_MODES: tuple[KnowledgeRetrievalMode, ...] = (
-    "auto", "off", "lexical", "hybrid"
-)
-
-
-@dataclass(frozen=True)
-class TranslationContext:
-    """Explicit document context for one translation (translation-context-v1).
-
-    ``before`` is the previous segment and its translation, read-only.
-    ``precedents`` are human choices scoped to one earlier occurrence
-    (ADR 0019). A present context, even an empty one, also switches on the
-    context prompt rules; ``None`` keeps the original prompt byte for byte.
-
-    Two further members are read-only prompt background and carry the same
-    promise: an absent or empty value renders nothing, so a request that does
-    not set them keeps its bytes.
-
-    * ``document_anchor`` — the bounded active heading, document topic and
-      recent entity mentions (ADR 0021 Companion Design 2). It never enters
-      ``term_preparation`` or ``skill_references`` admission and never creates a
-      lock.
-    * ``user_glossary_references`` — matched ``wuwaterm-termbase-v1`` entries
-      (ADR 0021 §3). They render as non-binding preference lines, never as
-      ``__WUWA_TERM_...__`` placeholders, and an entry that collides with an
-      official surface in the same segment is dropped.
-    * ``memory_references`` — bounded read-only confirmed translation-memory
-      style/phrasing examples (at most 3 items, <= 400 scalars/side). Never
-      enters ``term_preparation`` admission or ``LockedSentence.locks``, never
-      triggers model-skip, and official game terms strictly take precedence.
-    * ``domain_knowledge_candidates`` — opt-in companion ``knowledge.db`` soft
-      background candidates (default empty). They render strictly as read-only
-      background references, never enter ``LockedSentence.locks``, and require
-      ``lock_eligible is False``.
-    * ``retrieval_mode`` — opt-in knob for domain knowledge retrieval
-      (``auto`` | ``off`` | ``lexical`` | ``hybrid``). ``auto`` uses a mounted,
-      revision-matched companion ``knowledge.db`` when available (no-op when
-      unmounted); ``off`` disables KB retrieval for this request; ``lexical``
-      and ``hybrid`` fail closed unless the server has the corresponding
-      capability.
-    """
-
-    before: ContextBefore | None = None
-    precedents: tuple[Precedent, ...] = ()
-    document_anchor: DocumentAnchor | None = None
-    user_glossary_references: tuple[UserGlossaryReference, ...] = ()
-    domain_knowledge_candidates: tuple[DomainKnowledgeCandidate, ...] = ()
-    retrieval_mode: KnowledgeRetrievalMode = "auto"
-    memory_references: tuple[MemoryReference, ...] = ()
-    # Optional explicit text register (announcement|guide|dialogue|general).
-    # ``None`` derives the register deterministically from the source text at
-    # prompt-build time; an explicit value overrides that derivation and is
-    # part of the translation-cache context identity when present.
-    register: str | None = None
-    # Internal source coordinates only. Never serialized into the prompt.
-    archive_document: tuple[str, int] | None = field(default=None, repr=False)
 
 
 PROTECTED_MAX_STRUCTURES = 256
@@ -730,19 +671,6 @@ def _llm_failure_outcome(
 CONTEXT_BEFORE_SCALARS = _semantic_contract.MAX_CONTEXT_SCALARS
 
 
-def _tail(text: str, limit: int = CONTEXT_BEFORE_SCALARS) -> str:
-    return text[-limit:] if len(text) > limit else text
-
-
-def _strip_separators(text: str) -> str:
-    start, end = 0, len(text)
-    while start < end and text[start] in _SEGMENT_WHITESPACE:
-        start += 1
-    while end > start and text[end - 1] in _SEGMENT_WHITESPACE:
-        end -= 1
-    return text[start:end]
-
-
 def _effective_retrieval_mode(
     explicit_mode: KnowledgeRetrievalMode,
     context: TranslationContext | None,
@@ -1012,72 +940,89 @@ def _confirmed_official_terms(
     return ConfirmedOfficialTerms()
 
 
-def resolve_translation_segment_limit(explicit: int | None = None) -> int:
-    """Resolve the long-text execution window with a bounded env override.
+@dataclass(frozen=True)
+class DocumentRuntime:
+    """Dictionary, translator (including KB), model and cache from one lease."""
 
-    ``segmentation-v1`` itself stays at ``SEGMENT_LIMIT = 1800``; this is the
-    application's per-call slicing limit for long manuscript translation.
-    """
-    if explicit is not None:
-        if (
-            isinstance(explicit, bool)
-            or not isinstance(explicit, int)
-            or not MIN_TRANSLATION_SEGMENT_LIMIT
-            <= explicit
-            <= MAX_TRANSLATION_SEGMENT_LIMIT
-        ):
-            raise ValueError(
-                "segment_limit must be an integer between "
-                f"{MIN_TRANSLATION_SEGMENT_LIMIT} and "
-                f"{MAX_TRANSLATION_SEGMENT_LIMIT}"
-            )
-        return explicit
-    raw = os.getenv(TRANSLATION_SEGMENT_LIMIT_ENV, "").strip()
-    if not raw:
-        return DEFAULT_TRANSLATION_SEGMENT_LIMIT
-    try:
-        value = int(raw, 10)
-    except ValueError:
-        LOGGER.warning(
-            "invalid %s; using %s",
-            TRANSLATION_SEGMENT_LIMIT_ENV,
-            DEFAULT_TRANSLATION_SEGMENT_LIMIT,
+    service: TermService
+    translator: SentenceTranslator
+    llm_config: LlmRuntimeConfig | None = None
+    cache: TranslationCache | None = None
+
+
+async def _legacy_unit(
+    call: UnitCall, *, translator: SentenceTranslator, to_chinese: bool,
+    before_llm_call: LlmCallGuard | None, llm_config: LlmRuntimeConfig | None,
+) -> UnitResult:
+    """The legacy request already passed its whole-input dictionary stage."""
+    if not call.core:
+        return UnitResult(TranslationOutcome(KIND_NOOP, "", to_chinese))
+    refusal = _deadline_refusal(call.budget)
+    if refusal is not None:
+        return UnitResult(_llm_failure_outcome(
+            LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason=refusal), to_chinese
+        ))
+    listener = call.on_draft
+    with call.budget.activate(), KnowledgeReadScope().track():
+        outcome = await _translate_plain_async(
+            translator, call.core, source_text=call.core, to_chinese=to_chinese,
+            before_llm_call=before_llm_call, execution_budget=call.budget,
+            context=call.context, llm_config=llm_config,
+            on_draft=(lambda _, text: listener(text)) if listener else None,
         )
-        return DEFAULT_TRANSLATION_SEGMENT_LIMIT
-    if not MIN_TRANSLATION_SEGMENT_LIMIT <= value <= MAX_TRANSLATION_SEGMENT_LIMIT:
-        LOGGER.warning(
-            "%s=%s is outside [%s, %s]; using %s",
-            TRANSLATION_SEGMENT_LIMIT_ENV,
-            raw,
-            MIN_TRANSLATION_SEGMENT_LIMIT,
-            MAX_TRANSLATION_SEGMENT_LIMIT,
-            DEFAULT_TRANSLATION_SEGMENT_LIMIT,
+    official = ConfirmedOfficialTerms()
+    if call.collect_official and not outcome.failed:
+        official = _confirmed_official_terms(
+            translator, call.core, outcome.text.strip("".join(_SEGMENT_WHITESPACE)), to_chinese=to_chinese
         )
-        return DEFAULT_TRANSLATION_SEGMENT_LIMIT
-    return value
+    return UnitResult(outcome, official)
 
 
-def _segment_register(
-    core: str,
+def document_events(
+    request: DocumentRequest,
+    acquire: Callable[[], AbstractAsyncContextManager[DocumentRuntime]],
     *,
-    explicit: str | None,
-    document: str,
-) -> str | None:
-    """The register to pass for one segment, or None to let the plan derive it.
+    before_llm_call: LlmCallGuard | None = None,
+    offload: Offload | None = None,
+    execution_budget: OperationExecutionBudget | None = None,
+) -> AsyncGenerator[Unit | Draft | CompletedSegment | Complete]:
+    """Acquire one runtime per pending unit, after announcing its offsets."""
+    async def translate(call: UnitCall) -> UnitResult:
+        if not call.core:
+            return UnitResult(TranslationOutcome(KIND_NOOP, "", request.to_chinese))
+        listener = call.on_draft
+        async with acquire() as runtime:
+            if request.preset == "legacy_long":
+                return await _legacy_unit(
+                    call, translator=runtime.translator, to_chinese=request.to_chinese,
+                    before_llm_call=before_llm_call, llm_config=runtime.llm_config,
+                )
+            error = await _retrieval_mode_failure(runtime.translator, request.retrieval_mode, offload)
+            if error is not None:
+                return UnitResult(TranslationOutcome(
+                    KIND_ERROR, error, request.to_chinese, error_code=ERROR_INVALID_REQUEST,
+                ))
+            with collect_prompt_references() if request.include_prompt_references else nullcontext() as collector:
+                job = TranslationJob(call.core, forced_to_chinese=request.to_chinese, context=call.context)
+                config = _effective_llm_config(runtime.translator, runtime.llm_config)
+                stage = await _offloaded(
+                    offload, _dictionary_stage, runtime.service, runtime.translator, job,
+                    LLM_INPUT_CHAR_LIMIT, _is_llm_configured(config),
+                )
+                outcome = stage.outcome or await _translate_prepared(
+                    runtime.translator, job, stage.prepared, request.to_chinese, request.retrieval_mode,
+                    execution_budget=call.budget, llm_config=runtime.llm_config,
+                    before_llm_call=before_llm_call, translation_cache=runtime.cache,
+                    offload=offload, allow_dictionary_fallback=request.fallback_to_dictionary,
+                    on_draft=(lambda _, text: listener(text)) if listener else None,
+                )
+                references = project_prompt_references(collector.snapshot()) if collector else None
+                return UnitResult(outcome, prompt_references=references)
 
-    An explicit caller register wins everywhere. Otherwise a segment with no
-    strong local signal inherits the document's dominant register; a segment
-    with its own signal keeps it, and None keeps the plan's own derivation (and
-    the request cache key, which records an explicit register) byte-identical.
-    """
-    if explicit is not None:
-        return explicit
-    if document != "general" and detect_register(core) == "general":
-        return document
-    return None
+    return translate_document(request, translate, execution_budget=execution_budget)
 
 
-async def _translate_long_plain_text(
+async def _collect_legacy_translation(
     translator: SentenceTranslator,
     text: str,
     *,
@@ -1089,205 +1034,41 @@ async def _translate_long_plain_text(
     execution_budget: OperationExecutionBudget | None = None,
     retrieval_mode: KnowledgeRetrievalMode = "auto",
     llm_config: LlmRuntimeConfig | None = None,
-    knowledge_scope: KnowledgeReadScope | None = None,
     segment_limit: int | None = None,
     on_draft: DraftListener | None = None,
 ) -> TranslationOutcome:
-    """Translate segment by segment, keeping every separator verbatim.
+    """Adapt fixed-generation JSON and SSE to the same document events."""
+    request = DocumentRequest(
+        text, to_chinese, preset="legacy_long", context=context,
+        segment_limit=segment_limit, stream_first_window=on_segment is not None,
+        retrieval_mode=_effective_retrieval_mode(retrieval_mode, context),
+        include_drafts=on_draft is not None,
+    )
 
-    Output is ``Σ (leading_i + translate(core_i) + trailing_i)`` over the
-    segmentation-v1 segments of ``text``. The long-text execution window
-    defaults to ``DEFAULT_TRANSLATION_SEGMENT_LIMIT`` (4,500 scalars, with the
-    bounded ``WUWATERM_TRANSLATION_SEGMENT_LIMIT`` override) while the shared
-    segmentation-v1 wire contract keeps its 1,800-scalar limit. Each segment
-    is sent with the one before it (at most 400 scalars per side, the end
-    nearest this segment) as read-only context. A multi-segment document also
-    carries a bounded document anchor per segment (ADR 0021 Companion Design
-    2) unless the caller supplied one; a single-segment request carries none.
-    That anchor carries the document's heading breadcrumb, kept by one heading
-    stack fed as segments finish, so a chapter name survives long after
-    ``ANCHOR_SEGMENT_WINDOW`` has moved past it. Only confirmed renderings
-    (``official``/``user``) cross segment boundaries: automatic harvests are
-    suppressed and never become anchor authority. A segment with no strong
-    register signal of its own inherits the document's dominant register, so
-    adjacent segments do not flip between registers. A request's explicit
-    context seeds the first segment and its precedents go with every one.
-    """
-    segments = (
-        plan_translation_stream_segments(text, segment_limit=segment_limit)
-        if on_segment is not None
-        else tuple(_segment_text(text, limit=resolve_translation_segment_limit(segment_limit)))
+    translate = partial(
+        _legacy_unit, translator=translator, to_chinese=to_chinese,
+        before_llm_call=before_llm_call, llm_config=llm_config,
     )
-    segment_cores = [text[s.core_start : s.core_end] for s in segments]
-    non_empty_segments = sum(1 for core in segment_cores if core)
-    # A caller's explicit anchor always wins. Otherwise a document of more than
-    # one non-empty segment derives one per segment from the segments before
-    # it, so a long guide keeps its heading, topic and names after the first
-    # segment. A single-segment request stays byte-for-byte what it was: there
-    # is no earlier segment to derive an anchor from and none is injected.
-    explicit_document_anchor = (
-        context.document_anchor if context is not None else None
-    )
-    derive_document_anchor = explicit_document_anchor is None and non_empty_segments > 1
-    op_budget = execution_budget or OperationExecutionBudget.for_segments(non_empty_segments)
+
     pieces: list[str] = []
-    before = context.before if context is not None else None
-    precedents = context.precedents if context is not None else ()
-    glossary = context.user_glossary_references if context is not None else ()
-    memory_refs = context.memory_references if context is not None else ()
-    domain_knowledge = (
-        context.domain_knowledge_candidates if context is not None else ()
-    )
-    effective_mode = _effective_retrieval_mode(retrieval_mode, context)
-    # Only confirmed renderings (official/user) cross a segment boundary.
-    # Automatic harvests are suppressed by the ledger (ADR 0026 revision): a
-    # wrong first-pass guess can no longer become authority for later segments.
-    confirmed_ledger = DocLedger()
-    # How many finished segments used each confirmed source. A source that
-    # recurs across segments is the better use of a slot when the cap forces a
-    # choice, so a one-off confirmation loses to an established name.
-    rendering_support: dict[str, int] = {}
-    # One heading stack for the whole document, fed as segments finish. It is
-    # what keeps a chapter breadcrumb alive past ANCHOR_SEGMENT_WINDOW, and it
-    # costs one pass over the text rather than a rescan per segment.
-    section_tracker = SectionPathTracker()
-    # A document's register is one decision, not one per segment: a neutral
-    # transition paragraph must inherit it instead of flipping to ``general``.
-    # Only a segment with no strong local signal inherits, and only when the
-    # caller did not set a register, so every other request keeps its bytes
-    # (and its cache key, which records an explicit register).
-    explicit_register = context.register if context is not None else None
-    document_register = (
-        detect_document_register([core for core in segment_cores if core])
-        if non_empty_segments > 1 and explicit_register is None
-        else "general"
-    )
-    previous_core = ""
-    with op_budget.activate(), (knowledge_scope or KnowledgeReadScope()).track():
-        for index, segment in enumerate(segments):
-            if should_cancel is not None and should_cancel():
-                raise asyncio.CancelledError()
-            core = segment_cores[index]
-            if not core:
-                raw_ws = text[segment.start : segment.end]
+    async with aclosing(translate_document(
+        request, translate,
+        execution_budget=execution_budget, should_cancel=should_cancel,
+    )) as events:
+        async for event in events:
+            if isinstance(event, Complete) and event.error is not None:
+                return event.error
+            if isinstance(event, Draft) and on_draft is not None:
+                on_draft(event.unit.index, event.text)
+            if isinstance(event, CompletedSegment):
+                s = event.unit.segment
+                translated = event.done.target
+                raw = text[s.start:s.core_start] + translated + text[s.core_end:s.end]
+                pieces.append(raw)
                 if on_segment is not None:
-                    maybe_ws = on_segment(segment, raw_ws)
-                    if inspect.isawaitable(maybe_ws):
-                        await maybe_ws
-                pieces.append(raw_ws)
-                continue
-            document_anchor: DocumentAnchor | None
-            if derive_document_anchor and index > 0:
-                # Priority when the rendering cap forces a choice: sources
-                # the upcoming segment itself uses, then renderings recurring
-                # in the just-finished segment, then names seen in two or more
-                # finished segments, then one-off confirmations. The bounded
-                # projection enforces both the 12-entry and 720-scalar caps.
-                def _rendering_rank(
-                    item: tuple[int, DocLedgerEntry],
-                ) -> tuple[int, int, int]:
-                    position, entry = item
-                    support = rendering_support.get(
-                        entry.source_surface.casefold(), 0
-                    )
-                    if entry.source_surface in core:
-                        tier = 0
-                    elif entry.source_surface in previous_core:
-                        tier = 1
-                    elif support >= 2:
-                        tier = 2
-                    else:
-                        tier = 3
-                    return (tier, -support, position)
-
-                ordered_entries = [
-                    entry
-                    for _position, entry in sorted(
-                        enumerate(confirmed_ledger.authoritative()),
-                        key=_rendering_rank,
-                    )
-                ]
-                document_anchor = extract_document_anchor(
-                    segment_cores,
-                    index,
-                    established_renderings=bounded_established_renderings(
-                        ordered_entries
-                    ),
-                    section_path=section_tracker.path,
-                )
-            else:
-                document_anchor = explicit_document_anchor
-            refusal_reason = _deadline_refusal(op_budget)
-            if refusal_reason is not None:
-                return _llm_failure_outcome(
-                    LLMTranslationError(
-                        TRANSLATION_UNAVAILABLE_NOTICE, reason=refusal_reason
-                    ),
-                    to_chinese,
-                )
-            try:
-                cfg_kwargs: dict[str, Any] = (
-                    {"llm_config": llm_config} if llm_config is not None else {}
-                )
-                if on_draft is not None:
-                    cfg_kwargs["on_draft"] = partial(on_draft, index)
-                translated = await translator.translate_async(
-                    core,
-                    to_chinese=to_chinese,
-                    propagate_errors=True,
-                    before_llm_call=before_llm_call,
-                    context=TranslationContext(
-                        before=before,
-                        precedents=precedents,
-                        document_anchor=document_anchor,
-                        user_glossary_references=glossary,
-                        memory_references=memory_refs,
-                        domain_knowledge_candidates=domain_knowledge,
-                        retrieval_mode=effective_mode,
-                        register=_segment_register(
-                            core,
-                            explicit=explicit_register,
-                            document=document_register,
-                        ),
-                        archive_document=(text, segment.core_start),
-                    ),
-                    execution_budget=op_budget,
-                    **cfg_kwargs,
-                )
-            except LLMTranslationError as exc:
-                return _llm_failure_outcome(exc, to_chinese)
-            translated = _strip_separators(translated)
-            if derive_document_anchor and index < len(segments) - 1:
-                official = _confirmed_official_terms(
-                    translator, core, translated, to_chinese=to_chinese
-                )
-                # A routine official surface re-locks in every later segment it
-                # appears in: an anchor entry naming it is redundant at best
-                # and an earlier mistranslation at worst, so it never takes a
-                # slot. Context-sensitive official pairs are the only automatic
-                # harvest allowed to cross segments, and they are recorded as
-                # official confirmations rather than auto guesses.
-                confirmed_ledger.discard_sources(official.routine_surfaces)
-                for source, target in official.context_sensitive:
-                    confirmed_ledger.record(source, target, "official")
-                # A source that keeps appearing is worth a slot; one that was
-                # confirmed once and never returned is the first thing to drop.
-                for entry in confirmed_ledger.authoritative():
-                    if entry.source_surface in core:
-                        key = entry.source_surface.casefold()
-                        rendering_support[key] = rendering_support.get(key, 0) + 1
-            if on_segment is not None:
-                maybe_seg = on_segment(segment, translated)
-                if inspect.isawaitable(maybe_seg):
-                    await maybe_seg
-            pieces.append(
-                text[segment.start : segment.core_start]
-                + translated
-                + text[segment.core_end : segment.end]
-            )
-            previous_core = core
-            before = ContextBefore(source=_tail(core), target=_tail(translated))
-            section_tracker.feed(core)
+                    response = on_segment(s, translated if s.core_start < s.core_end else raw)
+                    if inspect.isawaitable(response):
+                        await response
     result = "".join(pieces)
     # The whole document is the unit a customer receives, so a tag pair that
     # spans two segments is judged here, on the reassembled text, after every
@@ -1321,7 +1102,8 @@ async def _translate_plain_async(
     extra_kwargs: dict[str, Any] = {}
     if on_draft is not None:
         extra_kwargs["on_draft"] = partial(on_draft, 0)
-    if effective_mode != "auto":
+    legacy = context is not None and context.archive_document is not None
+    if effective_mode != "auto" and not legacy:
         extra_kwargs["retrieval_mode"] = effective_mode
     if llm_config is not None:
         extra_kwargs["llm_config"] = llm_config
@@ -1342,7 +1124,7 @@ async def _translate_plain_async(
         kind=KIND_LLM,
         text=translated,
         to_chinese=to_chinese,
-        dictionary_miss=_should_append_dict_miss(
+        dictionary_miss=not legacy and _should_append_dict_miss(
             prepared, translator, translated, to_chinese=to_chinese
         ),
     )
@@ -1373,33 +1155,6 @@ class TranslationStreamPreflight:
     segments: tuple[object, ...]
     outcome: TranslationOutcome | None = None
     dictionary_preparation: TranslationPreparation | None = None
-
-
-def plan_translation_stream_segments(
-    text: str, *, segment_limit: int | None = None
-) -> tuple[Segment, ...]:
-    """Share exact offsets between SSE preflight and delivery."""
-    limit = resolve_translation_segment_limit(segment_limit)
-    regular = tuple(_segment_text(text, limit=limit))
-    if len(text) <= limit or not regular or regular[0].end <= 1800:
-        return regular
-    # Keep the first complete paragraph group. Repack the tail with the
-    # usual window, retaining native whitespace ownership and hard cuts.
-    spans = paragraph_spans(text, single_newline_paragraphs=True)
-    for (_, end), (cut, _) in zip(spans, spans[1:]):
-        if cut > 1800:
-            break
-        if end - regular[0].core_start < 600:
-            continue
-        tail = _segment_text(text[cut:], limit=limit)
-        if len(tail) > len(regular):
-            return regular
-        return (
-            *_segment_text(text[:cut], limit=limit),
-            *(Segment(s.start + cut, s.end + cut, s.core_start + cut,
-                      s.core_end + cut, s.hard_cut) for s in tail),
-        )
-    return regular
 
 
 async def preflight_translation_stream(
@@ -1513,44 +1268,11 @@ async def translate_request_async(
     prepared, to_chinese = stage.prepared, stage.to_chinese
 
     is_long_plain = len(request.text if model_configured else prepared) > LLM_INPUT_CHAR_LIMIT
-    scope = KnowledgeReadScope()
-    cache_scope_kwargs: dict[str, Any] = {}
-    if is_long_plain:
-        # Long-text output depends on the resolved execution window, which
-        # enters the cache key only for this request kind.
-        cache_scope_kwargs = {
-            "long_text_segment_limit": resolve_translation_segment_limit(),
-            "stream_first_window": on_segment is not None,
-        }
-    cache_key, collector, cached = await _lookup_translation_cache(
-        translation_cache,
-        translator,
-        offload=offload,
-        knowledge_scope=scope,
-        enabled=markup_translator is None and model_configured,
-        request_kind="long_plain" if is_long_plain else "plain",
-        to_chinese=to_chinese,
-        retrieval_mode=effective_mode,
-        source_text=request.text,
-        prepared_text=prepared,
-        context=request.context,
-        **cache_scope_kwargs,
-        **cfg_kwargs,
-    )
-    if cached is not None:
-        return TranslationOutcome(
-            kind=KIND_LLM,
-            text=cached.text,
-            to_chinese=cached.to_chinese,
-            dictionary_miss=cached.dictionary_miss,
-            markup_used=False,
-        )
-
     # Only trusted callers get an input_limit above LLM_INPUT_CHAR_LIMIT.
     # Long text is split internally with resolve_translation_segment_limit()
     # (default 4,500 scalars), so every LLM call keeps the public per-call bound.
     if is_long_plain:
-        outcome = await _translate_long_plain_text(
+        outcome = await _collect_legacy_translation(
             translator,
             request.text,
             to_chinese=to_chinese,
@@ -1560,17 +1282,68 @@ async def translate_request_async(
             should_cancel=should_cancel,
             execution_budget=execution_budget,
             retrieval_mode=effective_mode,
-            knowledge_scope=scope,
             on_draft=on_draft,
             **cfg_kwargs,
         )
         return _finalize_plain_outcome(
             outcome,
             allow_dictionary_fallback=allow_dictionary_fallback,
-            translation_cache=translation_cache,
-            cache_key=cache_key if scope.cacheable else None,
-            collector=collector,
+            translation_cache=None,
+            cache_key=None,
+            collector=None,
             llm_config=effective_llm_config,
+        )
+
+    return await _translate_prepared(
+        translator, request, prepared, to_chinese, effective_mode,
+        execution_budget=execution_budget, llm_config=llm_config,
+        before_llm_call=before_llm_call, translation_cache=translation_cache,
+        offload=offload, allow_dictionary_fallback=allow_dictionary_fallback,
+        markup_translator=markup_translator, on_draft=on_draft,
+    )
+
+
+async def _translate_prepared(
+    translator: SentenceTranslator,
+    request: TranslationJob,
+    prepared: str,
+    to_chinese: bool,
+    effective_mode: KnowledgeRetrievalMode,
+    *,
+    execution_budget: OperationExecutionBudget | None,
+    llm_config: LlmRuntimeConfig | None,
+    before_llm_call: LlmCallGuard | None,
+    translation_cache: TranslationCache | None,
+    offload: Offload | None,
+    allow_dictionary_fallback: bool,
+    on_draft: DraftListener | None,
+    markup_translator: MarkupTranslator | None = None,
+) -> TranslationOutcome:
+    effective_llm_config = _effective_llm_config(translator, llm_config)
+    model_configured = _is_llm_configured(effective_llm_config)
+    cfg_kwargs: dict[str, Any] = {"llm_config": llm_config} if llm_config is not None else {}
+    scope = KnowledgeReadScope()
+    cache_key, collector, cached = await _lookup_translation_cache(
+        translation_cache,
+        translator,
+        offload=offload,
+        knowledge_scope=scope,
+        enabled=markup_translator is None and model_configured,
+        request_kind="plain",
+        to_chinese=to_chinese,
+        retrieval_mode=effective_mode,
+        source_text=request.text,
+        prepared_text=prepared,
+        context=request.context,
+        **cfg_kwargs,
+    )
+    if cached is not None:
+        return TranslationOutcome(
+            kind=KIND_LLM,
+            text=cached.text,
+            to_chinese=cached.to_chinese,
+            dictionary_miss=cached.dictionary_miss,
+            markup_used=False,
         )
 
     op_budget = execution_budget or OperationExecutionBudget.for_segments(1)

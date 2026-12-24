@@ -1,8 +1,10 @@
 # segmentation-v1
 
-`segmentation-v1` is the rule every client uses to cut a long text into pieces
-that fit one model request, and to pair a source text with its translation
-for semantic review. Core ships the reference implementation
+`segmentation-v1` defines source boundaries and bilingual pairing for semantic
+review. Core owns translation cuts under
+[ADR 0030](adr/0030-document-translation-engine.md). Existing client
+translation loops use these rules until migration. Clients continue to
+pair text for review. Core ships the reference implementation
 `wuwaterm.segmentation` and the shared fixtures
 [`contracts/segmentation-v1.json`](../contracts/segmentation-v1.json). The Web,
 Windows and Telegram implementations run the same fixtures. Where this page

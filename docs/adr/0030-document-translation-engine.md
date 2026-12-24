@@ -1,0 +1,63 @@
+# ADR 0030: One Core engine for document translation
+
+- Status: Accepted (internal engine only)
+- Date: 2026-12-24
+
+## Problem
+
+The Web workbench and Core can cut the same source at different places and
+carry different names into the next prompt. A different cut changes which
+paragraph counts as previous context. A client that rebuilds a name list
+after a pause can also change the prompt halfway through the same run.
+Sharing a boundary algorithm alone cannot keep these decisions consistent.
+
+## Decision
+
+Core owns the translation loop for Web, Windows and Telegram. A client
+chooses the source ranges to translate. Core divides those ranges into
+model requests, derives the title, heading path and previous paragraph,
+and selects and ranks earlier renderings for each unit.
+
+On resume, the client resubmits the current manuscript with the same
+direction and scope, completed spans and the context permitted by the
+user's memory settings. Core reconstructs context in source order without
+rerunning retrieval or the model for completed units. Completion changes
+which units to skip, never where to cut. Core keeps no document session
+between requests. With unchanged inputs and resources, resuming after any
+unit must produce byte-identical subsequent model messages in engine tests.
+
+Clients must not cut translation units, loop over them or cache per-unit
+prompt projections. They retain editing and review boundaries, alignment,
+undo, local translation memory reuse, profile editing and delivery splits.
+They apply only validated results to unchanged target spans. Even when a
+client requests one unit at a time, Core chooses the next unit.
+
+## Relationship to earlier decisions
+
+- [ADR 0026](0026-long-document-ledger-anchor.md) decision 2 and the
+  client-ledger consequence assigned projection to the caller. For document
+  translation Core now computes that projection from manuscript evidence.
+  The existing anchor wire format, authority labels, budgets, profile
+  safeguards and cache isolation still apply.
+- The two presets below replace a single harvesting policy (decision 5)
+  and restrict the 2026-12-20 revision's items 2 and 3, also recorded in
+  [ADR 0029](0029-evidence-ledger-and-structured-domain-knowledge.md)
+  decision 4, to the compatibility path. DocumentBrief remains retired.
+
+| Core preset | Segmentation | Earlier renderings | Genre |
+|---|---|---|---|
+| `document` | 1,800 scalars. If the scope consists of a single range of at most 2,000 scalars, translate it whole. | Machine suggestions remain tentative, separate from human confirmations | Per unit |
+| `legacy_long` | Configurable, default 4,500 scalars | Confirmed official and user pairs only | Inherited from the document |
+
+## Rollout
+
+The first change shares the iterator in
+[`document_translation.py`](../../src/wuwaterm/document_translation.py)
+between the presets. Existing `allow_long_text` JSON and SSE requests use
+`legacy_long`, including their whole-document archive context. This change
+adds no HTTP route or capability and migrates no client.
+
+The document API and protected structures must ship together before clients
+migrate. Remove each client's translation loop as it migrates. Once released
+Web, Windows and Telegram versions all stop sending `allow_long_text`,
+remove `legacy_long` and route that flag through `document`.

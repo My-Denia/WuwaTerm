@@ -32,7 +32,7 @@ _ENTRY_FIXED_OVERHEAD_BYTES = 256
 _CALL_OVERHEAD_BYTES = 64
 _ITEM_OVERHEAD_BYTES = 160
 
-CacheRequestKind = Literal["plain", "long_plain", "protected"]
+CacheRequestKind = Literal["plain", "protected"]
 
 
 @dataclass(frozen=True)
@@ -281,8 +281,6 @@ def build_translation_cache_key(
     context: Any = None,
     llm_config: Any = None,
     knowledge_scope: KnowledgeReadScope | None = None,
-    long_text_segment_limit: int | None = None,
-    stream_first_window: bool = False,
 ) -> str:
     """Build a 64-character SHA-256 cache key covering all output-affecting dimensions.
 
@@ -343,10 +341,4 @@ def build_translation_cache_key(
         "input_sha256": sha256_bytes(canonical_json(input_payload)),
         "context_sha256": sha256_bytes(canonical_json(_serialize_context(context))),
     }
-    if request_kind == "long_plain":
-        # Long-text segmentation changes the prompts sent and calls made. Only
-        # this request kind adds the fields.
-        key_payload["long_text_segment_limit"] = long_text_segment_limit
-        if stream_first_window:
-            key_payload["stream_first_window"] = True
     return sha256_bytes(canonical_json(key_payload))

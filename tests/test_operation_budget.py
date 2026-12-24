@@ -217,7 +217,7 @@ def test_long_plain_text_respects_call_cap_cancel_deadline_and_task_cancel(
 
     try:
         cancel_outcome = asyncio.run(
-            app_mod._translate_long_plain_text(
+            app_mod._collect_legacy_translation(
                 cancel_translator,
                 long_text,
                 to_chinese=True,
@@ -247,7 +247,7 @@ def test_long_plain_text_respects_call_cap_cancel_deadline_and_task_cancel(
 
     try:
         deadline_outcome = asyncio.run(
-            app_mod._translate_long_plain_text(
+            app_mod._collect_legacy_translation(
                 deadline_translator,
                 long_text,
                 to_chinese=True,
