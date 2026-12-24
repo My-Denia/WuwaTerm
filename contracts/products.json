@@ -62,20 +62,20 @@
     {
       "id": "web",
       "release": {
-        "version": "0.22.0",
-        "tag": "web-v0.22.0",
-        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/web-v0.22.0",
-        "source_commit": "a5e3caaf101ea09278b5a0c5788e0679a2e670d4",
+        "version": "0.23.0",
+        "tag": "web-v0.23.0",
+        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/web-v0.23.0",
+        "source_commit": "01628f37bc71069cfae8a41c2e9b91c773131c65",
         "asset_sha256": {
-          "manifest-prefix.json": "06c86df4f6a9710acdb046ed2f2f438c2384df9112ce09cfdd87ba84886d7fae",
-          "manifest-root.json": "01b6646a5f92fe1dbca5d9149e1f7972ae6bb99ac1d034a989bdad25f27d8cef",
-          "SHA256SUMS": "f76600aed6cc4089ee16f9b7de1968e40a5b7ed84473e5f054dae514bcbc65e3",
-          "SHA256SUMS-prefix": "5ac88e68f08c57ce7e0127a26dbef8a734ebc6c224555d03831dc274146556dc",
-          "SHA256SUMS-root": "d0d2b643dd8bb55510e12bbe4658f45a424b61cf1455f6e719456c201109013d",
-          "web-release-manifest.json": "7ed469d2bf702362e29608ba90596f0e9cc122433c9c2cee7e9052cba6227d24",
-          "wuwaterm-web-v0.22.0-linux-x64-prefix-71708eb255bc.tar.gz": "b880b9677277baa3bd62cd917d445e63b24eb99eb4de0b4449a43caa4e9f35bf",
-          "wuwaterm-web-v0.22.0-linux-x64-root.tar.gz": "2a85a9bf093b58efb68d80fec88000462335ade6539f380aaf47840607132bf2",
-          "wuwaterm-web-workbench-v0.22.0.tar.gz": "241b607c6e84084214ec66686953b78ab343318b346c529e9d38840b1532e89a"
+          "manifest-prefix.json": "e8800de8e4a7ab0132e971a3653e81b9285e62713bcebc6e4598f37bcec2443e",
+          "manifest-root.json": "41026ec5f585750d15acc31ea73885609ac9255283121a8781857d0c01ba5e14",
+          "SHA256SUMS": "26a9e80ae25878f65605d6f4beb6c553f62fafa803bd97b09949325d8faafde4",
+          "SHA256SUMS-prefix": "b4b102f32db1e1fcbec58e6ed01fd272896afd4b66b0a8ffd203c98061fe7ebb",
+          "SHA256SUMS-root": "3bf2444b7e90c522cdc6dfdf7ef4533a6194d0df78deb365a7d6a5de55c54d2d",
+          "web-release-manifest.json": "bcb09464e11617c4bedf27a4ede3cb0717db41813a5e6e4a8b4f6908889b06b4",
+          "wuwaterm-web-v0.23.0-linux-x64-prefix-71708eb255bc.tar.gz": "46dc56fa171dd033f9f255ec5187cd5a526b8daa428c7ba4bf2aa989b27c4e20",
+          "wuwaterm-web-v0.23.0-linux-x64-root.tar.gz": "351de16c7e147e8bb2e60df251390314a6f68119cf31039f3d7982d381d322cb",
+          "wuwaterm-web-workbench-v0.23.0.tar.gz": "8e52e722e72c808ba4a6c682439869d38f36755512b6d699ccd0fc00ca5793a9"
         }
       }
     }

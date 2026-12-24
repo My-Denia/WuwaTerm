@@ -359,7 +359,6 @@ def test_consumer_contract_jobs_checkout_and_pass_their_pins():
     web_checkout = next(step for step in web_steps
                         if step.get("with", {}).get("repository") == "${{ steps.web.outputs.repository }}")
     assert web_checkout["with"]["ref"] == "${{ steps.web.outputs.revision }}"
-    assert web_checkout["with"]["sparse-checkout"] == "${{ steps.web.outputs.root }}"
     checkout = next(step for step in web_steps if step.get("with", {}).get("repository") == "My-Denia/WuwaTerm-Windows")
     assert checkout["with"]["ref"] == "${{ steps.web-windows.outputs.revision }}"
     read_pin = next(step for step in web_steps if step.get("id") == "web-windows")

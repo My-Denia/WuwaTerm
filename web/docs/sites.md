@@ -625,17 +625,18 @@ JavaScript chunks before deploying:
 
    The public Web is a Vite/vinext build. Starting at the previous
    `vinext-client-entry-manifest.json`, the script follows quoted relative ESM
-   specifiers (static, re-export and dynamic `import()`) with a visited set,
-   and copies only the reachable `client/_next/static/chunks/<hash>.js` files
-   the new artifact lacks. A chunk the previous entry graph cannot reach is
-   left behind. It writes the bytes it already read with flag `wx`, so an
-   existing path is never overwritten; a same-named chunk with different
-   content, a symlink, a missing dependency or a path outside
-   `client/_next/static` aborts before anything is written. Non-JavaScript
-   specifiers (`./package.json`, `./x.jsx`, `./x.js.map`) are ignored, and
-   `new URL(..., import.meta.url)` references (the worker URLs) are checked but
-   not copied. Run it again after a successful merge: it is idempotent and
-   still walks the previous chunks.
+   specifiers (static, re-export and dynamic `import()`) and `new URL(...,
+   import.meta.url)` static asset references with a visited set, and copies
+   only the reachable `client/_next/static/chunks/<hash>.js` chunks and
+   `client/_next/static/workers/<name>-<hash>.js` workers the new artifact
+   lacks. An asset the previous entry graph cannot reach is left behind. It
+   writes the bytes it already read with flag `wx`, so an existing path is
+   never overwritten; a same-named chunk or worker with identical bytes is
+   skipped, while one with different content, a symlink, a missing dependency
+   or a path outside `client/_next/static` aborts before anything is written.
+   Non-JavaScript specifiers (`./package.json`, `./x.jsx`, `./x.js.map`) are
+   ignored. Run it again after a successful merge: it is idempotent and still
+   walks the previous graph.
 4. Deploy the staged directory through the existing Sites procedure, keeping
    the previous version for rollback, and read back that the retained chunk
    URLs answer 200.
