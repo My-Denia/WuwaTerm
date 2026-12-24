@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Any, Coroutine, Literal
 
 from .doc_ledger import (
     DocLedger,
+    Done as Done,
+    Reference,
     DocumentLedger,
 )
 from .document_anchor import (
@@ -121,22 +123,10 @@ def plan_translation_stream_segments(
             break
         if end - regular[0].core_start < 600:
             continue
-        tail = segment_text(text[cut:], limit=limit)
+        tail = _split(text, cut, len(text), limit)
         if len(tail) > len(regular):
             return regular
-        return (
-            *segment_text(text[:cut], limit=limit),
-            *(
-                Segment(
-                    s.start + cut,
-                    s.end + cut,
-                    s.core_start + cut,
-                    s.core_end + cut,
-                    s.hard_cut,
-                )
-                for s in tail
-            ),
-        )
+        return (*_split(text, 0, cut, limit), *tail)
     return regular
 
 
@@ -220,19 +210,6 @@ def segment_register(
     if document != "general" and detect_register(core) == "general":
         return document
     return None
-
-
-Reference = tuple[str, str, str]  # kind, source, target
-
-
-@dataclass(frozen=True)
-class Done:
-    start: int
-    end: int
-    target: str = ""
-    origin: Literal["machine", "human"] = "machine"
-    baseline: str | None = None
-    refs: tuple[Reference, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -394,6 +371,7 @@ class _History:
         self.segments: list[Segment] = []
         self.cores: list[str] = []
         self.open_block: Done | None = None
+        self.entries: list[Done] = []
         self.seed = (
             request.context
             if request.context and request.preset == "legacy_long"
@@ -452,6 +430,7 @@ class _History:
             else:
                 self._commit(self.open_block, ledger, sections)
                 self.open_block = None
+                self.entries.clear()
         base = extract_document_anchor(
             self.cores,
             index,
@@ -508,9 +487,9 @@ class _History:
             ledger.feed(
                 core,
                 block.target,
-                human=block.origin == "human",
-                baseline=block.baseline,
-                refs=block.refs,
+                entries=(
+                    (self.request.source[d.start : d.end], d) for d in self.entries
+                ),
             )
 
     def feed(
@@ -548,31 +527,14 @@ class _History:
                     target = block.target + gap + target
                     core = self.request.source[block.start : current.end]
                     s = replace(s, start=block.start, core_start=block.start)
-                    # Unedited machine text is its own baseline. Human-only
-                    # entries without a baseline confirm all their renderings.
-                    human = block.origin == "human" or current.origin == "human"
-                    baseline = None
-                    if human:
-
-                        def prior(item: Done) -> str:
-                            return (
-                                item.target
-                                if item.origin == "machine"
-                                else item.baseline or ""
-                            )
-
-                        baseline = prior(block) + gap + prior(current)
-                    current = Done(
-                        block.start,
-                        current.end,
-                        target,
-                        "human" if human else "machine",
-                        baseline,
-                        block.refs + current.refs,
-                    )
+                    current = Done(block.start, current.end, target)
                     block = None
-            if block and self.derive:
-                self._commit(block, self.ledger, self.sections)
+            if block:
+                if self.derive:
+                    self._commit(block, self.ledger, self.sections)
+                self.entries.clear()
+            if done is not None:
+                self.entries.append(done)
             self.open_block = current
             self.cores.append(core)
             self.segments.append(s)

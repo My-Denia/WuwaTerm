@@ -8,6 +8,7 @@ from wuwaterm.doc_ledger import (
     DocLedger,
     DocLedgerEntry,
     DocumentLedger,
+    Done,
     bounded_established_renderings,
 )
 from wuwaterm.document_anchor import (
@@ -106,9 +107,15 @@ def test_build_document_anchor_accepts_bounded_projection_under_budget() -> None
     assert len(anchor.established_renderings) <= MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS
 
 
+def _feed(ledger, source, target, *, human, baseline, refs):
+    item = Done(0, len(source), target, "human" if human else "machine", baseline, refs)
+    ledger.feed(source, target, entries=[(source, item)])
+
+
 def test_edit_promotes_only_the_renamed_pair_after_line_realignment() -> None:
     ledger = DocumentLedger(replay_choices=True)
-    ledger.feed(
+    _feed(
+        ledger,
         "秧秧：你好。\n星：出发。",
         "Yangyang: Hello.\nStarlight: Go.",
         human=True,
@@ -128,13 +135,14 @@ def test_edit_promotes_only_the_renamed_pair_after_line_realignment() -> None:
 def test_full_pool_preserves_recurring_names_when_a_human_pair_arrives() -> None:
     ledger = DocumentLedger(replay_choices=True)
     refs = tuple(("locked_term", f"名{i}", f"Name{i}") for i in range(256))
-    ledger.feed(
+    _feed(
+        ledger,
         " ".join(src for _, src, _ in refs),
         " ".join(tgt for _, _, tgt in refs),
         human=False, baseline=None, refs=refs,
     )
-    ledger.feed("名0与新、心及新同行。", "Together.", human=False, baseline=None, refs=())
-    ledger.feed("心：你好。", "Xin: Hello.", human=True, baseline=None, refs=())
+    _feed(ledger, "名0与新、心及新同行。", "Together.", human=False, baseline=None, refs=())
+    _feed(ledger, "心：你好。", "Xin: Hello.", human=True, baseline=None, refs=())
     rows = ledger.project("名0 名1 名2", "心：你好。")
     assert rows[:3] == (
         EstablishedRendering("心", "Xin", "human"),

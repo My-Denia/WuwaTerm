@@ -91,3 +91,10 @@ is below one 4,500 segment, so it would never split.
   semantic-review decisions, which this baseline does not drive.
 - Protected structures: the web has no channel for them; inline tags and
   placeholders are recorded as sent.
+
+Two rules also apply beyond the recorded examples. The tail of a long
+unpunctuated paragraph can join the next translated unit in a history
+block after a hard cut, even on the first pass. When the rendering count
+or character budget forces a choice and the previous paragraph is
+untranslated, names in its source take priority over names in the most
+recent translated paragraph.

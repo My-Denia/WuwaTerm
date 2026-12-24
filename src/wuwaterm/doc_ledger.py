@@ -224,7 +224,20 @@ def bounded_established_renderings(
 
 _POOL_LIMIT = 256
 _REF_PRIORITY = {"locked_term": 0, "user_glossary": 1, "dictionary_reference": 2, "domain_knowledge": 3}
-_Refs = tuple[tuple[str, str, str], ...]
+Reference = tuple[str, str, str]  # kind, source, target
+
+
+@dataclass(frozen=True)
+class Done:
+    start: int
+    end: int
+    target: str = ""
+    origin: Literal["machine", "human"] = "machine"
+    baseline: str | None = None
+    refs: tuple[Reference, ...] = ()
+
+
+_Refs = tuple[Reference, ...]
 _TRIM = "".join(WHITESPACE) + "\x1c\x1d\x1e\x1f\x85\ufeff"
 
 
@@ -339,30 +352,40 @@ class DocumentLedger:
         self._next_order += 1
 
     def feed(
-        self, source: str, target: str, *, human: bool, baseline: str | None, refs: _Refs,
+        self, source: str, target: str, *, entries: Iterable[tuple[str, Done]],
     ) -> None:
-        """Harvest one completed segment, crediting only changed pairs to an edit."""
+        """Harvest across the block, but attribute each edit to its own entry."""
         if not source.strip() or not target.strip():
             return
-        pairs = _harvest(source, target, refs)
-        before: dict[str, set[str]] = {}
-        if human and baseline and baseline.strip():
-            for src, tgt in _harvest(source, baseline, refs):
-                before.setdefault(src.strip(_TRIM).lower(), set()).add(tgt.strip(_TRIM))
-        else:
-            baseline = None
+        refs: list[Reference] = []
+        edits = []
+        for original, item in entries:
+            refs.extend(item.refs)
+            if item.origin != "human":
+                continue
+            before: dict[str, set[str]] = {}
+            if item.baseline:
+                for src, tgt in _harvest(original, item.baseline, item.refs):
+                    before.setdefault(src.strip(_TRIM).lower(), set()).add(tgt.strip(_TRIM))
+            edits.append((original, item, before))
 
         harvested = []
-        for src, tgt in pairs:
+        for src, tgt in _harvest(source, target, tuple(refs)):
             src, tgt = src.strip(_TRIM), tgt.strip(_TRIM)
             if not src or not tgt:
                 continue
-            confirmed = human
-            if baseline is not None:
-                # A newline-only edit can restore line alignment. In that
-                # case the baseline may have no pair but still contain the name.
+            confirmed = False
+            for original, item, before in edits:
+                if find_surface(original, src) < 0 or find_surface(item.target, tgt) < 0:
+                    continue
+                # A newline edit may restore alignment without changing a name.
                 targets = before.get(src.lower())
-                confirmed = tgt not in targets if targets else find_surface(baseline, tgt) < 0
+                if targets:
+                    confirmed = tgt not in targets
+                else:
+                    confirmed = not item.baseline or find_surface(item.baseline, tgt) < 0
+                if confirmed:
+                    break
             authority = RENDERING_AUTHORITY_HUMAN if confirmed else RENDERING_AUTHORITY_AUTO
             harvested.append(EstablishedRendering(src, tgt, authority))
         segment = simple_fold(source), tuple(harvested)

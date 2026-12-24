@@ -114,3 +114,42 @@ def test_single_retranslation_scope_uses_the_full_short_window():
     )
     assert pending == {2}
     assert [(s.start, s.end) for s in segments] == [(0, 2), (2, 2001), (2001, 2003)]
+
+
+@pytest.mark.parametrize(
+    ("name", "human_index", "baseline"),
+    [("Yangyang", 0, None), ("Nova", 1, "Sun: Hello.")],
+    ids=["confirmed-before-machine", "edited-after-machine"],
+)
+def test_confirmation_belongs_to_its_own_entry(name, human_index, baseline):
+    from wuwaterm.application import TranslationOutcome
+    from wuwaterm.document_translation import UnitResult, translate_document
+
+    line = "秧秧：你好。"
+    source = f"{line}\n\n{line}\n\n秧秧：再见。"
+    step = len(line) + 2
+    done = tuple(
+        Done(
+            i * step,
+            i * step + len(line),
+            f"{name}: Hello.",
+            "human" if i == human_index else "machine",
+            baseline if i == human_index else None,
+        )
+        for i in range(2)
+    )
+    job = DocumentRequest(source, False, scope=((2 * step, len(source)),), done=done)
+    observed = []
+
+    async def translate(call):
+        observed.extend(call.context.document_anchor.established_renderings)
+        return UnitResult(TranslationOutcome("llm", "Goodbye."))
+
+    async def run():
+        async for _ in translate_document(job, translate):
+            pass
+
+    asyncio.run(run())
+    assert [(pair.source, pair.target, pair.authority) for pair in observed] == [
+        ("秧秧", name, "human")
+    ]

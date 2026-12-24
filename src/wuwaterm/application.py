@@ -1005,12 +1005,6 @@ def document_events(
             return UnitResult(TranslationOutcome(KIND_NOOP, "", request.to_chinese))
         listener = call.on_draft
         async with acquire() as runtime:
-            if request.preset == "legacy_long":
-                return await _legacy_unit(
-                    call, translator=runtime.translator, to_chinese=request.to_chinese,
-                    before_llm_call=before_llm_call, llm_config=runtime.llm_config,
-                    translation_cache=runtime.cache, offload=offload,
-                )
             error = await _retrieval_mode_failure(runtime.translator, request.retrieval_mode, offload)
             if error is not None:
                 return UnitResult(TranslationOutcome(
