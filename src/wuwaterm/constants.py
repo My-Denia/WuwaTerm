@@ -113,13 +113,16 @@ ARIKATSU_REQUIRED_SOURCE_FILES: tuple[str, ...] = (
     "BinData/Term/termconfig.json",
     "BinData/achievement/achievementgroup.json",
     "BinData/activity/activity.json",
+    "BinData/adventure_detect/secondaryguidedata.json",
     "BinData/area/area.json",
     "BinData/element_info/elementinfo.json",
     FLOW_STATE_SOURCE,
+    "BinData/function/functioncondition.json",
     "BinData/gacha/gachaviewtypeinfo.json",
     "BinData/influence/country.json",
     "BinData/influence/influence.json",
     "BinData/item/iteminfo.json",
+    "BinData/map/mapperiodicactivity.json",
     "BinData/monster_Info/monsterinfo.json",
     "BinData/phantom/phantomfetter.json",
     "BinData/phantom/phantomfettergroup.json",
@@ -245,7 +248,7 @@ LOCALIZED_TERMS_REVISION_VERSION = "wuwaterm-localized-terms-v1"
 # CHECK: DDL admitting ``zh-Hant`` is current, the older ja/ko-only CHECK
 # needs one rebuild. The flag does not enter either dictionary revision.
 TERMS_BUILDER_VERSION_KEY = "terms_builder_version"
-TERMS_BUILDER_VERSION = "1"
+TERMS_BUILDER_VERSION = "2"
 
 # Official BinData tables imported strictly as contextual references
 # (term_classification.derived_reference_only_sources): never hard-locked on
@@ -255,6 +258,8 @@ REFERENCE_ONLY_BIN_SOURCE_FILES = frozenset(
         "BinData/role/roletag.json",
         "BinData/monster_Info/monsterinfo.json",
         "BinData/activity/activity.json",
+        "BinData/adventure_detect/secondaryguidedata.json",
+        "BinData/function/functioncondition.json",
         "BinData/achievement/achievementgroup.json",
         "BinData/quest_chapter/questchapter.json",
         "BinData/QuestTree/questtreechapter.json",
