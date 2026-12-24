@@ -86,10 +86,17 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   const restoreButton = resumeRun && doc.canRestorePreviousTranslation() && <button
     type="button" className="secondary-button" data-testid="restore-translation-btn" onClick={() => doc.undo()}>{s.restorePrevious}</button>;
   // Only the paragraph counts point to unfinished text: the user says whether that is so.
-  const guess = resumeText === 'guess' && {
-    source: paragraphRanges(Array.from(deferred.draft.source)).length,
-    target: paragraphRanges(Array.from(deferred.draft.target)).length,
-  };
+  const guess = useMemo(() => {
+    if (resumeText !== 'guess') return null;
+    const paragraphs = paragraphRanges(Array.from(deferred.draft.source));
+    // Where the run would start, which single line breaks in the translation can put further on than the counts say.
+    const first = planOf(deferred.draft).pending[0]!.start;
+    return {
+      source: paragraphs.length,
+      target: paragraphRanges(Array.from(deferred.draft.target)).length,
+      from: paragraphs.filter(([start]) => start <= first).length,
+    };
+  }, [resumeText, deferred.draft]);
 
   // One explanation at a time: the run's report gives way once the boxes no longer match it.
   const showRun = translating && !guess && (runActive || doc.translateRunMatches());
@@ -121,7 +128,7 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
     {guess ? <div className="long-translate">
       <p>{fill(s.translateGuessHint, guess)}</p>
       <div className="actions">{translate}<button type="button" className="secondary-button" disabled={tmPreparing || translationClosed}
-        onClick={() => void doc.startTranslateRun()}>{fill(s.translateFrom, { n: guess.target + 1 })}</button>{copyControls}{children}</div>
+        onClick={() => void doc.startTranslateRun()}>{fill(s.translateFrom, { n: guess.from })}</button>{copyControls}{children}</div>
     </div> : mismatch}
     {blankLong && !runActive && !resumeRun && <div className="long-translate"><p>{s.translateLongHint}</p></div>}
     {notices.length > 0 && <div className="long-translate">

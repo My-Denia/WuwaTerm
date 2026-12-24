@@ -931,7 +931,8 @@ test('remapAlignmentsForTargetSplice and remapAlignmentsForTargetFill preserve v
 
 test('localized target edits, reopened batch resume, ready retranslate and undo preserve explicit alignments', async () => {
   const clock = makeClock();
-  const route = documentRoute(text => `[${text.slice(0, 6)}]`);
+  let again = '';
+  const route = documentRoute(text => `[${text.slice(0, 6)}]${again}`);
   const doc = createWorkbenchController({
     clock,
     onPoolRefresh: () => {},
@@ -1009,9 +1010,42 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
   assert.equal(doc.getSnapshot().draft.target, `${t1Init}\n\n[甲二。文文文]\n\n[甲三。文文文]`);
   assert.equal(doc.getSnapshot().draft.alignments?.[0].target?.text, t1Init);
 
-  // 2. Short unaligned manuscript with existing translation must NOT offer partial-prefix resume;
-  // multi-segment unaligned partial-prefix DOES offer resume and keeps prefix + context.
+  // A segment translated again reads differently: it stays the model's, in the next request too.
+  again = ' again';
+  await doc.translatePair(1);
+  doc.editText('source', `${doc.getSnapshot().draft.source}\n\n甲四。`);
+  route.calls.length = 0;
+  doc.startTranslateRun();
+  await waitUntil(() => doc.getSnapshot().run.phase === 'done');
+  assert.ok(route.calls[0].body.done.some(item => item.target.endsWith('again')));
+  assert.equal(route.calls[0].body.done.find(item => item.target.endsWith('again')).origin, 'machine');
+  again = '';
+
+  // 2. Fewer paragraphs in the translation than in the source offers to go on, however short the manuscript.
   load(doc, { source: '第一段。\n\n第二段。', target: '已有译文', direction: 'en', alignments: null });
+  assert.equal(doc.resumableTranslate(), 'guess');
+
+  // A dropped hand alignment no longer holds: what waits is what opening the saved file would say.
+  const three = '甲地。\n\n乙地。\n\n丙地。';
+  const two = 'One.\n\nThree.';
+  const rows = [
+    { source: { start: 0, end: 3, text: '甲地。' }, target: { start: 0, end: 4, text: 'One.' } },
+    { source: { start: 10, end: 13, text: '丙地。' }, target: { start: 6, end: 12, text: 'Three.' } },
+  ];
+  for (const drop of [() => doc.clearAlignments(), () => doc.resetAlignments(), () => doc.removeAlignment(1)]) {
+    load(doc, { source: three, target: two, direction: 'en', alignments: rows });
+    assert.equal(doc.resumableTranslate(), 'known');
+    drop();
+    route.calls.length = 0;
+    doc.startTranslateRun();
+    await waitUntil(() => doc.getSnapshot().run.phase === 'done');
+    assert.deepEqual(route.calls.map(call => plan(call.body).text), ['丙地。']);
+  }
+  // Removing the only, wrong, row leaves nothing to translate a second time.
+  load(doc, { source: three, target: 'One.\n\nTwo.\n\nThree.', direction: 'en', alignments: null });
+  assert.equal(doc.recordAlignment(rows[0].source, { start: 0, end: 10, text: 'One.\n\nTwo.' }), true);
+  assert.equal(doc.resumableTranslate(), 'known', 'the wrong row leaves the second paragraph waiting');
+  doc.removeAlignment(0);
   assert.equal(doc.resumableTranslate(), null);
 
   route.calls.length = 0;
@@ -1787,5 +1821,14 @@ test('receipts follow edits: a paragraph typed inside a unit is translated alone
   await goOn();
   assert.equal(draft().target, renamed);
   assert.equal(route.calls.length, 4);
+
+  // A short text translated whole, then added to: going on asks for the added paragraph only.
+  doc.replaceWithText('甲地。\n\n乙地。');
+  await doc.translateInReview();
+  doc.editText('source', '甲地。\n\n乙地。\n\n丙地。');
+  assert.equal(doc.resumableTranslate(), 'known');
+  await goOn();
+  assert.deepEqual(draft().target.split('\n\n').map(line => line.slice(4, 5)), ['甲', '乙', '丙']);
+  assert.equal(route.calls.length, 6);
   doc.dispose();
 });

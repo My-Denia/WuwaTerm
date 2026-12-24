@@ -18,7 +18,9 @@ import {
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
-import { alignDraft, changeOf, changesFromEditor, followDraft, noteChosen, noteReplaced, type TextChange } from './draft-ownership.ts';
+import {
+  alignDraft, changeOf, changesFromEditor, followDraft, noteChosen, noteReplaced, type TextChange, unalignDraft,
+} from './draft-ownership.ts';
 import { draftSlot, translateUnit } from './document-stream.ts';
 import { highlightSegments, revisionOf } from './review-report.js';
 import { diffSplice } from './semantic-run.js';
@@ -267,18 +269,24 @@ export function recordAlignment(host: WorkbenchHost, sourceSpan: Span | null, ta
   return true;
 }
 
+function unalign(host: WorkbenchHost, alignments: Draft['alignments'], message: string): void {
+  const { draft } = host.getState();
+  const next: Draft = { ...draft, alignments };
+  unalignDraft(draft, next);
+  editDraft(host, next, message);
+}
+
 export function clearAlignments(host: WorkbenchHost): void {
-  editDraft(host, { ...host.getState().draft, alignments: [] }, 'alignmentsCleared');
+  unalign(host, [], 'alignmentsCleared');
 }
 
 export function resetAlignments(host: WorkbenchHost): void {
-  editDraft(host, { ...host.getState().draft, alignments: null }, 'alignmentsReset');
+  unalign(host, null, 'alignmentsReset');
 }
 
 export function removeAlignment(host: WorkbenchHost, index: number): void {
-  const { draft } = host.getState();
-  if (!draft.alignments) return;
-  editDraft(host, { ...draft, alignments: draft.alignments.filter((_, j) => index !== j) }, 'alignmentRemoved');
+  const { alignments } = host.getState().draft;
+  if (alignments) unalign(host, alignments.filter((_, j) => index !== j), 'alignmentRemoved');
 }
 
 export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, suggestionText: string): TmApplySegmentResult {

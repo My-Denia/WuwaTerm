@@ -289,12 +289,14 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const latest = reports.at(-1) ?? null;
   // The last whole-text translation describes the editors only while both texts are still the ones it produced.
   const quickResult = lastTranslation && lastTranslation.source === source && lastTranslation.text === target ? lastTranslation : null;
-  // Translating leads with no translation yet, or when the source moved on from a translation still as the machine wrote
-  // it: an edited one must not be one click on the main button from being replaced.
-  const translatePrimary = !!source.trim() && (!target.trim() || (lastTranslation?.text === target && lastTranslation.source !== source));
   // Over 2,000 characters the translate button runs the segment-by-segment translation and sits, with the run's progress,
   // between the source and the translation (above both when they are side by side).
   const longSource = sourceLength > 2000;
+  // Translating leads with no translation yet, or when the source moved on from a translation still as the machine wrote
+  // it: an edited one must not be one click on the main button from being replaced. Where the run can go on from what is
+  // there, that is the main action and translating everything again is not.
+  const movedOn = lastTranslation?.text === target && lastTranslation.source !== source;
+  const translatePrimary = !!source.trim() && (!target.trim() || (movedOn && doc.resumableTranslate() !== 'known'));
   // Over 2,000 characters the whole-text check is disabled; the segment panel checks segment by segment.
   const longInput = sourceLength > 2000 || targetLength > 2000;
   const kindLabel = quickResult?.kind

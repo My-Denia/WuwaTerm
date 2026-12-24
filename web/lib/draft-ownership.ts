@@ -3,8 +3,8 @@
 import { directionOf } from './direction.js';
 import { validAlignments } from './manuscript.js';
 import {
-  Document, edit, export_alignments, inferable, offsets, plan, realign, replace_pair, SPACE, strip,
-  type DoneRow, type Owner, type Plan, type Ref, type SeedUnit, type Unit,
+  Document, Parts, edit, export_alignments, inferable, offsets, plan, realign, replace_pair, SPACE, strip,
+  type AlignmentRow, type DoneRow, type Owner, type Piece, type Plan, type Ref, type SeedUnit, type Unit,
 } from './ownership.ts';
 import { diffSplice } from './semantic-run.js';
 import { scalarOffset, type Draft } from './workbench-model.ts';
@@ -238,6 +238,123 @@ export function alignDraft(before: Draft, after: Draft): void {
   if (after.alignments) documents.set(after, realign(doc, after.alignments));
 }
 
+/**
+ * The user dropped hand alignments. While rows remain, only what a dropped one paired lets go; with none left, the draft
+ * is read by its paragraphs, as the saved file would be. No text changes.
+ */
+export function unalignDraft(before: Draft, after: Draft): void {
+  const doc = documentOf(before);
+  const left = after.alignments;
+  if (!left?.length) {
+    documents.set(after, byParagraphs(doc));
+    return;
+  }
+  const source = offsets(doc.source);
+  const target = offsets(doc.target);
+  const dropped = (before.alignments ?? []).flatMap(row => (row.target && !left.includes(row) ? [{
+    source: { start: source.unit(row.source.start), end: source.unit(row.source.end) },
+    target: { start: target.unit(row.target.start), end: target.unit(row.target.end) },
+  }] : []));
+  documents.set(after, release(doc, dropped.map(row => row.source), dropped.map(row => row.target)));
+}
+
+/** `parts` with nothing in `ranges` (UTF-16, ascending) paired to anything. */
+function unpaired(parts: Iterable<Piece>, ranges: readonly Range[], original: boolean): Piece[] {
+  const out: Piece[] = [];
+  let at = 0;
+  let next = 0;
+  for (const part of parts) {
+    const end = at + part.text.length;
+    for (let from = at; from < end;) {
+      while (next < ranges.length && ranges[next]!.end <= from) next += 1;
+      const range = ranges[next];
+      const inside = !!range && range.start <= from;
+      const to = Math.min(end, range ? (inside ? range.end : range.start) : end);
+      const text = part.text.slice(from - at, to - at);
+      out.push(inside ? { ...part, text, owners: [], original, mixed: false, offset: 0 }
+        : { ...part, text, offset: part.offset + from - at });
+      from = to;
+    }
+    at = end;
+  }
+  return out;
+}
+
+const release = (doc: Document, source: readonly Range[], target: readonly Range[]): Document => (
+  doc.with({ src: Parts.of(unpaired(doc.src, source, false)), tgt: Parts.of(unpaired(doc.tgt, target, true)) }));
+
+/** The span (UTF-16) of each unit's text on one side, in the order of the text. */
+function unitSpans(parts: Iterable<Piece>): Map<Unit, Range> {
+  const found = new Map<Unit, Range>();
+  let at = 0;
+  for (const part of parts) {
+    for (const { unit } of part.owners) {
+      const range = found.get(unit);
+      if (range) range.end = at + part.text.length;
+      else found.set(unit, { start: at, end: at + part.text.length });
+    }
+    at += part.text.length;
+  }
+  return found;
+}
+
+/** The keys that own the text of `range`; null when some of it has none. */
+function keysOf(parts: Iterable<Piece>, range: Range): Set<Owner> | null {
+  const found = new Set<Owner>();
+  let at = 0;
+  for (const part of parts) {
+    const end = at + part.text.length;
+    if (at < range.end && end > range.start && !SPACE.test(part.text[0]!)) {
+      if (!part.owners.length) return null;
+      for (const owner of part.owners) found.add(owner);
+    }
+    at = end;
+  }
+  return found;
+}
+
+/** Whether no key of `keys` owns text outside `range`. */
+function within(parts: Iterable<Piece>, keys: ReadonlySet<Owner>, range: Range): boolean {
+  let at = 0;
+  for (const part of parts) {
+    const end = at + part.text.length;
+    if ((at < range.start || end > range.end) && part.owners.some(owner => keys.has(owner))) return false;
+    at = end;
+  }
+  return true;
+}
+
+/**
+ * The document paired paragraph by paragraph. A pair `doc` already holds is left alone, so it keeps where its words came
+ * from; the others are aligned as by hand, and nothing outside the pairs stays paired.
+ */
+function byParagraphs(doc: Document): Document {
+  const read = Document.reopen(doc.source, doc.target);
+  if (read.uncertain) return read;
+  const targets = unitSpans(read.tgt);
+  const pairs = [...unitSpans(read.src)].map(([unit, source]) => ({ source, target: targets.get(unit)! }));
+  const holds = ({ source, target }: { source: Range; target: Range }) => {
+    const keys = keysOf(doc.src, source);
+    const said = keysOf(doc.tgt, target);
+    return !!keys && !!said && keys.size === said.size && [...keys].every(key => said.has(key))
+      && within(doc.src, keys, source) && within(doc.tgt, keys, target);
+  };
+  const source = offsets(doc.source);
+  const target = offsets(doc.target);
+  const rows: AlignmentRow[] = pairs.filter(pair => !holds(pair)).map(pair => ({
+    source: { start: source.point(pair.source.start), end: source.point(pair.source.end) },
+    target: { start: target.point(pair.target.start), end: target.point(pair.target.end) },
+  }));
+  const paired = rows.length ? realign(doc, rows) : doc;
+  const between = (ranges: readonly Range[], length: number) => [{ start: 0, end: 0 }, ...ranges]
+    .map((range, index) => ({ start: range.end, end: ranges[index]?.start ?? length }));
+  const next = release(paired, between(pairs.map(pair => pair.source), doc.source.length),
+    between(pairs.map(pair => pair.target), doc.target.length));
+  // A pair made anew over what this page translated is still this page's.
+  if ([...doc.src].some(part => part.owners.some(owner => written.has(owner.unit)))) noteWritten(doc, next);
+  return next;
+}
+
 /** Where one side of `after` holds the unit that `before` does not have; null when there is none. */
 export function writtenAt(before: Document, after: Document, side: Side = 'target'): Range | null {
   const name = side === 'source' ? 'src' : 'tgt';
@@ -278,6 +395,10 @@ export function noteWritten(before: Document, after: Document): void {
 
 /** Whether something in the draft says which part is translated, beyond what its paragraphs suggest. */
 export const hasWritten = (draft: Draft): boolean => draft.alignments !== null || wroteHere(draft);
+
+/** Whether a person wrote or chose part of the translation. */
+export const editedByHand = (draft: Draft): boolean => planOf(draft).done.some(row => row.origin === 'human')
+  || [...documentOf(draft).tgt].some(part => !part.original && !!strip(part.text));
 
 /** Whether this page's translations wrote part of the box. */
 const wroteHere = (draft: Draft): boolean => [...documentOf(draft).src].some(part => part.owners.some(owner => written.has(owner.unit)));

@@ -8,7 +8,7 @@ import {
 import { draftSlot, translateUnit } from './document-stream.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
-import { contentHash, isLong, sameAlignments, segmentInputs } from './long-review.ts';
+import { contentHash, sameAlignments, segmentInputs } from './long-review.ts';
 import { MAX_ALIGNMENTS, remapForSplice, remapForTargetFill, validAlignments, type AlignmentRemap } from './manuscript.js';
 import { Document, kept_notices, land, mark, spacing, type DoneRow } from './ownership.ts';
 import { SEGMENT_LIMIT, alignmentsLeaveGaps, core, paragraphRanges, segmentText } from './segmentation.ts';
@@ -130,7 +130,7 @@ export function holdsFinishedTranslation(host: WorkbenchHost, d: Draft = host.ge
 /**
  * How a new run could go on from the boxes, if at all. 'known' when something says which part is missing: the manuscript
  * has alignments, or this page's translations wrote part of it. 'guess' when only the paragraphs say so, which a finished
- * translation that lost its blank lines matches just as well; a short text is not offered that.
+ * translation that lost its blank lines matches just as well, so it is never the main action.
  */
 export function resumableTranslate(
   host: WorkbenchHost,
@@ -138,14 +138,13 @@ export function resumableTranslate(
   last: WorkbenchSnapshot['lastTranslation'] = host.getState().lastTranslation,
 ): 'known' | 'guess' | null {
   if (!d.source.trim() || !d.target.trim()) return null;
-  // A quick result left over from another source is not the start of this one.
-  if (last && last.text === d.target && last.source !== d.source) return null;
   if (holdsFinishedTranslation(host, d)) return null;
   if (!buildTranslatePlan(host, d)) return null;
   if (hasWritten(d)) return 'known';
+  // A quick result left over from another source is not the start of this one.
+  if (last && last.text === d.target && last.source !== d.source) return null;
   // The offer speaks in paragraphs, so with nothing else to go by the translation has to have fewer of them.
-  return isLong(d) && segmentText(d.source).length > 1 && paragraphCount(d.target) < paragraphCount(d.source)
-    ? 'guess' : null;
+  return paragraphCount(d.target) < paragraphCount(d.source) ? 'guess' : null;
 }
 
 /**
@@ -462,7 +461,8 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     plan.source = nextDraft.source;
     plan.expectedTarget = nextTarget;
     plan.received += 1;
-    const done = result.start.remaining <= 1;
+    // Text added or a translation removed while the last unit was out still waits.
+    const done = result.start.remaining <= 1 && !planOf(nextDraft).pending.length;
     const lostAlignments = fillRemap ? alignmentNotice(workingDraft.alignments, fillRemap) : null;
     const activeReceipt = staged ? staged.tmReceipt : curState.tmReceipt;
     const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(curState, nextDraft);
@@ -1073,8 +1073,9 @@ export async function startIncrementalTmTranslateRun(
       return true;
     }
     host.rt.translateRun = built.plan;
+    let serial: number | null;
     if (built.plan.kind === 'blank') {
-      host.commit({
+      serial = host.commit({
         draft: { ...updatedDraft, target: '' },
         remember: true,
         notice: null,
@@ -1094,7 +1095,7 @@ export async function startIncrementalTmTranslateRun(
           });
         }
       }
-      host.commit({
+      serial = host.commit({
         draft: committedDraft,
         remember: true,
         notice: null,
@@ -1110,6 +1111,7 @@ export async function startIncrementalTmTranslateRun(
         }),
       });
     }
+    if (serial !== null) built.plan.serials.push(serial);
     host.startBatch('translate', built.items);
     return true;
   } finally {
@@ -1212,6 +1214,13 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
       });
     };
     const commitPair = (nextDraft: Draft, splice: Splice, remap: AlignmentRemap, notice: string) => {
+      // A machine write never creates protection, and what it replaced is no longer the user's.
+      const paragraphs = segmentParagraphs(latest.target);
+      const kept = curState.paragraphProtection.filter(entry => {
+        const paragraph = paragraphs[entry.target_index];
+        return !paragraph || paragraph.coreStart < splice.start || paragraph.coreEnd > splice.oldEnd;
+      });
+      const nextProtection = remapParagraphProtection(latest.target, nextDraft.target, kept, { splice, protectTouched: false });
       const pairRecord = buildPairRecord(nextDraft);
       const nextUntouchedMachine = remapUntouchedMachineTargetParagraphs(
         latest.target,
@@ -1227,6 +1236,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
         contextTrimmed: host.getState().contextTrimmed,
         extraPatch: () => ({
           untouchedMachineTargetSegments: nextUntouchedMachine,
+          paragraphProtection: nextProtection,
           ...(pairRecord ? {
             segmentPromptReferences: {
               ...host.getState().segmentPromptReferences,

@@ -11,7 +11,7 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { changeOf, documentOf, followDraft, hasWritten, planOf, startDocument } from './draft-ownership.ts';
+import { changeOf, documentOf, editedByHand, followDraft, hasWritten, planOf, startDocument } from './draft-ownership.ts';
 import { directionOf } from './direction.js';
 import type { EditRangeHint, TypedChanges } from './editor-coords.ts';
 import { emptyTargetedReview, isLong, sessionReviewFeatures, type RepairPreviewResult } from './long-review.ts';
@@ -1185,10 +1185,15 @@ export class WorkbenchController {
   }
   startTranslateRun(): Promise<void> { return tmStartTranslateRun(this.host); }
   replaceTranslationByRun(): Promise<void> { return tmReplaceTranslationByRun(this.host); }
-  /** Translating this long source would replace a translation that is not just the last quick result. */
+  /** Translating again would replace a long translation, or one the user worked on, that is not just the last result. */
   retranslationNeedsConfirm(): boolean {
     const { draft, lastTranslation } = this.state;
-    return chars(draft.source).length > 2000 && !!draft.target.trim() && lastTranslation?.text !== draft.target;
+    return !!draft.target.trim() && lastTranslation?.text !== draft.target
+      && (chars(draft.source).length > 2000 || editedByHand(draft));
+  }
+  /** The user said to replace it. */
+  retranslate(options: { translationClosed?: boolean } = {}): Promise<void> {
+    return chars(this.state.draft.source).length > 2000 ? this.replaceTranslationByRun() : this.translateInReview(options);
   }
   translatePair(viewOrIndex: PairView | number): Promise<void> { return tmTranslatePair(this.host, viewOrIndex); }
 }
