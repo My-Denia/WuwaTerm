@@ -47,9 +47,9 @@ your term choices per segment and the current position are saved as `wuwaterm-ma
 saves as v1 or v2 exactly as before, and 0.3.0 reads v1, v2 and v3. Web 0.2.0 and
 Windows 0.4.2 reject v3 files, so a v3 file needs 0.3.0 or a Windows release that reads v3.
 The Core requirements are the same as for 0.2.0: `review-v2` with the
-`X-WuwaTerm-Matcher-Basis: 1` header, and `translation-context-v1` for translation with
-context. A saved segment result is reused only after one live review request shows that the
-Core's dictionary and matcher basis equal the saved basis.
+`X-WuwaTerm-Matcher-Basis: 1` header, and `document-translation-v1` for translation. A saved
+segment result is reused only after one live review request shows that the Core's dictionary
+and matcher basis equal the saved basis.
 
 ## Version 0.3.1 and translation failure advice
 

@@ -165,14 +165,15 @@ export function ownerLists(pieces: Iterable<Piece>): (readonly Owner[])[] {
   return [...found];
 }
 
-/** The last long list and its set, for the blocks holding only it. */
-let shared: readonly [readonly Owner[], ReadonlySet<Owner>] = [NONE, new Set()];
+/** The set of each long list, for the blocks holding only it. Weak: a cleared manuscript is let go. */
+const shared = new WeakMap<readonly Owner[], ReadonlySet<Owner>>();
 
 function _keyset(lists: readonly (readonly Owner[])[]): ReadonlySet<Owner> {
   const only = lists.length === 1 ? lists[0]! : NONE;
   if (only.length > _BLOCK) {
-    if (shared[0] !== only) shared = [only, new Set(only)];
-    return shared[1];
+    let set = shared.get(only);
+    if (!set) shared.set(only, set = new Set(only));
+    return set;
   }
   const found = new Set<Owner>();
   for (const list of lists) for (const key of list) found.add(key);
