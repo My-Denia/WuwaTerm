@@ -51,6 +51,7 @@ from wuwaterm.translation_plan import (
     detect_document_register,
     detect_register,
     non_official_renderings,
+    official_collision_surfaces,
     official_source_surfaces,
     render_context_instruction,
     resolve_request_policy_from_env,
@@ -179,16 +180,24 @@ def test_official_collision_keys_stay_exact_without_a_plural_rule():
     assert not collides_with_official("今汐s", keys)
     assert not collides_with_official("Eris", keys)
     assert not collides_with_official("Yin", official_collision_keys(("Yinlin",)))
-    # Official countable references claim their plural in official_source_surfaces
-    # while name references (speaker) stay exact so Eri never blocks Eris.
-    official = official_source_surfaces(
-        (),
-        (
-            TermReference("Resonator", "共鸣者", "Resonator", "core_term"),
-            TermReference("Eri", "映里", "Eri", "speaker"),
-        ),
-        to_chinese=True,
+    # Official countable references claim their plural in collision checks while
+    # name references stay exact, and evidence lookup surfaces stay unexpanded.
+    refs = (
+        TermReference("Resonator", "共鸣者", "Resonator", "core_term"),
+        TermReference("Forte Circuit", "共鸣回路", "Forte Circuit", "core_term"),
+        TermReference("Resonance Skill", "共鸣技能", "Resonance Skill", "core_term"),
+        TermReference("Jinzhou", "今州", "Jinzhou", "location"),
+        TermReference("Jinhsi", "今汐", "Jinhsi", "resonator"),
+        TermReference("Changli", "长离", "Changli", "resonator"),
+        TermReference("Eri", "映里", "Eri", "speaker"),
     )
+    evidence_surfaces = official_source_surfaces((), refs, to_chinese=True)
+    assert set(evidence_surfaces) == {
+        "Resonator", "Forte Circuit", "Resonance Skill", "Jinzhou", "Jinhsi", "Changli", "Eri",
+    }
+    assert not (set(evidence_surfaces) & {"Resonators", "Forte Circuits", "Resonance Skills", "Jinzhous"})
+
+    official = official_collision_surfaces((), (refs[0], refs[-1]), to_chinese=True)
     selected = select_prompt_references(
         _glossary(
             _ref("Resonators", "自定译名", direction="zh"),
@@ -1077,7 +1086,7 @@ def test_zh_en_policy_identity_carries_the_mode():
 def test_official_surfaces_and_glossary_selection_bounds():
     lock = ("__WUWA_TERM_0000000000000000_0000__", "星声", "Astrite")
     assert set(official_source_surfaces((lock,), (TermReference("声骸", "声骸", "Echo", "core_term"),), to_chinese=False)) == {"声骸", "星声"}
-    assert set(official_source_surfaces((lock,), (TermReference("Echo", "声骸", "Echo", "core_term"),), to_chinese=True)) == {"Echo", "Echoes", "Astrite"}
+    assert set(official_source_surfaces((lock,), (TermReference("Echo", "声骸", "Echo", "core_term"),), to_chinese=True)) == {"Echo", "Astrite"}
 
     ref = UserGlossaryReference(id="tb-001", source="主C", target="main DPS", direction="en", kind="community_term")
     assert select_prompt_references([ref], direction="en") == (ref,) and select_prompt_references([ref], direction="zh") == ()

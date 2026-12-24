@@ -2399,7 +2399,7 @@ def assemble_request_evidence(
         for lock in locks
         if len(lock) > lock_source_index and lock[lock_source_index]
     )
-    official_surfaces = official_source_surfaces(
+    official_surfaces = official_collision_surfaces(
         locks, selections.coerced_refs, to_chinese=to_chinese
     )
     confirmed_reference_evidence = tuple(
@@ -2839,21 +2839,16 @@ def official_source_surfaces(
     *,
     to_chinese: bool,
 ) -> tuple[str, ...]:
-    """The segment's official surfaces in the request's own source language.
+    """The segment's attested official source surfaces for evidence lookup.
 
-    Used as the collision set for user termbase references and for the
-    document anchor's established renderings: a lock and a reference already
-    own their surface, so a user preference or an earlier segment's wording
-    for the same string must not appear beside them.
+    Includes only surfaces tied to actual segment evidence: each reference's
+    matched ``source``, canonical source spelling, and ``occurrence.matched_text``,
+    plus each lock's source surface. Knowledge-base retrieval uses this list so
+    unattested derived plurals never consume query slots.
 
-    The set is deliberately wider than the official pair. ``reference.source``
-    is the surface the dictionary actually matched (a derived ``Resonators``
-    beside the official ``Resonator``, a scoped skill stem ``延奏`` beside the
-    longer ``延奏技能``), and every occurrence's ``matched_text`` is what the
-    segment contained at that spot. A user entry for any of those forms would
-    compete with the official pair in this very segment, so all of them are
-    claimed here; losing a preference is harmless, letting it override an
-    official pair is not.
+    For precedence and collision checks against user termbase entries,
+    established renderings, or KB deduplication, use
+    :func:`official_collision_surfaces`.
     """
     surfaces: dict[str, None] = {}
     for reference in references:
@@ -2862,8 +2857,7 @@ def official_source_surfaces(
             reference.en if to_chinese else reference.zh,
         ):
             if value:
-                for form in surface_forms(value, reference.category):
-                    surfaces.setdefault(form, None)
+                surfaces.setdefault(value, None)
         for occurrence in reference.occurrences:
             if occurrence.matched_text:
                 surfaces.setdefault(occurrence.matched_text, None)
@@ -2871,6 +2865,34 @@ def official_source_surfaces(
     for lock in locks:
         if len(lock) > lock_index and lock[lock_index]:
             surfaces.setdefault(lock[lock_index], None)
+    return tuple(surfaces)
+
+
+def official_collision_surfaces(
+    locks: Sequence[tuple[str, str, str]],
+    references: Sequence[TermReference],
+    *,
+    to_chinese: bool,
+) -> tuple[str, ...]:
+    """Official surfaces claimed for precedence and collision checks.
+
+    Extends :func:`official_source_surfaces` with bounded English plurals of
+    countable references via :func:`surface_forms`, so an official countable
+    reference (``Resonator``) also claims ``Resonators`` against user glossary
+    entries, document-anchor renderings, and KB candidates, while proper-name
+    references (``Eri``) stay exact and never block ``Eris``.
+    """
+    surfaces: dict[str, None] = dict.fromkeys(
+        official_source_surfaces(locks, references, to_chinese=to_chinese)
+    )
+    for reference in references:
+        for value in (
+            reference.source,
+            reference.en if to_chinese else reference.zh,
+        ):
+            if value:
+                for form in surface_forms(value, reference.category):
+                    surfaces.setdefault(form, None)
     return tuple(surfaces)
 
 
@@ -3237,7 +3259,7 @@ def build_translation_prompt(
         for lock in plan.locks
         if len(lock) > lock_source_index and lock[lock_source_index]
     )
-    official_surfaces = official_source_surfaces(
+    official_surfaces = official_collision_surfaces(
         plan.locks, coerced_refs, to_chinese=plan.to_chinese
     )
     renderable_kb = kb_render.selected_candidates
