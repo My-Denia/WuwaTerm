@@ -29,15 +29,17 @@ from .document_selection import (
     Choice,
     Example,
     select_examples,
+    select_explicit_renderings,
     select_glossary,
     select_precedents,
 )
 from .domain_knowledge import DomainKnowledgeCandidate
+from .normalize import LINE_BREAKS
 from .segmentation import SEGMENT_LIMIT, WHITESPACE, Segment, segment_text
 from .semantic_review import ContextBefore, Precedent
 from .semantic_review_contract import MAX_CONTEXT_SCALARS
 from .sentence import ConfirmedOfficialTerms
-from .text_spans import paragraph_spans, segment_core, sentence_ranges_v2
+from .text_spans import _CJK, paragraph_spans, segment_core, sentence_ranges_v2
 from .termbase import UserGlossaryReference
 from .translation_plan import (
     MemoryReference,
@@ -469,6 +471,213 @@ def plan_document(request: DocumentRequest) -> DocumentPlan:
 
 
 _WS = "".join(WHITESPACE)
+_OPENERS = frozenset("([{（【《「『“‘«‹")
+_CLOSERS = frozenset(")]}）】》」』”’»›")
+_DASH_OR_SLASH = frozenset("-–—―/")
+_PREFIX_SYMBOLS = frozenset("$€£¥#@+")
+_SUFFIX_SYMBOLS = frozenset("%‰°")
+_RIGHT_NO_SPACE_PUNCT = frozenset(",;:!?，。！？、；：")
+_CLOSING_QUOTE_FOLLOWERS = (
+    _CLOSERS | _DASH_OR_SLASH | _RIGHT_NO_SPACE_PUNCT | frozenset(".…")
+)
+_OPENING_QUOTE_PRECEDERS = _OPENERS | _DASH_OR_SLASH
+
+
+def _is_cjk_char(char: str) -> bool:
+    return bool(_CJK.fullmatch(char))
+
+
+def _is_non_cjk_word(char: str) -> bool:
+    return char.isalnum() and not _is_cjk_char(char)
+
+
+def _is_ascii_spaces(text: str) -> bool:
+    return bool(text) and not text.strip(" ")
+
+
+def _is_inline_pair(source: str, left: Segment, right: Segment) -> bool:
+    if left.core_start >= left.core_end or right.core_start >= right.core_end:
+        return False
+    if left.end != right.start:
+        return False
+    gap = source[left.core_end : right.core_start]
+    return not any(ch in LINE_BREAKS for ch in gap)
+
+
+def _delivery_segment(
+    source: str, segments: tuple[Segment, ...], index: int, *, to_chinese: bool
+) -> Segment:
+    """Absorb ASCII spaces between same-line segments on en->zh delivery."""
+    s = segments[index]
+    if not to_chinese or s.core_start >= s.core_end:
+        return s
+    core_start, core_end = s.core_start, s.core_end
+    if (
+        index > 0
+        and core_start > s.start
+        and _is_inline_pair(source, segments[index - 1], s)
+        and _is_ascii_spaces(source[segments[index - 1].core_end : core_start])
+        and _is_ascii_spaces(source[s.start : core_start])
+    ):
+        core_start = s.start
+    if (
+        index + 1 < len(segments)
+        and core_end < s.end
+        and _is_inline_pair(source, s, segments[index + 1])
+        and _is_ascii_spaces(source[core_end : segments[index + 1].core_start])
+        and _is_ascii_spaces(source[core_end : s.end])
+    ):
+        core_end = s.end
+    if (core_start, core_end) == (s.core_start, s.core_end):
+        return s
+    return replace(s, core_start=core_start, core_end=core_end)
+
+
+def _needs_inline_space(
+    left: str,
+    right: str,
+    *,
+    to_chinese: bool,
+    source_left: str,
+    source_right: str,
+    source_gap: str,
+    client_gap: str,
+) -> bool:
+    """Whether an inline continuation unit needs a leading ASCII space."""
+    if not left or not right or client_gap:
+        return False
+    if left[-1] in WHITESPACE or left[-1].isspace():
+        return False
+    if right[0] in WHITESPACE or right[0].isspace():
+        return False
+    if not source_gap and source_left and source_right:
+        s_l, s_r = source_left[-1], source_right[0]
+        if s_l.isascii() and s_l.isalnum() and s_r.isascii() and s_r.isalnum():
+            return False
+        if (
+            s_l in ".,．"
+            and s_r.isdigit()
+            and len(source_left) >= 2
+            and source_left[-2].isdigit()
+        ):
+            return False
+        if (s_l == "…" and s_r == "…") or (s_l == "." and s_r == "."):
+            return False
+        if s_l in "-–—―" and s_r in "-–—―":
+            return False
+
+    l_ch, r_ch = left[-1], right[0]
+    if to_chinese:
+        if _is_non_cjk_word(l_ch) and _is_non_cjk_word(r_ch):
+            return not (l_ch.isdigit() and r_ch.isdigit() and not source_gap)
+        if source_gap and (
+            (_is_cjk_char(l_ch) and _is_non_cjk_word(r_ch))
+            or (_is_non_cjk_word(l_ch) and _is_cjk_char(r_ch))
+        ):
+            return True
+        if l_ch in ".!?,;:)]}" and _is_non_cjk_word(r_ch):
+            return not (
+                l_ch == "."
+                and r_ch.isdigit()
+                and len(left) >= 2
+                and left[-2].isdigit()
+                and not source_gap
+            )
+        if _is_non_cjk_word(l_ch) and r_ch in "([{":
+            return True
+        return False
+
+    if l_ch in _OPENERS or l_ch in _DASH_OR_SLASH or l_ch in _PREFIX_SYMBOLS:
+        return False
+    if l_ch in "\"'" and (
+        len(left) == 1
+        or left[-2] in WHITESPACE
+        or left[-2].isspace()
+        or left[-2] in _OPENING_QUOTE_PRECEDERS
+    ):
+        return False
+    if (
+        r_ch in _CLOSERS
+        or r_ch in _DASH_OR_SLASH
+        or r_ch in _SUFFIX_SYMBOLS
+        or r_ch in _RIGHT_NO_SPACE_PUNCT
+    ):
+        return False
+    if r_ch in ".…":
+        is_ellipsis = r_ch == "…" or right.startswith("...")
+        return is_ellipsis and l_ch in ".!?" and not left.endswith("..")
+    if r_ch in "\"'":
+        if r_ch == "'" and l_ch.isalnum():
+            return False
+        if (
+            len(right) == 1
+            or right[1] in WHITESPACE
+            or right[1].isspace()
+            or right[1] in _CLOSING_QUOTE_FOLLOWERS
+        ):
+            return False
+    if l_ch.isdigit() and r_ch.isdigit():
+        return False
+    return True
+
+
+def _join_prefix(
+    source: str,
+    segments: tuple[Segment, ...],
+    index: int,
+    wire_s: Segment,
+    done: dict[int, Done],
+    chunk_text: str,
+    *,
+    to_chinese: bool,
+) -> str:
+    if not chunk_text or index <= 0:
+        return ""
+    s = segments[index]
+    prev_s = segments[index - 1]
+    if not _is_inline_pair(source, prev_s, s):
+        return ""
+    prev_done = done.get(prev_s.start)
+    if prev_done is None or not prev_done.target:
+        return ""
+    prev_wire = _delivery_segment(source, segments, index - 1, to_chinese=to_chinese)
+    return (
+        " "
+        if _needs_inline_space(
+            prev_done.target,
+            chunk_text,
+            to_chinese=to_chinese,
+            source_left=source[prev_s.core_start : prev_s.core_end],
+            source_right=source[s.core_start : s.core_end],
+            source_gap=source[prev_s.core_end : s.core_start],
+            client_gap=(
+                source[prev_wire.core_end : prev_wire.end]
+                + source[wire_s.start : wire_s.core_start]
+            ),
+        )
+        else ""
+    )
+
+
+def _strip_parts_outer_ws(
+    parts: tuple[DocumentPart, ...],
+) -> tuple[DocumentPart, ...]:
+    """Strip outer segmentation whitespace across parts so joining matches text."""
+    items = list(parts)
+    for i, part in enumerate(items):
+        trimmed = part.text.lstrip(_WS)
+        if trimmed != part.text:
+            items[i] = replace(part, text=trimmed)
+        if trimmed:
+            break
+    for i in range(len(items) - 1, -1, -1):
+        part = items[i]
+        trimmed = part.text.rstrip(_WS)
+        if trimmed != part.text:
+            items[i] = replace(part, text=trimmed)
+        if trimmed:
+            break
+    return tuple(items)
 
 
 class _History:
@@ -520,11 +729,9 @@ class _History:
             )
         if self.request.choices:
             self.ledger.set_explicit(
-                (self.request.source[c.start : c.end], c.rendering)
-                for c in self.request.choices
-                if c.choice != "not_a_term"
-                and c.rendering
-                and 0 <= c.start < c.end <= self.segments[index].core_start
+                select_explicit_renderings(
+                    self.request.source, self.segments, index, self.request.choices
+                )
             )
         # The last block can still grow. Project it without committing its
         # harvest twice if the next translation also fits.
@@ -705,10 +912,12 @@ async def translate_document(
         done = {d.start: d for d in request.done}
         first = 0
         while first < len(segments) and segments[first].start not in pending:
-            history.feed(
-                first, done.get(segments[first].start), ConfirmedOfficialTerms()
-            )
             first += 1
+        if first < len(segments):
+            for i in range(first):
+                if should_cancel is not None and should_cancel():
+                    raise asyncio.CancelledError()
+                history.feed(i, done.get(segments[i].start), ConfirmedOfficialTerms())
         return prepared, history, done, first
 
     # The prefix can cover almost 200,000 scalars on the final resume.
@@ -718,19 +927,39 @@ async def translate_document(
     budget = execution_budget or OperationExecutionBudget.for_segments(
         sum(s.start in pending and s.core_start < s.core_end for s in segments)
     )
+
+    def replay(start: int, stop: int) -> None:
+        for i in range(start, stop):
+            if should_cancel is not None and should_cancel():
+                raise asyncio.CancelledError()
+            history.feed(i, done.get(segments[i].start), ConfirmedOfficialTerms())
+
     count = 0
-    for index in range(first, len(segments)):
-        s = segments[index]
+    index = first
+    while index < len(segments):
         if should_cancel is not None and should_cancel():
             raise asyncio.CancelledError()
-        if s.start not in pending:
-            history.feed(index, done.get(s.start), ConfirmedOfficialTerms())
+        if segments[index].start not in pending:
+            stop = index + 1
+            while stop < len(segments) and segments[stop].start not in pending:
+                stop += 1
+            if stop < len(segments):
+                if offload:
+                    await offload(replay, index, stop)
+                else:
+                    replay(index, stop)
+            index = stop
             continue
-        unit = Unit(s, index)
+        s = segments[index]
+        wire_s = _delivery_segment(
+            request.source, segments, index, to_chinese=request.to_chinese
+        )
+        unit = Unit(wire_s, index)
         yield unit
+        core = request.source[s.core_start : s.core_end]
         call = UnitCall(
             unit,
-            request.source[s.core_start : s.core_end],
+            core,
             history.context(index),
             budget,
             None,
@@ -741,13 +970,40 @@ async def translate_document(
         ) as events:
             async for event in events:
                 if isinstance(event, Draft):
-                    yield event
+                    draft_text = event.text.strip(_WS)
+                    if draft_text:
+                        prefix = _join_prefix(
+                            request.source,
+                            segments,
+                            index,
+                            wire_s,
+                            done,
+                            draft_text,
+                            to_chinese=request.to_chinese,
+                        )
+                        yield Draft(event.unit, prefix + draft_text)
                 else:
                     result = event
         if result.outcome.failed:
             yield Complete(budget.calls_used, "error", result.outcome)
             return
         text = result.outcome.text.strip(_WS) if call.core else ""
+        parts = _strip_parts_outer_ws(result.parts) if result.parts else result.parts
+        prefix = _join_prefix(
+            request.source,
+            segments,
+            index,
+            wire_s,
+            done,
+            text,
+            to_chinese=request.to_chinese,
+        )
+        if prefix:
+            text = prefix + text
+            if parts:
+                parts = (replace(parts[0], text=prefix + parts[0].text), *parts[1:])
+        if parts is not result.parts:
+            result = replace(result, parts=parts)
         refs: tuple[Reference, ...] = ()
         if request.include_prompt_references and result.prompt_references:
             refs = tuple(
@@ -759,6 +1015,7 @@ async def translate_document(
                 for item in result.prompt_references["items"]
             )
         finished = Done(s.start, s.end, text, refs=refs)
+        done[s.start] = finished
         history.feed(index, finished, result.official)
         count += 1
         yield CompletedSegment(unit, finished, result)
@@ -767,4 +1024,5 @@ async def translate_document(
         if request.max_units is not None and count >= request.max_units:
             yield Complete(budget.calls_used, "unit_limit")
             return
+        index += 1
     yield Complete(budget.calls_used)

@@ -5,6 +5,26 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## Unreleased
+
+- Inline continuation units produced when a single paragraph exceeds 1,800
+  scalars now join cleanly across both directions on
+  `POST /v1/documents/translations` and long translations: English output adds
+  a leading space on continuation `draft`, `segment`, and protected `parts`
+  when adjacent pieces lack whitespace and typography requires one (avoiding
+  spurious spaces around quotes, brackets, dashes, numbers, and ellipses);
+  Chinese output absorbs inter-unit ASCII spaces on the same line into
+  `core_start`/`core_end` so stray spaces are not left between Chinese clauses,
+  while preserving spacing around Latin and numeric tokens and keeping
+  stop-and-resume byte-identical.
+- When `POST /v1/documents/translations` receives multiple earlier `choices`
+  for the same surface, the rendering ledger now picks the occurrence nearest
+  before the current unit, matching `select_precedents` and independent of
+  request order.
+- Replaying a contiguous run of already-translated segments between two pending
+  units now runs in a single offloaded batch instead of blocking the event loop
+  or switching threads per segment.
+
 ## 0.39.0 - 2026-12-24
 
 - Core has a new endpoint for translating a whole document,
