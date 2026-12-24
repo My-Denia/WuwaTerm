@@ -1551,6 +1551,11 @@ class KnowledgeBaseReader:
                     matched.update(
                         en_index.get(" ".join(tokens[start : start + width]), ())
                     )
+            for token in tokens:
+                if "-" in token:
+                    for part in token.split("-"):
+                        if part:
+                            matched.update(en_index.get(part, ()))
         hits = [rows[idx] for idx in matched]
         hits.sort(
             key=lambda row: (-len(row.phrase_zh), -row.support, row.phrase_zh, row.phrase_en)

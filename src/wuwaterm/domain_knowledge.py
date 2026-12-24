@@ -894,6 +894,22 @@ def _covered_by_longer_span(
     )
 
 
+def _is_compound_official_phrase(candidate: DomainKnowledgeCandidate) -> bool:
+    """True for non-homograph compound official phrases (multi-word or CJK).
+
+    Single Latin words (e.g. ``Development``) and ordinary-word homographs can
+    flip to a non-game meaning in an unrelated paragraph, so they still require
+    per-paragraph local evidence. Multi-word/hyphenated English compounds and
+    non-ordinary CJK compounds only require verified segment-level game context.
+    """
+    if candidate.entity_type != "official_phrase":
+        return False
+    surface = candidate.source_surface.strip()
+    if not surface or is_homograph_risk_surface(surface):
+        return False
+    return not is_single_latin_word(surface) or "-" in surface
+
+
 def _prompt_candidate_has_domain_context(
     text: str,
     candidate: DomainKnowledgeCandidate,
@@ -903,6 +919,7 @@ def _prompt_candidate_has_domain_context(
     confirmed_cover_spans: list[tuple[int, int]],
     known_evidence_spans: Sequence[tuple[int, int]],
     reliable_evidence: Sequence[tuple[str, str, tuple[tuple[int, int], ...]]],
+    longer_phrase_spans: Sequence[tuple[int, int]] = (),
 ) -> bool:
     """Verify independent domain evidence at every real candidate position.
 
@@ -923,9 +940,12 @@ def _prompt_candidate_has_domain_context(
         surface_forms(candidate.source_surface, candidate.entity_type),
     )
     reliable_spans = [
-        span
-        for _entity_id, _other_norm, spans in reliable_evidence
-        for span in spans
+        *(
+            span
+            for _entity_id, _other_norm, spans in reliable_evidence
+            for span in spans
+        ),
+        *longer_phrase_spans,
     ]
     valid_spans = tuple(
         span
@@ -935,6 +955,15 @@ def _prompt_candidate_has_domain_context(
     )
     if not valid_spans:
         return False
+    if _is_compound_official_phrase(candidate):
+        if known_evidence_spans or any(
+            entity_id != candidate.entity_id and other_norm != own_norm
+            for entity_id, other_norm, _other_spans in reliable_evidence
+        ):
+            return True
+        masked_segment = _mask_paragraph_spans(text, (0, len(text)), valid_spans)
+        if _text_has_wuwa_domain_marker(masked_segment, prompt_only=True):
+            return True
     location_indices: set[int] = set()
     for span_start, span_end in valid_spans:
         for index, (paragraph_start, paragraph_end) in enumerate(paragraphs):
@@ -2065,6 +2094,21 @@ def evaluate_knowledge_admission(
                         boundary_spans,
                     )
                 )
+        longer_phrase_spans = tuple(
+            span
+            for candidate, _exact, candidate_spans, _pair in validated
+            if _is_compound_official_phrase(candidate)
+            and _prompt_candidate_has_domain_context(
+                text,
+                candidate,
+                paragraphs=paragraph_spans_local,
+                norm_index=norm_index,
+                confirmed_cover_spans=confirmed_cover_spans,
+                known_evidence_spans=known_evidence_spans,
+                reliable_evidence=reliable_evidence,
+            )
+            for span in candidate_spans
+        )
         locally_validated: list[
             tuple[
                 DomainKnowledgeCandidate,
@@ -2091,6 +2135,7 @@ def evaluate_knowledge_admission(
                     confirmed_cover_spans=confirmed_cover_spans,
                     known_evidence_spans=known_evidence_spans,
                     reliable_evidence=reliable_evidence,
+                    longer_phrase_spans=longer_phrase_spans,
                 )
             ):
                 locally_validated.append(

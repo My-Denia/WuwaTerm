@@ -230,6 +230,83 @@ def test_official_phrase_requires_domain_context(v6_artifact) -> None:
         service.close()
 
 
+def test_dictionary_covered_long_phrases_do_not_crowd_out_reliable_short_phrases(
+    tmp_path: Path,
+) -> None:
+    terms_db = tmp_path / "terms.db"
+    covered_long_phrases = (
+        ("共鸣解放终结技", "Resonance Liberation Finale"),
+        ("共鸣技能强化态", "Resonance Skill Overdrive"),
+        ("变奏技能协同击", "Intro Skill Coordination"),
+        ("延奏技能增幅阵", "Outro Skill Amplification"),
+        ("谐度破坏增幅", "Tune Break Boost"),
+    )
+    revision = make_terms_db(
+        terms_db,
+        records=(
+            TermRecord("resonator", "fixture", "1", "1", "清风", "Qingfeng"),
+            *(
+                TermRecord("core_term", "fixture", str(idx), str(idx), zh, en)
+                for idx, (zh, en) in enumerate(covered_long_phrases, start=10)
+            ),
+        ),
+    )
+    root = _write_structured_wutheringdata(tmp_path / "structured")
+    kb_path = tmp_path / "knowledge.db"
+    build_knowledge_database(
+        root,
+        kb_path,
+        terms_db_revision=revision,
+        source_provenance=_provenance(),
+    )
+    with closing(sqlite3.connect(kb_path)) as conn:
+        conn.executemany(
+            "INSERT OR REPLACE INTO kb_phrases(phrase_zh, phrase_en, support, dice, pmi) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [
+                *(
+                    (zh, en.casefold(), 120, 0.95, 11.0)
+                    for zh, en in covered_long_phrases
+                ),
+                ("恒谐", "tune concord", 57, 1.0, 12.4),
+                ("音感仪", "rectifier", 71, 0.88, 11.7),
+                ("谐度", "tune", 347, 0.63, 8.6),
+                ("黑石", "tacetite", 283, 0.91, 9.7),
+                ("老大", "boss", 152, 0.39, 8.5),
+            ],
+        )
+        conn.commit()
+
+    translator = _translator(terms_db, kb_path)
+    try:
+        source = (
+            "Qingfeng uses Resonance Liberation Finale, Resonance Skill Overdrive, "
+            "Intro Skill Coordination, Outro Skill Amplification, and Tune Break Boost "
+            "with a Rectifier on Tune teams against a Tacetite-eating Boss. "
+            "Players testing her rotation across longer encounters note that timing "
+            "each swap around her energy window keeps the whole party cycling smoothly "
+            "without dropping offensive uptime during extended combat phases or boss "
+            "transitions across difficult endgame stages.\n\n"
+            "This is a strong Tune Concord option for players who want flexible team "
+            "building without relying on narrow synergies or high-investment copies."
+        )
+        _exact, plan = translator.plan_translation(source, to_chinese=True)
+        assert plan is not None and plan.domain_knowledge_render is not None
+        rendered = {
+            (cand.source_surface, cand.zh)
+            for cand in plan.domain_knowledge_render.selected_candidates
+        }
+        assert ("Tune Concord", "恒谐") in rendered
+        assert ("Rectifier", "音感仪") in rendered
+        assert ("Tune", "谐度") in rendered
+        assert ("Tacetite", "黑石") in rendered
+        assert ("Boss", "老大") not in rendered
+        for _zh, en in covered_long_phrases:
+            assert all(surf.casefold() != en.casefold() for surf, _ in rendered)
+    finally:
+        translator.close_knowledge_reader()
+
+
 def test_locked_entity_still_gets_background_dossier_facts(v6_artifact) -> None:
     kb_path, terms_db = v6_artifact
     _add_outfit_dossier(kb_path)

@@ -46,7 +46,6 @@ from .entity_scope import (
     scope_archive_facts,
 )
 from .domain_knowledge import (
-    DEFAULT_PROMPT_KNOWLEDGE_LONG_MIN_CHARS,
     DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS,
     DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
     DomainKnowledgeCandidate,
@@ -1603,17 +1602,16 @@ def render_compact_domain_knowledge(
         if fact.anchored:
             anchored_groups.setdefault(fact.entity_id, []).append(fact)
 
-    # A long manuscript paragraph often carries both a locked entity's dossier
-    # background and many unlocked official KB surfaces. Background facts are
+    # A multi-sentence segment often carries both a locked entity's dossier
+    # background and unlocked official KB surfaces. Background facts are
     # optional context, so they must not consume the whole budget first: past
-    # the long-source threshold the soft KB keeps a reservation (at most half
+    # the short-sentence floor the soft KB keeps a reservation (at most half
     # the cap and token budget, only as much as its base lines need) and the
-    # background renders inside what remains. A short source keeps the
-    # original order and budget exactly.
+    # background renders inside what remains.
     background_char_limit = char_cap
     background_token_cap = token_limit
     if (
-        len(source_text) > DEFAULT_PROMPT_KNOWLEDGE_LONG_MIN_CHARS
+        len(source_text) > DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS
         and grouped
         and anchored_groups
     ):
@@ -1687,7 +1685,7 @@ def render_compact_domain_knowledge(
             tags: list[str] = []
             for candidate in group:
                 tag = candidate.entity_type.strip()
-                if tag and tag not in tags:
+                if tag and tag != "official_phrase" and tag not in tags:
                     tags.append(tag)
             joined = ""
             for tag in tags:
