@@ -153,6 +153,16 @@ _ORDINARY_CJK_HOMOGRAPH_SUPPLEMENT: frozenset[str] = frozenset(
     {"咖喱", "白芷", "安可", "变焦"}
 )
 
+WUWA_GAME_TITLE_PATTERNS: tuple[str, ...] = (
+    r"wuthering\s+waves",
+    r"鸣潮",
+    r"\bwuwa\b",
+)
+_WUWA_GAME_TITLE_RE = re.compile(
+    "|".join(WUWA_GAME_TITLE_PATTERNS),
+    re.IGNORECASE,
+)
+
 # Compact Wuthering Waves domain markers (deliberately excluding out-of-KB
 # gacha/client/cross-game system words such as 抽卡/保底/星声/体力/帧率/手柄/
 # 原神/星铁/pity/banner/PS5/DLSS/UID/Waveplate/Tuner/Sealed Tube/Sonance Casket).
@@ -956,53 +966,51 @@ def _prompt_candidate_has_domain_context(
         )
     )
     allow_gloss_grounded = _is_gloss_grounded_alias(candidate)
+    has_grounded_paragraph = False
     ungrounded_spans: list[tuple[int, int]] = []
     for index in sorted(spans_by_paragraph):
         paragraph = paragraphs[index]
         paragraph_start, paragraph_end = paragraph
         masked = _mask_paragraph_spans(text, paragraph, valid_spans)
-        if _text_has_wuwa_domain_marker(masked, prompt_only=True):
-            continue
-        if allow_self_marker and _text_has_wuwa_domain_marker(
-            text[paragraph_start:paragraph_end], prompt_only=True
-        ):
-            continue
         if (
-            allow_gloss_grounded
-            and _GAME_COMBAT_LATIN_PHRASE_RE.search(masked) is not None
-        ):
-            continue
-        if any(
-            paragraph_start <= span_start
-            and span_end <= paragraph_end
-            for span_start, span_end in known_evidence_spans
-        ):
-            continue
-        if any(
-            entity_id != candidate.entity_id
-            and other_norm != own_norm
-            and any(
+            _text_has_wuwa_domain_marker(masked, prompt_only=True)
+            or (
+                allow_self_marker
+                and _text_has_wuwa_domain_marker(
+                    text[paragraph_start:paragraph_end], prompt_only=True
+                )
+            )
+            or (
+                allow_gloss_grounded
+                and _GAME_COMBAT_LATIN_PHRASE_RE.search(masked) is not None
+            )
+            or any(
                 paragraph_start <= span_start
                 and span_end <= paragraph_end
-                for span_start, span_end in other_spans
+                for span_start, span_end in known_evidence_spans
             )
-            for entity_id, other_norm, other_spans in reliable_evidence
+            or any(
+                entity_id != candidate.entity_id
+                and other_norm != own_norm
+                and any(
+                    paragraph_start <= span_start
+                    and span_end <= paragraph_end
+                    for span_start, span_end in other_spans
+                )
+                for entity_id, other_norm, other_spans in reliable_evidence
+            )
         ):
+            has_grounded_paragraph = True
             continue
         ungrounded_spans.extend(spans_by_paragraph[index])
     if not ungrounded_spans:
         return True
     if not _is_term_styled_compound_official_phrase(text, candidate, ungrounded_spans):
         return False
+    if has_grounded_paragraph:
+        return True
     masked_segment = _mask_paragraph_spans(text, (0, len(text)), valid_spans)
-    if _text_has_wuwa_domain_marker(masked_segment, prompt_only=True):
-        return True
-    if known_evidence_spans:
-        return True
-    return any(
-        entity_id != candidate.entity_id and other_norm != own_norm
-        for entity_id, other_norm, _other_spans in reliable_evidence
-    )
+    return _WUWA_GAME_TITLE_RE.search(masked_segment) is not None
 
 
 def _effective_gloss_bm25_ceiling(corpus_size: int | None) -> float:

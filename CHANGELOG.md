@@ -18,7 +18,8 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   phrase spans stay on one line while allowing inline punctuation (e.g.
   `Crit. DMG`), term-styled non-homograph compound phrases (title-cased English
   or Chinese phrases with capitalized official English) relax across paragraphs
-  when the segment carries independent game context, and compact KB rendering
+  only when another occurrence of the same phrase has local evidence or the
+  segment explicitly names the game, and compact KB rendering
   now uses pure character ceilings (200 chars for short sources `<= 120` chars,
   800 chars otherwise) filled in priority order (anchored dossiers, KB base
   lines, type tags, then hints/glosses) without the 15% token ratio or
