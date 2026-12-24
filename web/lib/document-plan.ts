@@ -53,12 +53,13 @@ export type DocumentInput = {
 };
 
 /**
- * Selects personal glossary and similar TM references across the pending range while staying within `budget` (the 4 MiB
- * route cap). Glossary hits fit first; similar TM examples follow in source order while space remains.
+ * Selects personal glossary and similar TM references while staying within `budget` (the 4 MiB route cap).
+ * When TM examples stop early (at `MAX_EXAMPLE_PARAGRAPHS` or the byte cap), `limitEnd` names the scalar end of the last
+ * covered paragraph so the request only translates the slice whose references are complete; the batch runner continues the rest.
  */
 function personalReferences(input: DocumentInput, budget: number) {
   const { references, direction, draft, scope, done } = input;
-  if (!references || budget <= 0) return {};
+  if (!references || budget <= 0) return { refs: {}, limitEnd: null as number | null };
   const paragraphs = segmentParagraphs(draft.source).filter(p => (scope
     ? scope.some(r => r.start < p.coreEnd && p.coreStart < r.end)
     : !done.some(d => d.start <= p.coreStart && p.coreEnd <= d.end)));
@@ -72,23 +73,35 @@ function personalReferences(input: DocumentInput, budget: number) {
   let glossary = references.termbase.filter(e => hits.has(e.id)).map(
     ({ id, source, target, direction: dir, kind, note }) => ({ id, source, target, direction: dir, kind, note }),
   );
-  while (glossary.length && utf8Bytes(JSON.stringify({ glossary })) > budget) glossary = glossary.slice(0, glossary.length >> 1);
+  while (glossary.length && utf8Bytes(JSON.stringify({ glossary })) > budget - 64) glossary = glossary.slice(0, glossary.length >> 1);
   const examples: object[] = [];
-  let left = budget - (glossary.length ? utf8Bytes(JSON.stringify({ glossary })) : 0) - 16;
-  if (references.memory && left > 0) {
-    for (const p of paragraphs.slice(0, MAX_EXAMPLE_PARAGRAPHS)) {
+  let left = budget - (glossary.length ? utf8Bytes(JSON.stringify({ glossary })) : 0) - 64;
+  let covered = paragraphs.length;
+  let truncated = false;
+  if (references.memory && paragraphs.length) {
+    covered = 0;
+    for (let i = 0; i < paragraphs.length; i += 1) {
+      if (i >= MAX_EXAMPLE_PARAGRAPHS) { truncated = true; break; }
+      const p = paragraphs[i]!;
       const found = selectTmFewShotReferences(references.memory, p.text, direction, {
         currentTermsDbRevision: references.basis?.currentTermsDbRevision,
         currentGameVersion: references.basis?.currentGameVersion,
       }).map(item => ({ start: p.coreStart, end: p.coreEnd, ...item }));
-      if (!found.length) continue;
-      const cost = utf8Bytes(JSON.stringify(found));
-      if (cost > left) break;
-      left -= cost;
-      examples.push(...found);
+      if (found.length) {
+        const cost = utf8Bytes(JSON.stringify(found));
+        if (cost > left) {
+          if (i === 0) { covered = 1; truncated = paragraphs.length > 1; }
+          else truncated = true;
+          break;
+        }
+        left -= cost;
+        examples.push(...found);
+      }
+      covered = i + 1;
     }
   }
-  return { ...(glossary.length ? { glossary } : {}), ...(examples.length ? { examples } : {}) };
+  const limitEnd = truncated && covered > 0 ? paragraphs[covered - 1]!.coreEnd : null;
+  return { refs: { ...(glossary.length ? { glossary } : {}), ...(examples.length ? { examples } : {}) }, limitEnd };
 }
 
 /** Core refuses a whole request for one choice outside these, so such a choice is left out. */
@@ -146,5 +159,9 @@ export function documentRequest(input: DocumentInput) {
     ...(input.maxUnits ? { max_units: input.maxUnits } : {}),
   };
   const budget = input.references ? DOCUMENT_REQUEST_LIMIT_BYTES - utf8Bytes(JSON.stringify(base)) : 0;
-  return { ...base, ...personalReferences(input, budget) };
+  const { refs, limitEnd } = personalReferences(input, budget);
+  if (limitEnd === null) return { ...base, ...refs };
+  const clamped = (scope ?? [{ start: 0, end: source.length }])
+    .flatMap(r => (r.start < limitEnd ? [{ start: r.start, end: Math.min(r.end, limitEnd) }] : []));
+  return { ...base, ...(clamped.length ? { scope: clamped } : {}), ...refs };
 }

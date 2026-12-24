@@ -488,7 +488,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         if (editedSince) plan.edited = true;
         plan.source = nextDraft.source;
         plan.expectedTarget = nextTarget;
-        plan.leftDone = doneRanges(planOf(nextDraft));
+        plan.leftDone = 'scope' in body ? undefined : doneRanges(planOf(nextDraft));
         plan.received += 1;
         deliveredCount += 1;
         // Text added or a translation removed while the stream was open still waits.
