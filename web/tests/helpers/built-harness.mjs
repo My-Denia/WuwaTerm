@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { requireBuiltArtifact } from '../../scripts/check-built-artifact.mjs';
 import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
+import { documentResponse } from './document-fake.mjs';
 import { fixtureEnvironment } from './pool-fixture.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -13,9 +14,8 @@ function reply(call) {
     query: new URL(call.path, 'https://fixture.test').searchParams.get('q'),
     matches: [{ zh: '今汐', en: 'Jinhsi', category: 'character', reason: 'exact', score: 100 }], request_id,
   });
-  if (call.path === '/wuwaterm-api/v1/translations') return Response.json({
-    text: 'Jinhsi', kind: 'exact', direction: 'en', dictionary_miss: false, request_id,
-  });
+  if (call.path === '/wuwaterm-api/v1/capabilities') return Response.json({ api_version: 'v1', capabilities: ['document-translation-v1'], request_id });
+  if (call.path === '/wuwaterm-api/v1/documents/translations') return documentResponse(call.body, 'Jinhsi', { kind: 'exact', requestId: request_id });
   if (call.path === '/wuwaterm-api/v1/reviews') {
     assert.equal(call.body.review_version, 'review-v2');
     return Response.json({ ...freshApiReport(fixture(call.body.source, call.body.target, call.body.direction).report), request_id });

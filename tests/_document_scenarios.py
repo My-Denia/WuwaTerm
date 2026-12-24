@@ -61,6 +61,9 @@ def requests_for(
     history: list[Done] = []
     gaps: list[tuple[int, int]] = []
     choices: list[Choice] = []
+    # A translation the user typed into the box is sent as confirmed by them.
+    typed = any(step["do"] == "type-target" for step in scenario["steps"])
+    origin = "human" if typed else "machine"
     for step in scenario["steps"]:
         action = step["do"]
         if action in ("paste", "manuscript", "type-target", "check", "term-run"):
@@ -70,7 +73,8 @@ def requests_for(
             if step["target"] is None:
                 gaps.append(span)
             else:
-                history.append(Done(*span, translations[step["target"]]))
+                text = translations[step["target"]]
+                history.append(Done(*span, text, origin))
         elif action in ("choose", "choose-long"):
             if request.document_memory:
                 surface = step["surface"]
@@ -104,7 +108,9 @@ def requests_for(
             if not gaps:
                 # A reopened manuscript has only a translated prefix and no
                 # saved offsets. Keep one Done per aligned editor paragraph.
-                history = [Done(*spans[i], text) for i, text in enumerate(translations)]
+                history = [
+                    Done(*spans[i], text, origin) for i, text in enumerate(translations)
+                ]
                 gaps.append((spans[len(history)][0], len(source)))
             yield replace(
                 request,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { proxySemanticReviewRequest, proxyTranslationRequest } from '../lib/wuwaterm-proxy.js';
+import { proxyDocumentTranslationRequest, proxySemanticReviewRequest } from '../lib/wuwaterm-proxy.js';
 import { classifyFailure, initialRun, nextQueued, runReducer } from '../lib/semantic-run.js';
 import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
 
@@ -12,7 +12,7 @@ function rateLimitedUpstream() {
   let charged = 0;
   const fetchImpl = async url => {
     const path = url.pathname.replace('/wuwaterm-api/', '');
-    if (path === 'v1/capabilities') return json({ api_version: 'v1', capabilities: ['semantic-review-v1', 'translation-context-v1'], request_id: 'req-caps' });
+    if (path === 'v1/capabilities') return json({ api_version: 'v1', capabilities: ['semantic-review-v1', 'document-translation-v1'], request_id: 'req-caps' });
     charged++;
     return json({ error: { code: 'rate_limited', message: 'synthetic' }, request_id: 'req-429' }, 429);
   };
@@ -39,7 +39,7 @@ async function drive(send, DB, rounds = 6) {
 
 for (const [name, send] of [
   ['semantic review', (environment, fetchImpl) => proxySemanticReviewRequest({ environment, fetchImpl, input: { source: '今汐来了。', target: 'Jinhsi came.', direction: 'en', review_version: 'semantic-review-v1', explain_language: 'zh' } })],
-  ['segment translation', (environment, fetchImpl) => proxyTranslationRequest({ environment, fetchImpl, input: { text: '今汐来了。', to: 'en' } })],
+  ['segment translation', (environment, fetchImpl) => proxyDocumentTranslationRequest({ environment, fetchImpl, input: { source: '今汐来了。', to: 'en' } })],
 ]) {
   test(`${name}: a charged upstream rate limit stops the run and is never resent on its own`, async () => {
     const DB = createPool();
@@ -61,7 +61,7 @@ test('the per-minute refusal is made before admission: waiting on it charges not
   try {
     const environment = fixtureEnvironment(DB);
     const upstream = rateLimitedUpstream();
-    const send = () => proxyTranslationRequest({ environment, fetchImpl: upstream.fetchImpl, input: { text: '今汐来了。', to: 'en' } });
+    const send = () => proxyDocumentTranslationRequest({ environment, fetchImpl: upstream.fetchImpl, input: { source: '今汐来了。', to: 'en' } });
     await send();
     const before = DB.row().translation_used;
     const refused = await send();

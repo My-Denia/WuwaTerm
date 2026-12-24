@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { expectEditorValue } from '../helpers/editor.mjs';
+import { fulfillDocument, plan } from '../helpers/document-fake.mjs';
 
 // Source-file import in quick mode: the one import of the document workspace. A read that resolves after the user has
 // moved on must lose to the newer edit, term insert, query move or translation, and say so instead of overwriting.
@@ -28,19 +29,20 @@ async function open(page) {
   await page.route('**/api/**', async route => {
     const url = new URL(route.request().url());
     const path = url.pathname;
-    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: [], request_id: 'synthetic' } });
+    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: ['document-translation-v1'], request_id: 'synthetic' } });
     if (path === '/api/pool') return route.fulfill({ json: POOL });
     if (path === '/api/terms') {
       const query = url.searchParams.get('q') ?? '';
       return route.fulfill({ json: { query, matches: query === '今汐' ? [MATCH] : [], request_id: 'synthetic-terms' } });
     }
-    if (path === '/api/translations') {
+    if (path === '/api/documents/translations') {
       const body = route.request().postDataJSON();
       translations.push(body);
       const gate = held.shift();
       if (gate) await gate;
-      const text = body.text === NEW.source ? NEW.target : body.text === NEXT.source ? NEXT.target : `T(${body.text})`;
-      return route.fulfill({ json: { kind: 'exact', text, direction: body.to ?? 'en', dictionary_miss: false, request_id: 'synthetic-translation' } });
+      const source = plan(body).text;
+      const text = source === NEW.source ? NEW.target : source === NEXT.source ? NEXT.target : `T(${source})`;
+      return fulfillDocument(route, body, text, { kind: 'exact', requestId: 'synthetic-translation' });
     }
     return route.fulfill({ status: 404 });
   });
@@ -127,7 +129,7 @@ test('a late file read neither cancels a newer translation nor paints its stale 
   const source = page.locator('#review-source');
   const target = page.locator('#review-target');
   const fileInput = page.getByLabel('选择稿件文件');
-  const waiting = page.locator('.notice-state', { hasText: '正在翻译…' });
+  const waiting = page.getByTestId('streaming-preview-card');
 
   // Translation still pending while the older read resolves.
   await source.fill(NEW.source);
@@ -141,7 +143,7 @@ test('a late file read neither cancels a newer translation nor paints its stale 
   await expect(waiting).toHaveCount(1);
   release();
   await expect(target).toHaveValue(NEW.target);
-  expect(translations.at(-1)).toEqual({ text: NEW.source });
+  expect([translations.at(-1).source, translations.at(-1).to]).toEqual([NEW.source, undefined]);
 
   // Translation already finished while the older read was still pending.
   await fileInput.setInputFiles({ name: 'stale-finished.md', mimeType: 'text/markdown', buffer: Buffer.from(STALE) });

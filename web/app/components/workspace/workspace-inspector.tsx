@@ -255,7 +255,6 @@ type InspectorProps = {
   reviewBadgeCount: number;
   reconciled: { status: string; reason: string; code?: string; resolution: unknown }[];
   readyCount: number;
-  longDocLedgerOn: boolean;
   scanReady: boolean;
   retryScan: () => void;
   consistencyScan: ConsistencyScanResult;
@@ -342,7 +341,6 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
   reviewBadgeCount,
   reconciled,
   readyCount,
-  longDocLedgerOn,
   scanReady, retryScan, consistencyScan,
   consistencyScanError = false,
   onJumpTo,
@@ -529,8 +527,6 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
       <EntityProfilesCard
         lang={lang}
         profiles={snapshot.entityProfiles}
-        longDocLedgerOn={longDocLedgerOn}
-        capabilitiesLoaded={snapshot.capabilities !== null}
         resetSignal={snapshot.resetSignal}
         onUpsert={(input, editingIndex) => doc.upsertEntityProfile(input, editingIndex)}
         onRemove={index => doc.removeEntityProfile(index)}

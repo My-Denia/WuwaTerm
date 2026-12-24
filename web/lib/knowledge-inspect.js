@@ -1,10 +1,9 @@
 // @ts-check
-// knowledge-inspect-v1 and translation-stream-v1 wire rules (Core PR #668).
+// knowledge-inspect-v1 wire rules (Core PR #668).
 // Pure and browser-safe: zero runtime .ts imports; every length is counted in Unicode scalars (Array.from), as Core does.
 import { wireShape } from './wire-pick.js';
 
 export const CAPABILITY_KNOWLEDGE_INSPECT = 'knowledge-inspect-v1';
-export const CAPABILITY_TRANSLATION_STREAM = 'translation-stream-v1';
 
 export const KNOWLEDGE_INSPECT_PROVENANCES = Object.freeze(/** @type {const} */ ([
   'official_confirmed',
@@ -22,14 +21,6 @@ export const KNOWLEDGE_INSPECT_DIRECTIONS = Object.freeze(/** @type {const} */ (
 export const KNOWLEDGE_INSPECT_RELATION_DIRECTIONS = Object.freeze(/** @type {const} */ (['outgoing', 'incoming']));
 export const KNOWLEDGE_INSPECT_EXAMPLE_MATCH_KINDS = Object.freeze(/** @type {const} */ (['exact', 'linked', 'fts']));
 export const KNOWLEDGE_INSPECT_TRUNCATED_REASONS = Object.freeze(/** @type {const} */ (['byte_limit']));
-
-export const TRANSLATION_STREAM_SEGMENT_KINDS = Object.freeze(/** @type {const} */ ([
-  'noop',
-  'exact',
-  'fuzzy',
-  'llm',
-  'dictionary_fallback',
-]));
 
 export const KNOWLEDGE_INSPECT_LIMITS = Object.freeze({
   surface: 200,
@@ -118,42 +109,7 @@ export const KNOWLEDGE_INSPECT_WIRE_KEYS = Object.freeze({
   InspectExampleBody: Object.freeze(['text_key', 'zh', 'en', 'match_kind', 'dialogue']),
 });
 
-/** Property-name sets of the Core SSE event schemas for translation-stream-v1. */
-export const TRANSLATION_STREAM_WIRE_KEYS = Object.freeze({
-  TranslationStreamSegmentSpanBody: Object.freeze(['index', 'start', 'end']),
-  TranslationStreamStartEventBody: Object.freeze([
-    'request_id',
-    'protocol_version',
-    'direction',
-    'total_segments',
-    'segments',
-  ]),
-  TranslationStreamSegmentEventBody: Object.freeze([
-    'index',
-    'start',
-    'end',
-    'text',
-    'kind',
-    'dictionary_miss',
-    'preview',
-  ]),
-  TranslationStreamDraftEventBody: Object.freeze(['index', 'start', 'end', 'text']),
-  TranslationStreamProgressEventBody: Object.freeze([
-    'completed_segments',
-    'total_segments',
-    'stage',
-  ]),
-  TranslationStreamErrorEventBody: Object.freeze([
-    'request_id',
-    'code',
-    'message',
-    'completed_segments',
-    'retryable',
-  ]),
-});
-
 const K = KNOWLEDGE_INSPECT_WIRE_KEYS;
-const S = TRANSLATION_STREAM_WIRE_KEYS;
 
 export const KNOWLEDGE_INSPECT_SHAPE = wireShape(K.KnowledgeInspectResponseBody, {
   official: wireShape(K.InspectOfficialMatchBody, { dictionary: wireShape(K.InspectDictionaryMetaBody) }),
@@ -164,13 +120,6 @@ export const KNOWLEDGE_INSPECT_SHAPE = wireShape(K.KnowledgeInspectResponseBody,
   examples: wireShape(K.InspectExampleBody, { dialogue: wireShape(K.InspectDialogueInfoBody) }),
 });
 
-export const TRANSLATION_STREAM_SHAPES = Object.freeze({
-  start: wireShape(S.TranslationStreamStartEventBody, { segments: wireShape(S.TranslationStreamSegmentSpanBody) }),
-  draft: wireShape(S.TranslationStreamDraftEventBody),
-  segment: wireShape(S.TranslationStreamSegmentEventBody),
-  progress: wireShape(S.TranslationStreamProgressEventBody),
-  error: wireShape(S.TranslationStreamErrorEventBody),
-});
 const HEX64 = /^[0-9a-f]{64}$/u;
 const ISOLATED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
@@ -414,73 +363,4 @@ export function validKnowledgeInspectResponse(body, input) {
     return false;
   }
   return true;
-}
-
-// ---- translation-stream-v1 SSE event validators ----
-
-/**
- * Allows zero-length protected segments (`0 <= start <= end`).
- * @param {unknown} span
- * @returns {boolean}
- */
-export function validStreamSegmentSpan(span) {
-  return exactKeys(span, S.TranslationStreamSegmentSpanBody)
-    && nonNegInt(span.index)
-    && nonNegInt(span.start)
-    && nonNegInt(span.end)
-    && span.start <= span.end;
-}
-
-/** @param {unknown} value @returns {boolean} */
-export function validTranslationStreamStartEvent(value) {
-  return exactKeys(value, S.TranslationStreamStartEventBody)
-    && requestId(value.request_id)
-    && value.protocol_version === 1
-    && includesStr(KNOWLEDGE_INSPECT_DIRECTIONS, value.direction)
-    && Number.isSafeInteger(value.total_segments) && value.total_segments >= 1 && value.total_segments <= 256
-    && Array.isArray(value.segments)
-    && value.segments.length === value.total_segments
-    && value.segments.every(validStreamSegmentSpan);
-}
-
-/** @param {unknown} value @returns {boolean} */
-export function validTranslationStreamSegmentEvent(value) {
-  return exactKeys(value, S.TranslationStreamSegmentEventBody)
-    && nonNegInt(value.index)
-    && nonNegInt(value.start)
-    && nonNegInt(value.end)
-    && value.start <= value.end
-    && typeof value.text === 'string' && value.text.length <= 60_000 && !TEXT_CONTROL.test(value.text)
-    && includesStr(TRANSLATION_STREAM_SEGMENT_KINDS, value.kind)
-    && typeof value.dictionary_miss === 'boolean'
-    && value.preview === true;
-}
-
-/** Unchecked text that is only shown, so it is not held to the rules of a `segment`.
- * @param {unknown} value @returns {boolean} */
-export function validTranslationStreamDraftEvent(value) {
-  return exactKeys(value, S.TranslationStreamDraftEventBody)
-    && nonNegInt(value.index)
-    && nonNegInt(value.start)
-    && nonNegInt(value.end)
-    && typeof value.text === 'string' && value.text.length <= 60_000;
-}
-
-/** @param {unknown} value @returns {boolean} */
-export function validTranslationStreamProgressEvent(value) {
-  return exactKeys(value, S.TranslationStreamProgressEventBody)
-    && nonNegInt(value.completed_segments)
-    && Number.isSafeInteger(value.total_segments) && value.total_segments >= 1
-    && value.completed_segments <= value.total_segments
-    && safeNoControl(value.stage, 64) && value.stage.trim().length > 0;
-}
-
-/** @param {unknown} value @returns {boolean} */
-export function validTranslationStreamErrorEvent(value) {
-  return exactKeys(value, S.TranslationStreamErrorEventBody)
-    && requestId(value.request_id)
-    && safeNoControl(value.code, 128) && value.code.trim().length > 0
-    && safeText(value.message, 2_000)
-    && nonNegInt(value.completed_segments)
-    && typeof value.retryable === 'boolean';
 }

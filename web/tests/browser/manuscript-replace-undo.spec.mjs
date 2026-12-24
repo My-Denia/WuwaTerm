@@ -3,6 +3,7 @@ import { expectEditorValue, fillEditor, readEditorValue, openReview } from '../h
 import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
 import { makeChoice, serializeWorkfile } from '../../lib/manuscript.js';
 import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
+import { fulfillDocument, plan } from '../helpers/document-fake.mjs';
 
 // Manuscript review on the one document workspace: replacing the document (an imported text or manuscript) asks while
 // unsaved work would be lost, can be undone with its reports, choices and alignments, and never lets a late response of
@@ -17,7 +18,7 @@ async function open(page, translatedText) {
   const gate = { next: null };
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
-    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: [], request_id: 'synthetic' } });
+    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: ['document-translation-v1'], request_id: 'synthetic' } });
     if (path === '/api/pool') return route.fulfill({ json: {
       status: 'available', translation_enabled: true,
       terms: { used: 0, limit: 100, remaining: 100 },
@@ -26,10 +27,10 @@ async function open(page, translatedText) {
       reviews: { used: 0, limit: 60, remaining: 60 },
       reset_at: '2099-01-01T00:00:00Z',
     } });
-    if (path === '/api/translations') {
+    if (path === '/api/documents/translations') {
       const body = route.request().postDataJSON();
-      return route.fulfill({ json: { kind: 'exact', text: translatedText ?? (body.text === A.source ? A.target : B.target),
-        direction: body.to ?? 'en', dictionary_miss: false, request_id: 'synthetic-translation' } });
+      return fulfillDocument(route, body, translatedText ?? (plan(body).text === A.source ? A.target : B.target),
+        { kind: 'exact', requestId: 'synthetic-translation' });
     }
     if (path === '/api/reviews') {
       const body = route.request().postDataJSON();

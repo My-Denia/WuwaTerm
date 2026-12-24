@@ -5,7 +5,6 @@ export function syntheticUpstreamFetch(upstream) {
   const query = target.searchParams.get('q');
   const request_id = 'synthetic-correlation-1';
   if (target.pathname.endsWith('/terms')) return Response.json({ query, matches: [{ zh: '今汐', en: 'Jinhsi', category: 'character', reason: 'exact', score: 100 }], request_id });
-  if (target.pathname.endsWith('/translations')) return Response.json({ text: 'Jinhsi', kind: 'exact', direction: 'en', dictionary_miss: false, request_id });
   if (target.pathname.endsWith('/reviews')) return Response.json({
     request_id,
     source_revision: 'a'.repeat(64),

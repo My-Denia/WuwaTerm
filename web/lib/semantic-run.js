@@ -258,10 +258,8 @@ const byteLength = body => new TextEncoder().encode(JSON.stringify(body)).length
 function halve(text) { const chars = scalars(text); return chars.slice(chars.length - Math.floor(chars.length / 2)).join(''); }
 
 /**
- * Trim a request to the byte limit without touching the input or the source
- * text: furthest precedents first, then the previous-segment context, then
- * the user's explicit references (memory references, document anchor and user
- * glossary, in that order).
+ * Trim a review request to the byte limit without touching the input or the
+ * reviewed texts: furthest precedents first, then the previous-segment context.
  * @returns {{body: object, bytes: number, droppedPrecedents: number, contextTrimmed: boolean, fits: boolean}}
  */
 export function fitRequestBody(body, maxBytes = 32768) {
@@ -269,11 +267,9 @@ export function fitRequestBody(body, maxBytes = 32768) {
   let bytes = byteLength(next);
   let droppedPrecedents = 0;
   let contextTrimmed = false;
-  const semantic = Object.hasOwn(next, 'review_version') || Array.isArray(next.precedents);
-  const precedents = semantic ? next.precedents : next.context?.precedents;
-  if (Array.isArray(precedents)) {
-    while (bytes > maxBytes && precedents.length > 0) {
-      precedents.pop();
+  if (Array.isArray(next.precedents)) {
+    while (bytes > maxBytes && next.precedents.length > 0) {
+      next.precedents.pop();
       droppedPrecedents++;
       contextTrimmed = true;
       bytes = byteLength(next);
@@ -284,57 +280,12 @@ export function fitRequestBody(body, maxBytes = 32768) {
     contextTrimmed = true;
     before.source = halve(before.source);
     before.target = halve(before.target);
-    if (before.source === '' && before.target === '') {
-      if (semantic) delete next.context;
-      else {
-        delete next.context.before;
-        if (Object.keys(next.context).length === 0) delete next.context;
-      }
-    }
+    if (before.source === '' && before.target === '') delete next.context;
     bytes = byteLength(next);
-  }
-  if (!semantic && next.context && typeof next.context === 'object') {
-    if (Array.isArray(next.context.memory_references)) {
-      let trimmedMemory = false;
-      while (bytes > maxBytes && next.context.memory_references.length > 0) {
-        next.context.memory_references.pop();
-        contextTrimmed = true;
-        trimmedMemory = true;
-        bytes = byteLength(next);
-      }
-      if (trimmedMemory && next.context.memory_references.length === 0) {
-        delete next.context.memory_references;
-        bytes = byteLength(next);
-      }
-    }
-    if (bytes > maxBytes && Object.hasOwn(next.context, 'document_anchor')) {
-      delete next.context.document_anchor;
-      contextTrimmed = true;
-      bytes = byteLength(next);
-    }
-    if (Array.isArray(next.context.user_glossary_references)) {
-      let trimmedGlossary = false;
-      while (bytes > maxBytes && next.context.user_glossary_references.length > 0) {
-        next.context.user_glossary_references.pop();
-        contextTrimmed = true;
-        trimmedGlossary = true;
-        bytes = byteLength(next);
-      }
-      if (trimmedGlossary && next.context.user_glossary_references.length === 0) {
-        delete next.context.user_glossary_references;
-        bytes = byteLength(next);
-      }
-    }
   }
   return { body: next, bytes, droppedPrecedents, contextTrimmed, fits: bytes <= maxBytes };
 }
 
-// ---- failures and the serial run ----
-
-// Only a refusal the Site makes BEFORE admitting (and charging) a request may be
-// retried automatically. Every failure after admission, including an upstream
-// rate limit, was already charged to the shared pool: it is never resent without
-// the user asking for it.
 const WAIT = new Set(['shared_pool_busy']);
 const PAUSE = new Set(['translation_pool_exhausted', 'reviews_pool_exhausted', 'llm_budget_exhausted', 'translation_disabled']);
 const STOP = new Set(['llm_unavailable', 'semantic_review_unavailable', 'site_not_configured', 'upstream_unauthorized',
@@ -423,6 +374,15 @@ export function runReducer(state, event) {
         .map(i => ({ key: i.key, index: i.index, status: 'queued', code: null, attempt: 0 }));
       if (!added.length || !['running', 'paused', 'waiting', 'stopped'].includes(state.phase)) return state;
       return { ...state, items: [...state.items, ...added].sort((a, b) => a.index - b.index) };
+    }
+    case 'size': {
+      // Core says how many units a translation run has; the count shown until then came from the editor's segments.
+      if (!['running', 'paused', 'waiting', 'stopped'].includes(state.phase)) return state;
+      const items = state.items.filter(i => i.index < event.total || i.status !== 'queued');
+      for (let index = items.length; index < event.total; index += 1) {
+        items.push({ key: `tr#${index}`, index, status: 'queued', code: null, attempt: 0 });
+      }
+      return items.length === state.items.length ? state : { ...state, items };
     }
     case 'skip':
       // The segment text changed under the run: neither a success nor a failure.

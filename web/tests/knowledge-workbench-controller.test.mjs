@@ -1,17 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  CAPABILITY_KNOWLEDGE_RETRIEVAL,
-  CAPABILITY_PROMPT_REFERENCES,
-} from '../lib/knowledge-query.js';
-import { CAPABILITY_TRANSLATION_CONTEXT } from '../lib/semantic-review.js';
+import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
+import { CAPABILITY_PROMPT_REFERENCES } from '../lib/knowledge-query.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_CHECKS } from '../lib/structure-check.js';
 import { confirmTranslationMemoryEntry } from '../lib/translation-memory.ts';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
+import { documentResponse, documentRoute, refusal } from './helpers/document-fake.mjs';
 
 const REV = 'a'.repeat(64);
 const GAME = '3.7.0';
 const BASIS = { currentTermsDbRevision: REV, currentGameVersion: GAME };
+
+const CAPS = [CAPABILITY_DOCUMENT_TRANSLATION, CAPABILITY_PROMPT_REFERENCES];
+/** A reply that reports references when the request asked for them, as Core does. */
+const referenced = (body, translation, references) => documentResponse(body, translation,
+  body.include_prompt_references ? { extra: { prompt_references: references } } : {});
 
 const quiet = { setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {} };
 const clock = (now = 1_700_000_000_000) => ({ now: () => now, ...quiet });
@@ -106,87 +109,44 @@ test('session defaults, setters, and clearPromptReferences behave as specified',
   doc.dispose();
 });
 
-test('retrieval_mode and include_prompt_references obey strict capability and toggle gating across quick, single, batch, and pair entries', async () => {
-  // 1. Missing translation-context-v1: NEVER synthesize context or retrieval_mode even when knowledge-retrieval-v1 is present
+test('include_prompt_references follows the capability and the toggle, for quick and single translation', async () => {
+  // Without prompt-references-v1 nothing is asked for and nothing is recorded.
   {
-    const bodies = [];
+    const route = documentRoute(() => 'Jinhsi', { extra: { prompt_references: samplePromptReferences() } });
     const doc = createWorkbenchController({
       clock: clock(),
       onPoolRefresh: () => {},
-      initialCapabilities: [CAPABILITY_KNOWLEDGE_RETRIEVAL, CAPABILITY_PROMPT_REFERENCES],
-      post: async (_path, body) => {
-        bodies.push(body);
-        return jsonReply({
-          kind: 'llm',
-          text: 'Jinhsi',
-          direction: 'en',
-          dictionary_miss: false,
-          request_id: 'req-no-ctx',
-          prompt_references: samplePromptReferences(),
-        });
-      },
+      initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION],
+      streamPost: route.streamPost,
     });
     doc.editText('source', '今汐');
     await doc.translateInReview();
-    assert.deepEqual(bodies, [{ text: '今汐', include_prompt_references: true }]);
-    assert.equal(Object.hasOwn(bodies[0], 'context'), false);
-    doc.dispose();
-  }
-
-  // 2. Has translation-context-v1, missing knowledge-retrieval-v1 and prompt-references-v1: sends context without retrieval_mode or include_prompt_references
-  {
-    const bodies = [];
-    const doc = createWorkbenchController({
-      clock: clock(),
-      onPoolRefresh: () => {},
-      initialCapabilities: [CAPABILITY_TRANSLATION_CONTEXT],
-      post: async (_path, body) => {
-        bodies.push(body);
-        return jsonReply({ kind: 'llm', text: 'Jinhsi', direction: 'en', dictionary_miss: false, request_id: 'req-ctx-only' });
-      },
-    });
-    doc.editText('source', '今汐');
-    await doc.translateInReview();
-    assert.deepEqual(bodies, [{ text: '今汐', context: {} }]);
+    assert.equal(doc.getSnapshot().draft.target, 'Jinhsi');
+    assert.equal(route.calls[0].body.include_prompt_references, undefined);
     assert.equal(doc.getSnapshot().documentPromptReference, null);
     doc.dispose();
   }
 
-  // 3. Full capabilities with includePromptReferences toggled off then on
+  // With it, the toggle decides.
   {
-    const bodies = [];
+    const route = documentRoute((_text, body) => referenced(body, 'Jinhsi.', samplePromptReferences()));
     const doc = createWorkbenchController({
       clock: clock(),
       onPoolRefresh: () => {},
-      initialCapabilities: [CAPABILITY_TRANSLATION_CONTEXT, CAPABILITY_KNOWLEDGE_RETRIEVAL, CAPABILITY_PROMPT_REFERENCES],
-      post: async (_path, body) => {
-        bodies.push(body);
-        return jsonReply({
-          kind: 'llm',
-          text: 'Jinhsi.',
-          direction: 'en',
-          dictionary_miss: false,
-          request_id: `req-${bodies.length}`,
-          ...(body.include_prompt_references ? { prompt_references: samplePromptReferences() } : {}),
-        });
-      },
+      initialCapabilities: CAPS,
+      streamPost: route.streamPost,
     });
     doc.setIncludePromptReferences(false);
     doc.editText('source', '今汐');
     await doc.translateInReview();
-    assert.deepEqual(bodies[0], { text: '今汐', context: { retrieval_mode: 'auto' } });
+    assert.equal(route.calls[0].body.include_prompt_references, undefined);
     // Toggle off on an LLM translation must NOT create a references:null pseudo-record.
     assert.equal(doc.getSnapshot().documentPromptReference, null);
 
     doc.setIncludePromptReferences(true);
     doc.setWorkspaceMode('manuscript');
     await doc.translateInReview();
-    assert.deepEqual(bodies[1], {
-      text: '今汐',
-      to: 'en',
-      context: { retrieval_mode: 'auto' },
-      include_prompt_references: true,
-    });
+    assert.equal(route.calls[1].body.include_prompt_references, true);
     const snap = doc.getSnapshot();
     assert.equal(snap.documentPromptReference?.entryKind, 'single');
     assert.equal(snap.documentPromptReference?.sourceRevision, snap.sourceRevision);
@@ -200,14 +160,8 @@ test('quick and single translation record PromptReferenceRecord, keep lastTransl
   const doc = createWorkbenchController({
     clock: clock(),
     onPoolRefresh: () => {},
-    initialCapabilities: [CAPABILITY_TRANSLATION_CONTEXT, CAPABILITY_KNOWLEDGE_RETRIEVAL, CAPABILITY_PROMPT_REFERENCES],
-    post: async () => jsonReply({
-      kind: 'exact',
-      text: 'Jinhsi',
-      direction: 'en',
-      dictionary_miss: false,
-      request_id: 'req-exact',
-    }),
+    initialCapabilities: CAPS,
+    streamPost: documentRoute(() => 'Jinhsi', { kind: 'exact', requestId: 'req-exact' }).streamPost,
   });
   doc.editText('source', '今汐');
   await doc.translateInReview();
@@ -233,47 +187,31 @@ test('quick and single translation record PromptReferenceRecord, keep lastTransl
     requestId: 'req-exact',
   });
 
-  // Malformed prompt_references on an llm response does NOT write a references:null record
-  const docBad = createWorkbenchController({
+  // An llm reply that reports no references does NOT write a references:null record
+  const docBare = createWorkbenchController({
     clock: clock(),
     onPoolRefresh: () => {},
-    initialCapabilities: [CAPABILITY_TRANSLATION_CONTEXT, CAPABILITY_KNOWLEDGE_RETRIEVAL, CAPABILITY_PROMPT_REFERENCES],
-    post: async () => jsonReply({
-      kind: 'llm',
-      text: 'Bad refs',
-      direction: 'en',
-      dictionary_miss: false,
-      request_id: 'req-bad',
-      prompt_references: { calls: [], items: [], knowledge_revisions: ['not-hex'], truncated: false },
-    }),
+    initialCapabilities: CAPS,
+    streamPost: documentRoute(() => 'No refs', { requestId: 'req-none' }).streamPost,
   });
-  docBad.setWorkspaceMode('manuscript');
-  docBad.editText('source', '测试');
-  await docBad.translateInReview();
-  assert.equal(docBad.getSnapshot().documentPromptReference, null);
+  docBare.setWorkspaceMode('manuscript');
+  docBare.editText('source', '测试');
+  await docBare.translateInReview();
+  assert.equal(docBare.getSnapshot().draft.target, 'No refs');
+  assert.equal(docBare.getSnapshot().documentPromptReference, null);
 
   doc.dispose();
-  docBad.dispose();
+  docBare.dispose();
 });
 
 test('disabling includePromptReferences on llm quick, batch, and pair translations never writes references:null records', async () => {
   const refs = samplePromptReferences();
-  let calls = 0;
+  const route = documentRoute((_text, body, n) => referenced(body, `LLM translation ${n}.`, refs));
   const doc = createWorkbenchController({
     clock: clock(),
     onPoolRefresh: () => {},
-    initialCapabilities: [CAPABILITY_TRANSLATION_CONTEXT, CAPABILITY_KNOWLEDGE_RETRIEVAL, CAPABILITY_PROMPT_REFERENCES],
-    post: async (_path, body) => {
-      calls += 1;
-      return jsonReply({
-        kind: 'llm',
-        text: `LLM translation ${calls}.`,
-        direction: 'en',
-        dictionary_miss: false,
-        request_id: `req-llm-${calls}`,
-        ...(body.include_prompt_references ? { prompt_references: refs } : {}),
-      });
-    },
+    initialCapabilities: CAPS,
+    streamPost: route.streamPost,
   });
 
   // 1. Record an initial translation with toggle ON, then turn toggle OFF and translate again:
@@ -305,8 +243,14 @@ test('disabling includePromptReferences on llm quick, batch, and pair translatio
   doc.dispose();
 });
 
-test('batch segment translation (blank + partial_tail) and translatePair record segmentPromptReferences with exact retrieval_mode & include_prompt_references', async () => {
-  const sent = [];
+test('batch segment translation (blank + partial_tail) and translatePair record segmentPromptReferences and ask for references', async () => {
+  const route = documentRoute((text, body, n) => {
+    if (n === 4) return referenced(body, 'Para 2 retranslated.', refs);
+    if (text.startsWith('第一段')) return referenced(body, 'Para 1.', refs);
+    if (text.startsWith('第二段')) return documentResponse(body, 'Para 2.', { kind: 'exact' });
+    return referenced(body, 'Para 3.', refs);
+  });
+  const sent = route.calls;
   const p1 = '第一段：今汐。' + '甲'.repeat(1100);
   const p2 = '第二段：忌炎。' + '乙'.repeat(1100);
   const p3 = '第三段：夜归。' + '丙'.repeat(1100);
@@ -316,21 +260,8 @@ test('batch segment translation (blank + partial_tail) and translatePair record 
     clock: clock(),
     onPoolRefresh: () => {},
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_TRANSLATION_CONTEXT, CAPABILITY_KNOWLEDGE_RETRIEVAL, CAPABILITY_PROMPT_REFERENCES],
-    post: async (_path, body) => {
-      sent.push(body);
-      const n = sent.length;
-      if (n === 4) {
-        return jsonReply({ kind: 'llm', text: 'Para 2 retranslated.', direction: 'en', dictionary_miss: false, request_id: `req-${n}`, prompt_references: refs });
-      }
-      if (body.text.startsWith('第一段')) {
-        return jsonReply({ kind: 'llm', text: 'Para 1.', direction: 'en', dictionary_miss: false, request_id: `req-${n}`, prompt_references: refs });
-      }
-      if (body.text.startsWith('第二段')) {
-        return jsonReply({ kind: 'exact', text: 'Para 2.', direction: 'en', dictionary_miss: false, request_id: `req-${n}` });
-      }
-      return jsonReply({ kind: 'llm', text: 'Para 3.', direction: 'en', dictionary_miss: false, request_id: `req-${n}`, prompt_references: refs });
-    },
+    initialCapabilities: CAPS,
+    streamPost: route.streamPost,
   });
 
   doc.editText('source', `${p1}\n\n${p2}`);
@@ -338,10 +269,7 @@ test('batch segment translation (blank + partial_tail) and translatePair record 
   await flushMicrotasks();
 
   assert.equal(sent.length, 2);
-  assert.equal(sent[0].context.retrieval_mode, 'auto');
-  assert.equal(sent[0].include_prompt_references, true);
-  assert.equal(sent[1].context.retrieval_mode, 'auto');
-  assert.equal(sent[1].include_prompt_references, true);
+  assert.deepEqual(sent.map(call => call.body.include_prompt_references), [true, true]);
 
   let snap = doc.getSnapshot();
   assert.equal(snap.segmentPromptReferences[0]?.entryKind, 'batch_segment');
@@ -367,8 +295,7 @@ test('batch segment translation (blank + partial_tail) and translatePair record 
   // Single-pair retranslation updates segment 1 with entryKind: 'pair'
   await doc.translatePair(1);
   snap = doc.getSnapshot();
-  assert.equal(sent[3].context.retrieval_mode, 'auto');
-  assert.equal(sent[3].include_prompt_references, true);
+  assert.equal(sent[3].body.include_prompt_references, true);
   assert.equal(snap.segmentPromptReferences[1]?.entryKind, 'pair');
   assert.equal(snap.segmentPromptReferences[1]?.segmentIndex, 1);
   assert.equal(snap.segmentPromptReferences[1]?.sourceText, p2);
@@ -413,36 +340,24 @@ test('incremental TM reuse and manual applyMemorySuggestion record tm_reuse zero
 
   // 1. Staged incremental TM reuse when sourceDirtyForTranslation is true
   const s3Edited = '第三段已修改：暴击伤害提升 40%。';
-  let rejectSecond = false;
-  let resolveSecondGate;
+  let reject = false;
+  const stagedRoute = documentRoute((text, body) => (reject
+    ? refusal(504, 'upstream_timeout')
+    : referenced(body, text === s2 ? 'Model Para 2.' : 'Model Para 3 edited.', samplePromptReferences())));
   const docStaged = createWorkbenchController({
     clock: clock(),
     onPoolRefresh: () => {},
     initialMode: 'manuscript',
     initialCapabilities: [
       CAPABILITY_STRUCTURE_CHECK,
-      CAPABILITY_TRANSLATION_CONTEXT,
-      CAPABILITY_KNOWLEDGE_RETRIEVAL,
-      CAPABILITY_PROMPT_REFERENCES,
+      ...CAPS,
     ],
     getTmEntries: () => entries,
     resolveTmAutoReuseBasis: async () => BASIS,
+    streamPost: stagedRoute.streamPost,
     post: async (path, body) => {
-      if (path === '/api/structure-checks') {
-        return jsonReply(okStructureResponse(body));
-      }
-      if (rejectSecond) {
-        return jsonReply({ reason: 'upstream_timeout' }, 504);
-      }
-      if (resolveSecondGate) await resolveSecondGate();
-      return jsonReply({
-        kind: 'llm',
-        text: body.text === s2 ? 'Model Para 2.' : 'Model Para 3 edited.',
-        direction: 'en',
-        dictionary_miss: false,
-        request_id: 'req-staged',
-        prompt_references: samplePromptReferences(),
-      });
+      assert.equal(path, '/api/structure-checks');
+      return jsonReply(okStructureResponse(body));
     },
   });
 
@@ -452,14 +367,14 @@ test('incremental TM reuse and manual applyMemorySuggestion record tm_reuse zero
   docStaged.editText('source', `${s1}\n\n${s2}\n\n${s3Edited}`);
   assert.equal(docStaged.getSnapshot().sourceDirtyForTranslation, true);
 
-  // First try fails before first segment succeeds -> staged must NOT commit segmentPromptReferences
-  rejectSecond = true;
+  // First try is refused before any segment succeeds -> staged must NOT commit segmentPromptReferences
+  reject = true;
   await docStaged.translateInReview();
   await flushMicrotasks();
   assert.deepEqual(docStaged.getSnapshot().segmentPromptReferences, {});
 
   // Retry succeeds -> staged TM reuse for segment 0 commits alongside translated segments 1 & 2
-  rejectSecond = false;
+  reject = false;
   await docStaged.translateInReview();
   await flushMicrotasks();
   const stagedSnap = docStaged.getSnapshot();
@@ -483,7 +398,8 @@ test('incremental TM reuse and manual applyMemorySuggestion record tm_reuse zero
     clock: clock(),
     onPoolRefresh: () => {},
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK, CAPABILITY_PROMPT_REFERENCES],
+    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK, ...CAPS],
+    streamPost: documentRoute(() => { throw new Error('a fully reused manuscript needs no translation'); }).streamPost,
     getTmEntries: () => entries,
     resolveTmAutoReuseBasis: async () => BASIS,
     post: async (path, body) => {
@@ -547,27 +463,19 @@ test('incremental TM reuse and manual applyMemorySuggestion record tm_reuse zero
 test('failed or cancelled translations preserve existing documentPromptReference and segmentPromptReferences', async () => {
   let mode = 'ok';
   let releasePending;
+  const route = documentRoute(async (_text, body) => {
+    if (mode === 'fail') return refusal(504, 'upstream_timeout');
+    if (mode === 'hold') {
+      await new Promise(resolve => { releasePending = resolve; });
+      return 'Should not land';
+    }
+    return referenced(body, 'Jinhsi.', samplePromptReferences());
+  });
   const doc = createWorkbenchController({
     clock: clock(),
     onPoolRefresh: () => {},
-    initialCapabilities: [CAPABILITY_TRANSLATION_CONTEXT, CAPABILITY_KNOWLEDGE_RETRIEVAL, CAPABILITY_PROMPT_REFERENCES],
-    post: async () => {
-      if (mode === 'ok') {
-        return jsonReply({
-          kind: 'llm',
-          text: 'Jinhsi.',
-          direction: 'en',
-          dictionary_miss: false,
-          request_id: 'req-ok',
-          prompt_references: samplePromptReferences(),
-        });
-      }
-      if (mode === 'hold') {
-        await new Promise(resolve => { releasePending = resolve; });
-        return jsonReply({ kind: 'llm', text: 'Should not land', direction: 'en', dictionary_miss: false, request_id: 'req-late' });
-      }
-      return jsonReply({ reason: 'upstream_timeout' }, 504);
-    },
+    initialCapabilities: CAPS,
+    streamPost: route.streamPost,
   });
 
   doc.editText('source', '今汐');
@@ -595,20 +503,10 @@ test('failed or cancelled translations preserve existing documentPromptReference
     clock: clock(),
     onPoolRefresh: () => {},
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_TRANSLATION_CONTEXT, CAPABILITY_KNOWLEDGE_RETRIEVAL, CAPABILITY_PROMPT_REFERENCES],
-    post: async (_path, body) => {
-      if (mode === 'ok') {
-        return jsonReply({
-          kind: 'llm',
-          text: body.text.includes('一') ? 'One.' : 'Two.',
-          direction: 'en',
-          dictionary_miss: false,
-          request_id: 'req-pair-ok',
-          prompt_references: samplePromptReferences(),
-        });
-      }
-      return jsonReply({ reason: 'upstream_timeout' }, 504);
-    },
+    initialCapabilities: CAPS,
+    streamPost: documentRoute((text, body) => (mode === 'ok'
+      ? referenced(body, text.includes('一') ? 'One.' : 'Two.', samplePromptReferences())
+      : refusal(504, 'upstream_timeout'))).streamPost,
   });
   mode = 'ok';
   const p1 = '第一段。' + '甲'.repeat(1100);
@@ -631,15 +529,8 @@ test('editing text increments revisions for staleness detection, replaceWithText
   const doc = createWorkbenchController({
     clock: clock(),
     onPoolRefresh: () => {},
-    initialCapabilities: [CAPABILITY_TRANSLATION_CONTEXT, CAPABILITY_KNOWLEDGE_RETRIEVAL, CAPABILITY_PROMPT_REFERENCES],
-    post: async () => jsonReply({
-      kind: 'llm',
-      text: 'Jinhsi.',
-      direction: 'en',
-      dictionary_miss: false,
-      request_id: 'req-rev',
-      prompt_references: samplePromptReferences(),
-    }),
+    initialCapabilities: CAPS,
+    streamPost: documentRoute((_text, body) => referenced(body, 'Jinhsi.', samplePromptReferences())).streamPost,
   });
   doc.setIncludePromptReferences(true);
   doc.setWorkspaceMode('manuscript');

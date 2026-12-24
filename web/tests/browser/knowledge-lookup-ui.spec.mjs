@@ -8,6 +8,7 @@ import { msg } from '../../lib/messages.ts';
 import { semanticMsg } from '../../lib/semantic-messages.ts';
 import { expectEditorValue, fillEditor, openMenu, setEditorSelection } from '../helpers/editor.mjs';
 import { BASE, openManuscript, poolBody, switchTo } from '../helpers/semantic-routes.mjs';
+import { fulfillDocument } from '../helpers/document-fake.mjs';
 
 /** The record switch lives in the manuscript's More menu; quick translation follows what it was left at. */
 async function recordPromptReferences(page, on) {
@@ -32,6 +33,7 @@ const ALL_CAPS = [
   'knowledge-retrieval-v1',
   'prompt-references-v1',
   'structure-check-v1',
+  'document-translation-v1',
 ];
 
 async function snap(page, filename) {
@@ -191,19 +193,13 @@ async function setupRoutes(page, {
       if (onKnowledge) return onKnowledge(route, body, rec.knowledge.length);
       return route.fulfill({ json: richKnowledgeResponse() });
     }
-    if (path === '/api/translations') {
+    if (path === '/api/documents/translations') {
       const body = route.request().postDataJSON();
       rec.translations.push(body);
       if (onTranslate) return onTranslate(route, body, rec.translations.length);
-      return route.fulfill({
-        json: {
-          kind: 'llm',
-          text: 'Jinhsi commands the Midnight Rangers with her Echo.',
-          direction: body.to ?? 'en',
-          dictionary_miss: false,
-          request_id: `req-tr-${rec.translations.length}`,
-          ...(body.include_prompt_references ? { prompt_references: richPromptReferences() } : {}),
-        },
+      return fulfillDocument(route, body, 'Jinhsi commands the Midnight Rangers with her Echo.', {
+        requestId: `req-tr-${rec.translations.length}`,
+        ...(body.include_prompt_references ? { extra: { prompt_references: richPromptReferences() } } : {}),
       });
     }
     if (path === '/api/structure-checks') {
@@ -231,16 +227,16 @@ async function setupRoutes(page, {
 test.describe('WC desktop (1440x900)', () => {
   test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
 
-  test('hides knowledge lookup and prompt references when capabilities are absent; sends no context without translation-context-v1', async ({ page }) => {
+  test('hides knowledge lookup and prompt references when capabilities are absent, and asks for no references', async ({ page }) => {
     await setupRoutes(page, { capabilities: [] });
     await page.goto(BASE + '/');
     await expect(page.locator('.pool-strip')).toContainText('/60', { timeout: 30_000 });
     await expect(page.getByTestId('knowledge-lookup')).toHaveCount(0);
     await expect(page.getByTestId('prompt-references-include-toggle')).toHaveCount(0);
 
-    // Now with knowledge-retrieval-v1 ONLY (no translation-context-v1): never synthesize context.
+    // With knowledge retrieval but without prompt-references-v1 a translation asks for no references.
     await page.unrouteAll({ behavior: 'ignoreErrors' });
-    const rec = await setupRoutes(page, { capabilities: ['knowledge-retrieval-v1'] });
+    const rec = await setupRoutes(page, { capabilities: ['knowledge-retrieval-v1', 'document-translation-v1'] });
     await page.goto(BASE + '/');
     await page.locator('.more-lookups > summary').click();
     await expect(page.getByTestId('knowledge-lookup')).toBeVisible({ timeout: 30_000 });
@@ -249,7 +245,8 @@ test.describe('WC desktop (1440x900)', () => {
     await page.locator('#review-source').fill('今汐与夜归。');
     await page.getByRole('button', { name: M_ZH.translation.submitIdle, exact: true }).click();
     await expect.poll(() => rec.translations.length).toBe(1);
-    expect(rec.translations[0]).toEqual({ text: '今汐与夜归。' });
+    expect(rec.translations[0].source).toBe('今汐与夜归。');
+    expect(rec.translations[0]).not.toHaveProperty('include_prompt_references');
   });
 
   test('knowledge lookup: explicit submit only, plain text, no score, collapsible long evidence/relations, 503 + retry, shared across quick & manuscript', async ({ page }) => {
@@ -384,19 +381,11 @@ test.describe('WC desktop (1440x900)', () => {
   test('prompt references: collapsed by default, 3 separated statements, 3 groups, truncated, stale on edit, failure preserves, no-model-called, zero storage', async ({ page }) => {
     let translateCall = 0;
     const rec = await setupRoutes(page, {
-      onTranslate: (route) => {
+      onTranslate: (route, body) => {
         translateCall += 1;
         if (translateCall === 1) {
-          return route.fulfill({
-            json: {
-              kind: 'llm',
-              text: 'Jinhsi commands the Midnight Rangers with her Echo.',
-              direction: 'en',
-              dictionary_miss: false,
-              request_id: 'req-tr-llm-1',
-              prompt_references: richPromptReferences(),
-            },
-          });
+          return fulfillDocument(route, body, 'Jinhsi commands the Midnight Rangers with her Echo.',
+            { requestId: 'req-tr-llm-1', extra: { prompt_references: richPromptReferences() } });
         }
         if (translateCall === 2) {
           return route.fulfill({
@@ -404,16 +393,8 @@ test.describe('WC desktop (1440x900)', () => {
             json: { status: 'unavailable', reason: 'llm_unavailable', request_id: 'req-tr-fail-2' },
           });
         }
-        return route.fulfill({
-          json: {
-            kind: 'exact',
-            text: 'Jinhsi',
-            direction: 'en',
-            dictionary_miss: false,
-            request_id: 'req-tr-exact-3',
-            prompt_references: { calls: [], items: [], knowledge_revisions: [], truncated: false },
-          },
-        });
+        return fulfillDocument(route, body, 'Jinhsi', { kind: 'exact', requestId: 'req-tr-exact-3',
+          extra: { prompt_references: { calls: [], items: [], knowledge_revisions: [], truncated: false } } });
       },
     });
 
@@ -425,11 +406,7 @@ test.describe('WC desktop (1440x900)', () => {
     await page.getByRole('button', { name: M_ZH.translation.submitIdle, exact: true }).click();
     await expectEditorValue(page, '#review-target', 'Jinhsi commands the Midnight Rangers with her Echo.');
 
-    expect(rec.translations[0]).toEqual({
-      text: '今汐率领夜归与声骸。',
-      context: { retrieval_mode: 'auto' },
-      include_prompt_references: true,
-    });
+    expect([rec.translations[0].source, rec.translations[0].include_prompt_references]).toEqual(['今汐率领夜归与声骸。', true]);
 
     // Collapsed by default.
     const refsPanel = page.getByTestId('prompt-references-panel');
@@ -500,15 +477,9 @@ test.describe('WC desktop (1440x900)', () => {
     const rec = await setupRoutes(page, {
       onTranslate: (route, body) => {
         callCount += 1;
-        return route.fulfill({
-          json: {
-            kind: 'llm',
-            text: `Model output ${callCount}.`,
-            direction: 'en',
-            dictionary_miss: false,
-            request_id: `req-llm-toggle-${callCount}`,
-            ...(body.include_prompt_references ? { prompt_references: richPromptReferences() } : {}),
-          },
+        return fulfillDocument(route, body, `Model output ${callCount}.`, {
+          requestId: `req-llm-toggle-${callCount}`,
+          ...(body.include_prompt_references ? { extra: { prompt_references: richPromptReferences() } } : {}),
         });
       },
     });
@@ -594,21 +565,13 @@ test.describe('WC desktop (1440x900)', () => {
           },
         });
       }
-      if (path === '/api/translations') {
+      if (path === '/api/documents/translations') {
         await translateGate;
         const body = route.request().postDataJSON();
-        return route.fulfill({
-          json: {
-            kind: 'exact',
-            text: 'Jinhsi',
-            direction: body.to ?? 'en',
-            dictionary_miss: false,
-            request_id: 'req-tm-dict-exact',
-            ...(body.include_prompt_references
-              ? { prompt_references: { calls: [], items: [], knowledge_revisions: [], truncated: false } }
-              : {}),
-          },
-        });
+        return fulfillDocument(route, body, 'Jinhsi', { kind: 'exact', requestId: 'req-tm-dict-exact',
+          ...(body.include_prompt_references
+            ? { extra: { prompt_references: { calls: [], items: [], knowledge_revisions: [], truncated: false } } }
+            : {}) });
       }
       throw new Error(`Unexpected API request: ${path}`);
     });

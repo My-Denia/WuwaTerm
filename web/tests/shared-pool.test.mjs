@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { admitRequest, poolStatus, POOL_LIMITS } from '../lib/shared-pool.js';
 import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
-import { proxyReviewRequest, proxyTermsRequest, proxyTranslationRequest, parseTermsRequest, parseTranslationRequest } from '../lib/wuwaterm-proxy.js';
+import { proxyDocumentTranslationRequest, proxyReviewRequest, proxyTermsRequest, parseDocumentTranslationRequest, parseTermsRequest } from '../lib/wuwaterm-proxy.js';
 
 test('one caller can exhaust translations; lookup retains its own allowance', async () => {
   const db = createPool(); const env = fixtureEnvironment(db);
@@ -64,12 +64,16 @@ test('missing DB, disabled translation, invalid policy, corrupt and ambiguous DB
 
 test('upstream failure and commit-then-error consume a reservation without retry/refund', async () => {
   const db = createPool(); const env = fixtureEnvironment(db); let calls = 0;
-  const r = await proxyTranslationRequest({ environment: env, input: { text: '今汐' }, fetchImpl: async () => { calls++; throw Error('network'); } });
+  const upstream = post => async url => (url.pathname.endsWith('/v1/capabilities')
+    ? Response.json({ api_version: 'v1', capabilities: ['document-translation-v1'], request_id: 'req-caps' })
+    : post());
+  const input = { source: '今汐' };
+  const r = await proxyDocumentTranslationRequest({ environment: env, input, fetchImpl: upstream(async () => { calls++; throw Error('network'); }) });
   assert.equal(r.status, 502); assert.equal(calls, 1); assert.equal(db.row().translation_used, 1);
   db.advance(61);
   const original = db.prepare;
   db.prepare = (...args) => { const stmt = original(...args); const first = stmt.first; stmt.first = async () => { await first(); throw Error('uncertain'); }; return stmt; };
-  const r2 = await proxyTranslationRequest({ environment: env, input: { text: '今汐' }, fetchImpl: async () => { calls++; } });
+  const r2 = await proxyDocumentTranslationRequest({ environment: env, input, fetchImpl: upstream(async () => { calls++; }) });
   assert.equal(r2.status, 503); assert.equal(calls, 1); assert.equal(db.row().translation_used, 2);
 });
 
@@ -83,13 +87,19 @@ test('slow D1 never dispatches even if the reservation later commits', async () 
 });
 
 test('Unicode scalar and body ceilings reject malformed or oversized input before admission', async () => {
-  const request = text => new Request('http://site.test/api/translations', { method: 'POST', headers: { 'content-type':'application/json' }, body: JSON.stringify({text}) });
-  assert.equal((await parseTranslationRequest(request('😀'.repeat(2000)))).ok, true);
-  for (const text of ['😀'.repeat(2001), '\ud800', '\udc00']) assert.equal((await parseTranslationRequest(request(text))).ok, false);
+  const request = body => new Request('http://site.test/api/documents/translations', { method: 'POST', headers: { 'content-type':'application/json' }, body });
+  assert.equal((await parseDocumentTranslationRequest(request(JSON.stringify({ source: '😀'.repeat(2000) })))).ok, true);
   assert.equal(parseTermsRequest(new Request('http://site.test/api/terms?q='+encodeURIComponent('😀'.repeat(200)))).ok, true);
   assert.equal(parseTermsRequest(new Request('http://site.test/api/terms?q='+encodeURIComponent('😀'.repeat(201)))).ok, false);
-  const tooLarge = await parseTranslationRequest(new Request('http://site.test/api/translations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text:'x'.repeat(32769)})}));
+  const tooLarge = await parseDocumentTranslationRequest(request(JSON.stringify({ source: 'x'.repeat(4 * 1024 * 1024) })));
   assert.equal(tooLarge.response.status, 413);
+});
+
+test('a lone surrogate is refused before admission, as Core refuses it after', async () => {
+  for (const source of ['\ud800', '\udc00']) {
+    const parsed = await parseDocumentTranslationRequest(new Request('http://site.test/api/documents/translations', { method: 'POST', headers: { 'content-type':'application/json' }, body: JSON.stringify({ source }) }));
+    assert.equal(parsed.ok, false, JSON.stringify(source));
+  }
 });
 
 test('one caller can exhaust lookup independently without closing translation', async () => {

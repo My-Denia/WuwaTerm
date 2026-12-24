@@ -138,3 +138,21 @@ test('a file that fails during a long translation never reloads the page', async
   await notice(page).getByRole('button', { name: words.reload }).click();
   await expect.poll(() => asked).toBe('beforeunload');
 });
+
+// The server renders the boxes, so a slow connection shows them well before the scripts that listen to them.
+test('words typed before the scripts arrive stay, and the page can act on them', async ({ page }) => {
+  const rec = await installRoutes(page);
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route('**/_next/static/**/*.js', async route => { await held; await route.continue(); });
+  await page.goto(BASE + '/?q=link', { waitUntil: 'commit' });
+  await page.locator('#term-query').fill('今汐');
+  await page.locator('#review-source').fill('早打的原文');
+  release();
+  // The pool answer draws the page again, which is when a box the app never heard from is written over.
+  await expect(page.locator('.pool-strip')).toContainText('/60', { timeout: 15_000 });
+  await expect(page.locator('#review-source')).toHaveValue('早打的原文');
+  await expect(page.locator('#term-query')).toHaveValue('今汐');
+  await page.getByRole('button', { name: '翻译全文', exact: true }).click();
+  await expect.poll(() => rec.translations.map(body => body.source)).toEqual(['早打的原文']);
+});

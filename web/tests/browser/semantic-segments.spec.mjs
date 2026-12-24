@@ -2,13 +2,15 @@ import { test, expect } from '@playwright/test';
 import { expectEditorContains, expectEditorNotValue, expectEditorValue, fillEditor, openReview } from '../helpers/editor.mjs';
 import { serializeWorkfile } from '../../lib/manuscript.js';
 import { fixture as savedFixture } from '../fixtures/manuscript.mjs';
-import { S, failure, fill, openWorkbench, fillPair, longPair, zhParagraph, enParagraph } from '../helpers/semantic-routes.mjs';
+import { DOCUMENT, S, failure, fill, openWorkbench, fillPair, longPair, plan, zhParagraph, enParagraph } from '../helpers/semantic-routes.mjs';
 
 const chips = page => page.locator('.segment-chip');
 const manualChip = page => chips(page).filter({ hasText: S.segManual });
 const undo = page => page.getByRole('button', { name: '撤销修订', exact: true });
 const zhSentence = (tag, n) => `${tag}${'甲'.repeat(n)}。`;
 const enSentence = (tag, n) => `${tag} ${'b'.repeat(n)}.`;
+// The source text each request asked to have translated, in order.
+const asked = rec => rec.translations.map(body => plan(body).text);
 
 for (const failed of [false, true]) {
   test(`an old single-pair ${failed ? 'failure' : 'translation'} cannot change a newly opened manuscript with the same text`, async ({ page }) => {
@@ -25,7 +27,7 @@ for (const failed of [false, true]) {
     await page.getByLabel('选择稿件文件').setInputFiles({ name: 'same-text.json', mimeType: 'application/json', buffer: Buffer.from(file) });
     await page.getByRole('dialog', { name: '用导入的稿件替换当前稿件？' }).getByRole('button', { name: '导入并替换', exact: true }).click();
     await expect(page.locator('.notice-state')).toContainText('稿件已打开');
-    const response = page.waitForResponse(result => new URL(result.url()).pathname === '/api/translations');
+    const response = page.waitForResponse(result => new URL(result.url()).pathname === '/api/documents/translations');
     release();
     await response;
     await page.waitForTimeout(150);
@@ -100,31 +102,26 @@ test('a long paragraph with different sentence counts is cut on both sides toget
   await expect(manualChip(page)).toHaveCount(1);
 });
 
-test('a long source without a translation is translated segment by segment, each with the previous segment as context', async ({ page }) => {
+test('a long source without a translation is translated segment by segment, each request carrying what is already translated', async ({ page }) => {
   const { source } = longPair(3);
-  const rec = await openWorkbench(page, { capabilities: ['translation-context-v1'] });
+  const rec = await openWorkbench(page);
   await fillEditor(page, '#review-source', source);
   await expect(page.locator('.long-translate')).toContainText(S.translateLongHint);
   await page.getByRole('button', { name: S.translateLong, exact: true }).click();
   await expectEditorValue(page, '#review-target', 'Translated 1.\n\nTranslated 2.\n\nTranslated 3.', { timeout: 30_000 });
   await expect(page.locator('.notice-state')).toHaveText(S.notices.translateRunDone);
-  expect(rec.translations).toHaveLength(3);
+  expect(asked(rec)).toEqual([1, 2, 3].map(i => zhParagraph(i)));
   rec.translations.forEach((body, i) => {
-    expect(body.text).toBe(zhParagraph(i + 1));
+    expect(body.source).toBe(source);
     expect(body.to).toBe('en');
-    // ADR 0019 decision 5: the first segment has nothing before it and sends an empty context.
-    if (i === 0) expect(body.context).toEqual({});
-    else {
-      expect(body.context.before.source).toBe(Array.from(zhParagraph(i)).slice(-400).join(''));
-      expect(body.context.before.target).toBe(`Translated ${i}.`);
-    }
+    expect((body.done ?? []).map(part => part.target)).toEqual([1, 2, 3].slice(0, i).map(n => `Translated ${n}.`));
   });
 });
 
 test('a failed segment stops the segment translation in order and continuing resends it first', async ({ page }) => {
   const { source } = longPair(3);
-  const rec = await openWorkbench(page, { capabilities: ['translation-context-v1'], translateFailures: { 2: { status: 502, body: { status: 'unavailable', reason: 'upstream_network_error' } } },
-    translate: body => `T:${Array.from(body.text).slice(0, 3).join('')}` });
+  const rec = await openWorkbench(page, { translateFailures: { 2: { status: 502, body: { status: 'unavailable', reason: 'upstream_network_error' } } },
+    translate: body => `T:${Array.from(plan(body).text).slice(0, 3).join('')}` });
   await fillEditor(page, '#review-source', source);
   await page.getByRole('button', { name: S.translateLong, exact: true }).click();
   await expect(page.locator('.run-phase')).toContainText(S.translateUnavailable, { timeout: 30_000 });
@@ -134,7 +131,7 @@ test('a failed segment stops the segment translation in order and continuing res
   await page.getByRole('button', { name: S.resumeTranslate, exact: true }).click();
   const expected = [1, 2, 3].map(i => `T:${Array.from(zhParagraph(i)).slice(0, 3).join('')}`).join('\n\n');
   await expectEditorValue(page, '#review-target', expected, { timeout: 30_000 });
-  expect(rec.translations.map(body => body.text)).toEqual([zhParagraph(1), zhParagraph(2), zhParagraph(2), zhParagraph(3)]);
+  expect(asked(rec)).toEqual([zhParagraph(1), zhParagraph(2), zhParagraph(2), zhParagraph(3)]);
 });
 
 // Pausing while the last open segment is in flight left nothing queued: the line said the run could continue but no button
@@ -142,7 +139,7 @@ test('a failed segment stops the segment translation in order and continuing res
 test('pausing with the last segment in flight offers continue at once, a failure of that request keeps the pause, and continuing resends it', async ({ page }) => {
   let release;
   const held = new Promise(resolve => { release = resolve; });
-  const rec = await openWorkbench(page, { capabilities: ['translation-context-v1'], translateHold: { 3: held },
+  const rec = await openWorkbench(page, { translateHold: { 3: held },
     translateFailures: { 3: failure(503, 'llm_unavailable', { request_id: 'synthetic-held' }) }, translate: (body, n) => `T${n}.` });
   const status = page.locator('.run-phase');
   await fillEditor(page, '#review-source', longPair(3).source);
@@ -162,13 +159,13 @@ test('pausing with the last segment in flight offers continue at once, a failure
   await page.getByRole('button', { name: S.resumeTranslate, exact: true }).click();
   await expect(status).toHaveAttribute('data-run-state', 'done', { timeout: 30_000 });
   await expectEditorValue(page, '#review-target', 'T1.\n\nT2.\n\nT4.');
-  expect(rec.translations.map(body => body.text)).toEqual([1, 2, 3, 3].map(i => zhParagraph(i)));
+  expect(asked(rec)).toEqual([1, 2, 3, 3].map(i => zhParagraph(i)));
 });
 
 test('continuing while the paused request is still out sends nothing until it answers', async ({ page }) => {
   let release;
   const held = new Promise(resolve => { release = resolve; });
-  const rec = await openWorkbench(page, { capabilities: ['translation-context-v1'], translateHold: { 2: held }, translate: (body, n) => `T${n}.` });
+  const rec = await openWorkbench(page, { translateHold: { 2: held }, translate: (body, n) => `T${n}.` });
   await fillEditor(page, '#review-source', longPair(3).source);
   await page.getByRole('button', { name: S.translateLong, exact: true }).click();
   await expect.poll(() => rec.translations.length, { timeout: 30_000 }).toBe(2);
@@ -179,13 +176,13 @@ test('continuing while the paused request is still out sends nothing until it an
   expect(rec.translations).toHaveLength(2);
   release();
   await expect(page.locator('.run-phase')).toHaveAttribute('data-run-state', 'done', { timeout: 30_000 });
-  expect(rec.translations.map(body => body.text)).toEqual([1, 2, 3].map(i => zhParagraph(i)));
+  expect(asked(rec)).toEqual([1, 2, 3].map(i => zhParagraph(i)));
 });
 
 test('changing the direction during segment translation stops it and drops the reply for the old direction', async ({ page }) => {
   let release;
   const held = new Promise(resolve => { release = resolve; });
-  const rec = await openWorkbench(page, { capabilities: ['translation-context-v1'], translateHold: { 1: held } });
+  const rec = await openWorkbench(page, { translateHold: { 1: held } });
   await fillEditor(page, '#review-source', longPair(3).source);
   await page.getByRole('button', { name: S.translateLong, exact: true }).click();
   await expect.poll(() => rec.translations.length).toBe(1);
@@ -197,13 +194,28 @@ test('changing the direction during segment translation stops it and drops the r
   await expectEditorValue(page, '#review-target', '');
 });
 
-test('translating one untranslated pair sends an empty context once the service negotiates it', async ({ page }) => {
-  const rec = await openWorkbench(page, { capabilities: ['translation-context-v1'] });
+// Twelve short paragraphs: the source stays under 2,000 characters, the translation goes over 1,800, so review pairs paragraphs.
+test('a short source is translated in one request and its paragraphs pair in review', async ({ page }) => {
+  const ids = Array.from({ length: 12 }, (_, k) => k + 1);
+  const source = ids.map(i => `第${i}段第一句${'甲'.repeat(50)}。第${i}段第二句${'乙'.repeat(50)}。`).join('\n\n');
+  const target = ids.map(i => `Paragraph ${i} says ${'word '.repeat(40)}in one sentence.`).join('\n\n');
+  const rec = await openWorkbench(page, { translate: () => target });
+  await fillEditor(page, '#review-source', source);
+  await page.getByRole('button', { name: S.translateLong, exact: true }).click();
+  await expectEditorValue(page, '#review-target', target);
+  expect(asked(rec)).toEqual([source]);
+  await expect(chips(page)).toHaveCount(2);
+  await expect(manualChip(page)).toHaveCount(0);
+});
+
+test('translating one newly typed pair writes it into the translation', async ({ page }) => {
+  const rec = await openWorkbench(page);
   const source = '她看见三只鸟。';
   await fillEditor(page, '#review-source', source);
   await page.getByRole('button', { name: S.segTranslate, exact: true }).click();
   await expectEditorValue(page, '#review-target', 'Translated 1.', { timeout: 30_000 });
-  expect(rec.translations).toEqual([{ text: source, to: 'en', context: {} }]);
+  expect(asked(rec)).toEqual([source]);
+  expect(rec.translations[0].to).toBe('en');
 });
 
 test('an in-flight pair translation survives the first term-basis check and remains undoable', async ({ page }) => {
@@ -211,7 +223,7 @@ test('an in-flight pair translation survives the first term-basis check and rema
   let releaseReview;
   const translationHeld = new Promise(resolve => { releaseTranslation = resolve; });
   const reviewHeld = new Promise(resolve => { releaseReview = resolve; });
-  const rec = await openWorkbench(page, { capabilities: [], translateHold: { 1: translationHeld }, reviewHold: { 1: reviewHeld } });
+  const rec = await openWorkbench(page, { capabilities: [DOCUMENT], translateHold: { 1: translationHeld }, reviewHold: { 1: reviewHeld } });
   const first = `今汐在第一段。${zhParagraph(1, 75)}`;
   const second = zhParagraph(2, 85);
   const source = `${first}\n\n${second}`;
@@ -252,8 +264,8 @@ test('an in-flight pair translation survives the first term-basis check and rema
   }
 });
 
-test('the second pair translation still carries the previous pair as its before context', async ({ page }) => {
-  const rec = await openWorkbench(page, { capabilities: ['translation-context-v1'] });
+test('the second pair translation still carries the previous pair and its translation', async ({ page }) => {
+  const rec = await openWorkbench(page);
   // An imported aligned manuscript: the first pair is translated, the second has no target text.
   const source = '甲一。\n\n甲二。';
   const target = 'Alpha one.';
@@ -271,11 +283,14 @@ test('the second pair translation still carries the previous pair as its before 
   await openReview(page);
   await page.locator('.segment-chip').nth(1).getByRole('button', { name: S.segTranslate, exact: true }).click();
   await expectEditorContains(page, '#review-target', 'Translated 1.', { timeout: 30_000 });
-  expect(rec.translations).toEqual([{ text: '甲二。', to: 'en', context: { before: { source: '甲一。', target } } }]);
+  expect(rec.translations).toHaveLength(1);
+  const [sent] = rec.translations;
+  expect([sent.source, sent.to, plan(sent).text]).toEqual([source, 'en', '甲二。']);
+  expect(sent.done.map(part => [source.slice(part.start, part.end), part.target])).toEqual([['甲一。', target]]);
 });
 
 test('translating one untranslated pair preserves alignments so remaining untranslated segments stay ready for the next translation', async ({ page }) => {
-  const rec = await openWorkbench(page, { capabilities: [] });
+  const rec = await openWorkbench(page);
   // A partly translated manuscript reopened: the first paragraph is aligned, the other two are marked as having no translation.
   const source = '甲一。\n\n甲二。\n\n甲三。';
   const target = 'Alpha one.';
@@ -300,7 +315,7 @@ test('translating one untranslated pair preserves alignments so remaining untran
 });
 
 test('reopened partial manuscript batch-resumes, ready segment retranslate preserves alignments with undo, and zero browser storage is written', async ({ page }) => {
-  const rec = await openWorkbench(page, { capabilities: ['translation-context-v1'] });
+  const rec = await openWorkbench(page);
   // Each paragraph > 950 scalars so ready pairs stay distinct under segmentation's 1800-scalar merge cap.
   const p1 = `甲一。${'文'.repeat(980)}`;
   const p2 = `甲二。${'文'.repeat(980)}`;
@@ -327,7 +342,7 @@ test('reopened partial manuscript batch-resumes, ready segment retranslate prese
   await expectEditorValue(page, '#review-target', `${target}\n\nTranslated 1.\n\nTranslated 2.`, { timeout: 30_000 });
   await expect(page.locator('.alignment-recovery')).toHaveCount(0);
   await expect(chips(page)).toHaveCount(3);
-  expect(rec.translations.map(t => t.text)).toEqual([p2, p3]);
+  expect(asked(rec)).toEqual([p2, p3]);
 
   // Single-segment retranslate of ready pair 0 keeps shifted alignments for pairs 1 and 2, and Undo restores target & alignments.
   await chips(page).nth(0).getByRole('button', { name: S.segRetranslate, exact: true }).click();
@@ -343,25 +358,6 @@ test('reopened partial manuscript batch-resumes, ready segment retranslate prese
     caches: typeof caches?.keys === 'function' ? (await caches.keys()).length : 0,
   }));
   expect(storage).toEqual({ local: 0, session: 0, idb: 0, caches: 0 });
-});
-
-test('without the context capability the segment translation sends no context', async ({ page }) => {
-  const rec = await openWorkbench(page, { capabilities: [] });
-  await fillEditor(page, '#review-source', longPair(2).source);
-  await page.getByRole('button', { name: S.translateLong, exact: true }).click();
-  await expectEditorValue(page, '#review-target', 'Translated 1.\n\nTranslated 2.', { timeout: 30_000 });
-  expect(rec.translations.map(body => body.context)).toEqual([undefined, undefined]);
-});
-
-test('without the context capability the single-pair translation sends no context key (MY-238)', async ({ page }) => {
-  const rec = await openWorkbench(page, { capabilities: [] });
-  const source = '她看见三只鸟。';
-  await fillEditor(page, '#review-source', source);
-  await page.getByRole('button', { name: S.segTranslate, exact: true }).click();
-  await expectEditorValue(page, '#review-target', 'Translated 1.', { timeout: 30_000 });
-  expect(rec.translations).toHaveLength(1);
-  expect(Object.hasOwn(rec.translations[0], 'context')).toBe(false);
-  expect(rec.translations[0]).toEqual({ text: source, to: 'en' });
 });
 
 test('forced cuts, untranslated segments and an extra translation paragraph each carry their own hint', async ({ page }) => {

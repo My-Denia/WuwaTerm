@@ -1,22 +1,16 @@
 // Shared store types, constants, pure manuscript helpers, and internal host
 // contract for the WuwaTerm workbench controller submodules. Zero React imports.
+import { normalizeEntityProfilesForSave, type EntityProfile } from './entity-profiles.ts';
+import { draftForSave } from './draft-ownership.ts';
+import type { Notice } from './ownership.ts';
+import type { SegmentDraft } from './document-stream.ts';
 import {
-  normalizeEntityProfilesForSave,
-  type DocumentAnchorRenderingAuthority,
-  type DocumentAnchorRenderingPayload,
-  type EntityProfile,
-  type EstablishedRenderingAccumulator,
-  type EstablishedRenderingPromptRef,
-} from './document-anchor.ts';
-import {
-  CAPABILITY_KNOWLEDGE_RETRIEVAL,
-  CAPABILITY_LONG_DOC_LEDGER,
   CAPABILITY_PROMPT_REFERENCES,
   CAPABILITY_USER_MEMORY_CONTEXT,
   PROMPT_REFERENCES_SHAPE,
   validPromptReferences,
 } from './knowledge-query.js';
-import { sameAlignments, segmentInputs, workfileParts, type TargetedReviewState } from './long-review.ts';
+import { reconcileLong, sameAlignments, segmentInputs, workfileParts, type TargetedReviewState } from './long-review.ts';
 import {
   MAX_V4_CHOICES,
   canonicalManuscript,
@@ -39,11 +33,6 @@ import type { LocalStructureChecker, StructureKernelClient } from './structure-w
 import type { TermbaseEntry } from './termbase.ts';
 import type { TmServiceBasis } from './tm-live-provenance.ts';
 import type { TmEntry, TmSimilarIndex } from './translation-memory.ts';
-import type {
-  SegmentDraft,
-  TranslationStreamSegmentEvent,
-  TranslationStreamSpan,
-} from './translation-stream.ts';
 import type { UiLanguage } from './ui-language.ts';
 import { pickWire } from './wire-pick.js';
 import { semanticWorkfileParts } from './workbench-persistence.ts';
@@ -184,6 +173,8 @@ export type PendingCompletedTranslation = {
   direction: 'en' | 'zh';
   alignments: Draft['alignments'];
   promptRefsOn: boolean;
+  /** The unit Core delivered: the source range it translated and where its text is in the reply. */
+  unit: { core_start: number; core_end: number; at: { start: number; end: number } };
   reply: {
     text: string;
     kind: 'noop' | 'exact' | 'fuzzy' | 'llm' | null;
@@ -195,23 +186,18 @@ export type PendingCompletedTranslation = {
 };
 
 /**
- * Session-only progressive streaming translation state (`translation-stream-v1`).
+ * Session-only state of a quick translation as it streams in.
  * Never persisted to manuscripts, undo history, TM, or browser storage.
  */
 export type TranslationStreamState = {
-  status: 'streaming' | 'ready_unapplied' | 'incomplete';
+  status: 'streaming' | 'ready_unapplied';
   source: string;
   direction: 'en' | 'zh';
   totalSegments: number;
   completedSegments: number;
   stage: string;
-  spans: readonly TranslationStreamSpan[];
-  segments: readonly TranslationStreamSegmentEvent[];
   previewText: string;
   userEditedTarget: boolean;
-  errorCode: string | null;
-  errorMessage: string | null;
-  retryable: boolean;
   requestId: string | null;
   pendingComplete: PendingCompletedTranslation | null;
 };
@@ -319,6 +305,11 @@ export type WorkbenchSnapshot = {
   /** Session-only progressive streaming preview & edit-protected completion state; never persisted or auto-committed to TM. */
   translationStream: TranslationStreamState | null;
   segmentDraft: SegmentDraft | null;
+  /**
+   * What the last press said about translation the user wrote: the run takes it in as done, so the draft no longer
+   * reports it afterwards. Holds while the source is the one it names lines of.
+   */
+  handNotices: { source: string; notices: Notice[] } | null;
   /** How many undone steps redo can bring back; kept in the snapshot so a view re-renders when it changes. */
   redoCount: number;
   /**
@@ -338,7 +329,7 @@ export type WorkbenchSnapshot = {
   tmReceipt: TmRunReceipt | null;
   /** True while an incremental TM run is resolving dictionary identity or Layer 1 structure checks before batch translation. */
   tmPreparing: boolean;
-  /** Session-only toggle for requesting `prompt_references` on `/api/translations`; never persisted. */
+  /** Session-only toggle for requesting `prompt_references` with a translation; never persisted. */
   includePromptReferences: boolean;
   /** Opt-in for personal glossary and similar TM matches, independent of manuscript context. */
   sendUserMemoryReferences: boolean;
@@ -372,11 +363,6 @@ export type WorkbenchSnapshot = {
   entityProfiles: readonly EntityProfile[];
 };
 
-export type TranslateRunStep =
-  | { kind: 'blank'; segment: { start: number; end: number; core_start: number; core_end: number } }
-  | { kind: 'pair'; sourceCoreStart: number; sourceCoreEnd: number }
-  | { kind: 'partial_tail'; segment: { start: number; end: number; core_start: number; core_end: number } };
-
 /** Session-only baseline translation recorded per segment (page memory only; never persisted). */
 export type TranslationBaseline = {
   targetText: string;
@@ -385,29 +371,21 @@ export type TranslationBaseline = {
 };
 
 export type TranslateRunPlan = {
-  kind: 'blank' | 'untranslated_pairs' | 'partial_prefix';
+  /** `blank` fills an empty translation; `resume` adds what is missing from one. */
+  kind: 'blank' | 'resume';
   source: string;
   direction: 'en' | 'zh';
-  steps: TranslateRunStep[];
-  pieces: string[];
-  base: string;
+  /** How many units Core has delivered to this run: one per finished item. */
+  received: number;
+  /** The undo steps of this run's own writes; taking one back ends the run. */
+  serials: number[];
+  /** The translation as the run last left it. */
   expectedTarget: string;
-  appendPrefix: string;
-  tailStart: number;
-  initialBefore: { source: string; target: string } | null;
+  /** The user changed the translation while the run was writing it. */
+  edited?: boolean;
   trackTmModelCalls?: boolean;
   /** Freshly resolved server basis captured when an incremental TM run started, used to filter stale few-shot candidates. */
   tmBasis?: TmServiceBasis;
-  /** Prompt references returned for each completed step index in this run, used to accumulate established_renderings. */
-  stepPromptReferences?: Record<number, readonly PromptReferenceItem[]>;
-  /** Lazily cached segmented source slices for `blank` runs so per-step context building avoids re-slicing. */
-  cachedBlankSegments?: string[];
-  /** Lazily cached segmented prefix/tail slices for `partial_prefix` runs. */
-  cachedPartialSegments?: {
-    prefixSegments: string[];
-    prefixTargetSegments: string[];
-    tailSegments: string[];
-  };
   /**
    * Deferred commit for `sourceDirtyForTranslation` incremental updates: keeps the user's
    * existing target untouched in the editor until the first untranslated segment succeeds.
@@ -444,21 +422,6 @@ export type CommitInput = {
   extraPatch?: (nextSemantic: SemanticState, serial: number | null) => Partial<WorkbenchSnapshot>;
 };
 
-export type CachedEstablishedRenderingSegment = {
-  source: string;
-  target: string;
-  authority: DocumentAnchorRenderingAuthority;
-  baselineTarget: string | null;
-  promptReferences: readonly EstablishedRenderingPromptRef[] | null;
-};
-
-export type EstablishedRenderingsCache = {
-  direction: 'en' | 'zh';
-  explicit: readonly DocumentAnchorRenderingPayload[];
-  segments: CachedEstablishedRenderingSegment[];
-  accumulator: EstablishedRenderingAccumulator;
-};
-
 export type WorkbenchRuntimeState = {
   disposed: boolean;
   docAbort: AbortController | null;
@@ -486,11 +449,12 @@ export type WorkbenchRuntimeState = {
   /** The draft a retranslation is being prepared from; undo cancels that preparation instead of an earlier edit. */
   tmPrepareReplaceDraft: Draft | null;
   tmSimilarIndex: { entries: readonly TmEntry[]; index: TmSimilarIndex } | null;
-  establishedRenderingsCache: EstablishedRenderingsCache | null;
   runGeneration: number;
   runAbort: AbortController | null;
   inflight: { key: string; attempt: number } | null;
   translateRun: TranslateRunPlan | null;
+  /** The manuscript was paired by its paragraphs when it was opened, and no press has said which of it is taken as done. */
+  inferred: boolean;
   pairAbort: AbortController | null;
   waitTimeout: unknown;
   waitInterval: unknown;
@@ -658,6 +622,15 @@ export type WorkfileExtras = {
 };
 
 /**
+ * The draft and the long-mode records as the file keeps them: alignments are written only where reopening would
+ * otherwise pair the texts differently, and the records then move to the segments those alignments give.
+ */
+export function savedState(draft: Draft, long: LongState): { draft: Draft; long: LongState } {
+  const saved = draftForSave(draft).draft;
+  return { draft: saved, long: saved === draft ? long : reconcileLong(long, draft, saved) };
+}
+
+/**
  * The manuscript payload: the v1/v2 parts and, for long-mode term review, the v3 parts (manuscript-v3 SPEC "Writing").
  * `basis` is the session basis, so a record whose result another live response superseded is written stale.
  * Throws long_state_out_of_sync when the long state does not line up with the segments.
@@ -670,9 +643,10 @@ export function manuscriptBody(
   basis: SessionBasis,
   extras: WorkfileExtras = {},
 ) {
-  const parts = workfileParts(semantic.long, nextDraft, { basis });
+  const saved = savedState(nextDraft, semantic.long);
+  const parts = workfileParts(saved.long, saved.draft, { basis });
   const base = {
-    ...nextDraft,
+    ...saved.draft,
     direction: directionOf(nextDraft),
     choices: nextChoices,
     history: nextReports.map(cleanSnapshot),
@@ -768,25 +742,14 @@ export function resolvePromptReferences(
   return null;
 }
 
-export function translationRequestFlags(
-  capabilities: readonly string[] | null,
-  includePromptReferences: boolean,
-): {
-  contextOn: boolean;
-  retrievalOn: boolean;
-  userMemoryContextOn: boolean;
-  longDocLedgerOn: boolean;
-  promptRefsOn: boolean;
-} {
-  const contextOn = Boolean(capabilities?.includes(CAPABILITY_TRANSLATION_CONTEXT));
-  const userMemoryContextOn = contextOn && Boolean(capabilities?.includes(CAPABILITY_USER_MEMORY_CONTEXT));
-  return {
-    contextOn,
-    retrievalOn: contextOn && Boolean(capabilities?.includes(CAPABILITY_KNOWLEDGE_RETRIEVAL)),
-    userMemoryContextOn,
-    longDocLedgerOn: userMemoryContextOn && Boolean(capabilities?.includes(CAPABILITY_LONG_DOC_LEDGER)),
-    promptRefsOn: Boolean(capabilities?.includes(CAPABILITY_PROMPT_REFERENCES) && includePromptReferences),
-  };
+/** Whether personal references can be shared with the model: Core says so through these two capabilities. */
+export function userMemoryContextOn(capabilities: readonly string[] | null): boolean {
+  return Boolean(capabilities?.includes(CAPABILITY_TRANSLATION_CONTEXT) && capabilities.includes(CAPABILITY_USER_MEMORY_CONTEXT));
+}
+
+/** Whether a translation reports the references it used: Core can, and the user asked for them. */
+export function promptReferencesOn(state: { capabilities: readonly string[] | null; includePromptReferences: boolean }): boolean {
+  return Boolean(state.includePromptReferences && state.capabilities?.includes(CAPABILITY_PROMPT_REFERENCES));
 }
 
 export function nextDraftRevisions(

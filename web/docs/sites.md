@@ -13,7 +13,7 @@ and there is no SLA.
 
 - **Repository fact:** This repository is a separately built Hosted / Cloudflare Worker
   BFF. The browser calls only same-origin `/api/pool`, `/api/terms`,
-  `/api/translations`, `/api/translations/stream`, `/api/reviews`, `/api/capabilities`, `/api/semantic-reviews`,
+  `/api/documents/translations`, `/api/reviews`, `/api/capabilities`, `/api/semantic-reviews`,
   `/api/structure-checks` and the on-demand `/api/meta`; the server-side proxy holds the device credential and
   calls the published `/v1` contract. There is no visitor account system in
   this application code.
@@ -513,7 +513,7 @@ another admission. This is not a time-based deletion promise.
 | Translation | 30 admissions and 12,000 raw Unicode characters / UTC day |
 | Optional meta | 60 admissions / UTC day |
 | Review | 60 admissions / UTC day; does not increment translation or character counters |
-| Inputs | query <=200 trimmed Unicode characters; translation <=2,000 raw characters; review source and target each <=2,000 raw characters; streamed body <=32,768 bytes (65,536 for reviews and structure checks, 4 MiB for document translation) |
+| Inputs | query <=200 trimmed Unicode characters; a translation request carries the whole manuscript, at most 200,000 characters, and is charged at most 2,000 of them; review source and target each <=2,000 raw characters; streamed body <=32,768 bytes (65,536 for reviews and structure checks, 4 MiB for document translation) |
 
 Terms, translations and reviews have independent daily counters. Disabling translation,
 exhausting its count or character pool, or VPS model unavailability does not

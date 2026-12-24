@@ -2,12 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createCanonicalComputer } from '../lib/canonical-worker-client.ts';
-import { resolveEntityProfileEditIndex } from '../lib/document-anchor.ts';
-import {
-  CAPABILITY_LONG_DOC_LEDGER,
-  CAPABILITY_PROMPT_REFERENCES,
-  CAPABILITY_USER_MEMORY_CONTEXT,
-} from '../lib/knowledge-query.js';
+import { resolveEntityProfileEditIndex } from '../lib/entity-profiles.ts';
+import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import {
   MAX_V7_WORKFILE_BYTES,
   WORKFILE_FORMAT_V6,
@@ -18,8 +14,8 @@ import {
   parseWorkfile,
 } from '../lib/manuscript.js';
 import { msg } from '../lib/messages.ts';
-import { CAPABILITY_TRANSLATION_CONTEXT } from '../lib/semantic-review.js';
 import { canonicalOf, createWorkbenchController, workPresent } from '../lib/workbench-controller.ts';
+import { documentRoute } from './helpers/document-fake.mjs';
 
 const fileOf = (name, text) => {
   const bytes = new TextEncoder().encode(text);
@@ -563,22 +559,11 @@ test('conflict-resolution save preserves entityProfiles in the saved v7 workfile
 });
 
 test('SPEC name identity validation and projection isolation keep Straße/STRASSE and Σ/σ intact', async () => {
-  const posted = [];
+  const route = documentRoute();
   const doc = createWorkbenchController({
-    initialCapabilities: [
-      CAPABILITY_TRANSLATION_CONTEXT,
-      CAPABILITY_USER_MEMORY_CONTEXT,
-      CAPABILITY_PROMPT_REFERENCES,
-      CAPABILITY_LONG_DOC_LEDGER,
-    ],
+    initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION],
     initialMode: 'manuscript',
-    post: async (_path, body) => {
-      posted.push(body);
-      return {
-        response: new Response(JSON.stringify({ text: 'Translated text.' }), { status: 200, headers: { 'content-type': 'application/json' } }),
-        value: { text: 'Translated text.' },
-      };
-    },
+    streamPost: route.streamPost,
   });
 
   // Frozen file key: inner blank runs + ASCII A-Z collide, non-ASCII case pairs stay distinct.
@@ -598,12 +583,12 @@ test('SPEC name identity validation and projection isolation keep Straße/STRASS
   ];
   assert.deepEqual(doc.getSnapshot().entityProfiles, expectedProfiles);
 
-  // Translate: anchor projection uses toLowerCase() (so Σ and σ collide in prompt payload, keeping Σ only),
-  // yet the saved profiles in memory and in the v7 file must stay completely untouched.
+  // Translate: the request drops names that collide under toLowerCase() (Σ and σ, keeping Σ), yet the profiles in
+  // memory and in the v7 file stay untouched.
   doc.editText('source', 'Straße, STRASSE, Σ and σ walk with Alice.');
   await doc.translateInReview();
-  assert.equal(posted.length, 1);
-  const sentProfiles = posted[0].context?.document_anchor?.entity_profiles ?? [];
+  assert.equal(route.calls.length, 1);
+  const sentProfiles = route.calls[0].body.profiles ?? [];
   assert.deepEqual(sentProfiles.map(p => p.name), ['Alice  Smith', 'Straße', 'STRASSE', 'Σ']);
   assert.deepEqual(doc.getSnapshot().entityProfiles, expectedProfiles, 'projection never writes back to controller state');
 
@@ -618,7 +603,6 @@ test('entityProfiles and v6 compatible-copy catalog entries reflect .wuwaterm v7
     const catalog = msg(lang);
     const ep = catalog.entityProfiles;
     assert.ok(ep.sessionNote.includes('.wuwaterm') && /\bv7\b/iu.test(ep.sessionNote), `${lang}: sessionNote mentions .wuwaterm v7`);
-    assert.ok(ep.unsupportedNotice.includes(lang === 'zh' ? '不使用人物档案' : 'does not use character profiles'), `${lang}: unsupportedNotice says translation skips the profiles`);
     assert.ok(catalog.review.saveCompatibleV6.length > 0, `${lang}: saveCompatibleV6 label present`);
     assert.ok(catalog.review.saveCompatibleV6Hint.includes('v6'), `${lang}: saveCompatibleV6Hint names v6`);
     assert.ok(catalog.notices.savedCompatibleCopyV6.includes('v6'), `${lang}: savedCompatibleCopyV6 notice names v6`);

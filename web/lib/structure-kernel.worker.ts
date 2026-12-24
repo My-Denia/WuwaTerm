@@ -26,7 +26,6 @@ import {
   SUBTITLE_QA_VERSION,
   loadKernel,
   type AnchorHarvest,
-  type AnchorSegment,
   type ColumnSelection,
   type FormatsExportData,
   type FormatsExportProofsheetRequest,
@@ -99,8 +98,7 @@ export type TextKernelWorkerRequest =
   | (TextKernelWorkerBaseRequest & { op: 'rfc4180_parse_rows'; request: Rfc4180ParseRowsRequest })
   | (TextKernelWorkerBaseRequest & { op: 'rfc4180_format_rows'; request: Rfc4180FormatRowsRequest })
   | (TextKernelWorkerBaseRequest & { op: 'lqa_scan'; request: LqaSnapshot; includeAnchorsOnConflict?: boolean })
-  | (TextKernelWorkerBaseRequest & { op: 'lqa_plan'; request: LqaPlanSelectionRequest; snapshot?: LqaSnapshot; snapshotKey?: string; sessionKey?: string })
-  | (TextKernelWorkerBaseRequest & { op: 'anchor_extract'; request: { segments: AnchorSegment[] } });
+  | (TextKernelWorkerBaseRequest & { op: 'lqa_plan'; request: LqaPlanSelectionRequest; snapshot?: LqaSnapshot; snapshotKey?: string; sessionKey?: string });
 
 /** Legacy alias preserved for callers importing the structure-check request type. */
 export type StructureKernelWorkerRequest = StructureCheckWorkerRequest;
@@ -344,9 +342,6 @@ async function dispatchKernelRequest(kernel: WuwaTermTextKernel, req: TextKernel
       return planLqaWithSnapshot(sessions, kernel, planReq.snapshot, planReq.request, planReq.snapshotKey);
     }
     throw new KernelFailure('handle_miss', 'LQA plan has neither a snapshot nor a session');
-  }
-  if (op === 'anchor_extract') {
-    return kernel.anchorExtract((req as Extract<TextKernelWorkerRequest, { op: 'anchor_extract' }>).request);
   }
   throw new KernelFailure('execution_failed', `Unknown kernel operation: ${String(op)}`);
 }
