@@ -22,6 +22,7 @@ from wuwaterm.application import (
 )
 from wuwaterm import translation_draft
 from wuwaterm.models import TermRecord
+from wuwaterm.prompt_references import RenderedPromptReferences, current_collector
 from wuwaterm.protected_text import ProtectedText
 from wuwaterm.sentence import SentenceTranslator
 from wuwaterm_api.app import TimeoutMiddleware, create_app
@@ -180,7 +181,19 @@ def test_stream_long_text_tag_failure_and_protected(tmp_path: Path, monkeypatch)
     seg_b = ("Beta sentence. " * 140).strip()   # ~2100 scalars
     long_text = f"{seg_a}\n\n{seg_b}"
 
-    translator = _FakeStreamTranslator()
+    async def with_references(text: str, **kwargs: Any) -> str:
+        collector = current_collector()
+        assert collector is not None
+        collector.begin_call(
+            attempt_kind="initial", rendered=RenderedPromptReferences()
+        ).mark_response_received()
+        return f"ZH:{text}"
+
+    translator = _FakeStreamTranslator(handler=with_references)
+    body = {
+        "text": long_text, "to": "zh", "allow_long_text": True,
+        "include_prompt_references": True,
+    }
     app, token = _make_app(
         tmp_path,
         translator=translator,
@@ -192,7 +205,7 @@ def test_stream_long_text_tag_failure_and_protected(tmp_path: Path, monkeypatch)
     resp = post(
         app,
         "/v1/translations/stream",
-        {"text": long_text, "to": "zh", "allow_long_text": True},
+        body,
         token=token,
     )
     assert resp.status_code == 200, resp.text
@@ -213,19 +226,21 @@ def test_stream_long_text_tag_failure_and_protected(tmp_path: Path, monkeypatch)
     assert len(translator.calls) >= 2
     first_call_count = len(translator.calls)
 
-    # Repeating the same long text hits translation_cache: no segment callback
-    # fires, so no segment event may be invented across the declared spans.
+    # Each cached unit still delivers its preview and exactly its own calls.
     cached_resp = post(
         app,
         "/v1/translations/stream",
-        {"text": long_text, "to": "zh", "allow_long_text": True},
+        body,
         token=token,
     )
     assert cached_resp.status_code == 200, cached_resp.text
     cached_events = _parse_sse(cached_resp.text)
     cached_start = dict(cached_events)["start"]
     cached_segs = [payload for name, payload in cached_events if name == "segment"]
-    assert cached_segs == []
+    assert cached_segs == seg_events
+    references = events[-1][1]["prompt_references"]
+    assert len(references["calls"]) == first_call_count
+    assert cached_events[-1][1]["prompt_references"] == references
     final_progress = [
         payload for name, payload in cached_events if name == "progress"
     ][-1]
@@ -235,6 +250,13 @@ def test_stream_long_text_tag_failure_and_protected(tmp_path: Path, monkeypatch)
     assert cached_events[-1][1]["text"] == events[-1][1]["text"]
     assert len(translator.calls) == first_call_count
 
+    # Archive evidence for the unchanged first unit can depend on the tail.
+    changed = post(
+        app, "/v1/translations/stream", {**body, "text": long_text + " More."}, token=token
+    )
+    assert _parse_sse(changed.text)[-1][0] == "complete"
+    assert translator.calls[first_call_count] == translator.calls[0]
+
     # Cross-segment paired tag failure emits preview segment(s) then error (never complete).
     async def break_tags(text: str, **kwargs: Any) -> str:
         # Drop closing tag so reassembled paired-tag integrity fails.
@@ -243,9 +265,10 @@ def test_stream_long_text_tag_failure_and_protected(tmp_path: Path, monkeypatch)
     tagged_a = "<color=red>" + ("Word " * 700).strip()
     tagged_b = ("More " * 500).strip() + "</color>"
     tagged_text = f"{tagged_a}\n\n{tagged_b}"
+    tag_translator = _FakeStreamTranslator(handler=break_tags)
     tag_app, tag_token = _make_app(
         tmp_path / "tag",
-        translator=_FakeStreamTranslator(handler=break_tags),
+        translator=tag_translator,
         long_text_input_limit=8000,
         max_body_bytes=64 * 1024,
     )
@@ -261,6 +284,15 @@ def test_stream_long_text_tag_failure_and_protected(tmp_path: Path, monkeypatch)
     assert not any(name == "complete" for name, _ in tag_events)
     assert tag_events[-1][0] == "error"
     assert tag_events[-1][1]["code"] == "llm_unavailable"
+
+    # Failed previews cannot poison the next attempt.
+    tag_translator._handler = None
+    retry = post(
+        tag_app, "/v1/translations/stream",
+        {"text": tagged_text, "to": "zh", "allow_long_text": True},
+        token=tag_token,
+    )
+    assert _parse_sse(retry.text)[-1][0] == "complete"
 
     # Protected translation streams single validated segment then complete with protected_used.
     prot_resp = post(

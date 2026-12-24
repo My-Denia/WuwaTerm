@@ -1,0 +1,23 @@
+{
+  "description": "English to Chinese: inline tags and placeholders are sent as typed (the web has no protected-structure channel); a lost placeholder is repaired.",
+  "direction": "zh",
+  "source": {
+    "file": "harbor-en.txt"
+  },
+  "upstream": {
+    "defects": [
+      {
+        "match": "empty invitations",
+        "kind": "drop_placeholder"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "do": "paste"
+    },
+    {
+      "do": "translate"
+    }
+  ]
+}

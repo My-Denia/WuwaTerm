@@ -1,0 +1,27 @@
+{
+  "description": "Three short English paragraphs in one request; the answer joins two of them, which opens the paragraph patch call.",
+  "direction": "zh",
+  "source": {
+    "paragraphs": [
+      "Ali: Lanshen rings the Mist Bell at Clearmist Harbor.",
+      "Shen Zhou still talks about the “Paper Lantern Fair” and the 12 missing lamps.",
+      "Gu Nan: The Startide Ring is back."
+    ]
+  },
+  "upstream": {
+    "defects": [
+      {
+        "match": "Startide Ring is back",
+        "kind": "join_paragraphs"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "do": "paste"
+    },
+    {
+      "do": "translate"
+    }
+  ]
+}

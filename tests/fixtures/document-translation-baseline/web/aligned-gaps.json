@@ -1,0 +1,54 @@
+{
+  "description": "An aligned manuscript with two empty paragraphs filled by continue, after an official choice and a not-a-term choice. Today the second gap gets the merged unit of the three paragraphs before it as previous context.",
+  "direction": "en",
+  "source": {
+    "file": "short-zh.txt"
+  },
+  "target": {
+    "file": "short-en-gapped.txt"
+  },
+  "steps": [
+    {
+      "do": "paste"
+    },
+    {
+      "do": "type-target"
+    },
+    {
+      "do": "align",
+      "source": 0,
+      "target": 0
+    },
+    {
+      "do": "align",
+      "source": 1,
+      "target": null
+    },
+    {
+      "do": "align",
+      "source": 2,
+      "target": 1
+    },
+    {
+      "do": "align",
+      "source": 3,
+      "target": null
+    },
+    {
+      "do": "check"
+    },
+    {
+      "do": "choose",
+      "surface": "澜声",
+      "target": "Lanshen"
+    },
+    {
+      "do": "choose",
+      "surface": "雾钟",
+      "target": null
+    },
+    {
+      "do": "continue"
+    }
+  ]
+}

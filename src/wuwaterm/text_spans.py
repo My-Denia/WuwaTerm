@@ -120,3 +120,47 @@ def paragraph_spans(
     if single_newline_paragraphs and len(paragraphs) == 1:
         return tuple(lines)
     return tuple(paragraphs) or ((0, len(text)),)
+
+
+# Web glossary selection and rendering recurrence treat Han, Hiragana, Katakana and Hangul letters/numbers
+# as boundaries. Keep common-script marks such as ー out of these ranges.
+_CJK = re.compile(
+    r"[\u1100-\u11ff\u3005\u3007\u3021-\u3029\u3038-\u303b"
+    r"\u3041-\u3096\u309d-\u309f\u30a1-\u30fa\u30fd-\u30ff"
+    r"\u3131-\u318e\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff"
+    r"\ua960-\ua97f\uac00-\ud7ff\uf900-\ufaff\uff66-\uff6f\uff71-\uff9d\uffa0-\uffdc"
+    r"\U00016fe3\U0001aff0-\U0001b16f\U00020000-\U000323af]"
+)
+
+
+def _word(char: str) -> bool:
+    return char == "_" or (char.isalnum() and not _CJK.fullmatch(char))
+
+
+def simple_fold(text: str) -> str:
+    """Like JS /iu, preserve scalar offsets and never expand ß into ss."""
+    if text.isascii():
+        return text.lower()
+    out = []
+    for char in text:
+        folded = char.casefold()
+        if len(folded) > 1:
+            folded = char.lower()
+        out.append(folded if len(folded) == 1 else char)
+    return "".join(out)
+
+
+def find_surface(text: str, surface: str) -> int:
+    """Return the first whole surface offset, or -1. Fold both inputs for /iu."""
+    if not surface:
+        return -1
+    before, after = _word(surface[0]), _word(surface[-1])
+    start = text.find(surface)
+    while start >= 0:
+        end = start + len(surface)
+        if (not before or start == 0 or not _word(text[start - 1])) and (
+            not after or end == len(text) or not _word(text[end])
+        ):
+            return start
+        start = text.find(surface, start + 1)
+    return -1

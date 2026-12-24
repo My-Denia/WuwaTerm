@@ -1,0 +1,95 @@
+{
+  "description": "Personal terms, memory examples and character cards on a long run whose segments are single paragraphs, so per-paragraph example matching must send the same bytes.",
+  "direction": "en",
+  "source": {
+    "file": "harbor-zh.txt",
+    "head": 3
+  },
+  "userReferences": true,
+  "termbase": [
+    {
+      "id": "tb-001",
+      "source": "灯油钱",
+      "target": "lamp dues",
+      "direction": "en",
+      "kind": "preferred_term",
+      "note": "",
+      "updated_at": "2026-08-01T00:00:00.000Z"
+    },
+    {
+      "id": "tb-002",
+      "source": "守夜的人",
+      "target": "night warden",
+      "direction": "en",
+      "kind": "community_term",
+      "note": "",
+      "updated_at": "2026-08-01T00:00:00.000Z"
+    },
+    {
+      "id": "tb-003",
+      "source": "缆绳",
+      "target": "hawser",
+      "direction": "en",
+      "kind": "preferred_term",
+      "note": "",
+      "updated_at": "2026-08-01T00:00:00.000Z"
+    },
+    {
+      "id": "tb-004",
+      "source": "晴岚港",
+      "target": "Qinglan Port",
+      "direction": "en",
+      "kind": "preferred_term",
+      "note": "",
+      "updated_at": "2026-08-01T00:00:00.000Z"
+    }
+  ],
+  "profiles": [
+    {
+      "name": "阿黎",
+      "rendering": "A-Li",
+      "pronoun": "she",
+      "address": "Captain"
+    },
+    {
+      "name": "沈舟",
+      "rendering": "Shen Zhou",
+      "pronoun": "he",
+      "address": ""
+    }
+  ],
+  "tm": [
+    {
+      "direction": "en",
+      "source_text": "顾南：星潮之环上一回露面，是在第27个汛期。\n小满翻开《潮汐手记》，指给大家看岚留下的批注。\n岚、澈和玥都说过，雾钟响三声就该收缆。\n账房在第123页画了47个圈，说是欠着灯油钱的铺子，其中两家答应月底一起结清。灯塔底下的水井在第124天忽然有了咸味，附近的人家只好提着桶绕远路去打水。\n到了第125刻，石阶上的水痕退下去半尺，挑灯的人停住脚，听风从北面的窄巷里灌进来。第126条记录写着，清早的码头上摆着19捆缆绳，渡船的人一捆一捆数过去，没有一捆对不上账。\n到了第127刻，石阶上的水痕退下去半尺，挑灯的人停住脚，听风从北面的窄巷里灌进来。第128班守夜的人换岗时交代，西边的铁链磨得发亮，下次退潮以前务必换一段新的。\n账房在第129页画了58个圈，说是欠着灯油钱的铺子，其中两家答应月底一起结清。编号130的木箱里装着旧海图，边角卷着，墨线却还清楚，能认出5处暗礁",
+      "target_text": "Gu Nan said the Startide Ring had last surfaced in the twenty-seventh flood season, and Xiaoman opened the notebook.",
+      "prev_source_hash": null,
+      "next_source_hash": null,
+      "origin": "human_confirmed",
+      "terms_db_revision": null,
+      "game_version": null,
+      "note": "",
+      "use_count": 0,
+      "created_at": "2026-08-01T00:00:00.000Z",
+      "updated_at": "2026-08-01T00:00:00.000Z"
+    }
+  ],
+  "upstream": {
+    "overrides": [
+      {
+        "match": "记号甲",
+        "vocab": {
+          "阿黎": "A-Li"
+        }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "do": "paste"
+    },
+    {
+      "do": "translate"
+    }
+  ]
+}

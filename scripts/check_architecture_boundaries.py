@@ -118,7 +118,7 @@ PURE_MATCHING_FORBIDDEN_STORAGE = frozenset(
         "knowledge_runtime", "lookup", "review",
     }
 )
-APPLICATION = frozenset({"application"})
+APPLICATION = frozenset({"application", "document_translation", "document_selection"})
 SHARED = frozenset({"translation_policy", "constants", "exclusion_metadata"})
 LOCAL_STATE = frozenset({"logging_utils", "request_trace"})
 STORAGE = frozenset({"db"})
