@@ -574,7 +574,6 @@ footer div { display:flex; gap:20px; }
 .my-terms-form select { margin-bottom:9px; }
 .my-terms-form input { margin-bottom:9px; }
 .my-terms-form label { margin-bottom:5px; }
-.entity-profiles-unsupported { margin:8px 0 0; padding:6px 8px; border:1px solid var(--caution-line); border-radius:6px; background:var(--caution-bg); color:var(--caution-text); font-size:11px; line-height:1.6; overflow-wrap:anywhere; }
 .entity-profiles-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 10px; }
 .entity-profiles-grid > div { min-width:0; }
 

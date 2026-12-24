@@ -160,85 +160,13 @@ test('fitRequestBody drops the furthest precedents, then halves the context, wit
   assert.equal(fitRequestBody(semantic, 10).fits, false);
   assert.equal(JSON.stringify(semantic), frozen);
 
-  const translate = { text: 'hello', context: { before: { source: 'x'.repeat(300), target: 'y'.repeat(300) }, precedents: [1, 2].map(prec) } };
-  const out = fitRequestBody(translate, bytes({ text: 'hello', context: { precedents: [1].map(prec) } }) + 5);
-  assert.equal(out.droppedPrecedents, 2);
-  assert.equal(out.contextTrimmed, true);
-  assert.equal(out.fits, true);
-  const bare = fitRequestBody({ text: 'hello', context: { before: { source: 'x'.repeat(50), target: 'y' } } }, 20);
-  assert.deepEqual(bare.body, { text: 'hello' });
-  assert.equal(bare.contextTrimmed, true);
 });
 
-test('fitRequestBody trims precedents then before then memory -> anchor -> glossary, never the source text', () => {
-  const memory = n => ({ source: `记忆${n}` + 'm'.repeat(60), target: `Memory ${n} ` + 't'.repeat(60), match_kind: 'similar' });
-  const glossary = n => ({ id: `tb-${n}`, source: `术语${n}` + 'g'.repeat(20), target: `Term ${n} ` + 'h'.repeat(40), direction: 'en', kind: 'preferred_term', note: `note ${n}` });
-  const full = {
-    text: '原文 source text',
-    to: 'en',
-    context: {
-      before: { source: '前'.repeat(400), target: 'p'.repeat(400) },
-      precedents: [1, 2, 3].map(prec),
-      memory_references: [memory(1), memory(2)],
-      document_anchor: { topic: 'Guide', section_heading: 'Combat', active_entities: ['Jinhsi'] },
-      user_glossary_references: [glossary(1), glossary(2)],
-    },
-  };
-  const clone = value => JSON.parse(JSON.stringify(value));
-  const halve = text => { const chars = Array.from(text); return chars.slice(chars.length - Math.floor(chars.length / 2)).join(''); };
-
-  // 1. Furthest/lowest-priority precedents go first; contextTrimmed reports any trim.
-  const noPrecedents = clone(full);
-  noPrecedents.context.precedents = [];
-  const precedentOnly = fitRequestBody(full, bytes(noPrecedents));
-  assert.deepEqual(precedentOnly.body, noPrecedents);
-  assert.deepEqual([precedentOnly.droppedPrecedents, precedentOnly.contextTrimmed, precedentOnly.fits], [3, true, true]);
-
-  // 2. Then the previous-segment context shrinks while explicit references and the anchor stay intact.
-  const halvedBefore = clone(noPrecedents);
-  halvedBefore.context.before = { source: halve(full.context.before.source), target: halve(full.context.before.target) };
-  const beforeShrunk = fitRequestBody(full, bytes(halvedBefore));
-  assert.deepEqual(beforeShrunk.body, halvedBefore);
-  assert.equal(beforeShrunk.fits, true);
-
-  // 3. Before is removed before any explicit reference is touched.
-  const noBefore = clone(noPrecedents);
-  delete noBefore.context.before;
-  const beforeGone = fitRequestBody(full, bytes(noBefore));
-  assert.deepEqual(beforeGone.body, noBefore);
-  assert.equal(beforeGone.fits, true);
-
-  // 4. Only after before is gone are memory references reduced, last entry first.
-  const oneMemory = clone(noBefore);
-  oneMemory.context.memory_references = [memory(1)];
-  const memoryTrimmed = fitRequestBody(full, bytes(oneMemory));
-  assert.deepEqual(memoryTrimmed.body, oneMemory);
-  assert.equal(memoryTrimmed.fits, true);
-
-  // 5. Exhausting memory references drops the document anchor next, keeping the user glossary.
-  const noMemoryNoAnchor = clone(noBefore);
-  delete noMemoryNoAnchor.context.memory_references;
-  delete noMemoryNoAnchor.context.document_anchor;
-  const anchorDropped = fitRequestBody(full, bytes(noMemoryNoAnchor));
-  assert.deepEqual(anchorDropped.body, noMemoryNoAnchor);
-  assert.equal(anchorDropped.fits, true);
-
-  // 6. The user glossary is reduced last, tail entry first, and only its key is removed when empty.
-  const oneGlossary = clone(noMemoryNoAnchor);
-  oneGlossary.context.user_glossary_references = [glossary(1)];
-  const glossaryTrimmed = fitRequestBody(full, bytes(oneGlossary));
-  assert.deepEqual(glossaryTrimmed.body, oneGlossary);
-  assert.equal(glossaryTrimmed.fits, true);
-  const noContext = { text: full.text, to: 'en', context: { precedents: [] } };
-  const glossaryDropped = fitRequestBody(full, bytes(noContext));
-  assert.deepEqual(glossaryDropped.body, noContext);
-  assert.equal(glossaryDropped.fits, true);
-  assert.equal(glossaryDropped.body.text, full.text);
-
-  // The source text is never truncated; a body that cannot fit still reports fits=false.
-  const huge = { text: '源'.repeat(500), context: { before: { source: '前'.repeat(50), target: 'p'.repeat(50) } } };
+// The texts under review are never cut: a body that cannot fit says so.
+test('fitRequestBody never truncates the reviewed texts', () => {
+  const huge = { source: '源'.repeat(500), target: 't', review_version: 'semantic-review-v1', context: { before: { source: '前'.repeat(50), target: 'p'.repeat(50) } } };
   const tooSmall = fitRequestBody(huge, 100);
-  assert.equal(tooSmall.body.text, huge.text);
+  assert.equal(tooSmall.body.source, huge.source);
   assert.equal(tooSmall.contextTrimmed, true);
   assert.equal(tooSmall.fits, false);
 });

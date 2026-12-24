@@ -23,9 +23,7 @@ import { isLong, sessionReviewFeatures } from '../../lib/long-review';
 import { judgedReport, layerTwoCounts, layerTwoRows, structureSummary, structureViews } from '../../lib/structure-layer';
 import {
   CAPABILITY_KNOWLEDGE_RETRIEVAL,
-  CAPABILITY_LONG_DOC_LEDGER,
   CAPABILITY_PROMPT_REFERENCES,
-  CAPABILITY_USER_MEMORY_CONTEXT,
 } from '../../lib/knowledge-query.js';
 import { CAPABILITY_KNOWLEDGE_INSPECT } from '../../lib/knowledge-inspect.js';
 import { detectSingleTermCandidate, extractWordAtCaret } from '../../lib/content-intent';
@@ -898,9 +896,6 @@ export function DocumentWorkspace() {
   const localizedTermsCandidatesOn = localizedTermsOn && !!capabilities?.includes(CAPABILITY_LOCALIZED_TERMS_CANDIDATES);
   const promptRefsOn = !!capabilities?.includes(CAPABILITY_PROMPT_REFERENCES);
   const contextOn = !!capabilities?.includes(CAPABILITY_TRANSLATION_CONTEXT);
-  const longDocLedgerOn = contextOn
-    && !!capabilities?.includes(CAPABILITY_USER_MEMORY_CONTEXT)
-    && !!capabilities?.includes(CAPABILITY_LONG_DOC_LEDGER);
 
   const { sourceHighlights, targetHighlights, omittedHighlights } = useMemo(
     () => buildWorkspaceHighlights({
@@ -1231,7 +1226,7 @@ export function DocumentWorkspace() {
           lang={lang} doc={doc} reviewDraft={effectiveReviewDraft} pool={pool} inspectorTab={activeTab}
           open={reviewOpen} onReveal={reviewOpen ? undefined : () => showInspector('review')} onAttentionChange={reportAttention}
           onSelectTab={selectInspectorTab} reviewBadgeCount={reviewBadgeCount} reconciled={reconciled}
-          readyCount={ready.length} longDocLedgerOn={longDocLedgerOn}
+          readyCount={ready.length}
           scanReady={consistencyScanReady}
           retryScan={retryScan}
           consistencyScan={consistencyScan} consistencyScanError={consistencyScanError}
