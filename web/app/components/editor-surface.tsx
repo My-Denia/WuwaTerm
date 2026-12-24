@@ -237,9 +237,17 @@ function TextareaPane({
     onEditRef.current = onEdit;
   });
 
+  const mountValueRef = useRef(value);
   useLayoutEffect(() => {
     const el = boxRef.current;
     if (!el) return;
+    // The server renders this box, so it takes typing before the page is ready. React leaves those words on screen at
+    // hydration and writes the draft over them at its next render, unless the draft is told about them here.
+    if (el.value !== normalizeLineBreaks(mountValueRef.current)) {
+      submittedRef.current = el.value;
+      latestRef.current = el.value;
+      onEditRef.current(el.value, { composing: false });
+    }
     const handoff = consumeRef.current();
     if (handoff) {
       if (handoff.selection) {
@@ -289,6 +297,8 @@ function TextareaPane({
       placeholder={placeholder}
       disabled={disabled}
       hidden={hidden}
+      // A browser that restored old text on reload or back would have it taken for typing above.
+      autoComplete="off"
       aria-describedby={describedBy}
       onFocus={event => onStateSnapshot(captureTextareaSnapshot(event.currentTarget, submittedRef.current))}
       onBlur={event => {
