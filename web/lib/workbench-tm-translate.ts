@@ -3,7 +3,7 @@
 // comes back where it belongs. Zero React imports.
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
-  changeOf, documentOf, hasWritten, insertionOf, noteWritten, planOf, segmentRows, setDocument, writePair, writtenAt,
+  changeOf, documentOf, hasWritten, insertionOf, isUnsaid, markSaid, noteWritten, planOf, segmentRows, setDocument, writePair, writtenAt,
 } from './draft-ownership.ts';
 import { draftSlot, translateUnit } from './document-stream.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
@@ -334,8 +334,8 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   const planned = planOf(sentDraft);
   // Said once, by the press that takes it in: translation the user wrote, and what an opened manuscript already holds.
   let hand = planned.notices.filter(notice => notice.kind === 'manual' || notice.kind === 'kept');
-  if (host.rt.inferred && planned.pending.length) {
-    host.rt.inferred = false;
+  if (isUnsaid(sentDraft) && planned.pending.length) {
+    markSaid(sentDraft);
     hand = [...hand.filter(notice => notice.kind !== 'kept'), ...kept_notices(sentDraft.source, planned)];
   }
   if (hand.length) host.setState({ handNotices: { source: sentDraft.source, notices: hand } });
@@ -427,6 +427,8 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const splices: DraftEditSplices | undefined = staged || plan.kind === 'blank' ? undefined : { target: machineSplice };
     const nextDraft: Draft = { ...workingDraft, target: nextTarget, alignments: nextAlignments };
     setDocument(nextDraft, landed);
+    // A run that starts over writes into a state of its own, not the one on screen.
+    markSaid(nextDraft);
     // The review view's segment holding this unit's source, which may hold several units: as the view was cut before the
     // reply landed, or else after it. While the whole manuscript counts as one segment, the view cannot say which.
     const cut = [workingDraft, nextDraft].map(draft => segmentInputs(draft).items).find(items => items.length > 1);
@@ -472,7 +474,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
       entryKind: 'batch_segment',
       translationKind: kind,
       sourceText: sourceCore,
-      targetText: segment.text,
+      targetText: segment.text.replace(/^ /, ''),
       sourceRevision: nextSourceRevision,
       targetRevision: nextTargetRevision,
       references,
@@ -484,7 +486,6 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
       ...(fillRemap ? { invalidated: fillRemap.invalidated } : {}),
       remember: Boolean(staged) || editedSince,
       notice: lostAlignments ?? (done ? 'sem:translateRunDone' : null),
-      contextTrimmed: host.getState().contextTrimmed,
       extraPatch: () => {
         const liveState = host.getState();
         const stagedRefs = staged?.segmentPromptReferences
@@ -613,7 +614,7 @@ export async function startIncrementalTmTranslateRun(
     && host.rt.tmPrepareGeneration === prepGen
     && host.rt.documentEpoch === epoch
     && host.getState().draft === startDraft;
-  host.setState({ tmPreparing: true, contextTrimmed: false });
+  host.setState({ tmPreparing: true });
 
   try {
     if (host.getState().capabilities === null && host.rt.capabilitiesPromise) {
@@ -1136,7 +1137,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
   const range = { start: view.pair.source.core_start, end: view.pair.source.core_end };
   const abort = new AbortController();
   host.rt.pairAbort = abort;
-  host.setState({ pairTranslating: view.pair.index, tmReceipt: null, contextTrimmed: false });
+  host.setState({ pairTranslating: view.pair.index, tmReceipt: null });
   const gone = () => host.rt.disposed || host.rt.documentEpoch !== epoch || abort.signal.aborted;
   const changed = () => {
     const latest = host.getState().draft;
@@ -1233,7 +1234,6 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
         invalidated: remap.invalidated,
         splices: { target: splice },
         notice: alignmentNotice(latest.alignments, remap) ?? notice,
-        contextTrimmed: host.getState().contextTrimmed,
         extraPatch: () => ({
           untouchedMachineTargetSegments: nextUntouchedMachine,
           paragraphProtection: nextProtection,

@@ -1189,4 +1189,8 @@ export function realign(doc: Document, alignments: readonly AlignmentRow[]): Doc
   return alignments.length ? now.with({ uncertain: false }) : now;
 }
 
+/** Source ranges that have no translation, in UTF-16. */
+export const untranslatedSpans = (doc: Document): Span[] => (
+  _blocks(doc, () => {})[0].filter(block => !block.keys.size).map((block): Span => [block.start, block.end]));
+
 export { SPACE, _pieces, _recover };

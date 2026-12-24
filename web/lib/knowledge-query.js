@@ -6,10 +6,6 @@ import { wireShape } from './wire-pick.js';
 export const CAPABILITY_KNOWLEDGE_RETRIEVAL = 'knowledge-retrieval-v1';
 export const CAPABILITY_PROMPT_REFERENCES = 'prompt-references-v1';
 export const CAPABILITY_USER_MEMORY_CONTEXT = 'user-memory-context-v1';
-// Core ADR 0026: widens the document anchor with a heading breadcrumb, graded
-// rendering authority, and character profiles. A Core without it keeps the
-// pre-ledger DocumentAnchorBody shape.
-export const CAPABILITY_LONG_DOC_LEDGER = 'long-doc-ledger-v1';
 
 export const USER_GLOSSARY_DIRECTIONS = Object.freeze(/** @type {const} */ (['en', 'zh']));
 export const USER_GLOSSARY_KINDS = Object.freeze(/** @type {const} */ ([
@@ -33,30 +29,16 @@ export const USER_MEMORY_CONTEXT_LIMITS = Object.freeze({
   termbaseSource: 120,
   termbaseTarget: 160,
   termbaseNote: 160,
-  documentAnchorBase: 280,
-  documentAnchorTotal: 420,
-  documentAnchorTopic: 120,
-  documentAnchorHeading: 120,
-  documentAnchorEntities: 8,
   documentAnchorEntity: 60,
-  documentAnchorEstablishedRenderings: 6,
   documentAnchorRenderingSide: 60,
   memoryReferences: 3,
   memoryReferenceSide: 400,
 });
 
-/**
- * long-doc-ledger-v1 bounds (Core ADR 0026). Kept apart from USER_MEMORY_CONTEXT_LIMITS so the
- * pre-ledger extractor and the old Core contract stay exactly as they were; the BFF projects an
- * anchor back to the old bounds when Core does not advertise this capability.
- */
+/** Bounds of the character profiles a document request carries (Core ADR 0026). */
 export const LONG_DOC_LEDGER_LIMITS = Object.freeze({
-  documentAnchorTotal: 720,
-  documentAnchorEstablishedRenderings: 12,
   documentAnchorEntityProfiles: 6,
   documentAnchorEntityProfileScalars: 180,
-  documentAnchorPathLevels: 3,
-  documentAnchorPath: 120,
   documentAnchorProfileAddress: 24,
 });
 

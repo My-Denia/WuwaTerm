@@ -18,7 +18,7 @@ export const STATE_VERSION = 1;
 const INK = /[^\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
 const UNCERTAIN = 1;
 const BY_LINE = 2;
-const INFERRED = 4;
+export const INFERRED = 4;
 const ORIGINAL = 1;
 const MIXED = 2;
 

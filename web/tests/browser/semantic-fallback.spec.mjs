@@ -44,7 +44,7 @@ test('a long manuscript keeps its segment panel, per-segment term check and manu
   // manuscript-v3 SPEC "Writing": the finished per-segment term results are saved with the manuscript (they used to be
   // export-only), and they are also exported.
   const saved = JSON.parse((await downloadFrom(page, '保存稿件')).text);
-  expect(saved.format).toBe('wuwaterm-manuscript-v3');
+  expect(saved.format).toBe('wuwaterm-manuscript-v8');
   expect(saved.segments.map(r => r.status)).toEqual(['done', 'done', 'done', 'done']);
   const result = JSON.parse((await downloadFrom(page, '导出当前结果')).text);
   expect(result.segment_term_reports.map(r => [r.segment, r.stale])).toEqual([[1, false], [2, false], [3, false], [4, false]]);

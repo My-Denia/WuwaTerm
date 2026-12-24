@@ -540,7 +540,7 @@ test('a v2 manuscript with semantic records imports and restores its decisions',
   const parts = [];
   for await (const chunk of stream) parts.push(chunk);
   const saved = JSON.parse(Buffer.concat(parts).toString('utf-8'));
-  expect(saved.format).toBe('wuwaterm-manuscript-v2');
+  expect(saved.format).toBe('wuwaterm-manuscript-v8');
   expect(saved.semantic_decisions).toEqual(parsed.semantic_decisions);
 });
 

@@ -33,7 +33,6 @@ const realFetch = globalThis.fetch;
 const REQUIRED_CAPABILITIES = [
   'translation-context-v1',
   'user-memory-context-v1',
-  'long-doc-ledger-v1',
   'prompt-references-v1',
   'knowledge-retrieval-v1',
   'document-translation-v1',

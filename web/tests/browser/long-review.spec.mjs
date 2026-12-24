@@ -66,7 +66,7 @@ test('a saved long manuscript reopens with its results, choices and position; an
   await expect(chip(page, 2)).toHaveAttribute('data-current', 'true');
 
   const file = JSON.parse((await downloadFrom(page, '保存稿件')).text);
-  expect(file.format).toBe('wuwaterm-manuscript-v3');
+  expect(file.format).toBe('wuwaterm-manuscript-v8');
   expect(file.segments.map(r => r.status)).toEqual(['done', 'done', 'done', 'done']);
   expect(file.progress).toEqual({ current: 2, completed: [1] });
   // A choice that needs reconfirmation: unconfirmed in a done record (SPEC "Segment choice"). The file stays valid.
@@ -379,8 +379,8 @@ test('a handled semantic suggestion stays handled after saving a v3 manuscript, 
   await expect(page.getByRole('button', { name: `${S.statusHandled} 1`, exact: true })).toBeVisible();
   const saved = (await downloadFrom(page, '保存稿件')).text;
   const file = JSON.parse(saved);
-  // A long manuscript always saves as v3 (SPEC "Writing"); the decision is in its v2 part.
-  expect(file.format).toBe('wuwaterm-manuscript-v3');
+  // The decision is in the v2 part of the file.
+  expect(file.format).toBe('wuwaterm-manuscript-v8');
   expect(file.semantic_decisions.map(d => d.decision)).toEqual(['ignored']);
 
   const { page: again, rec: rec2 } = await reopen(context, saved, { capabilities: undefined });

@@ -8,6 +8,7 @@ import {
   MAX_V7_WORKFILE_BYTES,
   WORKFILE_FORMAT_V6,
   WORKFILE_FORMAT_V7,
+  WORKFILE_FORMAT_V8,
   entityProfileNameKey,
   leaveGuardActive,
   manuscriptSaveView,
@@ -61,8 +62,8 @@ test('v7 round-trip preserves CSV skeleton, paragraph protection, semantic state
   const saved = doc.save();
   assert.ok(saved);
   const v7 = JSON.parse(saved.content);
-  assert.equal(v7.format, WORKFILE_FORMAT_V7);
-  assert.equal(Object.keys(v7).length, 17);
+  assert.equal(v7.format, WORKFILE_FORMAT_V8);
+  assert.equal(Object.keys(v7).length, 18);
   assert.deepEqual(v7.entity_profiles, [
     { name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '令尹' },
     { name: '漂泊者', rendering: 'Rover', pronoun: 'they', address: '' },
@@ -174,7 +175,7 @@ test('editing only entityProfiles marks the manuscript dirty, participates in un
   };
   const fallbackCanonical = await computer.compute(input);
   assert.equal(fallbackCanonical, computer.computeSync(input));
-  assert.equal(JSON.parse(fallbackCanonical).format, WORKFILE_FORMAT_V7);
+  assert.equal(JSON.parse(fallbackCanonical).format, WORKFILE_FORMAT_V8);
   assert.equal(JSON.parse(fallbackCanonical).entity_profiles.length, 2);
   computer.dispose();
 
@@ -305,7 +306,7 @@ test('clearing the last profile on an imported or saved profile-only v7 manuscri
   assert.equal(maker.upsertEntityProfile({ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' }).ok, true);
   const savedProfileOnly = maker.save();
   assert.ok(savedProfileOnly);
-  assert.equal(JSON.parse(savedProfileOnly.content).format, WORKFILE_FORMAT_V7);
+  assert.equal(JSON.parse(savedProfileOnly.content).format, WORKFILE_FORMAT_V8);
 
   // Saving then clearing the last profile diverges from downloadedCanonical and stays guarded.
   maker.clearEntityProfiles();
@@ -369,30 +370,28 @@ test('clearing the last profile on an imported or saved profile-only v7 manuscri
   opened.dispose();
 });
 
-test('clearing entityProfiles downgrades saved format to v6 or lower, and switching/clearing/opening v1-v6 resets profiles', async () => {
-  // v7 with CSV skeleton + protection -> clear profiles -> saves as v6.
+test('cleared entityProfiles leave the saved file, and switching/clearing/opening v1-v6 resets profiles', async () => {
+  // CSV skeleton + protection -> clear profiles -> the save has no profiles.
   const doc = createWorkbenchController({ initialMode: 'manuscript' });
   await doc.importFile(fileOf('table.csv', 'id,zh,en\n1,今汐,Jinhsi\n'));
   doc.editText('target', 'Jinhsi edited');
   doc.upsertEntityProfile({ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' });
-  assert.equal(JSON.parse(doc.save().content).format, WORKFILE_FORMAT_V7);
+  assert.equal(JSON.parse(doc.save().content).entity_profiles.length, 1);
   doc.clearEntityProfiles();
-  const downgradedV6 = JSON.parse(doc.save().content);
-  assert.equal(downgradedV6.format, WORKFILE_FORMAT_V6);
-  assert.equal(Object.hasOwn(downgradedV6, 'entity_profiles'), false);
-  assert.equal(downgradedV6.format_envelope.kind, 'csv');
-  assert.equal(downgradedV6.paragraph_protection.length, 1);
+  const cleared = JSON.parse(doc.save().content);
+  assert.equal(cleared.format, WORKFILE_FORMAT_V8);
+  assert.deepEqual(cleared.entity_profiles, []);
+  assert.equal(cleared.format_envelope.kind, 'csv');
+  assert.equal(cleared.paragraph_protection.length, 1);
 
-  // Plain manuscript with profiles -> clear profiles -> saves as v1 (lowest expressible format).
+  // Plain manuscript with profiles -> clear profiles.
   const plain = createWorkbenchController({ initialMode: 'manuscript' });
   plain.replaceWithText('今汐出发。');
   plain.editText('target', 'Jinhsi departs.');
   plain.upsertEntityProfile({ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' });
-  assert.equal(JSON.parse(plain.save().content).format, WORKFILE_FORMAT_V7);
+  assert.equal(JSON.parse(plain.save().content).entity_profiles.length, 1);
   plain.clearEntityProfiles();
-  const downgradedV1 = JSON.parse(plain.save().content);
-  assert.equal(downgradedV1.format, 'wuwaterm-manuscript-v1');
-  assert.equal(Object.hasOwn(downgradedV1, 'entity_profiles'), false);
+  assert.deepEqual(JSON.parse(plain.save().content).entity_profiles, []);
 
   // Opening a v6 workfile resets entityProfiles to [], and undoing restores them.
   plain.upsertEntityProfile({ name: '长离', rendering: 'Changli', pronoun: 'she', address: '' });
@@ -550,7 +549,7 @@ test('conflict-resolution save preserves entityProfiles in the saved v7 workfile
   const resolved = doc.resolveConflictingChoicesAndSave();
   assert.ok(resolved);
   const parsed = JSON.parse(resolved.content);
-  assert.equal(parsed.format, WORKFILE_FORMAT_V7);
+  assert.equal(parsed.format, WORKFILE_FORMAT_V8);
   assert.deepEqual(parsed.entity_profiles, [
     { name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' },
   ]);
