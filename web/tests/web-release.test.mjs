@@ -367,3 +367,43 @@ test('stage uses the created draft id when the release list lags behind creation
     assert.equal(wrong.uploads.length, 0);
   }
 });
+
+test('stage-sites-dist carries reachable previous chunks and hashed workers, skips identical ones, and refuses differing workers', t => {
+  const root = mkdtempSync(join(tmpdir(), 'stage-sites-dist-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const script = new URL('../scripts/stage-sites-dist.mjs', import.meta.url).pathname;
+  const previous = join(root, 'previous');
+  const current = join(root, 'current');
+  for (const dir of [previous, current]) {
+    mkdirSync(join(dir, 'client/_next/static/chunks'), { recursive: true });
+    mkdirSync(join(dir, 'client/_next/static/workers'), { recursive: true });
+  }
+  writeFileSync(join(previous, 'client/vinext-client-entry-manifest.json'), JSON.stringify({ entry: '_next/static/chunks/AAAAAAAA.js' }));
+  writeFileSync(
+    join(previous, 'client/_next/static/chunks/AAAAAAAA.js'),
+    'const w1 = new URL("/_next/static/workers/523632f6-C8l7NQf2.js", ""+import.meta.url);\n'
+      + 'const w2 = new URL("/_next/static/workers/b62af764-SAMEHASH.js", import.meta.url);\n',
+  );
+  writeFileSync(join(previous, 'client/_next/static/workers/523632f6-C8l7NQf2.js'), 'self.postMessage("old");\n');
+  writeFileSync(join(previous, 'client/_next/static/workers/b62af764-SAMEHASH.js'), 'self.postMessage("shared");\n');
+  writeFileSync(join(previous, 'client/_next/static/workers/deadbeef-UNUSED01.js'), 'self.postMessage("unused");\n');
+
+  writeFileSync(join(current, 'client/vinext-client-entry-manifest.json'), JSON.stringify({ entry: '_next/static/chunks/BBBBBBBB.js' }));
+  writeFileSync(join(current, 'client/_next/static/chunks/BBBBBBBB.js'), 'export const v = 2;\n');
+  writeFileSync(join(current, 'client/_next/static/workers/b62af764-SAMEHASH.js'), 'self.postMessage("shared");\n');
+
+  const first = execFileSync(process.execPath, [script, '--current', current, '--previous', previous], { encoding: 'utf8' });
+  assert.match(first, /2 asset\(s\).*added; 1 reachable previous asset\(s\) unchanged/);
+  assert.equal(readFileSync(join(current, 'client/_next/static/chunks/AAAAAAAA.js'), 'utf8').includes('523632f6-C8l7NQf2.js'), true);
+  assert.equal(readFileSync(join(current, 'client/_next/static/workers/523632f6-C8l7NQf2.js'), 'utf8'), 'self.postMessage("old");\n');
+  assert.equal(readdirSync(join(current, 'client/_next/static/workers')).sort().join(','), '523632f6-C8l7NQf2.js,b62af764-SAMEHASH.js');
+
+  const rerun = execFileSync(process.execPath, [script, '--current', current, '--previous', previous], { encoding: 'utf8' });
+  assert.match(rerun, /0 asset\(s\), 0 bytes added; 3 reachable previous asset\(s\) unchanged/);
+
+  writeFileSync(join(current, 'client/_next/static/workers/b62af764-SAMEHASH.js'), 'self.postMessage("tampered");\n');
+  assert.throws(
+    () => execFileSync(process.execPath, [script, '--current', current, '--previous', previous], { stdio: 'pipe' }),
+    /exists in both artifacts with different content/,
+  );
+});
