@@ -56,6 +56,7 @@ from .knowledge_probes import (
     find_case_insensitive_spans,
     quote_fts5_phrase,
 )
+from .name_boundary import load_name_boundary_table
 from .normalize import has_cjk, normalize_text
 
 
@@ -768,6 +769,9 @@ _CHANNEL_WEIGHTS: dict[RetrievalChannel, float] = {
 _SQL_IN_CHUNK = 200
 _EVIDENCE_UNION_CHUNK = 50
 _EN_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
+_PHRASE_DASH_TABLE = str.maketrans(
+    {ch: "-" for ch in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\uff0d"}
+)
 
 # Deterministic lightweight context-disambiguation cues & moderate score nudges.
 # All adjustments are additive ranking signals and never hard-filter candidates.
@@ -1043,6 +1047,7 @@ class KnowledgeBaseReader:
         self._phrase_index: (
             tuple[
                 tuple[KnowledgePhrase, ...],
+                tuple[str, ...],
                 dict[str, tuple[int, ...]],
                 dict[str, tuple[int, ...]],
                 int,
@@ -1488,6 +1493,7 @@ class KnowledgeBaseReader:
         self,
     ) -> tuple[
         tuple[KnowledgePhrase, ...],
+        tuple[str, ...],
         dict[str, tuple[int, ...]],
         dict[str, tuple[int, ...]],
         int,
@@ -1495,6 +1501,7 @@ class KnowledgeBaseReader:
         cached = self._phrase_index
         if cached is not None:
             return cached
+        fold = load_name_boundary_table().fold
         best_by_key: dict[tuple[str, str], KnowledgePhrase] = {}
         for row in self._conn.execute(
             "SELECT phrase_zh, phrase_en, support, dice, pmi FROM kb_phrases "
@@ -1526,12 +1533,17 @@ class KnowledgeBaseReader:
             ):
                 best_by_key[dedup_key] = phrase
         rows = tuple(best_by_key.values())
+        folded_zh_rows = tuple(
+            phrase.phrase_zh if phrase.phrase_zh.isascii() else phrase.phrase_zh.translate(fold)
+            for phrase in rows
+        )
         zh_buckets: dict[str, list[int]] = {}
         en_index: dict[str, list[int]] = {}
         max_en_words = 1
         for idx, phrase in enumerate(rows):
-            if len(phrase.phrase_zh) >= 2:
-                zh_buckets.setdefault(phrase.phrase_zh[:2], []).append(idx)
+            folded_zh = folded_zh_rows[idx]
+            if len(folded_zh) >= 2:
+                zh_buckets.setdefault(folded_zh[:2], []).append(idx)
             en_tokens = tuple(_tok.casefold() for _tok in _EN_TOKEN_RE.findall(phrase.phrase_en))
             en_norm = " ".join(en_tokens)
             if en_norm:
@@ -1539,6 +1551,7 @@ class KnowledgeBaseReader:
                 max_en_words = max(max_en_words, len(en_tokens))
         index = (
             rows,
+            folded_zh_rows,
             {key: tuple(value) for key, value in zh_buckets.items()},
             {key: tuple(value) for key, value in en_index.items()},
             max_en_words,
@@ -1549,21 +1562,27 @@ class KnowledgeBaseReader:
     def query_phrases(self, text: str) -> tuple[KnowledgePhrase, ...]:
         """Return verified official compound phrases that occur in ``text``.
 
-        Matches the Chinese phrase as a substring and the English phrase on
-        word boundaries, then orders the hits longest first so a maximal
+        Folds Traditional Chinese characters 1-to-1 to Simplified via the
+        shared ``name_boundary`` table so Traditional input finds simplified
+        ``kb_phrases`` rows without shifting offsets, normalizes dash variants
+        on the English side, and orders hits longest first so a maximal
         compound wins over its fragments.
         """
         if not self._has_structured_tables or not text:
             return ()
-        rows, zh_buckets, en_index, max_en_words = self._load_phrase_index()
+        rows, folded_zh_rows, zh_buckets, en_index, max_en_words = self._load_phrase_index()
         if not rows:
             return ()
         matched: set[int] = set()
-        for start in range(len(text) - 1):
-            for idx in zh_buckets.get(text[start : start + 2], ()):
-                if text.startswith(rows[idx].phrase_zh, start):
+        folded_text = (
+            text if text.isascii() else text.translate(load_name_boundary_table().fold)
+        )
+        for start in range(len(folded_text) - 1):
+            for idx in zh_buckets.get(folded_text[start : start + 2], ()):
+                if folded_text.startswith(folded_zh_rows[idx], start):
                     matched.add(idx)
-        tokens = [_tok.casefold() for _tok in _EN_TOKEN_RE.findall(text)]
+        en_text = text if text.isascii() else text.translate(_PHRASE_DASH_TABLE)
+        tokens = [_tok.casefold() for _tok in _EN_TOKEN_RE.findall(en_text)]
         if tokens:
             for start in range(len(tokens)):
                 for width in range(1, min(max_en_words, len(tokens) - start) + 1):

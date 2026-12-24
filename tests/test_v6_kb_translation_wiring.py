@@ -638,3 +638,74 @@ def test_runtime_runs_no_second_prompt_admission(
         assert calls == 1
     finally:
         translator.close_knowledge_reader()
+
+
+def test_traditional_chinese_matches_simplified_kb_phrases_with_source_offsets(
+    tmp_path: Path,
+) -> None:
+    terms_db = tmp_path / "terms.db"
+    revision = make_terms_db(
+        terms_db,
+        records=(
+            TermRecord(
+                "core_term",
+                "fixture",
+                "1",
+                "1",
+                "震谐",
+                "Tune Rupture",
+                localizations=(("zh-Hant", "震諧"),),
+            ),
+            TermRecord(
+                "core_term",
+                "fixture",
+                "2",
+                "2",
+                "共鸣者",
+                "Resonator",
+                localizations=(("zh-Hant", "共鳴者"),),
+            ),
+        ),
+    )
+    root = _write_structured_wutheringdata(tmp_path / "structured")
+    kb_path = tmp_path / "knowledge.db"
+    build_knowledge_database(
+        root,
+        kb_path,
+        terms_db_revision=revision,
+        source_provenance=_provenance(),
+    )
+    with closing(sqlite3.connect(kb_path)) as conn:
+        conn.executemany(
+            "INSERT OR REPLACE INTO kb_phrases(phrase_zh, phrase_en, support, dice, pmi) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [
+                ("偏谐值", "off-tune", 203, 0.98, 10.5),
+                ("恒谐", "tune concord", 57, 1.0, 12.4),
+                ("集谐", "tune strain", 134, 0.99, 11.1),
+            ],
+        )
+        conn.commit()
+
+    translator = _translator(terms_db, kb_path)
+    try:
+        hant_text = "鳴潮共鳴者使用偏諧值、恆諧、集諧與震諧。"
+        _exact, plan = translator.plan_translation(hant_text, to_chinese=False)
+        assert plan is not None and plan.domain_knowledge_render is not None
+        by_en = {
+            cand.en: cand
+            for cand in plan.domain_knowledge_render.selected_candidates
+        }
+        assert set(by_en) >= {"off-tune", "tune concord", "tune strain"}
+        for en, expected_surface in (
+            ("off-tune", "偏諧值"),
+            ("tune concord", "恆諧"),
+            ("tune strain", "集諧"),
+        ):
+            cand = by_en[en]
+            assert cand.source_surface == expected_surface
+            assert cand.matched_source_spans
+            start, end = cand.matched_source_spans[0]
+            assert hant_text[start:end] == expected_surface
+    finally:
+        translator.close_knowledge_reader()

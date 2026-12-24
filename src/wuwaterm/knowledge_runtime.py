@@ -54,6 +54,7 @@ from .knowledge_db import (
     kb_builder_identity_mismatches,
 )
 from .lookup import TermService
+from .name_boundary import load_name_boundary_table
 from .term_preparation import without_cut_names
 
 
@@ -539,7 +540,10 @@ def _latin_phrase_spans(text: str, phrase: str) -> tuple[tuple[int, int], ...]:
 
 def _phrase_source_spans(text: str, surface: str) -> tuple[tuple[int, int], ...]:
     if any(_is_cjk_char(char) for char in surface):
-        return _literal_spans(text, surface)
+        fold = load_name_boundary_table().fold
+        folded_text = text if text.isascii() else text.translate(fold)
+        folded_surface = surface if surface.isascii() else surface.translate(fold)
+        return _literal_spans(folded_text, folded_surface)
     return _latin_phrase_spans(text, surface)
 
 

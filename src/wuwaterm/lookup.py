@@ -55,6 +55,7 @@ from .term_matching import (
     exact_lockable_source_records,
     is_cjk_character,
     is_eligible_lockable,
+    merge_quoted_inner_candidates,
     model_reference_candidates,
     soft_casing_reference_index,
     uninflected_english_surfaces,
@@ -554,6 +555,9 @@ def build_lockable_snapshot(
         uninflected=uninflected,
     )
     _merge_zh_hant_reference_candidates(candidates, hant_owners, sources, excluded)
+    resolved_reference_only |= merge_quoted_inner_candidates(
+        candidates, sources, excluded
+    )
     skills = skill_references(entries, pre_exclusion_sources, excluded)
     soft_sources = frozenset(candidates.keys() - {source for source, _pair in rows})
     source_categories = MappingProxyType(

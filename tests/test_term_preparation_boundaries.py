@@ -767,3 +767,182 @@ def test_prepare_protected_terms_batches_visible_segments_in_one_call(sample_db:
     assert _run(batched_matcher) == _run(baseline_matcher)
     assert batch_calls == [(expected_ctx, [(expected_ctx, 0), *expected_segs])]
     assert batched_matcher.select_spans_batch(expected_ctx, expected_segs, allow_plural_inflection=True, nfkc_spellings=bundle.nfkc_spellings) == expected_seg_spans
+
+
+def _build_snapshot_from_records(records: tuple[TermRecord, ...]):
+    from wuwaterm.lookup import build_lockable_snapshot
+    from wuwaterm.models import TermEntry
+    from wuwaterm.normalize import normalize_text
+
+    entries = tuple(
+        TermEntry(
+            id=idx,
+            category=rec.category,
+            zh=rec.zh,
+            en=rec.en,
+            pinyin="",
+            pinyin_abbrev="",
+            source_file=rec.source_file,
+            source_id=rec.source_id,
+            text_key=rec.text_key,
+        )
+        for idx, rec in enumerate(records, start=1)
+    )
+    zh_hant = tuple(
+        (idx, surface, normalize_text(surface))
+        for idx, rec in enumerate(records, start=1)
+        for lang, surface in rec.localizations
+        if lang == "zh-Hant"
+    )
+    return build_lockable_snapshot({}, entries, zh_hant_surfaces=zh_hant)
+
+
+def test_dash_surface_variants_match_en_em_and_fullwidth_dashes() -> None:
+    from wuwaterm.term_matching import select_term_spans
+
+    bundle = _build_snapshot_from_records(
+        (
+            TermRecord(
+                "core_term",
+                "fixture",
+                "1",
+                "1",
+                "【恒谐·偏移】",
+                "Tune Concord - Shifting",
+            ),
+        )
+    )
+    for variant in (
+        "Tune Concord – Shifting",
+        "Tune Concord — Shifting",
+        "Tune Concord－Shifting",
+        "Tune Concord—Shifting",
+    ):
+        text = f"Trigger {variant} now."
+        spans = select_term_spans(
+            text,
+            bundle.eligible_lockable,
+            text,
+            0,
+            nfkc_spellings=bundle.nfkc_spellings,
+            uninflected=bundle.uninflected_sources,
+            matcher=bundle.matcher,
+        )
+        assert [(s.source, text[s.start : s.end]) for s in spans] == [
+            ("Tune Concord - Shifting", variant)
+        ]
+
+
+def test_bracketed_official_terms_match_without_brackets_excluding_ordinary_and_speakers() -> None:
+    from wuwaterm.term_matching import select_term_spans
+
+    bundle = _build_snapshot_from_records(
+        (
+            TermRecord(
+                "core_term",
+                "fixture",
+                "1",
+                "1",
+                "【恒谐·偏移】",
+                "Tune Concord - Shifting",
+                localizations=(("zh-Hant", "【恆諧·偏移】"),),
+            ),
+            TermRecord("core_term", "fixture", "2", "2", "【召唤】", "Summon Weapon"),
+            TermRecord("speaker", "fixture", "3", "3", "【实验记录】", "Experiment Records"),
+        )
+    )
+    text = "使用恒谐·偏移和恒谐・偏移以及恆諧·偏移，不会误配召唤或实验记录。"
+    spans = select_term_spans(
+        text,
+        bundle.eligible_lockable,
+        text,
+        0,
+        nfkc_spellings=bundle.nfkc_spellings,
+        uninflected=bundle.uninflected_sources,
+        matcher=bundle.matcher,
+    )
+    assert [(s.official, text[s.start : s.end]) for s in spans] == [
+        (("【恒谐·偏移】", "Tune Concord - Shifting"), "恒谐·偏移"),
+        (("【恒谐·偏移】", "Tune Concord - Shifting"), "恒谐・偏移"),
+        (("【恒谐·偏移】", "Tune Concord - Shifting"), "恆諧·偏移"),
+    ]
+
+
+def test_leading_the_terms_match_without_the_excluding_single_word_and_speakers() -> None:
+    from wuwaterm.term_matching import select_term_spans
+
+    bundle = _build_snapshot_from_records(
+        (
+            TermRecord("location", "fixture", "1", "1", "无法地带", "The Lawless Zone"),
+            TermRecord("item", "fixture", "2", "2", "见证者", "The Witness"),
+            TermRecord("speaker", "fixture", "3", "3", "伊费尔家族", "The Montelli Family"),
+        )
+    )
+    text = "Enter Lawless Zone while Witness visits Montelli Family."
+    spans = select_term_spans(
+        text,
+        bundle.eligible_lockable,
+        text,
+        0,
+        nfkc_spellings=bundle.nfkc_spellings,
+        uninflected=bundle.uninflected_sources,
+        matcher=bundle.matcher,
+    )
+    assert [(s.source, text[s.start : s.end]) for s in spans] == [
+        ("The Lawless Zone", "Lawless Zone")
+    ]
+
+
+def test_quoted_special_entry_preserves_inner_official_pair_as_competing_reference() -> None:
+    bundle = _build_snapshot_from_records(
+        (
+            TermRecord(
+                "resonator",
+                "fixture",
+                "1",
+                "1",
+                "珂莱塔",
+                "Carlotta",
+                localizations=(("zh-Hant", "珂萊塔"),),
+            ),
+            TermRecord(
+                "speaker",
+                "fixture",
+                "2",
+                "2",
+                "“珂莱塔”",
+                "Carlotta's Mirror Self",
+                localizations=(("zh-Hant", "「珂萊塔」"),),
+            ),
+            TermRecord("resonator", "fixture", "3", "3", "弗洛洛", "Phrolova"),
+            TermRecord("speaker", "fixture", "4", "4", "“弗洛洛”", '"Phrolova"'),
+        )
+    )
+    for text, expected_source in (
+        ("剧情里的“珂莱塔”登场了。", "“珂莱塔”"),
+        ("劇情裡的「珂萊塔」登場了。", "「珂萊塔」"),
+    ):
+        prepared = prepare_term_segment(
+            text,
+            lockable=bundle.eligible_lockable,
+            context_text=text,
+            context_offset=0,
+            categories=bundle.source_categories,
+            reference_only=bundle.reference_only_sources,
+            to_chinese=False,
+            allow_plural_inflection=False,
+            nfkc_spellings=bundle.nfkc_spellings,
+            placeholder_prefix="__WUWA_TERM_0123456789abcdef_",
+            reference_candidates=bundle.reference_candidates,
+            soft_sources=bundle.soft_sources,
+            matcher=bundle.matcher,
+        )
+        assert prepared.locks == ()
+        assert {
+            (ref.source, ref.en, ref.reason) for ref in prepared.references
+        } == {
+            (expected_source, "Carlotta's Mirror Self", "ambiguous_alternative"),
+            (expected_source, "Carlotta", "ambiguous_alternative"),
+        }
+    # Same-meaning quoted entries stay single-meaning.
+    assert len(bundle.reference_candidates["“弗洛洛”"]) == 1
