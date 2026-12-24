@@ -1025,31 +1025,35 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
   load(doc, { source: '第一段。\n\n第二段。', target: '已有译文', direction: 'en', alignments: null });
   assert.equal(doc.resumableTranslate(), 'guess');
 
-  // A dropped hand alignment no longer holds: what waits is what opening the saved file would say.
+  // Dropping every hand alignment of paragraphs that do not match one to one keeps who translated what; removing one
+  // row lets go of what it paired.
   const three = '甲地。\n\n乙地。\n\n丙地。';
   const two = 'One.\n\nThree.';
   const rows = [
     { source: { start: 0, end: 3, text: '甲地。' }, target: { start: 0, end: 4, text: 'One.' } },
     { source: { start: 10, end: 13, text: '丙地。' }, target: { start: 6, end: 12, text: 'Three.' } },
   ];
-  for (const drop of [() => doc.clearAlignments(), () => doc.resetAlignments(), () => doc.removeAlignment(1)]) {
+  for (const [drop, waits] of [
+    [() => doc.clearAlignments(), '乙地。'], [() => doc.resetAlignments(), '乙地。'], [() => doc.removeAlignment(1), '丙地。'],
+  ]) {
     load(doc, { source: three, target: two, direction: 'en', alignments: rows });
     assert.equal(doc.resumableTranslate(), 'known');
     drop();
     route.calls.length = 0;
     doc.startTranslateRun();
     await waitUntil(() => doc.getSnapshot().run.phase === 'done');
-    assert.deepEqual(route.calls.map(call => plan(call.body).text), ['丙地。']);
+    assert.deepEqual(route.calls.map(call => plan(call.body).text), [waits]);
   }
-  // Removing the only, wrong, row leaves nothing to translate a second time.
+  // Removing the only row re-pairs by paragraphs only when that calls nothing waiting translated (Windows
+  // `automatic`), so a wrong row's second paragraph still waits.
   load(doc, { source: three, target: 'One.\n\nTwo.\n\nThree.', direction: 'en', alignments: null });
   assert.equal(doc.recordAlignment(rows[0].source, { start: 0, end: 10, text: 'One.\n\nTwo.' }), true);
   assert.equal(doc.resumableTranslate(), 'known', 'the wrong row leaves the second paragraph waiting');
   doc.removeAlignment(0);
-  assert.equal(doc.resumableTranslate(), null);
+  assert.equal(doc.resumableTranslate(), 'known');
   // Kept, that row leaves the second paragraph waiting in the saved file too, not the one after it.
   assert.equal(doc.recordAlignment(rows[0].source, { start: 0, end: 10, text: 'One.\n\nTwo.' }), true);
-  load(doc, JSON.parse(doc.save().content));
+  await doc.importFile(fileFromText('kept.json', doc.save().content));
   route.calls.length = 0;
   doc.startTranslateRun();
   await waitUntil(() => doc.getSnapshot().run.phase === 'done');
