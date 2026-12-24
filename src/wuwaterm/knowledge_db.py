@@ -1495,29 +1495,48 @@ class KnowledgeBaseReader:
         cached = self._phrase_index
         if cached is not None:
             return cached
-        rows = tuple(
-            KnowledgePhrase(
+        best_by_key: dict[tuple[str, str], KnowledgePhrase] = {}
+        for row in self._conn.execute(
+            "SELECT phrase_zh, phrase_en, support, dice, pmi FROM kb_phrases "
+            "ORDER BY phrase_zh, phrase_en"
+        ):
+            phrase = KnowledgePhrase(
                 phrase_zh=str(row["phrase_zh"]),
                 phrase_en=str(row["phrase_en"]),
                 support=int(row["support"]),
                 dice=float(row["dice"]),
                 pmi=float(row["pmi"]),
             )
-            for row in self._conn.execute(
-                "SELECT phrase_zh, phrase_en, support, dice, pmi FROM kb_phrases "
-                "ORDER BY phrase_zh, phrase_en"
-            )
-        )
+            en_tokens = tuple(_tok.casefold() for _tok in _EN_TOKEN_RE.findall(phrase.phrase_en))
+            en_key = " ".join(en_tokens) or phrase.phrase_en.casefold()
+            dedup_key = (phrase.phrase_zh, en_key)
+            prev = best_by_key.get(dedup_key)
+            if prev is None or (
+                -phrase.dice,
+                -phrase.support,
+                -phrase.pmi,
+                phrase.phrase_en == phrase.phrase_en.casefold(),
+                phrase.phrase_en,
+            ) < (
+                -prev.dice,
+                -prev.support,
+                -prev.pmi,
+                prev.phrase_en == prev.phrase_en.casefold(),
+                prev.phrase_en,
+            ):
+                best_by_key[dedup_key] = phrase
+        rows = tuple(best_by_key.values())
         zh_buckets: dict[str, list[int]] = {}
         en_index: dict[str, list[int]] = {}
         max_en_words = 1
         for idx, phrase in enumerate(rows):
             if len(phrase.phrase_zh) >= 2:
                 zh_buckets.setdefault(phrase.phrase_zh[:2], []).append(idx)
-            en_norm = phrase.phrase_en.casefold()
+            en_tokens = tuple(_tok.casefold() for _tok in _EN_TOKEN_RE.findall(phrase.phrase_en))
+            en_norm = " ".join(en_tokens)
             if en_norm:
                 en_index.setdefault(en_norm, []).append(idx)
-                max_en_words = max(max_en_words, len(phrase.phrase_en.split()))
+                max_en_words = max(max_en_words, len(en_tokens))
         index = (
             rows,
             {key: tuple(value) for key, value in zh_buckets.items()},
@@ -1551,6 +1570,11 @@ class KnowledgeBaseReader:
                     matched.update(
                         en_index.get(" ".join(tokens[start : start + width]), ())
                     )
+            for token in tokens:
+                if "-" in token:
+                    for part in token.split("-"):
+                        if part:
+                            matched.update(en_index.get(part, ()))
         hits = [rows[idx] for idx in matched]
         hits.sort(
             key=lambda row: (-len(row.phrase_zh), -row.support, row.phrase_zh, row.phrase_en)

@@ -30,6 +30,7 @@ import unicodedata
 from .cjk_span import is_ordinary_cjk_word
 from .domain_knowledge import (
     HOMOGRAPH_ENGLISH_WORDS,
+    WUWA_GAME_TITLE_PATTERNS,
     has_query_domain_context,
     is_homograph_risk_surface,
 )
@@ -224,7 +225,7 @@ WUWA_WORK = "wuwa"
 # Other works named in a document. Only the works a player can switch to in one
 # text matter; the list is generic product knowledge, not a Wuwa roster.
 _WORK_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("wuwa", (r"wuthering\s+waves", r"鸣潮", r"\bwuwa\b")),
+    ("wuwa", WUWA_GAME_TITLE_PATTERNS),
     ("zzz", (r"zenless\s+zone\s+zero", r"绝区零")),
     (
         "star_rail",

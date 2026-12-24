@@ -63,7 +63,9 @@ that were coupled, not independent:
    Its dynamic lines stay within 15% of the source's estimated mixed-script
    tokens, with a 120-character floor for a short source, a 400-character
    ceiling up to 1,500 source scalars that scales smoothly to 800 beyond, and
-   the token ratio as the hard limit. Prompt bytes,
+   the token ratio as the hard limit *(historical decision: superseded by the
+   200/800-character ceiling and dossier → base → tag → gloss priority order
+   in PR #751)*. Prompt bytes,
    `prompt_references.items`, the call's `knowledge_revision` and post-verify all
    consume that one render, so a line dropped for budget cannot leave a
    reference, a revision or a term obligation behind.
@@ -203,7 +205,8 @@ verified, not because a newer one exists. These stay:
 - `src/wuwaterm/translation_plan.py` - `assemble_request_evidence`,
   `CompactDomainKnowledgeRender`, `build_translation_prompt` single render.
 - `src/wuwaterm/domain_knowledge.py` - mixed-script token estimate, 15%
-  ratio, 400/800 character cap, homograph gate.
+  ratio, 400/800 character cap *(historical: replaced by 200/800 character cap
+  in PR #751)*, homograph gate.
 - `src/wuwaterm/knowledge_db.py` - `KB_BUILDER_VERSION`, structured schema,
   `decide_surface_shield`, `kb_builder_identity_mismatches`,
   `normalize_kb_script`.
