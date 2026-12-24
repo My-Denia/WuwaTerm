@@ -331,7 +331,8 @@ test('blank draft with short reused paragraph and 1900-scalar unreused paragraph
 
   assert.deepEqual(sentTexts(route).map(text => Array.from(text).length), [1800, 100]);
   const snap = doc.getSnapshot();
-  assert.equal(snap.draft.target, 'First short paragraph.\n\nTranslated(1800)\n\nTranslated(100)');
+  // The two requests are parts of one source paragraph, so their translations stay one paragraph.
+  assert.equal(snap.draft.target, 'First short paragraph.\n\nTranslated(1800)Translated(100)');
   assert.equal(snap.tmReceipt?.reused, 1);
   assert.equal(snap.tmReceipt?.retranslated, 2);
   assert.equal(snap.tmReceipt?.pendingRetranslate, 0);
@@ -479,11 +480,11 @@ test('Finding #1: swapped 10%/20% findings appear in structureViews per segment,
   assert.equal(doc64.getSnapshot().tmReceipt?.reused, 64);
 });
 
-test('Finding #5: unaligned short draft A/B/C vs A\'/C\' (including 1801..2000 scalars) never offers prefix resume or translates C skipping B', async () => {
+test('Finding #5: unaligned short draft A/B/C vs two translated paragraphs takes them in order, translates the third and says which it took', async () => {
   const pA = `甲段：${'文'.repeat(640)}`;
   const pB = `乙段：${'文'.repeat(640)}`;
   const pC = `丙段：${'文'.repeat(600)}`;
-  const route = documentRoute(() => 'Should never run.');
+  const route = documentRoute(() => 'Third.');
   const doc = createWorkbenchController({
     initialMode: 'manuscript',
     streamPost: route.streamPost,
@@ -493,8 +494,10 @@ test('Finding #5: unaligned short draft A/B/C vs A\'/C\' (including 1801..2000 s
   assert.equal(doc.resumableTranslate(), null);
   await doc.startTranslateRun();
   await flushMicrotasks();
-  assert.equal(route.calls.length, 0);
-  assert.equal(doc.getSnapshot().draft.target, 'Alpha translated.\n\nGamma translated.');
+  assert.deepEqual(sentTexts(route), [pC]);
+  assert.equal(doc.getSnapshot().draft.target, 'Alpha translated.\n\nGamma translated.\n\nThird.');
+  // Taking them in order can be wrong, so the lines read as already translated are named.
+  assert.deepEqual(doc.getSnapshot().handNotices?.notices.map(n => [n.kind, n.first, n.last]), [['manual', 1, 1], ['manual', 3, 3]]);
 });
 
 test('Finding #6: source-dirty update reuses untouched verified TM segments, and undo/redo/edit/editText clear tmReceipt', async () => {

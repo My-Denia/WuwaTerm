@@ -1,7 +1,8 @@
 // Shared store types, constants, pure manuscript helpers, and internal host
 // contract for the WuwaTerm workbench controller submodules. Zero React imports.
 import { normalizeEntityProfilesForSave, type EntityProfile } from './entity-profiles.ts';
-import { draftForSave, type Range } from './document-plan.ts';
+import { draftForSave } from './draft-ownership.ts';
+import type { Notice } from './ownership.ts';
 import type { SegmentDraft } from './document-stream.ts';
 import {
   CAPABILITY_PROMPT_REFERENCES,
@@ -172,8 +173,8 @@ export type PendingCompletedTranslation = {
   direction: 'en' | 'zh';
   alignments: Draft['alignments'];
   promptRefsOn: boolean;
-  /** The unit Core delivered, for the ledger: its source range and where its text is in the reply. */
-  unit: { start: number; end: number; core_start: number; core_end: number; at: { start: number; end: number }; text: string };
+  /** The unit Core delivered: the source range it translated and where its text is in the reply. */
+  unit: { core_start: number; core_end: number; at: { start: number; end: number } };
   reply: {
     text: string;
     kind: 'noop' | 'exact' | 'fuzzy' | 'llm' | null;
@@ -304,6 +305,11 @@ export type WorkbenchSnapshot = {
   /** Session-only progressive streaming preview & edit-protected completion state; never persisted or auto-committed to TM. */
   translationStream: TranslationStreamState | null;
   segmentDraft: SegmentDraft | null;
+  /**
+   * What the last press said about translation the user wrote: the run takes it in as done, so the draft no longer
+   * reports it afterwards. Holds while the source is the one it names lines of.
+   */
+  handNotices: { source: string; notices: Notice[] } | null;
   /** How many undone steps redo can bring back; kept in the snapshot so a view re-renders when it changes. */
   redoCount: number;
   /**
@@ -365,13 +371,14 @@ export type TranslationBaseline = {
 };
 
 export type TranslateRunPlan = {
-  kind: 'blank' | 'untranslated_pairs' | 'partial_prefix';
+  /** `blank` fills an empty translation; `resume` adds what is missing from one. */
+  kind: 'blank' | 'resume';
   source: string;
   direction: 'en' | 'zh';
-  /** The source ranges this run translates, fixed when it starts; null for the whole text. */
-  scope: Range[] | null;
-  /** The units Core has delivered to this run, in order: one per finished item. */
-  received: (Range & { core_start: number; core_end: number })[];
+  /** How many units Core has delivered to this run: one per finished item. */
+  received: number;
+  /** The undo steps of this run's own writes; taking one back ends the run. */
+  serials: number[];
   /** The translation as the run last left it. */
   expectedTarget: string;
   /** The user changed the translation while the run was writing it. */
@@ -446,6 +453,8 @@ export type WorkbenchRuntimeState = {
   runAbort: AbortController | null;
   inflight: { key: string; attempt: number } | null;
   translateRun: TranslateRunPlan | null;
+  /** The manuscript was paired by its paragraphs when it was opened, and no press has said which of it is taken as done. */
+  inferred: boolean;
   pairAbort: AbortController | null;
   waitTimeout: unknown;
   waitInterval: unknown;
@@ -627,7 +636,8 @@ export function manuscriptBody(
 ) {
   const parts = workfileParts(semantic.long, nextDraft, { basis });
   const base = {
-    ...draftForSave(nextDraft),
+    // With records of a long review the alignments stay as they are: the records are tied to the segments they give.
+    ...(semantic.long.records.some(Boolean) ? nextDraft : draftForSave(nextDraft).draft),
     direction: directionOf(nextDraft),
     choices: nextChoices,
     history: nextReports.map(cleanSnapshot),

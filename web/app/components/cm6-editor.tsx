@@ -8,6 +8,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
 import {
   Annotation,
+  ChangeSet,
   Compartment,
   EditorSelection,
   EditorState,
@@ -38,6 +39,7 @@ import {
   scalarToDomUtf16,
   type DomChange,
   type EditRangeHint,
+  type TypedChanges,
 } from '../../lib/editor-coords';
 import { highlightSegments } from '../../lib/review-report.js';
 import type { ScalarOffset, Span } from '../../lib/workbench-model';
@@ -432,6 +434,16 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
     ]);
 
     let editContext: EventTarget | null = null;
+    // One composition is one change of the text it started from, however many steps the input method took.
+    let composed: { base: string; changes: ChangeSet } | null = null;
+    const typedBy = (base: string, changes: ChangeSet): TypedChanges | undefined => {
+      const edits: DomChange[] = [];
+      changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+        edits.push({ fromA, toA, inserted: inserted.toString() });
+      });
+      const ranges = applyDomChangesToRawWithRange(base, edits)?.ranges;
+      return ranges ? { base, ranges } : undefined;
+    };
     const composition = createCompositionTracker({
       scheduleFallback(onFire) {
         let timerId: ReturnType<typeof setTimeout> | null = null;
@@ -467,7 +479,9 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
             lastViewRawRef.current = docStr;
           }
         }
-        onEditRef.current(latestRaw.current, { composing: false });
+        const typed = composed ? typedBy(composed.base, composed.changes) : undefined;
+        composed = null;
+        onEditRef.current(latestRaw.current, { composing: false, ...(typed ? { typed } : {}) });
         if (syncFromView) {
           const cb = onCursorChangeRef.current;
           if (cb) {
@@ -529,6 +543,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
           const isExternal = update.transactions.some(tr => tr.annotation(externalSync));
           const isComposeEvent = update.transactions.some(tr => tr.isUserEvent('input.type.compose'));
 
+          if (update.docChanged && isExternal) composed = null;
           if (update.docChanged && !isExternal) {
             // In Chromium EditContext mode, CM6 can close a missed compositionend
             // internally (`view.composing === false`) before a normal non-compose
@@ -564,10 +579,19 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
                     newToUtf16: applied.newToUtf16,
                   }
                 : undefined;
+            if (wasComposing || isComposing) {
+              composed = composed
+                ? { base: composed.base, changes: composed.changes.compose(update.changes) }
+                : { base: prevRaw, changes: update.changes };
+            }
+            const typed = composed
+              ? typedBy(composed.base, composed.changes)
+              : applied?.ranges ? { base: prevRaw, ranges: applied.ranges } : undefined;
+            if (!isComposing) composed = null;
             const edit: EditorEdit = {
               composing: isComposing,
               ...(range ? { range } : {}),
-              ...(applied?.ranges ? { typed: { base: prevRaw, ranges: applied.ranges } } : {}),
+              ...(typed ? { typed } : {}),
             };
             onEditRef.current(nextRaw, edits.length > 1 ? { ...edit, scattered: true } : edit);
           }

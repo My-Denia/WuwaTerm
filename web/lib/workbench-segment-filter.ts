@@ -42,7 +42,7 @@ import {
   type Splice,
 } from './workbench-model.ts';
 import { directionOf } from './direction.js';
-import { changeOf, followDraft, type TextChange } from './document-plan.ts';
+import { changeOf, followDraft, type TextChange } from './draft-ownership.ts';
 
 export const SEGMENT_FILTER_KINDS = ['all', 'untranslated', 'issues', 'dirty', 'confirmed'] as const;
 export type SegmentFilterKind = (typeof SEGMENT_FILTER_KINDS)[number];

@@ -17,7 +17,8 @@ import {
 } from './manuscript.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { applySelectedReplacements } from './content-intent.ts';
-import { changeOf, changesFromEditor, followDraft, setLedger, unitEntry, type TextChange } from './document-plan.ts';
+import { refsFrom } from './document-plan.ts';
+import { alignDraft, changeOf, changesFromEditor, followDraft, noteChosen, noteReplaced, type TextChange } from './draft-ownership.ts';
 import { draftSlot, translateUnit } from './document-stream.ts';
 import { highlightSegments, revisionOf } from './review-report.js';
 import { diffSplice } from './semantic-run.js';
@@ -148,10 +149,13 @@ export function editText(
   const newText = side === 'source' && state.workspaceMode === 'manuscript' && (replacedAll || !value.trim());
   const next: Draft = { ...draft, [side]: value, direction: newText ? null : draft.direction, alignments: remap.alignments };
   const { typed } = options;
-  followDraft(before, next, () => ({
-    [side]: options.changes ?? (typed && typed.base === before[side]
+  // A composition is one change of the text it started from, which stands only while nothing else wrote meanwhile.
+  const other = side === 'source' ? 'target' : 'source';
+  const from = open && typed?.base === open.base[side] && open.base[other] === before[other] ? open.base : before;
+  followDraft(from, next, () => ({
+    [side]: options.changes ?? (typed && typed.base === from[side]
       // Not when stray line breaks were joined on the way, which moves what the ranges do not cover.
-      && typed.ranges.reduce((length, range) => length + range.insert.length - (range.to - range.from), before[side].length) === value.length
+      && typed.ranges.reduce((length, range) => length + range.insert.length - (range.to - range.from), from[side].length) === value.length
       ? changesFromEditor(typed.base, typed.ranges) : undefined),
   }));
   const touched = remap.invalidated.length > 0 || remap.emptiedTargets.length > 0 || remap.fallbackAll;
@@ -257,7 +261,9 @@ export function recordAlignment(host: WorkbenchHost, sourceSpan: Span | null, ta
     host.setState({ notice: 'alignmentInvalid' });
     return false;
   }
-  editDraft(host, { ...draft, alignments: next }, 'alignmentRecorded');
+  const aligned: Draft = { ...draft, alignments: next };
+  alignDraft(draft, aligned);
+  editDraft(host, aligned, 'alignmentRecorded');
   return true;
 }
 
@@ -299,6 +305,11 @@ export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, 
   );
   const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(state, nextDraft);
   const segmentSourceText = sourceSegments[activeIndex]?.text ?? draft.source;
+  // Picked from memory, so it is the user's own translation of that paragraph.
+  const chosen = sourceSegments[Math.min(Math.max(activeIndex, 0), sourceSegments.length - 1)];
+  if (outcome.splice && chosen) {
+    noteChosen(draft, nextDraft, outcome.splice, { start: chosen.coreStart, end: chosen.coreEnd }, suggestionText);
+  }
   host.recordTranslationBaseline(directionOf(draft), segmentSourceText, {
     targetText: suggestionText,
     promptReferences: null,
@@ -575,9 +586,9 @@ export function undoStep(host: WorkbenchHost): void {
   }
   const last = state.history.at(-1) as UndoEntry | undefined;
   if (!last) return;
-  // Taking back a run's first segment brings the previous translation back, so the run ends with it: continuing
-  // would send only the rest.
-  if (state.run.kind === 'translate' && last.serial === plan?.replacedSerial) host.resetRun();
+  // Taking back what a run wrote ends the run. For its first segment that brings the previous translation back, and
+  // continuing would send only the rest.
+  if (state.run.kind === 'translate' && last.serial !== undefined && plan?.serials.includes(last.serial)) host.resetRun();
   const nextHistory = state.history.slice(0, -1);
   const notice = last.reports ? 'undoWithReports' : 'undoLocal';
   const clearLastSemantic = state.lastSemanticAction?.marker === last.serial;
@@ -956,12 +967,15 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
   const { history } = host.pushUndo();
   const translatedDraft: Draft = { ...before, target: translated, alignments: alignments === null ? null : [] };
   const { unit } = pending;
-  setLedger(translatedDraft, [unitEntry(chars(source), unit, unit.at, unit.text)]);
   const nextSemantic = mapSemanticEdit(current.semantic, before, translatedDraft) as SemanticState;
   const kind = reply.kind;
   const requestId = reply.request_id;
   const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(current, translatedDraft);
   const resolvedReferences = promptRefsOn ? resolvePromptReferences(reply.prompt_references, kind) : null;
+  noteReplaced(translatedDraft, [{
+    start: unit.core_start, end: unit.core_end, left: unit.at.start, right: unit.at.end,
+    refs: refsFrom(resolvedReferences?.items, translatedTo),
+  }]);
   const documentPromptReference: PromptReferenceRecord | null = promptRefsOn && resolvedReferences !== null ? {
     scope: 'document',
     segmentIndex: null,
@@ -1111,7 +1125,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
     if (gone()) return;
     if (blocked) throw failed(blocked, {});
     const body = documentBody(host, {
-      draft: host.getState().draft, ...(auto ? {} : { to: direction }), scope: null, history: [], drafts: true,
+      draft: host.getState().draft, ...(auto ? {} : { to: direction }), scope: null, done: [], drafts: true,
     });
     let view: TranslationStreamState = {
       status: 'streaming',
@@ -1157,10 +1171,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
       direction: start.direction,
       alignments,
       promptRefsOn: promptReferencesOn(known),
-      unit: {
-        start: segment.start, end: segment.end, core_start: segment.core_start, core_end: segment.core_end,
-        at: { start: at, end: at + chars(segment.text).length }, text: segment.text,
-      },
+      unit: { core_start: segment.core_start, core_end: segment.core_end, at: { start: at, end: at + chars(segment.text).length } },
       reply: {
         text,
         kind,

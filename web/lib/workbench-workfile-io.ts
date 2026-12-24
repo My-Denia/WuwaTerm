@@ -1,6 +1,7 @@
 // Workfile import, save, conflict resolution, and TXT/JSON/Markdown export
 // operations for WorkbenchController. Zero React imports.
 import type { ConsistencyScanResult } from './consistency-lqa.ts';
+import { draftForSave } from './draft-ownership.ts';
 import { longFromWorkfile, recordView, segmentInputs } from './long-review.ts';
 import {
   MAX_V3_WORKFILE_BYTES,
@@ -303,7 +304,10 @@ export function saveWorkfile(host: WorkbenchHost): ExportArtifact | null {
     const content = serializeWorkfile(manuscriptBody(draft, choices, reports, semantic, basis,
       workfileExtras(formatEnvelope, paragraphProtection, entityProfiles)));
     host.rt.activeTypingTx = null;
-    host.setState({ downloadedCanonical: content, error: null, notice: 'saved' });
+    // A file that cannot say which translation goes with which is told apart here; it is still saved.
+    const saving = draftForSave(draft);
+    const unaligned = saving.unaligned || (saving.draft !== draft && semantic.long.records.some(Boolean));
+    host.setState({ downloadedCanonical: content, error: null, notice: unaligned ? 'savedUnaligned' : 'saved' });
     return { filename: 'wuwaterm-manuscript.json', content, mimeType: 'application/json' };
   } catch (cause) {
     const parsed = errorFrom(cause, 'saveFailed');

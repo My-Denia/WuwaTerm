@@ -11,7 +11,7 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { changeOf, followDraft, startLedger } from './document-plan.ts';
+import { changeOf, documentOf, followDraft, hasWritten, planOf, startDocument } from './draft-ownership.ts';
 import { directionOf } from './direction.js';
 import type { EditRangeHint, TypedChanges } from './editor-coords.ts';
 import { emptyTargetedReview, isLong, sessionReviewFeatures, type RepairPreviewResult } from './long-review.ts';
@@ -286,6 +286,7 @@ export class WorkbenchController {
       runAbort: null,
       inflight: null,
       translateRun: null,
+      inferred: false,
       pairAbort: null,
       waitTimeout: null,
       waitInterval: null,
@@ -327,6 +328,7 @@ export class WorkbenchController {
       lastTranslation: null,
       translationStream: null,
       segmentDraft: null,
+      handNotices: null,
       redoCount: 0,
       structure: emptyStructure(),
       targetedReview: emptyTargetedReview(),
@@ -511,8 +513,9 @@ export class WorkbenchController {
   }
 
   /**
-   * A changed source or direction makes the request in flight useless, and withdrawing the sharing consent takes back what it
-   * carries: both cut it at once. Other changes wait for the unit in flight and reach the next request.
+   * A changed direction makes the request in flight useless, and withdrawing the sharing consent takes back what it
+   * carries: both cut it at once. So does a changed source for a single pair and for a retranslation that replaces as it
+   * goes; a segment run keeps its unit, whose reply lands only if what was sent is still there.
    */
   private interruptRequests(prev: WorkbenchSnapshot, next: WorkbenchSnapshot): void {
     const textChanged = next.draft !== prev.draft
@@ -520,6 +523,7 @@ export class WorkbenchController {
     const revoked = prev.sendUserMemoryReferences && !next.sendUserMemoryReferences;
     if (!textChanged && !revoked) return;
     this.rt.pairAbort?.abort();
+    if (!revoked && !this.rt.translateRun?.staged && directionOf(next.draft) === directionOf(prev.draft)) return;
     if (revoked && this.rt.docAbort) {
       this.rt.docAbort.abort();
       this.rt.docAbort = null;
@@ -595,7 +599,12 @@ export class WorkbenchController {
     this.rt.columnChangeAttempt += 1;
     this.abortRunInternal();
     this.rt.documentEpoch += 1;
-    if (nextPatch.draft) startLedger(nextPatch.draft);
+    if (nextPatch.draft) {
+      startDocument(nextPatch.draft);
+      // A state this page translated itself, brought back by undo, is not one read from its texts.
+      this.rt.inferred = !!nextPatch.draft.target.trim() && !hasWritten(nextPatch.draft);
+    }
+    const opened = nextPatch.draft && this.rt.inferred ? nextPatch.draft : null;
     this.setState({
       alignmentInvalidations: [],
       structuredFormat: null,
@@ -608,6 +617,10 @@ export class WorkbenchController {
       downloadedCanonical: null,
       untouchedMachineTargetSegments: [],
       ...nextPatch,
+      // Paired by lines, one paragraph's translation can be taken for the next one's. With nothing left to translate
+      // there is no press to say it at, so it is said on opening.
+      handNotices: opened && documentOf(opened).by_line && !planOf(opened).pending.length
+        ? { source: opened.source, notices: planOf(opened).notices.filter(notice => notice.kind === 'kept') } : null,
       phase: 'idle',
       translating: false,
       translationStream: null,
@@ -1150,8 +1163,8 @@ export class WorkbenchController {
   retryFailedRunItems(): void { runRetryFailed(this.host); }
   resetRun(): void { runReset(this.host); }
   stopRun(): void { this.resetRun(); }
-  resumableTranslate(d: Draft = this.state.draft, semanticState: SemanticState = this.state.semantic, basis: SessionBasis = this.state.basis, last = this.state.lastTranslation): 'known' | 'guess' | 'blocked' | null {
-    return tmResumableTranslate(this.host, d, semanticState, basis, last);
+  resumableTranslate(d: Draft = this.state.draft, last = this.state.lastTranslation): 'known' | 'guess' | null {
+    return tmResumableTranslate(this.host, d, last);
   }
   canResumeTranslateRun(): boolean { return tmCanResumeTranslateRun(this.host); }
   canRestorePreviousTranslation(): boolean {

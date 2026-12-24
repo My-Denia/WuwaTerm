@@ -201,6 +201,24 @@ type TextareaPaneProps = {
   latestRef: React.RefObject<string>;
 };
 
+type Selected = { value: string; start: number; end: number };
+
+const selectionOf = (el: HTMLTextAreaElement): Selected => ({ value: el.value, start: el.selectionStart, end: el.selectionEnd });
+
+/** What an edit of the box replaced, given the selection before it and the caret after; undefined when they do not say. */
+function typedIn(before: Selected | null, el: HTMLTextAreaElement): TypedChanges | undefined {
+  if (!before) return undefined;
+  const { value: base, start, end } = before;
+  const { value, selectionEnd: caret } = el;
+  const from = Math.min(start, caret);
+  const kept = Math.min(base.length - end, value.length - caret);
+  const to = base.length - kept;
+  const insert = value.slice(from, value.length - kept);
+  return from <= to && base.slice(0, from) + insert + base.slice(to) === value
+    ? { base, ranges: [{ from, to, insert }] }
+    : undefined;
+}
+
 /**
  * Isolated `<textarea>` child so its `useLayoutEffect` cleanup runs right before
  * `<Cm6Comp>` mounts in the same React commit — capturing live focus, selection
@@ -236,6 +254,21 @@ function TextareaPane({
     suppressRef.current = suppressScrollBriefly;
     onEditRef.current = onEdit;
   });
+
+  // The box and its selection as they were before the change now arriving, and before an open composition: what was
+  // selected is what an edit replaced, which the two texts alone cannot always tell.
+  const selectedRef = useRef<Selected | null>(null);
+  const composedRef = useRef<Selected | null>(null);
+  useLayoutEffect(() => {
+    const el = boxRef.current;
+    if (!el) return;
+    const record = (event: Event) => {
+      // Dragged text and the box's own undo change a place other than the selected one.
+      selectedRef.current = /^(insertFromDrop|deleteByDrag|history)/.test((event as InputEvent).inputType) ? null : selectionOf(el);
+    };
+    el.addEventListener('beforeinput', record);
+    return () => el.removeEventListener('beforeinput', record);
+  }, [boxRef]);
 
   const mountValueRef = useRef(value);
   useLayoutEffect(() => {
@@ -312,17 +345,24 @@ function TextareaPane({
       onClick={event => onCursorEl(event.currentTarget, submittedRef.current)}
       onKeyUp={event => onCursorEl(event.currentTarget, submittedRef.current)}
       onSelect={event => onCursorEl(event.currentTarget, submittedRef.current)}
-      onCompositionStart={() => { composingRef.current = true; }}
+      onCompositionStart={event => {
+        composingRef.current = true;
+        composedRef.current = selectionOf(event.currentTarget);
+      }}
       onCompositionEnd={event => {
         composingRef.current = false;
         submittedRef.current = event.currentTarget.value;
-        onEdit(event.currentTarget.value, { composing: false });
+        const typed = typedIn(composedRef.current, event.currentTarget);
+        composedRef.current = null;
+        onEdit(event.currentTarget.value, { composing: false, ...(typed ? { typed } : {}) });
         onCursorEl(event.currentTarget, event.currentTarget.value);
       }}
       onChange={event => {
         const open = composingRef.current || (event.nativeEvent as InputEvent).isComposing === true;
         submittedRef.current = event.target.value;
-        onEdit(event.target.value, { composing: open });
+        const typed = typedIn(composedRef.current ?? selectedRef.current, event.target);
+        selectedRef.current = null;
+        onEdit(event.target.value, { composing: open, ...(typed ? { typed } : {}) });
         onCursorEl(event.target, event.target.value);
       }}
     />

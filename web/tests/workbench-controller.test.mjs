@@ -1693,6 +1693,24 @@ test('a typo fixed while a manuscript is being translated is undone after the un
   doc.dispose();
 });
 
+test('a source edited while its translation runs is continued with a scope', async () => {
+  const gates = [];
+  const route = documentRoute(() => new Promise(resolve => gates.push(resolve)));
+  const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
+  doc.editText('source', LONG_PARAGRAPHS.join('\n\n'));
+  doc.startTranslateRun();
+  await waitUntil(() => gates.length === 1, 500);
+  doc.editText('source', `${doc.getSnapshot().draft.source}又一句。`);
+  gates[0]('First.');
+  await waitUntil(() => gates.length === 2, 500);
+  // Without a scope Core cuts the edited text afresh and refuses `done` that no longer matches its units.
+  const { scope, done } = route.calls[1].body;
+  assert.ok(scope?.length, 'the ranges to translate are named');
+  assert.ok(done.every(part => scope.every(range => part.end <= range.start || part.start >= range.end)));
+  doc.pauseRun();
+  doc.dispose();
+});
+
 test('receipts follow edits: a rename and a line added to a paragraph translate nothing, a removed translation goes back in place', async () => {
   const route = documentRoute(text => `The ${text.slice(0, 1)} hall. Jinhsi returns.`);
   const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
