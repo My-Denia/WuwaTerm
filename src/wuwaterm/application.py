@@ -38,6 +38,7 @@ import json
 import logging
 import os
 import re
+import threading
 import sys
 import time
 from collections import Counter, defaultdict, deque
@@ -239,6 +240,7 @@ from .sentence import (
     llm_configured as _llm_configured,
     log_llm_failure,
     resolve_provider_profile_from_env,
+    run_offloaded as _offloaded,
     safe_llm_failure_diagnostic,
 )
 from .translation_cache import (
@@ -727,15 +729,6 @@ async def _retrieval_mode_failure(
     )
 
 
-async def _offloaded(
-    offload: Offload | None, function: Callable[..., Any], /, *args: Any, **kwargs: Any
-) -> Any:
-    """Call ``function`` inline, or through ``offload`` when the caller has one."""
-    if offload is None:
-        return function(*args, **kwargs)
-    return await offload(function, *args, **kwargs)
-
-
 def _cache_replay(
     cache: TranslationCache | None,
     key: str | None,
@@ -1096,6 +1089,7 @@ def document_events(
         max_pushed_group = -1
         prepared_ref: PreparedBatchRequest | None = None
         end_event: BatchEnd | None = None
+        prepare_cancelled = threading.Event()
 
         def _push_group(g_idx: int, raw_slice: str) -> None:
             nonlocal latest_draft, max_pushed_group
@@ -1129,10 +1123,24 @@ def document_events(
                 if not _is_llm_configured(_effective_llm_config(runtime.translator, runtime.llm_config)):
                     end_event = BatchEnd(0, "fallback_single")
                     return
-                prepared_ref = runtime.translator.prepare_batch_request(
-                    call.cores, call.source_text, to_chinese=request.to_chinese, context=call.context,
-                    retrieval_mode=request.retrieval_mode, llm_config=runtime.llm_config,
-                )
+                try:
+                    prepared_ref = await _offloaded(
+                        offload,
+                        runtime.translator.prepare_batch_request,
+                        call.cores,
+                        call.source_text,
+                        to_chinese=request.to_chinese,
+                        context=call.context,
+                        retrieval_mode=request.retrieval_mode,
+                        llm_config=runtime.llm_config,
+                        cancel_event=prepare_cancelled,
+                        execution_budget=call.budget,
+                    )
+                except LLMTranslationError as exc:
+                    end_event = BatchEnd(
+                        0, "upstream_error", _llm_failure_outcome(exc, request.to_chinese)
+                    )
+                    return
                 committed, reason, err = await runtime.translator.run_batch_stream(
                     prepared_ref,
                     on_group=_push_group,
@@ -1146,6 +1154,19 @@ def document_events(
 
         producer = asyncio.create_task(_produce())
         producer.add_done_callback(lambda _: changed.set())
+
+        async def _stop_producer() -> None:
+            prepare_cancelled.set()
+            if not producer.done():
+                producer.cancel()
+            while not producer.done():
+                try:
+                    await asyncio.shield(producer)
+                except asyncio.CancelledError:
+                    pass
+            if not producer.cancelled():
+                producer.exception()
+
         try:
             while ready_groups or latest_draft is not None or not producer.done():
                 if ready_groups:
@@ -1185,9 +1206,7 @@ def document_events(
                                 if g_parts:
                                     g_parts = (replace(g_parts[0], text=outcome.text.strip("".join(_SEGMENT_WHITESPACE))),)
                     if failed_result is not None:
-                        if not producer.done():
-                            producer.cancel()
-                            await asyncio.gather(producer, return_exceptions=True)
+                        await _stop_producer()
                         yield BatchGroupResult(g_idx, failed_result)
                         return
                     yield BatchGroupResult(g_idx, UnitResult(outcome, prompt_references=references, parts=g_parts))
@@ -1202,9 +1221,7 @@ def document_events(
             if end_event is not None:
                 yield end_event
         finally:
-            if not producer.done():
-                producer.cancel()
-            await asyncio.gather(producer, return_exceptions=True)
+            await _stop_producer()
 
     return translate_document(
         request,
@@ -1300,11 +1317,14 @@ async def _translate_plain_async(
     retrieval_mode: KnowledgeRetrievalMode = "auto",
     llm_config: LlmRuntimeConfig | None = None,
     on_draft: DraftListener | None = None,
+    offload: Offload | None = None,
 ) -> TranslationOutcome:
     effective_mode = _effective_retrieval_mode(retrieval_mode, context)
     extra_kwargs: dict[str, Any] = {}
     if on_draft is not None:
         extra_kwargs["on_draft"] = partial(on_draft, 0)
+    if offload is not None:
+        extra_kwargs["offload"] = offload
     legacy = context is not None and context.archive_document is not None
     if effective_mode != "auto" and not legacy:
         extra_kwargs["retrieval_mode"] = effective_mode
@@ -1601,6 +1621,7 @@ async def _translate_prepared(
             execution_budget=op_budget,
             retrieval_mode=effective_mode,
             on_draft=on_draft,
+            offload=offload,
             **cfg_kwargs,
         )
         return _finalize_plain_outcome(

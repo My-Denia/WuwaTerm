@@ -576,6 +576,68 @@ def test_timeout_during_group_repair_and_slow_client_slot_release(sample_db, mon
         assert cancel_complete.error is not None and cancel_complete.error.llm_failure is not None
         assert cancel_complete.error.llm_failure.reason == "cancelled"
 
+        # 5. Cancelling while prepare_batch_request is offloaded in a worker thread
+        #    keeps the runtime lease alive until the thread exits, and releases it after.
+        import threading
+
+        entered_prepare = threading.Event()
+        release_prepare = threading.Event()
+        lease_closed_while_preparing = False
+        prep_leases = 0
+        tr5 = SentenceTranslator(
+            sample_db, service=service, llm_transport=httpx.MockTransport(h_fast), llm_max_concurrency=2
+        )
+        orig_prepare = tr5.prepare_batch_request
+
+        def slow_prepare(*args, **kwargs):
+            nonlocal lease_closed_while_preparing
+            entered_prepare.set()
+            release_prepare.wait(timeout=2.0)
+            if prep_leases <= 0:
+                lease_closed_while_preparing = True
+            return orig_prepare(*args, **kwargs)
+
+        tr5.prepare_batch_request = slow_prepare  # type: ignore[method-assign]
+
+        @asynccontextmanager
+        async def acquire5():
+            nonlocal prep_leases
+            prep_leases += 1
+            try:
+                yield DocumentRuntime(service, tr5)
+            finally:
+                prep_leases -= 1
+
+        async def _run_prep_cancel() -> None:
+            async with aclosing(
+                document_events(
+                    DocumentRequest(full_src, False), acquire5, offload=asyncio.to_thread
+                )
+            ) as evs:
+                async for _ in evs:
+                    pass
+
+        prep_task = asyncio.create_task(_run_prep_cancel())
+        try:
+            await asyncio.to_thread(entered_prepare.wait, 2.0)
+            assert entered_prepare.is_set()
+            prep_task.cancel()
+            await asyncio.sleep(0.03)
+            # Worker thread is still running, so the runtime lease must still be held.
+            assert prep_leases == 1
+            release_prepare.set()
+            was_cancelled = False
+            try:
+                await prep_task
+            except asyncio.CancelledError:
+                was_cancelled = True
+            assert was_cancelled
+            assert not lease_closed_while_preparing
+            assert prep_leases == 0
+        finally:
+            release_prepare.set()
+            await tr5.aclose()
+
     try:
         asyncio.run(scenario())
     finally:

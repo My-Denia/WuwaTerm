@@ -15,6 +15,7 @@ import inspect
 import json
 import logging
 import re
+import threading
 import unicodedata
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Sequence
@@ -176,6 +177,30 @@ SPEAKER_PREFIX_RE = re.compile(r"^(?P<speaker>[^:：\n]{1,40})\s*[:：]\s*(?P<bo
 DEFAULT_LLM_MAX_CONCURRENCY = 4
 
 LlmCallGuard = Callable[[], object]
+
+
+async def run_offloaded(
+    offload: Callable[..., Awaitable[Any]] | None,
+    function: Callable[..., Any],
+    /,
+    *args: Any,
+    **kwargs: Any,
+) -> Any:
+    """Call ``function`` inline, or via ``offload`` keeping caller leases alive until exit."""
+    if offload is None:
+        return function(*args, **kwargs)
+    task = asyncio.ensure_future(offload(function, *args, **kwargs))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                pass
+        if not task.cancelled():
+            task.exception()
+        raise
 
 
 @dataclass(frozen=True, slots=True)
@@ -2565,6 +2590,7 @@ class SentenceTranslator:
         retrieval_mode: str | None = None,
         llm_config: LlmRuntimeConfig | None = None,
         on_draft: Callable[[str], None] | None = None,
+        offload: Callable[..., Awaitable[Any]] | None = None,
     ) -> str:
         """Translate plain text; ``context`` opts into translation-context-v1.
 
@@ -2603,8 +2629,13 @@ class SentenceTranslator:
         )
         effective_timeout = self.effective_timeout_seconds(llm_config)
         op_budget = _resolve_operation_budget(execution_budget)
-        unit = self._prepare_unit(
-            text, to_chinese=to_chinese, context=context, retrieval_mode=retrieval_mode
+        unit = await run_offloaded(
+            offload,
+            self._prepare_unit,
+            text,
+            to_chinese=to_chinese,
+            context=context,
+            retrieval_mode=retrieval_mode,
         )
         policy = self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
         thinking_mode = policy.configured_mode(to_chinese=to_chinese)
@@ -4105,13 +4136,20 @@ class SentenceTranslator:
         context: TranslationContextProtocol | None = None,
         retrieval_mode: str | None = None,
         llm_config: LlmRuntimeConfig | None = None,
+        cancel_event: threading.Event | None = None,
+        execution_budget: OperationExecutionBudget | None = None,
     ) -> PreparedBatchRequest:
         """Prepare each unit once, then merge into one streaming batch request."""
         cfg_kwargs: dict[str, Any] = {"llm_config": llm_config} if llm_config is not None else {}
+        op_budget = _resolve_operation_budget(execution_budget)
         prefix = new_placeholder_prefix(source_text)
         units: list[_PreparedUnit] = []
         lock_offset = 0
         for g_src in group_texts:
+            if cancel_event is not None and cancel_event.is_set():
+                raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled")
+            if op_budget is not None:
+                op_budget.check_can_continue()
             unit = self._prepare_unit(
                 g_src,
                 to_chinese=to_chinese,
