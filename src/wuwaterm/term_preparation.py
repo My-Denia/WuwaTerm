@@ -1174,6 +1174,19 @@ def _uninflected(
     )
 
 
+def _span_matches_surface_set(span: TermSpan, surfaces: frozenset[str]) -> bool:
+    """Return whether ``span`` or its canonical English surface belongs to ``surfaces``."""
+    if not surfaces:
+        return False
+    if span.source in surfaces:
+        return True
+    return (
+        span.source != span.official[0]
+        and not has_cjk(span.source)
+        and span.official[1] in surfaces
+    )
+
+
 def _paragraphs_with_official_terms(
     context_text: str,
     para_spans: Sequence[tuple[int, int]],
@@ -1215,7 +1228,7 @@ def _paragraphs_with_official_terms(
     qualifying: set[int] = {
         _paragraph_index(para_spans, span.start)
         for span in primary_spans
-        if span.source not in reference_only
+        if not _span_matches_surface_set(span, reference_only)
     }
     for source, _official in (
         _single_char_sources(lockable)
@@ -1263,7 +1276,7 @@ def _span_decision(
     )
     ambiguous = len({(pair_zh, pair_en) for pair_zh, pair_en, _c in choices}) > 1
     is_soft = span.source in soft_sources
-    if span.source in reference_only or is_soft or ambiguous:
+    if _span_matches_surface_set(span, reference_only) or is_soft or ambiguous:
         return ("keep" if to_chinese is None else "reference"), category, ambiguous, is_soft
     if to_chinese is not None and category and is_contextual_reference(
         category, to_chinese=to_chinese
@@ -1819,7 +1832,10 @@ def prepare_term_segment(
         (bool(soft_sources) and any(key in text for key in soft_sources))
         or (
             bool(context_gated_reference_only)
-            and any(span.source in context_gated_reference_only for span in selected)
+            and any(
+                _span_matches_surface_set(span, context_gated_reference_only)
+                for span in selected
+            )
         )
         or bool(soft_matches)
     )
@@ -1951,7 +1967,7 @@ def prepare_term_segment(
             parts.append(source[start:end])
             suppressed_derived = (
                 decision == "reference"
-                and span.source in context_gated_reference_only
+                and _span_matches_surface_set(span, context_gated_reference_only)
                 and _paragraph_index(para_spans, context_offset + span.start)
                 not in official_paragraphs
             )
@@ -1966,7 +1982,7 @@ def prepare_term_segment(
                     reason = "soft_casing"
                 elif ambiguous:
                     reason = "ambiguous_alternative"
-                elif span.source in reference_only:
+                elif _span_matches_surface_set(span, reference_only):
                     reason = "reference_only"
                 else:
                     reason = "contextual"
@@ -1987,13 +2003,27 @@ def prepare_term_segment(
                         else "admitted"
                     ),
                 )
+                canonical_source = (
+                    en
+                    if (
+                        soft_reference
+                        or (
+                            reason == "reference_only"
+                            and to_chinese is True
+                            and bool(en)
+                            and span.source != span.official[0]
+                            and not has_cjk(span.source)
+                        )
+                    )
+                    else span.source
+                )
                 for choice_zh, choice_en, choice_category in choices or (
                     (zh, en, category),
                 ):
                     _append_reference_occurrence(
                         references,
                         index_by_key,
-                        source=en if soft_reference else span.source,
+                        source=canonical_source,
                         zh=choice_zh,
                         en=choice_en,
                         category=choice_category,
