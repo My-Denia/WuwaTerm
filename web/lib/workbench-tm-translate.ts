@@ -325,10 +325,6 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   );
   let stoppedByTargetChange = false;
   const fail = (code: string) => host.failRun({ type: 'failed', key: item.key, code, classification: { action: 'stop' }, now: host.clock.now() });
-  const finishDone = () => {
-    host.dispatchRun({ type: 'progress', done: plan.received, total: plan.received });
-    host.dispatchRun({ type: 'done', key: item.key });
-  };
   const targetChanged = () => {
     stoppedByTargetChange = true;
     fail('translateTargetChanged');
@@ -339,6 +335,10 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     targetChanged();
     return;
   }
+  const finishDone = () => {
+    host.dispatchRun({ type: 'progress', done: plan.received, total: plan.received });
+    host.dispatchRun({ type: 'done', key: item.key });
+  };
   const blocked = await documentBlocker(host, host.getState().draft.source);
   if (blocked) {
     if (live()) fail(blocked);
