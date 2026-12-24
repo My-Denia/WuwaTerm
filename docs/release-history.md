@@ -424,3 +424,11 @@ Windows 0.25.1（及历史 0.25.0–0.6.0）与 Web 0.21.0（及历史 0.20.0–
 [Telegram 0.19.1](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.19.1)（`06e81892`）已部署到生产，Core 仍为 0.39.0。生产镜像 ID 与发布包的 OCI manifest 摘要 `sha256:7c82b7ae…` 一致，`identity` 为 Telegram 0.19.1、内嵌 Core 0.33.0，健康检查 `ready`。启动后重启 0 次、无警告和错误。停旧版前后待投递均为 0，停旧版到健康检查通过约 7 秒，两个词库文件哈希不变。本版改动在生产上的效果：不知道（记录时还没有频道帖到达）。
 
 回退到 0.19.0 使用相同配置和当前状态目录，状态文件的读写格式没有变化。
+
+## 2026-12-25 · Web 0.23.0 发布与公开站上线
+
+[Web 0.23.0](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v0.23.0)（标签 `web-v0.23.0`）来源 `01628f37`，[Web CI 51651917183](https://github.com/My-Denia/WuwaTerm/actions/runs/51651917183)、[候选 51652595471](https://github.com/My-Denia/WuwaTerm/actions/runs/51652595471) 与[发布 51653000694](https://github.com/My-Denia/WuwaTerm/actions/runs/51653000694) 均通过，9 项资产的 SHA-256 记录于[产品清单](../contracts/products.json)。0.23.0 翻译稿件需要 Core 0.39.0 的 `document-translation-v1`（查词仍兼容旧版 Core）；新保存的稿件为 v8 格式，Windows 0.26.0 无法打开，需使用「保存兼容副本」，直到 Windows 0.27.0。
+
+2026-12-25 03:35（北京时间）[公开站](https://wuwaterm.denia-official.chatgpt.site)在同一 Sites 项目切至版本 57，回退时重新部署版本 56。部署使用 Web CI 的 `public-build-dist` 产物，保留上一版（0.22.0）的 13 个脚本块和 2 个 Worker，D1 绑定、环境变量、访问权限与域名未变。
+
+上线验收：切换前打开的旧页面未保存文字仍在；41 个新静态文件和 15 个保留的旧文件摘要一致；长稿暂停、继续、手改不被覆盖、保存为 v8 后在新页面重开正常；19.8 万字稿只剩一行时只译这一行、只扣 31 字；390 像素宽度下无横向溢出。

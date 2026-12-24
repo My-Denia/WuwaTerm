@@ -1,29 +1,29 @@
 // Stage a public Sites deployment without dropping the previous version's
-// hashed JavaScript chunks.
+// hashed JavaScript chunks and workers.
 //
 // Sites serves one immutable deployment at a time. A tab, a back/forward entry
 // or a refresh already in flight can still hold the previous HTML after a
-// switch and then ask for the previous chunks by their content-hashed names.
-// When those URLs 404 the old page fails to load, and reloading it by hand
-// discards page state, so an unsaved manuscript is at risk. Before deploying a
-// new `public-build-dist` artifact this script adds the previous artifact's
-// reachable hashed JS chunks to it.
+// switch and then ask for the previous chunks or workers by their
+// content-hashed names. When those URLs 404 the old page fails to load, and
+// reloading it by hand discards page state, so an unsaved manuscript is at
+// risk. Before deploying a new `public-build-dist` artifact this script adds
+// the previous artifact's reachable hashed JS chunks and workers to it.
 //
 // The public Web is a Vite/vinext build. Starting at the previous version's
 // client/vinext-client-entry-manifest.json, it walks quoted relative ESM
-// specifiers (static, re-export and dynamic import) and keeps the hashed
-// chunks under client/_next/static/chunks that the walk reaches. A chunk the
-// previous page cannot reach is not carried, and a visited set stops cycles
-// (the real client graph has one). `new URL(..., import.meta.url)` references
-// are checked against the staged artifact but never copied, so a worker stays
-// the current build's.
+// specifiers (static, re-export and dynamic import) and `new URL(...,
+// import.meta.url)` static asset references, keeping the hashed chunks under
+// client/_next/static/chunks and hashed workers under
+// client/_next/static/workers that the walk reaches. An asset the previous
+// page cannot reach is not carried, and a visited set stops cycles (the real
+// client graph has one).
 //
 // It is deliberately narrow:
 //   * dependencies must stay under client/_next/static; anything else is
-//     refused, as are symlinks and a same-named chunk with different bytes,
-//   * only regular, content-hashed .js chunks are copied, and they are written
-//     with the bytes already read from the previous artifact (flag `wx`, so an
-//     existing path is never overwritten),
+//     refused, as are symlinks and a same-named asset with different bytes,
+//   * only regular, content-hashed .js chunks and workers are copied, and they
+//     are written with the bytes already read from the previous artifact (flag
+//     `wx`, so an existing path is never overwritten),
 //   * non-JavaScript specifiers (./package.json, ./x.jsx, ./x.js.map) are not
 //     dependencies and are ignored.
 //
@@ -44,16 +44,20 @@
 //   node web/scripts/stage-sites-dist.mjs ... --dry-run
 
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const CLIENT = 'client';
 const STATIC_ROOT = 'client/_next/static';
 const CHUNK_DIRECTORY = 'client/_next/static/chunks';
+const WORKER_DIRECTORY = 'client/_next/static/workers';
 const ENTRY_MANIFEST = 'client/vinext-client-entry-manifest.json';
 // Vite/vinext emits one eight-character content hash per chunk, e.g. CRHdVyMT.js.
 const HASHED_CHUNK = /^[A-Za-z0-9_-]{8}\.js$/u;
+// Workers keep a name prefix before the eight-character content hash,
+// e.g. 523632f6-C8l7NQf2.js.
+const HASHED_WORKER = /^[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.js$/u;
 const JAVASCRIPT = /\.m?js$/u;
 // Quoted relative specifiers of real ESM syntax only: `from './x.js'`,
 // `import './x.js'` and `import('./x.js')`.
@@ -144,11 +148,18 @@ function moduleReferences(bytes) {
   return { imports, urls };
 }
 
-// Walk the previous entry manifest once. `chunks` holds every reachable hashed
-// chunk (the only files that may be carried); `references` holds every path
-// the walk or the manifests named, for the coverage check.
+function assetKind(relative) {
+  if (!JAVASCRIPT.test(relative)) return null;
+  if (posix.dirname(relative) === CHUNK_DIRECTORY) return 'chunk';
+  if (posix.dirname(relative) === WORKER_DIRECTORY) return 'worker';
+  return null;
+}
+
+// Walk the previous entry manifest once. `assets` holds every reachable hashed
+// chunk or worker (the only files that may be carried); `references` holds
+// every path the walk or the manifests named, for the coverage check.
 function walkPrevious(root, entryReferences) {
-  const chunks = new Map();
+  const assets = new Map();
   const references = [];
   const visited = new Set();
   const queue = [];
@@ -165,12 +176,13 @@ function walkPrevious(root, entryReferences) {
     if (!stats) fail(`${source}: ${relative} is missing from the previous artifact`);
     if (stats.isSymbolicLink()) fail(`${source}: ${relative} is a symlink`);
     if (!stats.isFile()) fail(`${source}: ${relative} is not a regular file`);
-    if (!JAVASCRIPT.test(relative) || !relative.startsWith(`${CHUNK_DIRECTORY}/`)) continue;
+    const kind = assetKind(relative);
+    if (!kind) continue;
     const bytes = readFileSync(path);
-    chunks.set(relative, bytes);
+    assets.set(relative, { kind, bytes });
     const { imports, urls } = moduleReferences(bytes);
     const directory = posix.dirname(relative);
-    const label = `previous chunk ${posix.basename(relative)}`;
+    const label = `previous ${kind} ${posix.basename(relative)}`;
     for (const imported of imports) {
       if (!JAVASCRIPT.test(imported)) continue;
       references.push({ from: directory, reference: imported, source: label });
@@ -180,29 +192,39 @@ function walkPrevious(root, entryReferences) {
       // An absolute runtime route (for example /__vite_rsc_findSourceMapURL)
       // is not a packaged asset; only static paths and relative ones are.
       if (url.startsWith('/') && !url.startsWith('/_next/static/')) continue;
-      references.push({ from: directory, reference: url, source: `${label} new URL` });
+      const urlSource = `${label} new URL`;
+      references.push({ from: directory, reference: url, source: urlSource });
+      queue.push({ from: directory, reference: url, source: urlSource });
     }
   }
-  return { chunks, references };
+  return { assets, references };
 }
 
-function plan(currentRoot, chunks) {
+function plan(currentRoot, assets) {
   const additions = [];
   const retained = [];
-  for (const [relative, sourceBytes] of chunks) {
-    if (!HASHED_CHUNK.test(posix.basename(relative))) {
-      fail(`previous: ${relative} is reachable but not a content-hashed JavaScript chunk`);
+  for (const [relative, { kind, bytes: sourceBytes }] of assets) {
+    const pattern = kind === 'worker' ? HASHED_WORKER : HASHED_CHUNK;
+    if (!pattern.test(posix.basename(relative))) {
+      fail(`previous: ${relative} is reachable but not a content-hashed JavaScript ${kind}`);
+    }
+    if (kind === 'worker') {
+      const workerDirectory = join(currentRoot, ...WORKER_DIRECTORY.split('/'));
+      const dirStats = lstatSync(workerDirectory, { throwIfNoEntry: false });
+      if (dirStats && (dirStats.isSymbolicLink() || !dirStats.isDirectory())) {
+        fail(`current: ${WORKER_DIRECTORY} is not a real directory`);
+      }
     }
     const target = join(currentRoot, ...relative.split('/'));
     const stats = lstatSync(target, { throwIfNoEntry: false });
     if (!stats) {
-      additions.push({ relative, sourceBytes });
+      additions.push({ relative, kind, sourceBytes });
       continue;
     }
     if (stats.isSymbolicLink() || !stats.isFile()) fail(`current: ${relative} is not a regular file`);
     const targetBytes = readFileSync(target);
     if (!targetBytes.equals(sourceBytes)) {
-      fail(`chunk ${relative} exists in both artifacts with different content `
+      fail(`${kind} ${relative} exists in both artifacts with different content `
         + `(previous ${digest(sourceBytes)}, current ${digest(targetBytes)}); refusing to mix generations`);
     }
     retained.push(relative);
@@ -247,8 +269,8 @@ function main() {
 
   const currentEntry = readEntryManifest(currentRoot, 'current');
   const previousEntry = readEntryManifest(previousRoot, 'previous');
-  const { chunks, references } = walkPrevious(previousRoot, previousEntry);
-  const { additions, retained } = plan(currentRoot, chunks);
+  const { assets, references } = walkPrevious(previousRoot, previousEntry);
+  const { additions, retained } = plan(currentRoot, assets);
   const planned = new Set(additions.map(({ relative }) => relative));
   for (const reference of currentEntry) references.push({ from: CLIENT, reference, source: 'current entry' });
   const covered = checkCoverage(currentRoot, references, planned);
@@ -257,22 +279,25 @@ function main() {
     console.log(`  ${values['dry-run'] ? 'would add' : 'add'} ${relative} ${sourceBytes.length} bytes sha256 ${digest(sourceBytes)}`);
   }
   if (values['dry-run']) {
-    console.log(`stage-sites-dist: ${additions.length} chunk(s), ${bytes} bytes to add; `
-      + `${retained.length} reachable previous chunk(s) unchanged; ${covered} distinct reference(s) covered (dry run)`);
+    console.log(`stage-sites-dist: ${additions.length} asset(s), ${bytes} bytes to add; `
+      + `${retained.length} reachable previous asset(s) unchanged; ${covered} distinct reference(s) covered (dry run)`);
     return;
   }
 
-  for (const { relative, sourceBytes } of additions) {
+  if (additions.some(({ kind }) => kind === 'worker')) {
+    mkdirSync(join(currentRoot, ...WORKER_DIRECTORY.split('/')), { recursive: true });
+  }
+  for (const { relative, kind, sourceBytes } of additions) {
     const target = join(currentRoot, ...relative.split('/'));
     writeFileSync(target, sourceBytes, { flag: 'wx' });
-    if (digest(readFileSync(target)) !== digest(sourceBytes)) fail(`written chunk ${relative} does not match its source`);
+    if (digest(readFileSync(target)) !== digest(sourceBytes)) fail(`written ${kind} ${relative} does not match its source`);
   }
   for (const relative of planned) {
     const stats = lstatSync(join(currentRoot, ...relative.split('/')));
     if (stats.isSymbolicLink() || !stats.isFile()) fail(`staged: ${relative} is not a regular file`);
   }
-  console.log(`stage-sites-dist: ${additions.length} chunk(s), ${bytes} bytes added; `
-    + `${retained.length} reachable previous chunk(s) unchanged; ${covered} distinct reference(s) covered`);
+  console.log(`stage-sites-dist: ${additions.length} asset(s), ${bytes} bytes added; `
+    + `${retained.length} reachable previous asset(s) unchanged; ${covered} distinct reference(s) covered`);
 }
 
 try {
