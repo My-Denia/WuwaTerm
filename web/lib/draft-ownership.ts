@@ -277,8 +277,10 @@ export function noteWritten(before: Document, after: Document): void {
 }
 
 /** Whether something in the draft says which part is translated, beyond what its paragraphs suggest. */
-export const hasWritten = (draft: Draft): boolean => draft.alignments !== null
-  || [...documentOf(draft).src].some(part => part.owners.some(owner => written.has(owner.unit)));
+export const hasWritten = (draft: Draft): boolean => draft.alignments !== null || wroteHere(draft);
+
+/** Whether this page's translations wrote part of the box. */
+const wroteHere = (draft: Draft): boolean => [...documentOf(draft).src].some(part => part.owners.some(owner => written.has(owner.unit)));
 
 /**
  * A translation the model or the memory (`human`) put into the translation box by the change `change`, standing at `at`
@@ -391,26 +393,25 @@ function overstates(held: Rows, found: Plan, source: string): boolean {
   }));
 }
 
-/** Whether `held` misses, or calls waiting, something that `rows` show as translated. */
-function leavesOut(held: Rows, rows: Rows, target: string): boolean {
-  const meets = (p: Range, q: Range) => p.start < q.end && q.start < p.end;
-  const said = rows.filter(row => row.target);
-  if (said.some(row => {
-    const found = held.filter(item => meets(item.source, row.source));
-    return !found.length || found.some(item => !item.target);
-  })) return true;
-  const at = offsets(target);
-  const spans = held.flatMap(item => (item.target ? [item.target] : []));
-  return said.some(row => {
-    let from = row.target!.start;
-    const { end } = row.target!;
-    for (const span of spans) {
-      if (span.end <= from || span.start >= end) continue;
-      if (strip(target.slice(at.unit(from), at.unit(Math.max(from, span.start))))) return true;
-      from = span.end;
-    }
-    return !!strip(target.slice(at.unit(from), at.unit(Math.max(from, end))));
-  });
+/** Whether some text of `text` within `range` is in none of the `spans`, which are in order. */
+function uncovered(text: string, spans: readonly Range[], range: Range): boolean {
+  const at = offsets(text);
+  const open = (from: number, to: number) => !!strip(text.slice(at.unit(from), at.unit(Math.max(from, to))));
+  let from = range.start;
+  for (const span of spans) {
+    if (span.end <= from || span.start >= range.end) continue;
+    if (open(from, span.start)) return true;
+    from = span.end;
+  }
+  return open(from, range.end);
+}
+
+/** Whether `held` misses, or calls waiting, something that `rows` show as translated: reopening would ask for it again. */
+function leavesOut(held: Rows, rows: Rows, source: string, target: string): boolean {
+  const paired = held.filter(item => item.target);
+  const sources = paired.map(item => item.source);
+  const targets = paired.map(item => item.target!);
+  return rows.some(row => !!row.target && (uncovered(source, sources, row.source) || uncovered(target, targets, row.target)));
 }
 
 /**
@@ -424,13 +425,23 @@ export function draftForSave(draft: Draft): SavedDraft {
   if (!documents.get(draft) || !draft.target.trim()) return plain;
   const found = planOf(draft);
   const held = draft.alignments;
-  // Never paired, or nothing translated: the paragraphs are all there is.
-  if (held === null && (!found.done.some(row => row.target !== undefined) || inferable(found.document))) return plain;
+  // A translation only typed here, with nothing from a model, the memory or a file to keep apart, is paired as ever.
+  const paired = found.done.filter(row => row.target !== undefined);
+  if (held === null && !(paired.length && (hasWritten(draft) || paired.some(row => row.origin === 'machine')))) return plain;
+  // Never paired and the paragraphs say which part is which. Not enough where this page translated part and the rest
+  // waits: after reopening it offers to go on only from what the file says.
+  const inferred = held === null && inferable(found.document);
+  if (inferred && !hasWritten(draft)) return plain;
   const overstated = held !== null && overstates(held, found, draft.source);
+  // Where this page translated nothing, the alignments a file came with stay as the edits left them, unless they now
+  // call translated something that is not.
+  if (held !== null && !overstated && !wroteHere(draft)) return plain;
   const rows = export_alignments(found.document) as Rows | null;
   if (!rows || !validAlignments(rows, draft.source, draft.target)) {
+    // Saved plain without a word only where the page itself had nothing to say about the pairing.
+    if (inferred && !found.pending.length && !found.notices.length) return plain;
     return { draft: overstated ? { ...draft, alignments: null } : draft, unaligned: true };
   }
-  if (held !== null && !overstated && !leavesOut(held, rows, draft.target)) return plain;
+  if (held !== null && !overstated && !leavesOut(held, rows, draft.source, draft.target)) return plain;
   return { draft: { ...draft, alignments: rows }, unaligned: false };
 }

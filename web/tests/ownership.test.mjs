@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { Document, edit, export_alignments, inferable, land, mark, plan, realign, replace_pair } from '../lib/ownership.ts';
+import { documentOf, draftForSave, setDocument, startDocument, writePair } from '../lib/draft-ownership.ts';
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/document-ownership.json', import.meta.url), 'utf8'));
 
@@ -95,4 +96,35 @@ test('a long unit whose lines pair is saved line by line', () => {
   assert.ok(rows);
   const again = plan(Document.reopen(doc.source, doc.target, rows));
   assert.deepEqual(again.pending, plan(doc).pending);
+});
+
+/** A two-paragraph manuscript this page translated, as the workbench holds it. */
+function translated() {
+  const empty = { source: '甲。\n\n乙。', target: '', direction: 'zh_en', alignments: null };
+  startDocument(empty);
+  let doc = writePair(documentOf(empty), { start: 0, oldEnd: 0, inserted: 'A.' }, { start: 0, end: 2 }, { start: 0, end: 2 });
+  doc = writePair(doc, { start: 2, oldEnd: 2, inserted: '\n\nB.' }, { start: 4, end: 6 }, { start: 4, end: 6 });
+  const draft = { ...empty, target: doc.target };
+  setDocument(draft, doc);
+  return draft;
+}
+/** What would be asked for after saving the draft and opening the file again. */
+function waitingAfterReopen(draft) {
+  const saved = draftForSave(draft).draft;
+  assert.ok(saved.alignments, 'the file says which part is translated');
+  return plan(Document.reopen(saved.source, saved.target, saved.alignments)).pending.map(slot => [slot.start, slot.end]);
+}
+
+test('a manuscript this page translated is saved with what is translated', () => {
+  assert.deepEqual(waitingAfterReopen(translated()), []);
+});
+
+// The translation is all paired but a source paragraph is not, as after moving text. Kept as they were, the file would
+// reopen with that paragraph waiting and translate it a second time.
+test('alignments that miss translated source are written again on save', () => {
+  const draft = translated();
+  const first = { source: { start: 0, end: 2, text: '甲。' }, target: { start: 0, end: 6, text: 'A.\n\nB.' } };
+  const stale = { ...draft, alignments: [first] };
+  setDocument(stale, documentOf(draft));
+  assert.deepEqual(waitingAfterReopen(stale), []);
 });
