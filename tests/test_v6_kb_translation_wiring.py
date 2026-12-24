@@ -269,7 +269,9 @@ def test_dictionary_covered_long_phrases_do_not_crowd_out_reliable_short_phrases
                     for zh, en in covered_long_phrases
                 ),
                 ("恒谐", "tune concord", 57, 1.0, 12.4),
+                ("共鸣模态", "resonance mode", 120, 0.98, 11.3),
                 ("音感仪", "rectifier", 71, 0.88, 11.7),
+                ("暴击率", "crit rate", 180, 0.85, 10.2),
                 ("谐度", "tune", 347, 0.63, 8.6),
                 ("黑石", "tacetite", 283, 0.91, 9.7),
                 ("老大", "boss", 152, 0.39, 8.5),
@@ -282,12 +284,16 @@ def test_dictionary_covered_long_phrases_do_not_crowd_out_reliable_short_phrases
         source = (
             "Qingfeng uses Resonance Liberation Finale, Resonance Skill Overdrive, "
             "Intro Skill Coordination, Outro Skill Amplification, and Tune Break Boost "
-            "with a Rectifier on Tune teams against a Tacetite-eating Boss. "
-            "Players testing her rotation across longer encounters note that timing "
-            "each swap around her energy window keeps the whole party cycling smoothly "
-            "without dropping offensive uptime during extended combat phases or boss "
-            "transitions across difficult endgame stages.\n\n"
-            "This is a strong Tune Concord option for players who want flexible team "
+            "with a Rectifier, Crit. Rate, and Tune Concord on Tune teams against a "
+            "Tacetite-eating Boss. Players testing her rotation across longer "
+            "encounters note that timing each swap around her energy window keeps the "
+            "whole party cycling smoothly without dropping offensive uptime during "
+            "extended combat phases or boss transitions across difficult stages. "
+            "Consistent field positioning, measured stamina spending, and clear swap "
+            "cues let the squad maintain steady tempo through multiple waves even when "
+            "heavy enemy aggression forces defensive dodges or quick mid-combo cancels "
+            "between cooldown cycles.\n\n"
+            "This is a strong Resonance Mode option for players who want flexible team "
             "building without relying on narrow synergies or high-investment copies."
         )
         _exact, plan = translator.plan_translation(source, to_chinese=True)
@@ -297,7 +303,9 @@ def test_dictionary_covered_long_phrases_do_not_crowd_out_reliable_short_phrases
             for cand in plan.domain_knowledge_render.selected_candidates
         }
         assert ("Tune Concord", "恒谐") in rendered
+        assert ("Resonance Mode", "共鸣模态") in rendered
         assert ("Rectifier", "音感仪") in rendered
+        assert ("Crit. Rate", "暴击率") in rendered
         assert ("Tune", "谐度") in rendered
         assert ("Tacetite", "黑石") in rendered
         assert ("Boss", "老大") not in rendered
@@ -594,8 +602,11 @@ def test_runtime_runs_no_second_prompt_admission(
         tp, "prepare_prompt_domain_knowledge_candidates", counted_prepare
     )
     try:
+        # Include an unlocked KB entity ("星辉") so ``assemble_request_evidence``
+        # exercises the single prompt-admission call rather than short-circuiting
+        # on an empty candidate list once dictionary-covered phrases are skipped.
         _exact, plan = translator.plan_translation(
-            "清风挥出风刃。", to_chinese=False
+            "清风在星辉下挥出风刃。", to_chinese=False
         )
         assert plan is not None and plan.evidence_ledger is not None
         assert calls == 1

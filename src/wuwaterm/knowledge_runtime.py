@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import math
 import os
 import re
 import sqlite3
@@ -45,7 +44,6 @@ from .knowledge_db import (
     KnowledgeContextSnippet as KnowledgeContextSnippet,
     KnowledgeEvidenceKind as KnowledgeEvidenceKind,
     KnowledgeMatchReason as KnowledgeMatchReason,
-    KnowledgePhrase,
     KnowledgeQueryHit as KnowledgeQueryHit,
     KnowledgeRelationDirection as KnowledgeRelationDirection,
     KnowledgeRelationEvidence as KnowledgeRelationEvidence,
@@ -55,7 +53,6 @@ from .knowledge_db import (
     kb_builder_identity_mismatches,
 )
 from .lookup import TermService
-from .normalize import normalize_text
 from .term_preparation import without_cut_names
 
 
@@ -533,7 +530,7 @@ def _latin_phrase_spans(text: str, phrase: str) -> tuple[tuple[int, int], ...]:
         return ()
     pattern = re.compile(
         r"(?<![A-Za-z0-9])"
-        + r"[ \t-]+".join(re.escape(word) for word in words)
+        + r"[^A-Za-z0-9\r\n]+".join(re.escape(word) for word in words)
         + r"(?![A-Za-z0-9])",
         re.IGNORECASE,
     )
@@ -558,25 +555,6 @@ def _span_covered(span: tuple[int, int], covers: Sequence[tuple[int, int]]) -> b
     return any(c_start <= start and end <= c_end for c_start, c_end in covers)
 
 
-def _official_phrase_score(phrase: KnowledgePhrase, occurrences: int) -> float:
-    """Score a verified official phrase on the same scale as RRF entity hits.
-
-    Higher bilingual alignment fidelity (``dice``), corpus support, domain
-    specificity (``pmi``), and repeated uncovered mentions in this segment rank
-    reliable official terminology ahead of low-confidence entity noise.
-    """
-    support_weight = min(1.0, math.log1p(phrase.support) / math.log1p(100))
-    pmi_weight = min(1.0, max(0.0, phrase.pmi - 4.0) / 8.0)
-    reuse_boost = 1.0 + 0.1 * min(4.0, math.log1p(max(occurrences - 1, 0)))
-    return (
-        0.048
-        * phrase.dice
-        * (0.5 + 0.5 * support_weight)
-        * (0.7 + 0.3 * pmi_weight)
-        * reuse_boost
-    )
-
-
 def _official_phrase_candidates(
     reader: KnowledgeBaseReader,
     text: str,
@@ -586,14 +564,13 @@ def _official_phrase_candidates(
     locked_surfaces: Collection[str] = (),
     reference_surfaces: Collection[str] = (),
 ) -> tuple[DomainKnowledgeCandidate, ...]:
-    """Source-side official compound phrases competing on reliability.
+    """Source-side official compound phrases ordered by Dice then support.
 
-    Only the side that occurs in the source is offered, and only in its
-    translation direction. Dictionary-covered occurrences are excluded first so
-    they never consume phrase slots or block a standalone shorter phrase
-    elsewhere in the segment. Among phrases that overlap, a longer valid phrase
-    claims its spans so its fragments do not duplicate it; surviving phrases
-    compete by reliability and segment usefulness in the shared candidate budget.
+    Dictionary-covered spans and existing exact-entity spans are marked covered
+    first so they never consume phrase slots or block a standalone shorter
+    phrase elsewhere in the segment. Longer valid phrases claim their spans
+    first so fragments do not duplicate them, and surviving phrases rank ahead
+    of entity soft candidates by alignment reliability (``dice``, ``support``).
     """
     if to_chinese is None:
         return ()
@@ -601,65 +578,28 @@ def _official_phrase_candidates(
     if not phrases:
         return ()
 
-    # Pick the single highest-reliability target per source surface before any
-    # filtering so rejecting an ordinary-word best pair never falls through to
-    # a weaker co-occurrence row for the same source.
-    best_by_source: dict[str, KnowledgePhrase] = {}
-    for phrase in phrases:
-        source, target = (
-            (phrase.phrase_en, phrase.phrase_zh)
-            if to_chinese
-            else (phrase.phrase_zh, phrase.phrase_en)
-        )
-        if not source or not target or source == target:
-            continue
-        source_key = source.casefold() if to_chinese else source
-        prev = best_by_source.get(source_key)
-        if prev is None or (
-            phrase.dice,
-            phrase.support,
-            phrase.pmi,
-            phrase.phrase_zh,
-            phrase.phrase_en,
-        ) > (
-            prev.dice,
-            prev.support,
-            prev.pmi,
-            prev.phrase_zh,
-            prev.phrase_en,
-        ):
-            best_by_source[source_key] = phrase
-
-    blocked_surfaces = tuple(s for s in (*locked_surfaces, *reference_surfaces) if s)
-    blocked_norm = {
-        norm for surface in blocked_surfaces if (norm := normalize_text(surface))
-    }
-    dict_spans: list[tuple[int, int]] = []
-    if blocked_surfaces:
-        norm_index = build_normalized_index(text)
-        for surface in blocked_surfaces:
-            dict_spans.extend(find_normalized_spans(norm_index, surface))
+    covered_spans: list[tuple[int, int]] = []
+    norm_index = build_normalized_index(text)
+    for surface in (*locked_surfaces, *reference_surfaces):
+        if surface:
+            covered_spans.extend(find_normalized_spans(norm_index, surface))
     for candidate in existing:
         if (
-            candidate.evidence_tier == "exact_surface"
+            candidate.evidence_tier in ("exact_surface", "exact_alias")
             and candidate.entity_type != "exploration_tool"
-            and candidate.matched_source_spans
         ):
-            dict_spans.extend(candidate.matched_source_spans)
+            covered_spans.extend(
+                candidate.matched_source_spans
+                or find_normalized_spans(norm_index, candidate.source_surface)
+            )
 
-    seen = {(candidate.zh, candidate.en.casefold()) for candidate in existing}
-    existing_exact_sources = {
-        norm
-        for candidate in existing
-        if candidate.evidence_tier in ("exact_surface", "exact_alias")
-        and (norm := normalize_text(candidate.source_surface))
-    }
-    kept_spans: list[tuple[int, int]] = []
-    added: list[DomainKnowledgeCandidate] = []
-    # Longest valid source phrase claims its spans first so its fragments do
-    # not duplicate it; final slot competition uses ``score``, not length.
+    added: list[tuple[tuple[float, int, str, str], DomainKnowledgeCandidate]] = []
+    # Longest valid source phrase claims its spans first so fragments do not
+    # duplicate it, and among rows sharing one span the highest-Dice pair
+    # claims the span first (even if subsequently rejected as an ordinary word)
+    # so weaker co-occurrence rows for the same surface cannot fall through.
     ordered = sorted(
-        best_by_source.values(),
+        phrases,
         key=lambda row: (
             -len(row.phrase_en if to_chinese else row.phrase_zh),
             -row.dice,
@@ -677,28 +617,11 @@ def _official_phrase_candidates(
             if to_chinese
             else (phrase.phrase_zh, phrase.phrase_en)
         )
-        if (phrase.phrase_zh, phrase.phrase_en.casefold()) in seen:
-            continue
-        source_norm = normalize_text(source)
-        if source_norm in existing_exact_sources:
-            continue
-        if any(
-            norm and norm in blocked_norm
-            for norm in (
-                source_norm,
-                normalize_text(phrase.phrase_zh),
-                normalize_text(phrase.phrase_en),
-            )
-        ):
+        if not source or not target or source == target:
             continue
         spans = _phrase_source_spans(text, source)
-        if not spans:
-            continue
         uncovered = tuple(
-            span
-            for span in spans
-            if not _span_covered(span, dict_spans)
-            and not _span_covered(span, kept_spans)
+            span for span in spans if not _span_covered(span, covered_spans)
         )
         if not uncovered:
             continue
@@ -713,6 +636,7 @@ def _official_phrase_candidates(
             )
             if not uncovered:
                 continue
+        covered_spans.extend(uncovered)
         source_as_written = text[uncovered[0][0] : uncovered[0][1]]
         # A lowercase English target beside a single-character or ordinary
         # Chinese source is the accidental-title shape; require real compound
@@ -731,27 +655,33 @@ def _official_phrase_candidates(
             script=_kb_script_for_surface(source_as_written),
         ) == "hard":
             continue
-        kept_spans.extend(uncovered)
-        seen.add((phrase.phrase_zh, phrase.phrase_en.casefold()))
         added.append(
-            DomainKnowledgeCandidate(
-                entity_id=f"official_phrase:{phrase.phrase_zh}:{phrase.phrase_en}",
-                source_surface=source_as_written,
-                zh=phrase.phrase_zh,
-                en=phrase.phrase_en,
-                entity_type="official_phrase",
-                trust_tier="official_authoritative",
-                retrieval_channel="lexical_alias",
-                score=_official_phrase_score(phrase, len(uncovered)),
-                matched_source_spans=uncovered,
-                evidence_tier="exact_surface",
-                surface_coverage=1.0,
-                matched_char_len=len(source),
-                matched_probe_count=1,
-                requires_domain_context=True,
+            (
+                (-phrase.dice, -phrase.support, phrase.phrase_zh, phrase.phrase_en),
+                DomainKnowledgeCandidate(
+                    entity_id=f"official_phrase:{phrase.phrase_zh}:{phrase.phrase_en}",
+                    source_surface=source_as_written,
+                    zh=phrase.phrase_zh,
+                    en=phrase.phrase_en,
+                    entity_type="official_phrase",
+                    trust_tier="official_authoritative",
+                    retrieval_channel="lexical_alias",
+                    # Above RRF entity scores (< 0.2) and strictly ordered by
+                    # Dice descending, breaking ties by corpus support.
+                    score=1.0
+                    + phrase.dice
+                    + 1e-7 * phrase.support / (phrase.support + 1.0),
+                    matched_source_spans=uncovered,
+                    evidence_tier="exact_surface",
+                    surface_coverage=1.0,
+                    matched_char_len=len(source),
+                    matched_probe_count=1,
+                    requires_domain_context=True,
+                ),
             )
         )
-    return tuple(added)
+    added.sort(key=lambda item: item[0])
+    return tuple(candidate for _key, candidate in added)
 
 
 def _anchor_entity_pairs(
@@ -868,7 +798,6 @@ def _enrich_with_structured_evidence(
             )
     return (
         (
-            *candidates,
             *_official_phrase_candidates(
                 reader,
                 text,
@@ -877,6 +806,7 @@ def _enrich_with_structured_evidence(
                 locked_surfaces=locked_surfaces,
                 reference_surfaces=reference_surfaces,
             ),
+            *candidates,
         ),
         tuple(facts),
     )
@@ -890,25 +820,15 @@ def _cap_domain_knowledge_candidates(
 ) -> tuple[DomainKnowledgeCandidate, ...]:
     """Enforce the caller's count/scalar caps after the structured supplement.
 
-    Ranks exact-tier candidates (including official phrases) ahead of partial
-    and graph-neighbor overflow that prompt admission drops, ordering by score
-    so reliable official phrases are not crowded out by weaker entity hits.
+    Uses the same per-candidate cost as prompt admission (surface plus both
+    language fields plus the retained gloss), trimming a gloss that does not
+    fit and skipping a candidate whose base fields cannot fit at all.
     """
     if max_candidates <= 0 or max_scalars <= 0:
         return ()
-    ordered = sorted(
-        candidates,
-        key=lambda item: (
-            item.entity_type == "exploration_tool",
-            item.evidence_tier not in ("exact_surface", "exact_alias"),
-            -float(item.score),
-            item.entity_id,
-            item.source_surface,
-        ),
-    )
     kept: list[DomainKnowledgeCandidate] = []
     used = 0
-    for candidate in ordered:
+    for candidate in candidates:
         if len(kept) >= max_candidates or used >= max_scalars:
             break
         base = len(candidate.source_surface) + len(candidate.zh) + len(candidate.en)

@@ -7,14 +7,14 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
-- Official phrase candidates from `kb_phrases` now exclude dictionary-covered
-  spans and exact entity overlaps before competing in the shared prompt
-  candidate budget by alignment reliability (`dice`, `support`, `pmi`) and
-  segment frequency, instead of truncating at four longest phrases and sorting
-  behind all entity hits at `score = -1.0`. Standalone occurrences of shorter
-  phrases still enter when a longer phrase is dictionary-covered, hyphenated
-  English compounds match their parts in `query_phrases`, multi-word phrase
-  spans stay within line/word separators, non-homograph compound phrases admit
+- Official phrase candidates from `kb_phrases` (`dice >= 0.60`) now skip spans
+  already covered by dictionary terms or exact entities and rank ahead of
+  entity soft candidates by `dice` then `support`, instead of truncating at
+  four longest phrases and sorting behind all entities at `score = -1.0`.
+  Standalone shorter phrases still enter when a longer phrase is
+  dictionary-covered, hyphenated English compounds match their parts in
+  `query_phrases`, multi-word phrase spans stay on one line while allowing
+  inline punctuation (e.g. `Crit. DMG`), non-homograph compound phrases admit
   on verified segment-level game context, and rendered phrase lines omit the
   internal `[official_phrase]` tag while sharing the prompt token budget with
   anchored dossier background facts past the short-sentence floor.

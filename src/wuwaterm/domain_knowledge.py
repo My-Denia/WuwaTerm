@@ -919,7 +919,6 @@ def _prompt_candidate_has_domain_context(
     confirmed_cover_spans: list[tuple[int, int]],
     known_evidence_spans: Sequence[tuple[int, int]],
     reliable_evidence: Sequence[tuple[str, str, tuple[tuple[int, int], ...]]],
-    longer_phrase_spans: Sequence[tuple[int, int]] = (),
 ) -> bool:
     """Verify independent domain evidence at every real candidate position.
 
@@ -940,12 +939,9 @@ def _prompt_candidate_has_domain_context(
         surface_forms(candidate.source_surface, candidate.entity_type),
     )
     reliable_spans = [
-        *(
-            span
-            for _entity_id, _other_norm, spans in reliable_evidence
-            for span in spans
-        ),
-        *longer_phrase_spans,
+        span
+        for _entity_id, _other_norm, spans in reliable_evidence
+        for span in spans
     ]
     valid_spans = tuple(
         span
@@ -2094,21 +2090,6 @@ def evaluate_knowledge_admission(
                         boundary_spans,
                     )
                 )
-        longer_phrase_spans = tuple(
-            span
-            for candidate, _exact, candidate_spans, _pair in validated
-            if _is_compound_official_phrase(candidate)
-            and _prompt_candidate_has_domain_context(
-                text,
-                candidate,
-                paragraphs=paragraph_spans_local,
-                norm_index=norm_index,
-                confirmed_cover_spans=confirmed_cover_spans,
-                known_evidence_spans=known_evidence_spans,
-                reliable_evidence=reliable_evidence,
-            )
-            for span in candidate_spans
-        )
         locally_validated: list[
             tuple[
                 DomainKnowledgeCandidate,
@@ -2135,7 +2116,6 @@ def evaluate_knowledge_admission(
                     confirmed_cover_spans=confirmed_cover_spans,
                     known_evidence_spans=known_evidence_spans,
                     reliable_evidence=reliable_evidence,
-                    longer_phrase_spans=longer_phrase_spans,
                 )
             ):
                 locally_validated.append(
