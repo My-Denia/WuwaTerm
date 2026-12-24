@@ -5,6 +5,46 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## 0.39.0 - 2026-12-24
+
+- Core has a new endpoint for translating a whole document,
+  `POST /v1/documents/translations`, listed as `document-translation-v1` in
+  `GET /v1/capabilities`. It streams the translation segment by segment, can
+  resume a run that stopped part way and can carry protected formatting. Web,
+  Windows and Telegram are meant to share it later. No client uses it in this
+  release, and the existing endpoints and request fields are all still there.
+  See [the guide](docs/api/document-translation-v1.md).
+- On the new endpoint, names you corrected earlier in the manuscript are
+  passed on to later segments when the client marks the edited paragraph as
+  `human`. Core recognizes a name in a few fixed forms: a speaker label, a
+  title in `《》`, a quoted English name of at least two capitalized words, a
+  bilingual name such as `锁暝（Suoming）` alone on its line, an English name
+  followed by Chinese in brackets, a short title line, or a match for a prompt
+  reference the client returned. A one-word name in ordinary quotes and other
+  words changed in running text are not picked up, and apart from reference
+  matches the edited paragraph needs as many lines as the original. If the
+  same name was changed twice, the change nearest before the current segment
+  counts. It guides the model and is not a hard lock.
+- Retrying a long translation on the older `/v1/translations` endpoints after
+  it failed part way now reuses the segments that were already translated. It
+  has to be the same request, within the cache lifetime (30 minutes by
+  default). Text containing `<` is still translated again from the start.
+- Because finished segments are now cached one by one, repeating a long
+  streamed request replays its `segment` events from the cache. Before, a
+  fully cached repeat sent no `segment` events.
+- Core now runs a single long-translation loop for the old and new endpoints.
+  The old endpoints keep their segmentation, references and confirmed names.
+
+### Upgrade
+
+- From 0.38.0, update the runtime. Keep `terms.db`, `knowledge.db` and the
+  settings.
+- The data pin stays at WutheringData 4.0.0.
+- The text kernels are unchanged: PyO3 0.4.5, Rust and WebAssembly crates
+  0.4.0.
+- To go back to 0.38.0, restore the previous runtime image. Both databases
+  stay as they are.
+
 ## 0.38.0 - 2026-12-24
 
 - `POST /v1/translations/stream` can show a segment while the model is still
