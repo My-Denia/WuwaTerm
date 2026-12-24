@@ -83,15 +83,10 @@ function spacingChanges(before: string, after: string): TextChange[] | null {
 
 const BREAK = /\r\n|\r|\n/;
 
-const ANCHORS = 1_000_000;
-
 /**
  * Where lines of `a` and `b` stayed, as `[in a, in b, how many]` in order: Python's difflib.SequenceMatcher, which the
- * Windows client compares lines with. A `junk` line never starts a match but may extend one.
- *
- * Of the lines difflib drops from a long text as popular, only blank ones are left out of the anchors: a short sentence
- * said often ("Yes.") must still be found where it stayed, while anchoring on the blank lines between paragraphs would
- * cost the cube of a text rewritten whole. So would other lines repeated by the thousand: past `ANCHORS` they go too.
+ * Windows client compares lines with. A `junk` line never starts a match but may extend one, and so does a line said
+ * often in a text of 200 lines or more.
  */
 function matchingLines(
   a: readonly string[], b: readonly string[], junk?: (line: string) => boolean,
@@ -105,11 +100,7 @@ function matchingLines(
   if (junk) for (const line of places.keys()) if (junk(line)) places.delete(line);
   if (b.length >= 200) {
     const popular = Math.floor(b.length / 100) + 1;
-    for (const [line, found] of places) if (found.length > popular && !strip(line)) places.delete(line);
-    // Every search walks each line of `a` against each place it has in `b`.
-    if (a.reduce((sum, line) => sum + (places.get(line)?.length ?? 0), 0) > ANCHORS) {
-      for (const [line, found] of places) if (found.length > popular) places.delete(line);
-    }
+    for (const [line, found] of places) if (found.length > popular) places.delete(line);
   }
   const found = a.map(line => places.get(line) ?? []);
   // How long the run of matching lines ending at each line of `b` is, for the line of `a` before and for this one, with
@@ -118,12 +109,13 @@ function matchingLines(
   const marks = [new Float64Array(b.length), new Float64Array(b.length)] as const;
   let searches = 0;
   const blocks: [number, number, number][] = [];
-  const queue: [number, number, number, number][] = [[0, a.length, 0, b.length]];
+  // The last number is the longest run the block can hold: a part of a block has none longer than the block's own.
+  const queue: [number, number, number, number, number][] = [[0, a.length, 0, b.length, a.length]];
   while (queue.length) {
-    const [alo, ahi, blo, bhi] = queue.pop()!;
+    const [alo, ahi, blo, bhi, longest] = queue.pop()!;
     let [i, j, size] = [alo, blo, 0];
     searches += 1;
-    for (let x = alo; x < ahi; x += 1) {
+    for (let x = alo; x < ahi && size < longest; x += 1) {
       const mark = searches * (a.length + 1) + x;
       const [now, above] = [x & 1, 1 - (x & 1)] as [0 | 1, 0 | 1];
       for (const y of found[x]!) {
@@ -135,6 +127,7 @@ function matchingLines(
         if (length > size) [i, j, size] = [x - length + 1, y - length + 1, length];
       }
     }
+    const run = size;
     // Other lines first, then junk on each side of what they gave.
     for (const wanted of junk ? [false, true] : [false]) {
       const fits = (x: number, y: number) => a[x] === b[y] && (!junk || junk(b[y]!) === wanted);
@@ -143,10 +136,31 @@ function matchingLines(
     }
     if (!size) continue;
     blocks.push([i, j, size]);
-    if (alo < i && blo < j) queue.push([alo, i, blo, j]);
-    if (i + size < ahi && j + size < bhi) queue.push([i + size, ahi, j + size, bhi]);
+    if (alo < i && blo < j) queue.push([alo, i, blo, j, run]);
+    if (i + size < ahi && j + size < bhi) queue.push([i + size, ahi, j + size, bhi, run]);
   }
   return blocks.sort((p, q) => p[0] - q[0]);
+}
+
+/**
+ * `matchingLines`, with each run it found replaced compared once more on its own, as the Windows client does: a short
+ * sentence said often all through a long text ("Yes.") would otherwise count as rewritten along with its neighbours.
+ * Do not anchor on such lines in a long run outright: one removed or added pairs every row after it with a neighbour's
+ * translation.
+ */
+function stayedLines(
+  a: readonly string[], b: readonly string[], junk?: (line: string) => boolean,
+): [number, number, number][] {
+  const stayed: [number, number, number][] = [];
+  let [i, k] = [0, 0];
+  for (const [j, m, size] of [...matchingLines(a, b, junk), [a.length, b.length, 0] as const]) {
+    if (i < j && k < m) {
+      for (const [x, y, n] of matchingLines(a.slice(i, j), b.slice(k, m), junk)) stayed.push([i + x, k + y, n]);
+    }
+    if (size) stayed.push([j, m, size]);
+    [i, k] = [j + size, m + size];
+  }
+  return stayed;
 }
 
 /**
@@ -174,7 +188,7 @@ function lineSplices(before: string, after: string, translation = false): [numbe
     splices.push([at[2 * n + 1]! + found.start, at[2 * n + 1]! + found.oldEnd, now.slice(found.start, found.newEnd)]);
   };
   let [i, k] = [0, 0];
-  const stayed = matchingLines(x, y, translation ? blank : undefined);
+  const stayed = stayedLines(x, y, translation ? blank : undefined);
   for (const [j, m, size] of [...stayed, [x.length, y.length, 0] as const]) {
     if (translation && i < j && j - i === m - k && x.slice(i, j).every((line, n) => blank(line) === blank(y[k + n]!))) {
       for (let n = i, o = k; n < j; n += 1, o += 1) {
