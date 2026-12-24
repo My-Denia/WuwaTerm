@@ -208,13 +208,6 @@ function plan(currentRoot, assets) {
     if (!pattern.test(posix.basename(relative))) {
       fail(`previous: ${relative} is reachable but not a content-hashed JavaScript ${kind}`);
     }
-    if (kind === 'worker') {
-      const workerDirectory = join(currentRoot, ...WORKER_DIRECTORY.split('/'));
-      const dirStats = lstatSync(workerDirectory, { throwIfNoEntry: false });
-      if (dirStats && (dirStats.isSymbolicLink() || !dirStats.isDirectory())) {
-        fail(`current: ${WORKER_DIRECTORY} is not a real directory`);
-      }
-    }
     const target = join(currentRoot, ...relative.split('/'));
     const stats = lstatSync(target, { throwIfNoEntry: false });
     if (!stats) {
@@ -266,6 +259,11 @@ function main() {
   if (realpathSync(currentRoot) === realpathSync(previousRoot)) fail('--current and --previous are the same directory');
   requireRealDirectory(currentRoot, CHUNK_DIRECTORY, 'current');
   requireRealDirectory(previousRoot, CHUNK_DIRECTORY, 'previous');
+  for (const [root, label] of [[currentRoot, 'current'], [previousRoot, 'previous']]) {
+    if (lstatSync(join(root, ...WORKER_DIRECTORY.split('/')), { throwIfNoEntry: false })) {
+      requireRealDirectory(root, WORKER_DIRECTORY, label);
+    }
+  }
 
   const currentEntry = readEntryManifest(currentRoot, 'current');
   const previousEntry = readEntryManifest(previousRoot, 'previous');
