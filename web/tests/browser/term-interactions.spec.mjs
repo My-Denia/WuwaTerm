@@ -95,9 +95,14 @@ test('moving a no-match query asks before replacing unsaved work, stops the old 
     await dialog.getByRole('button', { name: '替换原文', exact: true }).click();
     expect(await page.evaluate(() => window.oldTranslationSignal.aborted)).toBe(true);
     await expect(page.locator('#review-source')).toHaveValue('新查询');
-    const response = page.waitForResponse('**/api/documents/translations');
+    // The page may drop the late body unread, which ends the request as failed and leaves `response.finished()` unsettled.
+    const settled = new Promise(resolve => {
+      const done = request => { if (new URL(request.url()).pathname === '/api/documents/translations') resolve(); };
+      page.on('requestfinished', done);
+      page.on('requestfailed', done);
+    });
     release();
-    await (await response).finished();
+    await settled;
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await expect(page.locator('#review-source')).toHaveValue('新查询');
     await expect(page.locator('#review-target')).toHaveValue('');
