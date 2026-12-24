@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import test from 'node:test';
+import { canonicalManuscript, parseWorkfile, serializeWorkfile } from '../lib/manuscript.js';
+import { planOf } from '../lib/draft-ownership.ts';
+import { Document } from '../lib/ownership.ts';
+import { decodeState, encodeState } from '../lib/ownership-state.ts';
+import { createWorkbenchController } from '../lib/workbench-controller.ts';
+import { buildFixtures } from '../scripts/build-manuscript-v8-fixtures.mjs';
+import { padContent } from '../scripts/build-manuscript-v3-fixtures.mjs';
+import { validateJsonSchema } from '../scripts/validate-json-schema.mjs';
+
+// contracts/manuscript-v8/SPEC.md: the shared fixtures, the shipped reader and writer, both JSON Schemas, and what a
+// saved manuscript still knows when a new page opens it.
+
+const dir = new URL('../contracts/manuscript-v8/', import.meta.url);
+const root = new URL('../', import.meta.url);
+const read = name => readFileSync(new URL(name, dir), 'utf8');
+const cases = JSON.parse(read('cases.json'));
+const contentOf = c => (c.pad_to_bytes ? padContent(read(c.file), c.pad_to_bytes) : read(c.file));
+const codeOf = content => { try { parseWorkfile(content); return null; } catch (error) { return error.code; } };
+const json = name => JSON.parse(readFileSync(new URL(name, root), 'utf8'));
+const fileOf = content => new File([content], 'wuwaterm-manuscript.json', { type: 'application/json' });
+
+test('the generator output equals the committed bytes and cases.json indexes every fixture', () => {
+  const files = buildFixtures();
+  for (const [name, content] of files) assert.equal(read(name), content, name);
+  const onDisk = readdirSync(dir).filter(n => n.endsWith('.json') && !['cases.json', 'schema.json'].includes(n)).sort();
+  const listed = new Set([...cases.valid, ...cases.invalid].map(c => c.file));
+  assert.deepEqual([...listed].sort(), onDisk);
+});
+
+test('the reader takes every valid case and writes its canonical bytes; every invalid case gets its code', () => {
+  for (const c of cases.valid) assert.equal(serializeWorkfile(parseWorkfile(contentOf(c))), read(c.canonical), c.file);
+  for (const c of cases.invalid) assert.equal(codeOf(contentOf(c)), c.error, c.file);
+});
+
+test('a state is read back to the same bytes, or set aside when it does not fit the text', () => {
+  for (const c of cases.valid.filter(c => !c.pad_to_bytes)) {
+    const { source, target, translation_state: state } = parseWorkfile(read(c.file));
+    const found = decodeState(state, source, target);
+    if (c.state === 'ignored') assert.equal(found, null, c.file);
+    else assert.equal(JSON.stringify(encodeState(found.document, found.inferred, false)), JSON.stringify(state), c.file);
+  }
+});
+
+test('the v1-v8 and v8 schemas accept every valid case; the v7 schema rejects a v8 file', () => {
+  const [full, own, older] = [json('contracts/schemas/manuscript.schema.json'), json('contracts/manuscript-v8/schema.json'),
+    json('contracts/manuscript-v7/schema.json')];
+  for (const c of cases.valid.filter(c => !c.pad_to_bytes)) {
+    const value = JSON.parse(read(c.file));
+    assert.equal(validateJsonSchema(full, value).valid, true, `${c.file}: v1-v8 schema`);
+    assert.equal(validateJsonSchema(own, value).valid, true, `${c.file}: v8 schema`);
+    assert.equal(validateJsonSchema(older, value).valid, false, `${c.file}: v7 schema`);
+  }
+});
+
+test('a payload without the state is written as before, and a save is never lowered to fit', () => {
+  const parsed = parseWorkfile(read('valid-v8-basic.json'));
+  const copy = JSON.parse(serializeWorkfile({ ...parsed, translation_state: undefined }));
+  assert.equal(copy.format, 'wuwaterm-manuscript-v1');
+  assert.equal(Object.hasOwn(copy, 'translation_state'), false);
+  assert.equal(canonicalManuscript(parsed), read('valid-v8-basic.json'));
+});
+
+/** What a page knows of the translation of its draft. */
+function known(controller) {
+  const { draft } = controller.getSnapshot();
+  const { pending, done, notices } = planOf(draft);
+  return { source: draft.source, target: draft.target, pending, done, notices, resume: controller.resumableTranslate() };
+}
+
+/** `controller`, saved and opened by a new page: both must know the same, and save the same bytes. */
+async function reopened(controller) {
+  const before = known(controller);
+  const { content } = controller.save();
+  const next = createWorkbenchController({ initialMode: 'manuscript' });
+  assert.equal((await next.importFile(fileOf(content))).status, 'imported');
+  assert.deepEqual(known(next), before);
+  assert.equal(next.save().content, content);
+  next.dispose();
+  return before;
+}
+
+/** A v8 file of a translation whose paragraphs were each translated by a run. */
+function translatedFile(source, target) {
+  const unitsOf = text => {
+    let from = 0;
+    return text.split('\n\n').map(line => {
+      const start = from;
+      from += [...line].length + 2;
+      return [start, start + [...line].length];
+    });
+  };
+  const made = unitsOf(target);
+  const units = unitsOf(source).map(([start, end], i) => ({ start, end, left: made[i][0], right: made[i][1] }));
+  return serializeWorkfile({
+    source, target, direction: 'en', alignments: null, choices: [], history: [],
+    translation_state: encodeState(Document.seed(source, target, units), false, false),
+  });
+}
+
+test('a source paragraph deleted on one side and a translation on the other leaves what waited waiting in a new page', async () => {
+  const controller = createWorkbenchController({ initialMode: 'manuscript' });
+  await controller.importFile(fileOf(translatedFile('第一段原文。\n\n第二段原文。', 'First paragraph.\n\nSecond paragraph.')));
+  controller.editText('source', '第二段原文。');
+  controller.editText('target', 'First paragraph.');
+  const held = await reopened(controller);
+  assert.deepEqual(held.pending.map(({ start, end }) => [start, end]), [[0, 6]]);
+  assert.equal(held.resume, 'known');
+  controller.dispose();
+});
+
+test('an unsure pairing stays unsure in a new page instead of being paired in order', async () => {
+  const controller = createWorkbenchController({ initialMode: 'manuscript' });
+  const source = '甲地很远。\n\n乙地很近。\n\n丙地下雨。';
+  const target = 'Far.\n\nNear.\n\nRain.';
+  await controller.importFile(fileOf(serializeWorkfile({
+    source, target, direction: 'en', choices: [], history: [],
+    alignments: [{ source: { start: 0, end: 5, text: '甲地很远。' }, target: { start: 0, end: 4, text: 'Far.' } }],
+  })));
+  controller.editText('target', 'Near.\n\nRain.');
+  const held = await reopened(controller);
+  assert.deepEqual([held.notices.map(notice => notice.kind), held.done], [['ambiguous'], []]);
+  controller.dispose();
+});
+
+test('a file read from its paragraphs is saved as not yet said, and a new page still says it', async () => {
+  const controller = createWorkbenchController({ initialMode: 'manuscript' });
+  await controller.importFile(fileOf(serializeWorkfile({
+    source: '甲地很远。\n\n乙地很近。', target: 'Far.', direction: 'en', alignments: null, choices: [], history: [],
+  })));
+  assert.equal(JSON.parse(controller.save().content).translation_state.flags & 4, 4);
+  await reopened(controller);
+  controller.dispose();
+});
