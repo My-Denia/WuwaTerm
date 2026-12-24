@@ -2,7 +2,7 @@
 // undo and redo bring back what held in that state; it is never stored. Offsets are Unicode scalars. Zero React imports.
 import { directionOf } from './direction.js';
 import {
-  Document, Parts, edit, offsets, plan, realign, replace_pair, SPACE, strip, untranslatedSpans,
+  Document, Parts, edit, offsets, plan, realign, replace_pair, ownerLists, SPACE, strip, untranslatedSpans,
   type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref, type Rewrite,
   type SeedUnit, type Unit,
 } from './ownership.ts';
@@ -102,22 +102,29 @@ function matchingLines(
     const popular = Math.floor(b.length / 100) + 1;
     for (const [line, found] of places) if (found.length > popular) places.delete(line);
   }
+  const found = a.map(line => places.get(line) ?? []);
+  // How long the run of matching lines ending at each line of `b` is, for the line of `a` before and for this one, with
+  // a mark saying which search and line wrote it: a long text is searched once per block, and must not allocate for each.
+  const lengths = [new Int32Array(b.length), new Int32Array(b.length)] as const;
+  const marks = [new Float64Array(b.length), new Float64Array(b.length)] as const;
+  let searches = 0;
   const blocks: [number, number, number][] = [];
   const queue: [number, number, number, number][] = [[0, a.length, 0, b.length]];
   while (queue.length) {
     const [alo, ahi, blo, bhi] = queue.pop()!;
     let [i, j, size] = [alo, blo, 0];
-    let run = new Map<number, number>();
+    searches += 1;
     for (let x = alo; x < ahi; x += 1) {
-      const next = new Map<number, number>();
-      for (const y of places.get(a[x]!) ?? []) {
+      const mark = searches * (a.length + 1) + x;
+      const [now, above] = [x & 1, 1 - (x & 1)] as [0 | 1, 0 | 1];
+      for (const y of found[x]!) {
         if (y < blo) continue;
         if (y >= bhi) break;
-        const length = (run.get(y - 1) ?? 0) + 1;
-        next.set(y, length);
+        const length = y && marks[above][y - 1] === mark - 1 ? lengths[above][y - 1]! + 1 : 1;
+        marks[now][y] = mark;
+        lengths[now][y] = length;
         if (length > size) [i, j, size] = [x - length + 1, y - length + 1, length];
       }
-      run = next;
     }
     // Other lines first, then junk on each side of what they gave.
     for (const wanted of junk ? [false, true] : [false]) {
@@ -325,15 +332,22 @@ const release = (doc: Document, source: readonly Range[], target: readonly Range
 
 /** The span (UTF-16) of each unit's text on one side, in the order of the text. */
 function unitSpans(parts: Iterable<Piece>): Map<Unit, Range> {
-  const found = new Map<Unit, Range>();
+  // Each owner list once, where it starts and ends: many pieces may hold one long list.
+  const lists = new Map<readonly Owner[], Range>();
   let at = 0;
   for (const part of parts) {
-    for (const { unit } of part.owners) {
-      const range = found.get(unit);
-      if (range) range.end = at + part.text.length;
-      else found.set(unit, { start: at, end: at + part.text.length });
-    }
+    const range = lists.get(part.owners);
+    if (range) range.end = at + part.text.length;
+    else if (part.owners.length) lists.set(part.owners, { start: at, end: at + part.text.length });
     at += part.text.length;
+  }
+  const found = new Map<Unit, Range>();
+  for (const [owners, { start, end }] of lists) {
+    for (const { unit } of owners) {
+      const range = found.get(unit);
+      if (range) range.end = Math.max(range.end, end);
+      else found.set(unit, { start, end });
+    }
   }
   return found;
 }
@@ -368,19 +382,20 @@ function byParagraphs(doc: Document): Document {
   const still = waiting(next);
   if (!doc.uncertain && [...waiting(doc)].some(at => !still.has(at))) return doc;
   // A pair made anew over what this page translated is still this page's.
-  if ([...doc.src].some(part => part.owners.some(owner => written.has(owner.unit)))) noteWritten(doc, next);
+  if (holdsWritten(doc)) noteWritten(doc, next);
   return next;
 }
 
 /** Where one side of `after` holds the unit that `before` does not have; null when there is none. */
 export function writtenAt(before: Document, after: Document, side: Side = 'target'): Range | null {
   const name = side === 'source' ? 'src' : 'tgt';
-  const known = new Set([...before[name]].flatMap(part => part.owners));
+  const known = new Set(ownerLists(before[name]).flat());
+  const fresh = new Set(ownerLists(after[name]).filter(owners => owners.some(owner => !known.has(owner))));
   let position = 0;
   let start = -1;
   let end = -1;
   for (const part of after[name]) {
-    if (part.owners.some(owner => !known.has(owner))) {
+    if (fresh.has(part.owners)) {
       if (start < 0) start = position;
       end = position + part.text.length;
     }
@@ -404,9 +419,9 @@ export function insertionOf(before: string, after: string, at: Range) {
 
 /** Remember the units of `after` that `before` does not have as written by a translation of this page. */
 export function noteWritten(before: Document, after: Document): void {
-  const known = new Set([...before.src].flatMap(part => part.owners.map(owner => owner.unit)));
-  for (const part of after.src) {
-    for (const owner of part.owners) if (!known.has(owner.unit)) written.add(owner.unit);
+  const known = new Set(ownerLists(before.src).flat().map(owner => owner.unit));
+  for (const owners of ownerLists(after.src)) {
+    for (const owner of owners) if (!known.has(owner.unit)) written.add(owner.unit);
   }
 }
 
@@ -417,8 +432,10 @@ export const hasWritten = (draft: Draft): boolean => draft.alignments !== null |
 export const editedByHand = (draft: Draft): boolean => planOf(draft).done.some(row => row.origin === 'human')
   || [...documentOf(draft).tgt].some(part => !part.original && !!strip(part.text));
 
+const holdsWritten = (doc: Document): boolean => ownerLists(doc.src).some(owners => owners.some(owner => written.has(owner.unit)));
+
 /** Whether this page's translations wrote part of the box. */
-const wroteHere = (draft: Draft): boolean => [...documentOf(draft).src].some(part => part.owners.some(owner => written.has(owner.unit)));
+const wroteHere = (draft: Draft): boolean => holdsWritten(documentOf(draft));
 
 /**
  * A translation the model or the memory (`human`) put into the translation box by the change `change`, standing at `at`
@@ -455,11 +472,14 @@ export function segmentRows(draft: Draft, segments: readonly { source: Range; ta
     let running: Owner | null = null;
     let known = true;
     let position = 0;
+    // Lists already counted, outside the segment and in it.
+    const [outside, inside] = [new Set<readonly Owner[]>(), new Set<readonly Owner[]>()];
     for (const part of parts) {
       const [start, end] = [position, position + part.text.length];
       position = end;
       if (end <= from || start >= to) {
-        for (const owner of part.owners) beyond.add(owner);
+        if (!outside.has(part.owners)) for (const owner of part.owners) beyond.add(owner);
+        outside.add(part.owners);
         continue;
       }
       const piece = part.text.slice(Math.max(0, from - start), to - start);
@@ -468,7 +488,8 @@ export function segmentRows(draft: Draft, segments: readonly { source: Range; ta
         continue;
       }
       const owner = part.owners[0] ?? null;
-      for (const each of part.owners) owners.add(each);
+      if (!inside.has(part.owners)) for (const each of part.owners) owners.add(each);
+      inside.add(part.owners);
       if (!owner || !part.original || part.mixed) typed = true;
       if (!owner || owner !== running) written += gap + (owner?.baseline ?? piece);
       known &&= owner === null || owner.baseline !== null;
@@ -539,8 +560,8 @@ export function alignmentsForCopy(draft: Draft): Draft['alignments'] {
 /** The units a translation, the memory or the texts themselves paired, not ones a person only typed. */
 function notTyped(doc: Document): Set<Unit> {
   const out = new Set<Unit>();
-  for (const part of doc.src) for (const { unit } of part.owners) if (!unit.human || unit.baseline !== null) out.add(unit);
-  for (const part of doc.tgt) if (part.original) for (const { unit } of part.owners) out.add(unit);
+  for (const owners of ownerLists(doc.src)) for (const { unit } of owners) if (!unit.human || unit.baseline !== null) out.add(unit);
+  for (const owners of ownerLists([...doc.tgt].filter(part => part.original))) for (const { unit } of owners) out.add(unit);
   return out;
 }
 
