@@ -101,6 +101,6 @@ Dictionary `source_commit` describes upstream game data, not the API application
 Updating a service image does not prove that the host updater script changed.
 A commit or green CI does not prove that the deployed product adopted it.
 
-The extraction receipt is `migration/source.json`. It identifies imported source,
-not a new hosting release. No deployment or production mutation is part of this
+Repository extraction identifies imported source, not a new hosting release.
+No deployment or production mutation is part of this
 repository migration. Credentials stay on the hosting platform and VPS.
