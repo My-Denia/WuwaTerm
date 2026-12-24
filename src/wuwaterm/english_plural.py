@@ -14,6 +14,13 @@ trailing suffix, ``s`` or ``es``.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
+
+# Proper-name categories (playable characters and dialogue speakers) never
+# inflect for number: adding "s"/"es" would hijack an unrecorded name equal to
+# "<name> + s/es" (Eri -> Eris, Luca -> Lucas), and stripping trailing "s"
+# would turn a name into an unrelated word (Mars -> Mar).
+NAME_CATEGORIES = frozenset({"resonator", "speaker"})
 
 # Orthodox English plural endings that take "es". A bare trailing "s" that
 # is not part of "ss" (Bus, Titus, Mephis) is deliberately NOT a trigger:
@@ -38,10 +45,36 @@ _ES_PLURAL_STRIPPABLE_ENDINGS = ("sses", "xes", "zzes", "ches", "shes")
 _NON_PLURAL_S_ENDINGS = ("ss", "us", "is", "os", "as")
 
 # Words spelled the same in singular and plural. Stripping their trailing
-# "s" (or "es") invents a word that is not in the dictionary, and "mars"
-# would additionally turn the month abbreviation "Mar" into the speaker
-# name "Mars".
-_INVARIANT_S_WORDS = frozenset({"lens", "mars", "news", "series", "species"})
+# "s" (or "es") invents a word that is not in the dictionary.
+_INVARIANT_S_WORDS = frozenset({"lens", "news", "series", "species"})
+
+
+def admits_number_inflection(categories: str | Iterable[str]) -> bool:
+    """Return whether ``categories`` admits English singular/plural inflection.
+
+    Proper-name categories (``resonator``, ``speaker``) stay exact. A surface
+    that also carries another category keeps inflection, except that a
+    ``resonator``'s companion ``echo`` rows (phantom cubes) do not count as a
+    countable category.
+    """
+    if isinstance(categories, str):
+        return categories not in NAME_CATEGORIES
+    found = frozenset(cat for cat in categories if cat)
+    if not found:
+        return True
+    excluded = (
+        NAME_CATEGORIES | {"echo"} if "resonator" in found else NAME_CATEGORIES
+    )
+    return bool(found - excluded)
+
+
+def surface_forms(
+    surface: str, categories: str | Iterable[str]
+) -> tuple[str, ...]:
+    """``surface`` plus its bounded English plurals when ``categories`` admits them."""
+    if not admits_number_inflection(categories):
+        return (surface,)
+    return tuple(dict.fromkeys((surface, *plural_forms(surface))))
 
 
 def _suffixes(surface: str) -> tuple[str, ...]:
@@ -111,7 +144,7 @@ def number_variants(surface: str) -> tuple[str, ...]:
       ``s`` (``Prizes`` -> ``Prize``, ``Shoes`` -> ``Shoe``) while excluding
       ``ss``/``us``/``is``/``os``/``as`` endings (``Boss``, ``Status``,
       ``Genesis``, ``Chaos``, ``Atlas``), the invariant words
-      ``lens``/``news``/``mars``/``series``/``species``, and words whose stem
+      ``lens``/``news``/``series``/``species``, and words whose stem
       would be shorter than three letters (``TDs`` -> ``TD``).
 
     The reverse direction is a bounded guess, so it only claims a spelling no

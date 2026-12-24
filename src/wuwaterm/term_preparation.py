@@ -19,7 +19,7 @@ from .cjk_span import (
     classify_single_character_mention,
 )
 from .domain_knowledge import has_query_domain_context
-from .english_plural import plural_forms
+from .english_plural import NAME_CATEGORIES, admits_number_inflection, plural_forms
 from .knowledge_probes import iter_latin_token_spans
 from .normalize import LINE_BREAK_RE, LINE_BREAKS, has_cjk, match_view
 from .text_spans import clause_units
@@ -42,7 +42,7 @@ from .term_matching import (
 
 # Names can be ordinary words in English; the model needs context to choose.
 # In the other direction every term is a reference so English can inflect it.
-CONTEXTUAL_REFERENCE_CATEGORIES = frozenset({"resonator", "speaker"})
+CONTEXTUAL_REFERENCE_CATEGORIES = NAME_CATEGORIES
 
 Lockable = tuple[tuple[str, tuple[str, str]], ...]
 Lock = tuple[str, str, str]
@@ -1164,6 +1164,16 @@ def _collect_soft_casing_references(
             )
 
 
+def _uninflected(
+    matcher: TermSpanMatcher | None, categories: Mapping[str, str]
+) -> frozenset[str]:
+    if matcher is not None:
+        return matcher.uninflected
+    return frozenset(
+        source for source, cat in categories.items() if not admits_number_inflection(cat)
+    )
+
+
 def _paragraphs_with_official_terms(
     context_text: str,
     para_spans: Sequence[tuple[int, int]],
@@ -1196,6 +1206,7 @@ def _paragraphs_with_official_terms(
                 0,
                 allow_plural_inflection=allow_plural_inflection,
                 nfkc_spellings=nfkc_spellings,
+                uninflected=_uninflected(matcher, categories),
                 matcher=matcher,
             )
             if reference_span_admitted(span, context_text, 0)
@@ -1652,6 +1663,7 @@ class _MatchView:
         *,
         allow_plural_inflection: bool,
         nfkc_spellings: frozenset[str],
+        uninflected: frozenset[str],
         withdrawn: bool = False,
     ) -> list[list[TermSpan]]:
         """Select all channels together, using the original fast path when unchanged."""
@@ -1662,6 +1674,7 @@ class _MatchView:
             matcher=matcher,
             nfkc_spellings=nfkc_spellings,
             allow_plural_inflection=allow_plural_inflection,
+            uninflected=uninflected,
         )
         if self.text == self.source:
             return active.select_spans_batch(
@@ -1700,6 +1713,7 @@ def without_cut_names(text: str, matcher: TermSpanMatcher) -> str:
         matcher,
         allow_plural_inflection=False,
         nfkc_spellings=matcher.nfkc_spellings,
+        uninflected=matcher.uninflected,
         withdrawn=True,
     )
     for span in spans:
@@ -1764,11 +1778,13 @@ def prepare_term_segment(
         lo, hi = view.source_span(context_offset + left, context_offset + right)
         return lo - source_offset, hi - source_offset
 
+    uninflected = _uninflected(matcher, categories)
     if preselected_spans is None:
         selected, = view.select(
             [(source, source_offset)], lockable, matcher,
             allow_plural_inflection=allow_plural_inflection,
             nfkc_spellings=nfkc_spellings,
+            uninflected=uninflected,
         )
     else:
         selected = list(preselected_spans)
@@ -1853,6 +1869,7 @@ def prepare_term_segment(
                 ),
                 allow_plural_inflection=allow_plural_inflection,
                 nfkc_spellings=nfkc_spellings,
+                uninflected=uninflected,
             )
         selected = [
             span
@@ -2137,12 +2154,14 @@ def prepare_protected_terms(
         ):
             need_official_paragraphs = True
 
+    uninflected = _uninflected(matcher, categories)
     batch_results = view.select(
         [(context_text, 0), *segment_pairs] if need_official_paragraphs else segment_pairs,
         lockable,
         matcher,
         allow_plural_inflection=allow_plural_inflection,
         nfkc_spellings=nfkc_spellings,
+        uninflected=uninflected,
     )
     context_primary: list[TermSpan] | None = None
     if need_official_paragraphs:
@@ -2190,6 +2209,7 @@ def prepare_protected_terms(
                 ),
                 allow_plural_inflection=allow_plural_inflection,
                 nfkc_spellings=nfkc_spellings,
+                uninflected=uninflected,
             )
             for idx, spans in zip(soft_indices, extended_batch, strict=True):
                 segment_extended_spans[idx] = spans

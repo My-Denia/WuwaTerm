@@ -57,6 +57,7 @@ from .term_matching import (
     is_eligible_lockable,
     model_reference_candidates,
     soft_casing_reference_index,
+    uninflected_english_surfaces,
     with_meaning,
 )
 
@@ -281,6 +282,7 @@ class LockableSnapshot:
     # Native ``zh-Hant`` surfaces that the matcher gate treats as official
     # even though they are neither canonical surface of their pair.
     hant_official_sources: frozenset[str]
+    uninflected_sources: frozenset[str]
     matcher: TermSpanMatcher
     soft_sources: frozenset[str]
     _extended_matcher_lock: threading.Lock = field(
@@ -294,7 +296,9 @@ class LockableSnapshot:
     def soft_casing_index(self) -> SoftCasingReferenceIndex:
         """Built on the first English request; Chinese input never reads it."""
         return soft_casing_reference_index(
-            self.entries, self.eligible_lockable.excluded_sources
+            self.entries,
+            self.eligible_lockable.excluded_sources,
+            uninflected=self.uninflected_sources,
         )
 
     def extended_matcher(self) -> TermSpanMatcher:
@@ -315,6 +319,7 @@ class LockableSnapshot:
                         ),
                         nfkc_spellings=self.nfkc_spellings,
                         include_plural=True,
+                        uninflected=self.uninflected_sources,
                         official_equivalent_sources=self.hant_official_sources,
                         name_boundary=self.matcher.name_boundary,
                     )
@@ -540,8 +545,13 @@ def build_lockable_snapshot(
         if any(owner.zh in resolved_reference_only for owner in owners)
         or len({(owner.zh, owner.en) for owner in owners}) > 1
     }
+    uninflected = uninflected_english_surfaces(entries)
     candidates = model_reference_candidates(
-        entries, sources, excluded, pre_exclusion_sources=pre_exclusion_sources
+        entries,
+        sources,
+        excluded,
+        pre_exclusion_sources=pre_exclusion_sources,
+        uninflected=uninflected,
     )
     _merge_zh_hant_reference_candidates(candidates, hant_owners, sources, excluded)
     skills = skill_references(entries, pre_exclusion_sources, excluded)
@@ -555,6 +565,7 @@ def build_lockable_snapshot(
         eligible_lockable,
         nfkc_spellings=nfkc_spellings,
         include_plural=True,
+        uninflected=uninflected,
         official_equivalent_sources=hant_official_sources,
         name_boundary=name_boundary or NameBoundary(entries, zh_hant_surfaces),
     )
@@ -568,6 +579,7 @@ def build_lockable_snapshot(
         reference_candidates=candidates,
         skill_references=skills,
         hant_official_sources=hant_official_sources,
+        uninflected_sources=uninflected,
         matcher=matcher,
         soft_sources=soft_sources,
     )

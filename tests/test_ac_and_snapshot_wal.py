@@ -72,6 +72,7 @@ def _naive_select_term_spans(
     *,
     allow_plural_inflection: bool = False,
     nfkc_spellings: frozenset[str] = frozenset(),
+    uninflected: frozenset[str] = frozenset(),
 ) -> list[TermSpan]:
     """Reference pre-Aho-Corasick per-surface ``text.find()`` selector."""
     spans: list[TermSpan] = []
@@ -111,6 +112,8 @@ def _naive_select_term_spans(
     if allow_plural_inflection:
         exact_bounds = {(span.start, span.end) for span in spans}
         for order, (source, official) in enumerate(lockable):
+            if source in uninflected or official[1] in uninflected:
+                continue
             for suffix in _plural_suffix_candidates(source, official):
                 inflected = source + suffix
                 _scan_surface(
@@ -285,7 +288,7 @@ def test_ac_select_term_spans_differential_boundary_and_priority_cases(allow_plu
         ("Echo", ("重复声骸", "Duplicate Echo")),
     )
     nfkc_spellings = frozenset({"镜锁妄世,心照红尘", "fire"}) if use_nfkc else frozenset()
-    matcher = TermSpanMatcher.build(lockable, nfkc_spellings=nfkc_spellings, include_plural=True)
+    matcher = TermSpanMatcher.build(lockable, nfkc_spellings=nfkc_spellings, include_plural=True, uninflected=frozenset())
     cases: list[tuple[str, str, int]] = [
         ("", "", 0),
         ("🌊使用声骸技能ababa✨🌊术语声骸", "🌊使用声骸技能ababa✨🌊术语声骸", 0),
@@ -306,13 +309,13 @@ def test_ac_select_term_spans_differential_boundary_and_priority_cases(allow_plu
         )
         assert (
             select_term_spans(
-                text, lockable, context_text, context_offset, allow_plural_inflection=allow_plural, nfkc_spellings=nfkc_spellings
+                text, lockable, context_text, context_offset, allow_plural_inflection=allow_plural, nfkc_spellings=nfkc_spellings, uninflected=frozenset()
             )
             == expected
         )
         assert (
             select_term_spans(
-                text, lockable, context_text, context_offset, allow_plural_inflection=allow_plural, nfkc_spellings=nfkc_spellings, matcher=matcher
+                text, lockable, context_text, context_offset, allow_plural_inflection=allow_plural, nfkc_spellings=nfkc_spellings, uninflected=frozenset(), matcher=matcher
             )
             == expected
         )
@@ -333,16 +336,22 @@ def test_ac_select_term_spans_differential_against_real_dictionary(sample_db):
         for active_nfkc in (frozenset(), bundle.nfkc_spellings):
             for text in texts:
                 expected = _naive_select_term_spans(
-                    text, lockable, text, 0, allow_plural_inflection=allow_plural, nfkc_spellings=active_nfkc
+                    text,
+                    lockable,
+                    text,
+                    0,
+                    allow_plural_inflection=allow_plural,
+                    nfkc_spellings=active_nfkc,
+                    uninflected=bundle.uninflected_sources,
                 )
                 assert (
                     select_term_spans(
-                        text, lockable, text, 0, allow_plural_inflection=allow_plural, nfkc_spellings=active_nfkc, matcher=bundle.matcher
+                        text, lockable, text, 0, allow_plural_inflection=allow_plural, nfkc_spellings=active_nfkc, uninflected=bundle.uninflected_sources, matcher=bundle.matcher
                     )
                     == expected
                 )
     for text in texts:
-        assert select_term_spans(text, exact_only, text, 0) == _naive_select_term_spans(text, exact_only, text, 0)
+        assert select_term_spans(text, exact_only, text, 0, uninflected=bundle.uninflected_sources) == _naive_select_term_spans(text, exact_only, text, 0)
 
 
 def test_wal_commit_with_unchanged_main_stat_refreshes_all_paths_and_isolates_inflight(

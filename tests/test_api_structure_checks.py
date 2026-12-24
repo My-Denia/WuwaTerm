@@ -237,13 +237,15 @@ def test_structure_check_logs_counts_and_never_text(tmp_path, sample_db, caplog)
 # dictionary's `schema_version`, so it now says "3". The dictionary revision,
 # the review basis and the review contract below are unchanged - only the
 # informational schema string differs, and the invalid request (no dictionary
-# section) is byte-identical. A legitimate change to /v1/reviews updates these
-# together with its own tests.
+# section) is byte-identical. `review-v2-basis-features` moved once more with
+# matcher v18 (no English number inflection on proper-name categories), changing
+# only its `matcher_revision` field. A legitimate change to /v1/reviews updates
+# these together with its own tests.
 REVIEW_CONTRACT_SHA256 = "cc7bdd22147b44bf73813118d2f2b697a707bed6c4d57de02acec4aaa625886f"
 REVIEW_RESPONSE_SHA256 = {
     "review-v1": "d36603462ff8e8e9f5365319894be039f05bc6b67fca13aec7bb39826c4440fe",
     "review-v2": "a454a18950dd0efb06770f93118b329ac554ce33bca7ceda0af6fdbf03f79544",
-    "review-v2-basis-features": "2932673f42f5ac5bed63275b5b0499f0f90ab4dc3c9fcc5d7a65eb3fc2c461ba",
+    "review-v2-basis-features": "ac08f5f2a17b32e1dd06cac852052ed947963708194ac720193aa0b4fdbbd6bd",
     "invalid": "ab443ded6062379594904b9c323234d2aecb7a61d422b658c7e6607b6d338b8a",
 }
 _REVIEW_SCHEMAS = (

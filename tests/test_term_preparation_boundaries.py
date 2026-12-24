@@ -723,9 +723,14 @@ def test_prepare_protected_terms_batches_visible_segments_in_one_call(sample_db:
     )
     expected_ctx = "Echo Camellya and Echoes use 声骸 &in Black Shores"
     expected_segs = [("Echo ", 0), ("Camellya and Echoes ", 5), ("use 声骸 ", 25), ("in Black Shores", 33)]
-    baseline_matcher = TermSpanMatcher.build(bundle.eligible_lockable, nfkc_spellings=bundle.nfkc_spellings, include_plural=True)
+    baseline_matcher = TermSpanMatcher.build(
+        bundle.eligible_lockable,
+        nfkc_spellings=bundle.nfkc_spellings,
+        include_plural=True,
+        uninflected=bundle.uninflected_sources,
+    )
     expected_seg_spans = [
-        select_term_spans(seg, bundle.eligible_lockable, expected_ctx, off, allow_plural_inflection=True, nfkc_spellings=bundle.nfkc_spellings, matcher=baseline_matcher)
+        select_term_spans(seg, bundle.eligible_lockable, expected_ctx, off, allow_plural_inflection=True, nfkc_spellings=bundle.nfkc_spellings, uninflected=bundle.uninflected_sources, matcher=baseline_matcher)
         for seg, off in expected_segs
     ]
     batch_calls: list[tuple[str, list[tuple[str, int]]]] = []
@@ -747,7 +752,7 @@ def test_prepare_protected_terms_batches_visible_segments_in_one_call(sample_db:
 
     batched_matcher = TermSpanMatcher(
         lockable=bundle.eligible_lockable, nfkc_spellings=bundle.nfkc_spellings,
-        include_plural=True, native=_NativeProxy(),
+        include_plural=True, uninflected=bundle.uninflected_sources, native=_NativeProxy(),
     )
     def _run(matcher: TermSpanMatcher):
         return prepare_protected_terms(
