@@ -243,7 +243,14 @@ export type EditRangeHint = {
   newToUtf16: number;
 };
 
+/** One change in raw offsets of the text before it. */
+export type RawChange = { from: number; to: number; insert: string };
+
+/** The changes one edit made to `base`, each by itself. */
+export type TypedChanges = { base: string; ranges: readonly RawChange[] };
+
 export type AppliedRawDomChanges = {
+  ranges?: RawChange[];
   text: string;
   fromUtf16: number;
   oldToUtf16: number;
@@ -298,6 +305,7 @@ export function applyDomChangesToRawWithRange(rawText: string, changes: readonly
   let fromUtf16 = rawText.length;
   let oldToUtf16 = 0;
   let first = true;
+  const ranges: RawChange[] = [];
   for (const change of changes) {
     const rawFrom = rawOffset(rawText, change.fromA);
     const rawTo = rawOffset(rawText, change.toA);
@@ -318,6 +326,7 @@ export function applyDomChangesToRawWithRange(rawText: string, changes: readonly
       fromUtf16 = out.length - 1;
     }
     out = appendWithoutCrLfFusion(out, change.inserted);
+    ranges.push({ from: rawFrom, to: rawTo, insert: change.inserted });
     rawCursor = rawTo;
   }
   const suffixChunk = rawText.slice(rawCursor);
@@ -327,7 +336,7 @@ export function applyDomChangesToRawWithRange(rawText: string, changes: readonly
   out = appendWithoutCrLfFusion(out, suffixChunk);
   const tailLen = rawText.length - oldToUtf16;
   const newToUtf16 = out.length - tailLen;
-  return { text: out, fromUtf16, oldToUtf16, newToUtf16 };
+  return { text: out, fromUtf16, oldToUtf16, newToUtf16, ranges };
 }
 
 /**

@@ -1,4 +1,4 @@
-import { decodeStreamFrame, FRAME_SEPARATOR } from './translation-frame.js';
+import { FRAME_SEPARATOR } from './sse-frame.js';
 import { admitRequest, configuredUpstream, coreAuth, refundCharacters, sensitiveToUpstream } from './hosted-core.js';
 import {
   CAPABILITY_DOCUMENT_TRANSLATION,
@@ -15,39 +15,29 @@ import { revisionOf } from './review-report.js';
 import {
   CAPABILITY_DICTIONARY_IDENTITY,
   CAPABILITY_KNOWLEDGE_RETRIEVAL,
-  CAPABILITY_LONG_DOC_LEDGER,
-  CAPABILITY_PROMPT_REFERENCES,
   CAPABILITY_SEMANTIC_REVIEW,
-  CAPABILITY_TRANSLATION_CONTEXT,
-  CAPABILITY_USER_MEMORY_CONTEXT,
   CAPABILITIES_SHAPE,
   SEMANTIC_REVIEW_SHAPE,
   projectCapabilities,
-  projectDocumentAnchorForCore,
   validCapabilitiesResponse,
   validSemanticReviewRequest,
   validSemanticReviewResponse,
-  validTranslationContext,
   verifySemanticReviewIdentity,
 } from './semantic-review.js';
 import {
   KNOWLEDGE_LIMITS,
   KNOWLEDGE_QUERY_SHAPE,
-  PROMPT_REFERENCES_SHAPE,
   buildUpstreamKnowledgeQueryBody,
   validKnowledgeQueryRequest,
   validKnowledgeQueryResponse,
-  validPromptReferences,
 } from './knowledge-query.js';
 import {
   CAPABILITY_KNOWLEDGE_INSPECT,
-  CAPABILITY_TRANSLATION_STREAM,
   KNOWLEDGE_INSPECT_LIMITS,
   KNOWLEDGE_INSPECT_SHAPE,
   buildUpstreamKnowledgeInspectBody,
   validKnowledgeInspectRequest,
   validKnowledgeInspectResponse,
-  validTranslationStreamErrorEvent,
 } from './knowledge-inspect.js';
 import {
   CAPABILITY_LOCALIZED_TERMS,
@@ -152,7 +142,6 @@ const ERROR_STATUSES = Object.freeze({
   structure_check_unavailable: 503,
   targeted_review_unavailable: 503,
   targeted_repair_unavailable: 503,
-  translation_stream_unavailable: 503,
   document_translation_unavailable: 503,
   done_misaligned: 422,
 });
@@ -216,11 +205,6 @@ function exactKeys(value, keys) {
   return Object.keys(value).sort().join('\u0000') === [...keys].sort().join('\u0000');
 }
 
-function plainOutputText(value) {
-  return typeof value === 'string' && value.length <= 60_000
-    && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value);
-}
-
 const META_SHAPE = wireShape([
   'api_version', 'llm_configured', 'request_id', 'schema_version', 'service_version', 'source_changelist',
   'source_commit', 'source_game_version', 'source_profile', 'source_resource_version', 'term_count',
@@ -280,33 +264,6 @@ function validTermsBody(value) {
     && value.matches.length <= 5
     && value.matches.every(validTermMatch)
     && boundedText(value.request_id);
-}
-
-// `prompt_references` is read only when this request asked for it.
-const TRANSLATION_KEYS = [
-  'dictionary_miss', 'direction', 'kind', 'request_id', 'text', 'protected_used', 'translated_segments', 'visible_segments',
-];
-const TRANSLATION_SHAPE = wireShape(TRANSLATION_KEYS);
-const TRANSLATION_REFERENCES_SHAPE = wireShape([...TRANSLATION_KEYS, 'prompt_references'], {
-  prompt_references: PROMPT_REFERENCES_SHAPE,
-});
-const translationShape = (expectPromptReferences) => (expectPromptReferences ? TRANSLATION_REFERENCES_SHAPE : TRANSLATION_SHAPE);
-
-function validTranslationBody(value, { expectPromptReferences = false, allowUserMemoryPromptReferences = true } = {}) {
-  if (
-    !plainObject(value)
-    || !['noop', 'exact', 'fuzzy', 'llm'].includes(value.kind)
-    || !plainOutputText(value.text)
-    || !['en', 'zh'].includes(value.direction)
-    || typeof value.dictionary_miss !== 'boolean'
-    || !boundedText(value.request_id)
-  ) return false;
-  if (value.protected_used !== undefined && value.protected_used !== null && typeof value.protected_used !== 'boolean') return false;
-  for (const segments of [value.translated_segments, value.visible_segments]) {
-    if (segments !== undefined && segments !== null && (!Array.isArray(segments) || !segments.every(plainOutputText))) return false;
-  }
-  return !expectPromptReferences
-    || validPromptReferences(value.prompt_references, { allowUserMemoryKinds: allowUserMemoryPromptReferences });
 }
 
 // The Core review report as this Web reads it. `review-v1` has no matcher basis, candidate ids or finding reasons.
@@ -620,7 +577,7 @@ async function projectApiError(upstream, controller, configured, upstreamUrl, en
     return errorResponse('upstream_schema_mismatch');
   }
   const response = errorResponse(projectedReason, body.request_id);
-  if ((endpoint === 'v1/translations' || endpoint === 'v1/documents/translations') && projectedReason === 'upstream_rate_limited') {
+  if (endpoint === 'v1/documents/translations' && projectedReason === 'upstream_rate_limited') {
     const seconds = retryAfterSeconds(upstream.headers.get('retry-after'));
     if (seconds !== undefined && !sensitiveToUpstream({ seconds }, configured, upstreamUrl)) {
       response.headers.set('retry-after', String(seconds));
@@ -647,7 +604,6 @@ async function proxyRequest({
   environment,
   endpoint,
   method,
-  body,
   shape,
   validator,
   projector = (value) => value,
@@ -658,12 +614,8 @@ async function proxyRequest({
 }) {
   const configured = configuredUpstream(environment);
   if (!configured || typeof fetchImpl !== 'function') return errorResponse('site_not_configured');
-  const kind = endpoint === 'v1/translations'
-    ? 'translations'
-    : (endpoint === 'v1/meta' || endpoint === 'v1/dictionary')
-      ? 'meta'
-      : 'terms';
-  const admission = await admitRequest(environment, kind, body ? Array.from(body.text).length : 0);
+  const kind = endpoint === 'v1/meta' || endpoint === 'v1/dictionary' ? 'meta' : 'terms';
+  const admission = await admitRequest(environment, kind);
   if (!admission.ok) return admission.response;
   onAdmitted?.();
   return upstreamJsonCall({
@@ -671,7 +623,6 @@ async function proxyRequest({
     configured,
     endpoint,
     method,
-    body: body === undefined ? undefined : JSON.stringify(body),
     timeoutMs,
     projectErrors,
     settle: settleWith(configured, shape, validator, (checked) => jsonResponse(200, projector(checked))),
@@ -939,154 +890,13 @@ export async function proxyLocalizedTermsRequest({
   });
 }
 
-function projectTranslationBody(result, expectPromptReferences) {
-  return {
-    kind: result.kind,
-    text: result.text,
-    direction: result.direction,
-    dictionary_miss: result.dictionary_miss,
-    request_id: result.request_id,
-    ...(typeof result.protected_used === 'boolean' ? { protected_used: result.protected_used } : {}),
-    ...(Array.isArray(result.translated_segments) ? { translated_segments: result.translated_segments } : {}),
-    ...(Array.isArray(result.visible_segments) ? { visible_segments: result.visible_segments } : {}),
-    ...(expectPromptReferences ? { prompt_references: result.prompt_references } : {}),
-  };
-}
-
-function prepareUpstreamTranslationBody(input, capabilities) {
-  const wantsContext = input.context !== undefined;
-  const wantsPromptReferences = input.include_prompt_references === true;
-  /** @type {Record<string, unknown>} */
-  const body = { text: input.text, ...(input.to === undefined ? {} : { to: input.to }) };
-  let expectPromptReferences = false;
-  const hasUserMemoryContext = capabilities.includes(CAPABILITY_USER_MEMORY_CONTEXT);
-  const hasLongDocLedger = capabilities.includes(CAPABILITY_LONG_DOC_LEDGER);
-  if (wantsContext && capabilities.includes(CAPABILITY_TRANSLATION_CONTEXT)) {
-    const stripRetrieval = Object.hasOwn(input.context, 'retrieval_mode')
-      && !capabilities.includes(CAPABILITY_KNOWLEDGE_RETRIEVAL);
-    const hasUserMemoryFields = Object.hasOwn(input.context, 'user_glossary_references')
-      || Object.hasOwn(input.context, 'document_anchor')
-      || Object.hasOwn(input.context, 'memory_references');
-    const stripUserMemory = hasUserMemoryFields && !hasUserMemoryContext;
-    // A Core without long-doc-ledger-v1 forbids the new anchor fields, so send it the
-    // pre-ledger shape instead of dropping the whole anchor.
-    const projectAnchor = !hasLongDocLedger
-      && Object.hasOwn(input.context, 'document_anchor')
-      && input.context.document_anchor !== null;
-    if (stripRetrieval || stripUserMemory || projectAnchor) {
-      /** @type {Record<string, unknown>} */
-      const strippedContext = {};
-      if (Object.hasOwn(input.context, 'before')) strippedContext.before = input.context.before;
-      if (Object.hasOwn(input.context, 'precedents')) strippedContext.precedents = input.context.precedents;
-      if (!stripRetrieval && Object.hasOwn(input.context, 'retrieval_mode')) {
-        strippedContext.retrieval_mode = input.context.retrieval_mode;
-      }
-      if (!stripUserMemory) {
-        if (Object.hasOwn(input.context, 'user_glossary_references')) {
-          strippedContext.user_glossary_references = input.context.user_glossary_references;
-        }
-        if (Object.hasOwn(input.context, 'document_anchor')) {
-          strippedContext.document_anchor = projectAnchor
-            ? projectDocumentAnchorForCore(input.context.document_anchor)
-            : input.context.document_anchor;
-        }
-        if (Object.hasOwn(input.context, 'memory_references')) {
-          strippedContext.memory_references = input.context.memory_references;
-        }
-      }
-      body.context = strippedContext;
-    } else {
-      body.context = input.context;
-    }
-  }
-  if (wantsPromptReferences && capabilities.includes(CAPABILITY_PROMPT_REFERENCES)) {
-    body.include_prompt_references = true;
-    expectPromptReferences = true;
-  }
-  return { body, expectPromptReferences, allowUserMemoryPromptReferences: hasUserMemoryContext };
-}
-
-/**
- * @param {{
- *   environment?: Record<string, unknown>,
- *   input?: {text: string, to?: 'en' | 'zh', context?: Record<string, unknown>, include_prompt_references?: boolean},
- *   fetchImpl?: typeof globalThis.fetch,
- *   timeoutMs?: number,
- * }} [options]
- * @returns {Promise<Response>}
- */
-export async function proxyTranslationRequest({
-  environment,
-  input,
-  fetchImpl = globalThis.fetch,
-  timeoutMs = 100_000,
-} = {}) {
-  if (!validTranslationInput(input)) return errorResponse('site_invalid_request');
-  const wantsContext = input.context !== undefined;
-  const wantsPromptReferences = input.include_prompt_references === true;
-  let capabilities = [];
-  if (wantsContext || wantsPromptReferences) {
-    // Forward context / retrieval_mode / user-memory-context / include_prompt_references only when Core lists each capability.
-    const found = await lookupCapabilities({ environment, fetchImpl });
-    capabilities = found.ok ? found.capabilities : [];
-  }
-  const { body, expectPromptReferences, allowUserMemoryPromptReferences } = prepareUpstreamTranslationBody(input, capabilities);
-  return proxyRequest({
-    environment,
-    endpoint: 'v1/translations',
-    method: 'POST',
-    body,
-    shape: translationShape(expectPromptReferences),
-    validator: (result) => validTranslationBody(result, { expectPromptReferences, allowUserMemoryPromptReferences }),
-    projector: (result) => projectTranslationBody(result, expectPromptReferences),
-    fetchImpl,
-    timeoutMs,
-    projectErrors: true,
-  });
-}
-
-function streamProxyDisabled(environment) {
-  const flag = environment?.WUWATERM_DISABLE_STREAM_PROXY;
-  return flag === '1' || flag === 'true' || flag === true;
-}
-
 function formatProjectedSseFrame(eventName, payload) {
   return `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
 }
 
-function projectStreamFrame(rawBlock, {
-  configured,
-  upstreamUrl,
-  expectPromptReferences,
-  allowUserMemoryPromptReferences,
-}) {
-  let decoded;
-  try {
-    decoded = decodeStreamFrame(rawBlock);
-  } catch {
-    return { ok: false };
-  }
-  const { eventName, parsed, raw, hasComment } = decoded;
-  if (!eventName) return { ok: true, frame: hasComment ? ': keepalive\n\n' : null, terminal: false };
-  if (sensitiveToUpstream(raw, configured, upstreamUrl)) return { ok: false };
-  if (eventName === 'start' || eventName === 'draft' || eventName === 'segment' || eventName === 'progress') {
-    return { ok: true, frame: formatProjectedSseFrame(eventName, parsed), terminal: false, isSegment: eventName === 'segment', isDraft: eventName === 'draft' };
-  }
-  if (eventName === 'complete') {
-    const complete = pickWire(parsed, translationShape(expectPromptReferences));
-    if (!validTranslationBody(complete, { expectPromptReferences, allowUserMemoryPromptReferences })) return { ok: false };
-    return { ok: true, frame: formatProjectedSseFrame('complete', projectTranslationBody(complete, expectPromptReferences)), terminal: true };
-  }
-  if (eventName === 'error') {
-    if (!validTranslationStreamErrorEvent(parsed)) return { ok: false };
-    return { ok: true, frame: formatProjectedSseFrame('error', parsed), terminal: true };
-  }
-  return { ok: false };
-}
-
 // Opens one of Core's event streams. `response` is the refusal to hand on as it is; otherwise `upstream` is a 200 event stream
 // whose deadline and caller cancellation stay armed until `cleanup`.
-async function openCoreEventStream({ configured, path, errorEndpoint, body, fetchImpl, timeoutMs, signal }) {
+async function openCoreEventStream({ configured, path, body, fetchImpl, timeoutMs, signal }) {
   const upstreamUrl = new URL(path, configured.baseUrl);
   const auth = coreAuth(configured);
   const controller = new AbortController();
@@ -1138,7 +948,7 @@ async function openCoreEventStream({ configured, path, errorEndpoint, body, fetc
       if (!strictJsonContentType(upstream.headers.get('content-type') ?? '')) {
         return { response: rejectUpstream(upstream, 'upstream_invalid_content_type') };
       }
-      return { response: await projectApiError(upstream, controller, configured, upstreamUrl, errorEndpoint) };
+      return { response: await projectApiError(upstream, controller, configured, upstreamUrl, path) };
     } finally {
       cleanup();
     }
@@ -1287,66 +1097,6 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
 }
 
 /**
- * Streaming SSE proxy for `POST /v1/translations/stream` (`translation-stream-v1`).
- * Honors `WUWATERM_DISABLE_STREAM_PROXY=1`, requires `translation-stream-v1` before debiting the
- * shared `translations` pool, forwards caller disconnect cancellation, reuses standard JSON error
- * projection on pre-stream 4xx/5xx responses, and filters + validates every SSE frame.
- * @param {{
- *   environment?: Record<string, unknown>,
- *   input?: {text: string, to?: 'en' | 'zh', context?: Record<string, unknown>, include_prompt_references?: boolean},
- *   fetchImpl?: typeof globalThis.fetch,
- *   timeoutMs?: number,
- *   signal?: AbortSignal,
- * }} [options]
- * @returns {Promise<Response>}
- */
-export async function proxyTranslationStreamRequest({
-  environment,
-  input,
-  fetchImpl = globalThis.fetch,
-  timeoutMs = 120_000,
-  signal,
-} = {}) {
-  if (!validTranslationInput(input)) return errorResponse('site_invalid_request');
-  if (streamProxyDisabled(environment)) return errorResponse('translation_stream_unavailable');
-  const configured = configuredUpstream(environment);
-  if (!configured || typeof fetchImpl !== 'function') return errorResponse('site_not_configured');
-  const found = await lookupCapabilities({ environment, fetchImpl });
-  if (!found.ok) return found.response;
-  if (!found.capabilities.includes(CAPABILITY_TRANSLATION_STREAM)) {
-    return errorResponse('translation_stream_unavailable');
-  }
-  const { body, expectPromptReferences, allowUserMemoryPromptReferences } = prepareUpstreamTranslationBody(input, found.capabilities);
-  // Every Core release ignores a top-level field it does not know, so the opt-in needs no capability.
-  if (input.include_drafts) body.include_drafts = true;
-  const admission = await admitRequest(environment, 'translations', Array.from(input.text).length);
-  if (!admission.ok) return admission.response;
-  const opened = await openCoreEventStream({
-    configured, path: 'v1/translations/stream', errorEndpoint: 'v1/translations', body, fetchImpl, timeoutMs, signal,
-  });
-  if (opened.response) return opened.response;
-
-  let completedSegments = 0;
-  return relayEventStream({
-    opened,
-    signal,
-    project: (rawBlock) => {
-      const projected = projectStreamFrame(rawBlock, {
-        configured,
-        upstreamUrl: opened.upstreamUrl,
-        expectPromptReferences,
-        allowUserMemoryPromptReferences,
-      });
-      if (projected.isSegment) completedSegments += 1;
-      return projected;
-    },
-    errorFrame: (message, retryable) => formatProjectedSseFrame('error', {
-      request_id: 'proxy', code: 'internal', message, completed_segments: completedSegments, retryable,
-    }),
-  });
-}
-
-/**
  * The proxy of `POST /v1/documents/translations` (`document-translation-v1`): one unit per request, on the public Site and a
  * self-hosted Web alike. Admission reserves what the request could translate (at most one unit's ceiling); the announced unit
  * hands back the rest, and a request that ends before any unit hands back everything. The request count stays spent.
@@ -1389,7 +1139,6 @@ export async function proxyDocumentTranslationRequest({
   const opened = await openCoreEventStream({
     configured,
     path: 'v1/documents/translations',
-    errorEndpoint: 'v1/documents/translations',
     body: { ...input, max_units: 1 },
     fetchImpl,
     timeoutMs,
@@ -1433,26 +1182,6 @@ export async function proxyDocumentTranslationRequest({
     }),
     finish: () => settle(0),
   });
-}
-
-function validTranslationInput(value) {
-  if (!plainObject(value)) return false;
-  const keys = ['text'];
-  if (value.to !== undefined) keys.push('to');
-  if (value.context !== undefined) keys.push('context');
-  if (value.include_prompt_references !== undefined) keys.push('include_prompt_references');
-  if (value.include_drafts !== undefined) keys.push('include_drafts');
-  if (!exactKeys(value, keys)) {
-    return false;
-  }
-  if (value.context !== undefined && !validTranslationContext(value.context)) return false;
-  if (value.include_prompt_references !== undefined && typeof value.include_prompt_references !== 'boolean') {
-    return false;
-  }
-  if (value.include_drafts !== undefined && typeof value.include_drafts !== 'boolean') return false;
-  return nonEmptyString(value.text)
-    && Array.from(value.text).length <= 2000
-    && (value.to === undefined || value.to === 'en' || value.to === 'zh');
 }
 
 /**
@@ -2096,26 +1825,6 @@ export function parseLocalizedTermsRequest(request) {
     parsed.match = rawMatch;
   }
   return parsed;
-}
-
-/**
- * @param {Request} request
- * @returns {Promise<
- *   {ok: true, input: {text: string, to?: 'en' | 'zh', context?: Record<string, unknown>, include_prompt_references?: boolean}}
- *   | {ok: false, response: Response}
- * >}
- */
-export async function parseTranslationRequest(request) {
-  return parseTypedRequest(request, MAX_SITE_REQUEST_BYTES, (value) => {
-    // A client that sends null for an optional field means "unset"; every other value goes to the validator as it came.
-    let input = value;
-    if (plainObject(value) && (value.to === null || value.context === null)) {
-      input = { ...value };
-      if (input.to === null) delete input.to;
-      if (input.context === null) delete input.context;
-    }
-    return validTranslationInput(input) ? { input } : null;
-  });
 }
 
 /**

@@ -3,25 +3,25 @@ import { msg } from '../../lib/messages.ts';
 import { semanticMsg } from '../../lib/semantic-messages.ts';
 import { expectEditorValue, fillEditor } from '../helpers/editor.mjs';
 import { BASE, openManuscript, poolBody } from '../helpers/semantic-routes.mjs';
+import { frame, plan } from '../helpers/document-fake.mjs';
 
 const M = msg('zh');
 // Three paragraphs that are sent one by one.
 const SOURCE = [1, 2, 3].map(n => `第${n}段。${'夜归军的队伍正在集结，准备前往无光之森。'.repeat(55)}`).join('\n\n');
 const TALL = 'Jinhsi stands on the walls of Jinzhou. '.repeat(20).trim();
 
-/** Replaces the stream route with replies this test writes frame by frame, so that one can stop in the middle. */
+/** Replaces the translation route with replies this test writes frame by frame, so that one can stop in the middle. */
 async function openWithHeldStreams(page) {
   await page.addInitScript(() => {
     const real = window.fetch.bind(window);
     window.__streams = [];
     window.fetch = async (input, init) => {
-      if (!String(input?.url ?? input).endsWith('/api/translations/stream')) return real(input, init);
+      if (!String(input?.url ?? input).endsWith('/api/documents/translations')) return real(input, init);
       let controller;
       const body = new ReadableStream({ start(c) { controller = c; } });
       window.__streams.push({
         sent: JSON.parse(init.body),
-        push: (event, data) => controller.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)),
-        close: () => controller.close(),
+        push: text => controller.enqueue(new TextEncoder().encode(text)),
         fail: () => controller.error(new TypeError('network error')),
       });
       return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
@@ -30,7 +30,7 @@ async function openWithHeldStreams(page) {
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/pool') return route.fulfill({ json: poolBody() });
-    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: ['translation-stream-v1'], request_id: 'caps' } });
+    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: ['document-translation-v1'], request_id: 'caps' } });
     return route.fulfill({ status: 404, json: { status: 'unavailable', reason: 'not_found' } });
   });
   await page.goto(BASE + '/');
@@ -39,25 +39,24 @@ async function openWithHeldStreams(page) {
   await fillEditor(page, '#review-source', SOURCE);
 }
 
-/** The n-th stream the page opened, from 1. */
+/** The n-th request the page sent, from 1, answered as far as the unit it translates. */
 async function heldStream(page, n) {
   await page.waitForFunction(count => window.__streams.length >= count, n);
   const call = (method, ...args) => page.evaluate(([i, m, a]) => window.__streams[i][m](...a), [n - 1, method, args]);
-  const text = await page.evaluate(i => window.__streams[i].sent.text, n - 1);
-  const span = { index: 0, start: 0, end: Array.from(text).length };
+  const push = (event, data) => call('push', frame(event, data));
+  const { all, pending, unit, direction } = plan(await page.evaluate(i => window.__streams[i].sent, n - 1));
   const request_id = `req-${n}`;
-  await call('push', 'start', { request_id, protocol_version: 1, direction: 'en', total_segments: 1, segments: [span] });
+  await push('start', { request_id, direction, units: all.length, remaining: pending.length });
+  await push('unit', unit);
   return {
-    draft: value => call('push', 'draft', { ...span, text: value }),
+    draft: text => push('draft', { start: unit.start, text }),
     drop: () => call('fail'),
-    refuse: async () => {
-      await call('push', 'error', { request_id, code: 'llm_unavailable', message: 'no', completed_segments: 0, retryable: true });
-      await call('close');
-    },
-    finish: async value => {
-      await call('push', 'segment', { ...span, text: value, kind: 'llm', dictionary_miss: false, preview: true });
-      await call('push', 'complete', { kind: 'llm', text: value, direction: 'en', dictionary_miss: false, request_id });
-      await call('close');
+    // The page stops reading at `complete` and cancels the stream itself.
+    finish: async text => {
+      await push('segment', { ...unit, text, kind: 'llm', dictionary_miss: false });
+      await push('complete', pending.length > 1
+        ? { status: 'partial', reason: 'unit_limit', usage: { model_calls: 1 } }
+        : { status: 'done', usage: { model_calls: 1 } });
     },
   };
 }
@@ -98,15 +97,47 @@ test('on a phone the draft stays in view until the reader takes over, and follow
   await twoFrames(page);
   expect((await tops())[0]).toBe(sourceTop);
 
-  // The reader scrolls, then pauses: neither the pause nor a longer draft pulls the box back.
+  // The reader scrolls away: a longer draft does not pull the box back.
   await scroller.hover();
-  await page.mouse.wheel(0, -5_000);
-  await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBe(0);
-  await page.getByRole('button', { name: semanticMsg('zh').pause, exact: true }).click();
+  const scrolledAway = async () => {
+    await page.mouse.wheel(0, -5_000);
+    await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBe(0);
+  };
+  await scrolledAway();
   await second.draft(longer);
   await expect(draft).toContainText('Rover');
   await twoFrames(page);
   expect(await scroller.evaluate(el => el.scrollTop)).toBe(0);
+
+  // Back down to where it is being written: the box follows again as the draft grows.
+  const top = () => scroller.evaluate(el => el.scrollTop);
+  const grow = async times => {
+    await second.draft(longer.repeat(times));
+    await expect.poll(async () => (await draft.textContent()).length).toBeGreaterThan(longer.length * times);
+    await twoFrames(page);
+  };
+  await page.mouse.wheel(0, 5_000);
+  await expect.poll(endOfDraftShows).toBe(true);
+  await grow(2);
+  await expect.poll(endOfDraftShows).toBe(true);
+
+  // A nudge up that leaves the end of the draft on screen takes over, and does not count as coming back.
+  await scroller.hover();
+  const followed = await top();
+  await page.mouse.wheel(0, -15);
+  await expect.poll(top).toBeLessThan(followed);
+  await twoFrames(page);
+  expect(await endOfDraftShows()).toBe(true);
+  const nudged = await top();
+  await grow(3);
+  expect(await top()).toBe(nudged);
+  expect(await endOfDraftShows()).toBe(false);
+
+  // Scrolled away again, then paused: neither the pause nor a longer draft pulls the box back.
+  await scrolledAway();
+  await page.getByRole('button', { name: semanticMsg('zh').pause, exact: true }).click();
+  await grow(4);
+  expect(await top()).toBe(0);
 
   await second.drop();
   await expect(draft).toHaveCount(0);

@@ -42,6 +42,7 @@ import {
   type Splice,
 } from './workbench-model.ts';
 import { directionOf } from './direction.js';
+import { changeOf, followDraft, type TextChange } from './draft-ownership.ts';
 
 export const SEGMENT_FILTER_KINDS = ['all', 'untranslated', 'issues', 'dirty', 'confirmed'] as const;
 export type SegmentFilterKind = (typeof SEGMENT_FILTER_KINDS)[number];
@@ -1317,12 +1318,15 @@ export function applyAutoPropagateToDraft(options: {
 
   if (eligibleSlots.length === 0) return noopResult();
 
+  // Where each copy was written, in the target as it was.
+  const changes: TextChange[] = [];
   const finishApplied = (
     nextDraft: Draft,
     appliedSegments: number[],
     invalidated: InvalidatedAlignment[],
     singleSplice: Splice | null,
   ): AutoPropagateDraftResult => {
+    followDraft(draft, nextDraft, () => ({ target: changes }));
     const afterSlots = extractAlignedParagraphSlots(nextDraft);
     const afterTargetParagraphs = segmentParagraphs(nextDraft.target);
     const appliedTargetIndices = new Set<number>();
@@ -1383,6 +1387,7 @@ export function applyAutoPropagateToDraft(options: {
       parts.push(tChars.slice(cursor, tSeg.coreStart).join(''), targetText);
       cursor = tSeg.coreEnd;
       appliedSegments.push(slot.index);
+      changes.push({ start: tSeg.coreStart, oldEnd: tSeg.coreEnd, inserted: targetText });
       singleSplice = appliedSegments.length === 1
         ? { start: tSeg.coreStart, oldEnd: tSeg.coreEnd, newEnd: scalarOffset(tSeg.coreStart + repLen) }
         : null;
@@ -1419,6 +1424,8 @@ export function applyAutoPropagateToDraft(options: {
       skippedSegments.push({ segmentIndex: slot.index, reason });
       continue;
     }
+    // Right to left, so these positions still hold for the target as it was.
+    if (outcome.splice) changes.push(changeOf(outcome.splice, outcome.target));
     currentTarget = outcome.target;
     currentAlignments = outcome.alignments;
     if (outcome.invalidated.length > 0) allInvalidated.push(...outcome.invalidated);

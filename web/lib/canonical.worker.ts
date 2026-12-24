@@ -1,6 +1,6 @@
 // Dedicated Web Worker for off-main-thread canonical manuscript serialization.
 // Keeps keystroke latency flat on large manuscripts (up to 44 MiB v5 workfiles).
-import type { EntityProfile } from './document-anchor.ts';
+import type { EntityProfile } from './entity-profiles.ts';
 import { canonicalOf } from './workbench-store.ts';
 import type { Choice, Draft, FormatEnvelopeV6, ParagraphProtectionEntry, SemanticState, SessionBasis, Snapshot } from './workbench-model.ts';
 

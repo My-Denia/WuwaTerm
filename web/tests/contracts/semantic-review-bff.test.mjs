@@ -11,26 +11,19 @@ import {
   DOCUMENT_TRANSLATION_WIRE_KEYS,
 } from '../../lib/document-wire.js';
 import {
-  CAPABILITY_LONG_DOC_LEDGER,
-  CAPABILITY_USER_MEMORY_CONTEXT,
   DOCUMENT_ANCHOR_ENTITY_PROFILE_PRONOUNS,
-  DOCUMENT_ANCHOR_RENDERING_AUTHORITIES,
   KNOWLEDGE_EVIDENCE_KINDS,
   KNOWLEDGE_RELATION_DIRECTIONS,
   KNOWLEDGE_RETRIEVAL_CHANNELS,
   KNOWLEDGE_TRUST_TIERS,
   KNOWLEDGE_WIRE_KEYS,
-  LONG_DOC_LEDGER_WIRE_KEYS,
-  MEMORY_REFERENCE_MATCH_KINDS,
   PROMPT_CALL_ATTEMPT_KINDS,
   PROMPT_CALL_OUTCOMES,
   PROMPT_REFERENCE_KINDS,
-  PROMPT_REFERENCE_KINDS_BASE,
-  TRANSLATION_RETRIEVAL_MODES,
   USER_GLOSSARY_DIRECTIONS,
   USER_GLOSSARY_KINDS,
-  USER_MEMORY_CONTEXT_WIRE_KEYS,
 } from '../../lib/knowledge-query.js';
+import { MEMORY_REFERENCE_MATCH_KINDS } from '../../lib/translation-memory.ts';
 import {
   CAPABILITY_KNOWLEDGE_INSPECT,
   KNOWLEDGE_INSPECT_DIRECTIONS,
@@ -122,8 +115,6 @@ test('every Web wire key is published by Core OpenAPI; Core may add fields the B
   const openapi = JSON.parse(readFileSync(join(root, 'docs/api/openapi.json'), 'utf8'));
   const schemas = openapi.components.schemas;
   const capabilitiesEnum = schemas.CapabilitiesResponseBody?.properties?.capabilities?.items?.enum ?? [];
-  const hasUserMemoryContext = Array.isArray(capabilitiesEnum) && capabilitiesEnum.includes(CAPABILITY_USER_MEMORY_CONTEXT);
-  const hasLongDocLedger = Array.isArray(capabilitiesEnum) && capabilitiesEnum.includes(CAPABILITY_LONG_DOC_LEDGER);
   const hasLocalizedTerms = Array.isArray(capabilitiesEnum) && capabilitiesEnum.includes(CAPABILITY_LOCALIZED_TERMS);
   const hasLocalizedTermsCandidates = Array.isArray(capabilitiesEnum)
     && capabilitiesEnum.includes(CAPABILITY_LOCALIZED_TERMS_CANDIDATES);
@@ -137,8 +128,6 @@ test('every Web wire key is published by Core OpenAPI; Core may add fields the B
     ...STRUCTURE_WIRE_KEYS,
     ...KNOWLEDGE_WIRE_KEYS,
     ...TARGETED_WIRE_KEYS,
-    ...(hasUserMemoryContext ? USER_MEMORY_CONTEXT_WIRE_KEYS : {}),
-    ...(hasLongDocLedger ? LONG_DOC_LEDGER_WIRE_KEYS : {}),
     ...(hasLocalizedTerms ? LOCALIZED_TERMS_WIRE_KEYS : {}),
     ...(hasLocalizedTermsCandidates ? LOCALIZED_TERM_CANDIDATES_WIRE_KEYS : {}),
     ...(hasOfficialCollisions ? OFFICIAL_COLLISIONS_WIRE_KEYS : {}),
@@ -161,25 +150,14 @@ test('every Web wire key is published by Core OpenAPI; Core may add fields the B
   assert.deepEqual([...KNOWLEDGE_RETRIEVAL_CHANNELS], schemas.KnowledgeHitBody.properties.retrieval_channel.enum);
   assert.deepEqual([...KNOWLEDGE_EVIDENCE_KINDS], schemas.KnowledgeMatchReasonBody.properties.evidence_kind.enum);
   assert.deepEqual([...KNOWLEDGE_RELATION_DIRECTIONS], schemas.KnowledgeRelationBody.properties.direction.enum);
-  assert.deepEqual(
-    hasUserMemoryContext ? [...PROMPT_REFERENCE_KINDS] : [...PROMPT_REFERENCE_KINDS_BASE],
-    schemas.PromptReferenceItemBody.properties.kind.enum,
-  );
+  assert.deepEqual([...PROMPT_REFERENCE_KINDS], schemas.PromptReferenceItemBody.properties.kind.enum);
   assert.deepEqual([...PROMPT_CALL_ATTEMPT_KINDS], schemas.PromptReferenceCallBody.properties.attempt_kind.enum);
   assert.deepEqual([...PROMPT_CALL_OUTCOMES], schemas.PromptReferenceCallBody.properties.outcome.enum);
-  if (hasUserMemoryContext) {
-    assert.deepEqual([...USER_GLOSSARY_DIRECTIONS], schemas.UserGlossaryReferenceBody.properties.direction.enum);
-    assert.deepEqual([...USER_GLOSSARY_KINDS], schemas.UserGlossaryReferenceBody.properties.kind.enum);
-    assert.deepEqual([...MEMORY_REFERENCE_MATCH_KINDS], schemas.MemoryReferenceBody.properties.match_kind.enum);
-  }
-  if (hasLongDocLedger) {
-    assert.deepEqual([...DOCUMENT_ANCHOR_RENDERING_AUTHORITIES], schemas.DocumentAnchorRenderingBody.properties.authority.enum);
-    assert.deepEqual([...DOCUMENT_ANCHOR_ENTITY_PROFILE_PRONOUNS], schemas.DocumentAnchorEntityProfileBody.properties.pronoun.enum);
-  }
-  // Web deliberately supports a strict subset of Core's retrieval_mode enum (auto/off/lexical; no hybrid).
-  const coreRetrievalEnum = schemas.TranslationContextBody.properties.retrieval_mode.anyOf.find(s => Array.isArray(s.enum)).enum;
-  for (const mode of TRANSLATION_RETRIEVAL_MODES) assert.ok(coreRetrievalEnum.includes(mode), mode);
-  assert.equal(TRANSLATION_RETRIEVAL_MODES.includes('hybrid'), false);
+  // Local glossary, memory examples and character cards travel in the document request.
+  assert.deepEqual([...USER_GLOSSARY_DIRECTIONS], schemas.UserGlossaryReferenceBody.properties.direction.enum);
+  assert.deepEqual([...USER_GLOSSARY_KINDS], schemas.UserGlossaryReferenceBody.properties.kind.enum);
+  assert.deepEqual([...MEMORY_REFERENCE_MATCH_KINDS], schemas.DocumentExampleBody.properties.match_kind.enum);
+  assert.deepEqual([...DOCUMENT_ANCHOR_ENTITY_PROFILE_PRONOUNS], schemas.DocumentAnchorEntityProfileBody.properties.pronoun.enum);
   // knowledge_unavailable is in Core's KnowledgeErrorDetailBody enum.
   assert.ok(schemas.KnowledgeErrorDetailBody.properties.code.enum.includes('knowledge_unavailable'));
   if (hasLocalizedTerms) {

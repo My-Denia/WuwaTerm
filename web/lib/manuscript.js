@@ -183,10 +183,12 @@ export function validSpan(span, content) {
     && span.start >= 0 && span.end > span.start && text(span.text, MAX_SPAN_SCALARS, false)
     && highlightSegments(content, /** @type {Span} */ (span)) !== null;
 }
+/** The most alignments a manuscript holds. */
+export const MAX_ALIGNMENTS = 64;
 /** @param {unknown} items @param {unknown} source @param {unknown} target @returns {items is Alignment[] | null} */
 export function validAlignments(items, source, target) {
   if (items === null) return true;
-  if (!Array.isArray(items) || items.length > 64) return false;
+  if (!Array.isArray(items) || items.length > MAX_ALIGNMENTS) return false;
   let sourceEnd = 0; let targetEnd = 0;
   for (const item of items) {
     if (!keys(item, ['source', 'target']) || !validSpan(item.source, source)

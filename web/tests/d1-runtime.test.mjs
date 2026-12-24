@@ -96,7 +96,7 @@ test('0000 then 0001 D1 admits mixed traffic, keeps review off the translation c
       if (r.status === 200) assert.equal(JSON.parse(body).request_id, 'synthetic-correlation-1');
     }
     await db.prepare('UPDATE shared_pool SET second_key=0,minute_key=0,day_key=unixepoch()/86400,upstream_used=0,translation_minute_used=0,translation_used=30,character_used=12000').run();
-    const denied = await mf.dispatchFetch('http://site.test/api/translations', { method: 'POST', body: JSON.stringify({ text: '今汐' }) });
+    const denied = await mf.dispatchFetch('http://site.test/api/documents/translations', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source: '今汐' }) });
     assert.equal(denied.status, 429);
     assert.equal((await denied.json()).reason, 'translation_pool_exhausted');
     const review = await mf.dispatchFetch('http://site.test/api/reviews', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source: '今汐', target: 'Jinhsi', direction: 'en' }) });

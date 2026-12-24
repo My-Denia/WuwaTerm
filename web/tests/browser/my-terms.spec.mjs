@@ -3,6 +3,7 @@ import { msg } from '../../lib/messages.ts';
 import { parseTermbaseText, serializeTermbase } from '../../lib/termbase.ts';
 import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
 import { openInspectorTab, openMoreLookups, openReview } from '../helpers/editor.mjs';
+import { fulfillDocument } from '../helpers/document-fake.mjs';
 
 // My terms: a person's own term list held in page memory. It is imported and exported as a file, shown as a
 // reference when the current text contains an entry, never stored or written into a manuscript, and never sent when the
@@ -35,12 +36,12 @@ async function open(page) {
   const traffic = { requests: [], translations: [], reviews: [] };
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
-    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: ['translation-context-v1'], request_id: 'synthetic' } });
+    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: ['translation-context-v1', 'document-translation-v1'], request_id: 'synthetic' } });
     if (path === '/api/pool') return route.fulfill({ json: POOL });
-    if (path === '/api/translations') {
+    if (path === '/api/documents/translations') {
       const body = route.request().postDataJSON();
       traffic.translations.push(body);
-      return route.fulfill({ json: { kind: 'exact', text: 'Jinhsi.', direction: 'en', dictionary_miss: false, request_id: 'synthetic-translation' } });
+      return fulfillDocument(route, body, 'Jinhsi.', { kind: 'exact', requestId: 'synthetic-translation' });
     }
     if (path === '/api/reviews') {
       const body = route.request().postDataJSON();
@@ -206,7 +207,7 @@ test('with entries loaded, translation and review requests and the saved manuscr
 
   await page.getByRole('button', { name: m.translation.submitIdle, exact: true }).click();
   await expect(page.locator('#review-target')).toHaveValue('Jinhsi.');
-  expect(traffic.translations).toEqual([{ text: source, context: {} }]);
+  expect(traffic.translations.map(body => [body.source, body.glossary, body.examples])).toEqual([[source, undefined, undefined]]);
 
   await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
   await openReview(page);

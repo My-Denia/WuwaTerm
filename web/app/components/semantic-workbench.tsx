@@ -560,8 +560,8 @@ export function SemanticWorkbench(props: Props) {
   // The controller reads the run for this answer: what it finished or left off counts as much as the texts.
   const resumableText = useMemo(
     () => panelActive && !translateBlankLong && (long || !!deferredDraft.alignments?.length)
-      && !!run && doc.resumableTranslate(deferredDraft, deferredSemantic, deferredBasis) === 'known',
-    [panelActive, translateBlankLong, long, doc, deferredDraft, deferredSemantic, deferredBasis, run],
+      && !!run && doc.resumableTranslate(deferredDraft) === 'known',
+    [panelActive, translateBlankLong, long, doc, deferredDraft, run],
   );
   // The same judgement the continue button is drawn from: while there is one, it is the primary action.
   const resumeTranslateRun = doc.canResumeTranslateRun();

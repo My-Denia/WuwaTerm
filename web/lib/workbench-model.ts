@@ -1,4 +1,4 @@
-import type { EntityProfile } from './document-anchor.ts';
+import type { EntityProfile } from './entity-profiles.ts';
 import type { StructuredFormatEnvelope } from './structured-formats.ts';
 import type {
   ChoiceKind,

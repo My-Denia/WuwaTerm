@@ -2,7 +2,7 @@
 // request id (first long-manuscript end-to-end run, 2026-11-16). Synthetic text; every /api response is a local fake.
 import { test, expect } from '@playwright/test';
 import { fill, msg } from '../../lib/messages.ts';
-import { S, failure, fillPair, openWorkbench } from '../helpers/semantic-routes.mjs';
+import { DOCUMENT, S, failure, fillPair, openWorkbench } from '../helpers/semantic-routes.mjs';
 import { fillEditor } from '../helpers/editor.mjs';
 
 const M = msg('zh');
@@ -10,7 +10,7 @@ const panel = page => page.locator('.document-workspace .error-panel');
 const requestIdLabel = M.failure.requestId.split('{')[0];
 
 test('a failed translation in the review workbench says what failed, what to do and which request it was', async ({ page }) => {
-  await openWorkbench(page, { capabilities: [], translateFailures: {
+  await openWorkbench(page, { capabilities: [DOCUMENT], translateFailures: {
     1: failure(503, 'llm_unavailable', { request_id: 'synthetic-request-1' }),
     2: failure(504, 'upstream_timeout'),
     3: failure(503, 'llm_unavailable'),
@@ -36,6 +36,14 @@ test('a failed translation in the review workbench says what failed, what to do 
   await expect(panel(page)).not.toContainText('审校工作台逐段翻译');
 });
 
+test('a Core without document translation is named, and nothing is sent', async ({ page }) => {
+  const rec = await openWorkbench(page, { capabilities: ['translation-context-v1'] });
+  await fillEditor(page, '#review-source', '她看见三只鸟。');
+  await page.getByRole('button', { name: S.translateLong, exact: true }).click();
+  await expect(panel(page)).toContainText(M.tMsg.document_translation_unavailable);
+  expect(rec.translations).toHaveLength(0);
+});
+
 test('a failed term check shows the request id, and a refused one the wait the service asked for', async ({ page }) => {
   await openWorkbench(page, { capabilities: [], reviewFailures: {
     1: failure(503, 'upstream_unavailable', { request_id: 'synthetic-review-1' }),
@@ -51,7 +59,7 @@ test('a failed term check shows the request id, and a refused one the wait the s
 });
 
 test('a failed single-pair translation names the cause and the request id', async ({ page }) => {
-  await openWorkbench(page, { capabilities: [], translateFailures: { 1: failure(503, 'llm_unavailable', { request_id: 'synthetic-pair-1' }) } });
+  await openWorkbench(page, { capabilities: [DOCUMENT], translateFailures: { 1: failure(503, 'llm_unavailable', { request_id: 'synthetic-pair-1' }) } });
   await fillEditor(page, '#review-source', '她看见三只鸟。');
   await page.getByRole('button', { name: S.segTranslate, exact: true }).click();
   const notice = page.locator('.document-workspace .notice-state');

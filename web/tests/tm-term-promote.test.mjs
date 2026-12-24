@@ -7,7 +7,7 @@ import {
   CAPABILITY_PROMPT_REFERENCES,
   CAPABILITY_USER_MEMORY_CONTEXT,
 } from '../lib/knowledge-query.js';
-import { CAPABILITY_TRANSLATION_CONTEXT } from '../lib/semantic-review.js';
+import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import {
   matchTermbase,
   promoteTermbaseEntry,
@@ -15,13 +15,9 @@ import {
 } from '../lib/termbase.ts';
 import { extractTmLexicalTermCandidate } from '../lib/tm-term-promote.ts';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
+import { documentRoute } from './helpers/document-fake.mjs';
 
 const STAMP = '2026-12-01T00:00:00Z';
-
-const json = (body, status = 200) => new Response(JSON.stringify(body), {
-  status,
-  headers: { 'content-type': 'application/json' },
-});
 
 function existingEntry(over = {}) {
   return {
@@ -248,45 +244,35 @@ test('extractTmLexicalTermCandidate extracts single lexical edits from prompt re
 });
 
 test('promoting an extracted TM lexical edit writes a non-binding local termbase entry usable in subsequent translation context without polluting official dictionary data', async () => {
-  const posted = [];
+  const promptReferences = {
+    calls: [{ index: 0, attempt_kind: 'initial', outcome: 'response_received', knowledge_revision: null }],
+    items: [
+      {
+        kind: 'dictionary_reference',
+        source: '黑海岸',
+        zh: '黑海岸',
+        en: 'Dark Coast',
+        category: 'location',
+        entity_id: null,
+        entity_type: null,
+        trust_tier: null,
+        retrieval_channel: null,
+        gloss: null,
+        call_indexes: [0],
+      },
+    ],
+    knowledge_revisions: [],
+    truncated: false,
+  };
+  const route = documentRoute(() => 'We gathered at "Dark Coast" first.', { extra: { prompt_references: promptReferences } });
   const ctrl = createWorkbenchController({
     initialCapabilities: [
-      CAPABILITY_TRANSLATION_CONTEXT,
+      CAPABILITY_DOCUMENT_TRANSLATION,
       CAPABILITY_USER_MEMORY_CONTEXT,
       CAPABILITY_PROMPT_REFERENCES,
     ],
     initialMode: 'quick',
-    post: async (_path, body) => {
-      posted.push(body);
-      const reply = {
-        kind: 'llm',
-        text: 'We gathered at "Dark Coast" first.',
-        direction: 'en',
-        dictionary_miss: false,
-        request_id: `req-promote-${posted.length}`,
-        prompt_references: {
-          calls: [{ index: 0, attempt_kind: 'initial', outcome: 'response_received', knowledge_revision: null }],
-          items: [
-            {
-              kind: 'dictionary_reference',
-              source: '黑海岸',
-              zh: '黑海岸',
-              en: 'Dark Coast',
-              category: 'location',
-              entity_id: null,
-              entity_type: null,
-              trust_tier: null,
-              retrieval_channel: null,
-              gloss: null,
-              call_indexes: [0],
-            },
-          ],
-          knowledge_revisions: [],
-          truncated: false,
-        },
-      };
-      return { response: json(reply), value: reply };
-    },
+    streamPost: route.streamPost,
   });
 
   // 1. Model translates source; controller records the pre-edit baseline and prompt_references in page memory only.
@@ -344,13 +330,14 @@ test('promoting an extracted TM lexical edit writes a non-binding local termbase
   assert.deepEqual(ctrl.getSnapshot().choices, []);
   assert.deepEqual(ctrl.getSnapshot().reports, []);
 
-  // Subsequent translation carries the promoted local term in user_glossary_references only.
+  // Subsequent translation carries the promoted local term as the user's glossary, which is not a user choice.
   ctrl.setTermbaseEntries(promoted.entries);
   ctrl.setSendUserMemoryReferences(true);
   ctrl.edit({ source: '黑海岸的信号再次亮起。', target: '', direction: 'en', alignments: null });
   await ctrl.translateInReview();
-  assert.equal(posted.length, 2);
-  assert.deepEqual(posted[1].context.user_glossary_references, [
+  assert.equal(route.calls.length, 2);
+  assert.equal(route.calls[1].body.choices, undefined);
+  assert.deepEqual(route.calls[1].body.glossary, [
     {
       id: 'tb-001',
       source: '黑海岸',

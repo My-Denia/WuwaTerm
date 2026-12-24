@@ -2,7 +2,7 @@
 import { test, expect } from '@playwright/test';
 import { serializeWorkfile } from '../../lib/manuscript.js';
 import { fill } from '../../lib/messages.ts';
-import { BASE, S, SE, installRoutes, longPair, openManuscript, switchTo } from '../helpers/semantic-routes.mjs';
+import { BASE, S, SE, installRoutes, longPair, openManuscript, plan, switchTo } from '../helpers/semantic-routes.mjs';
 import { expectEditorContains, expectEditorValue, fillEditor } from '../helpers/editor.mjs';
 
 const SIZES = [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
@@ -154,11 +154,19 @@ test('a reopened half translation goes on from the next paragraph, and only when
   await expect(next).toHaveClass(/secondary-button/);
   await next.click();
   await expectEditorValue(page, '#review-target', 'Kept.\n\nTranslated 1.\n\nTranslated 2.');
-  expect(rec.translations.map(body => body.text)).toEqual(source.split('\n\n').slice(1));
-  // Two of its paragraphs merged by hand: the finished run's report gives way to the offer.
-  await fillEditor(page, '#review-target', 'Kept.\n\nTranslated 1. Translated 2.');
-  await expect(page.getByRole('button', { name: fill(S.translateFrom, { n: 3 }), exact: true })).toBeVisible();
+  expect(rec.translations.map(body => plan(body).text)).toEqual(source.split('\n\n').slice(1));
+  // The break between two of its paragraphs deleted by hand: nothing is left to translate, so there is nothing to go on
+  // from. The lines whose paragraphs no longer pair are named and the model is asked nothing.
+  await page.locator('#review-target').evaluate(el => {
+    const view = el.__cm6View ?? el.cmView?.view;
+    const at = view.state.doc.toString().indexOf('\n\nTranslated 2.');
+    view.dispatch({ changes: { from: at, to: at + 2, insert: ' ' } });
+  });
+  await expectEditorValue(page, '#review-target', 'Kept.\n\nTranslated 1. Translated 2.');
+  await expect(page.getByText(fill(S.translateNotices.mismatch, { lines: '3–5' }))).toBeVisible();
+  await expect(page.getByRole('button', { name: fill(S.translateFrom, { n: 3 }), exact: true })).toHaveCount(0);
   await expect(page.locator('.run-phase')).toHaveCount(0);
+  expect(rec.translations).toHaveLength(2);
 });
 
 test('a run that ends with parts that do not pair says why beside the texts', async ({ page }) => {
