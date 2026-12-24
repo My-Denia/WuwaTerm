@@ -16,9 +16,11 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   See [the guide](docs/api/document-translation-v1.md).
 - On the new endpoint, names you corrected earlier in the manuscript are
   passed on to later segments when the client marks the edited paragraph as
-  `human`. Core recognizes a name that is a speaker label, a quoted or
-  book-title name, a bracketed name whose other half stays unchanged, a short
-  title line, or a match for a prompt reference the client returned. Other
+  `human`. Core recognizes a name in a few fixed forms: a speaker label, a
+  title in `《》`, a quoted English name of at least two capitalized words, a
+  bilingual name such as `锁暝（Suoming）` alone on its line, an English name
+  followed by Chinese in brackets, a short title line, or a match for a prompt
+  reference the client returned. A one-word name in ordinary quotes and other
   words changed in running text are not picked up, and apart from reference
   matches the edited paragraph needs as many lines as the original. If the
   same name was changed twice, the change nearest before the current segment
