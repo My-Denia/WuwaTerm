@@ -188,8 +188,12 @@ const post = body => new Request('https://site.invalid/api/documents/translation
   method: 'POST', headers: { 'content-type': 'application/json' }, body,
 });
 
-test('translation forwards the request to the fixed document endpoint without forcing max_units', async () => {
-  for (const input of [{ source: '今汐踏着月光而来。', to: 'en' }, { source: 'The shore is quiet.' }]) {
+test('translation defaults omitted max_units to 1 for older tabs and forwards explicit max_units unchanged', async () => {
+  for (const [input, expected] of [
+    [{ source: '今汐踏着月光而来。', to: 'en' }, { source: '今汐踏着月光而来。', to: 'en', max_units: 1 }],
+    [{ source: 'The shore is quiet.' }, { source: 'The shore is quiet.', max_units: 1 }],
+    [{ source: 'The shore is quiet.', max_units: 50 }, { source: 'The shore is quiet.', max_units: 50 }],
+  ]) {
     let captured;
     const response = await translate(input, (url, init) => {
       captured = { url: url.toString(), init };
@@ -200,7 +204,7 @@ test('translation forwards the request to the fixed document endpoint without fo
     assert.equal(captured.init.redirect, 'manual');
     assert.equal(captured.init.credentials, 'omit');
     assert.equal(captured.init.headers.authorization, `Bearer ${TOKEN}`);
-    assert.deepEqual(JSON.parse(captured.init.body), input);
+    assert.deepEqual(JSON.parse(captured.init.body), expected);
     assert.equal(response.status, 200);
     assert.equal(segmentOf(await response.text()).text, 'Jinhsi arrives in the moonlight.');
   }

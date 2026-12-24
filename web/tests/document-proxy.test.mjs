@@ -45,12 +45,12 @@ function pool() {
   return { db, environment: fixtureEnvironment(db), used: () => db.row().character_used };
 }
 
-test('multiple units stream without max_units: 1, reserve one unit at admission, and charge each unit incrementally', async () => {
+test('multiple units stream with explicit max_units, default omitted max_units to 1, and charge each unit incrementally', async () => {
   const { db, environment, used } = pool();
   const upstream = core();
-  const response = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: upstream.fetchImpl });
+  const response = await proxyDocumentTranslationRequest({ environment, input: { ...INPUT, max_units: 100 }, fetchImpl: upstream.fetchImpl });
   assert.equal(response.status, 200);
-  assert.equal(upstream.sent[0].max_units, undefined);
+  assert.equal(upstream.sent[0].max_units, 100);
   assert.equal(used(), 2000, 'admission reserves at most one unit (2,000 chars), not the whole document');
   upstream.stream().push(START, sse('unit', UNIT), SEGMENT, sse('unit', UNIT_TWO), SEGMENT_TWO, COMPLETE);
   const text = await response.text();
@@ -58,6 +58,14 @@ test('multiple units stream without max_units: 1, reserve one unit at admission,
   assert.equal(db.row().translation_used, 1);
   assert.equal([...text.matchAll(/event: segment/gu)].length, 2);
   assert.equal(text.includes('secret_field'), false);
+
+  // Older clients omit max_units and must receive single-unit requests.
+  db.advance(61);
+  const legacy = core();
+  const legacyRes = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: legacy.fetchImpl });
+  assert.equal(legacy.sent[0].max_units, 1);
+  legacy.stream().push(START, sse('unit', UNIT), SEGMENT, COMPLETE);
+  await legacyRes.text();
 });
 
 test('two concurrent long streams share the pool without false exhaustion, and a stream stops cleanly at the daily boundary', async () => {
@@ -97,19 +105,101 @@ test('two concurrent long streams share the pool without false exhaustion, and a
   assert.equal(used(), POOL_LIMITS.charactersPerDay - 500);
 });
 
-test('a refund never lands on the next day', async () => {
+test('a refund never lands on the next day, while subsequent units roll over UTC midnight and DB errors stay retryable', async () => {
   const { db, environment, used } = pool();
   const upstream = core();
-  const late = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: upstream.fetchImpl });
+  const late = await proxyDocumentTranslationRequest({ environment, input: { ...INPUT, max_units: 10 }, fetchImpl: upstream.fetchImpl });
   const lateStream = upstream.stream();
   db.advance(86400);
-  const next = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: upstream.fetchImpl });
+  const next = await proxyDocumentTranslationRequest({ environment, input: { ...INPUT, max_units: 10 }, fetchImpl: upstream.fetchImpl });
   upstream.stream().push(START, sse('unit', UNIT), SEGMENT, COMPLETE);
   await next.text();
   assert.equal(used(), 1500);
-  lateStream.push(START, sse('unit', { ...UNIT, core_end: 100 }), sse('segment', { ...UNIT, core_end: 100, text: 'x', kind: 'llm', dictionary_miss: false }), COMPLETE);
-  await late.text();
-  assert.equal(used(), 1500);
+  lateStream.push(START, sse('unit', { ...UNIT, core_end: 100 }), sse('segment', { ...UNIT, core_end: 100, text: 'x', kind: 'llm', dictionary_miss: false }), sse('unit', UNIT_TWO), SEGMENT_TWO, COMPLETE);
+  const rolledText = await late.text();
+  assert.doesNotMatch(rolledText, /translation_pool_exhausted/u);
+  assert.equal(used(), 3000, 'unit 0 refund ignored on new day; unit 2 charged cleanly on new day');
+
+  // A DB error on unit 2 reports retryable internal error, never translation_pool_exhausted.
+  db.advance(61);
+  const flakyEnv = {
+    ...environment,
+    DB: {
+      prepare(sql) {
+        const stmt = db.prepare(sql);
+        return {
+          bind(...args) { stmt.bind(...args); return this; },
+          async first() {
+            if (sql.includes('RETURNING day_key')) throw new Error('d1 unavailable');
+            return stmt.first();
+          },
+        };
+      },
+    },
+  };
+  const flakyUp = core();
+  const flakyRes = await proxyDocumentTranslationRequest({ environment: flakyEnv, input: { ...INPUT, max_units: 10 }, fetchImpl: flakyUp.fetchImpl });
+  flakyUp.stream().push(START, sse('unit', UNIT), SEGMENT, sse('unit', UNIT_TWO));
+  const flakyText = await flakyRes.text();
+  assert.match(flakyText, /"code":"internal".*"retryable":true/u);
+  assert.doesNotMatch(flakyText, /translation_pool_exhausted/u);
+  assert.equal(used(), 4500);
+});
+
+test('mid-unit complete(partial) preserves retry_after and refunds; mid-unit complete(done) is rejected; concurrent cancel never double-refunds', async () => {
+  const { db, environment, used } = pool();
+  const up = core();
+  const partialRes = await proxyDocumentTranslationRequest({ environment, input: { ...INPUT, max_units: 10 }, fetchImpl: up.fetchImpl });
+  up.stream().push(START, sse('unit', UNIT), sse('complete', { status: 'partial', reason: 'rate_limited', retry_after: 7, usage: { model_calls: 1 } }));
+  const partialText = await partialRes.text();
+  assert.match(partialText, /event: complete\ndata:.*"reason":"rate_limited".*"retry_after":7/u);
+  assert.equal(used(), 0);
+
+  db.advance(61);
+  const badDone = core();
+  const badDoneRes = await proxyDocumentTranslationRequest({ environment, input: { ...INPUT, max_units: 10 }, fetchImpl: badDone.fetchImpl });
+  badDone.stream().push(START, sse('unit', UNIT), COMPLETE);
+  assert.match(await badDoneRes.text(), /violated schema/u);
+  assert.equal(used(), 0);
+
+  // Slow first-unit refund + concurrent cancel must never refund twice below the pre-request balance.
+  db.advance(61);
+  const preload = core();
+  const preRes = await proxyDocumentTranslationRequest({ environment, input: { source: '潮'.repeat(2000), to: 'en' }, fetchImpl: preload.fetchImpl });
+  const full = { start: 0, end: 2000, core_start: 0, core_end: 2000 };
+  preload.stream().push(START, sse('unit', full), sse('segment', { ...full, text: 'ok', kind: 'llm', dictionary_miss: false }), COMPLETE);
+  await preRes.text();
+  assert.equal(used(), 2000);
+
+  db.advance(61);
+  const slowEnv = {
+    ...environment,
+    DB: {
+      prepare(sql) {
+        const stmt = db.prepare(sql);
+        return {
+          bind(...args) { stmt.bind(...args); return this; },
+          async first() {
+            if (sql.includes('MAX(0')) await new Promise(r => setTimeout(r, 80));
+            return stmt.first();
+          },
+        };
+      },
+    },
+  };
+  const slowUp = core();
+  const smallUnit = { start: 0, end: 10, core_start: 0, core_end: 10 };
+  const slowRes = await proxyDocumentTranslationRequest({ environment: slowEnv, input: { ...INPUT, max_units: 10 }, fetchImpl: slowUp.fetchImpl });
+  const reader = slowRes.body.getReader();
+  slowUp.stream().push(START);
+  await reader.read();
+  slowUp.stream().push(sse('unit', smallUnit));
+  const pendingRead = reader.read().catch(() => {});
+  await new Promise(r => setTimeout(r, 20));
+  await reader.cancel();
+  await pendingRead;
+  await new Promise(r => setTimeout(r, 120));
+  assert.equal(used(), 2000, 'balance never drops below pre-request usage');
 });
 
 test('a request that ends before any unit hands every character back, and invalid unit/segment order is rejected', async () => {
@@ -210,6 +300,17 @@ test('idle timeout disconnects a silent stream while active frames keep a long s
   const silentText = await silentRes.text();
   assert.match(silentText, /timed out/u);
   assert.equal(used(), 1500);
+
+  // Once a draft reaches the client, stalling past idle timeout keeps that unit charged.
+  db.advance(61);
+  const drafted = core();
+  const draftedRes = await proxyDocumentTranslationRequest({
+    environment, input: { ...INPUT, include_drafts: true }, fetchImpl: drafted.fetchImpl, timeoutMs: 500, idleTimeoutMs: 30,
+  });
+  drafted.stream().push(START, sse('unit', UNIT), sse('draft', { start: 0, text: 'FULL' }));
+  const draftedText = await draftedRes.text();
+  assert.match(draftedText, /FULL/u);
+  assert.equal(used(), 3000);
 });
 
 test('only this route takes a body as large as a whole manuscript', async () => {

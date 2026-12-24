@@ -12,6 +12,7 @@ import type { Draft, PromptReferenceItem } from './workbench-model.ts';
 export type Range = { start: number; end: number };
 
 const DOCUMENT_REQUEST_LIMIT_BYTES = 4 * 1024 * 1024;
+const MAX_EXAMPLE_PARAGRAPHS = 200;
 const ENCODER = new TextEncoder();
 const utf8Bytes = (text: string) => ENCODER.encode(text).byteLength;
 const chars = (text: string) => Array.from(text);
@@ -44,6 +45,7 @@ export type DocumentInput = {
   documentMemory: boolean;
   promptReferences: boolean;
   drafts: boolean;
+  maxUnits?: number;
   choices: readonly Choice[];
   profiles: Parameters<typeof sanitizeEntityProfiles>[0];
   /** Null while sharing personal references is off. */
@@ -74,7 +76,7 @@ function personalReferences(input: DocumentInput, budget: number) {
   const examples: object[] = [];
   let left = budget - (glossary.length ? utf8Bytes(JSON.stringify({ glossary })) : 0) - 16;
   if (references.memory && left > 0) {
-    for (const p of paragraphs) {
+    for (const p of paragraphs.slice(0, MAX_EXAMPLE_PARAGRAPHS)) {
       const found = selectTmFewShotReferences(references.memory, p.text, direction, {
         currentTermsDbRevision: references.basis?.currentTermsDbRevision,
         currentGameVersion: references.basis?.currentGameVersion,
@@ -141,6 +143,7 @@ export function documentRequest(input: DocumentInput) {
     document_memory: documentMemory,
     ...(input.promptReferences ? { include_prompt_references: true } : {}),
     ...(input.drafts ? { include_drafts: true } : {}),
+    ...(input.maxUnits ? { max_units: input.maxUnits } : {}),
   };
   const budget = input.references ? DOCUMENT_REQUEST_LIMIT_BYTES - utf8Bytes(JSON.stringify(base)) : 0;
   return { ...base, ...personalReferences(input, budget) };

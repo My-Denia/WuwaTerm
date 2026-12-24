@@ -45,9 +45,9 @@ export async function translateDocument(
   signal: AbortSignal,
   on: {
     start?: (event: DocumentStart) => void;
-    unit?: (unit: DocumentUnit) => void | boolean;
+    unit?: (unit: DocumentUnit) => void | boolean | 'pause';
     draft?: (text: string) => void;
-    segment?: (segment: DocumentSegment, start: DocumentStart) => void | boolean | Promise<void | boolean>;
+    segment?: (segment: DocumentSegment, start: DocumentStart) => void | boolean | 'pause' | Promise<void | boolean | 'pause'>;
   } = {},
 ): Promise<DocumentOutcome> {
   if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -62,6 +62,7 @@ export async function translateDocument(
   let start: DocumentStart | null = null;
   let segment: DocumentSegment | null = null;
   let outcome: DocumentOutcome | null = null;
+  let draining = false;
 
   const read = async (block: string) => {
     const { eventName, value } = decodeDocumentFrame(block) as { eventName: string; value: Record<string, unknown> };
@@ -69,16 +70,23 @@ export async function translateDocument(
       start = value as DocumentStart;
       on.start?.(start);
     } else if (eventName === 'error') {
-      outcome = refused(value.code as string, value.retry_after as number | undefined, value.request_id as string);
+      outcome = !on.segment && segment
+        ? { ok: true, start: start!, segment }
+        : refused(value.code as string, value.retry_after as number | undefined, value.request_id as string);
     } else if (!start) {
       if (eventName) throw new Error('document stream began without start');
     } else if (eventName === 'unit') {
-      if (on.unit?.(value as unknown as DocumentUnit) === false) {
+      if (draining) return;
+      const keep = on.unit?.(value as unknown as DocumentUnit);
+      if (keep === false) {
         stop();
         outcome = { ok: true, start, segment };
+      } else if (keep === 'pause') {
+        stop();
+        draining = true;
       }
     } else if (eventName === 'draft') {
-      on.draft?.(value.text as string);
+      if (!draining) on.draft?.(value.text as string);
     } else if (eventName === 'segment') {
       segment = value as unknown as DocumentSegment;
       const keep = await on.segment?.(segment, start);
@@ -86,6 +94,9 @@ export async function translateDocument(
       if (keep === false) {
         stop();
         outcome = { ok: true, start, segment };
+      } else if (keep === 'pause' && !draining) {
+        stop();
+        draining = true;
       }
     } else if (eventName === 'complete') {
       if (value.reason === 'rate_limited') {
@@ -117,16 +128,19 @@ export async function translateDocument(
         if (block.trim()) await read(block);
       }
       if (done && !outcome && buffer.trim()) await read(buffer);
+      if (draining && !outcome && start) outcome = { ok: true, start, segment };
       if (outcome || done) break;
     }
   } catch (cause) {
     if (signal.aborted) throw cause;
+    if (!on.segment && segment) return { ok: true, start: start!, segment };
     throw cause instanceof TypeError ? new NetworkError(cause.message, { cause }) : cause;
   } finally {
     signal.removeEventListener('abort', onAbort);
     void reader?.cancel().catch(() => {});
   }
   if (outcome) return outcome;
+  if (!on.segment && segment) return { ok: true, start: start!, segment };
   throw new Error('document stream ended early');
 }
 

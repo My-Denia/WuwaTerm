@@ -978,7 +978,7 @@ async function openCoreEventStream({ configured, path, body, fetchImpl, timeoutM
 }
 
 // Passes Core's event stream on frame by frame. `project` judges each frame; `errorFrame` words the proxy's own final event when
-// the limits or the protocol break; `finish(cancelled)` runs once when the stream ends, however it ends.
+// the limits or the protocol break; `finish` runs when the stream ends, however it ends.
 function relayEventStream({ opened, signal, project, errorFrame, finish = async () => {} }) {
   const { upstream, controller, cleanup, touch, hasTimedOut } = opened;
   const upstreamReader = upstream.body.getReader();
@@ -1007,7 +1007,7 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
   };
   const fail = async (streamController, message, retryable = false) => {
     stop();
-    await finish(false);
+    await finish();
     streamController.enqueue(encoder.encode(errorFrame(message, retryable)));
     streamController.close();
   };
@@ -1029,13 +1029,14 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
             buffer = '';
             if (trailing) {
               const projected = await project(trailing);
+              if (closed) return;
               if (projected.ok && projected.frame) {
                 streamController.enqueue(encoder.encode(projected.frame));
               }
             }
             closed = true;
             cleanup();
-            await finish(false);
+            await finish();
             streamController.close();
             return;
           }
@@ -1060,6 +1061,7 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
             }
             if (!rawBlock.trim()) continue;
             const projected = await project(rawBlock);
+            if (closed) return;
             if (!projected.ok) {
               await fail(streamController, 'Upstream stream event violated schema.');
               return;
@@ -1072,7 +1074,7 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
             }
             if (projected.terminal) {
               stop();
-              await finish(false);
+              await finish();
               streamController.close();
               return;
             }
@@ -1088,7 +1090,7 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
         }
       } catch {
         stop();
-        await finish(Boolean(signal?.aborted));
+        await finish();
         if (!signal?.aborted) {
           try {
             streamController.enqueue(encoder.encode(errorFrame(
@@ -1102,7 +1104,7 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
     },
     async cancel() {
       stop();
-      await finish(true);
+      await finish();
     },
   });
 
@@ -1110,10 +1112,11 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
 }
 
 /**
- * The proxy of `POST /v1/documents/translations` (`document-translation-v1`): streams multiple units in one request.
- * Admission reserves up to one unit (2,000 scalars); unit 0 reconciles against that reservation immediately, and each
- * subsequent unit charges only its own characters before it is forwarded, stopping at a unit boundary with
- * `translation_pool_exhausted` when the daily pool runs out. The request count stays spent.
+ * The proxy of `POST /v1/documents/translations` (`document-translation-v1`): streams one or more units in one request.
+ * Requests without `max_units` default to `1` so tabs opened before deploy keep single-unit behavior.
+ * Admission reserves up to one unit (2,000 scalars); unit 0 reconciles immediately, and each subsequent unit charges only
+ * its own characters before it is forwarded. Once a unit's draft or segment reaches the client it stays charged; any
+ * unseen reservation is refunded. The request count stays spent.
  * @param {{
  *   environment?: Record<string, unknown>,
  *   input?: Record<string, any>,
@@ -1146,31 +1149,30 @@ export async function proxyDocumentTranslationRequest({
   const admission = await admitRequest(environment, 'translations', reserved);
   if (!admission.ok) return admission.response;
   const metered = admission.day !== undefined;
+  let chargeDay = admission.day;
   let credit = metered ? reserved : 0;
   let inFlightChars = 0;
+  let settled = false;
   let activeUnit = null;
-  let inFlightDrafted = false;
-  let finalized = false;
-  const settle = async (cancelled) => {
-    if (finalized) return;
-    finalized = true;
-    const refund = credit + (cancelled && activeUnit && inFlightDrafted ? 0 : inFlightChars);
+  const settle = async () => {
+    settled = true;
+    const refund = credit + inFlightChars;
     credit = 0;
     inFlightChars = 0;
-    if (metered && refund > 0) await refundCharacters(environment, admission.day, refund);
+    if (metered && refund > 0) await refundCharacters(environment, chargeDay, refund);
   };
 
   const opened = await openCoreEventStream({
     configured,
     path: 'v1/documents/translations',
-    body: input,
+    body: input.max_units === undefined ? { ...input, max_units: 1 } : input,
     fetchImpl,
     timeoutMs,
     idleTimeoutMs: Math.min(idleTimeoutMs, timeoutMs),
     signal,
   });
   if (opened.response) {
-    await settle(false);
+    await settle();
     return opened.response;
   }
 
@@ -1205,29 +1207,41 @@ export async function proxyDocumentTranslationRequest({
         ) return { ok: false };
         const unitChars = value.core_end - value.core_start;
         if (metered) {
-          const delta = credit > 0 ? unitChars - credit : unitChars;
-          if (delta > 0 && !await chargeCharacters(environment, admission.day, delta)) {
-            await settle(false);
-            return {
-              ok: true,
-              frame: formatProjectedSseFrame('error', {
-                request_id: requestId,
-                code: 'translation_pool_exhausted',
-                message: 'Today’s shared translation quota is exhausted.',
-                retryable: false,
-                usage: { model_calls: modelCalls },
-              }),
-              terminal: true,
-            };
-          }
-          if (delta < 0) await refundCharacters(environment, admission.day, -delta);
+          const prevCredit = credit;
           credit = 0;
-          inFlightChars = unitChars;
+          const delta = prevCredit > 0 ? unitChars - prevCredit : unitChars;
+          if (delta > 0) {
+            inFlightChars = prevCredit;
+            const charged = await chargeCharacters(environment, delta);
+            if (!charged.ok) {
+              await settle();
+              const exhausted = charged.reason === 'exhausted';
+              return {
+                ok: true,
+                frame: formatProjectedSseFrame('error', {
+                  request_id: requestId,
+                  code: exhausted ? 'translation_pool_exhausted' : 'internal',
+                  message: exhausted ? 'Today’s shared translation quota is exhausted.' : 'Shared translation quota check is temporarily unavailable.',
+                  retryable: !exhausted,
+                  usage: { model_calls: modelCalls },
+                }),
+                terminal: true,
+              };
+            }
+            if (settled) {
+              await refundCharacters(environment, charged.day, delta);
+              return { ok: false };
+            }
+            chargeDay = charged.day;
+            inFlightChars = unitChars;
+          } else {
+            inFlightChars = unitChars;
+            if (delta < 0) await refundCharacters(environment, chargeDay, -delta);
+          }
         }
         activeUnit = value;
-        inFlightDrafted = false;
       } else if (eventName === 'draft') {
-        if (activeUnit && value.start === activeUnit.start) inFlightDrafted = true;
+        if (activeUnit && value.start === activeUnit.start) inFlightChars = 0;
       } else if (eventName === 'segment') {
         if (
           !activeUnit
@@ -1239,13 +1253,12 @@ export async function proxyDocumentTranslationRequest({
         seenUnits.push(activeUnit);
         activeUnit = null;
         inFlightChars = 0;
-        inFlightDrafted = false;
       } else if (eventName === 'complete') {
-        if (!started || activeUnit) return { ok: false };
+        if (!started || (activeUnit && value.status === 'done')) return { ok: false };
       }
       if (input.include_prompt_references !== true) delete value.prompt_references;
       const terminal = eventName === 'complete' || eventName === 'error';
-      if (terminal) await settle(false);
+      if (terminal) await settle();
       return { ok: true, frame: formatProjectedSseFrame(eventName, value), terminal, isDraft: eventName === 'draft' };
     },
     errorFrame: (message, retryable) => formatProjectedSseFrame('error', {

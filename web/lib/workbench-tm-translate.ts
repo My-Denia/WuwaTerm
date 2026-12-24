@@ -249,6 +249,7 @@ export function documentBody(host: WorkbenchHost, input: {
   whole?: boolean;
   done: readonly DoneRow[];
   drafts: boolean;
+  maxUnits?: number;
   tmBasis?: TmServiceBasis | null;
 }) {
   const state = host.getState();
@@ -262,6 +263,7 @@ export function documentBody(host: WorkbenchHost, input: {
     ...(input.whole ? { whole: true } : {}),
     done: input.done,
     drafts: input.drafts,
+    ...(input.maxUnits ? { maxUnits: input.maxUnits } : {}),
     confirmed: confirmedBy(host, draft, state.semantic),
     documentMemory: state.usePrecedents,
     promptReferences: promptReferencesOn(state),
@@ -368,17 +370,25 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     whole: plan.kind === 'blank' && !planned.notices.length && asLeft,
     done: planned.done,
     drafts: true,
+    maxUnits: DOCUMENT_SOURCE_LIMIT,
     tmBasis: plan.tmBasis,
   });
   let liveDraft: ReturnType<typeof draftSlot> | null = null;
   let deliveredCount = 0;
+  let sourceChanged = false;
+  const sourceEdited = (latest: Draft) => !plan.staged && latest.source !== sentDraft.source && Boolean(latest.source.trim());
   try {
     const result = await translateDocument(host.streamPost, body, signal, {
       start: event => {
         if (live()) host.dispatchRun({ type: 'progress', done: plan.received, total: plan.received + event.remaining });
       },
       unit: unit => {
-        if (!live() || (deliveredCount > 0 && host.getState().run.phase === 'paused')) return false;
+        if (!live()) return false;
+        if (deliveredCount > 0 && host.getState().run.phase === 'paused') return 'pause';
+        if (sourceEdited(host.getState().draft)) {
+          sourceChanged = true;
+          return 'pause';
+        }
         // A staged run still has the previous translation on screen. When all of it is being replaced, the draft of the first
         // unit goes above it; with reused segments not yet written, the draft's offset is not on screen, so none shows.
         if (plan.staged?.draft.target) return;
@@ -399,6 +409,10 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         const curState = host.getState();
         const latest = curState.draft;
         if (host.rt.translateRun !== plan || !runCanWrite(plan, latest)) {
+          if (sourceEdited(latest)) {
+            sourceChanged = true;
+            return 'pause';
+          }
           targetChanged();
           return false;
         }
@@ -412,6 +426,10 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
           refsFrom(references?.items, plan.direction));
         const at = landed && writtenAt(before, landed);
         if (!landed || !at) {
+          if (sourceEdited(latest)) {
+            sourceChanged = true;
+            return 'pause';
+          }
           targetChanged();
           return false;
         }
@@ -546,19 +564,33 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         // Taking this step back brings the previous translation back.
         if (staged && latest.target.trim() && undoSerial !== null) plan.replacedSerial = undoSerial;
         if (live()) {
+          if (host.rt.inflight?.key === item.key) host.rt.inflight = { key: item.key, attempt: 1 };
           const total = done ? plan.received : Math.max(host.getState().run.progress?.total ?? 0, plan.received + 1);
           host.dispatchRun({ type: 'progress', done: plan.received, total });
         }
-        return live() && host.getState().run.phase !== 'paused';
+        if (!live()) return false;
+        if (host.getState().run.phase === 'paused') return 'pause';
+        if (sourceEdited(host.getState().draft)) {
+          sourceChanged = true;
+          return 'pause';
+        }
+        return true;
       },
     });
     if (!live() || stoppedByTargetChange) return;
     host.onPoolRefresh();
+    const remaining = planOf(host.getState().draft).pending.length;
+    if (deliveredCount > 0 && remaining === 0) {
+      if (host.getState().notice !== 'sem:translateRunDone') host.setState({ notice: 'sem:translateRunDone' });
+      host.dispatchRun({ type: 'progress', done: plan.received, total: plan.received });
+      host.dispatchRun({ type: 'done', key: item.key });
+      return;
+    }
     if (!result.ok) {
       host.failRun({ type: 'failed', key: item.key, ...inOrder(runFailure(result.response, result.body)), now: host.clock.now() });
       return;
     }
-    if (planOf(host.getState().draft).pending.length === 0 || deliveredCount === 0) {
+    if (remaining === 0 || (deliveredCount === 0 && !sourceChanged)) {
       host.dispatchRun({ type: 'progress', done: plan.received, total: plan.received });
       host.dispatchRun({ type: 'done', key: item.key });
       return;
@@ -569,6 +601,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     if (!live() || stoppedByTargetChange) return;
     if (deliveredCount > 0) host.onPoolRefresh();
     if (deliveredCount > 0 && planOf(host.getState().draft).pending.length === 0) {
+      if (host.getState().notice !== 'sem:translateRunDone') host.setState({ notice: 'sem:translateRunDone' });
       host.dispatchRun({ type: 'progress', done: plan.received, total: plan.received });
       host.dispatchRun({ type: 'done', key: item.key });
       return;

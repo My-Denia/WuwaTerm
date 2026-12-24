@@ -7,7 +7,7 @@ export function coreAuth() {
   return { headers: {}, credentials: 'same-origin' };
 }
 export function admitRequest() { return { ok: true }; }
-export function chargeCharacters() { return true; }
+export function chargeCharacters() { return { ok: true }; }
 export function refundCharacters() {}
 export function sensitiveToUpstream() { return false; }
 export function runtimeEnvironment() { return environment; }

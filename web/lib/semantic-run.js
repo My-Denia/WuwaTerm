@@ -375,9 +375,13 @@ export function runReducer(state, event) {
       if (!added.length || !['running', 'paused', 'waiting', 'stopped'].includes(state.phase)) return state;
       return { ...state, items: [...state.items, ...added].sort((a, b) => a.index - b.index) };
     }
-    case 'progress':
-      return ['running', 'paused', 'waiting', 'stopped'].includes(state.phase)
-        ? { ...state, progress: { done: event.done, total: Math.max(event.done, event.total) } } : state;
+    case 'progress': {
+      if (!['running', 'paused', 'waiting', 'stopped'].includes(state.phase)) return state;
+      const items = event.done > (state.progress?.done ?? 0)
+        ? state.items.map(i => (i.status === 'sending' && (i.attempt ?? 0) > 1 ? { ...i, attempt: 1, waited: null } : i))
+        : state.items;
+      return { ...state, items, progress: { done: event.done, total: Math.max(event.done, event.total) } };
+    }
     case 'requeue':
       return item && item.status === 'sending'
         ? { ...state, items: patchItem(state, event.key, { status: 'queued', code: null, attempt: 0, waited: null }) } : state;
