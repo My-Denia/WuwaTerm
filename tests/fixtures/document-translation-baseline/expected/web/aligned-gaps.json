@@ -7,7 +7,8 @@
   "§3f5f97be51": "Preserve numeric qualifiers and bounds faithfully (e.g., more than, over, at least, about), and keep trailing ellipses and interrupted clauses intact without dropping or completing them.",
   "§0535971ddf": "The following are human judgments made at one earlier place. They state the meaning and rendering at that place only. The same surface may mean something else in this segment; judge it from this segment's context, and reuse the rendering when the meaning is the same.",
   "§11809c3d3d": "Document background (read-only; do not translate, repeat, or force pronoun binding):",
-  "§69b43d070e": "Confirmed manuscript renderings (a translator confirmed these; follow them unless this segment's meaning clearly differs):"
+  "§9049a35d2b": "Established renderings are this manuscript's own earlier wording for non-official names and forms of address, not official terms. They are the weakest reference here: official game terms and user preference references outrank them, and an early speaker label or title may be a first-pass guess that this segment's context should correct.",
+  "§a778657abb": "Tentative earlier renderings (auto-extracted from earlier model output; verify against context and official terms, do not copy if wrong):"
  },
  "calls": [
   {
@@ -38,8 +39,9 @@
       "[{\"surface\": \"澜声\", \"choice\": \"official_pair\", \"rendering\": \"Lanshen\", \"snippet\": \"阿黎：澜声约我们在晴岚港见面，带上3枚铜钥匙。\"}]",
       "§11809c3d3d",
       "{\"topic\": \"第一章 码头\", \"section_path\": [\"第一章 码头\"]}",
-      "§69b43d070e",
-      "[{\"source\": \"阿黎\", \"target\": \"Ali\", \"authority\": \"human\"}, {\"source\": \"第一章 码头\", \"target\": \"Chapter One Dock\", \"authority\": \"human\"}]",
+      "§9049a35d2b",
+      "§a778657abb",
+      "[{\"source\": \"阿黎\", \"target\": \"Ali\", \"authority\": \"auto\"}, {\"source\": \"第一章 码头\", \"target\": \"Chapter One Dock\", \"authority\": \"auto\"}]",
       ""
      ]
     },
@@ -80,11 +82,9 @@
       "[{\"surface\": \"澜声\", \"choice\": \"official_pair\", \"rendering\": \"Lanshen\", \"snippet\": \"阿黎：澜声约我们在晴岚港见面，带上3枚铜钥匙。\"}, {\"surface\": \"雾钟\", \"choice\": \"not_a_term\", \"rendering\": null, \"snippet\": \"顾南：雾钟敲到第7下，阿黎才从灯塔下来。\"}]",
       "§11809c3d3d",
       "{\"topic\": \"第一章 码头\", \"section_path\": [\"第一章 码头\"]}",
-      "Established renderings are this manuscript's own earlier wording for non-official names and forms of address, not official terms. They are the weakest reference here: official game terms and user preference references outrank them, and an early speaker label or title may be a first-pass guess that this segment's context should correct.",
-      "§69b43d070e",
-      "[{\"source\": \"阿黎\", \"target\": \"Ali\", \"authority\": \"human\"}, {\"source\": \"顾南\", \"target\": \"Gu Nan\", \"authority\": \"human\"}, {\"source\": \"第一章 码头\", \"target\": \"Chapter One Dock\", \"authority\": \"human\"}]",
-      "Tentative earlier renderings (auto-extracted from earlier model output; verify against context and official terms, do not copy if wrong):",
-      "[{\"source\": \"纸灯会\", \"target\": \"Paper Lantern Fair\", \"authority\": \"auto\"}]",
+      "§9049a35d2b",
+      "§a778657abb",
+      "[{\"source\": \"阿黎\", \"target\": \"Ali\", \"authority\": \"auto\"}, {\"source\": \"顾南\", \"target\": \"Gu Nan\", \"authority\": \"auto\"}, {\"source\": \"纸灯会\", \"target\": \"Paper Lantern Fair\", \"authority\": \"auto\"}, {\"source\": \"第一章 码头\", \"target\": \"Chapter One Dock\", \"authority\": \"auto\"}]",
       ""
      ]
     },
