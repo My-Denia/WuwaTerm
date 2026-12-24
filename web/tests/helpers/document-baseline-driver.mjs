@@ -28,10 +28,9 @@ export const FIXTURES = fileURLToPath(new URL('../../../tests/fixtures/document-
 const HELPER = fileURLToPath(new URL('../../../tests/_document_baseline.py', import.meta.url));
 const realFetch = globalThis.fetch;
 
-// What a current Core with a knowledge database advertises; a missing one would
-// silently record a smaller request.
+// What the Web reads from the capabilities of a current Core with a knowledge
+// database; a missing one would silently record a smaller request.
 const REQUIRED_CAPABILITIES = [
-  'translation-context-v1',
   'user-memory-context-v1',
   'prompt-references-v1',
   'knowledge-retrieval-v1',

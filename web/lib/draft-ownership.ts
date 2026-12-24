@@ -2,8 +2,8 @@
 // undo and redo bring back what held in that state; it is never stored. Offsets are Unicode scalars. Zero React imports.
 import { directionOf } from './direction.js';
 import {
-  Document, Parts, edit, offsets, plan, realign, replace_pair, SPACE, strip, untranslatedSpans,
-  type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref,
+  Document, Parts, edit, offsets, plan, realign, replace_pair, ownerLists, SPACE, strip, untranslatedSpans,
+  type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref, type Rewrite,
   type SeedUnit, type Unit,
 } from './ownership.ts';
 import { decodeState, encodeState, INFERRED, type TranslationState } from './ownership-state.ts';
@@ -14,7 +14,8 @@ type Side = 'source' | 'target';
 type Range = { start: number; end: number };
 
 /** One replaced stretch of a text: what `inserted` took the place of, in the text before the edit. */
-export type TextChange = { start: number; oldEnd: number; inserted: string };
+/** `compared`: read from the lines of the translation a replacement wrote over. */
+export type TextChange = { start: number; oldEnd: number; inserted: string; rewrite?: Rewrite; compared?: boolean };
 /** Where an edit wrote, for the callers that know. A side left out is read from the two texts. */
 export type DraftChanges = { source?: readonly TextChange[]; target?: readonly TextChange[] };
 
@@ -84,58 +85,101 @@ const BREAK = /\r\n|\r|\n/;
 
 /**
  * Where lines of `a` and `b` stayed, as `[in a, in b, how many]` in order: Python's difflib.SequenceMatcher, which the
- * Windows client compares lines with, popular lines of a long text left out of the anchors as it does.
+ * Windows client compares lines with. A `junk` line never starts a match but may extend one, and so does a line said
+ * often in a text of 200 lines or more.
  */
-function matchingLines(a: readonly string[], b: readonly string[]): [number, number, number][] {
+function matchingLines(
+  a: readonly string[], b: readonly string[], junk?: (line: string) => boolean,
+): [number, number, number][] {
   const places = new Map<string, number[]>();
   b.forEach((line, j) => {
     const found = places.get(line);
     if (found) found.push(j);
     else places.set(line, [j]);
   });
+  if (junk) for (const line of places.keys()) if (junk(line)) places.delete(line);
   if (b.length >= 200) {
     const popular = Math.floor(b.length / 100) + 1;
     for (const [line, found] of places) if (found.length > popular) places.delete(line);
   }
+  const found = a.map(line => places.get(line) ?? []);
+  // How long the run of matching lines ending at each line of `b` is, for the line of `a` before and for this one, with
+  // a mark saying which search and line wrote it: a long text is searched once per block, and must not allocate for each.
+  const lengths = [new Int32Array(b.length), new Int32Array(b.length)] as const;
+  const marks = [new Float64Array(b.length), new Float64Array(b.length)] as const;
+  let searches = 0;
   const blocks: [number, number, number][] = [];
-  const queue: [number, number, number, number][] = [[0, a.length, 0, b.length]];
+  // The last number is the longest run the block can hold: a part of a block has none longer than the block's own.
+  const queue: [number, number, number, number, number][] = [[0, a.length, 0, b.length, a.length]];
   while (queue.length) {
-    const [alo, ahi, blo, bhi] = queue.pop()!;
+    const [alo, ahi, blo, bhi, longest] = queue.pop()!;
     let [i, j, size] = [alo, blo, 0];
-    let run = new Map<number, number>();
-    for (let x = alo; x < ahi; x += 1) {
-      const next = new Map<number, number>();
-      for (const y of places.get(a[x]!) ?? []) {
+    searches += 1;
+    for (let x = alo; x < ahi && size < longest; x += 1) {
+      const mark = searches * (a.length + 1) + x;
+      const [now, above] = [x & 1, 1 - (x & 1)] as [0 | 1, 0 | 1];
+      for (const y of found[x]!) {
         if (y < blo) continue;
         if (y >= bhi) break;
-        const length = (run.get(y - 1) ?? 0) + 1;
-        next.set(y, length);
+        const length = y && marks[above][y - 1] === mark - 1 ? lengths[above][y - 1]! + 1 : 1;
+        marks[now][y] = mark;
+        lengths[now][y] = length;
         if (length > size) [i, j, size] = [x - length + 1, y - length + 1, length];
       }
-      run = next;
     }
-    while (i > alo && j > blo && a[i - 1] === b[j - 1]) [i, j, size] = [i - 1, j - 1, size + 1];
-    while (i + size < ahi && j + size < bhi && a[i + size] === b[j + size]) size += 1;
+    const run = size;
+    // Other lines first, then junk on each side of what they gave.
+    for (const wanted of junk ? [false, true] : [false]) {
+      const fits = (x: number, y: number) => a[x] === b[y] && (!junk || junk(b[y]!) === wanted);
+      while (i > alo && j > blo && fits(i - 1, j - 1)) [i, j, size] = [i - 1, j - 1, size + 1];
+      while (i + size < ahi && j + size < bhi && fits(i + size, j + size)) size += 1;
+    }
     if (!size) continue;
     blocks.push([i, j, size]);
-    if (alo < i && blo < j) queue.push([alo, i, blo, j]);
-    if (i + size < ahi && j + size < bhi) queue.push([i + size, ahi, j + size, bhi]);
+    if (alo < i && blo < j) queue.push([alo, i, blo, j, run]);
+    if (i + size < ahi && j + size < bhi) queue.push([i + size, ahi, j + size, bhi, run]);
   }
   return blocks.sort((p, q) => p[0] - q[0]);
+}
+
+/**
+ * `matchingLines`, with each run it found replaced compared once more on its own, as the Windows client does: a short
+ * sentence said often all through a long text ("Yes.") would otherwise count as rewritten along with its neighbours.
+ * Do not anchor on such lines in a long run outright: one removed or added pairs every row after it with a neighbour's
+ * translation.
+ */
+function stayedLines(
+  a: readonly string[], b: readonly string[], junk?: (line: string) => boolean,
+): [number, number, number][] {
+  const stayed: [number, number, number][] = [];
+  let [i, k] = [0, 0];
+  for (const [j, m, size] of [...matchingLines(a, b, junk), [a.length, b.length, 0] as const]) {
+    if (i < j && k < m) {
+      for (const [x, y, n] of matchingLines(a.slice(i, j), b.slice(k, m), junk)) stayed.push([i + x, k + y, n]);
+    }
+    if (size) stayed.push([j, m, size]);
+    [i, k] = [j + size, m + size];
+  }
+  return stayed;
 }
 
 /**
  * `[start, end, text]` turning `before` into `after` a run of changed lines at a time, so that a line that stayed keeps
  * its owners: a shared "。" must not pass a new sentence off as the old one, nor an untouched line count as rewritten.
  * Lines are compared without their breaks, which may be of either kind.
+ *
+ * `translation`: the lines are translations, each to stay with its own paragraph. A blank line matches nothing, or a
+ * paragraph would be handed to whatever now stands in its place; and a run rewritten line for line is taken one line at
+ * a time, or none of them could be translated again on its own.
  */
-function lineSplices(before: string, after: string): [number, number, string][] {
+function lineSplices(before: string, after: string, translation = false): [number, number, string, Rewrite?][] {
   // line, break, line, ..., line
   const [a, b] = [before.split(/(\r\n|\r|\n)/), after.split(/(\r\n|\r|\n)/)];
   const starts = (parts: string[]) => parts.reduce((found, part) => (found.push(found.at(-1)! + part.length), found), [0]);
   const [at, bt] = [starts(a), starts(b)];
   const [x, y] = [a.filter((_, i) => i % 2 === 0), b.filter((_, i) => i % 2 === 0)];
-  const splices: [number, number, string][] = [];
+  const splices: [number, number, string, Rewrite?][] = [];
+  const blank = (line: string) => !strip(line);
   /** Line `n` stays as line `m`: only its break may differ, and by as little as it does, so it stays one break. */
   const keep = (n: number, m: number) => {
     if (n >= x.length - 1 || m >= y.length - 1 || a[2 * n + 1] === b[2 * m + 1]) return;
@@ -144,9 +188,15 @@ function lineSplices(before: string, after: string): [number, number, string][] 
     splices.push([at[2 * n + 1]! + found.start, at[2 * n + 1]! + found.oldEnd, now.slice(found.start, found.newEnd)]);
   };
   let [i, k] = [0, 0];
-  for (const [j, m, size] of [...matchingLines(x, y), [x.length, y.length, 0] as const]) {
-    if (i < j && k < m) {
-      splices.push([at[2 * i]!, at[2 * j - 1]!, after.slice(bt[2 * k]!, bt[2 * m - 1]!)]);
+  const stayed = stayedLines(x, y, translation ? blank : undefined);
+  for (const [j, m, size] of [...stayed, [x.length, y.length, 0] as const]) {
+    if (translation && i < j && j - i === m - k && x.slice(i, j).every((line, n) => blank(line) === blank(y[k + n]!))) {
+      for (let n = i, o = k; n < j; n += 1, o += 1) {
+        if (x[n] !== y[o]) splices.push([at[2 * n]!, at[2 * n + 1]!, y[o]!, 'line']);
+        keep(n, o);
+      }
+    } else if (i < j && k < m) {
+      splices.push([at[2 * i]!, at[2 * j - 1]!, after.slice(bt[2 * k]!, bt[2 * m - 1]!), translation ? 'run' : undefined]);
       keep(j - 1, m - 1);
     } else if (i < j) {
       splices.push(j < x.length ? [at[2 * i]!, at[2 * j]!, ''] : [i ? at[2 * i - 1]! : 0, before.length, '']);
@@ -160,8 +210,11 @@ function lineSplices(before: string, after: string): [number, number, string][] 
   return splices;
 }
 
-/** The changes of the source with what replaces lines by other lines compared as lines. */
-function byLines(before: string, changes: readonly TextChange[]): TextChange[] {
+/**
+ * The changes of one side with what replaces lines by other lines compared as lines. A break typed into a line of the
+ * translation replaces no line of it, so there only what is replaced counts; on the source also what arrives.
+ */
+function byLines(side: Side, before: string, changes: readonly TextChange[]): TextChange[] {
   const at = offsets(before);
   const groups: { first: number; last: number; lines: boolean; held: { from: number; to: number; change: TextChange }[] }[] = [];
   for (const change of changes) {
@@ -169,7 +222,8 @@ function byLines(before: string, changes: readonly TextChange[]): TextChange[] {
     const start = from ? Math.max(before.lastIndexOf('\n', from - 1), before.lastIndexOf('\r', from - 1)) + 1 : 0;
     const following = BREAK.exec(before.slice(to));
     const last = following ? to + following.index : before.length;
-    const lines = to > from && !!change.inserted && BREAK.test(before.slice(from, to) + change.inserted);
+    const spanned = before.slice(from, to) + (side === 'source' ? change.inserted : '');
+    const lines = to > from && !!change.inserted && BREAK.test(spanned);
     const held = { from, to, change };
     const group = groups.at(-1);
     // Changes on the same lines are compared together.
@@ -186,8 +240,10 @@ function byLines(before: string, changes: readonly TextChange[]): TextChange[] {
       now += before.slice(pos, from) + change.inserted;
       pos = to;
     }
-    return lineSplices(before.slice(first, last), now + before.slice(pos, last)).map(([from, to, inserted]) => (
-      { start: at.point(first + from), oldEnd: at.point(first + to), inserted }));
+    return lineSplices(before.slice(first, last), now + before.slice(pos, last), side === 'target')
+      .map(([from, to, inserted, rewrite]) => ({
+        start: at.point(first + from), oldEnd: at.point(first + to), inserted, rewrite, compared: side === 'target',
+      }));
   });
 }
 
@@ -200,23 +256,31 @@ function readChanges(side: Side, before: string, after: string): TextChange[] {
     return lineSplices(before, after).map(([from, to, inserted]) => ({ start: at.point(from), oldEnd: at.point(to), inserted }));
   }
   const splice = diffSplice(before, after);
-  return splice ? [changeOf(splice, after)] : [];
+  return splice ? byLines(side, before, [changeOf(splice, after)]) : [];
 }
 
 /**
  * The changes of one side as one edit. They are given ascending in the old text. What only removes goes first, so that
  * text moved in one step, as a line moved up or down is, is gone before it arrives and is recognised where it lands.
+ * Lines of the translation written over go in as the Windows client puts them in: from the last one, as they come.
  */
 function apply(doc: Document, side: Side, changes: readonly TextChange[]): Document {
-  const removals = changes.filter(change => !change.inserted);
-  const rest = changes.filter(change => change.inserted);
+  const asTheyCome = changes.some(change => change.compared);
+  const removals = asTheyCome ? [] : changes.filter(change => !change.inserted);
+  const rest = asTheyCome ? changes : changes.filter(change => change.inserted);
   const shift = (position: number) => removals.reduce(
     (sum, removed) => (removed.oldEnd <= position ? sum + removed.oldEnd - removed.start : sum), 0);
   // From the last one, so that the earlier positions stay.
   return edit(doc, [
-    ...[...removals].reverse().map(c => ({ side, start: c.start, end: c.oldEnd, text: '' })),
-    ...[...rest].reverse().map(c => ({ side, start: c.start - shift(c.start), end: c.oldEnd - shift(c.oldEnd), text: c.inserted })),
+    ...[...removals].reverse().map(c => ({ side, start: c.start, end: c.oldEnd, text: '', rewrite: c.rewrite })),
+    ...[...rest].reverse().map(c => (
+      { side, start: c.start - shift(c.start), end: c.oldEnd - shift(c.oldEnd), text: c.inserted, rewrite: c.rewrite })),
   ]);
+}
+
+/** The document after the changes an editor reports for one side of it. */
+export function edited(doc: Document, side: Side, changes: readonly TextChange[]): Document {
+  return apply(doc, side, byLines(side, doc[side], changes));
 }
 
 /** Carry what is translated over one edit of the draft. A draft already known keeps its own. */
@@ -230,7 +294,7 @@ export function followDraft(before: Draft, after: Draft, known?: () => DraftChan
   for (const side of ['source', 'target'] as const) {
     if (before[side] === after[side]) continue;
     const given = changes?.[side];
-    let next = given ? apply(doc, side, side === 'source' ? byLines(before.source, given) : given) : null;
+    let next = given ? edited(doc, side, given) : null;
     if (next?.[side] !== after[side]) next = apply(doc, side, readChanges(side, before[side], after[side]));
     doc = next;
   }
@@ -291,15 +355,22 @@ const release = (doc: Document, source: readonly Range[], target: readonly Range
 
 /** The span (UTF-16) of each unit's text on one side, in the order of the text. */
 function unitSpans(parts: Iterable<Piece>): Map<Unit, Range> {
-  const found = new Map<Unit, Range>();
+  // Each owner list once, where it starts and ends: many pieces may hold one long list.
+  const lists = new Map<readonly Owner[], Range>();
   let at = 0;
   for (const part of parts) {
-    for (const { unit } of part.owners) {
-      const range = found.get(unit);
-      if (range) range.end = at + part.text.length;
-      else found.set(unit, { start: at, end: at + part.text.length });
-    }
+    const range = lists.get(part.owners);
+    if (range) range.end = at + part.text.length;
+    else if (part.owners.length) lists.set(part.owners, { start: at, end: at + part.text.length });
     at += part.text.length;
+  }
+  const found = new Map<Unit, Range>();
+  for (const [owners, { start, end }] of lists) {
+    for (const { unit } of owners) {
+      const range = found.get(unit);
+      if (range) range.end = Math.max(range.end, end);
+      else found.set(unit, { start, end });
+    }
   }
   return found;
 }
@@ -334,19 +405,20 @@ function byParagraphs(doc: Document): Document {
   const still = waiting(next);
   if (!doc.uncertain && [...waiting(doc)].some(at => !still.has(at))) return doc;
   // A pair made anew over what this page translated is still this page's.
-  if ([...doc.src].some(part => part.owners.some(owner => written.has(owner.unit)))) noteWritten(doc, next);
+  if (holdsWritten(doc)) noteWritten(doc, next);
   return next;
 }
 
 /** Where one side of `after` holds the unit that `before` does not have; null when there is none. */
 export function writtenAt(before: Document, after: Document, side: Side = 'target'): Range | null {
   const name = side === 'source' ? 'src' : 'tgt';
-  const known = new Set([...before[name]].flatMap(part => part.owners));
+  const known = new Set(ownerLists(before[name]).flat());
+  const fresh = new Set(ownerLists(after[name]).filter(owners => owners.some(owner => !known.has(owner))));
   let position = 0;
   let start = -1;
   let end = -1;
   for (const part of after[name]) {
-    if (part.owners.some(owner => !known.has(owner))) {
+    if (fresh.has(part.owners)) {
       if (start < 0) start = position;
       end = position + part.text.length;
     }
@@ -370,9 +442,9 @@ export function insertionOf(before: string, after: string, at: Range) {
 
 /** Remember the units of `after` that `before` does not have as written by a translation of this page. */
 export function noteWritten(before: Document, after: Document): void {
-  const known = new Set([...before.src].flatMap(part => part.owners.map(owner => owner.unit)));
-  for (const part of after.src) {
-    for (const owner of part.owners) if (!known.has(owner.unit)) written.add(owner.unit);
+  const known = new Set(ownerLists(before.src).flat().map(owner => owner.unit));
+  for (const owners of ownerLists(after.src)) {
+    for (const owner of owners) if (!known.has(owner.unit)) written.add(owner.unit);
   }
 }
 
@@ -383,8 +455,10 @@ export const hasWritten = (draft: Draft): boolean => draft.alignments !== null |
 export const editedByHand = (draft: Draft): boolean => planOf(draft).done.some(row => row.origin === 'human')
   || [...documentOf(draft).tgt].some(part => !part.original && !!strip(part.text));
 
+const holdsWritten = (doc: Document): boolean => ownerLists(doc.src).some(owners => owners.some(owner => written.has(owner.unit)));
+
 /** Whether this page's translations wrote part of the box. */
-const wroteHere = (draft: Draft): boolean => [...documentOf(draft).src].some(part => part.owners.some(owner => written.has(owner.unit)));
+const wroteHere = (draft: Draft): boolean => holdsWritten(documentOf(draft));
 
 /**
  * A translation the model or the memory (`human`) put into the translation box by the change `change`, standing at `at`
@@ -421,11 +495,14 @@ export function segmentRows(draft: Draft, segments: readonly { source: Range; ta
     let running: Owner | null = null;
     let known = true;
     let position = 0;
+    // Lists already counted, outside the segment and in it.
+    const [outside, inside] = [new Set<readonly Owner[]>(), new Set<readonly Owner[]>()];
     for (const part of parts) {
       const [start, end] = [position, position + part.text.length];
       position = end;
       if (end <= from || start >= to) {
-        for (const owner of part.owners) beyond.add(owner);
+        if (!outside.has(part.owners)) for (const owner of part.owners) beyond.add(owner);
+        outside.add(part.owners);
         continue;
       }
       const piece = part.text.slice(Math.max(0, from - start), to - start);
@@ -434,7 +511,8 @@ export function segmentRows(draft: Draft, segments: readonly { source: Range; ta
         continue;
       }
       const owner = part.owners[0] ?? null;
-      for (const each of part.owners) owners.add(each);
+      if (!inside.has(part.owners)) for (const each of part.owners) owners.add(each);
+      inside.add(part.owners);
       if (!owner || !part.original || part.mixed) typed = true;
       if (!owner || owner !== running) written += gap + (owner?.baseline ?? piece);
       known &&= owner === null || owner.baseline !== null;
@@ -505,8 +583,8 @@ export function alignmentsForCopy(draft: Draft): Draft['alignments'] {
 /** The units a translation, the memory or the texts themselves paired, not ones a person only typed. */
 function notTyped(doc: Document): Set<Unit> {
   const out = new Set<Unit>();
-  for (const part of doc.src) for (const { unit } of part.owners) if (!unit.human || unit.baseline !== null) out.add(unit);
-  for (const part of doc.tgt) if (part.original) for (const { unit } of part.owners) out.add(unit);
+  for (const owners of ownerLists(doc.src)) for (const { unit } of owners) if (!unit.human || unit.baseline !== null) out.add(unit);
+  for (const owners of ownerLists([...doc.tgt].filter(part => part.original))) for (const { unit } of owners) out.add(unit);
   return out;
 }
 
