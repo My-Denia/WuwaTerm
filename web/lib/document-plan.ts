@@ -50,73 +50,42 @@ export type DocumentInput = {
   references: { termbase: readonly TermbaseEntry[]; memory: TmSimilarIndex | null; basis: TmServiceBasis | null } | null;
 };
 
-/** Every editor paragraph that overlaps the pending ranges of this request. */
-function pendingParagraphs(source: string, scope: readonly Range[] | null, done: readonly DoneRow[]) {
-  return segmentParagraphs(source).filter(p => (scope
+/**
+ * Selects personal glossary and similar TM references across the pending range while staying within `budget` (the 4 MiB
+ * route cap). Glossary hits fit first; similar TM examples follow in source order while space remains.
+ */
+function personalReferences(input: DocumentInput, budget: number) {
+  const { references, direction, draft, scope, done } = input;
+  if (!references || budget <= 0) return {};
+  const paragraphs = segmentParagraphs(draft.source).filter(p => (scope
     ? scope.some(r => r.start < p.coreEnd && p.coreStart < r.end)
     : !done.some(d => d.start <= p.coreStart && p.coreEnd <= d.end)));
-}
-
-/**
- * Selects personal glossary and similar TM references across the entire pending range while keeping the full JSON request
- * within `budgetBytes` (the 4 MiB document route ceiling). Glossary hits are packed first across all pending paragraphs;
- * memory examples follow in source order while space remains.
- */
-function personalReferences(input: DocumentInput, budgetBytes: number) {
-  const { references, direction, draft, scope, done } = input;
-  if (!references || budgetBytes <= 0) return {};
-  const paragraphs = pendingParagraphs(draft.source, scope, done);
-  if (!paragraphs.length) return {};
-
-  let remainingBytes = budgetBytes;
-  const glossary: object[] = [];
-  if (references.termbase.length) {
-    let candidates = references.termbase.filter(entry => entry.direction === direction);
-    const hitIds = new Set<string>();
-    for (const paragraph of paragraphs) {
-      if (!candidates.length) break;
-      const found = selectUserGlossaryReferences(candidates, paragraph.text, direction);
-      if (!found.length) continue;
-      for (const hit of found) hitIds.add(hit.id);
-      candidates = candidates.filter(entry => !hitIds.has(entry.id));
-    }
-    const ordered = references.termbase.filter(entry => hitIds.has(entry.id)).map(entry => ({
-      id: entry.id, source: entry.source, target: entry.target, direction: entry.direction, kind: entry.kind, note: entry.note,
-    }));
-    const header = utf8Bytes(',"glossary":[]');
-    if (ordered.length && remainingBytes > header) {
-      let used = header;
-      for (const item of ordered) {
-        const cost = utf8Bytes(JSON.stringify(item)) + (glossary.length ? 1 : 0);
-        if (used + cost > remainingBytes) break;
-        used += cost;
-        glossary.push(item);
-      }
-      if (glossary.length) remainingBytes -= used;
-    }
+  const hits = new Set<string>();
+  let candidates = references.termbase.filter(e => e.direction === direction);
+  for (const p of paragraphs) {
+    if (!candidates.length) break;
+    for (const hit of selectUserGlossaryReferences(candidates, p.text, direction)) hits.add(hit.id);
+    candidates = candidates.filter(e => !hits.has(e.id));
   }
-
+  let glossary = references.termbase.filter(e => hits.has(e.id)).map(
+    ({ id, source, target, direction: dir, kind, note }) => ({ id, source, target, direction: dir, kind, note }),
+  );
+  while (glossary.length && utf8Bytes(JSON.stringify({ glossary })) > budget) glossary = glossary.slice(0, glossary.length >> 1);
   const examples: object[] = [];
-  if (references.memory) {
-    const header = utf8Bytes(',"examples":[]');
-    if (remainingBytes > header) {
-      let used = header;
-      outer: for (const paragraph of paragraphs) {
-        const found = selectTmFewShotReferences(references.memory, paragraph.text, direction, {
-          currentTermsDbRevision: references.basis?.currentTermsDbRevision,
-          currentGameVersion: references.basis?.currentGameVersion,
-        });
-        for (const item of found) {
-          const entry = { start: paragraph.coreStart, end: paragraph.coreEnd, ...item };
-          const cost = utf8Bytes(JSON.stringify(entry)) + (examples.length ? 1 : 0);
-          if (used + cost > remainingBytes) break outer;
-          used += cost;
-          examples.push(entry);
-        }
-      }
+  let left = budget - (glossary.length ? utf8Bytes(JSON.stringify({ glossary })) : 0) - 16;
+  if (references.memory && left > 0) {
+    for (const p of paragraphs) {
+      const found = selectTmFewShotReferences(references.memory, p.text, direction, {
+        currentTermsDbRevision: references.basis?.currentTermsDbRevision,
+        currentGameVersion: references.basis?.currentGameVersion,
+      }).map(item => ({ start: p.coreStart, end: p.coreEnd, ...item }));
+      if (!found.length) continue;
+      const cost = utf8Bytes(JSON.stringify(found));
+      if (cost > left) break;
+      left -= cost;
+      examples.push(...found);
     }
   }
-
   return { ...(glossary.length ? { glossary } : {}), ...(examples.length ? { examples } : {}) };
 }
 
@@ -128,19 +97,20 @@ export function documentRequest(input: DocumentInput) {
   const { draft, scope, documentMemory } = input;
   const source = chars(draft.source);
   const history = [...input.done].sort((a, b) => a.start - b.start);
-  let pendingFrom = scope?.[0]?.start ?? 0;
-  while (pendingFrom < source.length && !source[pendingFrom]!.trim()) pendingFrom += 1;
-  // Without document memory only the previous context needs translations. Core makes it from the parts that lead up to the
-  // first pending one with nothing but whitespace between, so all of those carry theirs.
+  // Without document memory only the previous context needs translations. Core makes it from the parts that lead up to
+  // each pending range with nothing but whitespace between, so all of those carry theirs.
   const context = new Set<DoneRow>();
   if (!documentMemory) {
-    let from = pendingFrom;
-    for (let index = history.length - 1; index >= 0; index -= 1) {
-      const part = history[index]!;
-      if (part.end > pendingFrom) continue;
-      if (cut(source, { start: part.end, end: from }).trim()) break;
-      context.add(part);
-      from = part.start;
+    for (const start of scope?.length ? scope.map(r => r.start) : [0]) {
+      let from = start;
+      while (from < source.length && !source[from]!.trim()) from += 1;
+      for (let index = history.length - 1; index >= 0; index -= 1) {
+        const part = history[index]!;
+        if (part.end > from) continue;
+        if (cut(source, { start: part.end, end: from }).trim()) break;
+        context.add(part);
+        from = part.start;
+      }
     }
   }
   const done = history.map(part => {

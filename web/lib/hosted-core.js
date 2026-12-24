@@ -1,5 +1,5 @@
 import { boundedText, nonEmptyString } from './wire-text.js';
-export { admitRequest, refundCharacters } from './shared-pool.js';
+export { admitRequest, chargeCharacters, refundCharacters } from './shared-pool.js';
 
 export function coreAuth(configured) {
   return { headers: { authorization: `Bearer ${configured.token}` }, credentials: 'omit' };

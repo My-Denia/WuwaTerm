@@ -45,13 +45,13 @@ function pool() {
   return { db, environment: fixtureEnvironment(db), used: () => db.row().character_used };
 }
 
-test('multiple units stream without max_units: 1, reserve the whole pending span, and keep only delivered characters charged', async () => {
+test('multiple units stream without max_units: 1, reserve one unit at admission, and charge each unit incrementally', async () => {
   const { db, environment, used } = pool();
   const upstream = core();
   const response = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: upstream.fetchImpl });
   assert.equal(response.status, 200);
   assert.equal(upstream.sent[0].max_units, undefined);
-  assert.equal(used(), 3002, 'admission reserves the whole pending document, not just 2,000 chars');
+  assert.equal(used(), 2000, 'admission reserves at most one unit (2,000 chars), not the whole document');
   upstream.stream().push(START, sse('unit', UNIT), SEGMENT, sse('unit', UNIT_TWO), SEGMENT_TWO, COMPLETE);
   const text = await response.text();
   assert.equal(used(), 3000);
@@ -60,26 +60,37 @@ test('multiple units stream without max_units: 1, reserve the whole pending span
   assert.equal(text.includes('secret_field'), false);
 });
 
-test('two requests cannot both take the last quota, and a stream exceeding remaining quota stops at the unit boundary', async () => {
+test('two concurrent long streams share the pool without false exhaustion, and a stream stops cleanly at the daily boundary', async () => {
   const { db, environment, used } = pool();
-  const upstream = core();
-  for (let i = 0; i < 5; i += 1) {
+  const upstreamA = core();
+  const resA = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: upstreamA.fetchImpl });
+  assert.equal(resA.status, 200);
+  assert.equal(used(), 2000);
+  db.advance(61);
+  const upstreamB = core();
+  const resB = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: upstreamB.fetchImpl });
+  assert.equal(resB.status, 200, 'second long-document user is admitted while first is still streaming');
+  assert.equal(used(), 4000);
+  upstreamA.stream().push(START, sse('unit', UNIT), SEGMENT, sse('unit', UNIT_TWO), SEGMENT_TWO, COMPLETE);
+  upstreamB.stream().push(START, sse('unit', UNIT), SEGMENT, sse('unit', UNIT_TWO), SEGMENT_TWO, COMPLETE);
+  await Promise.all([resA.text(), resB.text()]);
+  assert.equal(used(), 6000);
+
+  // Fill to 10,000 used (2,000 remaining), then stream a 3,000-char doc: unit 1 (1,500) lands and unit 2 (1,500) stops at the boundary.
+  for (let i = 0; i < 2; i += 1) {
     db.advance(61);
-    const filler = await proxyDocumentTranslationRequest({ environment, input: { source: '潮'.repeat(2000), to: 'en' }, fetchImpl: upstream.fetchImpl });
+    const fillerUp = core();
+    const filler = await proxyDocumentTranslationRequest({ environment, input: { source: '潮'.repeat(2000), to: 'en' }, fetchImpl: fillerUp.fetchImpl });
     const full = { start: 0, end: 2000, core_start: 0, core_end: 2000 };
-    upstream.stream().push(START, sse('unit', full), sse('segment', { ...full, text: 'ok', kind: 'llm', dictionary_miss: false }), COMPLETE);
+    fillerUp.stream().push(START, sse('unit', full), sse('segment', { ...full, text: 'ok', kind: 'llm', dictionary_miss: false }), COMPLETE);
     await filler.text();
   }
   assert.equal(used(), POOL_LIMITS.charactersPerDay - 2000);
   db.advance(61);
-  const first = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: upstream.fetchImpl });
-  const firstStream = upstream.stream();
-  assert.equal(used(), POOL_LIMITS.charactersPerDay, 'remaining 2,000 chars are reserved while streaming');
-  db.advance(61);
-  const second = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: upstream.fetchImpl });
-  assert.equal((await second.json()).reason, 'translation_pool_exhausted');
-  firstStream.push(START, sse('unit', UNIT), SEGMENT, sse('unit', UNIT_TWO));
-  const text = await first.text();
+  const tailUp = core();
+  const tail = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: tailUp.fetchImpl });
+  tailUp.stream().push(START, sse('unit', UNIT), SEGMENT, sse('unit', UNIT_TWO));
+  const text = await tail.text();
   assert.equal([...text.matchAll(/event: segment/gu)].length, 1);
   assert.match(text, /"code":"translation_pool_exhausted"/u);
   assert.equal(text.includes('"core_start":1502'), false);

@@ -375,16 +375,12 @@ export function runReducer(state, event) {
       if (!added.length || !['running', 'paused', 'waiting', 'stopped'].includes(state.phase)) return state;
       return { ...state, items: [...state.items, ...added].sort((a, b) => a.index - b.index) };
     }
-    case 'size': {
-      // Core says how many units a translation run has; the count shown until then came from the editor's segments.
-      if (!['running', 'paused', 'waiting', 'stopped'].includes(state.phase)) return state;
-      const items = state.items.filter(i => i.index < event.total || i.status !== 'queued');
-      for (let index = items.length; index < event.total; index += 1) {
-        items.push({ key: `tr#${index}`, index, status: 'queued', code: null, attempt: 0 });
-      }
-      const next = items.length === state.items.length ? state : { ...state, items };
-      return settle(next);
-    }
+    case 'progress':
+      return ['running', 'paused', 'waiting', 'stopped'].includes(state.phase)
+        ? { ...state, progress: { done: event.done, total: Math.max(event.done, event.total) } } : state;
+    case 'requeue':
+      return item && item.status === 'sending'
+        ? { ...state, items: patchItem(state, event.key, { status: 'queued', code: null, attempt: 0, waited: null }) } : state;
     case 'skip':
       // The segment text changed under the run: neither a success nor a failure.
       return item && (item.status === 'queued' || item.status === 'sending')
@@ -448,10 +444,10 @@ export function itemDisplayState(state, item) {
 
 export function runProgress(state) {
   return {
-    done: state.items.filter(item => item.status === 'done').length,
+    done: state.progress ? state.progress.done : state.items.filter(item => item.status === 'done').length,
     failed: state.items.filter(item => item.status === 'failed').length,
     skipped: state.items.filter(item => item.status === 'skipped').length,
-    total: state.items.length,
+    total: state.progress ? state.progress.total : state.items.length,
   };
 }
 

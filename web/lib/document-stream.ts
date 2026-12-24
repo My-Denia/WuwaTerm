@@ -23,33 +23,20 @@ export type DocumentUnit = { start: number; end: number; core_start: number; cor
 export type DocumentStart = { request_id: string; direction: 'en' | 'zh'; units: number; remaining: number };
 
 export type DocumentOutcome =
-  | {
-    ok: true;
-    start: DocumentStart;
-    segment: DocumentSegment | null;
-    delivered: number;
-    status: 'done' | 'partial' | 'stopped';
-    reason?: string;
-    retryAfter?: number;
-  }
-  | { ok: false; response: Response; body: Record<string, unknown> | null; delivered: number };
+  | { ok: true; start: DocumentStart; segment: DocumentSegment | null }
+  | { ok: false; response: Response; body: Record<string, unknown> | null };
 
 type StreamPost = (path: string, body: object, options?: { signal?: AbortSignal }) => Promise<Response>;
 
 /** A failure named as the plain translation route named it, so one table of messages and retry rules serves both. */
-function refused(code: string, retryAfter: number | undefined, requestId: string, delivered: number): DocumentOutcome {
+function refused(code: string, retryAfter: number | undefined, requestId: string): DocumentOutcome {
   const limited = code === 'rate_limited';
   const response = new Response(null, {
     status: limited ? 429 : 502,
     headers: limited && retryAfter !== undefined ? { 'retry-after': String(Math.ceil(retryAfter)) } : {},
   });
   const reason = limited ? 'upstream_rate_limited' : code === 'internal' ? 'upstream_unavailable' : code;
-  return {
-    ok: false,
-    response,
-    body: { reason, ...(requestId && requestId !== 'proxy' ? { request_id: requestId } : {}) },
-    delivered,
-  };
+  return { ok: false, response, body: { reason, ...(requestId && requestId !== 'proxy' ? { request_id: requestId } : {}) } };
 }
 
 export async function translateDocument(
@@ -66,18 +53,14 @@ export async function translateDocument(
   if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
   const streamAbort = new AbortController();
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-  const cancel = () => {
-    streamAbort.abort();
+  const stop = (reason?: unknown) => {
+    streamAbort.abort(reason);
     void reader?.cancel().catch(() => {});
   };
-  const onAbort = () => {
-    streamAbort.abort(signal.reason);
-    void reader?.cancel().catch(() => {});
-  };
+  const onAbort = () => stop(signal.reason);
   signal.addEventListener('abort', onAbort, { once: true });
   let start: DocumentStart | null = null;
   let segment: DocumentSegment | null = null;
-  let delivered = 0;
   let outcome: DocumentOutcome | null = null;
 
   const read = async (block: string) => {
@@ -86,32 +69,31 @@ export async function translateDocument(
       start = value as DocumentStart;
       on.start?.(start);
     } else if (eventName === 'error') {
-      outcome = refused(value.code as string, value.retry_after as number | undefined, value.request_id as string, delivered);
+      outcome = refused(value.code as string, value.retry_after as number | undefined, value.request_id as string);
     } else if (!start) {
       if (eventName) throw new Error('document stream began without start');
     } else if (eventName === 'unit') {
       if (on.unit?.(value as unknown as DocumentUnit) === false) {
-        outcome = { ok: true, start, segment, delivered, status: 'stopped' };
+        stop();
+        outcome = { ok: true, start, segment };
       }
     } else if (eventName === 'draft') {
       on.draft?.(value.text as string);
     } else if (eventName === 'segment') {
-      const next = value as unknown as DocumentSegment;
-      segment = next;
-      delivered += 1;
-      const keep = await on.segment?.(next, start);
+      segment = value as unknown as DocumentSegment;
+      const keep = await on.segment?.(segment, start);
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-      if (keep === false) outcome = { ok: true, start, segment, delivered, status: 'stopped' };
+      if (keep === false) {
+        stop();
+        outcome = { ok: true, start, segment };
+      }
     } else if (eventName === 'complete') {
-      const status = value.status as 'done' | 'partial';
-      const reason = typeof value.reason === 'string' ? value.reason : undefined;
-      const retryAfter = typeof value.retry_after === 'number' ? value.retry_after : undefined;
-      if (reason === 'rate_limited') {
-        outcome = refused('rate_limited', retryAfter, start.request_id, delivered);
-      } else if (delivered > 0 || status === 'done') {
-        outcome = { ok: true, start, segment, delivered, status, reason, retryAfter };
+      if (value.reason === 'rate_limited') {
+        outcome = refused('rate_limited', value.retry_after as number | undefined, start.request_id);
+      } else if (segment || value.status === 'done') {
+        outcome = { ok: true, start, segment };
       } else {
-        outcome = refused('internal', retryAfter, start.request_id, delivered);
+        outcome = refused('internal', value.retry_after as number | undefined, start.request_id);
       }
     }
   };
@@ -120,7 +102,7 @@ export async function translateDocument(
     const response = await streamPost(DOCUMENT_ROUTE, body, { signal: streamAbort.signal });
     if (!response.ok || !(response.headers.get('content-type') ?? '').startsWith('text/event-stream') || !response.body) {
       const value = await response.json().catch(() => null) as Record<string, unknown> | null;
-      return { ok: false, response, body: value, delivered: 0 };
+      return { ok: false, response, body: value };
     }
     reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -142,7 +124,7 @@ export async function translateDocument(
     throw cause instanceof TypeError ? new NetworkError(cause.message, { cause }) : cause;
   } finally {
     signal.removeEventListener('abort', onAbort);
-    cancel();
+    void reader?.cancel().catch(() => {});
   }
   if (outcome) return outcome;
   throw new Error('document stream ended early');

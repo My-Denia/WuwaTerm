@@ -12,7 +12,7 @@ import { contentHash, sameAlignments, segmentInputs } from './long-review.ts';
 import { MAX_ALIGNMENTS, remapForSplice, remapForTargetFill, validAlignments, type AlignmentRemap } from './manuscript.js';
 import { Document, kept_notices, land, mark, spacing, type DoneRow, type Plan } from './ownership.ts';
 import { SEGMENT_LIMIT, alignmentsLeaveGaps, core, paragraphRanges, segmentText } from './segmentation.ts';
-import { initialRun, runReducer } from './semantic-run.js';
+import { initialRun } from './semantic-run.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_LIMITS, structureCheckBatches } from './structure-check.js';
 import { runStructureChecksLocalFirst } from './structure-check-runner.ts';
 import type { StructureState } from './structure-layer.ts';
@@ -52,7 +52,7 @@ import {
 import { NetworkError, runFailure, thrownCode } from './workbench-transport.ts';
 import { directionOf } from './direction.js';
 
-const runItems = (count: number) => Array.from({ length: count }, (_, index) => ({ key: `tr#${index}`, index }));
+const TRANSLATE_RUN_ITEMS = [{ key: 'tr', index: 0 }];
 
 const doneRanges = (planned: Plan) => planned.done.map(row => `${row.start}-${row.end}`).join();
 
@@ -74,17 +74,22 @@ function scopeOf(draft: Draft, pending: readonly Range[]): Range[] {
 export function buildTranslatePlan(
   host: WorkbenchHost,
   d: Draft,
-): { plan: TranslateRunPlan; items: { key: string; index: number }[] } | null {
+): { plan: TranslateRunPlan; total: number } | null {
   if (!d.source.trim()) return null;
   const run = { source: d.source, direction: directionOf(d), received: 0, expectedTarget: d.target, serials: [] };
   if (!d.target.trim()) {
-    const count = segmentText(d.source).length;
-    return count ? { plan: { ...run, kind: 'blank', expectedTarget: '' }, items: runItems(count) } : null;
+    const total = segmentText(d.source).length;
+    return total ? { plan: { ...run, kind: 'blank', expectedTarget: '' }, total } : null;
   }
   const source = chars(d.source);
-  const count = scopeOf(d, planOf(d).pending)
+  const total = scopeOf(d, planOf(d).pending)
     .reduce((sum, range) => sum + segmentText(slice(source, range.start, range.end)).length, 0);
-  return count ? { plan: { ...run, kind: 'resume' }, items: runItems(count) } : null;
+  return total ? { plan: { ...run, kind: 'resume' }, total } : null;
+}
+
+function beginTranslateBatch(host: WorkbenchHost, built: { plan: TranslateRunPlan; total: number }): void {
+  host.startBatch('translate', TRANSLATE_RUN_ITEMS);
+  host.dispatchRun({ type: 'progress', done: built.plan.received, total: built.total });
 }
 
 const paragraphCount = (text: string) => paragraphRanges(chars(text)).length;
@@ -316,13 +321,10 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
       ? failure
       : { ...failure, classification: { action: 'stop' } }
   );
-  let currentItem: RunItem | null = item;
   let stoppedByTargetChange = false;
-  const activeKey = () => currentItem?.key ?? host.getState().run.items.find(i => i.status === 'queued')?.key ?? item.key;
-  const fail = (code: string) => host.failRun({ type: 'failed', key: activeKey(), code, classification: { action: 'stop' }, now: host.clock.now() });
+  const fail = (code: string) => host.failRun({ type: 'failed', key: item.key, code, classification: { action: 'stop' }, now: host.clock.now() });
   const targetChanged = () => {
     stoppedByTargetChange = true;
-    host.rt.translateStreaming = false;
     fail('translateTargetChanged');
     host.commit({ semantic: x => x, notice: 'sem:translateTargetChanged', remember: false });
   };
@@ -349,7 +351,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   if (hand.length) host.setState({ handNotices: { source: sentDraft.source, notices: hand } });
   const scope = scopeOf(sentDraft, planned.pending);
   if (!scope.length) {
-    host.dispatchRun({ type: 'size', total: plan.received });
+    host.dispatchRun({ type: 'progress', done: plan.received, total: plan.received });
     host.dispatchRun({ type: 'done', key: item.key });
     return;
   }
@@ -370,31 +372,13 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   });
   let liveDraft: ReturnType<typeof draftSlot> | null = null;
   let deliveredCount = 0;
-  let startedStream = false;
-  host.rt.translateStreaming = true;
   try {
     const result = await translateDocument(host.streamPost, body, signal, {
       start: event => {
-        startedStream = true;
-        if (live()) host.setState({ run: runReducer(host.getState().run, { type: 'size', total: plan.received + event.remaining }) as RunState });
+        if (live()) host.dispatchRun({ type: 'progress', done: plan.received, total: plan.received + event.remaining });
       },
       unit: unit => {
-        if (!live()) return false;
-        if (currentItem === null && host.getState().run.phase === 'paused') return false;
-        if (currentItem === null) {
-          let curRun = host.getState().run;
-          let nextItem = curRun.items.find(i => i.status === 'queued') ?? null;
-          if (!nextItem) {
-            curRun = runReducer(curRun, { type: 'size', total: curRun.items.length + 1 }) as RunState;
-            nextItem = curRun.items.find(i => i.status === 'queued') ?? null;
-          }
-          if (nextItem) {
-            host.rt.inflight = { key: nextItem.key, attempt: (nextItem.attempt ?? 0) + 1 };
-            curRun = runReducer(curRun, { type: 'sent', key: nextItem.key }) as RunState;
-            host.setState({ run: curRun });
-            currentItem = curRun.items.find(i => i.key === nextItem!.key) ?? nextItem;
-          }
-        }
+        if (!live() || (deliveredCount > 0 && host.getState().run.phase === 'paused')) return false;
         // A staged run still has the previous translation on screen. When all of it is being replaced, the draft of the first
         // unit goes above it; with reused segments not yet written, the draft's offset is not on screen, so none shows.
         if (plan.staged?.draft.target) return;
@@ -458,8 +442,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         const cut = [workingDraft, nextDraft].map(draft => segmentInputs(draft).items).find(items => items.length > 1);
         const segmentIndex = cut
           ?.find(({ pair }) => pair.source.core_start <= unitCore.start && unitCore.start < pair.source.core_end)?.pair.index
-          ?? currentItem?.index
-          ?? item.index;
+          ?? plan.received;
         host.recordTranslationBaseline(plan.direction, sourceCore, {
           // Without the space Core puts before a continuation: it is no part of the translation.
           targetText: segment.text.replace(/^ /, ''),
@@ -491,8 +474,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         plan.received += 1;
         deliveredCount += 1;
         // Text added or a translation removed while the stream was open still waits.
-        const remainingPending = planOf(nextDraft).pending.length;
-        const done = remainingPending === 0;
+        const done = planOf(nextDraft).pending.length === 0;
         const lostAlignments = fillRemap ? alignmentNotice(workingDraft.alignments, fillRemap) : null;
         const activeReceipt = staged ? staged.tmReceipt : curState.tmReceipt;
         const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(curState, nextDraft);
@@ -563,59 +545,36 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         if (undoSerial !== null) plan.serials.push(undoSerial);
         // Taking this step back brings the previous translation back.
         if (staged && latest.target.trim() && undoSerial !== null) plan.replacedSerial = undoSerial;
-        const doneKey = currentItem?.key;
-        const canSettleNow = remainingPending === 0;
-        if (doneKey && live() && !canSettleNow) {
-          currentItem = null;
-          let nextRun = host.getState().run;
-          if (!nextRun.items.some(i => i.status === 'queued')) {
-            nextRun = runReducer(nextRun, { type: 'size', total: nextRun.items.length + 1 }) as RunState;
-          }
-          nextRun = runReducer(nextRun, { type: 'done', key: doneKey }) as RunState;
-          host.setState({ run: nextRun });
+        if (live()) {
+          const total = done ? plan.received : Math.max(host.getState().run.progress?.total ?? 0, plan.received + 1);
+          host.dispatchRun({ type: 'progress', done: plan.received, total });
         }
         return live() && host.getState().run.phase !== 'paused';
       },
     });
-    host.rt.translateStreaming = false;
     if (!live() || stoppedByTargetChange) return;
     host.onPoolRefresh();
     if (!result.ok) {
-      host.failRun({ type: 'failed', key: activeKey(), ...inOrder(runFailure(result.response, result.body)), now: host.clock.now() });
+      host.failRun({ type: 'failed', key: item.key, ...inOrder(runFailure(result.response, result.body)), now: host.clock.now() });
       return;
     }
-    const remainingPending = planOf(host.getState().draft).pending.length;
-    if (result.status === 'stopped') {
-      if (remainingPending === 0 && currentItem) {
-        host.dispatchRun({ type: 'size', total: plan.received });
-        host.dispatchRun({ type: 'done', key: currentItem.key });
-      }
+    if (planOf(host.getState().draft).pending.length === 0 || deliveredCount === 0) {
+      host.dispatchRun({ type: 'progress', done: plan.received, total: plan.received });
+      host.dispatchRun({ type: 'done', key: item.key });
       return;
     }
-    if (remainingPending === 0 || result.delivered === 0) {
-      if (currentItem) {
-        host.dispatchRun({ type: 'size', total: plan.received });
-        host.dispatchRun({ type: 'done', key: currentItem.key });
-      } else if (host.getState().run.phase !== 'done') {
-        host.dispatchRun({ type: 'size', total: plan.received });
-      }
-      return;
-    }
-    if (host.getState().run.phase !== 'paused') {
-      host.dispatchRun({ type: 'size', total: Math.max(host.getState().run.items.length, plan.received + 1) });
-    }
+    host.rt.inflight = null;
+    host.dispatchRun({ type: 'requeue', key: item.key });
   } catch (cause) {
-    host.rt.translateStreaming = false;
     if (!live() || stoppedByTargetChange) return;
-    if (startedStream) host.onPoolRefresh();
+    if (deliveredCount > 0) host.onPoolRefresh();
     if (deliveredCount > 0 && planOf(host.getState().draft).pending.length === 0) {
-      host.dispatchRun({ type: 'size', total: plan.received });
-      if (currentItem) host.dispatchRun({ type: 'done', key: currentItem.key });
+      host.dispatchRun({ type: 'progress', done: plan.received, total: plan.received });
+      host.dispatchRun({ type: 'done', key: item.key });
       return;
     }
     fail(thrownCode(cause));
   } finally {
-    host.rt.translateStreaming = false;
     (liveDraft as ReturnType<typeof draftSlot> | null)?.clear();
   }
 }
@@ -639,7 +598,7 @@ export async function replaceTranslationByRun(host: WorkbenchHost): Promise<void
   built.plan.staged = { draft: blank, baseAlignments: draft.alignments };
   built.plan.expectedTarget = draft.target;
   host.rt.translateRun = built.plan;
-  host.startBatch('translate', built.items);
+  beginTranslateBatch(host, built);
 }
 
 export async function startTranslateRun(host: WorkbenchHost): Promise<void> {
@@ -669,7 +628,7 @@ export async function startTranslateRun(host: WorkbenchHost): Promise<void> {
     remember: true, notice: null, extraPatch: () => ({ tmReceipt: null }),
   });
   if (serial !== null) built.plan.serials.push(serial);
-  host.startBatch('translate', built.items);
+  beginTranslateBatch(host, built);
 }
 
 export async function startIncrementalTmTranslateRun(
@@ -1147,7 +1106,7 @@ export async function startIncrementalTmTranslateRun(
       };
       built.plan.expectedTarget = startDraft.target;
       host.rt.translateRun = built.plan;
-      host.startBatch('translate', built.items);
+      beginTranslateBatch(host, built);
       return true;
     }
     host.rt.translateRun = built.plan;
@@ -1190,7 +1149,7 @@ export async function startIncrementalTmTranslateRun(
       });
     }
     if (serial !== null) built.plan.serials.push(serial);
-    host.startBatch('translate', built.items);
+    beginTranslateBatch(host, built);
     return true;
   } finally {
     if (host.rt.tmPrepareAbort === abort) host.rt.tmPrepareAbort = null;

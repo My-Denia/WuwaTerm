@@ -125,7 +125,6 @@ export function pumpRun(host: WorkbenchHost): void {
       const item = nextToSend(host.getState().run, host.rt.inflight) as RunItem | null;
       if (!item || !host.getState().run.kind) return;
       const kind = host.getState().run.kind!;
-      if (kind === 'translate' && host.rt.translateStreaming) return;
       host.rt.inflight = { key: item.key, attempt: (item.attempt ?? 0) + 1 };
       const sentRun = runReducer(host.getState().run, { type: 'sent', key: item.key }) as RunState;
       host.setState({ run: sentRun });

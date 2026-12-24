@@ -454,7 +454,6 @@ export type WorkbenchRuntimeState = {
   runAbort: AbortController | null;
   inflight: { key: string; attempt: number } | null;
   translateRun: TranslateRunPlan | null;
-  translateStreaming: boolean;
   pairAbort: AbortController | null;
   waitTimeout: unknown;
   waitInterval: unknown;

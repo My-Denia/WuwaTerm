@@ -1,5 +1,5 @@
 import { FRAME_SEPARATOR } from './sse-frame.js';
-import { admitRequest, configuredUpstream, coreAuth, refundCharacters, sensitiveToUpstream } from './hosted-core.js';
+import { admitRequest, chargeCharacters, configuredUpstream, coreAuth, refundCharacters, sensitiveToUpstream } from './hosted-core.js';
 import {
   CAPABILITY_DOCUMENT_TRANSLATION,
   decodeDocumentFrame,
@@ -84,8 +84,6 @@ const MAX_UPSTREAM_BYTES = 65_536;
 const MAX_SITE_REQUEST_BYTES = 32_768;
 // Only /api/documents/translations: the whole manuscript travels with every request, up to Core's own limit for that route.
 const MAX_SITE_DOCUMENT_REQUEST_BYTES = 4 * 1024 * 1024;
-// Requests up to one unit (2,000 scalars) require full character admission; longer multi-unit requests reserve up to the remaining daily pool.
-const SINGLE_UNIT_CHARACTERS = 2_000;
 // Only /api/reviews: a dense review-v2 request (up to 128 resolutions) is larger than the 32 KiB every other endpoint allows.
 const MAX_SITE_REVIEW_REQUEST_BYTES = 65_536;
 // Opt-in review-v2 features a client asks for in X-WuwaTerm-Review-Features (comma-separated, any order, no repeats):
@@ -1113,10 +1111,9 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
 
 /**
  * The proxy of `POST /v1/documents/translations` (`document-translation-v1`): streams multiple units in one request.
- * Admission reserves up to the request's pending scalars (clamped to the remaining daily pool so a whole batch cannot
- * exceed the pool); each unit is checked against that reservation before it is forwarded, stopping cleanly at a unit
- * boundary with `translation_pool_exhausted` when the budget runs out. Unused characters are refunded once the stream
- * ends. The request count stays spent.
+ * Admission reserves up to one unit (2,000 scalars); unit 0 reconciles against that reservation immediately, and each
+ * subsequent unit charges only its own characters before it is forwarded, stopping at a unit boundary with
+ * `translation_pool_exhausted` when the daily pool runs out. The request count stays spent.
  * @param {{
  *   environment?: Record<string, unknown>,
  *   input?: Record<string, any>,
@@ -1145,14 +1142,22 @@ export async function proxyDocumentTranslationRequest({
   if (!found.capabilities.includes(CAPABILITY_DOCUMENT_TRANSLATION)) {
     return errorResponse('document_translation_unavailable');
   }
-  const admission = await admitRequest(environment, 'translations', pending, { partial: pending > SINGLE_UNIT_CHARACTERS });
+  const reserved = Math.min(pending, 2_000);
+  const admission = await admitRequest(environment, 'translations', reserved);
   if (!admission.ok) return admission.response;
-  const reserved = typeof admission.reserved === 'number' ? admission.reserved : null;
-  let settled = false;
-  const settle = async (used) => {
-    if (settled) return;
-    settled = true;
-    if (reserved !== null) await refundCharacters(environment, admission.day, reserved - used);
+  const metered = admission.day !== undefined;
+  let credit = metered ? reserved : 0;
+  let inFlightChars = 0;
+  let activeUnit = null;
+  let inFlightDrafted = false;
+  let finalized = false;
+  const settle = async (cancelled) => {
+    if (finalized) return;
+    finalized = true;
+    const refund = credit + (cancelled && activeUnit && inFlightDrafted ? 0 : inFlightChars);
+    credit = 0;
+    inFlightChars = 0;
+    if (metered && refund > 0) await refundCharacters(environment, admission.day, refund);
   };
 
   const opened = await openCoreEventStream({
@@ -1165,15 +1170,12 @@ export async function proxyDocumentTranslationRequest({
     signal,
   });
   if (opened.response) {
-    await settle(0);
+    await settle(false);
     return opened.response;
   }
 
   let started = false;
   let requestId = 'proxy';
-  let activeUnit = null;
-  let inFlightDrafted = false;
-  let deliveredChars = 0;
   const seenUnits = [];
   let modelCalls = 0;
   return relayEventStream({
@@ -1202,19 +1204,25 @@ export async function proxyDocumentTranslationRequest({
           || seenUnits.some(prev => prev.core_start < value.core_end && value.core_start < prev.core_end)
         ) return { ok: false };
         const unitChars = value.core_end - value.core_start;
-        if (reserved !== null && deliveredChars + unitChars > reserved) {
-          await settle(deliveredChars);
-          return {
-            ok: true,
-            frame: formatProjectedSseFrame('error', {
-              request_id: requestId,
-              code: 'translation_pool_exhausted',
-              message: 'Today’s shared translation quota is exhausted.',
-              retryable: false,
-              usage: { model_calls: modelCalls },
-            }),
-            terminal: true,
-          };
+        if (metered) {
+          const delta = credit > 0 ? unitChars - credit : unitChars;
+          if (delta > 0 && !await chargeCharacters(environment, admission.day, delta)) {
+            await settle(false);
+            return {
+              ok: true,
+              frame: formatProjectedSseFrame('error', {
+                request_id: requestId,
+                code: 'translation_pool_exhausted',
+                message: 'Today’s shared translation quota is exhausted.',
+                retryable: false,
+                usage: { model_calls: modelCalls },
+              }),
+              terminal: true,
+            };
+          }
+          if (delta < 0) await refundCharacters(environment, admission.day, -delta);
+          credit = 0;
+          inFlightChars = unitChars;
         }
         activeUnit = value;
         inFlightDrafted = false;
@@ -1228,25 +1236,22 @@ export async function proxyDocumentTranslationRequest({
           || value.core_start !== activeUnit.core_start
           || value.core_end !== activeUnit.core_end
         ) return { ok: false };
-        deliveredChars += activeUnit.core_end - activeUnit.core_start;
         seenUnits.push(activeUnit);
         activeUnit = null;
+        inFlightChars = 0;
         inFlightDrafted = false;
       } else if (eventName === 'complete') {
         if (!started || activeUnit) return { ok: false };
       }
       if (input.include_prompt_references !== true) delete value.prompt_references;
       const terminal = eventName === 'complete' || eventName === 'error';
-      // Settled before the last frame goes out, so a pool reading taken on it is current.
-      if (terminal) await settle(deliveredChars);
+      if (terminal) await settle(false);
       return { ok: true, frame: formatProjectedSseFrame(eventName, value), terminal, isDraft: eventName === 'draft' };
     },
     errorFrame: (message, retryable) => formatProjectedSseFrame('error', {
       request_id: requestId, code: 'internal', message, retryable, usage: { model_calls: modelCalls },
     }),
-    finish: (cancelled) => settle(
-      deliveredChars + (cancelled && activeUnit && inFlightDrafted ? activeUnit.core_end - activeUnit.core_start : 0),
-    ),
+    finish: settle,
   });
 }
 
