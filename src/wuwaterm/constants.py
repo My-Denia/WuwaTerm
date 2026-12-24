@@ -266,6 +266,19 @@ REFERENCE_ONLY_BIN_SOURCE_FILES = frozenset(
     }
 )
 
+# Reference-only system/guide tables whose single-word English labels
+# (e.g. Gallery, Utilities, Guidebook, Convene, Crafting) overlap ordinary
+# English when capitalized at a sentence start or inside a non-game proper
+# noun. Their single-word English surfaces stay in the dictionary and fire
+# inside paragraphs with official game context, but are withheld from isolated
+# non-game paragraphs via term_classification.derived_context_gated_sources.
+CONTEXT_GATED_SINGLE_WORD_EN_BIN_SOURCE_FILES = frozenset(
+    {
+        "BinData/adventure_detect/secondaryguidedata.json",
+        "BinData/function/functioncondition.json",
+    }
+)
+
 # Fixed official bilingual announcement terms with no standalone MultiText key:
 # the CMS announcement label that the 3.7 maintenance notice renders as
 # 飞讯外观 / WavesLine Looks (absent from client MultiText, 0 zh / 0 en), the

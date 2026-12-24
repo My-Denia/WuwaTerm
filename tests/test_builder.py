@@ -1335,8 +1335,11 @@ def test_official_mode_and_function_tables_keep_multi_sense_and_skip_ordinary_wo
         "DetectionText_15_Text": ("人类", "Human"),
         "DetectionText_8_Text": ("中型无音区（废弃）", "Medium Tacet Field"),
         "FunctionCondition_10009_Title": ("唤取", "Convene"),
+        "FunctionCondition_10023_Title": ("索拉指南", "Guidebook"),
+        "FunctionCondition_10026_Title": ("探索模块", "Utilities"),
         "FunctionCondition_10040_Title": ("先约电台", "Pioneer Podcast"),
         "FunctionCondition_10059_Title": ("声之领域", "Sonoro Sphere"),
+        "FunctionCondition_10118_Title": ("图鉴", "Gallery"),
         "FunctionCondition_10053_Title": ("活动", "Events"),
         "FunctionCondition_10027_Title": ("禁用入口", "Disabled Entry"),
         "FunctionCondition_10036_Title": ("协奏作用", "Obsolete"),
@@ -1351,8 +1354,11 @@ def test_official_mode_and_function_tables_keep_multi_sense_and_skip_ordinary_wo
         ],
         "function/functioncondition.json": [
             {"FunctionId": 10009, "IsOn": True, "Title": "FunctionCondition_10009_Title"},
+            {"FunctionId": 10023, "IsOn": True, "Title": "FunctionCondition_10023_Title"},
+            {"FunctionId": 10026, "IsOn": True, "Title": "FunctionCondition_10026_Title"},
             {"FunctionId": 10040, "IsOn": True, "Title": "FunctionCondition_10040_Title"},
             {"FunctionId": 10059, "IsOn": True, "Title": "FunctionCondition_10059_Title"},
+            {"FunctionId": 10118, "IsOn": True, "Title": "FunctionCondition_10118_Title"},
             {"FunctionId": 10053, "IsOn": True, "Title": "FunctionCondition_10053_Title"},
             {"FunctionId": 10027, "IsOn": False, "Title": "FunctionCondition_10027_Title"},
             {"FunctionId": 10036, "IsOn": True, "Title": "FunctionCondition_10036_Title"},
@@ -1374,8 +1380,11 @@ def test_official_mode_and_function_tables_keep_multi_sense_and_skip_ordinary_wo
         ("逆境深塔", "Tower of Adversity"),
         ("全息战略", "Tactical Hologram"),
         ("唤取", "Convene"),
+        ("索拉指南", "Guidebook"),
+        ("探索模块", "Utilities"),
         ("先约电台", "Pioneer Podcast"),
         ("声之领域", "Sonoro Sphere"),
+        ("图鉴", "Gallery"),
     } <= pairs
     # Retired (SortNumber==0 / Obsolete marker), disabled (IsOn==False), and ordinary CJK rows are skipped.
     assert ("中型无音区（废弃）", "Medium Tacet Field") not in pairs
@@ -1386,16 +1395,53 @@ def test_official_mode_and_function_tables_keep_multi_sense_and_skip_ordinary_wo
 
     translator = SentenceTranslator(db_path)
     ref_only = derived_reference_only_sources(translator.service.entries())
-    assert {"全息战略", "Tactical Hologram", "唤取", "Convene", "先约电台", "Pioneer Podcast"} <= ref_only
-    # Tower of Adversity exposes both official Chinese meanings in the rendered prompt.
+    assert {
+        "全息战略",
+        "Tactical Hologram",
+        "唤取",
+        "Convene",
+        "索拉指南",
+        "Guidebook",
+        "探索模块",
+        "Utilities",
+        "图鉴",
+        "Gallery",
+        "先约电台",
+        "Pioneer Podcast",
+    } <= ref_only
+    # Direct dictionary lookup still resolves single-word English system labels.
+    assert {hit.entry.zh for hit in translator.service.lookup("Gallery").candidates} == {"图鉴"}
+    assert {hit.entry.zh for hit in translator.service.lookup("Utilities").candidates} == {"探索模块"}
+    assert {hit.entry.zh for hit in translator.service.lookup("Guidebook").candidates} == {"索拉指南"}
+
+    # Isolated non-game prose stays free of single-word English UI references (including plurals).
+    for plain in (
+        "The National Gallery is closed on Mondays.",
+        "Utilities are included in the rent.",
+        "The museum published a Guidebook for visitors.",
+        "The museum published Guidebooks for visitors.",
+    ):
+        _exact, plain_plan = translator.plan_translation(
+            plain, to_chinese=True, retrieval_mode="off"
+        )
+        assert plain_plan is not None
+        assert build_translation_prompt(plain_plan).rendered_references.items == ()
+
+    # Inside game context, Tower of Adversity exposes both official Chinese meanings
+    # and the context-gated single-word English system labels fire as references.
     _exact, plan = translator.plan_translation(
-        "Reset Tower of Adversity and Convene rewards.", to_chinese=True, retrieval_mode="off"
+        "Reset Tower of Adversity and check Convene, Gallery, Utilities, and Guidebook rewards.",
+        to_chinese=True,
+        retrieval_mode="off",
     )
     assert plan is not None
     rendered = build_translation_prompt(plan)
-    tower_targets = {
-        item.zh
-        for item in rendered.rendered_references.items
-        if item.en == "Tower of Adversity"
-    }
-    assert tower_targets == {"逆境深塔", "原点科考站"}
+    rendered_pairs = {(item.en, item.zh) for item in rendered.rendered_references.items}
+    assert {
+        ("Tower of Adversity", "逆境深塔"),
+        ("Tower of Adversity", "原点科考站"),
+        ("Convene", "唤取"),
+        ("Gallery", "图鉴"),
+        ("Utilities", "探索模块"),
+        ("Guidebook", "索拉指南"),
+    } <= rendered_pairs

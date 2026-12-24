@@ -14,6 +14,7 @@ from .constants import (
     ADVERTISING_VERSION_TITLE_RE,
     AREA_TITLE_KEY_RE,
     ARIKATSU_MULTITEXT_SOURCE_FILE,
+    CONTEXT_GATED_SINGLE_WORD_EN_BIN_SOURCE_FILES,
     CORE_TERM_KEYS,
     ITEM_TIER_BASE_SOURCE_PREFIX,
     REFERENCE_ONLY_BIN_SOURCE_FILES,
@@ -115,7 +116,11 @@ def derived_context_gated_sources(
     also contains at least one non-derived official dictionary hit. Uncurated
     ``Advertising_VersionTitle_<n>`` rows and reference-only BinData tables
     remain reference-only (never hard-locked) but are official paired titles
-    and names, so they are not dropped when a paragraph mentions only them.
+    and names, so they are not dropped when a paragraph mentions only them —
+    except single-word English labels from
+    ``CONTEXT_GATED_SINGLE_WORD_EN_BIN_SOURCE_FILES`` (e.g. ``Gallery``,
+    ``Utilities``, ``Guidebook``), which otherwise fire in isolated non-game
+    prose when capitalized.
     """
     if reference_only is None:
         reference_only = derived_reference_only_sources(entries)
@@ -126,7 +131,10 @@ def derived_context_gated_sources(
         if _is_bidirectional_reference_only(entry):
             if entry.zh:
                 ungated_surfaces.add(entry.zh)
-            if entry.en:
+            if entry.en and not (
+                entry.source_file in CONTEXT_GATED_SINGLE_WORD_EN_BIN_SOURCE_FILES
+                and not any(ch.isspace() for ch in entry.en)
+            ):
                 ungated_surfaces.add(entry.en)
     return reference_only - ungated_surfaces
 
