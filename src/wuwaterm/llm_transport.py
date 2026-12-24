@@ -22,7 +22,7 @@ import ssl
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -892,7 +892,6 @@ async def _read_streamed_answer(
     response: httpx.Response, on_content: Callable[[str], None]
 ) -> dict[str, Any]:
     """Fold the events up to ``[DONE]`` into the JSON body of a plain answer."""
-    parts: list[str] = []
     message = {"content": ""}
     answer: dict[str, Any] = {"message": message, "finish_reason": None}
     body: dict[str, Any] = {"choices": [answer], "usage": None}
@@ -906,7 +905,6 @@ async def _read_streamed_answer(
                 continue
             data = line[len(b"data:") :].strip()
             if data == b"[DONE]":
-                message["content"] = "".join(parts)
                 return body
             event = json.loads(data)
             if event.get("error"):
@@ -918,9 +916,8 @@ async def _read_streamed_answer(
                 )
                 piece = (choice.get("delta") or {}).get("content")
                 if piece:
-                    parts.append(piece)
-                    on_content("".join(parts))
-    message["content"] = "".join(parts)
+                    message["content"] += piece
+                    on_content(message["content"])
     if answer["finish_reason"] is None:
         raise httpx.RemoteProtocolError("stream ended before the answer did")
     return body
@@ -1431,216 +1428,4 @@ async def post_chat_completion(
             return content
 
     raise AssertionError("unreachable")  # pragma: no cover
-
-
-@dataclass(frozen=True, slots=True)
-class StreamChunk:
-    text: str
-
-
-@dataclass(frozen=True, slots=True)
-class StreamEnd:
-    finish_reason: str | None
-    truncated: bool = False
-
-
-_BATCH_STREAM_DEFAULT_TOTAL_TIMEOUT_SECONDS = 300.0
-
-
-def _resolve_stream_setup(
-    client: httpx.AsyncClient,
-    messages: list[dict],
-    *,
-    model: str | None,
-    temperature: float,
-    max_tokens: int | None,
-    extra_body: dict | None,
-    timeout_seconds: float | None,
-    call_metadata: LlmCallMetadata | None,
-    llm_config: LlmRuntimeConfig | None,
-) -> tuple[str, str, dict[str, Any], float | None, float | None, LlmCallMetadata | None, str, ExecutionBudgetGuard | None]:
-    if llm_config is not None:
-        base_url, api_key, resolved_model = resolve_llm_config(None, llm_config=llm_config)
-        timeout_seconds = resolve_effective_timeout_seconds(
-            explicit_timeout_seconds=timeout_seconds, bound_llm_config=llm_config
-        )
-    else:
-        base_url, api_key, resolved_model = resolve_llm_config(None)
-    payload: dict[str, Any] = {
-        "model": model if model is not None else resolved_model,
-        "messages": messages,
-        "temperature": temperature,
-        "stream": True,
-    }
-    if max_tokens is not None:
-        payload["max_tokens"] = max_tokens
-    for key, value in (extra_body or {}).items():
-        if key in payload:
-            raise ValueError(f"extra_body may not replace {key}")
-        payload[key] = value
-    meta = call_metadata if call_metadata is not None else current_call_metadata()
-    direction = meta.direction if meta is not None else None
-    if direction is None:
-        trace = request_trace.current()
-        direction = trace.direction if trace is not None else None
-    if direction not in _KNOWN_DIRECTIONS:
-        direction = "-"
-    recorded_timeout = (
-        float(timeout_seconds) if timeout_seconds is not None
-        else float(meta.timeout_seconds) if meta is not None and meta.timeout_seconds is not None
-        else _client_read_timeout(client)
-    )
-    if request_trace.deadline_expired():
-        raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="timeout")
-    active_budget = current_execution_budget()
-    if active_budget is not None:
-        try:
-            active_budget.ensure_transport_can_start()
-        except LLMTranslationError as exc:
-            if exc.reason == "cancelled":
-                request_trace.note_cancelled()
-            raise
-    return base_url, api_key, payload, timeout_seconds, recorded_timeout, meta, direction, active_budget
-
-
-async def stream_chat_completion(
-    client: httpx.AsyncClient,
-    messages: list[dict],
-    *,
-    purpose: str,
-    model: str | None = None,
-    temperature: float = 0,
-    max_tokens: int | None = None,
-    extra_body: dict | None = None,
-    timeout_seconds: float | None = None,
-    call_metadata: LlmCallMetadata | None = None,
-    llm_config: LlmRuntimeConfig | None = None,
-) -> AsyncGenerator[StreamChunk | StreamEnd, None]:
-    """Stream one chat completion incrementally and close upstream on exit."""
-    base_url, api_key, payload, timeout_seconds, recorded_timeout, meta, direction, active_budget = (
-        _resolve_stream_setup(
-            client, messages, model=model, temperature=temperature,
-            max_tokens=max_tokens, extra_body=extra_body,
-            timeout_seconds=timeout_seconds, call_metadata=call_metadata, llm_config=llm_config,
-        )
-    )
-    req_eff = _safe_requested_effort(meta.requested_effort) if meta else None
-    eff = _safe_effective_effort(meta.effective_effort) if meta else None
-    prof = _safe_provider_profile(meta.provider_profile) if meta else None
-    kind = _safe_attempt_kind(meta.attempt_kind) if meta else None
-    outcome: CallOutcome = "request"
-    status_code: int | None = None
-    cancelled, cancel_reason = False, None
-    first_content_ms = completion_tokens = reasoning_tokens = None
-    output_chars = 0
-    started = time.monotonic()
-
-    request_trace.note_effort_resolution(requested_effort=req_eff, effective_effort=eff, provider_profile=prof)
-    request_trace.begin_llm_post()
-    total_seconds = _remaining_budget_seconds(active_budget)
-    if total_seconds is None:
-        total_seconds = max(
-            _BATCH_STREAM_DEFAULT_TOTAL_TIMEOUT_SECONDS,
-            (recorded_timeout * 6.0) if recorded_timeout is not None else 0.0,
-        )
-    options: dict[str, Any] = {"headers": {"Authorization": f"Bearer {api_key}"}, "json": payload}
-    if timeout_seconds is not None:
-        options["timeout"] = httpx.Timeout(timeout_seconds)
-
-    try:
-        async with asyncio.timeout(total_seconds), client.stream("POST", f"{base_url}/chat/completions", **options) as response:
-            status_code = response.status_code
-            media_type = response.headers.get("content-type", "").lower()
-            if not response.is_success:
-                await response.aread()
-                outcome = "http_error"
-                raise llm_error_from_response(response)
-            if "text/event-stream" not in media_type:
-                await response.aread()
-                outcome = "invalid_api_response"
-                data = response.json()
-                completion_tokens, reasoning_tokens, _ = _output_accounting(data)
-                first = data["choices"][0]
-                finish = first.get("finish_reason") if isinstance(first.get("finish_reason"), str) else None
-                if finish in _INTERRUPTED_FINISH_REASONS:
-                    raise httpx.RemoteProtocolError("the provider interrupted its answer")
-                content = first["message"]["content"]
-                if not isinstance(content, str):
-                    raise ValueError("LLM content is not text")
-                if content:
-                    first_content_ms = int((time.monotonic() - started) * 1000)
-                    output_chars += len(content)
-                    yield StreamChunk(content)
-                outcome = "ok"
-                yield StreamEnd(finish_reason=finish, truncated=finish in _TRUNCATED_FINISH_REASONS)
-                return
-
-            buffer, finish_reason, usage, done_seen = b"", None, None, False
-            async for chunk in response.aiter_bytes():
-                if active_budget is not None and active_budget.is_cancelled:
-                    outcome, cancelled = "cancelled", True
-                    cancel_reason = _safe_cancel_reason(getattr(active_budget, "cancel_reason", None))
-                    request_trace.note_cancelled()
-                    raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled")
-                *lines, buffer = (buffer + chunk).split(b"\n")
-                for line in lines:
-                    if not line.startswith(b"data:"):
-                        continue
-                    raw = line[len(b"data:") :].strip()
-                    if raw == b"[DONE]":
-                        done_seen = True
-                        break
-                    event = json.loads(raw)
-                    if event.get("error"):
-                        raise httpx.RemoteProtocolError("the provider reported an error")
-                    usage = event.get("usage") or usage
-                    for choice in (event.get("choices") or ())[:1]:
-                        finish_reason = choice.get("finish_reason") or finish_reason
-                        piece = (choice.get("delta") or {}).get("content")
-                        if piece:
-                            if first_content_ms is None:
-                                first_content_ms = int((time.monotonic() - started) * 1000)
-                            output_chars += len(piece)
-                            yield StreamChunk(piece)
-                if done_seen:
-                    break
-            if finish_reason in _INTERRUPTED_FINISH_REASONS or (not done_seen and finish_reason is None):
-                raise httpx.RemoteProtocolError("stream ended before the answer did")
-            if isinstance(usage, dict):
-                completion_tokens, reasoning_tokens, _ = _output_accounting({"usage": usage, "choices": [{"message": {"content": ""}}]})
-            outcome = "ok"
-            yield StreamEnd(finish_reason=finish_reason, truncated=finish_reason in _TRUNCATED_FINISH_REASONS)
-    except (GeneratorExit, asyncio.CancelledError):
-        outcome, cancelled = "cancelled", True
-        request_trace.note_cancelled()
-        raise
-    except (TimeoutError, httpx.TimeoutException) as exc:
-        outcome = "timeout"
-        raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="timeout") from exc
-    except LLMTranslationError:
-        raise
-    except httpx.ConnectError as exc:
-        outcome = "connect"
-        raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="connect") from exc
-    except httpx.RequestError as exc:
-        outcome = "request"
-        raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="request") from exc
-    except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
-        outcome = "invalid_api_response"
-        raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="invalid_api_response") from exc
-    finally:
-        request_trace.note_llm_outcome(outcome)
-        request_trace.end_llm_post()
-        LOGGER.info(
-            "llm call purpose=%s outcome=%s status=%s elapsed_ms=%s requested_effort=%s "
-            "effective_effort=%s provider_profile=%s timeout_s=%s cancelled=%s cancel_reason=%s "
-            "attempt_kind=%s %sdirection=%s completion_tokens=%s reasoning_tokens=%s output_chars=%s",
-            purpose, outcome, status_code, int((time.monotonic() - started) * 1000),
-            req_eff or "-", eff or "-", prof or "-",
-            f"{recorded_timeout:.2f}" if recorded_timeout is not None else "-",
-            "true" if cancelled else "false", cancel_reason or "-", kind or "-",
-            "" if first_content_ms is None else f"first_content_ms={first_content_ms} ",
-            direction, "-" if completion_tokens is None else completion_tokens,
-            "-" if reasoning_tokens is None else reasoning_tokens, output_chars,
-        )
 

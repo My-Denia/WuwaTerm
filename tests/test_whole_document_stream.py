@@ -17,9 +17,11 @@ from wuwaterm.application import (
     DocumentRequest,
     DocumentRuntime,
     Done,
+    OperationExecutionBudget,
     WHOLE_DOC_BATCH_CHAR_LIMIT,
     build_term_service,
     document_events,
+    error_code_for_llm_reason,
 )
 from wuwaterm.segmentation import SEGMENT_LIMIT, segment_text
 from wuwaterm.sentence import SentenceTranslator
@@ -98,7 +100,7 @@ def test_splitter_defers_unanchored_blocks_shifts_and_isolates_content_defects()
     g1 = "Third narrative line.\n\nFourth narrative line."
     # Normal with blank-line collapse -> commits both at EOF.
     sp = StreamingGroupSplitter([g0, g1], defer_unanchored=True)
-    assert sp.feed("第一行。\n第二行。\n第三行。\n") == []
+    assert sp.feed("第一行。\n第二行。\n第三行。\n第四行。\n") == []
     assert not sp.aborted
     assert [i for i, _ in sp.finish()] == [0, 1]
 
@@ -335,6 +337,136 @@ def test_long_streams_reserve_slot_for_short_requests(sample_db, monkeypatch):
         release.set()
         await asyncio.gather(t1, t2)
         await tr.aclose()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        service.close()
+
+
+def test_timeout_during_group_repair_and_slow_client_slot_release(sample_db, monkeypatch):
+    enable_llm_env(monkeypatch)
+    full_src, src_groups, tgt_groups = _build_5group_doc()
+    service = build_term_service(sample_db)
+
+    async def scenario():
+        # 1. Timeout expires during single-group repair (while batch stream is still open)
+        #    -> reports timeout (not CancelledError) while preserving already-committed G0.
+        g0_src = ("## Section 1: Detailed Overview\n\n" + "First section narrative text. " * 58).strip()
+        g1_src = ("## Section 2: Detailed Overview\n\n<b>5-Star</b> Resonator. " + "Second section text. " * 82).strip()
+        g2_src = ("## Section 3: Detailed Overview\n\n" + "Third section narrative text. " * 58).strip()
+        doc_src = g0_src + "\n\n" + g1_src + "\n\n" + g2_src
+        segs = segment_text(doc_src, limit=SEGMENT_LIMIT)
+        assert [doc_src[s.core_start : s.core_end] for s in segs] == [g0_src, g1_src, g2_src]
+
+        repair_started = asyncio.Event()
+        hold_g2 = asyncio.Event()
+        call_count = 0
+
+        async def h_timeout_repair(req):
+            nonlocal call_count
+            call_count += 1
+            body = json.loads(req.content)
+            if call_count == 1 and body.get("stream"):
+                # G0 valid; G1 drops paired <b>...</b> tag so post-verify repair runs
+                # while G2 is still streaming and the stream's timeout expires.
+                chunks = [
+                    _sse_chunk(
+                        "## 第一节\n\n第一节正文。\n\n"
+                        "## 第二节\n\n5星共鸣者。第二节正文。\n\n"
+                        "## 第三节\n\n第三节首行。\n\n"
+                    ),
+                    _sse_chunk("第三节尾行。"),
+                    _sse_chunk("", finish="stop"),
+                    b"data: [DONE]\n\n",
+                ]
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "text/event-stream"},
+                    stream=_Stream(chunks, gate=hold_g2),
+                )
+            repair_started.set()
+            await asyncio.sleep(0.05)
+            raise httpx.ReadTimeout("simulated repair timeout")
+
+        tr1 = SentenceTranslator(
+            sample_db,
+            service=service,
+            llm_transport=httpx.MockTransport(h_timeout_repair),
+            llm_max_concurrency=2,
+            llm_timeout_seconds=0.2,
+        )
+
+        @asynccontextmanager
+        async def acquire1():
+            yield DocumentRuntime(service, tr1)
+
+        landed: list[Done] = []
+        complete: Complete | None = None
+        budget = OperationExecutionBudget.for_segments(3, timeout_seconds=30.0)
+        try:
+            async with aclosing(
+                document_events(
+                    DocumentRequest(doc_src, to_chinese=True),
+                    acquire1,
+                    execution_budget=budget,
+                )
+            ) as evs:
+                async for ev in evs:
+                    if isinstance(ev, CompletedSegment):
+                        landed.append(ev.done)
+                    elif isinstance(ev, Complete):
+                        complete = ev
+        finally:
+            hold_g2.set()
+            await tr1.aclose()
+
+        assert repair_started.is_set()
+        assert len(landed) == 1 and landed[0].start == segs[0].start
+        assert complete is not None and complete.reason == "error"
+        assert complete.error is not None
+        assert complete.error.error_code == error_code_for_llm_reason("timeout")
+        assert complete.error.llm_failure is not None and complete.error.llm_failure.reason == "timeout"
+
+        # 2. Client pauses reading after G0 -> model stream completes and immediately
+        #    releases LLM slots, long-stream slot, and runtime lease.
+        active_leases = 0
+        streams: list[_Stream] = []
+
+        def h_fast(req):
+            s = _Stream(_chunks_for(tgt_groups, [0, 1, 2, 3, 4]))
+            streams.append(s)
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=s)
+
+        tr2 = SentenceTranslator(
+            sample_db,
+            service=service,
+            llm_transport=httpx.MockTransport(h_fast),
+            llm_max_concurrency=2,
+        )
+
+        @asynccontextmanager
+        async def acquire2():
+            nonlocal active_leases
+            active_leases += 1
+            try:
+                yield DocumentRuntime(service, tr2)
+            finally:
+                active_leases -= 1
+
+        try:
+            async with aclosing(document_events(DocumentRequest(full_src, False), acquire2)) as evs:
+                async for ev in evs:
+                    if isinstance(ev, CompletedSegment):
+                        # Stop reading here without closing the generator yet.
+                        await asyncio.sleep(0.05)
+                        assert streams[0].closed
+                        assert active_leases == 0
+                        assert tr2._current_llm_slots()._value == 2
+                        assert tr2._current_long_stream_slots()._value == 1
+                        break
+        finally:
+            await tr2.aclose()
 
     try:
         asyncio.run(scenario())

@@ -1104,17 +1104,12 @@ def classify_tag_integrity_failure(
 # --------------------------------------------------------------------------
 
 _STREAM_HEADING_RE = re.compile(r"^[ \t]*(#{1,6})[ \t]+\S")
-_STREAM_TABLE_SEP_RE = re.compile(r"^[ \t]*\|[\s:|-]+\|[ \t]*$")
 _STREAM_TABLE_ROW_RE = re.compile(r"^[ \t]*\|.*\|[ \t]*$")
-_STREAM_QUOTE_RE = re.compile(r"^[ \t]*>[ \t]*\S")
 _STREAM_UL_RE = re.compile(r"^[ \t]*[-*+•][ \t]+\S")
 _STREAM_OL_RE = re.compile(r"^[ \t]*(\d+)[.)、](?!\d)[ \t]+\S")
-_STREAM_HR_RE = re.compile(r"^[ \t]*(?:---+|\*\*\*+|___+)[ \t]*$")
 _STREAM_TOKEN_RE = re.compile(
     rf"{_INTERNAL_PLACEHOLDER_PATTERN}"
     r"|\{[^{}\s]{1,40}\}"
-    r"|(?<![A-Za-z0-9])[SsCc][0-9](?:[ \t]?[Rr][0-9])?(?![A-Za-z0-9])"
-    r"|(?<![0-9.+\-−–×*/=<>])[0-6]\+[1-5](?![0-9.+\-−–×*/=<>%])"
     r"|(?<![A-Za-z0-9_.])(?:[0-9０-９]+[.．][0-9０-９]+(?:[.．][0-9０-９]+)*"
     r"|[0-9０-９]{1,3}(?:[,，][0-9０-９]{3})+|[0-9０-９]{2,}|[0-9０-９]+[%％])(?![A-Za-z0-9_])"
 )
@@ -1124,10 +1119,6 @@ def _normalize_stream_token(raw: str) -> str:
     if raw.startswith(("__WUWA_", "{")):
         return "ph:" + raw
     norm = unicodedata.normalize("NFKC", raw).strip()
-    if norm[0] in "SsCc" and any(ch.isdigit() for ch in norm):
-        return "code:" + re.sub(r"\s+", "", norm).upper()
-    if "+" in norm:
-        return "code:" + norm
     pct = norm.endswith("%")
     body = _GROUP_COMMA_RE.sub("", norm[:-1] if pct else norm)
     if body.count(".") == 1:
@@ -1140,12 +1131,9 @@ class LineSignature:
     """Deterministic structural and token anchors for one non-empty line."""
 
     heading: int
-    table_sep: bool
     table_row: bool
-    quote: bool
     ul: bool
     ol: str | None
-    hr: bool
     tokens: frozenset[str]
     non_ws_len: int
 
@@ -1157,15 +1145,11 @@ class LineSignature:
 def line_signature(line: str) -> LineSignature:
     """Extract structural and distinctive-token anchors for one non-empty line."""
     hm, om = _STREAM_HEADING_RE.match(line), _STREAM_OL_RE.match(line)
-    table_sep = bool(_STREAM_TABLE_SEP_RE.match(line))
     return LineSignature(
         heading=len(hm.group(1)) if hm else 0,
-        table_sep=table_sep,
-        table_row=table_sep or bool(_STREAM_TABLE_ROW_RE.match(line)),
-        quote=bool(_STREAM_QUOTE_RE.match(line)),
+        table_row=bool(_STREAM_TABLE_ROW_RE.match(line)),
         ul=bool(_STREAM_UL_RE.match(line)),
         ol=om.group(1) if om else None,
-        hr=bool(_STREAM_HR_RE.match(line)),
         tokens=frozenset(_normalize_stream_token(m.group(0)) for m in _STREAM_TOKEN_RE.finditer(line)),
         non_ws_len=sum(1 for ch in line if ch not in WHITESPACE),
     )
@@ -1179,7 +1163,7 @@ def _stream_struct_compatible(
             return False
     elif tgt.heading > 0 and (any(n.heading == tgt.heading for n in neighbors) or src.non_ws_len > 50):
         return False
-    if (src.table_sep, src.table_row, src.quote, src.hr) != (tgt.table_sep, tgt.table_row, tgt.quote, tgt.hr):
+    if src.table_row != tgt.table_row:
         return False
     if src.is_list and not tgt.is_list:
         return False
@@ -1200,14 +1184,14 @@ def _strong_anchor_confirms(
     ps, pt = src_sigs[k - 1], tgt_sigs[k - 1]
     ns = src_sigs[k + 1] if k + 1 < len(src_sigs) else None
     nt = tgt_sigs[k + 1] if k + 1 < len(tgt_sigs) else None
-    for attr in ("heading", "table_sep", "ol"):
+    for attr in ("heading", "ol"):
         if _is_isolated_match(
             getattr(ps, attr), getattr(s, attr), None if ns is None else getattr(ns, attr),
             getattr(pt, attr), getattr(t, attr), None if nt is None else getattr(nt, attr),
         ):
             return True
     # Multi-line block starts cannot catch merge(k-1, k); confirm only block-end or singleton.
-    for attr in ("table_row", "quote", "is_list"):
+    for attr in ("table_row", "is_list"):
         p_s, c_s, n_s = getattr(ps, attr), getattr(s, attr), False if ns is None else getattr(ns, attr)
         p_t, c_t, n_t = getattr(pt, attr), getattr(t, attr), False if nt is None else getattr(nt, attr)
         if (p_s and not c_s and p_t and not c_t) or (
