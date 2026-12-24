@@ -9,14 +9,14 @@ take the number and article the sentence needs.
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
+from contextlib import aclosing, contextmanager, nullcontext as _nullcontext
 import inspect
 import json
 import logging
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -34,6 +34,9 @@ from .constants import (
 from .document_anchor import bounded_anchor_fields
 from .english_plural import number_variants, plural_forms, surface_forms
 from .domain_knowledge import (
+    DEFAULT_MAX_CANDIDATES,
+    DEFAULT_MAX_SCALARS,
+    DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS,
     HOMOGRAPH_ENGLISH_WORDS,
     DomainKnowledgeCandidate,
     StructuredEntityFact,
@@ -75,6 +78,7 @@ from .protected_text import (
 )
 from .semantic_review_contract import PRECEDENT_WORDING
 from .structural_checks import (
+    StreamingGroupSplitter,
     StructureFinding,
     TAG_BINDING_RULE_ID,
     check_segment_structure,
@@ -170,6 +174,37 @@ SPEAKER_PREFIX_RE = re.compile(r"^(?P<speaker>[^:：\n]{1,40})\s*[:：]\s*(?P<bo
 DEFAULT_LLM_MAX_CONCURRENCY = 4
 
 LlmCallGuard = Callable[[], object]
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedBatchRequest:
+    """Prepared whole-batch streaming request spec and per-group lock slices."""
+
+    spec: TranslationRequestSpec
+    policy: RequestPolicy
+    locked: LockedSentence
+    group_locked: tuple[LockedSentence, ...]
+    kb_result: DomainKnowledgeCandidatesResult
+    evidence: RequestEvidence
+
+
+@dataclass(frozen=True, slots=True)
+class BatchDraftEvent:
+    group_index: int
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class BatchGroupEvent:
+    group_index: int
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class BatchStopEvent:
+    committed_count: int
+    reason: Literal["done", "misaligned", "truncated", "upstream_error"]
+    error: LLMTranslationError | None = None
 
 
 def _resolve_operation_budget(
@@ -1802,6 +1837,8 @@ class SentenceTranslator:
             self._owns_knowledge_runtime = True
         self._llm_slots: asyncio.Semaphore | None = None
         self._llm_slots_loop: asyncio.AbstractEventLoop | None = None
+        self._long_stream_slots: asyncio.Semaphore | None = None
+        self._long_stream_slots_loop: asyncio.AbstractEventLoop | None = None
         self._llm_client: httpx.AsyncClient | None = None
         self._llm_client_loop: asyncio.AbstractEventLoop | None = None
         self._roster: tuple[object, tuple[tuple[str, str], ...]] | None = None
@@ -1878,6 +1915,26 @@ class SentenceTranslator:
                 return mode
         return "auto"
 
+    def _kb_query_surfaces(
+        self,
+        locked: LockedSentence,
+        *,
+        to_chinese: bool,
+        context: TranslationContextProtocol | None,
+    ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+        lock_source_index = 2 if to_chinese else 1
+        locked_surfaces = tuple(
+            lock[lock_source_index]
+            for lock in locked.locks
+            if len(lock) > lock_source_index and lock[lock_source_index]
+        )
+        reference_surfaces = official_source_surfaces(
+            locked.locks, locked.references, to_chinese=to_chinese
+        )
+        doc_anchor = getattr(context, "document_anchor", None) if context is not None else None
+        anchor_surfaces = bounded_anchor_fields(doc_anchor)[2] if doc_anchor is not None else ()
+        return locked_surfaces, reference_surfaces, anchor_surfaces
+
     def retrieve_domain_knowledge_with_revision(
         self,
         prepared_text: str,
@@ -1898,21 +1955,9 @@ class SentenceTranslator:
             return DomainKnowledgeCandidatesResult()
         if self._effective_retrieval_mode(context, retrieval_mode) == "off":
             return DomainKnowledgeCandidatesResult()
-        lock_source_index = 2 if to_chinese else 1
-        locked_surfaces = tuple(
-            lock[lock_source_index]
-            for lock in locked.locks
-            if len(lock) > lock_source_index and lock[lock_source_index]
+        locked_surfaces, reference_surfaces, anchor_surfaces = self._kb_query_surfaces(
+            locked, to_chinese=to_chinese, context=context
         )
-        reference_surfaces = official_source_surfaces(
-            locked.locks, locked.references, to_chinese=to_chinese
-        )
-        anchor_surfaces: tuple[str, ...] = ()
-        if context is not None:
-            doc_anchor = getattr(context, "document_anchor", None)
-            if doc_anchor is not None:
-                _topic, _heading, entities = bounded_anchor_fields(doc_anchor)
-                anchor_surfaces = entities
         return self._knowledge_runtime.query_candidates_with_revision(
             self.service,
             prepared_text,
@@ -1922,6 +1967,56 @@ class SentenceTranslator:
             use_graph=True,
             source_to_chinese=to_chinese,
         )
+
+    def retrieve_batch_domain_knowledge_with_revision(
+        self,
+        group_texts: Sequence[str],
+        *,
+        locked: LockedSentence,
+        to_chinese: bool,
+        context: TranslationContextProtocol | None = None,
+        retrieval_mode: str | None = None,
+    ) -> DomainKnowledgeCandidatesResult:
+        """Retrieve and deduplicate Extra KB candidates across every group in a batch."""
+        if (
+            self._knowledge_db_path is None
+            or not group_texts
+            or self._effective_retrieval_mode(context, retrieval_mode) == "off"
+        ):
+            return DomainKnowledgeCandidatesResult()
+        locked_surfaces, reference_surfaces, anchor_surfaces = self._kb_query_surfaces(
+            locked, to_chinese=to_chinese, context=context
+        )
+        merged_candidates: list[DomainKnowledgeCandidate] = []
+        seen_candidates: set[tuple[str, str]] = set()
+        merged_facts: list[StructuredEntityFact] = []
+        seen_facts: set[tuple[str, str, str]] = set()
+        revision: str | None = None
+        for group_text in group_texts:
+            if not group_text:
+                continue
+            group_cf = group_text.casefold()
+            g_locked = tuple(s for s in locked_surfaces if (s.casefold() in group_cf if s.isascii() else s in group_text))
+            g_refs = tuple(s for s in reference_surfaces if (s.casefold() in group_cf if s.isascii() else s in group_text))
+            part = self._knowledge_runtime.query_candidates_with_revision(
+                self.service, group_text, locked_surfaces=g_locked, reference_surfaces=g_refs,
+                anchor_surfaces=anchor_surfaces, use_graph=True, source_to_chinese=to_chinese,
+            )
+            if part.knowledge_revision is not None:
+                revision = part.knowledge_revision if revision is None else (revision if revision == part.knowledge_revision else None)
+            for cand in part.candidates:
+                key = (cand.entity_id, normalize_text(cand.source_surface))
+                if key not in seen_candidates:
+                    seen_candidates.add(key)
+                    merged_candidates.append(cand)
+            for fact in part.structured_facts:
+                fkey = (fact.entity_id, fact.surface, fact.hint)
+                if fkey not in seen_facts:
+                    seen_facts.add(fkey)
+                    merged_facts.append(fact)
+        if not merged_candidates and not merged_facts:
+            return DomainKnowledgeCandidatesResult()
+        return DomainKnowledgeCandidatesResult(tuple(merged_candidates), revision, tuple(merged_facts))
 
     def request_policy(
         self,
@@ -2009,6 +2104,9 @@ class SentenceTranslator:
         structured_facts: Sequence[StructuredEntityFact] = (),
         segment_offsets: Sequence[int] = (0,),
         single_newline_paragraphs: bool = False,
+        max_chars: int | None = None,
+        max_candidates: int = DEFAULT_MAX_CANDIDATES,
+        max_scalars: int = DEFAULT_MAX_SCALARS,
     ) -> RequestEvidence:
         """Build this request's single evidence ledger and final KB render."""
         context_kb = (
@@ -2032,6 +2130,9 @@ class SentenceTranslator:
             segment_offsets=segment_offsets,
             single_newline_paragraphs=single_newline_paragraphs,
             templates=current_prompt_templates(),
+            max_chars=max_chars,
+            max_candidates=max_candidates,
+            max_scalars=max_scalars,
         )
 
     def plan_translation(
@@ -4007,6 +4108,274 @@ class SentenceTranslator:
             self._llm_slots = asyncio.Semaphore(self.llm_max_concurrency)
             self._llm_slots_loop = loop
         return self._llm_slots
+
+    def _current_long_stream_slots(self) -> asyncio.Semaphore:
+        # Reserve at least one LLM slot for short requests and per-group repairs
+        # whenever llm_max_concurrency >= 2 so concurrent long streams never
+        # starve short translations.
+        loop = asyncio.get_running_loop()
+        if self._long_stream_slots is None or self._long_stream_slots_loop is not loop:
+            self._long_stream_slots = asyncio.Semaphore(max(1, self.llm_max_concurrency - 1))
+            self._long_stream_slots_loop = loop
+        return self._long_stream_slots
+
+    def prepare_batch_request(
+        self,
+        group_texts: Sequence[str],
+        source_text: str,
+        *,
+        to_chinese: bool,
+        context: TranslationContextProtocol | None = None,
+        retrieval_mode: str | None = None,
+        llm_config: LlmRuntimeConfig | None = None,
+    ) -> PreparedBatchRequest:
+        """Assemble the single streaming request spec and per-group lock slices."""
+        cfg_kwargs: dict[str, Any] = {"llm_config": llm_config} if llm_config is not None else {}
+        locked = self._lock_terms_with_references(
+            source_text, to_chinese=to_chinese, allow_plural_inflection=to_chinese,
+            allow_nfkc_spelling=True, single_newline_paragraphs=False,
+        )
+        raw_lines = locked.locked_text.split("\n")
+        non_empty = [idx for idx, line in enumerate(raw_lines) if has_text(line)]
+        group_locked: list[LockedSentence] = []
+        cursor = 0
+        for g_src in group_texts:
+            count = sum(1 for line in g_src.split("\n") if has_text(line))
+            g_text = "\n".join(raw_lines[non_empty[cursor] : non_empty[cursor + count - 1] + 1]) if count else ""
+            cursor += count
+            group_locked.append(
+                LockedSentence(g_text, tuple(lock for lock in locked.locks if lock[0] in g_text), locked.references)
+            )
+        kb_result = self.retrieve_batch_domain_knowledge_with_revision(
+            group_texts, locked=locked, to_chinese=to_chinese, context=context, retrieval_mode=retrieval_mode,
+        )
+        m = max(1, len(group_texts))
+        evidence = self._assemble_request_evidence(
+            source_text=source_text, prepared_text=source_text, locked=locked, to_chinese=to_chinese,
+            context=context, kb_candidates=kb_result.candidates, structured_facts=kb_result.structured_facts,
+            single_newline_paragraphs=False,
+            max_chars=min(DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS * m, 3200),
+            max_candidates=min(DEFAULT_MAX_CANDIDATES * m, 32),
+            max_scalars=min(DEFAULT_MAX_SCALARS * m, 1600),
+        )
+        policy = self.request_policy(to_chinese=to_chinese, **cfg_kwargs)
+        plan = TranslationPlan(
+            source_text=source_text, prepared_text=source_text, locked_text=locked.locked_text,
+            locks=locked.locks, references=locked.references, to_chinese=to_chinese, html_mode=False,
+            context=context, prompt_templates=current_prompt_templates(),
+            domain_knowledge_candidates=kb_result.candidates, evidence_ledger=evidence.ledger,
+            domain_knowledge_render=evidence.domain_knowledge, knowledge_revision=kb_result.knowledge_revision,
+        )
+        spec = build_translation_request_spec(
+            plan, policy=policy, provider_profile=self._provider_profile,
+            max_tokens=min(32768, max(4096, len(source_text) * (1 if to_chinese else 2))),
+            **cfg_kwargs,
+        )
+        return PreparedBatchRequest(spec, policy, locked, tuple(group_locked), kb_result, evidence)
+
+    async def _finalize_batch_group(
+        self,
+        group_source: str,
+        raw_target: str,
+        *,
+        group_locked: LockedSentence,
+        to_chinese: bool,
+        context: TranslationContextProtocol | None,
+        policy: RequestPolicy,
+        op_budget: OperationExecutionBudget | None,
+        before_llm_call: LlmCallGuard | None,
+        llm_config: LlmRuntimeConfig | None,
+    ) -> str:
+        """Restore locks, regroup, and repair content defects for one group only."""
+        can_repair = self.llm_max_concurrency >= 2
+        cfg_kwargs: dict[str, Any] = {"llm_config": llm_config} if llm_config is not None else {}
+        thinking_mode = policy.configured_mode(to_chinese=to_chinese)
+        seg_budget = (
+            op_budget.segment_budget(policy_max_corrective_calls=policy.max_corrective_calls)
+            if op_budget is not None
+            else SegmentExecutionBudget(max_corrective_calls=policy.max_corrective_calls)
+        )
+        raw_nonblank = _require_nonblank_llm_output(raw_target)
+        try:
+            restored = group_locked.restore(raw_nonblank, to_en=not to_chinese)
+        except LLMTranslationError as exc:
+            if not can_repair:
+                raise
+            repaired = await self._retried_placeholder_translation(
+                exc, group_locked, translated=raw_nonblank, to_chinese=to_chinese, context=context,
+                before_llm_call=before_llm_call, thinking_mode=thinking_mode, policy=policy,
+                budget=seg_budget, execution_budget=op_budget, kb_source_text=group_source, **cfg_kwargs,
+            )
+            if repaired is None:
+                raise
+            restored = repaired
+        regrouped = self._regroup_answer(group_source, restored)
+        if can_repair and context is not None and self._paired_tag_defect(group_source, regrouped) is not None:
+            repaired_tag = await self._repaired_paragraph_translation(
+                group_locked, group_source, regrouped, to_chinese=to_chinese, context=context,
+                before_llm_call=before_llm_call, thinking_mode=thinking_mode, policy=policy,
+                budget=seg_budget, execution_budget=op_budget, **cfg_kwargs,
+            )
+            if repaired_tag is not None:
+                regrouped = repaired_tag
+        final = regrouped
+        if can_repair:
+            findings = _drop_localized_ano_findings(
+                check_segment_structure(layout_text(group_source), layout_text(regrouped)).findings
+            )
+            if self._paired_tag_defect(group_source, regrouped) is not None or any(
+                f.rule_id in ("empty_target", "placeholder_missing", "placeholder_unexpected", "tag_unbalanced")
+                for f in findings
+            ):
+                verified = await self._post_verified_translation(
+                    group_source, regrouped, to_chinese=to_chinese, before_llm_call=before_llm_call,
+                    policy=policy, budget=seg_budget, execution_budget=op_budget,
+                    plain_unlocked=(not group_locked.locks and group_locked.locked_text == group_source),
+                    expected_terms=(), **cfg_kwargs,
+                )
+                if verified is not None:
+                    final = verified
+        self._require_paired_tag_integrity(group_source, final)
+        return final
+
+    async def stream_batch_groups_async(
+        self,
+        group_texts: Sequence[str],
+        source_text: str,
+        *,
+        to_chinese: bool,
+        context: TranslationContextProtocol | None = None,
+        before_llm_call: LlmCallGuard | None = None,
+        execution_budget: OperationExecutionBudget | None = None,
+        retrieval_mode: str | None = None,
+        llm_config: LlmRuntimeConfig | None = None,
+        include_drafts: bool = False,
+    ) -> AsyncGenerator[BatchDraftEvent | BatchGroupEvent | BatchStopEvent, None]:
+        """Stream one whole-batch translation and yield validated groups in order."""
+        prepared = self.prepare_batch_request(
+            group_texts, source_text, to_chinese=to_chinese, context=context,
+            retrieval_mode=retrieval_mode, llm_config=llm_config,
+        )
+        op_budget = _resolve_operation_budget(execution_budget)
+        if op_budget is not None:
+            op_budget.check_can_continue()
+        effective_config = self._resolve_llm_config(llm_config)
+        effective_timeout = self.effective_timeout_seconds(llm_config)
+        cfg_kwargs: dict[str, Any] = {"llm_config": effective_config} if effective_config is not None else {}
+        spec = prepared.spec
+        splitter = StreamingGroupSplitter(tuple(gl.locked_text for gl in prepared.group_locked), defer_unanchored=True)
+        collector = prompt_references.current_collector()
+        call_handle = (
+            collector.begin_call(attempt_kind="initial", rendered=spec.rendered_prompt_references)
+            if collector is not None else None
+        )
+        response_marked = False
+        active_draft_group = -1
+        pending_draft: list[str] = []
+        draft_feed: DraftFeed | None = None
+
+        def _mark_received() -> None:
+            nonlocal response_marked
+            if call_handle is not None and not response_marked:
+                call_handle.mark_response_received()
+                response_marked = True
+
+        def _draft_for(g_idx: int, raw: str) -> str | None:
+            nonlocal active_draft_group, draft_feed
+            if not include_drafts or prepared.group_locked[g_idx].locks:
+                return None
+            if g_idx != active_draft_group or draft_feed is None:
+                active_draft_group = g_idx
+                pending_draft.clear()
+                draft_feed = DraftFeed(pending_draft.append)
+            draft_feed(raw)
+            if not pending_draft:
+                return None
+            text = pending_draft[-1]
+            pending_draft.clear()
+            return text
+
+        async def _emit_groups(ready: list[tuple[int, str]]) -> AsyncIterator[BatchGroupEvent]:
+            for g_idx, raw_slice in ready:
+                _mark_received()
+                finalized = await self._finalize_batch_group(
+                    group_texts[g_idx], raw_slice, group_locked=prepared.group_locked[g_idx],
+                    to_chinese=to_chinese, context=context, policy=prepared.policy,
+                    op_budget=op_budget, before_llm_call=before_llm_call, llm_config=llm_config,
+                )
+                yield BatchGroupEvent(g_idx, finalized)
+
+        async with self._current_long_stream_slots():
+            if op_budget is not None:
+                op_budget.check_can_continue()
+            async with request_trace.llm_slot(self._current_llm_slots()):
+                if op_budget is not None:
+                    op_budget.check_can_continue()
+                client = await self._current_llm_client()
+                if before_llm_call is not None:
+                    guarded = before_llm_call()
+                    if inspect.isawaitable(guarded):
+                        await guarded
+                config_timeout = (
+                    max(0.1, float(effective_config.timeout_seconds))
+                    if effective_config is not None and effective_config.timeout_seconds is not None
+                    else None
+                )
+                attempt_timeout = (
+                    None
+                    if effective_timeout == client.timeout.read and (config_timeout is None or config_timeout == effective_timeout)
+                    else effective_timeout
+                )
+                try:
+                    with (
+                        _maybe_activate_budget(op_budget) if op_budget is not None else _nullcontext(),
+                        op_budget.call_attempt() if op_budget is not None else _nullcontext(),
+                        llm_transport.activate_call_metadata(spec.call_metadata(effective_timeout_seconds=effective_timeout)),
+                    ):
+                        stream = llm_transport.stream_chat_completion(
+                            client, [dict(m) for m in spec.messages], purpose=spec.purpose,
+                            model=spec.model, temperature=spec.temperature,
+                            extra_body=dict(spec.extra_body) if spec.extra_body else None,
+                            timeout_seconds=attempt_timeout, **cfg_kwargs,
+                        )
+                        async with aclosing(stream) as events:
+                            async for event in events:
+                                if isinstance(event, llm_transport.StreamChunk):
+                                    async for grp in _emit_groups(splitter.feed(event.text)):
+                                        yield grp
+                                    if splitter.aborted:
+                                        _mark_received()
+                                        yield BatchStopEvent(splitter.committed_count, "misaligned")
+                                        return
+                                    if include_drafts and splitter.committed_count < len(group_texts):
+                                        cur_g, cur_raw = splitter.current_group_draft()
+                                        draft_text = _draft_for(cur_g, cur_raw)
+                                        if draft_text:
+                                            yield BatchDraftEvent(cur_g, draft_text)
+                                elif isinstance(event, llm_transport.StreamEnd):
+                                    _mark_received()
+                                    if event.truncated:
+                                        yield BatchStopEvent(splitter.committed_count, "truncated")
+                                        return
+                                    tail = splitter.finish()
+                                    if splitter.aborted:
+                                        yield BatchStopEvent(splitter.committed_count, "misaligned")
+                                        return
+                                    async for grp in _emit_groups(tail):
+                                        yield grp
+                                    yield BatchStopEvent(splitter.committed_count, "done")
+                                    return
+                except LLMTranslationError as exc:
+                    if call_handle is not None and not response_marked:
+                        call_handle.mark_failed()
+                    if exc.reason == "cancelled":
+                        raise
+                    yield BatchStopEvent(splitter.committed_count, "upstream_error", exc)
+                    return
+                except BaseException:
+                    if call_handle is not None and not response_marked:
+                        call_handle.mark_failed()
+                    raise
 
     async def _current_llm_client(self) -> httpx.AsyncClient:
         # Await before checking the pool so concurrent first callers see

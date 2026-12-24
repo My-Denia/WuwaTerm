@@ -130,10 +130,15 @@ from .doc_ledger import (
 )
 from .document_selection import Choice as Choice, Example as Example
 from .document_translation import (
+    BatchCall,
+    BatchDraft,
+    BatchEnd,
+    BatchGroupResult,
     DEFAULT_TRANSLATION_SEGMENT_LIMIT as DEFAULT_TRANSLATION_SEGMENT_LIMIT,
     MIN_TRANSLATION_SEGMENT_LIMIT as MIN_TRANSLATION_SEGMENT_LIMIT,
     MAX_TRANSLATION_SEGMENT_LIMIT as MAX_TRANSLATION_SEGMENT_LIMIT,
     TRANSLATION_SEGMENT_LIMIT_ENV as TRANSLATION_SEGMENT_LIMIT_ENV,
+    WHOLE_DOC_BATCH_CHAR_LIMIT as WHOLE_DOC_BATCH_CHAR_LIMIT,
     plan_translation_stream_segments as plan_translation_stream_segments,
     resolve_translation_segment_limit as resolve_translation_segment_limit,
     KNOWLEDGE_RETRIEVAL_MODES as KNOWLEDGE_RETRIEVAL_MODES,
@@ -220,6 +225,9 @@ from .prompt_references import (
 )
 from .provider_capabilities import DEFAULT_PROVIDER_PROFILE
 from .sentence import (
+    BatchDraftEvent,
+    BatchGroupEvent,
+    BatchStopEvent,
     DEFAULT_LLM_MAX_CONCURRENCY,
     DEFAULT_LLM_TIMEOUT_SECONDS as DEFAULT_LLM_TIMEOUT_SECONDS,
     LLMFailureDiagnostic,  # Intentionally re-exported for adapters.
@@ -1080,7 +1088,55 @@ def document_events(
                     parts = (replace(parts[0], text=outcome.text.strip("".join(_SEGMENT_WHITESPACE))),)
                 return UnitResult(outcome, prompt_references=references, parts=parts)
 
-    return translate_document(request, translate, execution_budget=execution_budget, plan=plan, offload=offload)
+    async def translate_batch(
+        call: BatchCall,
+    ) -> AsyncGenerator[BatchDraft | BatchGroupResult | BatchEnd, None]:
+        async with acquire() as runtime:
+            if not callable(getattr(runtime.translator, "stream_batch_groups_async", None)):
+                yield BatchEnd(0, "fallback_single")
+                return
+            error = await _retrieval_mode_failure(runtime.translator, request.retrieval_mode, offload)
+            if error is not None:
+                yield BatchEnd(0, "upstream_error", TranslationOutcome(KIND_ERROR, error, request.to_chinese, error_code=ERROR_INVALID_REQUEST))
+                return
+            if not _is_llm_configured(_effective_llm_config(runtime.translator, runtime.llm_config)):
+                yield BatchEnd(0, "fallback_single")
+                return
+            with (collect_prompt_references() if request.include_prompt_references else nullcontext()) as collector:
+                stream = runtime.translator.stream_batch_groups_async(
+                    call.cores, call.source_text, to_chinese=request.to_chinese, context=call.context,
+                    before_llm_call=before_llm_call, execution_budget=call.budget,
+                    retrieval_mode=request.retrieval_mode, llm_config=runtime.llm_config,
+                    include_drafts=call.include_drafts,
+                )
+                async with aclosing(stream) as events:
+                    async for event in events:
+                        if isinstance(event, BatchDraftEvent):
+                            yield BatchDraft(event.group_index, event.text)
+                        elif isinstance(event, BatchGroupEvent):
+                            g_idx = event.group_index
+                            g_parts = document_parts(request, call.units[g_idx].segment) if request.structures else None
+                            outcome = TranslationOutcome(
+                                kind=KIND_LLM, text=event.text, to_chinese=request.to_chinese,
+                                dictionary_miss=_should_append_dict_miss(call.cores[g_idx], runtime.translator, event.text, to_chinese=request.to_chinese),
+                            )
+                            references = project_prompt_references(collector.snapshot()) if collector is not None else None
+                            if g_parts:
+                                g_parts = (replace(g_parts[0], text=outcome.text.strip("".join(_SEGMENT_WHITESPACE))),)
+                            yield BatchGroupResult(g_idx, UnitResult(outcome, prompt_references=references, parts=g_parts))
+                        elif isinstance(event, BatchStopEvent):
+                            err = _llm_failure_outcome(event.error, request.to_chinese) if event.error is not None else None
+                            yield BatchEnd(event.committed_count, event.reason, err)
+                            return
+
+    return translate_document(
+        request,
+        translate,
+        translate_batch=translate_batch,
+        execution_budget=execution_budget,
+        plan=plan,
+        offload=offload,
+    )
 
 
 async def _collect_legacy_translation(

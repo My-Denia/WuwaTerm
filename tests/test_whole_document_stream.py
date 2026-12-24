@@ -1,0 +1,342 @@
+"""Focused tests for whole-document streaming batching, alignment, recovery and concurrency."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import aclosing, asynccontextmanager
+import json
+import time
+
+import httpx
+
+from tests._product_test_helpers import enable_llm_env
+from wuwaterm.application import (
+    Complete,
+    CompletedSegment,
+    DocumentRequest,
+    DocumentRuntime,
+    Done,
+    WHOLE_DOC_BATCH_CHAR_LIMIT,
+    build_term_service,
+    document_events,
+)
+from wuwaterm.segmentation import SEGMENT_LIMIT, segment_text
+from wuwaterm.sentence import SentenceTranslator
+from wuwaterm.structural_checks import StreamingGroupSplitter
+
+
+def _sse_chunk(text: str, finish: str | None = None) -> bytes:
+    payload = {
+        "choices": [
+            {"index": 0, "delta": {"content": text} if text else {}, "finish_reason": finish}
+        ]
+    }
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
+
+
+class _Stream(httpx.AsyncByteStream):
+    def __init__(
+        self,
+        chunks: list[bytes],
+        *,
+        drop_after: int | None = None,
+        gate: asyncio.Event | None = None,
+    ) -> None:
+        self._chunks = chunks
+        self._drop_after = drop_after
+        self._gate = gate
+        self.closed = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for idx, chunk in enumerate(self._chunks):
+            if self._gate is not None and idx == 1:
+                await self._gate.wait()
+            yield chunk
+            if self._drop_after is not None and idx + 1 >= self._drop_after:
+                raise httpx.RemoteProtocolError("simulated upstream disconnect")
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def _build_5group_doc() -> tuple[str, list[str], list[str]]:
+    src_groups, tgt_groups = [], []
+    for g in range(5):
+        s_paras = [f"## 第{g+1}章 章节标题 {100 + g}"]
+        t_paras = [f"## Chapter {g+1} Title {100 + g}"]
+        for p in range(1, 9):
+            s_paras.append(
+                f"这是第{g+1}组第{p}段的正文内容。" + "风吹过海面与山谷，留下清晰的回声。" * 12 + "远山。"
+            )
+            t_paras.append(
+                (f"This is group {g+1} paragraph {p} body text. " + "Wind crosses the sea and valley. " * 4).strip()
+            )
+        src_groups.append("\n\n".join(s_paras))
+        tgt_groups.append("\n\n".join(t_paras))
+    full_src = "\n\n".join(src_groups)
+    segs = segment_text(full_src, limit=SEGMENT_LIMIT)
+    assert len(segs) == 5 and all(full_src[s.core_start : s.core_end] == g for s, g in zip(segs, src_groups))
+    return full_src, src_groups, tgt_groups
+
+
+def _chunks_for(tgt_groups: list[str], indices: list[int], *, finish: str | None = "stop") -> list[bytes]:
+    out: list[bytes] = []
+    for pos, gi in enumerate(indices):
+        lines = tgt_groups[gi].split("\n\n")
+        for li, line in enumerate(lines):
+            sep = "" if (finish is not None and pos == len(indices) - 1 and li == len(lines) - 1) else "\n\n"
+            out.append(_sse_chunk(line + sep))
+    if finish is not None:
+        out.extend([_sse_chunk("", finish=finish), b"data: [DONE]\n\n"])
+    return out
+
+
+def test_splitter_defers_unanchored_blocks_shifts_and_isolates_content_defects():
+    # Pure narrative without headings: must defer G0 until EOF, catching any shift before commit.
+    g0 = "First narrative line.\n\nSecond narrative line."
+    g1 = "Third narrative line.\n\nFourth narrative line."
+    # Normal with blank-line collapse -> commits both at EOF.
+    sp = StreamingGroupSplitter([g0, g1], defer_unanchored=True)
+    assert sp.feed("第一行。\n第二行。\n第三行。\n") == []
+    assert not sp.aborted
+    assert [i for i, _ in sp.finish()] == [0, 1]
+
+    # Dropped line -> EOF rejects without committing any misaligned group.
+    sp_drop = StreamingGroupSplitter([g0, g1], defer_unanchored=True)
+    assert sp_drop.feed("第一行。\n第三行。\n第四行。\n") == []
+    assert sp_drop.finish() == []
+    assert sp_drop.aborted and sp_drop.committed_count == 0
+
+    # Anchored heading + multi-line list merge trap: block-start alone must NOT confirm G0.
+    s0 = "Intro line.\n\nLead in:"
+    s1 = "- Item A\n- Item B\n\nClosing line."
+    sp_merge = StreamingGroupSplitter([s0, s1], defer_unanchored=True)
+    out = sp_merge.feed("引子。\n\n前导：- 项A\n- 项B\n\n结语。\n")
+    assert out == [] and sp_merge.aborted and sp_merge.committed_count == 0
+
+    # Content defect (missing number in place without shift) does NOT abort the stream.
+    h0 = "## Section 1\n\nValue is 2026 here."
+    h1 = "## Section 2\n\nDone."
+    sp_num = StreamingGroupSplitter([h0, h1], defer_unanchored=True)
+    committed = sp_num.feed("## 第一节\n\n此处缺少数字。\n\n## 第二节\n\n完成。\n")
+    committed.extend(sp_num.finish())
+    assert not sp_num.aborted and [i for i, _ in committed] == [0, 1]
+
+
+def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_limits(
+    sample_db, monkeypatch
+):
+    enable_llm_env(monkeypatch)
+    full_src, src_groups, tgt_groups = _build_5group_doc()
+    service = build_term_service(sample_db)
+
+    async def drive(handler, request: DocumentRequest, *, stop_after: int | None = None):
+        tr = SentenceTranslator(
+            sample_db, service=service, llm_transport=httpx.MockTransport(handler), llm_max_concurrency=2
+        )
+
+        @asynccontextmanager
+        async def acquire():
+            yield DocumentRuntime(service, tr)
+
+        landed: list[Done] = []
+        complete: Complete | None = None
+        try:
+            async with aclosing(document_events(request, acquire)) as events:
+                async for ev in events:
+                    if isinstance(ev, CompletedSegment):
+                        landed.append(ev.done)
+                        if stop_after is not None and len(landed) >= stop_after:
+                            break
+                    elif isinstance(ev, Complete):
+                        complete = ev
+        finally:
+            await tr.aclose()
+        return landed, complete
+
+    async def scenario():
+        # 1. Normal: 5 groups in 1 streaming call.
+        calls, streams = [], []
+
+        def h_ok(req):
+            calls.append(json.loads(req.content)["messages"][-1]["content"])
+            s = _Stream(_chunks_for(tgt_groups, [0, 1, 2, 3, 4]))
+            streams.append(s)
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=s)
+
+        landed, comp = await drive(h_ok, DocumentRequest(full_src, False, include_drafts=True))
+        assert [d.target for d in landed] == tgt_groups and len(calls) == 1 and comp.model_calls == 1
+        assert streams[0].closed
+
+        # 2. Upstream disconnect after k=2 -> resumes from G2 without resending G0..G1.
+        calls, streams = [], []
+
+        def h_drop(req):
+            txt = json.loads(req.content)["messages"][-1]["content"]
+            calls.append(txt)
+            if len(calls) == 1:
+                s = _Stream(_chunks_for(tgt_groups, [0, 1, 2, 3, 4]), drop_after=9 + 9 + 2)
+            else:
+                assert src_groups[0] not in txt and src_groups[1] not in txt and txt.startswith(src_groups[2])
+                s = _Stream(_chunks_for(tgt_groups, [2, 3, 4]))
+            streams.append(s)
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=s)
+
+        landed, comp = await drive(h_drop, DocumentRequest(full_src, False))
+        assert [d.target for d in landed] == tgt_groups and len(calls) == 2 and all(s.closed for s in streams)
+
+        # 3. finish_reason=length after k=2 -> resumes from G2 without resending G0..G1.
+        calls, streams = [], []
+
+        def h_trunc(req):
+            txt = json.loads(req.content)["messages"][-1]["content"]
+            calls.append(txt)
+            if len(calls) == 1:
+                g2 = tgt_groups[2].split("\n\n")
+                chunks = _chunks_for(tgt_groups, [0, 1], finish=None) + [
+                    _sse_chunk(g2[0] + "\n\n"), _sse_chunk(g2[1] + "\n\n"),
+                    _sse_chunk("", finish="length"), b"data: [DONE]\n\n",
+                ]
+                s = _Stream(chunks)
+            else:
+                assert src_groups[0] not in txt and src_groups[1] not in txt and txt.startswith(src_groups[2])
+                s = _Stream(_chunks_for(tgt_groups, [2, 3, 4]))
+            streams.append(s)
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=s)
+
+        landed, comp = await drive(h_trunc, DocumentRequest(full_src, False))
+        assert [d.target for d in landed] == tgt_groups and len(calls) == 2 and all(s.closed for s in streams)
+
+        # 4. Client disconnect after k=2 -> closes upstream immediately; resume starts from G2.
+        calls, streams = [], []
+
+        def h_disc(req):
+            txt = json.loads(req.content)["messages"][-1]["content"]
+            calls.append(txt)
+            if len(calls) == 1:
+                s = _Stream(_chunks_for(tgt_groups, [0, 1, 2, 3, 4]))
+            else:
+                assert src_groups[0] not in txt and src_groups[1] not in txt and txt.startswith(src_groups[2])
+                s = _Stream(_chunks_for(tgt_groups, [2, 3, 4]))
+            streams.append(s)
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=s)
+
+        part1, _ = await drive(h_disc, DocumentRequest(full_src, False), stop_after=2)
+        assert len(part1) == 2 and streams[0].closed
+        part2, comp = await drive(h_disc, DocumentRequest(full_src, False, done=tuple(part1)))
+        assert [d.target for d in (*part1, *part2)] == tgt_groups and len(calls) == 2
+
+        # 5. Misalignment at G2 -> closes upstream, G2 single-group fallback, G3..G4 batch resume.
+        calls, streams = [], []
+
+        def h_misalign(req):
+            txt = json.loads(req.content)["messages"][-1]["content"]
+            calls.append(txt)
+            if len(calls) == 1:
+                g2 = tgt_groups[2].split("\n\n")
+                chunks = _chunks_for(tgt_groups, [0, 1], finish=None) + [
+                    _sse_chunk(line + "\n\n") for line in (g2[:2] + g2[3:])
+                ] + _chunks_for(tgt_groups, [3, 4])
+                s = _Stream(chunks)
+                streams.append(s)
+                return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=s)
+            if len(calls) == 2:
+                assert txt == src_groups[2]
+                return httpx.Response(200, json={"choices": [{"message": {"content": tgt_groups[2]}, "finish_reason": "stop"}]})
+            assert txt.startswith(src_groups[3]) and src_groups[0] not in txt
+            s = _Stream(_chunks_for(tgt_groups, [3, 4]))
+            streams.append(s)
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=s)
+
+        landed, comp = await drive(h_misalign, DocumentRequest(full_src, False))
+        assert [d.target for d in landed] == tgt_groups and len(calls) == 3 and all(s.closed for s in streams)
+
+        # 6. max_units=1 preserves single-unit call; >11,000 chars splits into 2 batches.
+        single_calls = []
+
+        def h_single(req):
+            single_calls.append(json.loads(req.content)["messages"][-1]["content"])
+            return httpx.Response(200, json={"choices": [{"message": {"content": tgt_groups[0]}, "finish_reason": "stop"}]})
+
+        landed, comp = await drive(h_single, DocumentRequest(full_src, False, max_units=1))
+        assert len(landed) == 1 and single_calls == [src_groups[0]] and comp.reason == "unit_limit"
+
+        big_src = "\n\n".join(src_groups + [src_groups[0].replace("100", "105"), src_groups[1].replace("101", "106")])
+        assert len(big_src) > WHOLE_DOC_BATCH_CHAR_LIMIT
+        big_calls = []
+
+        def h_big(req):
+            body = json.loads(req.content)
+            txt = body["messages"][-1]["content"]
+            big_calls.append(len(txt))
+            assert len(txt) <= WHOLE_DOC_BATCH_CHAR_LIMIT
+            if body.get("stream"):
+                s = _Stream([_sse_chunk(txt), _sse_chunk("", finish="stop"), b"data: [DONE]\n\n"])
+                return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=s)
+            return httpx.Response(200, json={"choices": [{"message": {"content": txt}, "finish_reason": "stop"}]})
+
+        landed, comp = await drive(h_big, DocumentRequest(big_src, False))
+        assert len(landed) == 7 and len(big_calls) == 2 and comp.reason is None
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        service.close()
+
+
+def test_long_streams_reserve_slot_for_short_requests(sample_db, monkeypatch):
+    enable_llm_env(monkeypatch)
+    full_src, src_groups, tgt_groups = _build_5group_doc()
+    src2 = "\n\n".join(src_groups[:2])
+    service = build_term_service(sample_db)
+
+    async def scenario():
+        release = asyncio.Event()
+        long_started = asyncio.Event()
+
+        def handler(req):
+            txt = json.loads(req.content)["messages"][-1]["content"]
+            if len(txt) > 500:
+                long_started.set()
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "text/event-stream"},
+                    stream=_Stream(_chunks_for(tgt_groups, [0, 1]), gate=release),
+                )
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": "Short ok."}, "finish_reason": "stop"}]},
+            )
+
+        tr = SentenceTranslator(
+            sample_db, service=service, llm_transport=httpx.MockTransport(handler), llm_max_concurrency=2
+        )
+
+        @asynccontextmanager
+        async def acquire():
+            yield DocumentRuntime(service, tr)
+
+        async def run_long():
+            async with aclosing(document_events(DocumentRequest(src2, False), acquire)) as evs:
+                async for _ in evs:
+                    pass
+
+        t1 = asyncio.create_task(run_long())
+        t2 = asyncio.create_task(run_long())
+        await asyncio.wait_for(long_started.wait(), timeout=2.0)
+        await asyncio.sleep(0.02)
+
+        t0 = time.monotonic()
+        answer = await asyncio.wait_for(tr.translate_async("你好", to_chinese=False), timeout=1.0)
+        elapsed = time.monotonic() - t0
+        assert answer == "Short ok." and elapsed < 0.5
+
+        release.set()
+        await asyncio.gather(t1, t2)
+        await tr.aclose()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        service.close()
