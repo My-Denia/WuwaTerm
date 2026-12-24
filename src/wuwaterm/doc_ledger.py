@@ -283,7 +283,7 @@ class DocumentLedger:
         self._pool: dict[str, _Entry] = {}
         self._sequence = 0
         self._next_order = 0
-        self._explicit: tuple[EstablishedRendering, ...] = ()
+        self._explicit: dict[str, EstablishedRendering] = {}
         self._history: list[tuple[str, tuple[EstablishedRendering, ...]]] | None = (
             [] if replay_choices else None
         )
@@ -292,6 +292,7 @@ class DocumentLedger:
         """A bounded scratch pool for projecting a block that can still grow."""
         result = DocumentLedger()
         result._pool = {key: replace(row) for key, row in self._pool.items()}
+        result._explicit = self._explicit
         result._sequence = self._sequence
         result._next_order = self._next_order
         return result
@@ -314,13 +315,12 @@ class DocumentLedger:
                 eligible[key] = EstablishedRendering(source, target, RENDERING_AUTHORITY_HUMAN)
                 if len(eligible) == _POOL_LIMIT:
                     break
-        current = tuple(eligible.values())
-        if current == self._explicit:
+        if tuple(eligible.values()) == tuple(self._explicit.values()):
             return
-        self._explicit = current
+        self._explicit = eligible
         self._pool.clear()
         self._sequence = self._next_order = 0
-        for pair in current:
+        for pair in eligible.values():
             self._record(pair)
         for folded, pairs in self._history:
             self._apply(folded, pairs)
@@ -332,7 +332,7 @@ class DocumentLedger:
             if existing.last_seen != self._sequence:
                 existing.support += 1
                 existing.last_seen = self._sequence
-            if existing.automatic and pair.authority == RENDERING_AUTHORITY_HUMAN:
+            if pair.authority == RENDERING_AUTHORITY_HUMAN and key not in self._explicit:
                 existing.pair = pair
                 existing.folded = simple_fold(pair.source)
             return
@@ -369,25 +369,33 @@ class DocumentLedger:
                     before.setdefault(src.strip(_TRIM).lower(), set()).add(tgt.strip(_TRIM))
             edits.append((original, item, before))
 
+        def changed(src: str, tgt: str, item: Done, before: dict[str, set[str]]) -> bool:
+            # A newline edit may restore alignment without changing a name.
+            targets = before.get(src.lower())
+            if targets:
+                return tgt not in targets
+            return not item.baseline or find_surface(item.baseline, tgt) < 0
+
         harvested = []
         for src, tgt in _harvest(source, target, tuple(refs)):
             src, tgt = src.strip(_TRIM), tgt.strip(_TRIM)
             if not src or not tgt:
                 continue
-            confirmed = False
-            for original, item, before in edits:
-                if find_surface(original, src) < 0 or find_surface(item.target, tgt) < 0:
-                    continue
-                # A newline edit may restore alignment without changing a name.
-                targets = before.get(src.lower())
-                if targets:
-                    confirmed = tgt not in targets
-                else:
-                    confirmed = not item.baseline or find_surface(item.baseline, tgt) < 0
-                if confirmed:
-                    break
+            confirmed = any(
+                find_surface(original, src) >= 0 and find_surface(item.target, tgt) >= 0
+                and changed(src, tgt, item, before)
+                for original, item, before in edits
+            )
             authority = RENDERING_AUTHORITY_HUMAN if confirmed else RENDERING_AUTHORITY_AUTO
             harvested.append(EstablishedRendering(src, tgt, authority))
+
+        # Block extraction keeps the first rendering per source. Replay edits
+        # in source order so a later correction can replace that first pair.
+        for original, item, before in edits:
+            for src, tgt in _harvest(original, item.target, item.refs):
+                src, tgt = src.strip(_TRIM), tgt.strip(_TRIM)
+                if src and tgt and changed(src, tgt, item, before):
+                    harvested.append(EstablishedRendering(src, tgt, RENDERING_AUTHORITY_HUMAN))
         segment = simple_fold(source), tuple(harvested)
         if self._history is not None:
             self._history.append(segment)

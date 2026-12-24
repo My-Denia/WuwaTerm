@@ -117,28 +117,68 @@ def test_single_retranslation_scope_uses_the_full_short_window():
 
 
 @pytest.mark.parametrize(
-    ("name", "human_index", "baseline"),
-    [("Yangyang", 0, None), ("Nova", 1, "Sun: Hello.")],
-    ids=["confirmed-before-machine", "edited-after-machine"],
+    ("entries", "choice", "expected"),
+    [
+        pytest.param(
+            [("Yangyang", "human", None), ("Yangyang", "machine", None)],
+            None,
+            "Yangyang",
+            id="confirmed-before-machine",
+        ),
+        pytest.param(
+            [("Nova", "machine", None), ("Nova", "human", "Sun")],
+            None,
+            "Nova",
+            id="edited-after-machine",
+        ),
+        pytest.param(
+            [("Sun", "machine", None), ("Nova", "human", "Sun")],
+            None,
+            "Nova",
+            id="edit-replaces-machine",
+        ),
+        pytest.param(
+            [
+                ("Sun", "human", None),
+                ("Sun", "machine", None),
+                ("Nova", "human", "Sun"),
+            ],
+            None,
+            "Nova",
+            id="nearest-confirmation",
+        ),
+        pytest.param(
+            [("Sun", "human", None), ("Nova", "human", "Sun")],
+            "Moon",
+            "Moon",
+            id="choice-overrides-edit",
+        ),
+    ],
 )
-def test_confirmation_belongs_to_its_own_entry(name, human_index, baseline):
+def test_confirmation_belongs_to_its_own_entry(entries, choice, expected):
     from wuwaterm.application import TranslationOutcome
     from wuwaterm.document_translation import UnitResult, translate_document
 
     line = "秧秧：你好。"
-    source = f"{line}\n\n{line}\n\n秧秧：再见。"
+    source = (line + "\n\n") * len(entries) + "秧秧：再见。"
     step = len(line) + 2
     done = tuple(
         Done(
             i * step,
             i * step + len(line),
             f"{name}: Hello.",
-            "human" if i == human_index else "machine",
-            baseline if i == human_index else None,
+            origin,
+            f"{baseline}: Hello." if baseline else None,
         )
-        for i in range(2)
+        for i, (name, origin, baseline) in enumerate(entries)
     )
-    job = DocumentRequest(source, False, scope=((2 * step, len(source)),), done=done)
+    job = DocumentRequest(
+        source,
+        False,
+        scope=((len(entries) * step, len(source)),),
+        done=done,
+        choices=(Choice(0, 2, "user_rendering", choice),) if choice else (),
+    )
     observed = []
 
     async def translate(call):
@@ -151,5 +191,5 @@ def test_confirmation_belongs_to_its_own_entry(name, human_index, baseline):
 
     asyncio.run(run())
     assert [(pair.source, pair.target, pair.authority) for pair in observed] == [
-        ("秧秧", name, "human")
+        ("秧秧", expected, "human")
     ]
