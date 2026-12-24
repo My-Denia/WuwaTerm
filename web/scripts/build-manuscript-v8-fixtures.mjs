@@ -4,7 +4,7 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { WORKFILE_FORMAT_V5, WORKFILE_FORMAT_V7, WORKFILE_FORMAT_V8 } from '../lib/manuscript.js';
+import { WORKFILE_FORMAT_V7, WORKFILE_FORMAT_V8 } from '../lib/manuscript.js';
 import { Document, edit, offsets } from '../lib/ownership.ts';
 import { encodeState } from '../lib/ownership-state.ts';
 
@@ -109,7 +109,8 @@ export function buildFixtures() {
 
   const base = fileOf(basic);
   const x = () => JSON.parse(base);
-  const { translation_state: ignored, ...without } = x();
+  const without = x();
+  delete without.translation_state;
   files.set('invalid-v8-missing-state.json', JSON.stringify(without));
   files.set('invalid-v8-format-v7.json', JSON.stringify({ ...x(), format: WORKFILE_FORMAT_V7 }));
   files.set('invalid-v8-unknown-top-level.json', JSON.stringify({ ...x(), future_field: 1 }));

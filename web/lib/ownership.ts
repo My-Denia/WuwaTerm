@@ -1067,7 +1067,7 @@ export function land(
       suffix += _newlines(gap.slice(0, gap.length - lstrip(gap).length)).slice(have.length, 2).join('');
     }
     let spaced = text.startsWith(' '); // Core's, on a continuation
-    let core = spaced ? text.slice(1) : text;
+    const core = spaced ? text.slice(1) : text;
     let rest = right;
     // A space in the source, in the translation so far (the unit before, or one since removed) or from Core makes this a
     // spaced seam.

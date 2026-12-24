@@ -3,7 +3,7 @@
 import { directionOf } from './direction.js';
 import {
   Document, Parts, edit, offsets, plan, realign, replace_pair, SPACE, strip, untranslatedSpans,
-  type AlignmentRow, type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref,
+  type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref,
   type SeedUnit, type Unit,
 } from './ownership.ts';
 import { decodeState, encodeState, INFERRED, type TranslationState } from './ownership-state.ts';
