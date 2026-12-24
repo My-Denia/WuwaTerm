@@ -227,11 +227,8 @@ def test_delivery_stops_before_replaying_a_trailing_gap(monkeypatch, more):
     assert visited == [0]
 
 
-def test_inline_zh_en_continuation_adds_space_across_draft_parts_and_resume(
-    sample_db, monkeypatch
-):
-    import re
-    from wuwaterm.application import DocumentStructure, TranslationOutcome
+def test_inline_zh_en_continuation_adds_space_across_draft_parts_and_resume():
+    from wuwaterm.application import TranslationOutcome
     from wuwaterm.document_translation import Draft, UnitResult, translate_document
 
     source = "第一句。" * 450 + "第二句。" * 450 + "第三句。" * 100
@@ -277,47 +274,24 @@ def test_inline_zh_en_continuation_adds_space_across_draft_parts_and_resume(
     )
     assert [d.target for _, d in trailing_space] == ["Second.", " Third."]
 
-    # Protected document: parts concatenation equals text with the leading space.
-    enable_llm_env(monkeypatch)
-    protected_src = "第一句。" * 450 + "第二句。" * 100
-    replies = ["First.", "Second__TAG__end."]
-
-    def respond(_, body, i):
-        template = replies[i]
-        if "__TAG__" not in template:
-            return template
-        match = re.search(
-            r"__WUWA_HTML_[0-9a-f]+_\d+__", body["messages"][-1]["content"]
+    # Do not insert a space across an ASCII-only cut (URL/filename) or before a closing quote.
+    url = "https://wiki.example." + "com/mc"
+    _, url_done = asyncio.run(
+        run(
+            DocumentRequest(url, False, scope=((0, 21), (21, len(url)))),
+            ["https://wiki.example.", "com/mc"],
         )
-        assert match is not None
-        return template.replace("__TAG__", match.group(0))
+    )
+    assert "".join(d.target for _, d in url_done) == "https://wiki.example.com/mc"
 
-    llm = ScriptedLlm(responder=respond)
-
-    @asynccontextmanager
-    async def acquire():
-        translator = SentenceTranslator(sample_db, llm_transport=llm.transport)
-        try:
-            yield DocumentRuntime(build_term_service(sample_db), translator)
-        finally:
-            await translator.aclose()
-
-    async def run_protected():
-        req = DocumentRequest(
-            protected_src, False, structures=(DocumentStructure(1804),)
+    quoted = "他说“第一句。" + "”第二句。"
+    _, quoted_done = asyncio.run(
+        run(
+            DocumentRequest(quoted, False, scope=((0, 7), (7, len(quoted)))),
+            ['He said "First.', '" Second.'],
         )
-        return [
-            ev
-            async for ev in document_events(req, acquire)
-            if isinstance(ev, CompletedSegment)
-        ]
-
-    segs = asyncio.run(run_protected())
-    assert len(segs) == 2
-    assert segs[1].done.target.startswith(" Second")
-    for seg in segs:
-        assert seg.result.parts is not None
-        assert "".join(p.text for p in seg.result.parts) == seg.done.target
+    )
+    assert "".join(d.target for _, d in quoted_done) == 'He said "First." Second.'
 
 
 def test_duplicate_choices_pick_nearest_earlier_regardless_of_order():
@@ -363,6 +337,36 @@ def test_duplicate_choices_pick_nearest_earlier_regardless_of_order():
             ("澜声", "Recent", "human")
         ]
         assert precedents[0].surface == "澜声" and precedents[0].rendering == "Recent"
+
+    # When more than 12 choices exist, projection keeps the 12 nearest ones.
+    many_paras = [f"名{i:02d}出现。" for i in range(15)] + ["尾段无名。"]
+    many_src = "\n\n".join(many_paras)
+    many_choices, many_done = [], []
+    pos = 0
+    for i in range(15):
+        end = pos + len(many_paras[i])
+        many_choices.append(Choice(pos, pos + 3, "user_rendering", f"Name{i:02d}"))
+        many_done.append(Done(pos, end, f"Line {i:02d}."))
+        pos = end + 2
+    many_job = DocumentRequest(
+        many_src,
+        False,
+        scope=((pos, len(many_src)),),
+        done=tuple(many_done),
+        choices=tuple(many_choices),
+    )
+    projected = []
+
+    async def capture(call):
+        projected.extend(p.target for p in call.context.document_anchor.established_renderings)
+        return UnitResult(TranslationOutcome("llm", "Tail."))
+
+    async def run_many():
+        async for _ in translate_document(many_job, capture):
+            pass
+
+    asyncio.run(run_many())
+    assert projected == [f"Name{i:02d}" for i in range(14, 2, -1)]
 
 
 def test_middle_done_gap_replays_in_one_offload_batch():

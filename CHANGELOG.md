@@ -12,7 +12,9 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   carry a single leading space on `draft`, `segment.text`, and protected
   `parts[0].text` when the preceding unit does not end with whitespace and the
   continuation begins with a letter, digit, opening quote, or opening bracket,
-  keeping stop-and-resume byte-identical without doubling spaces.
+  keeping stop-and-resume byte-identical without doubling spaces. The legacy
+  long-text translation path (`legacy_long`) for `zh->en` receives the same
+  space.
 - When `POST /v1/documents/translations` receives multiple earlier `choices`
   for the same surface, the rendering ledger now picks the occurrence nearest
   before the current unit, matching `select_precedents` and independent of
