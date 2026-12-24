@@ -3738,7 +3738,6 @@ def test_meta_and_capabilities_headers_and_opt_in_negotiation(
     assert "protected-translation-v1" not in caps_body["capabilities"]
     assert "long-text-translation-v1" not in caps_body["capabilities"]
     assert "knowledge-retrieval-v1" not in caps_body["capabilities"]
-    assert "hybrid-rag-v1" not in caps_body["capabilities"]
 
     # Opt-in X-WuwaTerm-Meta-Features: capabilities-v1 appends protocol_version, capabilities, limits.
     optin_meta = get(app, "/v1/meta", headers={**bearer(meta_token), "X-WuwaTerm-Meta-Features": "capabilities-v1"})
@@ -3961,12 +3960,16 @@ def test_translations_long_text_opt_in_and_fail_closed_validation(
             "protected_text": {"visible_segments": ["a"], "structures": []},
         },
         {"text": "测试", "context": {"retrieval_mode": "lexical"}},
-        {"text": "测试", "context": {"retrieval_mode": "hybrid"}},
     ]
     for bad_body in bad_requests:
         resp = post(app, "/v1/translations", bad_body, token=token)
         assert resp.status_code == 400, (bad_body, resp.text)
         assert resp.json()["error"]["code"] == "invalid_request"
+
+    hybrid_resp = post(
+        app, "/v1/translations", {"text": "测试", "context": {"retrieval_mode": "hybrid"}}, token=token
+    )
+    assert hybrid_resp.status_code == 422, hybrid_resp.text
 
 
 @pytest.mark.parametrize("half_configured", [False, True])

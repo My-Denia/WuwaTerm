@@ -379,10 +379,9 @@ def test_capabilities_meta_and_knowledge_query_dynamic_lifecycle(
     assert filtered_hits[0]["entity_type"] == "element"
     assert filtered_hits[0]["en"] == "Glacio"
 
-    # Hybrid mode fails closed with 400 invalid_request while hybrid-rag-v1 is absent.
+    # Removed hybrid mode is rejected at schema validation with 422.
     hybrid_resp = post(app, "/v1/knowledge/query", {"query": "夜归", "mode": "hybrid"}, token=meta_token)
-    assert hybrid_resp.status_code == 400
-    assert hybrid_resp.json()["error"]["code"] == ERROR_INVALID_REQUEST
+    assert hybrid_resp.status_code == 422
 
     # Simulate terms.db updating to rev2 while knowledge.db still points to rev1:
     # capability must be withdrawn automatically and query must fail closed with 503.
@@ -582,7 +581,7 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
 
     # 4. retrieval_mode="off" disables KB retrieval even when KB is mounted;
     # retrieval_mode="lexical" works when mounted and fails closed when unmounted;
-    # retrieval_mode="hybrid" always fails closed with 400 invalid_request.
+    # removed retrieval_mode="hybrid" is rejected at schema validation with 422.
     off_resp = post(
         app_kb,
         "/v1/translations",
@@ -615,8 +614,7 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
         {"text": "夜归释放了冷凝技能。", "context": {"retrieval_mode": "hybrid"}},
         token=token_kb,
     )
-    assert hybrid_rejected.status_code == 400
-    assert hybrid_rejected.json()["error"]["code"] == ERROR_INVALID_REQUEST
+    assert hybrid_rejected.status_code == 422
 
     # Application-layer retrieval_mode checks for both plain and protected functions.
     service = TermService(terms_db)

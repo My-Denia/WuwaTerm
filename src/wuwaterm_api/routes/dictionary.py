@@ -17,7 +17,6 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 
 from wuwaterm.application import (
-    CAPABILITY_HYBRID_RAG,
     ERROR_INVALID_REQUEST,
     ERROR_KNOWLEDGE_UNAVAILABLE,
     ERROR_LOCALIZED_TERMS_UNAVAILABLE,
@@ -401,14 +400,8 @@ async def create_knowledge_query(
     Requires the `meta` scope. Every returned hit is soft background context
     (`lock_eligible: false`) and never creates a mandatory term lock. Returns
     `503 knowledge_unavailable` when no revision-matched companion
-    `knowledge.db` is active, and `400 invalid_request` if `mode: "hybrid"`
-    is requested when `hybrid-rag-v1` is not enabled.
+    `knowledge.db` is active.
     """
-    if body.mode == "hybrid":
-        raise ApiError(
-            ERROR_INVALID_REQUEST,
-            f"{CAPABILITY_HYBRID_RAG} capability is not enabled",
-        )
     async with active_device_window(request, device):
         try:
             result = await asyncio.to_thread(
