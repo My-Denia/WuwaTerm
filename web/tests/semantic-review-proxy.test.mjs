@@ -98,7 +98,7 @@ test('capabilities are cached per environment: successes for 300 s, failures for
 });
 
 test('semantic review is refused without charging when the service does not list it', async () => {
-  for (const options of [{ capabilities: [] }, { capabilities: [CTX] }]) {
+  for (const options of [{ capabilities: [] }, { capabilities: ['structure-check-v1'] }]) {
     await withPool(async (DB, environment) => {
       const up = upstream(options);
       const response = await proxySemanticReviewRequest({ environment, input, fetchImpl: up.fetchImpl });
