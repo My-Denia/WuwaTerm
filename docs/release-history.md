@@ -397,3 +397,18 @@ Windows 0.25.1（及历史 0.25.0–0.6.0）与 Web 0.21.0（及历史 0.20.0–
 第一次切换没有换上新版：部署脚本的回退步骤在换镜像前误触发，自动回到 0.18.0。0.18.0 重新启动时连接 Telegram 出现一次 TLS 错误并退出，由容器重启策略拉起。机器人启动阶段不重试这类网络错误。
 
 回退到 0.18.0 使用相同配置和当前状态目录；0.18.0 会在下次保存时丢掉新增的 `/status` 记录，回复索引和待投递任务保留。
+
+## 2026-12-24 · Core 0.39.0 发布与上线
+
+[Core 0.39.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.39.0) 来源 `89f2cb40`，[CI](https://github.com/My-Denia/WuwaTerm/actions/runs/51515287231)、[预演](https://github.com/My-Denia/WuwaTerm/actions/runs/51515409151)、[发布](https://github.com/My-Denia/WuwaTerm/actions/runs/51516329871)和[镜像提升](https://github.com/My-Denia/WuwaTerm/actions/runs/51517718064)通过。10 项资产重新下载后与草稿摘要一致，`v0.39.0` 与 `0.39` 镜像标签指向发布清单记录的摘要。生产使用发布镜像和原 4.0.0 双库，配置不变，回退点为 Core 0.38.0。
+
+经公开入口用临时设备令牌验证：`/v1/capabilities` 列出 `document-translation-v1`；新接口用两段合成短文本中译英，两个单元都走模型，`model_calls` 为 2，末帧 `done`；旧的 `/v1/translations` 与 `/v1/translations/stream` 正常。令牌用后吊销。`/readyz` 返回 200，上线后十分钟内重启、警告和错误均为 0，Telegram 机器人健康检查保持 `ready`，频道待投递为 0。
+
+| 生产实测（`POST /v1/documents/translations`，两个单元，客户端计时） | 首帧（ms） | 第一段到达（ms） | 各单元耗时（ms） |
+|---|---:|---:|---:|
+| 重启后第一次，104 字 | 730 | 2774 | 2044、562 |
+| 紧接着第二次，112 字 | 587 | 1164 | 576、630 |
+
+重启后第一个单元耗时 2044 ms，其中模型调用 534 ms。
+
+内存：部署前 Core PSS 176.7 MiB，启动十分钟后 179.7 MiB，其间跑过两轮验证翻译。
