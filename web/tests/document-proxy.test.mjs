@@ -7,11 +7,13 @@ import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
 
 const SOURCE = `${'潮'.repeat(1500)}\n\n${'灯'.repeat(1500)}`;
 const UNIT = { start: 0, end: 1502, core_start: 0, core_end: 1500 };
+const UNIT_TWO = { start: 1502, end: 3002, core_start: 1502, core_end: 3002 };
 const INPUT = { source: SOURCE, to: 'en' };
 const sse = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 const START = sse('start', { request_id: 'req-1', direction: 'en', units: 2, remaining: 2 });
 const SEGMENT = sse('segment', { ...UNIT, text: 'tide', kind: 'llm', dictionary_miss: false, secret_field: 'dropped' });
-const COMPLETE = sse('complete', { status: 'partial', reason: 'unit_limit', usage: { model_calls: 1 } });
+const SEGMENT_TWO = sse('segment', { ...UNIT_TWO, text: 'lamp', kind: 'llm', dictionary_miss: false });
+const COMPLETE = sse('complete', { status: 'done', usage: { model_calls: 2 } });
 
 /** A Core whose document stream is fed by the test, one frame at a time. */
 function core(respond) {
@@ -43,39 +45,44 @@ function pool() {
   return { db, environment: fixtureEnvironment(db), used: () => db.row().character_used };
 }
 
-test('one unit is asked for and only its own characters stay charged', async () => {
+test('multiple units stream without max_units: 1, reserve the whole pending span, and keep only delivered characters charged', async () => {
   const { db, environment, used } = pool();
   const upstream = core();
-  const response = await proxyDocumentTranslationRequest({ environment, input: { ...INPUT, max_units: 9 }, fetchImpl: upstream.fetchImpl });
+  const response = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: upstream.fetchImpl });
   assert.equal(response.status, 200);
-  assert.equal(upstream.sent[0].max_units, 1);
-  assert.equal(used(), 2000, 'admission reserves up to one unit');
-  upstream.stream().push(START, sse('unit', UNIT), SEGMENT, COMPLETE);
+  assert.equal(upstream.sent[0].max_units, undefined);
+  assert.equal(used(), 3002, 'admission reserves the whole pending document, not just 2,000 chars');
+  upstream.stream().push(START, sse('unit', UNIT), SEGMENT, sse('unit', UNIT_TWO), SEGMENT_TWO, COMPLETE);
   const text = await response.text();
-  assert.equal(used(), 1500);
+  assert.equal(used(), 3000);
   assert.equal(db.row().translation_used, 1);
-  assert.match(text, /event: segment/u);
+  assert.equal([...text.matchAll(/event: segment/gu)].length, 2);
   assert.equal(text.includes('secret_field'), false);
 });
 
-test('two requests cannot both take the last quota, and the refund frees what the first did not use', async () => {
+test('two requests cannot both take the last quota, and a stream exceeding remaining quota stops at the unit boundary', async () => {
   const { db, environment, used } = pool();
   const upstream = core();
   for (let i = 0; i < 5; i += 1) {
     db.advance(61);
-    const filler = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: upstream.fetchImpl });
-    upstream.stream().push(START, sse('unit', { ...UNIT, end: 2000, core_end: 2000 }), COMPLETE);
+    const filler = await proxyDocumentTranslationRequest({ environment, input: { source: '潮'.repeat(2000), to: 'en' }, fetchImpl: upstream.fetchImpl });
+    const full = { start: 0, end: 2000, core_start: 0, core_end: 2000 };
+    upstream.stream().push(START, sse('unit', full), sse('segment', { ...full, text: 'ok', kind: 'llm', dictionary_miss: false }), COMPLETE);
     await filler.text();
   }
   assert.equal(used(), POOL_LIMITS.charactersPerDay - 2000);
   db.advance(61);
   const first = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: upstream.fetchImpl });
   const firstStream = upstream.stream();
+  assert.equal(used(), POOL_LIMITS.charactersPerDay, 'remaining 2,000 chars are reserved while streaming');
   db.advance(61);
   const second = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: upstream.fetchImpl });
   assert.equal((await second.json()).reason, 'translation_pool_exhausted');
-  firstStream.push(START, sse('unit', UNIT), COMPLETE);
-  await first.text();
+  firstStream.push(START, sse('unit', UNIT), SEGMENT, sse('unit', UNIT_TWO));
+  const text = await first.text();
+  assert.equal([...text.matchAll(/event: segment/gu)].length, 1);
+  assert.match(text, /"code":"translation_pool_exhausted"/u);
+  assert.equal(text.includes('"core_start":1502'), false);
   assert.equal(used(), POOL_LIMITS.charactersPerDay - 500);
 });
 
@@ -86,15 +93,15 @@ test('a refund never lands on the next day', async () => {
   const lateStream = upstream.stream();
   db.advance(86400);
   const next = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: upstream.fetchImpl });
-  upstream.stream().push(START, sse('unit', UNIT), COMPLETE);
+  upstream.stream().push(START, sse('unit', UNIT), SEGMENT, COMPLETE);
   await next.text();
   assert.equal(used(), 1500);
-  lateStream.push(START, sse('unit', { ...UNIT, core_end: 100 }), COMPLETE);
+  lateStream.push(START, sse('unit', { ...UNIT, core_end: 100 }), sse('segment', { ...UNIT, core_end: 100, text: 'x', kind: 'llm', dictionary_miss: false }), COMPLETE);
   await late.text();
   assert.equal(used(), 1500);
 });
 
-test('a request that ends before any unit hands every character back, and the count stays spent', async () => {
+test('a request that ends before any unit hands every character back, and invalid unit/segment order is rejected', async () => {
   const { db, environment, used } = pool();
   const refusals = [
     () => { throw new Error('network'); },
@@ -115,6 +122,8 @@ test('a request that ends before any unit hands every character back, and the co
     [START],
     [START, sse('unit', { ...UNIT, core_end: 3002, end: 3002, core_start: 3001, start: 3001 })],
     [START, SEGMENT],
+    [START, sse('unit', UNIT), sse('unit', UNIT_TWO)],
+    [START, sse('unit', UNIT), SEGMENT_TWO],
   ];
   for (const frames of endings) {
     db.advance(61);
@@ -128,9 +137,15 @@ test('a request that ends before any unit hands every character back, and the co
   assert.equal(db.row().translation_used, refusals.length + endings.length);
 });
 
-test('a caller that leaves is settled once: everything back before the unit, the unit charged after it', async () => {
+test('a caller that leaves is settled once: untranslated units refund, drafted or delivered units stay charged', async () => {
   const { db, environment, used } = pool();
-  for (const [frames, expected] of [[[START], 0], [[START, sse('unit', UNIT)], 1500]]) {
+  const cases = [
+    [[START], 0],
+    [[START, sse('unit', UNIT)], 0],
+    [[START, sse('unit', UNIT), sse('draft', { start: 0, text: 'partial' })], 1500],
+    [[START, sse('unit', UNIT), SEGMENT, sse('unit', UNIT_TWO)], 1500],
+  ];
+  for (const [frames, expected] of cases) {
     db.advance(86400);
     const upstream = core();
     const abort = new AbortController();
@@ -152,11 +167,38 @@ test('the upstream token never reaches the browser, and a request with nothing l
   const text = await response.text();
   assert.equal(text.includes(environment.WUWATERM_SITE_DEVICE_TOKEN), false);
   assert.match(text, /violated schema/u);
-  assert.equal(used(), 1500);
+  assert.equal(used(), 0);
   db.advance(61);
   const done = await proxyDocumentTranslationRequest({ environment, fetchImpl: upstream.fetchImpl, input: { ...INPUT, scope: [{ start: 0, end: 4 }], done: [{ start: 0, end: 4, origin: 'machine', target: 'x' }] } });
   assert.equal(done.status, 400);
   assert.equal(db.row().translation_used, 1);
+});
+
+test('idle timeout disconnects a silent stream while active frames keep a long stream alive', async () => {
+  const { db, environment, used } = pool();
+  const active = core();
+  const activeRes = await proxyDocumentTranslationRequest({
+    environment, input: INPUT, fetchImpl: active.fetchImpl, timeoutMs: 500, idleTimeoutMs: 40,
+  });
+  const activeReading = activeRes.text();
+  active.stream().push(START, sse('unit', UNIT));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  active.stream().push(': keepalive\n\n');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  active.stream().push(SEGMENT, COMPLETE);
+  const activeText = await activeReading;
+  assert.match(activeText, /event: complete/u);
+  assert.equal(used(), 1500);
+
+  db.advance(61);
+  const silent = core();
+  const silentRes = await proxyDocumentTranslationRequest({
+    environment, input: INPUT, fetchImpl: silent.fetchImpl, timeoutMs: 500, idleTimeoutMs: 30,
+  });
+  silent.stream().push(START, sse('unit', UNIT));
+  const silentText = await silentRes.text();
+  assert.match(silentText, /timed out/u);
+  assert.equal(used(), 1500);
 });
 
 test('only this route takes a body as large as a whole manuscript', async () => {

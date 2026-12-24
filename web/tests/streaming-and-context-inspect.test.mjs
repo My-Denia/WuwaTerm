@@ -13,7 +13,7 @@ import {
   resolveFallbackInspectOutcome,
   resolveInspectDirection,
 } from '../lib/content-intent.ts';
-import { translateUnit } from '../lib/document-stream.ts';
+import { translateDocument } from '../lib/document-stream.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import {
   CAPABILITY_KNOWLEDGE_INSPECT,
@@ -302,14 +302,14 @@ test('the stream client reads a reply cut at any byte, with keepalives and CRLF,
     },
   }), { headers: SSE_HEADERS });
   const drafts = [];
-  const result = await translateUnit(async () => stream(), {}, new AbortController().signal, { draft: text => drafts.push(text) });
+  const result = await translateDocument(async () => stream(), {}, new AbortController().signal, { draft: text => drafts.push(text) });
   assert.equal(result.ok, true);
   assert.equal(result.segment.text, 'Echoes and Jinhsi ✨ 今汐');
   assert.deepEqual(drafts, ['Echoes']);
 
   const abort = new AbortController();
   const hanging = async () => new Response(new ReadableStream({ pull: () => new Promise(() => {}) }), { headers: SSE_HEADERS });
-  const pending = translateUnit(hanging, {}, abort.signal);
+  const pending = translateDocument(hanging, {}, abort.signal);
   setTimeout(() => abort.abort(), 5);
   await assert.rejects(pending, error => error?.name === 'AbortError');
 });

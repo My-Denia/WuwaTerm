@@ -382,7 +382,8 @@ export function runReducer(state, event) {
       for (let index = items.length; index < event.total; index += 1) {
         items.push({ key: `tr#${index}`, index, status: 'queued', code: null, attempt: 0 });
       }
-      return items.length === state.items.length ? state : { ...state, items };
+      const next = items.length === state.items.length ? state : { ...state, items };
+      return settle(next);
     }
     case 'skip':
       // The segment text changed under the run: neither a success nor a failure.

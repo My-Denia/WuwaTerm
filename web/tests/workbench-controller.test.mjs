@@ -1425,7 +1425,7 @@ async function manuscript({ spent = 0, refused, stream, site } = {}) {
       return new Response(frames(body, '', { requestId: id })[0]
         + frame('error', { request_id: id, code: error.code, message: 'no', retryable: true, usage: { model_calls: 0 } }), { headers: SSE_HEADERS });
     }
-    return documentResponse(body, `EN ${plan(body).text.slice(0, 3)}`, { requestId: id });
+    return documentResponse(body, text => `EN ${text.slice(0, 3)}`, { requestId: id });
   };
   const doc = createWorkbenchController({
     clock,
@@ -1455,23 +1455,28 @@ test('a manuscript run is charged, paced and refused through the Site proxy', as
     DB.close();
     return { log, sent };
   };
-  // What Core was sent in all: the two units, and once more the one it refused. The pool refuses before Core is asked.
+  // Multi-unit stream translates all units in one request; mid-stream exhaustion pauses at the unit boundary with exact billing.
   const scenarios = [
-    [{}, { phase: 'waiting', stopCode: null, waitFor: 60_000 }, 2],
+    [{}, { phase: 'done', stopCode: null }, 1],
     [{ spent: 6 }, { phase: 'paused', stopCode: 'translation_pool_exhausted' }, 0],
-    [{ refused: { code: 'rate_limited', status: 429, headers: { 'retry-after': '7' } } }, { phase: 'stopped', stopCode: 'upstream_rate_limited', stopRequestId: 'req-1', stopRetryAfter: 7 }, 3],
-    [{ refused: { code: 'llm_unavailable', status: 503, inStream: true } }, { phase: 'stopped', stopCode: 'llm_unavailable', stopRequestId: 'req-1' }, 3],
-    [{ refused: { code: 'llm_budget_exhausted', status: 503, inStream: true } }, { phase: 'paused', stopCode: 'llm_budget_exhausted', stopRequestId: 'req-1' }, 3],
+    [{ spent: 5 }, { phase: 'paused', stopCode: 'translation_pool_exhausted', target: 'EN 第一段\n\n' }, 1],
+    [{ refused: { code: 'rate_limited', status: 429, headers: { 'retry-after': '7' } } }, { phase: 'stopped', stopCode: 'upstream_rate_limited', stopRequestId: 'req-1', stopRetryAfter: 7 }, 2],
+    [{ refused: { code: 'llm_unavailable', status: 503, inStream: true } }, { phase: 'stopped', stopCode: 'llm_unavailable', stopRequestId: 'req-1' }, 2],
+    [{ refused: { code: 'llm_budget_exhausted', status: 503, inStream: true } }, { phase: 'paused', stopCode: 'llm_budget_exhausted', stopRequestId: 'req-1' }, 2],
   ];
   for (const [scenario, expected, sends] of scenarios) {
     const { log, sent } = await run(scenario);
     for (const [key, value] of Object.entries(expected)) assert.equal(log[0][key], value, key);
-    assert.equal(sent.length, sends, expected.stopCode ?? 'paced');
+    if (scenario.spent === 5) {
+      assert.equal(log[0].pool.character_used, 10_000 + Array.from(PIECES[0]).length);
+      assert.equal(sent.length, 1, 'remaining single unit is refused at admission before touching Core');
+      continue;
+    }
+    assert.equal(sent.length, sends, expected.stopCode ?? 'multi-unit');
     if (sends) {
       assert.equal(log.at(-1).phase, 'done');
       assert.equal(log.at(-1).target, 'EN 第一段\n\nEN 第二段');
-      // One unit a request, and only the first unit's characters leave the pool with the first one.
-      assert.ok(sent.every(body => body.max_units === 1));
+      assert.ok(sent.every(body => body.max_units === undefined));
       assert.equal(log.at(-1).pool.character_used, Array.from(PIECES.join('')).length);
     }
   }
@@ -1597,7 +1602,7 @@ test('a draft stays out of the manuscript and the saved file until its segment r
     DB.close();
   }
 
-  // Lost after the `segment`: the unit is paid for, so it is kept and the run goes on with the next one.
+  // Lost after a `segment`: the delivered unit is kept, the run stops on the broken stream, and resuming finishes from the next unit.
   const asked = [];
   const site = async (_path, body) => {
     asked.push(body);
@@ -1614,8 +1619,11 @@ test('a draft stays out of the manuscript and the saved file until its segment r
   const paid = await manuscript({ site });
   paid.doc.editText('source', PIECES.join('\n\n'));
   paid.doc.startTranslateRun();
-  await waitUntil(() => ['done', 'stopped'].includes(paid.doc.getSnapshot().run.phase), 500);
-  assert.equal(paid.doc.getSnapshot().run.phase, 'done');
+  await waitUntil(() => paid.doc.getSnapshot().run.phase === 'stopped', 500);
+  assert.equal(paid.doc.getSnapshot().run.stopCode, 'networkFailed');
+  assert.equal(paid.doc.getSnapshot().draft.target, 'Done 1.\n\n');
+  paid.doc.resumeRun();
+  await waitUntil(() => paid.doc.getSnapshot().run.phase === 'done', 500);
   assert.equal(paid.doc.getSnapshot().draft.target, 'Done 1.\n\nDone 2.');
   assert.equal(asked.length, 2);
   paid.doc.dispose();
@@ -1736,6 +1744,48 @@ test('a typo fixed while a manuscript is being translated is undone after the un
   doc.undo();
   assert.equal(target().trim(), 'Frist.', 'then the fix');
   doc.dispose();
+
+  // A typo fixed while a multi-unit stream is still arriving produces zero extra requests and keeps undo order.
+  let pushNext;
+  let requests = 0;
+  const liveSite = async (_path, body) => {
+    requests += 1;
+    const { all, pending, direction } = plan(body);
+    const enc = new TextEncoder();
+    return new Response(new ReadableStream({
+      start(controller) {
+        const push = text => controller.enqueue(enc.encode(text));
+        push(frame('start', { request_id: 'req-multi', direction, units: all.length, remaining: pending.length }));
+        let idx = 0;
+        pushNext = text => {
+          const u = pending[idx++];
+          push(frame('unit', u));
+          push(frame('segment', { ...u, text, kind: 'llm', dictionary_miss: false }));
+          if (idx === pending.length) {
+            push(frame('complete', { status: 'done', usage: { model_calls: pending.length } }));
+            controller.close();
+          }
+        };
+      },
+    }), { headers: SSE_HEADERS });
+  };
+  const streamed = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: liveSite });
+  streamed.editText('source', LONG_PARAGRAPHS.join('\n\n'));
+  streamed.startTranslateRun();
+  await waitUntil(() => pushNext, 500);
+  pushNext('Frist.');
+  await waitUntil(() => streamed.getSnapshot().draft.target.includes('Frist.'), 500);
+  streamed.editText('target', streamed.getSnapshot().draft.target.replace('Frist', 'First'));
+  pushNext('Second.');
+  pushNext('Third.');
+  await waitUntil(() => streamed.getSnapshot().run.phase === 'done', 500);
+  assert.equal(requests, 1, 'editing paragraph 1 mid-stream sends zero extra requests');
+  assert.equal(streamed.getSnapshot().draft.target, 'First.\n\nSecond.\n\nThird.');
+  streamed.undo();
+  assert.equal(streamed.getSnapshot().draft.target.trim(), 'First.');
+  streamed.undo();
+  assert.equal(streamed.getSnapshot().draft.target.trim(), 'Frist.');
+  streamed.dispose();
 });
 
 test('a source edited while its translation runs is continued with a scope', async () => {

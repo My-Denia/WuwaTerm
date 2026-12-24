@@ -517,6 +517,55 @@ test('quick auto direction matches Core script-ratio for mixed English with Han 
   assert.deepEqual(sent().examples.map(example => example.target), ['Boss Jinhsi hits hard.']);
 });
 
+test('multi-unit document requests include glossary terms past 15,000 chars and stay within the 4 MiB body ceiling', async t => {
+  const paragraphs = Array.from({ length: 12 }, (_, i) => (
+    i === 9 ? `星海灯塔在第10段。${'甲'.repeat(1600)}` : `第${i + 1}段内容。${'甲'.repeat(1600)}`
+  ));
+  const source = paragraphs.join('\n\n');
+  assert.ok(Array.from(source.slice(0, source.indexOf('星海灯塔'))).length > 14_000);
+  const termbase = [termbaseEntry('tb-15k', '星海灯塔', 'Starlight Beacon')];
+  const route = documentRoute((_text, body) => documentResponse(body, text => `EN ${text.slice(0, 6)}`));
+  const ctrl = createWorkbenchController({
+    initialCapabilities: ['document-translation-v1'],
+    initialMode: 'manuscript',
+    getTermbaseEntries: () => termbase,
+    streamPost: route.streamPost,
+  });
+  t.after(() => ctrl.dispose());
+  ctrl.setSendUserMemoryReferences(true);
+  ctrl.edit({ source, target: '', direction: 'en', alignments: null });
+  await ctrl.startTranslateRun();
+  await waitUntil(() => ctrl.getSnapshot().run.phase === 'done');
+  assert.equal(route.calls.length, 1);
+  assert.deepEqual(route.calls[0].body.glossary?.map(entry => entry.id), ['tb-15k']);
+
+  // Oversized TM examples across many paragraphs are capped to keep the request strictly within 4 MiB.
+  const line = `共鸣测试段落。${'测'.repeat(50)}`;
+  const tmEntries = Array.from({ length: 3 }, (_, i) => tmEntry({
+    source_text: `${line}${i}`,
+    target_text: 'T'.repeat(390) + i,
+  }));
+  const denseSource = Array.from({ length: 2_600 }, () => line).join('\n\n');
+  const denseRoute = documentRoute((_text, body) => documentResponse(body, text => `EN ${text.slice(0, 2)}`));
+  const denseCtrl = createWorkbenchController({
+    initialCapabilities: ['document-translation-v1'],
+    initialMode: 'manuscript',
+    getTmEntries: () => tmEntries,
+    getTermbaseEntries: () => [termbaseEntry('tb-dense', '共鸣测试', 'Resonance Test')],
+    streamPost: denseRoute.streamPost,
+  });
+  t.after(() => denseCtrl.dispose());
+  denseCtrl.setSendUserMemoryReferences(true);
+  denseCtrl.edit({ source: denseSource, target: '', direction: 'en', alignments: null });
+  await denseCtrl.startTranslateRun();
+  await waitUntil(() => denseRoute.calls.length === 1);
+  denseCtrl.resetRun();
+  const payload = denseRoute.calls[0].body;
+  assert.deepEqual(payload.glossary?.map(entry => entry.id), ['tb-dense']);
+  assert.ok(payload.examples.length > 0 && payload.examples.length < 2_600 * 3);
+  assert.ok(Buffer.byteLength(JSON.stringify(payload), 'utf8') <= 4 * 1024 * 1024);
+});
+
 async function waitUntil(predicate, limit = 200) {
   for (let i = 0; i < limit; i += 1) {
     if (predicate()) return;

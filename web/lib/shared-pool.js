@@ -113,28 +113,34 @@ function snapshot(row, environment) {
   };
 }
 
-export async function admitRequest(environment, kind, characters = 0) {
+const MAX_DOCUMENT_CHARACTERS = 200_000;
+
+export async function admitRequest(environment, kind, characters = 0, { partial = false } = {}) {
   if (!configured(environment)) return deny('shared_pool_unavailable');
-  if (!['terms', 'translations', 'meta', 'review'].includes(kind) || !Number.isSafeInteger(characters) || characters < 0 || characters > 2000 || (kind === 'translations' && characters === 0) || (kind === 'review' && characters !== 0)) return deny('shared_pool_unavailable');
+  const maxCharacters = partial && kind === 'translations' ? MAX_DOCUMENT_CHARACTERS : 2000;
+  if (!['terms', 'translations', 'meta', 'review'].includes(kind) || !Number.isSafeInteger(characters) || characters < 0 || characters > maxCharacters || (kind === 'translations' && characters === 0) || (kind === 'review' && characters !== 0)) return deny('shared_pool_unavailable');
   if (kind === 'translations' && environment.WUWATERM_TRANSLATION_ENABLED !== 'true') return deny('translation_disabled');
   const limits = environment.WUWATERM_RUNTIME_MODE === 'selfhost' ? environment.WUWATERM_LOCAL_LIMITS : POOL_LIMITS;
-  let row;
-  try {
-    row = await bounded(() => environment.DB.prepare(SQL).bind(
-      Number(kind === 'translations'), Number(kind === 'terms'), kind === 'translations' ? characters : 0, Number(kind === 'meta'),
+  const attempt = async (charge) => {
+    const row = await bounded(() => environment.DB.prepare(SQL).bind(
+      Number(kind === 'translations'), Number(kind === 'terms'), kind === 'translations' ? charge : 0, Number(kind === 'meta'),
       limits.upstreamPerMinute, limits.translationsPerMinute, limits.termsPerDay,
       limits.translationsPerDay, limits.charactersPerDay, limits.metaPerDay,
       Number(kind === 'review'), limits.reviewsPerDay,
     ).first());
+    if (row === null) return null;
+    if (!validRow(row, environment) || row.second_key !== row.clock || row.minute_key !== Math.floor(row.clock / 60) || row.day_key !== Math.floor(row.clock / 86400)) return deny('shared_pool_unavailable');
+    return { ok: true, day: row.day_key, reserved: charge };
+  };
+  const wanted = partial && kind === 'translations' ? Math.min(characters, limits.charactersPerDay) : characters;
+  try {
+    const first = await attempt(wanted);
+    if (first !== null) return first;
   } catch {
     // The reservation itself never answered, so nothing is known about the pool:
     // fail closed before any upstream call. A reservation that commits late stays
     // charged, and the caller is told only that the pool is unavailable.
     return deny('shared_pool_unavailable');
-  }
-  if (row !== null) {
-    if (!validRow(row, environment) || row.second_key !== row.clock || row.minute_key !== Math.floor(row.clock / 60) || row.day_key !== Math.floor(row.clock / 86400)) return deny('shared_pool_unavailable');
-    return { ok: true, day: row.day_key };
   }
   // The reservation answered and declined, so the database is demonstrably live;
   // this read only names the refusal and can never grant admission. Its own
@@ -146,15 +152,28 @@ export async function admitRequest(environment, kind, characters = 0) {
     const current = await bounded(() => environment.DB.prepare(SNAPSHOT_SQL).first());
     if (!validRow(current, environment)) return deny('shared_pool_unavailable');
     const s = snapshot(current, environment); const untilDay = 86400 - current.clock % 86400;
-    if (kind === 'translations' && (!s.translations.remaining || s.characters.remaining < characters)) return deny('translation_pool_exhausted', untilDay);
-    if (kind === 'terms' && !s.terms.remaining) return deny('terms_pool_exhausted', untilDay);
-    const sameDay = current.day_key === Math.floor(current.clock / 86400);
-    if (kind === 'meta' && sameDay && current.meta_used >= limits.metaPerDay) return deny('meta_pool_exhausted', untilDay);
-    if (kind === 'review' && sameDay && current.review_used >= limits.reviewsPerDay) return deny('reviews_pool_exhausted', untilDay);
     const minuteFull = current.minute_key === Math.floor(current.clock / 60)
       && (current.upstream_used >= limits.upstreamPerMinute
         || (kind === 'translations' && current.translation_minute_used >= limits.translationsPerMinute));
     if (current.second_key > current.clock) return deny('shared_pool_unavailable');
+    // For multi-unit document requests, reserve whatever daily characters remain so the stream can
+    // translate up to that budget and stop cleanly at a paragraph boundary.
+    if (partial && kind === 'translations' && s.translations.remaining > 0
+      && s.characters.remaining > 0 && s.characters.remaining < wanted
+      && !minuteFull && current.second_key < current.clock) {
+      try {
+        const second = await attempt(s.characters.remaining);
+        if (second !== null) return second;
+      } catch {
+        return deny('shared_pool_unavailable');
+      }
+      return deny('shared_pool_busy', 1);
+    }
+    if (kind === 'translations' && (!s.translations.remaining || s.characters.remaining < (partial ? 1 : characters))) return deny('translation_pool_exhausted', untilDay);
+    if (kind === 'terms' && !s.terms.remaining) return deny('terms_pool_exhausted', untilDay);
+    const sameDay = current.day_key === Math.floor(current.clock / 86400);
+    if (kind === 'meta' && sameDay && current.meta_used >= limits.metaPerDay) return deny('meta_pool_exhausted', untilDay);
+    if (kind === 'review' && sameDay && current.review_used >= limits.reviewsPerDay) return deny('reviews_pool_exhausted', untilDay);
     return deny('shared_pool_busy', minuteFull ? s.retry_after_seconds : 1);
   } catch { return deny('shared_pool_busy', 1); }
 }

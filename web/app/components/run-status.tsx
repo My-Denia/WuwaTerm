@@ -54,7 +54,10 @@ function statusLine(lang: UiLanguage, run: RunState, now: number, needsRecheck: 
   }
   if (runState === 'waiting') return fill(s.phaseWaiting, { s: run.waitUntil ? Math.max(0, Math.ceil((run.waitUntil - now) / 1000)) : 0 });
   if (runState === 'paused') {
-    if (run.stopCode && isQuotaPause(run.stopCode)) return fill(run.kind === 'term' ? s.phaseTermQuota : s.phaseQuota, { done, total });
+    if (run.stopCode && isQuotaPause(run.stopCode)) {
+      const template = run.kind === 'term' ? s.phaseTermQuota : run.kind === 'translate' ? s.phaseTranslateQuota : s.phaseQuota;
+      return fill(template, { done, total });
+    }
     if (sendingItem) return fill(s.phasePausedInFlight, { done, total, i });
     if (run.stopCode) {
       const failedItem = run.items.find(item => item.status === 'queued' && (item.attempt ?? 0) > 0);

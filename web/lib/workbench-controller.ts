@@ -286,6 +286,7 @@ export class WorkbenchController {
       runAbort: null,
       inflight: null,
       translateRun: null,
+      translateStreaming: false,
       pairAbort: null,
       waitTimeout: null,
       waitInterval: null,
@@ -474,6 +475,7 @@ export class WorkbenchController {
     this.rt.tmPrepareGeneration += 1;
     this.rt.inflight = null;
     this.rt.translateRun = null;
+    this.rt.translateStreaming = false;
     this.translationBaselines.clear();
   }
 
@@ -529,11 +531,15 @@ export class WorkbenchController {
       this.rt.activeStream = null;
       this.setState({ translating: false, inFlight: false, translationStream: null });
     }
-    const sending = this.state.run.kind === 'translate' ? this.state.run.items.find(item => item.status === 'sending') : undefined;
+    const sending = this.state.run.kind === 'translate'
+      ? (this.state.run.items.find(item => item.status === 'sending')
+        ?? (this.rt.translateStreaming ? this.state.run.items.find(item => item.status === 'queued') : undefined))
+      : undefined;
     if (!sending) return;
     this.rt.runAbort?.abort();
     this.rt.runAbort = null;
     this.rt.inflight = null;
+    this.rt.translateStreaming = false;
     // A revoked consent pauses the run: continuing sends the unit again without the references.
     if (revoked && !textChanged) {
       this.dispatchRun({ type: 'pause' });
@@ -584,6 +590,7 @@ export class WorkbenchController {
     this.rt.tmPrepareGeneration += 1;
     this.rt.inflight = null;
     this.rt.translateRun = null;
+    this.rt.translateStreaming = false;
   }
 
   private replaceDocumentState(nextPatch: Partial<WorkbenchSnapshot>, nextSemantic: SemanticState): void {

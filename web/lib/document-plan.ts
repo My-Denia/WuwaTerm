@@ -11,6 +11,9 @@ import type { Draft, PromptReferenceItem } from './workbench-model.ts';
 
 export type Range = { start: number; end: number };
 
+const DOCUMENT_REQUEST_LIMIT_BYTES = 4 * 1024 * 1024;
+const ENCODER = new TextEncoder();
+const utf8Bytes = (text: string) => ENCODER.encode(text).byteLength;
 const chars = (text: string) => Array.from(text);
 const cut = (list: readonly string[], range: Range) => list.slice(range.start, range.end).join('');
 
@@ -24,8 +27,6 @@ export function refsFrom(items: readonly PromptReferenceItem[] | null | undefine
 }
 
 export type Choice = { start: number; end: number; choice: 'official_pair' | 'not_a_term' | 'user_rendering'; rendering: string | null };
-
-const UNIT_REACH = 2000;
 
 export type DocumentInput = {
   draft: Draft;
@@ -49,36 +50,73 @@ export type DocumentInput = {
   references: { termbase: readonly TermbaseEntry[]; memory: TmSimilarIndex | null; basis: TmServiceBasis | null } | null;
 };
 
-/**
- * The editor paragraphs the next unit can reach, where personal references are looked up. A request translates one unit of at
- * most 2,000 characters from the first pending one, and searching all of a long manuscript for every unit would stall the page.
- */
-function nextParagraphs(source: string, scope: readonly Range[] | null, from: number) {
-  return segmentParagraphs(source).filter(p => p.coreEnd > from && p.coreStart < from + UNIT_REACH
-    && (!scope || scope.some(r => r.start < p.coreEnd && p.coreStart < r.end)));
+/** Every editor paragraph that overlaps the pending ranges of this request. */
+function pendingParagraphs(source: string, scope: readonly Range[] | null, done: readonly DoneRow[]) {
+  return segmentParagraphs(source).filter(p => (scope
+    ? scope.some(r => r.start < p.coreEnd && p.coreStart < r.end)
+    : !done.some(d => d.start <= p.coreStart && p.coreEnd <= d.end)));
 }
 
-function personalReferences(input: DocumentInput, from: number) {
-  const { references, direction, draft, scope } = input;
-  if (!references) return {};
-  const paragraphs = nextParagraphs(draft.source, scope, from);
-  const hits = new Set<string>();
-  const examples: object[] = [];
-  for (const paragraph of paragraphs) {
-    if (references.termbase.length) {
-      for (const hit of selectUserGlossaryReferences(references.termbase, paragraph.text, direction)) hits.add(hit.id);
+/**
+ * Selects personal glossary and similar TM references across the entire pending range while keeping the full JSON request
+ * within `budgetBytes` (the 4 MiB document route ceiling). Glossary hits are packed first across all pending paragraphs;
+ * memory examples follow in source order while space remains.
+ */
+function personalReferences(input: DocumentInput, budgetBytes: number) {
+  const { references, direction, draft, scope, done } = input;
+  if (!references || budgetBytes <= 0) return {};
+  const paragraphs = pendingParagraphs(draft.source, scope, done);
+  if (!paragraphs.length) return {};
+
+  let remainingBytes = budgetBytes;
+  const glossary: object[] = [];
+  if (references.termbase.length) {
+    let candidates = references.termbase.filter(entry => entry.direction === direction);
+    const hitIds = new Set<string>();
+    for (const paragraph of paragraphs) {
+      if (!candidates.length) break;
+      const found = selectUserGlossaryReferences(candidates, paragraph.text, direction);
+      if (!found.length) continue;
+      for (const hit of found) hitIds.add(hit.id);
+      candidates = candidates.filter(entry => !hitIds.has(entry.id));
     }
-    if (references.memory) {
-      const found = selectTmFewShotReferences(references.memory, paragraph.text, direction, {
-        currentTermsDbRevision: references.basis?.currentTermsDbRevision,
-        currentGameVersion: references.basis?.currentGameVersion,
-      });
-      examples.push(...found.map(item => ({ start: paragraph.coreStart, end: paragraph.coreEnd, ...item })));
+    const ordered = references.termbase.filter(entry => hitIds.has(entry.id)).map(entry => ({
+      id: entry.id, source: entry.source, target: entry.target, direction: entry.direction, kind: entry.kind, note: entry.note,
+    }));
+    const header = utf8Bytes(',"glossary":[]');
+    if (ordered.length && remainingBytes > header) {
+      let used = header;
+      for (const item of ordered) {
+        const cost = utf8Bytes(JSON.stringify(item)) + (glossary.length ? 1 : 0);
+        if (used + cost > remainingBytes) break;
+        used += cost;
+        glossary.push(item);
+      }
+      if (glossary.length) remainingBytes -= used;
     }
   }
-  const glossary = references.termbase.filter(entry => hits.has(entry.id)).map(entry => ({
-    id: entry.id, source: entry.source, target: entry.target, direction: entry.direction, kind: entry.kind, note: entry.note,
-  }));
+
+  const examples: object[] = [];
+  if (references.memory) {
+    const header = utf8Bytes(',"examples":[]');
+    if (remainingBytes > header) {
+      let used = header;
+      outer: for (const paragraph of paragraphs) {
+        const found = selectTmFewShotReferences(references.memory, paragraph.text, direction, {
+          currentTermsDbRevision: references.basis?.currentTermsDbRevision,
+          currentGameVersion: references.basis?.currentGameVersion,
+        });
+        for (const item of found) {
+          const entry = { start: paragraph.coreStart, end: paragraph.coreEnd, ...item };
+          const cost = utf8Bytes(JSON.stringify(entry)) + (examples.length ? 1 : 0);
+          if (used + cost > remainingBytes) break outer;
+          used += cost;
+          examples.push(entry);
+        }
+      }
+    }
+  }
+
   return { ...(glossary.length ? { glossary } : {}), ...(examples.length ? { examples } : {}) };
 }
 
@@ -123,16 +161,17 @@ export function documentRequest(input: DocumentInput) {
   const choices = documentMemory ? input.choices.filter(sendableChoice).map(c => (
     { start: c.start, end: c.end, choice: c.choice, ...(c.rendering === null ? {} : { rendering: c.rendering }) })) : [];
   const profiles = documentMemory ? sanitizeEntityProfiles(input.profiles) : [];
-  return {
+  const base = {
     source: draft.source,
     ...(input.to ? { to: input.to } : {}),
     ...(scope && !input.whole ? { scope: scope.map(({ start, end }) => ({ start, end })) } : {}),
     ...(done.length ? { done } : {}),
     ...(choices.length ? { choices } : {}),
     ...(profiles.length ? { profiles } : {}),
-    ...personalReferences(input, pendingFrom),
     document_memory: documentMemory,
     ...(input.promptReferences ? { include_prompt_references: true } : {}),
     ...(input.drafts ? { include_drafts: true } : {}),
   };
+  const budget = input.references ? DOCUMENT_REQUEST_LIMIT_BYTES - utf8Bytes(JSON.stringify(base)) : 0;
+  return { ...base, ...personalReferences(input, budget) };
 }

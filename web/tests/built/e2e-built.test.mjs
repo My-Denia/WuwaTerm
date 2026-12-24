@@ -74,7 +74,7 @@ test('built real routes use bound environment and D1 for the review-v2 visitor j
   const translation = await admitted('/api/documents/translations', post({ source: draft.source }), events);
   assert.equal(translation.segment.text, draft.target);
   assert.equal(translation.complete.status, 'done');
-  assert.deepEqual(upstream.calls.at(-1).body, { source: draft.source, max_units: 1 });
+  assert.deepEqual(upstream.calls.at(-1).body, { source: draft.source });
   await tick();
   const input = { ...draft, alignments: [{ source: { start: 0, end: 2, text: draft.source }, target: { start: 0, end: 6, text: draft.target } }] };
   const report = await admitted('/api/reviews', post(input));
