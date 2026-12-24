@@ -513,6 +513,13 @@ export function isUnsaid(draft: Draft): boolean {
   return unsaid.get(draft) ?? (draft.alignments === null && !!draft.target.trim() && !wroteHere(draft));
 }
 
+/**
+ * Whether it is known which part translates which: a person paired them, or this page's translations or the file say so
+ * and not only the paragraphs. A saved file keeps both and not which page wrote the words, so this decides alike before
+ * a save and after reopening.
+ */
+export const pairingKnown = (draft: Draft): boolean => draft.alignments !== null || (hasWritten(draft) && !isUnsaid(draft));
+
 /** A state shown in place of another keeps what it had been told, or is told apart by its texts. */
 export const settleUnsaid = (draft: Draft): void => void unsaid.set(draft, isUnsaid(draft));
 

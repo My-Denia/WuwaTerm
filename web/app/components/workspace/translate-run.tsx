@@ -3,7 +3,7 @@
 // By the translate button in manuscript mode: what a long source will do, continuing a partial translation, and the
 // running translation's progress. It subscribes by itself so the run clock does not re-render the editors.
 import { memo, useDeferredValue, useEffect, useMemo, useRef, type ReactNode } from 'react';
-import { hasWritten, planOf } from '../../../lib/draft-ownership.ts';
+import { pairingKnown, planOf } from '../../../lib/draft-ownership.ts';
 import { scalarLength } from '../../../lib/editor-coords';
 import { isLong } from '../../../lib/long-review.ts';
 import { fill, msg } from '../../../lib/messages';
@@ -70,7 +70,7 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   const notices = useMemo(() => {
     // What the press took as done shows from the start of the run: an edit of the source during it ends the line numbers.
     const hand = handNotices?.source === deferred.draft.source ? handNotices.notices : [];
-    const current = runActive || !hasWritten(deferred.draft) ? [] : planOf(deferred.draft).notices;
+    const current = runActive || !pairingKnown(deferred.draft) ? [] : planOf(deferred.draft).notices;
     return deferred.draft.target.trim() ? [...hand, ...current] : [];
   }, [deferred.draft, handNotices, runActive]);
   const translating = run.kind === 'translate';

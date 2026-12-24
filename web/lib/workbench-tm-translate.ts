@@ -3,7 +3,7 @@
 // comes back where it belongs. Zero React imports.
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
-  changeOf, documentOf, hasWritten, insertionOf, isUnsaid, markSaid, noteWritten, planOf, segmentRows, setDocument, writePair, writtenAt,
+  changeOf, documentOf, hasWritten, insertionOf, isUnsaid, markSaid, noteWritten, pairingKnown, planOf, segmentRows, setDocument, writePair, writtenAt,
 } from './draft-ownership.ts';
 import { draftSlot, translateUnit } from './document-stream.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
@@ -129,8 +129,8 @@ export function holdsFinishedTranslation(host: WorkbenchHost, d: Draft = host.ge
 
 /**
  * How a new run could go on from the boxes, if at all. 'known' when something says which part is missing: the manuscript
- * has alignments, or this page's translations wrote part of it. 'guess' when only the paragraphs say so, which a finished
- * translation that lost its blank lines matches just as well, so it is never the main action.
+ * has alignments, or this page's translations wrote part of it. 'guess' when that is only inferred from the paragraphs,
+ * which a finished translation that lost its blank lines matches just as well, so it is never the main action.
  */
 export function resumableTranslate(
   host: WorkbenchHost,
@@ -138,13 +138,14 @@ export function resumableTranslate(
   last: WorkbenchSnapshot['lastTranslation'] = host.getState().lastTranslation,
 ): 'known' | 'guess' | null {
   if (!d.source.trim() || !d.target.trim()) return null;
-  if (holdsFinishedTranslation(host, d)) return null;
+  // Where something says which part translates which, what waits says whether this translation is finished.
+  if (!hasWritten(d) && holdsFinishedTranslation(host, d)) return null;
   if (!buildTranslatePlan(host, d)) return null;
-  if (hasWritten(d)) return 'known';
+  if (pairingKnown(d)) return 'known';
   // A quick result left over from another source is not the start of this one.
-  if (last && last.text === d.target && last.source !== d.source) return null;
+  if (!hasWritten(d) && last && last.text === d.target && last.source !== d.source) return null;
   // The offer speaks in paragraphs, so with nothing else to go by the translation has to have fewer of them.
-  return paragraphCount(d.target) < paragraphCount(d.source) ? 'guess' : null;
+  return isUnsaid(d) || paragraphCount(d.target) < paragraphCount(d.source) ? 'guess' : null;
 }
 
 /**

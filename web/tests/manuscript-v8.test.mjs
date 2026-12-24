@@ -6,6 +6,7 @@ import { planOf } from '../lib/draft-ownership.ts';
 import { Document } from '../lib/ownership.ts';
 import { decodeState, encodeState } from '../lib/ownership-state.ts';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
+import { documentRoute } from './helpers/document-fake.mjs';
 import { buildFixtures } from '../scripts/build-manuscript-v8-fixtures.mjs';
 import { padContent } from '../scripts/build-manuscript-v3-fixtures.mjs';
 import { validateJsonSchema } from '../scripts/validate-json-schema.mjs';
@@ -122,6 +123,21 @@ test('an unsure pairing stays unsure in a new page instead of being paired in or
   controller.editText('target', 'Near.\n\nRain.');
   const held = await reopened(controller);
   assert.deepEqual([held.notices.map(notice => notice.kind), held.done], [['ambiguous'], []]);
+  controller.dispose();
+});
+
+test('right after a translation, a paragraph left waiting by hand is offered like in a new page', async () => {
+  const route = documentRoute(text => text.split('\n\n').map(line => `T(${line})`).join('\n\n'));
+  const controller = createWorkbenchController({ initialMode: 'manuscript', streamPost: route.streamPost });
+  controller.editText('source', '甲地。\n\n乙地。\n\n丙地。');
+  await controller.translateInReview();
+  // The third paragraph's translation is given to the second by hand.
+  assert.equal(controller.recordAlignment({ start: 5, end: 8, text: '乙地。' }, { start: 16, end: 22, text: 'T(丙地。)' }), true);
+  assert.equal((await reopened(controller)).resume, 'known');
+  // Paired by sentence order again, the pairing is a guess; a paragraph added since the translation does not hide it.
+  controller.resetAlignments();
+  controller.editText('source', '甲地。\n\n乙地。\n\n丙地。\n\n丁地。');
+  assert.equal((await reopened(controller)).resume, 'guess');
   controller.dispose();
 });
 
