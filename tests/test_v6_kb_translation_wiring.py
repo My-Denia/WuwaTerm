@@ -25,8 +25,7 @@ from wuwaterm.knowledge_db import KnowledgeBaseReader, compute_terms_db_revision
 from wuwaterm.domain_knowledge import (
     DomainKnowledgeCandidate,
     StructuredEntityFact,
-    domain_knowledge_prompt_token_budget,
-    estimate_prompt_tokens,
+    compact_domain_knowledge_char_cap,
     has_query_domain_context,
 )
 from wuwaterm.knowledge_builder import build_knowledge_database
@@ -112,10 +111,8 @@ def _add_outfit_dossier(kb_path: Path) -> None:
 
 
 def _within_compact_budget(body: str, source: str) -> bool:
-    """The documented render budget: 15% of source tokens, or the short floor."""
-    if estimate_prompt_tokens(body) <= domain_knowledge_prompt_token_budget(source):
-        return True
-    return len(source) <= 120 and len(body) <= 120
+    """The documented render ceiling: 200 chars for short sources, 800 otherwise."""
+    return len(body) <= compact_domain_knowledge_char_cap(source)
 
 
 def test_runtime_projects_v6_dossiers_senses_and_phrases(v6_artifact) -> None:
@@ -228,6 +225,120 @@ def test_official_phrase_requires_domain_context(v6_artifact) -> None:
     finally:
         runtime.close()
         service.close()
+
+
+def test_dictionary_covered_long_phrases_do_not_crowd_out_reliable_short_phrases(
+    tmp_path: Path,
+) -> None:
+    terms_db = tmp_path / "terms.db"
+    covered_long_phrases = (
+        ("共鸣解放终结技", "Resonance Liberation Finale"),
+        ("共鸣技能强化态", "Resonance Skill Overdrive"),
+        ("变奏技能协同击", "Intro Skill Coordination"),
+        ("延奏技能增幅阵", "Outro Skill Amplification"),
+        ("谐度破坏增幅", "Tune Break Boost"),
+    )
+    revision = make_terms_db(
+        terms_db,
+        records=(
+            TermRecord("resonator", "fixture", "1", "1", "清风", "Qingfeng"),
+            *(
+                TermRecord("core_term", "fixture", str(idx), str(idx), zh, en)
+                for idx, (zh, en) in enumerate(covered_long_phrases, start=10)
+            ),
+        ),
+    )
+    root = _write_structured_wutheringdata(tmp_path / "structured")
+    kb_path = tmp_path / "knowledge.db"
+    build_knowledge_database(
+        root,
+        kb_path,
+        terms_db_revision=revision,
+        source_provenance=_provenance(),
+    )
+    with closing(sqlite3.connect(kb_path)) as conn:
+        conn.executemany(
+            "INSERT OR REPLACE INTO kb_phrases(phrase_zh, phrase_en, support, dice, pmi) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [
+                *(
+                    (zh, en.casefold(), 120, 0.95, 11.0)
+                    for zh, en in covered_long_phrases
+                ),
+                ("恒谐", "Tune Concord", 57, 1.0, 12.4),
+                ("恒谐", "tune concord", 10, 0.80, 9.0),
+                ("共鸣模态", "Resonance Mode", 120, 0.98, 11.3),
+                ("音感仪", "Rectifier", 71, 0.88, 11.7),
+                ("暴击率", "crit rate", 180, 0.85, 10.2),
+                ("谐度", "tune", 347, 0.63, 8.6),
+                ("黑石", "tacetite", 283, 0.91, 9.7),
+                ("老大", "boss", 152, 0.39, 8.5),
+            ],
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO kb_entities(entity_id, entity_type, source_file, "
+            "source_id, zh, en, zh_norm, en_norm, trust_tier, context_gloss) "
+            "VALUES ('term:tc_dmg', 'term', 'fixture', 'tc_dmg', '恒谐伤害', "
+            "'Tune Concord DMG', '恒谐伤害', 'tuneconcorddmg', 'official_authoritative', '')"
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO kb_aliases(entity_id, alias_surface, alias_norm, "
+            "lang, alias_kind, trust_tier, lock_eligible) "
+            "VALUES ('term:tc_dmg', '恒谐', '恒谐', 'zh', 'fragment', 'official_derived', 0)"
+        )
+        conn.commit()
+
+    translator = _translator(terms_db, kb_path)
+    try:
+        source = (
+            "Qingfeng uses Resonance Liberation Finale, Resonance Skill Overdrive, "
+            "Intro Skill Coordination, Outro Skill Amplification, and Tune Break Boost "
+            "with a Rectifier, Crit. Rate, and Tune Concord on Tune teams against a "
+            "Tacetite-eating Boss. Players testing her rotation across longer "
+            "encounters note that timing each swap around her energy window keeps the "
+            "whole party cycling smoothly without dropping offensive uptime during "
+            "extended combat phases or boss transitions across difficult stages. "
+            "Consistent field positioning, measured stamina spending, and clear swap "
+            "cues let the squad maintain steady tempo through multiple waves even when "
+            "heavy enemy aggression forces defensive dodges or quick mid-combo cancels "
+            "between cooldown cycles.\n\n"
+            "This is a strong Resonance Mode option for Resonator teams that want "
+            "flexible team building without relying on narrow synergies or "
+            "high-investment copies."
+        )
+        _exact, plan = translator.plan_translation(source, to_chinese=True)
+        assert plan is not None and plan.domain_knowledge_render is not None
+        rendered = {
+            (cand.source_surface, cand.zh)
+            for cand in plan.domain_knowledge_render.selected_candidates
+        }
+        assert ("Tune Concord", "恒谐") in rendered
+        assert ("Resonance Mode", "共鸣模态") in rendered
+        assert ("Rectifier", "音感仪") in rendered
+        assert ("Crit. Rate", "暴击率") in rendered
+        assert ("Tune", "谐度") in rendered
+        assert ("Tacetite", "黑石") in rendered
+        assert ("Boss", "老大") not in rendered
+        for _zh, en in covered_long_phrases:
+            assert all(surf.casefold() != en.casefold() for surf, _ in rendered)
+
+        # A fragment alias ("恒谐" for "恒谐伤害") must not mask the complete
+        # official phrase "恒谐=Tune Concord" on the same span, and case-insensitive
+        # dedup preserves the table's official casing when rendering.
+        _exact_zh, plan_zh = translator.plan_translation(
+            "释放共鸣解放终结技触发恒谐。", to_chinese=False
+        )
+        assert plan_zh is not None and plan_zh.domain_knowledge_render is not None
+        assert any(
+            cand.source_surface == "恒谐" and cand.en == "Tune Concord"
+            for cand in plan_zh.domain_knowledge_render.selected_candidates
+        )
+        assert any(
+            "恒谐=Tune Concord" in line
+            for line in plan_zh.domain_knowledge_render.lines
+        )
+    finally:
+        translator.close_knowledge_reader()
 
 
 def test_locked_entity_still_gets_background_dossier_facts(v6_artifact) -> None:
@@ -374,13 +485,13 @@ def test_hard_negative_shield_stays_out_of_prompt_and_references(
 
 
 def test_hints_obey_the_compact_budget_and_never_leave_stale_references() -> None:
-    source = "TermA " + "a" * 1494
-    budget = domain_knowledge_prompt_token_budget(source)
-    assert budget == 56
+    source = "TermA " + "a" * 80
+    char_cap = compact_domain_knowledge_char_cap(source)
+    assert char_cap == 200
     candidate = DomainKnowledgeCandidate(
         entity_id="term:a",
         source_surface="TermA",
-        zh="甲" * 28,
+        zh="甲" * 130,
         en="TermA",
         entity_type="term",
         trust_tier="official_authoritative",
@@ -402,7 +513,7 @@ def test_hints_obey_the_compact_budget_and_never_leave_stale_references() -> Non
     )
     assert "TermA=" in render.body
     assert "ability:" not in render.body
-    assert estimate_prompt_tokens(render.body) <= budget
+    assert len(render.body) <= char_cap
     assert len(render.references) == 1
     # The trimmed hint is absent from the reference gloss too.
     assert render.references[0].gloss is None
@@ -436,7 +547,7 @@ def test_hints_obey_the_compact_budget_and_never_leave_stale_references() -> Non
     oversized = DomainKnowledgeCandidate(
         entity_id="term:b",
         source_surface="TermB",
-        zh="乙" * 120,
+        zh="乙" * 200,
         en="TermB",
         entity_type="term",
         trust_tier="official_authoritative",
@@ -517,8 +628,11 @@ def test_runtime_runs_no_second_prompt_admission(
         tp, "prepare_prompt_domain_knowledge_candidates", counted_prepare
     )
     try:
+        # Include an unlocked KB entity ("星辉") so ``assemble_request_evidence``
+        # exercises the single prompt-admission call rather than short-circuiting
+        # on an empty candidate list once dictionary-covered phrases are skipped.
         _exact, plan = translator.plan_translation(
-            "清风挥出风刃。", to_chinese=False
+            "清风在星辉下挥出风刃。", to_chinese=False
         )
         assert plan is not None and plan.evidence_ledger is not None
         assert calls == 1

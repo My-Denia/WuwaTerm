@@ -46,16 +46,11 @@ from .entity_scope import (
     scope_archive_facts,
 )
 from .domain_knowledge import (
-    DEFAULT_PROMPT_KNOWLEDGE_LONG_MIN_CHARS,
-    DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS,
-    DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
     DomainKnowledgeCandidate,
     StructuredEntityFact,
     archive_anchor_surfaces,
     candidate_needs_domain_context,
     compact_domain_knowledge_char_cap,
-    domain_knowledge_prompt_token_budget,
-    estimate_prompt_tokens,
     is_reliable_complete_official_candidate,
     prepare_prompt_domain_knowledge_candidates,
 )
@@ -1528,7 +1523,6 @@ def render_compact_domain_knowledge(
     templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
     source_text: str = "",
     max_chars: int | None = None,
-    token_ratio: float = DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
     structured_facts: Sequence[StructuredEntityFact] = (),
 ) -> CompactDomainKnowledgeRender:
     """Render the immutable final compact KB block for one request.
@@ -1536,17 +1530,12 @@ def render_compact_domain_knowledge(
     One line per source surface (``source=target``), aggregated when several
     entities share a surface. Fragment surfaces keep the full-name offer, and
     contested surfaces keep every target plus a compact field tag and optional
-    single-target gloss. Anchored facts for already locked/referenced entities
-    render first as read-only background (``surface — facts``), never as a
-    second ``source=target`` line. Everything shares one budget: the joined
-    body stays within the source-relative mixed-script token limit (default
-    ``<= 15%``), the 120-char floor for very short sources, and the character
-    ceiling (400 for a short source, scaling with a long one up to 800 -- see
-    ``compact_domain_knowledge_char_cap``). A long source splits that budget
-    between background facts and soft KB lines instead of letting the first
-    kind consume it all. The returned candidate list, background facts, lines,
-    block and prompt-reference records are the exact final selection, and a
-    hint trimmed by the budget is absent from all of them.
+    single-target gloss. Budget is a pure character ceiling (200 for short
+    sources <= 120 chars, 800 otherwise -- see ``compact_domain_knowledge_char_cap``),
+    filled in strict priority order: anchored dossier background lines, then
+    KB base lines, then type tags, then hints and glosses. When the ceiling is
+    hit, optional glosses/hints and tags drop before any base or dossier line,
+    and a tag never renders without its base line.
     """
     renderable = renderable_kb_candidates(selected, to_chinese=to_chinese)
     facts_by_entity = _facts_by_entity(structured_facts)
@@ -1555,45 +1544,6 @@ def render_compact_domain_knowledge(
     char_cap = compact_domain_knowledge_char_cap(source_text, max_chars=max_chars)
     if char_cap <= 0:
         return CompactDomainKnowledgeRender()
-    token_limit = domain_knowledge_prompt_token_budget(
-        source_text, token_ratio=token_ratio
-    )
-    short_floor = (
-        bool(source_text)
-        and len(source_text) <= DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS
-    )
-    rendered_lines: list[str] = []
-
-    def _fits_body(
-        trial_body: str,
-        *,
-        char_limit: int | None = None,
-        token_cap: int | None = None,
-    ) -> bool:
-        if len(trial_body) > (char_cap if char_limit is None else char_limit):
-            return False
-        effective_token_limit = token_limit if token_cap is None else token_cap
-        if (
-            effective_token_limit > 0
-            and estimate_prompt_tokens(trial_body) > effective_token_limit
-        ):
-            return (
-                short_floor
-                and len(trial_body) <= DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS
-            )
-        return True
-
-    def _fits(
-        variant: str,
-        *,
-        char_limit: int | None = None,
-        token_cap: int | None = None,
-    ) -> bool:
-        return _fits_body(
-            "\n".join((*rendered_lines, variant)),
-            char_limit=char_limit,
-            token_cap=token_cap,
-        )
 
     grouped: dict[str, list[DomainKnowledgeCandidate]] = {}
     for candidate in renderable:
@@ -1603,39 +1553,7 @@ def render_compact_domain_knowledge(
         if fact.anchored:
             anchored_groups.setdefault(fact.entity_id, []).append(fact)
 
-    # A long manuscript paragraph often carries both a locked entity's dossier
-    # background and many unlocked official KB surfaces. Background facts are
-    # optional context, so they must not consume the whole budget first: past
-    # the long-source threshold the soft KB keeps a reservation (at most half
-    # the cap and token budget, only as much as its base lines need) and the
-    # background renders inside what remains. A short source keeps the
-    # original order and budget exactly.
-    background_char_limit = char_cap
-    background_token_cap = token_limit
-    if (
-        len(source_text) > DEFAULT_PROMPT_KNOWLEDGE_LONG_MIN_CHARS
-        and grouped
-        and anchored_groups
-    ):
-        kb_base_body = "\n".join(
-            _kb_group_line(group, to_chinese=to_chinese)[0]
-            for group in grouped.values()
-        )
-        # +1 for the newline that joins a KB line to the background body (and
-        # for the token estimate's ceiling), so a full background never eats
-        # the reserved KB line by exactly the separator.
-        background_char_limit = max(
-            0, char_cap - min(char_cap // 2, len(kb_base_body) + 1)
-        )
-        background_token_cap = max(
-            0,
-            token_limit
-            - min(token_limit // 2, estimate_prompt_tokens(kb_base_body) + 1),
-        )
-
-    # Background facts for entities the request already names through a lock or
-    # a dictionary reference: the locked ``source=target`` line already exists,
-    # so this only adds the dossier slots that line cannot carry.
+    rendered_lines: list[str] = []
     background_facts: list[StructuredEntityFact] = []
     for entity_id in sorted(
         anchored_groups,
@@ -1651,25 +1569,13 @@ def render_compact_domain_knowledge(
         ):
             continue
         line = f"{surface} — {hint}"
-        if not _fits(
-            line,
-            char_limit=background_char_limit,
-            token_cap=background_token_cap,
-        ):
-            continue
-        rendered_lines.append(line)
-        background_facts.append(replace(group_facts[0], hint=hint))
+        if len("\n".join((*rendered_lines, line))) <= char_cap:
+            rendered_lines.append(line)
+            background_facts.append(replace(group_facts[0], hint=hint))
 
     background_lines = tuple(rendered_lines)
     entries: list[
-        tuple[
-            str,
-            str,
-            str,
-            tuple[str, ...],
-            tuple[tuple[str, bool, bool], ...],
-            bool,
-        ]
+        tuple[str, str, str, str, str, tuple[str, ...], str]
     ] = []
     for source, group in grouped.items():
         base_line, targets = _kb_group_line(group, to_chinese=to_chinese)
@@ -1687,7 +1593,7 @@ def render_compact_domain_knowledge(
             tags: list[str] = []
             for candidate in group:
                 tag = candidate.entity_type.strip()
-                if tag and tag not in tags:
+                if tag and tag != "official_phrase" and tag not in tags:
                     tags.append(tag)
             joined = ""
             for tag in tags:
@@ -1709,112 +1615,61 @@ def render_compact_domain_knowledge(
             gloss_parts = tuple(glosses)
             if gloss_parts:
                 gloss_text = " — " + " / ".join(gloss_parts)
-        # The v6 hint ranks above the gloss (a dossier slot or a real sense
-        # conflict is more useful than prose) but never above the base pair:
-        # the fallback chain always leaves the plain term line.
         hint_text = _group_hint(group, facts_by_entity)
         hint_suffix = f"; {hint_text}" if hint_text else ""
-        variants: tuple[tuple[str, bool, bool], ...] = (
-            (
-                base_line + tags_text + hint_suffix + gloss_text,
-                bool(hint_text),
-                bool(gloss_parts),
-            ),
-            (base_line + tags_text + hint_suffix, bool(hint_text), False),
-            (base_line + tags_text + gloss_text, False, bool(gloss_parts)),
-            (base_line + tags_text, False, False),
-            (base_line, False, False),
-        )
-        protected = (
-            not ambiguous
-            and all(
-                is_reliable_complete_official_candidate(candidate)
-                and _kb_candidate_full_name(candidate, to_chinese=to_chinese) is None
-                for candidate in group
-            )
-        )
         entries.append(
-            (source, base_line, hint_text, gloss_parts, variants, protected)
+            (source, base_line, tags_text, hint_text, hint_suffix, gloss_parts, gloss_text)
         )
 
-    def _layout(
+    planned: list[str | None] = [None] * len(entries)
+    hinted_indices = [False] * len(entries)
+    glossed_indices = [False] * len(entries)
+
+    def _fits_planned(
         *,
-        reserve_protected: bool,
-        allowed: set[int] | None,
-    ) -> tuple[list[str | None], list[bool], list[bool]]:
-        planned: list[str | None] = [None] * len(entries)
-        hinted = [False] * len(entries)
-        glossed = [False] * len(entries)
+        trial_index: int | None = None,
+        trial_line: str | None = None,
+    ) -> bool:
+        lines = [*background_lines]
+        for index, line in enumerate(planned):
+            if index == trial_index and trial_line is not None:
+                lines.append(trial_line)
+            elif line is not None:
+                lines.append(line)
+        return len("\n".join(lines)) <= char_cap
 
-        def _fits_planned(
-            *,
-            trial_index: int | None = None,
-            trial_line: str | None = None,
-        ) -> bool:
-            lines = [*background_lines]
-            for index, line in enumerate(planned):
-                if index == trial_index and trial_line is not None:
-                    lines.append(trial_line)
-                elif line is not None:
-                    lines.append(line)
-            return _fits_body("\n".join(lines))
+    # Tier 2: KB base lines in candidate order.
+    for index, entry in enumerate(entries):
+        if _fits_planned(trial_index=index, trial_line=entry[1]):
+            planned[index] = entry[1]
 
-        reserved: set[int] = set()
-        if reserve_protected:
-            for index, entry in enumerate(entries):
-                if allowed is not None and index not in allowed:
-                    continue
-                if not entry[5]:
-                    continue
-                base_line = entry[1]
-                if _fits_planned(trial_index=index, trial_line=base_line):
-                    planned[index] = base_line
-                    reserved.add(index)
+    # Tier 3: type tags for placed entries from leftover budget.
+    for index, entry in enumerate(entries):
+        if planned[index] is None or not entry[2]:
+            continue
+        tagged = entry[1] + entry[2]
+        if _fits_planned(trial_index=index, trial_line=tagged):
+            planned[index] = tagged
 
-        for index, (
-            _source,
-            base_line,
-            _hint_text,
-            _gloss_parts,
-            variants,
-            _protected,
-        ) in enumerate(entries):
-            if allowed is not None and index not in allowed:
+    # Tier 4: hints and glosses for placed entries from leftover budget.
+    for index, (_src, _base, _tags, hint_text, hint_suffix, gloss_parts, gloss_text) in enumerate(
+        entries
+    ):
+        prefix = planned[index]
+        if prefix is None or (not hint_suffix and not gloss_text):
+            continue
+        for suffix, has_hint, has_gloss in (
+            (hint_suffix + gloss_text, bool(hint_text), bool(gloss_parts)),
+            (hint_suffix, bool(hint_text), False),
+            (gloss_text, False, bool(gloss_parts)),
+        ):
+            if not suffix:
                 continue
-            if index in reserved:
-                for variant, includes_hint, includes_gloss in variants[:-1]:
-                    if not variant or variant == base_line:
-                        continue
-                    planned[index] = variant
-                    if _fits_planned():
-                        hinted[index] = includes_hint
-                        glossed[index] = includes_gloss
-                        break
-                    planned[index] = base_line
-                continue
-            for variant, includes_hint, includes_gloss in variants:
-                if not variant:
-                    continue
-                planned[index] = variant
-                if _fits_planned():
-                    hinted[index] = includes_hint
-                    glossed[index] = includes_gloss
-                    break
-                planned[index] = None
-            else:
-                planned[index] = None
-        return planned, hinted, glossed
-
-    baseline_planned, _, _ = _layout(reserve_protected=False, allowed=None)
-    baseline_kept = {
-        index for index, line in enumerate(baseline_planned) if line is not None
-    }
-    allowed = baseline_kept | {
-        index for index, entry in enumerate(entries) if entry[5]
-    }
-    planned, hinted_indices, glossed_indices = _layout(
-        reserve_protected=True, allowed=allowed
-    )
+            if _fits_planned(trial_index=index, trial_line=prefix + suffix):
+                planned[index] = prefix + suffix
+                hinted_indices[index] = has_hint
+                glossed_indices[index] = has_gloss
+                break
 
     kept_surface_order: list[str] = []
     rendered_hints: dict[str, str] = {}
@@ -1822,7 +1677,7 @@ def render_compact_domain_knowledge(
     for index, entry in enumerate(entries):
         if planned[index] is None:
             continue
-        source, _base_line, hint_text, gloss_parts, _variants, _protected = entry
+        source, _base_line, _tags, hint_text, _hint_suffix, gloss_parts, _gloss_text = entry
         kept_surface_order.append(source)
         if hinted_indices[index]:
             rendered_hints[source] = hint_text
@@ -2352,7 +2207,6 @@ def assemble_request_evidence(
     single_newline_paragraphs: bool = False,
     templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
     max_chars: int | None = None,
-    token_ratio: float = DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
     structured_facts: Sequence[StructuredEntityFact] = (),
     context: TranslationContextProtocol | None = None,
     official_names: Sequence[tuple[str, str]] = (),
@@ -2454,7 +2308,6 @@ def assemble_request_evidence(
         templates=templates,
         source_text=source_text,
         max_chars=max_chars,
-        token_ratio=token_ratio,
         structured_facts=structured_facts,
     )
     kb_render = replace(kb_render, admitted_references=refs)

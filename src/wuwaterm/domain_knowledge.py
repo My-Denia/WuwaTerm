@@ -75,19 +75,13 @@ KnowledgeDecisionReason = Literal[
 DEFAULT_MAX_CANDIDATES = 8
 DEFAULT_MAX_SCALARS = 400
 
-# Compact prompt knowledge block budget. The rendered lines (not the fixed
-# instruction/header) are capped to a hard fraction of the source text's
-# estimated tokens, with a small floor so a short sentence can still fit one
-# entry and the existing global scalar ceiling as the absolute cap.
-DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO = 0.15
-DEFAULT_PROMPT_KNOWLEDGE_MIN_CHARS = 120
-DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS = DEFAULT_MAX_SCALARS
-# A whole manuscript paragraph is not a sentence: past this source length the
-# compact block may grow with the source (one prompt char per five source
-# chars) up to the long-form ceiling. The 15% token ratio stays the hard limit,
-# so a long English source still renders far less than the ceiling.
-DEFAULT_PROMPT_KNOWLEDGE_LONG_MIN_CHARS = 1500
-DEFAULT_PROMPT_KNOWLEDGE_LONG_MAX_CHARS = 800
+# Compact prompt knowledge block character ceilings. Short sources (<= 120
+# chars) cap at 200 chars so one sentence never pulls in a long gloss block;
+# longer segments use a uniform 800-char ceiling. Upstream admission still
+# bounds candidate count (8) and scalar budget (400).
+DEFAULT_PROMPT_KNOWLEDGE_SHORT_SOURCE_CHARS = 120
+DEFAULT_PROMPT_KNOWLEDGE_SHORT_MAX_CHARS = 200
+DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS = 800
 
 
 def compact_domain_knowledge_char_cap(
@@ -95,46 +89,14 @@ def compact_domain_knowledge_char_cap(
 ) -> int:
     """Character ceiling for the compact KB block at this source length.
 
-    A caller-supplied ``max_chars`` is authoritative. Otherwise a short source
-    keeps the documented 400-scalar ceiling exactly, and a longer one scales
-    smoothly from it up to 800; the source-relative token budget is applied
-    separately and can only make the final block smaller.
+    A caller-supplied ``max_chars`` is authoritative. Otherwise short sources
+    (<= 120 chars) cap at 200 chars and longer sources cap at 800 chars.
     """
     if max_chars is not None:
         return max_chars
-    if len(source_text) <= DEFAULT_PROMPT_KNOWLEDGE_LONG_MIN_CHARS:
-        return DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS
-    return max(
-        DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS,
-        min(DEFAULT_PROMPT_KNOWLEDGE_LONG_MAX_CHARS, len(source_text) // 5),
-    )
-
-
-def estimate_prompt_tokens(text: str) -> int:
-    """Tokenizer-free mixed-script prompt budget estimate.
-
-    Non-ASCII scalars count as one token each and ASCII scalars as a quarter
-    token (four characters per token). It is a budget unit, never a billing
-    figure.
-    """
-    if not text:
-        return 0
-    total = 0.0
-    for char in text:
-        total += 1.0 if ord(char) > 127 else 0.25
-    return math.ceil(total)
-
-
-def domain_knowledge_prompt_token_budget(
-    source_text: str,
-    *,
-    token_ratio: float = DEFAULT_PROMPT_KNOWLEDGE_TOKEN_RATIO,
-) -> int:
-    """Hard token budget for the dynamic domain-knowledge prompt lines."""
-    tokens = estimate_prompt_tokens(source_text)
-    if tokens <= 0:
-        return 0
-    return max(1, int(tokens * token_ratio))
+    if source_text and len(source_text) <= DEFAULT_PROMPT_KNOWLEDGE_SHORT_SOURCE_CHARS:
+        return DEFAULT_PROMPT_KNOWLEDGE_SHORT_MAX_CHARS
+    return DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS
 
 PARTIAL_SURFACE_MIN_CJK_CHARS = 3
 PARTIAL_SURFACE_MIN_LATIN_CHARS = 4
@@ -189,6 +151,16 @@ _WUWA_ELEMENT_CJK_EXEMPT: frozenset[str] = frozenset(
 # below jieba's frequency-24 cutoff that collide with game entities.
 _ORDINARY_CJK_HOMOGRAPH_SUPPLEMENT: frozenset[str] = frozenset(
     {"咖喱", "白芷", "安可", "变焦"}
+)
+
+WUWA_GAME_TITLE_PATTERNS: tuple[str, ...] = (
+    r"wuthering\s+waves",
+    r"鸣潮",
+    r"\bwuwa\b",
+)
+_WUWA_GAME_TITLE_RE = re.compile(
+    "|".join(WUWA_GAME_TITLE_PATTERNS),
+    re.IGNORECASE,
 )
 
 # Compact Wuthering Waves domain markers (deliberately excluding out-of-KB
@@ -894,6 +866,48 @@ def _covered_by_longer_span(
     )
 
 
+_TERM_WORD_RE = re.compile(r"[A-Za-z]+")
+
+
+def _is_term_styled_compound_official_phrase(
+    text: str,
+    candidate: DomainKnowledgeCandidate,
+    ungrounded_spans: Sequence[tuple[int, int]],
+) -> bool:
+    """True when a non-homograph compound official phrase is written as a term.
+
+    English source: every non-function word in each occurrence lacking local
+    paragraph evidence must be capitalized (``Tune Concord``, ``Off-Tune``;
+    not lowercase prose like ``new solar``).
+    Chinese source: the phrase table's official English rendering must contain
+    an uppercase letter (so lowercase ordinary phrases like ``certain
+    resonators`` never relax across paragraphs).
+    """
+    if candidate.entity_type != "official_phrase":
+        return False
+    surface = candidate.source_surface.strip()
+    if not surface or is_homograph_risk_surface(surface):
+        return False
+    if is_single_latin_word(surface) and "-" not in surface:
+        return False
+    if has_cjk(surface):
+        return any(ch.isupper() for ch in candidate.en)
+    if not ungrounded_spans:
+        return False
+    for start, end in ungrounded_spans:
+        words = _TERM_WORD_RE.findall(text[start:end])
+        saw_content = False
+        for word in words:
+            if word.casefold() in _PARTIAL_MISMATCH_STOPWORDS:
+                continue
+            saw_content = True
+            if not word[0].isupper():
+                return False
+        if not saw_content:
+            return False
+    return True
+
+
 def _prompt_candidate_has_domain_context(
     text: str,
     candidate: DomainKnowledgeCandidate,
@@ -913,8 +927,11 @@ def _prompt_candidate_has_domain_context(
     Unconfirmed or uncertain scoped references from the global collision set
     never mask positions here. If any valid occurrence lacks local evidence,
     the whole global candidate line is dropped rather than partially applied
-    to one paragraph. The candidate's own surface is blanked before marker
-    scanning; own and weak candidate surfaces never vouch for it.
+    to one paragraph, except that term-styled non-homograph compound
+    ``official_phrase`` candidates may relax across paragraphs when the segment
+    explicitly names the game (``WUWA_GAME_TITLE_PATTERNS``). The candidate's
+    own surface is blanked before marker scanning; own and weak candidate
+    surfaces never vouch for it.
     """
     own_norm = normalize_text(candidate.source_surface)
     full_spans = _full_surface_variant_spans(
@@ -935,54 +952,62 @@ def _prompt_candidate_has_domain_context(
     )
     if not valid_spans:
         return False
-    location_indices: set[int] = set()
-    for span_start, span_end in valid_spans:
+    spans_by_paragraph: dict[int, list[tuple[int, int]]] = {}
+    for span in valid_spans:
+        span_start, span_end = span
         for index, (paragraph_start, paragraph_end) in enumerate(paragraphs):
             if paragraph_start < span_end and span_start < paragraph_end:
-                location_indices.add(index)
-    if not location_indices:
+                spans_by_paragraph.setdefault(index, []).append(span)
+    if not spans_by_paragraph:
         return False
     allow_self_marker = (
-        _is_canonical_official_surface(candidate)
+        is_canonical_official_surface(candidate)
         and _text_has_wuwa_domain_marker(
             candidate.source_surface, prompt_only=True
         )
     )
     allow_gloss_grounded = _is_gloss_grounded_alias(candidate)
-    for index in sorted(location_indices):
+    ungrounded_spans: list[tuple[int, int]] = []
+    for index in sorted(spans_by_paragraph):
         paragraph = paragraphs[index]
         paragraph_start, paragraph_end = paragraph
         masked = _mask_paragraph_spans(text, paragraph, valid_spans)
-        if _text_has_wuwa_domain_marker(masked, prompt_only=True):
-            continue
-        if allow_self_marker and _text_has_wuwa_domain_marker(
-            text[paragraph_start:paragraph_end], prompt_only=True
-        ):
-            continue
         if (
-            allow_gloss_grounded
-            and _GAME_COMBAT_LATIN_PHRASE_RE.search(masked) is not None
-        ):
-            continue
-        if any(
-            paragraph_start <= span_start
-            and span_end <= paragraph_end
-            for span_start, span_end in known_evidence_spans
-        ):
-            continue
-        if any(
-            entity_id != candidate.entity_id
-            and other_norm != own_norm
-            and any(
+            _text_has_wuwa_domain_marker(masked, prompt_only=True)
+            or (
+                allow_self_marker
+                and _text_has_wuwa_domain_marker(
+                    text[paragraph_start:paragraph_end], prompt_only=True
+                )
+            )
+            or (
+                allow_gloss_grounded
+                and _GAME_COMBAT_LATIN_PHRASE_RE.search(masked) is not None
+            )
+            or any(
                 paragraph_start <= span_start
                 and span_end <= paragraph_end
-                for span_start, span_end in other_spans
+                for span_start, span_end in known_evidence_spans
             )
-            for entity_id, other_norm, other_spans in reliable_evidence
+            or any(
+                entity_id != candidate.entity_id
+                and other_norm != own_norm
+                and any(
+                    paragraph_start <= span_start
+                    and span_end <= paragraph_end
+                    for span_start, span_end in other_spans
+                )
+                for entity_id, other_norm, other_spans in reliable_evidence
+            )
         ):
             continue
+        ungrounded_spans.extend(spans_by_paragraph[index])
+    if not ungrounded_spans:
+        return True
+    if not _is_term_styled_compound_official_phrase(text, candidate, ungrounded_spans):
         return False
-    return True
+    masked_segment = _mask_paragraph_spans(text, (0, len(text)), valid_spans)
+    return _WUWA_GAME_TITLE_RE.search(masked_segment) is not None
 
 
 def _effective_gloss_bm25_ceiling(corpus_size: int | None) -> float:
@@ -1343,7 +1368,7 @@ def is_reliable_complete_official_candidate(
     )
 
 
-def _is_canonical_official_surface(candidate: DomainKnowledgeCandidate) -> bool:
+def is_canonical_official_surface(candidate: DomainKnowledgeCandidate) -> bool:
     """True when the candidate's surface is its own official pair side."""
     if _TRUST_TIER_PRIORITY[candidate.trust_tier] > _TRUST_TIER_PRIORITY["official_derived"]:
         return False
@@ -1412,7 +1437,7 @@ def _can_authorize_prompt_context(
         candidate.evidence_tier in ("exact_surface", "exact_alias")
         and candidate.entity_type not in _PROMPT_NON_AUTHORIZING_ENTITY_TYPES
         and not candidate_needs_domain_context(candidate)
-        and _is_canonical_official_surface(candidate)
+        and is_canonical_official_surface(candidate)
         and _is_prompt_authorizing_surface(candidate.source_surface)
     )
 

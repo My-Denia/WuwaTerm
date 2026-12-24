@@ -2071,6 +2071,133 @@ def test_prompt_context_gate_checks_independent_evidence_at_location():
         )
         assert evaluate_knowledge_admission(query_text, [query]).candidates == (query,)
 
+    # Cross-paragraph relaxation applies only to term-styled compound phrases:
+    # lowercase English prose and Chinese phrases with all-lowercase English
+    # renderings stay strictly per-paragraph even when paragraph 1 has multiple
+    # game terms.
+    for leak_text, surface, zh_val, en_val, locked in (
+        (
+            "I visited Jinzhou in Wuthering Waves.\n\nThe new solar panels power the school.",
+            "new solar",
+            "换日",
+            "new solar",
+            ("Jinzhou",),
+        ),
+        (
+            "I like Tacet Discords and a Tacet Discord.\n\n"
+            "The new solar panels power the school.",
+            "new solar",
+            "换日",
+            "new solar",
+            (),
+        ),
+        (
+            "物理课上我们学习了衍射和导电。\n\n电影中部分角色的表演令人难忘。",
+            "部分角色",
+            "部分角色",
+            "certain resonators",
+            ("衍射", "导电"),
+        ),
+        (
+            "我玩过鸣潮（Wuthering Waves）。\n\n这部电影里部分角色的表演很出色。",
+            "部分角色",
+            "部分角色",
+            "certain resonators",
+            (),
+        ),
+        (
+            "New Solar Inc. opened a factory in Jinzhou, China.\n\n"
+            "New Solar Inc. employs 300 people.",
+            "New Solar",
+            "换日",
+            "New Solar",
+            ("Jinzhou",),
+        ),
+        (
+            "New Solar Inc. employs 300 people.\n\n"
+            "New Solar Inc. opened a factory in Jinzhou, China.",
+            "New Solar",
+            "换日",
+            "New Solar",
+            ("Jinzhou",),
+        ),
+        (
+            "JINZHOU APPROVES NEW SOLAR PANELS\n\n"
+            "New Solar Inc. won the contract.",
+            "NEW SOLAR",
+            "换日",
+            "New Solar",
+            ("Jinzhou",),
+        ),
+        (
+            "New Solar Inc. won the contract.\n\n"
+            "JINZHOU APPROVES NEW SOLAR PANELS",
+            "New Solar",
+            "换日",
+            "New Solar",
+            ("Jinzhou",),
+        ),
+    ):
+        leak_phrase = cand(
+            leak_text,
+            surface,
+            zh_val,
+            f"official_phrase:{zh_val}:{en_val}",
+            entity_type="official_phrase",
+            en=en_val,
+            score=1.8,
+            evidence_tier="exact_surface",
+        )
+        assert (
+            prepare_prompt_domain_knowledge_candidates(
+                leak_text, (leak_phrase,), locked_surfaces=locked
+            )
+            == ()
+        ), leak_text
+
+    # A title-cased English term ("Tune Concord") or Chinese phrase whose table
+    # rendering carries uppercase ("Tune Concord") relaxes across paragraphs
+    # only when the segment explicitly names the game.
+    guide_text = "Wuthering Waves guide.\n\nUse Tune Concord first."
+    tc_phrase = cand(
+        guide_text,
+        "Tune Concord",
+        "恒谐",
+        "official_phrase:恒谐:Tune Concord",
+        entity_type="official_phrase",
+        en="Tune Concord",
+        score=2.0,
+        evidence_tier="exact_surface",
+    )
+    assert prepare_prompt_domain_knowledge_candidates(guide_text, (tc_phrase,)) == (
+        tc_phrase,
+    )
+    zh_guide = "鸣潮攻略。\n\n优先触发恒谐。"
+    zh_tc_upper = cand(
+        zh_guide,
+        "恒谐",
+        "恒谐",
+        "official_phrase:恒谐:Tune Concord",
+        entity_type="official_phrase",
+        en="Tune Concord",
+        score=2.0,
+        evidence_tier="exact_surface",
+    )
+    assert prepare_prompt_domain_knowledge_candidates(zh_guide, (zh_tc_upper,)) == (
+        zh_tc_upper,
+    )
+    zh_tc_lower = cand(
+        zh_guide,
+        "恒谐",
+        "恒谐",
+        "official_phrase:恒谐:tune concord",
+        entity_type="official_phrase",
+        en="tune concord",
+        score=2.0,
+        evidence_tier="exact_surface",
+    )
+    assert prepare_prompt_domain_knowledge_candidates(zh_guide, (zh_tc_lower,)) == ()
+
     # Cross-game or generic English markers do not authorize prompt candidates,
     # while the standalone query API keeps its original marker behavior.
     for cross_text in (
