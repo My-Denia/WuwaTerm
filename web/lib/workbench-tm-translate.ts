@@ -429,10 +429,10 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const nextDraft: Draft = { ...workingDraft, target: nextTarget, alignments: nextAlignments };
     setDocument(nextDraft, landed);
     // The review view's segment holding this unit's source, which may hold several units: as the view was cut before the
-    // reply landed, or after it while the whole manuscript still counted as one segment.
-    const cut = segmentInputs(workingDraft).items;
-    const segmentIndex = (cut.length > 1 ? cut : segmentInputs(nextDraft).items)
-      .find(({ pair }) => pair.source.core_start <= unitCore.start && unitCore.start < pair.source.core_end)?.pair.index
+    // reply landed, or else after it. While the whole manuscript counts as one segment, the view cannot say which.
+    const cut = [workingDraft, nextDraft].map(draft => segmentInputs(draft).items).find(items => items.length > 1);
+    const segmentIndex = cut
+      ?.find(({ pair }) => pair.source.core_start <= unitCore.start && unitCore.start < pair.source.core_end)?.pair.index
       ?? item.index;
     host.recordTranslationBaseline(plan.direction, sourceCore, {
       // Without the space Core puts before a continuation: it is no part of the translation.
