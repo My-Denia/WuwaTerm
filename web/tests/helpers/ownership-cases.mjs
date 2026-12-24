@@ -1,5 +1,6 @@
 // One scenario of fixtures/document-ownership.json, played as tests/test_document_ownership.py plays it.
 import assert from 'node:assert/strict';
+import { edited } from '../../lib/draft-ownership.ts';
 import { Document, edit, land, mark, plan, realign, replace_pair } from '../../lib/ownership.ts';
 
 /** The pieces spell the two texts they index. */
@@ -32,6 +33,7 @@ export function played(item) {
       if (result === null) break;
       doc = result;
     } else if (op === 'plan') doc = plan(doc).document;
+    else if (op === 'replace') doc = edited(doc, step.side, [{ start: step.start, oldEnd: step.end, inserted: step.text }]);
     else if (op === 'edit') doc = edit(doc, step.changes);
     else if (op === 'replace_pair') doc = replace_pair(doc, step.a, step.b, step.x, step.y, step.text, step.refs, step.human);
     else if (op === 'realign') doc = realign(doc, step.alignments);

@@ -37,6 +37,11 @@ export type TranslationState = {
   removed_target: [string, number[]][];
 };
 
+/** The keys of a state; the schema allows no other. */
+const KEYS = new Set([
+  'version', 'flags', 'source', 'target', 'attrs', 'owners', 'units', 'removed_source', 'removed_target',
+]);
+
 /** Lengths and offsets in the snapshot count Unicode scalars. */
 const points = (text: string) => text.length - (text.match(/[\ud800-\udbff][\udc00-\udfff]/g)?.length ?? 0);
 
@@ -52,9 +57,16 @@ export function encodeState(given: Document, inferred = false, draft = true): Tr
   const attrIds = new Map([['0', 0]]);
   const owners: Owner[] = [];
   const ownerIds = new Map<Owner, number>();
+  // A rewrite of many lines gives every piece the same long owner list: its attribute is made once for each marking.
+  const made = new Map<readonly Owner[], number[]>();
 
   function attr(part: Piece): number {
-    let key = `${(part.original ? ORIGINAL : 0) | (part.mixed ? MIXED : 0)}`;
+    const marks = (part.original ? ORIGINAL : 0) | (part.mixed ? MIXED : 0);
+    let ofList = made.get(part.owners);
+    if (!ofList) made.set(part.owners, ofList = []);
+    const before = ofList[marks];
+    if (before !== undefined) return before;
+    let key = `${marks}`;
     for (const owner of part.owners) {
       let id = ownerIds.get(owner);
       if (id === undefined) {
@@ -68,7 +80,7 @@ export function encodeState(given: Document, inferred = false, draft = true): Tr
       attrIds.set(key, found = attrs.length);
       attrs.push(key.split(',').map(Number));
     }
-    return found;
+    return ofList[marks] = found;
   }
 
   /**
@@ -77,6 +89,7 @@ export function encodeState(given: Document, inferred = false, draft = true): Tr
    */
   function runs(parts: Iterable<Piece>, first?: Map<Owner, number>): number[] {
     const out: number[] = [];
+    const read = new Set<readonly Owner[]>();
     let at = 0;
     for (const part of parts) {
       // Only the leading blanks join the previous run: a blank piece of the module can also hold controls the shared
@@ -93,7 +106,10 @@ export function encodeState(given: Document, inferred = false, draft = true): Tr
         if (out.length && out[out.length - 1] === k) out[out.length - 2]! += size;
         else out.push(size, k);
       }
-      if (first) for (const owner of part.owners) if (!first.has(owner)) first.set(owner, at);
+      if (first && !read.has(part.owners)) {
+        read.add(part.owners);
+        for (const owner of part.owners) if (!first.has(owner)) first.set(owner, at);
+      }
       at += part.text.length;
     }
     return out;
@@ -191,7 +207,7 @@ const tuple = (value: unknown, size: number): unknown[] => (list(value).length =
 export function decodeState(value: unknown, source: string, target: string): { document: Document; inferred: boolean } | null {
   try {
     const state = value as Partial<Record<keyof TranslationState, unknown>>;
-    if (count(state.version) !== STATE_VERSION) return null;
+    if (count(state.version) !== STATE_VERSION || Object.keys(state).some(key => !KEYS.has(key))) return null;
     const flags = count(state.flags, 8);
 
     const reader = (body: string) => {

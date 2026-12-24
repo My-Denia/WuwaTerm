@@ -59,7 +59,7 @@ test('capabilities: unknown names are dropped, a missing document or a schema mi
     const up = upstream({ capabilities: [SEM, 'future-thing-v9', CTX] });
     const response = await proxyCapabilitiesRequest({ environment, fetchImpl: up.fetchImpl });
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { capabilities: [SEM, CTX], request_id: 'req-caps' });
+    assert.deepEqual(await response.json(), { capabilities: [SEM], request_id: 'req-caps' });
     assert.equal(DB.count(), 0);
   });
   const old = await proxyCapabilitiesRequest({ environment: fixtureEnvironment(null), fetchImpl: upstream({ capStatus: 404 }).fetchImpl });
@@ -98,7 +98,7 @@ test('capabilities are cached per environment: successes for 300 s, failures for
 });
 
 test('semantic review is refused without charging when the service does not list it', async () => {
-  for (const options of [{ capabilities: [] }, { capabilities: [CTX] }]) {
+  for (const options of [{ capabilities: [] }, { capabilities: ['structure-check-v1'] }]) {
     await withPool(async (DB, environment) => {
       const up = upstream(options);
       const response = await proxySemanticReviewRequest({ environment, input, fetchImpl: up.fetchImpl });

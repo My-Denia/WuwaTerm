@@ -97,11 +97,12 @@ form into one.
 
 ### Reading
 
-The whole state is set aside when the version is unknown, the run lengths do not add
-up to the text, a length is 0, a run list has an odd count, an attribute, owner or unit
-number is out of range, a quoted range leaves the text, or a value has the wrong type
-or size. The manuscript then opens as a v7 file would, and the client says the
-translation progress could not be read. A state never stops a manuscript from opening.
+The whole state is set aside when it has a key the table does not list, the version is
+unknown, the run lengths do not add up to the text, a length is 0, a run list has an odd
+count, an attribute, owner or unit number is out of range, a quoted range leaves the
+text, or a value has the wrong type or size. The manuscript then opens as a v7 file
+would, and the client says the translation progress could not be read. A state never
+stops a manuscript from opening.
 
 A `null` source reads as empty text, which equals no line. A `null` baseline means none.
 A `null` translation of a unit that is not `human` and has a baseline reads as the

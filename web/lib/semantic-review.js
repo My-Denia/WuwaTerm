@@ -1,5 +1,5 @@
 // @ts-check
-// semantic-review-v1 and translation-context-v1 wire rules (Core ADR 0018/0019).
+// semantic-review-v1 wire rules (Core ADR 0018/0019).
 // Pure and browser-safe: the BFF validates with it and the workbench reuses it.
 // Every length is counted in Unicode scalars (Array.from), as Core does.
 import { revisionOf } from './review-report.js';
@@ -37,7 +37,6 @@ import { CAPABILITY_TARGETED_REPAIR, CAPABILITY_TARGETED_REVIEW } from './target
 
 export const SEMANTIC_REVIEW_VERSION = 'semantic-review-v1';
 export const CAPABILITY_SEMANTIC_REVIEW = 'semantic-review-v1';
-export const CAPABILITY_TRANSLATION_CONTEXT = 'translation-context-v1';
 /** review-v2 feature: unsettled one-character names reported as not_evaluated findings (Core lists it whenever it serves it). */
 export const CAPABILITY_AMBIGUOUS_MENTION = 'ambiguous-mention-v1';
 /** Read-only authoritative dictionary identity endpoint, `GET /v1/dictionary` (Core ADR 0023 / MY-491). */
@@ -70,7 +69,6 @@ export const KNOWN_CAPABILITIES = Object.freeze([
   CAPABILITY_STRUCTURE_CHECK,
   CAPABILITY_TARGETED_REPAIR,
   CAPABILITY_TARGETED_REVIEW,
-  CAPABILITY_TRANSLATION_CONTEXT,
   CAPABILITY_USER_MEMORY_CONTEXT,
 ]);
 
