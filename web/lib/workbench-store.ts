@@ -384,6 +384,8 @@ export type TranslateRunPlan = {
   expectedTarget: string;
   /** The user changed the translation while the run was writing it. */
   edited?: boolean;
+  /** The rows the run's last write left translated: a pairing made or dropped since names other ones. */
+  leftDone?: string;
   trackTmModelCalls?: boolean;
   /** Freshly resolved server basis captured when an incremental TM run started, used to filter stale few-shot candidates. */
   tmBasis?: TmServiceBasis;

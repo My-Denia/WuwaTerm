@@ -10,7 +10,7 @@ import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { contentHash, sameAlignments, segmentInputs } from './long-review.ts';
 import { MAX_ALIGNMENTS, remapForSplice, remapForTargetFill, validAlignments, type AlignmentRemap } from './manuscript.js';
-import { Document, kept_notices, land, mark, spacing, type DoneRow } from './ownership.ts';
+import { Document, kept_notices, land, mark, spacing, type DoneRow, type Plan } from './ownership.ts';
 import { SEGMENT_LIMIT, alignmentsLeaveGaps, core, paragraphRanges, segmentText } from './segmentation.ts';
 import { initialRun } from './semantic-run.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_LIMITS, structureCheckBatches } from './structure-check.js';
@@ -53,6 +53,8 @@ import { NetworkError, runFailure, thrownCode } from './workbench-transport.ts';
 import { directionOf } from './direction.js';
 
 const runItems = (count: number) => Array.from({ length: count }, (_, index) => ({ key: `tr#${index}`, index }));
+
+const doneRanges = (planned: Plan) => planned.done.map(row => `${row.start}-${row.end}`).join();
 
 /**
  * The pending ranges as a request names them. With alignments made by hand they are also cut at the rows still without a
@@ -346,9 +348,10 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     host.dispatchRun({ type: 'done', key: item.key });
     return;
   }
-  // Without a scope Core cuts the whole source itself and `done` must be its own units. After an edit they need not be.
-  const asLeft = !planned.done.length
-    || (!plan.edited && sentDraft.source === plan.source && sentDraft.target === plan.expectedTarget);
+  // Without a scope Core cuts the whole source itself and `done` must be its own units: the rows this run left, in the
+  // texts it left. After an edit, or a pairing made or dropped by hand, they need not be.
+  const asLeft = !planned.done.length || (!plan.edited && sentDraft.source === plan.source
+    && sentDraft.target === plan.expectedTarget && doneRanges(planned) === plan.leftDone);
   const request = ++requests;
   setDocument(sentDraft, mark(planned, request));
   const body = documentBody(host, {
@@ -463,6 +466,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     if (editedSince) plan.edited = true;
     plan.source = nextDraft.source;
     plan.expectedTarget = nextTarget;
+    plan.leftDone = doneRanges(planOf(nextDraft));
     plan.received += 1;
     // Text added or a translation removed while the last unit was out still waits.
     const done = result.start.remaining <= 1 && !planOf(nextDraft).pending.length;

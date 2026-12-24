@@ -1756,6 +1756,43 @@ test('a source edited while its translation runs is continued with a scope', asy
   doc.dispose();
 });
 
+test('a paused translation continues with a scope once a sentence was paired by hand', async () => {
+  const gates = [];
+  const route = documentRoute(() => new Promise(resolve => gates.push(resolve)));
+  const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
+  doc.editText('source', ['甲', '乙', '丙', '丁', '戊'].map(mark => `${mark}段${mark.repeat(1100)}。`).join('\n\n'));
+  // A pause lets the unit already asked for arrive.
+  const pauseAfterIt = async () => {
+    doc.pauseRun();
+    const at = gates.length;
+    gates.at(-1)(`Part ${at}.`);
+    await waitUntil(() => doc.getSnapshot().draft.target.includes(`Part ${at}.`), 500);
+  };
+  const resume = async () => {
+    const [calls, asked] = [route.calls.length, gates.length];
+    doc.resumeRun();
+    await waitUntil(() => gates.length > asked, 500);
+    return route.calls[calls].body;
+  };
+  doc.startTranslateRun();
+  await waitUntil(() => gates.length === 1, 500);
+  await pauseAfterIt();
+  // Untouched, Core cuts the source as before and `done` names its units.
+  assert.equal((await resume()).scope, undefined);
+  await pauseAfterIt();
+  // A sentence picked out of a waiting paragraph is no unit of Core's: without a scope it answers done_misaligned.
+  const { source, target } = doc.getSnapshot().draft;
+  const at = source.indexOf('丙段');
+  const from = target.indexOf('Part 2.');
+  assert.equal(doc.recordAlignment({ start: at, end: at + 4, text: source.slice(at, at + 4) },
+    { start: from, end: from + 7, text: 'Part 2.' }), true);
+  const { scope, done } = await resume();
+  assert.ok(scope?.length, 'the ranges to translate are named');
+  assert.ok(done.every(part => scope.every(range => part.end <= range.start || part.start >= range.end)));
+  doc.pauseRun();
+  doc.dispose();
+});
+
 test('receipts follow edits: a rename and a line added to a paragraph translate nothing, a removed translation goes back in place', async () => {
   const route = documentRoute(text => `The ${text.slice(0, 1)} hall. Jinhsi returns.`);
   const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
