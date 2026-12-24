@@ -157,9 +157,8 @@ two-workflow emergency release process documented in that repository.
 ## Source and hosting
 
 This repository starts from the tracked `site/` tree at backend commit
-`3c51ca340f0e5c1dc0c0cf4e32ff6703af9ba841`. Every original file blob is recorded
-in [migration/source.json](migration/source.json); earlier history remains in
-the backend repository. Extraction adapts the test paths and adds repository
+`3c51ca340f0e5c1dc0c0cf4e32ff6703af9ba841`; earlier history remains in git
+history. Extraction adapts the test paths and adds repository
 CI and documentation. It does not establish a new production deployment.
 
 The existing `.openai/hosting.json` resource binding is preserved. Publishing,

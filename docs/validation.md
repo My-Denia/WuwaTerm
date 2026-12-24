@@ -177,7 +177,6 @@ Additional CI gates outside `scripts/validate.py`:
 .venv/bin/python scripts/verify_db.py data/terms.candidate.db --profile arikatsu --require-free-text-exclusions --require-free-text-zh-exclusions --require-localized-terms
 .venv/bin/python scripts/verify_seed_terms.py data/terms.candidate.db --discrepancies goal-runs/wuwaterm-v2-translator/seed-discrepancies.json
 .venv/bin/python scripts/verify_exact_hits.py data/terms.candidate.db --sample-size 500
-.venv/bin/python scripts/verify_idempotent_build.py --data-dir data/wutheringdata --out-dir goal-runs/wuwaterm-v2-translator --profile arikatsu
 .venv/bin/python scripts/check_repo_hygiene.py
 .venv/bin/python scripts/check_architecture_boundaries.py
 .venv/bin/python scripts/check_api_contract.py
@@ -202,10 +201,6 @@ across every Python matrix version.
 
 The `goal-runs/` paths above are local working artifacts, ignored by Git; the
 scripts create or read them on the machine that runs the validation pass.
-
-`verify_idempotent_build.py` compares SHA256 over LF-normalized SQLite logical
-dumps, not raw database bytes, so Windows/Linux SQLite formatting differences
-do not create false mismatches.
 
 All database checks above target the candidate. They do not promote or replace
 `data/terms.db`; production promotion belongs to the transactional deployment

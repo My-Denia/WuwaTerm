@@ -225,7 +225,6 @@ For a locally built release candidate database, also run:
 python scripts/verify_db.py data/terms.candidate.db --profile arikatsu --require-free-text-exclusions --require-free-text-zh-exclusions --require-localized-terms
 python scripts/verify_seed_terms.py data/terms.candidate.db
 python scripts/verify_exact_hits.py data/terms.candidate.db --sample-size 500
-python scripts/verify_idempotent_build.py --data-dir data/wutheringdata --out-dir goal-runs/wuwaterm-v2-translator --profile arikatsu
 ```
 
 The packaging gates (`python -m build`, `twine check --strict`,

@@ -21,7 +21,7 @@ seeded identical sampling draw from the model.
 | Date | `2026-12-13` |
 | Base revision | `main` `f61d640a` plus this branch's changes |
 | Harness | `scripts/eval_vs_direct.py` with `--wuwa-only` |
-| Dataset | [`tests/fixtures/eval-vs-direct-v1.json`](../../tests/fixtures/eval-vs-direct-v1.json) — 48 frozen samples (24 `zh->en`, 24 `en->zh`) |
+| Dataset | `tests/fixtures/eval-vs-direct-v1.json` — 48 frozen samples (24 `zh->en`, 24 `en->zh`) |
 | Terminology DB | `terms.db` built from game data `3.8.0` (`resource_version 3.8.9`, changelist `9436312`), `13,497` entries |
 | Companion KB | `knowledge.db` built from the same data (`3,111` entities, `2,039` aliases, `6,014` contexts, `3,719` relations) |
 | Model | `deepseek-v4.1-flash` (OpenAI-compatible `/chat/completions`, `temperature=0`) |

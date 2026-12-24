@@ -9,7 +9,7 @@ This record measures what WuwaTerm's dictionary-first locking, contextual term r
 | Date | `2026-12-13` |
 | Core revision | `v0.22.0` release line (`main` commit `fdb4b696`, native Rust text kernel `wuwaterm_text_kernel 0.1.0` active) |
 | Harness | `scripts/eval_vs_direct.py` (with production `en_zh_protocol=True` and non-aborting per-sample failure accounting) |
-| Dataset | [`tests/fixtures/eval-vs-direct-v1.json`](../../tests/fixtures/eval-vs-direct-v1.json) — 48 frozen samples (24 `zh->en`, 24 `en->zh`; 6 categories × 8 samples) |
+| Dataset | `tests/fixtures/eval-vs-direct-v1.json` — 48 frozen samples (24 `zh->en`, 24 `en->zh`; 6 categories × 8 samples) |
 | Terminology DB (`terms.db`) | Game data `3.8.0` (`resource_version 3.8.9`, changelist `9436312`, upstream commit `a96f6c6e87717d528a340de37374d9fc5a5ba563`), `13,083` entries, revision `d52ce7945c398adf4f9a78a15ec22f22d5b987933f3b6af28aa5687f67fe0e7b` |
 | Companion KB (`knowledge.db`) | Revision `8a87387c776102ad18c9a2f0e020180cd5749e5f768f0f7a48b903577f460662` (`status.available=True`, `retrieval_mode="auto"`, injected background candidates on `11/48` samples) |
 | Model | `deepseek-v4.1-flash` (OpenAI-compatible `/chat/completions`, `temperature=0`) |

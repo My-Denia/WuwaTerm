@@ -11,7 +11,6 @@ and later are released from this repository's `web-v*` line.
 - [Product and operating guide](../web/docs/sites.md)
 - [Web development and validation](../web/README.md#development-and-verification)
 - [Cross-repository contracts, deployment receipts and rollback order](../web/docs/cross-repository-delivery.md)
-- [Original source-blob mapping](../web/migration/source.json)
 
 The existing public beta remains at <https://wuwaterm.denia-official.chatgpt.site>.
 Repository extraction does not publish a new hosting version or change its resource binding.
