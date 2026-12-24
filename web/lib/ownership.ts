@@ -5,7 +5,8 @@
 //
 // Snapshots are immutable: keep them with the undo history, and never call `edit` for an undo or for what `land` wrote. To
 // translate, adopt `plan(doc).document` and then `mark(plan, newRequestId)` without an undo step, send `done` and the
-// pending ranges, and `land` each reply on the latest snapshot; null ends that request. Never reuse an id. Never save a
+// pending ranges, and `land` each reply (`segment.text` as Core sent it) on the latest snapshot; null ends that request.
+// Never reuse an id. Never save a
 // Document: save `export_alignments(doc)`, and leave them out when `Document.reopen(source, target)` pairs the same way.
 // A reopened pair counts as the machine's; pass the translation ranges a person approved as `confirmed`.
 //
@@ -892,11 +893,11 @@ function _export(given: Document): { rows: _Row[]; merged: Set<_Row> } | null {
     return null;
   }
 
-  // Such a row can be cut between its lines without changing what reopening reads, so a long unit still fits: the join
-  // below puts back as many lines as one row holds.
+  // A row too long for the file that has equal line counts reads as its lines in order, so cut it there; the joining
+  // below puts back what fits. A row that fits stays whole: its ends are what reopening calls one translated stretch.
   const cut = rows.flatMap((row): _Row[] => {
     const [a, b, x, y] = row;
-    if (x === null || merged.has(row) || !even(a, b, x, y!)) return [row];
+    if (x === null || merged.has(row) || !(_longer(s, a, b) || _longer(t, x, y!)) || !even(a, b, x, y!)) return [row];
     const said = _rows(t.slice(x, y!));
     return _rows(s.slice(a, b)).map(([i, j], n): _Row => [a + i, a + j, x + said[n]![0], x + said[n]![1]]);
   });
@@ -1239,6 +1240,8 @@ export function land(
     const right = doc.target.slice(x).split(/[\r\n]/, 1)[0]!;
     if (hasInk(left) && !continuation && !_break(prefix)) prefix = _break(before, '\n') + prefix;
     if (hasInk(right) && !_break(suffix) && (!slot.after || _break(after))) suffix += _break(after, '\n');
+    // A removed translation leaves its space at the end of the line: that is the one this continuation needs.
+    if (continuation && text.startsWith(' ') && !prefix && !hasInk(right) && doc.target.startsWith(' ', x)) x += 1;
     if (suffix && doc.target.startsWith(suffix, x)) suffix = '';
     // An empty line at the landing spot is not yet a paragraph break: add what the source has there and the translation lacks.
     if (slot.before && !continuation) {
@@ -1251,15 +1254,26 @@ export function land(
       const have = _newlines(suffix + doc.target.slice(x, slot.after[1]));
       suffix += _newlines(gap.slice(0, gap.length - lstrip(gap).length)).slice(have.length, 2).join('');
     }
-    const [source, written] = _pair(raw, text, null, refs);
+    const [lead, core] = spacing((prefix || doc.target.slice(Math.max(x - 1, 0), x)).slice(-1), text);
+    prefix += lead;
+    const [source, written] = _pair(raw, core, null, refs);
     const added = _pieces(prefix).concat(written, _pieces(suffix));
     return doc.with({
       src: _bind(doc.src, [[a, b, source]]),
-      target: doc.target.slice(0, x) + prefix + text + suffix + doc.target.slice(x),
+      target: doc.target.slice(0, x) + prefix + core + suffix + doc.target.slice(x),
       tgt: _bind(doc.tgt, [[x, x, added]]),
     });
   }
   return null;
+}
+
+/**
+ * Core starts the translation of a continuation on one line with a space. It separates the two and is no part of the
+ * translation: none is written where whitespace already stands `before` it.
+ */
+export function spacing(before: string, text: string): [string, string] {
+  if (!text.startsWith(' ')) return ['', text];
+  return [before && !hasInk(before) ? '' : ' ', text.slice(1)];
 }
 
 /**
@@ -1272,11 +1286,12 @@ export function replace_pair(
   const from = offsets(doc.source);
   const to = offsets(doc.target);
   const [start, end, left, right] = [from.unit(a), from.unit(b), to.unit(x), to.unit(y)];
-  const [source, written] = _pair(doc.source.slice(start, end), text, null, refs, human);
+  const [lead, core] = spacing(doc.target.slice(Math.max(left - 1, 0), left), text);
+  const [source, written] = _pair(doc.source.slice(start, end), core, null, refs, human);
   return doc.with({
     src: _bind(doc.src, [[start, end, source]]),
-    target: doc.target.slice(0, left) + text + doc.target.slice(right),
-    tgt: _bind(doc.tgt, [[left, right, written]]),
+    target: doc.target.slice(0, left) + lead + core + doc.target.slice(right),
+    tgt: _bind(doc.tgt, [[left, right, _pieces(lead).concat(written)]]),
   });
 }
 

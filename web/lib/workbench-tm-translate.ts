@@ -10,7 +10,7 @@ import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { contentHash, isLong, sameAlignments, segmentInputs } from './long-review.ts';
 import { MAX_ALIGNMENTS, remapForSplice, remapForTargetFill, validAlignments, type AlignmentRemap } from './manuscript.js';
-import { Document, kept_notices, land, mark, type DoneRow } from './ownership.ts';
+import { Document, kept_notices, land, mark, spacing, type DoneRow } from './ownership.ts';
 import { SEGMENT_LIMIT, alignmentsLeaveGaps, core, paragraphRanges, segmentText } from './segmentation.ts';
 import { initialRun } from './semantic-run.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_LIMITS, structureCheckBatches } from './structure-check.js';
@@ -431,7 +431,8 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const segmentIndex = segmentInputs(nextDraft).items
       .find(entry => entry.pair.source.core_start === unitCore.start)?.pair.index ?? item.index;
     host.recordTranslationBaseline(plan.direction, sourceCore, {
-      targetText: segment.text,
+      // Without the space Core puts before a continuation: it is no part of the translation.
+      targetText: segment.text.replace(/^ /, ''),
       promptReferences: references?.items ?? null,
       origin: 'machine',
     });
@@ -1179,6 +1180,8 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
     const region = view.pair.target;
     const kind = translationKind(segment.kind);
     const references = promptReferencesOn(curState) ? resolvePromptReferences(segment.prompt_references, kind) : null;
+    // Without the space Core puts before a continuation: it is written only where nothing else separates the two.
+    const said = segment.text.replace(/^ /, '');
     const buildPairRecord = (nextDraft: Draft): PromptReferenceRecord | null => {
       if (references === null) return null;
       const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(curState, nextDraft);
@@ -1188,7 +1191,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
         entryKind: 'pair',
         translationKind: kind,
         sourceText: view.sCore,
-        targetText: segment.text,
+        targetText: said,
         sourceRevision: nextSourceRevision,
         targetRevision: nextTargetRevision,
         references,
@@ -1199,7 +1202,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
       setDocument(nextDraft, writePair(documentOf(latest), changeOf(splice, nextDraft.target), range, at,
         refsFrom(references?.items, directionOf(d))));
       host.recordTranslationBaseline(directionOf(d), view.sCore, {
-        targetText: segment.text,
+        targetText: said,
         promptReferences: references?.items ?? null,
         origin: 'machine',
       });
@@ -1230,8 +1233,9 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
       });
     };
     if (isRetranslate) {
-      const nextTarget = slice(tc, 0, region.core_start) + segment.text + slice(tc, region.core_end, tc.length);
-      const replacementLen = chars(segment.text).length;
+      const [pad] = spacing(slice(tc, Math.max(region.core_start - 1, 0), region.core_start), segment.text);
+      const nextTarget = slice(tc, 0, region.core_start) + pad + said + slice(tc, region.core_end, tc.length);
+      const replacementLen = chars(pad + said).length;
       const remap = remapForSplice(latest.alignments, 'target', latest.source, nextTarget, region.core_start, region.core_end, replacementLen);
       const nextDraft: Draft = { ...latest, target: nextTarget, alignments: remap.alignments };
       const splice: Splice = {
@@ -1239,7 +1243,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
         oldEnd: region.core_end,
         newEnd: scalarOffset(region.core_start + replacementLen),
       };
-      note(nextDraft, splice, { start: region.core_start, end: region.core_start + replacementLen });
+      note(nextDraft, splice, { start: region.core_start + pad.length, end: region.core_start + replacementLen });
       commitPair(nextDraft, splice, remap, 'sem:retranslated');
       return;
     }
@@ -1248,11 +1252,12 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
     const tail = slice(tc, region.end, tc.length);
     const lead = head && !/\n[ \t\r]*\n[ \t\r]*$/u.test(head + ws) ? '\n\n' : '';
     const trail = tail && !/^[ \t\r]*\n[ \t\r]*\n/u.test(tail) ? '\n\n' : '';
-    const nextTarget = head + ws + lead + segment.text + trail + tail;
+    const [pad] = spacing((head + ws + lead).slice(-1), segment.text);
+    const nextTarget = head + ws + lead + pad + said + trail + tail;
     const insertAt = chars(head + ws).length;
-    const coreStart = insertAt + chars(lead).length;
-    const coreEnd = coreStart + chars(segment.text).length;
-    const delta = chars(lead + segment.text + trail).length;
+    const coreStart = insertAt + chars(lead + pad).length;
+    const coreEnd = coreStart + chars(said).length;
+    const delta = chars(lead + pad + said + trail).length;
     const remap = remapForTargetFill(
       latest.alignments, latest.source, nextTarget, view.pair.source.start, view.pair.source.end,
       insertAt, coreStart, coreEnd, delta,
