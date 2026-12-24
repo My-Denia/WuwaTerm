@@ -77,6 +77,9 @@ function validRow(row, environment) {
     && row.review_used <= POOL_LIMITS.reviewsPerDay));
 }
 
+// Gives back characters reserved at admission and not sent for translation: only on the day that was charged, never below zero.
+const REFUND_SQL = `UPDATE shared_pool SET character_used = MAX(0, character_used - ?1) WHERE id = 1 AND day_key = ?2 RETURNING id`;
+
 async function bounded(operation) {
   // This deadline bounds dispatch, not D1 cancellation. A late reservation may
   // still commit after rejection; it stays charged, with no refund or retry.
@@ -131,7 +134,7 @@ export async function admitRequest(environment, kind, characters = 0) {
   }
   if (row !== null) {
     if (!validRow(row, environment) || row.second_key !== row.clock || row.minute_key !== Math.floor(row.clock / 60) || row.day_key !== Math.floor(row.clock / 86400)) return deny('shared_pool_unavailable');
-    return { ok: true };
+    return { ok: true, day: row.day_key };
   }
   // The reservation answered and declined, so the database is demonstrably live;
   // this read only names the refusal and can never grant admission. Its own
@@ -154,6 +157,12 @@ export async function admitRequest(environment, kind, characters = 0) {
     if (current.second_key > current.clock) return deny('shared_pool_unavailable');
     return deny('shared_pool_busy', minuteFull ? s.retry_after_seconds : 1);
   } catch { return deny('shared_pool_busy', 1); }
+}
+
+export async function refundCharacters(environment, day, characters) {
+  if (characters <= 0) return;
+  // A refund that does not land only leaves the pool over-charged.
+  try { await bounded(() => environment.DB.prepare(REFUND_SQL).bind(characters, day).first()); } catch { /* keep the charge */ }
 }
 
 export async function poolStatus(environment) {
