@@ -1017,7 +1017,7 @@ def test_plural_reference_and_dictionary_miss_direction_contract(monkeypatch, sa
 
 def test_service_capabilities_and_dictionary_fallback(monkeypatch, sample_db):
     from wuwaterm.application import (
-        CAPABILITY_DICTIONARY_FALLBACK, CAPABILITY_DICTIONARY_IDENTITY, CAPABILITY_HYBRID_RAG,
+        CAPABILITY_DICTIONARY_FALLBACK, CAPABILITY_DICTIONARY_IDENTITY,
         CAPABILITY_KNOWLEDGE_RETRIEVAL, CAPABILITY_LONG_TEXT_TRANSLATION, CAPABILITY_PROTECTED_TRANSLATION,
         CAPABILITY_STRUCTURE_CHECK, CAPABILITY_UNIFIED_SNAPSHOT, KIND_DICTIONARY_FALLBACK,
         ProtectedStructure, ProtectedTranslationJob, service_capabilities, translate_protected_request_async,
@@ -1027,7 +1027,7 @@ def test_service_capabilities_and_dictionary_fallback(monkeypatch, sample_db):
     caps_no_llm = service_capabilities()
     for present in (CAPABILITY_DICTIONARY_FALLBACK, CAPABILITY_DICTIONARY_IDENTITY, CAPABILITY_STRUCTURE_CHECK):
         assert present in caps_no_llm
-    for absent in (CAPABILITY_PROTECTED_TRANSLATION, CAPABILITY_LONG_TEXT_TRANSLATION, CAPABILITY_KNOWLEDGE_RETRIEVAL, CAPABILITY_HYBRID_RAG, CAPABILITY_UNIFIED_SNAPSHOT):
+    for absent in (CAPABILITY_PROTECTED_TRANSLATION, CAPABILITY_LONG_TEXT_TRANSLATION, CAPABILITY_KNOWLEDGE_RETRIEVAL, CAPABILITY_UNIFIED_SNAPSHOT):
         assert absent not in caps_no_llm
     assert all(re.fullmatch(r"^[a-z0-9][a-z0-9.-]{0,63}$", c) for c in caps_no_llm)
 
@@ -1047,7 +1047,7 @@ def test_service_capabilities_and_dictionary_fallback(monkeypatch, sample_db):
     enable_llm_env(monkeypatch)
     caps_with_llm = service_capabilities()
     assert CAPABILITY_PROTECTED_TRANSLATION in caps_with_llm and CAPABILITY_LONG_TEXT_TRANSLATION in caps_with_llm
-    assert CAPABILITY_KNOWLEDGE_RETRIEVAL not in caps_with_llm and CAPABILITY_HYBRID_RAG not in caps_with_llm
+    assert CAPABILITY_KNOWLEDGE_RETRIEVAL not in caps_with_llm
 
 
 def test_translate_protected_request_async_handles_success_and_fallback(monkeypatch, sample_db, caplog):

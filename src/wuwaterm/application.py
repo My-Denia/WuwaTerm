@@ -282,7 +282,6 @@ ServiceCapability = Literal[
     "dictionary-fallback-v1",
     "dictionary-identity-v1",
     "document-translation-v1",
-    "hybrid-rag-v1",
     "knowledge-inspect-v1",
     "knowledge-retrieval-v1",
     "localized-terms-candidates-v1",
@@ -700,8 +699,6 @@ def _retrieval_mode_error(
 ) -> str | None:
     if mode not in KNOWLEDGE_RETRIEVAL_MODES:
         return "retrieval_mode is not valid"
-    if mode == "hybrid":
-        return f"{CAPABILITY_HYBRID_RAG} capability is not enabled"
     if mode == "lexical":
         checker = getattr(translator, "knowledge_retrieval_available", None)
         available = bool(checker()) if callable(checker) else False
@@ -716,10 +713,7 @@ async def _retrieval_mode_failure(
     offload: Offload | None,
 ) -> str | None:
     """The refusal for an unusable retrieval mode, or ``None`` when it is fine."""
-    if effective_mode in KNOWLEDGE_RETRIEVAL_MODES and effective_mode not in (
-        "lexical",
-        "hybrid",
-    ):
+    if effective_mode in KNOWLEDGE_RETRIEVAL_MODES and effective_mode != "lexical":
         return None
     return await _offloaded(
         offload, _retrieval_mode_error, effective_mode, translator
@@ -2248,7 +2242,6 @@ CAPABILITY_PROTECTED_TRANSLATION: Literal["protected-translation-v1"] = "protect
 CAPABILITY_UNIFIED_SNAPSHOT: Literal["unified-snapshot-v1"] = "unified-snapshot-v1"
 CAPABILITY_KNOWLEDGE_INSPECT: Literal["knowledge-inspect-v1"] = "knowledge-inspect-v1"
 CAPABILITY_KNOWLEDGE_RETRIEVAL: Literal["knowledge-retrieval-v1"] = "knowledge-retrieval-v1"
-CAPABILITY_HYBRID_RAG: Literal["hybrid-rag-v1"] = "hybrid-rag-v1"
 CAPABILITY_PROMPT_REFERENCES: Literal["prompt-references-v1"] = "prompt-references-v1"
 CAPABILITY_USER_MEMORY_CONTEXT: Literal["user-memory-context-v1"] = "user-memory-context-v1"
 CAPABILITY_LONG_DOC_LEDGER: Literal["long-doc-ledger-v1"] = "long-doc-ledger-v1"

@@ -132,12 +132,11 @@ def plan_translation_stream_segments(
     return regular
 
 
-KnowledgeRetrievalMode = Literal["auto", "off", "lexical", "hybrid"]
+KnowledgeRetrievalMode = Literal["auto", "off", "lexical"]
 KNOWLEDGE_RETRIEVAL_MODES: tuple[KnowledgeRetrievalMode, ...] = (
     "auto",
     "off",
     "lexical",
-    "hybrid",
 )
 
 
@@ -171,10 +170,10 @@ class TranslationContext:
       background references, never enter ``LockedSentence.locks``, and require
       ``lock_eligible is False``.
     * ``retrieval_mode`` — opt-in knob for domain knowledge retrieval
-      (``auto`` | ``off`` | ``lexical`` | ``hybrid``). ``auto`` uses a mounted,
+      (``auto`` | ``off`` | ``lexical``). ``auto`` uses a mounted,
       revision-matched companion ``knowledge.db`` when available (no-op when
       unmounted); ``off`` disables KB retrieval for this request; ``lexical``
-      and ``hybrid`` fail closed unless the server has the corresponding
+      fails closed unless the server has the ``knowledge-retrieval-v1``
       capability.
     """
 

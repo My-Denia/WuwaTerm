@@ -811,7 +811,6 @@ CapabilityName = Literal[
     "dictionary-fallback-v1",
     "dictionary-identity-v1",
     "document-translation-v1",
-    "hybrid-rag-v1",
     "knowledge-inspect-v1",
     "knowledge-retrieval-v1",
     "localized-terms-candidates-v1",
@@ -1260,10 +1259,10 @@ class TranslationContextBody(BaseModel):
     retrieval_mode: Literal[KNOWLEDGE_RETRIEVAL_MODES] | None = Field(  # type: ignore[valid-type]
         default=None,
         description=(
-            "Optional domain knowledge retrieval mode (`auto`, `off`, `lexical`, or "
-            "`hybrid`). Omitted or null defaults to `auto`, using a mounted and "
+            "Optional domain knowledge retrieval mode (`auto`, `off`, or `lexical`). "
+            "Omitted or null defaults to `auto`, using a mounted and "
             "revision-matched companion knowledge database when available. Explicit "
-            "`lexical` or `hybrid` values require the corresponding server capability."
+            "`lexical` requires the `knowledge-retrieval-v1` server capability."
         ),
     )
 
@@ -1389,9 +1388,9 @@ class KnowledgeQueryRequestBody(BaseModel):
         le=10,
         description="Maximum number of soft background candidates to return (1..10).",
     )
-    mode: Literal["lexical", "hybrid"] = Field(
+    mode: Literal["lexical"] = Field(
         default="lexical",
-        description="Retrieval mode (`lexical`, or `hybrid` when `hybrid-rag-v1` is advertised).",
+        description="Retrieval mode (`lexical`).",
     )
     categories: list[str] | None = Field(
         default=None,
@@ -1498,7 +1497,7 @@ class KnowledgeQueryResponseBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: str
     knowledge_revision: str = Field(pattern=_HEX64_PATTERN)
-    mode_used: Literal["lexical", "hybrid"]
+    mode_used: Literal["lexical"]
     source_provenance: KnowledgeSourceProvenanceBody
     hits: list[KnowledgeHitBody]
     abstained: bool = Field(

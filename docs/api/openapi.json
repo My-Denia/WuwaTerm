@@ -16,7 +16,6 @@
                 "dictionary-fallback-v1",
                 "dictionary-identity-v1",
                 "document-translation-v1",
-                "hybrid-rag-v1",
                 "knowledge-inspect-v1",
                 "knowledge-retrieval-v1",
                 "localized-terms-candidates-v1",
@@ -881,8 +880,7 @@
             "enum": [
               "auto",
               "off",
-              "lexical",
-              "hybrid"
+              "lexical"
             ],
             "title": "Retrieval Mode",
             "type": "string"
@@ -1983,12 +1981,9 @@
             "title": "Categories"
           },
           "mode": {
+            "const": "lexical",
             "default": "lexical",
-            "description": "Retrieval mode (`lexical`, or `hybrid` when `hybrid-rag-v1` is advertised).",
-            "enum": [
-              "lexical",
-              "hybrid"
-            ],
+            "description": "Retrieval mode (`lexical`).",
             "title": "Mode",
             "type": "string"
           },
@@ -2048,10 +2043,7 @@
             "type": "string"
           },
           "mode_used": {
-            "enum": [
-              "lexical",
-              "hybrid"
-            ],
+            "const": "lexical",
             "title": "Mode Used",
             "type": "string"
           },
@@ -4889,8 +4881,7 @@
                 "enum": [
                   "auto",
                   "off",
-                  "lexical",
-                  "hybrid"
+                  "lexical"
                 ],
                 "type": "string"
               },
@@ -4898,7 +4889,7 @@
                 "type": "null"
               }
             ],
-            "description": "Optional domain knowledge retrieval mode (`auto`, `off`, `lexical`, or `hybrid`). Omitted or null defaults to `auto`, using a mounted and revision-matched companion knowledge database when available. Explicit `lexical` or `hybrid` values require the corresponding server capability.",
+            "description": "Optional domain knowledge retrieval mode (`auto`, `off`, or `lexical`). Omitted or null defaults to `auto`, using a mounted and revision-matched companion knowledge database when available. Explicit `lexical` requires the `knowledge-retrieval-v1` server capability.",
             "title": "Retrieval Mode"
           },
           "user_glossary_references": {
@@ -6040,7 +6031,7 @@
     },
     "/v1/knowledge/query": {
       "post": {
-        "description": "Read-only companion domain knowledge retrieval (`knowledge-retrieval-v1`).\n\nRequires the `meta` scope. Every returned hit is soft background context\n(`lock_eligible: false`) and never creates a mandatory term lock. Returns\n`503 knowledge_unavailable` when no revision-matched companion\n`knowledge.db` is active, and `400 invalid_request` if `mode: \"hybrid\"`\nis requested when `hybrid-rag-v1` is not enabled.",
+        "description": "Read-only companion domain knowledge retrieval (`knowledge-retrieval-v1`).\n\nRequires the `meta` scope. Every returned hit is soft background context\n(`lock_eligible: false`) and never creates a mandatory term lock. Returns\n`503 knowledge_unavailable` when no revision-matched companion\n`knowledge.db` is active.",
         "operationId": "create_knowledge_query_v1_knowledge_query_post",
         "requestBody": {
           "content": {
