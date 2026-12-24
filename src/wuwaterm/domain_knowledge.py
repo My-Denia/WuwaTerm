@@ -966,7 +966,7 @@ def _prompt_candidate_has_domain_context(
         )
     )
     allow_gloss_grounded = _is_gloss_grounded_alias(candidate)
-    has_grounded_paragraph = False
+    grounded_spans: list[tuple[int, int]] = []
     ungrounded_spans: list[tuple[int, int]] = []
     for index in sorted(spans_by_paragraph):
         paragraph = paragraphs[index]
@@ -1000,14 +1000,17 @@ def _prompt_candidate_has_domain_context(
                 for entity_id, other_norm, other_spans in reliable_evidence
             )
         ):
-            has_grounded_paragraph = True
+            grounded_spans.extend(spans_by_paragraph[index])
             continue
         ungrounded_spans.extend(spans_by_paragraph[index])
     if not ungrounded_spans:
         return True
     if not _is_term_styled_compound_official_phrase(text, candidate, ungrounded_spans):
         return False
-    if has_grounded_paragraph:
+    if any(
+        _is_term_styled_compound_official_phrase(text, candidate, (span,))
+        for span in grounded_spans
+    ):
         return True
     masked_segment = _mask_paragraph_spans(text, (0, len(text)), valid_spans)
     return _WUWA_GAME_TITLE_RE.search(masked_segment) is not None

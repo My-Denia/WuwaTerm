@@ -2120,6 +2120,20 @@ def test_prompt_context_gate_checks_independent_evidence_at_location():
             "New Solar",
             ("衍射",),
         ),
+        (
+            "Jinzhou is installing new solar panels.\n\nNew Solar Inc. won the contract.",
+            "new solar",
+            "换日",
+            "New Solar",
+            ("Jinzhou",),
+        ),
+        (
+            "New Solar Inc. won the contract.\n\nJinzhou is installing new solar panels.",
+            "New Solar",
+            "换日",
+            "New Solar",
+            ("Jinzhou",),
+        ),
     ):
         leak_phrase = cand(
             leak_text,
