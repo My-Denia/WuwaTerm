@@ -331,14 +331,12 @@ current_prompt_reference_collector = current_collector
 
 
 @contextmanager
-def collect_prompt_references(
-    collector: PromptReferenceCollector | None = None,
-) -> Iterator[PromptReferenceCollector]:
-    """Bind a per-request collector (fresh by default) and guarantee reset on exit."""
-    active = PromptReferenceCollector() if collector is None else collector
-    token = _CURRENT_COLLECTOR.set(active)
+def collect_prompt_references() -> Iterator[PromptReferenceCollector]:
+    """Bind a fresh per-request collector and guarantee reset on exit."""
+    collector = PromptReferenceCollector()
+    token = _CURRENT_COLLECTOR.set(collector)
     try:
-        yield active
+        yield collector
     finally:
         _CURRENT_COLLECTOR.reset(token)
 

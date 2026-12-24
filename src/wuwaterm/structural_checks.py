@@ -1223,23 +1223,30 @@ def _stream_token_shifted(
     )
 
 
+def internal_placeholder_counts(text: str) -> Counter[str]:
+    """Multiset of internal ``__WUWA_(TERM|HTML)_...__`` tokens in ``text``."""
+    return Counter(_INTERNAL_PLACEHOLDER_RE.findall(text))
+
+
 class StreamingGroupSplitter:
     """Incrementally split a streamed whole-batch translation into source groups.
 
     Splits by non-empty lines so blank-line changes never cause false aborts,
-    and defers unanchored groups until a later locally-unique anchor matches or
-    normal EOF confirms the total line count.
+    defers unanchored groups until a later locally-unique anchor matches or
+    normal EOF confirms the total line count, and verifies each group's
+    internal placeholder multiset matches its source before committing.
     """
 
-    def __init__(self, group_sources: Sequence[str], *, defer_unanchored: bool = True) -> None:
+    def __init__(self, group_sources: Sequence[str]) -> None:
         self.group_sources = tuple(group_sources)
-        self.defer_unanchored = defer_unanchored
         self.group_bounds: list[tuple[int, int]] = []
+        self._group_ph_counts: list[Counter[str]] = []
         self._src_sigs: list[LineSignature] = []
         offset = 0
         for src in self.group_sources:
             lines = [line for line in src.split("\n") if has_text(line)]
             self.group_bounds.append((offset, offset + len(lines)))
+            self._group_ph_counts.append(internal_placeholder_counts(src))
             self._src_sigs.extend(line_signature(line) for line in lines)
             offset += len(lines)
         self.total_expected = offset
@@ -1256,6 +1263,21 @@ class StreamingGroupSplitter:
         if lo >= hi:
             return ""
         return "\n".join(self._raw_lines[self._tgt_raw_indices[lo] : self._tgt_raw_indices[hi - 1] + 1])
+
+    def _commit_up_to(self, max_group_exclusive: int, cutoff: int | None) -> list[tuple[int, str]]:
+        ready: list[tuple[int, str]] = []
+        while self.committed_count < max_group_exclusive:
+            g_idx = self.committed_count
+            if cutoff is not None and self.group_bounds[g_idx][1] > cutoff:
+                break
+            sliced = self._slice_group(g_idx)
+            if internal_placeholder_counts(sliced) != self._group_ph_counts[g_idx]:
+                self.aborted = True
+                self.abort_reason = f"placeholder_mismatch@{g_idx}"
+                break
+            ready.append((g_idx, sliced))
+            self.committed_count += 1
+        return ready
 
     def current_group_draft(self) -> tuple[int, str]:
         """Current uncommitted group index and its accumulated streamed text."""
@@ -1295,19 +1317,12 @@ class StreamingGroupSplitter:
         n, n_groups = len(self._tgt_sigs), len(self.group_bounds)
         if self.committed_count >= n_groups - 1:
             return []
-        cutoff = n - 1
-        if self.defer_unanchored:
-            k_chk = n - 2
-            if k_chk < self.group_bounds[self.committed_count][1] or not _strong_anchor_confirms(
-                self._src_sigs, self._tgt_sigs, k_chk
-            ):
-                return []
-            cutoff = k_chk
-        ready: list[tuple[int, str]] = []
-        while self.committed_count < n_groups - 1 and self.group_bounds[self.committed_count][1] <= cutoff:
-            ready.append((self.committed_count, self._slice_group(self.committed_count)))
-            self.committed_count += 1
-        return ready
+        k_chk = n - 2
+        if k_chk < self.group_bounds[self.committed_count][1] or not _strong_anchor_confirms(
+            self._src_sigs, self._tgt_sigs, k_chk
+        ):
+            return []
+        return self._commit_up_to(n_groups - 1, k_chk)
 
     def feed(self, delta: str) -> list[tuple[int, str]]:
         """Feed one streamed chunk; return newly verified ``(group_idx, text)``."""
@@ -1322,6 +1337,8 @@ class StreamingGroupSplitter:
                 self.aborted, self.abort_reason = True, err
                 return committed
             committed.extend(self._collect_ready())
+            if self.aborted:
+                return committed
         return committed
 
     def finish(self) -> list[tuple[int, str]]:
@@ -1338,8 +1355,4 @@ class StreamingGroupSplitter:
             self.aborted = True
             self.abort_reason = f"eof_line_count:{len(self._tgt_sigs)}!={self.total_expected}"
             return []
-        committed: list[tuple[int, str]] = []
-        while self.committed_count < len(self.group_bounds):
-            committed.append((self.committed_count, self._slice_group(self.committed_count)))
-            self.committed_count += 1
-        return committed
+        return self._commit_up_to(len(self.group_bounds), None)

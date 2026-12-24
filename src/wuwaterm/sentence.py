@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import contextmanager, nullcontext as _nullcontext
+from functools import partial
 import inspect
 import json
 import logging
@@ -84,6 +85,7 @@ from .structural_checks import (
     check_segment_structure,
     check_tag_binding,
     has_text,
+    internal_placeholder_counts,
     paragraph_line_counts as _paragraph_line_counts,
     regroup_lines_into_source_paragraphs as _regroup_lines_into_source_paragraphs,
 )
@@ -182,55 +184,108 @@ class PreparedBatchRequest:
 
     spec: TranslationRequestSpec
     policy: RequestPolicy
-    locked: LockedSentence
     group_sources: tuple[str, ...]
     group_locked: tuple[LockedSentence, ...]
     group_ledgers: tuple[EvidenceLedger, ...]
     group_kb_candidates: tuple[tuple[DomainKnowledgeCandidate, ...], ...]
     group_kb_renders: tuple[CompactDomainKnowledgeRender, ...]
-    kb_result: DomainKnowledgeCandidatesResult
-    evidence: RequestEvidence
+    group_prompt_references: tuple[prompt_references.RenderedPromptReferences, ...]
+    knowledge_revision: str | None
 
 
-def _slice_group_kb_candidates(
-    candidates: Sequence[DomainKnowledgeCandidate], g_start: int, g_end: int
-) -> tuple[DomainKnowledgeCandidate, ...]:
-    sliced: list[DomainKnowledgeCandidate] = []
-    for cand in candidates:
-        if not cand.matched_source_spans:
-            continue
-        local_spans = tuple(
-            (s - g_start, e - g_start)
-            for s, e in cand.matched_source_spans
-            if g_start <= s < e <= g_end
-        )
-        if local_spans:
-            sliced.append(replace(cand, matched_source_spans=local_spans))
+def _slice_group_references(
+    references: Sequence[TermReference],
+    g_src: str,
+    g_start: int,
+    g_end: int,
+    m_start: int,
+    m_end: int,
+) -> tuple[TermReference, ...]:
+    sliced: list[TermReference] = []
+    g_cf = g_src.casefold()
+    for ref in references:
+        if ref.occurrences:
+            local_occs = tuple(
+                replace(
+                    occ,
+                    start=occ.start - g_start,
+                    end=occ.end - g_start,
+                    model_start=(
+                        occ.model_start - m_start
+                        if occ.model_start is not None and m_start <= occ.model_start <= m_end
+                        else None
+                    ),
+                    model_end=(
+                        occ.model_end - m_start
+                        if occ.model_end is not None and m_start <= occ.model_end <= m_end
+                        else None
+                    ),
+                )
+                for occ in ref.occurrences
+                if g_start <= occ.start < occ.end <= g_end
+            )
+            if local_occs:
+                sliced.append(replace(ref, occurrences=local_occs))
+        elif ref.source and (
+            ref.source.casefold() in g_cf if ref.source.isascii() else ref.source in g_src
+        ):
+            sliced.append(ref)
     return tuple(sliced)
 
 
-def _slice_group_evidence(
+def _slice_group_ledger(
     group_source: str,
     g_start: int,
     g_end: int,
-    evidence: RequestEvidence,
-    kb_candidates: Sequence[DomainKnowledgeCandidate],
-) -> tuple[EvidenceLedger, tuple[DomainKnowledgeCandidate, ...], CompactDomainKnowledgeRender]:
+    ledger: EvidenceLedger,
+) -> EvidenceLedger:
     mentions = tuple(
         replace(m, span=(m.span[0] - g_start, m.span[1] - g_start))
-        for m in evidence.ledger.mentions
+        for m in ledger.mentions
         if g_start <= m.span[0] < m.span[1] <= g_end
     )
     used_cards = {ref for m in mentions for ref in m.card_refs}
-    cards = tuple(c for c in evidence.ledger.cards if c.card_id in used_cards)
-    ledger = EvidenceLedger(
+    cards = tuple(c for c in ledger.cards if c.card_id in used_cards)
+    return EvidenceLedger(
         CanonicalSourceView.from_source(group_source), mentions=mentions, cards=cards
     )
-    g_kb = _slice_group_kb_candidates(kb_candidates, g_start, g_end)
-    g_sel = _slice_group_kb_candidates(
-        evidence.domain_knowledge.selected_candidates, g_start, g_end
+
+
+def _project_group_prompt_references(
+    rendered: prompt_references.RenderedPromptReferences,
+    group_source: str,
+    group_locked: LockedSentence,
+    group_kb_keys: frozenset[tuple[str | None, str]],
+    *,
+    to_chinese: bool,
+) -> prompt_references.RenderedPromptReferences:
+    lock_idx = 2 if to_chinese else 1
+    lock_keys = {(lock[lock_idx], lock[1], lock[2]) for lock in group_locked.locks}
+    ref_keys = {(ref.source, ref.zh, ref.en, ref.category) for ref in group_locked.references}
+    g_cf = group_source.casefold()
+    items = tuple(
+        item
+        for item in rendered.items
+        if (
+            (item.kind == "locked_term" and (item.source, item.zh, item.en) in lock_keys)
+            or (
+                item.kind == "dictionary_reference"
+                and (item.source, item.zh, item.en, item.category) in ref_keys
+            )
+            or (
+                item.kind == "domain_knowledge"
+                and (item.entity_id, normalize_text(item.source)) in group_kb_keys
+            )
+            or (
+                item.kind == "user_glossary"
+                and bool(item.source)
+                and (item.source.casefold() in g_cf if item.source.isascii() else item.source in group_source)
+            )
+            or item.kind == "memory_reference"
+        )
     )
-    return ledger, g_kb, CompactDomainKnowledgeRender(selected_candidates=g_sel)
+    kb_rev = rendered.knowledge_revision if any(i.kind == "domain_knowledge" for i in items) else None
+    return prompt_references.RenderedPromptReferences(items=items, knowledge_revision=kb_rev)
 
 
 def _resolve_operation_budget(
@@ -299,6 +354,18 @@ class LockedSentence:
                         result,
                     )
             result = result.replace(placeholder, en if to_en else zh)
+        expected_remaining = internal_placeholder_counts(self.locked_text) - Counter(
+            placeholder for placeholder, _zh, _en in self.locks
+        )
+        extra = internal_placeholder_counts(result) - expected_remaining
+        if extra:
+            raise LLMTranslationError(
+                TRANSLATION_UNAVAILABLE_NOTICE,
+                reason="invalid_response",
+                detail="duplicate_placeholder",
+                expected_count=0,
+                actual_count=sum(extra.values()),
+            )
         return result
 
 
@@ -1994,37 +2061,43 @@ class SentenceTranslator:
             source_to_chinese=to_chinese,
         )
 
-    def retrieve_batch_domain_knowledge_with_revision(
+    def _retrieve_batch_domain_knowledge(
         self,
         group_texts: Sequence[str],
-        source_text: str,
         *,
         locked: LockedSentence,
         to_chinese: bool,
         context: TranslationContextProtocol | None = None,
         retrieval_mode: str | None = None,
-    ) -> DomainKnowledgeCandidatesResult:
+    ) -> tuple[
+        DomainKnowledgeCandidatesResult,
+        tuple[tuple[DomainKnowledgeCandidate, ...], ...],
+        tuple[frozenset[tuple[str | None, str]], ...],
+    ]:
         """Retrieve and deduplicate Extra KB candidates across every group in a batch."""
+        empty_groups: tuple[tuple[DomainKnowledgeCandidate, ...], ...] = tuple(() for _ in group_texts)
+        empty_keys: tuple[frozenset[tuple[str | None, str]], ...] = tuple(frozenset() for _ in group_texts)
         if (
             self._knowledge_db_path is None
             or not group_texts
             or self._effective_retrieval_mode(context, retrieval_mode) == "off"
         ):
-            return DomainKnowledgeCandidatesResult()
+            return DomainKnowledgeCandidatesResult(), empty_groups, empty_keys
         locked_surfaces, reference_surfaces, anchor_surfaces = self._kb_query_surfaces(
             locked, to_chinese=to_chinese, context=context
         )
         merged_candidates: list[DomainKnowledgeCandidate] = []
-        cand_index_by_key: dict[tuple[str, str], int] = {}
+        seen_candidates: set[tuple[str, str]] = set()
         merged_facts: list[StructuredEntityFact] = []
         seen_facts: set[tuple[str, str, str]] = set()
+        per_group_candidates: list[tuple[DomainKnowledgeCandidate, ...]] = []
+        per_group_keys: list[frozenset[tuple[str | None, str]]] = []
         revision: str | None = None
-        src_pos = 0
         for group_text in group_texts:
             if not group_text:
+                per_group_candidates.append(())
+                per_group_keys.append(frozenset())
                 continue
-            g_start = source_text.index(group_text, src_pos)
-            src_pos = g_start + len(group_text)
             group_cf = group_text.casefold()
             g_locked = tuple(s for s in locked_surfaces if (s.casefold() in group_cf if s.isascii() else s in group_text))
             g_refs = tuple(s for s in reference_surfaces if (s.casefold() in group_cf if s.isascii() else s in group_text))
@@ -2034,26 +2107,27 @@ class SentenceTranslator:
             )
             if part.knowledge_revision is not None:
                 revision = part.knowledge_revision if revision is None else (revision if revision == part.knowledge_revision else None)
+            per_group_candidates.append(part.candidates)
+            g_keys: set[tuple[str | None, str]] = set()
             for cand in part.candidates:
-                shifted = tuple((s + g_start, e + g_start) for s, e in cand.matched_source_spans)
                 key = (cand.entity_id, normalize_text(cand.source_surface))
-                prev_idx = cand_index_by_key.get(key)
-                if prev_idx is None:
-                    cand_index_by_key[key] = len(merged_candidates)
-                    merged_candidates.append(replace(cand, matched_source_spans=shifted) if shifted else cand)
-                elif shifted:
-                    prev = merged_candidates[prev_idx]
-                    merged_candidates[prev_idx] = replace(
-                        prev, matched_source_spans=tuple(dict.fromkeys((*prev.matched_source_spans, *shifted)))
-                    )
+                g_keys.add(key)
+                if key not in seen_candidates:
+                    seen_candidates.add(key)
+                    merged_candidates.append(cand)
             for fact in part.structured_facts:
+                g_keys.add((fact.entity_id, normalize_text(fact.surface)))
                 fkey = (fact.entity_id, fact.surface, fact.hint)
                 if fkey not in seen_facts:
                     seen_facts.add(fkey)
                     merged_facts.append(fact)
-        if not merged_candidates and not merged_facts:
-            return DomainKnowledgeCandidatesResult()
-        return DomainKnowledgeCandidatesResult(tuple(merged_candidates), revision, tuple(merged_facts))
+            per_group_keys.append(frozenset(g_keys))
+        merged = (
+            DomainKnowledgeCandidatesResult(tuple(merged_candidates), revision, tuple(merged_facts))
+            if (merged_candidates or merged_facts)
+            else DomainKnowledgeCandidatesResult()
+        )
+        return merged, tuple(per_group_candidates), tuple(per_group_keys)
 
     def request_policy(
         self,
@@ -4216,16 +4290,25 @@ class SentenceTranslator:
         raw_lines = locked.locked_text.split("\n")
         non_empty = [idx for idx, line in enumerate(raw_lines) if has_text(line)]
         group_locked: list[LockedSentence] = []
-        cursor = 0
+        group_spans: list[tuple[int, int]] = []
+        cursor = src_pos = m_pos = 0
         for g_src in group_texts:
+            g_start = source_text.index(g_src, src_pos)
+            g_end = g_start + len(g_src)
+            src_pos = g_end
+            group_spans.append((g_start, g_end))
             count = sum(1 for line in g_src.split("\n") if has_text(line))
             g_text = "\n".join(raw_lines[non_empty[cursor] : non_empty[cursor + count - 1] + 1]) if count else ""
             cursor += count
+            m_start = locked.locked_text.index(g_text, m_pos) if g_text else m_pos
+            m_end = m_start + len(g_text)
+            m_pos = m_end
+            g_refs = _slice_group_references(locked.references, g_src, g_start, g_end, m_start, m_end)
             group_locked.append(
-                LockedSentence(g_text, tuple(lock for lock in locked.locks if lock[0] in g_text), locked.references)
+                LockedSentence(g_text, tuple(lock for lock in locked.locks if lock[0] in g_text), g_refs)
             )
-        kb_result = self.retrieve_batch_domain_knowledge_with_revision(
-            group_texts, source_text, locked=locked, to_chinese=to_chinese, context=context, retrieval_mode=retrieval_mode,
+        kb_result, group_kb_candidates, group_kb_keys = self._retrieve_batch_domain_knowledge(
+            group_texts, locked=locked, to_chinese=to_chinese, context=context, retrieval_mode=retrieval_mode,
         )
         m = max(1, len(group_texts))
         evidence = self._assemble_request_evidence(
@@ -4249,31 +4332,38 @@ class SentenceTranslator:
             max_tokens=min(32768, max(4096, len(source_text) * (1 if to_chinese else 2))),
             **cfg_kwargs,
         )
-        group_ledgers: list[EvidenceLedger] = []
-        group_kb_candidates: list[tuple[DomainKnowledgeCandidate, ...]] = []
-        group_kb_renders: list[CompactDomainKnowledgeRender] = []
-        src_pos = 0
-        for g_src in group_texts:
-            g_start = source_text.index(g_src, src_pos)
-            g_end = g_start + len(g_src)
-            src_pos = g_end
-            g_ledger, g_kb, g_render = _slice_group_evidence(
-                g_src, g_start, g_end, evidence, kb_result.candidates
+        selected_kb_keys = {
+            (c.entity_id, normalize_text(c.source_surface))
+            for c in evidence.domain_knowledge.selected_candidates
+        }
+        group_ledgers = tuple(
+            _slice_group_ledger(g_src, g_start, g_end, evidence.ledger)
+            for g_src, (g_start, g_end) in zip(group_texts, group_spans, strict=True)
+        )
+        group_kb_renders = tuple(
+            CompactDomainKnowledgeRender(
+                selected_candidates=tuple(
+                    c for c in g_cands if (c.entity_id, normalize_text(c.source_surface)) in selected_kb_keys
+                )
             )
-            group_ledgers.append(g_ledger)
-            group_kb_candidates.append(g_kb)
-            group_kb_renders.append(g_render)
+            for g_cands in group_kb_candidates
+        )
+        group_prompt_refs = tuple(
+            _project_group_prompt_references(
+                spec.rendered_prompt_references, g_src, g_lock, g_keys, to_chinese=to_chinese
+            )
+            for g_src, g_lock, g_keys in zip(group_texts, group_locked, group_kb_keys, strict=True)
+        )
         return PreparedBatchRequest(
             spec,
             policy,
-            locked,
             tuple(group_texts),
             tuple(group_locked),
-            tuple(group_ledgers),
-            tuple(group_kb_candidates),
-            tuple(group_kb_renders),
-            kb_result,
-            evidence,
+            group_ledgers,
+            group_kb_candidates,
+            group_kb_renders,
+            group_prompt_refs,
+            kb_result.knowledge_revision,
         )
 
     async def finalize_batch_group(
@@ -4311,7 +4401,7 @@ class SentenceTranslator:
             budget=seg_budget,
             execution_budget=op_budget,
             domain_knowledge_candidates=prepared.group_kb_candidates[group_index],
-            knowledge_revision=prepared.kb_result.knowledge_revision,
+            knowledge_revision=prepared.knowledge_revision,
             evidence_ledger=prepared.group_ledgers[group_index],
             domain_knowledge_render=prepared.group_kb_renders[group_index],
             llm_config=llm_config,
@@ -4327,13 +4417,7 @@ class SentenceTranslator:
         execution_budget: OperationExecutionBudget | None = None,
         llm_config: LlmRuntimeConfig | None = None,
     ) -> tuple[int, Literal["done", "misaligned", "truncated", "upstream_error"], LLMTranslationError | None]:
-        """Run one whole-batch streaming POST and push verified raw groups via callbacks.
-
-        Runs ``post_chat_completion`` inside a single coroutine without yielding
-        across ``asyncio.timeout``, HTTP stream ownership, slots, or context
-        variables. Releases LLM slots and the upstream connection as soon as the
-        stream finishes or aborts, independent of downstream delivery speed.
-        """
+        """Run one whole-batch streaming POST and push verified raw groups via callbacks."""
         op_budget = _resolve_operation_budget(execution_budget)
         effective_config = self._resolve_llm_config(llm_config)
         effective_timeout = self.effective_timeout_seconds(llm_config)
@@ -4341,67 +4425,33 @@ class SentenceTranslator:
             {"llm_config": effective_config} if effective_config is not None else {}
         )
         spec = prepared.spec
-        splitter = StreamingGroupSplitter(
-            tuple(gl.locked_text for gl in prepared.group_locked),
-            defer_unanchored=True,
-        )
-        collector = prompt_references.current_collector()
-        call_handle = (
-            collector.begin_call(
-                attempt_kind="initial", rendered=spec.rendered_prompt_references
-            )
-            if collector is not None
-            else None
-        )
-        response_marked = False
+        splitter = StreamingGroupSplitter(tuple(gl.locked_text for gl in prepared.group_locked))
         active_draft_group = -1
-        pending_draft: list[str] = []
         draft_feed: DraftFeed | None = None
         seen_len = 0
         aborted_by_splitter = False
         post_task: asyncio.Task[str] | None = None
 
-        def _mark_received() -> None:
-            nonlocal response_marked
-            if call_handle is not None and not response_marked:
-                call_handle.mark_response_received()
-                response_marked = True
-
-        def _draft_for(g_idx: int, raw: str) -> str | None:
-            nonlocal active_draft_group, draft_feed
-            if on_draft is None or prepared.group_locked[g_idx].locks:
-                return None
-            if g_idx != active_draft_group or draft_feed is None:
-                active_draft_group = g_idx
-                pending_draft.clear()
-                draft_feed = DraftFeed(pending_draft.append)
-            draft_feed(raw)
-            if not pending_draft:
-                return None
-            text = pending_draft[-1]
-            pending_draft.clear()
-            return text
-
         def _on_content(cumulative: str) -> None:
-            nonlocal seen_len, aborted_by_splitter
+            nonlocal seen_len, aborted_by_splitter, active_draft_group, draft_feed
             if aborted_by_splitter or len(cumulative) <= seen_len:
                 return
             delta = cumulative[seen_len:]
             seen_len = len(cumulative)
             for g_idx, raw_slice in splitter.feed(delta):
-                _mark_received()
                 on_group(g_idx, raw_slice)
             if splitter.aborted:
-                _mark_received()
                 aborted_by_splitter = True
                 if post_task is not None and not post_task.done():
                     post_task.cancel()
                 return
             if on_draft is not None and splitter.committed_count < len(prepared.group_sources):
                 cur_g, cur_raw = splitter.current_group_draft()
-                draft_text = _draft_for(cur_g, cur_raw)
-                if draft_text:
-                    on_draft(cur_g, draft_text)
+                if not prepared.group_locked[cur_g].locks:
+                    if cur_g != active_draft_group or draft_feed is None:
+                        active_draft_group = cur_g
+                        draft_feed = DraftFeed(partial(on_draft, cur_g))
+                    draft_feed(cur_raw)
 
         try:
             if op_budget is not None:
@@ -4467,34 +4517,24 @@ class SentenceTranslator:
                             raise
                     if aborted_by_splitter or splitter.aborted:
                         return splitter.committed_count, "misaligned", None
-                    _mark_received()
                     if seen_len == 0 and content:
                         for g_idx, raw_slice in splitter.feed(content):
                             on_group(g_idx, raw_slice)
                         if splitter.aborted:
                             return splitter.committed_count, "misaligned", None
                     tail = splitter.finish()
-                    if splitter.aborted:
-                        return splitter.committed_count, "misaligned", None
                     for g_idx, raw_slice in tail:
                         on_group(g_idx, raw_slice)
+                    if splitter.aborted:
+                        return splitter.committed_count, "misaligned", None
                     return splitter.committed_count, "done", None
         except LLMTranslationError as exc:
             if (
                 exc.reason == "invalid_response"
                 and exc.diagnostic.detail == "truncated_output"
             ):
-                _mark_received()
                 return splitter.committed_count, "truncated", None
-            if call_handle is not None and not response_marked:
-                call_handle.mark_failed()
-            if exc.reason == "cancelled":
-                raise
             return splitter.committed_count, "upstream_error", exc
-        except BaseException:
-            if call_handle is not None and not response_marked:
-                call_handle.mark_failed()
-            raise
 
     async def _current_llm_client(self) -> httpx.AsyncClient:
         # Await before checking the pool so concurrent first callers see

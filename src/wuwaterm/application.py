@@ -1090,19 +1090,26 @@ def document_events(
     async def translate_batch(
         call: BatchCall,
     ) -> AsyncGenerator[BatchDraft | BatchGroupResult | BatchEnd, None]:
-        collector = PromptReferenceCollector() if request.include_prompt_references else None
         changed = asyncio.Event()
         ready_groups: deque[tuple[int, str]] = deque()
         latest_draft: tuple[int, str] | None = None
+        max_pushed_group = -1
         prepared_ref: PreparedBatchRequest | None = None
         end_event: BatchEnd | None = None
 
         def _push_group(g_idx: int, raw_slice: str) -> None:
+            nonlocal latest_draft, max_pushed_group
+            if g_idx > max_pushed_group:
+                max_pushed_group = g_idx
+            if latest_draft is not None and latest_draft[0] <= g_idx:
+                latest_draft = None
             ready_groups.append((g_idx, raw_slice))
             changed.set()
 
         def _push_draft(g_idx: int, text: str) -> None:
             nonlocal latest_draft
+            if g_idx <= max_pushed_group:
+                return
             latest_draft = (g_idx, text)
             changed.set()
 
@@ -1122,19 +1129,18 @@ def document_events(
                 if not _is_llm_configured(_effective_llm_config(runtime.translator, runtime.llm_config)):
                     end_event = BatchEnd(0, "fallback_single")
                     return
-                with collect_prompt_references(collector) if collector is not None else nullcontext():
-                    prepared_ref = runtime.translator.prepare_batch_request(
-                        call.cores, call.source_text, to_chinese=request.to_chinese, context=call.context,
-                        retrieval_mode=request.retrieval_mode, llm_config=runtime.llm_config,
-                    )
-                    committed, reason, err = await runtime.translator.run_batch_stream(
-                        prepared_ref,
-                        on_group=_push_group,
-                        on_draft=_push_draft if call.include_drafts else None,
-                        before_llm_call=before_llm_call,
-                        execution_budget=call.budget,
-                        llm_config=runtime.llm_config,
-                    )
+                prepared_ref = runtime.translator.prepare_batch_request(
+                    call.cores, call.source_text, to_chinese=request.to_chinese, context=call.context,
+                    retrieval_mode=request.retrieval_mode, llm_config=runtime.llm_config,
+                )
+                committed, reason, err = await runtime.translator.run_batch_stream(
+                    prepared_ref,
+                    on_group=_push_group,
+                    on_draft=_push_draft if call.include_drafts else None,
+                    before_llm_call=before_llm_call,
+                    execution_budget=call.budget,
+                    llm_config=runtime.llm_config,
+                )
                 err_outcome = _llm_failure_outcome(err, request.to_chinese) if err is not None else None
                 end_event = BatchEnd(committed, reason, err_outcome)
 
@@ -1144,10 +1150,18 @@ def document_events(
             while ready_groups or latest_draft is not None or not producer.done():
                 if ready_groups:
                     g_idx, raw_slice = ready_groups.popleft()
+                    if latest_draft is not None and latest_draft[0] <= g_idx:
+                        latest_draft = None
                     assert prepared_ref is not None
                     failed_result: UnitResult | None = None
                     async with acquire() as runtime:
-                        with collect_prompt_references(collector) if collector is not None else nullcontext():
+                        with collect_prompt_references() if request.include_prompt_references else nullcontext() as group_collector:
+                            if group_collector is not None:
+                                initial_handle = group_collector.begin_call(
+                                    attempt_kind="initial",
+                                    rendered=prepared_ref.group_prompt_references[g_idx],
+                                )
+                                initial_handle.mark_response_received()
                             try:
                                 finalized = await runtime.translator.finalize_batch_group(
                                     prepared_ref, g_idx, raw_slice,
@@ -1156,10 +1170,8 @@ def document_events(
                                     llm_config=runtime.llm_config,
                                 )
                             except LLMTranslationError as exc:
-                                if exc.reason == "cancelled":
-                                    raise
                                 outcome = _llm_failure_outcome(exc, request.to_chinese)
-                                references = project_prompt_references(collector.snapshot()) if collector is not None else None
+                                references = project_prompt_references(group_collector.snapshot()) if group_collector is not None else None
                                 failed_result = UnitResult(outcome, prompt_references=references)
                             else:
                                 g_parts = document_parts(request, call.units[g_idx].segment) if request.structures else None
@@ -1169,7 +1181,7 @@ def document_events(
                                         call.cores[g_idx], runtime.translator, finalized, to_chinese=request.to_chinese
                                     ),
                                 )
-                                references = project_prompt_references(collector.snapshot()) if collector is not None else None
+                                references = project_prompt_references(group_collector.snapshot()) if group_collector is not None else None
                                 if g_parts:
                                     g_parts = (replace(g_parts[0], text=outcome.text.strip("".join(_SEGMENT_WHITESPACE))),)
                     if failed_result is not None:

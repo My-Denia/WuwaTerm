@@ -609,34 +609,24 @@ class _History:
             return replace(base, established_renderings=pairs)
         return None if base.is_empty else base
 
-    def context(self, index: int) -> TranslationContext:
-        r, s = self.request, self.units[index]
-        core = r.source[s.core_start : s.core_end]
-        index = len(self.cores)
+    def _context_for(self, s: Segment, core: str) -> TranslationContext:
+        idx = len(self.cores)
         self.cores.append(core)
         self.segments.append(s)
         try:
-            return self._context(index, s, core)
+            return self._context(idx, s, core)
         finally:
             self.cores.pop()
             self.segments.pop()
 
+    def context(self, index: int) -> TranslationContext:
+        s = self.units[index]
+        return self._context_for(s, self.request.source[s.core_start : s.core_end])
+
     def batch_context(self, batch_indices: Sequence[int]) -> TranslationContext:
-        r = self.request
-        first = self.units[batch_indices[0]]
-        last = self.units[batch_indices[-1]]
-        batch_seg = Segment(
-            first.start, last.end, first.core_start, last.core_end, False
-        )
-        batch_core = r.source[first.core_start : last.core_end]
-        idx = len(self.cores)
-        self.cores.append(batch_core)
-        self.segments.append(batch_seg)
-        try:
-            return self._context(idx, batch_seg, batch_core)
-        finally:
-            self.cores.pop()
-            self.segments.pop()
+        first, last = self.units[batch_indices[0]], self.units[batch_indices[-1]]
+        seg = Segment(first.start, last.end, first.core_start, last.core_end, False)
+        return self._context_for(seg, self.request.source[first.core_start : last.core_end])
 
     def _context(self, index: int, s: Segment, core: str) -> TranslationContext:
         r = self.request
@@ -953,7 +943,7 @@ async def translate_document(
                 force_single_at = index
                 continue
             advanced = stop_event.committed_count
-            if stop_event.reason == "upstream_error" and advanced == 0:
+            if stop_event.reason == "upstream_error":
                 yield Complete(budget.calls_used, "error", stop_event.error)
                 return
             index = batch_indices[0] + advanced

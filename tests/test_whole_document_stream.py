@@ -17,14 +17,16 @@ from wuwaterm.application import (
     DocumentRequest,
     DocumentRuntime,
     Done,
+    Draft,
     OperationExecutionBudget,
+    Unit,
     WHOLE_DOC_BATCH_CHAR_LIMIT,
     build_term_service,
     document_events,
     error_code_for_llm_reason,
 )
 from wuwaterm.segmentation import SEGMENT_LIMIT, segment_text
-from wuwaterm.sentence import SentenceTranslator
+from wuwaterm.sentence import LLMTranslationError, LockedSentence, SentenceTranslator
 from wuwaterm.structural_checks import StreamingGroupSplitter
 
 
@@ -99,13 +101,13 @@ def test_splitter_defers_unanchored_blocks_shifts_and_isolates_content_defects()
     g0 = "First narrative line.\n\nSecond narrative line."
     g1 = "Third narrative line.\n\nFourth narrative line."
     # Normal with blank-line collapse -> commits both at EOF.
-    sp = StreamingGroupSplitter([g0, g1], defer_unanchored=True)
+    sp = StreamingGroupSplitter([g0, g1])
     assert sp.feed("第一行。\n第二行。\n第三行。\n第四行。\n") == []
     assert not sp.aborted
     assert [i for i, _ in sp.finish()] == [0, 1]
 
     # Dropped line -> EOF rejects without committing any misaligned group.
-    sp_drop = StreamingGroupSplitter([g0, g1], defer_unanchored=True)
+    sp_drop = StreamingGroupSplitter([g0, g1])
     assert sp_drop.feed("第一行。\n第三行。\n第四行。\n") == []
     assert sp_drop.finish() == []
     assert sp_drop.aborted and sp_drop.committed_count == 0
@@ -113,17 +115,28 @@ def test_splitter_defers_unanchored_blocks_shifts_and_isolates_content_defects()
     # Anchored heading + multi-line list merge trap: block-start alone must NOT confirm G0.
     s0 = "Intro line.\n\nLead in:"
     s1 = "- Item A\n- Item B\n\nClosing line."
-    sp_merge = StreamingGroupSplitter([s0, s1], defer_unanchored=True)
+    sp_merge = StreamingGroupSplitter([s0, s1])
     out = sp_merge.feed("引子。\n\n前导：- 项A\n- 项B\n\n结语。\n")
     assert out == [] and sp_merge.aborted and sp_merge.committed_count == 0
 
     # Content defect (missing number in place without shift) does NOT abort the stream.
     h0 = "## Section 1\n\nValue is 2026 here."
     h1 = "## Section 2\n\nDone."
-    sp_num = StreamingGroupSplitter([h0, h1], defer_unanchored=True)
+    sp_num = StreamingGroupSplitter([h0, h1])
     committed = sp_num.feed("## 第一节\n\n此处缺少数字。\n\n## 第二节\n\n完成。\n")
     committed.extend(sp_num.finish())
     assert not sp_num.aborted and [i for i, _ in committed] == [0, 1]
+
+    # Foreign/extra internal placeholder is rejected by BOTH splitter and LockedSentence.restore.
+    tok = "__WUWA_TERM_0123456789abcdef_0001__"
+    sp_ph = StreamingGroupSplitter(["甲", tok])
+    assert sp_ph.feed(f"A {tok}\n{tok}\n") == []
+    assert sp_ph.finish() == [] and sp_ph.aborted and sp_ph.committed_count == 0
+    try:
+        LockedSentence("甲", (), ()).restore(f"A {tok}", to_en=True)
+        raise AssertionError("expected foreign placeholder rejection")
+    except LLMTranslationError as exc:
+        assert exc.reason == "invalid_response" and exc.diagnostic.detail == "duplicate_placeholder"
 
 
 def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_limits(
@@ -171,7 +184,8 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
         assert [d.target for d in landed] == tgt_groups and len(calls) == 1 and comp.model_calls == 1
         assert streams[0].closed
 
-        # 2. Upstream disconnect after k=2 -> resumes from G2 without resending G0..G1.
+        # 2. Upstream disconnect after k=2 -> surfaces Complete(error) preserving G0..G1;
+        #    resuming with done=(G0, G1) starts from G2 without resending G0..G1.
         calls, streams = [], []
 
         def h_drop(req):
@@ -185,8 +199,14 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
             streams.append(s)
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=s)
 
-        landed, comp = await drive(h_drop, DocumentRequest(full_src, False))
-        assert [d.target for d in landed] == tgt_groups and len(calls) == 2 and all(s.closed for s in streams)
+        part1, comp1 = await drive(h_drop, DocumentRequest(full_src, False))
+        assert [d.target for d in part1] == tgt_groups[:2] and len(calls) == 1
+        assert comp1 is not None and comp1.reason == "error" and comp1.error is not None
+        assert comp1.error.llm_failure is not None and comp1.error.llm_failure.reason == "request"
+        assert streams[0].closed
+        part2, comp2 = await drive(h_drop, DocumentRequest(full_src, False, done=tuple(part1)))
+        assert [d.target for d in (*part1, *part2)] == tgt_groups and len(calls) == 2 and comp2.reason is None
+        assert all(s.closed for s in streams)
 
         # 3. finish_reason=length after k=2 -> resumes from G2 without resending G0..G1.
         calls, streams = [], []
@@ -428,8 +448,9 @@ def test_timeout_during_group_repair_and_slow_client_slot_release(sample_db, mon
         assert complete.error.error_code == error_code_for_llm_reason("timeout")
         assert complete.error.llm_failure is not None and complete.error.llm_failure.reason == "timeout"
 
-        # 2. Client pauses reading after G0 -> model stream completes and immediately
-        #    releases LLM slots, long-stream slot, and runtime lease.
+        # 2. Slow client with drafts: never receives stale Unit/Draft for a completed group,
+        #    and when paused after G0 the model stream finishes and immediately releases
+        #    LLM slots, long-stream slot, and runtime lease.
         active_leases = 0
         streams: list[_Stream] = []
 
@@ -454,19 +475,106 @@ def test_timeout_during_group_repair_and_slow_client_slot_release(sample_db, mon
             finally:
                 active_leases -= 1
 
+        completed_indices: set[int] = set()
         try:
-            async with aclosing(document_events(DocumentRequest(full_src, False), acquire2)) as evs:
+            async with aclosing(
+                document_events(DocumentRequest(full_src, False, include_drafts=True), acquire2)
+            ) as evs:
                 async for ev in evs:
-                    if isinstance(ev, CompletedSegment):
-                        # Stop reading here without closing the generator yet.
-                        await asyncio.sleep(0.05)
-                        assert streams[0].closed
-                        assert active_leases == 0
-                        assert tr2._current_llm_slots()._value == 2
-                        assert tr2._current_long_stream_slots()._value == 1
-                        break
+                    if isinstance(ev, (Unit, Draft)):
+                        idx = ev.index if isinstance(ev, Unit) else ev.unit.index
+                        assert idx not in completed_indices
+                    elif isinstance(ev, CompletedSegment):
+                        completed_indices.add(ev.unit.index)
+                        if len(completed_indices) == 1:
+                            # Stop reading briefly without closing generator yet.
+                            await asyncio.sleep(0.05)
+                            assert streams[0].closed
+                            assert active_leases == 0
+                            assert tr2._current_llm_slots()._value == 2
+                            assert tr2._current_long_stream_slots()._value == 1
         finally:
             await tr2.aclose()
+        assert completed_indices == {0, 1, 2, 3, 4}
+
+        # 3. Per-group prompt_references and group_locked.references never leak across groups.
+        #    sample_db has distinct entries we can place exclusively in G0 vs G1.
+        entries = list(service.snapshot().entries)
+        pair0, pair1 = entries[0], entries[1]
+        p0_src = f"## 第一节\n\n{pair0.zh}。" + "风吹过山谷留下回声。" * 160
+        p1_src = f"## 第二节\n\n{pair1.zh}。" + "夜色落在海岸与灯塔。" * 160
+        ref_doc = p0_src + "\n\n" + p1_src
+        ref_segs = segment_text(ref_doc, limit=SEGMENT_LIMIT)
+        assert len(ref_segs) == 2
+
+        def h_refs(req):
+            s = _Stream([
+                _sse_chunk(f"## Section 1\n\n{pair0.en}.\n\n## Section 2\n\n{pair1.en}."),
+                _sse_chunk("", finish="stop"),
+                b"data: [DONE]\n\n",
+            ])
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=s)
+
+        tr3 = SentenceTranslator(
+            sample_db, service=service, llm_transport=httpx.MockTransport(h_refs), llm_max_concurrency=2
+        )
+
+        @asynccontextmanager
+        async def acquire3():
+            yield DocumentRuntime(service, tr3)
+
+        prep_ref = tr3.prepare_batch_request(
+            [ref_doc[ref_segs[0].core_start : ref_segs[0].core_end], ref_doc[ref_segs[1].core_start : ref_segs[1].core_end]],
+            ref_doc,
+            to_chinese=False,
+        )
+        assert pair1.zh not in {r.source for r in prep_ref.group_locked[0].references}
+        assert pair0.zh not in {r.source for r in prep_ref.group_locked[1].references}
+
+        ref_events: list[CompletedSegment] = []
+        try:
+            async with aclosing(
+                document_events(
+                    DocumentRequest(ref_doc, False, include_prompt_references=True), acquire3
+                )
+            ) as evs:
+                async for ev in evs:
+                    if isinstance(ev, CompletedSegment):
+                        ref_events.append(ev)
+        finally:
+            await tr3.aclose()
+        assert len(ref_events) == 2
+        g0_ref_sources = {item["source"] for item in (ref_events[0].result.prompt_references or {}).get("items", ())}
+        g1_ref_sources = {item["source"] for item in (ref_events[1].result.prompt_references or {}).get("items", ())}
+        assert pair1.zh not in g0_ref_sources
+        assert pair0.zh not in g1_ref_sources
+
+        # 4. Cooperative budget.cancel() during batch streaming returns Complete(error, cancelled)
+        #    instead of leaking an uncaught LLMTranslationError.
+        cancel_budget = OperationExecutionBudget.for_segments(5, timeout_seconds=30.0)
+        tr4 = SentenceTranslator(
+            sample_db, service=service, llm_transport=httpx.MockTransport(h_fast), llm_max_concurrency=2
+        )
+
+        @asynccontextmanager
+        async def acquire4():
+            yield DocumentRuntime(service, tr4)
+
+        cancel_complete: Complete | None = None
+        try:
+            async with aclosing(
+                document_events(DocumentRequest(full_src, False), acquire4, execution_budget=cancel_budget)
+            ) as evs:
+                async for ev in evs:
+                    if isinstance(ev, Unit):
+                        cancel_budget.cancel("user_stop")
+                    elif isinstance(ev, Complete):
+                        cancel_complete = ev
+        finally:
+            await tr4.aclose()
+        assert cancel_complete is not None and cancel_complete.reason == "error"
+        assert cancel_complete.error is not None and cancel_complete.error.llm_failure is not None
+        assert cancel_complete.error.llm_failure.reason == "cancelled"
 
     try:
         asyncio.run(scenario())
