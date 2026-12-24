@@ -176,7 +176,7 @@ def select_prompt_references(
         source_key = _collision_key(reference.source)
         if collides_with_official(reference.source, official) or source_key in seen_sources:
             continue
-        if not _reference_within_bounds(reference):
+        if not reference_within_bounds(reference):
             continue
         seen_sources.add(source_key)
         selected.append(reference)
@@ -185,7 +185,7 @@ def select_prompt_references(
     return tuple(selected)
 
 
-def _reference_within_bounds(reference: UserGlossaryReference) -> bool:
+def reference_within_bounds(reference: UserGlossaryReference) -> bool:
     """Whether every rendered field is still inside the format's bounds."""
     if reference.kind not in TERMBASE_KINDS:
         return False

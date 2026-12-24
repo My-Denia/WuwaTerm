@@ -485,17 +485,6 @@ def test_cache_key_dimensions_and_privacy_invariants(
             prepared_text=prepared,
             context=None,
         ),
-        # request_kind
-        build_translation_cache_key(
-            translator_a,
-            request_kind="long_plain",
-            to_chinese=False,
-            retrieval_mode="auto",
-            include_prompt_references=False,
-            source_text=source,
-            prepared_text=prepared,
-            context=None,
-        ),
     ]
     assert len(set(variants) | {base_key}) == len(variants) + 1
 
@@ -588,59 +577,6 @@ def test_cache_key_separates_long_doc_ledger_anchor_fields(
     assert len(set(keys)) == len(keys)
     # The same context hashes the same twice. Anchor identity is deterministic.
     assert key(anchors[0]) == keys[0]
-
-
-def test_cache_key_long_window_separates_only_long_plain_keys(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """The long-text window is part of long-text keys and of no other kind."""
-    _configure_llm(monkeypatch)
-    db_path = tmp_path / "terms.db"
-    _create_terms_db(db_path)
-    translator = SentenceTranslator(db_path, en_zh_protocol=True)
-    source = "今汐在长文缓存键里。"
-    prepared = translator.prepare_text(source)
-
-    def key(*, request_kind: str = "plain", context: Any = None, **extra: Any) -> str:
-        return build_translation_cache_key(
-            translator,
-            request_kind=request_kind,
-            to_chinese=False,
-            retrieval_mode="off",
-            include_prompt_references=False,
-            source_text=source,
-            prepared_text=prepared,
-            context=context,
-            **extra,
-        )
-
-    def protected_key(**extra: Any) -> str:
-        return build_translation_cache_key(
-            translator,
-            request_kind="protected",
-            to_chinese=False,
-            retrieval_mode="off",
-            include_prompt_references=False,
-            visible_segments=("visible",),
-            visible_contexts=("ctx",),
-            forced_to_chinese=None,
-            fallback_to_plain=False,
-            fallback_text=None,
-            context=TranslationContext(),
-            **extra,
-        )
-
-    empty_context = TranslationContext()
-    empty_key = key(context=empty_context)
-
-    long_params = {"long_text_segment_limit": 4500}
-    assert key(context=empty_context, **long_params) == empty_key
-    assert protected_key(**long_params) == protected_key()
-
-    long_default = key(request_kind="long_plain", context=empty_context)
-    long_4500 = key(request_kind="long_plain", context=empty_context, long_text_segment_limit=4500)
-    long_1800 = key(request_kind="long_plain", context=empty_context, long_text_segment_limit=1800)
-    assert len({long_default, long_4500, long_1800}) == 3
 
 
 def test_cache_key_changes_with_dictionary_identity_and_matcher_revision(

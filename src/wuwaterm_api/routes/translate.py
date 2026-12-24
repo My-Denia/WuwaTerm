@@ -672,13 +672,6 @@ async def create_translation_stream(
                     )
                 )
                 completed_segments = 1
-            elif completed_segments == 0:
-                # A whole-document result without any segment callback (a
-                # translation-cache hit) cannot be reported as one segment:
-                # the start event already declared several bounds, and a
-                # single cross-segment event would contradict them. Mark the
-                # declared segments done; the complete event carries the text.
-                completed_segments = total_segments
 
             await enqueue(
                 _format_sse_event(

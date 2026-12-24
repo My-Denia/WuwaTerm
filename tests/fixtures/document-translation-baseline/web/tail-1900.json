@@ -1,0 +1,21 @@
+{
+  "description": "A source under 2,000 characters with a partial translation over 2,000: resumed as a tail, cut at paragraph boundaries.",
+  "direction": "en",
+  "source": {
+    "file": "mid-zh.txt"
+  },
+  "target": {
+    "file": "mid-en-prefix.txt"
+  },
+  "steps": [
+    {
+      "do": "paste"
+    },
+    {
+      "do": "type-target"
+    },
+    {
+      "do": "continue"
+    }
+  ]
+}

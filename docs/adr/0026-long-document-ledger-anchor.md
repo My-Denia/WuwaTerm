@@ -1,6 +1,7 @@
 # ADR 0026: Long-document anchor (`long-doc-ledger-v1`)
 
-- Status: Accepted (wire contract and Core engine)
+- Status: Partly superseded by [ADR 0030](0030-document-translation-engine.md)
+  for ledger ownership and execution policy. The wire contract stands.
 - Date: 2026-12-14
 - Extends: [ADR 0021](0021-local-user-termbase.md) Companion Design 2
   (`document_anchor`), [ADR 0019](0019-document-context-and-human-precedents.md)

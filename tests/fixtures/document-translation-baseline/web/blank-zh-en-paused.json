@@ -1,0 +1,20 @@
+{
+  "description": "The same manuscript paused while the fourth request is in flight, then resumed: the requests must be the ones of the uninterrupted run.",
+  "sameCallsAs": "blank-zh-en",
+  "direction": "en",
+  "source": {
+    "file": "harbor-zh.txt"
+  },
+  "steps": [
+    {
+      "do": "paste"
+    },
+    {
+      "do": "translate",
+      "pauseAtRequest": 4
+    },
+    {
+      "do": "resume"
+    }
+  ]
+}

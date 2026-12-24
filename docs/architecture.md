@@ -312,7 +312,7 @@ knowledge_runtime (thread-safe revision-checked runtime + query)
 | Domain core | `attribution_candidates`, `dialogue_corpus`, `domain_knowledge`, `entity_graph`, `evidence`, `fuzzy_index`, `knowledge_db`, `knowledge_probes`, `knowledge_runtime`, `lookup`, `name_boundary`, `native_kernel`, `normalize`, `models`, `review`, `cjk_span`, `document_anchor`, `doc_ledger`, `english_plural`, `protected_text`, `segmentation`, `semantic_review_contract`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `term_matching`, `term_preparation`, `termbase`, `text_spans`, `translation_draft` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules; `sentence` |
 | Pure matching (subset of Domain core) | `attribution_candidates`, `domain_knowledge`, `fuzzy_index`, `knowledge_probes` (pure probe/span extraction for `knowledge_db`: no `sqlite3`, no I/O), `name_boundary`, `native_kernel`, `term_matching`, `term_preparation`, `cjk_span`, `document_anchor`, `protected_text`, `segmentation`, `english_plural`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `termbase`, `text_spans` | `db`, `dialogue_corpus`, `entity_graph`, `knowledge_db`, `knowledge_runtime`, `lookup`, `review`, `sqlite3` (including under `TYPE_CHECKING`) |
 | Domain + provider | `sentence`, `prompt_references` (per-request `ContextVar` collector and bounded payload shaper for opt-in `prompt-references-v1`), `provider_capabilities`, `translation_cache` (bounded in-memory LRU+TTL cache for exact repeated LLM translations), `translation_plan` (plan, policy, `ProviderProfile`, `SegmentExecutionBudget`, `OperationExecutionBudget`, `TranslationRequestSpec`, request/operation identity, single-source `build_translation_prompt`), `llm_transport` (chat-completion HTTP transport: env resolution, one POST path, error mapping, transport-level execution-budget choke point, redacted per-attempt log), `semantic_review` (semantic-review-v1 engine: prompt, JSON parsing, anchoring, `term_effect`) | presentation and Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
-| Application | `application` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
+| Application | `application`, `document_translation`, `document_selection` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Shared policy | `translation_policy`, `constants`, `exclusion_metadata` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Presentation (chat) | *(retired from Core; standalone `WuwaTerm-Telegram`)* | — |
 | Presentation (HTTP) | `wuwaterm_api.*` (in-process `wuwaterm_api.web` retired; standalone `WuwaTerm-Web`) | everything in `wuwaterm` except the six allowlisted modules below; the Telegram SDK |
@@ -573,9 +573,15 @@ term review entirely; this path now checks it, and the retired dictionary
 review is gone with its 2,000-scalar cap. The postprocess
 version that keys the translation cache covers the change.
 
-**One evidence assembly per request.** `doc_ledger` (DOMAIN_CORE) keeps the
-confirmed-only `DocLedger` that lets only official and user renderings cross a
-segment boundary. `evidence.EvidenceLedger` is the
+**Document translation.** One Core iterator handles unit selection and
+context across a document. Existing `allow_long_text` JSON and SSE calls use
+the `legacy_long` preset with a confirmed-only ledger. The internal
+`document` preset can also carry tentative machine renderings, labelled
+separately. [ADR 0030](adr/0030-document-translation-engine.md) describes
+the two presets and the migration boundary. The HTTP contract and released
+clients are unchanged.
+
+**One evidence assembly per request.** `evidence.EvidenceLedger` is the
 single immutable record of one request's mentions, each graded `required`,
 `preferred`, `optional` or `none`: post-verify reads only `required`,
 conditional review wording only `preferred`, and soft dictionary/KB evidence
@@ -755,8 +761,8 @@ readers ([ADR 0024](adr/0024-diagnose-then-repair-targeted-review.md)).
 
 The response contract of the model path lives in
 `semantic_review_contract` (domain core, no model code): field limits, display
-excerpts, withheld suggestions, ordering and the 56 KiB byte budget. Long-text
-segmentation and bilingual pairing for clients follow
+excerpts, withheld suggestions, ordering and the 56 KiB byte budget. Core
+translation segmentation and client-side bilingual review pairing follow
 [segmentation-v1](segmentation-v1.md), implemented in `segmentation`.
 
 ## Data model: immutable vs mutable

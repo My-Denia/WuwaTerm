@@ -4,6 +4,8 @@
   document brief was retired on 2026-12-23
   ([ADR 0026 revision](0026-long-document-ledger-anchor.md))
 - Date: 2026-12-21
+- Amended by [ADR 0030](0030-document-translation-engine.md), which scopes
+  decision 4 to the compatibility path.
 - Extends: [ADR 0025](0025-knowledge-evidence-and-prompt-references.md),
   [ADR 0026](0026-long-document-ledger-anchor.md),
   [ADR 0027](0027-localized-official-term-surfaces.md),
