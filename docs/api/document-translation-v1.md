@@ -60,7 +60,9 @@ sends a `: keepalive` comment every 15 seconds.
    single ASCII space to the continuation unit's `draft`, `segment.text`, and
    `parts[0].text` when the preceding translation does not end with whitespace
    and the continuation starts with a letter, digit, opening quote, or opening
-   bracket.
+   bracket. If the character immediately before the insertion point is already
+   whitespace (for example when retranslating only a later unit in the line),
+   the client should drop that leading space.
 4. `complete` reports done or partial and the actual model calls, including
    repairs and plain fallback. Transport retries do not count separately.
    Core starts a unit only if two calls remain so a correction can still
