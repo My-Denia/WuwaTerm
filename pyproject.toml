@@ -90,6 +90,7 @@ tmp_path_retention_count = 1
 addopts = "-q --strict-config --strict-markers -m 'not cross_component'"
 markers = [
   "cross_component: requires a pinned external product checkout",
+  "closed_fd9: the test call runs with file descriptor 9 closed, as build-delivery.sh runs the artifact tools",
   # Applied by tests/conftest.py from the module's file name, never decorated
   # one test at a time: the shared subject is "this module drives the
   # deployment or release shell tooling as a subprocess". They run in the

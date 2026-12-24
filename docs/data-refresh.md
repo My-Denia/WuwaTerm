@@ -101,8 +101,8 @@ official Chinese string that has an English counterpart and records, in the
 same way — a line counts as aligned when the parallel English, casefolded and
 with surrounding quote characters stripped, carries the surface's official
 English (for example the speaker label that is also the ordinary word `大人`).
-Both values are sorted compact JSON, so the idempotent-build check still
-holds. The verifier rejects a malformed key, a key built with other
+Both values are sorted compact JSON, so rebuilding the same data yields the
+same values. The verifier rejects a malformed key, a key built with other
 parameters, or a surface that is not a term, for each key separately;
 `--require-free-text-exclusions` and `--require-free-text-zh-exclusions`
 (both always passed by the builder image's `verify-db`) each reject a

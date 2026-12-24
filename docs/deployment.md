@@ -307,10 +307,11 @@ and it opens the connection through an explicitly empty proxy handler: this
 service inherits the operator's `.env`, and a host that sets `HTTP_PROXY` would
 otherwise send a loopback probe through the proxy and fail it.
 
-`deploy/Dockerfile` must not gain a `HEALTHCHECK` line. An image-level probe
-would apply to the builder and to every `device` one-shot container that
-legitimately exits immediately. The probe therefore belongs to the service,
-which is the only thing with a port.
+`deploy/Dockerfile` must not gain a `HEALTHCHECK` line. The image-configuration
+gate in `scripts/component_artifact.py` refuses an image whose config declares a
+`Healthcheck`, and an image-level probe would also apply to the builder and to
+every `device` one-shot container that legitimately exits immediately. The
+probe therefore belongs to the service, which is the only thing with a port.
 
 Logging is bounded rotation:
 

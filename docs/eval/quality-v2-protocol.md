@@ -1,5 +1,7 @@
 # Quality-v2 three-arm evaluation protocol
 
+> Harness retired: `scripts/eval_quality_v2.py` was removed after commit `2012e15a`; the commands below can only be run from that commit.
+
 This document is the protocol for `scripts/eval_quality_v2.py`, the harness
 that decides whether a WuwaTerm change actually improves translation quality.
 It compares three arms on the same model, the same databases and the same
