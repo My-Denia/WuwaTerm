@@ -306,7 +306,8 @@ def test_long_text_derives_a_document_anchor_per_segment_but_not_for_one(monkeyp
     asyncio.run(app_mod._collect_legacy_translation(translator, text, to_chinese=False, segment_limit=1800))
     anchors = [ctx.document_anchor for ctx in seen]
     assert len(anchors) == 3 and anchors[0] is None
-    assert anchors[1] is not None and "Jinhsi" in anchors[1].active_entities
+    assert anchors[1] is not None and anchors[1].topic.startswith("The guide opens.")
+    assert anchors[1].active_entities == ()
     assert anchors[2] is not None
 
 

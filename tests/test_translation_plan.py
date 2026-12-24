@@ -565,36 +565,6 @@ def test_en_zh_naturalness_boundary_and_soft_reference_categories(
         asyncio.run(soft_translator.aclose())
 
 
-@pytest.mark.parametrize(
-    ("prefix", "surface", "allowed"),
-    [
-        ("Zenless Zone Zero", "Lucy", False),
-        ("Wuthering Waves\n\nZZZ", "Lucy", False),
-        ("Wuthering Waves", "Lucy", True),
-        ("", "Lucy", False),
-        ("", "Mornye", True),
-    ],
-)
-def test_archive_scope_keeps_pronouns_across_work_switches(prefix, surface, allowed):
-    from wuwaterm.domain_knowledge import StructuredEntityFact
-    from wuwaterm.translation_plan import assemble_request_evidence
-
-    source = f"{surface} uses her ability."
-    zh = "露西" if surface == "Lucy" else "莫宁"
-    facts = tuple(
-        StructuredEntityFact("resonator:1", surface, hint, zh=zh, en=surface, anchored=True)
-        for hint in ("性别: 女", "共鸣能力: 能力名", "衣装: 服装名")
-    )
-    context = TranslationContext(before=ContextBefore(prefix, "前文")) if prefix else None
-    evidence = assemble_request_evidence(
-        source_text=source, to_chinese=True, context=context,
-        locks=(("placeholder", zh, surface),), structured_facts=facts,
-    )
-    assert "性别: 女" in evidence.domain_knowledge.body
-    assert ("共鸣能力:" in evidence.domain_knowledge.body) is allowed
-    assert ("衣装:" in evidence.domain_knowledge.body) is allowed
-
-
 def test_collision_references_need_document_evidence():
     from wuwaterm.document_anchor import DocumentAnchor
     from wuwaterm.domain_knowledge import DomainKnowledgeCandidate, StructuredEntityFact

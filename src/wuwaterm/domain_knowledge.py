@@ -436,6 +436,80 @@ def is_single_latin_word(surface: str) -> bool:
     return bool(_SINGLE_LATIN_WORD_RE.fullmatch(surface.strip()))
 
 
+def is_lowercase_english_for_capitalized_official(
+    surface: str, official_en: str
+) -> bool:
+    """True when ``surface`` is all-lowercase English while ``official_en`` has uppercase."""
+    stripped = surface.strip()
+    if not stripped or not official_en or has_cjk(stripped):
+        return False
+    return (
+        any(ch.isalpha() for ch in stripped)
+        and stripped == stripped.lower()
+        and any(ch.isupper() for ch in official_en)
+    )
+
+
+def _strip_leading_article(name: str) -> str:
+    folded = name.casefold()
+    return folded[4:] if folded.startswith("the ") else folded
+
+
+def is_fragment_alias_candidate(candidate: DomainKnowledgeCandidate) -> bool:
+    """True when an alias candidate's surface is a strict fragment of its full official name."""
+    if candidate.entity_type in ("echo_skill", "official_phrase"):
+        return False
+    if candidate.evidence_tier != "exact_alias" or is_canonical_official_surface(candidate):
+        return False
+    surface = candidate.source_surface.strip()
+    if not surface:
+        return False
+    if has_cjk(surface):
+        surf_norm = normalize_text(surface)
+        zh_norm = normalize_text(candidate.zh)
+        return bool(surf_norm and zh_norm and surf_norm != zh_norm and surf_norm in zh_norm)
+    norm_surface = " ".join(unicodedata.normalize("NFKC", surface).split())
+    norm_en = " ".join(unicodedata.normalize("NFKC", candidate.en).split())
+    if not norm_surface or not norm_en:
+        return False
+    if _strip_leading_article(norm_surface) == _strip_leading_article(norm_en):
+        return False
+    return (
+        re.search(
+            rf"(?<![A-Za-z0-9]){re.escape(norm_surface)}(?![A-Za-z0-9])",
+            norm_en,
+            re.IGNORECASE,
+        )
+        is not None
+    )
+
+
+def _candidate_spans_lowercase_for_capitalized_official(
+    text: str,
+    candidate: DomainKnowledgeCandidate,
+    spans: Collection[tuple[int, int]],
+) -> bool:
+    """True when every uncovered source span of an entity soft candidate is lowercase English
+    while the official English name contains an uppercase letter."""
+    if candidate.entity_type == "official_phrase" or not candidate.en:
+        return False
+    if not any(ch.isupper() for ch in candidate.en):
+        return False
+    if not text:
+        return is_lowercase_english_for_capitalized_official(
+            candidate.source_surface, candidate.en
+        )
+    valid = [
+        text[start:end]
+        for start, end in spans
+        if 0 <= start < end <= len(text)
+    ]
+    return bool(valid) and all(
+        is_lowercase_english_for_capitalized_official(piece, candidate.en)
+        for piece in valid
+    )
+
+
 def is_rejected_lowercase_single_latin_candidate(
     text: str,
     candidate: DomainKnowledgeCandidate,
@@ -1566,6 +1640,7 @@ def _evaluate_tier_admission(
     prose_translation: bool = False,
     prompt_injection: bool = False,
     embedded_only_wordform_evidence: bool = False,
+    lowercase_for_capitalized_official: bool = False,
 ) -> Literal["admit", "homograph", "evidence"]:
     """Evaluate per-tier cross-query admission thresholds for one candidate.
 
@@ -1580,11 +1655,16 @@ def _evaluate_tier_admission(
         text[s:e] for s, e in uncovered_spans if 0 <= s < e <= len(text)
     ]
 
-    if prompt_injection and tier not in ("exact_surface", "exact_alias"):
+    if prompt_injection and (
+        tier not in ("exact_surface", "exact_alias")
+        or is_fragment_alias_candidate(candidate)
+    ):
         return "evidence"
 
     if tier in ("exact_surface", "exact_alias"):
-        if not candidate_needs_domain_context(candidate):
+        if not candidate_needs_domain_context(candidate) and not (
+            prompt_injection and lowercase_for_capitalized_official
+        ):
             return "admit"
         # Prompt-only locality gate, ordinary ``term`` senses only: a lone
         # homograph whose every capitalized wordform occurrence is glued to
@@ -1908,6 +1988,13 @@ def evaluate_knowledge_admission(
             if wordform_index is None:
                 wordform_index = _capitalized_wordform_index(text, occupied)
             embedded_only = _embedded_only_wordform_evidence(candidate, wordform_index)
+        lowercase_official = (
+            prompt_injection
+            and is_exact_tier
+            and _candidate_spans_lowercase_for_capitalized_official(
+                text, candidate, uncovered_spans
+            )
+        )
         tier_verdict = _evaluate_tier_admission(
             text,
             candidate,
@@ -1919,6 +2006,7 @@ def evaluate_knowledge_admission(
             prose_translation=prose_translation,
             prompt_injection=prompt_injection,
             embedded_only_wordform_evidence=embedded_only,
+            lowercase_for_capitalized_official=lowercase_official,
         )
         if tier_verdict != "admit":
             if tier_verdict == "homograph":
@@ -2020,6 +2108,11 @@ def evaluate_knowledge_admission(
                                 prose_translation=prose_translation,
                                 prompt_injection=prompt_injection,
                                 embedded_only_wordform_evidence=embedded_only,
+                                lowercase_for_capitalized_official=(
+                                    _candidate_spans_lowercase_for_capitalized_official(
+                                        text, narrowed, uncovered_spans
+                                    )
+                                ),
                             )
                             if tier_verdict != "admit":
                                 if tier_verdict == "homograph":
@@ -2070,6 +2163,10 @@ def evaluate_knowledge_admission(
         for reliable, _exact, reliable_spans, _pair in validated:
             if not _can_authorize_prompt_context(reliable):
                 continue
+            if _candidate_spans_lowercase_for_capitalized_official(
+                text, reliable, reliable_spans
+            ):
+                continue
             boundary_spans = tuple(
                 span
                 for span in _full_surface_variant_spans(
@@ -2098,9 +2195,22 @@ def evaluate_knowledge_admission(
                 tuple[str, str],
             ]
         ] = []
+        segment_has_prompt_context = bool(
+            known_evidence_spans
+            or reliable_evidence
+            or _text_has_wuwa_domain_marker(text, prompt_only=True)
+        )
         for candidate, is_exact_tier, candidate_spans, pair_key in validated:
+            is_lowercase_official = (
+                _candidate_spans_lowercase_for_capitalized_official(
+                    text, candidate, candidate_spans
+                )
+            )
             if (
-                not candidate_needs_domain_context(candidate)
+                (
+                    not candidate_needs_domain_context(candidate)
+                    and (not is_lowercase_official or segment_has_prompt_context)
+                )
                 or _is_vetted_single_cjk_resonator(
                     text,
                     candidate,
@@ -2514,12 +2624,18 @@ def prepare_prompt_domain_knowledge_candidates(
         if is_rejected_lowercase_single_latin_candidate("", candidate):
             continue
         # Same exact-only rule as the text path: a soft prompt candidate that is
-        # not an exact surface/alias hit is noise even without segment text.
-        if candidate.evidence_tier not in ("exact_surface", "exact_alias"):
+        # not an exact surface/alias hit (or is a strict-fragment alias) is noise
+        # even without segment text.
+        if (
+            candidate.evidence_tier not in ("exact_surface", "exact_alias")
+            or is_fragment_alias_candidate(candidate)
+        ):
             continue
         # Without source text there is no location to verify independent
         # context; only context-free official complete pairs survive here.
-        if candidate_needs_domain_context(candidate):
+        if candidate_needs_domain_context(
+            candidate
+        ) or _candidate_spans_lowercase_for_capitalized_official("", candidate, ()):
             continue
         surface_norm = normalize_text(candidate.source_surface)
         zh_norm = normalize_text(candidate.zh)
