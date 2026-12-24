@@ -42,7 +42,7 @@ import time
 from collections import Counter, defaultdict, deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, aclosing, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import Any, Deque, Hashable, Literal, ParamSpec, Protocol, TypeVar, cast
@@ -128,6 +128,7 @@ from .doc_ledger import (
     DocLedgerEntry as DocLedgerEntry,
     bounded_established_renderings as bounded_established_renderings,
 )
+from .document_selection import Choice as Choice, Example as Example
 from .document_translation import (
     DEFAULT_TRANSLATION_SEGMENT_LIMIT as DEFAULT_TRANSLATION_SEGMENT_LIMIT,
     MIN_TRANSLATION_SEGMENT_LIMIT as MIN_TRANSLATION_SEGMENT_LIMIT,
@@ -138,8 +139,22 @@ from .document_translation import (
     KNOWLEDGE_RETRIEVAL_MODES as KNOWLEDGE_RETRIEVAL_MODES,
     KnowledgeRetrievalMode as KnowledgeRetrievalMode,
     TranslationContext as TranslationContext,
-    DocumentRequest, UnitCall, UnitResult, CompletedSegment, Draft, translate_document,
-    Complete, Unit,
+    PROTECTED_MAX_STRUCTURES as PROTECTED_MAX_STRUCTURES,
+    PROTECTED_MAX_VISIBLE_CONTEXT_SCALARS as PROTECTED_MAX_VISIBLE_CONTEXT_SCALARS,
+    DocumentStructure as DocumentStructure,
+    DocumentPart as DocumentPart,
+    DocumentPlan as DocumentPlan,
+    DocumentRequest as DocumentRequest,
+    Done as Done,
+    Unit as Unit,
+    Draft as Draft,
+    CompletedSegment as CompletedSegment,
+    Complete as Complete,
+    plan_document as plan_document,
+    document_parts,
+    UnitCall,
+    UnitResult,
+    translate_document,
 )
 from .domain_knowledge import DomainKnowledgeCandidate as DomainKnowledgeCandidate
 from .knowledge_inspect import (
@@ -265,6 +280,7 @@ ServiceCapability = Literal[
     "ambiguous-mention-v1",
     "dictionary-fallback-v1",
     "dictionary-identity-v1",
+    "document-translation-v1",
     "hybrid-rag-v1",
     "knowledge-inspect-v1",
     "knowledge-retrieval-v1",
@@ -364,10 +380,6 @@ def _safe_business_reason(value: object) -> str | None:
 # --------------------------------------------------------------------------
 
 
-PROTECTED_MAX_STRUCTURES = 256
-PROTECTED_MAX_VISIBLE_CONTEXT_SCALARS = 32
-
-
 @dataclass(frozen=True)
 class ProtectedTranslationJob:
     """Protocol-neutral protected-segment translation request."""
@@ -378,6 +390,7 @@ class ProtectedTranslationJob:
     context: TranslationContext | None = None
     fallback_text: str | None = None
     fallback_to_plain: bool = False
+    fallback_on_invalid_response: bool = True
 
 
 @dataclass(frozen=True)
@@ -998,25 +1011,69 @@ def document_events(
     before_llm_call: LlmCallGuard | None = None,
     offload: Offload | None = None,
     execution_budget: OperationExecutionBudget | None = None,
+    plan: DocumentPlan | None = None,
 ) -> AsyncGenerator[Unit | Draft | CompletedSegment | Complete]:
     """Acquire one runtime per pending unit, after announcing its offsets."""
     async def translate(call: UnitCall) -> UnitResult:
+        parts = document_parts(request, call.unit.segment) if request.structures else None
         if not call.core:
-            return UnitResult(TranslationOutcome(KIND_NOOP, "", request.to_chinese))
+            return UnitResult(TranslationOutcome(KIND_NOOP, "", request.to_chinese), parts=parts)
         listener = call.on_draft
         async with acquire() as runtime:
-            error = await _retrieval_mode_failure(runtime.translator, request.retrieval_mode, offload)
-            if error is not None:
-                return UnitResult(TranslationOutcome(
-                    KIND_ERROR, error, request.to_chinese, error_code=ERROR_INVALID_REQUEST,
-                ))
             with collect_prompt_references() if request.include_prompt_references else nullcontext() as collector:
+                if parts and len(parts) > 1:
+                    protected = await translate_protected_request_async(
+                        runtime.service, runtime.translator,
+                        ProtectedTranslationJob(
+                            visible_segments=tuple(p.text for p in parts),
+                            structures=tuple(
+                                ProtectedStructure("", request.structures[p.index].hint)
+                                for p in parts[:-1]
+                            ),
+                            forced_to_chinese=request.to_chinese,
+                            context=call.context,
+                            fallback_text=call.core if request.fallback_to_plain else None,
+                            fallback_to_plain=request.fallback_to_plain,
+                            fallback_on_invalid_response=False,
+                        ),
+                        execution_budget=call.budget, llm_config=runtime.llm_config,
+                        retrieval_mode=request.retrieval_mode, before_llm_call=before_llm_call,
+                        translation_cache=runtime.cache, offload=offload,
+                    )
+                    # Hints are model context. Only the visible strings enter the
+                    # manuscript and the replayed translation history.
+                    translated = protected.translated_segments
+                    text = "".join(translated) if protected.protected_used else protected.text
+                    outcome = TranslationOutcome(
+                        protected.kind, text, request.to_chinese, protected.dictionary_miss,
+                        error_code=protected.error_code, llm_failure=protected.llm_failure,
+                    )
+                    return UnitResult(
+                        outcome,
+                        prompt_references=project_prompt_references(collector.snapshot()) if collector else None,
+                        parts=tuple(
+                            replace(p, text=t) for p, t in zip(parts, translated, strict=True)
+                        ) if protected.protected_used else None,
+                    )
+                error = await _retrieval_mode_failure(runtime.translator, request.retrieval_mode, offload)
+                if error is not None:
+                    return UnitResult(TranslationOutcome(
+                        KIND_ERROR, error, request.to_chinese, error_code=ERROR_INVALID_REQUEST,
+                    ))
                 job = TranslationJob(call.core, forced_to_chinese=request.to_chinese, context=call.context)
                 config = _effective_llm_config(runtime.translator, runtime.llm_config)
+                configured = _is_llm_configured(config)
                 stage = await _offloaded(
                     offload, _dictionary_stage, runtime.service, runtime.translator, job,
-                    LLM_INPUT_CHAR_LIMIT, _is_llm_configured(config),
+                    LLM_INPUT_CHAR_LIMIT, configured,
                 )
+                # Exact/fuzzy answers are ordinary dictionary hits. Substituting
+                # terms in unmatched prose requires explicit fallback consent.
+                if stage.outcome is None and not configured and not request.fallback_to_dictionary:
+                    return UnitResult(TranslationOutcome(
+                        KIND_ERROR, TRANSLATION_UNAVAILABLE_NOTICE, request.to_chinese,
+                        error_code=ERROR_LLM_UNAVAILABLE,
+                    ))
                 outcome = stage.outcome or await _translate_prepared(
                     runtime.translator, job, stage.prepared, request.to_chinese, request.retrieval_mode,
                     execution_budget=call.budget, llm_config=runtime.llm_config,
@@ -1025,9 +1082,12 @@ def document_events(
                     on_draft=(lambda _, text: listener(text)) if listener else None,
                 )
                 references = project_prompt_references(collector.snapshot()) if collector else None
-                return UnitResult(outcome, prompt_references=references)
+                # A document can have structure elsewhere but none inside this unit.
+                if parts:
+                    parts = (replace(parts[0], text=outcome.text.strip("".join(_SEGMENT_WHITESPACE))),)
+                return UnitResult(outcome, prompt_references=references, parts=parts)
 
-    return translate_document(request, translate, execution_budget=execution_budget)
+    return translate_document(request, translate, execution_budget=execution_budget, plan=plan, offload=offload)
 
 
 async def _collect_legacy_translation(
@@ -1558,6 +1618,7 @@ async def translate_protected_request_async(
                 request.fallback_to_plain
                 and request.fallback_text is not None
                 and business_reason in _PROTECTED_FALLBACK_REASONS
+                and (request.fallback_on_invalid_response or business_reason != "invalid_response")
             ):
                 # Only the plain retry's result reaches the caller, so record
                 # why the protected attempt was rejected before it runs.
@@ -2289,6 +2350,7 @@ def service_capabilities(
         REVIEW_FEATURE_AMBIGUOUS_MENTION,
         CAPABILITY_DICTIONARY_FALLBACK,
         CAPABILITY_DICTIONARY_IDENTITY,
+        "document-translation-v1",
         CAPABILITY_KNOWLEDGE_INSPECT,
         CAPABILITY_OFFICIAL_TERM_COLLISIONS,
         CAPABILITY_PROMPT_REFERENCES,

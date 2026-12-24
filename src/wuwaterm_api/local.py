@@ -11,7 +11,8 @@ mode's process-local state:
   mode never creates ``devices.db``.
 * :class:`LocalRuntime` - the active dictionary/knowledge/translator generation,
   the live LLM configuration, hot swapping, and the background data update.
-* the middleware that gives each request one generation for its whole life.
+* middleware that pins a generation for ordinary requests. Document
+  translations acquire a generation for each pending unit.
 
 Nothing here is mounted in a normal or VPS deployment: ``create_app`` only
 registers the local control router when ``local_managed`` is true, and a
@@ -1000,7 +1001,7 @@ class LocalRuntime:
 
 
 class LocalRuntimeMiddleware:
-    """Serve each request, start to finish, from one generation.
+    """Pin a generation for ordinary requests, never for document streams.
 
     The generation is held until the response is complete and is what
     :func:`~wuwaterm_api.dependencies.core_services` answers with, so a swap in
@@ -1015,8 +1016,10 @@ class LocalRuntimeMiddleware:
         self.runtime = runtime
 
     async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] != "http" or scope["path"].startswith(
-            f"{_LOCAL_CONTROL_PREFIX}/"
+        if (
+            scope["type"] != "http"
+            or scope["path"].startswith(f"{_LOCAL_CONTROL_PREFIX}/")
+            or "document_device" in scope.get("state", {})
         ):
             await self.app(scope, receive, send)
             return

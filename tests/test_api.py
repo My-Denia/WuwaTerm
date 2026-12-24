@@ -1460,7 +1460,7 @@ def test_openapi_snapshot_documents_the_versioned_surface():
 
     assert sorted(document["paths"]) == [
         "/healthz", "/readyz", "/v1/auth/status", "/v1/capabilities", "/v1/dictionary",
-        "/v1/knowledge/inspect", "/v1/knowledge/query", "/v1/meta", "/v1/reviews",
+        "/v1/documents/translations", "/v1/knowledge/inspect", "/v1/knowledge/query", "/v1/meta", "/v1/reviews",
         "/v1/reviews/repair-preview", "/v1/reviews/targets", "/v1/semantic-reviews",
         "/v1/structure-checks", "/v1/terms", "/v1/terms/localized",
         "/v1/terms/official-collisions", "/v1/translations", "/v1/translations/stream",

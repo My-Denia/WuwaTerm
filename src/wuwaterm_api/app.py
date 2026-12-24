@@ -38,6 +38,7 @@ import anyio
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette._utils import get_route_path
 from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
@@ -47,6 +48,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from wuwaterm.application import (
     ERROR_FORBIDDEN,
     ERROR_INTERNAL,
+    ERROR_INPUT_TOO_LONG,
     ERROR_INVALID_REQUEST,
     ERROR_PAYLOAD_TOO_LARGE,
     ERROR_RATE_LIMITED,
@@ -76,8 +78,14 @@ from wuwaterm.request_trace import (
 from wuwaterm.translation_policy import LLM_INPUT_CHAR_LIMIT
 
 from . import API_VERSION, TERM_QUERY_MAX_LENGTH
-from .auth import DeviceStore
-from .dependencies import ACTIVE_REQUEST_TIMEOUT_SCOPE, new_credential_pool
+from .auth import SCOPE_TRANSLATE, DeviceStore
+from .dependencies import (
+    ACTIVE_REQUEST_TIMEOUT_SCOPE,
+    BEARER_SCHEME,
+    authenticated_device,
+    new_credential_pool,
+    release_document_slot,
+)
 from .errors import MESSAGE_BY_CODE, ApiError, error_body
 from .local import (
     LOCAL_CONTROL_RATE_LIMIT_PER_MINUTE,
@@ -92,6 +100,7 @@ from .request_record import (
     route_label,
 )
 from .routes import dictionary as dictionary_routes
+from .routes import documents as document_routes
 from .routes import local_control as local_control_routes
 from .routes import review as review_routes
 from .routes import system as system_routes
@@ -129,6 +138,8 @@ CLIENT_GONE_STATUS = 499
 # Hard wall-clock ceiling for the SSE streaming translation endpoint. Heartbeat
 # keepalives run inside this cancel scope and never extend this deadline.
 TRANSLATION_STREAM_PATH = f"/{API_VERSION}/translations/stream"
+DOCUMENT_TRANSLATION_PATH = f"/{API_VERSION}/documents/translations"
+DOCUMENT_BODY_LIMIT = 4 * 1024 * 1024
 DEFAULT_STREAM_TIMEOUT_SECONDS = 300.0
 MAX_STREAM_TIMEOUT_SECONDS = 600.0
 
@@ -303,10 +314,19 @@ class RequestIdMiddleware:
         finally:
             elapsed_seconds = time.perf_counter() - started
             try:
-                log_request_completed(
-                    request, correlation_id, status_code, elapsed_seconds
-                )
-                log_strategy_summary(correlation_id, trace)
+                if get_route_path(scope) == DOCUMENT_TRANSLATION_PATH:
+                    LOGGER.info(
+                        "document request_id=%s length=%d units=%d result=%s",
+                        correlation_id,
+                        getattr(request.state, "document_length", 0),
+                        getattr(request.state, "document_units", 0),
+                        getattr(request.state, "document_result", status_code),
+                    )
+                else:
+                    log_request_completed(
+                        request, correlation_id, status_code, elapsed_seconds
+                    )
+                    log_strategy_summary(correlation_id, trace)
                 if self.metrics is not None:
                     self.metrics.record_request(
                         status_code=status_code,
@@ -363,6 +383,7 @@ def _error_response(exc: ApiError, request: Request) -> JSONResponse:
     return JSONResponse(
         status_code=exc.status_code,
         content=error_body(exc.code, exc.message, request_id(request)),
+        headers=exc.headers or None,
     )
 
 
@@ -396,6 +417,7 @@ class BodyLimitMiddleware:
         self.app = app
         self.max_body_bytes = max_body_bytes
         self.read_timeout_seconds = read_timeout_seconds
+        self.document_slots = asyncio.BoundedSemaphore(2)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -403,6 +425,32 @@ class BodyLimitMiddleware:
             return
 
         request = Request(scope, receive)
+        if scope.get("method") != "POST" or get_route_path(scope) != DOCUMENT_TRANSLATION_PATH:
+            await self._read(request, send, self.max_body_bytes)
+            return
+
+        # FastAPI reads a typed body before resolving dependencies. Admit
+        # this larger payload here, including the normal device window.
+        try:
+            with anyio.fail_after(self.read_timeout_seconds):
+                device = await authenticated_device(request, await BEARER_SCHEME(request))
+                if not device.has_scope(SCOPE_TRANSLATE):
+                    raise ApiError(ERROR_FORBIDDEN)
+        except ApiError as exc:
+            await _send_error(send, exc, request)
+            return
+        except TimeoutError:
+            await _send_error(send, ApiError(ERROR_INTERNAL, status_code=504), request)
+            return
+        request.state.document_device = device
+        await self.document_slots.acquire()
+        request.state.document_slot = self.document_slots
+        try:
+            await self._read(request, send, DOCUMENT_BODY_LIMIT)
+        finally:
+            release_document_slot(request)
+
+    async def _read(self, request: Request, send: Send, limit: int) -> None:
         declared = request.headers.get("content-length")
         if declared is not None:
             try:
@@ -421,7 +469,7 @@ class BodyLimitMiddleware:
                     request,
                 )
                 return
-            if declared_length > self.max_body_bytes:
+            if declared_length > limit:
                 await _send_error(send, ApiError(ERROR_PAYLOAD_TOO_LARGE), request)
                 return
         # A caller can omit content-length or use chunked encoding, so the
@@ -432,12 +480,12 @@ class BodyLimitMiddleware:
         try:
             with anyio.fail_after(self.read_timeout_seconds):
                 async for chunk in request.stream():
-                    received.extend(chunk)
-                    if len(received) > self.max_body_bytes:
+                    if len(received) + len(chunk) > limit:
                         await _send_error(
                             send, ApiError(ERROR_PAYLOAD_TOO_LARGE), request
                         )
                         return
+                    received.extend(chunk)
         except TimeoutError:
             LOGGER.warning(
                 "request body read timed out route=%s request_id=%s",
@@ -457,7 +505,9 @@ class BodyLimitMiddleware:
 
         # Hand the bytes we consumed back to the app below, so the route still
         # sees its own body.
-        await self.app(scope, _replay(receive, bytes(received)), send)
+        replay = _replay(request.receive, bytes(received))
+        del received
+        await self.app(request.scope, replay, send)
 
 
 def _replay(receive: Receive, body: bytes) -> Receive:
@@ -469,13 +519,13 @@ def _replay(receive: Receive, body: bytes) -> Receive:
     on THIS read. After the body there is nothing left to serve, so further
     reads go to the real channel and a disconnect is still observed normally.
     """
-    served = False
+    pending: Message | None = {"type": "http.request", "body": body, "more_body": False}
 
     async def replay() -> Message:
-        nonlocal served
-        if not served:
-            served = True
-            return {"type": "http.request", "body": body, "more_body": False}
+        nonlocal pending
+        if pending is not None:
+            message, pending = pending, None
+            return message
         return await receive()
 
     return replay
@@ -540,7 +590,7 @@ class TimeoutMiddleware:
         effective_timeout = (
             self.stream_timeout_seconds
             if scope.get("method") == "POST"
-            and scope.get("path") == TRANSLATION_STREAM_PATH
+            and get_route_path(scope) in (TRANSLATION_STREAM_PATH, DOCUMENT_TRANSLATION_PATH)
             else self.timeout_seconds
         )
         # The guard the transport reads: from here on, no model POST for THIS
@@ -689,6 +739,9 @@ def _apply_openapi_client_limits(
 
 
 def _install_openapi_client_limits(app: FastAPI) -> None:
+    from pydantic.json_schema import models_json_schema
+    from .schemas import DOCUMENT_EVENT_MODELS
+
     render_openapi = app.openapi
 
     def openapi() -> dict[str, Any]:
@@ -697,6 +750,19 @@ def _install_openapi_client_limits(app: FastAPI) -> None:
                 render_openapi(),
                 long_text_input_limit=app.state.settings.long_text_input_limit,
             )
+            # A stream has several JSON payloads behind one response type.
+            # Advertise each event by name, sharing the usual component refs.
+            refs, definitions = models_json_schema(
+                [(model, "validation") for model in DOCUMENT_EVENT_MODELS.values()],
+                ref_template="#/components/schemas/{model}",
+            )
+            schemas = app.openapi_schema["components"]["schemas"]
+            for key, value in definitions["$defs"].items():
+                schemas.setdefault(key, value)
+            operation = app.openapi_schema["paths"][DOCUMENT_TRANSLATION_PATH]["post"]
+            operation["x-sse-events"] = {
+                name: refs[model, "validation"] for name, model in DOCUMENT_EVENT_MODELS.items()
+            }
         return app.openapi_schema
 
     app.openapi = openapi  # type: ignore[method-assign]
@@ -784,8 +850,8 @@ def create_app(
         )
     )
     if local_runtime is None:
-        # Under a managed runtime every request reads the generation it holds
-        # (dependencies.core_services), so nothing is left here to go stale.
+        # Managed deployments lease these resources per request or per
+        # document unit. Nothing is left here to go stale.
         app.state.term_service = term_service or build_term_service(resolved.db_path)
         if knowledge_runtime is not None:
             app.state.knowledge_runtime = knowledge_runtime
@@ -836,8 +902,7 @@ def create_app(
             limit=LOCAL_CONTROL_RATE_LIMIT_PER_MINUTE
         )
         if local_runtime is not None:
-            # Holding one generation per request is what lets a hot swap take
-            # effect at once and close the old handles after their last reader.
+            # Document streams take shorter leases in document_runtime.
             app.add_middleware(LocalRuntimeMiddleware, runtime=local_runtime)
     app.state.llm_budget = LlmCallBudget(resolved.llm_calls_per_minute)
     app.state.translation_cache = build_translation_cache(
@@ -889,16 +954,17 @@ def create_app(
 def _register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def _api_error(request: Request, exc: ApiError) -> Response:
-        return JSONResponse(
-            status_code=exc.status_code,
-            content=error_body(exc.code, exc.message, request_id(request)),
-            headers=exc.headers or None,
-        )
+        return _error_response(exc, request)
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(
         request: Request, exc: RequestValidationError
     ) -> Response:
+        if get_route_path(request.scope) == DOCUMENT_TRANSLATION_PATH:
+            if any(e["type"] == "string_too_long" and e["loc"] == ("body", "source")
+                   for e in exc.errors()):
+                return _error_response(ApiError(ERROR_INPUT_TOO_LONG), request)
+            return _error_response(ApiError(ERROR_INVALID_REQUEST, status_code=422), request)
         # The raw pydantic report can echo the submitted text back; the stable
         # envelope deliberately does not.
         return JSONResponse(
@@ -955,6 +1021,7 @@ def _register_routes(app: FastAPI) -> None:
     app.include_router(system_routes.router)
     app.include_router(dictionary_routes.router)
     app.include_router(translate_routes.router)
+    app.include_router(document_routes.router)
     app.include_router(review_routes.router)
 
     # Registered only when the operator turned it on. An unregistered path

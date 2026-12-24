@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from bisect import bisect_left, bisect_right
 from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from operator import attrgetter
 from typing import TYPE_CHECKING, Any, Coroutine, Literal
 
 from .doc_ledger import (
@@ -35,7 +37,7 @@ from .segmentation import SEGMENT_LIMIT, WHITESPACE, Segment, segment_text
 from .semantic_review import ContextBefore, Precedent
 from .semantic_review_contract import MAX_CONTEXT_SCALARS
 from .sentence import ConfirmedOfficialTerms
-from .text_spans import paragraph_spans, sentence_ranges_v2
+from .text_spans import paragraph_spans, segment_core, sentence_ranges_v2
 from .termbase import UserGlossaryReference
 from .translation_plan import (
     MemoryReference,
@@ -46,7 +48,7 @@ from .translation_plan import (
 from .translation_policy import LLM_INPUT_CHAR_LIMIT
 
 if TYPE_CHECKING:
-    from .application import TranslationOutcome
+    from .application import Offload, TranslationOutcome
 
 LOGGER = logging.getLogger(__name__)
 
@@ -212,6 +214,27 @@ def segment_register(
     return None
 
 
+PROTECTED_MAX_STRUCTURES = 256
+PROTECTED_MAX_VISIBLE_CONTEXT_SCALARS = 32
+DocumentPlan = tuple[tuple[Segment, ...], set[int]]
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentStructure:
+    at: int
+    hint: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentPart:
+    """A piece of the original visible string at index, with string-local offsets."""
+
+    index: int
+    lo: int
+    hi: int
+    text: str
+
+
 @dataclass(frozen=True)
 class DocumentRequest:
     source: str
@@ -226,6 +249,8 @@ class DocumentRequest:
     include_prompt_references: bool = False
     include_drafts: bool = False
     fallback_to_dictionary: bool = False
+    structures: tuple[DocumentStructure, ...] = ()
+    fallback_to_plain: bool = False
     retrieval_mode: KnowledgeRetrievalMode = "auto"
     max_units: int | None = None
     preset: Literal["document", "legacy_long"] = "document"
@@ -255,6 +280,7 @@ class UnitResult:
     outcome: TranslationOutcome
     official: ConfirmedOfficialTerms = ConfirmedOfficialTerms()
     prompt_references: dict[str, Any] | None = None
+    parts: tuple[DocumentPart, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -293,11 +319,77 @@ def _split(source: str, start: int, end: int, limit: int) -> list[Segment]:
     ]
 
 
-def plan_document(request: DocumentRequest) -> tuple[tuple[Segment, ...], set[int]]:
+_AT = attrgetter("at")
+
+
+def _structure_piece(source: str, start: int, end: int) -> Segment:
+    lo, hi = segment_core(source[start:end], 0, end - start)
+    return Segment(start, end, start + lo, start + hi, True)
+
+
+def _split_structures(request: DocumentRequest, units: list[Segment]) -> list[Segment]:
+    """Own cuts on the right. Oversized groups stay entirely on the client."""
+    items = request.structures
+    result: list[Segment] = []
+    for unit in units:
+        start = unit.start
+        used = 0
+        i = bisect_left(items, start, key=_AT)
+        while i < len(items):
+            at = items[i].at
+            if at >= unit.end and unit.end != len(request.source):
+                break
+            j = bisect_right(items, at, lo=i, key=_AT)
+            size = j - i
+            if used + size > PROTECTED_MAX_STRUCTURES:
+                # EOF belongs to the last character. Isolate it if needed.
+                cut = min(at, unit.end - 1) if size <= PROTECTED_MAX_STRUCTURES else at
+                if start < cut < unit.end:
+                    result.append(_structure_piece(request.source, start, cut))
+                    start = cut
+                used = 0
+            if size <= PROTECTED_MAX_STRUCTURES:
+                used += size
+            i = j
+        if start == unit.start:
+            result.append(unit)
+        else:
+            result.append(_structure_piece(request.source, start, unit.end))
+    return result
+
+
+def document_parts(
+    request: DocumentRequest, segment: Segment
+) -> tuple[DocumentPart, ...]:
+    """Map a core to visible strings, preserving empty strings at adjacent tags."""
+    items = request.structures
+    first = bisect_left(items, segment.start, key=_AT)
+    after_start = bisect_right(items, segment.start, lo=first, key=_AT)
+    if after_start - first > PROTECTED_MAX_STRUCTURES:
+        first = after_start
+    last = bisect_left(items, segment.end, lo=first, key=_AT)
+    # If the last character and EOF together exceed the cap, no nonempty
+    # split can separate them. Leave the whole EOF group to the client.
+    if (
+        segment.end == len(request.source)
+        and len(items) - first <= PROTECTED_MAX_STRUCTURES
+    ):
+        last = len(items)
+    parts = []
+    for i in range(first, last + 1):
+        origin = items[i - 1].at if i else 0
+        end = items[i].at if i < len(items) else len(request.source)
+        lo = min(end, max(origin, segment.core_start))
+        hi = min(end, max(origin, segment.core_end))
+        parts.append(DocumentPart(i, lo - origin, hi - origin, request.source[lo:hi]))
+    return tuple(parts)
+
+
+def plan_document(request: DocumentRequest) -> DocumentPlan:
     """Validate all ranges before yielding even the first pending unit."""
     source = request.source
     if request.preset == "legacy_long":
-        if request.scope is not None or request.done:
+        if request.scope is not None or request.done or request.structures:
             raise ValueError("legacy_long requires a whole document")
         segments = (
             plan_translation_stream_segments(
@@ -314,7 +406,20 @@ def plan_document(request: DocumentRequest) -> tuple[tuple[Segment, ...], set[in
         return segments, {s.start for s in segments}
     if len(source) > 200_000:
         raise ValueError("input_too_long")
-    scopes = request.scope if request.scope is not None else ((0, len(source)),)
+    if request.structures:
+        if request.fallback_to_dictionary:
+            raise ValueError("invalid_structures")
+        previous = 0
+        for item in request.structures:
+            if (
+                not previous <= item.at <= len(source)
+                or len(item.hint) > PROTECTED_MAX_VISIBLE_CONTEXT_SCALARS
+            ):
+                raise ValueError("invalid_structures")
+            previous = item.at
+    scopes = request.scope
+    if scopes is None:
+        scopes = () if not source and request.structures else ((0, len(source)),)
     units: list[Segment] = []
     cursor = 0
     for start, end in scopes:
@@ -328,6 +433,8 @@ def plan_document(request: DocumentRequest) -> tuple[tuple[Segment, ...], set[in
         units.extend(_split(source, start, end, limit))
         cursor = end
 
+    if request.structures:
+        units = _split_structures(request, units)
     pending = {s.start for s in units}
     history: list[Segment] = []
     cursor = pos = 0
@@ -586,16 +693,34 @@ async def translate_document(
     *,
     execution_budget: OperationExecutionBudget | None = None,
     should_cancel: Callable[[], bool] | None = None,
+    plan: DocumentPlan | None = None,
+    offload: Offload | None = None,
 ) -> AsyncGenerator[Unit | Draft | CompletedSegment | Complete]:
     """Each call owns its runtime lease. No lease survives segment delivery."""
-    segments, pending = plan_document(request)
-    history = _History(request, segments)
+
+    def prepare() -> tuple[DocumentPlan, _History, dict[int, Done], int]:
+        prepared = plan if plan is not None else plan_document(request)
+        segments, pending = prepared
+        history = _History(request, segments)
+        done = {d.start: d for d in request.done}
+        first = 0
+        while first < len(segments) and segments[first].start not in pending:
+            history.feed(
+                first, done.get(segments[first].start), ConfirmedOfficialTerms()
+            )
+            first += 1
+        return prepared, history, done, first
+
+    # The prefix can cover almost 200,000 scalars on the final resume.
+    (segments, pending), history, done, first = (
+        await offload(prepare) if offload else prepare()
+    )
     budget = execution_budget or OperationExecutionBudget.for_segments(
         sum(s.start in pending and s.core_start < s.core_end for s in segments)
     )
-    done = {d.start: d for d in request.done}
     count = 0
-    for index, s in enumerate(segments):
+    for index in range(first, len(segments)):
+        s = segments[index]
         if should_cancel is not None and should_cancel():
             raise asyncio.CancelledError()
         if s.start not in pending:

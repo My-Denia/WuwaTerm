@@ -78,7 +78,13 @@ from wuwaterm.application import (
     TARGETED_REVIEW_REASONS,
     TERMBASE_DIRECTIONS,
     TERMBASE_KINDS,
+    Choice,
     ContextBefore,
+    DocumentRequest,
+    DocumentStructure,
+    Done,
+    Example,
+    resolve_translation_direction,
     DocumentAnchor,
     DomainKnowledgeQueryResult,
     EntityProfile,
@@ -328,15 +334,18 @@ class PromptReferenceCallBody(BaseModel):
     )
 
 
+PromptReferenceKind = Literal[
+    "locked_term",
+    "dictionary_reference",
+    "domain_knowledge",
+    "user_glossary",
+    "memory_reference",
+]
+
+
 class PromptReferenceItemBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Literal[
-        "locked_term",
-        "dictionary_reference",
-        "domain_knowledge",
-        "user_glossary",
-        "memory_reference",
-    ]
+    kind: PromptReferenceKind
     source: str
     zh: str
     en: str
@@ -801,6 +810,7 @@ CapabilityName = Literal[
     "ambiguous-mention-v1",
     "dictionary-fallback-v1",
     "dictionary-identity-v1",
+    "document-translation-v1",
     "hybrid-rag-v1",
     "knowledge-inspect-v1",
     "knowledge-retrieval-v1",
@@ -2418,6 +2428,211 @@ ErrorCode = Literal[
     "llm_budget_exhausted",
     "internal",
 ]
+
+
+# Document requests carry the manuscript, never a precomputed prompt context.
+class _DocumentBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class DocumentRangeBody(_DocumentBody):
+    """Half-open Unicode scalar offsets into the original source."""
+
+    start: int
+    end: int
+
+
+class DocumentReferenceBody(_DocumentBody):
+    kind: PromptReferenceKind
+    source: str
+    target: str
+
+
+class DocumentDoneBody(DocumentRangeBody):
+    target: str = ""
+    origin: Literal["human", "machine"]
+    baseline: str | None = None
+    refs: list[DocumentReferenceBody] = Field(default_factory=list)
+
+
+class DocumentChoiceBody(DocumentRangeBody):
+    choice: Literal[SEMANTIC_PRECEDENT_CHOICES]  # type: ignore[valid-type]
+    rendering: str | None = Field(
+        default=None, min_length=1, max_length=SEMANTIC_MAX_PRECEDENT_RENDERING_SCALARS
+    )
+
+    @model_validator(mode="after")
+    def validate_choice(self) -> "DocumentChoiceBody":
+        if (self.choice == "not_a_term") != (self.rendering is None):
+            raise ValueError("rendering is null exactly for not_a_term")
+        if self.end - self.start > SEMANTIC_MAX_PRECEDENT_SURFACE_SCALARS:
+            raise ValueError("choice surface is too long")
+        return self
+
+
+class DocumentExampleBody(MemoryReferenceBody, DocumentRangeBody):
+    """Translation-memory hit with the editor paragraph's source range."""
+
+
+class DocumentStructureBody(_DocumentBody):
+    at: int = Field(ge=0)
+    hint: str = Field(max_length=PROTECTED_MAX_VISIBLE_CONTEXT_SCALARS)
+
+
+class DocumentTranslationRequest(_DocumentBody):
+    """Resume by resubmitting the same scope with completed units in source order."""
+
+    source: str = Field(max_length=200_000)
+    to: Literal["en", "zh"] | None = None
+    scope: list[DocumentRangeBody] | None = None
+    done: list[DocumentDoneBody] = Field(default_factory=list)
+    choices: list[DocumentChoiceBody] = Field(default_factory=list)
+    profiles: list[DocumentAnchorEntityProfileBody] = Field(
+        default_factory=list, max_length=MAX_DOCUMENT_ANCHOR_ENTITY_PROFILES
+    )
+    glossary: list[UserGlossaryReferenceBody] = Field(default_factory=list)
+    examples: list[DocumentExampleBody] = Field(default_factory=list)
+    structures: list[DocumentStructureBody] = Field(default_factory=list)
+    fallback_to_plain: bool = False
+    fallback: Literal["dictionary"] | None = None
+    document_memory: bool = True
+    retrieval_mode: Literal[KNOWLEDGE_RETRIEVAL_MODES] = "auto"  # type: ignore[valid-type]
+    include_prompt_references: bool = False
+    include_drafts: bool = False
+    max_units: int | None = Field(default=None, ge=1)
+    max_model_calls: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_document(self) -> "DocumentTranslationRequest":
+        if not self.source and not self.structures:
+            raise ValueError("empty document")
+        if self.structures and self.fallback:
+            raise ValueError("dictionary fallback is unavailable for protected text")
+        for spans in (self.choices, self.examples):
+            if any(
+                not 0 <= item.start < item.end <= len(self.source) for item in spans
+            ):
+                raise ValueError("invalid document reference range")
+        if not self.document_memory and (
+            self.choices
+            or self.profiles
+            or any(item.baseline is not None or item.refs for item in self.done)
+        ):
+            raise ValueError("document history requires document_memory")
+        if self.profiles:
+            DocumentAnchorBody(entity_profiles=self.profiles)
+        return self
+
+    def to_job(self) -> DocumentRequest:
+        direction = self.to or resolve_translation_direction(self.source)
+        return DocumentRequest(
+            source=self.source,
+            to_chinese=direction == "zh",
+            scope=None
+            if self.scope is None
+            else tuple((s.start, s.end) for s in self.scope),
+            done=tuple(
+                Done(
+                    item.start,
+                    item.end,
+                    item.target,
+                    item.origin,
+                    item.baseline,
+                    tuple((ref.kind, ref.source, ref.target) for ref in item.refs),
+                )
+                for item in self.done
+            ),
+            choices=tuple(Choice(**item.model_dump()) for item in self.choices),
+            profiles=tuple(
+                EntityProfile(**item.model_dump()) for item in self.profiles
+            ),
+            glossary=tuple(
+                UserGlossaryReference(**item.model_dump()) for item in self.glossary
+            ),
+            examples=tuple(Example(**item.model_dump()) for item in self.examples),
+            structures=tuple(DocumentStructure(s.at, s.hint) for s in self.structures),
+            fallback_to_plain=self.fallback_to_plain,
+            fallback_to_dictionary=self.fallback == "dictionary",
+            document_memory=self.document_memory,
+            retrieval_mode=self.retrieval_mode,
+            include_prompt_references=self.include_prompt_references,
+            include_drafts=self.include_drafts,
+            max_units=self.max_units,
+        )
+
+
+class DocumentStartEventBody(_DocumentBody):
+    request_id: str
+    direction: Literal["en", "zh"]
+    units: int = Field(ge=0)
+    remaining: int = Field(ge=0)
+
+
+class DocumentUnitEventBody(DocumentRangeBody):
+    core_start: int
+    core_end: int
+
+
+class DocumentDraftEventBody(_DocumentBody):
+    start: int
+    text: str
+
+
+class DocumentPartBody(_DocumentBody):
+    index: int
+    lo: int
+    hi: int
+    text: str
+
+
+class DocumentSegmentEventBody(DocumentUnitEventBody):
+    text: str
+    kind: Literal["noop", "exact", "fuzzy", "llm", "dictionary_fallback"]
+    parts: list[DocumentPartBody] | None = None
+    prompt_references: PromptReferencesBody | None = None
+    dictionary_miss: bool
+
+
+class DocumentUsageBody(_DocumentBody):
+    model_calls: int = Field(ge=0)
+
+
+class DocumentCompleteEventBody(_DocumentBody):
+    status: Literal["done", "partial"]
+    reason: Literal["unit_limit", "time_limit", "rate_limited", "call_limit"] | None = (
+        None
+    )
+    retry_after: float | None = Field(default=None, ge=0)
+    usage: DocumentUsageBody
+
+
+class DocumentErrorEventBody(_DocumentBody):
+    request_id: str
+    code: ErrorCode
+    message: str
+    retryable: bool
+    retry_after: float | None = Field(default=None, ge=0)
+    usage: DocumentUsageBody
+
+
+DOCUMENT_EVENT_MODELS: dict[str, type[BaseModel]] = {
+    "start": DocumentStartEventBody,
+    "unit": DocumentUnitEventBody,
+    "draft": DocumentDraftEventBody,
+    "segment": DocumentSegmentEventBody,
+    "complete": DocumentCompleteEventBody,
+    "error": DocumentErrorEventBody,
+}
+
+
+class DocumentErrorDetailBody(_DocumentBody):
+    code: Literal["done_misaligned", "invalid_request", "input_too_long"]
+    message: str
+
+
+class DocumentErrorResponseBody(_DocumentBody):
+    error: DocumentErrorDetailBody
+    request_id: str
 
 
 class ErrorDetailBody(BaseModel):

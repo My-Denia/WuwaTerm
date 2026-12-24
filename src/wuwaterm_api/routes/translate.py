@@ -345,6 +345,10 @@ def _format_sse_event(event: str, payload: dict[str, Any]) -> str:
     model_cls = _STREAM_EVENT_MODELS.get(event)
     if model_cls is not None:
         model_cls.model_validate(payload)
+    return encode_sse(event, payload)
+
+
+def encode_sse(event: str, payload: dict[str, Any]) -> str:
     data = json.dumps(
         payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")
     ).translate(_SSE_LINE_BREAK_ESCAPES)

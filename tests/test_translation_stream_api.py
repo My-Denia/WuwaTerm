@@ -392,7 +392,7 @@ def test_json_response_and_stream_complete_agree_on_business_fields(
             assert complete[key] == json_payload[key], key
 
 
-async def _drive_stream(app: Any, token: str, payload: dict[str, Any], on_body) -> None:
+async def _drive_stream(app: Any, token: str, payload: dict[str, Any], on_body, *, path="/v1/translations/stream") -> None:
     """One raw ASGI exchange: ``on_body(chunk, disconnect)`` is the client's read."""
     request_sent = False
     disconnect = asyncio.Event()
@@ -419,8 +419,8 @@ async def _drive_stream(app: Any, token: str, payload: dict[str, Any], on_body) 
         "http_version": "1.1",
         "method": "POST",
         "scheme": "http",
-        "path": "/v1/translations/stream",
-        "raw_path": b"/v1/translations/stream",
+        "path": path,
+        "raw_path": path.encode("ascii"),
         "query_string": b"",
         "headers": [
             (b"content-type", b"application/json"),
