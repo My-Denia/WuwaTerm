@@ -418,3 +418,9 @@ Windows 0.25.1（及历史 0.25.0–0.6.0）与 Web 0.21.0（及历史 0.20.0–
 [Telegram 0.19.0](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.19.0)（`a47ed3de`）已部署到生产，长帖和带格式的帖改走 Core 的文档翻译接口。生产镜像 ID 与发布包的 OCI manifest 摘要 `sha256:084675b1…` 一致，`identity` 为 Telegram 0.19.0、内嵌 Core 0.33.0；健康检查 `ready`，连接 Core 0.39.0 并看到 `document-translation-v1`。启动后重启 0 次、无警告和错误。停旧版前后待投递均为 0，停旧版到健康检查通过约 16 秒，两个词库文件哈希不变。记录时还没有频道帖到达，长帖走新接口的实际结果未观察到。
 
 回退到 0.18.1 使用相同配置和当前状态目录；发版前在本机验证过 0.18.1 能读 0.19.0 写下的回复索引、`/status` 记录和重试队列。
+
+## 2026-12-24 · Telegram 0.19.1 部署
+
+[Telegram 0.19.1](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.19.1)（`06e81892`）已部署到生产，Core 仍为 0.39.0。生产镜像 ID 与发布包的 OCI manifest 摘要 `sha256:7c82b7ae…` 一致，`identity` 为 Telegram 0.19.1、内嵌 Core 0.33.0，健康检查 `ready`。启动后重启 0 次、无警告和错误。停旧版前后待投递均为 0，停旧版到健康检查通过约 7 秒，两个词库文件哈希不变。本版改动在生产上的效果：不知道（记录时还没有频道帖到达）。
+
+回退到 0.19.0 使用相同配置和当前状态目录，状态文件的读写格式没有变化。

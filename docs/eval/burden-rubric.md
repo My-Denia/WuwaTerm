@@ -1,5 +1,7 @@
 # Human-edit burden rubric (quality-v2)
 
+> Harness retired: `scripts/eval_quality_v2.py` was removed after commit `2012e15a` (commands below can only be run from that commit); the scoring rubric itself still applies.
+
 This rubric defines how a reviewer turns a delivered WuwaTerm translation into
 problem-level annotations for `scripts/eval_quality_v2.py`. It answers a
 different question from the win/tie/loss preference aggregate in

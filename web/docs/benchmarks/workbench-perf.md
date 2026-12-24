@@ -1,5 +1,7 @@
 # WuwaTerm-Web Workbench Performance & Bundle Benchmark
 
+> 基准脚本已退役：`web/scripts/benchmark-web-perf.mjs` 已在提交 `2012e15a` 之后移除，下文复现命令只能从该提交运行。
+
 本文件有两份记录：2026-12-07 在当前主干（`e57dee3` + 分支 `perf/long-doc-scaling-and-drift`）上采集的长稿扩展性、长时编辑内存与高亮/多轮编辑一致性实测；以及 2026-11-28 的 `df0a4d0` → `ede8b06` 重构对照（历史基线，原样保留）。
 
 ## 2026-12-07 长稿扩展性与一致性复核（`e57dee3` + `perf/long-doc-scaling-and-drift`）

@@ -1,7 +1,8 @@
 # Historical isolation replay
 
-`scripts/eval_historical_replay.py` (manual workflow
-[`historical-replay.yml`](../../.github/workflows/historical-replay.yml))
+> Harness retired: `scripts/eval_historical_replay.py` and `.github/workflows/historical-replay.yml` were removed after the evidence run concluded (recover from commit `2012e15a`). Recorded results and methodology remain below.
+
+`scripts/eval_historical_replay.py` (manual workflow `historical-replay.yml`)
 rebuilds the dictionary and knowledge base from one **historical** WutheringData
 pin while the **current** engine runs, with the Core-curated inputs of a
 historical Core commit installed in isolation. It exists to answer one question

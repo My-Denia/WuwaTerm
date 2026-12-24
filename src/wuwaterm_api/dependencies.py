@@ -36,7 +36,6 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from wuwaterm.application import (
-    CAPABILITY_HYBRID_RAG,
     CAPABILITY_KNOWLEDGE_RETRIEVAL,
     DocumentRuntime,
     ERROR_FORBIDDEN,
@@ -601,19 +600,13 @@ def current_capabilities(services: Any) -> tuple[str, ...]:
 async def check_retrieval_mode_capabilities(
     request: Request, requested_mode: str | None
 ) -> None:
-    if requested_mode not in ("lexical", "hybrid"):
+    if requested_mode != "lexical":
         return
     caps = await asyncio.to_thread(current_capabilities, core_services(request))
-    if requested_mode == "lexical" and CAPABILITY_KNOWLEDGE_RETRIEVAL not in caps:
+    if CAPABILITY_KNOWLEDGE_RETRIEVAL not in caps:
         raise ApiError(
             ERROR_INVALID_REQUEST,
             f"{CAPABILITY_KNOWLEDGE_RETRIEVAL} capability is not enabled",
-        )
-    if requested_mode == "hybrid" and (
-        CAPABILITY_KNOWLEDGE_RETRIEVAL not in caps or CAPABILITY_HYBRID_RAG not in caps
-    ):
-        raise ApiError(
-            ERROR_INVALID_REQUEST, f"{CAPABILITY_HYBRID_RAG} capability is not enabled"
         )
 
 
