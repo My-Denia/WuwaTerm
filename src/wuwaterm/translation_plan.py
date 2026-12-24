@@ -1354,8 +1354,8 @@ def demoted_reference_surfaces(
 
     Two deterministic rules (no whole-document threshold, no deletion):
     1. Every dictionary category for the surface is ``speaker`` or ``skill``.
-    2. On ``en->zh``, the matched English source is all-lowercase while the
-       official English entry contains an uppercase letter.
+    2. On ``en->zh``, every matched English source occurrence is all-lowercase
+       while the official English entry contains an uppercase letter.
     """
     by_surface: dict[str, list[TermReference]] = {}
     for ref in references:
@@ -1366,11 +1366,21 @@ def demoted_reference_surfaces(
         if cats and cats <= _DEMOTED_ONLY_CATEGORIES:
             demoted.add(surface)
             continue
-        if to_chinese and any(
-            is_lowercase_english_for_capitalized_official(ref.source, ref.en)
-            for ref in group
-        ):
-            demoted.add(surface)
+        if to_chinese:
+            matched_texts = tuple(
+                occ.matched_text
+                for ref in group
+                for occ in ref.occurrences
+                if occ.matched_text
+            ) or (surface,)
+            if any(
+                all(
+                    is_lowercase_english_for_capitalized_official(text, ref.en)
+                    for text in matched_texts
+                )
+                for ref in group
+            ):
+                demoted.add(surface)
     return frozenset(demoted)
 
 
