@@ -1317,3 +1317,131 @@ def test_arikatsu_new_official_tables_grade_risk_and_filter_noise(
                 # G4: official en->zh terms are soft references, not locks.
                 assert locked_en.locks == ()
                 assert [(r.source, r.zh) for r in locked_en.references] == [(en, zh)]
+
+
+def test_official_mode_and_function_tables_keep_multi_sense_and_skip_ordinary_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from wuwaterm.constants import TERMS_BUILDER_VERSION, TERMS_BUILDER_VERSION_KEY
+    from wuwaterm.db import connect
+    from wuwaterm.sentence import SentenceTranslator
+    from wuwaterm.term_classification import derived_reference_only_sources
+    from wuwaterm.translation_plan import build_translation_prompt
+
+    texts = {
+        "Area_1301_Title": ("原点科考站", "Tower of Adversity"),
+        "MapMark_301203_MarkTitle": ("逆境深塔", "Tower of Adversity"),
+        "DetectionText_61_Text": ("全息战略", "Tactical Hologram"),
+        "DetectionText_15_Text": ("人类", "Human"),
+        "DetectionText_8_Text": ("中型无音区（废弃）", "Medium Tacet Field"),
+        "FunctionCondition_10009_Title": ("唤取", "Convene"),
+        "FunctionCondition_10023_Title": ("索拉指南", "Guidebook"),
+        "FunctionCondition_10026_Title": ("探索模块", "Utilities"),
+        "FunctionCondition_10040_Title": ("先约电台", "Pioneer Podcast"),
+        "FunctionCondition_10059_Title": ("声之领域", "Sonoro Sphere"),
+        "FunctionCondition_10118_Title": ("图鉴", "Gallery"),
+        "FunctionCondition_10053_Title": ("活动", "Events"),
+        "FunctionCondition_10027_Title": ("禁用入口", "Disabled Entry"),
+        "FunctionCondition_10036_Title": ("协奏作用", "Obsolete"),
+    }
+    table_rows = {
+        "area/area.json": [{"AreaId": 1301, "Title": "Area_1301_Title"}],
+        "map/mapperiodicactivity.json": [{"Id": 2, "TitleKey": "MapMark_301203_MarkTitle"}],
+        "adventure_detect/secondaryguidedata.json": [
+            {"Id": 61, "SortNumber": 14, "Text": "DetectionText_61_Text"},
+            {"Id": 15, "SortNumber": 6, "Text": "DetectionText_15_Text"},
+            {"Id": 8, "SortNumber": 0, "Text": "DetectionText_8_Text"},
+        ],
+        "function/functioncondition.json": [
+            {"FunctionId": 10009, "IsOn": True, "Title": "FunctionCondition_10009_Title"},
+            {"FunctionId": 10023, "IsOn": True, "Title": "FunctionCondition_10023_Title"},
+            {"FunctionId": 10026, "IsOn": True, "Title": "FunctionCondition_10026_Title"},
+            {"FunctionId": 10040, "IsOn": True, "Title": "FunctionCondition_10040_Title"},
+            {"FunctionId": 10059, "IsOn": True, "Title": "FunctionCondition_10059_Title"},
+            {"FunctionId": 10118, "IsOn": True, "Title": "FunctionCondition_10118_Title"},
+            {"FunctionId": 10053, "IsOn": True, "Title": "FunctionCondition_10053_Title"},
+            {"FunctionId": 10027, "IsOn": False, "Title": "FunctionCondition_10027_Title"},
+            {"FunctionId": 10036, "IsOn": True, "Title": "FunctionCondition_10036_Title"},
+        ],
+    }
+    root = _write_arikatsu(tmp_path / "arikatsu", texts, table_rows)
+    (root / "README.md").write_bytes(pin_readme())
+    _init_git_checkout(root, "arikatsu", monkeypatch)
+
+    db_path = tmp_path / "terms.db"
+    build_database(root, db_path, profile_name="arikatsu")
+
+    with connect(db_path) as conn:
+        meta = dict(conn.execute("SELECT key, value FROM metadata").fetchall())
+        pairs = {(row["zh"], row["en"]) for row in conn.execute("SELECT zh, en FROM terms")}
+    assert meta[TERMS_BUILDER_VERSION_KEY] == TERMS_BUILDER_VERSION == "2"
+    assert {
+        ("原点科考站", "Tower of Adversity"),
+        ("逆境深塔", "Tower of Adversity"),
+        ("全息战略", "Tactical Hologram"),
+        ("唤取", "Convene"),
+        ("索拉指南", "Guidebook"),
+        ("探索模块", "Utilities"),
+        ("先约电台", "Pioneer Podcast"),
+        ("声之领域", "Sonoro Sphere"),
+        ("图鉴", "Gallery"),
+    } <= pairs
+    # Retired (SortNumber==0 / Obsolete marker), disabled (IsOn==False), and ordinary CJK rows are skipped.
+    assert ("中型无音区（废弃）", "Medium Tacet Field") not in pairs
+    assert ("禁用入口", "Disabled Entry") not in pairs
+    assert ("协奏作用", "Obsolete") not in pairs
+    assert ("人类", "Human") not in pairs
+    assert ("活动", "Events") not in pairs
+
+    translator = SentenceTranslator(db_path)
+    ref_only = derived_reference_only_sources(translator.service.entries())
+    assert {
+        "全息战略",
+        "Tactical Hologram",
+        "唤取",
+        "Convene",
+        "索拉指南",
+        "Guidebook",
+        "探索模块",
+        "Utilities",
+        "图鉴",
+        "Gallery",
+        "先约电台",
+        "Pioneer Podcast",
+    } <= ref_only
+    # Direct dictionary lookup still resolves single-word English system labels.
+    assert {hit.entry.zh for hit in translator.service.lookup("Gallery").candidates} == {"图鉴"}
+    assert {hit.entry.zh for hit in translator.service.lookup("Utilities").candidates} == {"探索模块"}
+    assert {hit.entry.zh for hit in translator.service.lookup("Guidebook").candidates} == {"索拉指南"}
+
+    # Isolated non-game prose stays free of single-word English UI references (including plurals).
+    for plain in (
+        "The National Gallery is closed on Mondays.",
+        "Utilities are included in the rent.",
+        "The museum published a Guidebook for visitors.",
+        "The museum published Guidebooks for visitors.",
+    ):
+        _exact, plain_plan = translator.plan_translation(
+            plain, to_chinese=True, retrieval_mode="off"
+        )
+        assert plain_plan is not None
+        assert build_translation_prompt(plain_plan).rendered_references.items == ()
+
+    # Inside game context, Tower of Adversity exposes both official Chinese meanings
+    # and the context-gated single-word English system labels fire as references.
+    _exact, plan = translator.plan_translation(
+        "Reset Tower of Adversity and check Convene, Gallery, Utilities, and Guidebook rewards.",
+        to_chinese=True,
+        retrieval_mode="off",
+    )
+    assert plan is not None
+    rendered = build_translation_prompt(plan)
+    rendered_pairs = {(item.en, item.zh) for item in rendered.rendered_references.items}
+    assert {
+        ("Tower of Adversity", "逆境深塔"),
+        ("Tower of Adversity", "原点科考站"),
+        ("Convene", "唤取"),
+        ("Gallery", "图鉴"),
+        ("Utilities", "探索模块"),
+        ("Guidebook", "索拉指南"),
+    } <= rendered_pairs
