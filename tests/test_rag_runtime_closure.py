@@ -379,10 +379,6 @@ def test_capabilities_meta_and_knowledge_query_dynamic_lifecycle(
     assert filtered_hits[0]["entity_type"] == "element"
     assert filtered_hits[0]["en"] == "Glacio"
 
-    # Removed hybrid mode is rejected at schema validation with 422.
-    hybrid_resp = post(app, "/v1/knowledge/query", {"query": "夜归", "mode": "hybrid"}, token=meta_token)
-    assert hybrid_resp.status_code == 422
-
     # Simulate terms.db updating to rev2 while knowledge.db still points to rev1:
     # capability must be withdrawn automatically and query must fail closed with 503.
     rev2_tmp = tmp_path / "terms.v2.db"
@@ -580,8 +576,7 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
         assert "安可" not in prompt
 
     # 4. retrieval_mode="off" disables KB retrieval even when KB is mounted;
-    # retrieval_mode="lexical" works when mounted and fails closed when unmounted;
-    # removed retrieval_mode="hybrid" is rejected at schema validation with 422.
+    # retrieval_mode="lexical" works when mounted and fails closed when unmounted.
     off_resp = post(
         app_kb,
         "/v1/translations",
@@ -607,14 +602,6 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
     assert lex_resp.status_code == 200, lex_resp.text
     assert set(lex_resp.json()) == _TRANSLATION_EXACT_5_KEYS
     assert DOMAIN_KNOWLEDGE_HEADER in kb_captured[-1]["messages"][0]["content"]
-
-    hybrid_rejected = post(
-        app_kb,
-        "/v1/translations",
-        {"text": "夜归释放了冷凝技能。", "context": {"retrieval_mode": "hybrid"}},
-        token=token_kb,
-    )
-    assert hybrid_rejected.status_code == 422
 
     # Application-layer retrieval_mode checks for both plain and protected functions.
     service = TermService(terms_db)

@@ -3960,16 +3960,12 @@ def test_translations_long_text_opt_in_and_fail_closed_validation(
             "protected_text": {"visible_segments": ["a"], "structures": []},
         },
         {"text": "测试", "context": {"retrieval_mode": "lexical"}},
+        {"text": "测试", "context": {"retrieval_mode": "hybrid"}},
     ]
     for bad_body in bad_requests:
         resp = post(app, "/v1/translations", bad_body, token=token)
         assert resp.status_code == 400, (bad_body, resp.text)
         assert resp.json()["error"]["code"] == "invalid_request"
-
-    hybrid_resp = post(
-        app, "/v1/translations", {"text": "测试", "context": {"retrieval_mode": "hybrid"}}, token=token
-    )
-    assert hybrid_resp.status_code == 422, hybrid_resp.text
 
 
 @pytest.mark.parametrize("half_configured", [False, True])
