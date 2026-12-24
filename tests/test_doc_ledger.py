@@ -107,7 +107,7 @@ def test_build_document_anchor_accepts_bounded_projection_under_budget() -> None
 
 
 def test_edit_promotes_only_the_renamed_pair_after_line_realignment() -> None:
-    ledger = DocumentLedger()
+    ledger = DocumentLedger(replay_choices=True)
     ledger.feed(
         "秧秧：你好。\n星：出发。",
         "Yangyang: Hello.\nStarlight: Go.",
@@ -121,19 +121,19 @@ def test_edit_promotes_only_the_renamed_pair_after_line_realignment() -> None:
     yangyang = EstablishedRendering("秧秧", "Yangyang", "auto")
     assert ledger.project("秧秧", "") == (star, yangyang)
     assert ledger.project("秧秧", "星", used_scalars=710) == (yangyang,)
-    ledger.add_explicit("星", "Nova")
+    ledger.set_explicit([("星", "Nova")])
     assert ledger.project("", "") == (EstablishedRendering("星", "Nova", "human"), yangyang)
 
 
 def test_full_pool_preserves_recurring_names_when_a_human_pair_arrives() -> None:
-    ledger = DocumentLedger()
+    ledger = DocumentLedger(replay_choices=True)
     refs = tuple(("locked_term", f"名{i}", f"Name{i}") for i in range(256))
     ledger.feed(
         " ".join(src for _, src, _ in refs),
         " ".join(tgt for _, _, tgt in refs),
         human=False, baseline=None, refs=refs,
     )
-    ledger.feed("名0与心：出发。", "Together.", human=False, baseline=None, refs=())
+    ledger.feed("名0与新、心及新同行。", "Together.", human=False, baseline=None, refs=())
     ledger.feed("心：你好。", "Xin: Hello.", human=True, baseline=None, refs=())
     rows = ledger.project("名0 名1 名2", "心：你好。")
     assert rows[:3] == (
@@ -142,3 +142,17 @@ def test_full_pool_preserves_recurring_names_when_a_human_pair_arrives() -> None
         EstablishedRendering("名2", "Name2", "auto"),
     )
     assert len(rows) == 12
+
+    # Web seeds the first eligible rendering per name before harvesting.
+    # With one slot reserved, 名255 never enters. 心 then evicts 名1,
+    # keeping 名0 (recurring) and 名2 (lost by late insertion).
+    ledger.set_explicit([("新", "Old")])
+    ledger.set_explicit([("新", "Nova"), ("新", "Old")])
+    rows = ledger.project("新 名0 名1 名2 名255", "心：你好。")
+    assert rows[:4] == (
+        EstablishedRendering("新", "Nova", "human"),
+        EstablishedRendering("心", "Xin", "human"),
+        EstablishedRendering("名0", "Name0", "auto"),
+        EstablishedRendering("名2", "Name2", "auto"),
+    )
+    assert [row.source for row in rows[4:]] == [f"名{i}" for i in range(254, 246, -1)]

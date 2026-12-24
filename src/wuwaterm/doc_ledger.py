@@ -14,7 +14,7 @@ Layer: ``DOMAIN_CORE``.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from typing import Literal, cast, get_args
 
@@ -266,39 +266,56 @@ class _Entry:
 class DocumentLedger:
     """Incremental rendering pool in source order, scoped to one request."""
 
-    def __init__(self, explicit: Iterable[tuple[str, str]] = ()) -> None:
+    def __init__(self, *, replay_choices: bool = False) -> None:
         self._pool: dict[str, _Entry] = {}
         self._sequence = 0
         self._next_order = 0
-        self._explicit_count = 0
-        for source, target in explicit:
-            self.add_explicit(source, target)
+        self._explicit: tuple[EstablishedRendering, ...] = ()
+        self._history: list[tuple[str, tuple[EstablishedRendering, ...]]] | None = (
+            [] if replay_choices else None
+        )
 
-    def add_explicit(self, source: str, target: str) -> None:
-        """Give each newly eligible choice precedence over harvested rows."""
+    def projection_copy(self) -> DocumentLedger:
+        """A bounded scratch pool for projecting a block that can still grow."""
+        result = DocumentLedger()
+        result._pool = {key: replace(row) for key, row in self._pool.items()}
+        result._sequence = self._sequence
+        result._next_order = self._next_order
+        return result
+
+    def set_explicit(self, choices: Iterable[tuple[str, str]]) -> None:
+        """Rebuild from harvested pairs when the effective choices change.
+
+        Choices reserve slots before any segment. Adding one to a full pool
+        would evict an early name that Web keeps, and wrongly admit a late one.
+        """
+        if self._history is None:
+            raise ValueError("choice replay was not enabled for this ledger")
         side = MAX_DOCUMENT_ANCHOR_RENDERING_SIDE_SCALARS
-        source = source.strip(_TRIM)[:side].strip(_TRIM)
-        target = target.strip(_TRIM)[:side].strip(_TRIM)
-        if source and target:
-            self._record(EstablishedRendering(source, target, RENDERING_AUTHORITY_HUMAN), explicit=True)
+        eligible: dict[str, EstablishedRendering] = {}
+        for source, target in choices:
+            source = source.strip(_TRIM)[:side].strip(_TRIM)
+            target = target.strip(_TRIM)[:side].strip(_TRIM)
+            key = source.lower()
+            if source and target and key not in eligible:
+                eligible[key] = EstablishedRendering(source, target, RENDERING_AUTHORITY_HUMAN)
+                if len(eligible) == _POOL_LIMIT:
+                    break
+        current = tuple(eligible.values())
+        if current == self._explicit:
+            return
+        self._explicit = current
+        self._pool.clear()
+        self._sequence = self._next_order = 0
+        for pair in current:
+            self._record(pair)
+        for folded, pairs in self._history:
+            self._apply(folded, pairs)
 
-    def _record(self, pair: EstablishedRendering, *, explicit: bool = False) -> None:
+    def _record(self, pair: EstablishedRendering) -> None:
         key = pair.source.lower()
         existing = self._pool.get(key)
-        if explicit:
-            if self._explicit_count == _POOL_LIMIT or (existing and existing.order < 0):
-                return
-            # Explicit choices come before harvested rows even when the
-            # corresponding span only becomes eligible partway through a run.
-            order = self._explicit_count - _POOL_LIMIT
-            self._explicit_count += 1
-            if existing:
-                existing.pair = pair
-                existing.folded = simple_fold(pair.source)
-                existing.order = order
-                existing.support += 1
-                return
-        elif existing:
+        if existing:
             if existing.last_seen != self._sequence:
                 existing.support += 1
                 existing.last_seen = self._sequence
@@ -306,9 +323,6 @@ class DocumentLedger:
                 existing.pair = pair
                 existing.folded = simple_fold(pair.source)
             return
-        else:
-            order = self._next_order
-            self._next_order += 1
 
         if len(self._pool) == _POOL_LIMIT:
             if pair.authority == RENDERING_AUTHORITY_AUTO:
@@ -319,11 +333,10 @@ class DocumentLedger:
                 default=None,
             )
             if victim is None:
-                if not explicit:
-                    return
-                victim = max(self._pool.values(), key=lambda row: row.order)
+                return
             del self._pool[victim.pair.source.lower()]
-        self._pool[key] = _Entry(pair, order, 0 if explicit else self._sequence, simple_fold(pair.source))
+        self._pool[key] = _Entry(pair, self._next_order, self._sequence, simple_fold(pair.source))
+        self._next_order += 1
 
     def feed(
         self, source: str, target: str, *, human: bool, baseline: str | None, refs: _Refs,
@@ -339,12 +352,7 @@ class DocumentLedger:
         else:
             baseline = None
 
-        self._sequence += 1
-        folded = simple_fold(source)
-        for row in self._pool.values():
-            if find_surface(folded, row.folded) >= 0:
-                row.support += 1
-                row.last_seen = self._sequence
+        harvested = []
         for src, tgt in pairs:
             src, tgt = src.strip(_TRIM), tgt.strip(_TRIM)
             if not src or not tgt:
@@ -356,7 +364,20 @@ class DocumentLedger:
                 targets = before.get(src.lower())
                 confirmed = tgt not in targets if targets else find_surface(baseline, tgt) < 0
             authority = RENDERING_AUTHORITY_HUMAN if confirmed else RENDERING_AUTHORITY_AUTO
-            self._record(EstablishedRendering(src, tgt, authority))
+            harvested.append(EstablishedRendering(src, tgt, authority))
+        segment = simple_fold(source), tuple(harvested)
+        if self._history is not None:
+            self._history.append(segment)
+        self._apply(*segment)
+
+    def _apply(self, folded: str, pairs: tuple[EstablishedRendering, ...]) -> None:
+        self._sequence += 1
+        for row in self._pool.values():
+            if find_surface(folded, row.folded) >= 0:
+                row.support += 1
+                row.last_seen = self._sequence
+        for pair in pairs:
+            self._record(pair)
 
     def project(
         self, core: str, previous: str, *, used_scalars: int = 0,

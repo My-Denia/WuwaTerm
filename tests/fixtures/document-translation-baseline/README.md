@@ -2,8 +2,7 @@
 
 What the long-document paths send the model today, request by request. The
 single Core document engine has to reproduce these requests byte for byte,
-except where a difference is intended. Those scenarios start their
-`description` with `INTENDED DIFFERENCE`.
+except where a difference is intended. The document preset differences are listed below.
 
 | Group | Path under test | Replayed by |
 | --- | --- | --- |
@@ -31,9 +30,30 @@ as in the same-commit step of Core CI's "API to Web contract" job. Against a
 pinned Core, or from a released copy of the web workspace, it reports one skipped
 test.
 
-A change under `tests/` alone routes CI to the Python suite, which replays only
-the legacy group. After editing the shared fixtures or `tests/_document_baseline.py`,
-replay the web group by hand.
+Core pytest replays both groups, including when only Python tests change.
+The document preset consumes the editor actions and frozen model answers
+directly. This comparison needs no Web checkout, Node or browser. The two
+aligned-gap cases also resume after filling the first gap. Each delivered
+unit is checked against already completed and previously requested spans.
+
+## Intentional differences
+
+`document-changes.json` freezes only the following edits to the decoded
+system messages. Call and line numbers start at one in the old recording.
+All other lines, user messages and parameters are compared in full.
+
+| Scenario | Call and old line | New behavior |
+| --- | --- | --- |
+| manuscript-memory-1900 | Calls 1 and 2 | The identical source now uses the single frozen quick-whole-1900 request and response. |
+| memory-short-paragraphs | 1, line 22 | The example matches the editor paragraph exactly after normalization, replacing a similar whole-text match. |
+| retranslate-one | 4, before 13 and at 17, 19 | Both choices enter the precedents. Gunnar moves from tentative to confirmed. |
+| tail-fresh | 1, lines 11 and 16. 2, line 15 | Previous context and harvested renderings use the merged prefix. |
+| tail-after-edit | 2, lines 11, 16 and before 15. 3, before 11 and at 15 | Merged prefix context, confirmed rendering and both manual precedents replace the old tail projection. |
+| tail-1900 | 1, unchanged | The target-side limit prevents a larger block. The original recording remains the expectation. |
+
+The legacy SSE cache test in `test_translation_stream_api.py` requires one
+preview per cached unit and no new model calls. The former whole-result
+cache emitted only a final answer on a hit.
 
 ## Re-record
 

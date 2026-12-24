@@ -138,7 +138,6 @@ from .document_translation import (
     KNOWLEDGE_RETRIEVAL_MODES as KNOWLEDGE_RETRIEVAL_MODES,
     KnowledgeRetrievalMode as KnowledgeRetrievalMode,
     TranslationContext as TranslationContext,
-    _segment_register as _segment_register,
     DocumentRequest, UnitCall, UnitResult, CompletedSegment, Draft, translate_document,
     Complete, Unit,
 )
@@ -872,6 +871,7 @@ def _finalize_plain_outcome(
     cache_key: str | None,
     collector: PromptReferenceCollector | None,
     llm_config: LlmRuntimeConfig | None = None,
+    deferred_stores: list[Callable[[], None]] | None = None,
 ) -> TranslationOutcome:
     if (
         allow_dictionary_fallback
@@ -879,15 +879,19 @@ def _finalize_plain_outcome(
         and not _is_llm_configured(llm_config)
     ):
         return _dictionary_fallback_outcome(outcome)
-    if outcome.kind == KIND_LLM:
-        _cache_store(
-            translation_cache,
+    if outcome.kind == KIND_LLM and cache_key is not None:
+        store = partial(
+            _cache_store, translation_cache,
             cache_key,
             collector,
             outcome.text,
             to_chinese=outcome.to_chinese,
             dictionary_miss=outcome.dictionary_miss,
         )
+        if deferred_stores is None:
+            store()
+        else:
+            deferred_stores.append(store)
     return outcome
 
 
@@ -953,6 +957,8 @@ class DocumentRuntime:
 async def _legacy_unit(
     call: UnitCall, *, translator: SentenceTranslator, to_chinese: bool,
     before_llm_call: LlmCallGuard | None, llm_config: LlmRuntimeConfig | None,
+    translation_cache: TranslationCache | None, offload: Offload | None,
+    deferred_stores: list[Callable[[], None]] | None = None,
 ) -> UnitResult:
     """The legacy request already passed its whole-input dictionary stage."""
     if not call.core:
@@ -963,13 +969,20 @@ async def _legacy_unit(
             LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason=refusal), to_chinese
         ))
     listener = call.on_draft
-    with call.budget.activate(), KnowledgeReadScope().track():
-        outcome = await _translate_plain_async(
-            translator, call.core, source_text=call.core, to_chinese=to_chinese,
+    # Only this unit's references belong in its cache entry. Merge them
+    # once into the request collector on a hit as well as on a miss.
+    parent = current_prompt_reference_collector()
+    with collect_prompt_references() if parent is not None else nullcontext() as collector:
+        job = TranslationJob(call.core, forced_to_chinese=to_chinese, context=call.context)
+        outcome = await _translate_prepared(
+            translator, job, call.core, to_chinese, call.context.retrieval_mode,
             before_llm_call=before_llm_call, execution_budget=call.budget,
-            context=call.context, llm_config=llm_config,
+            llm_config=llm_config, translation_cache=translation_cache, offload=offload,
+            allow_dictionary_fallback=False, deferred_stores=deferred_stores,
             on_draft=(lambda _, text: listener(text)) if listener else None,
         )
+    if parent is not None and collector is not None:
+        parent.replay_snapshot(collector.snapshot())
     official = ConfirmedOfficialTerms()
     if call.collect_official and not outcome.failed:
         official = _confirmed_official_terms(
@@ -996,6 +1009,7 @@ def document_events(
                 return await _legacy_unit(
                     call, translator=runtime.translator, to_chinese=request.to_chinese,
                     before_llm_call=before_llm_call, llm_config=runtime.llm_config,
+                    translation_cache=runtime.cache, offload=offload,
                 )
             error = await _retrieval_mode_failure(runtime.translator, request.retrieval_mode, offload)
             if error is not None:
@@ -1036,6 +1050,8 @@ async def _collect_legacy_translation(
     llm_config: LlmRuntimeConfig | None = None,
     segment_limit: int | None = None,
     on_draft: DraftListener | None = None,
+    translation_cache: TranslationCache | None = None,
+    offload: Offload | None = None,
 ) -> TranslationOutcome:
     """Adapt fixed-generation JSON and SSE to the same document events."""
     request = DocumentRequest(
@@ -1045,8 +1061,12 @@ async def _collect_legacy_translation(
         include_drafts=on_draft is not None,
     )
 
+    # A tag pair can span units. Do not cache an invalid preview that
+    # would keep breaking the reassembled document on every retry.
+    deferred_stores: list[Callable[[], None]] | None = [] if "<" in text else None
     translate = partial(
-        _legacy_unit, translator=translator, to_chinese=to_chinese,
+        _legacy_unit, translation_cache=translation_cache, offload=offload,
+        deferred_stores=deferred_stores, translator=translator, to_chinese=to_chinese,
         before_llm_call=before_llm_call, llm_config=llm_config,
     )
 
@@ -1082,6 +1102,9 @@ async def _collect_legacy_translation(
             ),
             to_chinese,
         )
+    if deferred_stores:
+        for store in deferred_stores:
+            store()
     return TranslationOutcome(kind=KIND_LLM, text=result, to_chinese=to_chinese)
 
 
@@ -1280,6 +1303,7 @@ async def translate_request_async(
             before_llm_call=before_llm_call,
             on_segment=on_segment,
             should_cancel=should_cancel,
+            translation_cache=translation_cache, offload=offload,
             execution_budget=execution_budget,
             retrieval_mode=effective_mode,
             on_draft=on_draft,
@@ -1318,6 +1342,7 @@ async def _translate_prepared(
     allow_dictionary_fallback: bool,
     on_draft: DraftListener | None,
     markup_translator: MarkupTranslator | None = None,
+    deferred_stores: list[Callable[[], None]] | None = None,
 ) -> TranslationOutcome:
     effective_llm_config = _effective_llm_config(translator, llm_config)
     model_configured = _is_llm_configured(effective_llm_config)
@@ -1404,6 +1429,7 @@ async def _translate_prepared(
             translation_cache=translation_cache,
             cache_key=cache_key if scope.cacheable else None,
             collector=collector,
+            deferred_stores=deferred_stores,
             llm_config=effective_llm_config,
         )
 

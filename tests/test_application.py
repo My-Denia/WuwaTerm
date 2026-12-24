@@ -452,16 +452,16 @@ def test_segment_limit_env_override_and_default_window(monkeypatch):
 
 
 def test_segment_register_inherits_only_weak_segments():
-    import wuwaterm.application as app_mod
+    from wuwaterm.document_translation import segment_register
 
     neutral = "他慢慢地走进了房间，看了一眼窗外的天空。"
     dialogue = "巡游者：站住。\n守岸人：退后，这里很危险。"
-    assert app_mod._segment_register(neutral, explicit=None, document="dialogue") == "dialogue"
+    assert segment_register(neutral, explicit=None, document="dialogue") == "dialogue"
     # A segment with its own signal keeps it, and no document register (or an
     # explicit one) leaves the plan's derivation untouched.
-    assert app_mod._segment_register(dialogue, explicit=None, document="dialogue") is None
-    assert app_mod._segment_register(neutral, explicit="guide", document="dialogue") == "guide"
-    assert app_mod._segment_register(neutral, explicit=None, document="general") is None
+    assert segment_register(dialogue, explicit=None, document="dialogue") is None
+    assert segment_register(neutral, explicit="guide", document="dialogue") == "guide"
+    assert segment_register(neutral, explicit=None, document="general") is None
 
 
 def test_routine_official_surfaces_never_take_anchor_slots():

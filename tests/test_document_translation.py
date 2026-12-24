@@ -41,6 +41,7 @@ def test_resume_replays_every_message_after_any_unit(sample_db, monkeypatch):
         transport = ScriptedLlm("Wind passes through the valley.")
         active = False
         completed = []
+        requested = {(d.start, d.end) for d in job.done}
         leases = 0
 
         @asynccontextmanager
@@ -62,6 +63,9 @@ def test_resume_replays_every_message_after_any_unit(sample_db, monkeypatch):
             assert not active
             if isinstance(event, Unit):
                 assert leases == len(completed)
+                span = (event.segment.start, event.segment.end)
+                assert span not in requested
+                requested.add(span)
             elif isinstance(event, CompletedSegment):
                 completed.append(event.done)
         assert isinstance(event, Complete) and event.reason is None

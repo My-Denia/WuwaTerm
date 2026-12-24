@@ -13,7 +13,7 @@ from .semantic_review import Precedent
 from .termbase import (
     MAX_USER_GLOSSARY_REFERENCES,
     UserGlossaryReference,
-    _reference_within_bounds,
+    reference_within_bounds,
 )
 from .text_spans import WHITESPACE, find_surface, simple_fold
 from .translation_plan import (
@@ -137,7 +137,7 @@ def select_glossary(
     direction = "zh" if to_chinese else "en"
     matches = []
     for entry in glossary:
-        if entry.direction != direction or not _reference_within_bounds(entry):
+        if entry.direction != direction or not reference_within_bounds(entry):
             continue
         if not all(
             field.strip(_TRIM) for field in (entry.id, entry.source, entry.target)

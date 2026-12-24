@@ -7,6 +7,7 @@ import logging
 import os
 from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Coroutine, Literal
 
@@ -201,7 +202,7 @@ class TranslationContext:
     archive_document: tuple[str, int] | None = field(default=None, repr=False)
 
 
-def _segment_register(
+def segment_register(
     core: str,
     *,
     explicit: str | None,
@@ -374,7 +375,7 @@ def plan_document(request: DocumentRequest) -> tuple[tuple[Segment, ...], set[in
     table: list[Segment] = []
     cursor = 0
     for unit in sorted(units + history, key=lambda s: s.start):
-        if cursor < unit.start:
+        if cursor < unit.start and source[cursor : unit.start].strip(_WS):
             table.extend(_split(source, cursor, unit.start, SEGMENT_LIMIT))
         table.append(unit)
         cursor = unit.end
@@ -389,8 +390,10 @@ _WS = "".join(WHITESPACE)
 class _History:
     def __init__(self, request: DocumentRequest, segments: tuple[Segment, ...]):
         self.request = request
-        self.segments = segments
-        self.cores = [request.source[s.core_start : s.core_end] for s in segments]
+        self.units = segments
+        self.segments: list[Segment] = []
+        self.cores: list[str] = []
+        self.open_block: Done | None = None
         self.seed = (
             request.context
             if request.context and request.preset == "legacy_long"
@@ -399,13 +402,17 @@ class _History:
         self.before = self.seed.before
         self.previous = ""
         self.sections = SectionPathTracker()
-        self.ledger = DocumentLedger()
+        self.ledger = DocumentLedger(replay_choices=bool(request.choices))
         self.confirmed = DocLedger()
         self.legacy = request.preset == "legacy_long"
         self.derive = request.document_memory and self.seed.document_anchor is None
         self.register = "general"
         if self.legacy:
-            cores = [c for c in self.cores if c]
+            cores = [
+                request.source[s.core_start : s.core_end]
+                for s in segments
+                if s.core_start < s.core_end
+            ]
             self.derive &= len(cores) > 1
             if len(cores) > 1 and self.seed.register is None:
                 self.register = detect_document_register(cores)
@@ -414,19 +421,6 @@ class _History:
             if request.document_memory and request.choices
             else []
         )
-        self.choices = iter(sorted(request.choices, key=lambda c: c.end))
-        self.next_choice = next(self.choices, None)
-
-    def advance_choices(self, index: int) -> None:
-        while (
-            self.next_choice and self.next_choice.end <= self.segments[index].core_start
-        ):
-            choice = self.next_choice
-            if choice.choice != "not_a_term" and choice.rendering:
-                self.ledger.add_explicit(
-                    self.request.source[choice.start : choice.end], choice.rendering
-                )
-            self.next_choice = next(self.choices, None)
 
     def _anchor(self, index: int) -> DocumentAnchor | None:
         if not self.derive or (self.legacy and not index):
@@ -439,19 +433,50 @@ class _History:
                 section_path=self.sections.path,
                 established_renderings=self.confirmed.project(core, self.previous),
             )
+        if self.request.choices:
+            self.ledger.set_explicit(
+                (self.request.source[c.start : c.end], c.rendering)
+                for c in self.request.choices
+                if c.choice != "not_a_term"
+                and c.rendering
+                and 0 <= c.start < c.end <= self.segments[index].core_start
+            )
+        # The last block can still grow. Project it without committing its
+        # harvest twice if the next translation also fits.
+        ledger, sections = self.ledger, self.sections
+        if self.open_block:
+            if self.segments[index].core_end - self.open_block.start <= SEGMENT_LIMIT:
+                ledger = ledger.projection_copy()
+                sections = deepcopy(sections)
+                self._commit(self.open_block, ledger, sections)
+            else:
+                self._commit(self.open_block, ledger, sections)
+                self.open_block = None
         base = extract_document_anchor(
             self.cores,
             index,
-            section_path=self.sections.path,
+            section_path=sections.path,
             entity_profiles=self.request.profiles,
         )
-        pairs = self.ledger.project(core, self.previous, used_scalars=base.scalar_count)
+        pairs = ledger.project(core, self.previous, used_scalars=base.scalar_count)
         if pairs:
             return replace(base, established_renderings=pairs)
         return None if base.is_empty else base
 
     def context(self, index: int) -> TranslationContext:
-        r, s, core = self.request, self.segments[index], self.cores[index]
+        r, s = self.request, self.units[index]
+        core = r.source[s.core_start : s.core_end]
+        index = len(self.cores)
+        self.cores.append(core)
+        self.segments.append(s)
+        try:
+            return self._context(index, s, core)
+        finally:
+            self.cores.pop()
+            self.segments.pop()
+
+    def _context(self, index: int, s: Segment, core: str) -> TranslationContext:
+        r = self.request
         return replace(
             self.seed,
             before=self.before,
@@ -468,31 +493,91 @@ class _History:
             memory_references=select_examples(s, r.examples)
             if r.examples
             else self.seed.memory_references,
-            register=_segment_register(
+            register=segment_register(
                 core, explicit=self.seed.register, document=self.register
             ),
             archive_document=(r.source, s.core_start) if self.legacy else None,
         )
 
-    def feed(self, index: int, done: Done, official: ConfirmedOfficialTerms) -> None:
-        core = self.cores[index]
-        if self.legacy and not core:
-            return
-        target = done.target.strip(_WS) if self.legacy else done.target.strip()
-        if self.derive:
-            self.sections.feed(core)
-            if self.legacy:
+    def _commit(
+        self, block: Done, ledger: DocumentLedger, sections: SectionPathTracker
+    ) -> None:
+        core = self.request.source[block.start : block.end]
+        sections.feed(core)
+        if core and block.target:
+            ledger.feed(
+                core,
+                block.target,
+                human=block.origin == "human",
+                baseline=block.baseline,
+                refs=block.refs,
+            )
+
+    def feed(
+        self, index: int, done: Done | None, official: ConfirmedOfficialTerms
+    ) -> None:
+        s = self.units[index]
+        core = self.request.source[s.core_start : s.core_end]
+        target = done.target.strip(_WS) if done else ""
+        if self.legacy:
+            self.cores.append(core)
+            self.segments.append(s)
+            if not core:
+                return
+            if self.derive:
+                self.sections.feed(core)
                 self.confirmed.feed(
                     core, official.routine_surfaces, official.context_sensitive
                 )
-            elif core and target:
-                self.ledger.feed(
-                    core,
-                    target,
-                    human=done.origin == "human",
-                    baseline=done.baseline,
-                    refs=done.refs,
-                )
+        else:
+            block = self.open_block
+            current = (
+                replace(done, start=s.core_start, end=s.core_end, target=target)
+                if done
+                else None
+            )
+            if block and current:
+                gap = self.request.source[block.end : current.start]
+                if (
+                    current.end - block.start <= SEGMENT_LIMIT
+                    and not gap.strip(_WS)
+                    and len(block.target) + len(gap) + len(target) <= SEGMENT_LIMIT
+                ):
+                    self.cores.pop()
+                    self.segments.pop()
+                    target = block.target + gap + target
+                    core = self.request.source[block.start : current.end]
+                    s = replace(s, start=block.start, core_start=block.start)
+                    # Unedited machine text is its own baseline. Human-only
+                    # entries without a baseline confirm all their renderings.
+                    human = block.origin == "human" or current.origin == "human"
+                    baseline = None
+                    if human:
+
+                        def prior(item: Done) -> str:
+                            return (
+                                item.target
+                                if item.origin == "machine"
+                                else item.baseline or ""
+                            )
+
+                        baseline = prior(block) + gap + prior(current)
+                    current = Done(
+                        block.start,
+                        current.end,
+                        target,
+                        "human" if human else "machine",
+                        baseline,
+                        block.refs + current.refs,
+                    )
+                    block = None
+            if block and self.derive:
+                self._commit(block, self.ledger, self.sections)
+            self.open_block = current
+            self.cores.append(core)
+            self.segments.append(s)
+            if current is None and self.derive:
+                self.sections.feed(core)
         self.previous = core
         self.before = (
             ContextBefore(core[-MAX_CONTEXT_SCALARS:], target[-MAX_CONTEXT_SCALARS:])
@@ -544,22 +629,15 @@ async def translate_document(
     segments, pending = plan_document(request)
     history = _History(request, segments)
     budget = execution_budget or OperationExecutionBudget.for_segments(
-        sum(
-            s.start in pending and bool(core)
-            for s, core in zip(segments, history.cores, strict=True)
-        )
+        sum(s.start in pending and s.core_start < s.core_end for s in segments)
     )
     done = {d.start: d for d in request.done}
     count = 0
     for index, s in enumerate(segments):
         if should_cancel is not None and should_cancel():
             raise asyncio.CancelledError()
-        if request.document_memory and request.choices:
-            history.advance_choices(index)
         if s.start not in pending:
-            history.feed(
-                index, done.get(s.start, Done(s.start, s.end)), ConfirmedOfficialTerms()
-            )
+            history.feed(index, done.get(s.start), ConfirmedOfficialTerms())
             continue
         if request.max_units is not None and count >= request.max_units:
             yield Complete(budget.calls_used, "unit_limit")
@@ -568,7 +646,7 @@ async def translate_document(
         yield unit
         call = UnitCall(
             unit,
-            history.cores[index],
+            request.source[s.core_start : s.core_end],
             history.context(index),
             budget,
             None,
