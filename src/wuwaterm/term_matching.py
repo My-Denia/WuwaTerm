@@ -28,7 +28,7 @@ from .english_plural import (
     plural_suffix_candidates as _plural_suffix_candidates,
 )
 from .models import TermEntry
-from .name_boundary import NameBoundary, load_name_boundary_table
+from .name_boundary import NameBoundary, fold_hant
 from .native_kernel import build_gated_matcher
 from .term_classification import is_derived_name_entry
 
@@ -136,23 +136,33 @@ def _written_with_dot(spelling: str, dot: str) -> str:
     return spelling
 
 
+def _stripped_canonical_forms(source: str) -> tuple[str, ...]:
+    """Unwrap non-speaker ``【...】`` wrappers and leading ``The `` on multi-word names."""
+    if source[0] == "【" and source[-1] == "】" and len(source) >= 5:
+        inner = source[1:-1]
+        if (
+            "【" not in inner
+            and "】" not in inner
+            and not is_ordinary_cjk_word(inner)
+            and not is_ordinary_cjk_word(fold_hant(inner))
+        ):
+            return (inner,)
+    if source.startswith("The "):
+        rest = source[4:]
+        words = rest.split()
+        if len(words) >= 2 and words[0][0].isupper():
+            return (rest,)
+    return ()
+
+
 def spelling_candidates(
     source: str, *, category: str | None = None
 ) -> tuple[str, ...]:
-    """Return the spellings beside the exact surface that the channel locates.
+    """Return admissible alternate spellings beside an exact dictionary surface.
 
-    The pure NFKC spelling is always a candidate of its own: fullwidth
-    punctuation, compatibility ideographs and other NFKC folds keep their
-    original channel, including a name whose dots are not all the same
-    character. A base string that contains a middle dot also yields the same
-    string written with each dot as ``·``, ``・`` or halfwidth ``･``; a base
-    containing any dash/hyphen yields uniform ``-``, ``–``, ``—`` and ``－``
-    spellings (plus tight ``–``/``—`` for spaced `` - ``). Non-speaker
-    surfaces wrapped in ``【...】`` (with at least 3 inner characters and not
-    an ordinary CJK word) also contribute their unwrapped base, and non-speaker
-    English surfaces starting with ``The `` followed by at least two words
-    beginning with an uppercase letter also contribute the ``The ``-stripped
-    base.
+    Covers NFKC folds, middle-dot/dash character variants (plus tight dashes
+    for `` - ``), and for non-speaker surfaces unwrapped ``【...】`` terms and
+    leading-``The ``-stripped multi-word capitalized names.
     """
     if not source:
         return ()
@@ -169,53 +179,36 @@ def spelling_candidates(
             and _SPECIAL_SURFACE_RE.search(source) is None
         ):
             return ()
-        prepared = source if nfkc_clean else _nfkc_spelling(source)
-    candidates: list[str] = [] if prepared == source else [prepared]
-    bases: list[str] = [source] if prepared == source else [source, prepared]
-    if (
-        allow_strip
-        and source[0] == "【"
-        and source[-1] == "】"
-        and len(source) >= 5
-    ):
-        inner = source[1:-1]
-        if "【" not in inner and "】" not in inner:
-            fold = load_name_boundary_table().fold
-            if not is_ordinary_cjk_word(inner) and not is_ordinary_cjk_word(
-                inner.translate(fold)
-            ):
-                for form in (inner, _nfkc_spelling(inner)):
-                    if form != source and form not in candidates:
-                        candidates.append(form)
-                    if form not in bases:
-                        bases.append(form)
-    if allow_strip and source.startswith("The "):
-        rest = source[4:]
-        words = rest.split()
-        if len(words) >= 2 and words[0][0].isupper():
-            for form in (rest, _nfkc_spelling(rest)):
-                if form != source and form not in candidates:
-                    candidates.append(form)
-                if form not in bases:
-                    bases.append(form)
+        prepared = source if nfkc_clean else unicodedata.normalize("NFKC", source)
+
+    candidates: list[str] = []
+    bases: list[str] = [source]
+
+    def _add(form: str, *, as_base: bool = False) -> None:
+        if form != source and form not in candidates:
+            candidates.append(form)
+        if as_base and form not in bases:
+            bases.append(form)
+
+    if prepared != source:
+        _add(prepared, as_base=True)
+    if allow_strip:
+        for stripped in _stripped_canonical_forms(source):
+            _add(stripped, as_base=True)
+            _add(_nfkc_spelling(stripped), as_base=True)
+
     for base in bases:
         if _SPECIAL_SURFACE_RE.search(base) is None:
             continue
         if not _ANY_MIDDLE_DOT.isdisjoint(base):
             for dot in _MIDDLE_DOTS:
-                spelling = _written_with_dot(base, dot)
-                if spelling != source and spelling not in candidates:
-                    candidates.append(spelling)
+                _add(_written_with_dot(base, dot))
         if not _DASH_SOURCES.isdisjoint(base):
             for table in _DASH_TABLES:
-                spelling = base.translate(table)
-                if spelling != source and spelling not in candidates:
-                    candidates.append(spelling)
+                _add(base.translate(table))
             if " - " in base:
                 for compact in ("\u2013", "\u2014", "\uff0d"):
-                    spelling = base.replace(" - ", compact)
-                    if spelling != source and spelling not in candidates:
-                        candidates.append(spelling)
+                    _add(base.replace(" - ", compact))
     return tuple(candidates)
 
 
@@ -885,29 +878,15 @@ def model_reference_candidates(
     return candidates
 
 
-_OUTER_QUOTE_CLOSE: Mapping[str, str] = {
-    "「": "」",
-    "『": "』",
-    "“": "”",
-    '"': '"',
-}
+_OUTER_QUOTE_CLOSE: Mapping[str, str] = {"「": "」", "『": "』", "“": "”", '"': '"'}
 
 
 def _strip_outer_quotes(surface: str) -> str | None:
-    if len(surface) <= 2:
-        return None
-    right = _OUTER_QUOTE_CLOSE.get(surface[0])
+    right = _OUTER_QUOTE_CLOSE.get(surface[0]) if len(surface) > 2 else None
     if right is None or surface[-1] != right:
         return None
     inner = surface[1:-1]
-    if surface[0] in inner or right in inner:
-        return None
-    return inner
-
-
-def _unquoted_value(value: str) -> str:
-    inner = _strip_outer_quotes(value)
-    return value if inner is None else inner
+    return None if (surface[0] in inner or right in inner) else inner
 
 
 def merge_quoted_inner_candidates(
@@ -915,45 +894,28 @@ def merge_quoted_inner_candidates(
     sources: Mapping[str, tuple[str, str, str]],
     excluded: frozenset[str],
 ) -> frozenset[str]:
-    """Expose the unquoted official pair(s) when a quoted surface shadows them.
-
-    A quoted special entry such as ``“珂莱塔” = Carlotta's Mirror Self`` (or
-    ``「珂萊塔」`` in zh-Hant) wins longest-match over the inner name
-    ``珂莱塔 = Carlotta``. When stripping the outer quotes yields another
-    eligible non-excluded dictionary surface carrying a different official
-    translation, merge the inner pairs onto the quoted surface so the model
-    receives both and decides from context. Returns the shadowed quoted
-    surfaces so callers also keep them reference-only on the no-model path.
-    """
+    """Attach competing inner official pairs onto quoted surfaces that shadow them."""
     shadowed: set[str] = set()
     for surface, owner in sources.items():
         if surface in excluded or not is_eligible_lockable(surface, owner):
             continue
         inner = _strip_outer_quotes(surface)
-        if inner is None or inner in excluded:
+        inner_owner = None if (inner is None or inner in excluded) else sources.get(inner)
+        if inner is None or inner_owner is None or not is_eligible_lockable(inner, inner_owner):
             continue
-        inner_owner = sources.get(inner)
-        if inner_owner is None or not is_eligible_lockable(inner, inner_owner):
-            continue
-        quoted_choices = candidates.get(surface) or (owner,)
-        inner_choices = candidates.get(inner) or (inner_owner,)
-        quoted_unquoted = {
-            (_unquoted_value(zh), _unquoted_value(en))
-            for zh, en, _cat in quoted_choices
+        quoted = candidates.get(surface) or (owner,)
+        seen = {
+            (_strip_outer_quotes(z) or z, _strip_outer_quotes(e) or e)
+            for z, e, _c in quoted
         }
-        extra = tuple(
-            choice
-            for choice in inner_choices
-            if (_unquoted_value(choice[0]), _unquoted_value(choice[1]))
-            not in quoted_unquoted
-        )
-        if not extra:
-            continue
-        merged = quoted_choices
-        for choice in extra:
-            merged = with_meaning(merged, choice)
-        candidates[surface] = merged
-        shadowed.add(surface)
+        merged = quoted
+        for choice in candidates.get(inner) or (inner_owner,):
+            key = (_strip_outer_quotes(choice[0]) or choice[0], _strip_outer_quotes(choice[1]) or choice[1])
+            if key not in seen:
+                merged = with_meaning(merged, choice)
+        if merged is not quoted:
+            candidates[surface] = merged
+            shadowed.add(surface)
     return frozenset(shadowed)
 
 

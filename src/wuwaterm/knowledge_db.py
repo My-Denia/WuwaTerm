@@ -56,7 +56,7 @@ from .knowledge_probes import (
     find_case_insensitive_spans,
     quote_fts5_phrase,
 )
-from .name_boundary import load_name_boundary_table
+from .name_boundary import fold_hant
 from .normalize import has_cjk, normalize_text
 
 
@@ -1501,7 +1501,6 @@ class KnowledgeBaseReader:
         cached = self._phrase_index
         if cached is not None:
             return cached
-        fold = load_name_boundary_table().fold
         best_by_key: dict[tuple[str, str], KnowledgePhrase] = {}
         for row in self._conn.execute(
             "SELECT phrase_zh, phrase_en, support, dice, pmi FROM kb_phrases "
@@ -1533,10 +1532,7 @@ class KnowledgeBaseReader:
             ):
                 best_by_key[dedup_key] = phrase
         rows = tuple(best_by_key.values())
-        folded_zh_rows = tuple(
-            phrase.phrase_zh if phrase.phrase_zh.isascii() else phrase.phrase_zh.translate(fold)
-            for phrase in rows
-        )
+        folded_zh_rows = tuple(fold_hant(phrase.phrase_zh) for phrase in rows)
         zh_buckets: dict[str, list[int]] = {}
         en_index: dict[str, list[int]] = {}
         max_en_words = 1
@@ -1574,9 +1570,7 @@ class KnowledgeBaseReader:
         if not rows:
             return ()
         matched: set[int] = set()
-        folded_text = (
-            text if text.isascii() else text.translate(load_name_boundary_table().fold)
-        )
+        folded_text = fold_hant(text)
         for start in range(len(folded_text) - 1):
             for idx in zh_buckets.get(folded_text[start : start + 2], ()):
                 if folded_text.startswith(folded_zh_rows[idx], start):
