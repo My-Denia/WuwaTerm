@@ -175,6 +175,7 @@ def measure(
     matcher = TermSpanMatcher.build(
         bundle.eligible_lockable,
         nfkc_spellings=bundle.nfkc_spellings,
+        uninflected=bundle.uninflected_sources,
         official_equivalent_sources=bundle.hant_official_sources,
     )
     hans, english = texts["zh-Hans"], texts["en"]

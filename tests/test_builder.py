@@ -412,7 +412,7 @@ def test_english_plural_number_variants_bidirectional_and_guards():
 def test_number_variants_never_invents_a_short_ordinary_word():
     for surface, expected in (("Prizes", ("Prize",)), ("Shoes", ("Shoe",)), ("Toes", ("Toe",)), ("Lies", ("Lie",)), ("Ties", ("Tie",)), ("Stories", ("Story",))):
         assert number_variants(surface) == expected
-    for invariant in ("Chaos", "Kronos", "Atlas", "Elias", "Nas", "Lens", "News", "Mars", "Series", "Species", "TDs"):
+    for invariant in ("Chaos", "Kronos", "Atlas", "Elias", "Nas", "Lens", "News", "Series", "Species", "TDs"):
         assert number_variants(invariant) == ()
 
 

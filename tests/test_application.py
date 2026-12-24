@@ -1005,7 +1005,7 @@ def test_excluded_surfaces_count_as_dictionary_miss(monkeypatch, sample_db, excl
     [(True, [], "共鸣者s", False), (False, [], "Resonators", True)],
 )
 def test_plural_reference_and_dictionary_miss_direction_contract(monkeypatch, sample_db, forced_to_chinese, expected_locks, expected_text, expected_miss):
-    add_terms(sample_db, [TermRecord("resonator", "fixture", "3", "3", "共鸣者", "Resonator")])
+    add_terms(sample_db, [TermRecord("core_term", "fixture", "3", "3", "共鸣者", "Resonator")])
     service, translator = build_pair(sample_db)
     calls: list[tuple[str, object]] = []
     enable_mock_llm(monkeypatch, calls, lambda lt, _locks: lt)

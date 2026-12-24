@@ -22,6 +22,7 @@ from .cjk_span import (
 )
 from .constants import CATEGORY_ORDER
 from .english_plural import (
+    admits_number_inflection,
     plural_forms,
     plural_suffix_candidates as _plural_suffix_candidates,
 )
@@ -32,6 +33,19 @@ from .term_classification import is_derived_name_entry
 
 
 ReferenceCandidates = dict[str, tuple[tuple[str, str, str], ...]]
+
+
+def uninflected_english_surfaces(entries: Iterable[TermEntry]) -> frozenset[str]:
+    """English surfaces that stay exact because they only name people."""
+    by_surface: dict[str, set[str]] = {}
+    for entry in entries:
+        if entry.en and "\n" not in entry.en and "\n" not in entry.zh:
+            by_surface.setdefault(entry.en, set()).add(entry.category)
+    return frozenset(
+        surface
+        for surface, categories in by_surface.items()
+        if not admits_number_inflection(categories)
+    )
 
 
 @dataclass(frozen=True)
@@ -324,6 +338,7 @@ class TermSpanMatcher:
         "lockable",
         "nfkc_spellings",
         "include_plural",
+        "uninflected",
         "name_boundary",
         "pattern_count",
         "state_count",
@@ -335,12 +350,14 @@ class TermSpanMatcher:
         lockable: tuple[tuple[str, tuple[str, str]], ...],
         nfkc_spellings: frozenset[str],
         include_plural: bool,
+        uninflected: frozenset[str],
         native: Any,
         name_boundary: NameBoundary | None = None,
     ) -> None:
         self.lockable = lockable
         self.nfkc_spellings = nfkc_spellings
         self.include_plural = include_plural
+        self.uninflected = uninflected
         self.name_boundary = name_boundary
         self._native = native
         self.pattern_count = int(native.pattern_count())
@@ -353,6 +370,7 @@ class TermSpanMatcher:
         *,
         nfkc_spellings: frozenset[str] = frozenset(),
         include_plural: bool = True,
+        uninflected: frozenset[str],
         official_equivalent_sources: frozenset[str] = frozenset(),
         name_boundary: NameBoundary | None = None,
     ) -> TermSpanMatcher:
@@ -393,7 +411,7 @@ class TermSpanMatcher:
                             yield spelling, (
                                 _KIND_NFKC, order, len(spelling), source, official, spelling
                             )
-                if include_plural:
+                if include_plural and source not in uninflected and official[1] not in uninflected:
                     for suffix in _plural_suffix_candidates(source, official):
                         inflected = source + suffix
                         yield inflected, (
@@ -405,6 +423,7 @@ class TermSpanMatcher:
             lockable=lockable,
             nfkc_spellings=nfkc_spellings,
             include_plural=include_plural,
+            uninflected=uninflected,
             native=native,
             name_boundary=name_boundary,
         )
@@ -414,8 +433,12 @@ class TermSpanMatcher:
         *,
         allow_plural_inflection: bool,
         nfkc_spellings: frozenset[str],
+        uninflected: frozenset[str],
     ) -> bool:
-        if allow_plural_inflection and not self.include_plural:
+        if allow_plural_inflection and (
+            not self.include_plural
+            or (uninflected is not self.uninflected and uninflected != self.uninflected)
+        ):
             return False
         if not nfkc_spellings:
             return True
@@ -545,9 +568,9 @@ class TermSpanMatcher:
 
 
 _MATCHER_CACHE_LOCK = threading.Lock()
-_MATCHER_CACHE: OrderedDict[tuple[int, frozenset[str], bool], TermSpanMatcher] = (
-    OrderedDict()
-)
+_MATCHER_CACHE: OrderedDict[
+    tuple[int, frozenset[str], bool, frozenset[str]], TermSpanMatcher
+] = OrderedDict()
 _MATCHER_CACHE_MAXSIZE = 8
 
 
@@ -556,9 +579,10 @@ def _get_or_build_matcher(
     *,
     allow_plural_inflection: bool,
     nfkc_spellings: frozenset[str],
+    uninflected: frozenset[str],
 ) -> TermSpanMatcher:
     lockable_id = id(lockable)
-    exact_key = (lockable_id, nfkc_spellings, allow_plural_inflection)
+    exact_key = (lockable_id, nfkc_spellings, allow_plural_inflection, uninflected)
     with _MATCHER_CACHE_LOCK:
         cached = _MATCHER_CACHE.get(exact_key)
         if cached is not None and cached.lockable is lockable:
@@ -573,6 +597,7 @@ def _get_or_build_matcher(
                 and candidate.can_serve(
                     allow_plural_inflection=allow_plural_inflection,
                     nfkc_spellings=nfkc_spellings,
+                    uninflected=uninflected,
                 )
             ):
                 _MATCHER_CACHE.move_to_end(key)
@@ -582,6 +607,7 @@ def _get_or_build_matcher(
         lockable,
         nfkc_spellings=nfkc_spellings,
         include_plural=allow_plural_inflection,
+        uninflected=uninflected,
     )
     with _MATCHER_CACHE_LOCK:
         _MATCHER_CACHE[exact_key] = built
@@ -596,17 +622,20 @@ def resolve_matcher(
     *,
     allow_plural_inflection: bool,
     nfkc_spellings: frozenset[str],
+    uninflected: frozenset[str],
     matcher: TermSpanMatcher | None,
 ) -> TermSpanMatcher:
     if matcher is not None and matcher.can_serve(
         allow_plural_inflection=allow_plural_inflection,
         nfkc_spellings=nfkc_spellings,
+        uninflected=uninflected,
     ):
         return matcher
     return _get_or_build_matcher(
         lockable,
         allow_plural_inflection=allow_plural_inflection,
         nfkc_spellings=nfkc_spellings,
+        uninflected=uninflected,
     )
 
 
@@ -618,6 +647,7 @@ def select_term_spans(
     *,
     allow_plural_inflection: bool = False,
     nfkc_spellings: frozenset[str] = frozenset(),
+    uninflected: frozenset[str],
     matcher: TermSpanMatcher | None = None,
 ) -> list[TermSpan]:
     """Return the term spans ``text`` locks, ordered by start position.
@@ -652,6 +682,7 @@ def select_term_spans(
         lockable,
         allow_plural_inflection=allow_plural_inflection,
         nfkc_spellings=nfkc_spellings,
+        uninflected=uninflected,
         matcher=matcher,
     )
     return active.select_spans(
@@ -699,6 +730,8 @@ def model_reference_candidates(
     sources: dict[str, tuple[str, str, str]],
     excluded: frozenset[str],
     pre_exclusion_sources: dict[str, tuple[str, str, str]] | None = None,
+    *,
+    uninflected: frozenset[str],
 ) -> ReferenceCandidates:
     """Keep competing official pairs and soft casing of derived names.
 
@@ -754,7 +787,12 @@ def model_reference_candidates(
         meanings = candidates.get(
             entry.en, ((entry.zh, entry.en, entry.category),)
         )
-        for form in (entry.en, *plural_forms(entry.en)):
+        forms = (
+            (entry.en,)
+            if entry.en in uninflected
+            else (entry.en, *plural_forms(entry.en))
+        )
+        for form in forms:
             for spelling in (form.lower(), form.upper()):
                 if (
                     spelling == form
@@ -873,6 +911,8 @@ class SoftCasingReferenceIndex:
 def soft_casing_reference_index(
     entries: Iterable[TermEntry],
     excluded: frozenset[str] = frozenset(),
+    *,
+    uninflected: frozenset[str],
 ) -> SoftCasingReferenceIndex:
     """Index established official English surfaces by case-folded spelling.
 
@@ -901,7 +941,12 @@ def soft_casing_reference_index(
         if not is_eligible_lockable(english, (entry.zh, entry.en, entry.category)):
             continue
         pair = (entry.zh, entry.en)
-        for form in (english, *plural_forms(english)):
+        forms = (
+            (english,)
+            if english in uninflected
+            else (english, *plural_forms(english))
+        )
+        for form in forms:
             words = _SOFT_CASING_WORD_RE.findall(form)
             # A spelling is only referenced when its own words, joined the way
             # the scan joins them, rebuild it exactly. ``Type-S Restorative``

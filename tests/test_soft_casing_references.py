@@ -19,7 +19,10 @@ from wuwaterm.lookup import build_lockable_snapshot
 from wuwaterm.models import TermEntry, TermRecord
 from wuwaterm.protected_text import ProtectedStructure, ProtectedText
 from wuwaterm.sentence import SentenceTranslator
-from wuwaterm.term_matching import soft_casing_reference_index
+from wuwaterm.term_matching import (
+    soft_casing_reference_index,
+    uninflected_english_surfaces,
+)
 from wuwaterm.term_preparation import (
     PreparedTerms,
     partition_references,
@@ -231,7 +234,11 @@ def test_excluded_and_derived_surfaces_are_not_case_relaxed():
         source_file="Textmaps/multi_text/MultiText.json",
         text_key="Area_41043_Title",
     )
-    index = soft_casing_reference_index(GAME_TERMS + (derived,), frozenset({"Echo"}))
+    index = soft_casing_reference_index(
+        GAME_TERMS + (derived,),
+        frozenset({"Echo"}),
+        uninflected=uninflected_english_surfaces(GAME_TERMS + (derived,)),
+    )
 
     # The official-corpus census measured "Echo" as an ordinary word in free
     # text, so it keeps its silent treatment; a derived row already reaches the
@@ -291,7 +298,9 @@ def test_hyphenated_and_punctuated_surfaces_get_no_space_spelling():
         _entry(10, "item", "某物", "Type-S Restorative"),
         _entry(11, "item", "另一物", "No. 1"),
     )
-    index = soft_casing_reference_index(entries)
+    index = soft_casing_reference_index(
+        entries, uninflected=uninflected_english_surfaces(entries)
+    )
 
     # The scan joins words with a single space, so a surface whose own words do
     # not rebuild it exactly must not become a spaced alias.
@@ -302,7 +311,9 @@ def test_hyphenated_and_punctuated_surfaces_get_no_space_spelling():
 
 
 def test_a_visible_segment_boundary_is_not_a_word_boundary():
-    index = soft_casing_reference_index(GAME_TERMS)
+    index = soft_casing_reference_index(
+        GAME_TERMS, uninflected=uninflected_english_surfaces(GAME_TERMS)
+    )
 
     # "<b>Echo</b>s" splits into the visible segment "Echo" and a trailing "s"
     # that no structure hides, so the context reads "Echos" and the glued stem
@@ -361,7 +372,9 @@ def _lullaby_pairs(prepared: PreparedTerms) -> set[tuple[str, str]]:
     ),
 )
 def test_singing_or_humming_lullaby_withholds_only_the_requiem_pair(text: str):
-    index = soft_casing_reference_index(LULLABY_TERMS)
+    index = soft_casing_reference_index(
+        LULLABY_TERMS, uninflected=uninflected_english_surfaces(LULLABY_TERMS)
+    )
     assert ("安魂", "Lullaby") in index.spellings["lullaby"]
 
     prepared = _prepare(text, LULLABY_TERMS)

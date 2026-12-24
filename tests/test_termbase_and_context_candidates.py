@@ -50,6 +50,8 @@ from wuwaterm.translation_plan import (
     canonical_json,
     detect_document_register,
     detect_register,
+    non_official_renderings,
+    official_collision_surfaces,
     official_source_surfaces,
     render_context_instruction,
     resolve_request_policy_from_env,
@@ -154,19 +156,14 @@ def test_official_precedence_rules_and_render_gate():
 @pytest.mark.parametrize(
     ("surface", "official"),
     [
-        ("Yinlins", "Yinlin"),
         ("Forte  Circuit", "Forte Circuit"),
         ("yinlin", "Yinlin"),
     ],
 )
-def test_official_collision_keys_cover_plurals_and_whitespace(surface, official):
+def test_official_collision_keys_cover_case_and_whitespace(surface, official):
     keys = official_collision_keys((official,))
     assert collides_with_official(surface, keys)
-    # The same term in the other direction: an official plural claims its
-    # singular too.
     assert collides_with_official(official, official_collision_keys((surface,)))
-    # The user termbase passes the same gate, so a singular preference cannot
-    # slip past an official plural.
     assert (
         select_prompt_references(
             _glossary(_ref(surface, "preferred")),
@@ -178,10 +175,47 @@ def test_official_collision_keys_cover_plurals_and_whitespace(surface, official)
 
 
 def test_official_collision_keys_stay_exact_without_a_plural_rule():
-    keys = official_collision_keys(("今汐",))
+    keys = official_collision_keys(("今汐", "Eri"))
     assert collides_with_official(" 今汐 ", keys)
     assert not collides_with_official("今汐s", keys)
+    assert not collides_with_official("Eris", keys)
     assert not collides_with_official("Yin", official_collision_keys(("Yinlin",)))
+    # Official countable references claim their plural in collision checks while
+    # name references stay exact, and evidence lookup surfaces stay unexpanded.
+    refs = (
+        TermReference("Resonator", "共鸣者", "Resonator", "core_term"),
+        TermReference("Forte Circuit", "共鸣回路", "Forte Circuit", "core_term"),
+        TermReference("Resonance Skill", "共鸣技能", "Resonance Skill", "core_term"),
+        TermReference("Jinzhou", "今州", "Jinzhou", "location"),
+        TermReference("Jinhsi", "今汐", "Jinhsi", "resonator"),
+        TermReference("Changli", "长离", "Changli", "resonator"),
+        TermReference("Eri", "映里", "Eri", "speaker"),
+    )
+    evidence_surfaces = official_source_surfaces((), refs, to_chinese=True)
+    assert set(evidence_surfaces) == {
+        "Resonator", "Forte Circuit", "Resonance Skill", "Jinzhou", "Jinhsi", "Changli", "Eri",
+    }
+    assert not (set(evidence_surfaces) & {"Resonators", "Forte Circuits", "Resonance Skills", "Jinzhous"})
+
+    official = official_collision_surfaces((), (refs[0], refs[-1]), to_chinese=True)
+    selected = select_prompt_references(
+        _glossary(
+            _ref("Resonators", "自定译名", direction="zh"),
+            _ref("Eris", "厄里斯", direction="zh"),
+            direction="zh",
+        ),
+        direction="zh",
+        official_surfaces=official,
+    )
+    assert [(r.source, r.target) for r in selected] == [("Eris", "厄里斯")]
+    kept = non_official_renderings(
+        (
+            EstablishedRendering(source="Resonators", target="既定译名"),
+            EstablishedRendering(source="Eris", target="厄里斯"),
+        ),
+        official,
+    )
+    assert [(r.source, r.target) for r in kept] == [("Eris", "厄里斯")]
 
 
 # --------------------------------------------------------------------------

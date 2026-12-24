@@ -1344,7 +1344,7 @@ def test_preferred_reference_is_not_forced_beside_hard_defects(tmp_path: Path) -
 def test_ascii_plural_lock_span_uses_whole_word_boundary() -> None:
     source = "Resonators stand."
     placeholder = "__WUWA_TERM_0123456789abcdef_0000__"
-    span = _find_surface_span(source, "Resonator")
+    span = _find_surface_span(source, ("Resonator", "Resonators"))
     assert span == (0, 10)
     view = CanonicalSourceView.from_source(source)
     assert view.slice_source(span) == "Resonators"

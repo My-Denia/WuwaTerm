@@ -56,7 +56,7 @@ def test_missing_native_kernel_raises_clear_runtime_error(
         lambda: native_kernel.scalar_to_utf16("hello", 1),
         lambda: native_kernel.TermScanner(["声骸"]),
         lambda: cjk_span.crosses_cjk_word_boundary("回声骸骨", 1, 3),
-        lambda: term_matching.TermSpanMatcher.build((("声骸", ("声骸", "Echo")),)),
+        lambda: term_matching.TermSpanMatcher.build((("声骸", ("声骸", "Echo")),), uninflected=frozenset()),
         lambda: review._ReviewIndex.build(())._review_scanner(False),
         lambda: document_anchor.extract_established_renderings("心", "Heart"),
     ):

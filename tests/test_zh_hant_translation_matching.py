@@ -358,11 +358,12 @@ def test_database_without_localization_table_still_reads(tmp_path: Path) -> None
 
 def test_matcher_treats_only_named_sources_as_official_equivalents() -> None:
     lockable = (("熾霞", ("炽霞", "Chixia")),)
-    plain = TermSpanMatcher.build(lockable, include_plural=False)
+    plain = TermSpanMatcher.build(lockable, include_plural=False, uninflected=frozenset())
     assert plain.select_spans("DOT熾霞", "DOT熾霞", 0) == []
     gated = TermSpanMatcher.build(
         lockable,
         include_plural=False,
+        uninflected=frozenset(),
         official_equivalent_sources=frozenset({"熾霞"}),
     )
     assert [

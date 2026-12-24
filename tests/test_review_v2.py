@@ -39,6 +39,7 @@ from wuwaterm.review import (
     _sentence_ranges_v2,
 )
 from wuwaterm.sentence import SentenceTranslator, exact_lockable_sources, select_term_spans
+from wuwaterm.term_matching import uninflected_english_surfaces
 from wuwaterm.text_spans import paragraph_ranges
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -806,7 +807,14 @@ def test_review_v2_plural_forward_reverse_and_v1_contracts(tmp_path):
 
     src_lock = "Mars briefed the Resonators, then read every Message on the Mar 15 board."
     entries = service.entries()
-    locked = select_term_spans(src_lock, exact_lockable_sources(entries), src_lock, 0, allow_plural_inflection=True)
+    locked = select_term_spans(
+        src_lock,
+        exact_lockable_sources(entries),
+        src_lock,
+        0,
+        allow_plural_inflection=True,
+        uninflected=uninflected_english_surfaces(entries),
+    )
     mentioned = _ReviewIndex.build(entries).collect_mentions(
         src_lock, allow_plural_inflection=True
     )
@@ -822,6 +830,56 @@ def test_review_v2_plural_forward_reverse_and_v1_contracts(tmp_path):
     v1_target = review_pair(service, "交付共鸣者。", "Deliver Resonators.", "en")
     assert _finding_for(v1_target, "共鸣者").verdict == VERDICT_NEEDS_REVIEW and _finding_for(v1_target, "共鸣者").target_span is None
     assert review_pair(service, "Collect Type-S Restoratives.", "收集并交付。", "zh").findings == ()
+
+
+def test_unrecorded_name_plus_s_emits_no_reference_or_review_finding(tmp_path):
+    db_path = make_terms_db(
+        tmp_path / "name-plural-contract.db",
+        (
+            *_PLURAL_RECORDS,
+            TermRecord("speaker", "fixture", "eri", "eri", "映里", "Eri"),
+            TermRecord("speaker", "fixture", "mars", "mars", "玛尔斯", "Mars"),
+            TermRecord("resonator", "fixture", "phoebe-r", "phoebe-r", "菲比", "Phoebe"),
+            TermRecord("echo", "fixture", "phoebe-e", "phoebe-e", "菲比", "Phoebe"),
+            TermRecord("core_term", "fixture", "bracer-c", "bracer-c", "坚岩斗士", "Stonewall Bracer"),
+            TermRecord("echo", "fixture", "bracer-e", "bracer-e", "坚岩斗士", "Stonewall Bracer"),
+            TermRecord("resonator", "fixture", "bracer-r", "bracer-r", "坚岩斗士", "Stonewall Bracer"),
+            TermRecord("speaker", "fixture", "exile-s", "exile-s", "流放者", "Exile"),
+            TermRecord("echo", "fixture", "exile-e", "exile-e", "流放者", "Exile"),
+            TermRecord("speaker", "fixture", "tuner-s", "tuner-s", "调谐师", "Tuner"),
+            TermRecord("item", "fixture", "tuner-i", "tuner-i", "调谐器", "Tuner"),
+        ),
+        metadata=SYNTHETIC_META,
+    )
+    translator = SentenceTranslator(db_path)
+    service = translator.service
+
+    text = (
+        'Eris and "Eris" met Phoebes beside the Echoes, Resonators, '
+        "Type-S Restoratives, Stonewall Bracers, Exiles, and Tuners."
+    )
+    direct, plan = translator.plan_translation(text, to_chinese=True)
+    assert direct is None and plan is not None
+    assert {ref.en for ref in plan.references} == {
+        "Echo", "Resonator", "Type-S Restorative", "Stonewall Bracer", "Exile", "Tuner",
+    }
+
+    review_en_zh = _pair(service, text, "厄里斯在声骸、共鸣者、S型还原素、坚岩斗士、流放者和调谐器旁。", "zh")
+    assert {f.source_span.text for f in review_en_zh.findings} == {
+        "Echoes", "Resonators", "Type-S Restoratives", "Stonewall Bracers", "Exiles", "Tuners",
+    }
+
+    poss_text = "Eri's message and Eri\u2019s note arrived."
+    _, poss_plan = translator.plan_translation(poss_text, to_chinese=True)
+    assert poss_plan is not None and [(ref.en, len(ref.occurrences)) for ref in poss_plan.references] == [("Eri", 2)]
+    poss_review = _pair(service, poss_text, "映里的讯息和映里的便条到了。", "zh")
+    assert [(f.source_span.text, f.verdict) for f in poss_review.findings] == [
+        ("Eri", VERDICT_VERIFIED), ("Eri", VERDICT_VERIFIED),
+    ]
+
+    assert _finding_for(_pair(service, "映里到了。", "Eris arrived.", "en"), "映里").verdict == VERDICT_NEEDS_REVIEW
+    assert _finding_for(_pair(service, "玛尔斯到了。", "Mar arrived.", "en"), "玛尔斯").verdict == VERDICT_NEEDS_REVIEW
+    assert _finding_for(_pair(service, "两只坚岩斗士出现了。", "Two Stonewall Bracers appeared.", "en"), "坚岩斗士").verdict == VERDICT_VERIFIED
 
 
 def test_review_v2_middle_dot_spelling_reaches_the_long_reference(tmp_path):
