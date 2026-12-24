@@ -62,21 +62,18 @@ def _snippet(source: str, span: Choice, sentences: list[tuple[int, int]]) -> str
     return source[lo : min(hi, lo + limit)]
 
 
-def select_precedents(
-    source: str,
+def _earlier_choices(
     segments: Sequence[Segment],
     index: int,
     choices: tuple[Choice, ...],
-    sentences: list[tuple[int, int]],
-) -> tuple[Precedent, ...]:
-    """Prefer recurring surfaces, then the nearest earlier occurrence per decision."""
+) -> list[tuple[Choice, int]]:
+    """Valid choices wholly inside an earlier segment, nearest occurrence first."""
     if not choices or not 0 < index < len(segments):
-        return ()
-    current = segments[index]
-    core = source[current.core_start : current.core_end]
-    found: dict[tuple[str, str, str | None], tuple[Choice, int]] = {}
+        return []
+    limit = segments[index].core_start
+    valid: list[tuple[Choice, int]] = []
     for item in choices:
-        if not (0 <= item.start < item.end <= current.core_start):
+        if not (0 <= item.start < item.end <= limit):
             continue
         if item.end - item.start > contract.MAX_PRECEDENT_SURFACE_SCALARS:
             continue
@@ -96,11 +93,42 @@ def select_precedents(
         )
         if earlier < 0 or item.end > segments[earlier].core_end:
             continue
-        key = (source[item.start : item.end], item.choice, item.rendering)
-        if key not in found or found[key][0].end < item.end:
-            found[key] = item, earlier
-    if not found:
+        valid.append((item, earlier))
+    valid.sort(key=lambda pair: (-pair[0].end, -pair[0].start))
+    return valid
+
+
+def select_explicit_renderings(
+    source: str,
+    segments: Sequence[Segment],
+    index: int,
+    choices: tuple[Choice, ...],
+) -> tuple[tuple[str, str], ...]:
+    """Earlier human rendering choices, nearest occurrence first."""
+    return tuple(
+        (source[item.start : item.end], item.rendering)
+        for item, _ in _earlier_choices(segments, index, choices)
+        if item.choice != "not_a_term" and item.rendering
+    )
+
+
+def select_precedents(
+    source: str,
+    segments: Sequence[Segment],
+    index: int,
+    choices: tuple[Choice, ...],
+    sentences: list[tuple[int, int]],
+) -> tuple[Precedent, ...]:
+    """Prefer recurring surfaces, then the nearest earlier occurrence per decision."""
+    valid = _earlier_choices(segments, index, choices)
+    if not valid:
         return ()
+    current = segments[index]
+    core = source[current.core_start : current.core_end]
+    found: dict[tuple[str, str, str | None], tuple[Choice, int]] = {}
+    for item, earlier in valid:
+        key = (source[item.start : item.end], item.choice, item.rendering)
+        found.setdefault(key, (item, earlier))
 
     # Only compute snippets for the selected occurrences. Sentence boundaries
     # belong to the whole document, even when a unit cuts through a sentence.

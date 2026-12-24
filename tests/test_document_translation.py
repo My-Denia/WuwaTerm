@@ -225,3 +225,189 @@ def test_delivery_stops_before_replaying_a_trailing_gap(monkeypatch, more):
     events = asyncio.run(run())
     assert events[-1].reason == ("unit_limit" if more else None)
     assert visited == [0]
+
+
+def test_inline_zh_en_continuation_adds_space_across_draft_parts_and_resume():
+    from wuwaterm.application import TranslationOutcome
+    from wuwaterm.document_translation import Draft, UnitResult, translate_document
+
+    source = "第一句。" * 450 + "第二句。" * 450 + "第三句。" * 100
+
+    async def run(job, replies):
+        it = iter(replies)
+        drafts, completed = [], []
+
+        async def translate(call):
+            reply = next(it)
+            if call.on_draft is not None:
+                call.on_draft(reply)
+            return UnitResult(TranslationOutcome("llm", reply))
+
+        async for event in translate_document(job, translate):
+            if isinstance(event, Draft):
+                drafts.append((event.unit.segment.start, event.text))
+            elif isinstance(event, CompletedSegment):
+                completed.append((event.unit.segment, event.done))
+        return drafts, completed
+
+    job = DocumentRequest(source, False, include_drafts=True)
+    drafts, completed = asyncio.run(run(job, ["First.", "Second.", "Third."]))
+    assert [d.target for _, d in completed] == ["First.", " Second.", " Third."]
+    assert drafts == [(s.start, d.target) for s, d in completed]
+    assert "".join(d.target for _, d in completed) == "First. Second. Third."
+
+    for cut in (1, 2):
+        resumed_drafts, resumed = asyncio.run(
+            run(
+                replace(job, done=tuple(d for _, d in completed[:cut])),
+                ["First.", "Second.", "Third."][cut:],
+            )
+        )
+        assert resumed == completed[cut:]
+        assert resumed_drafts == drafts[cut:]
+
+    _, trailing_space = asyncio.run(
+        run(
+            replace(job, done=(replace(completed[0][1], target="First. "),)),
+            ["Second.", "Third."],
+        )
+    )
+    assert [d.target for _, d in trailing_space] == ["Second.", " Third."]
+
+    # Do not insert a space across an ASCII-only cut (URL/filename) or before a closing quote.
+    url = "https://wiki.example." + "com/mc"
+    _, url_done = asyncio.run(
+        run(
+            DocumentRequest(url, False, scope=((0, 21), (21, len(url)))),
+            ["https://wiki.example.", "com/mc"],
+        )
+    )
+    assert "".join(d.target for _, d in url_done) == "https://wiki.example.com/mc"
+
+    for open_q, close_q in (("“", "”"), ('"', '"')):
+        quoted = f"他说{open_q}第一句。" + f"{close_q}第二句。"
+        _, quoted_done = asyncio.run(
+            run(
+                DocumentRequest(quoted, False, scope=((0, 7), (7, len(quoted)))),
+                ['He said "First.', '" Second.'],
+            )
+        )
+        assert "".join(d.target for _, d in quoted_done) == 'He said "First." Second.'
+
+
+def test_duplicate_choices_pick_nearest_earlier_regardless_of_order():
+    from wuwaterm.application import TranslationOutcome
+    from wuwaterm.document_translation import UnitResult, translate_document
+
+    p0 = "澜声在码头。"
+    p1 = "风吹过山谷。"
+    p2 = "澜声敲响雾钟。"
+    p3 = "澜声转身离开。"
+    source = "\n\n".join((p0, p1, p2, p3))
+    off0 = 0
+    off2 = len(p0) + 2 + len(p1) + 2
+    off3 = off2 + len(p2) + 2
+    early = Choice(off0, off0 + 2, "user_rendering", "Early")
+    recent = Choice(off2, off2 + 2, "user_rendering", "Recent")
+    done = (
+        Done(off0, off0 + len(p0), "Early at dock."),
+        Done(len(p0) + 2, len(p0) + 2 + len(p1), "Wind blows."),
+        Done(off2, off2 + len(p2), "Recent rings bell."),
+    )
+    for ordered in ((early, recent), (recent, early)):
+        job = DocumentRequest(
+            source,
+            False,
+            scope=((off3, len(source)),),
+            done=done,
+            choices=ordered,
+        )
+        observed = []
+
+        async def translate(call):
+            observed.append((call.context.document_anchor, call.context.precedents))
+            return UnitResult(TranslationOutcome("llm", "Recent leaves."))
+
+        async def run():
+            async for _ in translate_document(job, translate):
+                pass
+
+        asyncio.run(run())
+        anchor, precedents = observed[0]
+        assert [(p.source, p.target, p.authority) for p in anchor.established_renderings] == [
+            ("澜声", "Recent", "human")
+        ]
+        assert precedents[0].surface == "澜声" and precedents[0].rendering == "Recent"
+
+    # When more than 12 choices exist, projection keeps the 12 nearest ones.
+    many_paras = [f"名{i:02d}出现。" for i in range(15)] + ["尾段无名。"]
+    many_src = "\n\n".join(many_paras)
+    many_choices, many_done = [], []
+    pos = 0
+    for i in range(15):
+        end = pos + len(many_paras[i])
+        many_choices.append(Choice(pos, pos + 3, "user_rendering", f"Name{i:02d}"))
+        many_done.append(Done(pos, end, f"Line {i:02d}."))
+        pos = end + 2
+    many_job = DocumentRequest(
+        many_src,
+        False,
+        scope=((pos, len(many_src)),),
+        done=tuple(many_done),
+        choices=tuple(many_choices),
+    )
+    projected = []
+
+    async def capture(call):
+        projected.extend(p.target for p in call.context.document_anchor.established_renderings)
+        return UnitResult(TranslationOutcome("llm", "Tail."))
+
+    async def run_many():
+        async for _ in translate_document(many_job, capture):
+            pass
+
+    asyncio.run(run_many())
+    assert projected == [f"Name{i:02d}" for i in range(14, 2, -1)]
+
+
+def test_middle_done_gap_replays_in_one_offload_batch():
+    from wuwaterm.application import TranslationOutcome
+    from wuwaterm.document_translation import UnitResult, translate_document
+
+    paras = [f"第{i}段测试。" for i in range(52)]
+    source = "\n\n".join(paras)
+    done = []
+    pos = len(paras[0]) + 2
+    for i in range(1, 51):
+        end = pos + len(paras[i])
+        done.append(Done(pos, end, f"Paragraph {i}."))
+        pos = end + 2
+    job = DocumentRequest(
+        source,
+        False,
+        scope=((0, len(paras[0])), (pos, len(source))),
+        done=tuple(done),
+    )
+    offload_calls = 0
+
+    async def offload(fn, *args):
+        nonlocal offload_calls
+        offload_calls += 1
+        return fn(*args)
+
+    seen_before = []
+
+    async def translate(call):
+        seen_before.append(call.context.before)
+        return UnitResult(TranslationOutcome("llm", "Done."))
+
+    async def run():
+        async for _ in translate_document(job, translate, offload=offload):
+            pass
+
+    asyncio.run(run())
+    assert offload_calls == 2
+    assert seen_before[0] is None
+    assert seen_before[1] is not None and seen_before[1].target.endswith(
+        "Paragraph 50."
+    )

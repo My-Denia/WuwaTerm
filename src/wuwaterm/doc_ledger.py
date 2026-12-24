@@ -320,7 +320,7 @@ class DocumentLedger:
         self._explicit = eligible
         self._pool.clear()
         self._sequence = self._next_order = 0
-        for pair in eligible.values():
+        for pair in reversed(eligible.values()):
             self._record(pair)
         for folded, pairs in self._history:
             self._apply(folded, pairs)

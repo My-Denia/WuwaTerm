@@ -64,7 +64,7 @@ def test_oversized_group_stays_on_client_between_two_model_calls(
     assert end.reason is None and llm.calls == 2
     assert [s.result.parts for s in segments] == [
         (DocumentPart(0, 0, len(left), "Night falls."),),
-        (DocumentPart(300, 0, len(right), "Dawn breaks."),),
+        (DocumentPart(300, 0, len(right), " Dawn breaks."),),
     ]
     visible = [""] * (len(tags) + 1)
     for segment in segments:
@@ -73,7 +73,7 @@ def test_oversized_group_stays_on_client_between_two_model_calls(
     assert (
         visible[0]
         + "".join(tag + text for tag, text in zip(tags, visible[1:], strict=True))
-        == "Night falls." + "".join(tags) + "Dawn breaks."
+        == "Night falls." + "".join(tags) + " Dawn breaks."
     )
 
 

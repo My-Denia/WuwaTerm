@@ -76,7 +76,7 @@ def test_document_switches_model_and_dictionary_between_units(tmp_path, monkeypa
         events = _parse_sse(result.text)
         assert events[-1][0] == "complete"
         assert [data["text"] for name, data in events if name == "segment"] == [
-            "first", "Updated", "second",
+            "first", " Updated", " second",
         ]
     finally:
         runtime.close()
