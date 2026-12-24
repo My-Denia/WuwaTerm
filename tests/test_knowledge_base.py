@@ -4289,11 +4289,45 @@ def _write_structured_wutheringdata(root: Path) -> Path:
             "The wind slash and the Wind Guard Inspector.",
         ),
     ]
-    # Enough aligned filler rows for the corpus-level PMI of a real compound to
-    # clear its production threshold on this tiny fixture.
+    # Diverse non-template sentences so the real compound clears the production
+    # min_phrase_cooccur=15 threshold without duplicating a numeric template.
+    inspector_scenes = (
+        ("巡视港口", "patrols the harbor"),
+        ("核验通行证", "checks travel passes"),
+        ("整理档案", "organizes the archives"),
+        ("守护灯塔", "guards the lighthouse"),
+        ("调查残响", "investigates echoes"),
+        ("登记补给", "logs the supplies"),
+        ("联络斥候", "contacts the scouts"),
+        ("检修信标", "inspects the beacon"),
+        ("记录航线", "charts the routes"),
+        ("护送商队", "escorts the caravan"),
+        ("清点物资", "tallies the cargo"),
+        ("巡查城门", "watches the gate"),
+    )
     rows.extend(
-        (f"Filler_{i}", f"无关文本{i}。", f"無關文本{i}。", f"Unrelated text {i}.")
-        for i in range(1, 161)
+        (
+            f"Side_210_{idx}",
+            f"傍晚时分风卫队巡查官正在{zh_act}。",
+            f"傍晚時分風衛隊巡查官正在{zh_act}。",
+            f"At dusk the Wind Guard Inspector {en_act}.",
+        )
+        for idx, (zh_act, en_act) in enumerate(inspector_scenes, start=1)
+    )
+    # Enough distinct non-numeric filler rows for the corpus-level PMI of a
+    # real compound to clear its production threshold on this tiny fixture.
+    alpha_tags = [
+        f"{chr(97 + i // 26)}{chr(97 + i % 26)}"
+        for i in range(300)
+    ]
+    rows.extend(
+        (
+            f"Filler_{idx}",
+            f"无关杂记{tag}条。",
+            f"無關雜記{tag}條。",
+            f"Unrelated note {tag}.",
+        )
+        for idx, tag in enumerate(alpha_tags, start=1)
     )
     for idx, lang in enumerate(("zh-Hans", "zh-Hant", "en")):
         _write_json(
