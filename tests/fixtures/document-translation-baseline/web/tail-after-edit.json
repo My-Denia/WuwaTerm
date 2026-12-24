@@ -1,5 +1,5 @@
 {
-  "description": "Translate six short paragraphs, decide two terms, hand-edit a name, append more source and continue: what a tail request carries of human decisions and edits.",
+  "description": "INTENDED DIFFERENCE in the new engine: a resume will start using human choices, and today the tail requests carry none. Translate six short paragraphs, decide two terms, hand-edit a name, append more source and continue: what a tail request carries of human decisions and edits.",
   "direction": "en",
   "source": {
     "file": "tail-zh.txt",

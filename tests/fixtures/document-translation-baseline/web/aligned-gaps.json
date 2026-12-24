@@ -1,5 +1,5 @@
 {
-  "description": "An aligned manuscript with two empty paragraphs filled by continue, after an official choice and a not-a-term choice.",
+  "description": "An aligned manuscript with two empty paragraphs filled by continue, after an official choice and a not-a-term choice. Today the second gap gets the merged unit of the three paragraphs before it as previous context.",
   "direction": "en",
   "source": {
     "file": "short-zh.txt"

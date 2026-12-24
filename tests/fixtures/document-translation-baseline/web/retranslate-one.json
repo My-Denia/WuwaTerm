@@ -1,5 +1,5 @@
 {
-  "description": "Single-segment retranslation in a long Chinese manuscript after two term decisions and a hand edit. Today the English target is over 1,800 characters a paragraph, so the pair view cuts differently from the run and the edited name goes out as auto.",
+  "description": "Single-segment retranslation in a long Chinese manuscript after two term decisions and a hand edit. Today the official choice goes out only as a human rendering, never as a precedent, and the not-a-term choice is not sent at all. The English target is over 1,800 characters a paragraph, so the pair view cuts differently from the run and the edited name goes out as auto.",
   "direction": "en",
   "source": {
     "file": "harbor-zh.txt",

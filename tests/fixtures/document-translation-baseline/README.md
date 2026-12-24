@@ -2,8 +2,8 @@
 
 What the long-document paths send the model today, request by request. The
 single Core document engine has to reproduce these requests byte for byte,
-except where a difference is intended (a scenario says so in its
-`description`).
+except where a difference is intended. Those scenarios start their
+`description` with `INTENDED DIFFERENCE`.
 
 | Group | Path under test | Replayed by |
 | --- | --- | --- |
@@ -25,6 +25,11 @@ cd web && WUWATERM_BACKEND_ROOT="$(git rev-parse --show-toplevel)" \
 Both need a Python with Core's runtime dependencies and the text kernel; the web
 group looks for `WUWATERM_CORE_PYTHON`, then `.venv` under the backend root.
 It also refuses a backend whose `src/` has uncommitted changes.
+
+The web group runs only when the backend and `web/` come from the same checkout,
+as in the same-commit step of Core CI's "API to Web contract" job. Against a
+pinned Core, or from a released copy of the web workspace, it reports one skipped
+test.
 
 A change under `tests/` alone routes CI to the Python suite, which replays only
 the legacy group. After editing the shared fixtures or `tests/_document_baseline.py`,
