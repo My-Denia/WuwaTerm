@@ -535,6 +535,12 @@ function leavesOut(held: Rows, rows: Rows, source: string, target: string): bool
   return rows.some(row => !!row.target && (uncovered(source, sources, row.source) || uncovered(target, targets, row.target)));
 }
 
+/** Whether `held` pairs all of the translation: reopening then has nothing left to pair in order with what waits. */
+function claimsAll(held: Rows, target: string): boolean {
+  const spans = held.flatMap(row => (row.target ? [row.target] : [])).sort((a, b) => a.start - b.start);
+  return !!spans.length && !uncovered(target, spans, { start: 0, end: offsets(target).length });
+}
+
 /**
  * The draft as a manuscript file keeps it. A manuscript without alignments is read back by pairing paragraphs, so what
  * is known here is written only where that pairing would differ, and alignments it already has stay while they still
@@ -555,8 +561,11 @@ export function draftForSave(draft: Draft): SavedDraft {
   if (inferred && !hasWritten(draft)) return plain;
   const overstated = held !== null && overstates(held, found, draft.source);
   // Where this page translated nothing, the alignments a file came with stay as the edits left them, unless they now
-  // call translated something that is not, or none is left to mark what waits: a file without any is read by paragraphs.
-  if (held !== null && !overstated && !wroteHere(draft) && !(held.length === 0 && found.pending.length)) return plain;
+  // call translated something that is not, or something waits beside translation they do not pair: reading the file
+  // back would pair that with what waits.
+  if (held !== null && !overstated && !wroteHere(draft) && (!found.pending.length || claimsAll(held, draft.target))) {
+    return plain;
+  }
   const rows = export_alignments(found.document) as Rows | null;
   if (!rows || !validAlignments(rows, draft.source, draft.target)) {
     // Saved plain without a word only where the page itself had nothing to say about the pairing.

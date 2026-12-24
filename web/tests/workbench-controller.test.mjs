@@ -1047,6 +1047,13 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
   assert.equal(doc.resumableTranslate(), 'known', 'the wrong row leaves the second paragraph waiting');
   doc.removeAlignment(0);
   assert.equal(doc.resumableTranslate(), null);
+  // Kept, that row leaves the second paragraph waiting in the saved file too, not the one after it.
+  assert.equal(doc.recordAlignment(rows[0].source, { start: 0, end: 10, text: 'One.\n\nTwo.' }), true);
+  load(doc, JSON.parse(doc.save().content));
+  route.calls.length = 0;
+  doc.startTranslateRun();
+  await waitUntil(() => doc.getSnapshot().run.phase === 'done');
+  assert.deepEqual(route.calls.map(call => plan(call.body).text), ['乙地。']);
 
   route.calls.length = 0;
   // What is left is more than one unit holds.
