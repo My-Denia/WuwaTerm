@@ -33,7 +33,7 @@ enable it. The workbench shows it, marked experimental, only when the Core API l
 (`WUWATERM_SEMANTIC_REVIEW_ENABLED=1` in the Core's environment; see the Core self-hosting guide).
 Without it (feature off, or an older Core) the semantic panel is hidden and the rest of the
 workbench works as before, including long-manuscript segments, manual splitting and
-translation with context when the Core lists `translation-context-v1`.
+translation (which needs a Core that lists `document-translation-v1`).
 A v2 manuscript cannot be opened by Web 0.1.x or Windows 0.3.x, which reject the format;
 v1 manuscripts stay readable everywhere, and a v2 file is written only once the manuscript
 holds a semantic decision or history.

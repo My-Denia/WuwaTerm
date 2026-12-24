@@ -198,7 +198,7 @@ function snippetOf(chars, span, limit) {
 
 /**
  * Earlier decisions of this document as precedents for the segment at
- * `segmentIndex` (translation-context-v1 / semantic-review-v1, Core ADR 0019).
+ * `segmentIndex` (semantic-review-v1, Core ADR 0019).
  * `items` are already in current whole-text coordinates.
  */
 export function selectPrecedents({ items, source, pairs, segmentIndex, limit = 12 }) {

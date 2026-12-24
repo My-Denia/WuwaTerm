@@ -59,7 +59,7 @@ test('capabilities: unknown names are dropped, a missing document or a schema mi
     const up = upstream({ capabilities: [SEM, 'future-thing-v9', CTX] });
     const response = await proxyCapabilitiesRequest({ environment, fetchImpl: up.fetchImpl });
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { capabilities: [SEM, CTX], request_id: 'req-caps' });
+    assert.deepEqual(await response.json(), { capabilities: [SEM], request_id: 'req-caps' });
     assert.equal(DB.count(), 0);
   });
   const old = await proxyCapabilitiesRequest({ environment: fixtureEnvironment(null), fetchImpl: upstream({ capStatus: 404 }).fetchImpl });
