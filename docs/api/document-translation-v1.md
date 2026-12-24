@@ -55,15 +55,12 @@ sends a `: keepalive` comment every 15 seconds.
    previous temporary preview and must never be saved.
 3. Commit only a `segment`, provided its destination still matches the editor.
    Copy outer whitespace from the original around the translated core. When a
-   single line splits into multiple units, Core handles inline join spacing:
-   for English output (`direction: "en"`), a continuation unit's `draft`,
-   `segment.text`, and leading `parts[0].text` carry a single leading space
-   when the adjacent translated pieces have no separating whitespace and
-   English typography calls for one; for Chinese output (`direction: "zh"`),
-   Core absorbs ASCII spaces between consecutive units on the same line into
-   `core_start`/`core_end` so clients do not leave stray spaces between
-   Chinese clauses, keeping a space on the continuation unit only where
-   adjacent Latin or numeric tokens call for one.
+   single line splits into multiple units for English output
+   (`direction: "en"`) with no source whitespace between them, Core prefixes a
+   single ASCII space to the continuation unit's `draft`, `segment.text`, and
+   `parts[0].text` when the preceding translation does not end with whitespace
+   and the continuation starts with a letter, digit, opening quote, or opening
+   bracket.
 4. `complete` reports done or partial and the actual model calls, including
    repairs and plain fallback. Transport retries do not count separately.
    Core starts a unit only if two calls remain so a correction can still

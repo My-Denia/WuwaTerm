@@ -234,7 +234,6 @@ from .sentence import (
     resolve_provider_profile_from_env,
     safe_llm_failure_diagnostic,
 )
-from .text_spans import segment_core
 from .translation_cache import (
     DEFAULT_MAX_ENTRIES as DEFAULT_TRANSLATION_CACHE_MAX_ENTRIES,
     DEFAULT_TTL_SECONDS as DEFAULT_TRANSLATION_CACHE_TTL_SECONDS,
@@ -1023,21 +1022,10 @@ def document_events(
         async with acquire() as runtime:
             with collect_prompt_references() if request.include_prompt_references else nullcontext() as collector:
                 if parts and len(parts) > 1:
-                    seg = call.unit.segment
-                    raw_start, raw_end = segment_core(
-                        request.source, seg.core_start, seg.core_end
-                    )
-                    model_parts = (
-                        parts
-                        if (raw_start, raw_end) == (seg.core_start, seg.core_end)
-                        else document_parts(
-                            request, replace(seg, core_start=raw_start, core_end=raw_end)
-                        )
-                    )
                     protected = await translate_protected_request_async(
                         runtime.service, runtime.translator,
                         ProtectedTranslationJob(
-                            visible_segments=tuple(p.text for p in model_parts),
+                            visible_segments=tuple(p.text for p in parts),
                             structures=tuple(
                                 ProtectedStructure("", request.structures[p.index].hint)
                                 for p in parts[:-1]

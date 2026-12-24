@@ -227,29 +227,18 @@ def test_delivery_stops_before_replaying_a_trailing_gap(monkeypatch, more):
     assert visited == [0]
 
 
-def test_inline_continuation_joins_across_directions_resume_and_structures(
+def test_inline_zh_en_continuation_adds_space_across_draft_parts_and_resume(
     sample_db, monkeypatch
 ):
+    import re
     from wuwaterm.application import DocumentStructure, TranslationOutcome
     from wuwaterm.document_translation import Draft, UnitResult, translate_document
 
-    def assemble(source, pairs):
-        return "".join(
-            source[seg.start : seg.core_start]
-            + text
-            + source[seg.core_end : seg.end]
-            for seg, text in pairs
-        )
+    source = "第一句。" * 450 + "第二句。" * 450 + "第三句。" * 100
 
-    # zh->en: >1,800-scalar single paragraph splits inline; drafts, segments,
-    # resume and resubmitted spaced history all stay consistent.
-    zh_source = "第一句。" * 450 + "第二句。" * 450 + "第三句。" * 100
-    zh_replies = iter(["First.", "Second.", "Third."])
-
-    async def run_zh(job, replies):
+    async def run(job, replies):
         it = iter(replies)
-        drafts = []
-        done_pairs = []
+        drafts, completed = [], []
 
         async def translate(call):
             reply = next(it)
@@ -261,167 +250,74 @@ def test_inline_continuation_joins_across_directions_resume_and_structures(
             if isinstance(event, Draft):
                 drafts.append((event.unit.segment.start, event.text))
             elif isinstance(event, CompletedSegment):
-                done_pairs.append((event.unit.segment, event.done))
-        return drafts, done_pairs
+                completed.append((event.unit.segment, event.done))
+        return drafts, completed
 
-    zh_job = DocumentRequest(zh_source, False, include_drafts=True)
-    drafts, completed = asyncio.run(run_zh(zh_job, list(zh_replies)))
+    job = DocumentRequest(source, False, include_drafts=True)
+    drafts, completed = asyncio.run(run(job, ["First.", "Second.", "Third."]))
     assert [d.target for _, d in completed] == ["First.", " Second.", " Third."]
     assert drafts == [(s.start, d.target) for s, d in completed]
-    assert assemble(zh_source, [(s, d.target) for s, d in completed]) == (
-        "First. Second. Third."
-    )
+    assert "".join(d.target for _, d in completed) == "First. Second. Third."
 
-    # Resuming after chunk 1 or chunk 2 with the emitted spaced targets is
-    # byte-identical and never doubles spaces; a trailing space in done also
-    # suppresses adding a second space.
     for cut in (1, 2):
         resumed_drafts, resumed = asyncio.run(
-            run_zh(
-                replace(zh_job, done=tuple(d for _, d in completed[:cut])),
+            run(
+                replace(job, done=tuple(d for _, d in completed[:cut])),
                 ["First.", "Second.", "Third."][cut:],
             )
         )
         assert resumed == completed[cut:]
         assert resumed_drafts == drafts[cut:]
-    _, trailing_done = asyncio.run(
-        run_zh(
-            replace(zh_job, done=(replace(completed[0][1], target="First. "),)),
+
+    _, trailing_space = asyncio.run(
+        run(
+            replace(job, done=(replace(completed[0][1], target="First. "),)),
             ["Second.", "Third."],
         )
     )
-    assert [d.target for _, d in trailing_done] == ["Second.", " Third."]
+    assert [d.target for _, d in trailing_space] == ["Second.", " Third."]
 
-    # zh->en boundary punctuation: quotes, brackets, dashes, numbers, ellipses.
-    def join_pair(src_a, src_b, out_a, out_b, *, to_chinese=False):
-        text = src_a + src_b
-        job = DocumentRequest(
-            text, to_chinese, scope=((0, len(src_a)), (len(src_a), len(text)))
-        )
-        it = iter([out_a, out_b])
-
-        async def translate(call):
-            return UnitResult(TranslationOutcome("llm", next(it)))
-
-        async def run():
-            return [
-                (e.unit.segment, e.done.target)
-                async for e in translate_document(job, translate)
-                if isinstance(e, CompletedSegment)
-            ]
-
-        return assemble(text, asyncio.run(run()))
-
-    assert join_pair("甲。", "乙。", 'He said "Hi."', '"Bye."') == 'He said "Hi." "Bye."'
-    assert join_pair("甲。", "乙。", "(Note)", "Next.") == "(Note) Next."
-    assert join_pair("甲。", "乙。", "First.", "(Note)") == "First. (Note)"
-    assert join_pair("甲……", "乙。", "Wait...", "Then.") == "Wait... Then."
-    assert join_pair("甲。", "……乙。", "First.", "...Second.") == "First. ...Second."
-    assert join_pair("版本3。", "200人。", "Version 3.", "200 players.") == (
-        "Version 3. 200 players."
-    )
-    assert join_pair("甲", "乙", 'He said "', 'Hello."') == 'He said "Hello."'
-    assert join_pair("甲", "乙", "Hello.", '" he said.') == 'Hello." he said.'
-    assert join_pair("甲", "乙", "Jinhsi", "'s sword") == "Jinhsi's sword"
-    assert join_pair("甲", "乙", "Note (", "see)") == "Note (see)"
-    assert join_pair("甲", "乙", "see", ") next") == "see) next"
-    assert join_pair("甲", "乙", "well-", "known") == "well-known"
-    assert join_pair("甲", "乙", "wait", "—stop") == "wait—stop"
-    assert join_pair("12", "34", "12", "34") == "1234"
-    assert join_pair("3.", "7", "3.", "7") == "3.7"
-    assert join_pair("50", "%", "50", "%") == "50%"
-    assert join_pair("甲", "……", "Wait", "...") == "Wait..."
-
-    # en->zh: single English paragraph > 1,800 scalars absorbs ASCII spaces
-    # between Chinese clauses while preserving spacing around Latin/digits.
-    en_a = "First sentence. " * 112
-    en_b = "Second sentence. " * 20
-    en_source = (en_a + en_b).rstrip()
-    en_job = DocumentRequest(en_source, True, include_drafts=True)
-    en_drafts, en_done = asyncio.run(run_zh(en_job, ["第一句。", "第二句。"]))
-    assert len(en_done) == 2
-    assert en_done[0][0].core_end == en_done[0][0].end
-    assert assemble(en_source, [(s, d.target) for s, d in en_done]) == "第一句。第二句。"
-    assert en_drafts == [(s.start, d.target) for s, d in en_done]
-    _, en_resumed = asyncio.run(
-        run_zh(replace(en_job, done=(en_done[0][1],)), ["第二句。"])
-    )
-    assert en_resumed == en_done[1:]
-
-    assert join_pair("Alpha ", "Beta", "Echo", "Update", to_chinese=True) == "Echo Update"
-    assert join_pair("Use ", "Echo", "使用", "Echo", to_chinese=True) == "使用 Echo"
-    assert join_pair("First. ", "Echo", "第一句。", "Echo很强。", to_chinese=True) == (
-        "第一句。Echo很强。"
-    )
-
-    # Protected documents: parts concatenation equals text and reassembly joins cleanly.
-    import re
-
+    # Protected document: parts concatenation equals text with the leading space.
     enable_llm_env(monkeypatch)
-    for src, to_zh, struct_at, llm_replies, expected_text in (
-        (
-            "第一句。" * 450 + "第二句。" * 100,
-            False,
-            1804,
-            ["First.", "Second__TAG__end."],
-            "First. Second <b>end.",
-        ),
-        (
-            ("First sentence. " * 130 + "Second sentence.").rstrip(),
-            True,
-            10,
-            ["第一__TAG__句。", "第二句。"],
-            "第一<b>句。第二句。",
-        ),
-    ):
-        def make_responder(replies):
-            def respond(_, body, i):
-                template = replies[i]
-                if "__TAG__" not in template:
-                    return template
-                match = re.search(
-                    r"__WUWA_HTML_[0-9a-f]+_\d+__",
-                    body["messages"][-1]["content"],
-                )
-                assert match is not None
-                return template.replace("__TAG__", match.group(0))
+    protected_src = "第一句。" * 450 + "第二句。" * 100
+    replies = ["First.", "Second__TAG__end."]
 
-            return respond
-
-        llm = ScriptedLlm(responder=make_responder(llm_replies))
-        req = DocumentRequest(
-            src, to_zh, structures=(DocumentStructure(struct_at),)
+    def respond(_, body, i):
+        template = replies[i]
+        if "__TAG__" not in template:
+            return template
+        match = re.search(
+            r"__WUWA_HTML_[0-9a-f]+_\d+__", body["messages"][-1]["content"]
         )
+        assert match is not None
+        return template.replace("__TAG__", match.group(0))
 
-        @asynccontextmanager
-        async def acquire(llm=llm):
-            translator = SentenceTranslator(sample_db, llm_transport=llm.transport)
-            try:
-                yield DocumentRuntime(build_term_service(sample_db), translator)
-            finally:
-                await translator.aclose()
+    llm = ScriptedLlm(responder=respond)
 
-        async def run_protected(req=req):
-            return [
-                ev
-                async for ev in document_events(req, acquire)
-                if isinstance(ev, CompletedSegment)
-            ]
+    @asynccontextmanager
+    async def acquire():
+        translator = SentenceTranslator(sample_db, llm_transport=llm.transport)
+        try:
+            yield DocumentRuntime(build_term_service(sample_db), translator)
+        finally:
+            await translator.aclose()
 
-        segs = asyncio.run(run_protected())
-        assert len(segs) == 2
-        for seg in segs:
-            assert seg.result.parts is not None
-            assert "".join(p.text for p in seg.result.parts) == seg.done.target
-        visible = [src[:struct_at], src[struct_at:]]
-        edits: list[list[tuple[int, int, str]]] = [[], []]
-        for seg in segs:
-            for part in seg.result.parts:
-                edits[part.index].append((part.lo, part.hi, part.text))
-        for idx, spans in enumerate(edits):
-            for lo, hi, repl in reversed(spans):
-                visible[idx] = visible[idx][:lo] + repl + visible[idx][hi:]
-        assert visible[0] + "<b>" + visible[1] == expected_text
+    async def run_protected():
+        req = DocumentRequest(
+            protected_src, False, structures=(DocumentStructure(1804),)
+        )
+        return [
+            ev
+            async for ev in document_events(req, acquire)
+            if isinstance(ev, CompletedSegment)
+        ]
+
+    segs = asyncio.run(run_protected())
+    assert len(segs) == 2
+    assert segs[1].done.target.startswith(" Second")
+    for seg in segs:
+        assert seg.result.parts is not None
+        assert "".join(p.text for p in seg.result.parts) == seg.done.target
 
 
 def test_duplicate_choices_pick_nearest_earlier_regardless_of_order():

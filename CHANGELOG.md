@@ -7,16 +7,12 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
-- Inline continuation units produced when a single paragraph exceeds 1,800
-  scalars now join cleanly across both directions on
-  `POST /v1/documents/translations` and long translations: English output adds
-  a leading space on continuation `draft`, `segment`, and protected `parts`
-  when adjacent pieces lack whitespace and typography requires one (avoiding
-  spurious spaces around quotes, brackets, dashes, numbers, and ellipses);
-  Chinese output absorbs inter-unit ASCII spaces on the same line into
-  `core_start`/`core_end` so stray spaces are not left between Chinese clauses,
-  while preserving spacing around Latin and numeric tokens and keeping
-  stop-and-resume byte-identical.
+- For English output (`zh->en`), inline continuation units produced when a
+  single paragraph exceeds 1,800 scalars without intervening whitespace now
+  carry a single leading space on `draft`, `segment.text`, and protected
+  `parts[0].text` when the preceding unit does not end with whitespace and the
+  continuation begins with a letter, digit, opening quote, or opening bracket,
+  keeping stop-and-resume byte-identical without doubling spaces.
 - When `POST /v1/documents/translations` receives multiple earlier `choices`
   for the same surface, the rendering ledger now picks the occurrence nearest
   before the current unit, matching `select_precedents` and independent of
