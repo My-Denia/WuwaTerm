@@ -77,9 +77,125 @@ function spacingChanges(before: string, after: string): TextChange[] | null {
   }
 }
 
-function readChanges(before: string, after: string): TextChange[] {
+const BREAK = /\r\n|\r|\n/;
+
+/**
+ * Where lines of `a` and `b` stayed, as `[in a, in b, how many]` in order: Python's difflib.SequenceMatcher, which the
+ * Windows client compares lines with, popular lines of a long text left out of the anchors as it does.
+ */
+function matchingLines(a: readonly string[], b: readonly string[]): [number, number, number][] {
+  const places = new Map<string, number[]>();
+  b.forEach((line, j) => {
+    const found = places.get(line);
+    if (found) found.push(j);
+    else places.set(line, [j]);
+  });
+  if (b.length >= 200) {
+    const popular = Math.floor(b.length / 100) + 1;
+    for (const [line, found] of places) if (found.length > popular) places.delete(line);
+  }
+  const blocks: [number, number, number][] = [];
+  const queue: [number, number, number, number][] = [[0, a.length, 0, b.length]];
+  while (queue.length) {
+    const [alo, ahi, blo, bhi] = queue.pop()!;
+    let [i, j, size] = [alo, blo, 0];
+    let run = new Map<number, number>();
+    for (let x = alo; x < ahi; x += 1) {
+      const next = new Map<number, number>();
+      for (const y of places.get(a[x]!) ?? []) {
+        if (y < blo) continue;
+        if (y >= bhi) break;
+        const length = (run.get(y - 1) ?? 0) + 1;
+        next.set(y, length);
+        if (length > size) [i, j, size] = [x - length + 1, y - length + 1, length];
+      }
+      run = next;
+    }
+    while (i > alo && j > blo && a[i - 1] === b[j - 1]) [i, j, size] = [i - 1, j - 1, size + 1];
+    while (i + size < ahi && j + size < bhi && a[i + size] === b[j + size]) size += 1;
+    if (!size) continue;
+    blocks.push([i, j, size]);
+    if (alo < i && blo < j) queue.push([alo, i, blo, j]);
+    if (i + size < ahi && j + size < bhi) queue.push([i + size, ahi, j + size, bhi]);
+  }
+  return blocks.sort((p, q) => p[0] - q[0]);
+}
+
+/**
+ * `[start, end, text]` turning `before` into `after` a run of changed lines at a time, so that a line that stayed keeps
+ * its owners: a shared "。" must not pass a new sentence off as the old one, nor an untouched line count as rewritten.
+ * Lines are compared without their breaks, which may be of either kind.
+ */
+function lineSplices(before: string, after: string): [number, number, string][] {
+  // line, break, line, ..., line
+  const [a, b] = [before.split(/(\r\n|\r|\n)/), after.split(/(\r\n|\r|\n)/)];
+  const starts = (parts: string[]) => parts.reduce((found, part) => (found.push(found.at(-1)! + part.length), found), [0]);
+  const [at, bt] = [starts(a), starts(b)];
+  const [x, y] = [a.filter((_, i) => i % 2 === 0), b.filter((_, i) => i % 2 === 0)];
+  const splices: [number, number, string][] = [];
+  /** Line `n` stays as line `m`: only its break may differ, and by as little as it does, so it stays one break. */
+  const keep = (n: number, m: number) => {
+    if (n >= x.length - 1 || m >= y.length - 1 || a[2 * n + 1] === b[2 * m + 1]) return;
+    const [was, now] = [a[2 * n + 1]!, b[2 * m + 1]!];
+    const found = diffSplice(was, now)!;
+    splices.push([at[2 * n + 1]! + found.start, at[2 * n + 1]! + found.oldEnd, now.slice(found.start, found.newEnd)]);
+  };
+  let [i, k] = [0, 0];
+  for (const [j, m, size] of [...matchingLines(x, y), [x.length, y.length, 0] as const]) {
+    if (i < j && k < m) {
+      splices.push([at[2 * i]!, at[2 * j - 1]!, after.slice(bt[2 * k]!, bt[2 * m - 1]!)]);
+      keep(j - 1, m - 1);
+    } else if (i < j) {
+      splices.push(j < x.length ? [at[2 * i]!, at[2 * j]!, ''] : [i ? at[2 * i - 1]! : 0, before.length, '']);
+    } else if (k < m) {
+      splices.push(i < x.length ? [at[2 * i]!, at[2 * i]!, after.slice(bt[2 * k]!, bt[2 * m]!)]
+        : [before.length, before.length, after.slice(k ? bt[2 * k - 1]! : 0)]);
+    }
+    for (let n = 0; n < size; n += 1) keep(j + n, m + n);
+    [i, k] = [j + size, m + size];
+  }
+  return splices;
+}
+
+/** The changes of the source with what replaces lines by other lines compared as lines. */
+function byLines(before: string, changes: readonly TextChange[]): TextChange[] {
+  const at = offsets(before);
+  const groups: { first: number; last: number; lines: boolean; held: { from: number; to: number; change: TextChange }[] }[] = [];
+  for (const change of changes) {
+    const [from, to] = [at.unit(change.start), at.unit(change.oldEnd)];
+    const start = from ? Math.max(before.lastIndexOf('\n', from - 1), before.lastIndexOf('\r', from - 1)) + 1 : 0;
+    const following = BREAK.exec(before.slice(to));
+    const last = following ? to + following.index : before.length;
+    const lines = to > from && !!change.inserted && BREAK.test(before.slice(from, to) + change.inserted);
+    const held = { from, to, change };
+    const group = groups.at(-1);
+    // Changes on the same lines are compared together.
+    if (group && start <= group.last) {
+      group.last = Math.max(group.last, last);
+      group.lines ||= lines;
+      group.held.push(held);
+    } else groups.push({ first: start, last, lines, held: [held] });
+  }
+  return groups.flatMap(({ first, last, lines, held }) => {
+    if (!lines) return held.map(item => item.change);
+    let [now, pos] = ['', first];
+    for (const { from, to, change } of held) {
+      now += before.slice(pos, from) + change.inserted;
+      pos = to;
+    }
+    return lineSplices(before.slice(first, last), now + before.slice(pos, last)).map(([from, to, inserted]) => (
+      { start: at.point(first + from), oldEnd: at.point(first + to), inserted }));
+  });
+}
+
+/** The changes of one side when all that is known is the two texts. */
+function readChanges(side: Side, before: string, after: string): TextChange[] {
   const spacing = spacingChanges(before, after);
   if (spacing) return spacing;
+  if (side === 'source') {
+    const at = offsets(before);
+    return lineSplices(before, after).map(([from, to, inserted]) => ({ start: at.point(from), oldEnd: at.point(to), inserted }));
+  }
   const splice = diffSplice(before, after);
   return splice ? [changeOf(splice, after)] : [];
 }
@@ -109,8 +225,8 @@ export function followDraft(before: Draft, after: Draft, known?: () => DraftChan
   for (const side of ['source', 'target'] as const) {
     if (before[side] === after[side]) continue;
     const given = changes?.[side];
-    let next = given ? apply(doc, side, given) : null;
-    if (next?.[side] !== after[side]) next = apply(doc, side, readChanges(before[side], after[side]));
+    let next = given ? apply(doc, side, side === 'source' ? byLines(before.source, given) : given) : null;
+    if (next?.[side] !== after[side]) next = apply(doc, side, readChanges(side, before[side], after[side]));
     doc = next;
   }
   documents.set(after, doc);
@@ -264,18 +380,57 @@ export function noteChosen(
 
 export type SavedDraft = { draft: Draft; unaligned: boolean };
 
+type Rows = NonNullable<Draft['alignments']>;
+
+/** Whether `held` calls some text translated that is still waiting. */
+function overstates(held: Rows, found: Plan, source: string): boolean {
+  const at = offsets(source);
+  return held.some(row => !!row.target && found.pending.some(slot => {
+    const [a, b] = [Math.max(slot.start, row.source.start), Math.min(slot.end, row.source.end)];
+    return a < b && !!strip(source.slice(at.unit(a), at.unit(b)));
+  }));
+}
+
+/** Whether `held` misses, or calls waiting, something that `rows` show as translated. */
+function leavesOut(held: Rows, rows: Rows, target: string): boolean {
+  const meets = (p: Range, q: Range) => p.start < q.end && q.start < p.end;
+  const said = rows.filter(row => row.target);
+  if (said.some(row => {
+    const found = held.filter(item => meets(item.source, row.source));
+    return !found.length || found.some(item => !item.target);
+  })) return true;
+  const at = offsets(target);
+  const spans = held.flatMap(item => (item.target ? [item.target] : []));
+  return said.some(row => {
+    let from = row.target!.start;
+    const { end } = row.target!;
+    for (const span of spans) {
+      if (span.end <= from || span.start >= end) continue;
+      if (strip(target.slice(at.unit(from), at.unit(Math.max(from, span.start))))) return true;
+      from = span.end;
+    }
+    return !!strip(target.slice(at.unit(from), at.unit(Math.max(from, end))));
+  });
+}
+
 /**
  * The draft as a manuscript file keeps it. A manuscript without alignments is read back by pairing paragraphs, so what
- * is known here is written only where that pairing would differ. `unaligned`: the file cannot hold it.
+ * is known here is written only where that pairing would differ, and alignments it already has stay while they still
+ * hold. `unaligned`: the file cannot hold it.
  */
 export function draftForSave(draft: Draft): SavedDraft {
   const plain = { draft, unaligned: false };
-  // Only a state this page has followed knows more than its texts say.
-  if (draft.alignments !== null || !documents.get(draft) || !draft.target.trim()) return plain;
+  // Only a state this page has followed knows more than its texts and alignments say.
+  if (!documents.get(draft) || !draft.target.trim()) return plain;
   const found = planOf(draft);
+  const held = draft.alignments;
   // Never paired, or nothing translated: the paragraphs are all there is.
-  if (!found.done.some(row => row.target !== undefined) || inferable(found.document)) return plain;
-  const rows = export_alignments(found.document) as NonNullable<Draft['alignments']> | null;
-  if (!rows || !validAlignments(rows, draft.source, draft.target)) return { draft, unaligned: true };
+  if (held === null && (!found.done.some(row => row.target !== undefined) || inferable(found.document))) return plain;
+  const overstated = held !== null && overstates(held, found, draft.source);
+  const rows = export_alignments(found.document) as Rows | null;
+  if (!rows || !validAlignments(rows, draft.source, draft.target)) {
+    return { draft: overstated ? { ...draft, alignments: null } : draft, unaligned: true };
+  }
+  if (held !== null && !overstated && !leavesOut(held, rows, draft.target)) return plain;
   return { draft: { ...draft, alignments: rows }, unaligned: false };
 }

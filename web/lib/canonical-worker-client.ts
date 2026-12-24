@@ -5,9 +5,8 @@
 // Transparently falls back to synchronous canonicalOf() in Node/test/SSR or on
 // async Worker error, preserving exact canonical results for in-flight requests.
 // Zero React imports.
-import { draftForSave } from './draft-ownership.ts';
 import type { EntityProfile } from './entity-profiles.ts';
-import { canonicalOf } from './workbench-store.ts';
+import { canonicalOf, savedState } from './workbench-store.ts';
 import type { Choice, Draft, FormatEnvelopeV6, ParagraphProtectionEntry, SemanticState, SessionBasis, Snapshot } from './workbench-model.ts';
 
 export const WORKER_OFFLOAD_CHAR_THRESHOLD = 4000;
@@ -135,13 +134,14 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
       return new Promise<string | null>(resolve => {
         pending.set(id, { input, resolve });
         try {
+          // What the page knows about the translated parts does not cross to the worker: settle it here.
+          const saved = savedState(input.draft, input.semantic.long);
           instance.postMessage({
             id,
-            // What the page knows about the translated parts does not cross to the worker: settle it here.
-            draft: input.semantic.long.records.some(Boolean) ? input.draft : draftForSave(input.draft).draft,
+            draft: saved.draft,
             choices: input.choices,
             reports: input.reports,
-            semantic: input.semantic,
+            semantic: { ...input.semantic, long: saved.long },
             basis: input.basis,
             formatEnvelope: input.formatEnvelope ?? null,
             paragraphProtection: input.paragraphProtection ?? [],

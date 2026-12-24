@@ -305,9 +305,8 @@ export function saveWorkfile(host: WorkbenchHost): ExportArtifact | null {
       workfileExtras(formatEnvelope, paragraphProtection, entityProfiles)));
     host.rt.activeTypingTx = null;
     // A file that cannot say which translation goes with which is told apart here; it is still saved.
-    const saving = draftForSave(draft);
-    const unaligned = saving.unaligned || (saving.draft !== draft && semantic.long.records.some(Boolean));
-    host.setState({ downloadedCanonical: content, error: null, notice: unaligned ? 'savedUnaligned' : 'saved' });
+    const notice = draftForSave(draft).unaligned ? 'savedUnaligned' : 'saved';
+    host.setState({ downloadedCanonical: content, error: null, notice });
     return { filename: 'wuwaterm-manuscript.json', content, mimeType: 'application/json' };
   } catch (cause) {
     const parsed = errorFrom(cause, 'saveFailed');

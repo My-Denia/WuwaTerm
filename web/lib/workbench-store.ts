@@ -10,7 +10,7 @@ import {
   PROMPT_REFERENCES_SHAPE,
   validPromptReferences,
 } from './knowledge-query.js';
-import { sameAlignments, segmentInputs, workfileParts, type TargetedReviewState } from './long-review.ts';
+import { reconcileLong, sameAlignments, segmentInputs, workfileParts, type TargetedReviewState } from './long-review.ts';
 import {
   MAX_V4_CHOICES,
   canonicalManuscript,
@@ -622,6 +622,15 @@ export type WorkfileExtras = {
 };
 
 /**
+ * The draft and the long-mode records as the file keeps them: alignments are written only where reopening would
+ * otherwise pair the texts differently, and the records then move to the segments those alignments give.
+ */
+export function savedState(draft: Draft, long: LongState): { draft: Draft; long: LongState } {
+  const saved = draftForSave(draft).draft;
+  return { draft: saved, long: saved === draft ? long : reconcileLong(long, draft, saved) };
+}
+
+/**
  * The manuscript payload: the v1/v2 parts and, for long-mode term review, the v3 parts (manuscript-v3 SPEC "Writing").
  * `basis` is the session basis, so a record whose result another live response superseded is written stale.
  * Throws long_state_out_of_sync when the long state does not line up with the segments.
@@ -634,10 +643,10 @@ export function manuscriptBody(
   basis: SessionBasis,
   extras: WorkfileExtras = {},
 ) {
-  const parts = workfileParts(semantic.long, nextDraft, { basis });
+  const saved = savedState(nextDraft, semantic.long);
+  const parts = workfileParts(saved.long, saved.draft, { basis });
   const base = {
-    // With records of a long review the alignments stay as they are: the records are tied to the segments they give.
-    ...(semantic.long.records.some(Boolean) ? nextDraft : draftForSave(nextDraft).draft),
+    ...saved.draft,
     direction: directionOf(nextDraft),
     choices: nextChoices,
     history: nextReports.map(cleanSnapshot),
