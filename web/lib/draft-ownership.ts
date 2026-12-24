@@ -3,7 +3,8 @@
 import { directionOf } from './direction.js';
 import {
   Document, Parts, edit, offsets, plan, realign, replace_pair, SPACE, strip, untranslatedSpans,
-  type AlignmentRow, type DoneRow, type Owner, type Piece, type Plan, type Ref, type SeedUnit, type Unit,
+  type AlignmentRow, type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref,
+  type SeedUnit, type Unit,
 } from './ownership.ts';
 import { decodeState, encodeState, INFERRED, type TranslationState } from './ownership-state.ts';
 import { diffSplice } from './semantic-run.js';
@@ -520,8 +521,23 @@ export function isUnsaid(draft: Draft): boolean {
  */
 export const pairingKnown = (draft: Draft): boolean => draft.alignments !== null || (hasWritten(draft) && !isUnsaid(draft));
 
-/** Whether any of the draft is already held as translated, part by part. */
-export const holdsPairs = (draft: Draft): boolean => [...documentOf(draft).src].some(part => part.owners.length > 0);
+// What an edit leaves untranslated or stale. Beside pairs already held, so do 'manual' and 'ambiguous': translation left
+// over was taken for a part, or nobody can tell which part it belongs to.
+const LEFT_BY_EDITS: ReadonlySet<NoticeKind> = new Set(['blocked', 'mixed', 'rewrite']);
+const LEFT_BESIDE_PAIRS: ReadonlySet<NoticeKind> = new Set(['manual', 'ambiguous']);
+
+/**
+ * The plan's notices the page says. All of them where it is known which part translates which; else two texts that
+ * merely differ are the mismatch notice's business, and only the lines that will not be translated are named: without
+ * them nothing on the page tells.
+ */
+export function noticesToSay(draft: Draft): readonly Notice[] {
+  const { notices } = planOf(draft);
+  if (pairingKnown(draft)) return notices;
+  const held = notices.some(({ kind }) => LEFT_BESIDE_PAIRS.has(kind))
+    && [...documentOf(draft).src].some(part => part.owners.length > 0);
+  return notices.filter(({ kind }) => LEFT_BY_EDITS.has(kind) || (held && LEFT_BESIDE_PAIRS.has(kind)));
+}
 
 /** A state shown in place of another keeps what it had been told, or is told apart by its texts. */
 export const settleUnsaid = (draft: Draft): void => void unsaid.set(draft, isUnsaid(draft));

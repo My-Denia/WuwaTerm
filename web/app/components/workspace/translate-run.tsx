@@ -3,7 +3,7 @@
 // By the translate button in manuscript mode: what a long source will do, continuing a partial translation, and the
 // running translation's progress. It subscribes by itself so the run clock does not re-render the editors.
 import { memo, useDeferredValue, useEffect, useMemo, useRef, type ReactNode } from 'react';
-import { holdsPairs, pairingKnown, planOf } from '../../../lib/draft-ownership.ts';
+import { noticesToSay, planOf } from '../../../lib/draft-ownership.ts';
 import { scalarLength } from '../../../lib/editor-coords';
 import { isLong } from '../../../lib/long-review.ts';
 import { fill, msg } from '../../../lib/messages';
@@ -15,12 +15,6 @@ import type { UiLanguage } from '../../../lib/ui-language';
 import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
 import { isRunActive, type WorkbenchController, type WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { RunActions, RunProgress } from '../run-status';
-
-// What an edit leaves untranslated or stale. These are said however the texts were paired: without the line, nothing
-// else on the page tells the user that part will not be translated. Beside pairs already held, so it is with 'manual'
-// and 'ambiguous': translation left over was taken for a part, or nobody can tell which part it belongs to.
-const LEFT_BY_EDITS: ReadonlySet<NoticeKind> = new Set(['blocked', 'mixed', 'rewrite']);
-const LEFT_BESIDE_PAIRS: ReadonlySet<NoticeKind> = new Set(['manual', 'ambiguous']);
 
 /** One line per kind of notice, naming the source lines it is about. */
 function noticeLines(notices: readonly Notice[], texts: Record<NoticeKind, string>, separator: string): string[] {
@@ -71,15 +65,11 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
     () => (runActive ? null : doc.resumableTranslate(deferred.draft, deferred.lastTranslation)),
     [deferred, doc, runActive],
   );
-  // What was not translated, or left to the user, by line. Except for what edits leave behind, only where this page or
-  // the file says which part translates which: two texts that merely differ are the mismatch notice's business.
+  // What was not translated, or left to the user, by line.
   const notices = useMemo(() => {
     // What the press took as done shows from the start of the run: an edit of the source during it ends the line numbers.
     const hand = handNotices?.source === deferred.draft.source ? handNotices.notices : [];
-    const found = runActive ? [] : planOf(deferred.draft).notices;
-    const current = pairingKnown(deferred.draft) ? found
-      : found.filter(notice => LEFT_BY_EDITS.has(notice.kind)
-        || (LEFT_BESIDE_PAIRS.has(notice.kind) && holdsPairs(deferred.draft)));
+    const current = runActive ? [] : noticesToSay(deferred.draft);
     return deferred.draft.target.trim() ? [...hand, ...current] : [];
   }, [deferred.draft, handNotices, runActive]);
   const translating = run.kind === 'translate';

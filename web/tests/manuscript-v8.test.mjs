@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 import { canonicalManuscript, parseWorkfile, serializeWorkfile } from '../lib/manuscript.js';
-import { planOf } from '../lib/draft-ownership.ts';
+import { noticesToSay, planOf } from '../lib/draft-ownership.ts';
 import { Document } from '../lib/ownership.ts';
 import { decodeState, encodeState } from '../lib/ownership-state.ts';
-import { createWorkbenchController } from '../lib/workbench-controller.ts';
+import { createWorkbenchController, isRunActive } from '../lib/workbench-controller.ts';
 import { documentRoute } from './helpers/document-fake.mjs';
 import { buildFixtures } from '../scripts/build-manuscript-v8-fixtures.mjs';
 import { padContent } from '../scripts/build-manuscript-v3-fixtures.mjs';
@@ -149,4 +149,27 @@ test('a file read from its paragraphs is saved as not yet said, and a new page s
   assert.equal(JSON.parse(controller.save().content).translation_state.flags & 4, 4);
   await reopened(controller);
   controller.dispose();
+});
+
+test('a leftover translation taken for a new paragraph is named although the pairing is no longer known', async () => {
+  const route = documentRoute(text => text.split('\n\n').map(line => `T(${line})`).join('\n\n'));
+  const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
+  const draft = () => doc.getSnapshot().draft;
+  const said = () => noticesToSay(draft()).map(({ kind, first }) => `${kind}:${first}`);
+  // Two texts put side by side say nothing: nobody has said which part translates which.
+  doc.editText('source', '甲地。\n\n乙地。');
+  doc.editText('target', '甲。\n\n乙。');
+  assert.deepEqual(said(), []);
+
+  doc.editText('target', '');
+  await doc.startTranslateRun();
+  while (isRunActive(doc.getSnapshot().run)) await new Promise(resolve => setTimeout(resolve, 5));
+  doc.editText('target', `${draft().target} 改过`);
+  doc.resetAlignments();
+  doc.editText('source', '甲地。');
+  doc.editText('source', '甲地。\n\n丁村有塔。');
+  // The new paragraph will not be translated: the second translation stands for it.
+  assert.deepEqual(planOf(draft()).pending, []);
+  assert.deepEqual(said(), ['manual:3']);
+  doc.dispose();
 });
