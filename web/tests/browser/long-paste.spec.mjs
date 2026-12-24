@@ -1,6 +1,7 @@
 // Pasting a text over 2,000 characters: one press translates it, with progress and translation in the editor pane.
 import { test, expect } from '@playwright/test';
-import { BASE, DOCUMENT, S, SE, installRoutes, longPair, switchTo } from '../helpers/semantic-routes.mjs';
+import { BASE, DOCUMENT, S, SE, downloadFrom, installRoutes, longPair, openWorkbench, switchTo } from '../helpers/semantic-routes.mjs';
+import { doneTexts } from '../helpers/document-fake.mjs';
 import { expectEditorContains, expectEditorValue, fillEditor, openMoreLookups, readEditorSelection } from '../helpers/editor.mjs';
 
 const CAPABILITIES = ['semantic-review-v1', 'translation-context-v1', 'knowledge-retrieval-v1', 'prompt-references-v1', DOCUMENT];
@@ -189,4 +190,29 @@ test('a revised translation is replaced only after confirming, and undo brings i
   await expectEditorContains(page, '#review-target', `Translated ${rec.translations.length}.`);
   await page.getByRole('button', { name: '撤销修订', exact: true }).click();
   await expectEditorValue(page, '#review-target', revised);
+});
+
+test('a saved manuscript opened again goes on with only what was not translated', async ({ page, context }) => {
+  const [zh] = LANGUAGES;
+  const { source } = longPair(3);
+  await openQuick(page, SIZES[0], zh, { translateFailures: { 2: { status: 503, body: { status: 'unavailable', reason: 'llm_unavailable' } } } });
+  await paste(page, source);
+  await startButton(page, zh).click();
+  await expect(page.locator('.run-phase')).toContainText(zh.s.translateUnavailable);
+  const saved = await downloadFrom(page, '保存稿件');
+
+  // A new page has no run in memory: what still waits comes from the file.
+  const again = await context.newPage();
+  const rec = await openWorkbench(again, { capabilities: CAPABILITIES, translate: () => 'The rest.' });
+  await again.getByLabel('选择稿件文件').setInputFiles({ name: saved.name, mimeType: 'application/json', buffer: Buffer.from(saved.text) });
+  await expect(again.locator('.notice-state')).toContainText('稿件已打开');
+  await again.getByRole('button', { name: zh.s.resumeTranslate, exact: true }).click();
+  await finished(again);
+  await expectEditorContains(again, '#review-target', 'Translated 1.');
+  await expectEditorContains(again, '#review-target', 'The rest.');
+  // Every request names the first paragraph as done and asks only for what follows it.
+  for (const body of rec.translations) {
+    expect(doneTexts(body)[0]).toContain(source.split('\n\n')[0]);
+    expect(body.scope.every(range => range.start >= body.done[0].end)).toBe(true);
+  }
 });
