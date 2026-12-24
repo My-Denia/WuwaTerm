@@ -928,9 +928,10 @@ def _prompt_candidate_has_domain_context(
     never mask positions here. If any valid occurrence lacks local evidence,
     the whole global candidate line is dropped rather than partially applied
     to one paragraph, except that term-styled non-homograph compound
-    ``official_phrase`` candidates may rely on independent segment-level game
-    evidence. The candidate's own surface is blanked before marker scanning;
-    own and weak candidate surfaces never vouch for it.
+    ``official_phrase`` candidates may relax across paragraphs when the segment
+    explicitly names the game (``WUWA_GAME_TITLE_PATTERNS``). The candidate's
+    own surface is blanked before marker scanning; own and weak candidate
+    surfaces never vouch for it.
     """
     own_norm = normalize_text(candidate.source_surface)
     full_spans = _full_surface_variant_spans(
@@ -966,7 +967,6 @@ def _prompt_candidate_has_domain_context(
         )
     )
     allow_gloss_grounded = _is_gloss_grounded_alias(candidate)
-    grounded_spans: list[tuple[int, int]] = []
     ungrounded_spans: list[tuple[int, int]] = []
     for index in sorted(spans_by_paragraph):
         paragraph = paragraphs[index]
@@ -1000,18 +1000,12 @@ def _prompt_candidate_has_domain_context(
                 for entity_id, other_norm, other_spans in reliable_evidence
             )
         ):
-            grounded_spans.extend(spans_by_paragraph[index])
             continue
         ungrounded_spans.extend(spans_by_paragraph[index])
     if not ungrounded_spans:
         return True
     if not _is_term_styled_compound_official_phrase(text, candidate, ungrounded_spans):
         return False
-    if any(
-        _is_term_styled_compound_official_phrase(text, candidate, (span,))
-        for span in grounded_spans
-    ):
-        return True
     masked_segment = _mask_paragraph_spans(text, (0, len(text)), valid_spans)
     return _WUWA_GAME_TITLE_RE.search(masked_segment) is not None
 

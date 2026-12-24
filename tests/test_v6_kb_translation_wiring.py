@@ -302,8 +302,9 @@ def test_dictionary_covered_long_phrases_do_not_crowd_out_reliable_short_phrases
             "cues let the squad maintain steady tempo through multiple waves even when "
             "heavy enemy aggression forces defensive dodges or quick mid-combo cancels "
             "between cooldown cycles.\n\n"
-            "This is a strong Resonance Mode option for players who want flexible team "
-            "building without relying on narrow synergies or high-investment copies."
+            "This is a strong Resonance Mode option for Resonator teams that want "
+            "flexible team building without relying on narrow synergies or "
+            "high-investment copies."
         )
         _exact, plan = translator.plan_translation(source, to_chinese=True)
         assert plan is not None and plan.domain_knowledge_render is not None

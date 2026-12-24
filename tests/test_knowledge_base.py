@@ -2106,29 +2106,32 @@ def test_prompt_context_gate_checks_independent_evidence_at_location():
             (),
         ),
         (
-            "Jinzhou is a city in Liaoning, China.\n\nNew Solar Inc. opened a plant there.",
+            "New Solar Inc. opened a factory in Jinzhou, China.\n\n"
+            "New Solar Inc. employs 300 people.",
             "New Solar",
             "换日",
             "New Solar",
             ("Jinzhou",),
         ),
         (
-            "The university offers a physics course on diffraction (衍射).\n\n"
-            "NEW SOLAR PANELS FOR THE CAMPUS",
+            "New Solar Inc. employs 300 people.\n\n"
+            "New Solar Inc. opened a factory in Jinzhou, China.",
+            "New Solar",
+            "换日",
+            "New Solar",
+            ("Jinzhou",),
+        ),
+        (
+            "JINZHOU APPROVES NEW SOLAR PANELS\n\n"
+            "New Solar Inc. won the contract.",
             "NEW SOLAR",
             "换日",
             "New Solar",
-            ("衍射",),
-        ),
-        (
-            "Jinzhou is installing new solar panels.\n\nNew Solar Inc. won the contract.",
-            "new solar",
-            "换日",
-            "New Solar",
             ("Jinzhou",),
         ),
         (
-            "New Solar Inc. won the contract.\n\nJinzhou is installing new solar panels.",
+            "New Solar Inc. won the contract.\n\n"
+            "JINZHOU APPROVES NEW SOLAR PANELS",
             "New Solar",
             "换日",
             "New Solar",
@@ -2154,8 +2157,7 @@ def test_prompt_context_gate_checks_independent_evidence_at_location():
 
     # A title-cased English term ("Tune Concord") or Chinese phrase whose table
     # rendering carries uppercase ("Tune Concord") relaxes across paragraphs
-    # only when the segment explicitly names the game or another occurrence of
-    # the same phrase already has local paragraph evidence.
+    # only when the segment explicitly names the game.
     guide_text = "Wuthering Waves guide.\n\nUse Tune Concord first."
     tc_phrase = cand(
         guide_text,
@@ -2169,22 +2171,6 @@ def test_prompt_context_gate_checks_independent_evidence_at_location():
     )
     assert prepare_prompt_domain_knowledge_candidates(guide_text, (tc_phrase,)) == (
         tc_phrase,
-    )
-    same_phrase_text = (
-        "Resonance Skill triggers Tune Concord.\n\nUse Tune Concord first."
-    )
-    tc_same = cand(
-        same_phrase_text,
-        "Tune Concord",
-        "恒谐",
-        "official_phrase:恒谐:Tune Concord",
-        entity_type="official_phrase",
-        en="Tune Concord",
-        score=2.0,
-        evidence_tier="exact_surface",
-    )
-    assert prepare_prompt_domain_knowledge_candidates(same_phrase_text, (tc_same,)) == (
-        tc_same,
     )
     zh_guide = "鸣潮攻略。\n\n优先触发恒谐。"
     zh_tc_upper = cand(
