@@ -31,8 +31,7 @@ pinned Core, or from a released copy of the web workspace, it reports one skippe
 test.
 
 Core pytest replays both groups, including when only Python tests change.
-The document preset consumes the editor actions and frozen model answers
-directly. This comparison needs no Web checkout, Node or browser. The two
+The Python replay sends editor actions through the document HTTP endpoint and serves frozen model answers. This comparison needs no Web checkout, Node or browser. The two
 aligned-gap cases also resume after filling the first gap. Each delivered
 unit is checked against already completed and previously requested spans.
 

@@ -364,6 +364,7 @@ def test_capabilities_always_list_ambiguous_mention(tmp_path, sample_db, monkeyp
         REVIEW_FEATURE_AMBIGUOUS_MENTION,
         "dictionary-fallback-v1",
         "dictionary-identity-v1",
+        "document-translation-v1",
         "knowledge-inspect-v1",
         "official-term-collisions-v1",
         "prompt-references-v1",

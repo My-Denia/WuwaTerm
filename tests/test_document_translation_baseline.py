@@ -1,18 +1,16 @@
 """What Core's own long-document path sends the model, call by call.
 
-``allow_long_text`` over JSON and over the SSE stream, against the frozen
-requests in ``tests/fixtures/document-translation-baseline``. The web group of
-the same baseline is ``web/tests/contracts/document-translation-baseline``.
-``UPDATE_DOCUMENT_BASELINE=1`` re-records.
+Replay the Web baseline through the document SSE endpoint and legacy
+``allow_long_text`` through both JSON and SSE. ``UPDATE_DOCUMENT_BASELINE=1``
+re-records only the legacy group.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 from collections.abc import Iterator
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 import httpx
 import pytest
@@ -87,64 +85,120 @@ def test_legacy_long_document_requests(
     assert actual["blocks"] == expected["blocks"]
 
 
-async def _replay_web(name, scenario, stack, expected, inputs, *, pause=False):
-    from contextlib import asynccontextmanager
-    from tests._document_scenarios import requests_for
-    from wuwaterm.application import (
-        DocumentRuntime,
-        build_term_service,
-        build_translator,
-        document_events,
-    )
-    from wuwaterm.document_translation import Complete, CompletedSegment, Unit
+def _document_body(request, direction):
+    body = {
+        "source": request.source,
+        "document_memory": request.document_memory,
+        "include_prompt_references": request.include_prompt_references,
+        "include_drafts": request.include_drafts,
+        "done": [],
+        "choices": [asdict(item) for item in request.choices],
+        "profiles": [asdict(item) for item in request.profiles],
+        "glossary": [asdict(item) for item in request.glossary],
+        "examples": [asdict(item) for item in request.examples],
+    }
+    if direction:
+        body["to"] = direction
+    if request.max_units is not None:
+        body["max_units"] = request.max_units
+    if request.scope is not None:
+        body["scope"] = [{"start": a, "end": b} for a, b in request.scope]
+    for item in request.done:
+        entry = {
+            "start": item.start,
+            "end": item.end,
+            "target": item.target,
+            "origin": item.origin,
+        }
+        if request.document_memory:
+            entry["baseline"] = item.baseline
+            entry["refs"] = [
+                {"kind": kind, "source": source, "target": target}
+                for kind, source, target in item.refs
+            ]
+        body["done"].append(entry)
+    return body
 
-    stack.stop()
-    stack.upstream.begin(
+
+def _post_document(client, request, direction):
+    from wuwaterm.application import Done
+
+    response = client.post(
+        "/v1/documents/translations", json=_document_body(request, direction)
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/event-stream")
+    seen = {(item.start, item.end) for item in request.done}
+    completed = []
+    pending = None
+    events = []
+    for frame in response.text.strip().split("\n\n"):
+        if frame.startswith(":"):
+            continue
+        event, data = frame.split("\n")
+        event = event.removeprefix("event: ")
+        payload = json.loads(data.removeprefix("data: "))
+        events.append(event)
+        assert event != "error", payload
+        if event == "start":
+            assert payload["direction"] == ("zh" if request.to_chinese else "en")
+        elif event == "unit":
+            assert pending is None
+            pending = (payload["start"], payload["end"])
+            assert pending not in seen
+            seen.add(pending)
+        elif event == "segment":
+            assert pending == (payload["start"], payload["end"])
+            refs = tuple(
+                (
+                    item["kind"],
+                    item["source"] or item["en" if request.to_chinese else "zh"],
+                    item["zh" if request.to_chinese else "en"],
+                )
+                for item in (payload.get("prompt_references") or {}).get("items", [])
+            )
+            completed.append(Done(*pending, target=payload["text"], refs=refs))
+            pending = None
+    assert events[0] == "start" and events[-1] == "complete" and pending is None
+    if request.max_units is not None:
+        assert len(completed) == request.max_units
+        assert payload["status"] == "partial" and payload["reason"] == "unit_limit"
+    else:
+        assert payload["status"] == "done"
+    return completed
+
+
+def _replay_web(name, scenario, stack, expected, inputs, *, pause=False):
+    from tests._document_scenarios import requests_for
+    from wuwaterm.application import Done
+
+    core = stack.start(
         responses=[
             decode_lines(expected, lines, inputs) for lines in expected["responses"]
         ],
         **scenario.get("upstream", {}),
     )
-    service = build_term_service(stack.terms_db)
-    translator = build_translator(
-        stack.terms_db,
-        service=service,
-        knowledge_db_path=stack.knowledge_db,
-        en_zh_protocol=True,
-    )
-
-    @asynccontextmanager
-    async def acquire():
-        yield DocumentRuntime(service, translator)
-
-    completed = []
+    completed: list[Done] = []
+    direction = scenario.get("direction")
     try:
-
-        def rounds():
+        with httpx.Client(
+            base_url=core.base_url,
+            headers={"authorization": f"Bearer {core.token}"},
+            timeout=60,
+            trust_env=False,
+        ) as client:
             for request in requests_for(
                 name, scenario, inputs["source"], inputs.get("target", ""), completed
             ):
                 if pause:
-                    yield replace(request, max_units=1)
-                    previous = sorted(
-                        (*request.done, *completed), key=lambda d: d.start
+                    first = _post_document(
+                        client, replace(request, max_units=1), direction
                     )
+                    previous = sorted((*request.done, *first), key=lambda d: d.start)
                     request = replace(request, done=tuple(previous))
-                yield request
-
-        for request in rounds():
-            seen = {(item.start, item.end) for item in request.done}
-            completed.clear()
-            async for event in document_events(request, acquire):
-                if isinstance(event, Unit):
-                    span = (event.segment.start, event.segment.end)
-                    assert span not in seen
-                    seen.add(span)
-                elif isinstance(event, CompletedSegment):
-                    completed.append(event.done)
-            assert isinstance(event, Complete) and event.error is None, event
+                completed[:] = _post_document(client, request, direction)
     finally:
-        await translator.aclose()
+        stack.stop()
     return stack.upstream.calls
 
 
@@ -199,11 +253,9 @@ def test_document_requests(name, stack, monkeypatch):
         start = edit["first"] - 1
         lines[start : start + edit["remove"]] = edit["lines"]
         system["content"] = "\n".join(lines)
-    actual = asyncio.run(_replay_web(name, scenario, stack, expected, inputs))
+    actual = _replay_web(name, scenario, stack, expected, inputs)
     assert actual == frozen
     if name.startswith("aligned-gaps"):
         # The first gap now belongs to a three-paragraph bilingual block.
-        resumed = asyncio.run(
-            _replay_web(name, scenario, stack, expected, inputs, pause=True)
-        )
+        resumed = _replay_web(name, scenario, stack, expected, inputs, pause=True)
         assert resumed == frozen

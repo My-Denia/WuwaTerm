@@ -15,6 +15,7 @@
                 "ambiguous-mention-v1",
                 "dictionary-fallback-v1",
                 "dictionary-identity-v1",
+                "document-translation-v1",
                 "hybrid-rag-v1",
                 "knowledge-inspect-v1",
                 "knowledge-retrieval-v1",
@@ -253,6 +254,729 @@
           "target"
         ],
         "title": "DocumentAnchorRenderingBody",
+        "type": "object"
+      },
+      "DocumentChoiceBody": {
+        "additionalProperties": false,
+        "properties": {
+          "choice": {
+            "enum": [
+              "official_pair",
+              "not_a_term",
+              "user_rendering"
+            ],
+            "title": "Choice",
+            "type": "string"
+          },
+          "end": {
+            "title": "End",
+            "type": "integer"
+          },
+          "rendering": {
+            "anyOf": [
+              {
+                "maxLength": 48,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rendering"
+          },
+          "start": {
+            "title": "Start",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "choice"
+        ],
+        "title": "DocumentChoiceBody",
+        "type": "object"
+      },
+      "DocumentCompleteEventBody": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unit_limit",
+                  "time_limit",
+                  "rate_limited",
+                  "call_limit"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "retry_after": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Retry After"
+          },
+          "status": {
+            "enum": [
+              "done",
+              "partial"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/DocumentUsageBody"
+          }
+        },
+        "required": [
+          "status",
+          "usage"
+        ],
+        "title": "DocumentCompleteEventBody",
+        "type": "object"
+      },
+      "DocumentDoneBody": {
+        "additionalProperties": false,
+        "properties": {
+          "baseline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline"
+          },
+          "end": {
+            "title": "End",
+            "type": "integer"
+          },
+          "origin": {
+            "enum": [
+              "human",
+              "machine"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "refs": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentReferenceBody"
+            },
+            "title": "Refs",
+            "type": "array"
+          },
+          "start": {
+            "title": "Start",
+            "type": "integer"
+          },
+          "target": {
+            "default": "",
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "origin"
+        ],
+        "title": "DocumentDoneBody",
+        "type": "object"
+      },
+      "DocumentDraftEventBody": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "title": "Start",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "text"
+        ],
+        "title": "DocumentDraftEventBody",
+        "type": "object"
+      },
+      "DocumentErrorDetailBody": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "done_misaligned",
+              "invalid_request",
+              "input_too_long"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "DocumentErrorDetailBody",
+        "type": "object"
+      },
+      "DocumentErrorEventBody": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "unauthorized",
+              "forbidden",
+              "rate_limited",
+              "payload_too_large",
+              "invalid_request",
+              "input_too_long",
+              "llm_unavailable",
+              "llm_budget_exhausted",
+              "internal"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "retry_after": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Retry After"
+          },
+          "retryable": {
+            "title": "Retryable",
+            "type": "boolean"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/DocumentUsageBody"
+          }
+        },
+        "required": [
+          "request_id",
+          "code",
+          "message",
+          "retryable",
+          "usage"
+        ],
+        "title": "DocumentErrorEventBody",
+        "type": "object"
+      },
+      "DocumentErrorResponseBody": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/DocumentErrorDetailBody"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "request_id"
+        ],
+        "title": "DocumentErrorResponseBody",
+        "type": "object"
+      },
+      "DocumentExampleBody": {
+        "additionalProperties": false,
+        "description": "Translation-memory hit with the editor paragraph's source range.",
+        "properties": {
+          "end": {
+            "title": "End",
+            "type": "integer"
+          },
+          "match_kind": {
+            "description": "How this confirmed memory pair matched the current segment (`similar`, `normalized`, or `masked`). Read-only style reference only.",
+            "enum": [
+              "similar",
+              "normalized",
+              "masked"
+            ],
+            "title": "Match Kind",
+            "type": "string"
+          },
+          "source": {
+            "description": "Confirmed source segment text (1..400 Unicode scalars).",
+            "maxLength": 400,
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start",
+            "type": "integer"
+          },
+          "target": {
+            "description": "Confirmed target segment text (1..400 Unicode scalars).",
+            "maxLength": 400,
+            "minLength": 1,
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "source",
+          "target",
+          "match_kind"
+        ],
+        "title": "DocumentExampleBody",
+        "type": "object"
+      },
+      "DocumentPartBody": {
+        "additionalProperties": false,
+        "properties": {
+          "hi": {
+            "title": "Hi",
+            "type": "integer"
+          },
+          "index": {
+            "title": "Index",
+            "type": "integer"
+          },
+          "lo": {
+            "title": "Lo",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "lo",
+          "hi",
+          "text"
+        ],
+        "title": "DocumentPartBody",
+        "type": "object"
+      },
+      "DocumentRangeBody": {
+        "additionalProperties": false,
+        "description": "Half-open Unicode scalar offsets into the original source.",
+        "properties": {
+          "end": {
+            "title": "End",
+            "type": "integer"
+          },
+          "start": {
+            "title": "Start",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "DocumentRangeBody",
+        "type": "object"
+      },
+      "DocumentReferenceBody": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "locked_term",
+              "dictionary_reference",
+              "domain_knowledge",
+              "user_glossary",
+              "memory_reference"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "source",
+          "target"
+        ],
+        "title": "DocumentReferenceBody",
+        "type": "object"
+      },
+      "DocumentSegmentEventBody": {
+        "additionalProperties": false,
+        "properties": {
+          "core_end": {
+            "title": "Core End",
+            "type": "integer"
+          },
+          "core_start": {
+            "title": "Core Start",
+            "type": "integer"
+          },
+          "dictionary_miss": {
+            "title": "Dictionary Miss",
+            "type": "boolean"
+          },
+          "end": {
+            "title": "End",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "noop",
+              "exact",
+              "fuzzy",
+              "llm",
+              "dictionary_fallback"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "parts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DocumentPartBody"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parts"
+          },
+          "prompt_references": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromptReferencesBody"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "start": {
+            "title": "Start",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "core_start",
+          "core_end",
+          "text",
+          "kind",
+          "dictionary_miss"
+        ],
+        "title": "DocumentSegmentEventBody",
+        "type": "object"
+      },
+      "DocumentStartEventBody": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "enum": [
+              "en",
+              "zh"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "remaining": {
+            "minimum": 0,
+            "title": "Remaining",
+            "type": "integer"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "units": {
+            "minimum": 0,
+            "title": "Units",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "request_id",
+          "direction",
+          "units",
+          "remaining"
+        ],
+        "title": "DocumentStartEventBody",
+        "type": "object"
+      },
+      "DocumentStructureBody": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "minimum": 0.0,
+            "title": "At",
+            "type": "integer"
+          },
+          "hint": {
+            "maxLength": 32,
+            "title": "Hint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "hint"
+        ],
+        "title": "DocumentStructureBody",
+        "type": "object"
+      },
+      "DocumentTranslationRequest": {
+        "additionalProperties": false,
+        "description": "Resume by resubmitting the same scope with completed units in source order.",
+        "properties": {
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentChoiceBody"
+            },
+            "title": "Choices",
+            "type": "array"
+          },
+          "document_memory": {
+            "default": true,
+            "title": "Document Memory",
+            "type": "boolean"
+          },
+          "done": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentDoneBody"
+            },
+            "title": "Done",
+            "type": "array"
+          },
+          "examples": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentExampleBody"
+            },
+            "title": "Examples",
+            "type": "array"
+          },
+          "fallback": {
+            "anyOf": [
+              {
+                "const": "dictionary",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fallback"
+          },
+          "fallback_to_plain": {
+            "default": false,
+            "title": "Fallback To Plain",
+            "type": "boolean"
+          },
+          "glossary": {
+            "items": {
+              "$ref": "#/components/schemas/UserGlossaryReferenceBody"
+            },
+            "title": "Glossary",
+            "type": "array"
+          },
+          "include_drafts": {
+            "default": false,
+            "title": "Include Drafts",
+            "type": "boolean"
+          },
+          "include_prompt_references": {
+            "default": false,
+            "title": "Include Prompt References",
+            "type": "boolean"
+          },
+          "max_model_calls": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Model Calls"
+          },
+          "max_units": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Units"
+          },
+          "profiles": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentAnchorEntityProfileBody"
+            },
+            "maxItems": 6,
+            "title": "Profiles",
+            "type": "array"
+          },
+          "retrieval_mode": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "off",
+              "lexical",
+              "hybrid"
+            ],
+            "title": "Retrieval Mode",
+            "type": "string"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DocumentRangeBody"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "source": {
+            "maxLength": 200000,
+            "title": "Source",
+            "type": "string"
+          },
+          "structures": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentStructureBody"
+            },
+            "title": "Structures",
+            "type": "array"
+          },
+          "to": {
+            "anyOf": [
+              {
+                "enum": [
+                  "en",
+                  "zh"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "DocumentTranslationRequest",
+        "type": "object"
+      },
+      "DocumentUnitEventBody": {
+        "additionalProperties": false,
+        "properties": {
+          "core_end": {
+            "title": "Core End",
+            "type": "integer"
+          },
+          "core_start": {
+            "title": "Core Start",
+            "type": "integer"
+          },
+          "end": {
+            "title": "End",
+            "type": "integer"
+          },
+          "start": {
+            "title": "Start",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "core_start",
+          "core_end"
+        ],
+        "title": "DocumentUnitEventBody",
+        "type": "object"
+      },
+      "DocumentUsageBody": {
+        "additionalProperties": false,
+        "properties": {
+          "model_calls": {
+            "minimum": 0,
+            "title": "Model Calls",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model_calls"
+        ],
+        "title": "DocumentUsageBody",
         "type": "object"
       },
       "ErrorDetailBody": {
@@ -5038,6 +5762,153 @@
         "tags": [
           "dictionary"
         ]
+      }
+    },
+    "/v1/documents/translations": {
+      "post": {
+        "description": "Translate in source order, acquiring current resources for each pending unit.",
+        "operationId": "translate_document_stream_v1_documents_translations_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentTranslationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Document SSE. Store only segment events. Resume with the same scope and updated done."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Missing or invalid credential"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Scope not granted"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Body too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentErrorResponseBody"
+                }
+              }
+            },
+            "description": "Invalid document ranges or size"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Rate limited"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Internal error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "A dependency this request needs is temporarily unavailable: the translation model, the credential store, or the post-admission device re-check. Classified as `llm_unavailable` or `internal`; the 503 status is what distinguishes it from a genuine 500. Retryable."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseBody"
+                }
+              }
+            },
+            "description": "Request exceeded the server time budget. Classified as `internal`: the enumerated code set is closed, so the HTTP status is what distinguishes a timeout from a genuine 500."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Translate Document Stream",
+        "tags": [
+          "translation"
+        ],
+        "x-sse-events": {
+          "complete": {
+            "$ref": "#/components/schemas/DocumentCompleteEventBody"
+          },
+          "draft": {
+            "$ref": "#/components/schemas/DocumentDraftEventBody"
+          },
+          "error": {
+            "$ref": "#/components/schemas/DocumentErrorEventBody"
+          },
+          "segment": {
+            "$ref": "#/components/schemas/DocumentSegmentEventBody"
+          },
+          "start": {
+            "$ref": "#/components/schemas/DocumentStartEventBody"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/DocumentUnitEventBody"
+          }
+        }
       }
     },
     "/v1/knowledge/inspect": {

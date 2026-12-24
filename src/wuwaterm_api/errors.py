@@ -52,12 +52,14 @@ STATUS_BY_CODE: dict[str, int] = {
 # enum (STATUS_BY_CODE) so `/v1/reviews` and legacy contract schemas stay
 # byte-identical.
 ENDPOINT_STATUS_BY_CODE: dict[str, int] = {
+    "done_misaligned": 422,
     ERROR_KNOWLEDGE_UNAVAILABLE: 503,
     ERROR_LOCALIZED_TERMS_UNAVAILABLE: 503,
 }
 
 # Short, stable, operator-facing wording per code.
 MESSAGE_BY_CODE: dict[str, str] = {
+    "done_misaligned": "completed spans are unordered, overlapping or misaligned",
     ERROR_UNAUTHORIZED: "missing or invalid device credential",
     ERROR_FORBIDDEN: "device credential lacks the required scope",
     ERROR_RATE_LIMITED: "request rate limit exceeded for this device",
