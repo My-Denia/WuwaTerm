@@ -223,7 +223,7 @@ from .sentence import (
     DEFAULT_LLM_MAX_CONCURRENCY,
     DEFAULT_LLM_TIMEOUT_SECONDS as DEFAULT_LLM_TIMEOUT_SECONDS,
     LLMFailureDiagnostic,  # Intentionally re-exported for adapters.
-    LLMTranslationError,
+    LLMTranslationError as LLMTranslationError,
     LlmRuntimeConfig as LlmRuntimeConfig,
     ProviderProfile,
     SentenceTranslator,
@@ -248,6 +248,7 @@ from .translation_plan import (
     MemoryReference as MemoryReference,
     MemoryReferenceMatchKind as MemoryReferenceMatchKind,
     OperationExecutionBudget as OperationExecutionBudget,
+    STRUCTURAL_RETRY_MIN_REMAINING_SECONDS as STRUCTURAL_RETRY_MIN_REMAINING_SECONDS,
 )
 from .termbase import (
     MAX_TERMBASE_ID_SCALARS as MAX_TERMBASE_ID_SCALARS,
@@ -390,7 +391,6 @@ class ProtectedTranslationJob:
     context: TranslationContext | None = None
     fallback_text: str | None = None
     fallback_to_plain: bool = False
-    fallback_on_invalid_response: bool = True
 
 
 @dataclass(frozen=True)
@@ -1034,7 +1034,6 @@ def document_events(
                             context=call.context,
                             fallback_text=call.core if request.fallback_to_plain else None,
                             fallback_to_plain=request.fallback_to_plain,
-                            fallback_on_invalid_response=False,
                         ),
                         execution_budget=call.budget, llm_config=runtime.llm_config,
                         retrieval_mode=request.retrieval_mode, before_llm_call=before_llm_call,
@@ -1618,7 +1617,6 @@ async def translate_protected_request_async(
                 request.fallback_to_plain
                 and request.fallback_text is not None
                 and business_reason in _PROTECTED_FALLBACK_REASONS
-                and (request.fallback_on_invalid_response or business_reason != "invalid_response")
             ):
                 # Only the plain retry's result reaches the caller, so record
                 # why the protected attempt was rejected before it runs.
@@ -2903,6 +2901,12 @@ class LlmCallBudget:
                 "llm call budget exhausted for this process",
                 reason=LLM_BUDGET_EXHAUSTED_REASON,
             )
+
+    def retry_after(self) -> float:
+        """Time until the oldest call frees a slot, without spending one."""
+        if len(self._calls) < self.calls_per_minute:
+            return 0.0
+        return max(0.0, self._calls[0] + self.window_seconds - self._clock())
 
     def in_window(self) -> int:
         """Calls counted in the current window (diagnostics only)."""

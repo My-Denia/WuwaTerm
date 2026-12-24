@@ -50,6 +50,7 @@ def test_document_limits_count_attempts_and_reject_bad_history(tmp_path, monkeyp
         retry = post(app, PATH, {**BODY, "done": [done]}, token=token)
         events = _parse_sse(retry.text)
         assert events[0][1]["units"] == 2 and events[0][1]["remaining"] == 1
+        assert 0 < events[-1][1].pop("retry_after") <= 60
         assert events[-1][1] == {
             "status": "partial",
             "reason": "rate_limited",
@@ -87,3 +88,70 @@ def test_disconnect_cancels_the_current_unit_and_never_starts_the_next(
 
     asyncio.run(_drive_stream(app, token, BODY, on_body, path=PATH))
     assert cancelled.is_set() and len(translator.calls) == 1
+
+
+def test_document_keepalive_while_waiting_for_model(tmp_path, monkeypatch):
+    from wuwaterm_api.routes import translate
+
+    enable_llm_env(monkeypatch)
+    monkeypatch.setattr(translate, "STREAM_KEEPALIVE_SECONDS", 0.01)
+    received = asyncio.Event()
+    started = asyncio.Event()
+
+    async def slow(text, **kwargs):
+        started.set()
+        await asyncio.wait_for(received.wait(), timeout=0.5)
+        return "Wind."
+
+    app, token = _make_app(tmp_path, _FakeStreamTranslator(slow))
+
+    async def on_body(body, signal):
+        if started.is_set() and body == b": keepalive\n\n":
+            received.set()
+
+    asyncio.run(_drive_stream(app, token, {"source": "风吹过。"}, on_body, path=PATH))
+    assert received.is_set()
+
+
+def test_document_reserves_repair_time_before_next_unit(tmp_path, monkeypatch):
+    from wuwaterm_api.routes import documents
+
+    enable_llm_env(monkeypatch)
+    translator = _FakeStreamTranslator()
+    app, token = _make_app(tmp_path, translator)
+    monkeypatch.setattr(
+        documents,
+        "remaining_budget_seconds",
+        lambda: app.state.settings.llm_timeout_seconds + 14,
+    )
+    events = _parse_sse(post(app, PATH, BODY, token=token).text)
+    assert [name for name, _ in events] == ["start", "unit", "segment", "complete"]
+    assert events[-1][1]["reason"] == "time_limit"
+    assert len(translator.calls) == 1
+
+
+def test_empty_protected_answer_allows_one_plain_retry(tmp_path, monkeypatch):
+    enable_llm_env(monkeypatch)
+    upstream = ScriptedLlm("", "Wind.")
+    translator = SentenceTranslator(
+        tmp_path / "terms.db", llm_transport=upstream.transport
+    )
+    app, token = _make_app(tmp_path, translator)
+    try:
+        response = post(
+            app,
+            PATH,
+            {
+                "source": "风吹过。",
+                "structures": [{"at": 1, "hint": ""}],
+                "fallback_to_plain": True,
+                "to": "en",
+            },
+            token=token,
+        )
+        events = _parse_sse(response.text)
+        assert events[-1][0] == "complete" and events[-1][1]["status"] == "done"
+        assert upstream.calls == events[-1][1]["usage"]["model_calls"] == 2
+        assert events[-2][1]["text"] == "Wind." and "parts" not in events[-2][1]
+    finally:
+        asyncio.run(translator.aclose())

@@ -726,9 +726,6 @@ async def translate_document(
         if s.start not in pending:
             history.feed(index, done.get(s.start), ConfirmedOfficialTerms())
             continue
-        if request.max_units is not None and count >= request.max_units:
-            yield Complete(budget.calls_used, "unit_limit")
-            return
         unit = Unit(s, index)
         yield unit
         call = UnitCall(
@@ -765,4 +762,9 @@ async def translate_document(
         history.feed(index, finished, result.official)
         count += 1
         yield CompletedSegment(unit, finished, result)
+        if count == len(pending):
+            break
+        if request.max_units is not None and count >= request.max_units:
+            yield Complete(budget.calls_used, "unit_limit")
+            return
     yield Complete(budget.calls_used)

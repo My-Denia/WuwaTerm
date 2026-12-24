@@ -33,13 +33,20 @@ For a new run, exclude already translated spans from scope. To retranslate
 one span include it in scope and remove it from done.
 
 A human edit may include the original machine translation as `baseline`.
-Preserve returned references as ordered kind, source and target triples.
+For each item in `segment.prompt_references.items`, append a `done[].refs`
+entry with its `kind`, `source` and translated `target`, in the order received.
+When translating into Chinese, use `zh` as target and fall back to `en` for
+an empty source. When translating into English, use `en` as target and
+fall back to `zh` for an empty source.
 Supply only authorized local glossary hits and editor-paragraph examples.
 When document memory is off, omit choices, profiles, references and baselines.
 Only the immediately preceding translation is needed for bilingual context.
 See [privacy and data flow](../privacy-and-llm.md).
 
 ## Consume the stream
+
+Ignore SSE comment lines starting with `:`. While a frame is pending, Core
+sends a `: keepalive` comment every 15 seconds.
 
 1. Read `start` for the request ID, direction, total units and remaining count.
 2. A `unit` announces offsets before a model call. A `draft` replaces the
@@ -49,9 +56,11 @@ See [privacy and data flow](../privacy-and-llm.md).
 4. `complete` reports done or partial and the actual model calls, including
    repairs and plain fallback. Transport retries do not count separately.
    Core starts a unit only if two calls remain so a correction can still
-   run. Unit, call and time limits or rate
-   limiting can end a run early. Respect retry delays when supplied. On
-   `error` inspect the code and retryability. Missing terminal frames mean
+   run. After the first delivered segment, Core also reserves the configured
+   model timeout plus 15 seconds before starting another unit. Unit, call
+   and time limits or rate limiting can end a run early. Respect
+   `retry_after` in seconds when supplied. On `error` inspect the code
+   and retryability. Missing terminal frames mean
    disconnection. Keep committed segments and discard previews.
 
 Stop if there is no progress unless rate limited. On resume, send the same

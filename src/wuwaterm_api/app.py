@@ -322,11 +322,10 @@ class RequestIdMiddleware:
                         getattr(request.state, "document_units", 0),
                         getattr(request.state, "document_result", status_code),
                     )
-                else:
-                    log_request_completed(
-                        request, correlation_id, status_code, elapsed_seconds
-                    )
-                    log_strategy_summary(correlation_id, trace)
+                log_request_completed(
+                    request, correlation_id, status_code, elapsed_seconds
+                )
+                log_strategy_summary(correlation_id, trace)
                 if self.metrics is not None:
                     self.metrics.record_request(
                         status_code=status_code,

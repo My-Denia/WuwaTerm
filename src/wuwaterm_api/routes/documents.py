@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from bisect import bisect_right
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from dataclasses import asdict
 from functools import partial
-from typing import Annotated, Any, ParamSpec, TypeVar
+from typing import Annotated, Any
 
 import anyio
 from starlette.types import Scope, Receive, Send
@@ -24,6 +26,7 @@ from wuwaterm.application import (
     CompletedSegment,
     Draft,
     OperationExecutionBudget,
+    STRUCTURAL_RETRY_MIN_REMAINING_SECONDS,
     Unit,
     document_events,
     plan_document,
@@ -34,6 +37,7 @@ from ..auth import Device, SCOPE_TRANSLATE
 from ..dependencies import (
     device_llm_guard,
     document_runtime,
+    log_llm_failure_diagnostic,
     release_document_slot,
     require_active_device,
     require_scope,
@@ -46,7 +50,9 @@ from ..schemas import (
     DocumentErrorResponseBody,
     DocumentTranslationRequest,
 )
-from .translate import encode_sse
+from .translate import encode_sse, with_keepalives
+
+LOGGER = logging.getLogger("wuwaterm_api")
 
 router = APIRouter(prefix=f"/{API_VERSION}")
 
@@ -68,17 +74,6 @@ class _DocumentStream(StreamingResponse):
                 await self.stream_response(send)
             finally:
                 group.cancel_scope.cancel()
-
-
-_P = ParamSpec("_P")
-_R = TypeVar("_R")
-
-
-async def _offload(
-    func: Callable[_P, _R], /, *args: _P.args, **kwargs: _P.kwargs
-) -> _R:
-    # Join short database reads before releasing their generation on disconnect.
-    return await anyio.to_thread.run_sync(partial(func, *args, **kwargs))
 
 
 def _frame(name: str, **payload: Any) -> str:
@@ -108,9 +103,13 @@ async def translate_document_stream(
     device: Annotated[Device, Depends(require_scope(SCOPE_TRANSLATE))],
 ) -> StreamingResponse:
     """Translate in source order, acquiring current resources for each pending unit."""
-    try:
+
+    def prepare():
         job = body.to_job()
-        plan = await _offload(plan_document, job)
+        return job, plan_document(job)
+
+    try:
+        job, plan = await asyncio.to_thread(prepare)
     except ValueError as exc:
         if str(exc) == "done_misaligned":
             raise ApiError("done_misaligned") from None
@@ -133,17 +132,23 @@ async def translate_document_stream(
     request.state.document_units = units
     request.state.document_result = "disconnected"
 
-    def complete(reason: str | None = None) -> str:
+    def complete(reason: str | None = None, *, retry_after: float = 0) -> str:
         request.state.document_result = reason or "done"
         return _frame(
             "complete",
             status="partial" if reason else "done",
             usage={"model_calls": budget.calls_used},
             **({"reason": reason} if reason else {}),
+            **({"retry_after": retry_after} if retry_after > 0 else {}),
         )
 
     def error(code: str) -> str:
-        if code in (ERROR_RATE_LIMITED, ERROR_LLM_BUDGET_EXHAUSTED):
+        if code == ERROR_LLM_BUDGET_EXHAUSTED:
+            return complete(
+                "rate_limited",
+                retry_after=getattr(request.state, "document_retry_after", 0),
+            )
+        if code == ERROR_RATE_LIMITED:
             return complete("rate_limited")
         if code not in MESSAGE_BY_CODE:
             code = ERROR_INTERNAL
@@ -158,12 +163,13 @@ async def translate_document_stream(
         )
 
     async def frames() -> AsyncGenerator[str, None]:
+        delivered = False
         events = document_events(
             job,
             partial(document_runtime, request),
             plan=plan,
             execution_budget=budget,
-            offload=_offload,
+            offload=asyncio.to_thread,
             before_llm_call=device_llm_guard(request, device),
         )
         try:
@@ -183,18 +189,13 @@ async def translate_document_stream(
                     if isinstance(event, Complete):
                         if event.error is None:
                             yield complete(event.reason)
-                        elif (
-                            event.error.llm_failure
-                            and event.error.llm_failure.reason == "rate_limit"
-                        ):
-                            yield complete("rate_limited")
-                        elif (
-                            event.error.llm_failure
-                            and event.error.llm_failure.reason == "operation_budget"
-                        ):
-                            yield complete("call_limit")
                         else:
-                            yield error(event.error.error_code or ERROR_INTERNAL)
+                            log_llm_failure_diagnostic(request, event.error)
+                            failure = event.error.llm_failure
+                            if failure and failure.reason == "rate_limit":
+                                yield complete("rate_limited")
+                            else:
+                                yield error(event.error.error_code or ERROR_INTERNAL)
                         return
                     if isinstance(event, Unit):
                         # Reserve capacity for a repair or protected fallback.
@@ -204,6 +205,20 @@ async def translate_document_stream(
                         ):
                             yield complete("call_limit")
                             return
+                        left = remaining_budget_seconds()
+                        if delivered and left is not None:
+                            state = request.app.state
+                            timeout = state.settings.llm_timeout_seconds
+                            if state.local_runtime is not None:
+                                config = state.local_runtime.generation.llm_config
+                                if (
+                                    config is not None
+                                    and config.timeout_seconds is not None
+                                ):
+                                    timeout = config.timeout_seconds
+                            if left < timeout + STRUCTURAL_RETRY_MIN_REMAINING_SECONDS:
+                                yield complete("time_limit")
+                                return
                         segment = event.segment
                         bounds = dict(
                             start=segment.start,
@@ -220,6 +235,7 @@ async def translate_document_stream(
                         )
                     elif isinstance(event, CompletedSegment):
                         await require_active_device(request, device)
+                        delivered = True
                         result = event.result
                         extra: dict[str, Any] = {}
                         if result.parts is not None:
@@ -245,11 +261,16 @@ async def translate_document_stream(
             yield complete("time_limit")
         except ApiError as exc:
             yield error(exc.code)
-        except Exception:
+        except Exception as exc:
+            LOGGER.error(
+                "document translation failed request_id=%s error_type=%s",
+                req_id,
+                type(exc).__name__,
+            )
             yield error(ERROR_INTERNAL)
 
     return _DocumentStream(
-        frames(),
+        with_keepalives(frames()),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )

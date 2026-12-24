@@ -44,6 +44,7 @@ from wuwaterm.application import (
     ERROR_INVALID_REQUEST,
     ERROR_UNAUTHORIZED,
     LLMFailureDiagnostic,
+    LLMTranslationError,
     LlmCallGuard,
     REVIEW_FEATURE_AMBIGUOUS_MENTION,
     SlidingWindowRateLimiter,
@@ -379,7 +380,15 @@ def device_llm_guard(request: Request, device: Device) -> LlmCallGuard:
 
     async def before_llm_call() -> None:
         await require_active_device(request, device)
-        request.app.state.llm_budget()
+        budget = request.app.state.llm_budget
+        try:
+            budget()
+        except LLMTranslationError:
+            # A provider quota refusal has the same public error code. Only
+            # a local refusal has a window whose recovery time we know.
+            if getattr(request.state, "document_device", None) is not None:
+                request.state.document_retry_after = budget.retry_after()
+            raise
 
     return before_llm_call
 
