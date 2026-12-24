@@ -2862,7 +2862,8 @@ def official_source_surfaces(
             reference.en if to_chinese else reference.zh,
         ):
             if value:
-                surfaces.setdefault(value, None)
+                for form in surface_forms(value, reference.category):
+                    surfaces.setdefault(form, None)
         for occurrence in reference.occurrences:
             if occurrence.matched_text:
                 surfaces.setdefault(occurrence.matched_text, None)

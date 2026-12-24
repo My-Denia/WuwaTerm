@@ -1546,12 +1546,15 @@ def test_singular_zh_en_and_default_off_contracts(monkeypatch, plural_db):
 
     from wuwaterm.application import _has_locked_terms
     from wuwaterm.sentence import exact_lockable_sources, select_term_spans
+    from wuwaterm.term_matching import uninflected_english_surfaces
 
     text = "Resonators and Terminals await."
     assert translator.lock_terms(text).locks == ()
-    lockable = exact_lockable_sources(translator.service.entries())
-    assert select_term_spans(text, lockable, text, 0) == []
-    inflected = select_term_spans(text, lockable, text, 0, allow_plural_inflection=True)
+    entries = translator.service.entries()
+    lockable = exact_lockable_sources(entries)
+    uninflected = uninflected_english_surfaces(entries)
+    assert select_term_spans(text, lockable, text, 0, uninflected=uninflected) == []
+    inflected = select_term_spans(text, lockable, text, 0, allow_plural_inflection=True, uninflected=uninflected)
     assert [s.source for s in inflected] == ["Resonators", "Terminals"] and [s.official[0] for s in inflected] == ["共鸣者", "终端"]
     assert _has_locked_terms(translator, text) is False and _has_locked_terms(translator, "Resonators") is False and _has_locked_terms(translator, "Resonator") is True
 
@@ -1572,9 +1575,9 @@ def test_plural_trigger_table_via_select_term_spans():
         ("Resonators", ["Resonators"]), ("Resonatorses", []), ("Resonatorss", []),
         ("xResonators", []), ("ResonatorsXYZ", []), ("Echoesx", []),
     ):
-        assert [s.source for s in select_term_spans(text, lockable, text, 0, allow_plural_inflection=True)] == expected
+        assert [s.source for s in select_term_spans(text, lockable, text, 0, allow_plural_inflection=True, uninflected=frozenset())] == expected
     for text in ("Bosses", "Boxes", "Buses", "Echoes", "Wishes", "Resonators"):
-        assert select_term_spans(text, lockable, text, 0) == []
+        assert select_term_spans(text, lockable, text, 0, uninflected=frozenset()) == []
 
 
 def test_plural_case_variants_exclusions_placeholders_and_exact_tie(monkeypatch, plural_db):
@@ -1710,7 +1713,7 @@ def test_canonical_spelling_dedupes_same_official_but_not_a_collision(nfkc_surfa
         ("回声(常见)", "回声（常见）", "回声(常见)", "term"),
     )
     official = ("回声（常见）", "回声(常见)")
-    spans = select_term_spans(source, ((official[0], official), (official[1], official)), source, 0, nfkc_spellings=translator._nfkc_spellings())
+    spans = select_term_spans(source, ((official[0], official), (official[1], official)), source, 0, nfkc_spellings=translator._nfkc_spellings(), uninflected=frozenset())
     assert len(spans) == 1 and spans[0].source == "回声(常见)" and source[spans[0].start : spans[0].end] == spans[0].source
 
     add_terms(
@@ -1752,7 +1755,7 @@ def test_canonical_spelling_dedupes_same_official_but_not_a_collision(nfkc_surfa
 
     t2 = SentenceTranslator(nfkc_surface_db)
     assert [(zh, en) for _, zh, en in t2.lock_terms("前往甲（乙）地点。").locks] == [("甲(乙)", "Beta Item")]
-    raw = select_term_spans("甲（乙）/甲（乙）", exact_lockable_sources(t2.service.entries()), "甲（乙）/甲（乙）", 0)
+    raw = select_term_spans("甲（乙）/甲（乙）", exact_lockable_sources(t2.service.entries()), "甲（乙）/甲（乙）", 0, uninflected=frozenset())
     assert ["甲（乙）" == "甲（乙）/甲（乙）"[s.start : s.end] and s.official == ("甲（乙）", "Alpha Item") for s in raw] == [True, True]
     assert "甲(乙)" not in t2._nfkc_spellings()
     # The projected digit has an ASCII word edge even across a tag.
@@ -2067,9 +2070,9 @@ def test_canonical_candidate_contracts(nfkc_surface_db, monkeypatch):
     from wuwaterm.sentence import select_term_spans
 
     official, raw = ("回声（常见）", "回声(常见)"), "回声（常见）"
-    spans = select_term_spans("获得回声（常见）后回声(常见)。", ((raw, official),), "获得回声（常见）后回声(常见)。", 0, nfkc_spellings=frozenset({official[1]}))
+    spans = select_term_spans("获得回声（常见）后回声(常见)。", ((raw, official),), "获得回声（常见）后回声(常见)。", 0, nfkc_spellings=frozenset({official[1]}), uninflected=frozenset())
     assert [(s.start, s.end) for s in spans] == [(2, 8), (9, 15)] and [s.source for s in spans] == [raw, raw] and [s.official for s in spans] == [official, official]
-    assert select_term_spans("回声(常见)", ((raw, official),), "回声(常见)", 0) == []
+    assert select_term_spans("回声(常见)", ((raw, official),), "回声(常见)", 0, uninflected=frozenset()) == []
 
     add_terms(
         nfkc_surface_db,
@@ -2091,14 +2094,14 @@ def test_canonical_candidate_contracts(nfkc_surface_db, monkeypatch):
 
     raw_g, off_g, sp_g = "微光（稀有）", ("微光（稀有）", "Glimmer（Rare）"), "微光(稀有)"
     for text in ("微光(稀有)", "强化微光(稀有)道具", "é微光(稀有)", "微光(稀有)é"):
-        cand = select_term_spans(text, ((raw_g, off_g),), text, 0, nfkc_spellings=frozenset({sp_g}))
-        exact = select_term_spans(text, ((sp_g, off_g),), text, 0)
+        cand = select_term_spans(text, ((raw_g, off_g),), text, 0, nfkc_spellings=frozenset({sp_g}), uninflected=frozenset())
+        exact = select_term_spans(text, ((sp_g, off_g),), text, 0, uninflected=frozenset())
         assert [(s.start, s.end) for s in cand] == [(s.start, s.end) for s in exact] and all(s.source == raw_g for s in cand)
-    assert [(s.start, s.end) for s in select_term_spans("微光(稀有)", ((raw_g, off_g),), "微光(稀有)", 0, nfkc_spellings=frozenset({sp_g}))] == [(0, 6)]
-    assert [(s.start, s.end) for s in select_term_spans("强化微光(稀有)道具", ((raw_g, off_g),), "强化微光(稀有)道具", 0, nfkc_spellings=frozenset({sp_g}))] == [(2, 8)]
+    assert [(s.start, s.end) for s in select_term_spans("微光(稀有)", ((raw_g, off_g),), "微光(稀有)", 0, nfkc_spellings=frozenset({sp_g}), uninflected=frozenset())] == [(0, 6)]
+    assert [(s.start, s.end) for s in select_term_spans("强化微光(稀有)道具", ((raw_g, off_g),), "强化微光(稀有)道具", 0, nfkc_spellings=frozenset({sp_g}), uninflected=frozenset())] == [(2, 8)]
     for glued in ("x微光(稀有)", "é微光(稀有)", "微光(稀有)x", "微光(稀有)é"):
-        assert select_term_spans(glued, ((raw_g, off_g),), glued, 0, nfkc_spellings=frozenset({sp_g})) == []
-    assert [(s.start, s.end) for s in select_term_spans("(株)店声骸", (("㈱店", ("㈱店", "Kaisha Store")),), "(株)店声骸", 0, nfkc_spellings=frozenset({"(株)店"}))] == [(0, 4)]
+        assert select_term_spans(glued, ((raw_g, off_g),), glued, 0, nfkc_spellings=frozenset({sp_g}), uninflected=frozenset()) == []
+    assert [(s.start, s.end) for s in select_term_spans("(株)店声骸", (("㈱店", ("㈱店", "Kaisha Store")),), "(株)店声骸", 0, nfkc_spellings=frozenset({"(株)店"}), uninflected=frozenset())] == [(0, 4)]
 
     admitted = translator._nfkc_spellings()
     assert "Cartethyia" not in admitted and "Zzz" in admitted

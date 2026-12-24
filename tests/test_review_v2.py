@@ -841,6 +841,9 @@ def test_unrecorded_name_plus_s_emits_no_reference_or_review_finding(tmp_path):
             TermRecord("speaker", "fixture", "mars", "mars", "玛尔斯", "Mars"),
             TermRecord("resonator", "fixture", "phoebe-r", "phoebe-r", "菲比", "Phoebe"),
             TermRecord("echo", "fixture", "phoebe-e", "phoebe-e", "菲比", "Phoebe"),
+            TermRecord("core_term", "fixture", "bracer-c", "bracer-c", "坚岩斗士", "Stonewall Bracer"),
+            TermRecord("echo", "fixture", "bracer-e", "bracer-e", "坚岩斗士", "Stonewall Bracer"),
+            TermRecord("resonator", "fixture", "bracer-r", "bracer-r", "坚岩斗士", "Stonewall Bracer"),
             TermRecord("speaker", "fixture", "exile-s", "exile-s", "流放者", "Exile"),
             TermRecord("echo", "fixture", "exile-e", "exile-e", "流放者", "Exile"),
             TermRecord("speaker", "fixture", "tuner-s", "tuner-s", "调谐师", "Tuner"),
@@ -851,16 +854,19 @@ def test_unrecorded_name_plus_s_emits_no_reference_or_review_finding(tmp_path):
     translator = SentenceTranslator(db_path)
     service = translator.service
 
-    text = 'Eris and "Eris" met Phoebes beside the Echoes, Resonators, Type-S Restoratives, Exiles, and Tuners.'
+    text = (
+        'Eris and "Eris" met Phoebes beside the Echoes, Resonators, '
+        "Type-S Restoratives, Stonewall Bracers, Exiles, and Tuners."
+    )
     direct, plan = translator.plan_translation(text, to_chinese=True)
     assert direct is None and plan is not None
     assert {ref.en for ref in plan.references} == {
-        "Echo", "Resonator", "Type-S Restorative", "Exile", "Tuner",
+        "Echo", "Resonator", "Type-S Restorative", "Stonewall Bracer", "Exile", "Tuner",
     }
 
-    review_en_zh = _pair(service, text, "厄里斯在声骸、共鸣者、S型还原素、流放者和调谐器旁。", "zh")
+    review_en_zh = _pair(service, text, "厄里斯在声骸、共鸣者、S型还原素、坚岩斗士、流放者和调谐器旁。", "zh")
     assert {f.source_span.text for f in review_en_zh.findings} == {
-        "Echoes", "Resonators", "Type-S Restoratives", "Exiles", "Tuners",
+        "Echoes", "Resonators", "Type-S Restoratives", "Stonewall Bracers", "Exiles", "Tuners",
     }
 
     poss_text = "Eri's message and Eri\u2019s note arrived."
@@ -873,6 +879,7 @@ def test_unrecorded_name_plus_s_emits_no_reference_or_review_finding(tmp_path):
 
     assert _finding_for(_pair(service, "映里到了。", "Eris arrived.", "en"), "映里").verdict == VERDICT_NEEDS_REVIEW
     assert _finding_for(_pair(service, "玛尔斯到了。", "Mar arrived.", "en"), "玛尔斯").verdict == VERDICT_NEEDS_REVIEW
+    assert _finding_for(_pair(service, "两只坚岩斗士出现了。", "Two Stonewall Bracers appeared.", "en"), "坚岩斗士").verdict == VERDICT_VERIFIED
 
 
 def test_review_v2_middle_dot_spelling_reaches_the_long_reference(tmp_path):

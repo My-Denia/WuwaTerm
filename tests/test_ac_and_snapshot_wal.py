@@ -309,13 +309,13 @@ def test_ac_select_term_spans_differential_boundary_and_priority_cases(allow_plu
         )
         assert (
             select_term_spans(
-                text, lockable, context_text, context_offset, allow_plural_inflection=allow_plural, nfkc_spellings=nfkc_spellings
+                text, lockable, context_text, context_offset, allow_plural_inflection=allow_plural, nfkc_spellings=nfkc_spellings, uninflected=frozenset()
             )
             == expected
         )
         assert (
             select_term_spans(
-                text, lockable, context_text, context_offset, allow_plural_inflection=allow_plural, nfkc_spellings=nfkc_spellings, matcher=matcher
+                text, lockable, context_text, context_offset, allow_plural_inflection=allow_plural, nfkc_spellings=nfkc_spellings, uninflected=frozenset(), matcher=matcher
             )
             == expected
         )
@@ -346,12 +346,12 @@ def test_ac_select_term_spans_differential_against_real_dictionary(sample_db):
                 )
                 assert (
                     select_term_spans(
-                        text, lockable, text, 0, allow_plural_inflection=allow_plural, nfkc_spellings=active_nfkc, matcher=bundle.matcher
+                        text, lockable, text, 0, allow_plural_inflection=allow_plural, nfkc_spellings=active_nfkc, uninflected=bundle.uninflected_sources, matcher=bundle.matcher
                     )
                     == expected
                 )
     for text in texts:
-        assert select_term_spans(text, exact_only, text, 0) == _naive_select_term_spans(text, exact_only, text, 0)
+        assert select_term_spans(text, exact_only, text, 0, uninflected=bundle.uninflected_sources) == _naive_select_term_spans(text, exact_only, text, 0)
 
 
 def test_wal_commit_with_unchanged_main_stat_refreshes_all_paths_and_isolates_inflight(

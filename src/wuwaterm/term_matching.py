@@ -436,7 +436,8 @@ class TermSpanMatcher:
         uninflected: frozenset[str],
     ) -> bool:
         if allow_plural_inflection and (
-            not self.include_plural or uninflected != self.uninflected
+            not self.include_plural
+            or (uninflected is not self.uninflected and uninflected != self.uninflected)
         ):
             return False
         if not nfkc_spellings:
@@ -646,7 +647,7 @@ def select_term_spans(
     *,
     allow_plural_inflection: bool = False,
     nfkc_spellings: frozenset[str] = frozenset(),
-    uninflected: frozenset[str] = frozenset(),
+    uninflected: frozenset[str],
     matcher: TermSpanMatcher | None = None,
 ) -> list[TermSpan]:
     """Return the term spans ``text`` locks, ordered by start position.
@@ -681,7 +682,7 @@ def select_term_spans(
         lockable,
         allow_plural_inflection=allow_plural_inflection,
         nfkc_spellings=nfkc_spellings,
-        uninflected=matcher.uninflected if matcher is not None else uninflected,
+        uninflected=uninflected,
         matcher=matcher,
     )
     return active.select_spans(

@@ -52,14 +52,20 @@ _INVARIANT_S_WORDS = frozenset({"lens", "news", "series", "species"})
 def admits_number_inflection(categories: str | Iterable[str]) -> bool:
     """Return whether ``categories`` admits English singular/plural inflection.
 
-    Playable characters (``resonator``, even with companion ``echo`` rows) and
-    ``speaker``-only entries stay exact. A surface that also belongs to a
-    countable category (``core_term``, ``echo``, ``item``) keeps inflection.
+    Proper-name categories (``resonator``, ``speaker``) stay exact. A surface
+    that also carries another category keeps inflection, except that a
+    ``resonator``'s companion ``echo`` rows (phantom cubes) do not count as a
+    countable category.
     """
     if isinstance(categories, str):
         return categories not in NAME_CATEGORIES
     found = frozenset(cat for cat in categories if cat)
-    return "resonator" not in found and not (found and found <= NAME_CATEGORIES)
+    if not found:
+        return True
+    excluded = (
+        NAME_CATEGORIES | {"echo"} if "resonator" in found else NAME_CATEGORIES
+    )
+    return bool(found - excluded)
 
 
 def surface_forms(
