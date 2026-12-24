@@ -7,6 +7,16 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
+- `kb_phrases` mining in `knowledge_mining.py` now discovers candidates over
+  placeholder-stripped, sentence-aligned, template-deduplicated bilingual
+  segments with stratified per-segment capping (replacing the length-biased
+  top-16 cutoff and the 57-character `_ZH_TRIM_CHARS` strip list with pure
+  edge particles), filters boundary-locked fragments and predominantly
+  lowercase non-term English prose (`< 0.60` capitalized outside sentence
+  starts and headings/buttons), aligns pairs via global best-Dice greedy
+  matching with cross-nesting guards, and stores the most common capitalized
+  official English spelling (preserving casing, hyphens, colons, and
+  abbreviation dots such as `Tune Concord`, `Off-Tune`, and `Crit. DMG`).
 - Official phrase candidates from `kb_phrases` (`dice >= 0.60`) now skip spans
   already covered by dictionary terms or canonical exact entities (fragment
   aliases no longer mask complete phrases) and rank ahead of entity soft

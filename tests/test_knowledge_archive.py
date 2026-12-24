@@ -355,13 +355,14 @@ def test_archive_extraction_and_mining_roundtrip(tmp_path: Path) -> None:
         r["field_role"] for r in wind_senses
     }
 
-    # Compound phrase verified by Dice/PMI; subsumed fragments should be pruned
+    # Compound phrase verified by Dice/PMI with official casing preserved;
+    # subsumed fragments should be pruned
     assert any(
-        r["phrase_zh"] == "风卫队巡查官" and r["phrase_en"] == "wind guard inspector"
+        r["phrase_zh"] == "风卫队巡查官" and r["phrase_en"] == "Wind Guard Inspector"
         for r in mining.phrase_rows
     )
     assert not any(
-        r["phrase_zh"] == "卫队巡查官" and r["phrase_en"] == "wind guard inspector"
+        r["phrase_zh"] == "卫队巡查官" and r["phrase_en"] == "Wind Guard Inspector"
         for r in mining.phrase_rows
     )
 
@@ -458,3 +459,181 @@ def test_plothandbook_preserves_step_alignment_when_translation_missing(tmp_path
     sem = next(s for s in plot_card.semantics if s["field_role"] == "plot_steps")
     assert sem["zh-Hans"].split(" | ") == ["第一步", "第二步", "第三步"]
     assert sem["en"].split(" | ") == ["Step One", "", "Step Three"]
+
+
+def test_phrase_mining_boundaries_and_official_casing(tmp_path: Path) -> None:
+    """Short terms survive long windows, 能/那/里/会 endings stay intact, and official casing is kept."""
+    root = tmp_path / "wd_phrases"
+    # Build synthetic aligned MultiText + EntityCard semantics with diverse contexts so:
+    # 1) short exact terms (暴击伤害=Crit. DMG, 偏谐值=Off-Tune) appear inside long sentences
+    #    with >20 longer overlapping CJK windows,
+    # 2) names ending in 能/那/里/会 (共鸣技能, 拉古那, 莫塔里, 残星会) have free boundaries,
+    # 3) ordinary lowercase English phrases (certain resonators, students) are filtered even
+    #    when also appearing at sentence start.
+    rows = [
+        (
+            "LoadingTipsText_1_TipsText",
+            "在复杂多变的实战环境里持续触发高额暴击伤害是核心输出手段。",
+            "Sustaining high Crit. DMG during varied combat encounters is the core strategy.",
+        ),
+        (
+            "LoadingTipsText_2_TipsText",
+            "装备声骸后角色面板上的暴击伤害数值会显著提高。",
+            "Equipping echoes raises the Crit. DMG stat shown on the character screen.",
+        ),
+        (
+            "LoadingTipsText_3_TipsText",
+            "精准闪避并反击可以立刻获得额外暴击伤害收益。",
+            "Dodging and countering grants bonus Crit. DMG right away.",
+        ),
+        (
+            "LoadingTipsText_4_TipsText",
+            "长按按键即可施放强力的共鸣技能并打断敌方动作。",
+            "Hold the button to cast a powerful Resonance Skill and interrupt foes.",
+        ),
+        (
+            "LoadingTipsText_5_TipsText",
+            "冷却结束后再次使用共鸣技能可以衔接连招。",
+            "Using Resonance Skill again after cooldown links the combo.",
+        ),
+        (
+            "LoadingTipsText_6_TipsText",
+            "强化后的共鸣技能拥有更广的范围和更高倍率。",
+            "The enhanced Resonance Skill covers a wider radius with higher scaling.",
+        ),
+        (
+            "LoadingTipsText_7_TipsText",
+            "乘船穿越迷雾海峡即可抵达繁华的拉古那港口。",
+            "Sail across the misty strait to reach the bustling port of Ragunna.",
+        ),
+        (
+            "LoadingTipsText_8_TipsText",
+            "来自拉古那的商队经常在此交换珍稀物资。",
+            "Caravans from Ragunna often trade rare goods here.",
+        ),
+        (
+            "LoadingTipsText_9_TipsText",
+            "每年庆典都会在拉古那广场点亮无数灯火。",
+            "Every festival lights countless lanterns in the Ragunna square.",
+        ),
+        (
+            "LoadingTipsText_10_TipsText",
+            "声名显赫的莫塔里家族掌控着城邦贸易命脉。",
+            "The renowned Montelli family controls the city trade routes.",
+        ),
+        (
+            "LoadingTipsText_11_TipsText",
+            "只有受邀宾客才能踏入莫塔里庄园深处。",
+            "Only invited guests may enter the inner Montelli estate.",
+        ),
+        (
+            "LoadingTipsText_12_TipsText",
+            "卫兵佩戴着象征莫塔里徽记的银质胸针。",
+            "Guards wear silver brooches bearing the Montelli crest.",
+        ),
+        (
+            "LoadingTipsText_13_TipsText",
+            "隐秘行动的残星会成员正在暗中收集频率。",
+            "Secretive Fractsidus agents are quietly gathering frequencies.",
+        ),
+        (
+            "LoadingTipsText_14_TipsText",
+            "巡逻队截获了属于残星会的加密密信。",
+            "Patrols intercepted an encrypted letter from Fractsidus.",
+        ),
+        (
+            "LoadingTipsText_15_TipsText",
+            "各地档案都记载过残星会制造的异变事件。",
+            "Regional archives record anomalies caused by Fractsidus.",
+        ),
+        (
+            "LoadingTipsText_16_TipsText",
+            "连续命中目标能够快速积累偏谐值并瓦解护盾。",
+            "Repeated hits quickly build Off-Tune and shatter shields.",
+        ),
+        (
+            "LoadingTipsText_17_TipsText",
+            "当敌人的偏谐值蓄满时将陷入短暂失衡。",
+            "When an enemy fills Off-Tune completely they stagger briefly.",
+        ),
+        (
+            "LoadingTipsText_18_TipsText",
+            "特定武器特效可以大幅提升偏谐值增长效率。",
+            "Specific weapon passives greatly speed up Off-Tune buildup.",
+        ),
+        # Lowercase prose phrase (even with sentence-start capital) must be excluded.
+        (
+            "LoadingTipsText_19_TipsText",
+            "部分角色在雨天探索时会触发额外语音。",
+            "Certain resonators trigger extra voice lines when exploring in rain.",
+        ),
+        (
+            "LoadingTipsText_20_TipsText",
+            "这项机制仅对部分角色生效且不叠加。",
+            "This mechanic applies to certain resonators without stacking.",
+        ),
+        (
+            "LoadingTipsText_21_TipsText",
+            "队内存在部分角色时切换入场更流畅。",
+            "Swapping flows smoothly when certain resonators join the party.",
+        ),
+        (
+            "LoadingTipsText_22_TipsText",
+            "调整配队能让部分角色发挥更大作用。",
+            "Adjusting teams helps certain resonators perform much better.",
+        ),
+        # Numeric rank templates must collapse instead of inflating co-occurrence.
+        (
+            "LoadingTipsText_23_TipsText",
+            "测试模板词条效果额外提高10%持续5秒。",
+            "Synthetic template clause increases effect by 10% for 5s.",
+        ),
+        (
+            "LoadingTipsText_24_TipsText",
+            "测试模板词条效果额外提高20%持续5秒。",
+            "Synthetic template clause increases effect by 20% for 5s.",
+        ),
+        (
+            "LoadingTipsText_25_TipsText",
+            "测试模板词条效果额外提高30%持续5秒。",
+            "Synthetic template clause increases effect by 30% for 5s.",
+        ),
+    ]
+    for lang, col in (("zh-Hans", 1), ("zh-Hant", 1), ("en", 2)):
+        payload = [{"Id": r[0], "Content": r[col], "RedirectDbIndex": 0} for r in rows]
+        _write_json(root / "Textmaps" / lang / "multi_text" / "MultiText.json", payload)
+
+    cards = [
+        EntityCard(
+            card_id="tip:1",
+            entity_type="lore_tip",
+            field_role="loading_tip",
+            source_table="loadingtipstext.json",
+            source_id="1",
+            names={"zh-Hans": "提示", "en": "Tip"},
+            semantics=[
+                {"field_role": "loading_tip_text", "zh-Hans": zh, "en": en}
+                for _key, zh, en in rows
+            ],
+        )
+    ]
+    mining = mine_aligned_corpus(
+        root,
+        cards,
+        min_phrase_cooccur=3,
+        min_phrase_dice=0.35,
+        min_phrase_pmi=1.0,
+    )
+    pairs = {(r["phrase_zh"], r["phrase_en"]) for r in mining.phrase_rows}
+
+    assert ("暴击伤害", "Crit. DMG") in pairs
+    assert ("共鸣技能", "Resonance Skill") in pairs
+    assert ("拉古那", "Ragunna") in pairs
+    assert ("莫塔里", "Montelli") in pairs
+    assert ("残星会", "Fractsidus") in pairs
+    assert ("偏谐值", "Off-Tune") in pairs
+    # Truncated endings must not appear
+    assert not any(zh in {"共鸣技", "拉古", "莫塔", "残星"} for zh, _en in pairs)
+    # Predominantly lowercase prose phrase and deduplicated numeric templates must be absent
+    assert not any(en.casefold() == "certain resonators" for _zh, en in pairs)
+    assert not any("测试模板" in zh for zh, _en in pairs)
