@@ -113,6 +113,6 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
       <p className="run-count">{fill(s.translateProgress, runProgress(run) as { done: number; total: number })}</p>
       <RunActions doc={doc} lang={lang} run={run} pauseRef={pauseRef} continueButton={(continueButton || copyControls || children) && <>{continueButton || copyControls}{restoreButton}{children}</>} />
     </div>}
-    {!showRun && !resumeText && (copyControls || children) && <div className="actions run-copy">{copyControls}{children}</div>}
+    {!showRun && (!resumeText || resumeText === 'blocked') && (copyControls || children) && <div className="actions run-copy">{copyControls}{children}</div>}
   </>;
 });
