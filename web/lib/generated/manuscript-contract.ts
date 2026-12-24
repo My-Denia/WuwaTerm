@@ -90,6 +90,7 @@ export const WORKFILE_FORMAT_VALUES = [
   'wuwaterm-manuscript-v5',
   'wuwaterm-manuscript-v6',
   'wuwaterm-manuscript-v7',
+  'wuwaterm-manuscript-v8',
 ] as const;
 export type WorkfileFormat = (typeof WORKFILE_FORMAT_VALUES)[number];
 
@@ -211,6 +212,8 @@ export type ContractManuscriptV6 = { format: "wuwaterm-manuscript-v6"; source: s
 
 export type ContractManuscriptV7 = { format: "wuwaterm-manuscript-v7"; source: string; target: string; direction: Direction; alignments: null | ContractAlignment[]; choices: ContractDocumentChoice[]; history: ContractHistorySnapshotV5[]; semantic_decisions: ContractSemanticDecision[]; semantic_texts: ContractSemanticText[]; semantic_history: ContractSemanticHistorySnapshot[]; segments: ContractSegmentRecordV5[]; segment_choice_history: ContractSegmentHistoryEntry[]; progress: ContractProgress; review_features: ReviewFeature[]; format_envelope: null | ContractFormatEnvelopeV6; paragraph_protection: ContractParagraphProtectionEntryV6[]; entity_profiles: ContractEntityProfileV7[] };
 
+export type ContractManuscriptV8 = { format: "wuwaterm-manuscript-v8"; source: string; target: string; direction: Direction; alignments: null | ContractAlignment[]; choices: ContractDocumentChoice[]; history: ContractHistorySnapshotV5[]; semantic_decisions: ContractSemanticDecision[]; semantic_texts: ContractSemanticText[]; semantic_history: ContractSemanticHistorySnapshot[]; segments: ContractSegmentRecordV5[]; segment_choice_history: ContractSegmentHistoryEntry[]; progress: ContractProgress; review_features: ReviewFeature[]; format_envelope: null | ContractFormatEnvelopeV6; paragraph_protection: ContractParagraphProtectionEntryV6[]; entity_profiles: ContractEntityProfileV7[]; translation_state: unknown };
+
 export type ContractManuscript =
   | ContractManuscriptV1
   | ContractManuscriptV2
@@ -218,4 +221,5 @@ export type ContractManuscript =
   | ContractManuscriptV4
   | ContractManuscriptV5
   | ContractManuscriptV6
-  | ContractManuscriptV7;
+  | ContractManuscriptV7
+  | ContractManuscriptV8;

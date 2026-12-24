@@ -1025,31 +1025,35 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
   load(doc, { source: '第一段。\n\n第二段。', target: '已有译文', direction: 'en', alignments: null });
   assert.equal(doc.resumableTranslate(), 'guess');
 
-  // A dropped hand alignment no longer holds: what waits is what opening the saved file would say.
+  // Dropping every hand alignment of paragraphs that do not match one to one keeps who translated what; removing one
+  // row lets go of what it paired.
   const three = '甲地。\n\n乙地。\n\n丙地。';
   const two = 'One.\n\nThree.';
   const rows = [
     { source: { start: 0, end: 3, text: '甲地。' }, target: { start: 0, end: 4, text: 'One.' } },
     { source: { start: 10, end: 13, text: '丙地。' }, target: { start: 6, end: 12, text: 'Three.' } },
   ];
-  for (const drop of [() => doc.clearAlignments(), () => doc.resetAlignments(), () => doc.removeAlignment(1)]) {
+  for (const [drop, waits] of [
+    [() => doc.clearAlignments(), '乙地。'], [() => doc.resetAlignments(), '乙地。'], [() => doc.removeAlignment(1), '丙地。'],
+  ]) {
     load(doc, { source: three, target: two, direction: 'en', alignments: rows });
     assert.equal(doc.resumableTranslate(), 'known');
     drop();
     route.calls.length = 0;
     doc.startTranslateRun();
     await waitUntil(() => doc.getSnapshot().run.phase === 'done');
-    assert.deepEqual(route.calls.map(call => plan(call.body).text), ['丙地。']);
+    assert.deepEqual(route.calls.map(call => plan(call.body).text), [waits]);
   }
-  // Removing the only, wrong, row leaves nothing to translate a second time.
+  // Removing the only row re-pairs by paragraphs only when that calls nothing waiting translated (Windows
+  // `automatic`), so a wrong row's second paragraph still waits.
   load(doc, { source: three, target: 'One.\n\nTwo.\n\nThree.', direction: 'en', alignments: null });
   assert.equal(doc.recordAlignment(rows[0].source, { start: 0, end: 10, text: 'One.\n\nTwo.' }), true);
   assert.equal(doc.resumableTranslate(), 'known', 'the wrong row leaves the second paragraph waiting');
   doc.removeAlignment(0);
-  assert.equal(doc.resumableTranslate(), null);
+  assert.equal(doc.resumableTranslate(), 'known');
   // Kept, that row leaves the second paragraph waiting in the saved file too, not the one after it.
   assert.equal(doc.recordAlignment(rows[0].source, { start: 0, end: 10, text: 'One.\n\nTwo.' }), true);
-  load(doc, JSON.parse(doc.save().content));
+  await doc.importFile(fileFromText('kept.json', doc.save().content));
   route.calls.length = 0;
   doc.startTranslateRun();
   await waitUntil(() => doc.getSnapshot().run.phase === 'done');
@@ -1746,6 +1750,43 @@ test('a source edited while its translation runs is continued with a scope', asy
   await waitUntil(() => gates.length === 2, 500);
   // Without a scope Core cuts the edited text afresh and refuses `done` that no longer matches its units.
   const { scope, done } = route.calls[1].body;
+  assert.ok(scope?.length, 'the ranges to translate are named');
+  assert.ok(done.every(part => scope.every(range => part.end <= range.start || part.start >= range.end)));
+  doc.pauseRun();
+  doc.dispose();
+});
+
+test('a paused translation continues with a scope once a sentence was paired by hand', async () => {
+  const gates = [];
+  const route = documentRoute(() => new Promise(resolve => gates.push(resolve)));
+  const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
+  doc.editText('source', ['甲', '乙', '丙', '丁', '戊'].map(mark => `${mark}段${mark.repeat(1100)}。`).join('\n\n'));
+  // A pause lets the unit already asked for arrive.
+  const pauseAfterIt = async () => {
+    doc.pauseRun();
+    const at = gates.length;
+    gates.at(-1)(`Part ${at}.`);
+    await waitUntil(() => doc.getSnapshot().draft.target.includes(`Part ${at}.`), 500);
+  };
+  const resume = async () => {
+    const [calls, asked] = [route.calls.length, gates.length];
+    doc.resumeRun();
+    await waitUntil(() => gates.length > asked, 500);
+    return route.calls[calls].body;
+  };
+  doc.startTranslateRun();
+  await waitUntil(() => gates.length === 1, 500);
+  await pauseAfterIt();
+  // Untouched, Core cuts the source as before and `done` names its units.
+  assert.equal((await resume()).scope, undefined);
+  await pauseAfterIt();
+  // A sentence picked out of a waiting paragraph is no unit of Core's: without a scope it answers done_misaligned.
+  const { source, target } = doc.getSnapshot().draft;
+  const at = source.indexOf('丙段');
+  const from = target.indexOf('Part 2.');
+  assert.equal(doc.recordAlignment({ start: at, end: at + 4, text: source.slice(at, at + 4) },
+    { start: from, end: from + 7, text: 'Part 2.' }), true);
+  const { scope, done } = await resume();
   assert.ok(scope?.length, 'the ranges to translate are named');
   assert.ok(done.every(part => scope.every(range => part.end <= range.start || part.start >= range.end)));
   doc.pauseRun();

@@ -34,10 +34,12 @@ both directions. The v4 schema rejects v5 content (`tests/manuscript-v5.test.mjs
 `contracts/manuscript-v6/` is the container contract that persists a structured
 localization skeleton and the paragraphs a person edited or confirmed, and still writes a
 lower format when neither is present. `contracts/manuscript-v7/` adds session entity
-profiles as its 17th top-level key under the same minimal-version rule. Both are authored
-here with their shared fixtures, and the Windows client pinned in
-`contracts/windows-ref.txt` reads, writes and rejects them alike, so the parity
-statements above cover v1 to v7.
+profiles as its 17th top-level key under the same minimal-version rule.
+`contracts/manuscript-v8/` adds `translation_state`, what is translated and who changed it,
+as its 18th key; a save always writes v8, whatever the file holds, and only the separate
+compatible copy writes a lower format. All are authored here with their shared fixtures,
+and the Windows client pinned in `contracts/windows-ref.txt` reads, writes and rejects
+them alike, so the parity statements above cover v1 to v8.
 
 The structure-check and ambiguous-mention contracts also run against the live Core: a
 review sent with `ambiguous-mention-v1` returns the unsettled name last and unjudged, an

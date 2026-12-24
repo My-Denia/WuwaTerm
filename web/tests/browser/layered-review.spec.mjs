@@ -115,12 +115,12 @@ test('an ambiguous single character is folded after the judged findings, not cou
   expect(rec.reviews[1].resolutions).toEqual([{ mention_id: `${rng(SOURCE, '椿')[0]}:${rng(SOURCE, '椿')[1]}:椿`, choice: 'official_pair', candidate_id: hash('candidate:椿') }]);
   expect(rec.reviewHeaders[1]['x-wuwaterm-review-features']).toBe('dense-128,reason-v1,ambiguous-mention-v1');
 
-  // The saved file is v5: it records the feature, keeps the ambiguous finding and holds no structure finding.
+  // The saved file records the feature, keeps the ambiguous finding and holds no structure finding.
   await page.locator('.layer-structure').getByRole('button', { name: fill(L.l1Run, { n: 1 }), exact: true }).click();
   await expect(page.locator('.structure-finding')).toHaveCount(1);
   const saved = await downloadFrom(page, M.review.save);
   const file = parseWorkfile(saved.text);
-  expect(file.format).toBe('wuwaterm-manuscript-v5');
+  expect(file.format).toBe('wuwaterm-manuscript-v8');
   expect(file.review_features).toEqual(['ambiguous-mention-v1']);
   expect(file.history.at(-1).report.findings.at(-1).reason).toBe('ambiguous_mention');
   expect(saved.text.includes('number_missing')).toBe(false);

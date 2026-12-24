@@ -1,7 +1,8 @@
 // Shared store types, constants, pure manuscript helpers, and internal host
 // contract for the WuwaTerm workbench controller submodules. Zero React imports.
 import { normalizeEntityProfilesForSave, type EntityProfile } from './entity-profiles.ts';
-import { draftForSave } from './draft-ownership.ts';
+import { alignmentsForCopy, translationStateFor } from './draft-ownership.ts';
+import type { TranslationState } from './ownership-state.ts';
 import type { Notice } from './ownership.ts';
 import type { SegmentDraft } from './document-stream.ts';
 import {
@@ -20,7 +21,7 @@ import {
 } from './manuscript.js';
 import { msg } from './messages.ts';
 import { paragraphProtectionForSave } from './workbench-protection.ts';
-import { CAPABILITY_TRANSLATION_CONTEXT } from './semantic-review.js';
+import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { longHoldsWork } from './semantic-state.js';
 import type { StructureState } from './structure-layer.ts';
 import {
@@ -383,6 +384,8 @@ export type TranslateRunPlan = {
   expectedTarget: string;
   /** The user changed the translation while the run was writing it. */
   edited?: boolean;
+  /** The rows the run's last write left translated: a pairing made or dropped since names other ones. */
+  leftDone?: string;
   trackTmModelCalls?: boolean;
   /** Freshly resolved server basis captured when an incremental TM run started, used to filter stale few-shot candidates. */
   tmBasis?: TmServiceBasis;
@@ -417,8 +420,6 @@ export type CommitInput = {
   notice?: string | null;
   remember?: boolean;
   invalidated?: readonly InvalidatedAlignment[];
-  /** Draft changes clear contextTrimmed; a machine translation commit passes the request's flag to keep it. */
-  contextTrimmed?: boolean;
   extraPatch?: (nextSemantic: SemanticState, serial: number | null) => Partial<WorkbenchSnapshot>;
 };
 
@@ -453,8 +454,6 @@ export type WorkbenchRuntimeState = {
   runAbort: AbortController | null;
   inflight: { key: string; attempt: number } | null;
   translateRun: TranslateRunPlan | null;
-  /** The manuscript was paired by its paragraphs when it was opened, and no press has said which of it is taken as done. */
-  inferred: boolean;
   pairAbort: AbortController | null;
   waitTimeout: unknown;
   waitInterval: unknown;
@@ -619,19 +618,13 @@ export type WorkfileExtras = {
   formatEnvelope?: FormatEnvelopeV6 | null;
   paragraphProtection?: readonly ParagraphProtectionEntry[];
   entityProfiles?: readonly EntityProfile[];
+  /** Who translated what. Left out, it is taken from the draft; null writes a copy without it, for older clients. */
+  translationState?: TranslationState | null;
 };
 
 /**
- * The draft and the long-mode records as the file keeps them: alignments are written only where reopening would
- * otherwise pair the texts differently, and the records then move to the segments those alignments give.
- */
-export function savedState(draft: Draft, long: LongState): { draft: Draft; long: LongState } {
-  const saved = draftForSave(draft).draft;
-  return { draft: saved, long: saved === draft ? long : reconcileLong(long, draft, saved) };
-}
-
-/**
- * The manuscript payload: the v1/v2 parts and, for long-mode term review, the v3 parts (manuscript-v3 SPEC "Writing").
+ * The manuscript payload: the v1/v2 parts, for long-mode term review the v3 parts (manuscript-v3 SPEC "Writing"), and the
+ * translation state (manuscript-v8).
  * `basis` is the session basis, so a record whose result another live response superseded is written stale.
  * Throws long_state_out_of_sync when the long state does not line up with the segments.
  */
@@ -643,10 +636,13 @@ export function manuscriptBody(
   basis: SessionBasis,
   extras: WorkfileExtras = {},
 ) {
-  const saved = savedState(nextDraft, semantic.long);
-  const parts = workfileParts(saved.long, saved.draft, { basis });
+  const state = extras.translationState === undefined ? translationStateFor(nextDraft) : extras.translationState;
+  // Without the state the alignments are all a file says about what is translated; the records follow what it keeps.
+  const draft = state ? nextDraft : { ...nextDraft, alignments: alignmentsForCopy(nextDraft) };
+  const long = draft.alignments === nextDraft.alignments ? semantic.long : reconcileLong(semantic.long, nextDraft, draft);
+  const parts = workfileParts(long, draft, { basis });
   const base = {
-    ...saved.draft,
+    ...draft,
     direction: directionOf(nextDraft),
     choices: nextChoices,
     history: nextReports.map(cleanSnapshot),
@@ -657,6 +653,7 @@ export function manuscriptBody(
     ...(extras.paragraphProtection?.length ? { paragraph_protection: paragraphProtectionForSave(extras.paragraphProtection, nextDraft.target) } : {}),
     // Trimmed before handing to the v7 container writer; empty profiles keep v6 or lower.
     ...(extras.entityProfiles?.length ? { entity_profiles: normalizeEntityProfilesForSave(extras.entityProfiles) } : {}),
+    ...(state ? { translation_state: state } : {}),
   };
   return semanticWorkfileParts(base, semantic);
 }
@@ -742,9 +739,9 @@ export function resolvePromptReferences(
   return null;
 }
 
-/** Whether personal references can be shared with the model: Core says so through these two capabilities. */
+/** Whether personal references can be shared with the model: a translation takes them when Core says both. */
 export function userMemoryContextOn(capabilities: readonly string[] | null): boolean {
-  return Boolean(capabilities?.includes(CAPABILITY_TRANSLATION_CONTEXT) && capabilities.includes(CAPABILITY_USER_MEMORY_CONTEXT));
+  return Boolean(capabilities?.includes(CAPABILITY_DOCUMENT_TRANSLATION) && capabilities.includes(CAPABILITY_USER_MEMORY_CONTEXT));
 }
 
 /** Whether a translation reports the references it used: Core can, and the user asked for them. */

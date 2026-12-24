@@ -259,13 +259,13 @@ test('the banner counts the segments that were not paired, keeps the layout and 
   await expect(chips(page).nth(4).getByRole('button', { name: S.manualClose, exact: true })).toBeVisible();
 });
 
-test('a saved manuscript with not_evaluated reasons is a v4 file, and reopening it shows the groups and the reasons again', async ({ page, context }) => {
+test('a saved manuscript keeps not_evaluated reasons, and reopening it shows the groups and the reasons again', async ({ page, context }) => {
   const rec = await open(page);
   await load(page, camellyaManuscript({ withMismatch: false }), 4);
   await check(page, rec, 4);
   const saved = await downloadFrom(page, M.review.save);
   const file = parseWorkfile(saved.text);
-  expect(file.format).toBe('wuwaterm-manuscript-v4');
+  expect(file.format).toBe('wuwaterm-manuscript-v8');
   const reasons = file.segments.flatMap(r => (r.result ? r.result.findings : [])).filter(f => Object.hasOwn(f, 'reason')).map(f => f.reason).sort();
   expect(reasons).toEqual(['no_target_region', 'not_a_term', 'ordinary_word']);
   const again = await context.newPage();
@@ -293,7 +293,7 @@ test('a saved manuscript with not_evaluated reasons is a v4 file, and reopening 
   await expect(groups(again)).toHaveCount(0);
 });
 
-test('a segment with more than 32 findings is stored, grouped place by place and saved as a v4 file', async ({ page }) => {
+test('a segment with more than 32 findings is stored, grouped place by place and saved', async ({ page }) => {
   const rec = await open(page);
   await load(page, denseManuscript(), 3);
   await check(page, rec, 3);
@@ -308,8 +308,8 @@ test('a segment with more than 32 findings is stored, grouped place by place and
   await filterButton(page, 'all').click();
   await expect(places(camellya)).toHaveCount(52);
   const saved = parseWorkfile((await downloadFrom(page, M.review.save)).text);
-  // More than 32 findings alone make the file v4 (no reason is involved).
-  expect(saved.format).toBe('wuwaterm-manuscript-v4');
+  // More than 32 findings are kept (no reason is involved).
+  expect(saved.format).toBe('wuwaterm-manuscript-v8');
   expect(saved.segments[0].result.findings).toHaveLength(52);
   expect(saved.segments[0].result.findings.some(f => Object.hasOwn(f, 'reason'))).toBe(false);
 });

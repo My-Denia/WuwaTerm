@@ -3,7 +3,7 @@
 // By the translate button in manuscript mode: what a long source will do, continuing a partial translation, and the
 // running translation's progress. It subscribes by itself so the run clock does not re-render the editors.
 import { memo, useDeferredValue, useEffect, useMemo, useRef, type ReactNode } from 'react';
-import { hasWritten, planOf } from '../../../lib/draft-ownership.ts';
+import { noticesToSay, planOf } from '../../../lib/draft-ownership.ts';
 import { scalarLength } from '../../../lib/editor-coords';
 import { isLong } from '../../../lib/long-review.ts';
 import { fill, msg } from '../../../lib/messages';
@@ -65,12 +65,11 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
     () => (runActive ? null : doc.resumableTranslate(deferred.draft, deferred.lastTranslation)),
     [deferred, doc, runActive],
   );
-  // What was not translated, or left to the user, by line. Only where this page or the file says which part translates
-  // which: two texts that merely differ are the mismatch notice's business.
+  // What was not translated, or left to the user, by line.
   const notices = useMemo(() => {
     // What the press took as done shows from the start of the run: an edit of the source during it ends the line numbers.
     const hand = handNotices?.source === deferred.draft.source ? handNotices.notices : [];
-    const current = runActive || !hasWritten(deferred.draft) ? [] : planOf(deferred.draft).notices;
+    const current = runActive ? [] : noticesToSay(deferred.draft);
     return deferred.draft.target.trim() ? [...hand, ...current] : [];
   }, [deferred.draft, handNotices, runActive]);
   const translating = run.kind === 'translate';
@@ -98,8 +97,9 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
     };
   }, [resumeText, deferred.draft]);
 
-  // One explanation at a time: the run's report gives way once the boxes no longer match it.
-  const showRun = translating && !guess && (runActive || doc.translateRunMatches());
+  // One explanation at a time: the run's report gives way once the boxes no longer match it, and it never says the
+  // translation is complete beside the offer to go on with what still waits.
+  const showRun = translating && !guess && (runActive || (doc.translateRunMatches() && !(run.phase === 'done' && resumeText === 'known')));
   // Edits can take the progress report away while the run can still go on: its way to continue must not go with it.
   const offer = (resumeText === 'known' || !!resumeRun) && !showRun;
   const inBlock = !!guess || offer;

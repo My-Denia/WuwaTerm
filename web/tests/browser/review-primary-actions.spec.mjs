@@ -12,6 +12,7 @@ const ZH = {
   submit: '检查译文', check: '检查术语', fresh: '仅获取新依据', undo: '撤销修订',
   clear: '清空稿件', save: '保存稿件', import: '导入稿件',
   exportTxt: '导出译文', exportResult: '导出当前结果', exportMarkdown: '导出 Markdown 报告',
+  saveCompatible: '另存兼容副本',
   importFile: '选择稿件文件',
 };
 const EN = {
@@ -138,15 +139,15 @@ test('the input form and its check action precede every manuscript file tool', a
   // The exact existing draft-tool block, still one uncollapsed sibling block.
   expect(order.draftOutsideForm).toBe(true);
   expect(order.collapsed).toBe(false);
-  expect(order.controlTags).toEqual(['BUTTON', 'BUTTON', 'BUTTON', 'BUTTON', 'BUTTON', 'BUTTON']);
-  // The last three are folded into the export menu.
-  expect(order.labels).toEqual([ZH.clear, ZH.save, ZH.import, ZH.exportTxt, ZH.exportResult, ZH.exportMarkdown]);
+  expect(order.controlTags).toEqual(Array(7).fill('BUTTON'));
+  // The last four are folded into the export menu.
+  expect(order.labels).toEqual([ZH.clear, ZH.save, ZH.import, ZH.exportTxt, ZH.exportResult, ZH.exportMarkdown, ZH.saveCompatible]);
   // DOM hierarchy: the block follows the form with only the hidden file input and the save-state line between them.
   expect(order.between).toEqual(['INPUT[file]', 'P']);
   expect(order.draftAfterForm).toBe(true);
   // Rendered/accessibility-tree order: primary submit before every draft button.
-  expect(order.checkBeforeDraftButtons).toEqual([true, true, true, true, true, true]);
-  await expect(page.locator('.draft-actions button')).toHaveCount(6);
+  expect(order.checkBeforeDraftButtons).toEqual(Array(7).fill(true));
+  await expect(page.locator('.draft-actions button')).toHaveCount(7);
 });
 
 for (const [name, viewport] of [['desktop', { width: 1280, height: 720 }], ['390px', { width: 390, height: 844 }]]) {
@@ -265,8 +266,10 @@ test('with no report yet, save/import/export really work and send no review requ
   await expectEditorValue(page, '#review-source', SOURCE);
   await expectEditorValue(page, '#review-target', TARGET);
 
-  const resaved = await downloadFrom(page, ZH.save);
-  expect(resaved.text).toBe(file);
+  // Saved again it is a v8 manuscript; the compatible copy is the file as it was.
+  const resaved = JSON.parse((await downloadFrom(page, ZH.save)).text);
+  expect([resaved.format, resaved.source, resaved.target]).toEqual(['wuwaterm-manuscript-v8', SOURCE, TARGET]);
+  expect((await downloadFrom(page, ZH.saveCompatible)).text).toBe(file);
 
   expect(reviews).toHaveLength(0);
 });

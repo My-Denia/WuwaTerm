@@ -1,11 +1,12 @@
 // Which text of each state of the manuscript is translated (lib/ownership.ts). It is kept beside the draft objects, so
 // undo and redo bring back what held in that state; it is never stored. Offsets are Unicode scalars. Zero React imports.
 import { directionOf } from './direction.js';
-import { validAlignments } from './manuscript.js';
 import {
-  Document, Parts, edit, export_alignments, inferable, offsets, plan, realign, replace_pair, SPACE, strip,
-  type AlignmentRow, type DoneRow, type Owner, type Piece, type Plan, type Ref, type SeedUnit, type Unit,
+  Document, Parts, edit, offsets, plan, realign, replace_pair, SPACE, strip, untranslatedSpans,
+  type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref,
+  type SeedUnit, type Unit,
 } from './ownership.ts';
+import { decodeState, encodeState, INFERRED, type TranslationState } from './ownership-state.ts';
 import { diffSplice } from './semantic-run.js';
 import { scalarOffset, type Draft } from './workbench-model.ts';
 
@@ -22,6 +23,8 @@ const documents = new WeakMap<Draft, Document | null>();
 const plans = new WeakMap<Document, Plan>();
 /** The units a translation of this page wrote, as opposed to what was read from the texts themselves. */
 const written = new WeakSet<Unit>();
+/** Whether a state's pairing was inferred from its paragraphs and no press has said so yet (Windows `edits.inferred`). */
+const unsaid = new WeakMap<Draft, boolean>();
 
 export function documentOf(draft: Draft): Document {
   let doc = documents.get(draft);
@@ -218,6 +221,8 @@ function apply(doc: Document, side: Side, changes: readonly TextChange[]): Docum
 
 /** Carry what is translated over one edit of the draft. A draft already known keeps its own. */
 export function followDraft(before: Draft, after: Draft, known?: () => DraftChanges): void {
+  // What the person has been told stays true through an edit.
+  if (!unsaid.has(after)) unsaid.set(after, isUnsaid(before));
   // Turned to the other direction, the texts are read afresh.
   if (documents.has(after) || directionOf(before) !== directionOf(after)) return;
   let doc = documentOf(before);
@@ -245,6 +250,7 @@ export function alignDraft(before: Draft, after: Draft): void {
 export function unalignDraft(before: Draft, after: Draft): void {
   const doc = documentOf(before);
   const left = after.alignments;
+  unsaid.set(after, left === null ? !!after.target.trim() : isUnsaid(before));
   if (!left?.length) {
     documents.set(after, byParagraphs(doc));
     return;
@@ -298,58 +304,35 @@ function unitSpans(parts: Iterable<Piece>): Map<Unit, Range> {
   return found;
 }
 
-/** The keys that own the text of `range`; null when some of it has none. */
-function keysOf(parts: Iterable<Piece>, range: Range): Set<Owner> | null {
-  const found = new Set<Owner>();
-  let at = 0;
-  for (const part of parts) {
-    const end = at + part.text.length;
-    if (at < range.end && end > range.start && !SPACE.test(part.text[0]!)) {
-      if (!part.owners.length) return null;
-      for (const owner of part.owners) found.add(owner);
-    }
-    at = end;
+/** The source characters that have no translation. */
+function waiting(doc: Document): Set<number> {
+  const out = new Set<number>();
+  for (const [a, b] of untranslatedSpans(doc)) {
+    for (let at = a; at < b; at += 1) if (!SPACE.test(doc.source[at]!)) out.add(at);
   }
-  return found;
-}
-
-/** Whether no key of `keys` owns text outside `range`. */
-function within(parts: Iterable<Piece>, keys: ReadonlySet<Owner>, range: Range): boolean {
-  let at = 0;
-  for (const part of parts) {
-    const end = at + part.text.length;
-    if ((at < range.start || end > range.end) && part.owners.some(owner => keys.has(owner))) return false;
-    at = end;
-  }
-  return true;
+  return out;
 }
 
 /**
- * The document paired paragraph by paragraph. A pair `doc` already holds is left alone, so it keeps where its words came
- * from; the others are aligned as by hand, and nothing outside the pairs stays paired.
+ * The document once hand alignments give way to paragraph pairing, as the Windows client does it: those pairs, each
+ * keeping where its words came from. The held one unless the paragraphs match one to one: pairing a prefix of them could
+ * leave translated text to be translated again.
  */
 function byParagraphs(doc: Document): Document {
   const read = Document.reopen(doc.source, doc.target);
-  if (read.uncertain) return read;
+  if (read.uncertain) return doc;
   const targets = unitSpans(read.tgt);
-  const pairs = [...unitSpans(read.src)].map(([unit, source]) => ({ source, target: targets.get(unit)! }));
-  const holds = ({ source, target }: { source: Range; target: Range }) => {
-    const keys = keysOf(doc.src, source);
-    const said = keysOf(doc.tgt, target);
-    return !!keys && !!said && keys.size === said.size && [...keys].every(key => said.has(key))
-      && within(doc.src, keys, source) && within(doc.tgt, keys, target);
-  };
+  const pairs = [...unitSpans(read.src)].map(([unit, source]) => ({ source, target: targets.get(unit) }));
+  if (pairs.some(pair => !pair.target) || strip(doc.source.slice(pairs.at(-1)?.source.end ?? 0))) return doc;
   const source = offsets(doc.source);
   const target = offsets(doc.target);
-  const rows: AlignmentRow[] = pairs.filter(pair => !holds(pair)).map(pair => ({
+  const next = realign(doc, pairs.map(pair => ({
     source: { start: source.point(pair.source.start), end: source.point(pair.source.end) },
-    target: { start: target.point(pair.target.start), end: target.point(pair.target.end) },
-  }));
-  const paired = rows.length ? realign(doc, rows) : doc;
-  const between = (ranges: readonly Range[], length: number) => [{ start: 0, end: 0 }, ...ranges]
-    .map((range, index) => ({ start: range.end, end: ranges[index]?.start ?? length }));
-  const next = release(paired, between(pairs.map(pair => pair.source), doc.source.length),
-    between(pairs.map(pair => pair.target), doc.target.length));
+    target: { start: target.point(pair.target!.start), end: target.point(pair.target!.end) },
+  })));
+  // Pairing paragraphs must not call a line translated that was waiting.
+  const still = waiting(next);
+  if (!doc.uncertain && [...waiting(doc)].some(at => !still.has(at))) return doc;
   // A pair made anew over what this page translated is still this page's.
   if ([...doc.src].some(part => part.owners.some(owner => written.has(owner.unit)))) noteWritten(doc, next);
   return next;
@@ -501,12 +484,8 @@ export function noteChosen(
     { start: at.point(found), end: at.point(found + value.length) }, [], true));
 }
 
-export type SavedDraft = { draft: Draft; unaligned: boolean };
-
-type Rows = NonNullable<Draft['alignments']>;
-
 /** Whether `held` calls some text translated that is still waiting. */
-function overstates(held: Rows, found: Plan, source: string): boolean {
+function overstates(held: NonNullable<Draft['alignments']>, found: Plan, source: string): boolean {
   const at = offsets(source);
   return held.some(row => !!row.target && found.pending.some(slot => {
     const [a, b] = [Math.max(slot.start, row.source.start), Math.min(slot.end, row.source.end)];
@@ -514,64 +493,79 @@ function overstates(held: Rows, found: Plan, source: string): boolean {
   }));
 }
 
-/** Whether some text of `text` within `range` is in none of the `spans`, which are in order. */
-function uncovered(text: string, spans: readonly Range[], range: Range): boolean {
-  const at = offsets(text);
-  const open = (from: number, to: number) => !!strip(text.slice(at.unit(from), at.unit(Math.max(from, to))));
-  let from = range.start;
-  for (const span of spans) {
-    if (span.end <= from || span.start >= range.end) continue;
-    if (open(from, span.start)) return true;
-    from = span.end;
-  }
-  return open(from, range.end);
+/**
+ * The alignments of a copy without the translation state. It has nothing else to say what is translated, so there none
+ * may call untranslated text translated.
+ */
+export function alignmentsForCopy(draft: Draft): Draft['alignments'] {
+  const held = draft.alignments;
+  return held !== null && draft.target.trim() && overstates(held, planOf(draft), draft.source) ? null : held;
 }
 
-/** Whether `held` misses, or calls waiting, something that `rows` show as translated: reopening would ask for it again. */
-function leavesOut(held: Rows, rows: Rows, source: string, target: string): boolean {
-  const paired = held.filter(item => item.target);
-  const sources = paired.map(item => item.source);
-  const targets = paired.map(item => item.target!);
-  return rows.some(row => !!row.target && (uncovered(source, sources, row.source) || uncovered(target, targets, row.target)));
+/** The units a translation, the memory or the texts themselves paired, not ones a person only typed. */
+function notTyped(doc: Document): Set<Unit> {
+  const out = new Set<Unit>();
+  for (const part of doc.src) for (const { unit } of part.owners) if (!unit.human || unit.baseline !== null) out.add(unit);
+  for (const part of doc.tgt) if (part.original) for (const { unit } of part.owners) out.add(unit);
+  return out;
 }
 
-/** Whether `held` pairs all of the translation: reopening then has nothing left to pair in order with what waits. */
-function claimsAll(held: Rows, target: string): boolean {
-  const spans = held.flatMap(row => (row.target ? [row.target] : [])).sort((a, b) => a.start - b.start);
-  return !!spans.length && !uncovered(target, spans, { start: 0, end: offsets(target).length });
+export function isUnsaid(draft: Draft): boolean {
+  return unsaid.get(draft) ?? (draft.alignments === null && !!draft.target.trim() && !wroteHere(draft));
 }
 
 /**
- * The draft as a manuscript file keeps it. A manuscript without alignments is read back by pairing paragraphs, so what
- * is known here is written only where that pairing would differ, and alignments it already has stay while they still
- * hold. `unaligned`: the file cannot hold it.
+ * Whether it is known which part translates which: a person paired them, or this page's translations or the file say so
+ * and not only the paragraphs. A saved file keeps both and not which page wrote the words, so this decides alike before
+ * a save and after reopening.
  */
-export function draftForSave(draft: Draft): SavedDraft {
-  const plain = { draft, unaligned: false };
-  // Only a state this page has followed knows more than its texts and alignments say.
-  if (!documents.get(draft) || !draft.target.trim()) return plain;
-  const found = planOf(draft);
-  const held = draft.alignments;
-  // A translation only typed here, with nothing from a model, the memory or a file to keep apart, is paired as ever.
-  const paired = found.done.filter(row => row.target !== undefined);
-  if (held === null && !(paired.length && (hasWritten(draft) || paired.some(row => row.origin === 'machine')))) return plain;
-  // Never paired and the paragraphs say which part is which. Not enough where this page translated part and the rest
-  // waits: after reopening it offers to go on only from what the file says.
-  const inferred = held === null && inferable(found.document);
-  if (inferred && !hasWritten(draft)) return plain;
-  const overstated = held !== null && overstates(held, found, draft.source);
-  // Where this page translated nothing, the alignments a file came with stay as the edits left them, unless they now
-  // call translated something that is not, or something waits beside translation they do not pair: reading the file
-  // back would pair that with what waits.
-  if (held !== null && !overstated && !wroteHere(draft) && (!found.pending.length || claimsAll(held, draft.target))) {
-    return plain;
-  }
-  const rows = export_alignments(found.document) as Rows | null;
-  if (!rows || !validAlignments(rows, draft.source, draft.target)) {
-    // Saved plain without a word only where the page itself had nothing to say about the pairing.
-    if (inferred && !found.pending.length && !found.notices.length) return plain;
-    return { draft: overstated ? { ...draft, alignments: null } : draft, unaligned: true };
-  }
-  if (held !== null && !overstated && !leavesOut(held, rows, draft.source, draft.target)) return plain;
-  return { draft: { ...draft, alignments: rows }, unaligned: false };
+export const pairingKnown = (draft: Draft): boolean => draft.alignments !== null || (hasWritten(draft) && !isUnsaid(draft));
+
+// What an edit leaves untranslated or stale. Beside pairs already held, so do 'manual' and 'ambiguous': translation left
+// over was taken for a part, or nobody can tell which part it belongs to.
+const LEFT_BY_EDITS: ReadonlySet<NoticeKind> = new Set(['blocked', 'mixed', 'rewrite']);
+const LEFT_BESIDE_PAIRS: ReadonlySet<NoticeKind> = new Set(['manual', 'ambiguous']);
+
+/**
+ * The plan's notices the page says. All of them where it is known which part translates which; else two texts that
+ * merely differ are the mismatch notice's business, and only the lines that will not be translated are named: without
+ * them nothing on the page tells.
+ */
+export function noticesToSay(draft: Draft): readonly Notice[] {
+  const { notices } = planOf(draft);
+  if (pairingKnown(draft)) return notices;
+  const held = notices.some(({ kind }) => LEFT_BESIDE_PAIRS.has(kind))
+    && [...documentOf(draft).src].some(part => part.owners.length > 0);
+  return notices.filter(({ kind }) => LEFT_BY_EDITS.has(kind) || (held && LEFT_BESIDE_PAIRS.has(kind)));
+}
+
+/** A state shown in place of another keeps what it had been told, or is told apart by its texts. */
+export const settleUnsaid = (draft: Draft): void => void unsaid.set(draft, isUnsaid(draft));
+
+/** A translate press has said which part is taken as translated, for this state and what it writes. */
+export const markSaid = (draft: Draft): void => void unsaid.set(draft, false);
+
+const states = new WeakMap<Document, TranslationState>();
+
+/** The `translation_state` a manuscript file keeps of the draft (contracts/manuscript-v8). */
+export function translationStateFor(draft: Draft): TranslationState {
+  const doc = documentOf(draft);
+  const inferred = isUnsaid(draft);
+  let state = states.get(doc);
+  if (!state || !!(state.flags & INFERRED) !== inferred) states.set(doc, state = encodeState(doc, inferred, false));
+  return state;
+}
+
+/**
+ * Hold what an opened manuscript says of who translated what. False when its state does not fit the texts: the draft is
+ * then read from them like a file without one.
+ */
+export function readTranslationState(draft: Draft, value: unknown): boolean {
+  const read = decodeState(value, draft.source, draft.target);
+  if (!read) return false;
+  documents.set(draft, read.document);
+  unsaid.set(draft, read.inferred);
+  // Said already: which part is translated is known here, as before the file was saved.
+  if (!read.inferred) for (const unit of notTyped(read.document)) written.add(unit);
+  return true;
 }
