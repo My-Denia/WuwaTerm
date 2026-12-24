@@ -37,6 +37,11 @@ export type TranslationState = {
   removed_target: [string, number[]][];
 };
 
+/** The keys of a state; the schema allows no other. */
+const KEYS = new Set([
+  'version', 'flags', 'source', 'target', 'attrs', 'owners', 'units', 'removed_source', 'removed_target',
+]);
+
 /** Lengths and offsets in the snapshot count Unicode scalars. */
 const points = (text: string) => text.length - (text.match(/[\ud800-\udbff][\udc00-\udfff]/g)?.length ?? 0);
 
@@ -202,7 +207,7 @@ const tuple = (value: unknown, size: number): unknown[] => (list(value).length =
 export function decodeState(value: unknown, source: string, target: string): { document: Document; inferred: boolean } | null {
   try {
     const state = value as Partial<Record<keyof TranslationState, unknown>>;
-    if (count(state.version) !== STATE_VERSION) return null;
+    if (count(state.version) !== STATE_VERSION || Object.keys(state).some(key => !KEYS.has(key))) return null;
     const flags = count(state.flags, 8);
 
     const reader = (body: string) => {
