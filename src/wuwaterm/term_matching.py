@@ -13,6 +13,7 @@ import unicodedata
 from collections import OrderedDict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 from .cjk_span import (
@@ -32,6 +33,51 @@ from .term_classification import is_derived_name_entry
 
 
 ReferenceCandidates = dict[str, tuple[tuple[str, str, str], ...]]
+
+
+class LockableSurfaces(tuple):
+    """Eligible locking surfaces carrying snapshot-derived metadata.
+
+    Every consumer already treats the lockable set as an immutable tuple:
+    iteration, unpacking, equality, concatenation and the id-keyed matcher
+    cache all keep working on a tuple subclass. ``single_char_sources``,
+    ``excluded_sources`` and ``surface_categories`` are request-invariant
+    views derived when the dictionary snapshot is built, so they die with the
+    snapshot instead of living in a process-wide cache.
+    """
+
+    single_char_sources: tuple[tuple[str, tuple[str, str]], ...]
+    excluded_sources: frozenset[str]
+    surface_categories: Mapping[str, frozenset[str]]
+
+    def __new__(
+        cls,
+        items: Sequence[tuple[str, tuple[str, str]]],
+        *,
+        single_char_sources: tuple[tuple[str, tuple[str, str]], ...] = (),
+        excluded_sources: frozenset[str] = frozenset(),
+        surface_categories: Mapping[str, frozenset[str]] = MappingProxyType({}),
+    ) -> LockableSurfaces:
+        self = tuple.__new__(cls, items)
+        self.single_char_sources = single_char_sources
+        self.excluded_sources = excluded_sources
+        self.surface_categories = surface_categories
+        return self
+
+
+def english_surface_categories(
+    entries: Iterable[TermEntry],
+) -> Mapping[str, frozenset[str]]:
+    """Map each English surface to the set of dictionary categories carrying it."""
+    alone: dict[str, frozenset[str]] = {}
+    categories: dict[str, frozenset[str]] = {}
+    for entry in entries:
+        if not entry.en or "\n" in entry.en or "\n" in entry.zh:
+            continue
+        found = alone.setdefault(entry.category, frozenset((entry.category,)))
+        known = categories.get(entry.en, found)
+        categories[entry.en] = found if known is found else known | found
+    return MappingProxyType(categories)
 
 
 @dataclass(frozen=True)
@@ -355,6 +401,7 @@ class TermSpanMatcher:
         include_plural: bool = True,
         official_equivalent_sources: frozenset[str] = frozenset(),
         name_boundary: NameBoundary | None = None,
+        surface_categories: Mapping[str, str | Iterable[str]] | None = None,
     ) -> TermSpanMatcher:
         """Compile one matcher for ``lockable``.
 
@@ -368,6 +415,12 @@ class TermSpanMatcher:
         :meth:`_rows_to_spans` still reports the canonical pair from
         ``lockable``.
         """
+        resolved_categories = (
+            surface_categories
+            if surface_categories is not None
+            else getattr(lockable, "surface_categories", None)
+        )
+
         def rows() -> Iterator[tuple[str, _ACPattern]]:
             for order, (source, official) in enumerate(lockable):
                 if not source:
@@ -394,7 +447,15 @@ class TermSpanMatcher:
                                 _KIND_NFKC, order, len(spelling), source, official, spelling
                             )
                 if include_plural:
-                    for suffix in _plural_suffix_candidates(source, official):
+                    cats = (
+                        resolved_categories.get(source)
+                        or resolved_categories.get(official[1])
+                        if resolved_categories is not None
+                        else None
+                    )
+                    for suffix in _plural_suffix_candidates(
+                        source, official, categories=cats
+                    ):
                         inflected = source + suffix
                         yield inflected, (
                             _KIND_PLURAL, order, len(inflected), inflected, (source, ""), source
@@ -699,6 +760,8 @@ def model_reference_candidates(
     sources: dict[str, tuple[str, str, str]],
     excluded: frozenset[str],
     pre_exclusion_sources: dict[str, tuple[str, str, str]] | None = None,
+    *,
+    surface_categories: Mapping[str, frozenset[str]] | None = None,
 ) -> ReferenceCandidates:
     """Keep competing official pairs and soft casing of derived names.
 
@@ -717,6 +780,11 @@ def model_reference_candidates(
     replacement.
     """
     ordered_entries = sorted(entries, key=is_derived_name_entry)
+    en_categories = (
+        surface_categories
+        if surface_categories is not None
+        else english_surface_categories(ordered_entries)
+    )
     folded_sources = (
         exact_lockable_source_records(ordered_entries)
         if pre_exclusion_sources is None
@@ -754,7 +822,10 @@ def model_reference_candidates(
         meanings = candidates.get(
             entry.en, ((entry.zh, entry.en, entry.category),)
         )
-        for form in (entry.en, *plural_forms(entry.en)):
+        for form in (
+            entry.en,
+            *plural_forms(entry.en, categories=en_categories.get(entry.en)),
+        ):
             for spelling in (form.lower(), form.upper()):
                 if (
                     spelling == form
@@ -873,6 +944,8 @@ class SoftCasingReferenceIndex:
 def soft_casing_reference_index(
     entries: Iterable[TermEntry],
     excluded: frozenset[str] = frozenset(),
+    *,
+    surface_categories: Mapping[str, frozenset[str]] | None = None,
 ) -> SoftCasingReferenceIndex:
     """Index established official English surfaces by case-folded spelling.
 
@@ -888,9 +961,15 @@ def soft_casing_reference_index(
     caller renders one reference line per meaning instead of choosing by
     iteration order.
     """
+    ordered = tuple(entries)
+    en_categories = (
+        surface_categories
+        if surface_categories is not None
+        else english_surface_categories(ordered)
+    )
     spellings: dict[str, tuple[tuple[str, str], ...]] = {}
     max_words = 1
-    for entry in entries:
+    for entry in ordered:
         english = entry.en
         if not english or "\n" in english or english in excluded:
             continue
@@ -901,7 +980,10 @@ def soft_casing_reference_index(
         if not is_eligible_lockable(english, (entry.zh, entry.en, entry.category)):
             continue
         pair = (entry.zh, entry.en)
-        for form in (english, *plural_forms(english)):
+        for form in (
+            english,
+            *plural_forms(english, categories=en_categories.get(english)),
+        ):
             words = _SOFT_CASING_WORD_RE.findall(form)
             # A spelling is only referenced when its own words, joined the way
             # the scan joins them, rebuild it exactly. ``Type-S Restorative``
@@ -930,8 +1012,12 @@ def exact_lockable_sources(
     This is the runtime lockable set before case variants and free-text
     exclusions, in runtime order, for the builder's corpus measurement.
     """
-    return tuple(
-        (source, (official[0], official[1]))
-        for source, official in exact_lockable_source_records(entries).items()
-        if is_eligible_lockable(source, official)
+    ordered = tuple(entries)
+    return LockableSurfaces(
+        tuple(
+            (source, (official[0], official[1]))
+            for source, official in exact_lockable_source_records(ordered).items()
+            if is_eligible_lockable(source, official)
+        ),
+        surface_categories=english_surface_categories(ordered),
     )

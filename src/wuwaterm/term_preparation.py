@@ -19,7 +19,7 @@ from .cjk_span import (
     classify_single_character_mention,
 )
 from .domain_knowledge import has_query_domain_context
-from .english_plural import plural_forms
+from .english_plural import NAME_CATEGORIES, plural_forms
 from .knowledge_probes import iter_latin_token_spans
 from .normalize import LINE_BREAK_RE, LINE_BREAKS, has_cjk, match_view
 from .text_spans import clause_units
@@ -27,6 +27,7 @@ from .protected_text import PLACEHOLDER_PREFIX, ProtectedText
 from .skill_references import SkillReference, skill_occurrences
 from .text_spans import paragraph_spans
 from .term_matching import (
+    LockableSurfaces,
     ReferenceCandidates,
     SoftCasingMatch,
     SoftCasingReferenceIndex,
@@ -42,7 +43,7 @@ from .term_matching import (
 
 # Names can be ordinary words in English; the model needs context to choose.
 # In the other direction every term is a reference so English can inflect it.
-CONTEXTUAL_REFERENCE_CATEGORIES = frozenset({"resonator", "speaker"})
+CONTEXTUAL_REFERENCE_CATEGORIES = NAME_CATEGORIES
 
 Lockable = tuple[tuple[str, tuple[str, str]], ...]
 Lock = tuple[str, str, str]
@@ -1577,6 +1578,23 @@ def _lock_mixed_single_char_names(
     return updated_text, tuple(new_locks), tuple(updated_refs)
 
 
+def _with_surface_categories(
+    lockable: Lockable,
+    categories: Mapping[str, str],
+) -> Lockable:
+    """Attach surface categories when a caller passed a plain lockable sequence."""
+    if not categories or getattr(lockable, "surface_categories", None):
+        return lockable
+    return LockableSurfaces(
+        lockable,
+        single_char_sources=getattr(lockable, "single_char_sources", ()),
+        excluded_sources=getattr(lockable, "excluded_sources", frozenset()),
+        surface_categories={
+            source: frozenset((cat,)) for source, cat in categories.items() if cat
+        },
+    )
+
+
 def _resolve_extended(
     lockable: Lockable,
     candidates: ReferenceCandidates,
@@ -1587,11 +1605,19 @@ def _resolve_extended(
     if matcher_factory is not None:
         matcher = matcher_factory()
         return matcher.lockable, matcher
-    return lockable + tuple(
+    extra = tuple(
         (source, choices[0][:2])
         for source, choices in candidates.items()
         if source in soft_sources and choices
-    ), None
+    )
+    if isinstance(lockable, LockableSurfaces):
+        return LockableSurfaces(
+            (*lockable, *extra),
+            single_char_sources=lockable.single_char_sources,
+            excluded_sources=lockable.excluded_sources,
+            surface_categories=lockable.surface_categories,
+        ), None
+    return (*lockable, *extra), None
 
 
 class _MatchView:
@@ -1740,6 +1766,8 @@ def prepare_term_segment(
     position_spans: Sequence[tuple[int, int]] | None = None,
 ) -> PreparedTerms:
     """Prepare one visible segment; offsets refer to its full visible context."""
+    if matcher is None:
+        lockable = _with_surface_categories(lockable, categories)
     candidates = reference_candidates if (to_chinese is not None and reference_candidates) else {}
     if soft_sources is None:
         if to_chinese is not None and candidates:
@@ -2076,6 +2104,8 @@ def prepare_protected_terms(
     soft_casing_index: SoftCasingReferenceIndex | None = None,
 ) -> PreparedTerms:
     """Merge segment results in source order with one placeholder namespace."""
+    if matcher is None:
+        lockable = _with_surface_categories(lockable, categories)
     segments = protected.visible_segments
     context_parts: list[str] = []
     offsets: list[int] = []

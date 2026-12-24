@@ -1581,7 +1581,9 @@ def test_plural_case_variants_exclusions_placeholders_and_exact_tie(monkeypatch,
         assert [(zh, en) for _, zh, en in translator.lock_terms(f"{variant} joins.").locks] == [("吟霖", "Yinlin")]
     assert translator.lock_terms("YINLINs join.").locks == ()
     locked_y = translator._lock_terms("Two Yinlins join.", allow_plural_inflection=True)
-    assert [(zh, en) for _, zh, en in locked_y.locks] == [("吟霖", "Yinlin")] and locked_y.restore(locked_y.locked_text, to_en=False) == "Two 吟霖 join."
+    assert locked_y.locks == () and locked_y.references == ()
+    locked_poss = translator._lock_terms("Yinlin's weapon is ready.", allow_plural_inflection=True)
+    assert [(zh, en) for _, zh, en in locked_poss.locks] == [("吟霖", "Yinlin")]
 
     phs = [ph for ph, _zh, _en in translator._lock_terms("Resonators and Terminals", allow_plural_inflection=True).locks]
     assert len(phs) == len(set(phs)) == 2 and all(ph not in "Resonators and Terminals" for ph in phs)

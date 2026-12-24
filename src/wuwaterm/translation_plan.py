@@ -65,7 +65,7 @@ from .evidence import (
     EvidenceMention,
     SenseCandidate,
 )
-from .english_plural import plural_forms
+from .english_plural import admits_number_inflection, plural_forms
 from .prompt_references import (
     PromptReferenceRecord,
     RenderedPromptReferences,
@@ -1646,7 +1646,9 @@ def render_compact_domain_knowledge(
         surface = group_facts[0].surface
         if not hint:
             continue
-        if source_text and not _find_surface_spans(source_text, surface):
+        if source_text and not _find_surface_spans(
+            source_text, surface, categories=group_facts[0].entity_type
+        ):
             continue
         line = f"{surface} — {hint}"
         if not _fits(
@@ -2074,10 +2076,17 @@ def _ascii_surface_pattern(form: str) -> re.Pattern[str]:
     )
 
 
-def _find_surface_span(source: str, surface: str) -> tuple[int, int] | None:
+def _find_surface_span(
+    source: str,
+    surface: str,
+    *,
+    categories: str | Iterable[str] | None = None,
+) -> tuple[int, int] | None:
     if not source or not surface:
         return None
-    forms = tuple(dict.fromkeys((surface, *plural_forms(surface))))
+    forms = tuple(
+        dict.fromkeys((surface, *plural_forms(surface, categories=categories)))
+    )
     if surface.isascii():
         # Boundary-aware matching before any raw prefix search: "Resonator"
         # must cover the whole "Resonators" and never stop at its stem.
@@ -2096,10 +2105,17 @@ def _find_surface_span(source: str, surface: str) -> tuple[int, int] | None:
     return None
 
 
-def _find_surface_spans(source: str, surface: str) -> tuple[tuple[int, int], ...]:
+def _find_surface_spans(
+    source: str,
+    surface: str,
+    *,
+    categories: str | Iterable[str] | None = None,
+) -> tuple[tuple[int, int], ...]:
     if not source or not surface:
         return ()
-    forms = tuple(dict.fromkeys((surface, *plural_forms(surface))))
+    forms = tuple(
+        dict.fromkeys((surface, *plural_forms(surface, categories=categories)))
+    )
     if surface.isascii():
         ascii_spans: set[tuple[int, int]] = set()
         for form in forms:
@@ -2114,7 +2130,7 @@ def _find_surface_spans(source: str, surface: str) -> tuple[tuple[int, int], ...
         start = source.find(surface, start + len(surface))
     if raw_spans:
         return tuple(raw_spans)
-    span = _find_surface_span(source, surface)
+    span = _find_surface_span(source, surface, categories=categories)
     return (span,) if span is not None else ()
 
 
@@ -2124,7 +2140,9 @@ def _candidate_ledger_spans(
     surface_norm = normalize_text(candidate.source_surface)
     if not surface_norm:
         return ()
-    surface_spans = _find_surface_spans(source, candidate.source_surface)
+    surface_spans = _find_surface_spans(
+        source, candidate.source_surface, categories=candidate.entity_type
+    )
     valid = tuple(
         (start, end)
         for start, end in candidate.matched_source_spans
@@ -2825,6 +2843,22 @@ def render_context_instruction(
     return text
 
 
+class _OfficialSurfaces(tuple):
+    """Segment official surfaces plus those that never expand for plural."""
+
+    non_plural: frozenset[str]
+
+    def __new__(
+        cls,
+        items: Iterable[str],
+        *,
+        non_plural: frozenset[str] = frozenset(),
+    ) -> _OfficialSurfaces:
+        self = tuple.__new__(cls, items)
+        self.non_plural = non_plural
+        return self
+
+
 def official_source_surfaces(
     locks: Sequence[tuple[str, str, str]],
     references: Sequence[TermReference],
@@ -2848,6 +2882,7 @@ def official_source_surfaces(
     official pair is not.
     """
     surfaces: dict[str, None] = {}
+    ref_categories: dict[str, set[str]] = {}
     for reference in references:
         for value in (
             reference.source,
@@ -2855,14 +2890,27 @@ def official_source_surfaces(
         ):
             if value:
                 surfaces.setdefault(value, None)
+                if reference.category:
+                    ref_categories.setdefault(value, set()).add(reference.category)
         for occurrence in reference.occurrences:
             if occurrence.matched_text:
                 surfaces.setdefault(occurrence.matched_text, None)
+                if reference.category:
+                    ref_categories.setdefault(occurrence.matched_text, set()).add(
+                        reference.category
+                    )
+    locked: set[str] = set()
     lock_index = 2 if to_chinese else 1
     for lock in locks:
         if len(lock) > lock_index and lock[lock_index]:
             surfaces.setdefault(lock[lock_index], None)
-    return tuple(surfaces)
+            locked.add(lock[lock_index])
+    non_plural = frozenset(
+        surface
+        for surface, cats in ref_categories.items()
+        if surface not in locked and cats and not admits_number_inflection(cats)
+    )
+    return _OfficialSurfaces(surfaces, non_plural=non_plural)
 
 
 @dataclass(frozen=True)

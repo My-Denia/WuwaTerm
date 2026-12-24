@@ -31,7 +31,7 @@ from .constants import (
     FREE_TEXT_LOCK_EXCLUSIONS_KEY,
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
 )
-from .english_plural import number_variants, plural_forms
+from .english_plural import NAME_CATEGORIES, number_variants, plural_forms
 from .exclusion_metadata import (
     parse_free_text_lock_exclusions,
     parse_free_text_zh_lock_exclusions,
@@ -99,11 +99,6 @@ REASON_AMBIGUOUS_REPEAT = "ambiguous_repeat"
 REASON_AMBIGUOUS_MENTION = "ambiguous_mention"
 _SURROGATE_MIN = "\ud800"
 _SURROGATE_MAX = "\udfff"
-
-# Categories whose English form is a proper name. A translation spells such a
-# name in its plural or not at all; accepting a reversed singular would make the
-# name answer to an unrelated word (Mars / Mar, Wishes / Wish).
-_PLURAL_ONLY_CATEGORIES = frozenset({"resonator", "speaker"})
 
 
 class ReviewRequestError(ValueError):
@@ -525,8 +520,11 @@ def _review_patterns(
         for spelling in spelling_candidates(surface):
             if spelling in nfkc_spellings:
                 yield spelling, _REVIEW_AC_NFKC, order, surface, one_char_mode
-        if any(entry.en == surface for entry in surface_entries):
-            for inflected in plural_forms(surface):
+        en_categories = tuple(
+            entry.category for entry in surface_entries if entry.en == surface
+        )
+        if en_categories:
+            for inflected in plural_forms(surface, categories=en_categories):
                 yield inflected, _REVIEW_AC_PLURAL, order, surface, one_char_mode
 
 
@@ -1307,30 +1305,28 @@ def _target_occurrences(
     # variant that is itself another candidate's exact form stays exact, so an
     # ambiguous dictionary keeps its existing exact-form verdicts.
     #
-    # Names take the plural-only rule: reversing a name would manufacture a
-    # different proper noun, so the speaker "Mars" must never accept the month
-    # "Mar" and "Wishes" must never accept "Wish". Every other category also
-    # accepts the singular, because a Chinese term is just as often translated
-    # in the singular (海蚀 -> "Waveworn Phenomenon").
+    # Names never inflect for number (see ``english_plural``): adding "s" would
+    # equate distinct characters (Eri / Eris) and stripping "s" would manufacture
+    # an unrelated word (Mars / Mar, Wishes / Wish). Countable categories accept
+    # both singular and plural (海蚀 -> "Waveworn Phenomenon", 共鸣者 ->
+    # "Resonators").
     #
     # The whole candidate set, not just the forms this mention asserts, owns
     # the exact spellings: after selecting "Wave", its plural "Waves" is still
     # the other candidate's official form and must not become an inflection of
     # the chosen one.
     all_candidate_forms = frozenset(_candidate_forms(candidates, direction))
-    name_forms = {
-        _official_form(candidate, direction)
-        for candidate in candidates
-        if candidate.category in _PLURAL_ONLY_CATEGORIES
-    }
+    form_categories: dict[str, set[str]] = {}
+    for candidate in candidates:
+        form_categories.setdefault(
+            _official_form(candidate, direction), set()
+        ).add(candidate.category)
     plural_variants = {
         form: (
             tuple(
                 variant
-                for variant in (
-                    plural_forms(form)
-                    if form in name_forms
-                    else number_variants(form)
+                for variant in number_variants(
+                    form, categories=form_categories.get(form)
                 )
                 if variant not in all_candidate_forms
             )
@@ -1966,12 +1962,12 @@ def _lowercase_ordinary_hit(
 
     Names are excluded (resonator, speaker): a lowercase spelling of a proper
     name is a casing decision, not evidence that the sentence means an
-    ordinary word, and `_PLURAL_ONLY_CATEGORIES` already governs those.
+    ordinary word, and ``NAME_CATEGORIES`` already governs those.
     """
     if direction != "en" or not candidates or not forms:
         return False
     if any(
-        candidate.category in _PLURAL_ONLY_CATEGORIES for candidate in candidates
+        candidate.category in NAME_CATEGORIES for candidate in candidates
     ):
         return False
     if any(form != form.capitalize() for form in forms):

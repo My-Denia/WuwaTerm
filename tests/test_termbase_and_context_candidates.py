@@ -50,6 +50,8 @@ from wuwaterm.translation_plan import (
     canonical_json,
     detect_document_register,
     detect_register,
+    non_official_entity_profiles,
+    non_official_renderings,
     official_source_surfaces,
     render_context_instruction,
     resolve_request_policy_from_env,
@@ -154,7 +156,7 @@ def test_official_precedence_rules_and_render_gate():
 @pytest.mark.parametrize(
     ("surface", "official"),
     [
-        ("Yinlins", "Yinlin"),
+        ("Resonators", "Resonator"),
         ("Forte  Circuit", "Forte Circuit"),
         ("yinlin", "Yinlin"),
     ],
@@ -182,6 +184,52 @@ def test_official_collision_keys_stay_exact_without_a_plural_rule():
     assert collides_with_official(" 今汐 ", keys)
     assert not collides_with_official("今汐s", keys)
     assert not collides_with_official("Yin", official_collision_keys(("Yinlin",)))
+
+
+def test_unrecorded_name_plus_s_does_not_collide_with_official_person_in_glossary_or_memory():
+    official = official_source_surfaces(
+        (),
+        (
+            TermReference("Eri", "映里", "Eri", "speaker"),
+            TermReference("Mars", "玛尔斯", "Mars", "speaker"),
+            TermReference("Resonator", "共鸣者", "Resonator", "core_term"),
+        ),
+        to_chinese=True,
+    )
+    keys = official_collision_keys(official)
+    assert collides_with_official("Eri", keys)
+    assert not collides_with_official("Eris", keys)
+    assert collides_with_official("Mars", keys)
+    assert not collides_with_official("Mar", keys)
+    assert collides_with_official("Resonators", keys)
+    # User glossary and document-anchor memory for Eris survive beside Eri.
+    selected = select_prompt_references(
+        _glossary(
+            _ref("Eris", "厄里斯", direction="zh"),
+            _ref("Resonators", "异能者", direction="zh"),
+            direction="zh",
+        ),
+        direction="zh",
+        official_surfaces=official,
+    )
+    assert [(ref.source, ref.target) for ref in selected] == [("Eris", "厄里斯")]
+    kept_renderings = non_official_renderings(
+        (
+            EstablishedRendering(source="Eris", target="厄里斯"),
+            EstablishedRendering(source="Eri", target="错译"),
+            EstablishedRendering(source="Resonators", target="异能者"),
+        ),
+        official,
+    )
+    assert [(r.source, r.target) for r in kept_renderings] == [("Eris", "厄里斯")]
+    kept_profiles = non_official_entity_profiles(
+        (
+            EntityProfile(name="Eris", rendering="厄里斯"),
+            EntityProfile(name="Eri", rendering="错译"),
+        ),
+        official,
+    )
+    assert [(p.name, p.rendering) for p in kept_profiles] == [("Eris", "厄里斯")]
 
 
 # --------------------------------------------------------------------------

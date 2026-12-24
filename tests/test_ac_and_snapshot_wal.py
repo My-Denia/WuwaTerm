@@ -110,8 +110,14 @@ def _naive_select_term_spans(
 
     if allow_plural_inflection:
         exact_bounds = {(span.start, span.end) for span in spans}
+        resolved_categories = getattr(lockable, "surface_categories", None)
         for order, (source, official) in enumerate(lockable):
-            for suffix in _plural_suffix_candidates(source, official):
+            cats = (
+                resolved_categories.get(source) or resolved_categories.get(official[1])
+                if resolved_categories is not None
+                else None
+            )
+            for suffix in _plural_suffix_candidates(source, official, categories=cats):
                 inflected = source + suffix
                 _scan_surface(
                     inflected,

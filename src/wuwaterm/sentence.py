@@ -614,6 +614,7 @@ class _ExpectedTerm:
     protected: bool = False
     quote_pair: tuple[str, str] | None = None
     continuation: str | None = None
+    categories: tuple[str, ...] = ()
 
 
 # Guidance the request itself marks as "may well be an ordinary word": the
@@ -650,6 +651,7 @@ def _expected_terms_from_positions(
                 targets,
                 (_lf_span(source, start, end),),
                 obligation=span_obligation.get((start, end), "preferred"),
+                categories=tuple(given.values()),
             )
         )
     return tuple(terms)
@@ -700,6 +702,7 @@ def _expected_terms_from_ledger(
                     protected=True,
                     quote_pair=quote_pair,
                     continuation=continuation,
+                    categories=(sense.entity_type,) if sense.entity_type else (),
                 )
             )
             continue
@@ -1452,7 +1455,11 @@ def _name_slots(text: str, term: _ExpectedTerm) -> tuple[tuple[int, int], ...]:
     """
     quote_spans = _quote_spans(text)
     slots: set[tuple[int, int]] = set(quote_spans)
-    for surface in (term.surface, *plural_forms(term.surface), *term.targets):
+    for surface in (
+        term.surface,
+        *plural_forms(term.surface, categories=term.categories or None),
+        *term.targets,
+    ):
         if not surface:
             continue
         for pos in _token_positions(text, surface):

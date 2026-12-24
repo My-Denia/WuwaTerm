@@ -918,7 +918,10 @@ def _prompt_candidate_has_domain_context(
     """
     own_norm = normalize_text(candidate.source_surface)
     full_spans = _full_surface_variant_spans(
-        text, norm_index, candidate.source_surface
+        text,
+        norm_index,
+        candidate.source_surface,
+        categories=candidate.entity_type,
     )
     reliable_spans = [
         span
@@ -2046,7 +2049,10 @@ def evaluate_knowledge_admission(
             boundary_spans = tuple(
                 span
                 for span in _full_surface_variant_spans(
-                    text, norm_index, reliable.source_surface
+                    text,
+                    norm_index,
+                    reliable.source_surface,
+                    categories=reliable.entity_type,
                 )
                 if any(
                     span[0] < end and start < span[1]
@@ -2257,12 +2263,18 @@ def _full_surface_name_spans(
 
 
 def _full_surface_variant_spans(
-    text: str, index: NormalizedTextIndex, surface: str
+    text: str,
+    index: NormalizedTextIndex,
+    surface: str,
+    *,
+    categories: str | Iterable[str] | None = None,
 ) -> tuple[tuple[int, int], ...]:
     """Boundary-valid full occurrences of a surface and its official plurals."""
     if not surface.strip():
         return ()
-    forms = tuple(dict.fromkeys((surface, *plural_forms(surface))))
+    forms = tuple(
+        dict.fromkeys((surface, *plural_forms(surface, categories=categories)))
+    )
     spans: set[tuple[int, int]] = set()
     for form in forms:
         spans.update(_full_surface_name_spans(text, index, form))

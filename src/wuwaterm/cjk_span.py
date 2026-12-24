@@ -189,6 +189,14 @@ name, a character that official text rather uses as a word of its own decides
 nothing, and a name with a character few other names have is never judged. Other
 speakers keep the v16 rule. The matcher functions, lexicon slice and
 single-character name sets are the v12 ones.
+
+wuwaterm-cjk-matcher-v18 stops English singular/plural inflection on proper-name
+categories (``resonator`` and ``speaker``-only entries) on both translation and
+review paths, so an unrecorded name equal to ``<name> + s/es`` (``Eris`` vs
+``Eri``) never matches an existing character while countable categories keep
+their inflection. The matcher functions, lexicon slice and single-character name
+sets are unchanged; stored v17 resolution contexts and saved manuscript segment
+results go stale by the existing freshness rule.
 """
 
 from __future__ import annotations
@@ -382,4 +390,4 @@ def crosses_cjk_word_boundary(text: str, start: int, end: int) -> bool:
     return bool(native_lexicon_gate().crosses_cjk_word_boundary(text, start, end))
 
 
-MATCHER_REVISION = "9841e27d825cdf3ef075f6a31c205e963e7f8a04a3afcceb37f0937f3759d360"
+MATCHER_REVISION = "05217de33354f67c3043bb02e61ac7aefec384cc4fe33592ce66360b0d03d25b"
