@@ -1223,9 +1223,12 @@ def _stream_token_shifted(
     )
 
 
-def internal_placeholder_counts(text: str) -> Counter[str]:
+def internal_placeholder_counts(text: str, *, term_only: bool = False) -> Counter[str]:
     """Multiset of internal ``__WUWA_(TERM|HTML)_...__`` tokens in ``text``."""
-    return Counter(_INTERNAL_PLACEHOLDER_RE.findall(text))
+    tokens = _INTERNAL_PLACEHOLDER_RE.findall(text)
+    if term_only:
+        tokens = [tok for tok in tokens if tok.startswith("__WUWA_TERM_")]
+    return Counter(tokens)
 
 
 class StreamingGroupSplitter:

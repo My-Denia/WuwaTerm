@@ -528,8 +528,8 @@ def test_timeout_during_group_repair_and_slow_client_slot_release(sample_db, mon
             ref_doc,
             to_chinese=False,
         )
-        assert pair1.zh not in {r.source for r in prep_ref.group_locked[0].references}
-        assert pair0.zh not in {r.source for r in prep_ref.group_locked[1].references}
+        assert pair1.zh not in {r.source for r in prep_ref.units[0].locked.references}
+        assert pair0.zh not in {r.source for r in prep_ref.units[1].locked.references}
 
         ref_events: list[CompletedSegment] = []
         try:
