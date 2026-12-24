@@ -1838,6 +1838,49 @@ test('source edits mid-stream keep unchanged segments, cap requests under contin
   assert.ok(typingCtrl.getSnapshot().draft.target.includes(`TR-${LONG_PARAGRAPHS[2].slice(0, 2)}.`));
   typingCtrl.dispose();
 
+  // Skipping paragraph 0 after a typed edit, then undoing that edit back to the original source, leaves a leading gap
+  // before translated paragraphs: the continuation request must carry `scope` so paragraph 0 finishes instead of looping.
+  let gapReqs = 0;
+  let gapSent = [];
+  let releaseSkip;
+  const skipHold = new Promise(r => { releaseSkip = r; });
+  const gapCtrl = createWorkbenchController({
+    onPoolRefresh: () => {},
+    streamPost: async (_p, body) => {
+      const n = ++gapReqs;
+      gapSent.push(body);
+      const all = frames(body, text => `GAP-${text.slice(0, 2)}.`);
+      const enc = new TextEncoder();
+      return new Response(new ReadableStream({
+        async start(ctl) {
+          ctl.enqueue(enc.encode(all.slice(0, 2).join('')));
+          if (n === 1) {
+            await skipHold;
+            ctl.enqueue(enc.encode(all[2]));
+            await new Promise(r => setTimeout(r, 20));
+            gapCtrl.undo();
+            ctl.enqueue(enc.encode(all.slice(3).join('')));
+          } else {
+            ctl.enqueue(enc.encode(all.slice(2).join('')));
+          }
+          ctl.close();
+        },
+      }), { headers: SSE_HEADERS });
+    },
+  });
+  gapCtrl.editText('source', LONG_PARAGRAPHS.join('\n\n'));
+  gapCtrl.startTranslateRun();
+  await waitUntil(() => gapReqs === 1, 500);
+  await new Promise(r => setTimeout(r, 10));
+  const baseSrc = gapCtrl.getSnapshot().draft.source;
+  gapCtrl.editText('source', `${baseSrc.slice(0, 2)}错${baseSrc.slice(2)}`, { typed: { base: baseSrc, ranges: [{ from: 2, to: 2, insert: '错' }] } });
+  releaseSkip();
+  await waitUntil(() => gapCtrl.getSnapshot().run.phase === 'done', 1000);
+  assert.equal(gapReqs, 2);
+  assert.ok(Array.isArray(gapSent[1].scope) && gapSent[1].scope.length === 1, 'leading gap continuation must carry scope');
+  assert.equal(gapCtrl.getSnapshot().draft.target, `GAP-${LONG_PARAGRAPHS[0].slice(0, 2)}.\n\nGAP-${LONG_PARAGRAPHS[1].slice(0, 2)}.\n\nGAP-${LONG_PARAGRAPHS[2].slice(0, 2)}.`);
+  gapCtrl.dispose();
+
   // Editing or deleting a later paragraph, or editing the in-flight paragraph once, keeps unchanged segments and finishes cleanly.
   for (const [label, mutate, expectedTarget] of [
     ['edit-later', s => s.replace(LONG_PARAGRAPHS[2].slice(0, 6), '改后段落开头'), `EN-${LONG_PARAGRAPHS[0].slice(0, 2)}.\n\nEN-${LONG_PARAGRAPHS[1].slice(0, 2)}.\n\nEN-改后.`],

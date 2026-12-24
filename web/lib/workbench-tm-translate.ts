@@ -370,7 +370,8 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     draft: sentDraft,
     to: plan.direction,
     scope,
-    whole: plan.kind === 'blank' && !planned.notices.length && asLeft,
+    // Core's own cut runs past a gap left before translated paragraphs, so only a trailing remainder goes without a scope.
+    whole: plan.kind === 'blank' && !planned.notices.length && asLeft && planned.done.every(row => row.start < planned.pending[0]!.start),
     done: planned.done,
     drafts: true,
     maxUnits: DOCUMENT_SOURCE_LIMIT,
@@ -379,7 +380,8 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   let liveDraft: ReturnType<typeof draftSlot> | null = null;
   let deliveredCount = 0;
   let skipped = false;
-  const sourceEdited = (latest: Draft) => !plan.staged && latest.source !== sentDraft.source && Boolean(latest.source.trim());
+  const sourceEdited = (latest: Draft) => !plan.staged && Boolean(latest.source.trim())
+    && (latest.source !== sentDraft.source || latest.target === plan.expectedTarget);
   try {
     const result = await translateDocument(host.streamPost, body, signal, {
       start: event => {
