@@ -1,8 +1,8 @@
 // Which text of a manuscript is translated already (lib/ownership.ts).
 //
 // fixtures/document-ownership.json is a byte-for-byte copy of contracts/document-ownership.json in
-// My-Denia/WuwaTerm-Windows at 56d48ad, the case table of the module this one is a port of. Both sides run the same
-// file: change it there and copy it again. The driver below follows tests/test_document_ownership.py.
+// My-Denia/WuwaTerm-Windows at c3e4743 (pull request 164), the case table of the module this one is a port of. Both sides
+// run the same file: change it there and copy it again. The driver below follows tests/test_document_ownership.py.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';

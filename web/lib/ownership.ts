@@ -508,19 +508,31 @@ function _recover(
   return doc.with({ [name]: _bind(parts, patches), [removed]: saved });
 }
 
-export type Splice = { side: Side; start: number; end: number; text: string };
+/**
+ * Whole lines of the translation rewritten, `line` one for one or `run` lines that do not pair off. The new ones stay
+ * with every owner of the old, also one that stands on a neighbouring line too.
+ */
+export type Rewrite = 'line' | 'run';
+export type Splice = { side: Side; start: number; end: number; text: string; rewrite?: Rewrite };
 
 /** One replacement of `start:end`; a list is one history step, each splice placed in what the one before it left. */
 export function edit(doc: Document, side: Side, start: number, end: number, text: string): Document;
 export function edit(doc: Document, splices: readonly Splice[]): Document;
 export function edit(doc: Document, side: Side | readonly Splice[], start = 0, end = 0, text = ''): Document {
-  if (typeof side !== 'string') return side.reduce((now, splice) => edit(now, splice.side, splice.start, splice.end, splice.text), doc);
-  const at = offsets(doc[side]);
-  if (!(0 <= start && start <= end && end <= at.length)) throw new RangeError('invalid edit');
-  return _edit(doc, side, at.unit(start), at.unit(end), text);
+  const splices: readonly Splice[] = typeof side === 'string' ? [{ side, start, end, text }] : side;
+  return splices.reduce((now, splice) => {
+    const at = offsets(now[splice.side]);
+    if (!(0 <= splice.start && splice.start <= splice.end && splice.end <= at.length)) throw new RangeError('invalid edit');
+    return _edit(now, splice.side, at.unit(splice.start), at.unit(splice.end), splice.text, splice.rewrite);
+  }, doc);
 }
 
-function _edit(doc: Document, side: Side, start: number, end: number, text: string): Document {
+/**
+ * `mixed` on a translation piece says only that which of several lines are its owner's is unknown: a run writing more
+ * than one sets it, and nothing else does (the Windows client, whose selection command reads it, gets it with the file).
+ * On the source it marks text that took in words with no owner.
+ */
+function _edit(doc: Document, side: Side, start: number, end: number, text: string, rewrite?: Rewrite): Document {
   const name = side === 'source' ? 'src' : 'tgt';
   const removed = side === 'source' ? 'removed_src' : 'removed_tgt';
   const old = doc[side];
@@ -539,7 +551,12 @@ function _edit(doc: Document, side: Side, start: number, end: number, text: stri
   const a = Math.max(rfind(old, '\n', start), rfind(old, '\r', start)) + 1;
   const ends = [old.indexOf('\n', end), old.indexOf('\r', end)].filter(found => found >= 0);
   const b = ends.length ? Math.min(...ends) : old.length;
-  const mixed = lost.size > 0 && [...deleted].some(p => (!p.owners.length || p.mixed) && hasInk(p.text));
+  // Whose owners, and marks, the new text takes on.
+  const taken = rewrite ? new Set([...deleted].flatMap(p => p.owners)) : lost;
+  const mixed = taken.size > 0 && (side === 'source'
+    ? [...deleted].some(p => (!p.owners.length || p.mixed) && hasInk(p.text))
+    : (rewrite === 'run' && text.split(/\r\n|\r|\n/).filter(hasInk).length > 1)
+      || [...deleted].some(p => p.mixed && hasInk(p.text)));
   // Separate the touched line from untouched pieces on both sides.
   const [left, before_line] = _cut(head, head.size - _line_span(head.reversed()));
   const [after_line, right] = _cut(rest, _line_span(rest));
@@ -568,7 +585,7 @@ function _edit(doc: Document, side: Side, start: number, end: number, text: stri
     }
     const choices = [added.length ? null : l, index === lines.length - 1 ? r : null].filter(p => p !== null);
     const donor = choices.find(p => !p.owners.length) ?? choices[0] ?? null;
-    const keys = [...new Set([...lost, ...(donor?.owners ?? [])])];
+    const keys = [...new Set([...taken, ...(donor?.owners ?? [])])];
     append(added, _pieces(line, keys, false, mixed || !!donor?.mixed));
   });
   const combined = lhs.concat(added, rhs);
