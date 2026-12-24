@@ -147,7 +147,7 @@ export type RunKind = 'term' | 'semantic' | 'translate';
 export type RunItem = { key: string; index: SegmentIndex; status: RunItemStatus; code: string | null; attempt?: number; waited?: number | null; requestId?: string | null };
 export type RunState = {
   kind: RunKind | null; phase: RunPhase; items: RunItem[]; waitUntil: number | null; stopCode: string | null; stopRequestId?: string | null; stopRetryAfter?: number | null;
-  streak?: { code: string | null; count: number };
+  streak?: { code: string | null; count: number }; progress?: { done: number; total: number } | null;
 };
 /** Non-text incremental TM reuse receipt (ADR 0023): counts and provenance only, never segment text. */
 export type TmRunReceipt = {

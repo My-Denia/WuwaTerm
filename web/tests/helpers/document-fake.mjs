@@ -28,17 +28,24 @@ export function plan(body) {
   return { all, pending, unit, text: unit ? Array.from(body.source).slice(unit.core_start, unit.core_end).join('') : '', direction: direction(body) };
 }
 
-/** The frames of one request, in order. `translation` is what the model wrote for `plan(body).text`. */
+/**
+ * The frames of one request, in order. A string `translation` answers one pending unit (with `unit_limit` if more wait);
+ * a function `(text, unit, index) => string` answers every pending unit up to `body.max_units` in one stream.
+ */
 export function frames(body, translation, { requestId = 'req-document', kind = 'llm', drafts = [], extra = {} } = {}) {
-  const { all, pending, unit, direction: to } = plan(body);
+  const { all, pending, direction: to } = plan(body);
   const out = [frame('start', { request_id: requestId, direction: to, units: all.length, remaining: pending.length })];
-  if (unit) {
+  const source = Array.from(body.source);
+  const multi = typeof translation === 'function';
+  const delivered = pending.slice(0, multi ? (body.max_units ?? pending.length) : 1);
+  delivered.forEach((unit, index) => {
+    const text = source.slice(unit.core_start, unit.core_end).join('');
     out.push(frame('unit', unit));
-    for (const text of drafts) out.push(frame('draft', { start: unit.start, text }));
-    out.push(frame('segment', { ...unit, text: translation, kind, dictionary_miss: false, ...extra }));
-  }
-  const left = pending.length - (unit ? 1 : 0);
-  out.push(frame('complete', { status: left ? 'partial' : 'done', ...(left ? { reason: 'unit_limit' } : {}), usage: { model_calls: unit ? 1 : 0 } }));
+    for (const draft of drafts) out.push(frame('draft', { start: unit.start, text: draft }));
+    out.push(frame('segment', { ...unit, text: multi ? translation(text, unit, index) : translation, kind, dictionary_miss: false, ...extra }));
+  });
+  const left = pending.length - delivered.length;
+  out.push(frame('complete', { status: left ? 'partial' : 'done', ...(left ? { reason: 'unit_limit' } : {}), usage: { model_calls: delivered.length } }));
   return out;
 }
 

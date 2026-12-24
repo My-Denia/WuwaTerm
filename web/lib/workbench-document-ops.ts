@@ -21,7 +21,7 @@ import { refsFrom } from './document-plan.ts';
 import {
   alignDraft, changeOf, changesFromEditor, followDraft, noteChosen, noteReplaced, type TextChange, unalignDraft,
 } from './draft-ownership.ts';
-import { draftSlot, translateUnit } from './document-stream.ts';
+import { draftSlot, translateDocument } from './document-stream.ts';
 import { highlightSegments, revisionOf } from './review-report.js';
 import { diffSplice } from './semantic-run.js';
 import { emptySemantic, freshSemantic, longHoldsWork, mapSemanticEdit } from './semantic-state.js';
@@ -1156,7 +1156,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
     const sourceChars = chars(source);
     // Core trims a draft; the checked text keeps the source's leading blank lines.
     const lead = source.slice(0, source.length - source.trimStart().length);
-    const result = await translateUnit(host.streamPost, body, abort.signal, {
+    const result = await translateDocument(host.streamPost, body, abort.signal, {
       start: event => show({ direction: event.direction, totalSegments: Math.max(1, event.units), stage: 'starting', requestId: event.request_id }),
       unit: () => show({ stage: 'translating' }),
       draft: text => { if (!gone()) liveDraft.write(lead + text); },
