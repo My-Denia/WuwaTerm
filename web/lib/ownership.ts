@@ -892,9 +892,18 @@ function _export(given: Document): { rows: _Row[]; merged: Set<_Row> } | null {
     return null;
   }
 
+  // Such a row can be cut between its lines without changing what reopening reads, so a long unit still fits: the join
+  // below puts back as many lines as one row holds.
+  const cut = rows.flatMap((row): _Row[] => {
+    const [a, b, x, y] = row;
+    if (x === null || merged.has(row) || !even(a, b, x, y!)) return [row];
+    const said = _rows(t.slice(x, y!));
+    return _rows(s.slice(a, b)).map(([i, j], n): _Row => [a + i, a + j, x + said[n]![0], x + said[n]![1]]);
+  });
+
   let joined: _Row[] = [];
   let open = false;
-  for (const row of rows) {
+  for (const row of cut) {
     const prev = joined.at(-1);
     const fits = row[2] !== null && even(row[0], row[1], row[2], row[3]!);
     if (fits && open && !hasInk(s.slice(prev![1], row[0])) && !hasInk(t.slice(prev![3]!, row[2]!))

@@ -83,3 +83,16 @@ test('a segment translated again replaces only its own pair, counted in code poi
   assert.deepEqual(plan(next).done.map(row => [row.start, row.end, row.target, row.origin]),
     [[0, 1, 'new', 'machine'], [3, 4, 'b', 'machine']]);
 });
+
+// A unit of long paragraphs holds more than one workfile row takes; its lines still pair, so each gets a row of its own.
+// Without it the file held no alignments, and reopening by paragraphs gave an inserted line its neighbour's translation.
+test('a long unit whose lines pair is saved line by line', () => {
+  const source = '甲。\n\n乙。\n\n丙。';
+  const target = `${'A'.repeat(1100)}\n\n${'B'.repeat(1100)}\n\nC`;
+  const seeded = Document.seed(source, target, [{ start: 0, end: 10, left: 0, right: target.length }]);
+  const doc = edit(seeded, 'source', 8, 8, '丁。\n\n');
+  const rows = export_alignments(doc);
+  assert.ok(rows);
+  const again = plan(Document.reopen(doc.source, doc.target, rows));
+  assert.deepEqual(again.pending, plan(doc).pending);
+});
