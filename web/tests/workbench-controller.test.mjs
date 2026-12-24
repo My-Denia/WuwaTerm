@@ -10,9 +10,10 @@ import {
   makeChoice, remapAlignmentsForTargetFill, remapAlignmentsForTargetSplice, remapForSplice, remapForTargetFill, sanitizeDuplicateChoices, serializeWorkfile,
 } from '../lib/manuscript.js';
 import { freshSemantic, issueStatus } from '../lib/semantic-state.js';
-import { CAPABILITY_TRANSLATION_STREAM } from '../lib/knowledge-inspect.js';
+import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import { admitRequest } from '../lib/shared-pool.js';
-import { proxyTranslationRequest, proxyTranslationStreamRequest } from '../lib/wuwaterm-proxy.js';
+import { proxyDocumentTranslationRequest } from '../lib/wuwaterm-proxy.js';
+import { documentResponse, documentRoute, doneTexts, frame, frames, plan, SSE_HEADERS } from './helpers/document-fake.mjs';
 import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
 import { FRESH_MATCHER_REVISION, fixture, freshApiReport } from './fixtures/manuscript.mjs';
 import { defaultSemanticResponse, semanticResponse } from './helpers/semantic-fixture.mjs';
@@ -321,24 +322,17 @@ test('reopened v3/v4 manuscript: live-basis probe -> term check -> extend on cha
 
 test('piece translation, pair translation with epoch guard, and clean dispose()', async () => {
   const clock = makeClock(1_700_000_000_000);
-  const translateCalls = [];
   let heldCall = null;
-
-  const doc = createWorkbenchController({
-    clock,
-    initialCapabilities: ['translation-context-v1'],
-    onPoolRefresh: () => {},
-    post: async (path, body, options) => {
-      assert.equal(path, '/api/translations');
-      translateCalls.push({ body, signal: options?.signal });
-      if (heldCall) {
-        const currentGate = heldCall;
-        heldCall = null;
-        await currentGate.promise;
-      }
-      return jsonResponse({ text: `EN(${body.text.slice(0, 12)})` });
-    },
+  const route = documentRoute(async text => {
+    if (heldCall) {
+      const currentGate = heldCall;
+      heldCall = null;
+      await currentGate.promise;
+    }
+    return `EN(${text.slice(0, 12)})`;
   });
+
+  const doc = createWorkbenchController({ clock, onPoolRefresh: () => {}, streamPost: route.streamPost });
 
   // 1. Piece translation over a 2-paragraph blank-target long manuscript (>2000 scalars).
   const p1 = `第一段${'甲'.repeat(1100)}。`;
@@ -346,10 +340,10 @@ test('piece translation, pair translation with epoch guard, and clean dispose()'
   doc.editText('source', `${p1}\n\n${p2}`);
   doc.startTranslateRun();
   await waitUntil(() => doc.getSnapshot().run.phase === 'done');
-  assert.equal(translateCalls.length, 2);
-  assert.deepEqual(translateCalls[0].body.context, {});
-  assert.ok(translateCalls[1].body.context.before.source.length > 0);
-  assert.ok(translateCalls[1].body.context.before.target.includes('EN('));
+  assert.equal(route.calls.length, 2);
+  assert.equal(route.calls[0].body.done, undefined);
+  assert.deepEqual(doneTexts(route.calls[1].body).map(text => text.trim()), [p1]);
+  assert.ok(route.calls[1].body.done[0].target.startsWith('EN('));
   assert.equal(doc.getSnapshot().notice, 'sem:translateRunDone');
   assert.ok(doc.getSnapshot().draft.target.includes('\n\n'));
 
@@ -368,9 +362,11 @@ test('piece translation, pair translation with epoch guard, and clean dispose()'
   const epochBefore = doc.getSnapshot().documentEpoch;
   const pairGate = deferred();
   heldCall = pairGate;
+  const sentBefore = route.calls.length;
   const pairPromise = doc.translatePair(0);
   assert.equal(doc.getSnapshot().pairTranslating, 0);
   assert.equal(isRunActive(doc.getSnapshot().run, doc.getSnapshot().pairTranslating), true);
+  await waitUntil(() => route.calls.length === sentBefore + 1);
 
   // Install a brand-new manuscript while pair translation is in flight.
   // The epoch guard drops the late response without mutating the new manuscript.
@@ -378,6 +374,7 @@ test('piece translation, pair translation with epoch guard, and clean dispose()'
   assert.equal(doc.getSnapshot().documentEpoch, epochBefore + 1);
   assert.equal(doc.getSnapshot().pairTranslating, null);
 
+  assert.equal(route.calls.at(-1).signal.aborted, true);
   pairGate.resolve();
   await pairPromise;
   assert.equal(doc.getSnapshot().draft.target, 'New draft.');
@@ -391,7 +388,7 @@ test('piece translation, pair translation with epoch guard, and clean dispose()'
   let disposedFlag = false;
   const doc2 = createWorkbenchController({
     clock: waitClock,
-    initialCapabilities: ['semantic-review-v1', 'translation-context-v1'],
+    initialCapabilities: ['semantic-review-v1'],
     onPoolRefresh: () => {},
     post: async (path, body, options) => {
       disposeSignals.push(options?.signal);
@@ -934,16 +931,14 @@ test('remapAlignmentsForTargetSplice and remapAlignmentsForTargetFill preserve v
 
 test('localized target edits, reopened batch resume, ready retranslate and undo preserve explicit alignments', async () => {
   const clock = makeClock();
-  const translateCalls = [];
+  let again = '';
+  const route = documentRoute(text => `[${text.slice(0, 6)}]${again}`);
   const doc = createWorkbenchController({
     clock,
     onPoolRefresh: () => {},
-    initialCapabilities: ['translation-context-v1', 'review-v2'],
+    initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION, 'review-v2'],
+    streamPost: route.streamPost,
     post: async (path, body) => {
-      if (path === '/api/translations') {
-        translateCalls.push(body);
-        return jsonResponse({ text: `[${body.text.slice(0, 6)}]` });
-      }
       if (path === '/api/semantic-reviews') {
         return jsonResponse(await semanticResponse(body, [
           {
@@ -989,7 +984,7 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
   assert.equal(doc.resumableTranslate(), 'known');
   doc.startTranslateRun();
   await waitUntil(() => doc.getSnapshot().run.phase === 'done');
-  assert.equal(translateCalls.length, 2);
+  assert.equal(route.calls.length, 2);
   const afterBatch = doc.getSnapshot().draft;
   assert.equal(afterBatch.target, `${t1Init}\n\n[甲二。文文文]\n\n[甲三。文文文]`);
   assert.equal(afterBatch.alignments?.length, 3);
@@ -1015,18 +1010,65 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
   assert.equal(doc.getSnapshot().draft.target, `${t1Init}\n\n[甲二。文文文]\n\n[甲三。文文文]`);
   assert.equal(doc.getSnapshot().draft.alignments?.[0].target?.text, t1Init);
 
-  // 2. Short unaligned manuscript with existing translation must NOT offer partial-prefix resume;
-  // multi-segment unaligned partial-prefix DOES offer resume and keeps prefix + context.
-  load(doc, { source: '第一段。\n\n第二段。', target: '已有译文', direction: 'en', alignments: null });
-  assert.equal(doc.resumableTranslate(), null);
+  // A segment translated again reads differently: it stays the model's, in the next request too.
+  again = ' again';
+  await doc.translatePair(1);
+  doc.editText('source', `${doc.getSnapshot().draft.source}\n\n甲四。`);
+  route.calls.length = 0;
+  doc.startTranslateRun();
+  await waitUntil(() => doc.getSnapshot().run.phase === 'done');
+  assert.ok(route.calls[0].body.done.some(item => item.target.endsWith('again')));
+  assert.equal(route.calls[0].body.done.find(item => item.target.endsWith('again')).origin, 'machine');
+  again = '';
 
-  translateCalls.length = 0;
-  load(doc, { source: src3, target: 'Prefix one.', direction: 'en', alignments: null });
+  // 2. Fewer paragraphs in the translation than in the source offers to go on, however short the manuscript.
+  load(doc, { source: '第一段。\n\n第二段。', target: '已有译文', direction: 'en', alignments: null });
+  assert.equal(doc.resumableTranslate(), 'guess');
+
+  // Dropping every hand alignment of paragraphs that do not match one to one keeps who translated what; removing one
+  // row lets go of what it paired.
+  const three = '甲地。\n\n乙地。\n\n丙地。';
+  const two = 'One.\n\nThree.';
+  const rows = [
+    { source: { start: 0, end: 3, text: '甲地。' }, target: { start: 0, end: 4, text: 'One.' } },
+    { source: { start: 10, end: 13, text: '丙地。' }, target: { start: 6, end: 12, text: 'Three.' } },
+  ];
+  for (const [drop, waits] of [
+    [() => doc.clearAlignments(), '乙地。'], [() => doc.resetAlignments(), '乙地。'], [() => doc.removeAlignment(1), '丙地。'],
+  ]) {
+    load(doc, { source: three, target: two, direction: 'en', alignments: rows });
+    assert.equal(doc.resumableTranslate(), 'known');
+    drop();
+    route.calls.length = 0;
+    doc.startTranslateRun();
+    await waitUntil(() => doc.getSnapshot().run.phase === 'done');
+    assert.deepEqual(route.calls.map(call => plan(call.body).text), [waits]);
+  }
+  // Removing the only row re-pairs by paragraphs only when that calls nothing waiting translated (Windows
+  // `automatic`), so a wrong row's second paragraph still waits.
+  load(doc, { source: three, target: 'One.\n\nTwo.\n\nThree.', direction: 'en', alignments: null });
+  assert.equal(doc.recordAlignment(rows[0].source, { start: 0, end: 10, text: 'One.\n\nTwo.' }), true);
+  assert.equal(doc.resumableTranslate(), 'known', 'the wrong row leaves the second paragraph waiting');
+  doc.removeAlignment(0);
+  assert.equal(doc.resumableTranslate(), 'known');
+  // Kept, that row leaves the second paragraph waiting in the saved file too, not the one after it.
+  assert.equal(doc.recordAlignment(rows[0].source, { start: 0, end: 10, text: 'One.\n\nTwo.' }), true);
+  await doc.importFile(fileFromText('kept.json', doc.save().content));
+  route.calls.length = 0;
+  doc.startTranslateRun();
+  await waitUntil(() => doc.getSnapshot().run.phase === 'done');
+  assert.deepEqual(route.calls.map(call => plan(call.body).text), ['乙地。']);
+
+  route.calls.length = 0;
+  // What is left is more than one unit holds.
+  const long = paragraph => `${paragraph}${'文'.repeat(120)}`;
+  load(doc, { source: [p1, long(p2), long(p3)].join('\n\n'), target: 'Prefix one.', direction: 'en', alignments: null });
   assert.equal(doc.resumableTranslate(), 'guess');
   doc.startTranslateRun();
   await waitUntil(() => doc.getSnapshot().run.phase === 'done');
-  assert.equal(translateCalls.length, 2);
-  assert.deepEqual(translateCalls[0].context, { before: { source: p1.slice(-400), target: 'Prefix one.' } });
+  assert.deepEqual(route.calls.map(call => plan(call.body).text), [long(p2), long(p3)]);
+  assert.deepEqual(route.calls.map(call => call.body.done.map(item => item.target)),
+    [['Prefix one.'], ['Prefix one.', '[甲二。文文文]']]);
   assert.equal(doc.getSnapshot().draft.target, 'Prefix one.\n\n[甲二。文文文]\n\n[甲三。文文文]');
 
   // 3. Localized semantic decision, reviseSegmentText, term occurrence replace, and applyTargetRevision preserve shifted alignments.
@@ -1353,16 +1395,14 @@ test('selectInspectorState ignores pure draft.target and draft.source typing edi
   doc.dispose();
 });
 
-// A manuscript of two pieces over the real Site proxy and shared pool, with Core stubbed behind either translation route.
+// A manuscript of two pieces over the real Site proxy and shared pool, with Core stubbed behind the document route.
 // `spent` uses up that many full-size translations of today's pool first; `refused` is Core's answer to the first send;
-// `site` stands in for the Site's stream route as the browser reaches it.
+// `stream` is the body Core answers with; `site` stands in for the Site's route as the browser reaches it.
 const PIECES = [`第一段${'甲'.repeat(1100)}。`, `第二段${'乙'.repeat(1100)}。`];
-const sseFrame = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-const startFrame = (id, text) => sseFrame('start', { request_id: id, protocol_version: 1, direction: 'en', total_segments: 1, segments: [{ index: 0, start: 0, end: Array.from(text).length }] });
 
-async function manuscript(capabilities, { spent = 0, refused, stream, site, env } = {}) {
+async function manuscript({ spent = 0, refused, stream, site } = {}) {
   const DB = createPool();
-  const environment = { ...fixtureEnvironment(DB), ...env };
+  const environment = fixtureEnvironment(DB);
   for (let i = 0; i < spent; i += 1) {
     assert.ok((await admitRequest(environment, 'translations', 2000)).ok);
     DB.advance(60);
@@ -1372,40 +1412,33 @@ async function manuscript(capabilities, { spent = 0, refused, stream, site, env 
   let refusal = refused;
   const fetchImpl = async (url, init) => {
     const respond = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
-    const events = body => new Response(body, { headers: { 'content-type': 'text/event-stream' } });
-    if (url.pathname.endsWith('v1/capabilities')) return respond({ api_version: 'v1', capabilities: [CAPABILITY_TRANSLATION_STREAM], request_id: 'caps' });
+    if (url.pathname.endsWith('v1/capabilities')) return respond({ api_version: 'v1', capabilities: [CAPABILITY_DOCUMENT_TRANSLATION], request_id: 'caps' });
     const body = JSON.parse(init.body);
-    const streamed = url.pathname.endsWith('/stream');
-    sent.push({ streamed, body });
+    sent.push(body);
     const id = `req-${sent.length}`;
-    if (streamed && stream) return events(stream(id, body.text));
+    if (stream) return new Response(stream(id, body), { headers: SSE_HEADERS });
     const error = refusal;
     refusal = undefined;
     // Core refuses before the stream opens, or, once it has, with an `error` event.
-    if (error && !(streamed && error.inStream)) return respond({ error: { code: error.code, message: 'no' }, request_id: id }, error.status, error.headers);
-    if (error) return events(startFrame(id, body.text) + sseFrame('error', { request_id: id, code: error.code, message: 'no', completed_segments: 0, retryable: true }));
-    const done = { kind: 'llm', text: `EN ${body.text.slice(0, 3)}`, direction: 'en', dictionary_miss: false, request_id: id };
-    if (!streamed) return respond(done);
-    return events(startFrame(id, body.text)
-      + sseFrame('segment', { index: 0, start: 0, end: Array.from(body.text).length, text: done.text, kind: 'llm', dictionary_miss: false, preview: true })
-      + sseFrame('complete', done));
+    if (error && !error.inStream) return respond({ error: { code: error.code, message: 'no' }, request_id: id }, error.status, error.headers);
+    if (error) {
+      return new Response(frames(body, '', { requestId: id })[0]
+        + frame('error', { request_id: id, code: error.code, message: 'no', retryable: true, usage: { model_calls: 0 } }), { headers: SSE_HEADERS });
+    }
+    return documentResponse(body, `EN ${plan(body).text.slice(0, 3)}`, { requestId: id });
   };
   const doc = createWorkbenchController({
     clock,
-    initialCapabilities: capabilities,
+    initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION],
     onPoolRefresh: () => {},
-    post: async (_path, input) => {
-      const response = await proxyTranslationRequest({ environment, input, fetchImpl });
-      return { response, value: await response.clone().json() };
-    },
-    streamPost: site ?? (async (_path, input, options) => proxyTranslationStreamRequest({ environment, input, fetchImpl, signal: options?.signal })),
+    streamPost: site ?? (async (_path, input, options) => proxyDocumentTranslationRequest({ environment, input, fetchImpl, signal: options?.signal })),
   });
   return { doc, DB, clock, sent };
 }
 
-test('a manuscript run is charged, paced and refused over the stream route as over the sync route', async () => {
-  const run = async (capabilities, scenario) => {
-    const { doc, DB, clock, sent } = await manuscript(capabilities, scenario);
+test('a manuscript run is charged, paced and refused through the Site proxy', async () => {
+  const run = async scenario => {
+    const { doc, DB, clock, sent } = await manuscript(scenario);
     doc.editText('source', PIECES.join('\n\n'));
     doc.startTranslateRun();
     const log = [];
@@ -1420,35 +1453,39 @@ test('a manuscript run is charged, paced and refused over the stream route as ov
     }
     doc.dispose();
     DB.close();
-    return { log, sends: sent.length, streamed: sent.filter(s => s.streamed).length };
+    return { log, sent };
   };
+  // What Core was sent in all: the two units, and once more the one it refused. The pool refuses before Core is asked.
   const scenarios = [
-    [{}, { phase: 'waiting', stopCode: null, waitFor: 60_000 }],
-    [{ spent: 6 }, { phase: 'paused', stopCode: 'translation_pool_exhausted' }],
-    [{ refused: { code: 'rate_limited', status: 429, headers: { 'retry-after': '7' } } }, { phase: 'stopped', stopCode: 'upstream_rate_limited', stopRequestId: 'req-1', stopRetryAfter: 7 }],
-    [{ refused: { code: 'llm_unavailable', status: 503, inStream: true } }, { phase: 'stopped', stopCode: 'llm_unavailable', stopRequestId: 'req-1' }],
-    [{ refused: { code: 'llm_budget_exhausted', status: 503, inStream: true } }, { phase: 'paused', stopCode: 'llm_budget_exhausted', stopRequestId: 'req-1' }],
-    // The Site has its stream route off: nothing was charged, so the segment goes out once, over the other route.
-    [{ env: { WUWATERM_DISABLE_STREAM_PROXY: '1' } }, { phase: 'waiting' }],
+    [{}, { phase: 'waiting', stopCode: null, waitFor: 60_000 }, 2],
+    [{ spent: 6 }, { phase: 'paused', stopCode: 'translation_pool_exhausted' }, 0],
+    [{ refused: { code: 'rate_limited', status: 429, headers: { 'retry-after': '7' } } }, { phase: 'stopped', stopCode: 'upstream_rate_limited', stopRequestId: 'req-1', stopRetryAfter: 7 }, 3],
+    [{ refused: { code: 'llm_unavailable', status: 503, inStream: true } }, { phase: 'stopped', stopCode: 'llm_unavailable', stopRequestId: 'req-1' }, 3],
+    [{ refused: { code: 'llm_budget_exhausted', status: 503, inStream: true } }, { phase: 'paused', stopCode: 'llm_budget_exhausted', stopRequestId: 'req-1' }, 3],
   ];
-  for (const [scenario, expected] of scenarios) {
-    const sync = await run([], scenario);
-    const stream = await run([CAPABILITY_TRANSLATION_STREAM], scenario);
-    for (const [key, value] of Object.entries(expected)) assert.equal(sync.log[0][key], value, key);
-    assert.deepEqual(stream.log, sync.log);
-    assert.equal(stream.sends, sync.sends);
-    assert.equal(sync.streamed, 0);
-    assert.equal(stream.streamed, scenario.env ? 0 : stream.sends);
+  for (const [scenario, expected, sends] of scenarios) {
+    const { log, sent } = await run(scenario);
+    for (const [key, value] of Object.entries(expected)) assert.equal(log[0][key], value, key);
+    assert.equal(sent.length, sends, expected.stopCode ?? 'paced');
+    if (sends) {
+      assert.equal(log.at(-1).phase, 'done');
+      assert.equal(log.at(-1).target, 'EN 第一段\n\nEN 第二段');
+      // One unit a request, and only the first unit's characters leave the pool with the first one.
+      assert.ok(sent.every(body => body.max_units === 1));
+      assert.equal(log.at(-1).pool.character_used, Array.from(PIECES.join('')).length);
+    }
   }
-  // Core lost the route after the segment was charged: the run stops instead of paying for it a second time.
-  const gone = await run([CAPABILITY_TRANSLATION_STREAM], { refused: { code: 'not_found', status: 404 } });
+  // Core lost the route after the unit was admitted: the run stops instead of asking again.
+  const gone = await run({ refused: { code: 'not_found', status: 404 } });
   assert.equal(gone.log[0].stopCode, 'upstream_not_found');
   assert.equal(gone.log[0].pool.translation_used, 1);
+  assert.equal(gone.log[0].pool.character_used, 0);
   // The short-text path has the same rule.
-  const short = await manuscript([CAPABILITY_TRANSLATION_STREAM], { refused: { code: 'not_found', status: 404 } });
+  const short = await manuscript({ refused: { code: 'not_found', status: 404 } });
   short.doc.editText('source', '短句。');
   await short.doc.translateInReview();
   assert.equal(short.sent.length, 1);
+  assert.equal(short.doc.getSnapshot().error?.reason, 'upstream_not_found');
   assert.equal(short.DB.row().translation_used, 1);
   short.doc.dispose();
   short.DB.close();
@@ -1457,19 +1494,16 @@ test('a manuscript run is charged, paced and refused over the stream route as ov
 /** A Core stream the test drives: `next` hands out the one that opened, to draft, fail or finish it. */
 function scriptedStreams() {
   let channel;
-  const stream = (id, text) => new ReadableStream({
+  const stream = (id, body) => new ReadableStream({
     start(controller) {
-      const push = frame => controller.enqueue(new TextEncoder().encode(frame));
-      push(startFrame(id, text));
-      const at = { index: 0, start: 0, end: Array.from(text).length };
+      const push = text => controller.enqueue(new TextEncoder().encode(text));
+      const reply = value => frames(body, value, { requestId: id });
+      push(reply('').slice(0, 2).join(''));
+      const { unit } = plan(body);
       channel = {
-        draft: value => push(sseFrame('draft', { ...at, text: value })),
-        fail: () => { push(sseFrame('error', { request_id: id, code: 'llm_unavailable', message: 'no', completed_segments: 0, retryable: true })); controller.close(); },
-        finish: value => {
-          push(sseFrame('segment', { ...at, text: value, kind: 'llm', dictionary_miss: false, preview: true }));
-          push(sseFrame('complete', { kind: 'llm', text: value, direction: 'en', dictionary_miss: false, request_id: id }));
-          controller.close();
-        },
+        draft: value => push(frame('draft', { start: unit.start, text: value })),
+        fail: () => { push(frame('error', { request_id: id, code: 'llm_unavailable', message: 'no', retryable: true, usage: { model_calls: 1 } })); controller.close(); },
+        finish: value => { push(reply(value).slice(2).join('')); controller.close(); },
         cut: () => controller.close(),
       };
     },
@@ -1480,7 +1514,7 @@ function scriptedStreams() {
 
 test('a draft stays out of the manuscript and the saved file until its segment replaces it', async () => {
   const { stream, next } = scriptedStreams();
-  const { doc, DB, clock, sent } = await manuscript([CAPABILITY_TRANSLATION_STREAM], { stream });
+  const { doc, DB, clock, sent } = await manuscript({ stream });
   // Publishes `value` as the draft and checks that nothing but the draft slot took it.
   const show = async (open, value) => {
     const before = doc.getSnapshot();
@@ -1535,21 +1569,21 @@ test('a draft stays out of the manuscript and the saved file until its segment r
     assert.equal(doc.getSnapshot().draft.target, final);
     assert.equal(doc.getSnapshot().segmentDraft, null);
   }
-  assert.equal(sent.every(s => s.body.include_drafts === true), true);
+  assert.equal(sent.every(body => body.include_drafts === true), true);
   doc.dispose();
   DB.close();
 
   // The browser loses the Site itself: no `error` event arrives, only a stream that ends or breaks.
   for (const [lose, code] of [[c => c.close(), 'requestFailed'], [c => c.error(new TypeError('terminated')), 'networkFailed']]) {
     let line;
-    const site = async () => new Response(new ReadableStream({
+    const site = async (_path, body) => new Response(new ReadableStream({
       start(controller) {
         line = controller;
-        const frames = startFrame('req-1', PIECES[0]) + sseFrame('draft', { index: 0, start: 0, end: Array.from(PIECES[0]).length, text: 'PROVISIONAL.' });
-        controller.enqueue(new TextEncoder().encode(frames));
+        const opening = frames(body, '', { drafts: ['PROVISIONAL.'] }).slice(0, 3).join('');
+        controller.enqueue(new TextEncoder().encode(opening));
       },
-    }), { headers: { 'content-type': 'text/event-stream' } });
-    const { doc, DB } = await manuscript([CAPABILITY_TRANSLATION_STREAM], { site });
+    }), { headers: SSE_HEADERS });
+    const { doc, DB } = await manuscript({ site });
     doc.editText('source', PIECES.join('\n\n'));
     doc.startTranslateRun();
     await waitUntil(() => doc.getSnapshot().segmentDraft, 500);
@@ -1563,25 +1597,21 @@ test('a draft stays out of the manuscript and the saved file until its segment r
     DB.close();
   }
 
-  // Lost after `complete`: the segment is paid for, so it is kept and the run goes on with the next one.
+  // Lost after the `segment`: the unit is paid for, so it is kept and the run goes on with the next one.
   const asked = [];
-  const site = async (_path, input) => {
-    asked.push(input.text);
-    const id = `req-${asked.length}`;
-    const text = `Done ${asked.length}.`;
-    const frames = startFrame(id, input.text)
-      + sseFrame('segment', { index: 0, start: 0, end: Array.from(input.text).length, text, kind: 'llm', dictionary_miss: false, preview: true })
-      + sseFrame('complete', { kind: 'llm', text, direction: 'en', dictionary_miss: false, request_id: id });
+  const site = async (_path, body) => {
+    asked.push(body);
+    const upToSegment = frames(body, `Done ${asked.length}.`).slice(0, -1).join('');
     let delivered = false;
     return new Response(new ReadableStream({
       pull(controller) {
         if (delivered) controller.error(new TypeError('terminated'));
-        else controller.enqueue(new TextEncoder().encode(frames));
+        else controller.enqueue(new TextEncoder().encode(upToSegment));
         delivered = true;
       },
-    }), { headers: { 'content-type': 'text/event-stream' } });
+    }), { headers: SSE_HEADERS });
   };
-  const paid = await manuscript([CAPABILITY_TRANSLATION_STREAM], { site });
+  const paid = await manuscript({ site });
   paid.doc.editText('source', PIECES.join('\n\n'));
   paid.doc.startTranslateRun();
   await waitUntil(() => ['done', 'stopped'].includes(paid.doc.getSnapshot().run.phase), 500);
@@ -1594,7 +1624,7 @@ test('a draft stays out of the manuscript and the saved file until its segment r
 
 test('a retranslation can be undone at every stage and never mixes with the previous translation', async () => {
   const { stream, next } = scriptedStreams();
-  const { doc, DB, clock } = await manuscript([CAPABILITY_TRANSLATION_STREAM], { stream });
+  const { doc, DB, clock } = await manuscript({ stream });
   // One paragraph, like the text after one written segment: the paragraph count alone cannot tell them apart.
   const previous = 'Old only.';
   const source = `${PIECES.join('\n\n')}完。`;
@@ -1649,4 +1679,204 @@ test('a retranslation can be undone at every stage and never mixes with the prev
   assert.deepEqual([doc.getSnapshot().draft.target, doc.getSnapshot().run.kind], [previous, 'semantic']);
   doc.dispose();
   DB.close();
+});
+
+/** A manuscript whose paragraphs are one unit each. */
+const LONG_PARAGRAPHS = ['甲', '乙', '丙'].map(mark => `${mark}段${mark.repeat(1100)}。`);
+
+test('after a whole retranslation is undone, the next request still names the restored translation as the model\'s', async () => {
+  let round = 'Old';
+  const route = documentRoute(text => `${round} ${text.slice(0, 2)}.`);
+  const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
+  const settled = () => waitUntil(() => doc.getSnapshot().run.phase === 'done', 500);
+  doc.editText('source', LONG_PARAGRAPHS.join('\n\n'));
+  doc.startTranslateRun();
+  await settled();
+  const restored = doc.getSnapshot().draft.target;
+  round = 'New';
+  await doc.replaceTranslationByRun();
+  await settled();
+  assert.match(doc.getSnapshot().draft.target, /^New /u);
+  doc.undo();
+  assert.equal(doc.getSnapshot().draft.target, restored);
+
+  doc.editText('source', `${LONG_PARAGRAPHS.join('\n\n')}\n\n丁段${'丁'.repeat(1100)}。`);
+  route.calls.length = 0;
+  doc.startTranslateRun();
+  await settled();
+  // Nobody touched the restored translation: none of it may go out as the user's.
+  assert.deepEqual(route.calls[0].body.done.map(item => [item.target, item.origin]), restored.split('\n\n').map(target => [target, 'machine']));
+  doc.dispose();
+});
+
+test('a typo fixed while a manuscript is being translated is undone after the units written since, not with them', async () => {
+  const gates = [];
+  const route = documentRoute(() => new Promise(resolve => gates.push(resolve)));
+  const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
+  const write = async (unit, translation) => {
+    await waitUntil(() => gates.length === unit, 500);
+    gates[unit - 1](translation);
+  };
+  const target = () => doc.getSnapshot().draft.target;
+  doc.editText('source', LONG_PARAGRAPHS.join('\n\n'));
+  doc.startTranslateRun();
+  await write(1, 'Frist.');
+  await waitUntil(() => gates.length === 2, 500);
+  doc.editText('target', target().replace('Frist', 'First'));
+  await write(2, 'Second.');
+  await write(3, 'Third.');
+  await waitUntil(() => doc.getSnapshot().run.phase === 'done', 500);
+  // The next unit is told what the user changed and what the model had written.
+  assert.deepEqual(route.calls[2].body.done.map(item => [item.target, item.origin, item.baseline]),
+    [['First.', 'human', 'Frist.'], ['Second.', 'machine', undefined]]);
+  assert.equal(target(), 'First.\n\nSecond.\n\nThird.');
+
+  doc.undo();
+  assert.equal(target().trim(), 'First.', 'the machine writes go first');
+  doc.undo();
+  assert.equal(target().trim(), 'Frist.', 'then the fix');
+  doc.dispose();
+});
+
+test('a source edited while its translation runs is continued with a scope', async () => {
+  const gates = [];
+  const route = documentRoute(() => new Promise(resolve => gates.push(resolve)));
+  const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
+  doc.editText('source', LONG_PARAGRAPHS.join('\n\n'));
+  doc.startTranslateRun();
+  await waitUntil(() => gates.length === 1, 500);
+  doc.editText('source', `${doc.getSnapshot().draft.source}又一句。`);
+  gates[0]('First.');
+  await waitUntil(() => gates.length === 2, 500);
+  // Without a scope Core cuts the edited text afresh and refuses `done` that no longer matches its units.
+  const { scope, done } = route.calls[1].body;
+  assert.ok(scope?.length, 'the ranges to translate are named');
+  assert.ok(done.every(part => scope.every(range => part.end <= range.start || part.start >= range.end)));
+  doc.pauseRun();
+  doc.dispose();
+});
+
+test('a paused translation continues with a scope once a sentence was paired by hand', async () => {
+  const gates = [];
+  const route = documentRoute(() => new Promise(resolve => gates.push(resolve)));
+  const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
+  doc.editText('source', ['甲', '乙', '丙', '丁', '戊'].map(mark => `${mark}段${mark.repeat(1100)}。`).join('\n\n'));
+  // A pause lets the unit already asked for arrive.
+  const pauseAfterIt = async () => {
+    doc.pauseRun();
+    const at = gates.length;
+    gates.at(-1)(`Part ${at}.`);
+    await waitUntil(() => doc.getSnapshot().draft.target.includes(`Part ${at}.`), 500);
+  };
+  const resume = async () => {
+    const [calls, asked] = [route.calls.length, gates.length];
+    doc.resumeRun();
+    await waitUntil(() => gates.length > asked, 500);
+    return route.calls[calls].body;
+  };
+  doc.startTranslateRun();
+  await waitUntil(() => gates.length === 1, 500);
+  await pauseAfterIt();
+  // Untouched, Core cuts the source as before and `done` names its units.
+  assert.equal((await resume()).scope, undefined);
+  await pauseAfterIt();
+  // A sentence picked out of a waiting paragraph is no unit of Core's: without a scope it answers done_misaligned.
+  const { source, target } = doc.getSnapshot().draft;
+  const at = source.indexOf('丙段');
+  const from = target.indexOf('Part 2.');
+  assert.equal(doc.recordAlignment({ start: at, end: at + 4, text: source.slice(at, at + 4) },
+    { start: from, end: from + 7, text: 'Part 2.' }), true);
+  const { scope, done } = await resume();
+  assert.ok(scope?.length, 'the ranges to translate are named');
+  assert.ok(done.every(part => scope.every(range => part.end <= range.start || part.start >= range.end)));
+  doc.pauseRun();
+  doc.dispose();
+});
+
+test('receipts follow edits: a rename and a line added to a paragraph translate nothing, a removed translation goes back in place', async () => {
+  const route = documentRoute(text => `The ${text.slice(0, 1)} hall. Jinhsi returns.`);
+  const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
+  const draft = () => doc.getSnapshot().draft;
+  // What the editor hands over: the changes it made, in offsets of the text before them.
+  const type = (side, ranges) => {
+    const base = draft()[side];
+    const text = ranges.reduceRight((out, { from, to, insert }) => out.slice(0, from) + insert + out.slice(to), base);
+    doc.editText(side, text, { typed: { base, ranges } });
+  };
+  const goOn = async () => {
+    await doc.startTranslateRun();
+    await waitUntil(() => !isRunActive(doc.getSnapshot().run), 500);
+  };
+  doc.editText('source', LONG_PARAGRAPHS.join('\n\n'));
+  await goOn();
+  const written = draft().target;
+  const [, second, third] = written.split('\n\n');
+
+  type('target', [...written.matchAll(/Jinhsi/g)].map(({ index }) => ({ from: index, to: index + 6, insert: 'Jin Hsi' })));
+  assert.equal(doc.resumableTranslate(), null, 'renamed in three places');
+  doc.undo();
+  // More typed on the line of a translated paragraph changes that paragraph.
+  const lineEnd = draft().source.indexOf('\n');
+  type('source', [{ from: lineEnd, to: lineEnd, insert: '又一句。' }]);
+  assert.equal(doc.resumableTranslate(), null, 'a sentence added to a paragraph');
+  assert.equal(route.calls.length, 3);
+  doc.undo();
+
+  type('target', [{ from: written.indexOf(second), to: written.indexOf(third), insert: '' }]);
+  assert.equal(doc.resumableTranslate(), 'known');
+  await goOn();
+  assert.equal(draft().target, written);
+  assert.equal(route.calls.length, 4);
+
+  const end = draft().source.length;
+  type('source', [{ from: end, to: end, insert: '\n\n新的一段。' }]);
+  await goOn();
+  assert.equal(draft().target, `${written}\n\nThe 新 hall. Jinhsi returns.`);
+  assert.equal(route.calls.length, 5);
+  doc.dispose();
+});
+
+test('receipts follow edits: a paragraph typed inside a unit is translated alone, and a rename along one line keeps both units', async () => {
+  const route = documentRoute(text => text.split('\n\n').map(line => `The ${line.slice(0, 1)} hall. Jinhsi returns.`).join('\n\n'));
+  const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
+  const draft = () => doc.getSnapshot().draft;
+  const type = (side, ranges) => {
+    const base = draft()[side];
+    const text = ranges.reduceRight((out, { from, to, insert }) => out.slice(0, from) + insert + out.slice(to), base);
+    doc.editText(side, text, { typed: { base, ranges } });
+  };
+  const goOn = async () => {
+    await doc.startTranslateRun();
+    await waitUntil(() => !isRunActive(doc.getSnapshot().run), 500);
+  };
+  // Three short paragraphs travel as one unit.
+  doc.editText('source', '甲地。\n\n乙地。\n\n丙地。');
+  await goOn();
+  const firstEnd = draft().source.indexOf('\n');
+  type('source', [{ from: firstEnd, to: firstEnd, insert: '\n\n丁地。' }]);
+  await goOn();
+  assert.deepEqual(draft().target.split('\n\n').map(line => line.slice(4, 5)), ['甲', '丁', '乙', '丙']);
+  assert.equal(route.calls.length, 2);
+
+  doc.replaceWithText(LONG_PARAGRAPHS.slice(0, 2).join('\n\n'));
+  await goOn();
+  const gap = draft().target.indexOf('\n\n');
+  type('target', [{ from: gap, to: gap + 2, insert: ' ' }]);
+  // A batch change that only adds characters, at several places of that one line, the last at its very end.
+  type('target', [...draft().target.matchAll(/\./g)].map(({ index }) => ({ from: index + 1, to: index + 1, insert: ' (sic)' })));
+  const renamed = draft().target;
+  assert.equal(doc.resumableTranslate(), null, 'both units still have their translation');
+  await goOn();
+  assert.equal(draft().target, renamed);
+  assert.equal(route.calls.length, 4);
+
+  // A short text translated whole, then added to: going on asks for the added paragraph only.
+  doc.replaceWithText('甲地。\n\n乙地。');
+  await doc.translateInReview();
+  doc.editText('source', '甲地。\n\n乙地。\n\n丙地。');
+  assert.equal(doc.resumableTranslate(), 'known');
+  await goOn();
+  assert.deepEqual(draft().target.split('\n\n').map(line => line.slice(4, 5)), ['甲', '乙', '丙']);
+  assert.equal(route.calls.length, 6);
+  doc.dispose();
 });

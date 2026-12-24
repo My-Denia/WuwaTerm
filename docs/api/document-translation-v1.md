@@ -42,7 +42,9 @@ Supply only authorized local glossary hits and editor-paragraph examples.
 When multiple earlier `choices` exist for the same surface, the nearest earlier
 occurrence before the current unit wins, independent of request order.
 When document memory is off, omit choices, profiles, references and baselines.
-Only the immediately preceding translation is needed for bilingual context.
+Bilingual context needs the translations of the completed parts that lead up to
+the first pending one with only whitespace between them: Core joins adjacent
+parts into the previous segment, so send all of those and no others.
 See [privacy and data flow](../privacy-and-llm.md).
 
 ## Consume the stream

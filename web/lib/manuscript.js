@@ -44,7 +44,7 @@ import { directionOf } from './direction.js';
  *   }>,
  * }} SemanticHistoryEntry
  * @typedef {{
- *   format: typeof WORKFILE_FORMAT | typeof WORKFILE_FORMAT_V2 | typeof WORKFILE_FORMAT_V3 | typeof WORKFILE_FORMAT_V4 | typeof WORKFILE_FORMAT_V5 | typeof WORKFILE_FORMAT_V6 | typeof WORKFILE_FORMAT_V7,
+ *   format: typeof WORKFILE_FORMAT | typeof WORKFILE_FORMAT_V2 | typeof WORKFILE_FORMAT_V3 | typeof WORKFILE_FORMAT_V4 | typeof WORKFILE_FORMAT_V5 | typeof WORKFILE_FORMAT_V6 | typeof WORKFILE_FORMAT_V7 | typeof WORKFILE_FORMAT_V8,
  *   source: string,
  *   target: string,
  *   direction: Direction,
@@ -61,6 +61,7 @@ import { directionOf } from './direction.js';
  *   format_envelope?: FormatEnvelopeV6 | null,
  *   paragraph_protection?: ParagraphProtectionEntryV6[],
  *   entity_profiles?: EntityProfileV7[],
+ *   translation_state?: unknown,
  * }} ParsedWorkfile
  * @typedef {{kind: 'srt' | 'csv' | 'tsv' | 'json', raw: string, columns: { source: number, target: number | null } | null, raw_sha256: string, slot_count: number, source_slots_sha256: string}} FormatEnvelopeV6
  * @typedef {{target_index: number, target_hash: string, origin: 'manual' | 'confirmed', source_hash: string | null, direction: 'en-zh' | 'zh-en' | null}} ParagraphProtectionEntryV6
@@ -74,6 +75,7 @@ export const WORKFILE_FORMAT_V4 = 'wuwaterm-manuscript-v4';
 export const WORKFILE_FORMAT_V5 = 'wuwaterm-manuscript-v5';
 export const WORKFILE_FORMAT_V6 = 'wuwaterm-manuscript-v6';
 export const WORKFILE_FORMAT_V7 = 'wuwaterm-manuscript-v7';
+export const WORKFILE_FORMAT_V8 = 'wuwaterm-manuscript-v8';
 export const MAX_SEMANTIC_DECISIONS = 128;
 export const MAX_SEMANTIC_TEXTS = 16;
 export const MAX_SEMANTIC_HISTORY = 2;
@@ -83,6 +85,7 @@ export const MAX_V4_WORKFILE_BYTES = 46_137_344; // v4: the same 44 MiB
 export const MAX_V5_WORKFILE_BYTES = 46_137_344; // v5: the same 44 MiB
 export const MAX_V6_WORKFILE_BYTES = 46_137_344; // v6: the same 44 MiB
 export const MAX_V7_WORKFILE_BYTES = 46_137_344; // v7: the same 44 MiB
+export const MAX_V8_WORKFILE_BYTES = 46_137_344; // v8: the same 44 MiB
 export const MAX_SEGMENTS = 512;
 /** The largest `format_envelope.raw` a v6 file may hold, in UTF-8 bytes (the structured import cap). */
 export const MAX_FORMAT_ENVELOPE_RAW_BYTES = 1_048_576;
@@ -124,7 +127,7 @@ export const MAX_REVIEW_FEATURES = 8;
 /** segmentation-v1, and segmentation-v1 with gap regions (lib/segmentation.ts GAP_SEGMENTATION_VERSION); only v5 records may carry the second. */
 export const SEGMENTATION_VERSIONS_V5 = Object.freeze(/** @type {const} */ (['segmentation-v1', 'segmentation-v1-gaps']));
 /**
- * @typedef {{items: number, reason: boolean, reasons?: readonly string[], v5?: boolean, v6?: boolean, v7?: boolean}} ReportLimits The findings cap of a list,
+ * @typedef {{items: number, reason: boolean, reasons?: readonly string[], v5?: boolean, v6?: boolean, v7?: boolean, v8?: boolean}} ReportLimits The findings cap of a list,
  * whether a not_evaluated finding may carry a reason and which reasons (REASON_VALUES when absent), and whether the v5/v6/v7 parts apply.
  */
 /** @type {Readonly<ReportLimits>} v1, v2 and v3 readers: at most 32 per list, no reason */
@@ -139,6 +142,8 @@ const LIMITS_V5 = Object.freeze({ items: MAX_V4_CHOICES, reason: true, reasons: 
 const LIMITS_V6 = Object.freeze({ ...LIMITS_V5, v6: true });
 /** @type {Readonly<ReportLimits>} v7: the v6 limits plus entity profiles */
 const LIMITS_V7 = Object.freeze({ ...LIMITS_V6, v7: true });
+/** @type {Readonly<ReportLimits>} v8: the v7 limits plus the translation state */
+const LIMITS_V8 = Object.freeze({ ...LIMITS_V7, v8: true });
 /** The limits of a report that may hold `ambiguous_mention` findings (a review sent with ambiguous-mention-v1, v5 files). */
 export const REPORT_V5 = LIMITS_V5;
 const V2 = 'review-v2';
@@ -183,10 +188,12 @@ export function validSpan(span, content) {
     && span.start >= 0 && span.end > span.start && text(span.text, MAX_SPAN_SCALARS, false)
     && highlightSegments(content, /** @type {Span} */ (span)) !== null;
 }
+/** The most alignments a manuscript holds. */
+export const MAX_ALIGNMENTS = 64;
 /** @param {unknown} items @param {unknown} source @param {unknown} target @returns {items is Alignment[] | null} */
 export function validAlignments(items, source, target) {
   if (items === null) return true;
-  if (!Array.isArray(items) || items.length > 64) return false;
+  if (!Array.isArray(items) || items.length > MAX_ALIGNMENTS) return false;
   let sourceEnd = 0; let targetEnd = 0;
   for (const item of items) {
     if (!keys(item, ['source', 'target']) || !validSpan(item.source, source)
@@ -765,6 +772,19 @@ function safeTree(x, maxItems, depth = 0) {
     }
   }
 }
+// The keys `safeTree` refuses, wherever they are, without its size and depth limits.
+/** @param {unknown} x */
+function forbidKeys(x) {
+  const rest = [x];
+  while (rest.length) {
+    const next = rest.pop();
+    if (!Array.isArray(next) && !object(next)) continue;
+    for (const [key, value] of Object.entries(next)) {
+      if (['__proto__', 'constructor', 'prototype'].includes(key)) throw fail('workfile_forbidden_field');
+      rest.push(value);
+    }
+  }
+}
 const UTF8 = new TextEncoder();
 /** @param {string} value @returns {number} */
 function utf8Bytes(value) { return UTF8.encode(value).length; }
@@ -781,7 +801,7 @@ function bytesOver(content, max) {
   if (content.length * 3 <= max) return false;
   return utf8Bytes(content) > max;
 }
-/** Reads a v1 to v7 manuscript (SPEC "Reading"). Throws an Error with a `code`; returns the parsed value. @param {unknown} content @returns {ParsedWorkfile} */
+/** Reads a v1 to v8 manuscript (SPEC "Reading"). Throws an Error with a `code`; returns the parsed value. @param {unknown} content @returns {ParsedWorkfile} */
 export function parseWorkfile(content) {
   if (typeof content !== 'string' || bytesOver(content, MAX_V3_WORKFILE_BYTES)) throw fail('workfile_too_large');
   return readWorkfile(content, true);
@@ -794,12 +814,13 @@ function readWorkfile(content, limited) {
     if (limited && bytesOver(content, MAX_WORKFILE_BYTES)) throw fail('workfile_too_large');
     throw fail('workfile_not_json');
   }
-  // A text naming the v6 or v7 label is scanned for duplicate keys before JSON.parse can hide one (a later duplicate
+  // A text naming the v6, v7 or v8 label is scanned for duplicate keys before JSON.parse can hide one (a later duplicate
   // "format":"wuwaterm-manuscript-v5" or an escaped v6/v7 label would otherwise skip the check); a writer-built value has none.
   // `\u` alone also triggers it: an escaped label or an escaped duplicate key is invisible to the literal check above, and a JSON
   // escape for a letter is always `\u`, so the bounded scan cannot be bypassed by spelling the label differently.
-  if ((object(x) && (x.format === WORKFILE_FORMAT_V6 || x.format === WORKFILE_FORMAT_V7))
-    || content.includes(WORKFILE_FORMAT_V6) || content.includes(WORKFILE_FORMAT_V7) || content.includes('\\u')) rejectDuplicateKeys(content);
+  if ((object(x) && [WORKFILE_FORMAT_V6, WORKFILE_FORMAT_V7, WORKFILE_FORMAT_V8].includes(x.format))
+    || content.includes(WORKFILE_FORMAT_V6) || content.includes(WORKFILE_FORMAT_V7) || content.includes(WORKFILE_FORMAT_V8)
+    || content.includes('\\u')) rejectDuplicateKeys(content);
   return readWorkfileValue(x, content, limited);
 }
 // Everything the reader does after JSON.parse, over a value the writer itself built: `content` supplies only the byte caps, so
@@ -811,6 +832,7 @@ function readWorkfileValue(x, content, limited) {
   if (object(x) && x.format === WORKFILE_FORMAT_V5) return readSegmentFile(x, LIMITS_V5);
   if (object(x) && x.format === WORKFILE_FORMAT_V6) return readSegmentFile(x, LIMITS_V6);
   if (object(x) && x.format === WORKFILE_FORMAT_V7) return readSegmentFile(x, LIMITS_V7);
+  if (object(x) && x.format === WORKFILE_FORMAT_V8) return readSegmentFile(x, LIMITS_V8);
   // Every other input is read exactly as the v2 reader did, starting with its 1 MiB check.
   if (limited && bytesOver(content, MAX_WORKFILE_BYTES)) throw fail('workfile_too_large');
   return readV2(x);
@@ -918,6 +940,7 @@ const V3_KEYS = [...V2_KEYS, 'segments', 'segment_choice_history', 'progress'];
 const V5_KEYS = [...V3_KEYS, 'review_features'];
 const V6_KEYS = [...V5_KEYS, 'format_envelope', 'paragraph_protection'];
 const V7_KEYS = [...V6_KEYS, 'entity_profiles'];
+const V8_KEYS = [...V7_KEYS, 'translation_state'];
 const RECORD_KEYS = ['index', 'segmentation_version', 'source_start', 'source_end', 'target_start', 'target_end', 'source_hash', 'target_hash',
   'status', 'direction', 'alignment_input', 'basis', 'result', 'choices'];
 const RESULT_KEYS = ['truncated', 'evaluated', 'not_evaluated', 'findings'];
@@ -1195,13 +1218,20 @@ function validReviewFeatures(list) {
 /** @param {unknown} f @returns {boolean} */
 const ambiguousFinding = f => object(f) && f.reason === REASON_AMBIGUOUS_MENTION;
 
-// The v3 to v7 reader (SPEC "Reading", steps 3 to 10): v3 and v4 differ only in the limits; v5 adds `review_features`, the
+// The v3 to v8 reader (SPEC "Reading", steps 3 to 10): v3 and v4 differ only in the limits; v5 adds `review_features`, the
 // `ambiguous_mention` reason (only with the ambiguous-mention-v1 feature recorded) and the gap-tolerant segmentation label; v6 adds
-// the format envelope and paragraph protection; v7 adds entity profiles.
+// the format envelope and paragraph protection; v7 adds entity profiles; v8 adds the translation state, which has its own reader
+// (lib/ownership-state.ts) and limits: the tree limits do not apply to it, and a damaged one still leaves the manuscript readable.
 /** @param {Record<string, any>} x @param {Readonly<ReportLimits>} limits @returns {ParsedWorkfile} */
 function readSegmentFile(x, limits) {
-  safeTree(x, MAX_SEGMENTS);
-  if (!keys(x, limits.v7 ? V7_KEYS : limits.v6 ? V6_KEYS : limits.v5 ? V5_KEYS : V3_KEYS)) throw fail('workfile_unsupported_format');
+  if (limits.v8) {
+    const { translation_state: state, ...rest } = x;
+    safeTree(rest, MAX_SEGMENTS);
+    forbidKeys(state);
+  } else safeTree(x, MAX_SEGMENTS);
+  if (!keys(x, limits.v8 ? V8_KEYS : limits.v7 ? V7_KEYS : limits.v6 ? V6_KEYS : limits.v5 ? V5_KEYS : V3_KEYS)) {
+    throw fail('workfile_unsupported_format');
+  }
   if (limits.v5 && !validReviewFeatures(x.review_features)) throw fail('workfile_invalid_content');
   if (limits.v6) {
     if (x.format_envelope !== null && !validFormatEnvelope(x.format_envelope)) throw fail('workfile_invalid_content');
@@ -1347,9 +1377,9 @@ const orderEntityProfiles = list => (list ?? []).map(p => ({
   name: p.name, rendering: p.rendering, pronoun: p.pronoun, address: p.address,
 }));
 
-// Canonical v3 to v7 bytes (`format` says which): minified JSON, no trailing newline. Only semantic_history is ever dropped
+// Canonical v3 to v8 bytes (`format` says which): minified JSON, no trailing newline. Only semantic_history is ever dropped
 // (oldest first), and only while over the cap. v5 appends `review_features`; v6 appends `format_envelope` and `paragraph_protection`;
-// v7 appends `entity_profiles`.
+// v7 appends `entity_profiles`; v8 `translation_state`.
 /** @param {Record<string, any>} payload @param {string} format @returns {{value: Record<string, any>, content: string, capExceeded: boolean}} */
 function writeSegmentFile(payload, format) {
   const decisions = payload.semantic_decisions ?? [];
@@ -1368,15 +1398,18 @@ function writeSegmentFile(payload, format) {
     format, source: payload.source, target: payload.target, direction: payload.direction, alignments: payload.alignments,
     choices: payload.choices, history: payload.history.slice(-MAX_HISTORY), semantic_decisions: decisions, semantic_texts: texts,
   });
+  const v8 = format === WORKFILE_FORMAT_V8;
+  const v7 = v8 || format === WORKFILE_FORMAT_V7;
+  const v6 = v7 || format === WORKFILE_FORMAT_V6;
   const after = jsonObject({
     segments, segment_choice_history: historyChoices, progress,
-    ...(format === WORKFILE_FORMAT_V5 || format === WORKFILE_FORMAT_V6 || format === WORKFILE_FORMAT_V7
-      ? { review_features: [...(payload.review_features ?? [])] } : {}),
-    ...(format === WORKFILE_FORMAT_V6 || format === WORKFILE_FORMAT_V7 ? {
+    ...(v6 || format === WORKFILE_FORMAT_V5 ? { review_features: [...(payload.review_features ?? [])] } : {}),
+    ...(v6 ? {
       format_envelope: orderFormatEnvelope(payload.format_envelope),
       paragraph_protection: orderParagraphProtection(payload.paragraph_protection),
     } : {}),
-    ...(format === WORKFILE_FORMAT_V7 ? { entity_profiles: orderEntityProfiles(payload.entity_profiles) } : {}),
+    ...(v7 ? { entity_profiles: orderEntityProfiles(payload.entity_profiles) } : {}),
+    ...(v8 ? { translation_state: payload.translation_state } : {}),
   });
   /** @param {number} kept how many of the newest snapshots are written @returns {Record<string, any>} */
   const valueFor = (kept) => ({ ...before, semantic_history: history.slice(history.length - kept), ...after });
@@ -1485,13 +1518,15 @@ function needsV7(payload) {
   if (!Array.isArray(profiles)) throw fail('workfile_invalid_content');
   return profiles.length > 0;
 }
-// The lowest format that holds the payload (SPEC "Writing", contracts/manuscript-v4/SPEC.md, -v5 and -v7): v7 when it carries
+// v8 for a payload with a translation state (contracts/manuscript-v8/SPEC.md). Else the lowest format that holds it
+// (SPEC "Writing", contracts/manuscript-v4/SPEC.md, -v5 and -v7): v7 when it carries
 // entity profiles, else v6 when it carries a format envelope or protected paragraphs, else v5 when it records review features or
 // gap-tolerant records; else the v1/v2 bytes when there is no segment state, nothing over the v1-v3 limits and they fit 1 MiB;
 // else v3 when nothing is over the v1-v3 limits; else v4.
 /** @param {Record<string, any>} input @returns {{value: Record<string, any>, content: string, capExceeded: boolean}} */
 function writeWorkfile(input) {
   const payload = withFileFeatures(input);
+  if ((payload.translation_state ?? null) !== null) return writeSegmentFile(payload, WORKFILE_FORMAT_V8);
   if (needsV7(payload)) return writeSegmentFile(payload, WORKFILE_FORMAT_V7);
   if (needsV6(payload)) return writeSegmentFile(payload, WORKFILE_FORMAT_V6);
   if (needsV5(payload)) return writeSegmentFile(payload, WORKFILE_FORMAT_V5);

@@ -170,3 +170,71 @@ test('only this route takes a body as large as a whole manuscript', async () => 
     assert.equal((await parseDocumentTranslationRequest(request(body))).response.status, 400, body);
   }
 });
+
+test('a Core without the capability is refused before anything is charged or sent', async () => {
+  const { db, environment } = pool();
+  const sent = [];
+  const response = await proxyDocumentTranslationRequest({
+    environment, input: INPUT,
+    fetchImpl: async url => {
+      sent.push(url.pathname);
+      return Response.json({ api_version: 'v1', capabilities: [], request_id: 'cap' });
+    },
+  });
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).reason, 'document_translation_unavailable');
+  assert.equal(sent.length, 1);
+  assert.equal(db.count(), 0);
+});
+
+test('the frame size limit counts the UTF-8 bytes of one event, not the whole chunk', async () => {
+  const limit = 131_072;
+  const bytes = text => new TextEncoder().encode(text);
+  const draft = text => sse('draft', { start: 0, text }).slice(0, -2);
+  // A valid event of exactly `limit + extra` bytes without its separator.
+  const sized = extra => {
+    const padding = limit - bytes(draft('')).byteLength + extra;
+    return draft('中'.repeat(Math.floor(padding / 3)) + 'a'.repeat(padding % 3));
+  };
+  const oversized = /Upstream stream frame exceeded size limit/u;
+  const ask = async (chunks, { close = true } = {}) => {
+    const { environment } = pool();
+    let cancelled = false;
+    let guard;
+    const upstream = core(() => new Response(new ReadableStream({
+      start(controller) {
+        chunks.forEach(chunk => controller.enqueue(chunk));
+        // Safety net: a proxy that neither refuses nor cancels fails on `cancelled` instead of hanging.
+        if (close) controller.close();
+        else guard = setTimeout(() => controller.close(), 2_000);
+      },
+      cancel() { cancelled = true; clearTimeout(guard); },
+    }), { headers: { 'content-type': 'text/event-stream' } }));
+    const response = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: upstream.fetchImpl });
+    return { text: await response.text(), cancelled };
+  };
+
+  // Several events, each within the limit, arrive in one chunk that is far over it.
+  const many = await ask([bytes([START, sse('unit', UNIT), ...Array(3).fill(sse('draft', { start: 0, text: 'a'.repeat(60_000) })), SEGMENT, COMPLETE].join(''))]);
+  assert.doesNotMatch(many.text, oversized);
+  assert.match(many.text, /event: complete/u);
+  // Fewer UTF-16 units than the limit, more bytes.
+  assert.match((await ask([bytes(`${START}${sse('unit', UNIT)}${sse('draft', { start: 0, text: '中'.repeat(60_000) })}`)])).text, oversized);
+  // Exactly the limit passes when the separator is split across reads; one byte more does not.
+  for (const separator of ['\n\n', '\r\n\r\n']) {
+    for (const extra of [0, 1]) {
+      const head = bytes(`${START}${sse('unit', UNIT)}${sized(extra)}${separator.slice(0, separator.length / 2)}`);
+      const tail = bytes(`${separator.slice(separator.length / 2)}${SEGMENT}${COMPLETE}`);
+      const { text } = await ask([head, tail]);
+      assert.equal(oversized.test(text), extra === 1, `${JSON.stringify(separator)} +${extra}`);
+      assert.equal(/event: complete/u.test(text), extra === 0);
+    }
+  }
+  // A blank block is measured before it is skipped, also at the end of the stream.
+  assert.match((await ask([bytes(`${' '.repeat(limit + 1)}\n\n`)])).text, oversized);
+  assert.match((await ask([bytes(`${' '.repeat(limit)}\n`)])).text, oversized);
+  // A block that never ends is refused while the upstream is still open, and the upstream is cancelled.
+  const endless = await ask([bytes('中'.repeat(60_000))], { close: false });
+  assert.match(endless.text, oversized);
+  assert.equal(endless.cancelled, true);
+});

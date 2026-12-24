@@ -1,9 +1,9 @@
 // Pasting a text over 2,000 characters: one press translates it, with progress and translation in the editor pane.
 import { test, expect } from '@playwright/test';
-import { BASE, S, SE, installRoutes, longPair, switchTo } from '../helpers/semantic-routes.mjs';
+import { BASE, DOCUMENT, S, SE, installRoutes, longPair, switchTo } from '../helpers/semantic-routes.mjs';
 import { expectEditorContains, expectEditorValue, fillEditor, openMoreLookups, readEditorSelection } from '../helpers/editor.mjs';
 
-const CAPABILITIES = ['semantic-review-v1', 'translation-context-v1', 'knowledge-retrieval-v1', 'prompt-references-v1'];
+const CAPABILITIES = ['semantic-review-v1', 'translation-context-v1', 'knowledge-retrieval-v1', 'prompt-references-v1', DOCUMENT];
 const SIZES = [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
 const LANGUAGES = [{ code: 'zh', button: '中文', s: S }, { code: 'en', button: 'English', s: SE }];
 /** Where the source box is scrolled to, and the toolbar rows a phone shows. */
@@ -133,7 +133,7 @@ test('a translation cut off by the network says so and what to do', async ({ pag
   const [zh] = LANGUAGES;
   await openQuick(page, SIZES[0], zh);
   let offline = true;
-  await page.route('**/api/translations', route => (offline ? route.abort('internetdisconnected') : route.fallback()));
+  await page.route('**/api/documents/translations', route => (offline ? route.abort('internetdisconnected') : route.fallback()));
   await paste(page, longPair(3).source);
   await startButton(page, zh).click();
   await expect(page.locator('.run-phase')).toContainText('网络连接失败');
@@ -143,15 +143,14 @@ test('a translation cut off by the network says so and what to do', async ({ pag
   await finished(page);
 });
 
-test('an English article under the automatic direction goes to Chinese and asks for automatic retrieval', async ({ page }) => {
+test('an English article under the automatic direction goes to Chinese', async ({ page }) => {
   const [zh] = LANGUAGES;
   const rec = await openQuick(page, SIZES[0], zh);
   await paste(page, longPair(3).target);
   await startButton(page, zh).click();
   await finished(page);
   expect(rec.translations.length).toBeGreaterThan(1);
-  expect(rec.translations.map(body => [body.to, body.context.retrieval_mode]))
-    .toEqual(rec.translations.map(() => ['zh', 'auto']));
+  expect(rec.translations.map(body => body.to)).toEqual(rec.translations.map(() => 'zh'));
 });
 
 test('a revised translation is replaced only after confirming, and undo brings it back', async ({ page }) => {

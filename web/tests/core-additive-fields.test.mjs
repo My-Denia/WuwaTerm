@@ -11,7 +11,7 @@ import { semanticResponse } from './helpers/semantic-fixture.mjs';
 const CAPABILITIES = [
   'dictionary-identity-v1', 'knowledge-inspect-v1', 'knowledge-retrieval-v1', 'localized-terms-candidates-v1',
   'localized-terms-v1', 'official-term-collisions-v1', 'prompt-references-v1', 'semantic-review-v1',
-  'structure-check-v1', 'targeted-repair-v1', 'targeted-review-v1', 'translation-stream-v1',
+  'structure-check-v1', 'targeted-repair-v1', 'targeted-review-v1', 'document-translation-v1',
 ];
 const HEX = 'a'.repeat(64);
 const MARK = 'added_by_newer_core';
@@ -33,16 +33,6 @@ const semantic = await semanticResponse(semanticInput, [
   { category: 'meaning_shift', source: [0, 2], target: [0, 6], suggestion: { target: [0, 6], replacement: 'Get' }, alternative: 'Gain' },
 ]);
 const repaired = 'Obtain 3 Echoes.';
-const promptReferences = {
-  calls: [{ index: 0, attempt_kind: 'initial', outcome: 'response_received', knowledge_revision: HEX }],
-  items: [{
-    kind: 'locked_term', source: '今汐', zh: '今汐', en: 'Jinhsi', category: null, entity_id: null, entity_type: null,
-    trust_tier: null, retrieval_channel: null, gloss: null, call_indexes: [0],
-  }],
-  knowledge_revisions: [HEX],
-  truncated: false,
-};
-const translation = { kind: 'llm', text: 'Jinhsi.', direction: 'en', dictionary_miss: false, request_id: 'req' };
 const hit = {
   entity_id: 'faction:x', source_surface: '夜归', zh: '夜归', en: 'Midnight Rangers', entity_type: 'faction',
   trust_tier: 'official_authoritative', retrieval_channel: 'lexical_alias', score: 0.9, context_gloss: 'gloss', lock_eligible: false,
@@ -95,8 +85,6 @@ const ENDPOINTS = [
     { api_version: 'v1', capabilities: ['semantic-review-v1'], request_id: 'req' }, 'capabilities'],
   ['dictionary', (environment, fetchImpl) => proxy.proxyDictionaryRequest({ environment, fetchImpl }),
     { revision: HEX, schema_version: '2', source_commit: 'abc', source_game_version: '4.0', term_count: 1, request_id: 'req' }, 'revision'],
-  ['translation', (environment, fetchImpl) => proxy.proxyTranslationRequest({ environment, input: { text: '今汐', to: 'en', include_prompt_references: true }, fetchImpl }),
-    { ...translation, prompt_references: promptReferences }, 'prompt_references'],
   ['review', (environment, fetchImpl) => proxy.proxyReviewRequest({ environment, input: { source: sample.source, target: sample.target, direction: 'en', review_version: 'review-v2' }, fetchImpl }),
     review, 'matcher_revision'],
   ['semantic review', (environment, fetchImpl) => proxy.proxySemanticReviewRequest({ environment, input: semanticInput, fetchImpl }), semantic, 'term_basis'],
@@ -158,40 +146,47 @@ test('every Core response may grow new fields without changing what the browser 
 });
 
 test('grown stream events and error bodies are read the same way', async () => {
+  const unit = { start: 0, end: 2, core_start: 0, core_end: 2 };
+  const reference = {
+    kind: 'locked_term', source: '今汐', zh: '今汐', en: 'Jinhsi', category: null, entity_id: null, entity_type: null,
+    trust_tier: null, retrieval_channel: null, gloss: null, call_indexes: [0],
+  };
   const events = [
-    ['start', { request_id: 'req', protocol_version: 1, direction: 'en', total_segments: 1, segments: [{ index: 0, start: 0, end: 2 }] }],
-    ['progress', { completed_segments: 0, total_segments: 1, stage: 'translating' }],
-    ['segment', { index: 0, start: 0, end: 2, text: 'Jinhsi.', kind: 'llm', dictionary_miss: false, preview: true }],
-    ['complete', translation],
+    ['start', { request_id: 'req', direction: 'en', units: 1, remaining: 1 }],
+    ['unit', unit],
+    ['draft', { start: 0, text: 'Jin' }],
+    ['segment', { ...unit, text: 'Jinhsi.', kind: 'llm', dictionary_miss: false, prompt_references: {
+      calls: [{ index: 0, attempt_kind: 'initial', outcome: 'response_received', knowledge_revision: HEX }],
+      items: [reference], knowledge_revisions: [HEX], truncated: false,
+    } }],
+    ['complete', { status: 'done', usage: { model_calls: 1 } }],
   ];
-  const stream = async (extend, list = events) => {
+  const ask = async fetchImpl => {
     const DB = createPool();
     try {
-      const response = await proxy.proxyTranslationStreamRequest({
-        environment: fixtureEnvironment(DB), input: { text: '今汐', to: 'en' },
+      const response = await proxy.proxyDocumentTranslationRequest({
+        environment: fixtureEnvironment(DB), input: { source: '今汐', to: 'en', include_prompt_references: true, include_drafts: true },
         fetchImpl: async url => (url.pathname.endsWith('/v1/capabilities')
           ? json({ api_version: 'v1', capabilities: CAPABILITIES, request_id: 'req-caps' })
-          : sse(list.map(([event, data]) => [event, extend(data)]))),
+          : fetchImpl()),
       });
       return { status: response.status, text: await response.text() };
     } finally { DB.close(); }
   };
+  const stream = (extend, list = events) => ask(() => sse(list.map(([event, data]) => [event, extend(data)])));
   const plain = await stream(value => value);
   assert.equal(plain.status, 200);
-  assert.match(plain.text, /event: complete/u);
-  assert.deepEqual(await stream(grow), plain);
+  for (const name of ['segment', 'complete']) assert.match(plain.text, new RegExp(`event: ${name}`, 'u'));
+  const grown = await stream(grow);
+  assert.deepEqual(grown, plain);
+  assert.equal(grown.text.includes(MARK), false);
 
-  const failed = [events[0], ['error', { request_id: 'req', code: 'llm_unavailable', message: 'cut', completed_segments: 0, retryable: true }]];
+  const failed = [events[0], events[1], ['error', { request_id: 'req', code: 'llm_unavailable', message: 'cut', retryable: true, usage: { model_calls: 0 } }]];
   const cut = await stream(value => value, failed);
   assert.match(cut.text, /"code":"llm_unavailable"/u);
   assert.deepEqual(await stream(grow, failed), cut);
 
-  const refusal = async extend => answer(
-    (environment, fetchImpl) => proxy.proxyTranslationRequest({ environment, input: { text: '今汐' }, fetchImpl: async (...args) => {
-      const ok = await fetchImpl(...args);
-      return new Response(ok.body, { status: 503, headers: ok.headers });
-    } }),
-    { error: { code: 'llm_unavailable', message: 'down' }, request_id: 'req' }, extend);
+  const refusal = extend => ask(() => json(extend({ error: { code: 'llm_unavailable', message: 'down' }, request_id: 'req' }), 503));
   const refused = await refusal(value => value);
   assert.equal(refused.status, 503);
   assert.deepEqual(await refusal(grow), refused);

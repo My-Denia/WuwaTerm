@@ -3,6 +3,7 @@
 import { expect } from '@playwright/test';
 import { FRESH_MATCHER_REVISION, fixture, freshApiReport } from '../fixtures/manuscript.mjs';
 import { capabilitiesBody, defaultSemanticResponse, semanticResponse } from './semantic-fixture.mjs';
+import { fulfillDocument, plan } from './document-fake.mjs';
 import { fillEditor, openMenu, openReview } from './editor.mjs';
 import { semanticMsg } from '../../lib/semantic-messages.ts';
 
@@ -10,7 +11,9 @@ export const BASE = process.env.WUWATERM_BROWSER_URL ?? '';
 export const S = semanticMsg('zh');
 export const SE = semanticMsg('en');
 export const fill = (template, params) => template.replace(/\{(\w+)\}/gu, (_, key) => (key in params ? String(params[key]) : `{${key}}`));
-export const FULL = ['semantic-review-v1', 'translation-context-v1'];
+export const DOCUMENT = 'document-translation-v1';
+export const FULL = ['semantic-review-v1', 'translation-context-v1', DOCUMENT];
+export { plan };
 
 export const poolBody = ({ reviews = 60, translations = 100, characters = 100000 } = {}) => ({
   status: 'available', translation_enabled: true,
@@ -31,7 +34,7 @@ export const busy = () => failure(429, 'shared_pool_busy', { retry_after_seconds
  *  failures: { [callNumber]: {status, body} }   semantic-review failures by 1-based call number
  *  respond: async (request, callNumber) => response | undefined   replaces the default plan
  *  delayMs: per semantic request latency
- *  translate: (body, callNumber) => string
+ *  translate: (body, callNumber) => string; the source text of the unit to translate is plan(body).text
  *  reviewFailures / translateFailures: { [callNumber]: {status, body} }
  *  reviewHold / translateHold: { [callNumber]: Promise } holding that call open until it settles
  *  matcherRevision: the review-v2 matcher_revision the term reviews return (rec.matcherRevision can change it later)
@@ -97,7 +100,7 @@ export async function installRoutes(page, options = {}) {
           layout: { source_paragraphs: 1, target_paragraphs: 1, source_lines: 1, target_lines: 1 } })),
       } });
     }
-    if (path === '/api/translations') {
+    if (path === '/api/documents/translations') {
       const body = route.request().postDataJSON();
       rec.translations.push(body);
       const n = rec.translations.length;
@@ -105,7 +108,7 @@ export async function installRoutes(page, options = {}) {
       const failed = translateFailures[n];
       if (failed) return route.fulfill({ status: failed.status, headers: failed.headers, json: failed.body });
       const text = translate ? translate(body, n) : `Translated ${n}.`;
-      return route.fulfill({ json: { kind: 'exact', text, direction: body.to ?? 'en', dictionary_miss: false, request_id: 'synthetic-translation' } });
+      return fulfillDocument(route, body, text, { kind: 'exact', requestId: 'synthetic-translation' });
     }
     throw new Error(`Unexpected API request: ${path}`);
   });

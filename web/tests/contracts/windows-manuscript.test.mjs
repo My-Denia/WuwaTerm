@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { WORKFILE_FORMAT, WORKFILE_FORMAT_V2, WORKFILE_FORMAT_V3, WORKFILE_FORMAT_V7, makeChoice, parseWorkfile, reconcileChoice, reconcileChoices, semanticPartsOf, serializeWorkfile } from '../../lib/manuscript.js';
+import { WORKFILE_FORMAT, WORKFILE_FORMAT_V2, WORKFILE_FORMAT_V3, WORKFILE_FORMAT_V7, WORKFILE_FORMAT_V8, makeChoice, parseWorkfile, reconcileChoice, reconcileChoices, semanticPartsOf, serializeWorkfile } from '../../lib/manuscript.js';
 import * as L from '../../lib/long-review.ts';
 import { runWebTrace } from '../helpers/operation-trace-runner.mjs';
 import { FRESH_MATCHER_REVISION, dictionary, fixture, freshApiReport, hash } from '../fixtures/manuscript.mjs';
@@ -1162,4 +1162,39 @@ test('empty or absent entity_profiles keep the lowest format that holds the payl
     assert.throws(() => serializeWorkfile({ ...rich, entity_profiles: bad }), { code: 'workfile_invalid_content' });
     assert.equal(windows({ operation: 'serialize', payload: { ...rich, entity_profiles: bad } }).error, 'workfile_invalid_content');
   }
+});
+
+// ---- Manuscript v8: both consumers read, write and reject it alike -----------------------------------------------------------
+// The v8 container adds translation_state (contracts/manuscript-v8/SPEC.md). The state itself is checked against the
+// shared cases of tests/translation-state.test.mjs; here the two clients exchange whole files.
+
+const v8Dir = fileURLToPath(new URL('../../contracts/manuscript-v8/', import.meta.url));
+const v8Cases = JSON.parse(readFileSync(join(v8Dir, 'cases.json'), 'utf8'));
+const readV8 = file => readFileSync(join(v8Dir, file), 'utf8');
+const contentOfV8 = c => (c.pad_to_bytes ? readV8(c.file) + ' '.repeat(c.pad_to_bytes - Buffer.byteLength(readV8(c.file), 'utf8')) : readV8(c.file));
+
+test('every valid v8 fixture: Web and Windows read it alike and write its canonical bytes', () => {
+  for (const c of v8Cases.valid) {
+    const content = contentOfV8(c);
+    const web = parseWorkfile(content);
+    const canonical = readV8(c.canonical);
+    assert.equal(web.format, WORKFILE_FORMAT_V8, c.file);
+    assert.equal(serializeWorkfile(web), canonical, `${c.file}: Web bytes`);
+    const fromWindows = windows({ operation: 'parse', content });
+    assert.ok(fromWindows.result, `${c.file}: Windows rejected it (${fromWindows.error})`);
+    assert.deepEqual(fromWindows.result, web, `${c.file}: Windows parse differs from Web parse`);
+    assert.equal(windows({ operation: 'serialize', payload: fromWindows.result }).result, canonical, `${c.file}: Windows bytes`);
+  }
+});
+
+test('every invalid v8 fixture: Web and Windows give its code', () => {
+  const differing = [];
+  for (const c of v8Cases.invalid) {
+    const content = contentOfV8(c);
+    let web = null;
+    try { parseWorkfile(content); } catch (cause) { web = cause.code; }
+    const fromWindows = windows({ operation: 'parse', content }).error ?? null;
+    if (web !== c.error || fromWindows !== c.error) differing.push(`${c.file}: expected ${c.error}, Web ${web}, Windows ${fromWindows}`);
+  }
+  assert.deepEqual(differing, []);
 });

@@ -5,7 +5,8 @@
 // Transparently falls back to synchronous canonicalOf() in Node/test/SSR or on
 // async Worker error, preserving exact canonical results for in-flight requests.
 // Zero React imports.
-import type { EntityProfile } from './document-anchor.ts';
+import type { EntityProfile } from './entity-profiles.ts';
+import { translationStateFor } from './draft-ownership.ts';
 import { canonicalOf } from './workbench-store.ts';
 import type { Choice, Draft, FormatEnvelopeV6, ParagraphProtectionEntry, SemanticState, SessionBasis, Snapshot } from './workbench-model.ts';
 
@@ -136,6 +137,8 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
         try {
           instance.postMessage({
             id,
+            // What the page knows about the translated parts does not cross to the worker: it is encoded here.
+            translationState: translationStateFor(input.draft),
             draft: input.draft,
             choices: input.choices,
             reports: input.reports,

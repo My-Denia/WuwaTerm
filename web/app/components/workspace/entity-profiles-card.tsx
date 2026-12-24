@@ -8,7 +8,7 @@ import {
   type EntityProfileEditTarget,
   type EntityProfilePronoun,
   type EntityProfileValidationErrorCode,
-} from '../../../lib/document-anchor';
+} from '../../../lib/entity-profiles';
 import {
   DOCUMENT_ANCHOR_ENTITY_PROFILE_PRONOUNS,
   LONG_DOC_LEDGER_LIMITS,
@@ -36,8 +36,6 @@ const BLANK_DRAFT: ProfileDraft = {
 type Props = {
   lang: UiLanguage;
   profiles: readonly EntityProfile[];
-  longDocLedgerOn: boolean;
-  capabilitiesLoaded: boolean;
   resetSignal: number;
   onUpsert: (
     input: { name: string; rendering?: string; pronoun?: string; address?: string },
@@ -54,8 +52,6 @@ type Props = {
 export function EntityProfilesCard({
   lang,
   profiles,
-  longDocLedgerOn,
-  capabilitiesLoaded,
   resetSignal,
   onUpsert,
   onRemove,
@@ -178,11 +174,6 @@ export function EntityProfilesCard({
         maxScalars: LONG_DOC_LEDGER_LIMITS.documentAnchorEntityProfileScalars,
       })}
     </p>
-    {capabilitiesLoaded && !longDocLedgerOn && (
-      <p className="entity-profiles-unsupported" data-testid="entity-profiles-unsupported" role="note">
-        {ep.unsupportedNotice}
-      </p>
-    )}
     <div id="entity-profiles-body" hidden={!open}>
       <p className="field-hint my-terms-note">{ep.sessionNote}</p>
       {feedback && (

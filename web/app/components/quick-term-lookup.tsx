@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useEffect, useRef, useState } from 'react';
+import { FormEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { categoryList, reasonLabel } from '../../lib/dictionary-labels';
 import {
   LOCALIZED_MATCH_KINDS,
@@ -245,8 +245,20 @@ export function QuickTermLookup({
       localControllerRef.current = null;
     }
   }, [requestManager]);
+  // The server renders the query box, so it takes typing before the page is ready. Read it in the hydration commit,
+  // before a later render writes the empty query over it.
+  const inputRef = useRef<HTMLInputElement>(null);
+  const typedEarly = useRef('');
+  useLayoutEffect(() => { typedEarly.current = inputRef.current?.value ?? ''; }, []);
   useEffect(() => {
     if (persistedRef.current.seeded) return;
+    const typed = typedEarly.current;
+    if (typed && typed !== persistedRef.current.query) {
+      // What the reader typed wins over the link's query, which is dropped as any edit drops it.
+      updatePersisted({ seeded: true, query: typed });
+      setBrowserQuery(null);
+      return;
+    }
     updatePersisted({ seeded: true });
     const initial = new URLSearchParams(window.location.search).get('q');
     if (initial && initial.trim() && Array.from(initial.trim()).length <= 200) {
@@ -485,6 +497,7 @@ export function QuickTermLookup({
           <div className="input-wrap">
             <input
               id="term-query"
+              ref={inputRef}
               value={query}
               onChange={e => change(e.target.value)}
               placeholder={mode === 'localized'

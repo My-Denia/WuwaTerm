@@ -46,9 +46,20 @@ All other lines, user messages and parameters are compared in full.
 | manuscript-memory-1900 | Calls 1 and 2 | The identical source now uses the single frozen quick-whole-1900 request and response. |
 | memory-short-paragraphs | 1, line 21 | The example matches the editor paragraph exactly after normalization, replacing a similar whole-text match. |
 | retranslate-one | 4, before 12 and at 16, 18 | Both choices enter the precedents. Gunnar moves from tentative to confirmed. |
-| tail-fresh | 1, lines 11 and 16. 2, line 15 | Previous context and harvested renderings use the merged prefix. |
+| tail-fresh | 1, lines 11 and 14. 2, before 14 and at 15 | Previous context uses the merged prefix. The user typed the translation in this session, so its renderings are sent as confirmed. |
 | tail-after-edit | 2, lines 11, 16 and before 15. 3, before 11 and at 15 | Merged prefix context, confirmed rendering and both manual precedents replace the old tail projection. |
-| tail-1900 | 1, unchanged | The target-side limit prevents a larger block. The original recording remains the expectation. |
+| tail-1900 | 1, line 17 | The same range is resumed as before. The user typed the translation in this session, so its renderings are sent as confirmed. |
+| aligned-gaps | 1, line 16. 2, before 18 and at 19 | The user typed the translation in this session, so its renderings are sent as confirmed. |
+| pair-after-gap | 1, line 13 | The same. |
+
+One more difference is intended and no scenario records it. A manuscript
+reopened without alignments, with source paragraphs of one line each between
+blank lines and a translation without a blank line, is paired line by line,
+because people often separate short paragraphs by single line breaks. So a
+translation split over two lines takes the next paragraph as translated,
+where the old web counted the whole box as one paragraph. The workbench says
+which lines it kept: at the first press of Translate, or on opening when
+nothing is left to translate.
 
 The legacy SSE cache test in `test_translation_stream_api.py` requires one
 preview per cached unit and no new model calls. The former whole-result

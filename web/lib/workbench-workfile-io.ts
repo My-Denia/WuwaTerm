@@ -1,6 +1,7 @@
 // Workfile import, save, conflict resolution, and TXT/JSON/Markdown export
 // operations for WorkbenchController. Zero React imports.
 import type { ConsistencyScanResult } from './consistency-lqa.ts';
+import { readTranslationState } from './draft-ownership.ts';
 import { longFromWorkfile, recordView, segmentInputs } from './long-review.ts';
 import {
   MAX_V3_WORKFILE_BYTES,
@@ -11,6 +12,7 @@ import {
   WORKFILE_FORMAT_V5,
   WORKFILE_FORMAT_V6,
   WORKFILE_FORMAT_V7,
+  WORKFILE_FORMAT_V8,
   compareReports,
   leaveGuardActive,
   manuscriptSaveView,
@@ -41,7 +43,7 @@ import { warmupTextKernel } from './structure-worker-client.ts';
 import type { UiLanguage } from './ui-language.ts';
 import { replaceWithStructured, replaceWithText, replaceWithWorkfile } from './workbench-document-ops.ts';
 import { formatEnvelopeOf, restoreFormatEnvelope, restoreParagraphProtection } from './workbench-protection.ts';
-import type { EntityProfile } from './document-anchor.ts';
+import type { EntityProfile } from './entity-profiles.ts';
 import type {
   CompatibleCopyTarget, Draft, ExportArtifact, ImportFileLike, ImportOutcome, PendingStructuredImport, PendingWorkfile,
   Report, Resolution, SemanticState, Snapshot,
@@ -218,12 +220,16 @@ export async function importFile(host: WorkbenchHost, file?: ImportFileLike): Pr
       throw cause;
     }
     const nextDraft: Draft = { source: value.source, target: value.target, direction: value.direction, alignments: value.alignments };
+    // v8 says who translated what; a state that does not fit the texts leaves the draft to be read from them.
+    const stateNotice = value.format === WORKFILE_FORMAT_V8 && !readTranslationState(nextDraft, value.translation_state)
+      ? 'manuscriptStateUnreadable' : null;
     const nextChoices = value.choices;
     const nextReports: Snapshot[] = value.history.map((s: Draft & { direction: 'en' | 'zh'; report: Report; resolutions?: Resolution[] }) => ({
       ...s, resolutions: s.resolutions ?? null, trusted: false,
     }));
     const withSemantic = value.format === WORKFILE_FORMAT_V2 || value.format === WORKFILE_FORMAT_V3 || value.format === WORKFILE_FORMAT_V4
-      || value.format === WORKFILE_FORMAT_V5 || value.format === WORKFILE_FORMAT_V6 || value.format === WORKFILE_FORMAT_V7;
+      || value.format === WORKFILE_FORMAT_V5 || value.format === WORKFILE_FORMAT_V6 || value.format === WORKFILE_FORMAT_V7
+      || value.format === WORKFILE_FORMAT_V8;
     const nextSemantic: SemanticState = {
       ...(withSemantic ? await semanticFromWorkfile(value) : emptySemantic() as SemanticState),
       long: longFromWorkfile(value),
@@ -233,8 +239,9 @@ export async function importFile(host: WorkbenchHost, file?: ImportFileLike): Pr
       host.setState({ notice: 'importChangedDuringRead' });
       return { status: 'ignored' };
     }
-    const hasV6Fields = value.format === WORKFILE_FORMAT_V6 || value.format === WORKFILE_FORMAT_V7;
-    // v6/v7: restore the skeleton only when it reproduces exactly; a damaged one costs the skeleton, never the translation.
+    const hasV7Fields = value.format === WORKFILE_FORMAT_V7 || value.format === WORKFILE_FORMAT_V8;
+    const hasV6Fields = value.format === WORKFILE_FORMAT_V6 || hasV7Fields;
+    // v6 and later: restore the skeleton only when it reproduces exactly; a damaged one costs the skeleton, never the translation.
     let structuredFormat: import('./workbench-model.ts').PendingWorkfile['structuredFormat'] = null;
     let formatEnvelope: import('./workbench-model.ts').FormatEnvelopeV6 | null = null;
     let v6Notice: string | null = null;
@@ -261,8 +268,8 @@ export async function importFile(host: WorkbenchHost, file?: ImportFileLike): Pr
     const paragraphProtection = hasV6Fields
       ? restoreParagraphProtection(value.paragraph_protection ?? [], value.target)
       : [];
-    // v7: restore entity_profiles verbatim (never through anchor projection); v1–v6 reset to [].
-    const entityProfiles: EntityProfile[] = value.format === WORKFILE_FORMAT_V7
+    // v7 and v8: restore entity_profiles verbatim (never through anchor projection); v1–v6 reset to [].
+    const entityProfiles: EntityProfile[] = hasV7Fields
       ? (value.entity_profiles ?? []).map(profile => ({
           name: profile.name,
           rendering: profile.rendering,
@@ -282,7 +289,7 @@ export async function importFile(host: WorkbenchHost, file?: ImportFileLike): Pr
       formatEnvelope,
       paragraphProtection,
       entityProfiles,
-      notice: v6Notice,
+      notice: stateNotice ?? v6Notice,
     };
     if (shouldConfirmImport(host)) {
       return { status: 'needs_confirm_workfile', pendingWorkfile };
@@ -371,7 +378,8 @@ export function resolveConflictingChoicesAndSave(host: WorkbenchHost): ExportArt
 }
 
 /**
- * A compatible copy of the manuscript for older clients.
+ * A compatible copy of the manuscript for older clients: no format of theirs holds the translation state, so which part
+ * is translated and what a person changed are not in it.
  * - `target: 'v6'`: keeps the v6 skeleton and paragraph protection while omitting v7 `entity_profiles`.
  * - `target: 'v5'` (default): omits v7 `entity_profiles` as well as the v6 skeleton and protection.
  * Uses its own file name and does not touch the current save state: the page still holds the live document.
@@ -384,7 +392,8 @@ export function saveCompatibleCopy(
   const keepV6 = options.target === 'v6';
   try {
     const extras = keepV6 ? { formatEnvelope, paragraphProtection } : {};
-    const content = serializeWorkfile(manuscriptBody(draft, choices, reports, semantic, basis, extras));
+    const content = serializeWorkfile(manuscriptBody(draft, choices, reports, semantic, basis,
+      { ...extras, translationState: null }));
     host.setState({ error: null, notice: keepV6 ? 'savedCompatibleCopyV6' : 'savedCompatibleCopy' });
     return {
       filename: keepV6 ? 'wuwaterm-manuscript-v6-compatible.json' : 'wuwaterm-manuscript-compatible.json',

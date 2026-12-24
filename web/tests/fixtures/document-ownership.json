@@ -1,0 +1,698 @@
+{"offsets":"Unicode scalar values, zero-based, half-open; edits use the preceding snapshot",
+"steps":{
+  "splice": "side/start/end/text: replace [start,end) in the latest snapshot. No op key.",
+  "edit": "Apply changes in order in one undo step.",
+  "plan": "Adopt the planned document, including manual translations.",
+  "mark": "Plan and mark pending ranges with the next unique request number. Remember the sent source.",
+  "land": "Apply checked text for the marked start/end. expect_none=true means reject, keep snapshot and stop. Omitted means false.",
+  "replace_pair": "Write text over the target [x,y) as the new translation of the source [a,b).",
+  "realign": "Apply hand-made alignment rows (workfile shape); only pairs that differ are rebuilt, and each keeps where its words came from.",
+  "translation_of": "When expected has this key, each [start, end, span] must hold: span is the target range translating exactly that source range in the final snapshot ([] none, null: the range cuts a pair or other text shares it).",
+  "undo": "Restore previous fixture snapshot. Fixtures count mark and plan as steps; the UI replaces the current snapshot instead.",
+  "redo": "Restore the undone snapshot.",
+  "reopen": "If true, import the initial text from the alignments key (workfile rows) or by paragraph inference; the confirmed key lists target [x,y) ranges a person approved earlier. Otherwise seed units by source start/end and target left/right.",
+  "comparison": "pending compares start/end/at. Notices compare kind and 1-based inclusive first/last lines. Whitespace uses Python str.isspace, including U+001C–001F and U+0085, excluding U+FEFF."
+},
+"cases":[
+  {
+    "name": "line-edges",
+    "source": "AB\nC",
+    "target": "ab\nc",
+    "units": [{"start": 0, "end": 2, "left": 0, "right": 2, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 3, "end": 4, "left": 3, "right": 4, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "source", "start": 2, "end": 2, "text": "Y"}, {"side": "source", "start": 0, "end": 0, "text": "X"}, {"side": "source", "start": 6, "end": 6, "text": "Z"}],
+    "expected": {"source": "XABY\nCZ", "target": "ab\nc", "pending": [], "notices": [], "done": [{"start": 0, "end": 4, "origin": "machine", "target": "ab", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 5, "end": 7, "origin": "machine", "target": "c", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "hard-cut-closed",
+    "source": "AB",
+    "target": "ab",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 1, "end": 2, "left": 1, "right": 2, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "source", "start": 1, "end": 1, "text": "X"}],
+    "expected": {"source": "AXB", "target": "ab", "pending": [], "notices": [], "done": [{"start": 0, "end": 2, "origin": "machine", "target": "a", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 2, "end": 3, "origin": "machine", "target": "b", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "hard-cut-open",
+    "source": "AB",
+    "target": "a",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "source", "start": 1, "end": 1, "text": "X"}],
+    "expected": {"source": "AXB", "target": "a", "pending": [{"start": 1, "end": 3, "at": 1}], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "replace-through-next",
+    "source": "A\nB\nC",
+    "target": "a\nbb\nc",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 2, "end": 3, "left": 2, "right": 4, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 4, "end": 5, "left": 5, "right": 6, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "target", "start": 3, "end": 6, "text": "Z"}],
+    "expected": {"source": "A\nB\nC", "target": "a\nbZ", "pending": [], "notices": [{"kind": "mismatch", "first": 2, "last": 3}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 2, "end": 5, "origin": "human", "target": "bZ", "baseline": "bb\nc", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "rewrite-then-enter",
+    "source": "A",
+    "target": "a",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "target", "start": 0, "end": 1, "text": "XY"}, {"side": "target", "start": 1, "end": 1, "text": "\n"}],
+    "expected": {"source": "A", "target": "X\nY", "pending": [], "notices": [{"kind": "mismatch", "first": 1, "last": 1}], "done": [{"start": 0, "end": 1, "origin": "human", "target": "X\nY", "baseline": "a", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "clear-from-previous-end",
+    "source": "A\nB\nC",
+    "target": "a\nb\nc",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 2, "end": 3, "left": 2, "right": 3, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 4, "end": 5, "left": 4, "right": 5, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "target", "start": 3, "end": 5, "text": ""}],
+    "expected": {"source": "A\nB\nC", "target": "a\nb", "pending": [{"start": 4, "end": 5, "at": 3}], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 2, "end": 3, "origin": "machine", "target": "b", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "manual-new-line",
+    "source": "A\nB",
+    "target": "a",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "target", "start": 1, "end": 1, "text": "\n"}, {"side": "target", "start": 2, "end": 2, "text": "X"}],
+    "expected": {"source": "A\nB", "target": "a\nX", "pending": [], "notices": [{"kind": "manual", "first": 2, "last": 2}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 2, "end": 3, "origin": "human", "target": "X"}]}
+  },
+  {
+    "name": "three-line-paragraph",
+    "source": "A\nB\nC\n\nD",
+    "target": "",
+    "units": [],
+    "edits": [{"side": "target", "start": 0, "end": 0, "text": "X"}],
+    "expected": {"source": "A\nB\nC\n\nD", "target": "X", "pending": [{"start": 7, "end": 8, "at": 1}], "notices": [{"kind": "manual", "first": 1, "last": 3}], "done": [{"start": 0, "end": 5, "origin": "human", "target": "X"}]}
+  },
+  {
+    "name": "prefix-then-enter",
+    "source": "A",
+    "target": "a",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "source", "start": 0, "end": 0, "text": "X"}, {"side": "source", "start": 1, "end": 1, "text": "\n"}],
+    "expected": {"source": "X\nA", "target": "a", "pending": [{"start": 0, "end": 1, "at": 0}], "notices": [], "done": [{"start": 2, "end": 3, "origin": "machine", "target": "a", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "insert-inside-unit",
+    "source": "A\nB",
+    "target": "a\nb",
+    "units": [{"start": 0, "end": 3, "left": 0, "right": 3, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "source", "start": 2, "end": 2, "text": "X\n"}],
+    "expected": {"source": "A\nX\nB", "target": "a\nb", "pending": [{"start": 2, "end": 3, "at": 2}], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 4, "end": 5, "origin": "machine", "target": "b", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "clear-inside-unit",
+    "source": "A\nB\nC",
+    "target": "a\nb\nc",
+    "units": [{"start": 0, "end": 5, "left": 0, "right": 5, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "target", "start": 2, "end": 3, "text": ""}],
+    "expected": {"source": "A\nB\nC", "target": "a\n\nc", "pending": [{"start": 2, "end": 3, "at": 2}], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 4, "end": 5, "origin": "machine", "target": "c", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "delete-pair-append",
+    "source": "A\nB",
+    "target": "a\nb",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 2, "end": 3, "left": 2, "right": 3, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "source", "start": 1, "end": 3, "text": ""}, {"side": "target", "start": 1, "end": 3, "text": ""}, {"side": "source", "start": 1, "end": 1, "text": "\nX"}],
+    "expected": {"source": "A\nX", "target": "a", "pending": [{"start": 2, "end": 3, "at": 1}], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "orphan-at-end",
+    "source": "A\nB\nC",
+    "target": "a\nb",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 2, "end": 3, "left": 2, "right": 3, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "source", "start": 2, "end": 4, "text": ""}],
+    "expected": {"source": "A\nC", "target": "a\nb", "pending": [{"start": 2, "end": 3, "at": 3}], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "split-one-line",
+    "source": "AB",
+    "target": "ab",
+    "units": [{"start": 0, "end": 2, "left": 0, "right": 2, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "source", "start": 1, "end": 1, "text": "\nX\n"}],
+    "expected": {"source": "A\nX\nB", "target": "ab", "pending": [], "notices": [{"kind": "blocked", "first": 2, "last": 2}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "ab", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 4, "end": 5, "origin": "machine"}]}
+  },
+  {
+    "name": "remove-break",
+    "source": "A\nB",
+    "target": "a",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "source", "start": 1, "end": 2, "text": ""}],
+    "expected": {"source": "AB", "target": "a", "pending": [{"start": 1, "end": 2, "at": 1}], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "target-prefix",
+    "source": "A\nB",
+    "target": "a\nb",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 2, "end": 3, "left": 2, "right": 3, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "target", "start": 2, "end": 2, "text": "X"}],
+    "expected": {"source": "A\nB", "target": "a\nXb", "pending": [], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 2, "end": 3, "origin": "human", "target": "Xb", "baseline": "b", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "split-translation",
+    "source": "A\nB\nC",
+    "target": "aa\nb",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 2, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 2, "end": 3, "left": 3, "right": 4, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "target", "start": 1, "end": 1, "text": "\n"}],
+    "expected": {"source": "A\nB\nC", "target": "a\na\nb", "pending": [{"start": 4, "end": 5, "at": 5}], "notices": [{"kind": "mismatch", "first": 1, "last": 1}], "done": [{"start": 0, "end": 1, "origin": "human", "target": "a\na", "baseline": "aa", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 2, "end": 3, "origin": "machine", "target": "b", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "ambiguous-handwriting",
+    "source": "A\nB\nC",
+    "target": "a\nb",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 2, "end": 3, "left": 2, "right": 3, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "target", "start": 3, "end": 3, "text": "\nX"}, {"side": "target", "start": 2, "end": 3, "text": ""}],
+    "expected": {"source": "A\nB\nC", "target": "a\n\nX", "pending": [], "notices": [{"kind": "ambiguous", "first": 2, "last": 3}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "move-source",
+    "source": "A\nB\nC\nD",
+    "target": "a\nb\nc\nd",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 2, "end": 3, "left": 2, "right": 3, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 4, "end": 5, "left": 4, "right": 5, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 6, "end": 7, "left": 6, "right": 7, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "source", "start": 2, "end": 4, "text": ""}, {"side": "source", "start": 5, "end": 5, "text": "\nB"}],
+    "expected": {"source": "A\nC\nD\nB", "target": "a\nb\nc\nd", "pending": [], "notices": [{"kind": "order", "first": 4, "last": 4}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 2, "end": 3, "origin": "machine", "target": "c", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 4, "end": 5, "origin": "machine", "target": "d", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 6, "end": 7, "origin": "machine", "target": "b", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "merge-delete",
+    "source": "A\nB\nC",
+    "target": "a\nb\nc",
+    "units": [{"start": 0, "end": 5, "left": 0, "right": 5, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "source", "start": 1, "end": 2, "text": ""}, {"side": "source", "start": 2, "end": 4, "text": ""}],
+    "expected": {"source": "AB", "target": "a\nb\nc", "pending": [], "notices": [{"kind": "mismatch", "first": 1, "last": 1}], "done": [{"start": 0, "end": 2, "origin": "machine", "target": "a\nb", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "three-to-ten",
+    "source": "A\nB\nC",
+    "target": "a\nb\nc",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 2, "end": 3, "left": 2, "right": 3, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 4, "end": 5, "left": 4, "right": 5, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "source", "start": 0, "end": 5, "text": "0\n1\n2\n3\n4\n5\n6\n7\n8\n9"}],
+    "expected": {"source": "0\n1\n2\n3\n4\n5\n6\n7\n8\n9", "target": "a\nb\nc", "pending": [], "notices": [{"kind": "rewrite", "first": 1, "last": 10}], "done": [{"start": 0, "end": 19, "origin": "human", "target": "a\nb\nc", "baseline": "a\nb\nc", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "unequal-unit",
+    "source": "A\nB",
+    "target": "a\nb\nc",
+    "units": [{"start": 0, "end": 3, "left": 0, "right": 5, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "target", "start": 2, "end": 4, "text": ""}],
+    "expected": {"source": "A\nB", "target": "a\nc", "pending": [], "notices": [{"kind": "mismatch", "first": 1, "last": 2}], "done": [{"start": 0, "end": 3, "origin": "human", "target": "a\nc", "baseline": "a\nb\nc", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "mixed-rewrite",
+    "source": "A\nB",
+    "target": "a",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "source", "start": 0, "end": 3, "text": "X"}],
+    "expected": {"source": "X", "target": "a", "pending": [], "notices": [{"kind": "mixed", "first": 1, "last": 1}, {"kind": "rewrite", "first": 1, "last": 1}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "merged-target",
+    "source": "A\n\nB",
+    "target": "a\n\nb",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 3, "end": 4, "left": 3, "right": 4, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "target", "start": 1, "end": 3, "text": ""}],
+    "expected": {"source": "A\n\nB", "target": "ab", "pending": [], "notices": [{"kind": "mismatch", "first": 1, "last": 3}], "done": [{"start": 0, "end": 4, "origin": "human", "target": "ab", "baseline": "a\n\nb", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "discontinuous-source",
+    "source": "A\nX\nB",
+    "target": "a\nb",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 4, "end": 5, "left": 2, "right": 3, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "target", "start": 1, "end": 2, "text": ""}],
+    "expected": {"source": "A\nX\nB", "target": "ab", "pending": [], "notices": [{"kind": "blocked", "first": 2, "last": 2}], "done": [{"start": 0, "end": 1, "origin": "human", "target": "ab", "baseline": "a\nb", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 4, "end": 5, "origin": "machine"}]}
+  },
+  {
+    "name": "orphan-revised",
+    "source": "A\nB\nC",
+    "target": "a\nb",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 2, "end": 3, "left": 2, "right": 3, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "source", "start": 2, "end": 4, "text": ""}, {"side": "target", "start": 2, "end": 3, "text": "X"}],
+    "expected": {"source": "A\nC", "target": "a\nX", "pending": [], "notices": [{"kind": "manual", "first": 2, "last": 2}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 2, "end": 3, "origin": "human", "target": "X"}]}
+  },
+  {
+    "name": "two-manual-lines",
+    "source": "A",
+    "target": "",
+    "units": [],
+    "edits": [{"side": "target", "start": 0, "end": 0, "text": "one\ntwo"}],
+    "expected": {"source": "A", "target": "one\ntwo", "pending": [], "notices": [{"kind": "manual", "first": 1, "last": 1}], "done": [{"start": 0, "end": 1, "target": "one\ntwo", "origin": "human"}]}
+  },
+  {
+    "name": "hard-cut-cleared",
+    "source": "AB",
+    "target": "ab",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 1, "end": 2, "left": 1, "right": 2, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "target", "start": 1, "end": 2, "text": ""}],
+    "expected": {"source": "AB", "target": "a", "pending": [{"start": 1, "end": 2, "at": 1}], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "edited-split-unit",
+    "source": "A\nB",
+    "target": "a\nb",
+    "units": [{"start": 0, "end": 3, "left": 0, "right": 3, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "target", "start": 2, "end": 3, "text": "Z"}, {"side": "source", "start": 2, "end": 2, "text": "X\n"}],
+    "expected": {"source": "A\nX\nB", "target": "a\nZ", "pending": [{"start": 2, "end": 3, "at": 2}], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 4, "end": 5, "origin": "human", "target": "Z", "baseline": "b", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "owned-separator",
+    "source": "A\n\nB",
+    "target": "a\n\n",
+    "units": [{"start": 0, "end": 3, "left": 0, "right": 1, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [],
+    "expected": {"source": "A\n\nB", "target": "a\n\n", "pending": [{"start": 3, "end": 4, "at": 3}], "notices": [], "done": [{"start": 0, "end": 3, "origin": "machine", "target": "a", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "unicode-offsets",
+    "source": "💠A\nB",
+    "target": "◇a\nb",
+    "units": [{"start": 0, "end": 2, "left": 0, "right": 2, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 3, "end": 4, "left": 3, "right": 4, "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}],
+    "edits": [{"side": "source", "start": 3, "end": 3, "text": "新\n"}],
+    "expected": {"source": "💠A\n新\nB", "target": "◇a\nb", "pending": [{"start": 3, "end": 4, "at": 3}], "notices": [], "done": [{"start": 0, "end": 2, "origin": "machine", "target": "◇a", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}, {"start": 5, "end": 6, "origin": "machine", "target": "b", "refs": [{"kind": "locked_term", "source": "A", "target": "a"}]}]}
+  },
+  {
+    "name": "trailing-space",
+    "source": "A",
+    "target": "a",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}],
+    "edits": [{"side": "source", "start": 1, "end": 1, "text": " "}, {"side": "source", "start": 2, "end": 2, "text": "X"}],
+    "expected": {"source": "A X", "target": "a", "pending": [], "notices": [], "done": [{"start": 0, "end": 3, "origin": "machine", "target": "a"}]}
+  },
+  {
+    "name": "indent-prefix",
+    "source": "　A\n　B",
+    "target": "　a\n　b",
+    "units": [{"start": 0, "end": 2, "left": 0, "right": 2}, {"start": 3, "end": 5, "left": 3, "right": 5}],
+    "edits": [{"side": "source", "start": 4, "end": 4, "text": "X"}],
+    "expected": {"source": "　A\n　XB", "target": "　a\n　b", "pending": [], "notices": [], "done": [{"start": 0, "end": 2, "origin": "machine", "target": "a"}, {"start": 4, "end": 6, "origin": "machine", "target": "b"}]}
+  },
+  {
+    "name": "indent-new-line",
+    "source": "　A\n\n　B",
+    "target": "　a\n\n　b",
+    "units": [{"start": 0, "end": 6, "left": 0, "right": 6}],
+    "edits": [{"side": "source", "start": 1, "end": 1, "text": "X"}, {"side": "source", "start": 2, "end": 2, "text": "Y\n\n"}, {"op": "mark"}, {"op": "land", "start": 0, "end": 3, "text": "xy"}],
+    "expected": {"source": "　XY\n\nA\n\n　B", "target": "　xy\n\n　a\n\n　b", "pending": [], "notices": [], "done": [{"start": 0, "end": 3, "origin": "machine", "target": "xy"}, {"start": 5, "end": 10, "origin": "machine", "target": "a\n\n　b"}]}
+  },
+  {
+    "name": "rewrite-indent",
+    "source": "　A\n　B",
+    "target": "　a\n　b",
+    "units": [{"start": 0, "end": 5, "left": 0, "right": 5}],
+    "edits": [{"side": "source", "start": 4, "end": 5, "text": ""}, {"side": "source", "start": 4, "end": 4, "text": "X"}],
+    "expected": {"source": "　A\n　X", "target": "　a\n　b", "pending": [{"start": 3, "end": 5, "at": 5}], "notices": [], "done": [{"start": 1, "end": 2, "origin": "machine", "target": "a"}]}
+  },
+  {
+    "name": "space-before-gap",
+    "source": "A\nB",
+    "target": "a ",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}],
+    "edits": [{"op": "mark"}, {"op": "land", "start": 2, "end": 3, "text": "b"}],
+    "expected": {"source": "A\nB", "target": "a \nb", "pending": [], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 2, "end": 3, "origin": "machine", "target": "b"}]}
+  },
+  {
+    "name": "indent-next",
+    "source": "A\nB\nC",
+    "target": "a\n　c",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 4, "end": 5, "left": 2, "right": 4}],
+    "edits": [{"op": "mark"}, {"op": "land", "start": 2, "end": 3, "text": "b"}],
+    "expected": {"source": "A\nB\nC", "target": "a\nb\n　c", "pending": [], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 2, "end": 3, "origin": "machine", "target": "b"}, {"start": 4, "end": 5, "origin": "machine", "target": "c"}]}
+  },
+  {
+    "name": "orphan-middle",
+    "source": "A\nB\nC",
+    "target": "a\nb\nc",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}, {"start": 4, "end": 5, "left": 4, "right": 5}],
+    "edits": [{"side": "source", "start": 2, "end": 3, "text": ""}, {"side": "source", "start": 2, "end": 2, "text": "X"}, {"op": "mark"}, {"op": "land", "start": 2, "end": 3, "text": "x"}],
+    "expected": {"source": "A\nX\nC", "target": "a\nb\nx\nc", "pending": [], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 2, "end": 3, "origin": "machine", "target": "x"}, {"start": 4, "end": 5, "origin": "machine", "target": "c"}]}
+  },
+  {
+    "name": "manual-indent",
+    "source": "　　甲乙\n\n　　丙丁",
+    "target": "　　ab\n\n　　cd",
+    "units": [{"start": 0, "end": 6, "left": 0, "right": 4}, {"start": 6, "end": 10, "left": 6, "right": 10}],
+    "edits": [{"side": "target", "start": 0, "end": 10, "text": ""}, {"side": "target", "start": 0, "end": 0, "text": "甲译\n\n乙译"}, {"op": "plan"}, {"side": "source", "start": 10, "end": 10, "text": "\n戊"}, {"op": "mark"}, {"op": "land", "start": 11, "end": 12, "text": "e"}],
+    "expected": {"source": "　　甲乙\n\n　　丙丁\n戊", "target": "甲译\n\n乙译\ne", "pending": [], "notices": [], "done": [{"start": 2, "end": 4, "origin": "human", "target": "甲译"}, {"start": 6, "end": 10, "origin": "human", "target": "乙译"}, {"start": 11, "end": 12, "origin": "machine", "target": "e"}]}
+  },
+  {
+    "name": "hard-three",
+    "source": "ABCDEF\n\nGHIJKL",
+    "target": "abcdef\n\nghijkl",
+    "units": [{"start": 0, "end": 3, "left": 0, "right": 3}, {"start": 3, "end": 8, "left": 3, "right": 6}, {"start": 8, "end": 11, "left": 8, "right": 11}, {"start": 11, "end": 14, "left": 11, "right": 14}],
+    "edits": [{"side": "target", "start": 0, "end": 11, "text": ""}, {"op": "mark"}, {"op": "land", "start": 0, "end": 3, "text": "abc"}, {"op": "land", "start": 3, "end": 8, "text": "def"}, {"op": "land", "start": 8, "end": 11, "text": "ghi"}],
+    "expected": {"source": "ABCDEF\n\nGHIJKL", "target": "abcdef\n\nghijkl", "pending": [], "notices": [], "done": [{"start": 0, "end": 3, "origin": "machine", "target": "abc"}, {"start": 3, "end": 8, "origin": "machine", "target": "def"}, {"start": 8, "end": 11, "origin": "machine", "target": "ghi"}, {"start": 11, "end": 14, "origin": "machine", "target": "jkl"}]}
+  },
+  {
+    "name": "prefix-paste",
+    "source": "A",
+    "target": "a",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}],
+    "edits": [{"side": "source", "start": 0, "end": 0, "text": "新"}, {"side": "source", "start": 1, "end": 1, "text": "增\n\n"}, {"op": "mark"}, {"op": "land", "start": 0, "end": 2, "text": "new"}],
+    "expected": {"source": "新增\n\nA", "target": "new\n\na", "pending": [], "notices": [], "done": [{"start": 0, "end": 2, "origin": "machine", "target": "new"}, {"start": 4, "end": 5, "origin": "machine", "target": "a"}]}
+  },
+  {
+    "name": "late-manual",
+    "source": "A\nB\nC\nD\nE\nF",
+    "target": "a\nb\nc\nd\ne\nf",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}, {"start": 4, "end": 5, "left": 4, "right": 5}, {"start": 6, "end": 7, "left": 6, "right": 7}, {"start": 8, "end": 9, "left": 8, "right": 9}, {"start": 10, "end": 11, "left": 10, "right": 11}],
+    "edits": [{"side": "target", "start": 8, "end": 9, "text": ""}, {"side": "target", "start": 6, "end": 7, "text": ""}, {"side": "target", "start": 2, "end": 3, "text": ""}, {"op": "mark"}, {"side": "target", "start": 6, "end": 6, "text": "user"}, {"op": "land", "start": 2, "end": 3, "text": "b"}],
+    "expected": {"source": "A\nB\nC\nD\nE\nF", "target": "a\nb\nc\n\nuser\nf", "pending": [{"start": 8, "end": 9, "at": 12}], "notices": [{"kind": "manual", "first": 4, "last": 4}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 2, "end": 3, "origin": "machine", "target": "b"}, {"start": 4, "end": 5, "origin": "machine", "target": "c"}, {"start": 6, "end": 7, "origin": "human", "target": "user"}, {"start": 10, "end": 11, "origin": "machine", "target": "f"}]}
+  },
+  {
+    "name": "rewrite-all",
+    "source": "A\nB",
+    "target": "a\nb",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}],
+    "edits": [{"side": "source", "start": 0, "end": 3, "text": "X\nY"}],
+    "expected": {"source": "X\nY", "target": "a\nb", "pending": [], "notices": [{"kind": "rewrite", "first": 1, "last": 2}], "done": [{"start": 0, "end": 3, "origin": "human", "target": "a\nb", "baseline": "a\nb"}]}
+  },
+  {
+    "name": "within-unit-move",
+    "source": "A\nB\nC",
+    "target": "a\nb\nc",
+    "units": [{"start": 0, "end": 5, "left": 0, "right": 5}],
+    "edits": [{"side": "source", "start": 2, "end": 4, "text": ""}, {"side": "source", "start": 3, "end": 3, "text": "\nB"}],
+    "expected": {"source": "A\nC\nB", "target": "a\nb\nc", "pending": [], "notices": [{"kind": "order", "first": 3, "last": 3}], "done": [{"start": 0, "end": 5, "origin": "machine", "target": "a\nb\nc"}]}
+  },
+  {
+    "name": "source-cut",
+    "source": "A\nB\nC",
+    "target": "a\nb\nc",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}, {"start": 4, "end": 5, "left": 4, "right": 5}],
+    "edits": [{"side": "source", "start": 2, "end": 4, "text": ""}, {"side": "source", "start": 3, "end": 3, "text": "\nB"}],
+    "expected": {"source": "A\nC\nB", "target": "a\nb\nc", "pending": [], "notices": [{"kind": "order", "first": 3, "last": 3}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 2, "end": 3, "origin": "machine", "target": "c"}, {"start": 4, "end": 5, "origin": "machine", "target": "b"}]}
+  },
+  {
+    "name": "source-remove-break",
+    "source": "A\nB\nC",
+    "target": "a\nb\nc",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}, {"start": 4, "end": 5, "left": 4, "right": 5}],
+    "edits": [{"side": "source", "start": 2, "end": 3, "text": ""}, {"side": "source", "start": 2, "end": 3, "text": ""}, {"side": "source", "start": 3, "end": 3, "text": "\nB"}],
+    "expected": {"source": "A\nC\nB", "target": "a\nb\nc", "pending": [], "notices": [{"kind": "order", "first": 3, "last": 3}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 2, "end": 3, "origin": "machine", "target": "c"}, {"start": 4, "end": 5, "origin": "machine", "target": "b"}]}
+  },
+  {
+    "name": "source-correct",
+    "source": "A\nB\nC",
+    "target": "a\nb\nc",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}, {"start": 4, "end": 5, "left": 4, "right": 5}],
+    "edits": [{"side": "source", "start": 2, "end": 4, "text": ""}, {"side": "source", "start": 1, "end": 1, "text": "!"}, {"side": "source", "start": 4, "end": 4, "text": "\nB"}],
+    "expected": {"source": "A!\nC\nB", "target": "a\nb\nc", "pending": [], "notices": [{"kind": "order", "first": 3, "last": 3}], "done": [{"start": 0, "end": 2, "origin": "machine", "target": "a"}, {"start": 3, "end": 4, "origin": "machine", "target": "c"}, {"start": 5, "end": 6, "origin": "machine", "target": "b"}]}
+  },
+  {
+    "name": "source-paste-first",
+    "source": "A\nB\nC",
+    "target": "a\nb\nc",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}, {"start": 4, "end": 5, "left": 4, "right": 5}],
+    "edits": [{"side": "source", "start": 5, "end": 5, "text": "\nB"}, {"side": "source", "start": 2, "end": 4, "text": ""}],
+    "expected": {"source": "A\nC\nB", "target": "a\nb\nc", "pending": [], "notices": [{"kind": "order", "first": 3, "last": 3}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 2, "end": 3, "origin": "machine", "target": "c"}, {"start": 4, "end": 5, "origin": "machine", "target": "b"}]}
+  },
+  {
+    "name": "source-batch",
+    "source": "A\nB\nC",
+    "target": "a\nb\nc",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}, {"start": 4, "end": 5, "left": 4, "right": 5}],
+    "edits": [{"op": "edit", "changes": [{"side": "source", "start": 5, "end": 5, "text": "\nB"}, {"side": "source", "start": 2, "end": 4, "text": ""}]}],
+    "expected": {"source": "A\nC\nB", "target": "a\nb\nc", "pending": [], "notices": [{"kind": "order", "first": 3, "last": 3}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 2, "end": 3, "origin": "machine", "target": "c"}, {"start": 4, "end": 5, "origin": "machine", "target": "b"}]}
+  },
+  {
+    "name": "target-cut",
+    "source": "A\nB\nC",
+    "target": "a\nb\nc",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}, {"start": 4, "end": 5, "left": 4, "right": 5}],
+    "edits": [{"side": "target", "start": 2, "end": 4, "text": ""}, {"side": "target", "start": 3, "end": 3, "text": "\nb"}],
+    "expected": {"source": "A\nB\nC", "target": "a\nc\nb", "pending": [], "notices": [{"kind": "order", "first": 3, "last": 3}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 2, "end": 3, "origin": "machine", "target": "b"}, {"start": 4, "end": 5, "origin": "machine", "target": "c"}]}
+  },
+  {
+    "name": "target-remove-break",
+    "source": "A\nB\nC",
+    "target": "a\nb\nc",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}, {"start": 4, "end": 5, "left": 4, "right": 5}],
+    "edits": [{"side": "target", "start": 2, "end": 3, "text": ""}, {"side": "target", "start": 2, "end": 3, "text": ""}, {"side": "target", "start": 3, "end": 3, "text": "\nb"}],
+    "expected": {"source": "A\nB\nC", "target": "a\nc\nb", "pending": [], "notices": [{"kind": "order", "first": 3, "last": 3}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 2, "end": 3, "origin": "machine", "target": "b"}, {"start": 4, "end": 5, "origin": "machine", "target": "c"}]}
+  },
+  {
+    "name": "target-correct",
+    "source": "A\nB\nC",
+    "target": "a\nb\nc",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}, {"start": 4, "end": 5, "left": 4, "right": 5}],
+    "edits": [{"side": "target", "start": 2, "end": 4, "text": ""}, {"side": "target", "start": 1, "end": 1, "text": "!"}, {"side": "target", "start": 4, "end": 4, "text": "\nb"}],
+    "expected": {"source": "A\nB\nC", "target": "a!\nc\nb", "pending": [], "notices": [{"kind": "order", "first": 3, "last": 3}], "done": [{"start": 0, "end": 1, "origin": "human", "target": "a!", "baseline": "a"}, {"start": 2, "end": 3, "origin": "machine", "target": "b"}, {"start": 4, "end": 5, "origin": "machine", "target": "c"}]}
+  },
+  {
+    "name": "target-paste-first",
+    "source": "A\nB\nC",
+    "target": "a\nb\nc",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}, {"start": 4, "end": 5, "left": 4, "right": 5}],
+    "edits": [{"side": "target", "start": 5, "end": 5, "text": "\nb"}, {"side": "target", "start": 2, "end": 4, "text": ""}],
+    "expected": {"source": "A\nB\nC", "target": "a\nc\nb", "pending": [], "notices": [{"kind": "order", "first": 3, "last": 3}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 2, "end": 3, "origin": "machine", "target": "b"}, {"start": 4, "end": 5, "origin": "machine", "target": "c"}]}
+  },
+  {
+    "name": "target-batch",
+    "source": "A\nB\nC",
+    "target": "a\nb\nc",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}, {"start": 4, "end": 5, "left": 4, "right": 5}],
+    "edits": [{"op": "edit", "changes": [{"side": "target", "start": 5, "end": 5, "text": "\nb"}, {"side": "target", "start": 2, "end": 4, "text": ""}]}],
+    "expected": {"source": "A\nB\nC", "target": "a\nc\nb", "pending": [], "notices": [{"kind": "order", "first": 3, "last": 3}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 2, "end": 3, "origin": "machine", "target": "b"}, {"start": 4, "end": 5, "origin": "machine", "target": "c"}]}
+  },
+  {
+    "name": "emoji-inflight",
+    "source": "𠀀\n🌍",
+    "target": "a",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}],
+    "edits": [{"op": "mark"}, {"side": "source", "start": 0, "end": 0, "text": "新"}, {"op": "land", "start": 2, "end": 3, "text": "earth"}],
+    "expected": {"source": "新𠀀\n🌍", "target": "a\nearth", "pending": [], "notices": [], "done": [{"start": 0, "end": 2, "origin": "machine", "target": "a"}, {"start": 3, "end": 4, "origin": "machine", "target": "earth"}]}
+  },
+  {
+    "name": "resume",
+    "source": "A\n\nB",
+    "target": "",
+    "units": [],
+    "edits": [{"op": "mark"}, {"op": "land", "start": 0, "end": 3, "text": "a"}, {"op": "mark"}, {"op": "land", "start": 3, "end": 4, "text": "b"}],
+    "expected": {"source": "A\n\nB", "target": "a\n\nb", "pending": [], "notices": [], "done": [{"start": 0, "end": 3, "origin": "machine", "target": "a"}, {"start": 3, "end": 4, "origin": "machine", "target": "b"}]}
+  },
+  {
+    "name": "undo-redo",
+    "source": "A\nB",
+    "target": "a",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}],
+    "edits": [{"op": "mark"}, {"side": "source", "start": 2, "end": 3, "text": "X"}, {"op": "undo"}, {"op": "redo"}, {"op": "undo"}, {"op": "land", "start": 2, "end": 3, "text": "b"}],
+    "expected": {"source": "A\nB", "target": "a\nb", "pending": [], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 2, "end": 3, "origin": "machine", "target": "b"}]}
+  },
+  {
+    "name": "import-retry",
+    "source": "A",
+    "target": "a\nb",
+    "units": [],
+    "edits": [{"side": "target", "start": 1, "end": 3, "text": ""}],
+    "reopen": true,
+    "expected": {"source": "A", "target": "a", "pending": [], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}]}
+  },
+  {
+    "name": "crossed-manual",
+    "source": "X\nA\nB\nY",
+    "target": "a\nx\nb",
+    "units": [{"start": 2, "end": 3, "left": 0, "right": 1}, {"start": 4, "end": 5, "left": 4, "right": 5}],
+    "edits": [{"side": "source", "start": 2, "end": 4, "text": ""}, {"side": "source", "start": 4, "end": 4, "text": "A\n"}],
+    "expected": {"source": "X\nB\nA\nY", "target": "a\nx\nb", "pending": [], "notices": [{"kind": "order", "first": 3, "last": 3}, {"kind": "ambiguous", "first": 1, "last": 4}], "done": [{"start": 2, "end": 3, "origin": "machine", "target": "b"}, {"start": 4, "end": 5, "origin": "machine", "target": "a"}]}
+  },
+  {
+    "name": "moved-after-backspace",
+    "source": "A\nBC\nD",
+    "target": "a\nbc\nd",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 4, "left": 2, "right": 4}, {"start": 5, "end": 6, "left": 5, "right": 6}],
+    "edits": [{"side": "source", "start": 3, "end": 4, "text": ""}, {"side": "source", "start": 2, "end": 3, "text": ""}, {"side": "source", "start": 4, "end": 4, "text": "\nBC"}],
+    "expected": {"source": "A\n\nD\nBC", "target": "a\nbc\nd", "pending": [], "notices": [{"kind": "order", "first": 4, "last": 4}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 3, "end": 4, "origin": "machine", "target": "d"}, {"start": 5, "end": 7, "origin": "machine", "target": "bc"}]}
+  },
+  {
+    "name": "move-over-selection",
+    "source": "A\nB\nC",
+    "target": "a\nb\nc",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}, {"start": 4, "end": 5, "left": 4, "right": 5}],
+    "edits": [{"side": "source", "start": 2, "end": 4, "text": ""}, {"side": "source", "start": 2, "end": 3, "text": "B"}],
+    "expected": {"source": "A\nB", "target": "a\nb\nc", "pending": [], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 2, "end": 3, "origin": "machine", "target": "b"}]}
+  },
+  {
+    "name": "indent-rewrite",
+    "source": "　A\n　B",
+    "target": "　a\n　b",
+    "units": [{"start": 0, "end": 2, "left": 0, "right": 2}, {"start": 3, "end": 5, "left": 3, "right": 5}],
+    "edits": [{"side": "source", "start": 4, "end": 5, "text": "新"}],
+    "expected": {"source": "　A\n　新", "target": "　a\n　b", "pending": [], "notices": [{"kind": "rewrite", "first": 2, "last": 2}], "done": [{"start": 0, "end": 2, "origin": "machine", "target": "a"}, {"start": 4, "end": 5, "origin": "machine", "target": "b"}]}
+  },
+  {
+    "name": "two-line-gap",
+    "source": "A\nB\nC\nD",
+    "target": "ad",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 6, "end": 7, "left": 1, "right": 2}],
+    "edits": [],
+    "expected": {"source": "A\nB\nC\nD", "target": "ad", "pending": [], "notices": [{"kind": "blocked", "first": 2, "last": 3}], "done": [{"start": 0, "end": 1, "origin": "human", "target": "ad", "baseline": "a\nd"}, {"start": 6, "end": 7, "origin": "machine"}]}
+  },
+  {
+    "name": "indent-owned-by-previous",
+    "source": "AB\n\n　　CD",
+    "target": "",
+    "units": [],
+    "reopen": false,
+    "edits": [{"op": "mark"}, {"op": "land", "start": 0, "end": 6, "text": "ab", "expect_none": false}],
+    "expected": {"source": "AB\n\n　　CD", "target": "ab\n\n　　", "pending": [{"start": 6, "end": 8, "at": 6}], "notices": [], "done": [{"start": 0, "end": 6, "origin": "machine", "target": "ab"}]}
+  },
+  {
+    "name": "start-edited-in-flight",
+    "source": "AB\nCD",
+    "target": "",
+    "units": [],
+    "reopen": false,
+    "edits": [{"op": "mark"}, {"op": "land", "start": 0, "end": 3, "text": "ab", "expect_none": false}, {"side": "source", "start": 3, "end": 3, "text": "新"}, {"op": "land", "start": 3, "end": 5, "text": "cd", "expect_none": false}],
+    "expected": {"source": "AB\n新CD", "target": "ab\ncd", "pending": [{"start": 3, "end": 4, "at": 3}], "notices": [], "done": [{"start": 0, "end": 3, "origin": "machine", "target": "ab"}, {"start": 4, "end": 6, "origin": "machine", "target": "cd"}]}
+  },
+  {
+    "name": "hard-gap-before-next",
+    "source": "AB\n\nCDEFG\n\nHI",
+    "target": "ab\n\nhi",
+    "units": [{"start": 0, "end": 2, "left": 0, "right": 2}, {"start": 11, "end": 13, "left": 4, "right": 6}],
+    "reopen": false,
+    "edits": [{"op": "mark"}, {"op": "land", "start": 4, "end": 7, "text": "cde", "expect_none": false}, {"op": "land", "start": 7, "end": 9, "text": "fg", "expect_none": false}],
+    "expected": {"source": "AB\n\nCDEFG\n\nHI", "target": "ab\n\ncdefg\n\nhi", "pending": [], "notices": [], "done": [{"start": 0, "end": 2, "origin": "machine", "target": "ab"}, {"start": 4, "end": 7, "origin": "machine", "target": "cde"}, {"start": 7, "end": 9, "origin": "machine", "target": "fg"}, {"start": 11, "end": 13, "origin": "machine", "target": "hi"}]}
+  },
+  {
+    "name": "after-last-orphan",
+    "source": "AB",
+    "target": "ab",
+    "units": [{"start": 0, "end": 2, "left": 0, "right": 2}],
+    "reopen": false,
+    "edits": [{"side": "source", "start": 0, "end": 2, "text": ""}, {"side": "source", "start": 0, "end": 0, "text": "CD"}, {"op": "mark"}, {"op": "land", "start": 0, "end": 2, "text": "cd", "expect_none": false}],
+    "expected": {"source": "CD", "target": "ab\ncd", "pending": [], "notices": [], "done": [{"start": 0, "end": 2, "origin": "machine", "target": "cd"}]}
+  },
+  {
+    "name": "move-partial-line",
+    "source": "ABCDEF\n\nGH",
+    "target": "abc",
+    "units": [{"start": 0, "end": 3, "left": 0, "right": 3}],
+    "reopen": false,
+    "edits": [{"side": "source", "start": 0, "end": 8, "text": ""}, {"side": "source", "start": 2, "end": 2, "text": "\n\nABCDEF"}],
+    "expected": {"source": "GH\n\nABCDEF", "target": "abc", "pending": [{"start": 0, "end": 2, "at": 0}, {"start": 7, "end": 10, "at": 3}], "notices": [], "done": [{"start": 4, "end": 7, "origin": "machine", "target": "abc"}]}
+  },
+  {
+    "name": "move-into-line",
+    "source": "A\nB",
+    "target": "a\nb",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}],
+    "reopen": false,
+    "edits": [{"side": "target", "start": 1, "end": 3, "text": ""}, {"side": "target", "start": 1, "end": 1, "text": "b"}],
+    "expected": {"source": "A\nB", "target": "ab", "pending": [], "notices": [{"kind": "mismatch", "first": 1, "last": 2}], "done": [{"start": 0, "end": 3, "origin": "human", "target": "ab", "baseline": "a\nb"}]}
+  },
+  {
+    "name": "move-repeated",
+    "source": "A\nA\nB",
+    "target": "a\na\nb",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}, {"start": 4, "end": 5, "left": 4, "right": 5}],
+    "reopen": false,
+    "edits": [{"side": "source", "start": 0, "end": 4, "text": ""}, {"side": "source", "start": 1, "end": 1, "text": "\nA\nA\nC"}],
+    "expected": {"source": "B\nA\nA\nC", "target": "a\na\nb", "pending": [{"start": 6, "end": 7, "at": 5}], "notices": [{"kind": "order", "first": 2, "last": 2}, {"kind": "order", "first": 3, "last": 3}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "b"}, {"start": 2, "end": 3, "origin": "machine", "target": "a"}, {"start": 4, "end": 5, "origin": "machine", "target": "a"}]}
+  },
+  {
+    "name": "move-hard-line",
+    "source": "ABCDEF\nG",
+    "target": "abcdef\ng",
+    "units": [{"start": 0, "end": 3, "left": 0, "right": 3}, {"start": 3, "end": 6, "left": 3, "right": 6}, {"start": 7, "end": 8, "left": 7, "right": 8}],
+    "reopen": false,
+    "edits": [{"side": "source", "start": 0, "end": 7, "text": ""}, {"side": "source", "start": 1, "end": 1, "text": "\nABCDEF\nH"}],
+    "expected": {"source": "G\nABCDEF\nH", "target": "abcdef\ng", "pending": [{"start": 9, "end": 10, "at": 8}], "notices": [{"kind": "order", "first": 2, "last": 2}, {"kind": "order", "first": 2, "last": 2}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "g"}, {"start": 2, "end": 5, "origin": "machine", "target": "abc"}, {"start": 5, "end": 8, "origin": "machine", "target": "def"}]}
+  },
+  {
+    "name": "crlf-clear",
+    "source": "AB\r\n\r\nCD\r\n\r\nEF",
+    "target": "ab\r\n\r\ncd\r\n\r\nef",
+    "units": [{"start": 0, "end": 14, "left": 0, "right": 14}],
+    "reopen": false,
+    "edits": [{"side": "target", "start": 6, "end": 8, "text": ""}, {"op": "mark"}, {"op": "land", "start": 6, "end": 8, "text": "cd", "expect_none": false}],
+    "expected": {"source": "AB\r\n\r\nCD\r\n\r\nEF", "target": "ab\r\n\r\ncd\r\n\r\nef", "pending": [], "notices": [], "done": [{"start": 0, "end": 2, "origin": "machine", "target": "ab"}, {"start": 6, "end": 8, "origin": "machine", "target": "cd"}, {"start": 12, "end": 14, "origin": "machine", "target": "ef"}]}
+  },
+  {
+    "name": "import-uncertain",
+    "source": "A",
+    "target": "a\nb",
+    "units": [],
+    "reopen": true,
+    "edits": [],
+    "expected": {"source": "A", "target": "a\nb", "pending": [], "notices": [{"kind": "align", "first": 1, "last": 1}], "done": []}
+  },
+  {
+    "name": "reject-stale",
+    "source": "ABC",
+    "target": "",
+    "units": [],
+    "reopen": false,
+    "edits": [{"op": "mark"}, {"side": "source", "start": 1, "end": 2, "text": "X"}, {"op": "land", "start": 0, "end": 3, "text": "abc", "expect_none": true}],
+    "expected": {"source": "AXC", "target": "", "pending": [{"start": 0, "end": 3, "at": 0}], "notices": [], "done": []}
+  },
+  {
+    "name": "reject-handwriting",
+    "source": "ABC",
+    "target": "",
+    "units": [],
+    "reopen": false,
+    "edits": [{"op": "mark"}, {"side": "target", "start": 0, "end": 0, "text": "手写"}, {"op": "land", "start": 0, "end": 3, "text": "abc", "expect_none": true}],
+    "expected": {"source": "ABC", "target": "手写", "pending": [], "notices": [{"kind": "manual", "first": 1, "last": 1}], "done": [{"start": 0, "end": 3, "origin": "human", "target": "手写"}]}
+  },
+  {
+    "name": "scalar-whitespace",
+    "source": "\u001c\u001d\u001e\u001f\u0085A\n﻿",
+    "target": "a",
+    "units": [{"start": 0, "end": 6, "left": 0, "right": 1}],
+    "reopen": false,
+    "edits": [],
+    "expected": {"source": "\u001c\u001d\u001e\u001f\u0085A\n﻿", "target": "a", "pending": [{"start": 7, "end": 8, "at": 1}], "notices": [], "done": [{"start": 0, "end": 6, "origin": "machine", "target": "a"}]}
+  },
+  {"name": "indent-typed-before-pending", "source": "　　甲乙\n\n　　丙丁\n\n　　戊己", "target": "", "units": [], "reopen": false, "edits": [{"op": "mark"}, {"op": "land", "start": 0, "end": 8, "text": "ab"}, {"side": "source", "start": 6, "end": 6, "text": "　"}, {"op": "mark"}, {"op": "land", "start": 8, "end": 17, "text": "cd"}], "expected": {"source": "　　甲乙\n\n　　　丙丁\n\n　　戊己", "target": "　　ab\n\n　　　cd", "pending": [], "notices": [], "done": [{"start": 0, "end": 8, "origin": "machine", "target": "ab"}, {"start": 8, "end": 17, "origin": "machine", "target": "cd"}]}},
+  {"name": "paste-two-lines-at-line-end", "source": "甲\n乙\n丙\n丁", "target": "a\nb\nc\nd", "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}, {"start": 4, "end": 5, "left": 4, "right": 5}, {"start": 6, "end": 7, "left": 6, "right": 7}], "reopen": false, "edits": [{"side": "target", "start": 1, "end": 5, "text": ""}, {"side": "target", "start": 1, "end": 1, "text": "b\nc"}], "expected": {"source": "甲\n乙\n丙\n丁", "target": "ab\nc\nd", "pending": [], "notices": [{"kind": "mismatch", "first": 1, "last": 2}], "done": [{"start": 0, "end": 3, "origin": "human", "target": "ab", "baseline": "a\nb"}, {"start": 4, "end": 5, "origin": "machine", "target": "c"}, {"start": 6, "end": 7, "origin": "machine", "target": "d"}]}},
+  {"name": "unequal-unit-cut-paste", "source": "甲\n乙", "target": "ab", "units": [{"start": 0, "end": 3, "left": 0, "right": 2}], "reopen": false, "edits": [{"side": "source", "start": 0, "end": 3, "text": ""}, {"side": "source", "start": 0, "end": 0, "text": "甲\n乙"}], "expected": {"source": "甲\n乙", "target": "ab", "pending": [], "notices": [], "done": [{"start": 0, "end": 3, "origin": "machine", "target": "ab"}]}},
+  {"name": "replace-whole-unit", "source": "甲乙\n丙", "target": "ab\nc", "units": [{"start": 0, "end": 2, "left": 0, "right": 2}, {"start": 3, "end": 4, "left": 3, "right": 4}], "reopen": false, "edits": [{"op": "replace_pair", "a": 0, "b": 2, "x": 0, "y": 2, "text": "XY"}], "expected": {"source": "甲乙\n丙", "target": "XY\nc", "pending": [], "notices": [], "done": [{"start": 0, "end": 2, "origin": "machine", "target": "XY"}, {"start": 3, "end": 4, "origin": "machine", "target": "c"}]}},
+  {"name": "replace-inside-unit", "source": "甲乙。丙丁。", "target": "ab. cd.", "units": [{"start": 0, "end": 6, "left": 0, "right": 7}], "reopen": false, "edits": [{"op": "replace_pair", "a": 3, "b": 6, "x": 4, "y": 7, "text": "EF."}], "expected": {"source": "甲乙。丙丁。", "target": "ab. EF.", "pending": [], "notices": [], "done": [{"start": 0, "end": 3, "origin": "machine", "target": "ab."}, {"start": 3, "end": 6, "origin": "machine", "target": "EF."}]}},
+  {"name": "replace-across-units", "source": "甲。乙。丙。丁。", "target": "a. b. c. d.", "units": [{"start": 0, "end": 4, "left": 0, "right": 5}, {"start": 4, "end": 8, "left": 6, "right": 11}], "reopen": false, "edits": [{"op": "replace_pair", "a": 2, "b": 6, "x": 3, "y": 8, "text": "X. Y."}], "expected": {"source": "甲。乙。丙。丁。", "target": "a. X. Y. d.", "pending": [], "notices": [], "done": [{"start": 0, "end": 2, "origin": "machine", "target": "a."}, {"start": 2, "end": 6, "origin": "machine", "target": "X. Y."}, {"start": 6, "end": 8, "origin": "machine", "target": "d."}]}},
+  {"name": "realign-crossed", "source": "甲\n乙", "target": "a\nb", "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}], "reopen": false, "edits": [{"op": "realign", "alignments": [{"source": {"start": 0, "end": 1, "text": "甲"}, "target": {"start": 2, "end": 3, "text": "b"}}, {"source": {"start": 2, "end": 3, "text": "乙"}, "target": {"start": 0, "end": 1, "text": "a"}}]}], "expected": {"source": "甲\n乙", "target": "a\nb", "pending": [], "notices": [{"kind": "order", "first": 2, "last": 2}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "b"}, {"start": 2, "end": 3, "origin": "machine", "target": "a"}]}},
+  {"name": "crossed-translations", "source": "甲\n乙\n丙", "target": "a\nb\nc", "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}, {"start": 4, "end": 5, "left": 4, "right": 5}], "reopen": false, "edits": [{"side": "target", "start": 3, "end": 5, "text": ""}, {"side": "target", "start": 0, "end": 0, "text": "c\n"}], "expected": {"source": "甲\n乙\n丙", "target": "c\na\nb", "pending": [], "notices": [{"kind": "order", "first": 3, "last": 3}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 2, "end": 3, "origin": "machine", "target": "b"}, {"start": 4, "end": 5, "origin": "machine", "target": "c"}]}},
+  {"name": "merged-units-baseline", "source": "Alpha beta gamma.\nDelta epsilon zeta.", "target": "甲句。\n乙句。", "units": [{"start": 0, "end": 18, "left": 0, "right": 4}, {"start": 18, "end": 37, "left": 4, "right": 7}], "reopen": false, "edits": [{"side": "target", "start": 3, "end": 4, "text": ""}], "expected": {"source": "Alpha beta gamma.\nDelta epsilon zeta.", "target": "甲句。乙句。", "pending": [], "notices": [{"kind": "mismatch", "first": 1, "last": 2}], "done": [{"start": 0, "end": 37, "origin": "human", "target": "甲句。乙句。", "baseline": "甲句。\n乙句。"}]}},
+  {"name": "reopen-confirmed", "source": "甲。\n\n乙。", "target": "a.\n\nb.", "reopen": true, "confirmed": [[4, 6]], "edits": [], "expected": {"source": "甲。\n\n乙。", "target": "a.\n\nb.", "pending": [], "notices": [], "done": [{"start": 0, "end": 2, "origin": "machine", "target": "a."}, {"start": 4, "end": 6, "origin": "human", "target": "b.", "baseline": "b."}]}},
+  {"name": "reopen-then-correct", "source": "甲。\n\n乙。", "target": "a.\n\nb.", "reopen": true, "edits": [{"side": "target", "start": 4, "end": 5, "text": "B"}], "expected": {"source": "甲。\n\n乙。", "target": "a.\n\nB.", "pending": [], "notices": [], "done": [{"start": 0, "end": 2, "origin": "machine", "target": "a."}, {"start": 4, "end": 6, "origin": "human", "target": "B.", "baseline": "b."}]}},
+  {"name": "reopen-loaded-extra", "source": "甲。\n\n乙。", "target": "a.\n\nb.", "reopen": true, "alignments": [{"source": {"start": 0, "end": 2, "text": "甲。"}, "target": {"start": 0, "end": 2, "text": "a."}}], "edits": [], "expected": {"source": "甲。\n\n乙。", "target": "a.\n\nb.", "pending": [], "notices": [{"kind": "manual", "first": 3, "last": 3}], "done": [{"start": 0, "end": 2, "origin": "machine", "target": "a."}, {"start": 4, "end": 6, "origin": "machine", "target": "b."}]}},
+  {"name": "realign-keeps-origin", "source": "甲\n乙", "target": "a\nb", "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}], "reopen": false, "edits": [{"side": "target", "start": 2, "end": 3, "text": "B"}, {"op": "realign", "alignments": [{"source": {"start": 0, "end": 1, "text": "甲"}, "target": {"start": 2, "end": 3, "text": "B"}}, {"source": {"start": 2, "end": 3, "text": "乙"}, "target": {"start": 0, "end": 1, "text": "a"}}]}], "expected": {"source": "甲\n乙", "target": "a\nB", "pending": [], "notices": [{"kind": "order", "first": 2, "last": 2}], "done": [{"start": 0, "end": 1, "origin": "human", "target": "B", "baseline": "b"}, {"start": 2, "end": 3, "origin": "machine", "target": "a"}]}},
+  {"name": "paragraph-break-after-trailing-newline", "source": "甲\n\n乙", "target": "a\n", "units": [{"start": 0, "end": 1, "left": 0, "right": 1}], "edits": [{"op": "mark"}, {"op": "land", "start": 3, "end": 4, "text": "b"}], "expected": {"source": "甲\n\n乙", "target": "a\n\nb", "pending": [], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 3, "end": 4, "origin": "machine", "target": "b"}]}},
+  {"name": "paragraph-breaks-around-middle", "source": "甲\n\n乙\n\n丙", "target": "a\nc", "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 6, "end": 7, "left": 2, "right": 3}], "edits": [{"op": "mark"}, {"op": "land", "start": 3, "end": 4, "text": "b"}], "expected": {"source": "甲\n\n乙\n\n丙", "target": "a\n\nb\n\nc", "pending": [], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 3, "end": 4, "origin": "machine", "target": "b"}, {"start": 6, "end": 7, "origin": "machine", "target": "c"}]}},
+  {"name": "keeps-extra-newlines", "source": "甲\n乙", "target": "a\n\n\n", "units": [{"start": 0, "end": 1, "left": 0, "right": 1}], "edits": [{"op": "mark"}, {"op": "land", "start": 2, "end": 3, "text": "b"}], "expected": {"source": "甲\n乙", "target": "a\n\n\nb", "pending": [], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 2, "end": 3, "origin": "machine", "target": "b"}]}},
+  {"name": "typed-half-of-long-paragraphs-pairs-the-first", "source": "甲一\n甲二\n甲三\n\n乙一\n乙二", "target": "", "units": [], "edits": [{"side": "target", "start": 0, "end": 0, "text": "a1\na2"}], "expected": {"source": "甲一\n甲二\n甲三\n\n乙一\n乙二", "target": "a1\na2", "pending": [{"start": 10, "end": 15, "at": 5}], "notices": [{"kind": "manual", "first": 1, "last": 3}], "done": [{"start": 0, "end": 8, "origin": "human", "target": "a1\na2"}]}},
+  {"name": "typed-single-newline-over-one-line-paragraphs", "source": "甲\n\n乙\n\n丙", "target": "", "units": [], "edits": [{"side": "target", "start": 0, "end": 0, "text": "a\nb"}], "expected": {"source": "甲\n\n乙\n\n丙", "target": "a\nb", "pending": [{"start": 6, "end": 7, "at": 3}], "notices": [{"kind": "manual", "first": 1, "last": 1}, {"kind": "manual", "first": 3, "last": 3}], "done": [{"start": 0, "end": 1, "origin": "human", "target": "a"}, {"start": 3, "end": 4, "origin": "human", "target": "b"}]}},
+  {"name": "realign-ends-the-uncertainty", "reopen": true, "source": "甲\n乙", "target": "a\n\nb\n\nc", "edits": [{"op": "realign", "alignments": [{"source": {"start": 0, "end": 1}, "target": {"start": 0, "end": 4}}, {"source": {"start": 2, "end": 3}, "target": {"start": 6, "end": 7}}]}], "expected": {"source": "甲\n乙", "target": "a\n\nb\n\nc", "pending": [], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a\n\nb"}, {"start": 2, "end": 3, "origin": "machine", "target": "c"}]}},
+  {"name": "reopen-takes-an-unbroken-translation-for-one-paragraph-of-several-lines", "reopen": true, "source": "甲一。\n甲二。\n\n乙。\n\n丙。", "target": "A。\nB。", "edits": [], "expected": {"source": "甲一。\n甲二。\n\n乙。\n\n丙。", "target": "A。\nB。", "pending": [{"start": 9, "end": 15, "at": 5}], "notices": [], "done": [{"start": 0, "end": 7, "origin": "machine", "target": "A。\nB。"}]}},
+  {"name": "line-cut-from-a-live-unit-pasted-back", "source": "甲。\n乙。\n丙。\n\n丁。", "target": "A. B. C.\n\nD.", "units": [{"start": 0, "end": 8, "left": 0, "right": 8}, {"start": 10, "end": 12, "left": 10, "right": 12}], "edits": [{"side": "source", "start": 3, "end": 6, "text": ""}, {"side": "source", "start": 3, "end": 3, "text": "乙。\n"}], "expected": {"source": "甲。\n乙。\n丙。\n\n丁。", "target": "A. B. C.\n\nD.", "pending": [], "notices": [], "done": [{"start": 0, "end": 8, "origin": "machine", "target": "A. B. C."}, {"start": 10, "end": 12, "origin": "machine", "target": "D."}]}},
+  {"name": "line-cut-from-a-live-unit-pasted-at-the-end", "source": "甲。\n乙。\n丙。\n\n丁。", "target": "A. B. C.\n\nD.", "units": [{"start": 0, "end": 8, "left": 0, "right": 8}, {"start": 10, "end": 12, "left": 10, "right": 12}], "edits": [{"side": "source", "start": 3, "end": 6, "text": ""}, {"side": "source", "start": 9, "end": 9, "text": "\n\n乙。"}], "expected": {"source": "甲。\n丙。\n\n丁。\n\n乙。", "target": "A. B. C.\n\nD.", "pending": [], "notices": [{"kind": "order", "first": 6, "last": 6}, {"kind": "mismatch", "first": 1, "last": 2}], "done": [{"start": 0, "end": 5, "origin": "machine", "target": "A. B. C."}, {"start": 7, "end": 9, "origin": "machine", "target": "D."}, {"start": 11, "end": 13, "origin": "machine"}]}},
+  {"name": "line-cut-once-pasted-twice", "source": "甲。\n乙。\n丙。\n\n丁。", "target": "A. B. C.\n\nD.", "units": [{"start": 0, "end": 8, "left": 0, "right": 8}, {"start": 10, "end": 12, "left": 10, "right": 12}], "edits": [{"side": "source", "start": 3, "end": 6, "text": ""}, {"side": "source", "start": 3, "end": 3, "text": "乙。\n"}, {"side": "source", "start": 12, "end": 12, "text": "\n\n乙。"}], "expected": {"source": "甲。\n乙。\n丙。\n\n丁。\n\n乙。", "target": "A. B. C.\n\nD.", "pending": [{"start": 14, "end": 16, "at": 12}], "notices": [], "done": [{"start": 0, "end": 8, "origin": "machine", "target": "A. B. C."}, {"start": 10, "end": 12, "origin": "machine", "target": "D."}]}},
+  {"name": "translation-line-cut-from-a-live-unit-pasted-back", "source": "甲乙丙。\n\n丁。", "target": "A.\nB.\nC.\n\nD.", "units": [{"start": 0, "end": 4, "left": 0, "right": 8}, {"start": 6, "end": 8, "left": 10, "right": 12}], "edits": [{"side": "target", "start": 3, "end": 6, "text": ""}, {"side": "target", "start": 3, "end": 3, "text": "B.\n"}], "expected": {"source": "甲乙丙。\n\n丁。", "target": "A.\nB.\nC.\n\nD.", "pending": [], "notices": [], "done": [{"start": 0, "end": 4, "origin": "machine", "target": "A.\nB.\nC."}, {"start": 6, "end": 8, "origin": "machine", "target": "D."}]}},
+  {"name": "translation-line-cut-from-a-live-unit-pasted-at-the-end", "source": "甲乙丙。\n\n丁。", "target": "A.\nB.\nC.\n\nD.", "units": [{"start": 0, "end": 4, "left": 0, "right": 8}, {"start": 6, "end": 8, "left": 10, "right": 12}], "edits": [{"side": "target", "start": 3, "end": 6, "text": ""}, {"side": "target", "start": 9, "end": 9, "text": "\n\nB."}], "expected": {"source": "甲乙丙。\n\n丁。", "target": "A.\nC.\n\nD.\n\nB.", "pending": [], "notices": [{"kind": "order", "first": 1, "last": 1}, {"kind": "mismatch", "first": 1, "last": 3}], "done": [{"start": 0, "end": 8, "origin": "human", "target": "A.\nC.\n\nD.\n\nB.", "baseline": "A.\nB.\nC.\n\nD."}]}},
+  {"name": "crossed-pairs-around-an-untranslated-line", "source": "甲。\n乙。", "target": "A.\nB.", "units": [{"start": 0, "end": 2, "left": 0, "right": 2}, {"start": 3, "end": 5, "left": 3, "right": 5}], "edits": [{"side": "target", "start": 0, "end": 3, "text": ""}, {"side": "target", "start": 2, "end": 2, "text": "\nA."}, {"side": "source", "start": 3, "end": 3, "text": "新。\n"}], "expected": {"source": "甲。\n新。\n乙。", "target": "B.\nA.", "pending": [], "notices": [{"kind": "order", "first": 3, "last": 3}, {"kind": "blocked", "first": 2, "last": 2}], "done": [{"start": 0, "end": 2, "origin": "machine", "target": "A."}, {"start": 6, "end": 8, "origin": "machine", "target": "B."}]}},
+  {"name": "reopened-paragraphs-paired-line-by-line-say-so", "reopen": true, "source": "甲。\n\n乙。", "target": "A1.\nA2.", "edits": [], "expected": {"source": "甲。\n\n乙。", "target": "A1.\nA2.", "pending": [], "notices": [{"kind": "kept", "first": 1, "last": 3}], "done": [{"start": 0, "end": 2, "origin": "machine", "target": "A1."}, {"start": 4, "end": 6, "origin": "machine", "target": "A2."}]}},
+  {"name": "a-translation-whose-source-is-gone", "source": "甲。\n乙。", "target": "A.\nB.", "units": [{"start": 0, "end": 2, "left": 0, "right": 2}, {"start": 3, "end": 5, "left": 3, "right": 5}], "edits": [{"side": "source", "start": 0, "end": 3, "text": "新。\n"}], "expected": {"source": "新。\n乙。", "target": "A.\nB.", "pending": [{"start": 0, "end": 2, "at": 3}], "notices": [], "done": [{"start": 3, "end": 5, "origin": "machine", "target": "B."}]}},
+  {"name": "translations-with-no-translated-line-left", "source": "甲。\n乙。", "target": "A.\nB.", "units": [{"start": 0, "end": 2, "left": 0, "right": 2}, {"start": 3, "end": 5, "left": 3, "right": 5}], "edits": [{"side": "source", "start": 0, "end": 5, "text": ""}, {"side": "source", "start": 0, "end": 0, "text": "新。"}], "expected": {"source": "新。", "target": "A.\nB.", "pending": [{"start": 0, "end": 2, "at": 5}], "notices": [], "done": []}},
+  {"name": "swapped-lines-of-one-unit", "source": "甲。\n乙。", "target": "A.\nB.", "units": [{"start": 0, "end": 5, "left": 0, "right": 5}], "edits": [{"side": "target", "start": 0, "end": 3, "text": ""}, {"side": "target", "start": 2, "end": 2, "text": "\nA."}], "expected": {"source": "甲。\n乙。", "target": "B.\nA.", "pending": [], "notices": [{"kind": "order", "first": 2, "last": 2}], "done": [{"start": 0, "end": 5, "origin": "human", "target": "B.\nA.", "baseline": "A.\nB."}]}},
+  {"name": "a-cut-record-dies-with-its-translation", "source": "A\nB", "target": "a\nb", "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}], "reopen": false, "edits": [{"side": "target", "start": 0, "end": 1, "text": ""}, {"op": "mark"}, {"op": "land", "start": 0, "end": 1, "text": "a"}, {"side": "target", "start": 0, "end": 2, "text": ""}, {"side": "target", "start": 0, "end": 0, "text": "a\n"}], "expected": {"source": "A\nB", "target": "a\nb", "pending": [], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 2, "end": 3, "origin": "machine", "target": "b"}]}},
+  {"name": "a-rewrite-is-not-a-cut", "source": "A\nB", "target": "a", "units": [{"start": 0, "end": 1, "left": 0, "right": 1}], "reopen": false, "edits": [{"side": "target", "start": 0, "end": 1, "text": "a_edit"}, {"side": "target", "start": 6, "end": 6, "text": "\na"}], "expected": {"source": "A\nB", "target": "a_edit\na", "pending": [], "notices": [{"kind": "manual", "first": 2, "last": 2}], "done": [{"start": 0, "end": 1, "origin": "human", "target": "a_edit", "baseline": "a"}, {"start": 2, "end": 3, "origin": "human", "target": "a"}]}},
+  {"name": "a-cut-line-comes-back-once-after-a-press", "source": "A\nB\nC", "target": "a\nb", "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}], "reopen": false, "edits": [{"side": "source", "start": 2, "end": 4, "text": ""}, {"op": "plan"}, {"side": "source", "start": 2, "end": 2, "text": "B\n"}, {"side": "source", "start": 2, "end": 2, "text": "B\n"}], "expected": {"source": "A\nB\nB\nC", "target": "a\nb", "pending": [{"start": 2, "end": 3, "at": 2}, {"start": 6, "end": 7, "at": 3}], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 4, "end": 5, "origin": "machine", "target": "b"}]}},
+  {"name": "a-space-on-the-empty-line-still-cuts-paragraphs", "reopen": true, "source": "A\n \nB", "target": "a\nb", "edits": [], "expected": {"source": "A\n \nB", "target": "a\nb", "pending": [], "notices": [{"kind": "kept", "first": 1, "last": 3}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 4, "end": 5, "origin": "machine", "target": "b"}]}},
+  {"name": "lone-carriage-returns-cut-paragraphs", "reopen": true, "source": "甲一\r甲二\r\r乙", "target": "a\r\rb", "edits": [], "expected": {"source": "甲一\r甲二\r\r乙", "target": "a\r\rb", "pending": [], "notices": [], "done": [{"start": 0, "end": 5, "origin": "machine", "target": "a"}, {"start": 7, "end": 8, "origin": "machine", "target": "b"}]}},
+  {"name": "blank-lines-at-both-ends-are-no-paragraph", "reopen": true, "source": "  \nA\n\nB\n  ", "target": "a\nb", "edits": [], "expected": {"source": "  \nA\n\nB\n  ", "target": "a\nb", "pending": [], "notices": [{"kind": "kept", "first": 2, "last": 4}], "done": [{"start": 3, "end": 4, "origin": "machine", "target": "a"}, {"start": 6, "end": 7, "origin": "machine", "target": "b"}]}},
+  {"name": "an-orphan-that-evens-the-line-counts", "source": "S1\nS2\nS3", "target": "T1 T2\nT3", "units": [{"start": 0, "end": 5, "left": 0, "right": 5}, {"start": 6, "end": 8, "left": 6, "right": 8}], "reopen": false, "edits": [{"side": "source", "start": 5, "end": 8, "text": ""}], "expected": {"source": "S1\nS2", "target": "T1 T2\nT3", "pending": [], "notices": [], "done": [{"start": 0, "end": 5, "origin": "machine", "target": "T1 T2"}]}},
+  {"name": "typed-text-beside-an-orphan", "source": "甲\n乙", "target": "a\nb", "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}], "reopen": false, "edits": [{"side": "source", "start": 1, "end": 3, "text": ""}, {"side": "target", "start": 1, "end": 1, "text": "\nx"}], "expected": {"source": "甲", "target": "a\nx\nb", "pending": [], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}]}},
+  {"name": "a-translation-shared-by-two-pairs-belongs-to-neither", "source": "A\nB\nC", "target": "a\nbb\nc", "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 4}, {"start": 4, "end": 5, "left": 5, "right": 6}], "reopen": false, "edits": [{"side": "target", "start": 3, "end": 6, "text": "Z"}], "expected": {"source": "A\nB\nC", "target": "a\nbZ", "pending": [], "notices": [{"kind": "mismatch", "first": 2, "last": 3}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 2, "end": 5, "origin": "human", "target": "bZ", "baseline": "bb\nc"}], "translation_of": [[0, 1, [0, 1]], [2, 3, null], [4, 5, null]]}},
+  {"name": "swapped-lines-of-two-pairs", "source": "Apple.\nBirch.", "target": "苹果。\n桦树。", "units": [{"start": 0, "end": 6, "left": 0, "right": 3}, {"start": 7, "end": 13, "left": 4, "right": 7}], "reopen": false, "edits": [{"side": "target", "start": 0, "end": 4, "text": ""}, {"side": "target", "start": 3, "end": 3, "text": "\n苹果。"}], "expected": {"source": "Apple.\nBirch.", "target": "桦树。\n苹果。", "pending": [], "notices": [{"kind": "order", "first": 2, "last": 2}], "done": [{"start": 0, "end": 6, "origin": "machine", "target": "苹果。"}, {"start": 7, "end": 13, "origin": "machine", "target": "桦树。"}]}},
+  {"name": "a-line-split-in-two-does-not-grow-into-the-next", "source": "A B\nC", "target": "a\nb\nc", "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}, {"start": 4, "end": 5, "left": 4, "right": 5}], "reopen": false, "edits": [], "expected": {"source": "A B\nC", "target": "a\nb\nc", "pending": [], "notices": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "a"}, {"start": 2, "end": 3, "origin": "machine", "target": "b"}, {"start": 4, "end": 5, "origin": "machine", "target": "c"}]}},
+  {"name": "realign-takes-a-merged-row-back-as-one-pair", "source": "甲。乙。", "target": "A. B.", "units": [{"start": 0, "end": 2, "left": 0, "right": 2}, {"start": 2, "end": 4, "left": 3, "right": 5}], "reopen": false, "edits": [{"op": "realign", "alignments": [{"source": {"start": 0, "end": 2}, "target": {"start": 3, "end": 5}}, {"source": {"start": 2, "end": 4}, "target": {"start": 0, "end": 2}}]}, {"op": "realign", "alignments": [{"source": {"start": 0, "end": 4}, "target": {"start": 0, "end": 5}}]}], "expected": {"source": "甲。乙。", "target": "A. B.", "pending": [], "notices": [], "done": [{"start": 0, "end": 4, "origin": "machine", "target": "A. B."}]}},
+  {"name": "typing-into-an-empty-translation-is-said-once", "reopen": true, "source": "A\n\nB", "target": "", "edits": [{"side": "target", "start": 0, "end": 0, "text": "a"}], "expected": {"source": "A\n\nB", "target": "a", "pending": [{"start": 3, "end": 4, "at": 1}], "notices": [{"kind": "manual", "first": 1, "last": 1}], "done": [{"start": 0, "end": 1, "origin": "human", "target": "a"}]}},
+  {"name": "a-blank-range-never-lands", "source": "A\n\nB", "target": "", "units": [], "reopen": false, "edits": [{"op": "mark"}, {"op": "land", "start": 1, "end": 3, "text": "x", "expect_none": true}], "expected": {"source": "A\n\nB", "target": "", "pending": [{"start": 0, "end": 4, "at": 0}], "notices": [], "done": []}},
+  {"name": "a-line-of-a-long-unit-deleted", "source": "甲。\n\n乙。\n\n丙。", "target": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n\nBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n\nC", "units": [{"start": 0, "end": 10, "left": 0, "right": 2205}], "edits": [{"side": "source", "start": 8, "end": 8, "text": "丁。\n\n"}], "reopen": false, "expected": {"source": "甲。\n\n乙。\n\n丁。\n\n丙。", "target": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n\nBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n\nC", "pending": [{"start": 8, "end": 10, "at": 2204}], "notices": [], "done": [{"start": 0, "end": 6, "origin": "machine", "target": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n\nBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"}, {"start": 12, "end": 14, "origin": "machine", "target": "C"}]}},
+  {"name": "a-single-line-over-2000-characters", "source": "甲。\n\n乙。\n\n丙。", "target": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n\nB\n\nC", "units": [{"start": 0, "end": 10, "left": 0, "right": 2007}], "edits": [{"side": "source", "start": 8, "end": 8, "text": "丁。\n\n"}], "reopen": false, "expected": {"source": "甲。\n\n乙。\n\n丁。\n\n丙。", "target": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n\nB\n\nC", "pending": [{"start": 8, "end": 10, "at": 2006}], "notices": [], "done": [{"start": 0, "end": 6, "origin": "machine", "target": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n\nB"}, {"start": 12, "end": 14, "origin": "machine", "target": "C"}]}},
+  {"name": "a-continuation-is-written-after-one-space", "source": "甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙", "target": "First.", "units": [{"start": 0, "end": 1800, "left": 0, "right": 6}], "edits": [{"op": "mark"}, {"op": "land", "start": 1800, "end": 2200, "text": " Second_v2."}], "reopen": false, "expected": {"source": "甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙", "target": "First. Second_v2.", "pending": [], "notices": [], "done": [{"start": 0, "end": 1800, "origin": "machine", "target": "First."}, {"start": 1800, "end": 2200, "origin": "machine", "target": "Second_v2."}]}},
+  {"name": "a-unit-translated-again-keeps-one-space-before-it", "source": "甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙", "target": "First. Second.", "units": [{"start": 0, "end": 1800, "left": 0, "right": 6}, {"start": 1800, "end": 2200, "left": 7, "right": 14}], "edits": [{"op": "replace_pair", "a": 1800, "b": 2200, "x": 7, "y": 14, "text": " Second_v2."}], "reopen": false, "expected": {"source": "甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙", "target": "First. Second_v2.", "pending": [], "notices": [], "done": [{"start": 0, "end": 1800, "origin": "machine", "target": "First."}, {"start": 1800, "end": 2200, "origin": "machine", "target": "Second_v2."}]}},
+  {"name": "a-continuation-uses-the-space-a-removed-translation-left", "source": "甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙", "target": "First. Second.", "units": [{"start": 0, "end": 1800, "left": 0, "right": 6}, {"start": 1800, "end": 2200, "left": 7, "right": 14}], "edits": [{"side": "target", "start": 7, "end": 14, "text": ""}, {"op": "mark"}, {"op": "land", "start": 1800, "end": 2200, "text": " Second_v2."}], "reopen": false, "expected": {"source": "甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙", "target": "First. Second_v2.", "pending": [], "notices": [], "done": [{"start": 0, "end": 1800, "origin": "machine", "target": "First."}, {"start": 1800, "end": 2200, "origin": "machine", "target": "Second_v2."}]}},
+  {"name": "a-line-deleted-between-two-units", "source": "甲。\n\n乙。\n\n丙。\n\n丁。", "target": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n\nBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n\nCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC\n\nDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD", "units": [{"start": 0, "end": 6, "left": 0, "right": 1202}, {"start": 8, "end": 14, "left": 1204, "right": 2406}], "edits": [{"side": "source", "start": 14, "end": 14, "text": "\n\n戊。"}], "reopen": false, "expected": {"source": "甲。\n\n乙。\n\n丙。\n\n丁。\n\n戊。", "target": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n\nBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n\nCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC\n\nDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD", "pending": [{"start": 16, "end": 18, "at": 2406}], "notices": [], "done": [{"start": 0, "end": 6, "origin": "machine", "target": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n\nBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"}, {"start": 8, "end": 14, "origin": "machine", "target": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC\n\nDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"}]}},
+  {"name": "a-space-at-the-start-of-the-document-is-not-written", "source": "甲。", "target": "", "units": [], "reopen": false, "edits": [{"op": "mark"}, {"op": "land", "start": 0, "end": 2, "text": " Hello."}], "expected": {"source": "甲。", "target": "Hello.", "pending": [], "notices": [], "done": [{"start": 0, "end": 2, "origin": "machine", "target": "Hello."}]}},
+  {"name": "a-hand-edit-stays-one-after-its-source-is-rewritten", "source": "甲句。\n乙句。", "target": "A.\nB.", "units": [{"start": 0, "end": 7, "left": 0, "right": 5}], "reopen": false, "edits": [{"side": "target", "start": 1, "end": 2, "text": ""}, {"side": "source", "start": 1, "end": 1, "text": "x"}], "expected": {"source": "甲x句。\n乙句。", "target": "A\nB.", "pending": [], "notices": [], "done": [{"start": 0, "end": 8, "origin": "human", "target": "A\nB.", "baseline": "A.\nB."}]}},
+  {"name": "inline-seam-a-source-space-stays-between-two-units", "source": "甲甲甲。 乙乙乙。", "target": "", "units": [], "reopen": false, "edits": [{"op": "mark"}, {"op": "land", "start": 0, "end": 5, "text": "A."}, {"op": "mark"}, {"op": "land", "start": 5, "end": 9, "text": "B."}], "expected": {"source": "甲甲甲。 乙乙乙。", "target": "A. B.", "pending": [], "notices": [], "done": [{"start": 0, "end": 5, "origin": "machine", "target": "A."}, {"start": 5, "end": 9, "origin": "machine", "target": "B."}]}},
+  {"name": "inline-seam-three-units-on-one-line", "source": "甲。 乙。 丙。", "target": "", "units": [], "reopen": false, "edits": [{"op": "mark"}, {"op": "land", "start": 0, "end": 3, "text": "A."}, {"op": "mark"}, {"op": "land", "start": 3, "end": 6, "text": "B."}, {"op": "mark"}, {"op": "land", "start": 6, "end": 8, "text": "C."}], "expected": {"source": "甲。 乙。 丙。", "target": "A. B. C.", "pending": [], "notices": [], "done": [{"start": 0, "end": 3, "origin": "machine", "target": "A."}, {"start": 3, "end": 6, "origin": "machine", "target": "B."}, {"start": 6, "end": 8, "origin": "machine", "target": "C."}]}},
+  {"name": "inline-seam-a-middle-unit-translated-again", "source": "甲。 乙。 丙。", "target": "", "units": [], "reopen": false, "edits": [{"op": "mark"}, {"op": "land", "start": 0, "end": 3, "text": "A."}, {"op": "mark"}, {"op": "land", "start": 3, "end": 6, "text": "B."}, {"op": "mark"}, {"op": "land", "start": 6, "end": 8, "text": "C."}, {"side": "target", "start": 3, "end": 5, "text": ""}, {"op": "mark"}, {"op": "land", "start": 3, "end": 5, "text": "B."}], "expected": {"source": "甲。 乙。 丙。", "target": "A. B. C.", "pending": [], "notices": [], "done": [{"start": 0, "end": 3, "origin": "machine", "target": "A."}, {"start": 3, "end": 5, "origin": "machine", "target": "B."}, {"start": 6, "end": 8, "origin": "machine", "target": "C."}]}},
+  {"name": "inline-seam-no-space-between-two-translations-without-ascii", "source": "Aaa. Bbb.", "target": "", "units": [], "reopen": false, "edits": [{"op": "mark"}, {"op": "land", "start": 0, "end": 4, "text": "甲。"}, {"op": "mark"}, {"op": "land", "start": 4, "end": 9, "text": "乙。"}], "expected": {"source": "Aaa. Bbb.", "target": "甲。乙。", "pending": [], "notices": [], "done": [{"start": 0, "end": 4, "origin": "machine", "target": "甲。"}, {"start": 4, "end": 9, "origin": "machine", "target": "乙。"}]}},
+  {"name": "inline-seam-the-space-core-adds-between-two-ascii-translations", "source": "甲甲甲。乙乙乙。", "target": "", "units": [], "reopen": false, "edits": [{"op": "mark"}, {"op": "land", "start": 0, "end": 4, "text": "A."}, {"op": "mark"}, {"op": "land", "start": 4, "end": 8, "text": " B."}], "expected": {"source": "甲甲甲。乙乙乙。", "target": "A. B.", "pending": [], "notices": [], "done": [{"start": 0, "end": 4, "origin": "machine", "target": "A."}, {"start": 4, "end": 8, "origin": "machine", "target": "B."}]}},
+  {"name": "inline-seam-a-removed-middle-unit-keeps-a-space-before-the-next", "source": "甲。乙。丙。", "target": "First. Second. Third.", "units": [{"start": 0, "end": 2, "left": 0, "right": 6}, {"start": 2, "end": 4, "left": 7, "right": 14}, {"start": 4, "end": 6, "left": 15, "right": 21}], "reopen": false, "edits": [{"side": "target", "start": 7, "end": 15, "text": ""}, {"op": "mark"}, {"op": "land", "start": 2, "end": 4, "text": " Second_v2."}], "expected": {"source": "甲。乙。丙。", "target": "First. Second_v2. Third.", "pending": [], "notices": [], "done": [{"start": 0, "end": 2, "origin": "machine", "target": "First."}, {"start": 2, "end": 4, "origin": "machine", "target": "Second_v2."}, {"start": 4, "end": 6, "origin": "machine", "target": "Third."}]}},
+  {"name": "realign-a-paragraph-over-two-pairs-keeps-them-two", "source": "甲。\n乙。", "target": "A.\nB.", "units": [{"start": 0, "end": 2, "left": 0, "right": 2}, {"start": 3, "end": 5, "left": 3, "right": 5}], "reopen": false, "edits": [{"op": "realign", "alignments": [{"source": {"start": 0, "end": 5}, "target": {"start": 0, "end": 5}}]}], "expected": {"source": "甲。\n乙。", "target": "A.\nB.", "pending": [], "notices": [], "done": [{"start": 0, "end": 2, "origin": "machine", "target": "A."}, {"start": 3, "end": 5, "origin": "machine", "target": "B."}]}}
+]}

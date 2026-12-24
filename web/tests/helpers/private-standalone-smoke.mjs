@@ -70,7 +70,7 @@ try {
     return fetch(url + prefix + path, { ...options, redirect: 'manual' });
   }
   const requestsBeforeEdge = authCalls;
-  const protectedPaths = ['/', '/privacy', '/limits', '/api/meta', '/api/pool', '/api/terms?q=x', '/api/terms/localized?q=x&source_lang=ja', '/api/translations', '/api/reviews', '/_next/static/missing.js', '/robots.txt'];
+  const protectedPaths = ['/', '/privacy', '/limits', '/api/meta', '/api/pool', '/api/terms?q=x', '/api/terms/localized?q=x&source_lang=ja', '/api/documents/translations', '/api/reviews', '/_next/static/missing.js', '/robots.txt'];
   for (const [index, path] of protectedPaths.entries()) {
     const response = await get(path);
     check(response.status === 403, `edge denial case ${index} returned ${response.status}`);
@@ -111,7 +111,7 @@ try {
     temporarilyUnavailable = 0;
     check((await get('/api/pool', { headers: authorized })).status === 200, 'temporary Core failure discarded the session');
   }
-  check((await get('/api/translations', { method: 'POST', headers: authorized, body: '{}' })).status === 403, 'unsafe request without Origin passed');
+  check((await get('/api/documents/translations', { method: 'POST', headers: authorized, body: '{}' })).status === 403, 'unsafe request without Origin passed');
   check((await get('/api/reviews', { method: 'POST', headers: { ...authorized, origin: 'https://other.test' }, body: '{}' })).status === 403, 'cross-origin POST passed');
   check((await get('/api/reviews', { method: 'POST', headers: { ...authorized, origin, 'content-type': 'application/json' }, body: '{}' })).status === 400, 'same-origin POST did not reach the API parser');
   revoked = true;

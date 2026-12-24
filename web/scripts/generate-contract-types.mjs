@@ -16,6 +16,8 @@ const V5_SCHEMA_OUT_PATH = join(ROOT, 'contracts', 'manuscript-v5', 'schema.json
 const V6_SCHEMA_OUT_PATH = join(ROOT, 'contracts', 'manuscript-v6', 'schema.json');
 // The same cut for v7, which adds entity profiles.
 const V7_SCHEMA_OUT_PATH = join(ROOT, 'contracts', 'manuscript-v7', 'schema.json');
+// The same cut for v8, which adds the translation state.
+const V8_SCHEMA_OUT_PATH = join(ROOT, 'contracts', 'manuscript-v8', 'schema.json');
 
 const ENUM_DEFS = [
   ['DIRECTION_VALUES', 'Direction'],
@@ -101,6 +103,7 @@ const DTO_DEFS = [
   ['ManuscriptV5', 'ContractManuscriptV5'],
   ['ManuscriptV6', 'ContractManuscriptV6'],
   ['ManuscriptV7', 'ContractManuscriptV7'],
+  ['ManuscriptV8', 'ContractManuscriptV8'],
 ];
 
 const DTO_MAP = new Map(DTO_DEFS);
@@ -111,6 +114,8 @@ function refTargetName(ref) {
   if (key === 'Hex64' || key === 'Hex32') return { ts: 'string', py: 'str' };
   if (key === 'SegmentationVersion') return { ts: "'segmentation-v1'", py: "Literal['segmentation-v1']" };
   if (key === 'CompactSpanTuple') return { ts: '[number, number]', py: 'tuple[int, int]' };
+  // Its own reader types it (lib/ownership-state.ts); the manuscript readers pass it on as it is.
+  if (key === 'TranslationState') return { ts: 'unknown', py: 'object' };
   if (ENUM_MAP.has(key)) return { ts: key, py: key };
   if (DTO_MAP.has(key)) {
     const out = DTO_MAP.get(key);
@@ -228,7 +233,8 @@ function renderTs(schema) {
     '  | ContractManuscriptV4',
     '  | ContractManuscriptV5',
     '  | ContractManuscriptV6',
-    '  | ContractManuscriptV7;',
+    '  | ContractManuscriptV7',
+    '  | ContractManuscriptV8;',
     '',
   );
   return out.join('\n');
@@ -285,6 +291,7 @@ function renderPy(schema) {
     '    | ContractManuscriptV5',
     '    | ContractManuscriptV6',
     '    | ContractManuscriptV7',
+    '    | ContractManuscriptV8',
     ')',
     '',
   );
@@ -432,6 +439,7 @@ const expected = [
   [V5_SCHEMA_OUT_PATH, renderVersionSchema(schema, 'V5', 'manuscript-v5')],
   [V6_SCHEMA_OUT_PATH, renderVersionSchema(schema, 'V6', 'manuscript-v6')],
   [V7_SCHEMA_OUT_PATH, renderVersionSchema(schema, 'V7', 'manuscript-v7')],
+    [V8_SCHEMA_OUT_PATH, renderVersionSchema(schema, 'V8', 'manuscript-v8')],
 ];
 
 if (mode[0] === '--write') {
@@ -439,7 +447,7 @@ if (mode[0] === '--write') {
     mkdirSync(dirname(filePath), { recursive: true });
     writeFileSync(filePath, content, 'utf8');
   }
-  console.log('Generated TypeScript and Python contract DTOs (manuscript and termbase) and the v5/v6/v7 schemas.');
+  console.log('Generated TypeScript and Python contract DTOs (manuscript and termbase) and the v5 to v8 schemas.');
 } else {
   const stale = expected.filter(([filePath, content]) => {
     try {
@@ -452,5 +460,5 @@ if (mode[0] === '--write') {
     console.error('Stale generated contract files:', stale.map(([p]) => p).join(', '));
     process.exit(1);
   }
-  console.log('Contract DTOs and manuscript-v5/v6/v7 schema.json match manuscript.schema.json and termbase-v1/schema.json.');
+  console.log('Contract DTOs and manuscript-v5 to v8 schema.json match manuscript.schema.json and termbase-v1/schema.json.');
 }

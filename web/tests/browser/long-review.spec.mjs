@@ -6,7 +6,7 @@ import { msg } from '../../lib/messages.ts';
 import { serializeWorkfile } from '../../lib/manuscript.js';
 import { candidate } from '../fixtures/manuscript.mjs';
 import {
-  S, busy, downloadFrom, enParagraph, failure, fill, fillPair, longPair, openMoreActions, openWorkbench, termPair, termParagraph, termTargetParagraph, zhParagraph,
+  DOCUMENT, S, busy, downloadFrom, enParagraph, failure, fill, fillPair, longPair, openMoreActions, openWorkbench, plan, termPair, termParagraph, termTargetParagraph, zhParagraph,
 } from '../helpers/semantic-routes.mjs';
 
 const M = msg('zh');
@@ -66,7 +66,7 @@ test('a saved long manuscript reopens with its results, choices and position; an
   await expect(chip(page, 2)).toHaveAttribute('data-current', 'true');
 
   const file = JSON.parse((await downloadFrom(page, '保存稿件')).text);
-  expect(file.format).toBe('wuwaterm-manuscript-v3');
+  expect(file.format).toBe('wuwaterm-manuscript-v8');
   expect(file.segments.map(r => r.status)).toEqual(['done', 'done', 'done', 'done']);
   expect(file.progress).toEqual({ current: 2, completed: [1] });
   // A choice that needs reconfirmation: unconfirmed in a done record (SPEC "Segment choice"). The file stays valid.
@@ -269,9 +269,9 @@ test('an admitted translation rate limit advises a wait and only continues manua
     return { source: { start, end: start + text.length, text }, target: i === 0 ? { start: 0, end: target.length, text: target } : null };
   });
   const rec = await openWorkbench(page, {
-    capabilities: ['translation-context-v1'],
+    capabilities: [DOCUMENT],
     translateFailures: { 2: { ...failure(429, 'upstream_rate_limited', { request_id: 'synthetic-limit' }), headers: { 'retry-after': '37' } } },
-    translate: body => sections.find(([text]) => text === body.text)[1],
+    translate: body => sections.find(([text]) => text === plan(body).text)[1],
   });
   const file = serializeWorkfile({ source, target, direction: 'en', alignments, choices: [], history: [] });
   await page.getByLabel('选择稿件文件').setInputFiles(asFile(file));
@@ -299,13 +299,13 @@ test('an admitted translation rate limit advises a wait and only continues manua
   await resume.click();
   await expect(status(page)).toHaveAttribute('data-run-state', 'done');
   await expectEditorValue(page, '#review-target', [target, ...sections.map(([, text]) => text)].join('\n\n'));
-  expect(rec.translations.map(b => b.text)).toEqual([1, 2, 2, 3].map(i => paragraphs[i]));
+  expect(rec.translations.map(b => plan(b).text)).toEqual([1, 2, 2, 3].map(i => paragraphs[i]));
 });
 
 test('the segment translation run shows waiting, retrying, paused and failed apart', async ({ page }, testInfo) => {
   let release;
   const held = new Promise(resolve => { release = resolve; });
-  const rec = await openWorkbench(page, { capabilities: ['translation-context-v1'], translateFailures: { 2: busy(), 4: failure(502, 'upstream_network_error', { request_id: 'synthetic-request-4' }) },
+  const rec = await openWorkbench(page, { capabilities: [DOCUMENT], translateFailures: { 2: busy(), 4: failure(502, 'upstream_network_error', { request_id: 'synthetic-request-4' }) },
     translateHold: { 3: held }, translate: (body, n) => `T${n}.` });
   await fillEditor(page, '#review-source', longPair(3).source);
   await page.getByRole('button', { name: S.translateLong, exact: true }).click();
@@ -330,7 +330,7 @@ test('the segment translation run shows waiting, retrying, paused and failed apa
   await shot(page, testInfo, 'translate-run-failed');
   // Finished segments stay in order; the failed one is sent first on continue (SPEC step 9 for the translation run).
   await expectEditorValue(page, '#review-target', 'T1.\n\nT3.\n\n');
-  expect(rec.translations.map(b => b.text)).toEqual([1, 2, 2, 3].map(i => zhParagraph(i)));
+  expect(rec.translations.map(b => plan(b).text)).toEqual([1, 2, 2, 3].map(i => zhParagraph(i)));
 });
 
 test('segment checks send alignments by the SPEC rule, and automatic correspondence omits them again', async ({ page }) => {
@@ -379,8 +379,8 @@ test('a handled semantic suggestion stays handled after saving a v3 manuscript, 
   await expect(page.getByRole('button', { name: `${S.statusHandled} 1`, exact: true })).toBeVisible();
   const saved = (await downloadFrom(page, '保存稿件')).text;
   const file = JSON.parse(saved);
-  // A long manuscript always saves as v3 (SPEC "Writing"); the decision is in its v2 part.
-  expect(file.format).toBe('wuwaterm-manuscript-v3');
+  // The decision is in the v2 part of the file.
+  expect(file.format).toBe('wuwaterm-manuscript-v8');
   expect(file.semantic_decisions.map(d => d.decision)).toEqual(['ignored']);
 
   const { page: again, rec: rec2 } = await reopen(context, saved, { capabilities: undefined });

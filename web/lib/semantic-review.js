@@ -7,21 +7,11 @@ import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { wireShape } from './wire-pick.js';
 import {
   CAPABILITY_KNOWLEDGE_RETRIEVAL,
-  CAPABILITY_LONG_DOC_LEDGER,
   CAPABILITY_PROMPT_REFERENCES,
   CAPABILITY_USER_MEMORY_CONTEXT,
-  DOCUMENT_ANCHOR_ENTITY_PROFILE_PRONOUNS,
-  DOCUMENT_ANCHOR_RENDERING_AUTHORITIES,
-  LONG_DOC_LEDGER_LIMITS,
-  MEMORY_REFERENCE_MATCH_KINDS,
-  TRANSLATION_RETRIEVAL_MODES,
-  USER_GLOSSARY_DIRECTIONS,
-  USER_GLOSSARY_KINDS,
-  USER_MEMORY_CONTEXT_LIMITS,
 } from './knowledge-query.js';
 import {
   CAPABILITY_KNOWLEDGE_INSPECT,
-  CAPABILITY_TRANSLATION_STREAM,
 } from './knowledge-inspect.js';
 import {
   CAPABILITY_LOCALIZED_TERMS,
@@ -59,13 +49,11 @@ export {
   CAPABILITY_KNOWLEDGE_RETRIEVAL,
   CAPABILITY_LOCALIZED_TERMS,
   CAPABILITY_LOCALIZED_TERMS_CANDIDATES,
-  CAPABILITY_LONG_DOC_LEDGER,
   CAPABILITY_OFFICIAL_TERM_COLLISIONS,
   CAPABILITY_PROMPT_REFERENCES,
   CAPABILITY_STRUCTURE_CHECK,
   CAPABILITY_TARGETED_REPAIR,
   CAPABILITY_TARGETED_REVIEW,
-  CAPABILITY_TRANSLATION_STREAM,
   CAPABILITY_USER_MEMORY_CONTEXT,
 };
 export const KNOWN_CAPABILITIES = Object.freeze([
@@ -76,7 +64,6 @@ export const KNOWN_CAPABILITIES = Object.freeze([
   CAPABILITY_KNOWLEDGE_RETRIEVAL,
   CAPABILITY_LOCALIZED_TERMS,
   CAPABILITY_LOCALIZED_TERMS_CANDIDATES,
-  CAPABILITY_LONG_DOC_LEDGER,
   CAPABILITY_OFFICIAL_TERM_COLLISIONS,
   CAPABILITY_PROMPT_REFERENCES,
   CAPABILITY_SEMANTIC_REVIEW,
@@ -84,7 +71,6 @@ export const KNOWN_CAPABILITIES = Object.freeze([
   CAPABILITY_TARGETED_REPAIR,
   CAPABILITY_TARGETED_REVIEW,
   CAPABILITY_TRANSLATION_CONTEXT,
-  CAPABILITY_TRANSLATION_STREAM,
   CAPABILITY_USER_MEMORY_CONTEXT,
 ]);
 
@@ -344,230 +330,6 @@ export function validSemanticReviewRequest(value) {
   if (Object.hasOwn(value, 'context') && value.context !== null
     && !(exactKeys(value.context, ['before']) && validBefore(value.context.before))) return false;
   return !Object.hasOwn(value, 'precedents') || validPrecedents(value.precedents);
-}
-
-// Python `str.strip()` treats U+001C..U+001F and U+0085 (NEL) as whitespace in addition to JS `\s`.
-const UNICODE_BLANK = /^[\s\u001c-\u001f\u0085]*$/u;
-const UNICODE_EDGE_BLANK = /^[\s\u001c-\u001f\u0085]|[\s\u001c-\u001f\u0085]$/u;
-
-/** @param {unknown} x @param {number} max @returns {x is string} */
-function boundedNoNul(x, max) {
-  return bounded(x, max) && !x.includes('\u0000');
-}
-
-/** @param {unknown} x @param {number} max @returns {x is string} */
-function nonBlankBoundedNoNul(x, max) {
-  return boundedNoNul(x, max) && !UNICODE_BLANK.test(x);
-}
-
-/** @param {unknown} x @returns {boolean} */
-function validUserGlossaryReference(x) {
-  if (!object(x)) return false;
-  const required = ['id', 'source', 'target', 'direction', 'kind'];
-  const optional = Object.hasOwn(x, 'note') ? ['note'] : [];
-  if (!exactKeys(x, [...required, ...optional])) return false;
-  if (!nonBlankBoundedNoNul(x.id, USER_MEMORY_CONTEXT_LIMITS.termbaseId)) return false;
-  if (!nonBlankBoundedNoNul(x.source, USER_MEMORY_CONTEXT_LIMITS.termbaseSource)) return false;
-  if (!nonBlankBoundedNoNul(x.target, USER_MEMORY_CONTEXT_LIMITS.termbaseTarget)) return false;
-  if (!includesStr(USER_GLOSSARY_DIRECTIONS, x.direction)) return false;
-  if (!includesStr(USER_GLOSSARY_KINDS, x.kind)) return false;
-  if (Object.hasOwn(x, 'note') && !boundedNoNul(x.note, USER_MEMORY_CONTEXT_LIMITS.termbaseNote)) return false;
-  return true;
-}
-
-/**
- * `DocumentAnchorRenderingBody`: `source`/`target` always, `authority` only with
- * `long-doc-ledger-v1`. A bare pair keeps meaning `auto`.
- * @param {unknown} x @returns {boolean}
- */
-function validDocumentAnchorRendering(x) {
-  if (!object(x)) return false;
-  const optional = Object.hasOwn(x, 'authority') ? ['authority'] : [];
-  return exactKeys(x, ['source', 'target', ...optional])
-    && nonBlankBoundedNoNul(x.source, USER_MEMORY_CONTEXT_LIMITS.documentAnchorRenderingSide)
-    && nonBlankBoundedNoNul(x.target, USER_MEMORY_CONTEXT_LIMITS.documentAnchorRenderingSide)
-    && (!Object.hasOwn(x, 'authority') || includesStr(DOCUMENT_ANCHOR_RENDERING_AUTHORITIES, x.authority));
-}
-
-/**
- * `DocumentAnchorEntityProfileBody` (`long-doc-ledger-v1`): `name` is required and non-blank;
- * `rendering`, `pronoun` and `address` are optional and default to the empty string.
- * @param {unknown} x @returns {boolean}
- */
-function validDocumentAnchorEntityProfile(x) {
-  if (!object(x)) return false;
-  const optional = ['rendering', 'pronoun', 'address'].filter(key => Object.hasOwn(x, key));
-  if (!exactKeys(x, ['name', ...optional])) return false;
-  if (!nonBlankBoundedNoNul(x.name, USER_MEMORY_CONTEXT_LIMITS.documentAnchorEntity)) return false;
-  if (Object.hasOwn(x, 'rendering')
-    && !boundedNoNul(x.rendering, USER_MEMORY_CONTEXT_LIMITS.documentAnchorRenderingSide)) return false;
-  if (Object.hasOwn(x, 'pronoun') && !includesStr(DOCUMENT_ANCHOR_ENTITY_PROFILE_PRONOUNS, x.pronoun)) return false;
-  if (Object.hasOwn(x, 'address')
-    && !boundedNoNul(x.address, LONG_DOC_LEDGER_LIMITS.documentAnchorProfileAddress)) return false;
-  // Core compares, deduplicates and renders these verbatim, so surrounding whitespace would
-  // make two visually identical cards two different people; it rejects `value != value.strip()`.
-  for (const field of ['name', 'rendering', 'address']) {
-    if (Object.hasOwn(x, field) && UNICODE_EDGE_BLANK.test(x[field])) return false;
-  }
-  return true;
-}
-
-/** @param {unknown} x @returns {boolean} */
-function validDocumentAnchor(x) {
-  if (!object(x)) return false;
-  const allowed = [
-    'topic', 'section_heading', 'section_path', 'active_entities', 'established_renderings', 'entity_profiles',
-  ];
-  const present = allowed.filter(key => Object.hasOwn(x, key));
-  if (!exactKeys(x, present)) return false;
-  let baseScalars = 0;
-  if (Object.hasOwn(x, 'topic')) {
-    if (!boundedNoNul(x.topic, USER_MEMORY_CONTEXT_LIMITS.documentAnchorTopic)) return false;
-    baseScalars += scalarCount(x.topic);
-  }
-  if (Object.hasOwn(x, 'section_heading')) {
-    if (!boundedNoNul(x.section_heading, USER_MEMORY_CONTEXT_LIMITS.documentAnchorHeading)) return false;
-    baseScalars += scalarCount(x.section_heading);
-  }
-  if (Object.hasOwn(x, 'section_path')) {
-    if (!Array.isArray(x.section_path) || x.section_path.length > LONG_DOC_LEDGER_LIMITS.documentAnchorPathLevels) {
-      return false;
-    }
-    let pathScalars = 0;
-    for (const level of x.section_path) {
-      if (!nonBlankBoundedNoNul(level, USER_MEMORY_CONTEXT_LIMITS.documentAnchorHeading)) return false;
-      pathScalars += scalarCount(level);
-    }
-    if (pathScalars > LONG_DOC_LEDGER_LIMITS.documentAnchorPath) return false;
-    baseScalars += pathScalars;
-  }
-  if (Object.hasOwn(x, 'active_entities')) {
-    if (!Array.isArray(x.active_entities) || x.active_entities.length > USER_MEMORY_CONTEXT_LIMITS.documentAnchorEntities) {
-      return false;
-    }
-    for (const entity of x.active_entities) {
-      if (!boundedNoNul(entity, USER_MEMORY_CONTEXT_LIMITS.documentAnchorEntity)) return false;
-      baseScalars += scalarCount(entity);
-    }
-  }
-  if (baseScalars > USER_MEMORY_CONTEXT_LIMITS.documentAnchorBase) return false;
-  let total = baseScalars;
-  if (Object.hasOwn(x, 'established_renderings')) {
-    if (!Array.isArray(x.established_renderings)
-      || x.established_renderings.length > LONG_DOC_LEDGER_LIMITS.documentAnchorEstablishedRenderings) {
-      return false;
-    }
-    for (const pair of x.established_renderings) {
-      if (!validDocumentAnchorRendering(pair)) return false;
-      total += scalarCount(pair.source) + scalarCount(pair.target);
-    }
-  }
-  if (Object.hasOwn(x, 'entity_profiles')) {
-    if (!Array.isArray(x.entity_profiles)
-      || x.entity_profiles.length > LONG_DOC_LEDGER_LIMITS.documentAnchorEntityProfiles) {
-      return false;
-    }
-    let profileScalars = 0;
-    for (const profile of x.entity_profiles) {
-      if (!validDocumentAnchorEntityProfile(profile)) return false;
-      profileScalars += scalarCount(profile.name)
-        + scalarCount(profile.rendering ?? '')
-        + scalarCount(profile.pronoun ?? '')
-        + scalarCount(profile.address ?? '');
-    }
-    if (profileScalars > LONG_DOC_LEDGER_LIMITS.documentAnchorEntityProfileScalars) return false;
-    total += profileScalars;
-  }
-  return total <= LONG_DOC_LEDGER_LIMITS.documentAnchorTotal;
-}
-
-/**
- * Project a validated `document_anchor` onto the pre-`long-doc-ledger-v1` wire shape
- * (Core ADR 0021): no `section_path` or `entity_profiles`, two-key rendering pairs, at
- * most 6 pairs within 420 scalars. An older Core's `DocumentAnchorBody` forbids unknown
- * properties, so the BFF sends this shape when Core does not advertise the capability.
- * Supported fields keep their presence; human-authority pairs are kept first and pairs that
- * no longer fit are dropped.
- * @param {unknown} anchor @returns {unknown}
- */
-export function projectDocumentAnchorForCore(anchor) {
-  if (!object(anchor)) return anchor;
-  /** @type {Record<string, any>} */
-  const projected = {};
-  if (Object.hasOwn(anchor, 'topic')) projected.topic = anchor.topic;
-  // `section_path` replaces `section_heading` when set, so an older Core that cannot read
-  // the breadcrumb still gets its deepest heading instead of losing the section entirely.
-  // The full path shares the 280-scalar base budget, so its last level alone always fits.
-  if (Array.isArray(anchor.section_path) && anchor.section_path.length > 0) {
-    projected.section_heading = anchor.section_path[anchor.section_path.length - 1];
-  } else if (Object.hasOwn(anchor, 'section_heading')) {
-    projected.section_heading = anchor.section_heading;
-  }
-  if (Object.hasOwn(anchor, 'active_entities')) projected.active_entities = [...anchor.active_entities];
-  if (Object.hasOwn(anchor, 'established_renderings')) {
-    const humanFirst = [
-      ...anchor.established_renderings.filter((/** @type {Record<string, any>} */ item) => item.authority === 'human'),
-      ...anchor.established_renderings.filter((/** @type {Record<string, any>} */ item) => item.authority !== 'human'),
-    ];
-    let used = scalarCount(projected.topic ?? '')
-      + scalarCount(projected.section_heading ?? '')
-      + /** @type {string[]} */ (projected.active_entities ?? []).reduce((n, entity) => n + scalarCount(entity), 0);
-    /** @type {Array<{source: string, target: string}>} */
-    const pairs = [];
-    for (const pair of humanFirst) {
-      if (pairs.length >= USER_MEMORY_CONTEXT_LIMITS.documentAnchorEstablishedRenderings) break;
-      const pairScalars = scalarCount(pair.source) + scalarCount(pair.target);
-      if (used + pairScalars > USER_MEMORY_CONTEXT_LIMITS.documentAnchorTotal) break;
-      pairs.push({ source: pair.source, target: pair.target });
-      used += pairScalars;
-    }
-    projected.established_renderings = pairs;
-  }
-  return projected;
-}
-
-/** @param {unknown} x @returns {boolean} */
-function validMemoryReference(x) {
-  return exactKeys(x, ['source', 'target', 'match_kind'])
-    && nonBlankBoundedNoNul(x.source, USER_MEMORY_CONTEXT_LIMITS.memoryReferenceSide)
-    && nonBlankBoundedNoNul(x.target, USER_MEMORY_CONTEXT_LIMITS.memoryReferenceSide)
-    && includesStr(MEMORY_REFERENCE_MATCH_KINDS, x.match_kind);
-}
-
-/**
- * translation-context-v1 and user-memory-context-v1:
- * `context: {before?, precedents?, user_glossary_references?, document_anchor?, memory_references?, retrieval_mode?}`.
- * Supported `retrieval_mode` values on Web are `auto`, `off`, and `lexical` (or `null`); `hybrid` is rejected.
- * @param {unknown} value
- * @returns {boolean}
- */
-export function validTranslationContext(value) {
-  if (!object(value)) return false;
-  const present = [
-    'before',
-    'precedents',
-    'user_glossary_references',
-    'document_anchor',
-    'memory_references',
-    'retrieval_mode',
-  ].filter(key => Object.hasOwn(value, key));
-  if (!exactKeys(value, present)) return false;
-  if (Object.hasOwn(value, 'before') && value.before !== null && !validBefore(value.before)) return false;
-  if (Object.hasOwn(value, 'precedents') && !validPrecedents(value.precedents)) return false;
-  if (Object.hasOwn(value, 'user_glossary_references')
-    && (!Array.isArray(value.user_glossary_references)
-      || value.user_glossary_references.length > USER_MEMORY_CONTEXT_LIMITS.userGlossaryReferences
-      || !value.user_glossary_references.every(validUserGlossaryReference))) return false;
-  if (Object.hasOwn(value, 'document_anchor') && value.document_anchor !== null && !validDocumentAnchor(value.document_anchor)) {
-    return false;
-  }
-  if (Object.hasOwn(value, 'memory_references')
-    && (!Array.isArray(value.memory_references)
-      || value.memory_references.length > USER_MEMORY_CONTEXT_LIMITS.memoryReferences
-      || !value.memory_references.every(validMemoryReference))) return false;
-  if (Object.hasOwn(value, 'retrieval_mode') && value.retrieval_mode !== null
-    && !includesStr(TRANSLATION_RETRIEVAL_MODES, value.retrieval_mode)) return false;
-  return true;
 }
 
 /** @param {unknown} body @returns {boolean} */

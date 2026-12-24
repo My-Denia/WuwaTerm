@@ -55,16 +55,17 @@ test('visitor journey: pool snapshot, term lookup, translation, and review, with
     assert.deepEqual(termsBody.matches[0], { zh: '今汐', en: 'Jinhsi', category: 'character', reason: 'exact', score: 100 });
     await tick();
 
-    const translated = await mf.dispatchFetch('http://site.test/api/translations', {
+    const translated = await mf.dispatchFetch('http://site.test/api/documents/translations', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ text: '今汐' }),
+      body: JSON.stringify({ source: '今汐' }),
     });
     assert.equal(translated.status, 200);
-    const translatedBody = await translated.json();
-    assert.equal(translatedBody.kind, 'exact');
-    assert.equal(translatedBody.text, 'Jinhsi');
-    assert.equal(translatedBody.dictionary_miss, false);
+    const stream = await translated.text();
+    const segment = JSON.parse(/event: segment\ndata: (.+)/u.exec(stream)[1]);
+    assert.equal(segment.kind, 'exact');
+    assert.equal(segment.text, 'Jinhsi');
+    assert.equal(segment.dictionary_miss, false);
     await tick();
 
     const reviewed = await mf.dispatchFetch('http://site.test/api/reviews', {
@@ -98,13 +99,13 @@ test('visitor journey edge: bad input is rejected before any upstream call', asy
     assert.equal(empty.status, 400);
     assert.equal((await empty.json()).reason, 'site_invalid_request');
 
-    const tooLong = await mf.dispatchFetch('http://site.test/api/translations', {
+    const misplaced = await mf.dispatchFetch('http://site.test/api/documents/translations', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ text: '今'.repeat(2001) }),
+      body: JSON.stringify({ source: '今汐', done: [{ start: 0, end: 9 }] }),
     });
-    assert.equal(tooLong.status, 400);
-    assert.equal((await tooLong.json()).reason, 'site_invalid_request');
+    assert.equal(misplaced.status, 400);
+    assert.equal((await misplaced.json()).reason, 'site_invalid_request');
 
     // Rejections that never reached the upstream must not spend pool budget.
     const row = await db.prepare('SELECT * FROM shared_pool').first();

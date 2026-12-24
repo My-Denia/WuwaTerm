@@ -23,6 +23,7 @@ else:  # pragma: no cover - Windows fallback
     fcntl = None  # type: ignore[assignment]
 
 from .cancellation import CANCEL_CHECK_BATCH, observe_cancellation
+from .cjk_span import is_ordinary_cjk_word
 from .constants import (
     AREA_TITLE_KEY_RE,
     ARIKATSU_MULTITEXT_SOURCE_FILE,
@@ -58,6 +59,7 @@ class CategorySpec:
     text_fields: tuple[str, ...]
     row_filter: Callable[[dict[str, Any]], bool] | None = None
     fallback_text_key_fmt: str | None = None
+    skip_ordinary_cjk: bool = False
 
 
 def _keep_phone_cosmetic(row: dict[str, Any]) -> bool:
@@ -93,6 +95,15 @@ def _keep_real_quest_chapter(row: dict[str, Any]) -> bool:
 
 def _keep_visible_quest_tree(row: dict[str, Any]) -> bool:
     return row.get("Name") != "QuestTree_Chapter_Hide"
+
+
+def _keep_active_secondary_guide(row: dict[str, Any]) -> bool:
+    # SortNumber == 0 marks retired/abandoned guide rows (e.g. deprecated Tacet Fields).
+    return row.get("SortNumber") != 0
+
+
+def _keep_enabled_function(row: dict[str, Any]) -> bool:
+    return row.get("IsOn") is not False
 
 
 def _keep_item_info(row: dict[str, Any]) -> bool:
@@ -170,10 +181,27 @@ ARIKATSU_BIN_SPECS = (
         _keep_non_zero_id,
         "Influence_{id}_Title",
     ),
+    CategorySpec("core_term", "map/mapperiodicactivity.json", "Id", ("TitleKey",)),
     # Non-core tables graded as reference-only via REFERENCE_ONLY_BIN_SOURCE_FILES.
     CategorySpec("core_term", "role/roletag.json", "Id", ("TagName",)),
     CategorySpec("echo", "monster_Info/monsterinfo.json", "Id", ("Name",)),
     CategorySpec("core_term", "activity/activity.json", "Id", ("Name", "Title")),
+    CategorySpec(
+        "core_term",
+        "adventure_detect/secondaryguidedata.json",
+        "Id",
+        ("Text",),
+        _keep_active_secondary_guide,
+        skip_ordinary_cjk=True,
+    ),
+    CategorySpec(
+        "core_term",
+        "function/functioncondition.json",
+        "FunctionId",
+        ("Title",),
+        _keep_enabled_function,
+        skip_ordinary_cjk=True,
+    ),
     CategorySpec("core_term", "achievement/achievementgroup.json", "Id", ("Name",)),
     CategorySpec(
         "core_term",
@@ -391,6 +419,8 @@ _ERROR_PLACEHOLDER_EN_SUBSTRINGS = (
     "contact our customer service",
     "placeholder",
 )
+_ERROR_PLACEHOLDER_ZH_EXACT = frozenset({"废弃", "已废弃", "弃用", "已弃用", "待定", "暂缺"})
+_ERROR_PLACEHOLDER_EN_EXACT = frozenset({"obsolete", "deprecated", "tba", "tbd", "todo"})
 
 
 def _is_allowed_non_cjk_zh(zh: str) -> bool:
@@ -442,8 +472,11 @@ def _keep_record(*, category: str, zh: str, en: str) -> bool:
         marker in en_cf for marker in _TEST_MARKER_EN_SUBSTRINGS
     ):
         return False
-    if any(marker in zh for marker in _ERROR_PLACEHOLDER_ZH_SUBSTRINGS) or any(
-        marker in en_cf for marker in _ERROR_PLACEHOLDER_EN_SUBSTRINGS
+    if (
+        any(marker in zh for marker in _ERROR_PLACEHOLDER_ZH_SUBSTRINGS)
+        or any(marker in en_cf for marker in _ERROR_PLACEHOLDER_EN_SUBSTRINGS)
+        or zh in _ERROR_PLACEHOLDER_ZH_EXACT
+        or en_cf in _ERROR_PLACEHOLDER_EN_EXACT
     ):
         return False
     if _PUNCT_DIGIT_NOISE_RE.fullmatch(zh) or _PUNCT_DIGIT_NOISE_RE.fullmatch(en):
@@ -662,7 +695,7 @@ def iter_arikatsu_records(
                     zh_map=zh_map,
                     en_map=en_map,
                 )
-                if record:
+                if record and not (spec.skip_ordinary_cjk and is_ordinary_cjk_word(record.zh)):
                     records.append(record)
 
     # A location reaches the dictionary through an area/area.json row's Title.
