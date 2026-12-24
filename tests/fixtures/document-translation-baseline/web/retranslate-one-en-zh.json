@@ -1,0 +1,24 @@
+{
+  "description": "Single-segment retranslation in an English manuscript after a hand edit of a name in the second paragraph: the user's wording is sent with human authority.",
+  "direction": "zh",
+  "source": {
+    "file": "harbor-en.txt"
+  },
+  "steps": [
+    {
+      "do": "paste"
+    },
+    {
+      "do": "translate"
+    },
+    {
+      "do": "revise",
+      "find": "顾南",
+      "replace": "顾楠"
+    },
+    {
+      "do": "pair",
+      "index": 2
+    }
+  ]
+}

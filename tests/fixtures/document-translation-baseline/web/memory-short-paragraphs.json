@@ -1,0 +1,51 @@
+{
+  "description": "INTENDED DIFFERENCE in the new engine: one request holds four short paragraphs and memory examples are matched against the whole text today; the planned single engine matches each paragraph.",
+  "direction": "en",
+  "source": {
+    "file": "short-zh.txt"
+  },
+  "userReferences": true,
+  "termbase": [
+    {
+      "id": "tb-001",
+      "source": "铜钥匙",
+      "target": "brass key",
+      "direction": "en",
+      "kind": "preferred_term",
+      "note": "",
+      "updated_at": "2026-08-01T00:00:00.000Z"
+    }
+  ],
+  "profiles": [
+    {
+      "name": "阿黎",
+      "rendering": "A-Li",
+      "pronoun": "she",
+      "address": "Captain"
+    }
+  ],
+  "tm": [
+    {
+      "direction": "en",
+      "source_text": "沈舟提起「纸灯会」的旧事，说澜声那一夜也在场。",
+      "target_text": "Shen Zhou brought up the old Paper Lantern Fair and said Lanshen had been there that night.",
+      "prev_source_hash": null,
+      "next_source_hash": null,
+      "origin": "human_confirmed",
+      "terms_db_revision": null,
+      "game_version": null,
+      "note": "",
+      "use_count": 0,
+      "created_at": "2026-08-01T00:00:00.000Z",
+      "updated_at": "2026-08-01T00:00:00.000Z"
+    }
+  ],
+  "steps": [
+    {
+      "do": "paste"
+    },
+    {
+      "do": "translate"
+    }
+  ]
+}
