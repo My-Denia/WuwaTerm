@@ -3,6 +3,7 @@
 // Pure and browser-safe: the BFF validates with it and the workbench reuses it.
 // Every length is counted in Unicode scalars (Array.from), as Core does.
 import { revisionOf } from './review-report.js';
+import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { wireShape } from './wire-pick.js';
 import {
   CAPABILITY_KNOWLEDGE_RETRIEVAL,
@@ -70,6 +71,7 @@ export {
 export const KNOWN_CAPABILITIES = Object.freeze([
   CAPABILITY_AMBIGUOUS_MENTION,
   CAPABILITY_DICTIONARY_IDENTITY,
+  CAPABILITY_DOCUMENT_TRANSLATION,
   CAPABILITY_KNOWLEDGE_INSPECT,
   CAPABILITY_KNOWLEDGE_RETRIEVAL,
   CAPABILITY_LOCALIZED_TERMS,
