@@ -32,7 +32,7 @@ from .constants import (
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY as FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
 )
 from .document_anchor import bounded_anchor_fields
-from .english_plural import number_variants, plural_forms
+from .english_plural import number_variants, plural_forms, surface_forms
 from .domain_knowledge import (
     HOMOGRAPH_ENGLISH_WORDS,
     DomainKnowledgeCandidate,
@@ -614,7 +614,7 @@ class _ExpectedTerm:
     protected: bool = False
     quote_pair: tuple[str, str] | None = None
     continuation: str | None = None
-    categories: tuple[str, ...] = ()
+    name_forms: tuple[str, ...] = ()
 
 
 # Guidance the request itself marks as "may well be an ordinary word": the
@@ -651,7 +651,7 @@ def _expected_terms_from_positions(
                 targets,
                 (_lf_span(source, start, end),),
                 obligation=span_obligation.get((start, end), "preferred"),
-                categories=tuple(given.values()),
+                name_forms=surface_forms(surface, given.values()),
             )
         )
     return tuple(terms)
@@ -702,7 +702,7 @@ def _expected_terms_from_ledger(
                     protected=True,
                     quote_pair=quote_pair,
                     continuation=continuation,
-                    categories=(sense.entity_type,) if sense.entity_type else (),
+                    name_forms=surface_forms(surface, sense.entity_type or "term"),
                 )
             )
             continue
@@ -1455,11 +1455,7 @@ def _name_slots(text: str, term: _ExpectedTerm) -> tuple[tuple[int, int], ...]:
     """
     quote_spans = _quote_spans(text)
     slots: set[tuple[int, int]] = set(quote_spans)
-    for surface in (
-        term.surface,
-        *plural_forms(term.surface, categories=term.categories or None),
-        *term.targets,
-    ):
+    for surface in (*(term.name_forms or (term.surface,)), *term.targets):
         if not surface:
             continue
         for pos in _token_positions(text, surface):

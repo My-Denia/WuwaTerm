@@ -1344,8 +1344,12 @@ def test_exclusions_keep_derived_soft_spelling_casefold_ambiguity(case_variant_d
     pre_sources = exact_lockable_source_records(entries)
     post_sources = {k: v for k, v in pre_sources.items() if k not in {other_en, "vexil box"}}
     excluded = frozenset({other_en, "vexil box"})
-    direct_explicit = model_reference_candidates(entries, post_sources, excluded, pre_exclusion_sources=pre_sources)
-    assert direct_explicit == model_reference_candidates(entries, post_sources, excluded)
+    direct_explicit = model_reference_candidates(
+        entries, post_sources, excluded, pre_exclusion_sources=pre_sources, uninflected=frozenset()
+    )
+    assert direct_explicit == model_reference_candidates(
+        entries, post_sources, excluded, uninflected=frozenset()
+    )
 
     bundle = translator._lockable_bundle()
     lockable_map, snap_candidates = dict(bundle.eligible_lockable), bundle.reference_candidates

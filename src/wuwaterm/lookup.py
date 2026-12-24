@@ -47,18 +47,17 @@ from .term_classification import (
     select_preferred_exact_entry,
 )
 from .term_matching import (
-    LockableSurfaces,
     ReferenceCandidates,
     SoftCasingReferenceIndex,
     TermSpanMatcher,
     admissible_nfkc_spellings,
     case_variant_sources,
-    english_surface_categories,
     exact_lockable_source_records,
     is_cjk_character,
     is_eligible_lockable,
     model_reference_candidates,
     soft_casing_reference_index,
+    uninflected_english_surfaces,
     with_meaning,
 )
 
@@ -283,6 +282,7 @@ class LockableSnapshot:
     # Native ``zh-Hant`` surfaces that the matcher gate treats as official
     # even though they are neither canonical surface of their pair.
     hant_official_sources: frozenset[str]
+    uninflected_sources: frozenset[str]
     matcher: TermSpanMatcher
     soft_sources: frozenset[str]
     _extended_matcher_lock: threading.Lock = field(
@@ -298,7 +298,7 @@ class LockableSnapshot:
         return soft_casing_reference_index(
             self.entries,
             self.eligible_lockable.excluded_sources,
-            surface_categories=self.eligible_lockable.surface_categories,
+            uninflected=self.uninflected_sources,
         )
 
     def extended_matcher(self) -> TermSpanMatcher:
@@ -319,12 +319,44 @@ class LockableSnapshot:
                         ),
                         nfkc_spellings=self.nfkc_spellings,
                         include_plural=True,
+                        uninflected=self.uninflected_sources,
                         official_equivalent_sources=self.hant_official_sources,
                         name_boundary=self.matcher.name_boundary,
-                        surface_categories=self.eligible_lockable.surface_categories,
                     )
                 )
             return self._extended_matcher_cache[0]
+
+
+class LockableSurfaces(tuple):
+    """Eligible locking surfaces carrying their one-character subset.
+
+    Every consumer already treats the lockable set as an immutable tuple:
+    iteration, unpacking, equality, concatenation and the id-keyed matcher
+    cache all keep working on a tuple subclass. The single-character CJK
+    surfaces are a request-invariant slice of that same sequence, so indexing
+    them once when the dictionary snapshot is built removes a full-dictionary
+    scan from each preparation pass that only cares about one-character
+    names, and the index dies with the snapshot instead of living in a
+    process-wide cache.
+    """
+
+    # A tuple subclass cannot declare nonempty slots, so the index lives in
+    # the instance dict a subclass without ``__slots__`` gets. The annotation
+    # only tells type checkers the attribute exists.
+    single_char_sources: tuple[tuple[str, tuple[str, str]], ...]
+    excluded_sources: frozenset[str]
+
+    def __new__(
+        cls,
+        items: Sequence[tuple[str, tuple[str, str]]],
+        *,
+        single_char_sources: tuple[tuple[str, tuple[str, str]], ...] = (),
+        excluded_sources: frozenset[str] = frozenset(),
+    ) -> LockableSurfaces:
+        self = tuple.__new__(cls, items)
+        self.single_char_sources = single_char_sources
+        self.excluded_sources = excluded_sources
+        return self
 
 
 def _exact_entry_order(entry: TermEntry) -> tuple[object, ...]:
@@ -483,14 +515,12 @@ def build_lockable_snapshot(
         if is_eligible_lockable(source, official):
             pair = (official[0], official[1])
             rows.append((source, pairs.setdefault(pair, pair)))
-    en_categories = english_surface_categories(entries)
     eligible_lockable = LockableSurfaces(
         rows,
         single_char_sources=tuple(
             row for row in rows if len(row[0]) == 1 and is_cjk_character(row[0])
         ),
         excluded_sources=excluded,
-        surface_categories=en_categories,
     )
     resolved_reference_only = (
         reference_only
@@ -515,12 +545,13 @@ def build_lockable_snapshot(
         if any(owner.zh in resolved_reference_only for owner in owners)
         or len({(owner.zh, owner.en) for owner in owners}) > 1
     }
+    uninflected = uninflected_english_surfaces(entries)
     candidates = model_reference_candidates(
         entries,
         sources,
         excluded,
         pre_exclusion_sources=pre_exclusion_sources,
-        surface_categories=en_categories,
+        uninflected=uninflected,
     )
     _merge_zh_hant_reference_candidates(candidates, hant_owners, sources, excluded)
     skills = skill_references(entries, pre_exclusion_sources, excluded)
@@ -534,6 +565,7 @@ def build_lockable_snapshot(
         eligible_lockable,
         nfkc_spellings=nfkc_spellings,
         include_plural=True,
+        uninflected=uninflected,
         official_equivalent_sources=hant_official_sources,
         name_boundary=name_boundary or NameBoundary(entries, zh_hant_surfaces),
     )
@@ -547,6 +579,7 @@ def build_lockable_snapshot(
         reference_candidates=candidates,
         skill_references=skills,
         hant_official_sources=hant_official_sources,
+        uninflected_sources=uninflected,
         matcher=matcher,
         soft_sources=soft_sources,
     )

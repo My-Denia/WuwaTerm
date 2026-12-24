@@ -416,21 +416,6 @@ def test_number_variants_never_invents_a_short_ordinary_word():
         assert number_variants(invariant) == ()
 
 
-def test_name_categories_do_not_inflect_for_number():
-    assert plural_forms("Eri", categories="speaker") == ()
-    assert plural_forms("Yinlin", categories="resonator") == ()
-    assert plural_suffix_candidates("Eri", ("映里", "Eri"), categories="speaker") == ()
-    assert number_variants("Mars", categories="speaker") == ()
-    assert number_variants("Eri", categories="speaker") == ()
-    # Playable characters also carry echo/speaker rows (cube variants), yet
-    # remain non-inflecting names.
-    assert plural_forms("Phoebe", categories=("resonator", "echo", "speaker")) == ()
-    # Role/faction nouns that also live in a countable category keep plurals.
-    assert plural_forms("Exile", categories=("echo", "speaker")) == ("Exiles",)
-    assert plural_forms("Tuner", categories=("item", "speaker")) == ("Tuners",)
-    assert plural_forms("Echo", categories=("core_term", "speaker")) == ("Echoes",)
-
-
 def test_measure_free_text_zh_exclusions_aligns_singular_and_plural_variants(tmp_path: Path):
     db_path = _make_terms_db(
         tmp_path,

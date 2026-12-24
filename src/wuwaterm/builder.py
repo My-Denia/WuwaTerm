@@ -868,7 +868,9 @@ class _ExclusionDictionary:
         with closing(TermService(db_path)) as service:
             self.entries = service.entries()
         self.matcher = TermSpanMatcher.build(
-            exact_lockable_sources(self.entries), include_plural=False
+            exact_lockable_sources(self.entries),
+            include_plural=False,
+            uninflected=frozenset(),
         )
 
 
@@ -982,12 +984,12 @@ def measure_free_text_zh_exclusions(
     value is compact, key-sorted JSON with surfaces sorted, so equal inputs
     give equal bytes.
     """
+    from .term_matching import uninflected_english_surfaces
+
     dictionary = _exclusion_dictionary(db_path)
+    uninflected = uninflected_english_surfaces(dictionary.entries)
     aligned_en: dict[str, set[str]] = defaultdict(set)
-    en_categories: dict[str, set[str]] = defaultdict(set)
     for entry in dictionary.entries:
-        if entry.en:
-            en_categories[entry.en].add(entry.category)
         if entry.en and entry.zh:
             aligned_en[entry.zh].add(entry.en)
             aligned_en[entry.en].add(entry.en)
@@ -1003,15 +1005,15 @@ def measure_free_text_zh_exclusions(
             for value in set(aligned_en.get(surface, ())) | {official_en}:
                 if not value:
                     continue
-                cats = en_categories.get(value)
                 candidates = [value]
                 stripped = value.strip(_ZH_ALIGNMENT_QUOTE_CHARS)
                 if stripped and stripped != value:
                     candidates.append(stripped)
                 for candidate in candidates:
                     values.add(candidate.casefold())
-                    for variant in number_variants(candidate, categories=cats):
-                        values.add(variant.casefold())
+                    if value not in uninflected:
+                        for variant in number_variants(candidate):
+                            values.add(variant.casefold())
             cached = tuple(values)
             variant_cache[surface] = cached
         return cached

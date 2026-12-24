@@ -723,7 +723,12 @@ def test_prepare_protected_terms_batches_visible_segments_in_one_call(sample_db:
     )
     expected_ctx = "Echo Camellya and Echoes use 声骸 &in Black Shores"
     expected_segs = [("Echo ", 0), ("Camellya and Echoes ", 5), ("use 声骸 ", 25), ("in Black Shores", 33)]
-    baseline_matcher = TermSpanMatcher.build(bundle.eligible_lockable, nfkc_spellings=bundle.nfkc_spellings, include_plural=True)
+    baseline_matcher = TermSpanMatcher.build(
+        bundle.eligible_lockable,
+        nfkc_spellings=bundle.nfkc_spellings,
+        include_plural=True,
+        uninflected=bundle.uninflected_sources,
+    )
     expected_seg_spans = [
         select_term_spans(seg, bundle.eligible_lockable, expected_ctx, off, allow_plural_inflection=True, nfkc_spellings=bundle.nfkc_spellings, matcher=baseline_matcher)
         for seg, off in expected_segs

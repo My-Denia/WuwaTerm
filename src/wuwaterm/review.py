@@ -31,7 +31,12 @@ from .constants import (
     FREE_TEXT_LOCK_EXCLUSIONS_KEY,
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
 )
-from .english_plural import NAME_CATEGORIES, number_variants, plural_forms
+from .english_plural import (
+    NAME_CATEGORIES,
+    admits_number_inflection,
+    number_variants,
+    plural_forms,
+)
 from .exclusion_metadata import (
     parse_free_text_lock_exclusions,
     parse_free_text_zh_lock_exclusions,
@@ -520,11 +525,11 @@ def _review_patterns(
         for spelling in spelling_candidates(surface):
             if spelling in nfkc_spellings:
                 yield spelling, _REVIEW_AC_NFKC, order, surface, one_char_mode
-        en_categories = tuple(
+        en_categories = [
             entry.category for entry in surface_entries if entry.en == surface
-        )
-        if en_categories:
-            for inflected in plural_forms(surface, categories=en_categories):
+        ]
+        if en_categories and admits_number_inflection(en_categories):
+            for inflected in plural_forms(surface):
                 yield inflected, _REVIEW_AC_PLURAL, order, surface, one_char_mode
 
 
@@ -1325,12 +1330,10 @@ def _target_occurrences(
         form: (
             tuple(
                 variant
-                for variant in number_variants(
-                    form, categories=form_categories.get(form)
-                )
+                for variant in number_variants(form)
                 if variant not in all_candidate_forms
             )
-            if direction == "en"
+            if direction == "en" and admits_number_inflection(form_categories[form])
             else ()
         )
         for form in forms

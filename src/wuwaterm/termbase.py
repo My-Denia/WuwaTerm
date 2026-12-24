@@ -32,8 +32,6 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from .english_plural import plural_forms
-
 MAX_TERMBASE_ID_SCALARS = 64
 MAX_TERMBASE_SOURCE_SCALARS = 120
 MAX_TERMBASE_TARGET_SCALARS = 160
@@ -108,87 +106,23 @@ def _collision_key(surface: str) -> str:
     return _WHITESPACE_RUN_RE.sub(" ", surface).strip().casefold()
 
 
-class OfficialCollisionKeys(frozenset):
-    """Normalized official collision keys plus those that stay exact-only.
-
-    Name-category surfaces (``resonator`` / ``speaker``) never inflect for
-    plural, so official ``Eri`` must not claim ``Eris`` and official ``Mars``
-    must not claim ``Mar``. Callers that pass a plain ``frozenset`` still work.
-    """
-
-    exact_only: frozenset[str]
-
-    def __new__(
-        cls,
-        items: Iterable[str] = (),
-        *,
-        exact_only: frozenset[str] = frozenset(),
-    ) -> OfficialCollisionKeys:
-        self = frozenset.__new__(cls, items)
-        self.exact_only = exact_only
-        return self
-
-
-def _collision_variants(surface: str, *, allow_plural: bool = True) -> tuple[str, ...]:
-    """Every spelling ``surface`` claims for official precedence.
-
-    A bounded English plural is the same term (see :mod:`english_plural`), so
-    official ``Resonator`` also claims ``Resonators`` and an official
-    ``Resonators`` still claims ``Resonator``. Name-category surfaces pass
-    ``allow_plural=False`` so ``Eri`` never claims ``Eris``. The plural is
-    derived from the normalized key, not the raw surface, so surrounding or
-    repeated whitespace cannot hide it. Chinese surfaces have no plural rule
-    and stay exact.
-    """
-    key = _collision_key(surface)
-    if not key:
-        return ()
-    if not allow_plural:
-        return (key,)
-    variants = [key]
-    for form in plural_forms(key):
-        if form not in variants:
-            variants.append(form)
-    return tuple(variants)
-
-
-def official_collision_keys(
-    surfaces: Iterable[str],
-    *,
-    exact_only: Iterable[str] = (),
-) -> OfficialCollisionKeys:
+def official_collision_keys(surfaces: Iterable[str]) -> frozenset[str]:
     """The normalized identities a set of official surfaces claims.
 
     One definition for every prompt gate that must let an official pair win:
     the user termbase below and the document-anchor renderings rendered by
-    :mod:`wuwaterm.translation_plan`. Empty surfaces claim nothing.
+    :mod:`wuwaterm.translation_plan`. ``official_source_surfaces`` already
+    includes every matched spelling (such as ``Resonators`` beside
+    ``Resonator``), so exact normalized comparison avoids conflating distinct
+    names (``Eri`` vs ``Eris``). Empty surfaces claim nothing.
     """
-    non_plural = {
-        key
-        for surface in (*exact_only, *getattr(surfaces, "non_plural", ()))
-        if (key := _collision_key(surface))
-    }
-    keys: set[str] = set()
-    for surface in surfaces:
-        key = _collision_key(surface)
-        if not key:
-            continue
-        keys.update(_collision_variants(surface, allow_plural=key not in non_plural))
-    return OfficialCollisionKeys(keys, exact_only=frozenset(non_plural & keys))
+    return frozenset(key for surface in surfaces if (key := _collision_key(surface)))
 
 
 def collides_with_official(surface: str, official_keys: frozenset[str]) -> bool:
     """Whether ``surface`` names one of the official surfaces in ``official_keys``."""
     key = _collision_key(surface)
-    if not key:
-        return False
-    if key in official_keys:
-        return True
-    exact_only = getattr(official_keys, "exact_only", frozenset())
-    return any(
-        form in official_keys and form not in exact_only
-        for form in plural_forms(key)
-    )
+    return bool(key) and key in official_keys
 
 
 def select_prompt_references(

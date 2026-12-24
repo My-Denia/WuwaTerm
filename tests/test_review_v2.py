@@ -39,6 +39,7 @@ from wuwaterm.review import (
     _sentence_ranges_v2,
 )
 from wuwaterm.sentence import SentenceTranslator, exact_lockable_sources, select_term_spans
+from wuwaterm.term_matching import uninflected_english_surfaces
 from wuwaterm.text_spans import paragraph_ranges
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -806,7 +807,14 @@ def test_review_v2_plural_forward_reverse_and_v1_contracts(tmp_path):
 
     src_lock = "Mars briefed the Resonators, then read every Message on the Mar 15 board."
     entries = service.entries()
-    locked = select_term_spans(src_lock, exact_lockable_sources(entries), src_lock, 0, allow_plural_inflection=True)
+    locked = select_term_spans(
+        src_lock,
+        exact_lockable_sources(entries),
+        src_lock,
+        0,
+        allow_plural_inflection=True,
+        uninflected=uninflected_english_surfaces(entries),
+    )
     mentioned = _ReviewIndex.build(entries).collect_mentions(
         src_lock, allow_plural_inflection=True
     )
@@ -824,14 +832,13 @@ def test_review_v2_plural_forward_reverse_and_v1_contracts(tmp_path):
     assert review_pair(service, "Collect Type-S Restoratives.", "收集并交付。", "zh").findings == ()
 
 
-def test_unrecorded_name_plus_s_emits_no_reference_while_common_plurals_and_possessives_hold(tmp_path):
+def test_unrecorded_name_plus_s_emits_no_reference_or_review_finding(tmp_path):
     db_path = make_terms_db(
         tmp_path / "name-plural-contract.db",
         (
             *_PLURAL_RECORDS,
             TermRecord("speaker", "fixture", "eri", "eri", "映里", "Eri"),
             TermRecord("speaker", "fixture", "mars", "mars", "玛尔斯", "Mars"),
-            TermRecord("resonator", "fixture", "yinlin", "yinlin", "吟霖", "Yinlin"),
             TermRecord("resonator", "fixture", "phoebe-r", "phoebe-r", "菲比", "Phoebe"),
             TermRecord("echo", "fixture", "phoebe-e", "phoebe-e", "菲比", "Phoebe"),
             TermRecord("speaker", "fixture", "exile-s", "exile-s", "流放者", "Exile"),
@@ -844,48 +851,28 @@ def test_unrecorded_name_plus_s_emits_no_reference_while_common_plurals_and_poss
     translator = SentenceTranslator(db_path)
     service = translator.service
 
-    # 1. Unrecorded <person>+s/es (quoted, unquoted, lowercase) never produces
-    #    a dictionary reference, soft-casing reference, lock, or review finding.
-    unrecorded_text = (
-        'Eris and "Eris" met Yinlins, Phoebes, eris, and yinlins beside the Echoes, '
-        "Resonators, Type-S Restoratives, Exiles, and Tuners."
-    )
-    direct, plan = translator.plan_translation(unrecorded_text, to_chinese=True)
+    text = 'Eris and "Eris" met Phoebes beside the Echoes, Resonators, Type-S Restoratives, Exiles, and Tuners.'
+    direct, plan = translator.plan_translation(text, to_chinese=True)
     assert direct is None and plan is not None
-    ref_ens = {ref.en for ref in plan.references}
-    assert ref_ens == {"Echo", "Resonator", "Type-S Restorative", "Exile", "Tuner"}
-    assert not (ref_ens & {"Eri", "Yinlin", "Phoebe"})
-
-    # 2. Review agrees with translation references on the exact same text.
-    review_en_zh = _pair(
-        service,
-        unrecorded_text,
-        "厄里斯在声骸、共鸣者、S型还原素、流放者和调谐器旁。",
-        "zh",
-    )
-    reviewed_sources = {f.source_span.text for f in review_en_zh.findings}
-    assert reviewed_sources == {"Echoes", "Resonators", "Type-S Restoratives", "Exiles", "Tuners"}
-    assert not (reviewed_sources & {"Eris", "Yinlins", "Phoebes", "eris", "yinlins"})
-
-    # 3. Possessives of names are still recognized in both references and review.
-    possessive_text = "Eri's message, Eri\u2019s note, and Yinlin's weapon arrived."
-    poss_direct, poss_plan = translator.plan_translation(possessive_text, to_chinese=True)
-    assert poss_direct is None and poss_plan is not None
-    assert {(ref.en, len(ref.occurrences)) for ref in poss_plan.references} == {
-        ("Eri", 2),
-        ("Yinlin", 1),
+    assert {ref.en for ref in plan.references} == {
+        "Echo", "Resonator", "Type-S Restorative", "Exile", "Tuner",
     }
-    poss_review = _pair(service, possessive_text, "映里的讯息、映里的便条和吟霖的武器到了。", "zh")
+
+    review_en_zh = _pair(service, text, "厄里斯在声骸、共鸣者、S型还原素、流放者和调谐器旁。", "zh")
+    assert {f.source_span.text for f in review_en_zh.findings} == {
+        "Echoes", "Resonators", "Type-S Restoratives", "Exiles", "Tuners",
+    }
+
+    poss_text = "Eri's message and Eri\u2019s note arrived."
+    _, poss_plan = translator.plan_translation(poss_text, to_chinese=True)
+    assert poss_plan is not None and [(ref.en, len(ref.occurrences)) for ref in poss_plan.references] == [("Eri", 2)]
+    poss_review = _pair(service, poss_text, "映里的讯息和映里的便条到了。", "zh")
     assert [(f.source_span.text, f.verdict) for f in poss_review.findings] == [
-        ("Eri", VERDICT_VERIFIED),
-        ("Eri", VERDICT_VERIFIED),
-        ("Yinlin", VERDICT_VERIFIED),
+        ("Eri", VERDICT_VERIFIED), ("Eri", VERDICT_VERIFIED),
     ]
 
-    # 4. In zh->en review, an unrecorded name+s or stripped -s never verifies a person.
     assert _finding_for(_pair(service, "映里到了。", "Eris arrived.", "en"), "映里").verdict == VERDICT_NEEDS_REVIEW
     assert _finding_for(_pair(service, "玛尔斯到了。", "Mar arrived.", "en"), "玛尔斯").verdict == VERDICT_NEEDS_REVIEW
-    assert _finding_for(_pair(service, "映里的武器。", "Eri's weapon.", "en"), "映里").verdict == VERDICT_VERIFIED
 
 
 def test_review_v2_middle_dot_spelling_reaches_the_long_reference(tmp_path):

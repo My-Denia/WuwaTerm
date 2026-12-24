@@ -25,7 +25,7 @@ from .cjk_span import (
     span_inside_known_word,
 )
 from .knowledge_probes import iter_latin_token_spans
-from .english_plural import plural_forms
+from .english_plural import plural_forms, surface_forms
 from .normalize import LINE_BREAK_RE, SPACE_RE, has_cjk, normalize_text
 from .text_spans import paragraph_spans
 
@@ -920,8 +920,7 @@ def _prompt_candidate_has_domain_context(
     full_spans = _full_surface_variant_spans(
         text,
         norm_index,
-        candidate.source_surface,
-        categories=candidate.entity_type,
+        surface_forms(candidate.source_surface, candidate.entity_type),
     )
     reliable_spans = [
         span
@@ -2023,7 +2022,7 @@ def evaluate_knowledge_admission(
         known_span_parts: list[tuple[int, int]] = []
         for surface in locked_surfaces:
             spans_for_surface = _full_surface_variant_spans(
-                text, norm_index, surface
+                text, norm_index, (surface, *plural_forms(surface))
             )
             locked_cover_parts.extend(spans_for_surface)
             if _is_prompt_authorizing_surface(surface):
@@ -2051,8 +2050,7 @@ def evaluate_knowledge_admission(
                 for span in _full_surface_variant_spans(
                     text,
                     norm_index,
-                    reliable.source_surface,
-                    categories=reliable.entity_type,
+                    surface_forms(reliable.source_surface, reliable.entity_type),
                 )
                 if any(
                     span[0] < end and start < span[1]
@@ -2263,21 +2261,13 @@ def _full_surface_name_spans(
 
 
 def _full_surface_variant_spans(
-    text: str,
-    index: NormalizedTextIndex,
-    surface: str,
-    *,
-    categories: str | Iterable[str] | None = None,
+    text: str, index: NormalizedTextIndex, forms: Sequence[str]
 ) -> tuple[tuple[int, int], ...]:
-    """Boundary-valid full occurrences of a surface and its official plurals."""
-    if not surface.strip():
-        return ()
-    forms = tuple(
-        dict.fromkeys((surface, *plural_forms(surface, categories=categories)))
-    )
+    """Boundary-valid full occurrences of the caller-computed surface ``forms``."""
     spans: set[tuple[int, int]] = set()
     for form in forms:
-        spans.update(_full_surface_name_spans(text, index, form))
+        if form.strip():
+            spans.update(_full_surface_name_spans(text, index, form))
     return tuple(sorted(spans))
 
 
