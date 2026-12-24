@@ -428,8 +428,12 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const splices: DraftEditSplices | undefined = staged || plan.kind === 'blank' ? undefined : { target: machineSplice };
     const nextDraft: Draft = { ...workingDraft, target: nextTarget, alignments: nextAlignments };
     setDocument(nextDraft, landed);
-    const segmentIndex = segmentInputs(nextDraft).items
-      .find(entry => entry.pair.source.core_start === unitCore.start)?.pair.index ?? item.index;
+    // The review view's segment holding this unit's source, which may hold several units: as the view was cut before the
+    // reply landed, or after it while the whole manuscript still counted as one segment.
+    const cut = segmentInputs(workingDraft).items;
+    const segmentIndex = (cut.length > 1 ? cut : segmentInputs(nextDraft).items)
+      .find(({ pair }) => pair.source.core_start <= unitCore.start && unitCore.start < pair.source.core_end)?.pair.index
+      ?? item.index;
     host.recordTranslationBaseline(plan.direction, sourceCore, {
       // Without the space Core puts before a continuation: it is no part of the translation.
       targetText: segment.text.replace(/^ /, ''),

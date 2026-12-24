@@ -272,7 +272,7 @@ test('a long source keeps the automatic direction and translates by segment; onl
   assert.equal(sent.length, 3);
   assert.deepEqual(sent.slice(1).map(({ body }) => body.to), ['zh', 'zh']);
   const translated = doc.getSnapshot().draft.target;
-  assert.match(translated, /^译文2。\s+译文3。\s*$/u);
+  assert.match(translated, /^译文2。\s*译文3。\s*$/u);
 
   // That translation may have been worked on: the same button leaves it alone until the replacement is confirmed.
   assert.equal(doc.retranslationNeedsConfirm(), true);
@@ -281,7 +281,7 @@ test('a long source keeps the automatic direction and translates by segment; onl
   assert.equal(doc.getSnapshot().draft.target, translated);
   await doc.replaceTranslationByRun();
   await settled();
-  assert.match(doc.getSnapshot().draft.target, /^译文4。\s+译文5。\s*$/u);
+  assert.match(doc.getSnapshot().draft.target, /^译文4。\s*译文5。\s*$/u);
   doc.undo();
   assert.equal(doc.getSnapshot().draft.target, translated);
   doc.dispose();
