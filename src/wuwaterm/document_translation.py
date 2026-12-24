@@ -471,7 +471,7 @@ def plan_document(request: DocumentRequest) -> DocumentPlan:
 
 _WS = "".join(WHITESPACE)
 _OPENERS = frozenset('([{"\'“‘«‹')
-_CLOSERS = frozenset("”’」』）】》〉)]}")
+_CLOSERS = frozenset('"\'”’」』）】》〉)]}')
 
 
 def _inline_space(

@@ -60,7 +60,9 @@ sends a `: keepalive` comment every 15 seconds.
    single ASCII space to the continuation unit's `draft`, `segment.text`, and
    `parts[0].text` when the preceding translation does not end with whitespace
    and the continuation starts with a letter, digit, opening quote, or opening
-   bracket. If the character immediately before the insertion point is already
+   bracket, skipping cuts where both adjacent source characters are ASCII or
+   the continuation source starts with closing punctuation or a straight quote.
+   If the character immediately before the insertion point is already
    whitespace (for example when retranslating only a later unit in the line),
    the client should drop that leading space.
 4. `complete` reports done or partial and the actual model calls, including

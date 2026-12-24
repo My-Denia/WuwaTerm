@@ -284,14 +284,15 @@ def test_inline_zh_en_continuation_adds_space_across_draft_parts_and_resume():
     )
     assert "".join(d.target for _, d in url_done) == "https://wiki.example.com/mc"
 
-    quoted = "他说“第一句。" + "”第二句。"
-    _, quoted_done = asyncio.run(
-        run(
-            DocumentRequest(quoted, False, scope=((0, 7), (7, len(quoted)))),
-            ['He said "First.', '" Second.'],
+    for open_q, close_q in (("“", "”"), ('"', '"')):
+        quoted = f"他说{open_q}第一句。" + f"{close_q}第二句。"
+        _, quoted_done = asyncio.run(
+            run(
+                DocumentRequest(quoted, False, scope=((0, 7), (7, len(quoted)))),
+                ['He said "First.', '" Second.'],
+            )
         )
-    )
-    assert "".join(d.target for _, d in quoted_done) == 'He said "First." Second.'
+        assert "".join(d.target for _, d in quoted_done) == 'He said "First." Second.'
 
 
 def test_duplicate_choices_pick_nearest_earlier_regardless_of_order():
