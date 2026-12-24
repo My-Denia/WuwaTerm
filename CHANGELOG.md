@@ -11,15 +11,17 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   capitalized English spans (plus productive multi-continuation prefixes) over
   placeholder-stripped, sentence-aligned, template-deduplicated bilingual prose
   (replacing archive-seeded 1–4 word enumeration, the length-biased top-16
-  cutoff, and the 57-character `_ZH_TRIM_CHARS` strip list), drops
-  predominantly lowercase non-term English phrases (`< 0.60` capitalized in
-  non-sentence-start prose, excluding ALL-CAPS and Title-Case headings/buttons),
-  aligns each English term to its highest-Dice Chinese substring (longest on
-  tie, dropping `>= 0.85`-covered fragments) with 1-to-1 selection, and stores
-  the most common official English spelling (`Tune Concord`, `Off-Tune`,
-  `Crit. DMG`). The runtime phrase Dice floor in `knowledge_runtime.py` is
-  lowered from `0.60` to `0.50` so mid-Dice terms such as `Tune=谐度` (0.556)
-  enter prompts without admitting low-Dice noise.
+  cutoff, and the 57-character `_ZH_TRIM_CHARS` strip list), requires
+  `min_phrase_cooccur = 15`, drops predominantly lowercase non-term English
+  phrases (`< 0.60` capitalized in non-sentence-start prose, excluding ALL-CAPS
+  and Title-Case headings/buttons), aligns each English term to its
+  highest-Dice Chinese substring (longest on tie, dropping `>= 0.85`-covered
+  fragments) with 1-to-1 selection, and stores the most common official English
+  spelling (`Tune Concord`, `Off-Tune`, `Crit. DMG`). The runtime phrase Dice
+  floor in `knowledge_runtime.py` is lowered from `0.60` to `0.50` so mid-Dice
+  terms such as `Tune=谐度` (0.556) enter prompts without admitting low-Dice
+  noise. `KB_BUILDER_VERSION` stays at `"6"` for in-app Core update
+  compatibility.
 - Official phrase candidates from `kb_phrases` (`dice >= 0.60`) now skip spans
   already covered by dictionary terms or canonical exact entities (fragment
   aliases no longer mask complete phrases) and rank ahead of entity soft

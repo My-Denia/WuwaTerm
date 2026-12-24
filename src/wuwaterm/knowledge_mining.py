@@ -790,7 +790,7 @@ def mine_aligned_corpus(
     cards: Sequence[EntityCard],
     cv_names: Sequence[Mapping[str, str]] = (),
     *,
-    min_phrase_cooccur: int = 3,
+    min_phrase_cooccur: int = 15,
     min_phrase_dice: float = 0.35,
     min_phrase_pmi: float = 4.0,
     min_phrase_cap_ratio: float = 0.60,
