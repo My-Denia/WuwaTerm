@@ -103,6 +103,7 @@ export function validDocumentRequest(value) {
   // A lone surrogate is refused by Core, after the pool has been charged.
   if (typeof value.source !== 'string' || !value.source || /\p{Surrogate}/u.test(value.source)) return false;
   if (value.to !== undefined && value.to !== 'en' && value.to !== 'zh') return false;
+  if (value.max_units !== undefined && (!count(value.max_units) || value.max_units < 1)) return false;
   const length = Array.from(value.source).length;
   return ['scope', 'done'].every(key => value[key] === undefined || ranges(value[key], length))
     && ['choices', 'profiles', 'glossary', 'examples'].every(key => value[key] === undefined || Array.isArray(value[key]));

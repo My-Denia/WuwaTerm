@@ -1,5 +1,5 @@
 import { FRAME_SEPARATOR } from './sse-frame.js';
-import { admitRequest, configuredUpstream, coreAuth, refundCharacters, sensitiveToUpstream } from './hosted-core.js';
+import { admitRequest, chargeCharacters, configuredUpstream, coreAuth, refundCharacters, sensitiveToUpstream } from './hosted-core.js';
 import {
   CAPABILITY_DOCUMENT_TRANSLATION,
   decodeDocumentFrame,
@@ -84,8 +84,6 @@ const MAX_UPSTREAM_BYTES = 65_536;
 const MAX_SITE_REQUEST_BYTES = 32_768;
 // Only /api/documents/translations: the whole manuscript travels with every request, up to Core's own limit for that route.
 const MAX_SITE_DOCUMENT_REQUEST_BYTES = 4 * 1024 * 1024;
-// The most one translation unit can be charged: the shared pool's per-request ceiling.
-const MAX_UNIT_CHARACTERS = 2_000;
 // Only /api/reviews: a dense review-v2 request (up to 128 resolutions) is larger than the 32 KiB every other endpoint allows.
 const MAX_SITE_REVIEW_REQUEST_BYTES = 65_536;
 // Opt-in review-v2 features a client asks for in X-WuwaTerm-Review-Features (comma-separated, any order, no repeats):
@@ -110,7 +108,10 @@ const STREAM_HEADERS = Object.freeze({
   'x-robots-tag': 'noindex, nofollow, noarchive',
 });
 const MAX_SSE_FRAME_BYTES = 131_072;
-const MAX_SSE_TOTAL_BYTES = 524_288;
+// A full-manuscript multi-unit stream (up to 200k source scalars + optional prompt_references) can span several MiB.
+const MAX_SSE_TOTAL_BYTES = 8 * 1024 * 1024;
+const DOCUMENT_STREAM_TIMEOUT_MS = 600_000;
+const DOCUMENT_STREAM_IDLE_TIMEOUT_MS = 90_000;
 
 const ERROR_STATUSES = Object.freeze({
   site_not_configured: 503,
@@ -895,27 +896,39 @@ function formatProjectedSseFrame(eventName, payload) {
 }
 
 // Opens one of Core's event streams. `response` is the refusal to hand on as it is; otherwise `upstream` is a 200 event stream
-// whose deadline and caller cancellation stay armed until `cleanup`.
-async function openCoreEventStream({ configured, path, body, fetchImpl, timeoutMs, signal }) {
+// whose total deadline, idle deadline (reset via `touch` on each received chunk) and caller cancellation stay armed until `cleanup`.
+async function openCoreEventStream({ configured, path, body, fetchImpl, timeoutMs, idleTimeoutMs = timeoutMs, signal }) {
   const upstreamUrl = new URL(path, configured.baseUrl);
   const auth = coreAuth(configured);
   const controller = new AbortController();
   let timedOut = false;
-  const timer = setTimeout(() => {
+  const abortOnTimeout = () => {
     timedOut = true;
     controller.abort();
-  }, timeoutMs);
+  };
+  const totalTimer = setTimeout(abortOnTimeout, timeoutMs);
+  let idleTimer = null;
+  const touch = () => {
+    if (idleTimer !== null) clearTimeout(idleTimer);
+    if (idleTimeoutMs < timeoutMs) idleTimer = setTimeout(abortOnTimeout, idleTimeoutMs);
+  };
+  touch();
   const onCallerAbort = () => controller.abort();
   if (signal) {
     if (signal.aborted) {
-      clearTimeout(timer);
+      clearTimeout(totalTimer);
+      if (idleTimer !== null) clearTimeout(idleTimer);
       controller.abort();
       return { response: errorResponse('upstream_network_error') };
     }
     signal.addEventListener('abort', onCallerAbort, { once: true });
   }
   const cleanup = () => {
-    clearTimeout(timer);
+    clearTimeout(totalTimer);
+    if (idleTimer !== null) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
     if (signal) signal.removeEventListener('abort', onCallerAbort);
   };
   const refuse = (response) => {
@@ -960,13 +973,14 @@ async function openCoreEventStream({ configured, path, body, fetchImpl, timeoutM
   if (!strictEventStreamContentType(upstream.headers.get('content-type') ?? '') || !upstream.body) {
     return refuse(rejectUpstream(upstream, 'upstream_invalid_content_type'));
   }
-  return { upstream, upstreamUrl, controller, cleanup, hasTimedOut: () => timedOut };
+  touch();
+  return { upstream, upstreamUrl, controller, cleanup, touch, hasTimedOut: () => timedOut };
 }
 
 // Passes Core's event stream on frame by frame. `project` judges each frame; `errorFrame` words the proxy's own final event when
-// the limits or the protocol break; `finish` runs once when the stream ends, however it ends.
+// the limits or the protocol break; `finish` runs when the stream ends, however it ends.
 function relayEventStream({ opened, signal, project, errorFrame, finish = async () => {} }) {
-  const { upstream, controller, cleanup, hasTimedOut } = opened;
+  const { upstream, controller, cleanup, touch, hasTimedOut } = opened;
   const upstreamReader = upstream.body.getReader();
   const encoder = new TextEncoder();
   const decoder = new TextDecoder('utf-8', { fatal: false });
@@ -987,6 +1001,7 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
   };
   const stop = () => {
     closed = true;
+    controller.abort();
     cancelWithoutWaiting(upstreamReader);
     cleanup();
   };
@@ -1014,6 +1029,7 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
             buffer = '';
             if (trailing) {
               const projected = await project(trailing);
+              if (closed) return;
               if (projected.ok && projected.frame) {
                 streamController.enqueue(encoder.encode(projected.frame));
               }
@@ -1024,6 +1040,7 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
             streamController.close();
             return;
           }
+          if (value.byteLength > 0) touch?.();
           totalBytes += value.byteLength;
           if (totalBytes > MAX_SSE_TOTAL_BYTES) {
             await fail(streamController, 'Upstream stream exceeded size limit.');
@@ -1044,6 +1061,7 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
             }
             if (!rawBlock.trim()) continue;
             const projected = await project(rawBlock);
+            if (closed) return;
             if (!projected.ok) {
               await fail(streamController, 'Upstream stream event violated schema.');
               return;
@@ -1085,10 +1103,7 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
       }
     },
     async cancel() {
-      closed = true;
-      controller.abort();
-      cancelWithoutWaiting(upstreamReader);
-      cleanup();
+      stop();
       await finish();
     },
   });
@@ -1097,14 +1112,17 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
 }
 
 /**
- * The proxy of `POST /v1/documents/translations` (`document-translation-v1`): one unit per request, on the public Site and a
- * self-hosted Web alike. Admission reserves what the request could translate (at most one unit's ceiling); the announced unit
- * hands back the rest, and a request that ends before any unit hands back everything. The request count stays spent.
+ * The proxy of `POST /v1/documents/translations` (`document-translation-v1`): streams one or more units in one request.
+ * Requests without `max_units` default to `1` so tabs opened before deploy keep single-unit behavior.
+ * Admission reserves up to one unit (2,000 scalars); unit 0 reconciles immediately, and each subsequent unit charges only
+ * its own characters before it is forwarded. Once a unit's draft or segment reaches the client it stays charged; any
+ * unseen reservation is refunded. The request count stays spent.
  * @param {{
  *   environment?: Record<string, unknown>,
  *   input?: Record<string, any>,
  *   fetchImpl?: typeof globalThis.fetch,
  *   timeoutMs?: number,
+ *   idleTimeoutMs?: number,
  *   signal?: AbortSignal,
  * }} [options]
  * @returns {Promise<Response>}
@@ -1113,7 +1131,8 @@ export async function proxyDocumentTranslationRequest({
   environment,
   input,
   fetchImpl = globalThis.fetch,
-  timeoutMs = 120_000,
+  timeoutMs = DOCUMENT_STREAM_TIMEOUT_MS,
+  idleTimeoutMs = DOCUMENT_STREAM_IDLE_TIMEOUT_MS,
   signal,
 } = {}) {
   if (!validDocumentRequest(input)) return errorResponse('site_invalid_request');
@@ -1126,30 +1145,40 @@ export async function proxyDocumentTranslationRequest({
   if (!found.capabilities.includes(CAPABILITY_DOCUMENT_TRANSLATION)) {
     return errorResponse('document_translation_unavailable');
   }
-  const reserved = Math.min(pending, MAX_UNIT_CHARACTERS);
+  const reserved = Math.min(pending, 2_000);
   const admission = await admitRequest(environment, 'translations', reserved);
   if (!admission.ok) return admission.response;
+  const metered = admission.day !== undefined;
+  let chargeDay = admission.day;
+  let credit = metered ? reserved : 0;
+  let inFlightChars = 0;
   let settled = false;
-  const settle = async (used) => {
-    if (settled) return;
+  let activeUnit = null;
+  const settle = async () => {
     settled = true;
-    await refundCharacters(environment, admission.day, reserved - used);
+    const refund = credit + inFlightChars;
+    credit = 0;
+    inFlightChars = 0;
+    if (metered && refund > 0) await refundCharacters(environment, chargeDay, refund);
   };
 
   const opened = await openCoreEventStream({
     configured,
     path: 'v1/documents/translations',
-    body: { ...input, max_units: 1 },
+    body: input.max_units === undefined ? { ...input, max_units: 1 } : input,
     fetchImpl,
     timeoutMs,
+    idleTimeoutMs: Math.min(idleTimeoutMs, timeoutMs),
     signal,
   });
   if (opened.response) {
-    await settle(0);
+    await settle();
     return opened.response;
   }
 
-  let unit = null;
+  let started = false;
+  let requestId = 'proxy';
+  const seenUnits = [];
   let modelCalls = 0;
   return relayEventStream({
     opened,
@@ -1164,23 +1193,78 @@ export async function proxyDocumentTranslationRequest({
       const { eventName, value, raw, hasComment } = frame;
       if (!eventName) return { ok: true, frame: hasComment ? ': keepalive\n\n' : null };
       if (sensitiveToUpstream(raw, configured, opened.upstreamUrl)) return { ok: false };
-      if (eventName === 'unit') {
-        if (unit || !unitIsPending(value, input)) return { ok: false };
-        unit = value;
-        await settle(value.core_end - value.core_start);
-      }
-      if (eventName === 'segment' && (value.start !== unit?.start || value.end !== unit?.end)) return { ok: false };
       if (value.usage) modelCalls = value.usage.model_calls;
+      if (eventName === 'start') {
+        if (started) return { ok: false };
+        started = true;
+        requestId = value.request_id;
+      } else if (eventName === 'unit') {
+        if (
+          !started
+          || activeUnit
+          || !unitIsPending(value, input)
+          || seenUnits.some(prev => prev.core_start < value.core_end && value.core_start < prev.core_end)
+        ) return { ok: false };
+        const unitChars = value.core_end - value.core_start;
+        if (metered) {
+          const prevCredit = credit;
+          credit = 0;
+          const delta = prevCredit > 0 ? unitChars - prevCredit : unitChars;
+          if (delta > 0) {
+            inFlightChars = prevCredit;
+            const charged = await chargeCharacters(environment, delta);
+            if (!charged.ok) {
+              await settle();
+              const exhausted = charged.reason === 'exhausted';
+              return {
+                ok: true,
+                frame: formatProjectedSseFrame('error', {
+                  request_id: requestId,
+                  code: exhausted ? 'translation_pool_exhausted' : 'internal',
+                  message: exhausted ? 'Today’s shared translation quota is exhausted.' : 'Shared translation quota check is temporarily unavailable.',
+                  retryable: !exhausted,
+                  usage: { model_calls: modelCalls },
+                }),
+                terminal: true,
+              };
+            }
+            if (settled) {
+              await refundCharacters(environment, charged.day, delta);
+              return { ok: false };
+            }
+            chargeDay = charged.day;
+            inFlightChars = unitChars;
+          } else {
+            inFlightChars = unitChars;
+            if (delta < 0) await refundCharacters(environment, chargeDay, -delta);
+          }
+        }
+        activeUnit = value;
+      } else if (eventName === 'draft') {
+        if (activeUnit && value.start === activeUnit.start) inFlightChars = 0;
+      } else if (eventName === 'segment') {
+        if (
+          !activeUnit
+          || value.start !== activeUnit.start
+          || value.end !== activeUnit.end
+          || value.core_start !== activeUnit.core_start
+          || value.core_end !== activeUnit.core_end
+        ) return { ok: false };
+        seenUnits.push(activeUnit);
+        activeUnit = null;
+        inFlightChars = 0;
+      } else if (eventName === 'complete') {
+        if (!started || (activeUnit && value.status === 'done')) return { ok: false };
+      }
       if (input.include_prompt_references !== true) delete value.prompt_references;
       const terminal = eventName === 'complete' || eventName === 'error';
-      // Settled before the last frame goes out, so a pool reading taken on it is current. A no-op once a unit was charged.
-      if (terminal) await settle(0);
+      if (terminal) await settle();
       return { ok: true, frame: formatProjectedSseFrame(eventName, value), terminal, isDraft: eventName === 'draft' };
     },
     errorFrame: (message, retryable) => formatProjectedSseFrame('error', {
-      request_id: 'proxy', code: 'internal', message, retryable, usage: { model_calls: modelCalls },
+      request_id: requestId, code: 'internal', message, retryable, usage: { model_calls: modelCalls },
     }),
-    finish: () => settle(0),
+    finish: settle,
   });
 }
 

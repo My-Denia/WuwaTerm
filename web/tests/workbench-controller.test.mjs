@@ -1425,7 +1425,7 @@ async function manuscript({ spent = 0, refused, stream, site } = {}) {
       return new Response(frames(body, '', { requestId: id })[0]
         + frame('error', { request_id: id, code: error.code, message: 'no', retryable: true, usage: { model_calls: 0 } }), { headers: SSE_HEADERS });
     }
-    return documentResponse(body, `EN ${plan(body).text.slice(0, 3)}`, { requestId: id });
+    return documentResponse(body, text => `EN ${text.slice(0, 3)}`, { requestId: id });
   };
   const doc = createWorkbenchController({
     clock,
@@ -1455,23 +1455,28 @@ test('a manuscript run is charged, paced and refused through the Site proxy', as
     DB.close();
     return { log, sent };
   };
-  // What Core was sent in all: the two units, and once more the one it refused. The pool refuses before Core is asked.
+  // Multi-unit stream translates all units in one request; mid-stream exhaustion pauses at the unit boundary with exact billing.
   const scenarios = [
-    [{}, { phase: 'waiting', stopCode: null, waitFor: 60_000 }, 2],
+    [{}, { phase: 'done', stopCode: null }, 1],
     [{ spent: 6 }, { phase: 'paused', stopCode: 'translation_pool_exhausted' }, 0],
-    [{ refused: { code: 'rate_limited', status: 429, headers: { 'retry-after': '7' } } }, { phase: 'stopped', stopCode: 'upstream_rate_limited', stopRequestId: 'req-1', stopRetryAfter: 7 }, 3],
-    [{ refused: { code: 'llm_unavailable', status: 503, inStream: true } }, { phase: 'stopped', stopCode: 'llm_unavailable', stopRequestId: 'req-1' }, 3],
-    [{ refused: { code: 'llm_budget_exhausted', status: 503, inStream: true } }, { phase: 'paused', stopCode: 'llm_budget_exhausted', stopRequestId: 'req-1' }, 3],
+    [{ spent: 5 }, { phase: 'paused', stopCode: 'translation_pool_exhausted', target: 'EN 第一段\n\n' }, 1],
+    [{ refused: { code: 'rate_limited', status: 429, headers: { 'retry-after': '7' } } }, { phase: 'stopped', stopCode: 'upstream_rate_limited', stopRequestId: 'req-1', stopRetryAfter: 7 }, 2],
+    [{ refused: { code: 'llm_unavailable', status: 503, inStream: true } }, { phase: 'stopped', stopCode: 'llm_unavailable', stopRequestId: 'req-1' }, 2],
+    [{ refused: { code: 'llm_budget_exhausted', status: 503, inStream: true } }, { phase: 'paused', stopCode: 'llm_budget_exhausted', stopRequestId: 'req-1' }, 2],
   ];
   for (const [scenario, expected, sends] of scenarios) {
     const { log, sent } = await run(scenario);
     for (const [key, value] of Object.entries(expected)) assert.equal(log[0][key], value, key);
-    assert.equal(sent.length, sends, expected.stopCode ?? 'paced');
+    if (scenario.spent === 5) {
+      assert.equal(log[0].pool.character_used, 10_000 + Array.from(PIECES[0]).length);
+      assert.equal(sent.length, 1, 'remaining single unit is refused at admission before touching Core');
+      continue;
+    }
+    assert.equal(sent.length, sends, expected.stopCode ?? 'multi-unit');
     if (sends) {
       assert.equal(log.at(-1).phase, 'done');
       assert.equal(log.at(-1).target, 'EN 第一段\n\nEN 第二段');
-      // One unit a request, and only the first unit's characters leave the pool with the first one.
-      assert.ok(sent.every(body => body.max_units === 1));
+      assert.ok(sent.every(body => body.max_units > 1));
       assert.equal(log.at(-1).pool.character_used, Array.from(PIECES.join('')).length);
     }
   }
@@ -1597,7 +1602,7 @@ test('a draft stays out of the manuscript and the saved file until its segment r
     DB.close();
   }
 
-  // Lost after the `segment`: the unit is paid for, so it is kept and the run goes on with the next one.
+  // Lost after a `segment`: the delivered unit is kept, the run stops on the broken stream, and resuming finishes from the next unit.
   const asked = [];
   const site = async (_path, body) => {
     asked.push(body);
@@ -1614,8 +1619,11 @@ test('a draft stays out of the manuscript and the saved file until its segment r
   const paid = await manuscript({ site });
   paid.doc.editText('source', PIECES.join('\n\n'));
   paid.doc.startTranslateRun();
-  await waitUntil(() => ['done', 'stopped'].includes(paid.doc.getSnapshot().run.phase), 500);
-  assert.equal(paid.doc.getSnapshot().run.phase, 'done');
+  await waitUntil(() => paid.doc.getSnapshot().run.phase === 'stopped', 500);
+  assert.equal(paid.doc.getSnapshot().run.stopCode, 'networkFailed');
+  assert.equal(paid.doc.getSnapshot().draft.target, 'Done 1.\n\n');
+  paid.doc.resumeRun();
+  await waitUntil(() => paid.doc.getSnapshot().run.phase === 'done', 500);
   assert.equal(paid.doc.getSnapshot().draft.target, 'Done 1.\n\nDone 2.');
   assert.equal(asked.length, 2);
   paid.doc.dispose();
@@ -1736,9 +1744,51 @@ test('a typo fixed while a manuscript is being translated is undone after the un
   doc.undo();
   assert.equal(target().trim(), 'Frist.', 'then the fix');
   doc.dispose();
+
+  // A typo fixed while a multi-unit stream is still arriving produces zero extra requests and keeps undo order.
+  let pushNext;
+  let requests = 0;
+  const liveSite = async (_path, body) => {
+    requests += 1;
+    const { all, pending, direction } = plan(body);
+    const enc = new TextEncoder();
+    return new Response(new ReadableStream({
+      start(controller) {
+        const push = text => controller.enqueue(enc.encode(text));
+        push(frame('start', { request_id: 'req-multi', direction, units: all.length, remaining: pending.length }));
+        let idx = 0;
+        pushNext = text => {
+          const u = pending[idx++];
+          push(frame('unit', u));
+          push(frame('segment', { ...u, text, kind: 'llm', dictionary_miss: false }));
+          if (idx === pending.length) {
+            push(frame('complete', { status: 'done', usage: { model_calls: pending.length } }));
+            controller.close();
+          }
+        };
+      },
+    }), { headers: SSE_HEADERS });
+  };
+  const streamed = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: liveSite });
+  streamed.editText('source', LONG_PARAGRAPHS.join('\n\n'));
+  streamed.startTranslateRun();
+  await waitUntil(() => pushNext, 500);
+  pushNext('Frist.');
+  await waitUntil(() => streamed.getSnapshot().draft.target.includes('Frist.'), 500);
+  streamed.editText('target', streamed.getSnapshot().draft.target.replace('Frist', 'First'));
+  pushNext('Second.');
+  pushNext('Third.');
+  await waitUntil(() => streamed.getSnapshot().run.phase === 'done', 500);
+  assert.equal(requests, 1, 'editing paragraph 1 mid-stream sends zero extra requests');
+  assert.equal(streamed.getSnapshot().draft.target, 'First.\n\nSecond.\n\nThird.');
+  streamed.undo();
+  assert.equal(streamed.getSnapshot().draft.target.trim(), 'First.');
+  streamed.undo();
+  assert.equal(streamed.getSnapshot().draft.target.trim(), 'Frist.');
+  streamed.dispose();
 });
 
-test('a source edited while its translation runs is continued with a scope', async () => {
+test('source edits mid-stream keep unchanged segments, cap requests under continuous typing, and continue with a scope', async () => {
   const gates = [];
   const route = documentRoute(() => new Promise(resolve => gates.push(resolve)));
   const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
@@ -1754,6 +1804,192 @@ test('a source edited while its translation runs is continued with a scope', asy
   assert.ok(done.every(part => scope.every(range => part.end <= range.start || part.start >= range.end)));
   doc.pauseRun();
   doc.dispose();
+
+  // Continuous typing on paragraph 1 skips only that stale unit while untouched units still land;
+  // a follow-up stream where 0 segments land due to continued typing stops with translateSourceChanged instead of looping.
+  let typingReqs = 0;
+  const typingCtrl = createWorkbenchController({
+    onPoolRefresh: () => {},
+    streamPost: async (_p, body) => {
+      typingReqs += 1;
+      const all = frames(body, text => `TR-${text.slice(0, 2)}.`);
+      const enc = new TextEncoder();
+      return new Response(new ReadableStream({
+        async start(ctl) {
+          ctl.enqueue(enc.encode(all.slice(0, 2).join('')));
+          await new Promise(r => setTimeout(r, 10));
+          // User keeps typing in paragraph 0 on every request while it is in flight.
+          const parts = typingCtrl.getSnapshot().draft.source.split('\n\n');
+          parts[0] += '增';
+          typingCtrl.editText('source', parts.join('\n\n'));
+          ctl.enqueue(enc.encode(all.slice(2).join('')));
+          ctl.close();
+        },
+      }), { headers: SSE_HEADERS });
+    },
+  });
+  typingCtrl.editText('source', LONG_PARAGRAPHS.join('\n\n'));
+  typingCtrl.startTranslateRun();
+  await waitUntil(() => typingCtrl.getSnapshot().run.phase === 'stopped', 1000);
+  assert.equal(typingReqs, 2, 'request count is bounded and does not grow with keystrokes');
+  assert.equal(typingCtrl.getSnapshot().run.stopCode, 'translateSourceChanged');
+  assert.equal(typingCtrl.getSnapshot().notice, 'sem:translateSourceChanged');
+  assert.ok(typingCtrl.getSnapshot().draft.target.includes(`TR-${LONG_PARAGRAPHS[1].slice(0, 2)}.`));
+  assert.ok(typingCtrl.getSnapshot().draft.target.includes(`TR-${LONG_PARAGRAPHS[2].slice(0, 2)}.`));
+  typingCtrl.dispose();
+
+  // Skipping paragraph 0 after a typed edit, then undoing that edit back to the original source, leaves a leading gap
+  // before translated paragraphs: the continuation request must carry `scope` so paragraph 0 finishes instead of looping.
+  let gapReqs = 0;
+  let gapSent = [];
+  let releaseSkip;
+  const skipHold = new Promise(r => { releaseSkip = r; });
+  const gapCtrl = createWorkbenchController({
+    onPoolRefresh: () => {},
+    streamPost: async (_p, body) => {
+      const n = ++gapReqs;
+      gapSent.push(body);
+      const all = frames(body, text => `GAP-${text.slice(0, 2)}.`);
+      const enc = new TextEncoder();
+      return new Response(new ReadableStream({
+        async start(ctl) {
+          ctl.enqueue(enc.encode(all.slice(0, 2).join('')));
+          if (n === 1) {
+            await skipHold;
+            ctl.enqueue(enc.encode(all[2]));
+            await new Promise(r => setTimeout(r, 20));
+            gapCtrl.undo();
+            ctl.enqueue(enc.encode(all.slice(3).join('')));
+          } else {
+            ctl.enqueue(enc.encode(all.slice(2).join('')));
+          }
+          ctl.close();
+        },
+      }), { headers: SSE_HEADERS });
+    },
+  });
+  gapCtrl.editText('source', LONG_PARAGRAPHS.join('\n\n'));
+  gapCtrl.startTranslateRun();
+  await waitUntil(() => gapReqs === 1, 500);
+  await new Promise(r => setTimeout(r, 10));
+  const baseSrc = gapCtrl.getSnapshot().draft.source;
+  gapCtrl.editText('source', `${baseSrc.slice(0, 2)}错${baseSrc.slice(2)}`, { typed: { base: baseSrc, ranges: [{ from: 2, to: 2, insert: '错' }] } });
+  releaseSkip();
+  await waitUntil(() => gapCtrl.getSnapshot().run.phase === 'done', 1000);
+  assert.equal(gapReqs, 2);
+  assert.ok(Array.isArray(gapSent[1].scope) && gapSent[1].scope.length === 1, 'leading gap continuation must carry scope');
+  assert.equal(gapCtrl.getSnapshot().draft.target, `GAP-${LONG_PARAGRAPHS[0].slice(0, 2)}.\n\nGAP-${LONG_PARAGRAPHS[1].slice(0, 2)}.\n\nGAP-${LONG_PARAGRAPHS[2].slice(0, 2)}.`);
+  gapCtrl.dispose();
+
+  // Editing or deleting a later paragraph, or editing the in-flight paragraph once, keeps unchanged segments and finishes cleanly.
+  for (const [label, mutate, expectedTarget] of [
+    ['edit-later', s => s.replace(LONG_PARAGRAPHS[2].slice(0, 6), '改后段落开头'), `EN-${LONG_PARAGRAPHS[0].slice(0, 2)}.\n\nEN-${LONG_PARAGRAPHS[1].slice(0, 2)}.\n\nEN-改后.`],
+    ['delete-later', () => LONG_PARAGRAPHS.slice(0, 2).join('\n\n'), `EN-${LONG_PARAGRAPHS[0].slice(0, 2)}.\n\nEN-${LONG_PARAGRAPHS[1].slice(0, 2)}.`],
+    ['edit-inflight', s => s.replace(LONG_PARAGRAPHS[0].slice(0, 6), '首段修改开头'), `EN-首段.\n\nEN-${LONG_PARAGRAPHS[1].slice(0, 2)}.\n\nEN-${LONG_PARAGRAPHS[2].slice(0, 2)}.`],
+  ]) {
+    let reqs = 0;
+    let releaseFirst;
+    const hold = new Promise(r => { releaseFirst = r; });
+    const site = async (_p, body) => {
+      const n = ++reqs;
+      const all = frames(body, text => `EN-${text.slice(0, 2)}.`);
+      return new Response(new ReadableStream({
+        async start(ctl) {
+          const enc = new TextEncoder();
+          ctl.enqueue(enc.encode(all.slice(0, 2).join('')));
+          if (n === 1) await hold;
+          ctl.enqueue(enc.encode(all.slice(2).join('')));
+          ctl.close();
+        },
+      }), { headers: SSE_HEADERS });
+    };
+    const ctrl = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: site });
+    ctrl.editText('source', LONG_PARAGRAPHS.join('\n\n'));
+    ctrl.startTranslateRun();
+    await waitUntil(() => reqs === 1, 500);
+    await new Promise(r => setTimeout(r, 10));
+    ctrl.editText('source', mutate(ctrl.getSnapshot().draft.source));
+    releaseFirst();
+    await waitUntil(() => ctrl.getSnapshot().run.phase === 'done', 1000);
+    assert.equal(ctrl.getSnapshot().run.stopCode, null, label);
+    assert.equal(ctrl.getSnapshot().draft.target, expectedTarget, label);
+    ctrl.dispose();
+  }
+});
+
+test('pause keeps already-arrived chunked segments, resumed retry resets after next unit lands, and a late error after the final segment finishes done', async () => {
+  // Pause with all SSE frames already enqueued as separate chunks (as the proxy emits them) lands every segment without double-requesting.
+  let release;
+  const hold = new Promise(r => { release = r; });
+  let burstReqs = 0;
+  const burst = createWorkbenchController({
+    onPoolRefresh: () => {},
+    streamPost: async (_p, body) => {
+      burstReqs += 1;
+      const all = frames(body, (_t, _u, i) => `B-${i}.`);
+      const enc = new TextEncoder();
+      await hold;
+      return new Response(new ReadableStream({
+        start(ctl) {
+          for (const f of all) ctl.enqueue(enc.encode(f));
+          ctl.close();
+        },
+      }), { headers: SSE_HEADERS });
+    },
+  });
+  burst.editText('source', LONG_PARAGRAPHS.join('\n\n'));
+  burst.startTranslateRun();
+  await waitUntil(() => burstReqs === 1, 500);
+  burst.pauseRun();
+  release();
+  await waitUntil(() => burst.getSnapshot().run.phase === 'done', 500);
+  assert.equal(burstReqs, 1);
+  assert.equal(burst.getSnapshot().draft.target, 'B-0.\n\nB-1.\n\nB-2.');
+  burst.dispose();
+
+  // Resuming after an error shows retrying (attempt 2) for the retried unit, then resets to running (attempt 1) once a unit lands;
+  // a late error event after the final segment still settles as done.
+  let reqs = 0;
+  let releaseUnit;
+  const unitGate = new Promise(r => { releaseUnit = r; });
+  let releaseTail;
+  const tailGate = new Promise(r => { releaseTail = r; });
+  const retryDoc = createWorkbenchController({
+    onPoolRefresh: () => {},
+    streamPost: async (_p, body) => {
+      const n = ++reqs;
+      const all = frames(body, (_t, _u, i) => `R-${n}-${i}.`);
+      const enc = new TextEncoder();
+      if (n === 1) {
+        const err = frame('error', { request_id: 'r1', code: 'llm_unavailable', message: 'no', retryable: true, usage: { model_calls: 1 } });
+        return new Response(all.slice(0, 3).join('') + err, { headers: SSE_HEADERS });
+      }
+      return new Response(new ReadableStream({
+        async start(ctl) {
+          ctl.enqueue(enc.encode(all.slice(0, 2).join('')));
+          await unitGate;
+          ctl.enqueue(enc.encode(all.slice(2, 4).join('')));
+          await tailGate;
+          const lateErr = frame('error', { request_id: 'r2', code: 'internal', message: 'late', retryable: true, usage: { model_calls: 2 } });
+          ctl.enqueue(enc.encode(all.slice(4, -1).join('') + lateErr));
+          ctl.close();
+        },
+      }), { headers: SSE_HEADERS });
+    },
+  });
+  retryDoc.editText('source', LONG_PARAGRAPHS.join('\n\n'));
+  retryDoc.startTranslateRun();
+  await waitUntil(() => retryDoc.getSnapshot().run.phase === 'stopped', 500);
+  retryDoc.resumeRun();
+  await waitUntil(() => reqs === 2, 500);
+  assert.equal(retryDoc.getSnapshot().run.items[0].attempt, 2);
+  releaseUnit();
+  await waitUntil(() => retryDoc.getSnapshot().run.progress?.done === 2, 500);
+  assert.equal(retryDoc.getSnapshot().run.items[0].attempt, 1);
+  releaseTail();
+  await waitUntil(() => retryDoc.getSnapshot().run.phase === 'done', 500);
+  assert.equal(retryDoc.getSnapshot().run.stopCode, null);
+  retryDoc.dispose();
 });
 
 test('a paused translation continues with a scope once a sentence was paired by hand', async () => {

@@ -517,6 +517,155 @@ test('quick auto direction matches Core script-ratio for mixed English with Han 
   assert.deepEqual(sent().examples.map(example => example.target), ['Boss Jinhsi hits hard.']);
 });
 
+test('multi-unit document requests include glossary terms past 15,000 chars and stay within the 4 MiB body ceiling', async t => {
+  const paragraphs = Array.from({ length: 12 }, (_, i) => (
+    i === 9 ? `星海灯塔在第10段。${'甲'.repeat(1600)}` : `第${i + 1}段内容。${'甲'.repeat(1600)}`
+  ));
+  const source = paragraphs.join('\n\n');
+  assert.ok(Array.from(source.slice(0, source.indexOf('星海灯塔'))).length > 14_000);
+  const termbase = [termbaseEntry('tb-15k', '星海灯塔', 'Starlight Beacon')];
+  const route = documentRoute((_text, body) => documentResponse(body, text => `EN ${text.slice(0, 6)}`));
+  const ctrl = createWorkbenchController({
+    initialCapabilities: ['document-translation-v1'],
+    initialMode: 'manuscript',
+    getTermbaseEntries: () => termbase,
+    streamPost: route.streamPost,
+  });
+  t.after(() => ctrl.dispose());
+  ctrl.setSendUserMemoryReferences(true);
+  ctrl.edit({ source, target: '', direction: 'en', alignments: null });
+  await ctrl.startTranslateRun();
+  await waitUntil(() => ctrl.getSnapshot().run.phase === 'done');
+  assert.equal(route.calls.length, 1);
+  assert.deepEqual(route.calls[0].body.glossary?.map(entry => entry.id), ['tb-15k']);
+
+  // Oversized TM examples across many paragraphs are capped to keep the request strictly within 4 MiB.
+  const line = `共鸣测试段落。${'测'.repeat(50)}`;
+  const tmEntries = Array.from({ length: 3 }, (_, i) => tmEntry({
+    source_text: `${line}${i}`,
+    target_text: 'T'.repeat(390) + i,
+  }));
+  const denseSource = Array.from({ length: 2_600 }, () => line).join('\n\n');
+  const denseRoute = documentRoute((_text, body) => documentResponse(body, text => `EN ${text.slice(0, 2)}`));
+  const denseCtrl = createWorkbenchController({
+    initialCapabilities: ['document-translation-v1'],
+    initialMode: 'manuscript',
+    getTmEntries: () => tmEntries,
+    getTermbaseEntries: () => [termbaseEntry('tb-dense', '共鸣测试', 'Resonance Test')],
+    streamPost: denseRoute.streamPost,
+  });
+  t.after(() => denseCtrl.dispose());
+  denseCtrl.setSendUserMemoryReferences(true);
+  denseCtrl.edit({ source: denseSource, target: '', direction: 'en', alignments: null });
+  await denseCtrl.startTranslateRun();
+  await waitUntil(() => denseRoute.calls.length >= 1);
+  denseCtrl.resetRun();
+  const payload = denseRoute.calls[0].body;
+  assert.deepEqual(payload.glossary?.map(entry => entry.id), ['tb-dense']);
+  assert.ok(payload.examples.length > 0 && payload.examples.length < 2_600 * 3);
+  assert.ok(Array.isArray(payload.scope) && payload.scope.length > 0, 'truncated examples clamp scope to the covered prefix');
+  assert.ok(Buffer.byteLength(JSON.stringify(payload), 'utf8') <= 4 * 1024 * 1024);
+
+  // 300-paragraph manuscript with a similar TM match at paragraph 250:
+  // - With small TM (1 entry), compute budget does not split (1 request still carries paragraph 250's TM example).
+  // - With large TM (10,000 entries), splits at 200 paragraphs so paragraph 250 receives its TM example on request 2,
+  //   with 0 skipped/duplicated paragraphs, whole-doc progress total preserved, and no done/retrying flicker.
+  const { runDisplayState } = await import('../lib/semantic-run.js');
+  const p300 = Array.from({ length: 300 }, (_, i) => (
+    i === 249 ? '第250段：今汐在今州城高塔释放共鸣技能。' : `第${i + 1}段：海港灯塔巡夜记录第${i + 1}条。`
+  ));
+  const tm250 = tmEntry({
+    source_text: '今汐在今州城高塔释放共鸣技能。',
+    target_text: 'Jinhsi casts her Resonance Skill atop Jinzhou Tower.',
+  });
+  const smallTmRoute = documentRoute((_text, body) => documentResponse(body, text => text.split('\n\n').map(p => `TR:${p.slice(0, 5)}`).join('\n\n')));
+  const smallTmCtrl = createWorkbenchController({
+    initialCapabilities: ['document-translation-v1'],
+    initialMode: 'manuscript',
+    getTmEntries: () => [tm250],
+    streamPost: smallTmRoute.streamPost,
+  });
+  t.after(() => smallTmCtrl.dispose());
+  smallTmCtrl.setSendUserMemoryReferences(true);
+  smallTmCtrl.edit({ source: p300.join('\n\n'), target: '', direction: 'en', alignments: null });
+  await smallTmCtrl.startTranslateRun();
+  await waitUntil(() => smallTmCtrl.getSnapshot().run.phase === 'done', 500);
+  assert.equal(smallTmRoute.calls.length, 1, 'small TM does not slice unnecessarily');
+  assert.ok(smallTmRoute.calls[0].body.examples?.some(e => e.target === tm250.target_text));
+
+  const largeTm = [
+    tm250,
+    ...Array.from({ length: 9_999 }, (_, i) => tmEntry({ source_text: `无关记忆条目${i}号文本。`, target_text: `Unrelated ${i}.` })),
+  ];
+  const seenStates = [];
+  const splitRoute = documentRoute((_text, body) => documentResponse(body, text => text.split('\n\n').map(p => `TR:${p.slice(0, 5)}`).join('\n\n')));
+  const splitCtrl = createWorkbenchController({
+    initialCapabilities: ['document-translation-v1'],
+    initialMode: 'manuscript',
+    getTmEntries: () => largeTm,
+    streamPost: splitRoute.streamPost,
+  });
+  t.after(() => splitCtrl.dispose());
+  splitCtrl.subscribe(() => {
+    const snap = splitCtrl.getSnapshot();
+    seenStates.push({ reqs: splitRoute.calls.length, state: runDisplayState(snap.run), notice: snap.notice, prog: snap.run.progress });
+  });
+  splitCtrl.setSendUserMemoryReferences(true);
+  splitCtrl.edit({ source: p300.join('\n\n'), target: '', direction: 'en', alignments: null });
+  await splitCtrl.startTranslateRun();
+  await waitUntil(() => splitCtrl.getSnapshot().run.phase === 'done', 500);
+  assert.equal(splitRoute.calls.length, 2);
+  assert.equal(splitRoute.calls[0].body.examples, undefined, 'first 200 paragraphs have no TM hit');
+  assert.ok(splitRoute.calls[1].body.examples?.some(e => e.target === tm250.target_text), 'paragraph 250 receives its similar TM example');
+  const outParas = splitCtrl.getSnapshot().draft.target.split('\n\n');
+  assert.equal(outParas.length, 300);
+  assert.equal(new Set(outParas).size, 300);
+  assert.equal(seenStates.some(s => s.state === 'retrying'), false, 'continuation never flashes retrying');
+  assert.equal(seenStates.filter(s => s.reqs < 2).some(s => s.state === 'done' || s.notice === 'sem:translateRunDone' || (s.prog && s.prog.done >= s.prog.total)), false, 'never flashes done before continuation');
+  assert.equal(seenStates.some(s => s.reqs === 1 && s.prog && s.prog.total < 4), false, 'sliced progress total stays at whole-document count');
+  assert.equal(seenStates.at(-1)?.state, 'done');
+
+  // Single-unit paths (translateInReview and translatePair) must never clamp scope even with >200 blank-line paragraphs and large TM.
+  const short260 = Array.from({ length: 260 }, (_, i) => `词${i}`).join('\n\n');
+  const shortRoute = documentRoute((_text, body) => documentResponse(body, text => text.split('\n\n').map(p => `T(${p})`).join('\n\n')));
+  const shortCtrl = createWorkbenchController({
+    initialCapabilities: ['document-translation-v1'],
+    getTmEntries: () => largeTm,
+    streamPost: shortRoute.streamPost,
+  });
+  t.after(() => shortCtrl.dispose());
+  shortCtrl.setSendUserMemoryReferences(true);
+  shortCtrl.editText('source', short260);
+  await shortCtrl.translateInReview();
+  assert.equal(shortRoute.calls[0].body.scope, undefined);
+  assert.equal((shortCtrl.getSnapshot().draft.target.match(/T\(词\d+\)/gu) || []).length, 260);
+
+  const pairSource = `${'甲'.repeat(1800)}\n\n${short260}`;
+  shortCtrl.editText('source', pairSource);
+  shortCtrl.editText('target', `Old 0.\n\n${Array.from({ length: 260 }, () => 'a').join('\n\n')}`);
+  await shortCtrl.translatePair(1);
+  assert.equal(shortRoute.calls[1].body.scope.length, 1);
+  assert.equal(shortRoute.calls[1].body.scope[0].end, Array.from(pairSource).length);
+  assert.equal((shortCtrl.getSnapshot().draft.target.match(/T\(词\d+\)/gu) || []).length, 260);
+
+  // 200k-char manuscript without TM memory is never split and finishes in 1 request.
+  const noTmSource = Array.from({ length: 112 }, (_, i) => `第${i + 1}段：${'潮'.repeat(1770)}`).join('\n\n');
+  assert.ok(Array.from(noTmSource).length > 195_000 && Array.from(noTmSource).length <= 200_000);
+  const noTmRoute = documentRoute((_text, body) => documentResponse(body, text => `OK-${text.slice(0, 4)}`));
+  const noTmCtrl = createWorkbenchController({
+    initialCapabilities: ['document-translation-v1'],
+    initialMode: 'manuscript',
+    streamPost: noTmRoute.streamPost,
+  });
+  t.after(() => noTmCtrl.dispose());
+  noTmCtrl.setSendUserMemoryReferences(true);
+  noTmCtrl.edit({ source: noTmSource, target: '', direction: 'en', alignments: null });
+  await noTmCtrl.startTranslateRun();
+  await waitUntil(() => noTmCtrl.getSnapshot().run.phase === 'done', 500);
+  assert.equal(noTmRoute.calls.length, 1);
+  assert.equal(noTmCtrl.getSnapshot().draft.target.split('\n\n').length, 112);
+});
+
 async function waitUntil(predicate, limit = 200) {
   for (let i = 0; i < limit; i += 1) {
     if (predicate()) return;

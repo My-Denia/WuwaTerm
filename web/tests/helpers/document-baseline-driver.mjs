@@ -191,20 +191,44 @@ export async function runScenario(stack, scenario, responses) {
   });
   let doc;
   let pauseAt = null;
-  let translationRequests = 0;
   const failures = [];
   globalThis.fetch = async (input, init) => {
     const url = String(input instanceof Request ? input.url : input);
     if (!url.startsWith('/api/')) {
-      assert.equal(new URL(url).hostname, '127.0.0.1', `outbound request: ${url}`);
+      const parsed = new URL(url);
+      assert.equal(parsed.hostname, '127.0.0.1', `outbound request: ${url}`);
+      // Match tests/_document_scenarios.py so the instant fake model stops cleanly at the pause boundary.
+      if (pauseAt !== null && parsed.pathname.endsWith('/v1/documents/translations') && typeof init?.body === 'string') {
+        init = { ...init, body: JSON.stringify({ ...JSON.parse(init.body), max_units: pauseAt }) };
+      }
       return realFetch(input, init);
     }
     // The pool admits one upstream call per second; move its gate back instead of sleeping.
     await environment.DB.prepare('UPDATE shared_pool SET second_key = second_key - 5 WHERE id = 1').first();
-    const response = route(environment, new Request(new URL(url, 'https://web.example.test'), init));
-    if (url === '/api/documents/translations' && ++translationRequests === pauseAt) doc.pauseRun();
-    const settled = await response;
+    const settled = await route(environment, new Request(new URL(url, 'https://web.example.test'), init));
     if (!settled.ok) failures.push(`${url} ${settled.status} ${await settled.clone().text()}`);
+    if (url === '/api/documents/translations' && pauseAt !== null && settled.ok && settled.body) {
+      const targetUnit = pauseAt;
+      let seenUnits = 0;
+      let carry = '';
+      const decoder = new TextDecoder();
+      const body = settled.body.pipeThrough(new TransformStream({
+        transform(chunk, controller) {
+          carry += decoder.decode(chunk, { stream: true });
+          const parts = carry.split('\n\n');
+          carry = parts.pop() ?? '';
+          for (const frame of parts) {
+            if (/^event:\s*unit\b/mu.test(frame)) seenUnits += 1;
+            if (pauseAt !== null && seenUnits === targetUnit && /^event:\s*(?:draft|segment)\b/mu.test(frame)) {
+              pauseAt = null;
+              doc.pauseRun();
+            }
+          }
+          controller.enqueue(chunk);
+        },
+      }));
+      return new Response(body, { status: settled.status, headers: settled.headers });
+    }
     return settled;
   };
   try {
