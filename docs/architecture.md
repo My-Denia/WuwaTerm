@@ -421,8 +421,7 @@ The fifth entry is an instrument, not a way in. `request_trace` holds the
 per-request stage timings (`llm_slot_wait`, `llm_post`), strategy/thinking/budget
 counters (`llm strategy` summary logs), and the in-process `RuntimeMetrics`
 aggregator read by `app.state.metrics`; the stages are opened by `sentence` and
-`llm_transport` CORE, which the adapter may not import. Offline log aggregation
-lives in `scripts/summarize_runtime_metrics.py`. It therefore has to be
+`llm_transport` CORE, which the adapter may not import. It therefore has to be
 reachable from both sides, and it is the smallest thing that can be: a
 `ContextVar`, a clock, and bounded fixed-vocabulary counters, importing nothing
 from any sibling module, holding no dictionary, no pipeline, and no transport.
@@ -459,21 +458,12 @@ outer `OperationExecutionBudget` caps.
 **The deployment-tool import direction.** The flat `scripts/` deployment tools
 are a second graph, and the same script checks it for cycles over real AST
 imports — a reverse edge written inside a function body counts, so keeping it
-lazy does not hide it. `deployment_admission.py` is the read-only layer every
-deployment tool calls, so it resolves dynamic tools by name and proves their
-source instead of forming static import cycles.
+lazy does not hide it. `deployment_admission.py` is the read-only leaf layer
+every deployment tool calls and imports no sibling scripts.
 
 The check walks strongly connected components rather than mutual pairs, so any
 cycle of two or more scripts fails unless recorded in `KNOWN_SCRIPTS_CYCLES`
 (currently empty), and any stale entry fails until it is deleted.
-
-Because `deployment_admission.py` loads verified tools dynamically via
-`_tool_module` / `_tool_modules`, those dynamic edges are pinned by
-`DECLARED_DYNAMIC_TOOL_DEPS` in `scripts/deployment_admission.py`.
-`scripts/check_architecture_boundaries.py` parses `_tool_module` /
-`_tool_modules` via AST and rejects any undeclared or non-discoverable dynamic
-load, any stale manifest entry, any declared tool missing from `scripts/`, and
-any forbidden higher-layer dynamic dependency.
 
 The application layer holds the shared API/CLI/library pipeline (prepare →
 direction → exact hit → trusted fuzzy hit → length gate → chunked

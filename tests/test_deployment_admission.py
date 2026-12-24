@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
-import importlib.util
 import json
 import os
 import shlex
@@ -35,6 +34,7 @@ COMPONENT_FULL = ".deployments/.component-full-transaction.json"
         ((admission.BUILD_STAGING, admission.WHEEL_BUILD_STAGING), "requires recovery"),
         ((admission.ADOPT_PROBE_STAGING,), "probe staging metadata is unknown"),
         ((admission.BUILD_ATTEMPTS, admission.WHEEL_BUILD_ATTEMPTS, admission.ADOPT_PROBES), "requires cleanup"),
+        (("artifacts/attempts",), "inspect and remove leftover entries before running deployment"),
     ],
 )
 def test_retired_component_dirs_block_admission_without_removal(
@@ -53,13 +53,14 @@ def test_retired_component_dirs_block_admission_without_removal(
         item.unlink()
 
 
-@pytest.mark.parametrize("directory", [admission.BUILD_STAGING, admission.WHEEL_BUILD_STAGING])
+@pytest.mark.parametrize("directory", [admission.BUILD_STAGING, admission.WHEEL_BUILD_STAGING, "artifacts", "artifacts/attempts"])
 def test_builder_staging_refuses_symlinked_directory(tmp_path: Path, directory: str) -> None:
     deployments = tmp_path / ".deployments"
-    deployments.mkdir()
+    link_path = deployments / directory
+    link_path.parent.mkdir(parents=True, exist_ok=True)
     target = tmp_path / "other"
     target.mkdir()
-    (deployments / directory).symlink_to(target, target_is_directory=True)
+    link_path.symlink_to(target, target_is_directory=True)
     with pytest.raises(admission.AdmissionError, match="cannot be inspected"):
         admission._attempts_clear(tmp_path)
     assert target.is_dir() and list(target.iterdir()) == []
@@ -118,9 +119,6 @@ def checkout(tmp_path: Path) -> tuple[Path, dict[str, str], Path]:
         "scripts/deployment_admission.py",
         "scripts/full_update.py",
         "scripts/runtime_update.py",
-        "scripts/component_artifact.py",
-        "scripts/_oci_archive.py",
-        "scripts/_docker_socket.py",
         "scripts/install_probe.py",
     ):
         shutil.copy2(ROOT / name, root / name)
@@ -553,73 +551,3 @@ def test_real_legacy_parent_can_call_manifest_child_during_active_phase(checkout
     assert result.returncode == 0, result.stderr
     assert (root / ".deploy_commit").read_bytes() == (NEXT_COMMIT + "\n").encode("ascii")
     assert path.read_bytes() == journal_before
-
-
-def _parked_fd9() -> int | None:
-    try:
-        saved = os.dup(9)
-    except OSError:
-        return None
-    os.close(9)
-    return saved
-
-
-def _restore_fd9(saved: int | None) -> None:
-    if saved is not None:
-        os.dup2(saved, 9)
-        os.close(saved)
-
-
-def test_artifact_attempts_block_mutators_until_registered_or_cancelled(tmp_path: Path) -> None:
-    import test_component_artifact as artifact_tests  # noqa: PLC0415
-
-    art = artifact_tests.art
-    fx = artifact_tests.Fixture(tmp_path)
-    admission._check_artifact_attempts(fx.root)
-    saved = _parked_fd9()
-    try:
-        verified = fx.seal()
-        docker = artifact_tests.FakeDocker()
-        docker.fail_after_load = True
-        with pytest.raises(art.ArtifactError):
-            art.acquire(verified.path, fx.root, docker=docker)
-    finally:
-        _restore_fd9(saved)
-    attempts = fx.root / ".deployments/artifacts/attempts"
-    before = sorted((p.relative_to(fx.root), p.read_bytes()) for p in attempts.rglob("*") if p.is_file())
-    with pytest.raises(admission.AdmissionError, match="requires recover or cancel: " + fx.attempt_id):
-        admission._check_artifact_attempts(fx.root)
-    assert sorted((p.relative_to(fx.root), p.read_bytes()) for p in attempts.rglob("*") if p.is_file()) == before
-    saved = _parked_fd9()
-    try:
-        docker.fail_after_load = False
-        assert art.recover(fx.root, fx.attempt_id, docker=docker)["state"] == "registered"
-        other = artifact_tests.Fixture(tmp_path / "other")
-        other.root = fx.root
-        other.seal()
-        art.cancel(fx.root, other.attempt_id)
-    finally:
-        _restore_fd9(saved)
-    admission._check_artifact_attempts(fx.root)
-
-
-def test_tool_module_contract_proves_the_imported_source():
-    module = admission._tool_module("component_artifact", message="component artifact differs")
-    assert Path(module.__file__).resolve() == admission.CODE_ROOT / "scripts/component_artifact.py"
-
-
-def test_tool_module_refuses_a_module_bound_outside_the_checkout(tmp_path: Path, monkeypatch):
-    foreign = tmp_path / "component_artifact.py"
-    foreign.write_text("MARK = 'foreign'\n", encoding="utf-8")
-    spec = importlib.util.spec_from_file_location("component_artifact", foreign)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    monkeypatch.setitem(sys.modules, "component_artifact", module)
-    with pytest.raises(admission.AdmissionError, match="component artifact differs"):
-        admission._tool_module("component_artifact", message="component artifact differs")
-
-
-def test_tool_module_refuses_undeclared_dynamic_tool():
-    with pytest.raises(admission.AdmissionError, match="undeclared tool"):
-        admission._tool_module("check_architecture_boundaries", message="undeclared tool")

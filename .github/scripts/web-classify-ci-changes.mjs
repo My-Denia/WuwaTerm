@@ -40,7 +40,7 @@ function classify(path) {
     enable(['selfhost']);
   } else if (
     p.startsWith('.github/') || p.startsWith('scripts/') || p.startsWith('vendor/') ||
-    p.startsWith('drizzle/') || p.startsWith('migration/') || ROOT_CONFIG.test(p)
+    p.startsWith('drizzle/') || ROOT_CONFIG.test(p)
   ) {
     enable(Object.keys(ALL));
   } else if (p === 'proxy.ts' || /^middleware\./.test(p)) {

@@ -1,10 +1,13 @@
 # Evaluation records
 
-Dated evaluation and research records for Core. The active same-model harness is [`scripts/eval_quality_v2.py`](../../scripts/eval_quality_v2.py); older harnesses listed below have been retired. Their documents keep the measured numbers and command lines, except the concluded probe studies, which are reduced to the summaries below.
+Dated evaluation and research records for Core. The harnesses listed under
+[Retired harnesses](#retired-harnesses) have been removed from the repository;
+their documents keep the measured numbers and command lines, except the
+concluded probe studies, which are reduced to the summaries below.
 
-## Active same-model paired evaluation
+## Same-model paired evaluation records
 
-- [Quality-v2 three-arm protocol](quality-v2-protocol.md): `scripts/eval_quality_v2.py` builds a layered frozen corpus (real channel posts, official bilingual textmaps, memory probes), splits Dev/Holdout by family without leakage, precomputes the worst-case request bound before any request, and scores `direct` / `prod` / `candidate` through objective checks plus a blind, pre-registered bootstrap aggregation.
+- [Quality-v2 three-arm protocol](quality-v2-protocol.md): protocol for the retired `scripts/eval_quality_v2.py` three-arm harness (layered frozen corpus, family-level Dev/Holdout split, precomputed request bound, objective checks and blind bootstrap aggregation).
 - [Same-model `deepseek-v4.1-flash` paired run (`2026-12-13`)](same-model-deepseek-v4.1-flash-20261213.md): live 48-sample comparison (`tests/fixtures/eval-vs-direct-v1.json`, Core `v0.22.0` + `3.8.0` `terms.db`/`knowledge.db`) between direct `deepseek-v4.1-flash` and WuwaTerm default under matched `temperature=0` and matched reasoning settings.
 - [Same-model ablation `G1`–`G4` (`2026-12-13`)](same-model-ablation-deepseek-v4.1-flash-20261213.md): the same 48-sample dataset and model, measuring prompt compression plus exact-only knowledge injection, all-soft `en->zh` guidance, post-verify repair, and `en->zh` thinking `omit`/`low`/`disabled` against the `G0` baseline above.
 - [Same-model `G4` on real channel posts and long manuscripts (`2026-12-14`)](same-model-g4-channel-and-long-20261214.md): 16 de-identified channel posts plus 14 multi-paragraph manuscripts, five arms paired by thinking setting; it adopts `G4` as the production default and withdraws the single prompt-ratio veto of the previous ablation.
@@ -15,15 +18,14 @@ Dated evaluation and research records for Core. The active same-model harness is
 
 ## Historical isolation replay
 
-- [Historical isolation replay](historical-replay.md): the manual
+- [Historical isolation replay](historical-replay.md): record of the retired manual
   `historical-replay.yml` workflow and `scripts/eval_historical_replay.py`
-  rebuild `terms.db` and `knowledge.db` from a historical WutheringData pin with
-  a historical Core commit's source profile, `CORE_TERM_KEYS` and
-  `curated_aliases.json` installed in isolation, verify the terms/knowledge
-  pair, score the frozen historical plan (including actual prompt presentation)
-  on text that first appeared in a later data revision, and on the default pin
-  check the old narrative positive controls. It calls no model and makes no
-  translation-quality claim.
+  harness that rebuilt `terms.db` and `knowledge.db` from a historical
+  WutheringData pin with a historical Core commit's source profile,
+  `CORE_TERM_KEYS` and `curated_aliases.json` installed in isolation, verified
+  the terms/knowledge pair, scored the frozen historical plan on later data,
+  and checked the old narrative positive controls. It called no model and made
+  no translation-quality claim.
 
 ## RAG player-query baselines
 
@@ -71,12 +73,16 @@ git history at commit `0639a778`.
 
 ## Retired harnesses
 
-`scripts/eval_vs_direct.py` and `tests/test_eval_vs_direct.py` were retired in
-favour of [`scripts/eval_quality_v2.py`](../../scripts/eval_quality_v2.py),
-which covers the same Direct-versus-WuwaTerm comparison inside the three-arm
-protocol. Its frozen 48-sample dataset,
-`tests/fixtures/eval-vs-direct-v1.json`, stays as the overlap guard for
-quality-v2 corpora, so the numbers recorded here remain comparable.
+The following evaluation harnesses were retired after their studies concluded
+or were superseded by the sealed evaluation workflow; recover them from git
+history at commit `2012e15a`:
+
+- `scripts/eval_quality_v2.py`, `tests/test_eval_quality_v2.py`, and
+  `tests/fixtures/eval-vs-direct-v1.json` (which earlier replaced
+  `scripts/eval_vs_direct.py` and `tests/test_eval_vs_direct.py`)
+- `scripts/eval_historical_replay.py`, `tests/test_eval_historical_replay.py`,
+  and `.github/workflows/historical-replay.yml` (manual evidence replay whose
+  recorded results remain in [historical-replay.md](historical-replay.md))
 
 The H3 protocol, paired usability judging, p2 translation-quality validation,
 q7/q8 candidate planning, paragraph-layout replay, structure numeric-fact and

@@ -7,13 +7,11 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-import importlib
 import os
 import re
 import stat
 import sys
 from pathlib import Path
-from types import ModuleType
 
 CODE_ROOT = Path(__file__).resolve().parents[1]
 COMPONENT_RUNTIME = ".component-runtime-transaction.json"
@@ -26,34 +24,9 @@ ADOPT_PROBES = "component-adopt-probes"
 ADOPT_PROBE_STAGING = "component-adopt-probe-staging"
 ARTIFACTS = "artifacts"
 
-DECLARED_DYNAMIC_TOOL_DEPS = frozenset({"component_artifact"})
-
 
 class AdmissionError(RuntimeError):
     """The deployment state cannot safely admit this operation."""
-
-
-def _tool_modules(*names: str, message: str, root: Path = CODE_ROOT) -> tuple[ModuleType, ...]:
-    """Import deployment tools from ``root/scripts`` and prove their origin."""
-    directory = root / "scripts"
-    entry = str(directory)
-    if entry not in sys.path:
-        sys.path.insert(0, entry)
-    imported: list[ModuleType] = []
-    for name in names:
-        if name not in DECLARED_DYNAMIC_TOOL_DEPS:
-            raise AdmissionError(message)
-        module = importlib.import_module(name)
-        actual = getattr(module, "__file__", None)
-        if type(actual) is not str or Path(actual).resolve() != directory / f"{name}.py":
-            raise AdmissionError(message)
-        imported.append(module)
-    return tuple(imported)
-
-
-def _tool_module(name: str, *, message: str, root: Path = CODE_ROOT) -> ModuleType:
-    """Import one deployment tool; see ``_tool_modules`` for the contract."""
-    return _tool_modules(name, message=message, root=root)[0]
 
 
 def state_root(code_root: Path) -> Path:
@@ -61,33 +34,6 @@ def state_root(code_root: Path) -> Path:
     if code_root.parent.name == "releases" and re.fullmatch(r"r[1-9][0-9]*", code_root.name):
         return code_root.parent.parent
     return code_root
-
-
-def _check_artifact_attempts(root: Path) -> None:
-    """Refuse mutator entry while a completed-artifact acquisition is unresolved."""
-    store = _deployments(root, required=False) / ARTIFACTS
-    if not _present(store / "attempts"):
-        return
-    try:
-        artifact = _tool_module(
-            "component_artifact",
-            message="artifact admission imported a foreign source module",
-        )
-        with artifact.artifact_lock(root) as locked:
-            pending = sorted(
-                attempt
-                for attempt in os.listdir(locked / "attempts")
-                if artifact.read_attempt_state(locked, attempt)["state"]
-                not in ("registered", "cancelled")
-            )
-    except AdmissionError:
-        raise
-    except Exception as exc:
-        raise AdmissionError("completed-artifact attempt records are unknown") from exc
-    if pending:
-        raise AdmissionError(
-            "completed-artifact acquisition requires recover or cancel: " + ", ".join(pending)
-        )
 
 
 def _physical_root(root: Path) -> Path:
@@ -194,13 +140,27 @@ def _attempts_clear(root: Path) -> None:
     ):
         for name in names:
             _require_empty_regular_dir(deployments / name, label=label, non_empty_message=message)
+    artifacts = deployments / ARTIFACTS
+    if _present(artifacts):
+        try:
+            if not stat.S_ISDIR(artifacts.lstat().st_mode):
+                raise AdmissionError("artifact directory cannot be inspected")
+        except OSError as exc:
+            raise AdmissionError("artifact directory cannot be inspected") from exc
+        _require_empty_regular_dir(
+            artifacts / "attempts",
+            label="artifact attempt",
+            non_empty_message=(
+                "retired artifact attempt metadata is present under .deployments/artifacts/attempts; "
+                "inspect and remove leftover entries before running deployment"
+            ),
+        )
 
 
 def legacy_metadata_absent(root: Path) -> None:
-    """Inspect deployment root for retired component markers or unresolved artifact attempts."""
+    """Inspect deployment root for retired component markers or leftover artifact attempts."""
     _no_new_markers(root)
     _attempts_clear(root)
-    _check_artifact_attempts(root)
 
 
 def admit_legacy(root: Path) -> None:
