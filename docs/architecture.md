@@ -421,7 +421,8 @@ The fifth entry is an instrument, not a way in. `request_trace` holds the
 per-request stage timings (`llm_slot_wait`, `llm_post`), strategy/thinking/budget
 counters (`llm strategy` summary logs), and the in-process `RuntimeMetrics`
 aggregator read by `app.state.metrics`; the stages are opened by `sentence` and
-`llm_transport` CORE, which the adapter may not import. It therefore has to be
+`llm_transport` CORE, which the adapter may not import. Offline log aggregation
+lives in `scripts/summarize_runtime_metrics.py`. It therefore has to be
 reachable from both sides, and it is the smallest thing that can be: a
 `ContextVar`, a clock, and bounded fixed-vocabulary counters, importing nothing
 from any sibling module, holding no dictionary, no pipeline, and no transport.

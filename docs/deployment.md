@@ -595,6 +595,9 @@ llm call purpose=translation outcome=ok ... attempt_kind=initial direction=en->z
 and read `-` when it does not report them; `output_chars` is the length of the
 returned content. A high completion-token-to-character ratio can suggest hidden
 reasoning. Without reported reasoning tokens, the ratio alone cannot confirm it.
+`scripts/summarize_runtime_metrics.py` sums these by purpose and direction, and
+leaves reasoning tokens empty (`null`, `-` in Markdown) where no call reported
+them.
 
 A call streamed from the provider, which happens only for a client that asked
 for drafts (`include_drafts`), also has `first_content_ms` before `direction`:
