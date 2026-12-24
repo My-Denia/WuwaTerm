@@ -25,18 +25,18 @@
     {
       "id": "telegram",
       "release": {
-        "version": "0.19.0",
-        "tag": "v0.19.0",
-        "url": "https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.19.0",
-        "source_commit": "a47ed3dedd02f8c4a88c10e279eff7f3edebcfb2",
+        "version": "0.19.1",
+        "tag": "v0.19.1",
+        "url": "https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.19.1",
+        "source_commit": "06e81892cf70a8559f259b690306013d4b6bea1f",
         "asset_sha256": {
-          "bundle.json": "776057dfa676949f80a5941faed0b2132e2e124693ef461517af9366e1530a3e",
-          "image.oci.tar": "fc286b5e56979e823e0dfc18181c7fb84bee1b19a540b47430f98727cf11b2f2",
-          "install-probe.json": "7a5fd05d32615c412823af38ab9b35e7bb29c338f9f76038e62c300c7adc33d1",
-          "SHA256SUMS": "09fcfd7c2366e7e76627a7bdf71c08a871039f7e8c3a888fa445cfb78bec7f7f",
-          "source.tar": "f989b42be1ee623ccb8d9af42dcc240c497d65f9d5382f1d001fa43d8dc35b58",
-          "wuwaterm_telegram-0.19.0-py3-none-any.whl": "b30b134471671d320b16392e3e47def85c892d545da270e4c787de94c689b79a",
-          "wuwaterm_telegram-0.19.0.tar.gz": "8d478b1f09694d1b6f066efe48572b8b93fd63f253c1b4aa0260075d483b8131"
+          "bundle.json": "7445368ce1e42b87b41860f8a5c3ecf5309ace561d7bb2a45ed0b226b4b7e220",
+          "image.oci.tar": "355dd687ad8ad1011733bda9c24c386b32effac5ee10385a85e0182fbe087c52",
+          "install-probe.json": "9281fc31e49a3afb761c290a0e43ee70b2fa5ce251dc664cedbf052dd907c795",
+          "SHA256SUMS": "04d5a7df48f5f04deebb2511c9da5a616312bd204ee0bb58229f8724dd022bd0",
+          "source.tar": "89ca4669937c2e1822e82a23dd0886c68f38f54e459e1adff5d532ef27a40e68",
+          "wuwaterm_telegram-0.19.1-py3-none-any.whl": "b1a83d2167814ea9f914490325da3a93f201b498edd7f3b4399e3a930835751d",
+          "wuwaterm_telegram-0.19.1.tar.gz": "85cfbb5aab23796d9b04a76ebecc51df3b3d5e0b2fd70b5517f2f37da06ec22b"
         }
       }
     },
