@@ -13,7 +13,6 @@ import {
 } from '../lib/knowledge-query.js';
 import { NODE_ENVIRONMENT } from '../lib/runtime/node.js';
 import {
-  CAPABILITY_TRANSLATION_CONTEXT,
   KNOWN_CAPABILITIES,
   projectCapabilities,
 } from '../lib/semantic-review.js';
@@ -160,7 +159,7 @@ const samplePromptReferences = (over = {}) => ({
 });
 
 function makeUpstream({
-  capabilities = [CAPABILITY_KNOWLEDGE_RETRIEVAL, CAPABILITY_PROMPT_REFERENCES, CAPABILITY_TRANSLATION_CONTEXT],
+  capabilities = [CAPABILITY_KNOWLEDGE_RETRIEVAL, CAPABILITY_PROMPT_REFERENCES],
   capStatus = 200,
   knowledge = () => json(k1Response()),
   references,

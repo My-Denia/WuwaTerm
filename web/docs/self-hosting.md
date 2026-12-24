@@ -33,7 +33,7 @@ enable it. The workbench shows it, marked experimental, only when the Core API l
 (`WUWATERM_SEMANTIC_REVIEW_ENABLED=1` in the Core's environment; see the Core self-hosting guide).
 Without it (feature off, or an older Core) the semantic panel is hidden and the rest of the
 workbench works as before, including long-manuscript segments, manual splitting and
-translation with context when the Core lists `translation-context-v1`.
+translation (which needs a Core that lists `document-translation-v1`).
 A v2 manuscript cannot be opened by Web 0.1.x or Windows 0.3.x, which reject the format;
 v1 manuscripts stay readable everywhere, and a v2 file is written only once the manuscript
 holds a semantic decision or history.
@@ -47,9 +47,9 @@ your term choices per segment and the current position are saved as `wuwaterm-ma
 saves as v1 or v2 exactly as before, and 0.3.0 reads v1, v2 and v3. Web 0.2.0 and
 Windows 0.4.2 reject v3 files, so a v3 file needs 0.3.0 or a Windows release that reads v3.
 The Core requirements are the same as for 0.2.0: `review-v2` with the
-`X-WuwaTerm-Matcher-Basis: 1` header, and `translation-context-v1` for translation with
-context. A saved segment result is reused only after one live review request shows that the
-Core's dictionary and matcher basis equal the saved basis.
+`X-WuwaTerm-Matcher-Basis: 1` header, and `document-translation-v1` for translation. A saved
+segment result is reused only after one live review request shows that the Core's dictionary
+and matcher basis equal the saved basis.
 
 ## Version 0.3.1 and translation failure advice
 

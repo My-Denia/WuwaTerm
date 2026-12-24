@@ -4,7 +4,7 @@ import { S, fill, openWorkbench, fillPair, longPair, TRIO, trioResponse, downloa
 
 const WITHOUT = [
   ['an empty capability list', []],
-  ['only translation context', ['translation-context-v1']],
+  ['only document translation', ['document-translation-v1']],
   ['a 404 from an older service', 'not-found'],
   ['a network error', 'network-error'],
 ];

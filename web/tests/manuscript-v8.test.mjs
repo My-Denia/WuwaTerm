@@ -45,6 +45,12 @@ test('a state is read back to the same bytes, or set aside when it does not fit 
   }
 });
 
+test('a state with a key the schema does not list is set aside', () => {
+  const { source, target, translation_state: state } = parseWorkfile(read('valid-v8-basic.json'));
+  assert.ok(decodeState(state, source, target));
+  assert.equal(decodeState({ ...state, later: 0 }, source, target), null);
+});
+
 test('the v1-v8 and v8 schemas accept every valid case; the v7 schema rejects a v8 file', () => {
   const [full, own, older] = [json('contracts/schemas/manuscript.schema.json'), json('contracts/manuscript-v8/schema.json'),
     json('contracts/manuscript-v7/schema.json')];

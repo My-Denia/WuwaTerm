@@ -40,7 +40,7 @@ and there is no SLA.
 
 `/api/capabilities` reports which optional features the service lists
 (`ambiguous-mention-v1`, `semantic-review-v1`, `structure-check-v1`,
-`translation-context-v1`); any other name is dropped. The probe is not charged to
+`document-translation-v1`); any other name is dropped. The probe is not charged to
 the shared pool and its result is cached for a few minutes. An old service that
 answers 404 is treated as listing nothing. `/api/semantic-reviews` sends one
 paired segment to the service's model only when the service lists
@@ -276,9 +276,8 @@ public Site does not enable it; a self-hosted Core can turn it on explicitly.
 The track appears only when `/api/capabilities` lists `semantic-review-v1`, and
 then carries an "Experimental" label. Without it the workbench shows no semantic
 panel and everything else works the same: term review (per segment for long
-manuscripts), translation with previous-segment context and precedents when
-`translation-context-v1` is listed, segment progress, manual splitting, import,
-export and re-review. A v2 manuscript imported there keeps its semantic decisions
+manuscripts), translation (Core derives its context), segment progress, manual
+splitting, import, export and re-review. A v2 manuscript imported there keeps its semantic decisions
 and writes them back unchanged. Issues are listed in two tracks: term constraints
 (literal dictionary matches, deterministic, no model) and semantic issues (model
 output, labelled as possibly wrong). They can be filtered by status, category and

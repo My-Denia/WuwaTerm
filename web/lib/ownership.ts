@@ -150,9 +150,35 @@ function _pair(
 }
 
 const _same = (p: Piece, q: Piece) => p.original === q.original && !p.mixed && !q.mixed
-  && p.owners.length === q.owners.length && p.owners.every((key, index) => key === q.owners[index]);
+  && (p.owners === q.owners
+    || (p.owners.length === q.owners.length && p.owners.every((key, index) => key === q.owners[index])));
 
-const _BLOCK = 64;
+const _BLOCK = 256; // pieces: an English line is some twenty-five
+/** Pieces on either side of a splice that reach the next line. */
+const _NEAR = 64;
+
+// A rewrite of many lines gives every one of them the same long owner list. What follows reads such a list once, however
+// many pieces hold it.
+export function ownerLists(pieces: Iterable<Piece>): (readonly Owner[])[] {
+  const found = new Set<readonly Owner[]>();
+  for (const p of pieces) if (p.owners.length) found.add(p.owners);
+  return [...found];
+}
+
+/** The set of each long list, for the blocks holding only it. Weak: a cleared manuscript is let go. */
+const shared = new WeakMap<readonly Owner[], ReadonlySet<Owner>>();
+
+function _keyset(lists: readonly (readonly Owner[])[]): ReadonlySet<Owner> {
+  const only = lists.length === 1 ? lists[0]! : NONE;
+  if (only.length > _BLOCK) {
+    let set = shared.get(only);
+    if (!set) shared.set(only, set = new Set(only));
+    return set;
+  }
+  const found = new Set<Owner>();
+  for (const list of lists) for (const key of list) found.add(key);
+  return found;
+}
 
 type Ranged = [number, number, Piece, boolean];
 
@@ -172,7 +198,7 @@ class _Run {
   }
 
   get keys(): ReadonlySet<Owner> {
-    return this.found_keys ??= new Set(this.items.flatMap(p => p.owners));
+    return this.found_keys ??= _keyset(ownerLists(this.items));
   }
 
   /** Whether visible text here has no owner. */
@@ -403,10 +429,9 @@ function _ranges(parts: Parts): [number, number, Piece][] {
 }
 
 function _bind(parts: Parts, patches: readonly Patch[]): Parts {
-  if (!patches.length) return parts;
-  if (patches.length === 1) {
-    const [a, b, added] = patches[0]!;
-    return _cut(parts, a)[0].concat(added).concat(_cut(parts, b)[1]);
+  if (patches.length <= 8) { // cheaper than rebuilding every block
+    return [...patches].sort((x, y) => y[0] - x[0])
+      .reduce((now, [a, b, added]) => _cut(now, a)[0].concat(added).concat(_cut(now, b)[1]), parts);
   }
   // Batch adoptions have endpoints at existing piece boundaries.
   const flat = [...parts];
@@ -437,109 +462,209 @@ function _line_span(pieces: Iterable<Piece>): number {
 /** The owners found on one side. */
 const _keys = (parts: Parts): Set<Owner> => {
   const found = new Set<Owner>();
-  for (const run of parts.runs) for (const key of run.keys) found.add(key);
+  for (const keys of new Set(parts.runs.map(run => run.keys))) for (const key of keys) found.add(key);
   return found;
 };
 
-/** The cut lines whose owner is still on the other side; the rest can never be given back. */
-function _standing(records: readonly Removed[], other: Parts): Removed[] {
-  if (!records.length) return [];
-  const alive = _keys(other);
-  return records.filter(([, pieces]) => pieces.some(p => p.owners.some(key => alive.has(key))));
+/**
+ * The cut lines of one side while splices of that side are applied: kept so that a splice costs what it cuts, not all
+ * that was cut before it.
+ */
+class _Cuts {
+  readonly name: 'removed_src' | 'removed_tgt';
+  /** Number → record, in order. */
+  readonly held = new Map<number, Removed>();
+  count = 0;
+  /** Whether every unowned line has been held against every cut one. */
+  looked = false;
+  private readonly numbers = new Map<string, number[]>();
+  private readonly other: Parts; // unchanged by these splices
+  private alive: ReadonlySet<Owner> | null = null;
+
+  constructor(doc: Document, side: Side) {
+    this.name = side === 'source' ? 'removed_src' : 'removed_tgt';
+    this.other = side === 'source' ? doc.tgt : doc.src;
+    this.add(doc[this.name]);
+  }
+
+  has(value: string): boolean {
+    return this.numbers.has(value);
+  }
+
+  get empty(): boolean {
+    return !this.numbers.size;
+  }
+
+  /** Keep those whose owner is still on the other side; the rest can never be given back. */
+  add(records: readonly Removed[]) {
+    for (const record of records) {
+      const alive = this.alive ??= _keys(this.other);
+      if (!record[1].some(p => p.owners.some(key => alive.has(key)))) continue;
+      const queue = this.numbers.get(record[0]);
+      if (queue) queue.push(this.count);
+      else this.numbers.set(record[0], [this.count]);
+      this.held.set(this.count, record);
+      this.count += 1;
+    }
+  }
+
+  /** The earliest record that reads as `value`. */
+  take(value: string): Removed {
+    const queue = this.numbers.get(value)!;
+    const number = queue.shift()!;
+    if (!queue.length) this.numbers.delete(value);
+    const record = this.held.get(number)!;
+    this.held.delete(number);
+    return record;
+  }
 }
 
-/** Match whole lines in document order, retaining unowned runs inside a cut line. */
-function _recover(
-  doc: Document, side: Side, touched: Span | null = null, lost: readonly Removed[] = [], insertions: readonly Span[] = [],
-): Document {
+/**
+ * Give each of `spans` that reads as a cut line the owners that line had. Only a span without owners takes them, or one
+ * that has just `arrived`.
+ */
+function _match(
+  text: string, parts: Parts, spans: readonly Span[], cuts: _Cuts, arrived: ReadonlySet<string> = new Set(),
+): Patch[] {
+  const patches: Patch[] = [];
+  const starts: number[] = [];
+  for (const [x, y] of spans) {
+    const value = text.slice(x, y);
+    if (!cuts.has(value)) continue;
+    const i = bisect(starts, x);
+    if ((i && patches[i - 1]![1] > x) || (i < starts.length && starts[i]! < y)) continue;
+    if (!arrived.has(`${x}:${y}`) && [..._cut(_cut(parts, x)[1], y - x)[0]].some(p => p.owners.length)) continue;
+    starts.splice(i, 0, x);
+    patches.splice(i, 0, [x, y, cuts.take(value)[1].map(p => piece(p.text, p.owners, p.original, p.mixed))]);
+  }
+  return patches;
+}
+
+/** Each line that is `value` and blanks. */
+function* _lines_reading(text: string, value: string): Iterable<Span> {
+  for (let at = text.indexOf(value); at >= 0; at = text.indexOf(value, at + 1)) {
+    if (_alone(text, at, at + value.length)) yield [at, at + value.length];
+  }
+}
+
+/**
+ * Match whole lines in document order, retaining unowned runs inside a cut line, and recover the originally written
+ * spelling after a character-at-a-time cut: the pass a plan makes over a whole side.
+ */
+function _recover(doc: Document, side: Side): Document {
   const name = side === 'source' ? 'src' : 'tgt';
-  const removed = side === 'source' ? 'removed_src' : 'removed_tgt';
   const text = doc[side];
   const parts = doc[name];
-  const other = doc[side === 'source' ? 'tgt' : 'src'];
-  let records: Removed[] = doc[removed].concat(lost);
-  if (touched !== null && !records.length) return doc;
-  if (touched === null && !parts.runs.some(run => run.loose)) return doc;
-  records = _standing(records, other);
-  const kept = records.length; // what follows is rebuilt each time, never remembered
-  if (touched === null) {
-    // Recover the originally written spelling after a character-at-a-time cut.
-    const seen = _keys(parts);
-    const known = new Map<Owner, Set<string>>();
-    for (const [value, pieces] of records) {
-      for (const p of pieces) {
-        for (const key of p.owners) {
-          const values = known.get(key);
-          if (values) values.add(value);
-          else known.set(key, new Set([value]));
-        }
-      }
-    }
-    for (const p of other) {
-      for (const key of p.owners) {
-        if (seen.has(key)) continue;
-        seen.add(key);
-        if (!known.get(key)?.has(key[side])) records.push([key[side], _pieces(key[side], [key], true)]);
+  if (!parts.runs.some(run => run.loose)) return doc;
+  const cuts = new _Cuts(doc, side);
+  const kept = cuts.count; // what follows is rebuilt each time, never remembered
+  const seen = _keys(parts);
+  const known = new Map<Owner, Set<string>>();
+  for (const [value, pieces] of cuts.held.values()) {
+    for (const keys of ownerLists(pieces)) {
+      for (const key of keys) {
+        const values = known.get(key);
+        if (values) values.add(value);
+        else known.set(key, new Set([value]));
       }
     }
   }
-  const [a, b] = touched && !lost.length ? touched : [0, text.length];
-  const inserted = new Set(insertions.map(([x, y]) => `${x}:${y}`));
-  const spans = insertions.concat(_rows(text.slice(a, b)).map(([i, j]): Span => [a + i, a + j])
-    .filter(([x, y]) => !inserted.has(`${x}:${y}`)));
-  const available = new Map<string, number[]>();
-  for (let i = records.length - 1; i >= 0; i -= 1) {
-    const [value] = records[i]!;
-    const queue = available.get(value);
-    if (queue) queue.push(i);
-    else available.set(value, [i]);
+  const spelled: Removed[] = [];
+  for (const keys of ownerLists(doc[side === 'source' ? 'tgt' : 'src'])) {
+    for (const key of keys) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (!known.get(key)?.has(key[side])) spelled.push([key[side], _pieces(key[side], [key], true)]);
+    }
   }
-  const patches: Patch[] = [];
-  const used = new Set<number>();
-  for (const [x, y] of spans) {
-    const queue = available.get(text.slice(x, y));
-    if (!queue?.length || patches.some(([l, r]) => x < r && l < y)) continue;
-    if (!inserted.has(`${x}:${y}`) && [..._cut(_cut(parts, x)[1], y - x)[0]].some(p => p.owners.length)) continue;
-    const i = queue.pop()!;
-    used.add(i);
-    patches.push([x, y, records[i]![1].map(p => piece(p.text, p.owners, p.original, p.mixed))]);
-  }
-  const saved = records.slice(0, kept).filter((_, i) => !used.has(i));
-  return doc.with({ [name]: _bind(parts, patches), [removed]: saved });
+  cuts.add(spelled);
+  const patches = _match(text, parts, _rows(text), cuts);
+  const saved = [...cuts.held].filter(([number]) => number < kept).map(([, record]) => record);
+  return doc.with({ [name]: _bind(parts, patches), [cuts.name]: saved });
 }
 
-export type Splice = { side: Side; start: number; end: number; text: string };
+/**
+ * Whole lines of the translation rewritten, `line` one for one or `run` lines that do not pair off. The new ones stay
+ * with every owner of the old, also one that stands on a neighbouring line too.
+ */
+export type Rewrite = 'line' | 'run';
+export type Splice = { side: Side; start: number; end: number; text: string; rewrite?: Rewrite };
 
 /** One replacement of `start:end`; a list is one history step, each splice placed in what the one before it left. */
 export function edit(doc: Document, side: Side, start: number, end: number, text: string): Document;
 export function edit(doc: Document, splices: readonly Splice[]): Document;
 export function edit(doc: Document, side: Side | readonly Splice[], start = 0, end = 0, text = ''): Document {
-  if (typeof side !== 'string') return side.reduce((now, splice) => edit(now, splice.side, splice.start, splice.end, splice.text), doc);
-  const at = offsets(doc[side]);
-  if (!(0 <= start && start <= end && end <= at.length)) throw new RangeError('invalid edit');
-  return _edit(doc, side, at.unit(start), at.unit(end), text);
+  const splices: readonly Splice[] = typeof side === 'string' ? [{ side, start, end, text }] : side;
+  let now = doc;
+  for (let i = 0; i < splices.length;) {
+    const name = splices[i]!.side;
+    const cuts = new _Cuts(now, name);
+    let at = offsets(now[name]);
+    let good = at.length; // how far `at` still reads the text: a splice leaves what is before it
+    for (; splices[i]?.side === name; i += 1) {
+      const splice = splices[i]!;
+      if (splice.end > good) {
+        at = offsets(now[name]);
+        good = at.length;
+      }
+      if (!(0 <= splice.start && splice.start <= splice.end && splice.end <= good)) throw new RangeError('invalid edit');
+      now = _splice(now, cuts, name, at.unit(splice.start), at.unit(splice.end), splice.text, splice.rewrite);
+      good = splice.start;
+    }
+    now = now.with({ [cuts.name]: [...cuts.held.values()] });
+  }
+  return now;
 }
 
-function _edit(doc: Document, side: Side, start: number, end: number, text: string): Document {
+/** Whether one of the next few `pieces` holds `list` itself. */
+function _near(pieces: Iterable<Piece>, list: readonly Owner[]): boolean {
+  let left = _NEAR;
+  for (const p of pieces) {
+    if (p.owners === list) return true;
+    if (!(left -= 1)) break;
+  }
+  return false;
+}
+
+/**
+ * One replacement; `cuts` holds this side's cut lines meanwhile.
+ *
+ * `mixed` on a translation piece says only that which of several lines are its owner's is unknown: a run writing more
+ * than one sets it, and nothing else does (the Windows client, whose selection command reads it, gets it with the file).
+ * On the source it marks text that took in words with no owner.
+ */
+function _splice(
+  doc: Document, cuts: _Cuts, side: Side, start: number, end: number, text: string, rewrite?: Rewrite,
+): Document {
   const name = side === 'source' ? 'src' : 'tgt';
-  const removed = side === 'source' ? 'removed_src' : 'removed_tgt';
   const old = doc[side];
   const [head, tail] = _cut(doc[name], start);
   const [deleted, rest] = _cut(tail, end - start);
+  const lists = ownerLists(deleted);
+  // A list still standing next door keeps all its owners: none to spell out. One list may hold thousands, and a paste
+  // rewrites thousands of lines under it.
+  const stays = lists.length === 1 && (_near(head.reversed(), lists[0]!) || _near(rest, lists[0]!));
   const lost = new Set<Owner>();
-  for (const p of deleted) for (const key of p.owners) lost.add(key);
-  if (lost.size) {
-    for (const seq of [head.reversed(), rest]) {
-      for (const p of seq) {
-        if (!lost.size) break;
-        for (const key of p.owners) lost.delete(key);
-      }
+  if (!stays) for (const list of lists) for (const key of list) lost.add(key);
+  for (const runs of [head.runs, rest.runs]) {
+    for (const run of runs) {
+      if (!lost.size) break;
+      const { keys } = run;
+      if (lost.size < keys.size) {
+        for (const key of lost) if (keys.has(key)) lost.delete(key);
+      } else for (const key of keys) lost.delete(key);
     }
   }
-  const a = Math.max(rfind(old, '\n', start), rfind(old, '\r', start)) + 1;
-  const ends = [old.indexOf('\n', end), old.indexOf('\r', end)].filter(found => found >= 0);
-  const b = ends.length ? Math.min(...ends) : old.length;
-  const mixed = lost.size > 0 && [...deleted].some(p => (!p.owners.length || p.mixed) && hasInk(p.text));
+  let a = start;
+  while (a && old[a - 1] !== '\n' && old[a - 1] !== '\r') a -= 1;
+  let b = end;
+  while (b < old.length && old[b] !== '\n' && old[b] !== '\r') b += 1;
+  // Whose owners, and marks, the new text takes on: the list itself when there is one, so that lines go on sharing it.
+  const taken: readonly Owner[] = !rewrite ? [...lost] : lists.length === 1 ? lists[0]! : [...new Set(lists.flat())];
+  const mixed = taken.length > 0 && (side === 'source'
+    ? [...deleted].some(p => (!p.owners.length || p.mixed) && hasInk(p.text))
+    : (rewrite === 'run' && text.split(/\r\n|\r|\n/).filter(hasInk).length > 1)
+      || [...deleted].some(p => p.mixed && hasInk(p.text)));
   // Separate the touched line from untouched pieces on both sides.
   const [left, before_line] = _cut(head, head.size - _line_span(head.reversed()));
   const [after_line, right] = _cut(rest, _line_span(rest));
@@ -551,8 +676,15 @@ function _edit(doc: Document, side: Side, start: number, end: number, text: stri
   const moved: Span[] = [];
   let at = start;
   const lines = text.split(/(\r\n|\r|\n)/);
-  const other = doc[side === 'source' ? 'tgt' : 'src'];
-  const gone = new Set(_standing(doc[removed], other).map(([value]) => value));
+  let among: ReadonlySet<Owner> | null = null;
+  /** `taken` itself for a line that takes nothing from a neighbour. */
+  const owned = (more: readonly Owner[]): readonly Owner[] => {
+    if (!more.length) return taken;
+    if (!taken.length) return more;
+    const have = among ??= new Set(taken);
+    const fresh = more.filter(key => !have.has(key));
+    return fresh.length ? taken.concat(fresh) : taken;
+  };
   lines.forEach((line, index) => {
     const here = at;
     at += line.length;
@@ -560,7 +692,7 @@ function _edit(doc: Document, side: Side, start: number, end: number, text: stri
       added.push(piece(line));
       return;
     }
-    if (gone.has(strip(line))) {
+    if (cuts.has(strip(line))) {
       // A line that was cut earlier arrives as itself; recovery gives it its owners.
       append(added, _pieces(line));
       moved.push([here + line.length - lstrip(line).length, here + rstrip(line).length]);
@@ -568,8 +700,7 @@ function _edit(doc: Document, side: Side, start: number, end: number, text: stri
     }
     const choices = [added.length ? null : l, index === lines.length - 1 ? r : null].filter(p => p !== null);
     const donor = choices.find(p => !p.owners.length) ?? choices[0] ?? null;
-    const keys = [...new Set([...lost, ...(donor?.owners ?? [])])];
-    append(added, _pieces(line, keys, false, mixed || !!donor?.mixed));
+    append(added, _pieces(line, owned(donor?.owners ?? NONE), false, mixed || !!donor?.mixed));
   });
   const combined = lhs.concat(added, rhs);
   const before = lhs.some(p => p.original);
@@ -583,9 +714,9 @@ function _edit(doc: Document, side: Side, start: number, end: number, text: stri
   }
   // So that a cut line can come back as itself, remember it: each line removed whole by a cut or a paste of cut lines
   // (a rewrite replaces it instead), and each that takes an owner with it.
-  const cut = lines.every((line, index) => index % 2 === 1 || !hasInk(line) || gone.has(strip(line)));
+  const cut = lines.every((line, index) => index % 2 === 1 || !hasInk(line) || cuts.has(strip(line)));
   const stayed = new Set<Owner>();
-  if (lost.size) for (const p of combined) for (const key of p.owners) stayed.add(key);
+  if (lost.size) for (const list of ownerLists(combined)) for (const key of list) stayed.add(key);
   const vanished = new Set([...lost].filter(key => !stayed.has(key)));
   const records: Removed[] = [];
   for (const [lo, hi] of _rows(old.slice(a, b))) {
@@ -596,8 +727,29 @@ function _edit(doc: Document, side: Side, start: number, end: number, text: stri
       records.push([old.slice(a + lo, a + hi), group]);
     }
   }
-  const next = doc.with({ [side]: old.slice(0, start) + text + old.slice(end), [name]: left.concat(combined).concat(right) });
-  return _recover(next, side, [a, b + text.length - (end - start)], records, moved);
+  const written = old.slice(0, start) + text + old.slice(end);
+  const parts = left.concat(combined).concat(right);
+  const next = doc.with({ [side]: written, [name]: parts });
+  // Give cut lines back to lines that read as they did: those touched here, and, for a line just cut, any that was
+  // already standing elsewhere.
+  cuts.add(records);
+  if (cuts.empty) return next;
+  const [lo, hi] = [a, b + written.length - old.length];
+  let spans = _rows(written.slice(lo, hi)).map(([i, j]): Span => [lo + i, lo + j]);
+  if (records.length) {
+    const values = new Set(records.map(([value]) => value).filter(value => cuts.has(value)));
+    if (!cuts.looked || values.size > 16) { // one pass over the text is then cheaper
+      spans = _rows(written);
+      cuts.looked = true;
+    } else {
+      const all = new Map(spans.map(span => [`${span[0]}:${span[1]}`, span]));
+      for (const value of values) for (const span of _lines_reading(written, value)) all.set(`${span[0]}:${span[1]}`, span);
+      spans = [...all.values()].sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+    }
+  }
+  const arrived = new Set(moved.map(([x, y]) => `${x}:${y}`));
+  const patches = _match(written, parts, moved.concat(spans.filter(([x, y]) => !arrived.has(`${x}:${y}`))), cuts, arrived);
+  return next.with({ [name]: _bind(parts, patches) });
 }
 
 export type Slot = { start: number; end: number; at: number };
@@ -662,19 +814,36 @@ function _blocks(doc: Document, warn: Warn): [_Block[], Map<Owner, Target>, Manu
   // Owners whose translation is read again after another's: part of it moved.
   let last: readonly Owner[] = NONE;
   const split = new Set<Owner>();
+  // One list on stretch after stretch only reaches further.
+  let held: readonly Owner[] = NONE;
+  let reach = 0;
+  let kept = true;
+  const settle = () => {
+    for (const key of held) {
+      const span = targets.get(key)!;
+      span[1] = reach;
+      span[2] &&= kept;
+    }
+  };
   for (const [x, y, p] of written) {
-    if (!p.owners.length) manual.push([x, y, !p.original]);
+    if (!p.owners.length) {
+      manual.push([x, y, !p.original]);
+      continue;
+    }
+    if (p.owners === held) {
+      reach = y;
+      kept &&= p.original;
+      continue;
+    }
+    settle();
+    [held, reach, kept] = [p.owners, y, p.original];
     for (const key of p.owners) {
-      if (targets.has(key) && !last.includes(key)) split.add(key);
-      const span = targets.get(key);
-      if (!span) targets.set(key, [x, y, p.original]);
-      else {
-        span[1] = y;
-        span[2] = span[2] && p.original;
-      }
+      if (!targets.has(key)) targets.set(key, [x, y, true]);
+      else if (!last.includes(key)) split.add(key);
     }
     if (p.owners.some(key => live.has(key))) last = p.owners;
   }
+  settle();
   const revised = new Set<Owner>();
   for (const [key, [, , original]] of targets) if (!original && !live.has(key)) revised.add(key);
   if (revised.size) {
@@ -688,9 +857,24 @@ function _blocks(doc: Document, warn: Warn): [_Block[], Map<Owner, Target>, Manu
   let before = new Map<Owner, Span>();
   const originals = new Set<number>();
   const rewritten = new Map<number, number>();
+  // As above: the list of the stretch before, and where it now ends.
+  let above: readonly Owner[] | null = null;
+  let further: number | null = null;
+  const stretch = () => {
+    if (further === null) return;
+    const spans = blocks.at(-1)!.keys;
+    for (const key of before.keys()) spans.set(key, [spans.get(key)![0], further]);
+    further = null;
+  };
   for (const [a, b, p] of _ranges(doc.src)) {
-    const keys = new Map<Owner, Span>();
-    for (const key of p.owners) if (targets.has(key)) keys.set(key, [a, b]);
+    const again = p.owners === above;
+    if (!again) stretch();
+    let keys = before;
+    if (!again) {
+      keys = new Map();
+      for (const key of p.owners) if (targets.has(key)) keys.set(key, [a, b]);
+    }
+    above = keys.size ? p.owners : null; // a stretch without keys ends the run of one list
     let prev = blocks.at(-1) ?? null;
     if (!keys.size) {
       if (!prev || prev.keys.size) {
@@ -706,7 +890,7 @@ function _blocks(doc: Document, warn: Warn): [_Block[], Map<Owner, Target>, Manu
     if (p.original) originals.add(line);
     else rewritten.set(line, b);
     let changed = !p.original || p.mixed;
-    for (const key of keys.keys()) {
+    for (const key of again ? NONE : keys.keys()) {
       const [from] = targets.get(key)!;
       if (!seen.has(key)) {
         if (from < high || split.has(key)) {
@@ -723,6 +907,11 @@ function _blocks(doc: Document, warn: Warn): [_Block[], Map<Owner, Target>, Manu
     }
     before = keys;
     if (p.mixed) warn(a, b, 'mixed');
+    if (again) {
+      prev!.end = further = b;
+      prev!.changed ||= changed;
+      continue;
+    }
     const key = keys.keys().next().value!;
     let [x, y] = targets.get(key)!;
     if (keys.size > 1) {
@@ -742,6 +931,7 @@ function _blocks(doc: Document, warn: Warn): [_Block[], Map<Owner, Target>, Manu
       blocks.push(_block(a, b, keys, x, y, changed));
     }
   }
+  stretch();
   for (const [a, b] of rewritten) if (!originals.has(a)) warn(a, b, 'rewrite');
   // A single translation spanning a gap belongs to its first block.
   for (let i = 1; i < blocks.length - 1; i += 1) {
