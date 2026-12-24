@@ -83,10 +83,15 @@ function spacingChanges(before: string, after: string): TextChange[] | null {
 
 const BREAK = /\r\n|\r|\n/;
 
+const ANCHORS = 1_000_000;
+
 /**
  * Where lines of `a` and `b` stayed, as `[in a, in b, how many]` in order: Python's difflib.SequenceMatcher, which the
- * Windows client compares lines with, popular lines of a long text left out of the anchors as it does. A `junk` line
- * never starts a match but may extend one.
+ * Windows client compares lines with. A `junk` line never starts a match but may extend one.
+ *
+ * Of the lines difflib drops from a long text as popular, only blank ones are left out of the anchors: a short sentence
+ * said often ("Yes.") must still be found where it stayed, while anchoring on the blank lines between paragraphs would
+ * cost the cube of a text rewritten whole. So would other lines repeated by the thousand: past `ANCHORS` they go too.
  */
 function matchingLines(
   a: readonly string[], b: readonly string[], junk?: (line: string) => boolean,
@@ -100,7 +105,11 @@ function matchingLines(
   if (junk) for (const line of places.keys()) if (junk(line)) places.delete(line);
   if (b.length >= 200) {
     const popular = Math.floor(b.length / 100) + 1;
-    for (const [line, found] of places) if (found.length > popular) places.delete(line);
+    for (const [line, found] of places) if (found.length > popular && !strip(line)) places.delete(line);
+    // Every search walks each line of `a` against each place it has in `b`.
+    if (a.reduce((sum, line) => sum + (places.get(line)?.length ?? 0), 0) > ANCHORS) {
+      for (const [line, found] of places) if (found.length > popular) places.delete(line);
+    }
   }
   const found = a.map(line => places.get(line) ?? []);
   // How long the run of matching lines ending at each line of `b` is, for the line of `a` before and for this one, with
