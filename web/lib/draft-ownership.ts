@@ -520,6 +520,9 @@ export function isUnsaid(draft: Draft): boolean {
  */
 export const pairingKnown = (draft: Draft): boolean => draft.alignments !== null || (hasWritten(draft) && !isUnsaid(draft));
 
+/** Whether any of the draft is already held as translated, part by part. */
+export const holdsPairs = (draft: Draft): boolean => [...documentOf(draft).src].some(part => part.owners.length > 0);
+
 /** A state shown in place of another keeps what it had been told, or is told apart by its texts. */
 export const settleUnsaid = (draft: Draft): void => void unsaid.set(draft, isUnsaid(draft));
 
