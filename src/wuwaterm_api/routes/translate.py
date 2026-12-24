@@ -14,7 +14,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Annotated, Any
@@ -345,10 +344,35 @@ def _format_sse_event(event: str, payload: dict[str, Any]) -> str:
     model_cls = _STREAM_EVENT_MODELS.get(event)
     if model_cls is not None:
         model_cls.model_validate(payload)
+    return encode_sse(event, payload)
+
+
+def encode_sse(event: str, payload: dict[str, Any]) -> str:
     data = json.dumps(
         payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")
     ).translate(_SSE_LINE_BREAK_ESCAPES)
     return f"event: {event}\ndata: {data}\n\n"
+
+
+async def with_keepalives(frames: AsyncGenerator[str, None]) -> AsyncGenerator[str, None]:
+    """Send comments during a slow frame without restarting the pending work."""
+    async with contextlib.aclosing(frames):
+        while True:
+            pending = asyncio.ensure_future(anext(frames))
+            try:
+                while not pending.done():
+                    ready, _ = await asyncio.wait((pending,), timeout=STREAM_KEEPALIVE_SECONDS)
+                    if not ready:
+                        yield ": keepalive\n\n"
+                frame = pending.result()
+            except StopAsyncIteration:
+                return
+            finally:
+                if not pending.done():
+                    pending.cancel()
+                with anyio.CancelScope(shield=True):
+                    await asyncio.gather(pending, return_exceptions=True)
+            yield frame
 
 
 class _TranslationStreamResponse(StreamingResponse):
@@ -718,7 +742,6 @@ async def create_translation_stream(
 
     async def event_stream() -> AsyncGenerator[str, None]:
         task = asyncio.create_task(producer())
-        last_sent = time.monotonic()
         try:
             while True:
                 if await request.is_disconnected():
@@ -732,13 +755,9 @@ async def create_translation_stream(
                     if await request.is_disconnected():
                         cancelled.set()
                         break
-                    if time.monotonic() - last_sent >= STREAM_KEEPALIVE_SECONDS:
-                        last_sent = time.monotonic()
-                        yield ": keepalive\n\n"
                     continue
                 if item is None:
                     break
-                last_sent = time.monotonic()
                 yield item
         finally:
             cancelled.set()
@@ -749,7 +768,7 @@ async def create_translation_stream(
                     await task
 
     return _TranslationStreamResponse(
-        event_stream(),
+        with_keepalives(event_stream()),
         media_type="text/event-stream; charset=utf-8",
         headers={
             "Cache-Control": "no-store",

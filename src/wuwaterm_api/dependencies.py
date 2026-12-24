@@ -25,6 +25,7 @@ import asyncio
 import concurrent.futures
 import logging
 import sqlite3
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Annotated, Any
@@ -37,11 +38,13 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from wuwaterm.application import (
     CAPABILITY_HYBRID_RAG,
     CAPABILITY_KNOWLEDGE_RETRIEVAL,
+    DocumentRuntime,
     ERROR_FORBIDDEN,
     ERROR_INTERNAL,
     ERROR_INVALID_REQUEST,
     ERROR_UNAUTHORIZED,
     LLMFailureDiagnostic,
+    LLMTranslationError,
     LlmCallGuard,
     REVIEW_FEATURE_AMBIGUOUS_MENTION,
     SlidingWindowRateLimiter,
@@ -72,6 +75,29 @@ def core_services(request: Request) -> Any:
     other deployment opens them once, on ``app.state``, under the same names.
     """
     return getattr(request.state, "core_generation", request.app.state)
+
+
+def release_document_slot(request: Request) -> None:
+    """Release the read/replay permit before translation or on early exit."""
+    slot = request.scope["state"].pop("document_slot", None)
+    if slot is not None:
+        slot.release()
+
+
+@asynccontextmanager
+async def document_runtime(request: Request) -> AsyncIterator[DocumentRuntime]:
+    """Hold a consistent translator, dictionary and model for one unit."""
+    state = request.app.state
+    runtime = state.local_runtime
+    services = state if runtime is None else runtime.acquire()
+    try:
+        yield DocumentRuntime(
+            services.term_service, services.translator, services.llm_config,
+            state.translation_cache,
+        )
+    finally:
+        if runtime is not None:
+            runtime.release(services)
 
 
 # --------------------------------------------------------------------------
@@ -354,7 +380,15 @@ def device_llm_guard(request: Request, device: Device) -> LlmCallGuard:
 
     async def before_llm_call() -> None:
         await require_active_device(request, device)
-        request.app.state.llm_budget()
+        budget = request.app.state.llm_budget
+        try:
+            budget()
+        except LLMTranslationError:
+            # A provider quota refusal has the same public error code. Only
+            # a local refusal has a window whose recovery time we know.
+            if getattr(request.state, "document_device", None) is not None:
+                request.state.document_retry_after = budget.retry_after()
+            raise
 
     return before_llm_call
 
@@ -404,6 +438,10 @@ async def authenticated_device(
         HTTPAuthorizationCredentials | None, Depends(BEARER_SCHEME)
     ] = None,
 ) -> Device:
+    # The document body gate already charged the admission window.
+    admitted: Device | None = getattr(request.state, "document_device", None)
+    if admitted is not None:
+        return admitted
     device = await verified_device(request, presented)
     store: DeviceStore = request.app.state.device_store
     if not request.app.state.rate_limiter.allow(device.device_id):
@@ -498,7 +536,14 @@ def require_dictionary_ready(request: Request) -> None:
     ready". That is the line this guard must not cross - it refuses the known
     first-run state, it never turns an arbitrary failure into a 503.
     """
-    if getattr(core_services(request), "terms_ready", True):
+    services = core_services(request)
+    if getattr(request.state, "document_device", None) is not None:
+        runtime = request.app.state.local_runtime
+        if runtime is not None:
+            # Inspect only the immutable readiness flag. Each unit takes
+            # its own lease when it actually needs the live handles.
+            services = runtime.generation
+    if getattr(services, "terms_ready", True):
         return
     LOGGER.warning(
         "dictionary not ready route=%s request_id=%s",

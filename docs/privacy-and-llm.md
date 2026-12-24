@@ -48,6 +48,23 @@ The shared beta is first-come, has no per-visitor fairness guarantee and no SLA;
 see [Public Beta Site](sites.md) and the live
 [privacy notice](https://wuwaterm.denia-official.chatgpt.site/privacy).
 
+## Document translation sends the whole manuscript to Core
+
+Each request to [the document endpoint](api/document-translation-v1.md)
+sends the **entire original text**, even for one selected range, to the
+Core service you choose. This includes submitted translations and, for
+edited passages, any machine translations from before the edits. Resuming
+sends that state again. Only send personal glossary hits and translation
+memory examples when separately authorized. Keep private tag contents,
+URLs and variable values locally. Visible hints are sent to Core.
+
+Core assembles model requests per unit. They can contain earlier bilingual
+context, names, choices, profiles and the supplied personal references.
+Core keeps no durable manuscript or resume session. The existing in-memory
+translation cache can reuse unit results. Document request logs exclude
+source, target, edit baselines and references. The configured model provider
+may have its own retention policy.
+
 ## Semantic Review Sends Both Texts
 
 Pair review (`POST /v1/reviews`, `review-v1`/`review-v2`) is dictionary-only
@@ -58,7 +75,7 @@ holds for review targeting (`POST /v1/reviews/targets`, `targeted-review-v1`)
 and repair preview (`POST /v1/reviews/repair-preview`, `targeted-repair-v1`),
 whose log lines carry segment, span and outcome counts only. Semantic review (`POST /v1/semantic-reviews`,
 `semantic-review-v1`, [ADR 0018](adr/0018-semantic-review.md)) is a separate,
-model-backed path, and it sends more than translation does:
+model-backed path, and it sends the following data:
 
 - the source segment **and** the submitted translation of that segment, each
   at most 2,000 Unicode scalars;

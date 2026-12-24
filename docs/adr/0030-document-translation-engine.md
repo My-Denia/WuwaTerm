@@ -1,6 +1,6 @@
 # ADR 0030: One Core engine for document translation
 
-- Status: Accepted (internal engine only)
+- Status: Accepted
 - Date: 2026-12-24
 
 ## Problem
@@ -54,8 +54,21 @@ client requests one unit at a time, Core chooses the next unit.
 The first change shares the iterator in
 [`document_translation.py`](../../src/wuwaterm/document_translation.py)
 between the presets. Existing `allow_long_text` JSON and SSE requests use
-`legacy_long`, including their whole-document archive context. This change
-adds no HTTP route or capability and migrates no client.
+`legacy_long`, including their whole-document archive context. The initial engine change shipped without an HTTP route.
+
+The [document API](../api/document-translation-v1.md) exposes plain and
+protected translation together. Each pending unit holds one generation of
+the dictionary, knowledge base and model. Acquiring it after the unit event
+lets a settings change affect the next unit while protecting in-flight work.
+A completed unit releases that generation before delivery. Fixed-generation
+callers can use the same iterator through the library.
+
+The client retains private formatting. It sends only visible text, insertion
+points and hints. Core validates placeholders and returns pieces indexed
+by the original visible strings. Groups too large to fit at one offset
+remain on the client because a zero-length unit cannot be resumed by range.
+Consecutive completed spans form a history block while both sides fit
+1,800 scalars. Replay and live translation apply this same rule.
 
 The document API and protected structures must ship together before clients
 migrate. Remove each client's translation loop as it migrates. Once released

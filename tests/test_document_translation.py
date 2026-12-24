@@ -193,3 +193,35 @@ def test_confirmation_belongs_to_its_own_entry(entries, choice, expected):
     assert [(pair.source, pair.target, pair.authority) for pair in observed] == [
         ("秧秧", expected, "human")
     ]
+
+
+@pytest.mark.parametrize("more", [False, True])
+def test_delivery_stops_before_replaying_a_trailing_gap(monkeypatch, more):
+    from wuwaterm import document_translation as engine
+    from wuwaterm.application import TranslationOutcome
+
+    source = "风" * 4000
+    job = DocumentRequest(
+        source,
+        False,
+        scope=((0, 10), (3990, 4000)) if more else ((0, 10),),
+        max_units=1,
+    )
+    visited = []
+    feed = engine._History.feed
+
+    def track(self, index, *args):
+        visited.append(index)
+        feed(self, index, *args)
+
+    monkeypatch.setattr(engine._History, "feed", track)
+
+    async def translate(call):
+        return engine.UnitResult(TranslationOutcome("llm", "Wind."))
+
+    async def run():
+        return [event async for event in engine.translate_document(job, translate)]
+
+    events = asyncio.run(run())
+    assert events[-1].reason == ("unit_limit" if more else None)
+    assert visited == [0]
