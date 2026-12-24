@@ -585,18 +585,18 @@ def test_phrase_mining_boundaries_and_official_casing(tmp_path: Path) -> None:
         # Numeric rank templates must collapse instead of inflating co-occurrence.
         (
             "LoadingTipsText_23_TipsText",
-            "测试模板词条效果额外提高10%持续5秒。",
-            "Synthetic template clause increases effect by 10% for 5s.",
+            "触发测试模板效果额外提高10%持续5秒。",
+            "Activating Rank Template increases effect by 10% for 5s.",
         ),
         (
             "LoadingTipsText_24_TipsText",
-            "测试模板词条效果额外提高20%持续5秒。",
-            "Synthetic template clause increases effect by 20% for 5s.",
+            "触发测试模板效果额外提高20%持续5秒。",
+            "Activating Rank Template increases effect by 20% for 5s.",
         ),
         (
             "LoadingTipsText_25_TipsText",
-            "测试模板词条效果额外提高30%持续5秒。",
-            "Synthetic template clause increases effect by 30% for 5s.",
+            "触发测试模板效果额外提高30%持续5秒。",
+            "Activating Rank Template increases effect by 30% for 5s.",
         ),
     ]
     for lang, col in (("zh-Hans", 1), ("zh-Hant", 1), ("en", 2)):

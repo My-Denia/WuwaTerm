@@ -331,8 +331,9 @@ _MAX_HINT_CHARS = 64
 _MAX_SENSE_SURFACES = 6
 _MAX_ANCHOR_SURFACES = 8
 # Empirical Dice floor for mined ``kb_phrases`` rows entering translation
-# prompts (only 0.0 and 0.60 were compared on the offline corpus).
-_MIN_PHRASE_DICE = 0.60
+# prompts: 0.50 recovers mid-Dice terms such as ``Tune=谐度`` (0.557) with zero
+# out-of-scope regressions, whereas 0.00 leaks low-Dice noise (e.g. 0.364).
+_MIN_PHRASE_DICE = 0.50
 _EN_PHRASE_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:['\u2019-][A-Za-z0-9]+)*")
 _CJK_START = "\u3400"
 _CJK_END = "\u9fff"
