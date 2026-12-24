@@ -424,6 +424,15 @@ export function runReducer(state, event) {
       if (!added.length || !['running', 'paused', 'waiting', 'stopped'].includes(state.phase)) return state;
       return { ...state, items: [...state.items, ...added].sort((a, b) => a.index - b.index) };
     }
+    case 'size': {
+      // Core says how many units a translation run has; the count shown until then came from the editor's segments.
+      if (!['running', 'paused', 'waiting', 'stopped'].includes(state.phase)) return state;
+      const items = state.items.filter(i => i.index < event.total || i.status !== 'queued');
+      for (let index = items.length; index < event.total; index += 1) {
+        items.push({ key: `tr#${index}`, index, status: 'queued', code: null, attempt: 0 });
+      }
+      return items.length === state.items.length ? state : { ...state, items };
+    }
     case 'skip':
       // The segment text changed under the run: neither a success nor a failure.
       return item && (item.status === 'queued' || item.status === 'sending')

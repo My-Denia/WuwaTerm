@@ -41,7 +41,7 @@ import { warmupTextKernel } from './structure-worker-client.ts';
 import type { UiLanguage } from './ui-language.ts';
 import { replaceWithStructured, replaceWithText, replaceWithWorkfile } from './workbench-document-ops.ts';
 import { formatEnvelopeOf, restoreFormatEnvelope, restoreParagraphProtection } from './workbench-protection.ts';
-import type { EntityProfile } from './document-anchor.ts';
+import type { EntityProfile } from './entity-profiles.ts';
 import type {
   CompatibleCopyTarget, Draft, ExportArtifact, ImportFileLike, ImportOutcome, PendingStructuredImport, PendingWorkfile,
   Report, Resolution, SemanticState, Snapshot,

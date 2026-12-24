@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { createCanonicalComputer, type CanonicalComputer } from '../../../lib/canonical-worker-client';
-import type { EntityProfile } from '../../../lib/document-anchor';
+import type { EntityProfile } from '../../../lib/entity-profiles';
 import { leaveGuardActive, manuscriptSaveView } from '../../../lib/manuscript.js';
 import type { Choice, Draft, FormatEnvelopeV6, ParagraphProtectionEntry, SemanticState, SessionBasis, Snapshot } from '../../../lib/workbench-model';
 

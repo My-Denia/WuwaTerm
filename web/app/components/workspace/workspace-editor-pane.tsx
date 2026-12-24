@@ -10,7 +10,7 @@ import type { UiLanguage } from '../../../lib/ui-language';
 import { isLocalCore, usesSharedQuota } from '../../../lib/ui-runtime';
 import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
 import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
-import { translationRequestFlags } from '../../../lib/workbench-store';
+import { userMemoryContextOn as sharingSupported } from '../../../lib/workbench-store';
 import type { CompatibleCopyTarget, ScalarOffset } from '../../../lib/workbench-model';
 import {
   EditorSurfaceAdapter,
@@ -214,7 +214,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const snapshot = useWorkbenchSelector(doc, selectEditorPaneSnapshot, shallowEqual);
   // A translation that can go on has its continue button; starting it over is not offered beside it.
   const canResumeRun = useWorkbenchSelector(doc, useCallback(() => doc.canResumeTranslateRun(), [doc]));
-  const { userMemoryContextOn } = translationRequestFlags(snapshot.capabilities, snapshot.includePromptReferences);
+  const userMemoryContextOn = sharingSupported(snapshot.capabilities);
   const {
     draft, choices, reports, historyLength, documentCheckpoint,
     phase, translating, sourceDirtyForTranslation, error,
@@ -635,11 +635,11 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             </div>
           </div>
         ) : null}
-        {translationStream.totalSegments > translationStream.segments.length && (
+        {translationStream.totalSegments > translationStream.completedSegments && (
           <ul className="stream-skeleton-list" data-testid="streaming-skeleton-list">
-            {Array.from({ length: Math.min(4, translationStream.totalSegments - translationStream.segments.length) }, (_, idx) => (
+            {Array.from({ length: Math.min(4, translationStream.totalSegments - translationStream.completedSegments) }, (_, idx) => (
               <li className="stream-skeleton-row" key={idx}>
-                {fill(m.streaming.skeletonSegment, { n: translationStream.segments.length + idx + 1 })}
+                {fill(m.streaming.skeletonSegment, { n: translationStream.completedSegments + idx + 1 })}
               </li>
             ))}
           </ul>
@@ -683,48 +683,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         </div>
         {streamReadyExpanded && (
           <pre className="stream-preview-text" data-testid="stream-ready-preview">{translationStream.previewText}</pre>
-        )}
-      </section>
-    )}
-    {translationStream?.status === 'incomplete' && (
-      <section className="stream-incomplete-banner" role="alert" data-testid="stream-incomplete-banner">
-        <div className="stream-banner-head">
-          <div>
-            <strong>{m.streaming.incompleteTitle}</strong>
-            <p className="stream-banner-hint">{m.streaming.incompleteHint}</p>
-          </div>
-          <div className="stream-banner-actions">
-            {translationStream.previewText && (
-              <button
-                type="button"
-                className={`chip-button${streamCopyState === 'incomplete' ? ' chip-copied' : ''}`}
-                data-testid="stream-incomplete-copy"
-                onClick={() => void copyStreamPreview('incomplete', translationStream.previewText)}
-              >
-                {streamCopyState === 'incomplete' ? m.streaming.copied : m.streaming.copyPreview}
-              </button>
-            )}
-            <button
-              type="button"
-              className="secondary-button"
-              data-testid="stream-incomplete-retry"
-              disabled={!source.trim() || phase === 'loading' || translating || translationClosed}
-              onClick={onTranslateInReview}
-            >
-              {m.streaming.incompleteRetry}
-            </button>
-            <button
-              type="button"
-              className="text-button"
-              data-testid="stream-incomplete-dismiss"
-              onClick={() => doc.dismissTranslationStream()}
-            >
-              {m.streaming.incompleteDismiss}
-            </button>
-          </div>
-        </div>
-        {translationStream.previewText && (
-          <pre className="stream-preview-text" data-testid="stream-incomplete-preview">{translationStream.previewText}</pre>
         )}
       </section>
     )}

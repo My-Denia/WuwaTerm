@@ -689,6 +689,7 @@ export function DocumentWorkspace() {
     doc.editText(side, value, {
       ...(edit.composing ? { composing: true } : {}),
       ...(edit.range ? { range: edit.range } : {}),
+      ...(edit.typed ? { typed: edit.typed } : {}),
     });
   function addAlignment(omit = false, whole = false) {
     doc.recordAlignment(whole ? null : sourceEditor.current?.selection() ?? null, omit || whole ? null : targetEditor.current?.selection() ?? null, omit, whole);

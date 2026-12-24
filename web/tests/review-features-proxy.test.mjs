@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  parseReviewRequest, parseSemanticReviewRequest, parseTranslationRequest, proxyReviewRequest,
+  parseReviewRequest, parseSemanticReviewRequest, proxyReviewRequest,
 } from '../lib/wuwaterm-proxy.js';
 import { REASON_VALUES } from '../lib/manuscript.js';
 import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
@@ -176,11 +176,9 @@ test('/api/reviews takes up to 64 KiB; every other endpoint keeps 32 KiB', async
   }));
   assert.equal(streamed.response.status, 413);
   assert.equal(cancelled, true);
-  // The other endpoints: 32,768 passes the size check (it is not valid JSON input here, so 400), 32,769 is 413.
-  const translation = await parseTranslationRequest(request('/api/translations', `${json({ text: '今汐' })}${' '.repeat(32_768 - Buffer.byteLength(json({ text: '今汐' }), 'utf8'))}`));
-  assert.equal(translation.ok, true);
-  const translationBig = await parseTranslationRequest(request('/api/translations', `${json({ text: '今汐' })}${' '.repeat(32_769 - Buffer.byteLength(json({ text: '今汐' }), 'utf8'))}`));
-  assert.equal(translationBig.response.status, 413);
+  // The other endpoints keep 32,768: at the limit the body is read (400, not JSON), one byte more is too large.
+  const atLimit = await parseSemanticReviewRequest(request('/api/semantic-reviews', ' '.repeat(32_768)));
+  assert.equal(atLimit.response.status, 400);
   const semantic = await parseSemanticReviewRequest(request('/api/semantic-reviews', ' '.repeat(32_769)));
   assert.equal(semantic.response.status, 413);
   const semanticOver = await parseSemanticReviewRequest(request('/api/semantic-reviews', ' '.repeat(40_000)));

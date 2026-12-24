@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import { openManuscript } from '../helpers/semantic-routes.mjs';
 import { expectEditorValue, fillEditor, openInspectorTab, openReview } from '../helpers/editor.mjs';
 import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
+import { fulfillDocument } from '../helpers/document-fake.mjs';
 
 const BASE = process.env.WUWATERM_BROWSER_URL ?? '';
 
@@ -23,7 +24,7 @@ async function open(page, query = '', matches = DEFAULT_MATCHES) {
   const requests = { terms: 0, reviews: 0 };
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
-    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: [], request_id: 'synthetic' } });
+    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: ['document-translation-v1'], request_id: 'synthetic' } });
     if (path === '/api/pool') return route.fulfill({ json: POOL });
     if (path === '/api/terms') {
       requests.terms += 1;
@@ -68,7 +69,7 @@ test('moving a no-match query asks before replacing unsaved work, stops the old 
   await page.addInitScript(() => {
     const originalFetch = window.fetch;
     window.fetch = (input, init) => {
-      if (new URL(String(input), location.href).pathname === '/api/translations') {
+      if (new URL(String(input), location.href).pathname === '/api/documents/translations') {
         window.oldTranslationSignal = init.signal;
         return originalFetch(input, { ...init, signal: undefined });
       }
@@ -78,11 +79,9 @@ test('moving a no-match query asks before replacing unsaved work, stops the old 
   let release;
   const held = new Promise(resolve => { release = resolve; });
   await open(page, '', []);
-  await page.route('**/api/translations', async route => {
+  await page.route('**/api/documents/translations', async route => {
     await held;
-    await route.fulfill({ json: {
-      kind: 'llm', text: 'Old result', direction: 'en', dictionary_miss: true, request_id: 'old-translation',
-    } });
+    await fulfillDocument(route, route.request().postDataJSON(), 'Old result', { requestId: 'old-translation' });
   });
   try {
     await page.locator('#review-source').fill('旧输入');
@@ -96,7 +95,7 @@ test('moving a no-match query asks before replacing unsaved work, stops the old 
     await dialog.getByRole('button', { name: '替换原文', exact: true }).click();
     expect(await page.evaluate(() => window.oldTranslationSignal.aborted)).toBe(true);
     await expect(page.locator('#review-source')).toHaveValue('新查询');
-    const response = page.waitForResponse('**/api/translations');
+    const response = page.waitForResponse('**/api/documents/translations');
     release();
     await (await response).finished();
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));

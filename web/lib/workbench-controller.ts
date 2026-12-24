@@ -10,8 +10,10 @@ import {
   validateEntityProfileDraft,
   type EntityProfile,
   type EntityProfileValidationErrorCode,
-} from './document-anchor.ts';
-import type { EditRangeHint } from './editor-coords.ts';
+} from './entity-profiles.ts';
+import { changeOf, followDraft, startLedger } from './document-plan.ts';
+import { directionOf } from './direction.js';
+import type { EditRangeHint, TypedChanges } from './editor-coords.ts';
 import { emptyTargetedReview, isLong, sessionReviewFeatures, type RepairPreviewResult } from './long-review.ts';
 import { initialRun } from './semantic-run.js';
 import { emptySemantic, mapSemanticEdit, reconcileState, semanticSegmentViews } from './semantic-state.js';
@@ -280,7 +282,6 @@ export class WorkbenchController {
       tmPrepareGeneration: 0,
       tmPrepareReplaceDraft: null,
       tmSimilarIndex: null,
-      establishedRenderingsCache: null,
       runGeneration: 0,
       runAbort: null,
       inflight: null,
@@ -472,7 +473,6 @@ export class WorkbenchController {
     this.rt.tmPrepareGeneration += 1;
     this.rt.inflight = null;
     this.rt.translateRun = null;
-    this.rt.establishedRenderingsCache = null;
     this.translationBaselines.clear();
   }
 
@@ -501,11 +501,44 @@ export class WorkbenchController {
     }
     if (!changed) return;
     const next = { ...prev, ...patch };
+    if (next.draft !== prev.draft) followDraft(prev.draft, next.draft);
     this.state = next;
     for (const listener of this.listeners) listener();
+    this.interruptRequests(prev, next);
     if (next.semantic.results !== prev.semantic.results || next.semantic.decisions !== prev.semantic.decisions) {
       this.scheduleReconcileSemantic();
     }
+  }
+
+  /**
+   * A changed source or direction makes the request in flight useless, and withdrawing the sharing consent takes back what it
+   * carries: both cut it at once. Other changes wait for the unit in flight and reach the next request.
+   */
+  private interruptRequests(prev: WorkbenchSnapshot, next: WorkbenchSnapshot): void {
+    const textChanged = next.draft !== prev.draft
+      && (next.draft.source !== prev.draft.source || directionOf(next.draft) !== directionOf(prev.draft));
+    const revoked = prev.sendUserMemoryReferences && !next.sendUserMemoryReferences;
+    if (!textChanged && !revoked) return;
+    this.rt.pairAbort?.abort();
+    if (revoked && this.rt.docAbort) {
+      this.rt.docAbort.abort();
+      this.rt.docAbort = null;
+      this.rt.activeStream = null;
+      this.setState({ translating: false, inFlight: false, translationStream: null });
+    }
+    const sending = this.state.run.kind === 'translate' ? this.state.run.items.find(item => item.status === 'sending') : undefined;
+    if (!sending) return;
+    this.rt.runAbort?.abort();
+    this.rt.runAbort = null;
+    this.rt.inflight = null;
+    // A revoked consent pauses the run: continuing sends the unit again without the references.
+    if (revoked && !textChanged) {
+      this.dispatchRun({ type: 'pause' });
+      this.dispatchRun({ type: 'failed', key: sending.key, code: 'consent', classification: { action: 'wait', seconds: 0 } });
+      return;
+    }
+    runFail(this.host, { type: 'failed', key: sending.key, code: 'translateTargetChanged', classification: { action: 'stop' }, now: this.clock.now() });
+    this.setState({ notice: 'sem:translateTargetChanged' });
   }
 
   private scheduleReconcileSemantic(): void {
@@ -562,6 +595,7 @@ export class WorkbenchController {
     this.rt.columnChangeAttempt += 1;
     this.abortRunInternal();
     this.rt.documentEpoch += 1;
+    if (nextPatch.draft) startLedger(nextPatch.draft);
     this.setState({
       alignmentInvalidations: [],
       structuredFormat: null,
@@ -615,7 +649,6 @@ export class WorkbenchController {
     }
     this.rt.targetedAbort?.abort();
     this.rt.targetedAbort = null;
-    this.rt.establishedRenderingsCache = null;
     this.translationBaselines.clear();
   }
 
@@ -721,6 +754,10 @@ export class WorkbenchController {
         inFlight = false;
       }
       nextSemantic = mapSemanticEdit(nextSemantic, before.draft, next, splices) as SemanticState;
+      followDraft(before.draft, next, () => ({
+        source: splices?.source ? [changeOf(splices.source, next.source)] : undefined,
+        target: splices?.target ? [changeOf(splices.target, next.target)] : undefined,
+      }));
       nextDraft = next;
       sourceDirtyForTranslation = false;
       contextTrimmed = false;
@@ -915,13 +952,7 @@ export class WorkbenchController {
         });
       }
     }
-    if (this.rt.translateRun) {
-      delete this.rt.translateRun.stepPromptReferences;
-      if (this.rt.translateRun.staged) {
-        delete this.rt.translateRun.staged.segmentPromptReferences;
-      }
-    }
-    this.rt.establishedRenderingsCache = null;
+    if (this.rt.translateRun?.staged) delete this.rt.translateRun.staged.segmentPromptReferences;
     this.setState({ documentPromptReference: null, segmentPromptReferences: {} });
   }
   setNotice(notice: NoticeState): void { this.setState({ notice }); }
@@ -1033,7 +1064,7 @@ export class WorkbenchController {
   // ---- Document edits & choices ----
 
   edit(next: Draft, message: NoticeState = ''): void { editDraft(this.host, next, message); }
-  editText(side: 'source' | 'target', value: string, options: { composing?: boolean; coalesce?: boolean; range?: EditRangeHint } = {}): void { docEditText(this.host, side, value, options); }
+  editText(side: 'source' | 'target', value: string, options: { composing?: boolean; coalesce?: boolean; range?: EditRangeHint; typed?: TypedChanges } = {}): void { docEditText(this.host, side, value, options); }
   /** Stores the user's pick; null follows the source language. */
   setDirection(direction: 'en' | 'zh' | null): void {
     if (direction !== this.state.draft.direction) docSetDirection(this.host, direction);
@@ -1119,7 +1150,7 @@ export class WorkbenchController {
   retryFailedRunItems(): void { runRetryFailed(this.host); }
   resetRun(): void { runReset(this.host); }
   stopRun(): void { this.resetRun(); }
-  resumableTranslate(d: Draft = this.state.draft, semanticState: SemanticState = this.state.semantic, basis: SessionBasis = this.state.basis, last = this.state.lastTranslation): 'known' | 'guess' | null {
+  resumableTranslate(d: Draft = this.state.draft, semanticState: SemanticState = this.state.semantic, basis: SessionBasis = this.state.basis, last = this.state.lastTranslation): 'known' | 'guess' | 'blocked' | null {
     return tmResumableTranslate(this.host, d, semanticState, basis, last);
   }
   canResumeTranslateRun(): boolean { return tmCanResumeTranslateRun(this.host); }

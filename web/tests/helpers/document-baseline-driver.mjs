@@ -15,14 +15,13 @@ import { resolveTmAutoReuseBasisFromRuntime, tmDisplayMatchBasis } from '../../l
 import { createWorkbenchController } from '../../lib/workbench-controller.ts';
 import { isRunActive } from '../../lib/workbench-store.ts';
 import {
+  parseDocumentTranslationRequest,
   parseReviewRequest,
-  parseTranslationRequest,
   proxyCapabilitiesRequest,
   proxyDictionaryRequest,
+  proxyDocumentTranslationRequest,
   proxyMetaRequest,
   proxyReviewRequest,
-  proxyTranslationRequest,
-  proxyTranslationStreamRequest,
 } from '../../lib/wuwaterm-proxy.js';
 
 export const FIXTURES = fileURLToPath(new URL('../../../tests/fixtures/document-translation-baseline/', import.meta.url));
@@ -36,8 +35,8 @@ const REQUIRED_CAPABILITIES = [
   'user-memory-context-v1',
   'long-doc-ledger-v1',
   'prompt-references-v1',
-  'translation-stream-v1',
   'knowledge-retrieval-v1',
+  'document-translation-v1',
 ];
 
 export function loadText(spec) {
@@ -110,12 +109,10 @@ export async function startStack(backendRoot) {
 // The Next route handlers under app/api/, without Next.
 async function route(environment, request) {
   const { pathname } = new URL(request.url);
-  if (pathname === '/api/translations' || pathname === '/api/translations/stream') {
-    const parsed = await parseTranslationRequest(request);
+  if (pathname === '/api/documents/translations') {
+    const parsed = await parseDocumentTranslationRequest(request);
     if (!parsed.ok) return parsed.response;
-    return pathname === '/api/translations'
-      ? proxyTranslationRequest({ environment, input: parsed.input })
-      : proxyTranslationStreamRequest({ environment, input: parsed.input, signal: request.signal });
+    return proxyDocumentTranslationRequest({ environment, input: parsed.input, signal: request.signal });
   }
   if (pathname === '/api/reviews') {
     const parsed = await parseReviewRequest(request);
@@ -163,14 +160,20 @@ function chooseLongTerm(doc, step) {
   assert.equal(doc.chooseLong(step.segment, { source: finding.source }, candidate), true, `the choice for ${step.surface} was not recorded`);
 }
 
-/** Run one scenario; `responses` replays frozen answers, `null` records new ones. */
-export async function runScenario(stack, scenario, responses) {
-  const source = loadText(scenario.source);
-  const inputs = { source };
+/** The texts a scenario types or loads, by the names its recording refers to them with. */
+export function scenarioInputs(scenario) {
+  const inputs = { source: loadText(scenario.source) };
   if (scenario.target !== undefined) inputs.target = loadText(scenario.target);
   scenario.steps.forEach((step, index) => {
     if (step.text !== undefined) inputs[`step${index}`] = loadText(step.text);
   });
+  return inputs;
+}
+
+/** Run one scenario; `responses` replays frozen answers, `null` records new ones. */
+export async function runScenario(stack, scenario, responses) {
+  const inputs = scenarioInputs(scenario);
+  const { source } = inputs;
   const core = await stack.control('start', {
     responses,
     defects: scenario.upstream?.defects ?? [],
@@ -201,7 +204,7 @@ export async function runScenario(stack, scenario, responses) {
     // The pool admits one upstream call per second; move its gate back instead of sleeping.
     await environment.DB.prepare('UPDATE shared_pool SET second_key = second_key - 5 WHERE id = 1').first();
     const response = route(environment, new Request(new URL(url, 'https://web.example.test'), init));
-    if (url.startsWith('/api/translations') && ++translationRequests === pauseAt) doc.pauseRun();
+    if (url === '/api/documents/translations' && ++translationRequests === pauseAt) doc.pauseRun();
     const settled = await response;
     if (!settled.ok) failures.push(`${url} ${settled.status} ${await settled.clone().text()}`);
     return settled;

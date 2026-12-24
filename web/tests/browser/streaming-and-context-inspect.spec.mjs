@@ -3,6 +3,7 @@ import { msg } from '../../lib/messages.ts';
 import { expectEditorValue, fillEditor, openMoreLookups, setEditorSelection } from '../helpers/editor.mjs';
 import { BASE, fillPair, openManuscript, poolBody, switchTo } from '../helpers/semantic-routes.mjs';
 import { dictionary, echo, FRESH_MATCHER_REVISION, hash } from '../fixtures/manuscript.mjs';
+import { fulfillDocument } from '../helpers/document-fake.mjs';
 
 const M = msg('zh');
 const REV = 'a'.repeat(64);
@@ -14,65 +15,25 @@ const storageState = page => page.evaluate(async () => ({
   idb: typeof indexedDB?.databases === 'function' ? (await indexedDB.databases()).length : 0,
 }));
 
-function sseBody(events) {
-  return events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join('');
-}
-
-test('streaming translation shows progressive preview, preserves manual target edits, and does not fallback after partial stream error', async ({ page }) => {
-  let syncCalls = 0;
-  let streamCall = 0;
-
+test('a translation edited while in flight is offered, never written over the edit', async ({ page }) => {
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/pool') return route.fulfill({ json: poolBody() });
     if (path === '/api/capabilities') {
       return route.fulfill({
-        json: {
-          capabilities: ['translation-stream-v1', 'knowledge-inspect-v1', 'translation-context-v1'],
-          request_id: 'caps-stream',
-        },
+        json: { capabilities: ['document-translation-v1', 'knowledge-inspect-v1', 'translation-context-v1'], request_id: 'caps-stream' },
       });
     }
-    if (path === '/api/translations') {
-      syncCalls += 1;
-      return route.fulfill({
-        json: { kind: 'llm', text: 'SYNC_FALLBACK', direction: 'en', dictionary_miss: false, request_id: 'sync-1' },
-      });
-    }
-    if (path === '/api/translations/stream') {
-      streamCall += 1;
-      if (streamCall === 1) {
-        // Delay slightly so the user can edit the target while streaming is in flight.
-        await new Promise(resolve => setTimeout(resolve, 350));
-        return route.fulfill({
-          status: 200,
-          headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store' },
-          body: sseBody([
-            ['start', { request_id: 'req-s1', protocol_version: 1, direction: 'en', total_segments: 2, segments: [{ index: 0, start: 0, end: 5 }, { index: 1, start: 5, end: 10 }] }],
-            ['segment', { index: 0, start: 0, end: 5, text: 'Jinhsi arrives.\n\n', kind: 'llm', dictionary_miss: false, preview: true }],
-            ['segment', { index: 1, start: 5, end: 10, text: 'Echo awakens.', kind: 'llm', dictionary_miss: false, preview: true }],
-            ['complete', { kind: 'llm', text: 'Jinhsi arrives.\n\nEcho awakens.', direction: 'en', dictionary_miss: false, request_id: 'req-s1' }],
-          ]),
-        });
-      }
-      // Second call fails after first segment: must keep incomplete preview and NOT call /api/translations!
-      return route.fulfill({
-        status: 200,
-        headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store' },
-        body: sseBody([
-          ['start', { request_id: 'req-s2', protocol_version: 1, direction: 'en', total_segments: 2, segments: [{ index: 0, start: 0, end: 5 }, { index: 1, start: 5, end: 10 }] }],
-          ['segment', { index: 0, start: 0, end: 5, text: 'Partial segment one.', kind: 'llm', dictionary_miss: false, preview: true }],
-          ['error', { request_id: 'req-s2', code: 'llm_unavailable', message: 'stream cut', completed_segments: 1, retryable: true }],
-        ]),
-      });
+    if (path === '/api/documents/translations') {
+      // Delay slightly so the user can edit the target while the request is in flight.
+      await new Promise(resolve => setTimeout(resolve, 350));
+      return fulfillDocument(route, route.request().postDataJSON(), 'Jinhsi arrives.\n\nEcho awakens.', { requestId: 'req-s1' });
     }
     throw new Error(`Unexpected API request: ${path}`);
   });
 
   await page.goto(BASE + '/');
   await expect(page.locator('.pool-strip')).toContainText('100', { timeout: 30_000 });
-
-  // 1. Trigger streaming translation and immediately edit target manually -> manual edit MUST survive!
   await page.locator('#review-source').fill('今汐来了。\n\n声骸觉醒。');
   await page.locator('.manuscript-editor-pane form button[type="submit"]').click();
   await page.locator('#review-target').fill('Manual draft kept.');
@@ -81,23 +42,13 @@ test('streaming translation shows progressive preview, preserves manual target e
   await expect(readyBanner).toBeVisible({ timeout: 10_000 });
   await expect(readyBanner).toContainText(M.streaming.readyTitle);
   await expect(page.locator('#review-target')).toHaveValue('Manual draft kept.');
-  expect(syncCalls).toBe(0);
 
-  // View preview inside banner, then Adopt and verify undo restores manual draft.
+  // View preview inside banner, then Adopt.
   await page.getByTestId('stream-ready-view').click();
   await expect(page.getByTestId('stream-ready-preview')).toContainText('Echo awakens.');
   await page.getByTestId('stream-ready-adopt').click();
   await expect(page.locator('#review-target')).toHaveValue('Jinhsi arrives.\n\nEcho awakens.');
   await expect(readyBanner).toHaveCount(0);
-
-  // 2. Partial failure after segment 1 retains incomplete preview and sends 0 sync fallback calls.
-  await page.locator('#review-source').fill('今汐出发。\n\n夜归集结。');
-  await page.locator('.manuscript-editor-pane form button[type="submit"]').click();
-  const incompleteBanner = page.getByTestId('stream-incomplete-banner');
-  await expect(incompleteBanner).toBeVisible({ timeout: 10_000 });
-  await expect(incompleteBanner).toContainText(M.streaming.incompleteTitle);
-  await expect(page.getByTestId('stream-incomplete-preview')).toContainText('Partial segment one.');
-  expect(syncCalls).toBe(0);
   expect(await storageState(page)).toEqual({ local: 0, session: 0, idb: 0 });
 });
 

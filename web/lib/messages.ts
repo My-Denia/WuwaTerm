@@ -547,7 +547,8 @@ const zh = {
     localized_terms_unavailable: '此服务没有四语词典，可切回中英查词。',
     official_collisions_unavailable: '此服务不支持批量官方词重名检查。',
     knowledge_inspect_unavailable: '已改用词典和知识库查询。',
-    translation_stream_unavailable: '当前服务端未启用流式翻译，已回退到常规翻译。',
+    document_translation_unavailable: '翻译需要更新 Core，术语查询可用。',
+    document_too_long: '稿件超过 20 万字，请分成几份再翻译。',
   },
   streaming: {
     previewAria: '流式渐进译文预览',
@@ -564,10 +565,6 @@ const zh = {
     readyHide: '收起',
     readyAdopt: '采纳',
     readyIgnore: '忽略',
-    incompleteTitle: '未完成预览（可复制或重试）',
-    incompleteHint: '翻译中断，已收到的部分保留。',
-    incompleteRetry: '重试',
-    incompleteDismiss: '清除预览',
     skeletonSegment: '第 {n} 段等待译文…',
   },
   contextInspect: {
@@ -1955,7 +1952,8 @@ const en: typeof zh = {
     localized_terms_unavailable: 'No four-language list here; switch back to ZH–EN.',
     official_collisions_unavailable: 'This service has no batch official-term check.',
     knowledge_inspect_unavailable: 'Used dictionary and knowledge lookup instead.',
-    translation_stream_unavailable: 'Used standard translation instead.',
+    document_translation_unavailable: 'Translation needs a newer Core; term lookup still works.',
+    document_too_long: 'The manuscript is over 200,000 characters. Split it into parts before translating.',
   },
   streaming: {
     previewAria: 'Streaming translation preview',
@@ -1972,10 +1970,6 @@ const en: typeof zh = {
     readyHide: 'Hide',
     readyAdopt: 'Adopt',
     readyIgnore: 'Dismiss',
-    incompleteTitle: 'Incomplete preview (copy or retry)',
-    incompleteHint: 'Translation stopped early; what arrived is kept.',
-    incompleteRetry: 'Retry',
-    incompleteDismiss: 'Clear preview',
     skeletonSegment: 'Waiting for segment {n}…',
   },
   contextInspect: {

@@ -12,11 +12,11 @@ import {
 } from '../../lib/knowledge-query.js';
 import { createNodeEnvironment } from '../../lib/runtime/node.js';
 import {
+  parseDocumentTranslationRequest,
   parseKnowledgeQueryRequest,
-  parseTranslationRequest,
   proxyCapabilitiesRequest,
+  proxyDocumentTranslationRequest,
   proxyKnowledgeQueryRequest,
-  proxyTranslationRequest,
 } from '../../lib/wuwaterm-proxy.js';
 import { requireBackendRoot } from './backend-source.mjs';
 
@@ -165,80 +165,54 @@ test('live Core /v1/knowledge/query passes Web parser, BFF strict K1 validator, 
   assert.equal(filtered.hits[0].en, 'Glacio');
 });
 
-test('live Core /v1/translations: ordinary 5-key unchanged, opt-in prompt_references and retrieval_mode work end to end', async () => {
-  // 1. Plain translation keeps exact 5 keys.
+/** One unit through the Web parser and proxy to the live Core; the segment the browser gets. */
+async function translate(body) {
   await advanceSecond();
-  const plainParsed = await parseTranslationRequest(new Request('https://web.example.test/api/translations', {
+  const parsed = await parseDocumentTranslationRequest(new Request('https://web.example.test/api/documents/translations', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ text: '今汐带领夜归前进。', to: 'en' }),
+    body: JSON.stringify(body),
   }));
-  assert.equal(plainParsed.ok, true);
-  const plainRes = await proxyTranslationRequest({ environment, input: plainParsed.input });
-  const plainBody = await plainRes.json();
-  assert.equal(plainRes.status, 200, JSON.stringify(plainBody));
-  assert.deepEqual(Object.keys(plainBody).sort(), ['dictionary_miss', 'direction', 'kind', 'request_id', 'text']);
-  assert.equal(plainBody.kind, 'llm');
+  assert.equal(parsed.ok, true);
+  const res = await proxyDocumentTranslationRequest({ environment, input: parsed.input });
+  const text = await res.text();
+  assert.equal(res.status, 200, text);
+  const data = /event: segment\ndata: (.+)/u.exec(text)?.[1];
+  assert.ok(data, text);
+  return JSON.parse(data);
+}
 
-  // 2. Opt-in include_prompt_references: true with context.retrieval_mode='lexical' returns real locked_term + domain_knowledge.
-  await advanceSecond();
-  const optInParsed = await parseTranslationRequest(new Request('https://web.example.test/api/translations', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      text: '今汐带领夜归前进。',
-      to: 'en',
-      context: { retrieval_mode: 'lexical' },
-      include_prompt_references: true,
-    }),
-  }));
-  assert.equal(optInParsed.ok, true);
-  const optInRes = await proxyTranslationRequest({ environment, input: optInParsed.input });
-  const optInBody = await optInRes.json();
-  assert.equal(optInRes.status, 200, JSON.stringify(optInBody));
-  assert.deepEqual(
-    Object.keys(optInBody).sort(),
-    ['dictionary_miss', 'direction', 'kind', 'prompt_references', 'request_id', 'text'],
-  );
-  assert.equal(optInBody.prompt_references.calls.length, 1);
-  assert.equal(optInBody.prompt_references.calls[0].outcome, 'response_received');
-  assert.equal(optInBody.prompt_references.calls[0].knowledge_revision, handshakeData.knowledge_revision);
-  assert.deepEqual(optInBody.prompt_references.knowledge_revisions, [handshakeData.knowledge_revision]);
+test('live Core /v1/documents/translations: opt-in prompt_references and retrieval_mode work end to end', async () => {
+  const source = '今汐带领夜归前进。';
+  // 1. Not asked for: no references.
+  const plain = await translate({ source, to: 'en' });
+  assert.equal(plain.kind, 'llm');
+  assert.equal(plain.prompt_references, undefined);
+
+  // 2. include_prompt_references with retrieval_mode='lexical' returns real locked_term + domain_knowledge.
+  const optIn = await translate({ source, to: 'en', retrieval_mode: 'lexical', include_prompt_references: true });
+  assert.equal(optIn.prompt_references.calls.length, 1);
+  assert.equal(optIn.prompt_references.calls[0].outcome, 'response_received');
+  assert.equal(optIn.prompt_references.calls[0].knowledge_revision, handshakeData.knowledge_revision);
+  assert.deepEqual(optIn.prompt_references.knowledge_revisions, [handshakeData.knowledge_revision]);
   assert.ok(
-    optInBody.prompt_references.items.some(i => (i.kind === 'locked_term' || i.kind === 'dictionary_reference') && i.zh === '今汐' && i.en === 'Jinhsi'),
-    JSON.stringify(optInBody.prompt_references.items),
+    optIn.prompt_references.items.some(i => (i.kind === 'locked_term' || i.kind === 'dictionary_reference') && i.zh === '今汐' && i.en === 'Jinhsi'),
+    JSON.stringify(optIn.prompt_references.items),
   );
   assert.ok(
-    optInBody.prompt_references.items.some(i => i.kind === 'domain_knowledge' && i.entity_id === 'faction:midnight_rangers'),
-    JSON.stringify(optInBody.prompt_references.items),
+    optIn.prompt_references.items.some(i => i.kind === 'domain_knowledge' && i.entity_id === 'faction:midnight_rangers'),
+    JSON.stringify(optIn.prompt_references.items),
   );
 
-  // 3. context.retrieval_mode='off' suppresses domain_knowledge items.
-  await advanceSecond();
-  const offRes = await proxyTranslationRequest({
-    environment,
-    input: {
-      text: '今汐带领夜归前进。',
-      to: 'en',
-      context: { retrieval_mode: 'off' },
-      include_prompt_references: true,
-    },
-  });
-  const offBody = await offRes.json();
-  assert.equal(offRes.status, 200, JSON.stringify(offBody));
-  assert.deepEqual(offBody.prompt_references.knowledge_revisions, []);
-  assert.equal(offBody.prompt_references.items.some(i => i.kind === 'domain_knowledge'), false);
+  // 3. retrieval_mode='off' suppresses domain_knowledge items.
+  const off = await translate({ source, to: 'en', retrieval_mode: 'off', include_prompt_references: true });
+  assert.deepEqual(off.prompt_references.knowledge_revisions, []);
+  assert.equal(off.prompt_references.items.some(i => i.kind === 'domain_knowledge'), false);
 
   // 4. Exact dictionary hit (no LLM call) with include_prompt_references: true returns empty arrays.
-  await advanceSecond();
-  const exactRes = await proxyTranslationRequest({
-    environment,
-    input: { text: '今汐', to: 'en', include_prompt_references: true },
-  });
-  const exactBody = await exactRes.json();
-  assert.equal(exactRes.status, 200, JSON.stringify(exactBody));
-  assert.equal(exactBody.kind, 'exact');
-  assert.deepEqual(exactBody.prompt_references, {
+  const exact = await translate({ source: '今汐', to: 'en', include_prompt_references: true });
+  assert.equal(exact.kind, 'exact');
+  assert.deepEqual(exact.prompt_references, {
     calls: [],
     items: [],
     knowledge_revisions: [],

@@ -1,5 +1,5 @@
 // Pure, zero-dependency surface matching and structural text parsing helpers
-// shared by `lib/document-anchor.ts` and `lib/tm-term-promote.ts`.
+// shared by `lib/entity-profiles.ts` and `lib/tm-term-promote.ts`.
 // All span coordinates are Unicode scalar offsets (`Array.from`).
 
 export const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;

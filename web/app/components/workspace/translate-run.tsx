@@ -103,6 +103,7 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
         onClick={() => void doc.startTranslateRun()}>{fill(s.translateFrom, { n: guess.target + 1 })}</button>{copyControls}{children}</div>
     </div> : mismatch}
     {blankLong && !runActive && !resumeRun && <div className="long-translate"><p>{s.translateLongHint}</p></div>}
+    {resumeText === 'blocked' && !showRun && <div className="long-translate"><p>{s.translateUnplacedHint}</p></div>}
     {resumeText === 'known' && !showRun && <div className="long-translate">
       <p>{s.translateResumeHint}</p>
       <div className="actions">{translate}{continueButton}{children}</div>

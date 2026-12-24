@@ -10,6 +10,7 @@ import {
 } from '../../lib/translation-memory.ts';
 import { fixture, freshApiReport, dictionary as fixtureDictionary } from '../fixtures/manuscript.mjs';
 import { expectEditorValue, fillEditor, openInspectorTab, openMoreLookups, setEditorSelection } from '../helpers/editor.mjs';
+import { fulfillDocument } from '../helpers/document-fake.mjs';
 
 const BASE = process.env.WUWATERM_BROWSER_URL ?? '';
 const SCREENSHOT_DIR = '/tmp/wuwaterm-web-tm-freshness-verify';
@@ -76,7 +77,7 @@ async function open(page, options = {}) {
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/capabilities') {
-      return route.fulfill({ json: { capabilities: ['translation-context-v1'], request_id: 'synthetic' } });
+      return route.fulfill({ json: { capabilities: ['translation-context-v1', 'document-translation-v1'], request_id: 'synthetic' } });
     }
     if (path === '/api/pool') return route.fulfill({ json: POOL });
     if (path === '/api/meta') {
@@ -84,12 +85,11 @@ async function open(page, options = {}) {
       if (options.metaHandler) return options.metaHandler(route, traffic);
       return route.fulfill({ json: META });
     }
-    if (path === '/api/translations') {
+    if (path === '/api/documents/translations') {
       const body = route.request().postDataJSON();
       traffic.translations.push(body);
-      return route.fulfill({
-        json: { kind: 'llm', text: 'Auto model output that must never enter TM.', direction: 'en', dictionary_miss: true, request_id: 'synthetic-translation' },
-      });
+      return fulfillDocument(route, body, 'Auto model output that must never enter TM.',
+        { requestId: 'synthetic-translation', extra: { dictionary_miss: true } });
     }
     if (path === '/api/reviews') {
       const body = route.request().postDataJSON();
@@ -784,7 +784,7 @@ test('direct /api/dictionary identity, P1-03 partial-target guard, and batch inc
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/capabilities') {
       return route.fulfill({
-        json: { capabilities: ['dictionary-identity-v1', 'structure-check-v1', 'translation-context-v1'], request_id: 'cap-live' },
+        json: { capabilities: ['dictionary-identity-v1', 'structure-check-v1', 'translation-context-v1', 'document-translation-v1'], request_id: 'cap-live' },
       });
     }
     if (path === '/api/pool') return route.fulfill({ json: POOL });
@@ -819,12 +819,10 @@ test('direct /api/dictionary identity, P1-03 partial-target guard, and batch inc
         },
       });
     }
-    if (path === '/api/translations') {
+    if (path === '/api/documents/translations') {
       const body = route.request().postDataJSON();
       traffic.translations.push(body);
-      return route.fulfill({
-        json: { kind: 'llm', text: 'Edited Para 3 translated.', direction: 'en', dictionary_miss: false, request_id: 'tr-live' },
-      });
+      return fulfillDocument(route, body, 'Edited Para 3 translated.', { requestId: 'tr-live' });
     }
     throw new Error(`Unexpected API request: ${path}`);
   });
@@ -866,7 +864,7 @@ test('direct /api/dictionary identity, P1-03 partial-target guard, and batch inc
   await expectEditorValue(page, '#review-target', "First: Jinhsi Energy Regen +10%.\n\nLast: ATK +30%.");
 
   // Now clear target and run incremental translation on identical 3-paragraph source:
-  // all 3 segments reuse from verified TM with 0 /api/translations calls, 0 /api/structure-checks HTTP calls (verified locally via WASM), and non-text receipt!
+  // all 3 segments reuse from verified TM with 0 translation requests, 0 /api/structure-checks HTTP calls (verified locally via WASM), and non-text receipt!
   await fillEditor(page, '#review-target', '');
   await page.getByRole('button', { name: semanticMsg('zh').translateLong, exact: true }).click();
   await expectEditorValue(

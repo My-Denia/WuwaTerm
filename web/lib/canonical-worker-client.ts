@@ -5,7 +5,7 @@
 // Transparently falls back to synchronous canonicalOf() in Node/test/SSR or on
 // async Worker error, preserving exact canonical results for in-flight requests.
 // Zero React imports.
-import type { EntityProfile } from './document-anchor.ts';
+import type { EntityProfile } from './entity-profiles.ts';
 import { canonicalOf } from './workbench-store.ts';
 import type { Choice, Draft, FormatEnvelopeV6, ParagraphProtectionEntry, SemanticState, SessionBasis, Snapshot } from './workbench-model.ts';
 

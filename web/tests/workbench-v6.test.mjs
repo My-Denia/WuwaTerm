@@ -10,6 +10,7 @@ import { setSharedTextKernelClientOverride } from '../lib/structure-worker-clien
 import { applyAutoPropagateToDraft } from '../lib/workbench-segment-filter.ts';
 import { parseCsv, parseSrt, parseStructuredJson } from '../lib/structured-formats.ts';
 import { segmentParagraphs } from '../lib/tm-segment.ts';
+import { documentRoute } from './helpers/document-fake.mjs';
 
 const fileOf = (name, text) => {
   const bytes = new TextEncoder().encode(text);
@@ -332,12 +333,7 @@ test('whole-document machine translation replaces the target and clears old prot
   const v6 = maker.save().content;
   assert.equal(JSON.parse(v6).paragraph_protection.length, 2);
 
-  const doc = createWorkbenchController({
-    post: async () => ({
-      response: new Response(JSON.stringify({ text: 'Machine target.' }), { status: 200, headers: { 'content-type': 'application/json' } }),
-      value: { text: 'Machine target.' },
-    }),
-  });
+  const doc = createWorkbenchController({ streamPost: documentRoute(() => 'Machine target.').streamPost });
   await doc.importFile(fileOf('wuwaterm-manuscript.json', v6));
   assert.equal(doc.getSnapshot().paragraphProtection.length, 2);
   await doc.translateInReview();

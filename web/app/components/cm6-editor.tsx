@@ -564,7 +564,11 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
                     newToUtf16: applied.newToUtf16,
                   }
                 : undefined;
-            const edit: EditorEdit = range ? { composing: isComposing, range } : { composing: isComposing };
+            const edit: EditorEdit = {
+              composing: isComposing,
+              ...(range ? { range } : {}),
+              ...(applied?.ranges ? { typed: { base: prevRaw, ranges: applied.ranges } } : {}),
+            };
             onEditRef.current(nextRaw, edits.length > 1 ? { ...edit, scattered: true } : edit);
           }
 

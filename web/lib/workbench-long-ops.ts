@@ -65,6 +65,7 @@ import type {
 import { chars, slice, sliceEquals, type WorkbenchHost } from './workbench-store.ts';
 import { runFailure } from './workbench-transport.ts';
 import { directionOf } from './direction.js';
+import { followDraft } from './document-plan.ts';
 
 export async function runStructureChecks(host: WorkbenchHost): Promise<void> {
   const state = host.getState();
@@ -643,6 +644,9 @@ export async function previewConsistencyFix(
         }
       }
     }
+    followDraft(draft, applied.draft, () => ({
+      target: patches.map(p => ({ start: p.docSpan.start, oldEnd: p.docSpan.end, inserted: p.replacement })),
+    }));
     host.commit({
       draft: applied.draft,
       invalidated: applied.invalidated,

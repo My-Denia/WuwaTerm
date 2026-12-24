@@ -8,7 +8,7 @@ import {
   type EntityProfileEditTarget,
   type EntityProfilePronoun,
   type EntityProfileValidationErrorCode,
-} from '../../../lib/document-anchor';
+} from '../../../lib/entity-profiles';
 import {
   DOCUMENT_ANCHOR_ENTITY_PROFILE_PRONOUNS,
   LONG_DOC_LEDGER_LIMITS,

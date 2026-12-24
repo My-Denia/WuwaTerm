@@ -1,7 +1,7 @@
 'use client';
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
-import { applyDomChangesToRaw, diffDomChange, domUtf16ToScalar, normalizeLineBreaks, rawSpanFromDomRange, scalarToDomUtf16, type EditRangeHint } from '../../lib/editor-coords';
+import { applyDomChangesToRaw, diffDomChange, domUtf16ToScalar, normalizeLineBreaks, rawSpanFromDomRange, scalarToDomUtf16, type EditRangeHint, type TypedChanges } from '../../lib/editor-coords';
 import { highlightSegments } from '../../lib/review-report.js';
 import type { ScalarOffset, Span } from '../../lib/workbench-model';
 import { MarkdownPreview } from './markdown-preview';
@@ -32,7 +32,7 @@ export type EditorSurfaceHandle = {
 
 export type { EditRangeHint };
 /** `scattered`: one transaction changed several places at once, as moving or indenting lines does. */
-export type EditorEdit = { composing: boolean; range?: EditRangeHint; scattered?: boolean };
+export type EditorEdit = { composing: boolean; range?: EditRangeHint; scattered?: boolean; typed?: TypedChanges };
 
 export type EditorHighlightKind =
   | 'term-verified'
