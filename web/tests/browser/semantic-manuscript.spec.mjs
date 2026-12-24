@@ -50,11 +50,11 @@ test('the result export counts handled issues and never claims sentence meaning 
   expect(result.semantic_review.items.map(item => item.status).sort()).toEqual(['accepted', 'ignored', 'pending']);
 });
 
-test('a saved v2 manuscript with an ignored issue comes back as history with the ignore kept, and saves back byte for byte', async ({ page }) => {
+test('a saved manuscript with an ignored issue comes back as history with the ignore kept, and saves back byte for byte', async ({ page }) => {
   await handleTrio(page, { accept: false });
   const saved = (await downloadFrom(page, '保存稿件')).text;
   const file = JSON.parse(saved);
-  expect(file.format).toBe('wuwaterm-manuscript-v2');
+  expect(file.format).toBe('wuwaterm-manuscript-v8');
   expect(file.semantic_decisions.map(d => d.decision)).toEqual(['ignored']);
   expect(file.semantic_history).toHaveLength(1);
 
@@ -72,11 +72,11 @@ test('a saved v2 manuscript with an ignored issue comes back as history with the
   expect((await downloadFrom(page, '保存稿件')).text).toBe(saved);
 });
 
-test('a v2 manuscript with an applied suggestion keeps its decisions through clear and import and saves back byte for byte', async ({ page }) => {
+test('a manuscript with an applied suggestion keeps its decisions through clear and import and saves back byte for byte', async ({ page }) => {
   await handleTrio(page);
   const saved = (await downloadFrom(page, '保存稿件')).text;
   const file = JSON.parse(saved);
-  expect(file.format).toBe('wuwaterm-manuscript-v2');
+  expect(file.format).toBe('wuwaterm-manuscript-v8');
   expect(file.semantic_decisions.map(d => d.decision).sort()).toEqual(['accepted', 'ignored']);
   await page.getByRole('button', { name: '清空稿件', exact: true }).click();
   await page.getByLabel('选择稿件文件').setInputFiles(buffer(saved));
@@ -96,7 +96,7 @@ test('a page without semantic review keeps the decisions of an imported v2 manus
   await expect(plain.locator('.semantic-track')).toHaveCount(0);
   const resaved = JSON.parse((await downloadFrom(plain, '保存稿件')).text);
   const original = JSON.parse(saved);
-  expect(resaved.format).toBe('wuwaterm-manuscript-v2');
+  expect(resaved.format).toBe('wuwaterm-manuscript-v8');
   expect(resaved.semantic_decisions).toEqual(original.semantic_decisions);
   expect(resaved.semantic_texts).toEqual(original.semantic_texts);
   expect(resaved.semantic_history).toEqual(original.semantic_history);

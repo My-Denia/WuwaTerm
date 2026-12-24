@@ -31,8 +31,8 @@ import { filterExactLocalizedMatches } from '../../lib/localized-terms.js';
 import {
   CAPABILITY_LOCALIZED_TERMS,
   CAPABILITY_LOCALIZED_TERMS_CANDIDATES,
-  CAPABILITY_TRANSLATION_CONTEXT,
 } from '../../lib/semantic-review.js';
+import { CAPABILITY_DOCUMENT_TRANSLATION } from '../../lib/document-wire.js';
 import { useRuntime, useRuntimeStore } from '../../lib/runtime-provider';
 import { numberLocale } from '../../lib/ui-language';
 import { isSelfHosted } from '../../lib/ui-runtime';
@@ -895,7 +895,7 @@ export function DocumentWorkspace() {
   const localizedTermsOn = !!capabilities?.includes(CAPABILITY_LOCALIZED_TERMS);
   const localizedTermsCandidatesOn = localizedTermsOn && !!capabilities?.includes(CAPABILITY_LOCALIZED_TERMS_CANDIDATES);
   const promptRefsOn = !!capabilities?.includes(CAPABILITY_PROMPT_REFERENCES);
-  const contextOn = !!capabilities?.includes(CAPABILITY_TRANSLATION_CONTEXT);
+  const contextOn = !!capabilities?.includes(CAPABILITY_DOCUMENT_TRANSLATION);
 
   const { sourceHighlights, targetHighlights, omittedHighlights } = useMemo(
     () => buildWorkspaceHighlights({

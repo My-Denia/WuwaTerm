@@ -1,6 +1,7 @@
 // Dedicated Web Worker for off-main-thread canonical manuscript serialization.
 // Keeps keystroke latency flat on large manuscripts (up to 44 MiB v5 workfiles).
 import type { EntityProfile } from './entity-profiles.ts';
+import type { TranslationState } from './ownership-state.ts';
 import { canonicalOf } from './workbench-store.ts';
 import type { Choice, Draft, FormatEnvelopeV6, ParagraphProtectionEntry, SemanticState, SessionBasis, Snapshot } from './workbench-model.ts';
 
@@ -14,6 +15,7 @@ type CanonicalWorkerRequest = {
   formatEnvelope?: FormatEnvelopeV6 | null;
   paragraphProtection?: readonly ParagraphProtectionEntry[];
   entityProfiles?: readonly EntityProfile[];
+  translationState: TranslationState;
 };
 
 type CanonicalWorkerResponse = {
@@ -22,11 +24,12 @@ type CanonicalWorkerResponse = {
 };
 
 self.addEventListener('message', (event: MessageEvent<CanonicalWorkerRequest>) => {
-  const { id, draft, choices, reports, semantic, basis, formatEnvelope, paragraphProtection, entityProfiles } = event.data;
+  const { id, draft, choices, reports, semantic, basis, formatEnvelope, paragraphProtection, entityProfiles, translationState } = event.data;
   const canonical = canonicalOf(draft, choices, reports, semantic, basis, {
     formatEnvelope: formatEnvelope ?? null,
     paragraphProtection: paragraphProtection ?? [],
     entityProfiles: entityProfiles ?? [],
+    translationState,
   });
   const reply: CanonicalWorkerResponse = { id, canonical };
   self.postMessage(reply);

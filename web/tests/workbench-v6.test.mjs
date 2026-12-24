@@ -223,7 +223,7 @@ test('a saved v6 manuscript reopens with its skeleton and protection, keeps swit
     doc.editText('target', scenario.target);
     const saved = doc.save();
     const v6 = JSON.parse(saved.content);
-    assert.equal(v6.format, 'wuwaterm-manuscript-v6', scenario.name);
+    assert.equal(v6.format, 'wuwaterm-manuscript-v8', scenario.name);
     assert.deepEqual(v6.paragraph_protection.map(e => [e.target_index, e.origin]),
       scenario.target.split('\n\n').map((_, i) => [i, 'manual']), scenario.name);
     const exported = await doc.exportStructured();
@@ -309,20 +309,20 @@ test('a confirmed segment is held as confirmed protection with its source hash a
   assert.equal(doc.recordConfirmedTargetProtection(9, '今汐'), false, 'an unknown segment changes nothing');
 });
 
-test('ordinary target typing never creates protection, so an ordinary manuscript keeps its lowest format', () => {
+test('ordinary target typing never creates protection in an ordinary manuscript', () => {
   const doc = createWorkbenchController();
   doc.replaceWithText('今汐出发。\n\n声骸出现。');
   doc.editText('target', 'Jinhsi.\n\nEcho.');
   const snapshot = doc.getSnapshot();
   assert.deepEqual(snapshot.paragraphProtection, []);
   assert.equal(snapshot.formatEnvelope, null);
-  assert.equal(JSON.parse(doc.save().content).format, 'wuwaterm-manuscript-v1');
+  assert.deepEqual(JSON.parse(doc.save().content).paragraph_protection, []);
   // A structured skeleton is one of the four cases that do maintain protection.
   const structured = createWorkbenchController();
   return structured.importFile(fileOf('table.csv', 'id,zh,en\n1,今汐,Jinhsi\n')).then(() => {
     structured.editText('target', 'Jinhsi edited');
     assert.equal(structured.getSnapshot().paragraphProtection.length, 1);
-    assert.equal(JSON.parse(structured.save().content).format, 'wuwaterm-manuscript-v6');
+    assert.equal(JSON.parse(structured.save().content).paragraph_protection.length, 1);
   });
 });
 

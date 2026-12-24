@@ -11,7 +11,7 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { changeOf, documentOf, editedByHand, followDraft, hasWritten, planOf, startDocument } from './draft-ownership.ts';
+import { changeOf, documentOf, editedByHand, followDraft, isUnsaid, planOf, settleUnsaid, startDocument } from './draft-ownership.ts';
 import { directionOf } from './direction.js';
 import type { EditRangeHint, TypedChanges } from './editor-coords.ts';
 import { emptyTargetedReview, isLong, sessionReviewFeatures, type RepairPreviewResult } from './long-review.ts';
@@ -286,7 +286,6 @@ export class WorkbenchController {
       runAbort: null,
       inflight: null,
       translateRun: null,
-      inferred: false,
       pairAbort: null,
       waitTimeout: null,
       waitInterval: null,
@@ -602,9 +601,9 @@ export class WorkbenchController {
     if (nextPatch.draft) {
       startDocument(nextPatch.draft);
       // A state this page translated itself, brought back by undo, is not one read from its texts.
-      this.rt.inferred = !!nextPatch.draft.target.trim() && !hasWritten(nextPatch.draft);
+      settleUnsaid(nextPatch.draft);
     }
-    const opened = nextPatch.draft && this.rt.inferred ? nextPatch.draft : null;
+    const opened = nextPatch.draft && isUnsaid(nextPatch.draft) ? nextPatch.draft : null;
     this.setState({
       alignmentInvalidations: [],
       structuredFormat: null,
@@ -731,7 +730,6 @@ export class WorkbenchController {
     notice: code,
     remember: push = true,
     invalidated,
-    contextTrimmed: keepContextTrimmed,
     extraPatch,
   }: CommitInput): number | null {
     const before = this.state;
@@ -775,7 +773,6 @@ export class WorkbenchController {
       sourceDirtyForTranslation = false;
       contextTrimmed = false;
     }
-    if (keepContextTrimmed !== undefined) contextTrimmed = keepContextTrimmed;
     if (update) {
       nextSemantic = update(nextSemantic);
     }

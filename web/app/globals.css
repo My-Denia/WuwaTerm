@@ -823,9 +823,8 @@ footer div { display:flex; gap:20px; }
 .term-patches del { opacity: .72; }
 
 /* Streaming progressive preview, edit-protected ready banner, and incomplete preview banner. */
-.streaming-preview-card,.stream-ready-banner,.stream-incomplete-banner { margin-top:14px; padding:12px 14px; border:1px solid var(--line); border-radius:10px; background:var(--raised); font-size:13px; line-height:1.65; min-width:0; max-width:100%; overflow-wrap:anywhere; }
+.streaming-preview-card,.stream-ready-banner { margin-top:14px; padding:12px 14px; border:1px solid var(--line); border-radius:10px; background:var(--raised); font-size:13px; line-height:1.65; min-width:0; max-width:100%; overflow-wrap:anywhere; }
 .stream-ready-banner { border-color:var(--ok-line); background:var(--ok-bg); color:var(--ok-text); }
-.stream-incomplete-banner { border-color:var(--warn-line); background:var(--warn-bg); color:var(--warn-text); }
 .streaming-preview-head,.stream-banner-head { display:flex; flex-wrap:wrap; align-items:flex-start; justify-content:space-between; gap:8px 12px; }
 .streaming-preview-tag { display:inline-flex; align-items:center; padding:2px 8px; border:1px solid var(--line-strong); border-radius:999px; background:var(--surface); color:var(--muted); font-size:11px; font-weight:600; }
 .streaming-preview-card progress { width:100%; height:6px; margin-top:8px; accent-color:var(--accent); }
