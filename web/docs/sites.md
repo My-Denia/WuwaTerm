@@ -212,7 +212,8 @@ the findings of one answer and the resolutions of one request to 128, and
 sends both on every review-v2 request, and only there. The BFF forwards the
 header only when the client sent it (an unknown or repeated token, or a token on a
 review-v1 request, is `site_invalid_request`), accepts up to 64 KiB for
-`/api/reviews` and `/api/structure-checks` (32 KiB everywhere else) and keeps 32
+`/api/reviews` and `/api/structure-checks` (32 KiB elsewhere, except the document
+route below) and keeps 32
 findings, 32 resolutions and seven keys for a client that did not ask. A service
 that does not know the features answers in the old shape, which is still read.
 
@@ -512,7 +513,7 @@ another admission. This is not a time-based deletion promise.
 | Translation | 30 admissions and 12,000 raw Unicode characters / UTC day |
 | Optional meta | 60 admissions / UTC day |
 | Review | 60 admissions / UTC day; does not increment translation or character counters |
-| Inputs | query <=200 trimmed Unicode characters; translation <=2,000 raw characters; review source and target each <=2,000 raw characters; streamed body <=32,768 bytes (65,536 for reviews and structure checks) |
+| Inputs | query <=200 trimmed Unicode characters; translation <=2,000 raw characters; review source and target each <=2,000 raw characters; streamed body <=32,768 bytes (65,536 for reviews and structure checks, 4 MiB for document translation) |
 
 Terms, translations and reviews have independent daily counters. Disabling translation,
 exhausting its count or character pool, or VPS model unavailability does not
@@ -524,8 +525,14 @@ daily cap or infrastructure failure.
 One atomic conditional SQLite UPSERT checks and increments all applicable
 counters. No read-then-write race or partial multi-counter reservation.
 Database clock determines the windows. Admission precedes exactly one BFF
-fetch. There is no automatic retry or refund on error, cancellation, ambiguous
-DB response or upstream timeout. Missing/invalid settings, missing D1, a failed
+fetch. There is no automatic retry, and no refund on error, cancellation,
+ambiguous DB response or upstream timeout, with one exception:
+`/api/documents/translations` sends the whole manuscript and lets Core pick one
+unit of it. Admission reserves what is still untranslated, at most 2,000
+characters. The announced unit hands back the difference; a request that ends
+before any unit hands back the whole reservation. Only the characters come back,
+never the request count, and only on the day that was charged. A refund that
+fails leaves the pool over-charged. Missing/invalid settings, missing D1, a failed
 reservation query and acquisition exceeding 1s fail closed, with no upstream
 call. Rejected requests do not count as admitted requests.
 

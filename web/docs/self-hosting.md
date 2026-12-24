@@ -289,6 +289,7 @@ provision credentials using the proxy's normal administration procedure.
 
 ```nginx
 location ~ ^/private(?:/|$) {
+    client_max_body_size 4m; # a translation request carries the whole manuscript
     auth_basic "Private workbench";
     auth_basic_user_file /etc/nginx/private-workbench-users;
     include /etc/nginx/private-workbench-edge.conf;

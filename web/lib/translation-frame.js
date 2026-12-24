@@ -19,16 +19,15 @@ export class TranslationStreamParseError extends Error {
   }
 }
 
-/** Decode one block. `parsed` is the event cut to the fields this Web reads; `raw` is all of it, for the sensitive-value check.
- * Terminal payloads have different upstream and browser contracts, so their caller judges them.
+/**
+ * The event name and data of one block, joined as the SSE format says.
  * @param {string} rawBlock
  */
-export function decodeStreamFrame(rawBlock) {
-  const lines = rawBlock.split(/\r\n|\n|\r/u);
+export function readSseBlock(rawBlock) {
   let eventName = '';
   const dataLines = [];
   let hasComment = false;
-  for (const line of lines) {
+  for (const line of rawBlock.split(/\r\n|\n|\r/u)) {
     if (!line) continue;
     if (line.startsWith(':')) {
       hasComment = true;
@@ -41,13 +40,22 @@ export function decodeStreamFrame(rawBlock) {
     if (field === 'event') eventName = value;
     else if (field === 'data') dataLines.push(value);
   }
-  if (!eventName && dataLines.length === 0) return { eventName, hasComment, parsed: null, raw: null };
-  if (!eventName || dataLines.length === 0) {
+  return { eventName, data: dataLines.join('\n'), hasComment };
+}
+
+/** Decode one block. `parsed` is the event cut to the fields this Web reads; `raw` is all of it, for the sensitive-value check.
+ * Terminal payloads have different upstream and browser contracts, so their caller judges them.
+ * @param {string} rawBlock
+ */
+export function decodeStreamFrame(rawBlock) {
+  const { eventName, data, hasComment } = readSseBlock(rawBlock);
+  if (!eventName && !data) return { eventName, hasComment, parsed: null, raw: null };
+  if (!eventName || !data) {
     throw new TranslationStreamParseError('malformed_frame', 'SSE frame missing event or data field');
   }
   let raw;
   try {
-    raw = JSON.parse(dataLines.join('\n'));
+    raw = JSON.parse(data);
   } catch {
     throw new TranslationStreamParseError('invalid_json', `Invalid JSON in SSE ${eventName} event`);
   }

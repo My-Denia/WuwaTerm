@@ -1,5 +1,12 @@
 import { decodeStreamFrame, FRAME_SEPARATOR } from './translation-frame.js';
-import { admitRequest, configuredUpstream, coreAuth, sensitiveToUpstream } from './hosted-core.js';
+import { admitRequest, configuredUpstream, coreAuth, refundCharacters, sensitiveToUpstream } from './hosted-core.js';
+import {
+  CAPABILITY_DOCUMENT_TRANSLATION,
+  decodeDocumentFrame,
+  pendingScalars,
+  unitIsPending,
+  validDocumentRequest,
+} from './document-wire.js';
 import { boundedText, nonEmptyString, retryAfterSeconds } from './wire-text.js';
 import { pickWire, wireShape } from './wire-pick.js';
 export { configuredUpstream, runtimeEnvironment } from './hosted-core.js';
@@ -85,6 +92,10 @@ import {
 
 const MAX_UPSTREAM_BYTES = 65_536;
 const MAX_SITE_REQUEST_BYTES = 32_768;
+// Only /api/documents/translations: the whole manuscript travels with every request, up to Core's own limit for that route.
+const MAX_SITE_DOCUMENT_REQUEST_BYTES = 4 * 1024 * 1024;
+// The most one translation unit can be charged: the shared pool's per-request ceiling.
+const MAX_UNIT_CHARACTERS = 2_000;
 // Only /api/reviews: a dense review-v2 request (up to 128 resolutions) is larger than the 32 KiB every other endpoint allows.
 const MAX_SITE_REVIEW_REQUEST_BYTES = 65_536;
 // Opt-in review-v2 features a client asks for in X-WuwaTerm-Review-Features (comma-separated, any order, no repeats):
@@ -142,6 +153,8 @@ const ERROR_STATUSES = Object.freeze({
   targeted_review_unavailable: 503,
   targeted_repair_unavailable: 503,
   translation_stream_unavailable: 503,
+  document_translation_unavailable: 503,
+  done_misaligned: 422,
 });
 
 // The Core statuses whose JSON error body carries a code the client sees, mapped by `projectApiError`; every other status keeps the
@@ -151,7 +164,7 @@ const PROJECTED_ERROR_STATUSES = Object.freeze([400, 401, 403, 413, 422, 429, 50
 const API_ERROR_CODES = new Set([
   'unauthorized', 'forbidden', 'rate_limited', 'payload_too_large',
   'invalid_request', 'input_too_long', 'llm_unavailable',
-  'llm_budget_exhausted', 'knowledge_unavailable', 'localized_terms_unavailable', 'internal',
+  'llm_budget_exhausted', 'knowledge_unavailable', 'localized_terms_unavailable', 'internal', 'done_misaligned',
 ]);
 
 function jsonResponse(status, body, extraHeaders) {
@@ -581,7 +594,7 @@ function compatibleErrorStatus(code, status) {
     401: ['unauthorized'],
     403: ['forbidden'],
     413: ['payload_too_large'],
-    422: ['input_too_long', 'invalid_request'],
+    422: ['input_too_long', 'invalid_request', 'done_misaligned'],
     429: ['rate_limited'],
     500: ['internal'],
     503: ['internal', 'llm_unavailable', 'llm_budget_exhausted', 'knowledge_unavailable', 'localized_terms_unavailable'],
@@ -607,7 +620,7 @@ async function projectApiError(upstream, controller, configured, upstreamUrl, en
     return errorResponse('upstream_schema_mismatch');
   }
   const response = errorResponse(projectedReason, body.request_id);
-  if (endpoint === 'v1/translations' && projectedReason === 'upstream_rate_limited') {
+  if ((endpoint === 'v1/translations' || endpoint === 'v1/documents/translations') && projectedReason === 'upstream_rate_limited') {
     const seconds = retryAfterSeconds(upstream.headers.get('retry-after'));
     if (seconds !== undefined && !sensitiveToUpstream({ seconds }, configured, upstreamUrl)) {
       response.headers.set('retry-after', String(seconds));
@@ -1071,6 +1084,208 @@ function projectStreamFrame(rawBlock, {
   return { ok: false };
 }
 
+// Opens one of Core's event streams. `response` is the refusal to hand on as it is; otherwise `upstream` is a 200 event stream
+// whose deadline and caller cancellation stay armed until `cleanup`.
+async function openCoreEventStream({ configured, path, errorEndpoint, body, fetchImpl, timeoutMs, signal }) {
+  const upstreamUrl = new URL(path, configured.baseUrl);
+  const auth = coreAuth(configured);
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const onCallerAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      clearTimeout(timer);
+      controller.abort();
+      return { response: errorResponse('upstream_network_error') };
+    }
+    signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  const cleanup = () => {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onCallerAbort);
+  };
+  const refuse = (response) => {
+    cleanup();
+    return { response };
+  };
+
+  let upstream;
+  try {
+    upstream = await fetchImpl(upstreamUrl, {
+      method: 'POST',
+      headers: {
+        accept: 'text/event-stream',
+        'content-type': 'application/json',
+        ...auth.headers,
+      },
+      body: JSON.stringify(body),
+      cache: 'no-store',
+      credentials: auth.credentials,
+      redirect: 'manual',
+      signal: controller.signal,
+    });
+  } catch {
+    return refuse(errorResponse(timedOut ? 'upstream_timeout' : 'upstream_network_error'));
+  }
+
+  if (upstream.status >= 300 && upstream.status < 400) return refuse(rejectUpstream(upstream, 'upstream_redirect'));
+  if (PROJECTED_ERROR_STATUSES.includes(upstream.status)) {
+    try {
+      if (!strictJsonContentType(upstream.headers.get('content-type') ?? '')) {
+        return { response: rejectUpstream(upstream, 'upstream_invalid_content_type') };
+      }
+      return { response: await projectApiError(upstream, controller, configured, upstreamUrl, errorEndpoint) };
+    } finally {
+      cleanup();
+    }
+  }
+  if (upstream.status === 404) return refuse(rejectUpstream(upstream, 'upstream_not_found'));
+  if (upstream.status !== 200) {
+    return refuse(rejectUpstream(upstream, upstream.status >= 500 ? 'upstream_unavailable' : 'upstream_network_error'));
+  }
+  if (!strictEventStreamContentType(upstream.headers.get('content-type') ?? '') || !upstream.body) {
+    return refuse(rejectUpstream(upstream, 'upstream_invalid_content_type'));
+  }
+  return { upstream, upstreamUrl, controller, cleanup, hasTimedOut: () => timedOut };
+}
+
+// Passes Core's event stream on frame by frame. `project` judges each frame; `errorFrame` words the proxy's own final event when
+// the limits or the protocol break; `finish` runs once when the stream ends, however it ends.
+function relayEventStream({ opened, signal, project, errorFrame, finish = async () => {} }) {
+  const { upstream, controller, cleanup, hasTimedOut } = opened;
+  const upstreamReader = upstream.body.getReader();
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  let buffer = '';
+  let totalBytes = 0;
+  let closed = false;
+
+  // One SSE event frame is limited by its UTF-8 byte size, not by UTF-16 code units: CJK text is one
+  // code unit per character but three UTF-8 bytes. Checked per complete frame and on the unclosed remainder.
+  const frameBytes = text => encoder.encode(text).byteLength;
+  // A read can end inside an event separator; that suffix belongs to the separator, not to the unclosed frame,
+  // so hold back the longest legal separator prefix before measuring the remainder.
+  const pendingSeparatorLength = text => {
+    for (const prefix of ['\r\n\r', '\r\n', '\n', '\r']) {
+      if (text.endsWith(prefix)) return prefix.length;
+    }
+    return 0;
+  };
+  const stop = () => {
+    closed = true;
+    cancelWithoutWaiting(upstreamReader);
+    cleanup();
+  };
+  const fail = async (streamController, message, retryable = false) => {
+    stop();
+    await finish();
+    streamController.enqueue(encoder.encode(errorFrame(message, retryable)));
+    streamController.close();
+  };
+  const rejectOversizeFrame = streamController => fail(streamController, 'Upstream stream frame exceeded size limit.');
+
+  const stream = new ReadableStream({
+    async pull(streamController) {
+      try {
+        while (!closed) {
+          const { done, value } = await upstreamReader.read();
+          if (done) {
+            buffer += decoder.decode();
+            // The raw remainder, including any whitespace or dangling separator prefix, must fit the frame limit.
+            if (frameBytes(buffer) > MAX_SSE_FRAME_BYTES) {
+              await rejectOversizeFrame(streamController);
+              return;
+            }
+            const trailing = buffer.trim();
+            buffer = '';
+            if (trailing) {
+              const projected = await project(trailing);
+              if (projected.ok && projected.frame) {
+                streamController.enqueue(encoder.encode(projected.frame));
+              }
+            }
+            closed = true;
+            cleanup();
+            await finish();
+            streamController.close();
+            return;
+          }
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_SSE_TOTAL_BYTES) {
+            await fail(streamController, 'Upstream stream exceeded size limit.');
+            return;
+          }
+          buffer += decoder.decode(value, { stream: true });
+          let emitted = false;
+          while (true) {
+            const match = FRAME_SEPARATOR.exec(buffer);
+            if (!match) break;
+            const rawBlock = buffer.slice(0, match.index);
+            buffer = buffer.slice(match.index + match[0].length);
+            // Several individually valid events may share one network chunk; only a single event frame over the limit is rejected.
+            // The size check precedes the emptiness check so an oversized whitespace block cannot slip through.
+            if (frameBytes(rawBlock) > MAX_SSE_FRAME_BYTES) {
+              await rejectOversizeFrame(streamController);
+              return;
+            }
+            if (!rawBlock.trim()) continue;
+            const projected = await project(rawBlock);
+            if (!projected.ok) {
+              await fail(streamController, 'Upstream stream event violated schema.');
+              return;
+            }
+            // Each draft repeats the text so far; counted, they could end a long translation at the size limit.
+            if (projected.isDraft) totalBytes -= frameBytes(rawBlock);
+            if (projected.frame) {
+              streamController.enqueue(encoder.encode(projected.frame));
+              emitted = true;
+            }
+            if (projected.terminal) {
+              stop();
+              await finish();
+              streamController.close();
+              return;
+            }
+          }
+          // The unclosed remainder is at most one event frame: bound it too, so a separator-free stream cannot grow the buffer.
+          // A trailing partial separator is excluded here and judged again on the next read or at EOF.
+          const pendingSeparator = pendingSeparatorLength(buffer);
+          if (frameBytes(buffer.slice(0, buffer.length - pendingSeparator)) > MAX_SSE_FRAME_BYTES) {
+            await rejectOversizeFrame(streamController);
+            return;
+          }
+          if (emitted) return;
+        }
+      } catch {
+        stop();
+        await finish();
+        if (!signal?.aborted) {
+          try {
+            streamController.enqueue(encoder.encode(errorFrame(
+              hasTimedOut() ? 'Upstream translation stream timed out.' : 'Upstream translation stream interrupted.', true)));
+          } catch {
+            // Stream controller already closed.
+          }
+        }
+        try { streamController.close(); } catch { /* already closed */ }
+      }
+    },
+    async cancel() {
+      closed = true;
+      controller.abort();
+      cancelWithoutWaiting(upstreamReader);
+      cleanup();
+      await finish();
+    },
+  });
+
+  return new Response(stream, { status: 200, headers: STREAM_HEADERS });
+}
+
 /**
  * Streaming SSE proxy for `POST /v1/translations/stream` (`translation-stream-v1`).
  * Honors `WUWATERM_DISABLE_STREAM_PROXY=1`, requires `translation-stream-v1` before debiting the
@@ -1106,241 +1321,118 @@ export async function proxyTranslationStreamRequest({
   if (input.include_drafts) body.include_drafts = true;
   const admission = await admitRequest(environment, 'translations', Array.from(input.text).length);
   if (!admission.ok) return admission.response;
-
-  const upstreamUrl = new URL('v1/translations/stream', configured.baseUrl);
-  const auth = coreAuth(configured);
-  const controller = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
-  const onCallerAbort = () => controller.abort();
-  if (signal) {
-    if (signal.aborted) {
-      clearTimeout(timer);
-      controller.abort();
-      return errorResponse('upstream_network_error');
-    }
-    signal.addEventListener('abort', onCallerAbort, { once: true });
-  }
-  const cleanupSignals = () => {
-    clearTimeout(timer);
-    if (signal) signal.removeEventListener('abort', onCallerAbort);
-  };
-
-  let upstream;
-  try {
-    upstream = await fetchImpl(upstreamUrl, {
-      method: 'POST',
-      headers: {
-        accept: 'text/event-stream',
-        'content-type': 'application/json',
-        ...auth.headers,
-      },
-      body: JSON.stringify(body),
-      cache: 'no-store',
-      credentials: auth.credentials,
-      redirect: 'manual',
-      signal: controller.signal,
-    });
-  } catch {
-    cleanupSignals();
-    return errorResponse(timedOut ? 'upstream_timeout' : 'upstream_network_error');
-  }
-
-  if (upstream.status >= 300 && upstream.status < 400) {
-    cleanupSignals();
-    return rejectUpstream(upstream, 'upstream_redirect');
-  }
-  if (PROJECTED_ERROR_STATUSES.includes(upstream.status)) {
-    try {
-      if (!strictJsonContentType(upstream.headers.get('content-type') ?? '')) {
-        return rejectUpstream(upstream, 'upstream_invalid_content_type');
-      }
-      return await projectApiError(upstream, controller, configured, upstreamUrl, 'v1/translations');
-    } finally {
-      cleanupSignals();
-    }
-  }
-  if (upstream.status === 404) {
-    cleanupSignals();
-    return rejectUpstream(upstream, 'upstream_not_found');
-  }
-  if (upstream.status !== 200) {
-    cleanupSignals();
-    return rejectUpstream(upstream, upstream.status >= 500 ? 'upstream_unavailable' : 'upstream_network_error');
-  }
-  if (!strictEventStreamContentType(upstream.headers.get('content-type') ?? '') || !upstream.body) {
-    cleanupSignals();
-    return rejectUpstream(upstream, 'upstream_invalid_content_type');
-  }
-
-  const upstreamReader = upstream.body.getReader();
-  const encoder = new TextEncoder();
-  const decoder = new TextDecoder('utf-8', { fatal: false });
-  let buffer = '';
-  let totalBytes = 0;
-  let completedSegments = 0;
-  let closed = false;
-
-  // One SSE event frame is limited by its UTF-8 byte size, not by UTF-16 code units: CJK text is one
-  // code unit per character but three UTF-8 bytes. Checked per complete frame and on the unclosed remainder.
-  const frameBytes = text => encoder.encode(text).byteLength;
-  // A read can end inside an event separator; that suffix belongs to the separator, not to the unclosed frame,
-  // so hold back the longest legal separator prefix before measuring the remainder.
-  const pendingSeparatorLength = text => {
-    for (const prefix of ['\r\n\r', '\r\n', '\n', '\r']) {
-      if (text.endsWith(prefix)) return prefix.length;
-    }
-    return 0;
-  };
-  const rejectOversizeFrame = streamController => {
-    closed = true;
-    cancelWithoutWaiting(upstreamReader);
-    cleanupSignals();
-    streamController.enqueue(encoder.encode(formatProjectedSseFrame('error', {
-      request_id: 'proxy',
-      code: 'internal',
-      message: 'Upstream stream frame exceeded size limit.',
-      completed_segments: completedSegments,
-      retryable: false,
-    })));
-    streamController.close();
-  };
-
-  const stream = new ReadableStream({
-    async pull(streamController) {
-      try {
-        while (!closed) {
-          const { done, value } = await upstreamReader.read();
-          if (done) {
-            buffer += decoder.decode();
-            // The raw remainder, including any whitespace or dangling separator prefix, must fit the frame limit.
-            if (frameBytes(buffer) > MAX_SSE_FRAME_BYTES) {
-              rejectOversizeFrame(streamController);
-              return;
-            }
-            const trailing = buffer.trim();
-            buffer = '';
-            if (trailing) {
-              const projected = projectStreamFrame(trailing, {
-                configured,
-                upstreamUrl,
-                expectPromptReferences,
-                allowUserMemoryPromptReferences,
-              });
-              if (projected.ok && projected.frame) {
-                streamController.enqueue(encoder.encode(projected.frame));
-              }
-            }
-            closed = true;
-            cleanupSignals();
-            streamController.close();
-            return;
-          }
-          totalBytes += value.byteLength;
-          if (totalBytes > MAX_SSE_TOTAL_BYTES) {
-            closed = true;
-            cancelWithoutWaiting(upstreamReader);
-            cleanupSignals();
-            streamController.enqueue(encoder.encode(formatProjectedSseFrame('error', {
-              request_id: 'proxy',
-              code: 'internal',
-              message: 'Upstream stream exceeded size limit.',
-              completed_segments: completedSegments,
-              retryable: false,
-            })));
-            streamController.close();
-            return;
-          }
-          buffer += decoder.decode(value, { stream: true });
-          let emitted = false;
-          while (true) {
-            const match = FRAME_SEPARATOR.exec(buffer);
-            if (!match) break;
-            const rawBlock = buffer.slice(0, match.index);
-            buffer = buffer.slice(match.index + match[0].length);
-            // Several individually valid events may share one network chunk; only a single event frame over the limit is rejected.
-            // The size check precedes the emptiness check so an oversized whitespace block cannot slip through.
-            if (frameBytes(rawBlock) > MAX_SSE_FRAME_BYTES) {
-              rejectOversizeFrame(streamController);
-              return;
-            }
-            if (!rawBlock.trim()) continue;
-            const projected = projectStreamFrame(rawBlock, {
-              configured,
-              upstreamUrl,
-              expectPromptReferences,
-              allowUserMemoryPromptReferences,
-            });
-            if (!projected.ok) {
-              closed = true;
-              cancelWithoutWaiting(upstreamReader);
-              cleanupSignals();
-              streamController.enqueue(encoder.encode(formatProjectedSseFrame('error', {
-                request_id: 'proxy',
-                code: 'internal',
-                message: 'Upstream stream event violated schema.',
-                completed_segments: completedSegments,
-                retryable: false,
-              })));
-              streamController.close();
-              return;
-            }
-            if (projected.isSegment) completedSegments += 1;
-            // Each draft repeats the text so far; counted, they could end a long translation at the size limit.
-            if (projected.isDraft) totalBytes -= frameBytes(rawBlock);
-            if (projected.frame) {
-              streamController.enqueue(encoder.encode(projected.frame));
-              emitted = true;
-            }
-            if (projected.terminal) {
-              closed = true;
-              cancelWithoutWaiting(upstreamReader);
-              cleanupSignals();
-              streamController.close();
-              return;
-            }
-          }
-          // The unclosed remainder is at most one event frame: bound it too, so a separator-free stream cannot grow the buffer.
-          // A trailing partial separator is excluded here and judged again on the next read or at EOF.
-          const pendingSeparator = pendingSeparatorLength(buffer);
-          if (frameBytes(buffer.slice(0, buffer.length - pendingSeparator)) > MAX_SSE_FRAME_BYTES) {
-            rejectOversizeFrame(streamController);
-            return;
-          }
-          if (emitted) return;
-        }
-      } catch {
-        closed = true;
-        cancelWithoutWaiting(upstreamReader);
-        cleanupSignals();
-        if (!signal?.aborted) {
-          try {
-            streamController.enqueue(encoder.encode(formatProjectedSseFrame('error', {
-              request_id: 'proxy',
-              code: 'internal',
-              message: timedOut ? 'Upstream translation stream timed out.' : 'Upstream translation stream interrupted.',
-              completed_segments: completedSegments,
-              retryable: true,
-            })));
-          } catch {
-            // Stream controller already closed.
-          }
-        }
-        try { streamController.close(); } catch { /* already closed */ }
-      }
-    },
-    cancel() {
-      closed = true;
-      controller.abort();
-      cancelWithoutWaiting(upstreamReader);
-      cleanupSignals();
-    },
+  const opened = await openCoreEventStream({
+    configured, path: 'v1/translations/stream', errorEndpoint: 'v1/translations', body, fetchImpl, timeoutMs, signal,
   });
+  if (opened.response) return opened.response;
 
-  return new Response(stream, { status: 200, headers: STREAM_HEADERS });
+  let completedSegments = 0;
+  return relayEventStream({
+    opened,
+    signal,
+    project: (rawBlock) => {
+      const projected = projectStreamFrame(rawBlock, {
+        configured,
+        upstreamUrl: opened.upstreamUrl,
+        expectPromptReferences,
+        allowUserMemoryPromptReferences,
+      });
+      if (projected.isSegment) completedSegments += 1;
+      return projected;
+    },
+    errorFrame: (message, retryable) => formatProjectedSseFrame('error', {
+      request_id: 'proxy', code: 'internal', message, completed_segments: completedSegments, retryable,
+    }),
+  });
+}
+
+/**
+ * The proxy of `POST /v1/documents/translations` (`document-translation-v1`): one unit per request, on the public Site and a
+ * self-hosted Web alike. Admission reserves what the request could translate (at most one unit's ceiling); the announced unit
+ * hands back the rest, and a request that ends before any unit hands back everything. The request count stays spent.
+ * @param {{
+ *   environment?: Record<string, unknown>,
+ *   input?: Record<string, any>,
+ *   fetchImpl?: typeof globalThis.fetch,
+ *   timeoutMs?: number,
+ *   signal?: AbortSignal,
+ * }} [options]
+ * @returns {Promise<Response>}
+ */
+export async function proxyDocumentTranslationRequest({
+  environment,
+  input,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 120_000,
+  signal,
+} = {}) {
+  if (!validDocumentRequest(input)) return errorResponse('site_invalid_request');
+  const pending = pendingScalars(input);
+  if (pending === 0) return errorResponse('site_invalid_request');
+  const configured = configuredUpstream(environment);
+  if (!configured || typeof fetchImpl !== 'function') return errorResponse('site_not_configured');
+  const found = await lookupCapabilities({ environment, fetchImpl });
+  if (!found.ok) return found.response;
+  if (!found.capabilities.includes(CAPABILITY_DOCUMENT_TRANSLATION)) {
+    return errorResponse('document_translation_unavailable');
+  }
+  const reserved = Math.min(pending, MAX_UNIT_CHARACTERS);
+  const admission = await admitRequest(environment, 'translations', reserved);
+  if (!admission.ok) return admission.response;
+  let settled = false;
+  const settle = async (used) => {
+    if (settled) return;
+    settled = true;
+    await refundCharacters(environment, admission.day, reserved - used);
+  };
+
+  const opened = await openCoreEventStream({
+    configured,
+    path: 'v1/documents/translations',
+    errorEndpoint: 'v1/documents/translations',
+    body: { ...input, max_units: 1 },
+    fetchImpl,
+    timeoutMs,
+    signal,
+  });
+  if (opened.response) {
+    await settle(0);
+    return opened.response;
+  }
+
+  let unit = null;
+  let modelCalls = 0;
+  return relayEventStream({
+    opened,
+    signal,
+    project: async (rawBlock) => {
+      let frame;
+      try {
+        frame = decodeDocumentFrame(rawBlock);
+      } catch {
+        return { ok: false };
+      }
+      const { eventName, value, raw, hasComment } = frame;
+      if (!eventName) return { ok: true, frame: hasComment ? ': keepalive\n\n' : null };
+      if (sensitiveToUpstream(raw, configured, opened.upstreamUrl)) return { ok: false };
+      if (eventName === 'unit') {
+        if (unit || !unitIsPending(value, input)) return { ok: false };
+        unit = value;
+        await settle(value.core_end - value.core_start);
+      }
+      if (eventName === 'segment' && (value.start !== unit?.start || value.end !== unit?.end)) return { ok: false };
+      if (value.usage) modelCalls = value.usage.model_calls;
+      if (input.include_prompt_references !== true) delete value.prompt_references;
+      const terminal = eventName === 'complete' || eventName === 'error';
+      // Settled before the last frame goes out, so a pool reading taken on it is current. A no-op once a unit was charged.
+      if (terminal) await settle(0);
+      return { ok: true, frame: formatProjectedSseFrame(eventName, value), terminal, isDraft: eventName === 'draft' };
+    },
+    errorFrame: (message, retryable) => formatProjectedSseFrame('error', {
+      request_id: 'proxy', code: 'internal', message, retryable, usage: { model_calls: modelCalls },
+    }),
+    finish: () => settle(0),
+  });
 }
 
 function validTranslationInput(value) {
@@ -2024,6 +2116,15 @@ export async function parseTranslationRequest(request) {
     }
     return validTranslationInput(input) ? { input } : null;
   });
+}
+
+/**
+ * @param {Request} request
+ * @returns {Promise<{ok: true, input: Record<string, any>} | {ok: false, response: Response}>}
+ */
+export async function parseDocumentTranslationRequest(request) {
+  return parseTypedRequest(request, MAX_SITE_DOCUMENT_REQUEST_BYTES,
+    (value) => (validDocumentRequest(value) ? { input: value } : null));
 }
 
 /**

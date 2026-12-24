@@ -5,6 +5,12 @@ import test from 'node:test';
 import { parseSemanticReviewRequest, proxySemanticReviewRequest } from '../../lib/wuwaterm-proxy.js';
 import { SEMANTIC_WIRE_KEYS } from '../../lib/semantic-review.js';
 import {
+  CAPABILITY_DOCUMENT_TRANSLATION,
+  DOCUMENT_PARTIAL_REASONS,
+  DOCUMENT_SEGMENT_KINDS,
+  DOCUMENT_TRANSLATION_WIRE_KEYS,
+} from '../../lib/document-wire.js';
+import {
   CAPABILITY_LONG_DOC_LEDGER,
   CAPABILITY_USER_MEMORY_CONTEXT,
   DOCUMENT_ANCHOR_ENTITY_PROFILE_PRONOUNS,
@@ -125,6 +131,7 @@ test('every Web wire key is published by Core OpenAPI; Core may add fields the B
     && capabilitiesEnum.includes(CAPABILITY_OFFICIAL_TERM_COLLISIONS);
   const hasKnowledgeInspect = Array.isArray(capabilitiesEnum)
     && capabilitiesEnum.includes(CAPABILITY_KNOWLEDGE_INSPECT);
+  const hasDocumentTranslation = Array.isArray(capabilitiesEnum) && capabilitiesEnum.includes(CAPABILITY_DOCUMENT_TRANSLATION);
   const wireKeys = {
     ...SEMANTIC_WIRE_KEYS,
     ...STRUCTURE_WIRE_KEYS,
@@ -136,6 +143,7 @@ test('every Web wire key is published by Core OpenAPI; Core may add fields the B
     ...(hasLocalizedTermsCandidates ? LOCALIZED_TERM_CANDIDATES_WIRE_KEYS : {}),
     ...(hasOfficialCollisions ? OFFICIAL_COLLISIONS_WIRE_KEYS : {}),
     ...(hasKnowledgeInspect ? KNOWLEDGE_INSPECT_WIRE_KEYS : {}),
+    ...(hasDocumentTranslation ? DOCUMENT_TRANSLATION_WIRE_KEYS : {}),
   };
   for (const [name, keys] of Object.entries(wireKeys)) {
     assert.ok(schemas[name], `${name} missing from Core OpenAPI`);
@@ -184,6 +192,11 @@ test('every Web wire key is published by Core OpenAPI; Core may add fields the B
     const matchParam = openapi.paths['/v1/terms/localized'].get.parameters.find(p => p.name === 'match');
     assert.ok(matchParam, 'match query parameter missing from GET /v1/terms/localized');
     assert.deepEqual([...LOCALIZED_MATCH_MODES], matchParam.schema.enum);
+  }
+  if (hasDocumentTranslation) {
+    assert.deepEqual([...DOCUMENT_SEGMENT_KINDS], schemas.DocumentSegmentEventBody.properties.kind.enum);
+    const reasons = schemas.DocumentCompleteEventBody.properties.reason.anyOf.find(s => Array.isArray(s.enum)).enum;
+    assert.deepEqual([...DOCUMENT_PARTIAL_REASONS], reasons);
   }
   if (hasKnowledgeInspect) {
     const dirEnum = schemas.KnowledgeInspectRequestBody.properties.direction.anyOf.find(s => Array.isArray(s.enum)).enum;

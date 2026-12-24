@@ -12,6 +12,7 @@ const routes = new Map([
   ['POST /api/knowledge/inspect', [api.proxyKnowledgeInspectRequest, api.parseKnowledgeInspectRequest]],
   ['POST /api/translations', [api.proxyTranslationRequest, api.parseTranslationRequest]],
   ['POST /api/translations/stream', [api.proxyTranslationStreamRequest, api.parseTranslationRequest]],
+  ['POST /api/documents/translations', [api.proxyDocumentTranslationRequest, api.parseDocumentTranslationRequest]],
   ['POST /api/reviews', [api.proxyReviewRequest, api.parseReviewRequest]],
   ['POST /api/semantic-reviews', [api.proxySemanticReviewRequest, api.parseSemanticReviewRequest]],
   ['POST /api/structure-checks', [api.proxyStructureCheckRequest, api.parseStructureCheckRequest]],
