@@ -3738,7 +3738,6 @@ def test_meta_and_capabilities_headers_and_opt_in_negotiation(
     assert "protected-translation-v1" not in caps_body["capabilities"]
     assert "long-text-translation-v1" not in caps_body["capabilities"]
     assert "knowledge-retrieval-v1" not in caps_body["capabilities"]
-    assert "hybrid-rag-v1" not in caps_body["capabilities"]
 
     # Opt-in X-WuwaTerm-Meta-Features: capabilities-v1 appends protocol_version, capabilities, limits.
     optin_meta = get(app, "/v1/meta", headers={**bearer(meta_token), "X-WuwaTerm-Meta-Features": "capabilities-v1"})

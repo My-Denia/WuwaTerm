@@ -64,7 +64,7 @@ KnowledgeStatusReason = Literal[
     "unreadable",
     "terms_unavailable",
 ]
-KnowledgeQueryMode = Literal["lexical", "hybrid"]
+KnowledgeQueryMode = Literal["lexical"]
 
 _HASH_CHUNK_BYTES = 64 * 1024
 _QUERY_MAX_TOP_K = 10
@@ -1289,7 +1289,7 @@ class KnowledgeRuntime:
     ) -> DomainKnowledgeQueryResult:
         """Run a read-only domain knowledge query with strict fail-closed semantics.
 
-        Raises ``ValueError`` for invalid parameters or unsupported ``hybrid`` mode,
+        Raises ``ValueError`` for invalid parameters,
         and ``KnowledgeUnavailableError`` when ``knowledge.db`` is unconfigured,
         missing, unreadable, or mismatched against ``terms.db``.
         """
@@ -1298,10 +1298,8 @@ class KnowledgeRuntime:
             raise ValueError("query must be between 1 and 500 characters")
         if not isinstance(top_k, int) or isinstance(top_k, bool) or not 1 <= top_k <= _QUERY_MAX_TOP_K:
             raise ValueError(f"top_k must be between 1 and {_QUERY_MAX_TOP_K}")
-        if mode not in ("lexical", "hybrid"):
-            raise ValueError("mode must be 'lexical' or 'hybrid'")
-        if mode == "hybrid":
-            raise ValueError("hybrid-rag-v1 capability is not enabled")
+        if mode != "lexical":
+            raise ValueError("mode must be 'lexical'")
 
         category_filter: frozenset[str] | None = None
         if categories is not None:
