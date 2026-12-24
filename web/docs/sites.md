@@ -530,7 +530,8 @@ ambiguous DB response or upstream timeout, with one exception:
 `/api/documents/translations` sends the whole manuscript and lets Core pick one
 unit of it. Admission reserves what is still untranslated, at most 2,000
 characters. The announced unit hands back the difference; a request that ends
-before any unit hands back the whole reservation. Only the characters come back,
+before any unit hands back the whole reservation, though one the caller leaves
+before Core has answered may not be refunded. Only the characters come back,
 never the request count, and only on the day that was charged. A refund that
 fails leaves the pool over-charged. Missing/invalid settings, missing D1, a failed
 reservation query and acquisition exceeding 1s fail closed, with no upstream

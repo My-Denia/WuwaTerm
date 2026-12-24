@@ -118,10 +118,10 @@ function merged(list) {
  * @param {{source: string, scope?: {start: number, end: number}[], done?: {start: number, end: number}[]}} input
  */
 export function pendingScalars(input) {
-  const done = merged(input.done ?? []);
-  return merged(input.scope ?? [{ start: 0, end: Array.from(input.source).length }]).reduce((total, range) => total
-    + done.reduce((left, item) => left - Math.max(0, Math.min(range.end, item.end) - Math.max(range.start, item.start)),
-      range.end - range.start), 0);
+  // Sorting once keeps this linear in the ranges: it runs before admission, on a body anyone may send.
+  const size = (/** @type {readonly {start: number, end: number}[]} */ list) => merged(list).reduce((total, range) => total + range.end - range.start, 0);
+  const done = input.done ?? [];
+  return size([...(input.scope ?? [{ start: 0, end: Array.from(input.source).length }]), ...done]) - size(done);
 }
 
 /**
