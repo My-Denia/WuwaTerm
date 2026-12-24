@@ -27,6 +27,8 @@ from wuwaterm.application import (
 from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.models import TermEntry, TermRecord
 from wuwaterm.sentence import (
+    DOMAIN_KNOWLEDGE_HEADER,
+    DOMAIN_KNOWLEDGE_INSTRUCTION,
     SentenceTranslator,
     TRANSLATION_UNAVAILABLE_NOTICE,
     LLMTranslationError,
@@ -653,8 +655,8 @@ def test_competing_speaker_pair_gets_the_speaker_label_rule(tmp_path):
 
 
 def test_plain_references_keep_the_prompt_without_the_speaker_label_rule(tmp_path):
-    # No competing (speaker) pair: a single-meaning reference set must reach the
-    # model with the prompt bytes it carried before the rule existed.
+    # No competing (speaker) pair: speaker-only references demote to the
+    # reference-only section and never trigger the competing-pair speaker rule.
     translator = _service(
         tmp_path,
         (
@@ -676,7 +678,9 @@ def test_plain_references_keep_the_prompt_without_the_speaker_label_rule(tmp_pat
         + _ZH_EN_ARTICLE_HINT
         + "Dictionary term references:\n"
         "今汐 = Jinhsi\n"
-        "调音师 = Tuner"
+        + DOMAIN_KNOWLEDGE_INSTRUCTION
+        + DOMAIN_KNOWLEDGE_HEADER
+        + "调音师 = Tuner\n"
     )
 
 

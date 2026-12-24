@@ -456,12 +456,12 @@ def test_segment_register_inherits_only_weak_segments():
     from wuwaterm.document_translation import segment_register
 
     neutral = "他慢慢地走进了房间，看了一眼窗外的天空。"
-    dialogue = "巡游者：站住。\n守岸人：退后，这里很危险。"
-    assert segment_register(neutral, explicit=None, document="dialogue") == "dialogue"
+    guide = "配队推荐：主C 6+1，副C 0+1，毕业声骸搭配。"
+    assert segment_register(neutral, explicit=None, document="guide") == "guide"
     # A segment with its own signal keeps it, and no document register (or an
     # explicit one) leaves the plan's derivation untouched.
-    assert segment_register(dialogue, explicit=None, document="dialogue") is None
-    assert segment_register(neutral, explicit="guide", document="dialogue") == "guide"
+    assert segment_register(guide, explicit=None, document="guide") is None
+    assert segment_register(neutral, explicit="dialogue", document="guide") == "dialogue"
     assert segment_register(neutral, explicit=None, document="general") is None
 
 
@@ -671,13 +671,13 @@ def test_long_text_register_inheritance_wiring():
             calls.append((text, kwargs.get("context").register))
             return "译文。"
 
-    dialogue = "巡游者：站住。\n守岸人：退后，这里很危险。"
+    guide = "配队推荐：主C 6+1，副C 0+1，毕业声骸搭配。\n"
     neutral = "他慢慢地走进了房间，看了一眼窗外的天空。"
-    text = "\n\n".join([dialogue * 200, neutral * 200, dialogue * 200])
+    text = "\n\n".join([guide * 120, neutral * 200, guide * 120])
     asyncio.run(app_mod._collect_legacy_translation(FakeTranslator(), text, to_chinese=False, segment_limit=1800))  # type: ignore[arg-type]
     # Only segments without a strong local signal inherit; the rest keep
     # deriving their own register (None).
-    assert {reg for core, reg in calls if detect_register(core) == "general"} == {"dialogue"}
+    assert {reg for core, reg in calls if detect_register(core) == "general"} == {"guide"}
     assert all(reg is None for core, reg in calls if detect_register(core) != "general")
 
     calls.clear()
@@ -686,11 +686,11 @@ def test_long_text_register_inheritance_wiring():
             FakeTranslator(),
             text,
             to_chinese=False,
-            context=TranslationContext(register="guide"),
+            context=TranslationContext(register="dialogue"),
             segment_limit=1800,
         )
     )
-    assert {reg for _core, reg in calls} == {"guide"}
+    assert {reg for _core, reg in calls} == {"dialogue"}
 
     calls.clear()
     asyncio.run(app_mod._collect_legacy_translation(FakeTranslator(), neutral * 5, to_chinese=False, segment_limit=1800))  # type: ignore[arg-type]

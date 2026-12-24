@@ -456,8 +456,10 @@ def _strip_leading_article(name: str) -> str:
 
 
 def is_fragment_alias_candidate(candidate: DomainKnowledgeCandidate) -> bool:
-    """True when an alias candidate's surface is a strict fragment of its full official name."""
+    """True when an auto-derived alias candidate's surface is a strict fragment of its full official name."""
     if candidate.entity_type in ("echo_skill", "official_phrase"):
+        return False
+    if candidate.trust_tier == "community_curated":
         return False
     if candidate.evidence_tier != "exact_alias" or is_canonical_official_surface(candidate):
         return False
