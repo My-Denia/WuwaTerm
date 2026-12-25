@@ -16,6 +16,10 @@ const fileOf = (name, text) => {
   const bytes = new TextEncoder().encode(text);
   return { name, size: bytes.byteLength, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
 };
+const span = (doc, field, text) => {
+  const start = doc.getSnapshot().draft[field].indexOf(text);
+  return { start, end: start + text.length, text };
+};
 const entry = (index, target, origin = 'manual', pair = null) => ({
   target_index: index,
   target_hash: sha256Hex(target),
@@ -325,6 +329,24 @@ test('a save says so when it leaves check results out', () => {
   doc['setState']({ semantic: { ...semantic, long: { ...semantic.long, records } } });
   assert.ok(doc.save());
   assert.equal(doc.getSnapshot().notice, 'savedSomeChecks');
+});
+
+test('recording an alignment and taking it away again changes no protection', async () => {
+  const route = documentRoute(text => text.replace(/第(\d)句。/g, 'Line $1.'));
+  const doc = createWorkbenchController({ onPoolRefresh() {}, streamPost: route.streamPost });
+  doc.editText('source', '第1句。');
+  doc.editText('target', 'Brought 1.');
+  doc.editText('source', '第1句。\n\n第2句。');
+  await doc.startTranslateRun();
+  while (!['done', 'failed', 'stopped'].includes(doc.getSnapshot().run.phase)) await new Promise(resolve => setTimeout(resolve, 1));
+  assert.equal(doc.getSnapshot().draft.target, 'Brought 1.\n\nLine 2.');
+  doc.editText('target', 'Mine 1.\n\nLine 2.');
+  const held = [entry(0, 'Mine 1.')];
+  assert.deepEqual(protection(doc), held);
+  assert.equal(doc.recordAlignment(span(doc, 'source', '第2句。'), span(doc, 'target', 'Line 2.'), false, false), true);
+  assert.deepEqual(protection(doc), held);
+  doc.removeAlignment(0);
+  assert.deepEqual(protection(doc), held);
 });
 
 test('whole-document machine translation replaces the target and clears old protection', async () => {
