@@ -9,9 +9,9 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ### Changed
 
-- Short text that lists many official names now gives the model more of those
-  names, with their type labels and pronouns. A second length limit used to cut
-  some of them.
+- Text that lists many official names close together, usually short text, now
+  gives the model more of those names, with their type labels and pronouns. A
+  second length limit used to cut some of them.
 
 ### Removed settings
 
