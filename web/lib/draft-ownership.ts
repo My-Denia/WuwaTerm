@@ -7,8 +7,11 @@ import {
   type SeedUnit, type Unit,
 } from './ownership.ts';
 import { decodeState, encodeState, INFERRED, type TranslationState } from './ownership-state.ts';
+import { textParagraphs, WHITESPACE, type KnownRow } from './segmentation.ts';
 import { diffSplice } from './semantic-run.js';
 import { scalarOffset, type Draft } from './workbench-model.ts';
+
+type DraftLike = Pick<Draft, 'source' | 'target' | 'alignments'>;
 
 type Side = 'source' | 'target';
 type Range = { start: number; end: number };
@@ -20,14 +23,20 @@ export type TextChange = { start: number; oldEnd: number; inserted: string; rewr
 export type DraftChanges = { source?: readonly TextChange[]; target?: readonly TextChange[] };
 
 // Null: not worked out yet; the draft is read from its own texts when something needs it.
-const documents = new WeakMap<Draft, Document | null>();
+const documents = new WeakMap<DraftLike, Document | null>();
 const plans = new WeakMap<Document, Plan>();
 /** The units a translation of this page wrote, as opposed to what was read from the texts themselves. */
 const written = new WeakSet<Unit>();
 /** Whether a state's pairing was inferred from its paragraphs and no press has said so yet (Windows `edits.inferred`). */
-const unsaid = new WeakMap<Draft, boolean>();
+const unsaid = new WeakMap<DraftLike, boolean>();
+let revisionSeq = 0;
+const revisions = new WeakMap<DraftLike, number>();
+const touch = (draft: DraftLike): void => void revisions.set(draft, ++revisionSeq);
 
-export function documentOf(draft: Draft): Document {
+/** Monotonic per-draft ownership revision; bumped whenever a draft's ownership document or unsaid flag changes. */
+export const ownershipRevision = (draft: DraftLike): number => revisions.get(draft) ?? 0;
+
+export function documentOf(draft: DraftLike): Document {
   let doc = documents.get(draft);
   if (!doc) {
     doc = Document.reopen(draft.source, draft.target, draft.alignments);
@@ -36,11 +45,20 @@ export function documentOf(draft: Draft): Document {
   return doc;
 }
 
-export const setDocument = (draft: Draft, doc: Document): void => void documents.set(draft, doc);
+/** Whether `draft` already has an ownership Document attached in this realm (false for a structuredClone in a worker). */
+export const hasDocument = (draft: DraftLike): boolean => !!documents.get(draft);
+
+export function setDocument(draft: DraftLike, doc: Document): void {
+  documents.set(draft, doc);
+  touch(draft);
+}
 
 /** A manuscript put in place of another is read from its own texts, unless this page has had that state before. */
-export function startDocument(draft: Draft): void {
-  if (!documents.has(draft)) documents.set(draft, null);
+export function startDocument(draft: DraftLike): void {
+  if (!documents.has(draft)) {
+    documents.set(draft, null);
+    touch(draft);
+  }
 }
 
 export function planOf(draft: Draft): Plan {
@@ -286,7 +304,10 @@ export function edited(doc: Document, side: Side, changes: readonly TextChange[]
 /** Carry what is translated over one edit of the draft. A draft already known keeps its own. */
 export function followDraft(before: Draft, after: Draft, known?: () => DraftChanges): void {
   // What the person has been told stays true through an edit.
-  if (!unsaid.has(after)) unsaid.set(after, isUnsaid(before));
+  if (!unsaid.has(after)) {
+    unsaid.set(after, isUnsaid(before));
+    touch(after);
+  }
   // Turned to the other direction, the texts are read afresh.
   if (documents.has(after) || directionOf(before) !== directionOf(after)) return;
   let doc = documentOf(before);
@@ -299,12 +320,16 @@ export function followDraft(before: Draft, after: Draft, known?: () => DraftChan
     doc = next;
   }
   documents.set(after, doc);
+  touch(after);
 }
 
 /** The user aligned by hand: only the pairs that differ are made anew. No text changes. */
 export function alignDraft(before: Draft, after: Draft): void {
   const doc = documentOf(before);
-  if (after.alignments) documents.set(after, realign(doc, after.alignments));
+  if (after.alignments) {
+    documents.set(after, realign(doc, after.alignments));
+    touch(after);
+  }
 }
 
 /**
@@ -317,6 +342,7 @@ export function unalignDraft(before: Draft, after: Draft): void {
   unsaid.set(after, left === null ? !!after.target.trim() : isUnsaid(before));
   if (!left?.length) {
     documents.set(after, byParagraphs(doc));
+    touch(after);
     return;
   }
   const source = offsets(doc.source);
@@ -326,6 +352,7 @@ export function unalignDraft(before: Draft, after: Draft): void {
     target: { start: target.unit(row.target.start), end: target.unit(row.target.end) },
   }] : []));
   documents.set(after, release(doc, dropped.map(row => row.source), dropped.map(row => row.target)));
+  touch(after);
 }
 
 /** `parts` with nothing in `ranges` (UTF-16, ascending) paired to anything. */
@@ -457,8 +484,11 @@ export const editedByHand = (draft: Draft): boolean => planOf(draft).done.some(r
 
 const holdsWritten = (doc: Document): boolean => ownerLists(doc.src).some(owners => owners.some(owner => written.has(owner.unit)));
 
-/** Whether this page's translations wrote part of the box. */
-const wroteHere = (draft: Draft): boolean => holdsWritten(documentOf(draft));
+/** Whether this page's translations wrote part of the box. A draft without a recorded Document cannot hold written units. */
+const wroteHere = (draft: DraftLike): boolean => {
+  const doc = documents.get(draft);
+  return !!doc && holdsWritten(doc);
+};
 
 /**
  * A translation the model or the memory (`human`) put into the translation box by the change `change`, standing at `at`
@@ -547,6 +577,7 @@ export function noteReplaced(draft: Draft, units: readonly SeedUnit[]): void {
   const doc = Document.seed(draft.source, draft.target, units);
   noteWritten(Document.seed(draft.source), doc);
   setDocument(draft, doc);
+  markSaid(draft);
 }
 
 /** The user took `text` from memory for the source range `range`; `splice` is where it went into the translation. */
@@ -588,7 +619,7 @@ function notTyped(doc: Document): Set<Unit> {
   return out;
 }
 
-export function isUnsaid(draft: Draft): boolean {
+export function isUnsaid(draft: DraftLike): boolean {
   return unsaid.get(draft) ?? (draft.alignments === null && !!draft.target.trim() && !wroteHere(draft));
 }
 
@@ -598,6 +629,192 @@ export function isUnsaid(draft: Draft): boolean {
  * a save and after reopening.
  */
 export const pairingKnown = (draft: Draft): boolean => draft.alignments !== null || (hasWritten(draft) && !isUnsaid(draft));
+
+const SEG_WS = new Set<number>(WHITESPACE);
+
+/** Whether `text.slice(a, b)` contains only segmentation whitespace and fewer than two newlines (no blank-line break, no ink). */
+function sameParagraphGap(text: string, a: number, b: number): boolean {
+  let newlines = 0;
+  for (let i = a; i < b; i += 1) {
+    const code = text.charCodeAt(i);
+    if (!SEG_WS.has(code)) return false;
+    if (code === 0x0a && ++newlines >= 2) return false;
+  }
+  return true;
+}
+
+export function usesOwnershipForPairing(draft: DraftLike): boolean {
+  return (!!draft.source.trim() || !!draft.target.trim()) && wroteHere(draft) && !isUnsaid(draft);
+}
+
+/** Whether two drafts share the same ownership basis for review pairing (used by reconcileLong's fast no-op check). */
+export function sameOwnershipForPairing(before: Draft, after: Draft): boolean {
+  if (before === after) return true;
+  const a = usesOwnershipForPairing(before);
+  const b = usesOwnershipForPairing(after);
+  if (a !== b) return false;
+  return !a || documentOf(before) === documentOf(after);
+}
+
+/**
+ * Known correspondence rows read from the draft's ownership Document, or null when the draft has no trustworthy ownership
+ * record. Used only to refine `needs_manual_split` blocks produced by `pairSegments`:
+ * - Excludes `mixed` (multi-line paste/rewrite) owners and any owner whose span sandwiches unowned visible text or
+ *   another owner on either side (preventing silent overwrite of user-inserted paragraphs).
+ * - Merges target-order-crossing spans into `crossed: true` rows.
+ * - Drops non-original multi-paragraph rewrites to gaps, and returns null when no trustworthy rows survive.
+ * - Groups adjacent same-paragraph rows when `groupParagraphs` is true (or within one unit when false).
+ */
+export function ownershipRows(
+  draft: DraftLike,
+  options: { groupParagraphs?: boolean } = {},
+): KnownRow[] | null {
+  if (!usesOwnershipForPairing(draft)) return null;
+  const doc = documentOf(draft);
+  if (doc.uncertain) return null;
+
+  const groupParagraphs = options.groupParagraphs !== false;
+  const tainted = new Set<Owner>();
+  const seenTainted = new Set<readonly Owner[]>();
+  // [start, end, hasOriginal, firstInk, lastInk, inkCount]
+  type SideSpan = [number, number, boolean, number, number, number];
+  const scanSide = (parts: Parts, keep?: ReadonlyMap<Owner, SideSpan>) => {
+    const spans = new Map<Owner, SideSpan>();
+    let pos = 0;
+    let ink = 0;
+    let hasOriginal = false;
+    for (const p of parts) {
+      const end = pos + p.text.length;
+      if (p.text.length && !SPACE.test(p.text[0]!)) {
+        if (p.mixed) {
+          if (!seenTainted.has(p.owners)) {
+            seenTainted.add(p.owners);
+            for (const o of p.owners) tainted.add(o);
+          }
+        } else if (p.owners.length) {
+          if (p.original) hasOriginal = true;
+          for (const o of p.owners) {
+            if (keep && (tainted.has(o) || !keep.has(o))) continue;
+            const cur = spans.get(o);
+            if (cur) { cur[1] = end; cur[2] ||= p.original; cur[4] = ink; cur[5] += 1; }
+            else spans.set(o, [pos, end, p.original, ink, ink, 1]);
+          }
+        }
+        ink += 1;
+      }
+      pos = end;
+    }
+    for (const [o, s] of spans) if (s[4] - s[3] + 1 !== s[5]) tainted.add(o);
+    return { spans, hasInk: ink > 0, hasOriginal };
+  };
+  const tgt = scanSide(doc.tgt);
+  const src = scanSide(doc.src, tgt.spans);
+  if (tgt.hasInk && !tgt.hasOriginal) return null;
+  const tgtSpans = tgt.spans;
+  const srcSpans = src.spans;
+  const hasTargetInk = tgt.hasInk;
+  const hasSourceInk = src.hasInk;
+
+  const from = offsets(doc.source);
+  const to = offsets(doc.target);
+  type Row = {
+    sStart: number; sEnd: number; tStart: number; tEnd: number;
+    hasSrcOriginal: boolean; hasTgtOriginal: boolean; crossed: boolean; unit: Unit | null;
+  };
+  const raw: Row[] = [];
+  for (const [o, [a, b, sOrig]] of srcSpans) {
+    if (tainted.has(o)) continue;
+    const t = tgtSpans.get(o);
+    if (!t) continue;
+    raw.push({
+      sStart: from.point(a),
+      sEnd: from.point(b),
+      tStart: to.point(t[0]),
+      tEnd: to.point(t[1]),
+      hasSrcOriginal: sOrig,
+      hasTgtOriginal: t[2],
+      crossed: false,
+      unit: o.unit,
+    });
+  }
+  raw.sort((a, b) => a.sStart - b.sStart || a.sEnd - b.sEnd || a.tStart - b.tStart);
+
+  // Merge source-overlapping rows first.
+  const bySource: Row[] = [];
+  for (const r of raw) {
+    const prev = bySource.at(-1);
+    if (prev && r.sStart < prev.sEnd) {
+      if (r.tStart < prev.tStart && r.tEnd !== prev.tEnd) prev.crossed = true;
+      prev.sEnd = Math.max(prev.sEnd, r.sEnd);
+      prev.tStart = Math.min(prev.tStart, r.tStart);
+      prev.tEnd = Math.max(prev.tEnd, r.tEnd);
+      prev.hasSrcOriginal ||= r.hasSrcOriginal;
+      prev.hasTgtOriginal ||= r.hasTgtOriginal;
+      if (prev.unit !== r.unit) prev.unit = null;
+    } else {
+      bySource.push({ ...r });
+    }
+  }
+
+  // Stack-merge target-overlapping or order-crossed rows in O(N).
+  const ordered: Row[] = [];
+  for (const r of bySource) {
+    let cur = r;
+    while (ordered.length && cur.tStart < ordered.at(-1)!.tEnd) {
+      const top = ordered.pop()!;
+      const sameTarget = cur.tStart === top.tStart && cur.tEnd === top.tEnd;
+      cur = {
+        sStart: Math.min(top.sStart, cur.sStart),
+        sEnd: Math.max(top.sEnd, cur.sEnd),
+        tStart: Math.min(top.tStart, cur.tStart),
+        tEnd: Math.max(top.tEnd, cur.tEnd),
+        hasSrcOriginal: top.hasSrcOriginal || cur.hasSrcOriginal,
+        hasTgtOriginal: top.hasTgtOriginal || cur.hasTgtOriginal,
+        crossed: top.crossed || cur.crossed || !sameTarget,
+        unit: top.unit === cur.unit ? top.unit : null,
+      };
+    }
+    ordered.push(cur);
+  }
+
+  // Drop non-original multi-paragraph rewrites (e.g. pasting 1 line over several paragraphs or inserting a new
+  // source paragraph inside a single-line paragraph) so they stay gaps.
+  const kept = ordered.filter(row => {
+    if (row.crossed || (row.hasSrcOriginal && row.hasTgtOriginal)) return true;
+    const sp = textParagraphs(doc.source.slice(from.unit(row.sStart), from.unit(row.sEnd))).length;
+    const tp = textParagraphs(doc.target.slice(to.unit(row.tStart), to.unit(row.tEnd))).length;
+    if (!row.hasTgtOriginal && (sp !== 1 || tp !== 1)) return false;
+    if (!row.hasSrcOriginal && sp !== 1) return false;
+    return true;
+  });
+  if (hasSourceInk && hasTargetInk && !kept.length) return null;
+
+  // Group adjacent lines inside the same blank-line paragraph (or within one unit when unmerged).
+  const grouped: Row[] = [];
+  for (const row of kept) {
+    const prev = grouped.at(-1);
+    const allow = groupParagraphs || (prev !== undefined && prev.unit !== null && prev.unit === row.unit);
+    if (prev && allow
+      && sameParagraphGap(doc.source, from.unit(prev.sEnd), from.unit(row.sStart))
+      && sameParagraphGap(doc.target, to.unit(prev.tEnd), to.unit(row.tStart))) {
+      prev.sEnd = row.sEnd;
+      prev.tEnd = row.tEnd;
+      prev.hasSrcOriginal ||= row.hasSrcOriginal;
+      prev.hasTgtOriginal ||= row.hasTgtOriginal;
+      prev.crossed ||= row.crossed;
+      if (prev.unit !== row.unit) prev.unit = null;
+    } else {
+      grouped.push({ ...row });
+    }
+  }
+
+  return grouped.map(r => ({
+    source: [scalarOffset(r.sStart), scalarOffset(r.sEnd)],
+    target: [scalarOffset(r.tStart), scalarOffset(r.tEnd)],
+    trusted: r.hasTgtOriginal,
+    ...(r.crossed ? { crossed: true } : {}),
+  }));
+}
 
 // What an edit leaves untranslated or stale. Beside pairs already held, so do 'manual' and 'ambiguous': translation left
 // over was taken for a part, or nobody can tell which part it belongs to.
@@ -618,10 +835,16 @@ export function noticesToSay(draft: Draft): readonly Notice[] {
 }
 
 /** A state shown in place of another keeps what it had been told, or is told apart by its texts. */
-export const settleUnsaid = (draft: Draft): void => void unsaid.set(draft, isUnsaid(draft));
+export function settleUnsaid(draft: DraftLike): void {
+  unsaid.set(draft, isUnsaid(draft));
+  touch(draft);
+}
 
 /** A translate press has said which part is taken as translated, for this state and what it writes. */
-export const markSaid = (draft: Draft): void => void unsaid.set(draft, false);
+export function markSaid(draft: DraftLike): void {
+  unsaid.set(draft, false);
+  touch(draft);
+}
 
 const states = new WeakMap<Document, TranslationState>();
 
@@ -645,5 +868,6 @@ export function readTranslationState(draft: Draft, value: unknown): boolean {
   unsaid.set(draft, read.inferred);
   // Said already: which part is translated is known here, as before the file was saved.
   if (!read.inferred) for (const unit of notTyped(read.document)) written.add(unit);
+  touch(draft);
   return true;
 }
