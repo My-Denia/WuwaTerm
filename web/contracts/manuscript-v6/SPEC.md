@@ -161,14 +161,17 @@ order, committing state only once at the end:
    - an entry that resolves nowhere and is past the current paragraph count is dropped.
 3. The protection list only restricts automatic propagation. It does not forge a
    memory record or a trusted report.
-4. A client maintains the list only when the document needs it: it has a format
-   envelope, a protection entry already, or a session that mixed machine output with
-   human edits (an untouched-machine whitelist or an automatic propagation). Ordinary
-   typing in an ordinary manuscript creates no entry, so that manuscript keeps its
-   lower format. A client that edits or rearranges target paragraphs carries existing
-   entries across the change by content, never by a bare index, and downgrades an entry
-   whose paragraph text changed. Whole-document machine translation replaces the target
-   and clears the list.
+4. A client keeps no list while the user edits. It asks who wrote each line of the
+   translation, and works the list out when it saves (the shared cases are `lines` in
+   `tests/fixtures/document-ownership.json`):
+   - in a document with a format envelope, a machine's translation or an approved line,
+     each line a person wrote or changed is protected; in one that is all the person's
+     own none is, so an ordinary manuscript keeps its lower format;
+   - a line taken as it stood, when the file was opened or before the machine first
+     wrote, is protected if an entry names it, as long as it reads the same; once it is
+     changed the rule above holds;
+   - replacing a term in many places at once leaves each line's protection as it was;
+   - whole-document machine translation leaves no protected line.
 
 A new, cleared or replaced manuscript clears both the envelope and the protection
 list. Column changes and protection changes make the manuscript dirty, and are carried

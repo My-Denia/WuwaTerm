@@ -255,6 +255,26 @@ test('ordinary target typing never creates protection in an ordinary manuscript'
   assert.deepEqual(protection(structured), [entry(0, 'Jinhsi edited')]);
 });
 
+test('more hand edits than a file lists are saved, and all are protected when it is opened again', async () => {
+  const numbers = Array.from({ length: 520 }, (_, i) => i + 1);
+  const route = documentRoute(text => text.replace(/第(\d+)句。/g, 'Line $1.'));
+  const doc = createWorkbenchController({ onPoolRefresh() {}, streamPost: route.streamPost });
+  doc.editText('source', numbers.map(n => `第${n}句。`).join('\n\n'));
+  await doc.startTranslateRun();
+  while (!['done', 'failed', 'stopped'].includes(doc.getSnapshot().run.phase)) await new Promise(resolve => setTimeout(resolve, 1));
+  const edited = numbers.map(n => (n === 2 ? 'Line 2.' : `Line ${n}, mine.`));
+  doc.editText('target', edited.join('\n\n'));
+  doc.editText('target', [...edited, 'My own note.'].join('\n\n'));
+  assert.equal(protection(doc).length, 520);
+  const { content } = doc.save();
+  const listed = JSON.parse(content).paragraph_protection;
+  assert.equal(listed.length, 512);
+  assert.equal(listed.at(-1).target_index, 520, 'only the file\'s list can tell that the own line is protected');
+  const reopened = createWorkbenchController({ onPoolRefresh() {} });
+  await reopened.importFile(fileOf('many.json', content));
+  assert.deepEqual(protection(reopened), protection(doc));
+});
+
 test('whole-document machine translation replaces the target and clears old protection', async () => {
   const maker = createWorkbenchController();
   await maker.importFile(fileOf('table.csv', 'id,zh,en\n1,今汐,Jinhsi\n2,声骸,Echo\n'));

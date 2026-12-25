@@ -138,6 +138,11 @@ the client says it loses the translation progress and the marks of hand edits. S
 `alignments` are then all the copy says about what is translated, a copy whose
 alignments would call waiting text translated writes `alignments` as `null`.
 
+`paragraph_protection` still holds at most 512 entries. Of more, the writer leaves out
+first `manual` ones of paragraphs where the state shows a person changed a machine's
+words, and no more than it must. If too many remain, saving fails with
+`workfile_too_many_entries`.
+
 The 44 MiB cap includes JSON escaping. A payload over it fails with
 `workfile_too_large`; the writer trims only `semantic_history` (oldest first), never
 `translation_state`.
@@ -148,6 +153,10 @@ A reader follows v7 "Reading" with these differences: a `format` of
 `"wuwaterm-manuscript-v8"` is read under the v8 rules; the top level has exactly the 18
 keys (otherwise `workfile_unsupported_format`); the duplicate-key scan and the
 dangerous-name check cover a text that names the v8 label too.
+
+Where a `manual` entry names a paragraph of several lines and the state shows which of
+them a person wrote or changed, only those are protected. With exactly 512 entries, the
+lines the state shows a person changed are protected too, named or not.
 
 v1 to v7 files are read as before. What is translated is then taken from their
 alignments and paragraphs, and saving them again writes v8.
