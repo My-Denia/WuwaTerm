@@ -604,6 +604,8 @@ def test_review_v2_one_character_mentions_and_compounds(tmp_path):
         ("香椿拌豆腐。", set()), ("院子里的臭椿长高了。", set()), ("老椿树发芽了。", set()),
         ("春椿茶庄开业了。", set()), ("椿芽很香。", set()), ("椿木很硬。", set()), ("椿皮可以入药。", set()),
         ("心很重要。", set()), ("她的心很痛。", set()), ("和心一起。", set()), ("心情很好。", set()),
+        # Traditional text is read the way translation reads it.
+        ("歡迎椿來到黑海岸。", {"椿"}), ("心閣下來了。", {"心"}), ("她很細心。", set()),
     ):
         assert _v2_surfaces(service, source) == expected, source
 

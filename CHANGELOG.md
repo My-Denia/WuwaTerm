@@ -76,19 +76,19 @@ Web workbench changes are listed in [Web release notes](web/releases/).
     checks, and homograph-risk guards also fold Traditional text so ordinary
     Traditional words such as `日記`, `禮物`, `專注`, and `陰影` are not
     injected outside game context.
-  - *(Pending #778 merge before finalization)* One-character name checks now
-    evaluate both the written text and its Simplified folding (taking the lower
-    classification, and matching honorifics such as `閣下`/`老師`/`隊長` after
-    folding), stopping ordinary Traditional words (`專家`, `天氣`, `牆角`,
-    `細心`) from triggering one-character term hints in game context;
-    `review-v2` uses the same admission helper so translation and review agree
-    on Traditional one-character names; an official phrase appearing in both
-    Traditional and Simplified scripts counts once toward the candidate limit;
-    and the folding table in `name_boundary.json` is rebuilt from
-    same-pronunciation character pairs only (removing false mappings such as
-    `夯->火` and `絡->系` and covering `訊` so `飛訊` matches `飞讯`).
-    The matcher label moves from `wuwaterm-cjk-matcher-v18` to
-    `wuwaterm-cjk-matcher-v19` (`MATCHER_REVISION =
+  - One-character name checks now evaluate both the written text and its
+    Simplified folding (taking the lower classification, and matching
+    honorifics such as `閣下`/`老師`/`隊長` after folding), stopping ordinary
+    Traditional words (`專家`, `天氣`, `牆角`, `細心`) from triggering
+    one-character term hints in game context; `review-v2` uses the same
+    admission helper so translation and review agree on Traditional
+    one-character names; an official phrase appearing in both Traditional and
+    Simplified scripts counts once toward the candidate limit; and the folding
+    table in `name_boundary.json` is rebuilt from same-pronunciation character
+    pairs only (removing false mappings such as `夯->火` and `絡->系` and
+    covering `訊` so `飛訊` matches `飞讯`). The matcher label moves from
+    `wuwaterm-cjk-matcher-v18` to `wuwaterm-cjk-matcher-v19`
+    (`MATCHER_REVISION =
     0d430b11626eaa558e0ad76ddbc6edb404a60d5a13792af2fa3173036f0b897d`):
     - **Web (hosted and bundled local workbench):** After a check on 0.41.0,
       short documents with saved choices display "The dictionary changed;
@@ -154,9 +154,9 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   returns 200), but 0.40.0's `--runtime-only` rejects its
   `kb_feature_fingerprint` (`knowledge_database_builder_drift`) and 0.40.0's
   `setup.sh` rebuilds it. Restoring the 0.40.0 databases together with the
-  image keeps checks clean; once #778 is included, rolling back to 0.40.0 also
-  moves `MATCHER_REVISION` back to `v18`, so saved `review-v2` results are
-  checked again.
+  image keeps checks clean; rolling back to 0.40.0 also moves
+  `MATCHER_REVISION` back to `v18`, so saved `review-v2` results are checked
+  again.
 
 ## 0.40.0 - 2026-12-25
 
