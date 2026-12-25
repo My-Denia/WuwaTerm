@@ -364,6 +364,15 @@ test('translating again asks first, and says how many, where that replaces confi
     assert.deepEqual(ask(), blocks === 3 ? [true, false] : [true]);
     doc.dispose();
   }
+
+  // One translation may stand in two parts: changing a word in one is no reason to ask about the other.
+  const doc = controller({ initialMode: 'manuscript', streamPost: documentRoute(text => text.replace(/第(\d)句[^\n]*/g, 'Line $1.')).streamPost });
+  doc.editText('source', [1, 2].map(n => `第${n}句${'，灯火渐渐亮起'.repeat(130)}。`).join('\n\n'));
+  await doc.translateInReview();
+  doc.editText('target', doc.getSnapshot().draft.target.replace('Line 1.', 'Line one.'));
+  const { draft, semantic } = doc.getSnapshot();
+  assert.deepEqual(semanticSegmentViews(draft, semantic, null).items.map(view => doc.retranslationNeedsConfirm(view)), [true, false]);
+  doc.dispose();
 });
 
 test('a request that never got a response is a network failure, for one translation and for a run', async () => {
