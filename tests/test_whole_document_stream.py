@@ -800,3 +800,124 @@ def test_timeout_during_group_repair_and_slow_client_slot_release(sample_db, mon
         asyncio.run(scenario())
     finally:
         service.close()
+
+
+def test_batch_keeps_lowercase_ordinary_word_demoted_when_other_group_is_capitalized(
+    sample_db, monkeypatch
+) -> None:
+    """Capitalized proper-noun match in one group must not promote a lowercase
+    reference_only occurrence in another group out of the Extra tier."""
+    from wuwaterm.knowledge_runtime import DomainKnowledgeCandidatesResult
+    from wuwaterm.sentence import _PreparedUnit
+    from wuwaterm.term_preparation import TermOccurrence, TermReference
+
+    enable_llm_env(monkeypatch)
+    service = build_term_service(sample_db)
+    tr = SentenceTranslator(sample_db, service=service)
+    try:
+        g0 = "Enter the Tower ahead."
+        g1 = "A lone tower stood nearby."
+        g2 = "Another tower fell later."
+        full = f"{g0}\n\n{g1}\n\n{g2}"
+        r0 = TermReference(
+            source="Tower",
+            zh="逆境之塔",
+            en="Tower",
+            category="landmark",
+            occurrences=(TermOccurrence(10, 15, "Tower", 0, 10, 15),),
+            origin="dictionary",
+            reason="reference_only",
+        )
+        r1 = TermReference(
+            source="Tower",
+            zh="逆境之塔",
+            en="Tower",
+            category="landmark",
+            occurrences=(TermOccurrence(7, 12, "tower", 0, 7, 12),),
+            origin="dictionary",
+            reason="reference_only",
+        )
+        empty_kb = DomainKnowledgeCandidatesResult()
+
+        def fake_prepare_unit(text, **kwargs):
+            refs = (r0,) if text == g0 else ((r1,) if text == g1 else ())
+            locked = LockedSentence(text, (), refs)
+            ev = tr._assemble_request_evidence(
+                source_text=text,
+                prepared_text=text,
+                locked=locked,
+                to_chinese=True,
+                context=None,
+                kb_candidates=(),
+                structured_facts=(),
+                single_newline_paragraphs=False,
+            )
+            return _PreparedUnit(text, locked, empty_kb, ev)
+
+        monkeypatch.setattr(tr, "_prepare_unit", fake_prepare_unit)
+        prep = tr.prepare_batch_request((g0, g1, g2), full, to_chinese=True)
+        sys_msg = prep.spec.messages[0]["content"]
+        dict_section, sep, extra_section = sys_msg.partition("Extra game terms (reference only):")
+        assert sep
+        assert "Tower = 逆境之塔" in dict_section
+        assert "tower = 逆境之塔" not in dict_section
+        assert "tower = 逆境之塔 (landmark) — ONLY at:" in extra_section
+        assert "NOT at:" in extra_section and "other 「tower」 fell" in extra_section
+        assert {i.source for i in prep.group_prompt_references[0].items} == {"Tower"}
+        assert {i.source for i in prep.group_prompt_references[1].items} == {"tower"}
+        assert prep.group_prompt_references[2].items == ()
+    finally:
+        service.close()
+
+
+def test_batch_misalign_and_fallback_failure_emits_error_terminal_event(
+    sample_db, monkeypatch
+) -> None:
+    """When whole-batch output misaligns and single-unit fallback also fails,
+    Core must emit Complete(reason='error') with error_code, never silent done."""
+    enable_llm_env(monkeypatch)
+    service = build_term_service(sample_db)
+    doc = ("# 第一章\n" + "潮水拍打着石阶。" * 180) + "\n\n" + ("# 第二章\n" + "灯塔亮起微光。" * 180)
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            # Whole-batch call returns only 1 line -> misaligned, triggers fallback.
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=_Stream([_sse_chunk("# Chapter 1\n"), _sse_chunk("", finish="stop"), b"data: [DONE]\n\n"]),
+            )
+        # Single-unit fallback fails with 503.
+        return httpx.Response(503, json={"error": {"message": "upstream down"}})
+
+    async def run() -> list[object]:
+        tr = SentenceTranslator(
+            sample_db, service=service, llm_transport=httpx.MockTransport(handler), llm_max_concurrency=2
+        )
+
+        @asynccontextmanager
+        async def acquire():
+            yield DocumentRuntime(service, tr)
+
+        events: list[object] = []
+        try:
+            async with aclosing(document_events(DocumentRequest(doc, False), acquire)) as stream:
+                async for ev in stream:
+                    events.append(ev)
+        finally:
+            await tr.aclose()
+        return events
+
+    try:
+        events = asyncio.run(run())
+    finally:
+        service.close()
+
+    assert calls == 2
+    assert isinstance(events[-1], Complete)
+    assert events[-1].reason == "error"
+    assert events[-1].error is not None
+    assert events[-1].error.error_code == "llm_unavailable"

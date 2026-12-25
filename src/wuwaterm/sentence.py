@@ -44,6 +44,7 @@ from .domain_knowledge import (
     HOMOGRAPH_ENGLISH_WORDS,
     DomainKnowledgeCandidate,
     StructuredEntityFact,
+    is_lowercase_english_for_capitalized_official,
 )
 from .exclusion_metadata import (
     parse_free_text_lock_exclusions as parse_free_text_lock_exclusions,
@@ -104,6 +105,7 @@ from .term_preparation import (
     QUOTE_PAIRS,
     TermOccurrence as TermOccurrence,
     TermReference as TermReference,
+    _recorded_spelling_supported,
     name_position_anchor,
     new_placeholder_prefix,
     prepare_protected_terms,
@@ -4180,6 +4182,7 @@ class SentenceTranslator:
         parts: list[str] = []
         all_locks: list[tuple[str, str, str]] = []
         ref_map: dict[tuple[tuple[str, str, str, str], str, str], TermReference] = {}
+        unit_ref_keys: list[set[tuple[str, str, str, str]]] = []
         kb_map: dict[tuple[str, str], DomainKnowledgeCandidate] = {}
         fact_map: dict[tuple[str, str, str], StructuredEntityFact] = {}
         src_pos = model_pos = 0
@@ -4191,6 +4194,7 @@ class SentenceTranslator:
                 model_pos += len(sep)
             parts.append(unit.locked.locked_text)
             all_locks.extend(unit.locked.locks)
+            u_rkeys: set[tuple[str, str, str, str]] = set()
             for ref in unit.locked.references:
                 occs = tuple(
                     replace(
@@ -4202,13 +4206,36 @@ class SentenceTranslator:
                     )
                     for occ in ref.occurrences
                 )
-                rkey = (ref.dedupe_key(), ref.origin, ref.reason)
-                prev = ref_map.get(rkey)
-                ref_map[rkey] = (
-                    replace(ref, occurrences=occs)
-                    if prev is None
-                    else replace(prev, occurrences=prev.occurrences + occs)
-                )
+                # Keep lowercase English occurrences under a lowercase source
+                # when merging across units so a capitalized proper-noun match
+                # in another segment never upgrades a lowercase ordinary word
+                # out of the Extra tier.
+                buckets: dict[str, list[TermOccurrence]] = {}
+                if to_chinese and occs and ref.source != ref.source.lower():
+                    low_src = ref.source.lower()
+                    for occ in occs:
+                        if is_lowercase_english_for_capitalized_official(occ.matched_text, ref.en):
+                            target_src = (
+                                low_src
+                                if _recorded_spelling_supported(low_src, occ.matched_text)
+                                else occ.matched_text
+                            )
+                            buckets.setdefault(target_src, []).append(occ)
+                        else:
+                            buckets.setdefault(ref.source, []).append(occ)
+                else:
+                    buckets[ref.source] = list(occs)
+                for bucket_src, bucket_occs in buckets.items():
+                    b_ref = ref if bucket_src == ref.source else replace(ref, source=bucket_src)
+                    rkey = (b_ref.dedupe_key(), b_ref.origin, b_ref.reason)
+                    prev = ref_map.get(rkey)
+                    ref_map[rkey] = (
+                        replace(b_ref, occurrences=tuple(bucket_occs))
+                        if prev is None
+                        else replace(prev, occurrences=prev.occurrences + tuple(bucket_occs))
+                    )
+                    u_rkeys.add(b_ref.dedupe_key())
+            unit_ref_keys.append(u_rkeys)
             for cand in unit.kb_result.candidates:
                 shifted_spans = tuple((s + g_start, e + g_start) for s, e in cand.matched_source_spans)
                 kkey = (cand.entity_id, normalize_text(cand.source_surface))
@@ -4258,7 +4285,7 @@ class SentenceTranslator:
         group_prompt_refs: list[prompt_references.RenderedPromptReferences] = []
         for g_idx, unit in enumerate(units):
             lock_keys = {(lk[lock_idx], lk[1], lk[2]) for lk in unit.locked.locks}
-            ref_keys = {r.dedupe_key() for r in unit.locked.references}
+            ref_keys = unit_ref_keys[g_idx]
             kb_keys = {
                 *((c.entity_id, normalize_text(c.source_surface)) for c in unit.kb_result.candidates),
                 *((f.entity_id, normalize_text(f.surface)) for f in unit.kb_result.structured_facts),
