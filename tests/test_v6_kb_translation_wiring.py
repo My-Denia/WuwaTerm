@@ -709,5 +709,47 @@ def test_traditional_chinese_matches_simplified_kb_phrases_with_source_offsets(
             assert cand.matched_source_spans
             start, end = cand.matched_source_spans[0]
             assert hant_text[start:end] == expected_surface
+
+        # A non-homograph native zh-Hant KB alias (風靈 -> 风灵) counts as a
+        # canonical official surface and authorizes phrases in the same paragraph.
+        _exact, auth_plan = translator.plan_translation("風靈觸發偏諧值。", to_chinese=False)
+        assert auth_plan is not None and auth_plan.domain_knowledge_render is not None
+        assert any(
+            cand.en == "off-tune" and cand.source_surface == "偏諧值"
+            for cand in auth_plan.domain_knowledge_render.selected_candidates
+        )
+
+        # An everyday Traditional word (清風 -> 清风) is treated as homograph risk
+        # and does not inject itself or authorize phrases without game context.
+        _exact, plain_plan = translator.plan_translation(
+            "清風拂過山谷並帶來偏諧值。", to_chinese=False
+        )
+        assert plain_plan is not None
+        assert (
+            plain_plan.domain_knowledge_render is None
+            or plain_plan.domain_knowledge_render.selected_candidates == ()
+        )
+
+        # Mixed Traditional/Simplified occurrences of the same phrase split by
+        # written surface so every span slices to source_surface and only the
+        # grounded paragraph enters the prompt.
+        for mixed_text, expected_surface in (
+            ("這段只提偏諧值。\n\n第二段講鳴潮的偏谐值效果。", "偏谐值"),
+            ("這段講鳴潮的偏諧值效果。\n\n第二段只提偏谐值。", "偏諧值"),
+        ):
+            _exact, mixed_plan = translator.plan_translation(mixed_text, to_chinese=False)
+            assert mixed_plan is not None and mixed_plan.domain_knowledge_render is not None
+            off_tune = [
+                cand
+                for cand in mixed_plan.domain_knowledge_render.selected_candidates
+                if cand.en == "off-tune"
+            ]
+            assert len(off_tune) == 1
+            cand = off_tune[0]
+            assert cand.source_surface == expected_surface
+            assert cand.matched_source_spans
+            assert all(
+                mixed_text[s:e] == cand.source_surface for s, e in cand.matched_source_spans
+            )
     finally:
         translator.close_knowledge_reader()

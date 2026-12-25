@@ -771,11 +771,13 @@ def is_homograph_risk_surface(surface: str) -> bool:
     if is_single_cjk_char(stripped):
         return True
     if _CJK_ONLY_RE.fullmatch(stripped) and 2 <= len(stripped) <= 3:
-        if stripped in _WUWA_ELEMENT_CJK_EXEMPT:
+        folded = fold_hant(stripped)
+        forms = (stripped,) if folded == stripped else (stripped, folded)
+        if any(form in _WUWA_ELEMENT_CJK_EXEMPT for form in forms):
             return False
-        return (
-            is_ordinary_cjk_word(stripped)
-            or stripped in _ORDINARY_CJK_HOMOGRAPH_SUPPLEMENT
+        return any(
+            is_ordinary_cjk_word(form) or form in _ORDINARY_CJK_HOMOGRAPH_SUPPLEMENT
+            for form in forms
         )
     if is_single_latin_word(stripped):
         return stripped.casefold() in HOMOGRAPH_ENGLISH_WORDS

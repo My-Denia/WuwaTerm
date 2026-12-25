@@ -523,7 +523,7 @@ def _official_phrase_candidates(
                 or find_normalized_spans(norm_index, candidate.source_surface)
             )
 
-    added: list[tuple[tuple[float, int, str, str], DomainKnowledgeCandidate]] = []
+    added: list[tuple[tuple[float, int, str, str, int], DomainKnowledgeCandidate]] = []
     # Longest valid source phrase claims its spans first so fragments do not
     # duplicate it, and among rows sharing one span the highest-Dice pair
     # claims the span first (even if subsequently rejected as an ordinary word)
@@ -569,7 +569,6 @@ def _official_phrase_candidates(
             if not uncovered:
                 continue
         covered_spans.extend(uncovered)
-        source_as_written = text[uncovered[0][0] : uncovered[0][1]]
         # A lowercase English target beside a single-character or ordinary
         # Chinese source is the accidental-title shape; require real compound
         # evidence on the Chinese side (domain context is still required by
@@ -580,38 +579,45 @@ def _official_phrase_candidates(
             and is_homograph_risk_surface(phrase.phrase_zh)
         ):
             continue
-        # CV names and other hard shields never become prompt evidence, even
-        # when a phrase row happens to contain them.
-        if reader.is_negative_shield(
-            source_as_written,
-            script=_kb_script_for_surface(source_as_written),
-        ) == "hard":
-            continue
-        added.append(
-            (
-                (-phrase.dice, -phrase.support, phrase.phrase_zh, phrase.phrase_en),
-                DomainKnowledgeCandidate(
-                    entity_id=f"official_phrase:{phrase.phrase_zh}:{phrase.phrase_en}",
-                    source_surface=source_as_written,
-                    zh=phrase.phrase_zh,
-                    en=phrase.phrase_en,
-                    entity_type="official_phrase",
-                    trust_tier="official_authoritative",
-                    retrieval_channel="lexical_alias",
-                    # Above RRF entity scores (< 0.2) and strictly ordered by
-                    # Dice descending, breaking ties by corpus support.
-                    score=1.0
-                    + phrase.dice
-                    + 1e-7 * phrase.support / (phrase.support + 1.0),
-                    matched_source_spans=uncovered,
-                    evidence_tier="exact_surface",
-                    surface_coverage=1.0,
-                    matched_char_len=len(source),
-                    matched_probe_count=1,
-                    requires_domain_context=True,
-                ),
+        span_groups: dict[str, list[tuple[int, int]]] = {}
+        if to_chinese:
+            span_groups[text[uncovered[0][0] : uncovered[0][1]]] = list(uncovered)
+        else:
+            for span in uncovered:
+                span_groups.setdefault(text[span[0] : span[1]], []).append(span)
+        for source_as_written, group_spans in span_groups.items():
+            # CV names and other hard shields never become prompt evidence, even
+            # when a phrase row happens to contain them.
+            if reader.is_negative_shield(
+                source_as_written,
+                script=_kb_script_for_surface(source_as_written),
+            ) == "hard":
+                continue
+            added.append(
+                (
+                    (-phrase.dice, -phrase.support, phrase.phrase_zh, phrase.phrase_en, group_spans[0][0]),
+                    DomainKnowledgeCandidate(
+                        entity_id=f"official_phrase:{phrase.phrase_zh}:{phrase.phrase_en}",
+                        source_surface=source_as_written,
+                        zh=phrase.phrase_zh,
+                        en=phrase.phrase_en,
+                        entity_type="official_phrase",
+                        trust_tier="official_authoritative",
+                        retrieval_channel="lexical_alias",
+                        # Above RRF entity scores (< 0.2) and strictly ordered by
+                        # Dice descending, breaking ties by corpus support.
+                        score=1.0
+                        + phrase.dice
+                        + 1e-7 * phrase.support / (phrase.support + 1.0),
+                        matched_source_spans=tuple(group_spans),
+                        evidence_tier="exact_surface",
+                        surface_coverage=1.0,
+                        matched_char_len=len(source),
+                        matched_probe_count=1,
+                        requires_domain_context=True,
+                    ),
+                )
             )
-        )
     added.sort(key=lambda item: item[0])
     return tuple(candidate for _key, candidate in added)
 
