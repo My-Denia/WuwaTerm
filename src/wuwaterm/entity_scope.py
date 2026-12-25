@@ -1,28 +1,21 @@
-"""Document- and occurrence-scoped entity evidence for one translation request.
+"""Whether a document is about Wuthering Waves, and how much a name can prove.
 
-A name that also belongs to another work (``Lucy`` exists in both Wuthering
-Waves and Zenless Zone Zero) must not drag Wuthering Waves dossier facts into a
-document about the other game. But the same name inside a real Wuthering Waves
-document must keep its dossier even when the domain marker sits in a different
-paragraph. The resolution is three separated layers:
+``_unanchored_prose`` in ``translation_plan`` asks two questions here before it
+withholds dictionary references from ordinary English prose:
 
-* **entity** -- which official record a surface names,
-* **surface form** -- how distinctive that spelling is (``白芷`` and ``Lucy``
+* **surface form** -- how distinctive a spelling is (``白芷`` and ``Lucy``
   overlap with ordinary words or names in other games; ``爱弥斯`` or
   ``Xeno-Domain Hacking`` do not),
-* **context scope** -- where in the document the evidence holds.
+* **document evidence** -- a domain marker anywhere in the document, a
+  distinctive official surface that occurs in it, or a user-confirmed term.
 
-A distinctive official surface qualifies on its own. A colliding one qualifies
-only from document-level evidence: a non-self distinctive Wuwa anchor anywhere
-in the document, an explicit work declaration, or a user-confirmed term -- and
-never inside a chapter that has switched to another work. A name can never
-prove its own document is Wuthering Waves, so a bare ``Lucy`` proves nothing.
+A colliding name never proves its own document is about Wuthering Waves, so a
+bare ``Lucy`` proves nothing.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable
 from enum import Enum
 import re
 import unicodedata
@@ -34,7 +27,6 @@ from .domain_knowledge import (
     has_query_domain_context,
     is_homograph_risk_surface,
 )
-from .text_spans import paragraph_spans
 
 # --- surface classification ------------------------------------------------
 
@@ -46,10 +38,7 @@ class SurfaceScope(str, Enum):
     multi-word title, a coined Latin word, a long or non-ordinary CJK name.
     ``COLLIDING`` is a surface other works and ordinary language also use: a
     common English word or given name, an everyday Chinese word, a single
-    scalar. The split is deliberately conservative: an unknown single Latin
-    token is treated as colliding until the document says otherwise, because a
-    wrong ``DISTINCTIVE`` injects a foreign dossier while a wrong
-    ``COLLIDING`` only withholds one.
+    scalar.
     """
 
     DISTINCTIVE = "distinctive"
@@ -172,20 +161,14 @@ _COMMON_ENGLISH_WORDS: frozenset[str] = frozenset(
 )
 
 
-def classify_surface(
-    surface: str, *, aliases: Iterable[str] = ()
-) -> SurfaceScope:
-    """Classify one entity's surface forms as distinctive or collision-prone.
+def classify_surface(surface: str) -> SurfaceScope:
+    """Classify one surface as distinctive or collision-prone.
 
     Generic rules only -- script, word count, the shared ordinary-word lexicons
     and the native Chinese lexicon -- so a new character or item is classified
-    without being listed anywhere. An entity is as distinctive as its *least*
-    distinctive known form: ``露西`` alone looks like a coined name, but with
-    its English alias ``Lucy`` (a common given name) it is collision-prone, and
-    that is the form another game's document is likely to use.
+    without being listed anywhere.
     """
-    forms = (surface, *aliases)
-    if any(_form_is_colliding(form) for form in forms):
+    if _form_is_colliding(surface):
         return SurfaceScope.COLLIDING
     return SurfaceScope.DISTINCTIVE
 
@@ -212,13 +195,7 @@ def _form_is_colliding(surface: str) -> bool:
     )
 
 
-def _name_key(value: str) -> str:
-    """Casefolded alphanumeric key; punctuation and spacing never matter."""
-    folded = unicodedata.normalize("NFKC", value).casefold()
-    return "".join(char for char in folded if char.isalnum())
-
-
-# --- work declarations and chapter state -----------------------------------
+# --- work declarations ------------------------------------------------------
 
 WUWA_WORK = "wuwa"
 
@@ -257,92 +234,11 @@ _WORK_PATTERN_RES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
 )
 
 
-def _paragraph_spans(
-    text: str, *, single_newline_paragraphs: bool = False
-) -> tuple[tuple[int, int], ...]:
-    """Paragraph spans from the shared segmentation view.
-
-    ``text_spans.paragraph_spans`` is the one definition of a paragraph in
-    Core: blank-line blocks normally, one line per paragraph when a non-context
-    request has no blank lines. This module does not carry its own splitter.
-    """
-    if not text:
-        return ()
-    return paragraph_spans(
-        text, single_newline_paragraphs=single_newline_paragraphs
-    )
-
-
 def declared_works(text: str) -> frozenset[str]:
     """Works a text names explicitly (``Wuthering Waves``, ``ZZZ``, ``原神``)."""
     return frozenset(
         work for work, pattern in _WORK_PATTERN_RES if pattern.search(text) is not None
     )
-
-
-@dataclass(frozen=True)
-class ChapterWorkState:
-    """The work the document is talking about at one paragraph span."""
-
-    start: int
-    end: int
-    declared: frozenset[str]
-    active: str | None
-
-
-def chapter_work_states(
-    text: str, *, single_newline_paragraphs: bool = False
-) -> tuple[ChapterWorkState, ...]:
-    """Running work context per paragraph, in reading order.
-
-    A paragraph that names another work switches the context for itself and
-    every later paragraph until a Wuthering Waves declaration switches it
-    back. A paragraph naming both -- a comparison such as ``Unlike Genshin
-    Impact, Wuthering Waves has...`` -- keeps Wuthering Waves active: the
-    paragraph is about this work, and it must not poison the paragraphs after
-    it. Only a paragraph that names another work *without* Wuwa switches.
-    """
-    states: list[ChapterWorkState] = []
-    active: str | None = None
-    for start, end in _paragraph_spans(
-        text, single_newline_paragraphs=single_newline_paragraphs
-    ):
-        declared = declared_works(text[start:end])
-        if declared:
-            active = (
-                WUWA_WORK if WUWA_WORK in declared else sorted(declared)[0]
-            )
-        states.append(
-            ChapterWorkState(start=start, end=end, declared=declared, active=active)
-        )
-    return tuple(states)
-
-
-def active_work_at(
-    text: str, position: int, states: Sequence[ChapterWorkState] | None = None
-) -> str | None:
-    """Work context at ``position``; the previous paragraph in blank space.
-
-    A position before the first paragraph is undetermined (``None``), not the
-    last paragraph's work. A position in the blank space between paragraphs
-    keeps the paragraph before it, which is how a dossier anchored at a
-    mention behaves when the caller's offset lands on surrounding whitespace.
-    """
-    current = chapter_work_states(text) if states is None else states
-    if not current:
-        return None
-    for state in current:
-        if state.start <= position < state.end:
-            return state.active
-    if position < current[0].start:
-        return None
-    previous: ChapterWorkState | None = None
-    for state in current:
-        if state.end <= position:
-            previous = state
-        else:
-            break
-    return previous.active if previous is not None else None
 
 
 # --- document-level evidence ----------------------------------------------
@@ -375,22 +271,18 @@ def _has_prompt_wuwa_marker(text: str) -> bool:
     return has_query_domain_context(_CROSS_GAME_LATIN_RE.sub(" ", text))
 
 
-def _surface_match(text: str, surface: str) -> re.Match[str] | None:
+def _surface_occurs(text: str, surface: str) -> bool:
     """Whole-surface occurrence: word boundaries for Latin, plain for CJK."""
     surface = surface.strip()
     if not surface:
-        return None
+        return False
     if _CJK_RE.search(surface):
-        return re.search(re.escape(surface), text)
+        return surface in text
     pattern = re.compile(
         r"(?<![A-Za-z0-9])" + re.escape(surface) + r"(?![A-Za-z0-9])",
         re.IGNORECASE,
     )
-    return pattern.search(text)
-
-
-def _surface_occurs(text: str, surface: str) -> bool:
-    return _surface_match(text, surface) is not None
+    return pattern.search(text) is not None
 
 
 def document_wuwa_anchors(
@@ -422,133 +314,3 @@ def document_wuwa_anchors(
         if term and _surface_occurs(source_text, term):
             anchors.append(term)
     return tuple(dict.fromkeys(anchors))
-
-
-def _has_non_self_anchor(anchors: Sequence[str], surface: str) -> bool:
-    own = _name_key(surface)
-    return any(
-        anchor == "wuwa-domain-marker" or _name_key(anchor) != own
-        for anchor in anchors
-    )
-
-
-# --- archive injection scope ----------------------------------------------
-
-
-class ArchiveDropReason(str, Enum):
-    OTHER_WORK = "other_work"
-    NO_WUWA_CONTEXT = "no_wuwa_context"
-
-
-@dataclass(frozen=True)
-class ArchiveFact:
-    """One dossier fact the prompt could inject for a named entity.
-
-    ``anchored`` marks the facts that only make sense inside the work (ability,
-    outfit, signature weapon); a generic fact (pronoun, gender) is always
-    admissible and carries no work-specific claim.
-    """
-
-    surface: str
-    entity_id: str
-    anchored: bool = True
-    label: str = ""
-    # Every other known spelling of the same entity. Distinctiveness is judged
-    # on the least distinctive form, so ``露西`` with alias ``Lucy`` collides.
-    aliases: tuple[str, ...] = ()
-    # Source offset of the occurrence this fact belongs to. The caller that
-    # has the real mention passes it; otherwise the first occurrence decides.
-    position: int | None = None
-
-
-@dataclass(frozen=True)
-class DroppedArchiveFact:
-    fact: ArchiveFact
-    reason: ArchiveDropReason
-    work: str | None = None
-
-
-@dataclass(frozen=True)
-class ArchiveScopeDecision:
-    kept: tuple[ArchiveFact, ...]
-    dropped: tuple[DroppedArchiveFact, ...]
-    anchors: tuple[str, ...]
-
-    @property
-    def has_wuwa_context(self) -> bool:
-        return bool(self.anchors)
-
-
-def scope_archive_facts(
-    source_text: str,
-    facts: Sequence[ArchiveFact],
-    *,
-    official_surfaces: Iterable[str] = (),
-    confirmed_terms: Iterable[str] = (),
-    work_states: Sequence[ChapterWorkState] | None = None,
-    single_newline_paragraphs: bool = False,
-) -> ArchiveScopeDecision:
-    """Keep only the dossier facts this document and chapter authorize.
-
-    Generic facts pass. A fact whose surface the user confirmed explicitly
-    passes on that confirmation alone -- the confirmation is the authorization,
-    so it is not filtered out as self-referential. Otherwise an anchored fact
-    passes when its surface is distinctive, or when the document holds a
-    non-self Wuwa anchor and the paragraph it occurs in has not switched to
-    another work.
-    """
-    confirmed_terms = tuple(confirmed_terms)
-    confirmed_here = tuple(
-        term for term in confirmed_terms if _surface_occurs(source_text, term)
-    )
-    anchors = document_wuwa_anchors(
-        source_text,
-        official_surfaces=official_surfaces,
-        confirmed_terms=confirmed_terms,
-    )
-    states = work_states
-    if states is None:
-        # The shared splitter preserves blank-line blocks even in line mode.
-        states = chapter_work_states(
-            source_text,
-            single_newline_paragraphs=single_newline_paragraphs
-            or len(declared_works(source_text)) > 1,
-        )
-    kept: list[ArchiveFact] = []
-    dropped: list[DroppedArchiveFact] = []
-    for fact in facts:
-        if not fact.anchored:
-            kept.append(fact)
-            continue
-        position = fact.position
-        if position is None:
-            occurrence = _surface_match(source_text, fact.surface)
-            position = occurrence.start() if occurrence else 0
-        work = active_work_at(
-            source_text, position if position >= 0 else 0, states
-        )
-        if work not in (None, WUWA_WORK):
-            dropped.append(
-                DroppedArchiveFact(fact, ArchiveDropReason.OTHER_WORK, work)
-            )
-            continue
-        if any(
-            _name_key(term) == _name_key(fact.surface) for term in confirmed_here
-        ):
-            kept.append(fact)
-            continue
-        if (
-            classify_surface(fact.surface, aliases=fact.aliases)
-            is SurfaceScope.DISTINCTIVE
-        ):
-            kept.append(fact)
-            continue
-        if _has_non_self_anchor(anchors, fact.surface):
-            kept.append(fact)
-            continue
-        dropped.append(
-            DroppedArchiveFact(fact, ArchiveDropReason.NO_WUWA_CONTEXT, work)
-        )
-    return ArchiveScopeDecision(
-        kept=tuple(kept), dropped=tuple(dropped), anchors=anchors
-    )
