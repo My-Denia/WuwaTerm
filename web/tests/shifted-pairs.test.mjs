@@ -9,7 +9,7 @@ import { buildSegmentStatusRows } from '../lib/workbench-segment-filter.ts';
 import { documentRoute } from './helpers/document-fake.mjs';
 
 const SOURCE = '甲一。\n甲二。\n甲三。\n\n乙。\n\n丙。\n\n丁。';
-const TARGET = 'A1.\nA2.\nA3.\n\nB.\n\nC.\n\nD.';
+const TARGET = 'A1.\nA2.\nA3.\n\nB.\n\nC.\n\nD. Dee.';
 
 /** A manuscript this page translated. What it asks for after that comes back as `Anew.` */
 async function translated(source = SOURCE, target = TARGET) {
@@ -40,36 +40,38 @@ const align = (i, j) => doc => {
   const { source: a, target: b } = draftOf(doc);
   assert.ok(doc.recordAlignment(span(segmentParagraphs(a)[i]), span(segmentParagraphs(b)[j])));
 };
-const confirm = i => doc => doc.recordConfirmedTargetProtection([buildSegmentStatusRows({ draft: draftOf(doc) })[i]]);
+const pasted = doc => { doc.editText('target', ''); doc.editText('target', TARGET); };
 const reset = doc => doc.resetAlignments();
-const firstToEnd = [target('A1.\nA2.\nA3.\n\n', ''), target('D.', 'D.\n\nA1.\nA2.\nA3.')];
+const firstToEnd = [target('A1.\nA2.\nA3.\n\n', ''), target('Dee.', 'Dee.\n\nA1.\nA2.\nA3.')];
 
 const APART = 'alignment_ambiguous';
 const PARTLY = 'partly_translated';
 const cases = [
   // The edits, then what each source paragraph can be confirmed with, or why it can not.
-  ['untouched', [], ['A1.\nA2.\nA3.', 'B.', 'C.', 'D.']],
-  ['words changed on both sides', [target('B.', 'Bee.'), source('丙。', '丙改。')], ['A1.\nA2.\nA3.', 'Bee.', 'C.', 'D.']],
+  ['untouched', [], ['A1.\nA2.\nA3.', 'B.', 'C.', 'D. Dee.']],
+  ['words changed on both sides', [target('B.', 'Bee.'), source('丙。', '丙改。')], ['A1.\nA2.\nA3.', 'Bee.', 'C.', 'D. Dee.']],
   ['a translation rewritten, and one deleted and written again', [target('B.', 'Quite another.'), target('C.\n\n', ''), target('D.', 'Sea.\n\nD.')],
-    ['A1.\nA2.\nA3.', 'Quite another.', 'Sea.', 'D.']],
-  ['its lines joined and cut inside a paragraph', [target('A1.\nA2.', 'A1. A2.'), source('甲三。', '甲\n三。')], ['A1. A2.\nA3.', 'B.', 'C.', 'D.']],
-  ['cut in the same place, and a paragraph added, on both sides', [source('甲二。\n', '甲二。\n\n'), target('A2.\n', 'A2.\n\n'), source('丁。', '丁。\n\n戊。'), target('D.', 'D.\n\nE.')],
-    ['A1.\nA2.', 'A3.', 'B.', 'C.', 'D.', 'E.']],
+    ['A1.\nA2.\nA3.', 'Quite another.', 'Sea.', 'D. Dee.']],
+  ['its lines joined and cut inside a paragraph', [target('A1.\nA2.', 'A1. A2.'), source('甲三。', '甲\n三。')], ['A1. A2.\nA3.', 'B.', 'C.', 'D. Dee.']],
+  ['cut in the same place, and a paragraph added, on both sides', [source('甲二。\n', '甲二。\n\n'), target('A2.\n', 'A2.\n\n'), source('丁。', '丁。\n\n戊。'), target('Dee.', 'Dee.\n\nE.')],
+    ['A1.\nA2.', 'A3.', 'B.', 'C.', 'D. Dee.', 'E.']],
 
   ['a translation moved', firstToEnd, [APART, APART, APART, APART]],
-  ['two translations joined, another cut', [target('B.\n\nC.', 'B. C.'), target('A2.\nA3.', 'A2.\n\nA3.')], [APART, APART, APART, 'D.']],
+  ['two translations joined, another cut', [target('B.\n\nC.', 'B. C.'), target('A2.\nA3.', 'A2.\n\nA3.')], [APART, APART, APART, 'D. Dee.']],
   ['a paragraph dropped from the source and one added', [source('甲一。\n甲二。\n甲三。\n\n', ''), source('丁。', '丁。\n\n戊。')], [APART, APART, APART, APART]],
+  ['a line cut over two paragraphs, two others joined', [target('D. Dee.', 'D.\n\nDee.'), target('B.\n\nC.', 'B. C.')], ['A1.\nA2.\nA3.', APART, APART, APART]],
+  ['a line deleted from the source only', [source('甲二。\n', '')], [APART, 'B.', 'C.', 'D. Dee.']],
   ['one source paragraph left of four', [source('\n\n乙。\n\n丙。\n\n丁。', '')], [APART]],
-  ['a line of the translation in the next paragraph', [target('A3.\n\n', ''), target('B.', '\nA3.\nB.')], [APART, APART, 'C.', 'D.']],
-  ['a line that waits for its translation', [source('乙。', '乙。\n乙二。')], ['A1.\nA2.\nA3.', PARTLY, 'C.', 'D.']],
+  ['a line of the translation in the next paragraph', [target('A3.\n\n', ''), target('B.', '\nA3.\nB.')], [APART, APART, 'C.', 'D. Dee.']],
+  ['a line that waits for its translation', [source('乙。', '乙。\n乙二。')], ['A1.\nA2.\nA3.', PARTLY, 'C.', 'D. Dee.']],
 
   ['a moved translation, paired by hand', [...firstToEnd, align(0, 3)], ['A1.\nA2.\nA3.', APART, APART, APART]],
   ['… and that pair dropped again', [...firstToEnd, align(0, 3), reset], [APART, APART, APART, APART]],
-  ['a waiting line said to be translated, and the pair dropped', [source('乙。', '乙。\n乙二。'), align(1, 1), reset], ['A1.\nA2.\nA3.', 'B.', 'C.', 'D.']],
-  ['a wrong pair by hand, then the right ones, dropped again', [align(0, 1), reset, align(0, 0), align(1, 1), reset], ['A1.\nA2.\nA3.', 'B.', 'C.', 'D.']],
-  ['paired by hand with a line of another among its own', [confirm(0), source('甲二。\n', ''), source('乙。', '乙。\n甲二。'), align(0, 0)],
+  ['a waiting line said to be translated, and the pair dropped', [source('乙。', '乙。\n乙二。'), align(1, 1), reset], ['A1.\nA2.\nA3.', 'B.', 'C.', 'D. Dee.']],
+  ['a wrong pair by hand, then the right ones, dropped again', [align(0, 1), reset, align(0, 0), align(1, 1), reset], ['A1.\nA2.\nA3.', 'B.', 'C.', 'D. Dee.']],
+  ['paired by hand with a line of another among its own', [pasted, source('甲二。\n', ''), source('乙。', '乙。\n甲二。'), align(0, 0)],
     ['A1.\nA2.\nA3.', APART, APART, APART]],
-  ['another translation moved into a pair made by hand, then another pair made', [align(0, 0), target('\n\nD.', ''), target('A1.', 'A1.\n\nD.\n'), align(2, 4)],
+  ['another translation moved into a pair made by hand, then another pair made', [align(0, 0), target('\n\nD. Dee.', ''), target('A1.', 'A1.\n\nD. Dee.\n'), align(2, 4)],
     [APART, APART, 'C.', APART]],
 ];
 
@@ -87,9 +89,8 @@ for (const [name, edits, offered] of cases) {
       const at = { kind: 'offset', side: 'source', offset: paragraphs[i].coreStart };
       const active = resolveActiveSegment(draft.source, draft.target, at, draft.alignments, pairDoubts(draft));
       const { status } = describeTmSegmentAlignment(draft.source, draft.target, active, draft.alignments);
-      if (refused(text)) assert.notEqual(status, 'aligned', `the panel, paragraph ${i}`);
+      if (refused(text)) assert.equal(status, text, `the panel, paragraph ${i}`);
       else assert.equal(active.targetText, text, `the panel, paragraph ${i}`);
-      if (text === PARTLY) assert.equal(status, PARTLY);
       const { applied } = doc.applyMemorySuggestion(i, 'Taken.');
       if (text === APART) {
         assert.equal(applied, false, `taking a memory entry, paragraph ${i}`);
@@ -117,7 +118,7 @@ test('one part is translated again only in place of its own translation', async 
     ['a line of its source deleted', [source('乙一。\n', '')], 1, [T[0], 'Anew.', T[2]]],
     ['a translation moved', toEnd, 0, null],
     ['a moved translation, paired by hand', [...toEnd, align(0, 2)], 0, [T[1], T[2], 'Anew.']],
-    ['a line of another translation moved into a pair made by hand', [align(1, 1), target('C1.\n', ''), target('B1.', 'B1.\nC1.')], 1, null],
+    ['a line of another translation moved into a pair made by hand', [align(1, 1), target('C1.\n', ''), target('B1.', 'Bee.\nC1.')], 1, null],
   ]) {
     const { doc, calls } = await translated(text, translation);
     for (const edit of edits) edit(doc);
