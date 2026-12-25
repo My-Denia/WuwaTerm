@@ -22,7 +22,9 @@ import math
 import sqlite3
 from array import array
 from collections.abc import Collection, Iterable
+from contextlib import closing
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Literal
 
 from .cjk_span import SINGLE_CHAR_ORDINARY_WORD, classify_single_character_mention
@@ -505,6 +507,17 @@ class EntityGraph:
                 aliases.append((str(row[0]), str(row[1])))
 
         return cls.from_edges(nodes=nodes, edges=edges, aliases=aliases)
+
+    @classmethod
+    def from_knowledge_db(cls, db_path: str | Path) -> EntityGraph:
+        """Open ``knowledge.db`` strictly read-only and load its 1-hop graph."""
+        path = Path(db_path)
+        if not path.is_file():
+            raise FileNotFoundError(f"knowledge database does not exist: {path}")
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        with closing(conn):
+            conn.execute("PRAGMA query_only = ON;")
+            return cls.from_connection(conn)
 
     def _node_at(self, idx: int) -> EntityNode:
         return EntityNode(

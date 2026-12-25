@@ -1249,6 +1249,13 @@ def _paragraphs_with_official_terms(
     return frozenset(qualifying)
 
 
+def _span_category(
+    source: str, official: tuple[str, str], categories: Mapping[str, str]
+) -> str:
+    zh, en = official
+    return categories.get(source) or categories.get(en) or categories.get(zh) or ""
+
+
 def _span_decision(
     span: TermSpan,
     categories: Mapping[str, str],

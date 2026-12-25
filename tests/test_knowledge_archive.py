@@ -9,10 +9,14 @@ import pytest
 
 from wuwaterm.constants import KNOWLEDGE_ARCHIVE_TABLE_PATHS
 from wuwaterm.knowledge_archive import (
+    ENTITY_CARD_SCHEMA_VERSION,
+    EntityCard,
     extract_knowledge_archive,
     iter_aligned_multitext,
     iter_multitext,
+    read_entity_cards_jsonl,
     render_compact_card,
+    write_entity_cards_jsonl,
 )
 from wuwaterm.knowledge_mining import (
     classify_key_family,
@@ -301,7 +305,13 @@ def test_archive_extraction_and_mining_roundtrip(tmp_path: Path) -> None:
     # Monster -> Echo FK link
     assert any(r["type"] == "has_echo" and r["target"] == "echo:200" for r in by_id["monster:201"].relations)
 
-    # Compact card rendering budget
+    # Entity Card JSONL roundtrip & compact card rendering budget
+    cards_jsonl = tmp_path / "entity_cards.jsonl"
+    assert write_entity_cards_jsonl(archive.cards, cards_jsonl) == len(archive.cards)
+    loaded = read_entity_cards_jsonl(cards_jsonl)
+    assert len(loaded) == len(archive.cards)
+    assert isinstance(loaded[0], EntityCard)
+    assert loaded[0].to_dict()["schema_version"] == ENTITY_CARD_SCHEMA_VERSION
     compact = render_compact_card(role, max_lines=12, max_chars=600)
     assert len(compact.splitlines()) <= 12
     assert len(compact) <= 600
