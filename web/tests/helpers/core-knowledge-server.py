@@ -211,7 +211,6 @@ def main() -> int:
     kb_runtime = KnowledgeRuntime(kb_db)
     translator = SentenceTranslator(
         terms_db,
-        en_zh_protocol=True,
         llm_transport=httpx.MockTransport(fake_llm_handler),
         knowledge_runtime=kb_runtime,
     )
