@@ -92,6 +92,7 @@ const MAX_SITE_REVIEW_REQUEST_BYTES = 65_536;
 // findings with the reason `ambiguous_mention`. A request without the header, and every review-v1 request, keeps the
 // 32/32/seven-key behaviour.
 const REVIEW_FEATURES_HEADER = 'x-wuwaterm-review-features';
+const TRANSLATION_RUN_HEADER = 'x-wuwaterm-translation-run';
 const REVIEW_FEATURE_TOKENS = Object.freeze(['dense-128', 'reason-v1', 'ambiguous-mention-v1']);
 const NO_REVIEW_FEATURES = Object.freeze({ dense: false, reason: false, ambiguous: false });
 /** @param {string} token @param {{dense: boolean, reason: boolean, ambiguous: boolean}} features */
@@ -1130,9 +1131,11 @@ const clampDraftLines = (text, maxLines) => {
  * Admission counts the request and checks that the day has room for a first unit (at most 2,000 scalars). A unit is charged once,
  * when its translation is finished and about to be forwarded: announcements and drafts are free, so whatever ends a request early
  * leaves nothing to give back. A unit that no longer fits is stopped when Core announces it. The request count stays spent.
+ * `run` is the number the page keeps for one translation until all of it has arrived: what was charged under it is sent again free.
  * @param {{
  *   environment?: Record<string, unknown>,
  *   input?: Record<string, any>,
+ *   run?: string | null,
  *   fetchImpl?: typeof globalThis.fetch,
  *   timeoutMs?: number,
  *   idleTimeoutMs?: number,
@@ -1143,6 +1146,7 @@ const clampDraftLines = (text, maxLines) => {
 export async function proxyDocumentTranslationRequest({
   environment,
   input,
+  run = null,
   fetchImpl = globalThis.fetch,
   timeoutMs = DOCUMENT_STREAM_TIMEOUT_MS,
   idleTimeoutMs = DOCUMENT_STREAM_IDLE_TIMEOUT_MS,
@@ -1158,20 +1162,22 @@ export async function proxyDocumentTranslationRequest({
   if (!found.capabilities.includes(CAPABILITY_DOCUMENT_TRANSLATION)) {
     return errorResponse('document_translation_unavailable');
   }
-  const admission = await admitRequest(environment, 'translations', Math.min(pending, 2_000));
+  const sourceChars = Array.from(input.source);
+  const received = (input.done ?? []).map(({ start, end }) => sourceChars.slice(start, end).join('').trim());
+  const admission = await admitRequest(environment, 'translations', Math.min(pending, 2_000), { run, direction: input.to, received });
   if (!admission.ok) return admission.response;
   const metered = admission.left !== undefined;
+  const { paidOnly } = admission;
   // The room the day had when the pool last answered. Other requests spend it too, so it only says when to ask early.
   let left = admission.left;
   let activeUnit = null;
   let activeUnitLines = null;
-  let sourceChars = null;
-  const unitText = unit => (sourceChars ??= Array.from(input.source)).slice(unit.core_start, unit.core_end).join('');
+  const unitText = unit => sourceChars.slice(unit.core_start, unit.core_end).join('');
 
   const opened = await openCoreEventStream({
     configured,
     path: 'v1/documents/translations',
-    body: input.max_units === undefined ? { ...input, max_units: 1 } : input,
+    body: input.max_units === undefined || paidOnly ? { ...input, max_units: 1 } : input,
     fetchImpl,
     timeoutMs,
     idleTimeoutMs: Math.min(idleTimeoutMs, timeoutMs),
@@ -1225,7 +1231,8 @@ export async function proxyDocumentTranslationRequest({
         ) return { ok: false };
         activeUnit = value;
         activeUnitLines = null;
-        if (metered && value.core_end - value.core_start > left && !await unitFits(environment, direction, unitText(value))) return refuse(true);
+        if (metered && (paidOnly || value.core_end - value.core_start > left)
+          && !await unitFits(environment, { run, direction, text: unitText(value), paidOnly })) return refuse(true);
       } else if (eventName === 'draft' || eventName === 'segment') {
         const valid = activeUnit && value.start === activeUnit.start && (eventName === 'draft' || (
           value.end === activeUnit.end && value.core_start === activeUnit.core_start && value.core_end === activeUnit.core_end
@@ -1237,7 +1244,7 @@ export async function proxyDocumentTranslationRequest({
         }
         if (eventName === 'segment') {
           if (metered) {
-            const charged = await chargeUnit(environment, direction, unitText(activeUnit));
+            const charged = await chargeUnit(environment, { run, direction, text: unitText(activeUnit), paidOnly });
             if (!charged.ok) return refuse(charged.exhausted);
             left = charged.left ?? left;
           }
@@ -1904,11 +1911,13 @@ export function parseLocalizedTermsRequest(request) {
 
 /**
  * @param {Request} request
- * @returns {Promise<{ok: true, input: Record<string, any>} | {ok: false, response: Response}>}
+ * @returns {Promise<{ok: true, input: Record<string, any>, run: string | null} | {ok: false, response: Response}>}
  */
 export async function parseDocumentTranslationRequest(request) {
+  // A header, so that the body stays what Core reads and an older server ignores it. An unusable one is no number: every send is charged.
+  const run = request.headers.get(TRANSLATION_RUN_HEADER) ?? '';
   return parseTypedRequest(request, MAX_SITE_DOCUMENT_REQUEST_BYTES,
-    (value) => (validDocumentRequest(value) ? { input: value } : null));
+    (value) => (validDocumentRequest(value) ? { input: value, run: /^[\w.-]{16,64}$/u.test(run) ? run : null } : null));
 }
 
 /**

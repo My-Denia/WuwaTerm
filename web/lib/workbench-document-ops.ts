@@ -1163,7 +1163,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
       start: event => show({ direction: event.direction, totalSegments: Math.max(1, event.units), stage: 'starting', requestId: event.request_id }),
       unit: () => show({ stage: 'translating' }),
       draft: text => { if (!gone()) liveDraft.write(lead + text); },
-    });
+    }, host.rt.translationNumber.take());
     if (gone()) return;
     liveDraft.clear();
     if (!result.ok) {
@@ -1172,6 +1172,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
     }
     const { segment, start } = result;
     if (!segment) throw new Error();
+    host.rt.translationNumber.finish();
     const head = sourceChars.slice(0, segment.core_start).join('');
     const text = head + segment.text + sourceChars.slice(segment.core_end).join('');
     const at = chars(head).length;

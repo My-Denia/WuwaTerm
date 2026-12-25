@@ -357,6 +357,20 @@ Public Sites mode keeps translation memory in page memory. Only when you enable
 “Send personal references” does the browser save an opt-in flag in `localStorage`.
 The flag contains no manuscript text, terms or translations.
 
+Versions after `0.26.0` add the columns `receipts` and `resends_used` to the
+admission database the first time they start. They remember which parts of a
+translation were counted that day, so that a part lost on the way is not counted
+twice; they hold digests, never text. `0.26.0` and earlier refuse to start with
+these columns. Before going back to one of them, stop the Web process and run:
+
+~~~sh
+sqlite3 /var/lib/wuwaterm-web/pool.sqlite3 \
+  'ALTER TABLE shared_pool DROP COLUMN receipts; ALTER TABLE shared_pool DROP COLUMN resends_used;'
+~~~
+
+Without the `sqlite3` tool, move that one file away instead: a new one is created,
+and the day's counts start again from zero.
+
 For a consistent quota backup, stop the Web process before
 copying its SQLite databases, and restore them only while the process is stopped;
 retain their owner-only permissions. Keep the Core API's dictionary, device store

@@ -1166,6 +1166,7 @@ const SegmentChips = memo(function SegmentChips({
       const sourceCoreLength = view.pair.status === 'untranslated' || (view.pair.status === 'ready' && !view.pair.hard_cut)
         ? scalarLength(view.sCore)
         : 0;
+      const segmentClosed = translationClosed && !doc.translationPending(view.sCore);
       const segRef = promptRefsOn ? (deferredSegmentPromptRefs[view.pair.index] ?? null) : null;
       const segStale = segRef ? (segRef.sourceText !== view.sCore || segRef.targetText !== view.tCore) : false;
       return <li key={view.itemKey + view.pair.index} className="segment-chip" data-status={view.pair.status} data-current={selectedSegment === view.pair.index ? 'true' : undefined}
@@ -1182,8 +1183,8 @@ const SegmentChips = memo(function SegmentChips({
           onClick={() => onToggleSegmentFinished(view, !record.finished)}>{record.finished ? s.segUnmarkFinished : s.segMarkFinished}</button>}
         {semanticOn && view.pair.status === 'ready' && !runActive && (view.edited || (!view.result && item?.status !== 'failed')) && !translationClosed
           && <button type="button" className="text-button" onClick={() => onStartRunForSegment(view)}>{s.segReview}</button>}
-        {view.pair.status === 'untranslated' && <button type="button" className="text-button" disabled={pairTranslating !== null || runActive || translationClosed || sourceCoreLength > SEGMENT_LIMIT} onClick={() => onTranslateSegment(view)}>{s.segTranslate}</button>}
-        {view.pair.status === 'ready' && !view.pair.hard_cut && sourceCoreLength <= SEGMENT_LIMIT && <button type="button" className="text-button" disabled={pairTranslating !== null || runActive || translationClosed} onClick={() => onTranslateSegment(view)}>{s.segRetranslate}</button>}
+        {view.pair.status === 'untranslated' && <button type="button" className="text-button" disabled={pairTranslating !== null || runActive || segmentClosed || sourceCoreLength > SEGMENT_LIMIT} onClick={() => onTranslateSegment(view)}>{s.segTranslate}</button>}
+        {view.pair.status === 'ready' && !view.pair.hard_cut && sourceCoreLength <= SEGMENT_LIMIT && <button type="button" className="text-button" disabled={pairTranslating !== null || runActive || segmentClosed} onClick={() => onTranslateSegment(view)}>{s.segRetranslate}</button>}
         {view.pair.status === 'needs_manual_split' && <button type="button" className="text-button" aria-expanded={splitOpen === view.pair.index} onClick={() => onToggleSplit(splitOpen === view.pair.index ? null : view.pair.index)}>{splitOpen === view.pair.index ? s.manualClose : s.manualOpen}</button>}
         {view.pair.hard_cut && <p className="segment-hint">{s.hardCutHint}</p>}
         {view.pair.status === 'untranslated' && <p className="segment-hint">{s.untranslatedHint}</p>}

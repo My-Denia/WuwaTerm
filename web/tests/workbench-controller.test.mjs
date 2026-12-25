@@ -12,6 +12,7 @@ import {
 import { freshSemantic, issueStatus } from '../lib/semantic-state.js';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import { admitRequest, chargeCharacters } from '../lib/shared-pool.js';
+import { translationNumber } from '../lib/translation-number.ts';
 import { proxyDocumentTranslationRequest } from '../lib/wuwaterm-proxy.js';
 import { documentResponse, documentRoute, doneTexts, frame, frames, plan, SSE_HEADERS } from './helpers/document-fake.mjs';
 import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
@@ -1456,9 +1457,9 @@ async function manuscript({ spent = 0, refused, stream, site } = {}) {
     clock,
     initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION],
     onPoolRefresh: () => {},
-    streamPost: site ?? (async (_path, input, options) => proxyDocumentTranslationRequest({ environment, input, fetchImpl, signal: options?.signal })),
+    streamPost: site ?? (async (_path, input, options) => proxyDocumentTranslationRequest({ environment, input, run: options?.run, fetchImpl, signal: options?.signal })),
   });
-  return { doc, DB, clock, sent };
+  return { doc, DB, clock, sent, environment, fetchImpl };
 }
 
 test('a manuscript run is charged, paced and refused through the Site proxy', async () => {
@@ -1653,6 +1654,52 @@ test('a draft stays out of the manuscript and the saved file until its segment r
   assert.equal(asked.length, 2);
   paid.doc.dispose();
   paid.DB.close();
+});
+
+test('a translation that did not arrive is not charged again by a page opened later, and one that did is', async t => {
+  const stored = new Map();
+  const localStorage = { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value), removeItem: key => stored.delete(key) };
+  globalThis.window = Object.assign(new EventTarget(), { localStorage });
+  t.after(() => { delete globalThis.window; });
+  const characters = Array.from(PIECES.join('')).length;
+
+  // Everything is charged for, and the browser gets none of it.
+  const lost = await manuscript({ site: async (_path, input, options) => {
+    await (await proxyDocumentTranslationRequest({ ...lost, input, run: options.run })).text();
+    throw new TypeError('network error');
+  } });
+  lost.doc.editText('source', PIECES.join('\n\n'));
+  lost.doc.startTranslateRun();
+  await waitUntil(() => lost.doc.getSnapshot().run.phase === 'stopped', 500);
+  assert.equal(lost.DB.row().character_used, characters);
+  lost.doc.dispose();
+
+  const site = async (_path, input, options) => {
+    lost.DB.advance(60);
+    return proxyDocumentTranslationRequest({ ...lost, input, run: options.run });
+  };
+  const { doc } = await manuscript({ site });
+  const translated = () => waitUntil(() => doc.getSnapshot().run.phase === 'done' && doc.getSnapshot().draft.target === 'EN 第一段\n\nEN 第二段', 500);
+  doc.editText('source', PIECES.join('\n\n'));
+  doc.startTranslateRun();
+  await translated();
+  assert.equal(lost.DB.row().character_used, characters);
+  assert.equal(stored.size, 0, 'nothing is left in the browser once all of it has arrived');
+  doc.editText('target', '');
+  doc.startTranslateRun();
+  await translated();
+  assert.equal(lost.DB.row().character_used, 2 * characters, 'asked for anew');
+  doc.dispose();
+
+  // Two tabs: finishing one translation leaves the number of the other.
+  const [one, other] = [translationNumber(true), translationNumber(true)];
+  one.take();
+  one.finish();
+  const kept = other.take();
+  one.take();
+  other.arrived();
+  one.finish();
+  assert.deepEqual([...stored.values()], [kept]);
 });
 
 test('a connection lost while paused leaves the unit on its way untranslated instead of failing it', async () => {

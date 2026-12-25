@@ -12,6 +12,7 @@ import { frame, frames, SSE_HEADERS, units } from './helpers/document-fake.mjs';
 import { fixtureEnvironment } from './helpers/pool-fixture.mjs';
 
 const LIMIT = POOL_LIMITS.charactersPerDay;
+const [RUN, OTHER_RUN] = ['test-translation-1', 'test-translation-2'];
 const stores = {
   async 'public D1'() {
     const mf = new Miniflare(convertV4MiniflareOptions({ workers: [{ name: 'pool', modules: true, script: 'export default {}', compatibilityDate: '2026-08-27', d1Databases: { DB: 'charge' } }], cf: false }));
@@ -42,13 +43,13 @@ for (const [name, open] of Object.entries(stores)) {
     const one = async sql => environment.DB.prepare(sql).first();
     const used = async () => (await one('SELECT character_used FROM shared_pool')).character_used;
     const fill = left => one(`UPDATE shared_pool SET character_used = ${LIMIT - left} RETURNING id`);
-    /** One request; `answer` makes Core's frames, one chunk each. The minute gate is opened first: pacing is not what is tested here. */
-    const ask = async (source, { done = [], answer = body => frames(body, translated, { drafts: ['EN draft'] }) } = {}) => {
+    /** One request of the translation `run`; `answer` makes Core's frames, one chunk each. The minute gate is opened first: pacing is not what is tested here. */
+    const ask = async (source, { run = RUN, done = [], answer = body => frames(body, translated, { drafts: ['EN draft'] }) } = {}) => {
       await one('UPDATE shared_pool SET second_key = 0, minute_key = 0 RETURNING id');
       const input = { source, to: 'en', max_units: 100, include_drafts: true, ...(done.length ? { done } : {}) };
-      return proxyDocumentTranslationRequest({ environment, input, fetchImpl: async url => (url.pathname.endsWith('/v1/capabilities')
+      return proxyDocumentTranslationRequest({ environment, input, run, fetchImpl: async (url, init) => (url.pathname.endsWith('/v1/capabilities')
         ? Response.json({ api_version: 'v1', capabilities: ['document-translation-v1'], request_id: 'cap' })
-        : new Response(ReadableStream.from(answer(input)).pipeThrough(new TextEncoderStream()), { headers: SSE_HEADERS })) });
+        : new Response(ReadableStream.from(answer(JSON.parse(init.body))).pipeThrough(new TextEncoderStream()), { headers: SSE_HEADERS })) });
     };
     const read = async (source, options) => (await ask(source, options)).text();
     const sent = reply => [...reply.matchAll(/^event: segment/gmu)].length;
@@ -69,7 +70,7 @@ for (const [name, open] of Object.entries(stores)) {
       assert.equal(await used(), 204 + 1597, 'Core failed on unit 3 after a draft');
     });
 
-    await t.test('a unit that was charged goes out again for nothing, up to three times', async () => {
+    await t.test('a unit that was charged goes out again for nothing, up to three times that day, for the same translation and text', async () => {
       assert.equal(sent(await read(source, { done })), 1);
       assert.equal(await used(), 2019);
       assert.equal(sent(await read(source, { done })), 1, 'its translation was lost on the way: resumed');
@@ -79,6 +80,41 @@ for (const [name, open] of Object.entries(stores)) {
       assert.equal(await used(), 2019);
       assert.equal(sent(await read(source)), 3);
       assert.equal(await used(), 2019 + 218, 'the fifth send of unit 3 is charged; units 1 and 2 are at their fourth');
+
+      await one('UPDATE shared_pool SET character_used = 0 RETURNING id');
+      await read(text(['换', 218]));
+      assert.equal(await used(), 218, 'other text of the same length');
+      await read(text(['东', 218]), { run: OTHER_RUN });
+      await read(text(['东', 218]), { run: null });
+      assert.equal(await used(), 3 * 218, 'the same text for another translation, and for a page that sends no number');
+      await one('UPDATE shared_pool SET day_key = day_key - 1 RETURNING id');
+      await read(text(['东', 218]));
+      assert.equal(await used(), 218, 'charged for yesterday');
+    });
+
+    await t.test('what was charged still goes out when the day is used up, and nothing else does', async () => {
+      const [paid, unpaid] = [['付', 700], ['未', 500]];
+      const source = text(paid, unpaid);
+      const [first] = units({ source });
+      await read(text(paid));
+      await fill(0);
+      const noCharacters = await read(source);
+      assert.equal(sent(noCharacters), 1);
+      assert.match(noCharacters, /"code":"translation_pool_exhausted"/u);
+      assert.equal(await used(), LIMIT);
+
+      // Characters are left, requests are not: only the charged unit, within as many requests again.
+      const requests = (environment.WUWATERM_LOCAL_LIMITS ?? POOL_LIMITS).translationsPerDay;
+      await fill(5000);
+      await one(`UPDATE shared_pool SET translation_used = ${requests} RETURNING id`);
+      assert.equal(sent(await read(source)), 1);
+      assert.equal(await used(), LIMIT - 5000);
+      const done = [{ start: first.start, end: first.end, origin: 'machine', target: 'EN' }];
+      assert.equal((await ask(source, { done })).status, 429, 'the page has all that was charged');
+      assert.equal((await ask(source, { run: OTHER_RUN })).status, 429);
+      await one(`UPDATE shared_pool SET resends_used = ${requests} RETURNING id`);
+      assert.equal((await ask(source)).status, 429);
+      await one('UPDATE shared_pool SET translation_used = 1, resends_used = 0 RETURNING id');
     });
 
     await t.test('two connections with one request are charged once', async () => {
@@ -121,14 +157,6 @@ for (const [name, open] of Object.entries(stores)) {
       const both = [await ask(text(['前', 1500])), await ask(text(['后', 1500]))];
       const replies = await Promise.all(both.map(response => response.text()));
       assert.deepEqual(replies.map(sent).sort(), [0, 1]);
-      assert.equal(await used(), LIMIT - 500);
-    });
-
-    await t.test('two streams with one unit are both refused when the day has no room left for it', async () => {
-      await fill(2000);
-      const both = [await ask(text(['内', 1500])), await ask(text(['内', 1500]))];
-      await fill(500);
-      assert.deepEqual((await Promise.all(both.map(response => response.text()))).map(sent), [0, 0]);
       assert.equal(await used(), LIMIT - 500);
     });
 

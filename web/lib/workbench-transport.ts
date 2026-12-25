@@ -51,13 +51,14 @@ export async function postWorkbench(path: string, body: object, options: { signa
 export async function postWorkbenchStream(
   path: string,
   body: object,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; run?: string } = {},
 ): Promise<Response> {
   return send(path, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       accept: 'text/event-stream',
+      ...(options.run ? { 'X-WuwaTerm-Translation-Run': options.run } : {}),
     },
     cache: 'no-store',
     body: JSON.stringify(body),
