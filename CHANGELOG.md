@@ -59,13 +59,16 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   anything and names those files so operators can copy them (`0600`) or move
   them aside.
 - **Bundled local Web workbench:** standalone `wuwaterm-core` archives bundle
-  **Web 0.27.0** (see [Web release notes](web/releases/)): single line breaks
-  inside blank-line-separated paragraphs stay in one paragraph, per-paragraph
-  quota charging avoids double-charging across disconnects and restarts, opt-in
-  browser-local draft saving protects work in progress, manual edits stay
-  protected across splits, joins, and reopens with no 512-paragraph save cap,
-  switching translation direction translates newly added source paragraphs, and
-  long-manuscript consistency checks scale past 512 segments.
+  **Web 0.27.0** (see
+  [Web 0.27.0 release notes](https://github.com/My-Denia/WuwaTerm/blob/main/web/releases/0.27.0.md)):
+  single line breaks inside blank-line-separated paragraphs stay in one
+  paragraph, per-paragraph quota charging avoids double-charging across
+  disconnects, restarts, and save/reopen continuations, opt-in browser-local
+  draft saving protects work in progress, manual edits stay protected across
+  splits, joins, and reopens with no 512-paragraph save cap, switching
+  translation direction translates newly added source paragraphs, and
+  long-manuscript consistency checks adopt the 32,768-segment kernel with
+  faster batch scans and clear truncation guidance.
 
 ### Removed
 
