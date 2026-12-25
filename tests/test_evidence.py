@@ -328,8 +328,6 @@ class TestLedgerProjections:
             cards=(jinhsi_card,),
         )
 
-        assert ledger.required_post_verify_mentions() == (m_required,)
-        assert ledger.preferred_review_mentions() == (m_preferred,)
         assert ledger.prompt_mentions() == (m_required, m_preferred, m_optional)
 
     def test_ledger_rejects_duplicate_ids_and_dangling_card_refs(self) -> None:

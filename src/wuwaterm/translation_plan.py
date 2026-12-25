@@ -87,7 +87,6 @@ from .structural_checks import (
 from .term_preparation import (
     TermReference,
     format_scoped_reference_lines,
-    modified_title_spans,
     partition_references,
     references_need_scope_instruction,
 )
@@ -127,9 +126,7 @@ _reported_retired_settings: set[str] = set()
 STRUCTURAL_RETRY_MIN_REMAINING_SECONDS = 15.0
 RETRY_BUDGET_HEADROOM_SECONDS = 2.0
 POSTPROCESS_POLICY_VERSION = (
-    "paragraph-regroup-v2+restore-v2+tag-integrity-v2+mention-evidence-v2"
-    "+term-review-v4+contextual-position-v1+kb-full-name-v2"
-    "+entity-position-v2+hard-repair-v2+domain-scope-v3"
+    "paragraph-regroup-v2+restore-v2+tag-integrity-v3+complete-delivery-v1"
 )
 PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE = (
     "\nThe source has exactly {paragraphs} paragraphs separated by "
@@ -641,14 +638,6 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-# Game terms whose surface is also an everyday Chinese or English word. Post-verify
-# does not treat a disagreement about one of them as proof of a missing term.
-ORDINARY_WORD_OVERLAP_SURFACES: frozenset[str] = frozenset(
-    {
-        "encore", "安可", "echo", "echoes", "tuner", "tuners",
-        "forte", "intro", "outro", "liberation", "resonance",
-    }
-)
 _SENTENCE_END_RE = re.compile(r"[。！？.!?]+")
 
 
@@ -1140,9 +1129,8 @@ class CompactDomainKnowledgeRender:
     """Immutable final KB prompt render after budget trimming.
 
     ``selected_candidates``, ``lines``, ``block`` and ``references`` describe
-    the exact same rendered entries, so prompt bytes, ``prompt_references``,
-    the call's ``knowledge_revision`` and post-verify term evidence cannot
-    drift from one another.
+    the exact same rendered entries, so prompt bytes, ``prompt_references``
+    and the call's ``knowledge_revision`` cannot drift from one another.
     """
 
     selected_candidates: tuple[DomainKnowledgeCandidate, ...] = ()
@@ -1184,8 +1172,8 @@ class TranslationPlan:
     domain_knowledge_candidates: tuple[DomainKnowledgeCandidate, ...] = ()
     # Single source of truth for this request's evidence: built once at plan
     # generation (or once inside ``build_translation_prompt`` for a manually
-    # constructed plan) and consumed read-only by prompt rendering,
-    # ``prompt_references`` and post-verify.
+    # constructed plan) and consumed read-only by prompt rendering and
+    # ``prompt_references``.
     evidence_ledger: EvidenceLedger | None = None
     # Immutable final compact KB render result (budget-trimmed), produced by
     # the same single assembly as ``evidence_ledger``.
@@ -1210,27 +1198,6 @@ def coerce_term_reference(
 REFERENCE_OBLIGATION_REQUIRED = "required"
 REFERENCE_OBLIGATION_PREFERRED = "preferred"
 REFERENCE_OBLIGATION_OPTIONAL = "optional"
-
-# Multi-sense game words: only an English leftover inside a game context is a
-# defect. "Encore!" and "Echoes in the valley" are ordinary English and must
-# never trigger a corrective call.
-POST_VERIFY_MULTI_SENSE_WORDS = frozenset(
-    {
-        "echo",
-        "echoes",
-        "tuner",
-        "tuners",
-        "rover",
-        "encore",
-        "forte",
-        "intro",
-        "outro",
-        "liberation",
-        "resonance",
-        "resonator",
-        "resonators",
-    }
-)
 
 _PREFERRED_REFERENCE_REASONS = frozenset(
     {
@@ -2103,9 +2070,9 @@ def assemble_request_evidence(
 
     Admission of the merged soft domain knowledge candidates happens exactly
     once here. The budget-trimmed compact render result is then the single
-    source consumed by prompt bytes, ``prompt_references``, the call's
-    ``knowledge_revision`` and post-verify; KB mentions in the ledger are
-    created only for candidates and background facts that actually rendered.
+    source consumed by prompt bytes, ``prompt_references`` and the call's
+    ``knowledge_revision``; KB mentions in the ledger are created only for
+    candidates and background facts that actually rendered.
     """
     view = CanonicalSourceView.from_source(source_text)
     prepared = source_text if prepared_text is None else prepared_text
@@ -2229,7 +2196,7 @@ def assemble_request_evidence(
         )
 
     # Hard locks are required evidence even though their placeholders are
-    # restored before post-verify; record the first source occurrence.
+    # restored before delivery; record the first source occurrence.
     for index, lock in enumerate(locks):
         if len(lock) < 3:
             continue
@@ -2256,10 +2223,8 @@ def assemble_request_evidence(
             obligation=REFERENCE_OBLIGATION_REQUIRED,
         )
 
-    title_spans: set[tuple[int, int]] | None = None
     # Only references that are actually rendered into the prompt become
-    # mention evidence; filtered identity/scoped rows never leak. Demoted
-    # references stay optional so they never count as missing or trigger repair.
+    # mention evidence; filtered identity/scoped rows never leak.
     for reference in (
         *selections.rendered_global_refs,
         *selections.rendered_scoped_refs,
@@ -2299,9 +2264,7 @@ def assemble_request_evidence(
                 # continued by an unknown capitalized word) keeps the mention
                 # and its exact span, but grades it ``ambiguous``/``optional``:
                 # the official pair may or may not apply, so it is neither a
-                # prompt requirement nor a preferred obligation. The span
-                # stays available to the retry protection that must keep the
-                # preserved source name.
+                # prompt requirement nor a preferred obligation.
                 _add_mention(
                     mention_id=(
                         f"dictionary_uncertain:{reason_key}:"
@@ -2314,24 +2277,6 @@ def assemble_request_evidence(
                     obligation="optional",
                 )
                 continue
-            # A generated plural inside a longer name is enough to offer
-            # a generic pair, not to demand its standalone meaning. Keep
-            # context-scoped leftovers on their separate clause check.
-            position_obligation = obligation
-            if (
-                to_chinese
-                and reason_key == "soft_reference"
-                and reference.category in _NON_AUTHORIZING_REFERENCE_CATEGORIES
-                and reference.en.casefold() not in POST_VERIFY_MULTI_SENSE_WORDS
-                and surface in plural_forms(reference.en)
-            ):
-                if title_spans is None:
-                    title_spans = modified_title_spans(
-                        source_text,
-                        {stop for spans in archive_spans.values() for _, stop in spans},
-                    )
-                if span in title_spans:
-                    position_obligation = REFERENCE_OBLIGATION_OPTIONAL
             _add_mention(
                 mention_id=(
                     f"dictionary_reference:{reason_key}:"
@@ -2341,11 +2286,11 @@ def assemble_request_evidence(
                 sense=sense,
                 decision="linked",
                 decided_by="exact_official",
-                obligation=position_obligation,
+                obligation=obligation,
             )
 
     # KB mentions exist only for entries whose compact line survived the
-    # prompt budget, so post-verify consumes the exact rendered set. The note
+    # prompt budget, so the ledger holds the exact rendered set. The note
     # is the rendered reference gloss: a hint trimmed away by the budget is
     # already absent from it.
     kb_reference_gloss = {
@@ -2377,7 +2322,7 @@ def assemble_request_evidence(
         )
 
     # Background facts for already locked/referenced entities are read-only
-    # context: optional obligation, no placeholder, never a missing term.
+    # context without a placeholder.
     for fact in kb_render.background_facts:
         archive_positions = archive_spans.get(fact.surface)
         if not archive_positions:

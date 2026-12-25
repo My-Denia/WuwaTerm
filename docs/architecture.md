@@ -444,9 +444,8 @@ from `TimeoutMiddleware` through `request_trace`. In-process callers can pass
 `OperationExecutionBudget.timeout_seconds`. With a document deadline, the
 corrective window includes queueing and admission, reserves policy headroom,
 and allows no transient retries. When time or calls run out, post-verification
-can keep a draft with only terminology or line and paragraph layout findings.
-Missing numbers, damaged tags and other content defects still block this
-fallback. External cancellation stops the operation.
+can keep a draft that only lacks paragraphs. An empty answer, a lost
+placeholder or damaged tags still block this fallback. External cancellation stops the operation.
 
 Production identity boundary: the translation cache key in `translation_cache`
 covers the request together with the `RequestPolicy` identity dict,
@@ -511,17 +510,17 @@ alone; a pair that spans segments is judged on the reassembled document in
 `application`. `False` means the answer definitely lost, mismatched or
 re-parented a pair, and after every repair it is `invalid_response`: never
 delivered, never cached, and a long document fails as a whole instead of
-delivering half of itself. `en->zh` folds tags into its existing post-verify
-repair (one call, shared with the paragraph repair); `zh->en` spends its one
-corrective call on a confirmed tag defect only, never on terms or numbers.
-For this tag-only retry, the restored English prose must match the draft in
-order after removing inline wrappers and collapsing whitespace runs. Moving
-tags or reflowing lines is allowed. Even a plausible paraphrase, punctuation
-edit or changed word boundary discards the retry. The draft then faces the
-same delivery check, so a missing pair still fails the request. A
-valid draft with term or number defects still returns as before (#506 keeps
-the term trigger `en->zh`). Both directions and the paragraph repair compare
-structure damage before and after a retry by exact token and occurrence (a
+delivering half of itself. `en->zh` repairs tags in the same corrective call as
+other incomplete answers (next section); `zh->en` spends its one corrective
+call on a confirmed tag defect only.
+For a `zh->en` retry the restored English prose must match the draft in order
+after removing inline wrappers and collapsing whitespace runs, unless the draft
+also lost paragraphs. Moving tags or reflowing lines is allowed. Even a
+plausible paraphrase, punctuation edit or changed word boundary discards the
+retry. The draft then faces the same delivery check, so a missing pair still
+fails the request. An `en->zh` retry may change words, because a draft often
+loses the enclosed text together with its tag. Every corrective answer is compared with the draft for
+structure damage by exact token and occurrence (a
 fixed tag cannot pay for a lost native placeholder or number), with layout
 compared by its level because a paragraph mismatch is reported instead of a
 line mismatch; a translated ordinary angle bracket is skipped before pairing
@@ -532,48 +531,29 @@ count, enclosed text; never the source's own attributes, which are untrusted
 text and stay in the user message), plus one line saying an ano reading is
 translatable when the source writes ano; an untagged source keeps its prompt
 bytes exactly. The repair names exact per-tag counts as JSON-labelled untrusted
-data, and a repair that already runs also restates the source's paragraph count
-when the draft's layout is off -- layout never starts a repair by itself. An
+data; layout never starts a `zh->en` repair. An
 `ano` opener is compared with its reading dropped in both directions, in the
 translation layer only: the public `structure-check-v1` output is unchanged.
 
-**Term evidence in the post-verify check.** The `en->zh` term finding is
-judged on the terms this request actually offered the model, not on a fresh
-dictionary review of the source. `_offered_expected_terms` turns each
-`TermReference` occurrence into one expected term: the surface as the source
-writes it (the matched plural, not the dictionary singular), its official
-targets, and its spans mapped from the retrieval text into the LF view the
-answer checks use. `soft_casing` and `reference_only` references are optional
-guidance and are skipped, as is a position whose every candidate is a speaker
-row. Every official translation the request gave for one raw position is one
-requirement: any of them satisfies it, and a position's alternatives never
-extend to another position. Only references and knowledge-base names the
-prompt can actually render count: an empty target or an identity line never
-reaches the model, so it is not evidence either. A span entirely inside an
-inline tag token (`<ano=Rune>`) is markup,
-never body prose; the same word outside the tag keeps its own finding. The
-ordinary-word and homograph gates compare the NFKC-normalized surface, so a
-full-width spelling cannot slip past them. A short surface inside a longer
-official name is not demanded separately when the longer name came from this
-request's admitted knowledge-base candidates (`exact_surface` / `exact_alias`
-only), one recorded occurrence's source slice is that complete name, the
-longer name's Chinese is in the answer, and none of the short term's official
-Chinese is part of it. On the protected path, an exact official knowledge-base
-name whose recorded span strictly crosses an inline structure boundary is
-also counted: the first answer was given that name even though a tag splits
-its occurrence. A short fragment that the segment cut produced is also
-withdrawn when the joined visible text matches complete official names and
-either one of them is already translated or none of a longer name's
-translations is compatible with the fragment's: all translations of one name
-are aggregated first, and demanding the fragment would repair a correct name
-into a literal part. That second match runs once, lazily, only when the
-fragment would be reported, it leaves a compatible alternative and an
-independent occurrence alone, and it never adds a requirement. The same
-evidence judges the draft and the retry. Text longer
-than 2,000 Unicode scalars, or carrying an isolated surrogate, used to skip
-term review entirely; this path now checks it, and the retired dictionary
-review is gone with its 2,000-scalar cap. The postprocess
-version that keys the translation cache covers the change.
+**Corrective call for incomplete answers.** After the lock placeholders are
+restored, an answer gets at most one corrective call, and only when it is not a
+complete delivery. In `en->zh` that means an empty answer, fewer paragraphs
+than the source, a lost ordinary placeholder, or a lost or broken tag; `zh->en`
+repairs broken paired tags. A lock placeholder that did not survive has its own
+bounded retry, which draws on the same corrective slot. Wording never starts a
+call: official names, numbers and extra paragraphs are left as the model wrote
+them, and so is a gender switch such as `{Male=his;Female=her}`, whose values
+are text to translate. A draft that has all its paragraphs is corrected from the
+source, the draft and the defect list, without thinking. A draft short of
+paragraphs needs text translated again, so its retry repeats the segment's whole
+first request (locks, references, context, knowledge base, thinking mode), adds
+the defects and the paragraph count, and restores the locks before the answer is
+judged. The corrective answer replaces the draft only when no
+paired tag is broken, no structure damage was added and fewer defects remain
+(or the layout defect became a smaller one). A draft that is still short of
+paragraphs is delivered, because it is readable, but `application` does not
+store it in the translation cache, so translating the same text again asks the
+model again.
 
 **Document translation.** One Core iterator handles unit selection,
 streaming batching and context across a document. Existing `allow_long_text`
@@ -591,9 +571,8 @@ remains until retired separately.
 
 **One evidence assembly per request.** `evidence.EvidenceLedger` is the
 single immutable record of one request's mentions, each graded `required`,
-`preferred`, `optional` or `none`: post-verify reads only `required`,
-conditional review wording only `preferred`, and soft dictionary/KB evidence
-stays `optional`. `translation_plan.assemble_request_evidence` builds that
+`preferred`, `optional` or `none`. The grades describe the evidence a prompt was
+built from; no corrective call reads them. `translation_plan.assemble_request_evidence` builds that
 ledger and the final compact knowledge block together exactly once: prompt
 admission runs once, then `render_compact_domain_knowledge` returns the
 immutable `CompactDomainKnowledgeRender` whose `selected_candidates`, `lines`,
@@ -609,8 +588,8 @@ returns the description and `/v1/knowledge/inspect` the senses. The
 description still counts toward the 400-scalar admission bound, because
 freeing that space let in lower-ranked entries, almost all of them everyday
 words. Prompt
-bytes, `prompt_references.items`, the call's `kb_revision` and post-verify all
-consume that one result, so a line dropped for budget cannot leave a reference
+bytes, `prompt_references.items` and the call's `kb_revision` all consume that
+one result, so a line dropped for budget cannot leave a reference
 or a revision behind. Already locked or referenced entities render only their grammatical gender/pronoun
 dossier slot (`pronoun_from_sex`) as read-only background lines (`surface — 性别: …` /
 `pronoun: …`): never non-pronoun lore/ability/outfit/ref fields, never a second
@@ -621,32 +600,13 @@ at the same time.
 **Reference tiers and prompt subtractions.** Dictionary references whose only
 dictionary categories are `speaker`/`skill`, or whose English source is all-lowercase
 against a capitalized official entry (`en->zh`), are demoted to the shared untrusted
-`Extra game terms (reference only):` section with `optional` obligation (never deleted,
-never counted as missing terms, never triggering repair, and never consuming the KB
-8-candidate / 400-scalar / 200-or-800-char budget). The same lowercase-vs-capitalized
+`Extra game terms (reference only):` section with `optional` obligation (never deleted
+and never consuming the KB 8-candidate / 400-scalar / 200-or-800-char budget). The same lowercase-vs-capitalized
 check applies to multi-word English entity soft candidates (requiring segment-level
 game context so non-game prose stays clean). Strict-fragment alias candidates (former
 `part of:` lines), heuristic `active_entities` extraction/rendering, non-pronoun
 dossier fields, and automatic `Text register: dialogue` detection are retired; the
 `en->zh` abbreviation clause is narrowed to technical abbreviations only.
-
-**Conditional term review.** When an `en->zh` draft's only deterministic
-defects are missing official terms, and the request's own term evidence is what
-judged them, the one corrective call restates those references as guidance instead
-of as a defect list: the model corrects a name only where the source word
-refers to that official game concept and the draft names it differently, and
-keeps the draft's wording where the word has its ordinary meaning. The request
-stays one call. Any other defect set -- an untranslated game term, a number, a
-paragraph or tag problem -- keeps the original defect-list request byte for
-byte and is never split into a second call; the same holds for
-`zh->en`, which only repairs tags. A retry under the conditional wording that returns the draft unchanged
-is a retention, not a failure: the draft is delivered and the request trace
-counts it separately (`post_verify_repair_retained`), so failed attempts stay
-attempts minus accepted minus retained. The strict-improvement,
-structure-damage and paired-tag acceptance rules are unchanged, so a
-conditional retry that does not strictly improve is still discarded. The
-postprocess version that keys the translation cache is bumped for the new
-wording.
 
 Observed edges (static imports among shipped modules):
 

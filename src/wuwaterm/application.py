@@ -100,6 +100,7 @@ from .semantic_review import (
     term_effect as _term_effect,
 )
 from . import structural_checks as _structural_checks
+from .text_spans import missing_paragraph_count
 from .document_anchor import (
     MAX_DOCUMENT_ANCHOR_BASE_SCALARS as MAX_DOCUMENT_ANCHOR_BASE_SCALARS,
     MAX_DOCUMENT_ANCHOR_ENTITIES as MAX_DOCUMENT_ANCHOR_ENTITIES,
@@ -762,13 +763,18 @@ def _cache_store(
     collector: PromptReferenceCollector | None,
     text: str,
     *,
+    source: str,
     translated_segments: tuple[str, ...] = (),
     to_chinese: bool,
     dictionary_miss: bool,
     protected_used: bool = False,
 ) -> None:
-    """Cache one publishable LLM outcome, when this request has a cache key."""
-    if cache is None or key is None:
+    """Cache one publishable LLM outcome, when this request has a cache key.
+
+    An answer still short of paragraphs is delivered but not stored: a replay
+    would repeat the gap, while translating again may fill it.
+    """
+    if cache is None or key is None or missing_paragraph_count(source, text):
         return
     cache.put(
         key,
@@ -878,6 +884,7 @@ def _is_llm_configured(llm_config: LlmRuntimeConfig | None = None) -> bool:
 def _finalize_plain_outcome(
     outcome: TranslationOutcome,
     *,
+    source: str,
     allow_dictionary_fallback: bool,
     translation_cache: TranslationCache | None,
     cache_key: str | None,
@@ -897,6 +904,7 @@ def _finalize_plain_outcome(
             cache_key,
             collector,
             outcome.text,
+            source=source,
             to_chinese=outcome.to_chinese,
             dictionary_miss=outcome.dictionary_miss,
         )
@@ -910,6 +918,7 @@ def _finalize_plain_outcome(
 def _store_protected_outcome(
     outcome: ProtectedTranslationOutcome,
     *,
+    source: str,
     translation_cache: TranslationCache | None,
     cache_key: str | None,
     collector: PromptReferenceCollector | None,
@@ -920,6 +929,7 @@ def _store_protected_outcome(
             cache_key,
             collector,
             outcome.text,
+            source=source,
             translated_segments=outcome.translated_segments,
             to_chinese=outcome.to_chinese,
             dictionary_miss=outcome.dictionary_miss,
@@ -1521,6 +1531,7 @@ async def translate_request_async(
         )
         return _finalize_plain_outcome(
             outcome,
+            source=request.text,
             allow_dictionary_fallback=allow_dictionary_fallback,
             translation_cache=None,
             cache_key=None,
@@ -1636,6 +1647,7 @@ async def _translate_prepared(
         )
         return _finalize_plain_outcome(
             outcome,
+            source=request.text,
             allow_dictionary_fallback=allow_dictionary_fallback,
             translation_cache=translation_cache,
             cache_key=cache_key if scope.cacheable else None,
@@ -1821,6 +1833,7 @@ async def translate_protected_request_async(
             ),
             protected_used=True,
         ),
+        source=combined_visible,
         translation_cache=translation_cache,
         cache_key=cache_key if scope.cacheable else None,
         collector=collector,
