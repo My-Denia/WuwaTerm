@@ -422,6 +422,9 @@ def test_a_retry_for_missing_paragraphs_repeats_the_request_and_keeps_names(
     assert "Tideheart" in first["messages"][0]["content"]
     assert second["messages"][0]["content"].startswith(first["messages"][0]["content"])
     assert second["messages"][1:] == first["messages"][1:]
+    # The draft is shown as the model wrote it, token included, or the model
+    # copies the restored name and the token goes missing.
+    assert "says __WUWA_TERM_" in second["messages"][0]["content"]
 
 
 # --------------------------------------------------------------------------
