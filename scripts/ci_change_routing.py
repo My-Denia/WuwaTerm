@@ -88,10 +88,7 @@ CONTRACT_TESTS = {
 PACKAGING_FILES = frozenset(("uv.lock",))
 PACKAGE_ONLY_FILES = frozenset(("MANIFEST.in",))
 DEPLOY_SCRIPTS = frozenset((
-    "scripts/build-delivery.sh",
-    "scripts/component_artifact.py",
     "scripts/full_update.py",
-    "scripts/install_probe.py",
     "scripts/promote_release_images.sh",
     "scripts/runtime_update.py",
 ))

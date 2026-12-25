@@ -69,8 +69,6 @@ Full validation runs on CI.
   `cargo test`, the Cargo, WASM and PyO3 builds, the differential run and the
   Python-vs-Rust benchmark: the `Rust Text Kernel` workflow runs them (see its
   path filters for what triggers it), not this machine.
-  Building a delivery bundle for a deploy is deploy work, not validation, and
-  is unchanged.
 - Locally run at most one or two tests directly related to the change, by node
   id: `.venv/bin/python -m pytest tests/test_validate.py::test_only_runs_just_the_named_step`.
   `pyproject.toml` deselects `cross_component` tests by default; one of those

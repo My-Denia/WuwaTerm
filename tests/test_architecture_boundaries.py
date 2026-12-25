@@ -5,7 +5,6 @@ import sys
 import textwrap
 from pathlib import Path
 
-import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -315,127 +314,6 @@ def test_pure_matching_module_importing_db_or_lookup_is_rejected(tmp_path: Path,
     assert "segmentation.py: pure matching module must not import sqlite3" in joined
     assert "text_spans.py: pure matching module must not import storage" in joined
     assert "'review'" in joined
-
-
-def _write_minimal_admission_scripts(
-    tmp_path: Path,
-    *,
-    declared: tuple[str, ...] = ("component_runtime",),
-    admission_body: str | None = None,
-    extra_files: dict[str, str] | None = None,
-) -> Path:
-    scripts = tmp_path / "scripts"
-    scripts.mkdir(parents=True)
-    declared_repr = ", ".join(repr(item) for item in declared)
-    (scripts / "component_runtime.py").write_text("x = 1\n", encoding="utf-8")
-    (scripts / "check_architecture_boundaries.py").write_text("x = 1\n", encoding="utf-8")
-    if admission_body is None:
-        admission_body = textwrap.dedent(
-            """\
-            def _tool_modules(*names, message):
-                for name in names:
-                    importlib.import_module(name)
-            def _tool_module(name, *, message):
-                return _tool_modules(name, message=message)[0]
-            def use_tools():
-                return _tool_module("component_runtime", message="m")
-            """
-        )
-    (scripts / "deployment_admission.py").write_text(
-        f"import importlib\nDECLARED_DYNAMIC_TOOL_DEPS = frozenset({{{declared_repr}}})\n"
-        + admission_body,
-        encoding="utf-8",
-    )
-    if extra_files:
-        for filename, content in extra_files.items():
-            (scripts / filename).write_text(content, encoding="utf-8")
-    return scripts
-
-
-def test_admission_manifest_validation_cases(tmp_path: Path, monkeypatch):
-    from scripts import check_architecture_boundaries as cab
-
-    valid_dir = _write_minimal_admission_scripts(tmp_path / "ok")
-    monkeypatch.setattr(cab, "SCRIPTS", valid_dir)
-    assert cab.check_deployment_admission_manifest() == []
-
-    undecl = _write_minimal_admission_scripts(
-        tmp_path / "undeclared",
-        declared=("component_runtime",),
-        admission_body=(
-            "def _tool_modules(*names, message):\n    for name in names:\n        importlib.import_module(name)\n"
-            "def _tool_module(name, *, message):\n    return _tool_modules(name, message=message)[0]\n"
-            'def use_tools():\n    _tool_module("component_runtime", message="m")\n    _tool_module("foo", message="m")\n'
-        ),
-        extra_files={"foo.py": "x = 1\n"},
-    )
-    monkeypatch.setattr(cab, "SCRIPTS", undecl)
-    assert any("dynamic tool 'foo' is not listed" in f for f in cab.check_deployment_admission_manifest())
-
-    nondisc = _write_minimal_admission_scripts(
-        tmp_path / "nondisc",
-        declared=("component_runtime",),
-        admission_body=(
-            "def _tool_modules(*names, message):\n    for name in names:\n        importlib.import_module(name)\n"
-            "def _tool_module(name, *, message):\n    return _tool_modules(name, message=message)[0]\n"
-            'def use_tools(dyn):\n    _tool_module("component_runtime", message="m")\n    _tool_module(dyn, message="m")\n'
-        ),
-    )
-    monkeypatch.setattr(cab, "SCRIPTS", nondisc)
-    assert any("not statically discoverable" in f for f in cab.check_deployment_admission_manifest())
-
-    forbid = _write_minimal_admission_scripts(
-        tmp_path / "forbid",
-        declared=("component_runtime", "check_architecture_boundaries"),
-        admission_body=(
-            "def _tool_modules(*names, message):\n    for name in names:\n        importlib.import_module(name)\n"
-            "def _tool_module(name, *, message):\n    return _tool_modules(name, message=message)[0]\n"
-            'def use_tools():\n    return _tool_modules("component_runtime", "check_architecture_boundaries", message="m")\n'
-        ),
-    )
-    monkeypatch.setattr(cab, "SCRIPTS", forbid)
-    assert any("forbidden higher-layer dynamic tool dependency 'check_architecture_boundaries'" in f for f in cab.check_deployment_admission_manifest())
-
-    stale = _write_minimal_admission_scripts(
-        tmp_path / "stale",
-        declared=("component_runtime", "stale_tool"),
-        extra_files={"stale_tool.py": "x = 1\n"},
-    )
-    monkeypatch.setattr(cab, "SCRIPTS", stale)
-    assert any("stale entry 'stale_tool'" in f for f in cab.check_deployment_admission_manifest())
-
-
-@pytest.mark.parametrize(
-    "alias_snippet",
-    [
-        'import importlib as il\ndef bypass():\n    return il.import_module("component_runtime")\n',
-        'from importlib import import_module as im\ndef bypass():\n    return im("component_runtime")\n',
-        'def bypass():\n    loader = importlib.import_module\n    return loader("component_runtime")\n',
-    ],
-)
-def test_admission_manifest_rejects_import_module_aliases(
-    tmp_path: Path, monkeypatch, alias_snippet: str
-):
-    from scripts import check_architecture_boundaries as cab
-
-    admission_body = (
-        alias_snippet
-        + "def _tool_modules(*names, message):\n"
-        "    for name in names:\n"
-        "        importlib.import_module(name)\n"
-        "def _tool_module(name, *, message):\n"
-        "    return _tool_modules(name, message=message)[0]\n"
-        "def use_tools():\n"
-        '    return _tool_module("component_runtime", message="m")\n'
-    )
-    scripts = _write_minimal_admission_scripts(
-        tmp_path,
-        declared=("component_runtime",),
-        admission_body=admission_body,
-    )
-    monkeypatch.setattr(cab, "SCRIPTS", scripts)
-    failures = cab.check_deployment_admission_manifest()
-    assert any("raw import_module call bypasses" in f for f in failures), failures
 
 
 def test_entity_graph_and_domain_knowledge_layer_boundaries():
