@@ -197,6 +197,9 @@ def test_document_limits_count_attempts_and_reject_bad_history(tmp_path, monkeyp
             "reason": "call_limit",
             "usage": {"model_calls": 1},
         }
+        # A repeated unit is served from the cache, even with no model call left.
+        again = post(app, PATH, {**BODY, "max_model_calls": 2}, token=token)
+        assert _parse_sse(again.text)[1:3] == events[1:3]
         done = {"start": 0, "end": 1800, "origin": "machine", "target": "Wind."}
         retry = post(app, PATH, {**BODY, "done": [done]}, token=token)
         events = _parse_sse(retry.text)
