@@ -23,6 +23,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, TypeVar, cast, overload
 
+from .cjk_span import fold_hant
 from .dialogue_corpus import DIALOGUE_SCHEMA
 from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
@@ -57,7 +58,6 @@ from .knowledge_probes import (
     find_case_insensitive_spans,
     quote_fts5_phrase,
 )
-from .name_boundary import fold_hant
 from .normalize import has_cjk, normalize_text
 
 

@@ -26,6 +26,8 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+from pypinyin import Style, pinyin
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
@@ -68,6 +70,12 @@ def official_texts(data_dir: Path) -> dict[str, dict[str, str]]:
     }
 
 
+def read_alike(first: str, second: str) -> bool:
+    """Whether two characters share a pronunciation, tones aside."""
+    a, b = (pinyin(c, style=Style.NORMAL, heteronym=True)[0] for c in (first, second))
+    return not set(a).isdisjoint(b)
+
+
 def learn_fold(hant: Mapping[str, str], hans: Mapping[str, str]) -> dict[str, str]:
     """Traditional -> simplified characters read off equally long parallel lines.
 
@@ -86,7 +94,12 @@ def learn_fold(hant: Mapping[str, str], hans: Mapping[str, str]) -> dict[str, st
             if is_cjk_text(a) and is_cjk_text(b):
                 pairs[a][b] += 1
     fold = {}
-    for char, counts in pairs.items():
+    for char, seen in pairs.items():
+        # A pair read differently is another word (很夯 for 很火, 聯絡 for 联系),
+        # not a spelling, so it says nothing about how the character folds.
+        counts = Counter({other: n for other, n in seen.items() if read_alike(char, other)})
+        if not counts:
+            continue
         best, count = counts.most_common(1)[0]
         if (
             best != char
