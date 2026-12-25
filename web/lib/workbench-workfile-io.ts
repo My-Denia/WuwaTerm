@@ -297,12 +297,17 @@ export async function importFile(
   }
 }
 
+/** The notice of a save, with a second one when the file has no room for all check results. */
+const saveNotice = (notice: string, { checks_left_out }: { checks_left_out?: true }): string => (
+  checks_left_out ? `${notice}+someChecks` : notice);
+
 export function saveWorkfile(host: WorkbenchHost): ExportArtifact | null {
   const { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles } = host.getState();
   try {
-    const content = serializeWorkfile(manuscriptBody(draft, choices, reports, semantic, basis, { formatEnvelope, entityProfiles }));
+    const body = manuscriptBody(draft, choices, reports, semantic, basis, { formatEnvelope, entityProfiles });
+    const content = serializeWorkfile(body);
     host.rt.activeTypingTx = null;
-    host.setState({ downloadedCanonical: content, error: null, notice: 'saved' });
+    host.setState({ downloadedCanonical: content, error: null, notice: saveNotice('saved', body) });
     return { filename: 'wuwaterm-manuscript.json', content, mimeType: 'application/json' };
   } catch (cause) {
     const parsed = errorFrom(cause, 'saveFailed');
@@ -336,7 +341,8 @@ export function resolveConflictingChoicesAndSave(host: WorkbenchHost): ExportArt
   host.rt.docAbort = null;
   host.rt.docGeneration += 1;
   try {
-    const content = serializeWorkfile(manuscriptBody(draft, cleaned.choices, reports, nextSemantic, basis, { formatEnvelope, entityProfiles }));
+    const body = manuscriptBody(draft, cleaned.choices, reports, nextSemantic, basis, { formatEnvelope, entityProfiles });
+    const content = serializeWorkfile(body);
     host.setState({
       history,
       phase: 'idle',
@@ -348,7 +354,7 @@ export function resolveConflictingChoicesAndSave(host: WorkbenchHost): ExportArt
       semantic: nextSemantic,
       downloadedCanonical: content,
       error: null,
-      notice: 'resolvedConflictsSaved',
+      notice: saveNotice('resolvedConflictsSaved', body),
     });
     return { filename: 'wuwaterm-manuscript.json', content, mimeType: 'application/json' };
   } catch (cause) {
@@ -383,9 +389,9 @@ export function saveCompatibleCopy(
   const keepV6 = options.target === 'v6';
   try {
     const extras = keepV6 ? { formatEnvelope } : { paragraphProtection: [] };
-    const content = serializeWorkfile(manuscriptBody(draft, choices, reports, semantic, basis,
-      { ...extras, translationState: null }));
-    host.setState({ error: null, notice: keepV6 ? 'savedCompatibleCopyV6' : 'savedCompatibleCopy' });
+    const body = manuscriptBody(draft, choices, reports, semantic, basis, { ...extras, translationState: null });
+    const content = serializeWorkfile(body);
+    host.setState({ error: null, notice: saveNotice(keepV6 ? 'savedCompatibleCopyV6' : 'savedCompatibleCopy', body) });
     return {
       filename: keepV6 ? 'wuwaterm-manuscript-v6-compatible.json' : 'wuwaterm-manuscript-compatible.json',
       content,

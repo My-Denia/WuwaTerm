@@ -1,5 +1,5 @@
-import { failureDetails, msg } from '../../../lib/messages';
-import { semanticMsg } from '../../../lib/semantic-messages';
+import { failureDetails, msg } from '../../../lib/messages.ts';
+import { semanticMsg } from '../../../lib/semantic-messages.ts';
 import type { UiLanguage } from '../../../lib/ui-language';
 import type { ErrorState, NoticeState } from '../../../lib/workbench-model';
 
@@ -37,7 +37,7 @@ export function formatWorkspaceStatus(options: {
   const noticeText = !notice ? ''
     : notice.startsWith('sem:') ? (sm.notices[notice.slice(4)] ?? '')
     : notice.startsWith('t:') ? translationNotice(notice.slice(2))
-    : ((m.notices as Record<string, string>)[notice] ?? '');
+    : notice.split('+').map(key => (m.notices as Record<string, string>)[key] ?? '').join(' ');
   const statusText = [noticeText, contextTrimmed ? m.notices.contextTrimmed : ''].filter(Boolean).join(' ');
 
   const errorTextValue = !error ? ''
