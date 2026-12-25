@@ -85,7 +85,7 @@ const isDigit = (ch: string): boolean => {
 const isPySpace = (ch: string): boolean => WS.has(ch) || PY_SPACE_EXTRA.has(ch);
 const ceilDiv = (a: number, b: number): number => Math.floor((a + b - 1) / b);
 
-// ---- review-v2 sentence ranges (review._sentence_ranges_v2) ----
+// ---- review-v2 sentence ranges (text_spans.sentence_ranges_v2) ----
 
 function isSentenceEndV2(t: Chars, i: number): boolean {
   const ch = t[i];
