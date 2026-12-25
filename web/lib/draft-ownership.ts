@@ -9,7 +9,7 @@ import {
 import { decodeState, encodeState, INFERRED, type TranslationState } from './ownership-state.ts';
 import { textParagraphs, WHITESPACE, type KnownRow } from './segmentation.ts';
 import { diffSplice } from './semantic-run.js';
-import { scalarOffset, type Draft } from './workbench-model.ts';
+import { scalarOffset, type Alignment, type Draft } from './workbench-model.ts';
 
 type DraftLike = Pick<Draft, 'source' | 'target' | 'alignments'>;
 
@@ -350,10 +350,17 @@ export function followDraft(before: Draft, after: Draft, known?: () => DraftChan
 /** The user aligned by hand: only the pairs that differ are made anew. No text changes. */
 export function alignDraft(before: Draft, after: Draft): void {
   const doc = documentOf(before);
-  if (after.alignments) {
-    documents.set(after, realign(doc, after.alignments));
-    touch(after);
-  }
+  if (!after.alignments) return;
+  // Pairing one paragraph does not make another pair anew that text was moved into since.
+  const old = pairsOf(before.alignments);
+  const broken = brokenPairs(doc, old, true);
+  const fresh = pairsOf(after.alignments).filter(row => !old.includes(row));
+  const rows = after.alignments.filter(row => !old.some((held, i) => held === row && broken.has(i)));
+  let next = realign(doc, rows);
+  // With a line of another pair among its own, it looked like a pair that is held already.
+  if (brokenPairs(next, fresh, true).size) next = realign(releaseRows(next, fresh), rows);
+  documents.set(after, next);
+  touch(after);
 }
 
 /**
@@ -364,19 +371,19 @@ export function unalignDraft(before: Draft, after: Draft): void {
   const doc = documentOf(before);
   const left = after.alignments;
   unsaid.set(after, left === null ? !!after.target.trim() : isUnsaid(before));
-  if (!left?.length) {
-    documents.set(after, byParagraphs(doc));
-    touch(after);
-    return;
-  }
-  const source = offsets(doc.source);
-  const target = offsets(doc.target);
-  const dropped = (before.alignments ?? []).flatMap(row => (row.target && !left.includes(row) ? [{
-    source: { start: source.unit(row.source.start), end: source.unit(row.source.end) },
-    target: { start: target.unit(row.target.start), end: target.unit(row.target.end) },
-  }] : []));
-  documents.set(after, release(doc, dropped.map(row => row.source), dropped.map(row => row.target)));
+  const free = releaseRows(doc, pairsOf(before.alignments).filter(row => !left?.includes(row)));
+  documents.set(after, left?.length ? free : byParagraphs(doc, free));
   touch(after);
+}
+
+type AlignedRow = Alignment & { target: Range };
+const pairsOf = (alignments: Draft['alignments']) => (alignments ?? []).filter((row): row is AlignedRow => row.target !== null);
+
+/** The document with nothing in `rows` paired to anything. */
+function releaseRows(doc: Document, rows: readonly PairRanges[]): Document {
+  const [source, target] = [offsets(doc.source), offsets(doc.target)];
+  return release(doc, rows.map(row => ({ start: source.unit(row.source.start), end: source.unit(row.source.end) })),
+    rows.map(row => ({ start: target.unit(row.target.start), end: target.unit(row.target.end) })));
 }
 
 /** `parts` with nothing in `ranges` (UTF-16, ascending) paired to anything. */
@@ -438,9 +445,10 @@ function waiting(doc: Document): Set<number> {
 /**
  * The document once hand alignments give way to paragraph pairing, as the Windows client does it: those pairs, each
  * keeping where its words came from. The held one unless the paragraphs match one to one: pairing a prefix of them could
- * leave translated text to be translated again.
+ * leave translated text to be translated again, and so could pairing by number what `free`, the document without the
+ * alignments, knows to stand elsewhere.
  */
-function byParagraphs(doc: Document): Document {
+function byParagraphs(doc: Document, free: Document): Document {
   const read = Document.reopen(doc.source, doc.target);
   if (read.uncertain) return doc;
   const targets = unitSpans(read.tgt);
@@ -448,10 +456,12 @@ function byParagraphs(doc: Document): Document {
   if (pairs.some(pair => !pair.target) || strip(doc.source.slice(pairs.at(-1)?.source.end ?? 0))) return doc;
   const source = offsets(doc.source);
   const target = offsets(doc.target);
-  const next = realign(doc, pairs.map(pair => ({
+  const rows = pairs.map(pair => ({
     source: { start: source.point(pair.source.start), end: source.point(pair.source.end) },
     target: { start: target.point(pair.target!.start), end: target.point(pair.target!.end) },
-  })));
+  }));
+  if (brokenPairs(free, rows, false).size) return doc;
+  const next = realign(doc, rows);
   // Pairing paragraphs must not call a line translated that was waiting.
   const still = waiting(next);
   if (!doc.uncertain && [...waiting(doc)].some(at => !still.has(at))) return doc;
@@ -681,6 +691,134 @@ function sameParagraphGap(text: string, a: number, b: number): boolean {
     if (code === 0x0a && ++newlines >= 2) return false;
   }
   return true;
+}
+
+/** What the record says against taking a paragraph of the source and the translation it is paired with for a pair. */
+export type PairDoubts = {
+  /** Paragraphs whose paired text is not their translation, or not only or not all of it. */
+  apart: ReadonlySet<number>;
+  /** Paragraphs with lines that have a translation and lines still waiting for one. */
+  partial: ReadonlySet<number>;
+};
+type PairRanges = { source: Range; target: Range };
+/** Where an owner's text stands, by the index of the range (-1: in none): words of the pair it was made with, and words typed among them since. */
+type Homes = Map<Owner, { kept: Set<number>; typed: Set<number> }>;
+const doubts = new WeakMap<Document, { alignments: Draft['alignments']; found: PairDoubts }>();
+
+function homes(doc: Document, side: Side, ranges: readonly Range[]): Homes {
+  const text = doc[side];
+  const { point } = offsets(text);
+  const found: Homes = new Map();
+  let i = 0;
+  const places = (from: number, to: number): number[] => {
+    const [start, end] = [point(from), point(to)];
+    const at = [];
+    for (let k = i; k < ranges.length && ranges[k]!.start < end; k += 1) if (start < ranges[k]!.end) at.push(k);
+    // A line that a range ends within stands on both sides of its end.
+    if (at.length !== 1 || start < ranges[at[0]!]!.start || ranges[at[0]!]!.end < end) at.push(-1);
+    return at;
+  };
+  for (const [from, to, { owners, mixed }] of _ranges(side === 'source' ? doc.src : doc.tgt)) {
+    const words = strip(text.slice(from, to));
+    // Text written over several lines at once may be of any of them.
+    if (mixed || !words) continue;
+    const start = text.indexOf(words, from);
+    while (i < ranges.length && ranges[i]!.end <= point(start)) i += 1;
+    const line = places(start, start + words.length);
+    for (const owner of owners) {
+      let home = found.get(owner);
+      if (!home) found.set(owner, home = { kept: new Set(), typed: new Set() });
+      // Joined with other text, its own words still tell where they are.
+      const own = strip(owner[side]);
+      const at = own && !own.includes(words) ? words.indexOf(own) : -1;
+      const joined = at >= 0 && words.indexOf(own, at + 1) < 0;
+      for (const place of joined ? places(start + at, start + at + own.length) : line) home[joined || own.includes(words) ? 'kept' : 'typed'].add(place);
+    }
+  }
+  return found;
+}
+
+/**
+ * Which of `pairs` (ascending on both sides) hold a translation of source text outside them, or miss a translation of
+ * their own that stands outside. `whole`: also those with a translation of source text that is gone, or a paragraph that
+ * translates nothing of the pair.
+ */
+function brokenPairs(doc: Document, pairs: readonly PairRanges[], whole: boolean): Set<number> {
+  const broken = new Set<number>();
+  const from = homes(doc, 'source', pairs.map(pair => pair.source));
+  for (const [owner, there] of homes(doc, 'target', pairs.map(pair => pair.target))) {
+    const here = from.get(owner);
+    if (!here && !(whole && there.kept.size)) continue;
+    const [own, its] = [here, there].map(home => (home?.kept.size ? home.kept : home?.typed ?? new Set<number>()));
+    const common = [...own!].filter(i => its!.has(i)).length;
+    // Words of the pair on both sides stand in the same ranges; where one side is written anew, one range in common will do.
+    if (here?.kept.size && there.kept.size ? common === own!.size && common === its!.size : common) continue;
+    for (const i of [...own!, ...there.kept, ...there.typed]) if (i >= 0) broken.add(i);
+  }
+  if (!whole) return broken;
+  const paragraphs = textParagraphs(doc.target).map(p => ({ start: p.coreStart, end: p.coreEnd }));
+  let translating: ReadonlySet<number> | undefined;
+  let i = 0;
+  for (const [index, { target }] of pairs.entries()) {
+    while (i < paragraphs.length && paragraphs[i]!.end <= target.start) i += 1;
+    let k = i;
+    while (k < paragraphs.length && paragraphs[k]!.start < target.end) k += 1;
+    // Numbered pairs hold one paragraph each: the text is read again only for a pair with several.
+    if (k - i < 2) continue;
+    translating ??= new Set([...homes(doc, 'target', paragraphs)].flatMap(([owner, { kept, typed }]) => (from.has(owner) ? [...kept, ...typed] : [])));
+    let own = 0;
+    for (let at = i; at < k; at += 1) if (translating.has(at)) own += 1;
+    if (own && own < k - i) broken.add(index);
+  }
+  return broken;
+}
+
+/**
+ * Two texts with as many paragraphs may still not answer each other one by one: a paragraph was moved, or two were joined
+ * and another cut. A person's alignment makes a pair whatever the record said; text moved into it or out of it since does not.
+ */
+export function pairDoubts(draft: Draft): PairDoubts {
+  const doc = documentOf(draft);
+  const alignments = draft.alignments?.length ? draft.alignments : null;
+  const known = doubts.get(doc);
+  if (known && known.alignments === alignments) return known.found;
+  const [source, target] = [textParagraphs(draft.source), textParagraphs(draft.target)];
+  let apart = new Set<number>();
+  if (doc.uncertain) {
+    // Which text answers which is not known; there is nothing to hold against the numbers.
+  } else if (alignments) {
+    const pairs = pairsOf(alignments);
+    apart = overlapping(source, [...brokenPairs(doc, pairs, true)].sort((a, b) => a - b).map(i => pairs[i]!.source));
+  } else if (target.length && (source.length === 1 || source.length === target.length)) {
+    // One paragraph is paired with the whole translation.
+    const last = target.at(-1)!;
+    apart = brokenPairs(doc, source.map((range, i) => ({
+      source: range, target: source.length === 1 ? { start: 0, end: last.end } : target[i]!,
+    })), true);
+  }
+  const { done, pending } = planOf(draft);
+  const translated = overlapping(source, done);
+  const partial = new Set([...overlapping(source, pending.filter(slot => !slot.replace))].filter(i => translated.has(i)));
+  const found = { apart, partial };
+  doubts.set(doc, { alignments, found });
+  return found;
+}
+
+/** The paragraphs that `ranges` (ascending) reach into. */
+function overlapping(paragraphs: readonly { coreStart: number; coreEnd: number }[], ranges: readonly Range[]): Set<number> {
+  const found = new Set<number>();
+  let i = 0;
+  for (const { start, end } of ranges) {
+    while (i < paragraphs.length && paragraphs[i]!.coreEnd <= start) i += 1;
+    for (let k = i; k < paragraphs.length && paragraphs[k]!.coreStart < end; k += 1) found.add(k);
+  }
+  return found;
+}
+
+/** Whether writing `pair` anew would take the place of the translation of other text, or leave a part of its own elsewhere. */
+export function isBrokenPair(draft: Draft, pair: PairRanges): boolean {
+  const doc = documentOf(draft);
+  return !doc.uncertain && brokenPairs(doc, [pair], false).size > 0;
 }
 
 export function usesOwnershipForPairing(draft: DraftLike): boolean {
