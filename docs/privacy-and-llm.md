@@ -241,10 +241,11 @@ and context-length errors), WuwaTerm drops that parameter (or replaces
 `max_tokens` with `max_completion_tokens` when requested), retries once per
 rejected parameter within the active budget, and remembers the adaptation
 in-process per `(base_url, model, parameter, value)` once a retry succeeds.
-For `thinking`, an initial generic 400/422 also drops and retries once; once a
-`(parameter, value)` pair has succeeded on that endpoint, a later generic 400
-never drops it unless the error names that parameter. Logs name only the closed
-parameter token and action; they never copy the provider's error message,
+For `thinking`, a generic 400/422 (one that does not name a parameter) drops
+`thinking` for that request only and is never remembered; once a `("thinking",
+value)` pair has succeeded on that endpoint, a later generic 400/422 does not
+drop it either unless the error explicitly names `thinking`. Logs name only the
+closed parameter token and action; they never copy the provider's error message,
 source text, secrets, or URL.
 
 Other failures — HTTP 401/403 or invalid-key 400 (`auth_failed`), HTTP 402

@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, get_args
 
 import httpx
 
@@ -106,15 +106,16 @@ LlmFailureDetail = Literal[
     "invalid_response",
     "connection_failed",
 ]
-_UNSUPPORTED_PARAMETER_DETAILS = frozenset(
-    {
-        "unsupported_thinking",
-        "unsupported_reasoning_effort",
-        "unsupported_temperature",
-        "unsupported_max_tokens",
-        "unsupported_max_completion_tokens",
-    }
-)
+_WIRE_DETAIL_BY_DETAIL: dict[str, LlmFailureDetail] = {
+    d: d for d in get_args(LlmFailureDetail)
+}
+_WIRE_DETAIL_BY_REASON: dict[str, LlmFailureDetail] = {
+    "timeout": "timeout",
+    "upstream": "upstream_error",
+    "connect": "connection_failed",
+    "request": "connection_failed",
+    "invalid_api_response": "invalid_response",
+}
 
 
 class _UpstreamStreamError(httpx.RemoteProtocolError):
@@ -348,36 +349,12 @@ def llm_failure_detail_for_wire(
     """
     if type(diagnostic) is not LLMFailureDiagnostic:
         return None
-    if diagnostic.detail == "not_configured":
-        return "not_configured"
-    if diagnostic.reason == "timeout":
-        return "timeout"
-    if diagnostic.reason == "upstream" or (
-        diagnostic.reason == "request" and diagnostic.detail == "upstream_error"
-    ):
-        return "upstream_error"
-    if diagnostic.reason in ("connect", "request"):
-        return "connection_failed"
-    if diagnostic.reason == "invalid_api_response":
-        return "invalid_response"
-    if (
-        diagnostic.reason == "invalid_response"
-        and diagnostic.detail == "truncated_output"
-    ):
-        return "truncated_output"
-    if diagnostic.reason == "http":
-        if diagnostic.detail == "auth_failed":
-            return "auth_failed"
-        if diagnostic.detail == "insufficient_balance":
-            return "insufficient_balance"
-        if diagnostic.detail == "model_not_found":
-            return "model_not_found"
-        if (
-            diagnostic.detail == "invalid_parameters"
-            or diagnostic.detail in _UNSUPPORTED_PARAMETER_DETAILS
-        ):
-            return "invalid_parameters"
-    return None
+    direct = _WIRE_DETAIL_BY_DETAIL.get(diagnostic.detail)
+    if direct is not None:
+        return direct
+    if diagnostic.detail.startswith("unsupported_"):
+        return "invalid_parameters"
+    return _WIRE_DETAIL_BY_REASON.get(diagnostic.reason)
 
 
 def log_llm_failure(diagnostic: LLMFailureDiagnostic) -> None:
@@ -478,7 +455,7 @@ _PARAM_WORD_PATTERNS: dict[str, re.Pattern[str]] = {
 }
 _ENDPOINT_ADAPTATIONS_MAX_ENTRIES = 128
 _ENDPOINT_ADAPTATIONS_LOCK = threading.Lock()
-_ENDPOINT_STATES: OrderedDict[str, tuple[dict[tuple[str, str], str], set[tuple[str, str]]]] = OrderedDict()
+_ENDPOINT_STATES: OrderedDict[str, dict[tuple[str, str], str]] = OrderedDict()
 
 
 def clear_endpoint_parameter_adaptations() -> None:
@@ -502,28 +479,29 @@ def _param_val_key(param: str, value: Any) -> str:
         return repr(value)
 
 
-def _get_endpoint_state(endpoint_key: str) -> tuple[dict[tuple[str, str], str], frozenset[tuple[str, str]]]:
+def _get_endpoint_state(endpoint_key: str) -> dict[tuple[str, str], str]:
     with _ENDPOINT_ADAPTATIONS_LOCK:
         state = _ENDPOINT_STATES.get(endpoint_key)
         if state is None:
-            return {}, frozenset()
+            return {}
         _ENDPOINT_STATES.move_to_end(endpoint_key)
-        return dict(state[0]), frozenset(state[1])
+        return dict(state)
 
 
 def _record_endpoint_success(
     endpoint_key: str,
     *,
-    succeeded_pairs: set[tuple[str, str]],
-    applied_adaptations: dict[tuple[str, str], str],
+    keep_thinking_key: str | None,
+    applied_adaptations: Mapping[tuple[str, str], str],
 ) -> None:
-    if not succeeded_pairs and not applied_adaptations:
+    remembered = {k: v for k, v in applied_adaptations.items() if v != "drop_once"}
+    if not remembered and keep_thinking_key is None:
         return
     with _ENDPOINT_ADAPTATIONS_LOCK:
-        adaptations, succeeded = _ENDPOINT_STATES.get(endpoint_key, ({}, set()))
-        adaptations.update(applied_adaptations)
-        succeeded.update(succeeded_pairs)
-        _ENDPOINT_STATES[endpoint_key] = (adaptations, succeeded)
+        state = _ENDPOINT_STATES.setdefault(endpoint_key, {})
+        if keep_thinking_key is not None:
+            state.setdefault(("thinking", keep_thinking_key), "keep")
+        state.update(remembered)
         _ENDPOINT_STATES.move_to_end(endpoint_key)
         while len(_ENDPOINT_STATES) > _ENDPOINT_ADAPTATIONS_MAX_ENTRIES:
             _ENDPOINT_STATES.popitem(last=False)
@@ -536,7 +514,7 @@ def _apply_endpoint_adaptations(
         if param not in payload:
             continue
         action = adaptations.get((param, _param_val_key(param, payload[param])))
-        if action == "drop":
+        if action in ("drop", "drop_once"):
             payload.pop(param, None)
         elif action == "use_max_completion_tokens" and param == "max_tokens":
             payload["max_completion_tokens"] = payload.pop("max_tokens")
@@ -560,7 +538,7 @@ def _extract_error_fields(response: httpx.Response) -> tuple[str, str, Any, str]
         status = raw_status.strip().upper() if isinstance(raw_status, str) else ""
         raw_msg = err.get("message")
         msg = raw_msg.casefold() if type(raw_msg) is str else ""
-        return code, status, err.get("param"), msg
+        return code, status, err.get("param") or None, msg
     detail = data.get("detail")
     if isinstance(detail, list) and detail and isinstance(detail[0], dict):
         item = detail[0]
@@ -599,7 +577,7 @@ def _detect_rejected_optional_parameter(
     response: httpx.Response,
     sent_payload: Mapping[str, Any],
     *,
-    succeeded_pairs: frozenset[tuple[str, str]] = frozenset(),
+    endpoint_state: Mapping[tuple[str, str], str] | None = None,
     allow_generic_thinking: bool = True,
 ) -> tuple[str, str, str] | None:
     """Identify one rejected optional parameter in a 400/422 response."""
@@ -623,7 +601,7 @@ def _detect_rejected_optional_parameter(
             ):
                 return base_param, _param_val_key(base_param, sent_payload[base_param]), "drop"
 
-    # 2. Message-based match when ``param`` is absent/null.
+    # 2. Message-based match when ``param`` is absent/null/empty.
     if raw_param is None and msg_lower:
         if "max_tokens" in present and _PARAM_WORD_PATTERNS["max_tokens"].search(msg_lower):
             return "max_tokens", "*", ("use_max_completion_tokens" if "max_completion_tokens" in msg_lower else "drop")
@@ -635,11 +613,11 @@ def _detect_rejected_optional_parameter(
         if len(matched) == 1:
             return matched[0], _param_val_key(matched[0], sent_payload[matched[0]]), "drop"
 
-    # 3. Generic 400/422 fallback for ``thinking`` only before ``("thinking", val)`` ever succeeded.
+    # 3. Generic 400/422 fallback for ``thinking``: drop for this request only, never remember.
     if allow_generic_thinking and "thinking" in present:
         val_key = _param_val_key("thinking", sent_payload["thinking"])
-        if ("thinking", val_key) not in succeeded_pairs:
-            return "thinking", val_key, "drop"
+        if not endpoint_state or endpoint_state.get(("thinking", val_key)) != "keep":
+            return "thinking", val_key, "drop_once"
     return None
 
 
@@ -1438,7 +1416,7 @@ async def _post_chat_completion_once(
         raise LLMTranslationError(
             TRANSLATION_UNAVAILABLE_NOTICE, reason="connect"
         ) from exc
-    except _UpstreamStreamError as exc:
+    except httpx.RequestError as exc:
         if active_budget is not None and active_budget.is_cancelled:
             outcome = "cancelled"
             cancelled = True
@@ -1453,22 +1431,7 @@ async def _post_chat_completion_once(
         raise LLMTranslationError(
             TRANSLATION_UNAVAILABLE_NOTICE,
             reason="request",
-            detail="upstream_error",
-        ) from exc
-    except httpx.RequestError as exc:
-        if active_budget is not None and active_budget.is_cancelled:
-            outcome = "cancelled"
-            cancelled = True
-            cancel_reason = _safe_cancel_reason(
-                getattr(active_budget, "cancel_reason", None)
-            )
-            request_trace.note_cancelled()
-            raise LLMTranslationError(
-                TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
-            ) from exc
-        outcome = "request"
-        raise LLMTranslationError(
-            TRANSLATION_UNAVAILABLE_NOTICE, reason="request"
+            detail="upstream_error" if isinstance(exc, _UpstreamStreamError) else "unspecified",
         ) from exc
     except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError) as exc:
         if active_budget is not None and active_budget.is_cancelled:
@@ -1573,7 +1536,7 @@ async def post_chat_completion(
             raise ValueError(f"extra_body may not replace {key}")
         payload[key] = value
     endpoint_key = _endpoint_adaptation_key(base_url, effective_model)
-    _apply_endpoint_adaptations(payload, _get_endpoint_state(endpoint_key)[0])
+    _apply_endpoint_adaptations(payload, _get_endpoint_state(endpoint_key))
     meta = call_metadata if call_metadata is not None else current_call_metadata()
     requested_effort = (
         _safe_requested_effort(meta.requested_effort) if meta is not None else None
@@ -1639,11 +1602,11 @@ async def post_chat_completion(
         recorded_success = True
         _record_endpoint_success(
             endpoint_key,
-            succeeded_pairs={
-                (p, _param_val_key(p, payload[p]))
-                for p in _ADAPTABLE_PARAMETERS
-                if p in payload
-            },
+            keep_thinking_key=(
+                _param_val_key("thinking", payload["thinking"])
+                if "thinking" in payload
+                else None
+            ),
             applied_adaptations=applied_adaptations,
         )
 
@@ -1683,7 +1646,7 @@ async def post_chat_completion(
                 detected = _detect_rejected_optional_parameter(
                     cause.response,
                     payload,
-                    succeeded_pairs=_get_endpoint_state(endpoint_key)[1],
+                    endpoint_state=_get_endpoint_state(endpoint_key),
                 )
                 if detected is not None:
                     param_name, val_key, action = detected

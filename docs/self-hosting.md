@@ -509,8 +509,10 @@ unknown-model, and context-length errors), WuwaTerm adapts that parameter
 (dropping it, or swapping `max_tokens` to `max_completion_tokens` when
 requested), retries once per rejected parameter, and remembers the conclusion
 in-process per `(endpoint, model, parameter, value)` once a retry succeeds.
-Once a `(parameter, value)` pair has succeeded on an endpoint, a later generic
-400 never drops it unless the error names that parameter. Non-parameter
+A generic 400/422 that does not name a parameter drops `thinking` for that
+request only and is never remembered; once a `("thinking", value)` pair has
+succeeded on an endpoint, a later generic 400/422 does not drop it either unless
+the error names that parameter. Non-parameter
 failures (401/402/403/404, quota, context length, timeouts, truncation,
 malformed 200 responses, stream errors) are never retried by this path and
 carry an optional safe `detail` code on `llm_unavailable` errors so self-hosted

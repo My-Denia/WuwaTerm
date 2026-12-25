@@ -151,7 +151,6 @@ def translate(db_path, entrypoint="raise", *, timeout_seconds: float = 2.0):
         ("glm53_thinking", "thinking", 400, {"error": {"code": "1210", "message": "该模型始终思考，不支持关闭思考；请使用 low、high 或 max。"}}),
         ("dotted_thinking_type", "thinking", 400, {"error": {"code": "unsupported_parameter", "param": "thinking.type", "message": UNTRUSTED}}),
         ("status_422_thinking", "thinking", 422, {"detail": [{"type": "extra_forbidden", "loc": ["body", "thinking"], "msg": "Extra inputs are not permitted"}]}),
-        ("generic_400_thinking", "thinking", 400, {"error": {"message": "bad request"}}),
     ],
 )
 def test_rejected_optional_parameter_adapts_retries_and_remembers(
@@ -191,16 +190,50 @@ def test_adaptation_memory_is_keyed_by_parameter_and_value(provider):
 
 
 def test_generic_400_does_not_drop_thinking_after_endpoint_succeeded(provider, empty_db):
+    # Cold-start generic 400 drops thinking for that request only, never remembered.
     provider.responder = lambda _b, idx: (
-        (200, {"choices": [{"message": {"content": ANSWER}}]}) if idx == 1 else (400, {"error": {"message": "bad request"}})
+        (400, {"error": {"message": "bad request"}}) if idx == 1 else (200, {"choices": [{"message": {"content": ANSWER}}]})
     )
     assert translate(empty_db) == ANSWER
-    assert provider.calls[0][2]["thinking"] == {"type": "disabled"}
+    assert translate(empty_db) == ANSWER
+    assert ["thinking" in c[2] for c in provider.calls] == [True, False, True]
 
+    # Once thinking has succeeded, a later generic 400 fails without dropping it.
+    provider.calls.clear()
+    provider.responder = lambda _b, _i: (400, {"error": {"message": "bad request"}})
     with pytest.raises(lt.LLMTranslationError) as caught:
         translate(empty_db)
     assert (caught.value.reason, caught.value.diagnostic.detail) == ("http", "invalid_parameters")
-    assert len(provider.calls) == 2 and provider.calls[1][2]["thinking"] == {"type": "disabled"}
+    assert len(provider.calls) == 1 and provider.calls[0][2]["thinking"] == {"type": "disabled"}
+
+    # Concurrent cold-start race: one generic 400 does not poison sibling or later calls.
+    lt.clear_endpoint_parameter_adaptations()
+    sent: list[dict] = []
+
+    async def race():
+        async def handle(req: httpx.Request) -> httpx.Response:
+            body = json.loads(req.content)
+            sent.append(body)
+            if body["messages"][0]["content"] == "bad" and "thinking" in body:
+                return httpx.Response(400, json={"error": {"message": "bad request"}})
+            if body["messages"][0]["content"] == "bad":
+                await asyncio.sleep(0.05)
+            return httpx.Response(200, json={"choices": [{"message": {"content": ANSWER}}]})
+
+        cfg = lt.LlmRuntimeConfig(base_url="http://race.test/v1", api_key="k", model="deepseek-flash")
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            async def one(text: str) -> None:
+                await lt.post_chat_completion(
+                    client, [{"role": "user", "content": text}],
+                    purpose="translation", llm_config=cfg, extra_body={"thinking": {"type": "disabled"}},
+                )
+
+            await asyncio.gather(*(one(x) for x in ("bad", "b", "c", "d")))
+            for _ in range(3):
+                await one("later")
+
+    asyncio.run(race())
+    assert "".join("D" if "thinking" in b else "-" for b in sent) == "D-DDDDDD"
 
 
 def test_max_tokens_adaptation_and_long_document_cap_recovery(provider, empty_db):
@@ -232,7 +265,8 @@ def test_max_tokens_adaptation_and_long_document_cap_recovery(provider, empty_db
 
     def dashscope_respond(body: dict, _idx: int):
         if "max_tokens" in body and body["max_tokens"] > 8192:
-            return 400, {"error": {"code": "invalid_parameter_error", "message": "<400> InternalError.Algo.InvalidParameter: Range of max_tokens should be [1, 8192]"}}
+            # Relay proxies (e.g. New API / One API) commonly emit param="" instead of null.
+            return 400, {"error": {"code": "invalid_parameter_error", "param": "", "message": "<400> InternalError.Algo.InvalidParameter: Range of max_tokens should be [1, 8192]"}}
         lines = [ln for ln in body["messages"][-1]["content"].split("\n") if ln.strip()]
         out = "\n".join(f"Line {i}: translated." for i in range(len(lines)))
         # Multi-segment batch exceeds provider output cap; single-segment fallback fits.
