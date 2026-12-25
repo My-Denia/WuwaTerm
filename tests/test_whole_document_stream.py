@@ -821,6 +821,8 @@ def test_batch_keeps_lowercase_ordinary_word_demoted_when_other_group_is_capital
     from wuwaterm.term_preparation import TermOccurrence, TermReference
 
     enable_llm_env(monkeypatch)
+    import wuwaterm.translation_draft as _td
+    monkeypatch.setattr(_td, "DRAFT_INTERVAL_SECONDS", 0.0)
     service = build_term_service(sample_db)
     tr = SentenceTranslator(sample_db, service=service)
     try:
@@ -885,6 +887,8 @@ def test_batch_misalign_and_fallback_failure_emits_error_terminal_event(
     """When whole-batch output misaligns and single-unit fallback also fails,
     Core must emit Complete(reason='error') with error_code, never silent done."""
     enable_llm_env(monkeypatch)
+    import wuwaterm.translation_draft as _td
+    monkeypatch.setattr(_td, "DRAFT_INTERVAL_SECONDS", 0.0)
     service = build_term_service(sample_db)
     doc = ("# 第一章\n" + "潮水拍打着石阶。" * 180) + "\n\n" + ("# 第二章\n" + "灯塔亮起微光。" * 180)
     calls = 0
@@ -940,6 +944,8 @@ def test_zh_en_batch_finalize_repairs_official_name_moved_outside_paired_tag(
     from tests._product_test_helpers import ScriptedLlm
 
     enable_llm_env(monkeypatch)
+    import wuwaterm.translation_draft as _td
+    monkeypatch.setattr(_td, "DRAFT_INTERVAL_SECONDS", 0.0)
     service = build_term_service(sample_db)
     g0 = "<b>今汐</b>登场了。"
     g1 = "<i>夜色</i>渐渐降临。"
@@ -979,6 +985,8 @@ def test_structured_batch_streams_mixed_groups_no_draft_leak_and_isolates_group_
     )
 
     enable_llm_env(monkeypatch)
+    import wuwaterm.translation_draft as _td
+    monkeypatch.setattr(_td, "DRAFT_INTERVAL_SECONDS", 0.0)
     service = build_term_service(sample_db)
     # 3 groups (~1850 chars each):
     # G0: opening <b> + two lines with inline <i>...</i> (2+ structures)
@@ -1022,27 +1030,34 @@ def test_structured_batch_streams_mixed_groups_no_draft_leak_and_isolates_group_
                 phs = ph_re.findall(user_msg)
                 assert len(phs) == 6 and len(set(phs)) == 6
                 # G0: tag on its own newline + inline tag moved to adjacent line inside G0
-                t_g0 = f"{phs[0]}\nChapter 1 {phs[1]}note.\nItalic{phs[2]} tip."
-                t_g1 = "# Chapter 2\nMiddle plain paragraph streaming visible preview text cleanly."
-                if corrupt_g2_mode == "ok":
+                if corrupt_g2_mode == "lower_draft":
+                    t_g0 = f"Chapter 1 lead. {phs[1].lower()} note.\n{phs[0]}Italic{phs[2]} tip."
+                    t_g1 = f"# Chapter 2\nMiddle plain {phs[3].lower()} leaked."
                     t_g2 = f"# Chapter 3\n{phs[3]}Notice{phs[4]} link.{phs[5]}"
-                elif corrupt_g2_mode == "plain_leak":
-                    t_g1 = "# Chapter 2\nMiddle plain __WUWA_HTML_deadbeef01234567_9999__ leaked."
-                    t_g2 = f"# Chapter 3\n{phs[3]}Notice{phs[4]} link.{phs[5]}"
-                elif corrupt_g2_mode == "swap":
-                    # Intra-group order swap in G2 only
-                    t_g2 = f"# Chapter 3\n{phs[4]}Notice{phs[3]} link.{phs[5]}"
                 else:
-                    # Missing one placeholder in G2 only
-                    t_g2 = f"# Chapter 3\n{phs[3]}Notice link.{phs[5]}"
+                    t_g0 = f"{phs[0]}\nChapter 1 {phs[1]}note.\nItalic{phs[2]} tip."
+                    t_g1 = "# Chapter 2\nMiddle plain paragraph streaming visible preview text cleanly."
+                    if corrupt_g2_mode == "ok":
+                        t_g2 = f"# Chapter 3\n{phs[3]}Notice{phs[4]} link.{phs[5]}"
+                    elif corrupt_g2_mode == "plain_leak":
+                        t_g1 = "# Chapter 2\nMiddle plain __WUWA_HTML_deadbeef01234567_9999__ leaked."
+                        t_g2 = f"# Chapter 3\n{phs[3]}Notice{phs[4]} link.{phs[5]}"
+                    elif corrupt_g2_mode == "swap":
+                        # Intra-group order swap in G2 only
+                        t_g2 = f"# Chapter 3\n{phs[4]}Notice{phs[3]} link.{phs[5]}"
+                    else:
+                        # Missing one placeholder in G2 only
+                        t_g2 = f"# Chapter 3\n{phs[3]}Notice link.{phs[5]}"
                 full_out = f"{t_g0}\n\n{t_g1}\n\n{t_g2}"
                 chunks = [_sse_chunk(full_out[i : i + 19]) for i in range(0, len(full_out), 19)]
                 chunks.extend([_sse_chunk("", finish="stop"), b"data: [DONE]\n\n"])
                 return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_YieldStream(chunks))
-            # Single-unit retry (G2 protected or G1 plain)
+            # Single-unit retry (G2 protected, G0 protected, or G1 plain)
             phs = ph_re.findall(user_msg)
-            if corrupt_g2_mode == "plain_leak":
+            if corrupt_g2_mode in ("plain_leak", "lower_draft") and not phs:
                 out = "# Chapter 2\nMiddle plain clean retry."
+            elif corrupt_g2_mode == "lower_draft" and phs:
+                out = f"{phs[0]}Chapter 1 {phs[1]}note.\nItalic{phs[2]} tip."
             elif corrupt_g2_mode == "plain_fallback" and phs:
                 out = "# Chapter 3\nBroken retry missing placeholders."
             elif phs:
@@ -1137,13 +1152,19 @@ def test_structured_batch_streams_mixed_groups_no_draft_leak_and_isolates_group_
         assert _select_batch(dense_req, d_segs, d_pending, 0, remaining_unit_limit=None) == [0]
 
         # 6. Plain group hallucinating __WUWA_HTML_...__ in a mixed batch retries ONLY that group;
-        #    a literal __WUWA_HTML_...__ already in plain source is preserved without false failure.
+        #    lowercase corrupted placeholders in formatted or plain groups never leak in Draft events.
         calls_pl, evs_pl = _run_case("plain_leak")
         assert len(calls_pl) == 2
         segs_pl = [e for e in evs_pl if isinstance(e, CompletedSegment)]
         assert isinstance(evs_pl[-1], Complete) and evs_pl[-1].reason is None
         assert segs_pl[1].done.target == "# Chapter 2\nMiddle plain clean retry."
         assert "__WUWA_HTML_" not in segs_pl[1].done.target
+        assert all("wuwa" not in e.text.lower() for e in evs_pl if isinstance(e, Draft))
+
+        _calls_ld, evs_ld = _run_case("lower_draft")
+        assert isinstance(evs_ld[-1], Complete) and evs_ld[-1].reason is None
+        assert all("wuwa" not in e.text.lower() for e in evs_ld if isinstance(e, Draft))
+        assert all(e.unit.index == 1 for e in evs_ld if isinstance(e, Draft))
 
         # 7. Mixed batch evidence surface offsets, html_mode prompt, max_tokens expansion,
         #    and group_core_offsets with non-empty structure hint.

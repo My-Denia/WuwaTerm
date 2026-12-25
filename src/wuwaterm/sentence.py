@@ -4257,6 +4257,7 @@ class SentenceTranslator:
             {"llm_config": effective_config} if effective_config is not None else {}
         )
         spec = prepared.spec
+        has_protected = any(u.protected is not None for u in prepared.units)
         splitter = StreamingGroupSplitter(tuple(u.locked.locked_text for u in prepared.units))
         active_draft_group = -1
         draft_feed: DraftFeed | None = None
@@ -4279,10 +4280,14 @@ class SentenceTranslator:
                 return
             if on_draft is not None and splitter.committed_count < len(prepared.units):
                 cur_g, cur_raw = splitter.current_group_draft()
-                if cur_g != active_draft_group or draft_feed is None:
-                    active_draft_group = cur_g
-                    draft_feed = DraftFeed(partial(on_draft, cur_g))
-                draft_feed(cur_raw)
+                cur_u = prepared.units[cur_g]
+                if cur_u.protected is None and not (
+                    has_protected and has_unexpected_structure_placeholder(cur_u.source, cur_raw)
+                ):
+                    if cur_g != active_draft_group or draft_feed is None:
+                        active_draft_group = cur_g
+                        draft_feed = DraftFeed(partial(on_draft, cur_g))
+                    draft_feed(cur_raw)
 
         try:
             if op_budget is not None:
