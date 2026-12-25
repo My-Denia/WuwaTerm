@@ -22,9 +22,11 @@ const json = async (response, status, label) => JSON.parse(await body(response, 
 
 /** The data of each frame of a document translation stream, by event name. */
 const events = async response => Object.fromEntries((await body(response, 200, 'text/event-stream; charset=utf-8'))
-  .split('\n\n').filter(Boolean).map(block => {
-    const [event, data] = block.split('\n');
-    return [event.replace('event: ', ''), JSON.parse(data.replace('data: ', ''))];
+  .split('\n\n').flatMap(block => {
+    const lines = block.split('\n').filter(line => line && !line.startsWith(':'));
+    if (!lines.length) return [];
+    const [event, data] = lines;
+    return [[event.replace('event: ', ''), JSON.parse(data.replace('data: ', ''))]];
   }));
 
 async function boot(t, options) {
