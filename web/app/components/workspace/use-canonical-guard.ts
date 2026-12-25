@@ -243,7 +243,6 @@ export function useCanonicalAndLeaveGuard(options: {
 
   return {
     canonical,
-    computeCanonicalSync: () => liveComputeCanonicalSyncRef.current(),
     computeCanonicalAsync: () => liveComputeCanonicalAsyncRef.current(),
     saveView,
     pendingLeaveUrl, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway,

@@ -6,12 +6,10 @@ import {
   LOCAL_DRAFT_KEY,
   LOCAL_DRAFT_MAX_WAIT_MS,
   clearAllDrafts,
-  closeDraftDb,
   deleteDrafts,
   isLocalDraftEnabled,
   localDraftSupported,
   makeDraftFile,
-  openDraftDb,
   readDraftText,
   readRecoverableDrafts,
   setLocalDraftEnabled,
@@ -54,14 +52,14 @@ type UseLocalDraftOptions = {
   holdsWork: boolean;
   draft: Draft;
   canonical: string | null;
-  computeCanonicalSync: () => string | null;
   computeCanonicalAsync: () => Promise<string | null>;
   saveView: string;
   onSavedCanonicalChange: (canonical: string | null) => void;
   onNeedsConfirm: (workfile: PendingWorkfile, summary: LocalDraftSummary) => void;
 };
 
-type DraftRuntime = UseLocalDraftOptions & {
+type DraftRuntime = {
+  options: UseLocalDraftOptions;
   tabId: string;
   lockPromise: Promise<void> | null;
   releaseLock: (() => void) | null;
@@ -109,41 +107,25 @@ function ensureLock(runtime: DraftRuntime): Promise<void> {
   return runtime.lockPromise;
 }
 
-/** Takes over a restored draft's id and lock directly so no duplicate record is written or deleted. */
-async function adoptRestoredRecord(
+async function loadRecoverable(
   runtime: DraftRuntime,
   setView: SetView,
-  summary: LocalDraftSummary,
+  isActive: () => boolean,
 ): Promise<void> {
-  const previousTabId = runtime.tabId;
-  const hadOwnRecord = runtime.lastSaved !== null && previousTabId !== '' && previousTabId !== summary.id;
-  const acquired = await tryAcquireDraftLock(summary.id);
-  if (!runtime.enabled) {
-    acquired?.();
-    return;
-  }
-  if (acquired) {
-    releaseLock(runtime);
-    runtime.tabId = summary.id;
-    runtime.releaseLock = acquired;
-    runtime.lockPromise = Promise.resolve();
-    if (hadOwnRecord) {
-      void deleteDrafts([previousTabId]);
+  try {
+    await ensureLock(runtime);
+    if (!isActive()) {
+      releaseLock(runtime);
+      return;
     }
-  }
-  const text = runtime.canonical ?? await runtime.computeCanonicalAsync();
-  if (!runtime.enabled) return;
-  runtime.lastSaved = acquired ? text : null;
-  runtime.cleared = null;
-  runtime.onSavedCanonicalChange(acquired ? text : null);
-  setView(prev => ({
-    ...prev,
-    status: acquired ? 'saved' : 'idle',
-    savedAt: acquired ? summary.savedAt : null,
-    recoverable: prev.recoverable.filter(item => item.id !== summary.id),
-  }));
-  if (!acquired && text) {
-    void saveCurrent(runtime, setView, { text });
+    const list = await readRecoverableDrafts(runtime.tabId);
+    if (isActive()) {
+      setView(prev => ({ ...prev, recoverable: list }));
+    }
+  } catch {
+    if (isActive()) {
+      setView(prev => ({ ...prev, status: 'failed' }));
+    }
   }
 }
 
@@ -161,31 +143,25 @@ function resetToOff(runtime: DraftRuntime, setView: SetView): void {
     savedAt: null,
     recoverable: [],
   }));
-  runtime.onSavedCanonicalChange(null);
+  runtime.options.onSavedCanonicalChange(null);
 }
 
-/** Single unified save path for timers, toggle-on, visibilitychange, and pagehide. */
-async function saveCurrent(
-  runtime: DraftRuntime,
-  setView: SetView,
-  options: { sync?: boolean; text?: string } = {},
-): Promise<void> {
-  if (!runtime.enabled || runtime.quick || !runtime.holdsWork) return;
+/** Single unified save path for timers, toggle-on, and visibilitychange. */
+async function saveCurrent(runtime: DraftRuntime, setView: SetView): Promise<void> {
+  const { quick, holdsWork, canonical, computeCanonicalAsync, saveView } = runtime.options;
+  if (!runtime.enabled || quick || !holdsWork) return;
   stopTimers(runtime);
   if (!runtime.tabId) {
     runtime.tabId = crypto.randomUUID();
   }
   const seq = ++runtime.seq;
-  let text = options.text ?? runtime.canonical;
-  if (!text) {
-    text = options.sync
-      ? runtime.computeCanonicalSync()
-      : await runtime.computeCanonicalAsync();
+  const text = canonical ?? await computeCanonicalAsync();
+  if (!runtime.enabled || runtime.options.quick || !runtime.options.holdsWork || runtime.seq !== seq) {
+    return;
   }
-  if (!runtime.enabled || runtime.quick || !runtime.holdsWork || runtime.seq !== seq) return;
   if (!text) {
-    if (runtime.saveView === 'not-serializable') {
-      runtime.onSavedCanonicalChange(null);
+    if (saveView === 'not-serializable' || runtime.options.saveView === 'not-serializable') {
+      runtime.options.onSavedCanonicalChange(null);
       setView(prev => ({ ...prev, status: 'failed' }));
     }
     return;
@@ -193,10 +169,9 @@ async function saveCurrent(
   if (text === runtime.lastSaved || text === runtime.cleared) return;
 
   setView(prev => ({ ...prev, status: 'saving' }));
-  // Write does not wait for the lock promise: openDb is kept open so pagehide queues put() synchronously.
   const result = await writeDraft({ id: runtime.tabId, savedAt: Date.now(), text });
   if (runtime.seq !== seq) {
-    if (!runtime.holdsWork && runtime.tabId) {
+    if (!runtime.options.holdsWork && runtime.tabId) {
       void deleteDrafts([runtime.tabId]);
     }
     return;
@@ -204,10 +179,10 @@ async function saveCurrent(
   if (result.ok) {
     runtime.lastSaved = text;
     runtime.cleared = null;
-    if (runtime.canonical === text) {
+    if (runtime.options.canonical === text) {
       stopTimers(runtime);
     }
-    runtime.onSavedCanonicalChange(text);
+    runtime.options.onSavedCanonicalChange(text);
     setView(prev => ({ ...prev, status: 'saved', savedAt: result.savedAt }));
     return;
   }
@@ -216,8 +191,47 @@ async function saveCurrent(
     return;
   }
   const errorStatus = result.reason;
-  runtime.onSavedCanonicalChange(null);
+  runtime.options.onSavedCanonicalChange(null);
   setView(prev => ({ ...prev, status: errorStatus }));
+}
+
+/** Takes over a restored draft's id and lock directly so no duplicate record is written or deleted. */
+async function adoptRestoredRecord(
+  runtime: DraftRuntime,
+  setView: SetView,
+  summary: LocalDraftSummary,
+  restoredText?: string,
+): Promise<void> {
+  const previousTabId = runtime.tabId;
+  const hadOwnRecord = runtime.lastSaved !== null && previousTabId !== '' && previousTabId !== summary.id;
+  const acquired = await tryAcquireDraftLock(summary.id);
+  if (!runtime.enabled) {
+    acquired?.();
+    return;
+  }
+  if (acquired) {
+    releaseLock(runtime);
+    runtime.tabId = summary.id;
+    runtime.releaseLock = acquired;
+    runtime.lockPromise = Promise.resolve();
+    if (hadOwnRecord) {
+      void deleteDrafts([previousTabId]);
+    }
+  }
+  const text = restoredText ?? runtime.options.canonical ?? await runtime.options.computeCanonicalAsync();
+  if (!runtime.enabled) return;
+  runtime.lastSaved = acquired ? text : null;
+  runtime.cleared = null;
+  runtime.options.onSavedCanonicalChange(acquired ? text : null);
+  setView(prev => ({
+    ...prev,
+    status: acquired ? 'saved' : 'idle',
+    savedAt: acquired ? summary.savedAt : null,
+    recoverable: prev.recoverable.filter(item => item.id !== summary.id),
+  }));
+  if (!acquired) {
+    void saveCurrent(runtime, setView);
+  }
 }
 
 export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls {
@@ -230,7 +244,7 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
     recoverable: [],
   });
   const runtimeRef = useRef<DraftRuntime>({
-    ...options,
+    options,
     tabId: '',
     lockPromise: null,
     releaseLock: null,
@@ -243,61 +257,29 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
   });
 
   useEffect(() => {
-    const runtime = runtimeRef.current;
-    runtime.doc = options.doc;
-    runtime.quick = options.quick;
-    runtime.holdsWork = options.holdsWork;
-    runtime.draft = options.draft;
-    runtime.canonical = options.canonical;
-    runtime.computeCanonicalSync = options.computeCanonicalSync;
-    runtime.computeCanonicalAsync = options.computeCanonicalAsync;
-    runtime.saveView = options.saveView;
-    runtime.onSavedCanonicalChange = options.onSavedCanonicalChange;
-    runtime.onNeedsConfirm = options.onNeedsConfirm;
+    runtimeRef.current.options = options;
   });
 
   useEffect(() => {
     const runtime = runtimeRef.current;
     let cancelled = false;
 
-    void (async () => {
-      if (!localDraftSupported()) {
-        if (!cancelled) {
-          setView(prev => ({ ...prev, supported: false }));
-        }
-        return;
-      }
-      if (!isLocalDraftEnabled()) return;
+    if (!localDraftSupported()) {
+      setView(prev => ({ ...prev, supported: false }));
+    } else if (isLocalDraftEnabled()) {
       runtime.enabled = true;
       setView(prev => ({ ...prev, enabled: true, status: 'idle' }));
-      void ensureLock(runtime);
-      try {
-        await openDraftDb();
-        await ensureLock(runtime);
-        if (cancelled) {
-          releaseLock(runtime);
-          return;
-        }
-        const list = await readRecoverableDrafts(runtime.tabId);
-        if (!cancelled) {
-          setView(prev => ({ ...prev, recoverable: list }));
-        }
-      } catch {
-        if (!cancelled) {
-          setView(prev => ({ ...prev, status: 'failed' }));
-        }
-      }
-    })();
+      void loadRecoverable(runtime, setView, () => !cancelled && runtime.enabled);
+    }
 
     const onStorage = (event: StorageEvent) => {
       if (event.key !== null && event.key !== LOCAL_DRAFT_KEY) return;
       if (!isLocalDraftEnabled()) {
         resetToOff(runtime, setView);
-        void clearAllDrafts().then(() => closeDraftDb());
+        void clearAllDrafts();
       } else if (!runtime.enabled) {
         runtime.enabled = true;
         setView(prev => ({ ...prev, enabled: true, status: 'idle' }));
-        void openDraftDb().catch(() => {});
         void ensureLock(runtime);
       }
     };
@@ -308,19 +290,13 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
       }
     };
 
-    const onPageHide = () => {
-      void saveCurrent(runtime, setView, { sync: true });
-    };
-
     window.addEventListener('storage', onStorage);
-    window.addEventListener('pagehide', onPageHide);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       cancelled = true;
       stopTimers(runtime);
       releaseLock(runtime);
       window.removeEventListener('storage', onStorage);
-      window.removeEventListener('pagehide', onPageHide);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, []);
@@ -334,14 +310,14 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
 
     if (!holdsWork) {
       stopTimers(runtime);
+      const seq = ++runtime.seq;
       if (runtime.lastSaved === null) return;
       const ownId = runtime.tabId;
       runtime.lastSaved = null;
       runtime.cleared = null;
-      const seq = ++runtime.seq;
       void deleteDrafts([ownId]).then(ok => {
         if (runtime.seq !== seq || !runtime.enabled) return;
-        runtime.onSavedCanonicalChange(null);
+        runtime.options.onSavedCanonicalChange(null);
         setView(prev => ({ ...prev, savedAt: null, status: ok ? 'idle' : 'failed' }));
       });
       return;
@@ -382,21 +358,21 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
     ? 'failed'
     : view.status;
 
-  const markConfirmedRestore = (summary: LocalDraftSummary) => {
-    void adoptRestoredRecord(runtimeRef.current, setView, summary);
+  const markConfirmedRestore = (summary: LocalDraftSummary, restoredText?: string) => {
+    void adoptRestoredRecord(runtimeRef.current, setView, summary, restoredText);
   };
 
   return {
     ...view,
     status,
-    markConfirmedRestore,
+    markConfirmedRestore: summary => markConfirmedRestore(summary),
     toggleEnabled(next) {
       const runtime = runtimeRef.current;
       if (!view.supported) return;
       if (!next) {
         setLocalDraftEnabled(false);
         resetToOff(runtime, setView);
-        void clearAllDrafts().then(() => closeDraftDb());
+        void clearAllDrafts();
         return;
       }
       const enabledResult = setLocalDraftEnabled(true);
@@ -408,17 +384,8 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
       runtime.enabled = true;
       runtime.cleared = null;
       setView(prev => ({ ...prev, enabled: true, status: 'idle' }));
-      void ensureLock(runtime);
-      void openDraftDb()
-        .then(() => ensureLock(runtime))
-        .then(() => readRecoverableDrafts(runtime.tabId))
-        .then(list => {
-          if (runtime.enabled) {
-            setView(prev => ({ ...prev, recoverable: list }));
-          }
-        })
-        .catch(() => {});
-      if (runtime.holdsWork && !runtime.quick) {
+      void loadRecoverable(runtime, setView, () => runtime.enabled);
+      if (runtime.options.holdsWork && !runtime.options.quick) {
         void saveCurrent(runtime, setView);
       }
     },
@@ -436,23 +403,24 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
           setView(prev => ({ ...prev, status: 'failed' }));
           return;
         }
-        runtime.cleared = runtime.canonical;
+        runtime.cleared = runtime.options.canonical;
         runtime.lastSaved = null;
-        runtime.onSavedCanonicalChange(null);
+        runtime.options.onSavedCanonicalChange(null);
         setView(prev => ({ ...prev, savedAt: null, status: 'cleared', recoverable: [] }));
       });
     },
     restoreDraft(summary) {
       void readDraftText(summary.id)
-        .then(text => {
-          if (text === null) return { status: 'error' as const };
-          return doc.importFile(makeDraftFile(text), { localDraft: true });
+        .then(async text => {
+          if (text === null) return { status: 'error' as const, text: null };
+          const outcome = await doc.importFile(makeDraftFile(text), { localDraft: true });
+          return { ...outcome, text };
         })
         .then(outcome => {
           if (outcome.status === 'imported') {
-            markConfirmedRestore(summary);
+            markConfirmedRestore(summary, outcome.text ?? undefined);
           } else if (outcome.status === 'needs_confirm_workfile') {
-            runtimeRef.current.onNeedsConfirm(outcome.pendingWorkfile, summary);
+            runtimeRef.current.options.onNeedsConfirm(outcome.pendingWorkfile, summary);
           } else if (outcome.status === 'error') {
             setView(prev => ({ ...prev, status: 'restore_failed' }));
           }

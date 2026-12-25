@@ -597,12 +597,12 @@ export function DocumentWorkspace() {
   }), [termbase.termbaseDirty, tm.tmDirty, lookupPersisted.pendingReview]);
 
   const [localDraftSavedCanonical, setLocalDraftSavedCanonical] = useState<string | null>(null);
-  const { canonical, computeCanonicalSync, computeCanonicalAsync, saveView, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
+  const { canonical, computeCanonicalAsync, saveView, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
     holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, paragraphProtection, entityProfiles,
     importedCanonical, downloadedCanonical, localDraftSavedCanonical, resetSignal, checkInFlight, sidebarUnsaved,
   });
   const localDraft = useLocalDraft({
-    doc, quick, holdsWork, draft, canonical, computeCanonicalSync, computeCanonicalAsync, saveView,
+    doc, quick, holdsWork, draft, canonical, computeCanonicalAsync, saveView,
     onSavedCanonicalChange: setLocalDraftSavedCanonical,
     onNeedsConfirm: (workfile, localDraftSummary) => setPendingImport({ kind: 'workfile', workfile, localDraftSummary }),
   });
