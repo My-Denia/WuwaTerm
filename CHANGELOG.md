@@ -5,32 +5,6 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
-## Unreleased
-
-### Changes
-
-- **Self-hosted custom OpenAI-compatible models:**
-  - When a configured OpenAI-compatible endpoint rejects an optional request
-    parameter (`thinking`, `reasoning_effort`, `temperature`, or `max_tokens`)
-    with HTTP `400`/`422`, Core drops the rejected parameter (or switches
-    `max_tokens` to `max_completion_tokens` when requested) and retries once;
-    named parameter rejections are remembered per `(endpoint, model, parameter,
-    value)` in-process so subsequent requests work without changing code.
-    Generic `400`/`422` errors without a parameter name drop `thinking` for
-    that request only and are not remembered.
-  - Translation and semantic-review `llm_unavailable` errors now carry an
-    optional safe `detail` code (`auth_failed`, `insufficient_balance`,
-    `model_not_found`, `invalid_parameters`, `timeout`, `truncated_output`,
-    `upstream_error`, `invalid_response`, `connection_failed`,
-    `not_configured`) without exposing secrets, full upstream URLs, or raw
-    upstream error bodies. Self-hosted Web and local workbench views show the
-    corresponding cause and what to check; the public site strips `detail` and
-    keeps its generic message.
-  - Updated the self-hosting setup wizard (`deploy/setup.sh`), `.env`
-    templates, and documentation (`docs/self-hosting.md`,
-    `docs/privacy-and-llm.md`) with timeout settings and guidance for custom
-    and slower reasoning models.
-
 ## 0.43.0 - 2026-12-26
 
 ### Contract changes
