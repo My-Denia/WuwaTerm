@@ -89,9 +89,9 @@ Full validation runs on CI.
   the shared Core engine. Do not split text into model requests, run a
   translation loop or derive per-unit context and renderings in clients.
   Clients may resume with the current manuscript, segment for editing and
-  review, and split output for delivery. Keep existing client paths only
-  until each client migrates to the document API. See
-  [ADR 0030](docs/adr/0030-document-translation-engine.md).
+  review, and split output for delivery. Web, Windows and Telegram have
+  migrated to the document API; do not reintroduce client-side translation
+  loops. See [ADR 0030](docs/adr/0030-document-translation-engine.md).
 - Stay on Python; no full Go/Rust rewrite. A narrow native extract needs
   profiling evidence.
 - Do not optimize without a fresh production baseline and pre-frozen success

@@ -611,6 +611,16 @@ test('semantic decision commands: accept, adjust, ignore, precedent toggle, undo
   doc.dispose();
 });
 
+test('a retranslated segment tells Core which terms the user decided', async () => {
+  const route = documentRoute(() => 'Again.');
+  const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
+  await doc.importFile(fileFromText('v3.json', readFileSync(fileURLToPath(new URL('../contracts/manuscript-v3/valid-v3-all-parts.json', import.meta.url)), 'utf8')));
+  await doc.translatePair(2);
+  assert.ok(route.calls[0].body.choices.some(c => c.choice === 'official_pair' && c.rendering));
+  assert.ok(route.calls[0].body.choices.some(c => c.choice === 'not_a_term'));
+  doc.dispose();
+});
+
 test('long-manuscript term occurrence actions, segment finish toggle, reviseSegmentText, history and undo atomicity', async () => {
   const clock = makeClock(1_700_000_000_000);
   const v3Text = readFileSync(fileURLToPath(new URL('../contracts/manuscript-v3/valid-v3-all-parts.json', import.meta.url)), 'utf8');

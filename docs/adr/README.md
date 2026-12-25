@@ -35,6 +35,6 @@ records are intentionally absent.
 | [0027](0027-localized-official-term-surfaces.md) | Official JA/KO term surfaces and exact cross-language lookup (`localized-terms-v1`) | Accepted (schema, builder, lookup and HTTP contract) |
 | [0028](0028-localized-term-candidates.md) | On-demand localized term candidates (`localized-terms-candidates-v1`) | Accepted (lookup and HTTP contract) |
 | [0029](0029-evidence-ledger-and-structured-domain-knowledge.md) | Evidence ledger and structured domain knowledge | Accepted (engine, data contracts and HTTP behavior) |
-| [0030](0030-document-translation-engine.md) | One Core engine for document translation | Accepted (internal engine only) |
+| [0030](0030-document-translation-engine.md) | One Core engine for document translation | Accepted (Core engine, document API, and Web/Windows/Telegram clients migrated; amended 2026-12-25 for whole-document streaming batches) |
 
 Maintainer map: [Architecture](../architecture.md).
