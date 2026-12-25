@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import anyio
+import anyio.lowlevel
 import httpx
 
 from . import llm_transport
@@ -182,15 +183,20 @@ LlmCallGuard = Callable[[], object]
 
 
 async def await_shielded(task: asyncio.Future[Any]) -> None:
-    """Wait for ``task`` without spinning under AnyIO cancel or masking outer cancel."""
+    """Wait for ``task`` without spinning under AnyIO cancel or swallowing outer cancel."""
+    cancelled: asyncio.CancelledError | None = None
     with anyio.CancelScope(shield=True):
         while not task.done():
             try:
                 await asyncio.gather(asyncio.shield(task), return_exceptions=True)
-            except asyncio.CancelledError:
-                pass
+            except asyncio.CancelledError as exc:
+                if cancelled is None:
+                    cancelled = exc
         if not task.cancelled():
             task.exception()
+    if cancelled is not None:
+        raise cancelled
+    await anyio.lowlevel.checkpoint_if_cancelled()
 
 
 async def run_offloaded(

@@ -677,6 +677,40 @@ def test_timeout_during_group_repair_and_slow_client_slot_release(sample_db, mon
             got_cancel = True
         assert got_cancel
 
+        # 6b. During normal cleanup in await_shielded, 1x or 2x outer Task.cancel()
+        #     (and outer AnyIO cancel) must re-raise CancelledError after subtask finishes,
+        #     while a subtask's own cancellation/error without outer cancel stays absorbed.
+        from wuwaterm.sentence import await_shielded
+
+        for cancel_count in (1, 2):
+            gate = asyncio.Event()
+            finished_sub = False
+
+            async def _sub_wait() -> None:
+                nonlocal finished_sub
+                await gate.wait()
+                finished_sub = True
+
+            sub = asyncio.create_task(_sub_wait())
+            cleanup = asyncio.create_task(await_shielded(sub))
+            await asyncio.sleep(0.005)
+            for _ in range(cancel_count):
+                cleanup.cancel()
+                await asyncio.sleep(0.005)
+            assert not cleanup.done()
+            gate.set()
+            got_cleanup_cancel = False
+            try:
+                await cleanup
+            except asyncio.CancelledError:
+                got_cleanup_cancel = True
+            assert got_cleanup_cancel and finished_sub
+
+        # Subtask cancelled on its own (no outer cancel) does not raise from await_shielded.
+        own_sub = asyncio.create_task(asyncio.sleep(10))
+        own_sub.cancel()
+        await await_shielded(own_sub)
+
         # 7. Batch KB candidate matched_source_spans are shifted to batch coordinates
         #    (so group 1's leading span is not covered by group 0's leading lock)
         #    while each unit keeps its own group-local spans.
