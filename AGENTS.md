@@ -157,12 +157,11 @@ Full validation runs on CI.
   zero-call checks on real data first, then 10–30 real-model calls against
   same-model direct translation and the current default; offline scores and
   synthetic cases cannot substitute (security, data-integrity and ordinary bug
-  fixes, and contract tests, do not need this). One failed falsification ends
-  the line—classify the failure (principle, data, experiment, model,
-  architectural fit or implementation) and do not retry unless new evidence
-  appears. A fix for a rare error must not make every translation slower or
-  longer; prefer keeping the original name, a local hint or an easy user
-  confirmation.
+  fixes, and contract tests, do not need this). Classify a failure first: a run
+  spoiled by its own data, setup or implementation may be fixed and repeated
+  once; one valid falsification ends the line unless new evidence appears. A
+  fix for a rare error must not make every translation slower or longer; prefer
+  keeping the original name, a local hint or an easy user confirmation.
 - The goal is to be as correct as practical and to make the remaining errors
   easy to correct. Judge on unfamiliar text by must-fix errors per 1,000
   characters, severe errors and errors that block publication; the zero-edit
