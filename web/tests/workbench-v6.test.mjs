@@ -240,19 +240,19 @@ test('a confirmed segment is held as confirmed protection with its source hash a
   assert.deepEqual(protection(doc), [entry(0, 'Jinhsi edited')]);
 });
 
-test('ordinary target typing never creates protection in an ordinary manuscript', () => {
+test('ordinary target typing never creates protection in an ordinary manuscript', async () => {
   const doc = createWorkbenchController();
   doc.replaceWithText('今汐出发。\n\n声骸出现。');
   doc.editText('target', 'Jinhsi.\n\nEcho.');
   const snapshot = doc.getSnapshot();
   assert.equal(snapshot.formatEnvelope, null);
   assert.deepEqual(JSON.parse(doc.save().content).paragraph_protection, []);
-  // A structured skeleton is one of the four cases that do maintain protection.
+  // In an imported table what is changed is protected, and the translation it came with is not.
   const structured = createWorkbenchController();
-  return structured.importFile(fileOf('table.csv', 'id,zh,en\n1,今汐,Jinhsi\n')).then(() => {
-    structured.editText('target', 'Jinhsi edited');
-    assert.equal(JSON.parse(structured.save().content).paragraph_protection.length, 1);
-  });
+  await structured.importFile(fileOf('table.csv', 'id,zh,en\n1,今汐,Jinhsi\n2,声骸,Echo\n'));
+  assert.deepEqual(protection(structured), []);
+  structured.editText('target', 'Jinhsi edited\n\nEcho');
+  assert.deepEqual(protection(structured), [entry(0, 'Jinhsi edited')]);
 });
 
 test('whole-document machine translation replaces the target and clears old protection', async () => {
