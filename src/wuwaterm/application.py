@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any, Deque, Hashable, Literal, ParamSpec, Protocol, TypeVar, cast
 
 from .attribution_candidates import (
-    detect_attribution_candidates as _detect_attribution_candidates,
+    has_attribution_candidate as _has_attribution_candidate,
 )
 from .fuzzy_index import is_valid_pinyin_sequence
 from .lookup import (
@@ -600,9 +600,6 @@ def _llm_failure_outcome(
         error_code=error_code_for_llm_reason(business_reason),
         llm_failure=diagnostic,
     )
-
-
-CONTEXT_BEFORE_SCALARS = _semantic_contract.MAX_CONTEXT_SCALARS
 
 
 def _effective_retrieval_mode(
@@ -2208,7 +2205,7 @@ def _review_v2_from_snapshot(snapshot: _SnapshotOnce) -> TermReviewer:
 #   * ``structural_checks.check_segment_structure`` (Layer 1, ADR 0022)
 #   * ``semantic_review.evaluate_targeted_triggers`` (Layer 2 candidates plus
 #     negation-polarity and length risk; it calls
-#     ``attribution_candidates.detect_attribution_candidates`` itself)
+#     ``attribution_candidates.has_attribution_candidate`` itself)
 #   * review-v2 through ``_review_v2_from_snapshot`` (verified official terms
 #     and the ambiguous mentions review reports as ``needs_review``)
 #   * ``semantic_review.term_effect`` (does the edit move official terms?)
@@ -2312,16 +2309,9 @@ def select_review_targets(
     targets: list[ReviewTarget] = []
     for index, (segment, report) in enumerate(zip(segments, reports, strict=True)):
         base = reviewer(segment.source, segment.target, direction)
-        plan = _evaluate_targeted_triggers(
-            SemanticReviewJob(
-                source=segment.source,
-                target=segment.target,
-                direction=direction,
-                explain_language="zh",
-            ),
-            base,
+        fired = set(
+            _evaluate_targeted_triggers(segment.source, segment.target, direction, base)
         )
-        fired = set(plan.triggers)
         if report.findings:
             fired.add(REASON_STRUCTURE)
         reasons = tuple(reason for reason in TARGETED_REVIEW_REASONS if reason in fired)
@@ -2407,8 +2397,8 @@ def preview_targeted_repair(
         rule for rule in STRUCTURE_RULES if after_counts[rule] > before_counts[rule]
     )
     attribution_cleared = (
-        _detect_attribution_candidates(source, target) is not None
-        and _detect_attribution_candidates(source, repaired) is None
+        _has_attribution_candidate(source, target)
+        and not _has_attribution_candidate(source, repaired)
     )
     return RepairPreview(
         repaired_target=repaired,

@@ -7,6 +7,14 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
+### Removed settings
+
+- `WUWATERM_SEMANTIC_REVIEW_ATTRIBUTION_HINTS` and
+  `WUWATERM_SEMANTIC_REVIEW_TARGETED_TRIGGERS` have no effect and can be deleted
+  from `.env`. Both were off by default and never measured. Semantic review
+  sends the same requests as with both off, and `targeted-review-v1` answers as
+  before.
+
 ### Contract changes
 
 - Long text now has one implementation, `POST /v1/documents/translations`. The

@@ -526,22 +526,6 @@ Turn it on only if your users want model-flagged meaning differences and accept
 that noise; each review takes about 10-30 s. Translation context
 (`translation-context-v1`) is not affected by this switch.
 
-`WUWATERM_SEMANTIC_REVIEW_ATTRIBUTION_HINTS` adds one optional thing to that
-prompt: when both sides name the same stat slots with the same numbers and one
-number sits on a different stat, the payload names the slots and the values so
-the model can check the attribution instead of guessing from two percentages
-([ADR 0024](adr/0024-diagnose-then-repair-targeted-review.md)). It is off unless
-set to exactly `1`, `true` or `yes`; off, the prompt bytes are identical to a
-server without the switch, which a test pins. It is a hint, not a finding:
-nothing appears in a response body, and a pair with no candidate is prompted
-exactly as before.
-
-`WUWATERM_SEMANTIC_REVIEW_TARGETED_TRIGGERS` enables opt-in deterministic Layer 2
-trigger gating (`targeted_triggers_v1`, off by default): clean pairs with zero
-triggers return `complete` with no model call, triggered pairs restrict the
-prompt and output to the triggered categories and filter verified non-homograph
-`term_sense` false positives, and default full mode remains unchanged when off.
-
 **Legacy in-process Python Web UI (retired):** The old `/wuwaterm-web`
 in-process Python Web UI (`WUWATERM_API_WEB_*`) has been removed from Core; use
 the standalone `My-Denia/WuwaTerm-Web` workbench (`./deploy/setup.sh --with-web`)
