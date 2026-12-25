@@ -14,8 +14,9 @@ What is recorded is a small, fixed vocabulary of numbers and stage names:
   put anything else in the field. For a request that was cancelled at its
   deadline this is the stage it DIED in, not the stage its unwinding restored
   (see :attr:`RequestTrace.stage`).
-* ``slot_wait_ms`` — monotonic milliseconds spent awaiting the shared model
-  concurrency slot (``SentenceTranslator._current_llm_slots``).
+* ``slot_wait_ms`` — monotonic milliseconds spent awaiting the long-stream
+  slot (``SentenceTranslator._current_long_stream_slots``) and the shared
+  model concurrency slot (``SentenceTranslator._current_llm_slots``).
 * ``llm_post_ms`` — monotonic milliseconds spent inside the one HTTP POST path
   (``llm_transport.post_chat_completion``), retries included.
 * ``llm_calls`` — how many POST attempts were started.
