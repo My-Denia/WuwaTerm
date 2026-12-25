@@ -259,9 +259,10 @@ What it does, in this order:
    single `wuwaterm-api` container and `data/terms.db`.
 
 Re-running a command is how a surface is added later: existing `.env` values,
-the database, the credential store and the credentials in `state-web/web.env`
-are reused; its origin/prefix entries are updated when a later run asks for a
-different value, and only the missing pieces are created. The Web state a host
+databases that match the checked-out release (see step 3), the credential store
+and the credentials in `state-web/web.env` are reused; the origin/prefix
+entries in `web.env` are updated when a later run asks for a different value,
+and only the missing pieces are created. The Web state a host
 has to carry over lives in four places, all of them under `state-web/`:
 `web.env` (origin, edge secret, prefix, API address), `device.token` (the Core
 device credential the Web process presents), `web.port` (the port the last run
@@ -1306,7 +1307,7 @@ Six things are worth backing up, and one is not.
 | `state-api/` | The device credential store. **A SQLite database in write-ahead-log mode.** Stop the API first, or take an online backup through SQLite's own backup API. Copying the file while the process holds it open can silently lose the most recent commits. |
 | `state-web/` | The self-hosted Web workbench, installed by `--with-web`. `web.env` holds the runtime mode, the external origin, the URL prefix and the `X-WuwaTerm-Edge` secret; `device.token` is the Core API device credential the Web process presents; `web.port` is the port it was started on. Two `0600` files in a `0700` directory, so the copy needs the privileges they were written with. Carry them over or the new host loses its edge gate and has to recreate the Web device. |
 | `state-web/data/pool.sqlite3` | The Web workbench's shared quota pool — the only database under `state-web/`, also in write-ahead-log mode and written by the Web process. Same choice as the credential store: stop the Web container, or take an online backup. |
-| `data/terms.db` | **Not worth backing up.** It is regenerable from the pinned upstream source with the build commands above, and rebuilding it is the only way to be sure of what is in it. |
+| `data/terms.db` | Regenerable from the pinned upstream source, so a host move does not need it. Back it up before an upgrade so you can roll back without rebuilding, or if you built it from other game data: `setup.sh` replaces a database that does not match the release. |
 
 An online backup of the credential store, without stopping anything, using
 SQLite's own backup call — here through the `sqlite3` command-line shell, which

@@ -90,6 +90,9 @@ can keep looking up terms during the update.
   mkdir -p backup && cp -p data/terms.db data/knowledge.db backup/
   ```
 
+  If the knowledge database is disabled or stored elsewhere, adjust the second
+  path.
+
   Then check out `v0.42.0` and run `./deploy/setup.sh` with the options you
   used before. The script checks both `data/terms.db` and `data/knowledge.db`
   against `v0.42.0`, rebuilds outdated databases into temporary candidate files
@@ -117,7 +120,8 @@ can keep looking up terms during the update.
   On Windows 0.27.0, there is no banner; click **更新本地词库** manually in
   **设置 → 本地词库与 Core** after restarting.
 
-**Going back to 0.41.0:** restore the 0.41.0 runtime image together with both
+**Going back to 0.41.0:** check out `v0.41.0` first; the `v0.42.0` `setup.sh`
+cannot run 0.41.0 images. Restore the 0.41.0 runtime image together with both
 pre-upgrade database backups (`terms.db` and `knowledge.db`). Web 0.25.0 and
 0.26.0 can stay untouched (no Web/Core rollback order is needed between 0.42.0
 and 0.41.0; still do not roll Web back to 0.24.0 while Core is 0.41.0 or

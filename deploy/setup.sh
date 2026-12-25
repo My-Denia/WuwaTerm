@@ -807,7 +807,7 @@ reject_sidecars() {
         fi
     done
     [ -n "$sidecars" ] || return 0
-    cleanup_candidate "$3"
+    cleanup_candidate "$3" || true
     if [ -e "$1" ] || [ -L "$1" ]; then
         fail "refusing to reuse or promote $2 while leftover SQLite sidecar file(s) exist ($sidecars); stop any writer process and safely checkpoint or recover the database before retrying"
     fi
@@ -815,7 +815,7 @@ reject_sidecars() {
 }
 
 terms_fail() {
-    cleanup_candidate "$terms_candidate"
+    cleanup_candidate "$terms_candidate" || true
     fail "$1$terms_kept"
 }
 
@@ -856,9 +856,10 @@ build_data() {
         fi
     fi
     if [ "$terms_current" = 0 ]; then
+        cleanup_candidate "$terms_candidate" \
+            || terms_fail "could not clear leftover candidate at data/terms.candidate.db"
         printf 'setup: this fetches roughly a gigabyte unless data/wutheringdata is already there, and can fail part-way; re-running resumes it.\n'
         ensure_builder_image
-        cleanup_candidate "$terms_candidate"
         compose run --rm wuwaterm-builder refresh-data \
             || terms_fail "could not refresh the upstream source for data/terms.db"
         data_refreshed=1
@@ -912,43 +913,44 @@ build_data() {
     elif [ "$terms_source_rc" -ne 0 ]; then
         fail "could not verify data/terms.db source commit before building $kb_relpath (exit $terms_source_rc)"
     fi
+    cleanup_candidate "$kb_candidate_host" \
+        || fail "could not clear leftover candidate at data/knowledge.candidate.db; any existing $kb_relpath was kept untouched"
     if [ "$data_refreshed" != 1 ] && [ ! -d "$code_root/data/wutheringdata" ]; then
         printf 'setup: data/wutheringdata is missing; refreshing pinned upstream source for %s.\n' "$kb_relpath"
         compose run --rm wuwaterm-builder refresh-data
         data_refreshed=1
     fi
-    cleanup_candidate "$kb_candidate_host"
     if ! compose run --rm \
         -e WUWATERM_DB_PATH=/app/data/terms.db \
         -e WUWATERM_KNOWLEDGE_DB_PATH=/app/data/knowledge.candidate.db \
         wuwaterm-builder build-kb --atomic; then
-        cleanup_candidate "$kb_candidate_host"
+        cleanup_candidate "$kb_candidate_host" || true
         fail "the builder failed to build $kb_relpath"
     fi
     if ! compose run --rm \
         -e WUWATERM_DB_PATH=/app/data/terms.db \
         -e WUWATERM_KNOWLEDGE_DB_PATH=/app/data/knowledge.candidate.db \
         wuwaterm-builder verify-kb; then
-        cleanup_candidate "$kb_candidate_host"
+        cleanup_candidate "$kb_candidate_host" || true
         fail "the built candidate for $kb_relpath failed verify-kb against data/terms.db"
     fi
     if [ -L "$kb_candidate_host" ] || [ ! -f "$kb_candidate_host" ]; then
-        cleanup_candidate "$kb_candidate_host"
+        cleanup_candidate "$kb_candidate_host" || true
         fail "the builder did not produce a regular file at data/knowledge.candidate.db"
     fi
     if ! resolve_knowledge_db_path; then
-        cleanup_candidate "$kb_candidate_host"
+        cleanup_candidate "$kb_candidate_host" || true
         fail "$kb_path_error"
     fi
     kb_parent=$(dirname -- "$kb_host_path")
     mkdir -p "$kb_parent"
     if [ -L "$kb_parent" ] || [ -L "$kb_host_path" ] || { [ -e "$kb_host_path" ] && [ ! -f "$kb_host_path" ]; }; then
-        cleanup_candidate "$kb_candidate_host"
+        cleanup_candidate "$kb_candidate_host" || true
         fail "refusing to promote companion knowledge database across unsafe target: $kb_relpath"
     fi
     reject_sidecars "$kb_host_path" "$kb_relpath" "$kb_candidate_host"
     if ! mv -f "$kb_candidate_host" "$kb_host_path"; then
-        cleanup_candidate "$kb_candidate_host"
+        cleanup_candidate "$kb_candidate_host" || true
         fail "could not promote data/knowledge.candidate.db to $kb_relpath"
     fi
     printf 'setup: %s is in place.\n' "$kb_relpath"
