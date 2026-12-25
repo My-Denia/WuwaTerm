@@ -427,9 +427,8 @@ words with their source positions.
 
 ## Automatic corrective calls
 
-Preferred terms guide the first translation. Only required term omissions,
-missing paragraphs, empty translations, and markup or placeholder defects
-can trigger correction. Line reflow, extra paragraphs and numeric spelling
+Preferred terms guide the first translation. Only missing paragraphs, empty
+translations, and markup or placeholder defects can trigger correction. Line reflow, extra paragraphs and numeric spelling
 differences remain visible to manual structure review without requesting
 a rewrite.
 

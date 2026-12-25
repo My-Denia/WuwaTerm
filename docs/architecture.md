@@ -344,8 +344,8 @@ bounded bilingual `contexts`, and 1-hop `relations` within a 48 KiB wire
 budget; see [ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md)),
 and feeds both plain-text and `translate_protected_async` visible-text soft RAG
 retrieval through `application` and `sentence`. Inside one read session it also
-projects the v6 structured evidence: bounded target-language dossier and sense
-facts are returned beside the candidates as a separate immutable structure
+projects the v6 structured evidence: bounded target-language dossier facts
+are returned beside the candidates as a separate immutable structure
 (never as candidate fields) for real entity-level exact hits and for
 locked/referenced official surfaces resolved through indexed name/alias
 lookups, while source-side official compound phrases join as late soft
@@ -378,7 +378,8 @@ v5 adds ShowTalk links. Builder v6 adds the archive/mined structured tables
 (`kb_dossiers`, `kb_surface_prior`, `kb_senses`, `kb_phrases`) and the native
 `official_zh_hant` alias kind. The structured tables stay optional to the
 reader: a v5 artifact without them keeps serving its entity evidence exactly
-as before, and the translation path reads them only when they are present.
+as before, and the translation path reads the dossiers, priors and phrases
+only when they are present.
 Readers still serve v3 entities and v4 examples. Runtime-only deployment
 requires a current identity and complete table set. Rebuild `knowledge.db` in
 a coordinated full deployment before using `--runtime-only` again.
@@ -511,12 +512,13 @@ delivered, never cached, and a long document fails as a whole instead of
 delivering half of itself. `en->zh` repairs tags in the same corrective call as
 other incomplete answers (next section); `zh->en` spends its one corrective
 call on a confirmed tag defect only.
-When markup is the only thing wrong with a draft, the retry's prose must match
-the draft in order after removing inline wrappers and collapsing whitespace
-runs, in both directions. Moving tags or reflowing lines is allowed. Even a
+For a `zh->en` retry the restored English prose must match the draft in order
+after removing inline wrappers and collapsing whitespace runs, unless the draft
+also lost paragraphs. Moving tags or reflowing lines is allowed. Even a
 plausible paraphrase, punctuation edit or changed word boundary discards the
 retry. The draft then faces the same delivery check, so a missing pair still
-fails the request. Every corrective answer is compared with the draft for
+fails the request. An `en->zh` retry may change words, because a draft often
+loses the enclosed text together with its tag. Every corrective answer is compared with the draft for
 structure damage by exact token and occurrence (a
 fixed tag cannot pay for a lost native placeholder or number), with layout
 compared by its level because a paragraph mismatch is reported instead of a
@@ -528,8 +530,7 @@ count, enclosed text; never the source's own attributes, which are untrusted
 text and stay in the user message), plus one line saying an ano reading is
 translatable when the source writes ano; an untagged source keeps its prompt
 bytes exactly. The repair names exact per-tag counts as JSON-labelled untrusted
-data, and a `zh->en` tag repair also restates the source's paragraph count when
-the draft is short of paragraphs -- layout never starts a `zh->en` repair. An
+data; layout never starts a `zh->en` repair. An
 `ano` opener is compared with its reading dropped in both directions, in the
 translation layer only: the public `structure-check-v1` output is unchanged.
 
@@ -541,7 +542,12 @@ repairs broken paired tags. A lock placeholder that did not survive has its own
 bounded retry, which draws on the same corrective slot. Wording never starts a
 call: official names, numbers and extra paragraphs are left as the model wrote
 them, and so is a gender switch such as `{Male=his;Female=her}`, whose values
-are text to translate. The corrective answer replaces the draft only when no
+are text to translate. A draft that has all its paragraphs is corrected from the
+source, the draft and the defect list, without thinking. A draft short of
+paragraphs needs text translated again, so its retry repeats the segment's whole
+first request (locks, references, context, knowledge base, thinking mode), adds
+the defects and the paragraph count, and restores the locks before the answer is
+judged. The corrective answer replaces the draft only when no
 paired tag is broken, no structure damage was added and fewer defects remain
 (or the layout defect became a smaller one). A draft that is still short of
 paragraphs is delivered, because it is readable, but `application` does not
@@ -573,9 +579,14 @@ immutable `CompactDomainKnowledgeRender` whose `selected_candidates`, `lines`,
 up to 120 characters; 800 characters otherwise), while upstream admission keeps
 its 8-candidate / 400-scalar bound. Lines fill that ceiling in strict priority
 order: anchored background dossiers (`surface — facts`), then KB base term
-pairs, then type tags, then hints and glosses; when the ceiling is hit,
-optional glosses/hints and tags drop before any base or dossier line, and a
-tag never renders without its base line. Prompt
+pairs, then type tags, then pronoun hints; when the ceiling is hit,
+optional hints and tags drop before any base or dossier line, and a
+tag never renders without its base line. An entity's official description
+(`context_gloss`) and its `kb_senses` rows never render: `/v1/knowledge/query`
+returns the description and `/v1/knowledge/inspect` the senses. The
+description still counts toward the 400-scalar admission bound, because
+freeing that space let in lower-ranked entries, almost all of them everyday
+words. Prompt
 bytes, `prompt_references.items` and the call's `kb_revision` all consume that
 one result, so a line dropped for budget cannot leave a reference
 or a revision behind. Already locked or referenced entities render only their grammatical gender/pronoun
