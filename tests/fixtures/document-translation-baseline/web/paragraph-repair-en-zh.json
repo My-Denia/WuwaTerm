@@ -1,5 +1,5 @@
 {
-  "description": "Three short English paragraphs in one request; the answer joins two of them, which opens the paragraph patch call.",
+  "description": "Three short English paragraphs in one request; the answer joins two of them, which opens the post-verify paragraph repair call.",
   "direction": "zh",
   "source": {
     "paragraphs": [
