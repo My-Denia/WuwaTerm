@@ -317,16 +317,13 @@ def plan_document(request: DocumentRequest) -> DocumentPlan:
     scopes = request.scope
     if scopes is None:
         scopes = () if not source and request.structures else ((0, len(source)),)
+    # By the whole text, not by what is left of it: a continued run gets the units it began with.
+    limit = LLM_INPUT_CHAR_LIMIT if len(source) <= LLM_INPUT_CHAR_LIMIT else SEGMENT_LIMIT
     units: list[Segment] = []
     cursor = 0
     for start, end in scopes:
         if not cursor <= start < end <= len(source):
             raise ValueError("invalid_scope")
-        limit = (
-            LLM_INPUT_CHAR_LIMIT
-            if len(scopes) == 1 and end - start <= LLM_INPUT_CHAR_LIMIT
-            else SEGMENT_LIMIT
-        )
         units.extend(_split(source, start, end, limit))
         cursor = end
 
