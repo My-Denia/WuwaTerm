@@ -17,6 +17,7 @@ const admission = {
   character_used: 0,
   meta_used: 1,
   review_used: 0,
+  resends_used: 0,
 };
 const statement = {
   bind() {

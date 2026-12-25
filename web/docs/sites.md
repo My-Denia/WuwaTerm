@@ -44,8 +44,9 @@ and there is no SLA.
 the shared pool and its result is cached for a few minutes. An old service that
 answers 404 is treated as listing nothing. `/api/semantic-reviews` sends one
 paired segment to the service's model only when the service lists
-`semantic-review-v1`. It is charged as one translation, with characters equal to
-the longer side, and so shares the translation switch and daily allowance. When
+`semantic-review-v1`. It is counted as one translation, and a valid result is
+charged the characters of the longer side, so it shares the translation switch and
+daily allowance. Checking the same segment again is charged again. When
 the service does not list it, the Site answers 503 `semantic_review_unavailable`
 without charging anything. The public Site's Core does not list
 `semantic-review-v1` (the feature is experimental and off by default), so on the
@@ -142,14 +143,27 @@ in v4 and v5), their dictionary/rule/candidate basis, explicit scalar correspond
 the last two reports. Import is local and bounded to 1 MiB (44 MiB for v3, v4 and
 v5); it never sends a request.
 Undoing an import restores the prior manuscript and its historical reports; it still requires an explicit fresh check.
-There are no accounts, cloud manuscripts, automatic uploads or browser-storage
-history. The user must download and later import the file to resume. The page
-can show whether current work still matches the latest manuscript download or
-the file imported in this visit, but it cannot confirm that download reached
-disk. Link departures ask first when the work cannot be restored from that
-imported file. Cross-page links use full document navigation so browser Back,
-Forward and reload request the browser's own warning. Cancelling retains the
-manuscript, decisions and reports. A crash or forced quit can still discard the page.
+There are no accounts, cloud manuscripts or automatic uploads. By default,
+manuscripts stay in the current page and the user downloads and later imports a
+file to resume. Browser storage (`localStorage` / `IndexedDB`) holds at most
+three items (all cleared when you clear site data): the **Send personal
+references** opt-in flag (off by default, no user text), a random translation
+run number while a translation has not fully arrived (deleted once everything
+arrives, expires with the UTC day, no user text), and — when you opt in to
+**Auto-save draft in this browser** (off by default) — that toggle plus
+manuscript-mode `.wuwaterm` drafts in `IndexedDB` (saved about 1 second after
+pausing and every 5 seconds while typing, never uploaded, never standalone My
+terms or Translation memory, restored with one click on reload; replaced
+manuscripts remain as recoverable drafts; turning the switch off clears all
+stored drafts immediately). The page can show whether current work still
+matches the latest manuscript download, the file imported in this visit, or a
+browser-local draft, but it cannot confirm that download reached disk. Link
+departures ask first only when the current work matches neither the imported
+manuscript nor the latest browser draft. Cross-page links use full
+document navigation so browser Back, Forward and reload request the browser's
+own warning when unsaved work remains. Cancelling retains the manuscript,
+decisions and reports. An abrupt close or crash can still discard the page (or
+up to about 5 seconds of recent edits even with browser-local drafts enabled).
 
 **My terms.** A collapsible panel in the workspace (in manuscript review,
 the **Terms** tab of the review panel) holds a personal term
@@ -162,9 +176,9 @@ part of a `.wuwaterm` manuscript. Matches do not lock terms or affect review.
 **Send personal references** is off by default. With translation context and
 `user-memory-context-v1` available, enabling it lets the connected backend and
 model receive matching personal terms and notes and up to three similar
-confirmed translation pairs per segment. Only the opt-in flag is saved in
-local storage. You can turn it off during a translation to stop sharing from
-the next segment. [Privacy details](privacy-and-llm.md).
+confirmed translation pairs per segment. Its opt-in flag is stored in local
+storage without any user text. You can turn it off during a translation to stop
+sharing from the next segment. [Privacy details](privacy-and-llm.md).
 
 The 2,000-character review request limit does not restrict manuscript storage:
 long translations can be saved and reopened intact within the file size cap
@@ -292,8 +306,8 @@ and `Enter` selects the issue in the text box. Every handling step can be undone
 
 Segments are sent one at a time. A run can be paused and continued; a failed
 segment can be retried on its own. Only `shared_pool_busy`, which the Site returns
-before admitting (and charging) a request, waits for the stated time and then
-continues by itself. Every failure after admission was already charged and is never
+before admitting (and counting) a request, waits for the stated time and then
+continues by itself. Every failure after admission was already counted and is never
 resent automatically: an upstream rate limit stops the run at that segment until the
 user continues, a timeout or server error marks the segment failed for a manual
 retry, and two consecutive identical failures stop the run. A used-up daily quota
@@ -311,7 +325,7 @@ translation that lost its blank lines looks the same, and individual `untranslat
 `ready` segments can also be translated/retranslated from the segment list with alignments
 preserved and localized target edits remapped cleanly. Every run keeps
 the direction it started with: a reply for another direction is not used.
-Edits during a run never abort a request that is already charged; a result whose segment
+Edits during a run never abort a request that is already counted; a result whose segment
 text changed meanwhile is not used.
 
 When the two sides cannot be paired (`needs_manual_split`), the segment list shows
@@ -475,8 +489,10 @@ Switching languages re-renders copy only: it never rewrites the manuscript,
 user input, terms, proper nouns, source evidence or the translation
 direction, keeps the active finding, expansions and report currency, and
 sends no translation, review or meta request. Browser tests check that the
-language choice is the only cookie and that exercised workbench state is not
-written to browser storage. The client-secret scan checks emitted artifacts.
+language choice is the only cookie and that by default (with opt-in switches
+off) workbench state is not written to browser storage; the client-secret scan
+also enforces a source-file allowlist for browser storage access alongside
+checking emitted artifacts.
 
 Downloads remain local: the manuscript JSON (`wuwaterm-manuscript-v1`, `-v2`, `-v3`, `-v4` or `-v5`,
 the lowest that holds the work), the result JSON (`wuwaterm-result-v2`), the translation TXT, and a readable
@@ -499,10 +515,10 @@ HTML cannot be forged by manuscript content.
 There is no per-visitor, per-IP or personal fair-use allowance. A single caller
 can exhaust the entire pool. D1 stores one singleton row of aggregate counters:
 second/minute/day window numbers and admitted request/input counts. It never
-stores or derives visitor identifiers, IPs, hashes, input, output, request IDs,
-accounts or history. No cleanup scheduler is required: the row is overwritten
-as active windows advance; inactive old aggregate windows can remain until
-another admission. This is not a time-based deletion promise.
+stores or derives visitor identifiers or IPs, and never stores hashes, input,
+output, request IDs, accounts or history. No cleanup scheduler is required: the
+row is overwritten as active windows advance; inactive old aggregate windows can
+remain until another admission. This is not a time-based deletion promise.
 
 | Boundary | Public beta ceiling |
 | --- | --- |
@@ -512,7 +528,7 @@ another admission. This is not a time-based deletion promise.
 | Translation | 30 admissions and 12,000 raw Unicode characters / UTC day |
 | Optional meta | 60 admissions / UTC day |
 | Review | 60 admissions / UTC day; does not increment translation or character counters |
-| Inputs | query <=200 trimmed Unicode characters; a translation request carries the whole manuscript, at most 200,000 characters, and is charged at most 2,000 of them; review source and target each <=2,000 raw characters; streamed body <=32,768 bytes (65,536 for reviews and structure checks, 4 MiB for document translation) |
+| Inputs | query <=200 trimmed Unicode characters; a translation request carries the whole manuscript, at most 200,000 characters, and is charged for each part it gets back; review source and target each <=2,000 raw characters; streamed body <=32,768 bytes (65,536 for reviews and structure checks, 4 MiB for document translation) |
 
 Terms, translations and reviews have independent daily counters. Disabling translation,
 exhausting its count or character pool, or VPS model unavailability does not
@@ -522,21 +538,57 @@ that omits the key is not a complete quota snapshot. Terms can still be busy und
 daily cap or infrastructure failure.
 
 One atomic conditional SQLite UPSERT checks and increments all applicable
-counters. No read-then-write race or partial multi-counter reservation.
+counters. No read-then-write race or partial multi-counter admission.
 Database clock determines the windows. Admission precedes exactly one BFF
-fetch. There is no automatic retry, and no refund on error, cancellation,
-ambiguous DB response or upstream timeout, with one exception:
-`/api/documents/translations` sends the whole manuscript and lets Core pick one
-unit of it. Admission reserves what is still untranslated, at most 2,000
-characters. The announced unit hands back the difference; a request that ends
-before any unit hands back the whole reservation, though one the caller leaves
-before Core has answered may not be refunded. Only the characters come back,
-never the request count, and only on the day that was charged. A refund that
-fails leaves the pool over-charged. Missing/invalid settings, missing D1, a failed
-reservation query and acquisition exceeding 1s fail closed, with no upstream
-call. Rejected requests do not count as admitted requests.
+fetch. There is no automatic retry, and the request count is never given back.
+Missing/invalid settings, missing D1, a failed admission query and acquisition
+exceeding 1s fail closed, with no upstream call. Rejected requests do not count
+as admitted requests.
 
-A reservation that answers "no" has already proved the database is live, so the
+Translation characters are charged with the result, so nothing is ever refunded:
+
+- Admission only checks that the day has room for the first unit (at most 2,000
+  characters, or what is still untranslated).
+- `/api/documents/translations` charges a unit once, when its translation is
+  finished and before it is forwarded. Announcements and drafts are free, so a
+  pause, a closed page, a lost connection, an upstream error or a reclaimed Worker
+  before that point costs no characters.
+- A unit that no longer fits the day is stopped when Core announces it; this only
+  reads the counters. Several streams can run into the limit together; none is sent
+  beyond it.
+- The page gives each translation a random number, sends it as
+  `X-WuwaTerm-Translation-Run` and keeps it in `localStorage` until everything has
+  arrived. The statement that charges a unit also leaves a receipt in the same row:
+  a key made from the SHA-256 of the number and of number, direction and text, with
+  three free sends. The same unit under the same number takes one of those instead of
+  a new charge, on any Worker instance and after a restart. Other text, another number
+  or a request without one is charged.
+- What was charged can still be fetched when the day is used up. A translation with a
+  receipt the page does not have the text for is admitted without room for more
+  characters, and beyond the 30 requests as well: 30 more a day for the whole site
+  (`resends_used`), which send only units already charged for.
+- Receipts end with the UTC day. The row holds about 300; beyond that the oldest gives
+  way, and that unit would be charged again.
+- Asking for the whole text anew takes a new number and is charged, once a unit has
+  arrived under the old number, or when it replaces an existing translation and an
+  earlier page made the number. Going on with a translation keeps the number, and so
+  does pasting the source into a new page without its translation.
+- `localStorage` has one number, the latest in use. A page that starts while another
+  has not finished goes on with the number of that one; the same units are then charged
+  once for both, other text as usual. The page that finishes first removes the number,
+  and the other writes it back with its next unit or request. If that page is closed
+  before then, what it was charged for and did not get is charged again.
+- A caller that leaves before a unit is finished has seen at most the draft of that
+  one unit. Closing the stream stops the model call in progress, which reads at most
+  11,000 characters of source. On the public Site the 12,000 characters charged in
+  one UTC day are therefore sent at most four times, 48,000 in all, and at most
+  60,000 more are shown as unfinished drafts (30 requests; the 30 extra ones can
+  only show text already charged for).
+- A charge that fails or times out withholds the translation and ends the stream
+  with a retryable error. If the write landed late, its receipt is in the row and the
+  next try is free; otherwise the next try charges it once.
+
+An admission that answers "no" has already proved the database is live, so the
 read that only classifies that refusal cannot turn it into unavailability: when
 that read itself fails, the refusal is `429 shared_pool_busy` with a one-second
 retry, never `503 shared_pool_unavailable`.
@@ -549,9 +601,8 @@ authoritative. The values shown by the live Site are a changing snapshot, not
 demonstrated sustainable throughput or an availability promise.
 
 The pool limits admitted upstream work and translation input. It does not
-guarantee a currency bill, fairness, availability, DDoS resistance, bounded
-inbound Worker/D1 requests, or a shared budget across the API and Telegram
-processes. A <=2,000-character client request uses the existing single model
+guarantee a currency bill, fairness, availability, DDoS resistance, or bounded
+inbound Worker/D1 requests. A <=2,000-character client request uses the existing single model
 attempt path, when dictionary-first processing requires it.
 
 ## Runtime configuration
@@ -573,7 +624,10 @@ secret. `db/schema.ts`, `drizzle.config.ts` and generated `drizzle/` migrations
 own schema changes. Runtime never creates/alters tables. Sites owns production
 resources and applies migrations. A failed deployment can leave migrations
 applied: inspect the applied boundary before retrying and never edit applied
-migration history.
+migration history. `0002` and `0003` add the columns `receipts` and `resends_used`
+to `shared_pool`; apply them before the code that uses them, which otherwise answers
+every request with `shared_pool_unavailable`. The previous code runs on the new
+table, so going back needs no change to the database.
 
 The current public origin publishes canonical, robots and sitemap metadata. The
 origin never derives from request or forwarded hosts. All API responses remain

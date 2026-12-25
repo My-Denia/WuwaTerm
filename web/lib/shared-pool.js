@@ -1,3 +1,5 @@
+import { sha256Hex } from './sha256.js';
+
 // Only aggregate admission windows belong here. No Request/headers/visitor keys.
 export const POOL_LIMITS = Object.freeze({
   upstreamPerMinute: 6,
@@ -28,19 +30,30 @@ function configured(environment) {
     && typeof environment?.DB?.prepare === 'function';
 }
 
+const COUNTERS = ['second_key', 'minute_key', 'day_key', 'upstream_used', 'translation_minute_used', 'terms_used', 'translation_used', 'character_used', 'meta_used', 'review_used', 'resends_used'];
+// Something under the key `run` (a translation's, or one unit's) was charged for today, has a free send left, and is not among the
+// unit keys in `received`.
+const OWED = (run, received) => `CASE WHEN ${run} IS NULL THEN 0 ELSE
+  EXISTS (SELECT 1 FROM json_each(shared_pool.receipts) WHERE instr(key, ${run}) = 1 AND instr(${received}, key) = 0) END`;
+
 // A single SQLite statement owns all checks and increments. No read-before-write
-// or multi-counter partial reservation. unixepoch is evaluated by the database.
+// or multi-counter partial admission. unixepoch is evaluated by the database.
+// Characters (?3) are only checked here: they are charged with the result (CHARGE_SQL).
+// A translation (?13) that is owed something is let in without room for more, and once the day's requests are used up as well:
+// as many again, counted in resends_used, and only for what was charged (`paidOnly`).
 const SQL = `INSERT INTO shared_pool
   (id, second_key, minute_key, day_key, upstream_used, translation_minute_used, terms_used, translation_used, character_used, meta_used, review_used)
-  SELECT 1, unixepoch(), unixepoch()/60, unixepoch()/86400, 1, ?1, ?2, ?1, ?3, ?4, ?11
+  SELECT 1, unixepoch(), unixepoch()/60, unixepoch()/86400, 1, ?1, ?2, ?1, 0, ?4, ?11
   WHERE ?1=0 OR ?3<=?9
   ON CONFLICT(id) DO UPDATE SET
     second_key=excluded.second_key, minute_key=excluded.minute_key, day_key=excluded.day_key,
     upstream_used=(CASE WHEN minute_key=excluded.minute_key THEN upstream_used ELSE 0 END)+1,
     translation_minute_used=(CASE WHEN minute_key=excluded.minute_key THEN translation_minute_used ELSE 0 END)+?1,
     terms_used=(CASE WHEN day_key=excluded.day_key THEN terms_used ELSE 0 END)+?2,
-    translation_used=(CASE WHEN day_key=excluded.day_key THEN translation_used ELSE 0 END)+?1,
-    character_used=(CASE WHEN day_key=excluded.day_key THEN character_used ELSE 0 END)+?3,
+    translation_used=(CASE WHEN day_key=excluded.day_key THEN translation_used+(?1=1 AND translation_used<?8) ELSE ?1 END),
+    resends_used=(CASE WHEN day_key=excluded.day_key AND translation_used>=?8 THEN resends_used+?1 ELSE 0 END),
+    receipts=(CASE WHEN day_key=excluded.day_key THEN receipts ELSE '{}' END),
+    character_used=(CASE WHEN day_key=excluded.day_key THEN character_used ELSE 0 END),
     meta_used=(CASE WHEN day_key=excluded.day_key THEN meta_used ELSE 0 END)+?4,
     review_used=(CASE WHEN day_key=excluded.day_key THEN review_used ELSE 0 END)+?11
   WHERE second_key < excluded.second_key
@@ -48,24 +61,21 @@ const SQL = `INSERT INTO shared_pool
     AND (CASE WHEN minute_key=excluded.minute_key THEN upstream_used ELSE 0 END) < ?5
     AND (?1=0 OR (CASE WHEN minute_key=excluded.minute_key THEN translation_minute_used ELSE 0 END) < ?6)
     AND (?2=0 OR (CASE WHEN day_key=excluded.day_key THEN terms_used ELSE 0 END) < ?7)
-    AND (?1=0 OR (CASE WHEN day_key=excluded.day_key THEN translation_used ELSE 0 END) < ?8)
-    AND (?1=0 OR (CASE WHEN day_key=excluded.day_key THEN character_used ELSE 0 END)+?3 <= ?9)
+    AND (?1=0 OR ((CASE WHEN day_key=excluded.day_key THEN translation_used ELSE 0 END) < ?8
+        AND (CASE WHEN day_key=excluded.day_key THEN character_used ELSE 0 END)+?3 <= ?9)
+      OR (day_key=excluded.day_key AND (translation_used < ?8 OR resends_used < ?8) AND ${OWED('?13', '?14')}))
     AND (?4=0 OR (CASE WHEN day_key=excluded.day_key THEN meta_used ELSE 0 END) < ?10)
     AND (?11=0 OR (CASE WHEN day_key=excluded.day_key THEN review_used ELSE 0 END) < ?12)
-  RETURNING *, unixepoch() AS clock`;
+  RETURNING ${COUNTERS.join(', ')}, unixepoch() AS clock`;
 
-const SNAPSHOT_SQL = `SELECT unixepoch() AS clock,
-  COALESCE(second_key,0) AS second_key, COALESCE(minute_key,0) AS minute_key, COALESCE(day_key,0) AS day_key,
-  COALESCE(upstream_used,0) AS upstream_used, COALESCE(translation_minute_used,0) AS translation_minute_used,
-  COALESCE(terms_used,0) AS terms_used, COALESCE(translation_used,0) AS translation_used,
-  COALESCE(character_used,0) AS character_used, COALESCE(meta_used,0) AS meta_used,
-  COALESCE(review_used,0) AS review_used
+const SNAPSHOT_SQL = `SELECT unixepoch() AS clock, ${COUNTERS.map(name => `COALESCE(${name},0) AS ${name}`).join(', ')},
+  COALESCE(day_key=unixepoch()/86400 AND ${OWED('?1', '?2')}, 0) AS owed
   FROM (SELECT 1) LEFT JOIN shared_pool ON id=1`;
+const readPool = (environment, key = null, received = '') => bounded(() => environment.DB.prepare(SNAPSHOT_SQL).bind(key, received).first());
 
 function validRow(row, environment) {
   if (!row || typeof row !== 'object') return false;
-  return ['clock', 'second_key', 'minute_key', 'day_key', 'upstream_used', 'translation_minute_used', 'terms_used', 'translation_used', 'character_used', 'meta_used', 'review_used']
-    .every(key => Number.isSafeInteger(row[key]) && row[key] >= 0)
+  return ['clock', ...COUNTERS].every(key => Number.isSafeInteger(row[key]) && row[key] >= 0)
     && row.clock > 0
     && (environment.WUWATERM_RUNTIME_MODE === 'selfhost' || (
     row.upstream_used <= POOL_LIMITS.upstreamPerMinute
@@ -74,26 +84,37 @@ function validRow(row, environment) {
     && row.translation_used <= POOL_LIMITS.translationsPerDay
     && row.character_used <= POOL_LIMITS.charactersPerDay
     && row.meta_used <= POOL_LIMITS.metaPerDay
-    && row.review_used <= POOL_LIMITS.reviewsPerDay));
+    && row.review_used <= POOL_LIMITS.reviewsPerDay
+    && row.resends_used <= POOL_LIMITS.translationsPerDay));
 }
 
-// Gives back characters reserved at admission and not sent for translation: only on the day that was charged, never below zero.
-const REFUND_SQL = `UPDATE shared_pool SET character_used = MAX(0, character_used - ?1) WHERE id = 1 AND day_key = ?2 RETURNING id`;
-// Charges extra characters for subsequent units in an admitted multi-unit stream, rolling over UTC midnight atomically.
+// Adds the characters (?1) of one finished translation, or nothing when they do not fit under ?2. Rolls over UTC midnight by
+// itself, because a long stream can outlive the day it was admitted on. With a key (?3) the same statement leaves a receipt in
+// `receipts`, a JSON object of key to free sends: a result already charged for today takes one of those instead. The oldest
+// receipt makes room for a new one.
+const RESENDS_PER_CHARGE = 3;
+const MAX_RECEIPTS_LENGTH = 16_000;
+const today = column => `(CASE WHEN day_key = unixepoch()/86400 THEN ${column} ELSE 0 END)`;
+const RECEIPTS = `(CASE WHEN day_key = unixepoch()/86400 THEN receipts ELSE '{}' END)`;
+const RECEIPT = `'$."' || ?3 || '"'`;
+const SENDS_LEFT = `COALESCE(json_extract(${RECEIPTS}, ${RECEIPT}), 0)`;
 const CHARGE_SQL = `UPDATE shared_pool SET
   day_key = unixepoch()/86400,
-  terms_used = CASE WHEN day_key = unixepoch()/86400 THEN terms_used ELSE 0 END,
-  translation_used = CASE WHEN day_key = unixepoch()/86400 THEN translation_used ELSE 0 END,
-  meta_used = CASE WHEN day_key = unixepoch()/86400 THEN meta_used ELSE 0 END,
-  review_used = CASE WHEN day_key = unixepoch()/86400 THEN review_used ELSE 0 END,
-  character_used = (CASE WHEN day_key = unixepoch()/86400 THEN character_used ELSE 0 END) + ?1
-  WHERE id = 1 AND day_key <= unixepoch()/86400
-    AND (CASE WHEN day_key = unixepoch()/86400 THEN character_used ELSE 0 END) + ?1 <= ?2
-  RETURNING day_key`;
+  ${['terms_used', 'translation_used', 'meta_used', 'review_used', 'resends_used'].map(name => `${name} = ${today(name)}`).join(', ')},
+  character_used = ${today('character_used')} + CASE WHEN ${SENDS_LEFT} > 0 THEN 0 ELSE ?1 END,
+  receipts = CASE
+    WHEN ?3 IS NULL THEN ${RECEIPTS}
+    WHEN ${SENDS_LEFT} > 1 THEN json_set(${RECEIPTS}, ${RECEIPT}, ${SENDS_LEFT} - 1)
+    WHEN ${SENDS_LEFT} = 1 THEN json_remove(${RECEIPTS}, ${RECEIPT})
+    ELSE json_set(CASE WHEN length(${RECEIPTS}) > ${MAX_RECEIPTS_LENGTH}
+      THEN json_remove(receipts, '$."' || (SELECT key FROM json_each(shared_pool.receipts) LIMIT 1) || '"')
+      ELSE ${RECEIPTS} END, ${RECEIPT}, ${RESENDS_PER_CHARGE}) END
+  WHERE id = 1 AND day_key <= unixepoch()/86400 AND (${SENDS_LEFT} > 0 OR ${today('character_used')} + ?1 <= ?2)
+  RETURNING character_used`;
 
 async function bounded(operation) {
-  // This deadline bounds dispatch, not D1 cancellation. A late reservation may
-  // still commit after rejection; it stays charged, with no refund or retry.
+  // This deadline bounds dispatch, not D1 cancellation. A late write may still
+  // commit after rejection; it stays counted, with no retry.
   let timer;
   const started = performance.now();
   try {
@@ -124,40 +145,48 @@ function snapshot(row, environment) {
   };
 }
 
-export async function admitRequest(environment, kind, characters = 0) {
+/**
+ * Counts one request against the pool. `characters` is what the day must still have room for, not a charge; `left` is that room.
+ * `run` is the number the page gave the translation, `received` the text of each unit it has already. With `paidOnly`, only units
+ * charged for today may be sent.
+ */
+export async function admitRequest(environment, kind, characters = 0, { run = null, direction, received = [] } = {}) {
   if (!configured(environment)) return deny('shared_pool_unavailable');
   if (!['terms', 'translations', 'meta', 'review'].includes(kind) || !Number.isSafeInteger(characters) || characters < 0 || characters > 2000 || (kind === 'translations' && characters === 0) || (kind === 'review' && characters !== 0)) return deny('shared_pool_unavailable');
   if (kind === 'translations' && environment.WUWATERM_TRANSLATION_ENABLED !== 'true') return deny('translation_disabled');
   const limits = environment.WUWATERM_RUNTIME_MODE === 'selfhost' ? environment.WUWATERM_LOCAL_LIMITS : POOL_LIMITS;
+  const key = runKey(run);
+  const receivedKeys = direction ? received.map(text => unitKey(run, direction, text, key)).join(' ') : '';
   let row;
   try {
     row = await bounded(() => environment.DB.prepare(SQL).bind(
       Number(kind === 'translations'), Number(kind === 'terms'), kind === 'translations' ? characters : 0, Number(kind === 'meta'),
       limits.upstreamPerMinute, limits.translationsPerMinute, limits.termsPerDay,
       limits.translationsPerDay, limits.charactersPerDay, limits.metaPerDay,
-      Number(kind === 'review'), limits.reviewsPerDay,
+      Number(kind === 'review'), limits.reviewsPerDay, key, receivedKeys,
     ).first());
   } catch {
-    // The reservation itself never answered, so nothing is known about the pool:
-    // fail closed before any upstream call. A reservation that commits late stays
-    // charged, and the caller is told only that the pool is unavailable.
+    // The admission itself never answered, so nothing is known about the pool:
+    // fail closed before any upstream call. An admission that commits late stays
+    // counted, and the caller is told only that the pool is unavailable.
     return deny('shared_pool_unavailable');
   }
   if (row !== null) {
     if (!validRow(row, environment) || row.second_key !== row.clock || row.minute_key !== Math.floor(row.clock / 60) || row.day_key !== Math.floor(row.clock / 86400)) return deny('shared_pool_unavailable');
-    return { ok: true, day: row.day_key };
+    return { ok: true, left: limits.charactersPerDay - row.character_used, paidOnly: row.resends_used > 0 };
   }
-  // The reservation answered and declined, so the database is demonstrably live;
+  // The admission answered and declined, so the database is demonstrably live;
   // this read only names the refusal and can never grant admission. Its own
   // failure is therefore not an outage: under contention the classification read
   // is the statement most likely to pass the 1s deadline, and answering 503 there
   // claimed unavailability the database had just disproved. Busy with the
   // shortest retry tells the truth and keeps the refusal class stable.
   try {
-    const current = await bounded(() => environment.DB.prepare(SNAPSHOT_SQL).first());
+    const current = await readPool(environment, key, receivedKeys);
     if (!validRow(current, environment)) return deny('shared_pool_unavailable');
     const s = snapshot(current, environment); const untilDay = 86400 - current.clock % 86400;
-    if (kind === 'translations' && (!s.translations.remaining || s.characters.remaining < characters)) return deny('translation_pool_exhausted', untilDay);
+    if (kind === 'translations' && !(current.owed && current.resends_used < limits.translationsPerDay)
+      && (!s.translations.remaining || s.characters.remaining < characters)) return deny('translation_pool_exhausted', untilDay);
     if (kind === 'terms' && !s.terms.remaining) return deny('terms_pool_exhausted', untilDay);
     const sameDay = current.day_key === Math.floor(current.clock / 86400);
     if (kind === 'meta' && sameDay && current.meta_used >= limits.metaPerDay) return deny('meta_pool_exhausted', untilDay);
@@ -170,26 +199,42 @@ export async function admitRequest(environment, kind, characters = 0) {
   } catch { return deny('shared_pool_busy', 1); }
 }
 
-export async function chargeCharacters(environment, characters) {
-  if (characters <= 0) return { ok: true };
-  if (!configured(environment) || !Number.isSafeInteger(characters)) return { ok: false, reason: 'unavailable' };
-  const limits = environment.WUWATERM_RUNTIME_MODE === 'selfhost' ? environment.WUWATERM_LOCAL_LIMITS : POOL_LIMITS;
+/**
+ * Charges the characters of a result that is ready to be sent, or takes a free send of the one charged for before under `key`.
+ * Not `ok` means it must not be sent; `response` says why. A write whose answer is lost may have landed: then the next try finds
+ * its receipt, and otherwise it is charged, so either way once.
+ */
+export async function chargeCharacters(environment, characters, key = null, paidOnly = false) {
+  const { charactersPerDay } = environment.WUWATERM_RUNTIME_MODE === 'selfhost' ? environment.WUWATERM_LOCAL_LIMITS : POOL_LIMITS;
   try {
-    const row = await bounded(() => environment.DB.prepare(CHARGE_SQL).bind(characters, limits.charactersPerDay).first());
-    return row === null ? { ok: false, reason: 'exhausted' } : { ok: true, day: row.day_key };
-  } catch { return { ok: false, reason: 'unavailable' }; }
+    const row = await bounded(() => environment.DB.prepare(CHARGE_SQL).bind(characters, paidOnly ? -1 : charactersPerDay, key).first());
+    if (row === null) return { ...deny('translation_pool_exhausted', 86400 - Math.floor(Date.now() / 1000) % 86400), exhausted: true };
+    return { ok: true, left: charactersPerDay - row.character_used };
+  } catch { return { ...deny('shared_pool_unavailable'), exhausted: false }; }
 }
 
-export async function refundCharacters(environment, day, characters) {
-  if (characters <= 0) return;
-  // A refund that does not land only leaves the pool over-charged.
-  try { await bounded(() => environment.DB.prepare(REFUND_SQL).bind(characters, day).first()); } catch { /* keep the charge */ }
+// The page's number is hashed into every key and never stored, so a key cannot be matched against a guessed text. The text is in
+// the key because the number alone would let one charge pay for other text.
+const runKey = run => (run ? sha256Hex(run).slice(0, 16) : null);
+const unitKey = (run, direction, text, key = runKey(run)) => key && key + sha256Hex(`${run}\n${direction}\n${text}`).slice(0, 32);
+
+/** Whether a unit Core has only announced can be sent once it is finished. Writes nothing; `chargeUnit` decides, so no answer is a yes. */
+export async function unitFits(environment, { run, direction, text, paidOnly }) {
+  try {
+    const row = await readPool(environment, unitKey(run, direction, text));
+    return Boolean(row.owed) || (!paidOnly && snapshot(row, environment).characters.remaining >= Array.from(text).length);
+  } catch { return true; }
+}
+
+/** Charges one document unit that is ready to be sent, unless the same translation was charged for it today and has a free send left. */
+export async function chargeUnit(environment, { run, direction, text, paidOnly }) {
+  return chargeCharacters(environment, Array.from(text).length, unitKey(run, direction, text), paidOnly);
 }
 
 export async function poolStatus(environment) {
   if (!configured(environment)) return deny('shared_pool_unavailable').response;
   try {
-    const row = await bounded(() => environment.DB.prepare(SNAPSHOT_SQL).first());
+    const row = await readPool(environment);
     if (!validRow(row, environment)) return deny('shared_pool_unavailable').response;
     return response(200, snapshot(row, environment));
   } catch { return deny('shared_pool_unavailable').response; }

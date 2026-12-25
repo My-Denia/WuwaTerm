@@ -160,7 +160,7 @@ export function editText(
     [side]: options.changes ?? (typed && typed.base === from[side]
       // Not when stray line breaks were joined on the way, which moves what the ranges do not cover.
       && typed.ranges.reduce((length, range) => length + range.insert.length - (range.to - range.from), from[side].length) === value.length
-      ? changesFromEditor(typed.base, typed.ranges) : undefined),
+      ? changesFromEditor(typed) : undefined),
   }));
   const touched = remap.invalidated.length > 0 || remap.emptiedTargets.length > 0 || remap.fallbackAll;
   const message = alignmentNotice(base.alignments, remap) ?? (latest ? 'editedText' : '');
@@ -853,12 +853,12 @@ export function replaceWithWorkfile(host: WorkbenchHost, pending: PendingWorkfil
     history: nextHistory,
     documentCheckpoint: checkpoint,
     sourceDirtyForTranslation: false,
-    importedCanonical: pending.importedBody,
+    importedCanonical: pending.fromLocalDraft ? null : pending.importedBody,
     structuredFormat: pending.structuredFormat ?? null,
     formatEnvelope: pending.formatEnvelope ?? null,
     paragraphProtection: pending.paragraphProtection ? [...pending.paragraphProtection] : [],
     entityProfiles: pending.entityProfiles ? pending.entityProfiles.map(profile => ({ ...profile })) : [],
-    notice: pending.notice ?? 'imported',
+    notice: pending.notice ?? (pending.fromLocalDraft ? 'restoredLocalDraft' : 'imported'),
     workspaceMode: 'manuscript',
   }, pending.semantic);
 }
@@ -1159,11 +1159,12 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
     const sourceChars = chars(source);
     // Core trims a draft; the checked text keeps the source's leading blank lines.
     const lead = source.slice(0, source.length - source.trimStart().length);
+    host.rt.translationNumber.startOver(!!target.trim());
     const result = await translateDocument(host.streamPost, body, abort.signal, {
       start: event => show({ direction: event.direction, totalSegments: Math.max(1, event.units), stage: 'starting', requestId: event.request_id }),
       unit: () => show({ stage: 'translating' }),
       draft: text => { if (!gone()) liveDraft.write(lead + text); },
-    });
+    }, host.rt.translationNumber.take());
     if (gone()) return;
     liveDraft.clear();
     if (!result.ok) {
@@ -1172,6 +1173,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
     }
     const { segment, start } = result;
     if (!segment) throw new Error();
+    host.rt.translationNumber.finish();
     const head = sourceChars.slice(0, segment.core_start).join('');
     const text = head + segment.text + sourceChars.slice(segment.core_end).join('');
     const at = chars(head).length;

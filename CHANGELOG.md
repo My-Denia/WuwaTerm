@@ -32,6 +32,17 @@ Web workbench changes are listed in [Web release notes](web/releases/).
     `context`; `TranslationContext` loses `register`; `DocLedger` and the
     `TranslationStream*` models are removed.
 
+### Removed
+
+- The sealed delivery-bundle tools: `scripts/build-delivery.sh`,
+  `scripts/component_artifact.py`, `scripts/_oci_archive.py`,
+  `scripts/_docker_socket.py` and `scripts/install_probe.py`. Deployments use
+  the published runtime image or a local source build, and neither read what
+  these tools produced. The updater no longer inspects
+  `.deployments/artifacts/attempts/`, and the runtime image no longer carries
+  `/usr/local/share/wuwaterm/install-probe.json`. WuwaTerm-Telegram releases up
+  to `0.19.1` build from their own pinned Core commit and are unaffected.
+
 ### Upgrade
 
 Update these older clients before or together with Core:

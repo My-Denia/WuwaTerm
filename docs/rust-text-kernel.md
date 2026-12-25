@@ -4,7 +4,7 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 
 ## Why a Shared Pure-Algorithm Kernel
 
-`text_spans`, `segmentation-v1`, `segmentation-v1-gaps`, `structure-check-v1`, `structured-formats-v1`, Unicode scalar <-> UTF-16 coordinate mapping, multi-pattern exact term scanning, and FST-backed CJK boundary gating are deterministic pure text algorithms shared by Core (Python), Windows, Telegram, and Web/Worker clients (JavaScript/TypeScript). Centralizing them in a pure-Rust crate (using mature `aho-corasick`, `fst`, `memchr`, `serde`, and `serde_json` libraries, with zero network, SQLite, or UI dependencies) eliminates cross-runtime drift and duplicate pure-Python implementations.
+`text_spans`, `segmentation-v1`, `segmentation-v1-gaps`, `structure-check-v1`, `structured-formats-v1`, Unicode scalar <-> UTF-16 coordinate mapping, multi-pattern exact term scanning, and FST-backed CJK boundary gating are deterministic pure text algorithms shared by Core (Python), Windows, and Web/Worker clients (JavaScript/TypeScript). Centralizing them in a pure-Rust crate (using mature `aho-corasick`, `fst`, `memchr`, `serde`, and `serde_json` libraries, with zero network, SQLite, or UI dependencies) eliminates cross-runtime drift and duplicate pure-Python implementations.
 
 ## Workspace Layout
 
@@ -42,7 +42,6 @@ existing batch method.
 
 - `deploy/Dockerfile` builds the PyO3 wheel in its own `kernel-build` stage on the same `python:3.11-slim` base via maturin (`WUWATERM_KERNEL_SOURCE_COMMIT` env var at compile time) and installs it into the runtime image. No entry point stages a wheel, and the runtime image never carries a Rust toolchain.
 - The wheel embeds the Core source commit (`SOURCE_COMMIT`). The probe step requires the extension to import and its commit to equal the image's `SOURCE_COMMIT`.
-- `scripts/build-delivery.sh` exports that wheel from the same Docker stage and seals it with the image, so `scripts/component_artifact.py` verifies every installed extension file against it.
 - A plain source or compose build may leave `SOURCE_COMMIT` at `unknown`; the extension still has to import and its embedded value must equal the image label. The production delivery passes the real SHA, and `deploy/vps-update.sh` / `scripts/runtime_update.py` verify the image revision against it.
 
 ## Subtitle QA and proofsheet export (kernel 0.4.0)

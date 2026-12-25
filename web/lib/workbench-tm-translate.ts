@@ -3,7 +3,7 @@
 // comes back where it belongs. Zero React imports.
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
-  answered, changeOf, documentOf, hasWritten, insertionOf, isTaken, isUnsaid, markSaid, noteWritten, pairingKnown, planDuring, planOf,
+  answered, changeOf, documentOf, hasWritten, insertionOf, isTaken, isTranslated, isUnsaid, markSaid, noteWritten, pairingKnown, planOf,
   sameOwnershipForPairing, segmentRows, setDocument, writePair, writtenAt,
 } from './draft-ownership.ts';
 import { draftSlot, StreamCutError, translateDocument } from './document-stream.ts';
@@ -11,7 +11,7 @@ import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { contentHash, reconcileLong, sameAlignments, segmentInputs } from './long-review.ts';
 import { MAX_ALIGNMENTS, remapForSplice, remapForTargetFill, validAlignments, type AlignmentRemap } from './manuscript.js';
-import { Document, SPACE, _rows, kept_notices, land, land_over, mark, offsets, spacing, strip, type DoneRow, type Notice, type Plan, type Rule } from './ownership.ts';
+import { asked, Document, SPACE, _rows, kept_notices, land, land_over, mark, offsets, spacing, strip, type DoneRow, type Notice, type Plan, type Rule } from './ownership.ts';
 import { SEGMENT_LIMIT, alignmentsLeaveGaps, core, paragraphRanges, segmentText } from './segmentation.ts';
 import { initialRun } from './semantic-run.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_LIMITS, structureCheckBatches } from './structure-check.js';
@@ -30,6 +30,7 @@ import {
   type TmEntry,
   type TmSimilarIndex,
 } from './translation-memory.ts';
+import { newTranslationNumber } from './translation-number.ts';
 import { scalarOffset } from './workbench-model.ts';
 import type {
   Draft, DraftEditSplices, PairView, PromptReferenceRecord, RunItem, RunState, SemanticState, Span, Splice,
@@ -108,6 +109,7 @@ export function buildTranslatePlan(
 }
 
 function beginTranslateBatch(host: WorkbenchHost, built: { plan: TranslateRunPlan; total: number }): void {
+  if (built.plan.kind === 'blank' || built.plan.staged) host.rt.translationNumber.startOver(!!built.plan.staged);
   host.startBatch('translate', TRANSLATE_RUN_ITEMS);
   host.dispatchRun({ type: 'progress', done: built.plan.received, total: built.total });
 }
@@ -124,7 +126,7 @@ function runCanWrite(plan: TranslateRunPlan, draft: Draft): boolean {
     return draft.source === plan.source && draft.target === plan.expectedTarget
       && sameAlignments(draft.alignments, plan.staged.baseAlignments);
   }
-  return !draft.target.trim() || planDuring(draft, plan.request).pending.length > 0;
+  return !draft.target.trim() || planOf(draft).pending.length > 0;
 }
 
 /** Whether the run in memory can go on where it paused or stopped. The same test `sendTranslate` makes before each unit. */
@@ -184,7 +186,7 @@ export function pendingTranslateSources(host: WorkbenchHost, run: RunState): { s
   // A staged run has written nothing yet: the boxes still hold the previous translation.
   if (run.kind !== 'translate' || !plan || plan.staged) return [];
   if (!isRunActive(run) && !canResumeTranslateRun(host)) return [];
-  return planDuring(host.getState().draft, plan.request).pending.map(({ start, end }) => ({ start, end }));
+  return planOf(host.getState().draft).pending.map(({ start, end }) => ({ start, end }));
 }
 
 function cachedTmSimilarIndex(host: WorkbenchHost, entries: readonly TmEntry[]): TmSimilarIndex {
@@ -356,6 +358,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     return;
   }
   const finishDone = () => {
+    host.rt.translationNumber.finish();
     host.dispatchRun({ type: 'progress', done: plan.received, total: plan.received });
     host.dispatchRun({ type: 'done', key: item.key });
   };
@@ -367,7 +370,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   await composed(host, live);
   if (!live()) return;
   const sentDraft = plan.staged ? plan.staged.draft : host.getState().draft;
-  const planned = planDuring(sentDraft, plan.request);
+  const planned = planOf(sentDraft);
   // Said once, by the press that takes it in: translation the user wrote, and what an opened manuscript already holds.
   let hand = planned.notices.filter(notice => isTaken(notice) || notice.kind === 'kept');
   if (isUnsaid(sentDraft) && planned.pending.length) {
@@ -388,7 +391,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   // texts it left. After an edit, or a pairing made or dropped by hand, they need not be.
   const asLeft = !planned.done.length || (!plan.edited && sentDraft.source === plan.source
     && sentDraft.target === plan.expectedTarget && doneRanges(planned) === plan.leftDone);
-  const request = plan.request = ++requests;
+  const request = ++requests;
   setDocument(sentDraft, mark(planned, request));
   const body = documentBody(host, {
     draft: sentDraft,
@@ -405,6 +408,15 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   let deliveredCount = 0;
   let handledCount = 0;
   let skipped = false;
+  /**
+   * Stops the run when translation was put where this request writes and has to be asked about first: nothing waits there
+   * then, but not because it is translated, and what comes next could not be written.
+   */
+  const stoppedToAsk = (): boolean => {
+    if (plan.staged || !asked(documentOf(host.getState().draft), request)) return false;
+    targetChanged();
+    return true;
+  };
   const sourceEdited = (latest: Draft) => !plan.staged && Boolean(latest.source.trim())
     && (latest.source !== sentDraft.source || latest.target === plan.expectedTarget);
   const commitSegment = (
@@ -485,13 +497,13 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     if (editedSince) plan.edited = true;
     plan.source = nextDraft.source;
     plan.expectedTarget = nextTarget;
-    const left = planDuring(nextDraft, request);
+    const left = planOf(nextDraft);
     plan.leftDone = 'scope' in body ? undefined : doneRanges(left);
     plan.received += 1;
     deliveredCount += 1;
     handledCount += 1;
     // Text added or a translation removed while the stream was open still waits.
-    const done = left.pending.length === 0;
+    const done = isTranslated(nextDraft);
     const lostAlignments = fillRemap ? alignmentNotice(workingDraft.alignments, fillRemap) : null;
     const activeReceipt = staged ? staged.tmReceipt : curState.tmReceipt;
     const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(curState, nextDraft);
@@ -578,7 +590,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     segPromptRefs: unknown, requestId: string,
   ): boolean => {
     if (plan.staged || latest.source !== sentDraft.source) return false;
-    const latestPlan = planDuring(latest, request);
+    const latestPlan = planOf(latest);
     mergeHandNotices(host, latest.source, latestPlan.notices.filter(isTaken));
     const waiting = within(latestPlan.pending, sentDraft.source, segStart, segEnd);
     if (!waiting.length) {
@@ -630,7 +642,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         }
       },
       unit: unit => {
-        if (!live()) return false;
+        if (!live() || stoppedToAsk()) return false;
         if (deliveredCount > 0 && host.getState().run.phase === 'paused') return 'pause';
         const typed = host.getState().draft;
         if (sourceEdited(typed) && !land(documentOf(typed), request, sentDraft.source, unit.start, unit.end, 'x', [])) {
@@ -643,17 +655,18 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         const latest = host.getState().draft;
         const at = plan.staged ? 0
           : latest.source === sentDraft.source
-            ? planDuring(latest, request).pending.find(slot => slot.start <= unit.core_start && unit.core_end <= slot.end)?.at
+            ? planOf(latest).pending.find(slot => slot.start <= unit.core_start && unit.core_end <= slot.end)?.at
             : undefined;
         if (at !== undefined) liveDraft = draftSlot(host, at);
       },
       draft: text => { if (live()) liveDraft?.write(text); },
       segment: async (segment, start) => {
+        host.rt.translationNumber.arrived();
         liveDraft?.clear();
         liveDraft = null;
         if (!live()) return false;
         await composed(host, live);
-        if (!live()) return false;
+        if (!live() || stoppedToAsk()) return false;
         const curState = host.getState();
         const latest = curState.draft;
         if (host.rt.translateRun !== plan || !runCanWrite(plan, latest)) {
@@ -676,10 +689,11 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         if (!live()) return false;
         return host.getState().run.phase === 'paused' ? 'pause' : true;
       },
-    });
+    }, host.rt.translationNumber.take());
     if (!live() || stoppedByTargetChange) return;
     host.onPoolRefresh();
-    const remaining = planDuring(host.getState().draft, request).pending.length;
+    if (stoppedToAsk()) return;
+    const remaining = planOf(host.getState().draft).pending.length;
     if (handledCount > 0 && remaining === 0) {
       finishDone();
       return;
@@ -702,7 +716,8 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   } catch (cause) {
     if (!live() || stoppedByTargetChange) return;
     if (deliveredCount > 0) host.onPoolRefresh();
-    if (handledCount > 0 && planDuring(host.getState().draft, request).pending.length === 0) {
+    if (stoppedToAsk()) return;
+    if (handledCount > 0 && planOf(host.getState().draft).pending.length === 0) {
       finishDone();
       return;
     }
@@ -1190,7 +1205,7 @@ export async function startIncrementalTmTranslateRun(
       host.commit({
         draft: updatedDraft,
         remember: true,
-        notice: 'sem:translateRunDone',
+        notice: isTranslated(updatedDraft) ? 'sem:translateRunDone' : null,
         extraPatch: () => ({
           structure: nextStructure,
           tmReceipt,
@@ -1291,6 +1306,8 @@ export async function startIncrementalTmTranslateRun(
       });
     }
     if (serial !== null) built.plan.serials.push(serial);
+    // With paragraphs from the memory it is no longer blank, and still a start.
+    if (isBlankMode) host.rt.translationNumber.startOver();
     beginTranslateBatch(host, built);
     return true;
   } finally {
@@ -1348,7 +1365,9 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
       drafts: false,
     });
     if (changed()) return;
-    const result = await translateDocument(host.streamPost, body, abort.signal);
+    const number = host.rt.pairNumbers.get(view.sCore) ?? newTranslationNumber();
+    host.rt.pairNumbers.set(view.sCore, number);
+    const result = await translateDocument(host.streamPost, body, abort.signal, {}, number);
     if (!host.rt.disposed) host.onPoolRefresh();
     if (gone()) return;
     const segment = result.ok ? result.segment : null;
@@ -1359,6 +1378,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
       return;
     }
     if (changed()) return;
+    host.rt.pairNumbers.delete(view.sCore);
     const curState = host.getState();
     const latest = curState.draft;
     const tc = chars(latest.target);

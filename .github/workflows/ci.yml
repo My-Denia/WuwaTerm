@@ -736,10 +736,9 @@ jobs:
         env:
           WUWATERM_WINDOWS_ROOT: ${{ github.workspace }}/windows
 
-  # The third independent consumer imports Core's application layer directly,
-  # so its own compatibility probe is the check, not a copy of the symbol list
-  # that would drift. The probe comes from the pinned adapter revision, checked
-  # out below; Core supplies the source under test.
+  # The third independent consumer talks to Core over /v1 only. Its HTTP client,
+  # from the pinned revision checked out below, runs against the routes of this
+  # source tree.
   telegram-contract:
     needs: [source, native-wheel]
     if: needs.source.outputs.route_telegram == 'true'
@@ -789,23 +788,16 @@ jobs:
           path: telegram
       - name: Verify Telegram source
         run: test "$(git -C telegram rev-parse HEAD)" = "${{ steps.telegram.outputs.revision }}"
-      # Core is installed from this source tree, so `importlib.metadata` reports
-      # the version the adapter's semver range is asked about. The Telegram
-      # client library is the version the pinned adapter locks itself to rather
-      # than a second copy of that number here.
       - uses: actions/download-artifact@v8
         with:
           name: native-wheel-cp311-abi3
           path: native-wheel
-      - name: Install source and the adapter's locked Telegram client
+      - name: Install source and the adapter
         env:
           SOURCE_COMMIT: ${{ needs.source.outputs.source_commit }}
         run: |
           set -euo pipefail
           python -m pip install -e ".[dev]"
-          telegram_version=$(grep -m1 '^python-telegram-bot==' telegram/requirements.lock | cut -d= -f3 | cut -d' ' -f1)
-          [[ "$telegram_version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
-          python -m pip install "python-telegram-bot==$telegram_version"
           python -m pip install --no-deps -e telegram
           wheels=(native-wheel/*.whl)
           test "${#wheels[@]}" -eq 1

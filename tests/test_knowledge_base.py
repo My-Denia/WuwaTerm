@@ -3624,6 +3624,48 @@ def test_fts_branch_limit_applies_categories_before_truncation(tmp_path: Path):
         assert filtered.candidates[0].lock_eligible is False
 
 
+def test_fts_name_prefilter_matches_unfiltered_mixed_script_retrieval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Name prefilter produces identical retrieval to unfiltered FTS on mixed-script text."""
+    kb_path, rev = _create_kb(
+        tmp_path,
+        "prefilter_kb.db",
+        [
+            _ent("weapon:1", "weapon", "冲击波", "Impact Wave", sid="1"),
+            _ent("weapon:2", "weapon", "试炼Frostbound", "霜铸长锋", sid="2"),
+            _ent("weapon:3", "weapon", "\uf900Aetherblade", "穹光剑", sid="3"),
+            _ent("weapon:4", "weapon", "\U00020000Starfall", "落星刃", sid="4"),
+            _ent("item:5", "item", "潮汐回响装置", "Tidal Resonator", sid="5"),
+        ],
+        aliases=[AliasSpec("item:5", "Old Tidecaller", "en", "nickname")],
+        rev="9" * 64,
+    )
+    text = (
+        "无关旁白提到 act 与 Frostbound、Aetherblade、"
+        "Starfall，以及潮汐回响装置、Tidecaller。"
+    )
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
+        assert reader._names_can_match("act") is False
+        assert reader._names_can_match("无关旁") is False
+
+        filtered_results = {
+            prose: reader.query_with_diagnostics(text, prose_translation=prose)
+            for prose in (False, True)
+        }
+        monkeypatch.setattr(reader, "_names_can_match", lambda _probe: True)
+        unfiltered_results = {
+            prose: reader.query_with_diagnostics(text, prose_translation=prose)
+            for prose in (False, True)
+        }
+
+    for prose in (False, True):
+        assert filtered_results[prose] == unfiltered_results[prose]
+        candidate_ids = {c.entity_id for c in filtered_results[prose][1].candidates}
+        assert {"weapon:2", "weapon:3", "weapon:4", "item:5"} <= candidate_ids
+        assert "weapon:1" not in candidate_ids
+
+
 def test_knowledge_runtime_concurrent_queries_use_per_thread_read_handles(tmp_path: Path):
     """Concurrent queries keep their own read handles across a reload, with no leak."""
     import gc

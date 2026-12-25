@@ -24,6 +24,8 @@ import { createStructureKernelClient, type LocalStructureChecker } from './struc
 import type { TermbaseEntry } from './termbase.ts';
 import type { TmServiceBasis } from './tm-live-provenance.ts';
 import type { TmEntry } from './translation-memory.ts';
+import { translationNumber } from './translation-number.ts';
+import { isLocalCore } from './ui-runtime.ts';
 import type { TmApplySegmentResult } from './tm-segment.ts';
 import type { UiLanguage } from './ui-language.ts';
 import {
@@ -287,6 +289,8 @@ export class WorkbenchController {
       runAbort: null,
       inflight: null,
       translateRun: null,
+      translationNumber: translationNumber(!isLocalCore()),
+      pairNumbers: new Map(),
       pairAbort: null,
       waitTimeout: null,
       waitInterval: null,
@@ -1135,7 +1139,7 @@ export class WorkbenchController {
   // ---- Import / Save / Export ----
 
   replacementNeedsConfirm(): boolean { return ioShouldConfirmImport(this.host); }
-  importFile(file?: ImportFileLike): Promise<ImportOutcome> { return ioImportFile(this.host, file); }
+  importFile(file?: ImportFileLike, options?: { localDraft?: boolean }): Promise<ImportOutcome> { return ioImportFile(this.host, file, options); }
   save(): ExportArtifact | null { return ioSaveWorkfile(this.host); }
   saveCompatibleCopy(options?: { target?: CompatibleCopyTarget }): ExportArtifact | null { return ioSaveCompatibleCopy(this.host, options); }
   recordConfirmedTargetProtection(segmentIndex: number, sourceText: string): boolean {
@@ -1192,6 +1196,10 @@ export class WorkbenchController {
   /** The user said to replace it. */
   retranslate(options: { translationClosed?: boolean } = {}): Promise<void> {
     return chars(this.state.draft.source).length > 2000 ? this.replaceTranslationByRun() : this.translateInReview(options);
+  }
+  /** Whether something charged for may not have arrived: the server sends that also when the day's allowance is used up. */
+  translationPending(segmentSource?: string): boolean {
+    return segmentSource === undefined ? this.rt.translationNumber.pending() : this.rt.pairNumbers.has(segmentSource);
   }
   translatePair(viewOrIndex: PairView | number): Promise<void> { return tmTranslatePair(this.host, viewOrIndex); }
 }

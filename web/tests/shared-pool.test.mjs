@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { admitRequest, poolStatus, POOL_LIMITS } from '../lib/shared-pool.js';
+import { admitRequest, chargeCharacters, poolStatus, POOL_LIMITS } from '../lib/shared-pool.js';
 import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
 import { proxyDocumentTranslationRequest, proxyReviewRequest, proxyTermsRequest, parseDocumentTranslationRequest, parseTermsRequest } from '../lib/wuwaterm-proxy.js';
 
@@ -33,10 +33,13 @@ test('shared counters atomically limit concurrent mixed requests with no partial
 
 test('independent UTC rollover and character boundary do not leave counter history', async () => {
   const db = createPool(); const env = fixtureEnvironment(db);
-  for (let i = 0; i < POOL_LIMITS.charactersPerDay / 2000; i++) { db.advance(61); assert.equal((await admitRequest(env, 'translations', 2000)).ok, true); }
+  for (let i = 0; i < POOL_LIMITS.charactersPerDay / 2000; i++) { db.advance(61); assert.equal((await admitRequest(env, 'translations', 2000)).ok, true); assert.equal((await chargeCharacters(env, 2000)).ok, true); }
   db.advance(61);
-  const denied = await admitRequest(env, 'translations', 1);
-  assert.equal((await denied.response.json()).reason, 'translation_pool_exhausted');
+  for (const denied of [await admitRequest(env, 'translations', 1), await chargeCharacters(env, 1)]) {
+    const body = await denied.response.json();
+    assert.equal(body.reason, 'translation_pool_exhausted');
+    assert.ok(body.retry_after_seconds > 0 && body.retry_after_seconds <= 86400);
+  }
   assert.equal((await admitRequest(env, 'terms')).ok, true);
   db.advance(86400);
   assert.equal((await admitRequest(env, 'translations', 2000)).ok, true);
@@ -62,7 +65,7 @@ test('missing DB, disabled translation, invalid policy, corrupt and ambiguous DB
   assert.equal(calls, 0);
 });
 
-test('upstream failure and commit-then-error consume a reservation without retry/refund', async () => {
+test('upstream failure and commit-then-error count the request without a retry', async () => {
   const db = createPool(); const env = fixtureEnvironment(db); let calls = 0;
   const upstream = post => async url => (url.pathname.endsWith('/v1/capabilities')
     ? Response.json({ api_version: 'v1', capabilities: ['document-translation-v1'], request_id: 'req-caps' })
@@ -77,7 +80,7 @@ test('upstream failure and commit-then-error consume a reservation without retry
   assert.equal(r2.status, 503); assert.equal(calls, 1); assert.equal(db.row().translation_used, 2);
 });
 
-test('slow D1 never dispatches even if the reservation later commits', async () => {
+test('slow D1 never dispatches even if the admission later commits', async () => {
   const db = createPool(); const env = fixtureEnvironment(db); const original = db.prepare; let calls = 0;
   db.prepare = (...args) => { const stmt = original(...args); const first = stmt.first; stmt.first = async () => { await new Promise(r => setTimeout(r, 1100)); return first(); }; return stmt; };
   const r = await proxyTermsRequest({ environment: env, query: '今汐', fetchImpl: async () => { calls++; } });

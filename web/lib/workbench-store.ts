@@ -34,6 +34,7 @@ import type { LocalStructureChecker, StructureKernelClient } from './structure-w
 import type { TermbaseEntry } from './termbase.ts';
 import type { TmServiceBasis } from './tm-live-provenance.ts';
 import type { TmEntry, TmSimilarIndex } from './translation-memory.ts';
+import type { translationNumber } from './translation-number.ts';
 import type { UiLanguage } from './ui-language.ts';
 import { pickWire } from './wire-pick.js';
 import { semanticWorkfileParts } from './workbench-persistence.ts';
@@ -166,7 +167,7 @@ export type WorkbenchPost = (
 export type WorkbenchStreamPost = (
   path: string,
   body: object,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; run?: string },
 ) => Promise<Response>;
 
 export type PendingCompletedTranslation = {
@@ -346,7 +347,7 @@ export type WorkbenchSnapshot = {
   subtitleQaPresetChoice: SrtQaPreset | null;
   /**
    * The persisted form of `structuredFormat` (the v6 format envelope), with its content digests computed once when the
-   * skeleton was imported or its columns changed, never per keystroke. Session state; written only to a saved v6 file.
+   * skeleton was imported or its columns changed, never per keystroke. Written to saved v6+ files and, when enabled, the opt-in browser local draft.
    */
   formatEnvelope: FormatEnvelopeV6 | null;
   /** Target paragraphs a person edited or confirmed; automatic propagation never overwrites them (v6 paragraph protection). */
@@ -359,7 +360,8 @@ export type WorkbenchSnapshot = {
   lastAutoPropagate: AutoPropagateFeedback | null;
   /**
    * Character profiles for `long-doc-ledger-v1` (Core ADR 0026): at most 6 entries / 180 scalars.
-   * Persisted in `.wuwaterm` v7 workfiles, cleared when the manuscript is cleared or replaced, and never written to browser storage.
+   * Persisted in `.wuwaterm` v7+ workfiles (and in the opt-in browser local draft when enabled), cleared when the
+   * manuscript is cleared or replaced, and never written to browser storage by default.
    */
   entityProfiles: readonly EntityProfile[];
 };
@@ -382,8 +384,6 @@ export type TranslateRunPlan = {
   serials: number[];
   /** The translation as the run last left it. */
   expectedTarget: string;
-  /** The mark of the last request, by which its unanswered source is known in the draft. */
-  request?: number;
   /** The user changed the translation while the run was writing it. */
   edited?: boolean;
   /** The rows the run's last write left translated: a pairing made or dropped since names other ones. */
@@ -456,6 +456,9 @@ export type WorkbenchRuntimeState = {
   runAbort: AbortController | null;
   inflight: { key: string; attempt: number } | null;
   translateRun: TranslateRunPlan | null;
+  translationNumber: ReturnType<typeof translationNumber>;
+  /** The number of each single segment that was asked for and has not arrived, by its source text. */
+  pairNumbers: Map<string, string>;
   pairAbort: AbortController | null;
   waitTimeout: unknown;
   waitInterval: unknown;

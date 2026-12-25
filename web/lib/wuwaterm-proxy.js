@@ -1,9 +1,11 @@
 import { FRAME_SEPARATOR } from './sse-frame.js';
-import { admitRequest, chargeCharacters, configuredUpstream, coreAuth, refundCharacters, sensitiveToUpstream } from './hosted-core.js';
+import { admitRequest, chargeCharacters, chargeUnit, configuredUpstream, coreAuth, sensitiveToUpstream, unitFits } from './hosted-core.js';
 import {
   CAPABILITY_DOCUMENT_TRANSLATION,
   decodeDocumentFrame,
+  merged,
   pendingScalars,
+  TRANSLATION_RUN_HEADER,
   unitIsPending,
   validDocumentRequest,
 } from './document-wire.js';
@@ -112,10 +114,6 @@ const MAX_SSE_FRAME_BYTES = 131_072;
 const MAX_SSE_TOTAL_BYTES = 8 * 1024 * 1024;
 const DOCUMENT_STREAM_TIMEOUT_MS = 600_000;
 const DOCUMENT_STREAM_IDLE_TIMEOUT_MS = 90_000;
-// The next unit is billed only after this long since the last segment, so that a client that pauses or leaves on seeing
-// that segment is gone first. The runtime reports a closed client only after further writes, hence a keepalive per beat.
-const DOCUMENT_UNIT_HOLD_MS = 500;
-const DOCUMENT_PROBE_BEAT_MS = 50;
 
 const ERROR_STATUSES = Object.freeze({
   site_not_configured: 503,
@@ -982,8 +980,8 @@ async function openCoreEventStream({ configured, path, body, fetchImpl, timeoutM
 }
 
 // Passes Core's event stream on frame by frame. `project` judges each frame; `errorFrame` words the proxy's own final event when
-// the limits or the protocol break; `finish` runs when the stream ends, however it ends.
-function relayEventStream({ opened, signal, project, errorFrame, finish = async () => {} }) {
+// the limits or the protocol break.
+function relayEventStream({ opened, signal, project, errorFrame }) {
   const { upstream, controller, cleanup, touch, hasTimedOut } = opened;
   const upstreamReader = upstream.body.getReader();
   const encoder = new TextEncoder();
@@ -1009,41 +1007,27 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
     cancelWithoutWaiting(upstreamReader);
     cleanup();
   };
-  const fail = async (streamController, message, retryable = false) => {
+  const fail = (streamController, message, retryable = false) => {
     stop();
-    await finish();
     streamController.enqueue(encoder.encode(errorFrame(message, retryable)));
     streamController.close();
   };
   const rejectOversizeFrame = streamController => fail(streamController, 'Upstream stream frame exceeded size limit.');
-  const finishStream = async (streamController, abortUpstream = false) => {
-    if (abortUpstream) stop();
-    else { closed = true; cleanup(); }
-    await finish();
-    streamController.close();
-  };
-  let held = null;
-  let upstreamDone = false;
 
-  const emitBlock = async (streamController, rawBlock, probed) => {
-    const projected = await project(rawBlock, { probed });
+  const emitBlock = async (streamController, rawBlock) => {
+    if (closed) return 'stop';
+    const projected = await project(rawBlock);
     if (closed) return 'stop';
     if (!projected.ok) {
-      await fail(streamController, 'Upstream stream event violated schema.');
+      fail(streamController, 'Upstream stream event violated schema.');
       return 'stop';
-    }
-    if (projected.probe) {
-      held = {
-        block: rawBlock,
-        beats: Math.max(2, Math.ceil((projected.holdUntil - performance.now()) / DOCUMENT_PROBE_BEAT_MS)),
-      };
-      return 'held';
     }
     // Each draft repeats the text so far; counted, they could end a long translation at the size limit.
     if (projected.isDraft) totalBytes -= frameBytes(rawBlock);
     if (projected.frame) streamController.enqueue(encoder.encode(projected.frame));
     if (projected.terminal) {
-      await finishStream(streamController, true);
+      stop();
+      streamController.close();
       return 'stop';
     }
     return projected.frame ? 'emitted' : 'continue';
@@ -1058,7 +1042,7 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
         // A trailing partial separator is excluded here and judged again on the next read or at EOF.
         const pendingSeparator = pendingSeparatorLength(buffer);
         if (frameBytes(buffer.slice(0, buffer.length - pendingSeparator)) > MAX_SSE_FRAME_BYTES) {
-          await rejectOversizeFrame(streamController);
+          rejectOversizeFrame(streamController);
           return 'stop';
         }
         return emitted ? 'emitted' : 'continue';
@@ -1068,12 +1052,11 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
       // Several individually valid events may share one network chunk; only a single event frame over the limit is rejected.
       // The size check precedes the emptiness check so an oversized whitespace block cannot slip through.
       if (frameBytes(rawBlock) > MAX_SSE_FRAME_BYTES) {
-        await rejectOversizeFrame(streamController);
+        rejectOversizeFrame(streamController);
         return 'stop';
       }
       if (!rawBlock.trim()) continue;
-      const step = await emitBlock(streamController, rawBlock, false);
-      if (step === 'held') return emitted ? 'emitted' : 'held';
+      const step = await emitBlock(streamController, rawBlock);
       if (step === 'stop') return step;
       if (step === 'emitted') emitted = true;
     }
@@ -1083,54 +1066,35 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
     async pull(streamController) {
       try {
         while (!closed) {
-          if (held !== null) {
-            const live = held.beats > 0;
-            if (live) {
-              held.beats -= 1;
-              streamController.enqueue(encoder.encode(': keepalive\n\n'));
-            }
-            await new Promise(resolve => setTimeout(resolve, live ? DOCUMENT_PROBE_BEAT_MS : 0));
-            if (closed) return;
-            if (signal?.aborted || hasTimedOut()) throw new Error('aborted');
-            if (live) return;
-            const { block } = held;
-            held = null;
-            if (await emitBlock(streamController, block, true) !== 'continue') return;
-          }
-          const drained = await drainBuffer(streamController);
-          if (drained === 'held') continue;
-          if (drained !== 'continue') return;
-          if (upstreamDone) { await finishStream(streamController); return; }
+          if (await drainBuffer(streamController) !== 'continue') return;
           const { done, value } = await upstreamReader.read();
+          // Cancelling ends a waiting read as if Core had finished.
+          if (closed) return;
           if (done) {
-            upstreamDone = true;
             buffer += decoder.decode();
             // The raw remainder, including any whitespace or dangling separator prefix, must fit the frame limit.
             if (frameBytes(buffer) > MAX_SSE_FRAME_BYTES) {
-              await rejectOversizeFrame(streamController);
+              rejectOversizeFrame(streamController);
               return;
             }
             const trailing = buffer.trim();
             buffer = '';
-            if (trailing) {
-              const step = await emitBlock(streamController, trailing, false);
-              if (step === 'held') continue;
-              if (step === 'stop') return;
-            }
-            await finishStream(streamController);
+            if (trailing && await emitBlock(streamController, trailing) === 'stop') return;
+            closed = true;
+            cleanup();
+            streamController.close();
             return;
           }
           if (value.byteLength > 0) touch?.();
           totalBytes += value.byteLength;
           if (totalBytes > MAX_SSE_TOTAL_BYTES) {
-            await fail(streamController, 'Upstream stream exceeded size limit.');
+            fail(streamController, 'Upstream stream exceeded size limit.');
             return;
           }
           buffer += decoder.decode(value, { stream: true });
         }
       } catch {
         stop();
-        await finish();
         if (!signal?.aborted) {
           try {
             streamController.enqueue(encoder.encode(errorFrame(
@@ -1142,10 +1106,7 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
         try { streamController.close(); } catch { /* already closed */ }
       }
     },
-    async cancel() {
-      stop();
-      await finish();
-    },
+    cancel() { stop(); },
   }, { highWaterMark: 0 });
 
   return new Response(stream, { status: 200, headers: STREAM_HEADERS });
@@ -1168,12 +1129,14 @@ const clampDraftLines = (text, maxLines) => {
 /**
  * The proxy of `POST /v1/documents/translations` (`document-translation-v1`): streams one or more units in one request.
  * Requests without `max_units` default to `1` so tabs opened before deploy keep single-unit behavior.
- * Admission reserves up to one unit (2,000 scalars); each unit is billed only right before its first draft or segment is
- * forwarded (after probing that the client stream is still open), so announcing an unseen unit never charges it and only
- * an unused admission reservation ever needs refunding. The request count stays spent.
+ * Admission counts the request and checks that the day has room for a first unit (at most 2,000 scalars). A unit is charged once,
+ * when its translation is finished and about to be forwarded: announcements and drafts are free, so whatever ends a request early
+ * leaves nothing to give back. A unit that no longer fits is stopped when Core announces it. The request count stays spent.
+ * `run` is the number the page keeps for one translation until all of it has arrived: what was charged under it is sent again free.
  * @param {{
  *   environment?: Record<string, unknown>,
  *   input?: Record<string, any>,
+ *   run?: string | null,
  *   fetchImpl?: typeof globalThis.fetch,
  *   timeoutMs?: number,
  *   idleTimeoutMs?: number,
@@ -1184,6 +1147,7 @@ const clampDraftLines = (text, maxLines) => {
 export async function proxyDocumentTranslationRequest({
   environment,
   input,
+  run = null,
   fetchImpl = globalThis.fetch,
   timeoutMs = DOCUMENT_STREAM_TIMEOUT_MS,
   idleTimeoutMs = DOCUMENT_STREAM_IDLE_TIMEOUT_MS,
@@ -1199,96 +1163,54 @@ export async function proxyDocumentTranslationRequest({
   if (!found.capabilities.includes(CAPABILITY_DOCUMENT_TRANSLATION)) {
     return errorResponse('document_translation_unavailable');
   }
-  const reserved = Math.min(pending, 2_000);
-  const admission = await admitRequest(environment, 'translations', reserved);
+  const sourceChars = Array.from(input.source);
+  // Before admission, so bounded whatever the request lists: ranges that do not overlap, none longer than a unit, and more of
+  // them than the row has receipts.
+  const received = run ? merged(input.done ?? []).filter(({ start, end }) => end - start <= 2_000).slice(-512)
+    .map(({ start, end }) => sourceChars.slice(start, end).join('').trim()) : [];
+  const admission = await admitRequest(environment, 'translations', Math.min(pending, 2_000), { run, direction: input.to, received });
   if (!admission.ok) return admission.response;
-  const metered = admission.day !== undefined;
-  let chargeDay = admission.day;
-  let credit = metered ? reserved : 0;
-  let settled = false;
+  const metered = admission.left !== undefined;
+  const { paidOnly } = admission;
+  // The room the day had when the pool last answered. Other requests spend it too, so it only says when to ask early.
+  let left = admission.left;
   let activeUnit = null;
-  let activeCharged = false;
   let activeUnitLines = null;
-  let sourceChars = null;
-  const countUnitLines = unit => {
-    sourceChars ??= Array.from(input.source);
-    let lines = 0;
-    for (const line of sourceChars.slice(unit.core_start, unit.core_end).join('').split('\n')) {
-      if (/\S/u.test(line)) lines += 1;
-    }
-    return lines;
-  };
-  const settle = async () => {
-    settled = true;
-    const refund = credit;
-    credit = 0;
-    if (metered && refund > 0) await refundCharacters(environment, chargeDay, refund);
-  };
+  const unitText = unit => sourceChars.slice(unit.core_start, unit.core_end).join('');
 
   const opened = await openCoreEventStream({
     configured,
     path: 'v1/documents/translations',
-    body: input.max_units === undefined ? { ...input, max_units: 1 } : input,
+    body: input.max_units === undefined || paidOnly ? { ...input, max_units: 1 } : input,
     fetchImpl,
     timeoutMs,
     idleTimeoutMs: Math.min(idleTimeoutMs, timeoutMs),
     signal,
   });
-  if (opened.response) {
-    await settle();
-    return opened.response;
-  }
+  if (opened.response) return opened.response;
 
   let started = false;
   let requestId = 'proxy';
+  let direction = null;
   const seenUnits = [];
   let modelCalls = 0;
-  let holdUntil = 0;
-  const chargeActiveUnit = async () => {
-    const unitChars = activeUnit.core_end - activeUnit.core_start;
-    const delta = credit > 0 ? unitChars - credit : unitChars;
-    if (delta > 0) {
-      const charged = await chargeCharacters(environment, delta);
-      if (!charged.ok) {
-        if (settled) return { ok: false };
-        await settle();
-        const exhausted = charged.reason === 'exhausted';
-        return {
-          ok: true,
-          frame: formatProjectedSseFrame('error', {
-            request_id: requestId,
-            code: exhausted ? 'translation_pool_exhausted' : 'internal',
-            message: exhausted ? 'Today’s shared translation quota is exhausted.' : 'Shared translation quota check is temporarily unavailable.',
-            retryable: !exhausted,
-            usage: { model_calls: modelCalls },
-          }),
-          terminal: true,
-        };
-      }
-      if (settled) {
-        await refundCharacters(environment, charged.day, delta);
-        return { ok: false };
-      }
-      credit = 0;
-      chargeDay = charged.day;
-    } else if (delta < 0) {
-      const excess = -delta;
-      const day = chargeDay;
-      credit = unitChars;
-      await refundCharacters(environment, day, excess);
-      if (settled) return { ok: false };
-      credit = 0;
-    } else {
-      credit = 0;
-    }
-    activeCharged = true;
-    return { ok: true };
-  };
+  // Ends the stream because the active unit may not be sent.
+  const refuse = exhausted => ({
+    ok: true,
+    frame: formatProjectedSseFrame('error', {
+      request_id: requestId,
+      code: exhausted ? 'translation_pool_exhausted' : 'internal',
+      message: exhausted ? 'Today’s shared translation quota is exhausted.' : 'Shared translation quota check is temporarily unavailable.',
+      retryable: !exhausted,
+      usage: { model_calls: modelCalls },
+    }),
+    terminal: true,
+  });
 
   return relayEventStream({
     opened,
     signal,
-    project: async (rawBlock, { probed = false } = {}) => {
+    project: async (rawBlock) => {
       let frame;
       try {
         frame = decodeDocumentFrame(rawBlock);
@@ -1303,6 +1225,7 @@ export async function proxyDocumentTranslationRequest({
         if (started) return { ok: false };
         started = true;
         requestId = value.request_id;
+        direction = value.direction;
       } else if (eventName === 'unit') {
         if (
           !started
@@ -1311,41 +1234,37 @@ export async function proxyDocumentTranslationRequest({
           || seenUnits.some(prev => prev.core_start < value.core_end && value.core_start < prev.core_end)
         ) return { ok: false };
         activeUnit = value;
-        activeCharged = false;
         activeUnitLines = null;
+        if (metered && (paidOnly || value.core_end - value.core_start > left)
+          && !await unitFits(environment, { run, direction, text: unitText(value), paidOnly })) return refuse(true);
       } else if (eventName === 'draft' || eventName === 'segment') {
         const valid = activeUnit && value.start === activeUnit.start && (eventName === 'draft' || (
           value.end === activeUnit.end && value.core_start === activeUnit.core_start && value.core_end === activeUnit.core_end
         ));
         if (!valid) return { ok: false };
-        if (metered && !activeCharged) {
-          if (!probed) return { ok: true, probe: true, holdUntil };
-          const billed = await chargeActiveUnit();
-          if (!billed.ok || billed.terminal) return billed;
-        }
         if (eventName === 'draft' && metered) {
-          activeUnitLines ??= countUnitLines(activeUnit);
+          activeUnitLines ??= unitText(activeUnit).split('\n').filter(line => /\S/u.test(line)).length;
           value.text = clampDraftLines(value.text, activeUnitLines);
         }
         if (eventName === 'segment') {
+          if (metered) {
+            const charged = await chargeUnit(environment, { run, direction, text: unitText(activeUnit), paidOnly });
+            if (!charged.ok) return refuse(charged.exhausted);
+            left = charged.left ?? left;
+          }
           seenUnits.push(activeUnit);
           activeUnit = null;
-          activeCharged = false;
-          activeUnitLines = null;
-          holdUntil = performance.now() + DOCUMENT_UNIT_HOLD_MS;
         }
       } else if (eventName === 'complete') {
         if (!started || (activeUnit && value.status === 'done')) return { ok: false };
       }
       if (input.include_prompt_references !== true) delete value.prompt_references;
       const terminal = eventName === 'complete' || eventName === 'error';
-      if (terminal) await settle();
       return { ok: true, frame: formatProjectedSseFrame(eventName, value), terminal, isDraft: eventName === 'draft' };
     },
     errorFrame: (message, retryable) => formatProjectedSseFrame('error', {
       request_id: requestId, code: 'internal', message, retryable, usage: { model_calls: modelCalls },
     }),
-    finish: settle,
   });
 }
 
@@ -1599,8 +1518,8 @@ export async function proxyDictionaryRequest({
 }
 
 /**
- * Semantic review of one paired segment. Charged as one translation whose
- * characters are the longer side; only when the service lists the capability.
+ * Semantic review of one paired segment, only when the service lists the capability. Counted as one translation; the characters of
+ * the longer side are charged when a valid result is about to be sent.
  * @param {{environment?: Record<string, unknown>, input?: object, fetchImpl?: typeof globalThis.fetch, timeoutMs?: number}} [options]
  * @returns {Promise<Response>}
  */
@@ -1616,9 +1535,8 @@ export async function proxySemanticReviewRequest({
   const found = await lookupCapabilities({ environment, fetchImpl });
   if (!found.ok) return found.response;
   if (!found.capabilities.includes(CAPABILITY_SEMANTIC_REVIEW)) return errorResponse('semantic_review_unavailable');
-  const admission = await admitRequest(
-    environment, 'translations', Math.max(Array.from(input.source).length, Array.from(input.target).length),
-  );
+  const characters = Math.max(Array.from(input.source).length, Array.from(input.target).length);
+  const admission = await admitRequest(environment, 'translations', characters);
   if (!admission.ok) return admission.response;
   return upstreamJsonCall({
     fetchImpl,
@@ -1627,7 +1545,10 @@ export async function proxySemanticReviewRequest({
     body: JSON.stringify(input),
     timeoutMs,
     settle: settleWith(configured, SEMANTIC_REVIEW_SHAPE, async (body) => validSemanticReviewResponse(body, input.source, input.target)
-      && verifySemanticReviewIdentity(body, input.source, input.target)),
+      && verifySemanticReviewIdentity(body, input.source, input.target), async (body) => {
+      const charged = await chargeCharacters(environment, characters);
+      return charged.ok ? jsonResponse(200, body) : charged.response;
+    }),
   });
 }
 
@@ -1994,11 +1915,13 @@ export function parseLocalizedTermsRequest(request) {
 
 /**
  * @param {Request} request
- * @returns {Promise<{ok: true, input: Record<string, any>} | {ok: false, response: Response}>}
+ * @returns {Promise<{ok: true, input: Record<string, any>, run: string | null} | {ok: false, response: Response}>}
  */
 export async function parseDocumentTranslationRequest(request) {
+  // A header, so that the body stays what Core reads and an older server ignores it. An unusable one is no number: every send is charged.
+  const run = request.headers.get(TRANSLATION_RUN_HEADER) ?? '';
   return parseTypedRequest(request, MAX_SITE_DOCUMENT_REQUEST_BYTES,
-    (value) => (validDocumentRequest(value) ? { input: value } : null));
+    (value) => (validDocumentRequest(value) ? { input: value, run: /^[\w.-]{16,64}$/u.test(run) ? run : null } : null));
 }
 
 /**

@@ -11,7 +11,9 @@ import {
 } from '../lib/manuscript.js';
 import { freshSemantic, issueStatus } from '../lib/semantic-state.js';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
-import { admitRequest } from '../lib/shared-pool.js';
+import { admitRequest, chargeCharacters } from '../lib/shared-pool.js';
+import { translationNumber } from '../lib/translation-number.ts';
+import { makeDraftFile } from '../lib/local-draft.ts';
 import { proxyDocumentTranslationRequest } from '../lib/wuwaterm-proxy.js';
 import { documentResponse, documentRoute, doneTexts, frame, frames, plan, SSE_HEADERS } from './helpers/document-fake.mjs';
 import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
@@ -21,6 +23,14 @@ import { defaultSemanticResponse, semanticResponse } from './helpers/semantic-fi
 /** Load `draft` as a new document through the public replacement path (one protected undo step, fresh semantic state). */
 function load(doc, draft) {
   doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: freshSemantic(draft), importedBody: null });
+}
+
+/** Types at the end of the translation, as the editors report the keyboard. */
+function typeInto(doc, text) {
+  for (const insert of text) {
+    const base = doc.getSnapshot().draft.target;
+    doc.editText('target', base + insert, { typed: { base, ranges: [{ from: base.length, to: base.length, insert }], hand: true } });
+  }
 }
 
 function makeClock(start = 1_700_000_000_000) {
@@ -1429,6 +1439,7 @@ async function manuscript({ spent = 0, refused, stream, site } = {}) {
   const environment = fixtureEnvironment(DB);
   for (let i = 0; i < spent; i += 1) {
     assert.ok((await admitRequest(environment, 'translations', 2000)).ok);
+    assert.ok((await chargeCharacters(environment, 2000)).ok);
     DB.advance(60);
   }
   const clock = makeClock();
@@ -1455,9 +1466,9 @@ async function manuscript({ spent = 0, refused, stream, site } = {}) {
     clock,
     initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION],
     onPoolRefresh: () => {},
-    streamPost: site ?? (async (_path, input, options) => proxyDocumentTranslationRequest({ environment, input, fetchImpl, signal: options?.signal })),
+    streamPost: site ?? (async (_path, input, options) => proxyDocumentTranslationRequest({ environment, input, run: options?.run, fetchImpl, signal: options?.signal })),
   });
-  return { doc, DB, clock, sent };
+  return { doc, DB, clock, sent, environment, fetchImpl };
 }
 
 test('a manuscript run is charged, paced and refused through the Site proxy', async () => {
@@ -1654,6 +1665,163 @@ test('a draft stays out of the manuscript and the saved file until its segment r
   paid.DB.close();
 });
 
+function browserStorage(t) {
+  const stored = new Map();
+  const localStorage = { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value), removeItem: key => stored.delete(key) };
+  globalThis.window = Object.assign(new EventTarget(), { localStorage });
+  t.after(() => { delete globalThis.window; });
+  return stored;
+}
+
+test('a translation that did not arrive is not charged again by a page opened later, and one that did is', async t => {
+  const stored = browserStorage(t);
+  const characters = Array.from(PIECES.join('')).length;
+
+  // Everything is charged for, and the browser gets none of it.
+  const lost = await manuscript({ site: async (_path, input, options) => {
+    await (await proxyDocumentTranslationRequest({ ...lost, input, run: options.run })).text();
+    throw new TypeError('network error');
+  } });
+  lost.doc.editText('source', PIECES.join('\n\n'));
+  lost.doc.startTranslateRun();
+  await waitUntil(() => lost.doc.getSnapshot().run.phase === 'stopped', 500);
+  assert.equal(lost.DB.row().character_used, characters);
+  lost.doc.dispose();
+
+  const site = async (_path, input, options) => {
+    lost.DB.advance(60);
+    return proxyDocumentTranslationRequest({ ...lost, input, run: options.run });
+  };
+  const { doc } = await manuscript({ site });
+  const translated = () => waitUntil(() => doc.getSnapshot().run.phase === 'done' && doc.getSnapshot().draft.target === 'EN 第一段\n\nEN 第二段', 500);
+  doc.editText('source', PIECES.join('\n\n'));
+  doc.startTranslateRun();
+  await translated();
+  assert.equal(lost.DB.row().character_used, characters);
+  assert.equal(stored.size, 0, 'nothing is left in the browser once all of it has arrived');
+  doc.editText('target', '');
+  doc.startTranslateRun();
+  await translated();
+  assert.equal(lost.DB.row().character_used, 2 * characters, 'asked for anew');
+  doc.dispose();
+
+  // Two pages that each made a number, as nothing was unfinished when they first asked: finishing one leaves that of the other.
+  const [one, other] = [translationNumber(true), translationNumber(true)];
+  one.take();
+  one.finish();
+  const kept = other.take();
+  one.take();
+  other.arrived();
+  one.finish();
+  assert.deepEqual([...stored.values()], [kept]);
+});
+
+test('translating again over a translation is charged, also on a page that finds the number of an earlier one', async t => {
+  const stored = browserStorage(t);
+  const pool = await manuscript();
+  const used = () => pool.DB.row().character_used;
+  // Everything asked for is charged; `arrives` is how many units reach the page before the connection is lost.
+  let arrives;
+  const site = async (_path, input, options) => {
+    pool.DB.advance(60);
+    const events = (await (await proxyDocumentTranslationRequest({ ...pool, input, run: options.run })).text()).split(/(?<=\n\n)/u);
+    const ends = events.flatMap((event, at) => (event.startsWith('event: segment') ? [at + 1] : []));
+    if (arrives >= ends.length) return new Response(events.join(''), { headers: SSE_HEADERS });
+    const seen = [events.slice(0, arrives ? ends[arrives - 1] : 1).join('')];
+    return new Response(new ReadableStream({
+      pull(controller) {
+        if (seen.length) controller.enqueue(new TextEncoder().encode(seen.pop()));
+        else controller.error(new TypeError('terminated'));
+      },
+    }), { headers: SSE_HEADERS });
+  };
+  const open = async (source, target = '') => {
+    const { doc } = await manuscript({ site });
+    doc.editText('source', source);
+    if (target) doc.editText('target', target);
+    return doc;
+  };
+  const [one, both] = [PIECES[0], PIECES.join('')].map(text => Array.from(text).length);
+
+  // A long manuscript, saved with its first part translated and opened in a new page.
+  arrives = 1;
+  let doc = await open(PIECES.join('\n\n'));
+  doc.startTranslateRun();
+  await waitUntil(() => doc.getSnapshot().run.phase === 'stopped', 500);
+  assert.equal(doc.getSnapshot().draft.target, 'EN 第一段\n\n');
+  assert.equal(used(), both);
+  assert.equal(stored.size, 1);
+  doc.dispose();
+  arrives = Infinity;
+  doc = await open(PIECES.join('\n\n'), 'EN 第一段');
+  await doc.retranslate();
+  await waitUntil(() => doc.getSnapshot().run.phase === 'done', 500);
+  assert.equal(used(), 2 * both);
+  doc.dispose();
+
+  // A short text. What was charged for on this page and did not arrive is still free the next time.
+  arrives = 0;
+  doc = await open(PIECES[0]);
+  await doc.translateInReview();
+  assert.equal(used(), 2 * both + one);
+  assert.equal(stored.size, 1);
+  doc.dispose();
+  doc = await open(PIECES[0], 'An older translation.');
+  await doc.retranslate();
+  assert.equal(used(), 2 * both + 2 * one);
+  assert.equal(doc.getSnapshot().draft.target, 'An older translation.');
+  arrives = Infinity;
+  await doc.retranslate();
+  assert.equal(doc.getSnapshot().draft.target, 'EN 第一段');
+  assert.equal(used(), 2 * both + 2 * one);
+  doc.dispose();
+  pool.doc.dispose();
+  pool.DB.close();
+});
+
+test('continuing translation after restoring a local draft reuses the unfinished number without charging again', async t => {
+  const stored = browserStorage(t);
+  const pool = await manuscript();
+  const used = () => pool.DB.row().character_used;
+  let arrives = 1;
+  const site = async (_path, input, options) => {
+    pool.DB.advance(60);
+    const events = (await (await proxyDocumentTranslationRequest({ ...pool, input, run: options.run })).text()).split(/(?<=\n\n)/u);
+    const ends = events.flatMap((event, at) => (event.startsWith('event: segment') ? [at + 1] : []));
+    if (arrives >= ends.length) return new Response(events.join(''), { headers: SSE_HEADERS });
+    const seen = [events.slice(0, arrives ? ends[arrives - 1] : 1).join('')];
+    return new Response(new ReadableStream({
+      pull(controller) {
+        if (seen.length) controller.enqueue(new TextEncoder().encode(seen.pop()));
+        else controller.error(new TypeError('terminated'));
+      },
+    }), { headers: SSE_HEADERS });
+  };
+  const both = Array.from(PIECES.join('')).length;
+
+  const first = (await manuscript({ site })).doc;
+  first.editText('source', PIECES.join('\n\n'));
+  first.startTranslateRun();
+  await waitUntil(() => first.getSnapshot().run.phase === 'stopped', 500);
+  assert.equal(used(), both);
+  assert.equal(stored.size, 1);
+  const saved = first.save();
+  assert.ok(saved);
+  first.dispose();
+
+  arrives = Infinity;
+  const restored = (await manuscript({ site })).doc;
+  assert.equal((await restored.importFile(makeDraftFile(saved.content), { localDraft: true })).status, 'imported');
+  restored.startTranslateRun();
+  await waitUntil(() => restored.getSnapshot().run.phase === 'done', 500);
+  assert.equal(restored.getSnapshot().draft.target, 'EN 第一段\n\nEN 第二段');
+  assert.equal(used(), both, 'continuing a restored draft must reuse the unfinished number and not charge again');
+  assert.equal(stored.size, 0, 'finishing the resumed translation removes the stored number');
+  restored.dispose();
+  pool.doc.dispose();
+  pool.DB.close();
+});
+
 test('a connection lost while paused leaves the unit on its way untranslated instead of failing it', async () => {
   // An event the page cannot read is no lost connection: the pause stays, and the failure still shows.
   const unreadable = c => c.enqueue(new TextEncoder().encode('event: bogus\ndata: {}\n\n'));
@@ -1687,6 +1855,56 @@ test('a connection lost while paused leaves the unit on its way untranslated ins
     assert.deepEqual(asked.map(body => body.done?.length ?? 0), [0, 1]);
     doc.dispose();
     DB.close();
+  }
+});
+
+test('a paragraph pasted while a manuscript is translated stops the run at once, and which it is is asked', async () => {
+  const below = { sent: 4, target: 'New 1.\n\nPasted.', edit: doc => doc.editText('target', 'New 1.\n\nPasted.') };
+  const pasted = {
+    'before the first unit is written': { sent: 3, target: 'Pasted.', edit: doc => doc.editText('target', 'Pasted.') },
+    'before the second unit is asked for': below,
+    'before the connection is lost': { ...below, lost: true },
+    'after the source changed too': {
+      sent: 3, target: 'Pasted.',
+      edit: doc => { doc.editText('source', `${LONG_PARAGRAPHS.join('\n\n')}完。`); doc.editText('target', 'Pasted.'); },
+    },
+  };
+  for (const [when, { sent, target, edit, lost }] of Object.entries(pasted)) {
+    const requests = [];
+    const streamPost = async (path, body) => new Response(new ReadableStream({
+      start(controller) {
+        const events = frames(body, (text, unit, n) => `New ${n + 1}.`, { drafts: ['PROVISIONAL.'] });
+        requests.push({
+          open: true,
+          send: count => controller.enqueue(new TextEncoder().encode(events.splice(0, count).join(''))),
+          left: () => events.length,
+          lose() { this.open = false; controller.close(); },
+        });
+      },
+      cancel() { requests.at(-1).open = false; },
+    }), { headers: SSE_HEADERS });
+    const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost });
+    const shown = () => doc.getSnapshot();
+    doc.editText('source', LONG_PARAGRAPHS.join('\n\n'));
+    doc.startTranslateRun();
+    await waitUntil(() => requests.length, 500);
+    requests[0].send(sent); // start, the first unit, its draft, and perhaps its translation
+    await waitUntil(() => (sent < 4 ? shown().segmentDraft : shown().draft.target), 500);
+    edit(doc);
+    if (lost) requests[0].lose();
+    else requests[0].send(1); // one event more, and the server does not end the stream
+    await waitUntil(() => shown().run.phase === 'stopped', 500);
+    assert.deepEqual([requests[0].open, shown().draft.target, shown().run.stopCode, shown().notice, doc.resumableTranslate()],
+      [false, target, 'translateTargetChanged', 'sem:translateTargetChanged', 'ask'], when);
+
+    if (when === 'before the first unit is written') {
+      doc.startTranslateRun({ start: 0, count: 1 });
+      await waitUntil(() => requests.length === 2, 500);
+      requests[1].send(requests[1].left());
+      await waitUntil(() => shown().run.phase === 'done', 500);
+      assert.deepEqual([shown().draft.target, shown().notice], ['New 1.\n\nPasted.\n\nNew 2.', 'sem:translateRunDone']);
+    }
+    doc.dispose();
   }
 });
 
@@ -2138,6 +2356,37 @@ test('receipts follow edits: a rename translates nothing, a corrected machine pa
   doc.dispose();
 });
 
+test('a translation typed from the top is gone on with unasked, and the text is not called translated while another stretch is asked about', async () => {
+  const route = documentRoute(text => `[${text}]`);
+  const typing = createWorkbenchController();
+  const doc = createWorkbenchController({ streamPost: route.streamPost });
+  const finish = async missing => {
+    route.calls.length = 0;
+    doc.startTranslateRun(missing);
+    await waitUntil(() => doc.getSnapshot().run.phase === 'done');
+    return route.calls.map(call => plan(call.body).text).join('|');
+  };
+  typing.editText('source', '甲。\n\n乙。\n\n丙。\n\n丁。');
+  typeInto(typing, 'A.');
+  assert.equal(typing.resumableTranslate(), 'known');
+  // The file holds which paragraph that is, not how it was written.
+  await doc.importFile(fileFromText('typed.json', typing.save().content));
+  assert.equal(doc.resumableTranslate(), 'known');
+  assert.equal(await finish(), '乙。\n\n丙。\n\n丁。');
+  assert.equal(doc.getSnapshot().draft.target, 'A.\n\n[乙。\n\n丙。\n\n丁。]');
+  assert.equal(doc.getSnapshot().notice, 'sem:translateRunDone');
+
+  load(doc, {
+    source: '甲。\n\n乙。\n\n丙。\n\n丁。\n\n戊。', target: 'A.\n\nC.\n\nE.', direction: 'en',
+    alignments: [{ source: { start: 8, end: 10, text: '丙。' }, target: { start: 4, end: 6, text: 'C.' } }],
+  });
+  assert.equal(await finish({ start: 4, count: 1 }), '乙。');
+  assert.equal(doc.resumableTranslate(), 'ask');
+  assert.notEqual(doc.getSnapshot().notice, 'sem:translateRunDone');
+  assert.equal(await finish({ start: 12, count: 1 }), '丁。');
+  assert.deepEqual([doc.resumableTranslate(), doc.getSnapshot().notice], [null, 'sem:translateRunDone']);
+});
+
 test('receipts follow edits: a paragraph typed inside a unit is translated alone, and a rename along one line keeps both units', async () => {
   const route = documentRoute(text => text.split('\n\n').map(line => `The ${line.slice(0, 1)} hall. Jinhsi returns.`).join('\n\n'));
   const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
@@ -2204,7 +2453,7 @@ test('unknown-origin and human-edited translations are never auto-replaced, and 
   await liveDoc.startTranslateRun();
   await waitUntil(() => route.calls.length === 1, 500);
   // User types a translation for the first paragraph while the whole 3-paragraph unit is in flight.
-  liveDoc.editText('target', 'My first.');
+  typeInto(liveDoc, 'My first.');
   release();
   await waitUntil(() => !isRunActive(liveDoc.getSnapshot().run), 500);
   assert.equal(liveDoc.getSnapshot().run.phase, 'done');

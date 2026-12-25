@@ -307,10 +307,9 @@ and it opens the connection through an explicitly empty proxy handler: this
 service inherits the operator's `.env`, and a host that sets `HTTP_PROXY` would
 otherwise send a loopback probe through the proxy and fail it.
 
-`deploy/Dockerfile` must not gain a `HEALTHCHECK` line. The image-configuration
-gate in `scripts/component_artifact.py` refuses an image whose config declares a
-`Healthcheck`, and an image-level probe would also apply to the builder and to
-every `device` one-shot container that legitimately exits immediately. The
+`deploy/Dockerfile` must not gain a `HEALTHCHECK` line: an image-level probe
+would also apply to the builder and to every `device` one-shot container that
+legitimately exits immediately. The
 probe therefore belongs to the service, which is the only thing with a port.
 
 Logging is bounded rotation:
@@ -858,19 +857,12 @@ count rather than a query against the file.
 
 ### Cost Topology
 
-The API's budgets are per process and are NOT shared with any standalone
-`WuwaTerm-Telegram` or other external process:
+The API's budgets are per process, and every client draws on them; see
+[cost topology](architecture.md#cost-topology-budgets-are-per-process).
 
 | Process | Model concurrency | Model calls per minute |
 |---|---|---|
 | `wuwaterm-api` | `WUWATERM_API_LLM_MAX_CONCURRENCY` (default 2) | `WUWATERM_API_LLM_CALLS_PER_MINUTE` (default 30) |
-| Standalone `WuwaTerm-Telegram` (if deployed separately) | configured in its own container (`WUWATERM_LLM_MAX_CONCURRENCY`) | independent per-process limits in that product |
-
-When standalone `WuwaTerm-Telegram` runs alongside `wuwaterm-api` against the
-same upstream model account, the worst case for the host is the SUM of the
-processes, never one shared ceiling. Nothing in `wuwaterm-api` coordinates with
-an external process; if a single global budget is ever needed, that is a new
-mechanism, not a configuration change.
 
 ## Runtime-only updates
 
@@ -1000,9 +992,7 @@ rollback journal cannot be replayed over a later full deployment.
 The updater and its Python write helpers refuse leftover retired component
 deployment markers (`.deploy_current`, `.deployments/.component-*`, or non-empty
 component staging/attempt directories), including malformed or symlinked
-records, as well as unresolved completed-artifact acquisition attempts under
-`.deployments/artifacts/attempts/`. Clean up or resolve those records before
-running deployment; do not run an older raw updater to bypass this boundary.
+records. Clean up or resolve those records before running deployment; do not run an older raw updater to bypass this boundary.
 
 Manifest CLI write commands require the same inherited FD 9 and confine their
 write paths to the physical deployment root: the directory above `releases/`.
