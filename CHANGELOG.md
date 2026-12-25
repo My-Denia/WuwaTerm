@@ -29,9 +29,10 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   4.0); proper names and terms that official text capitalizes, uses both ways,
   or rarely quotes keep their dictionary spelling. Needs a rebuilt `terms.db`;
   see Upgrade.
-- Post-translation retry now runs only to restore missing content (an empty
-  answer, missing paragraphs, a lost placeholder, or broken tags) instead of
-  rewriting already-valid translations:
+- Post-translation retry now runs only to restore missing content instead of
+  rewriting already-valid translations. It covers broken paired tags in both
+  directions, and missing paragraphs or lost placeholders such as `%s` in
+  English to Chinese:
   - English gender switches such as `{Male=his;Female=her}` are no longer
     written back into Chinese translations, and a changed switch or an extra
     placeholder no longer triggers a second model call.
@@ -81,13 +82,21 @@ Telegram 0.19.1 all work with Core 0.42.0 without upgrading clients first.
 4.0.0. Existing 0.41.0 databases stay readable until rebuilt, so local installs
 can keep looking up terms during the update.
 
-- **Installed with `setup.sh`:** back up both databases first, because the
-  script replaces them without keeping a copy. Then check out `v0.42.0` and run
-  `./deploy/setup.sh` with the options you used before:
+- **Installed with `setup.sh`:** back up both databases first:
 
   ```bash
   mkdir -p backup && cp -p data/terms.db data/knowledge.db backup/
   ```
+
+  Then check out `v0.42.0` and run `./deploy/setup.sh` with the options you
+  used before. The script checks both `data/terms.db` and `data/knowledge.db`
+  against `v0.42.0`, rebuilds outdated databases into temporary candidate files
+  while the running service keeps serving lookups, verifies each candidate, and
+  replaces the live files atomically before restarting `wuwaterm-api` (a few
+  seconds of downtime). If a rebuild fails, the previous databases stay
+  untouched and the script reports the failure. An existing 4.0.0 checkout in
+  `data/wutheringdata` is reused with minimal download; if missing,
+  `refresh-data` fetches roughly 1 GB of official game data.
 
 - **Managed server:** run `sh deploy/vps-update.sh`. It backs up both databases
   and restores them if the update fails. `deploy/vps-update.sh --runtime-only`
@@ -107,7 +116,10 @@ can keep looking up terms during the update.
 pre-upgrade database backups (`terms.db` and `knowledge.db`). Web 0.25.0 can
 stay untouched (no Web/Core rollback order is needed between 0.42.0 and 0.41.0;
 still do not roll Web back to 0.24.0 while Core is 0.41.0 or newer). Saved term
-checks will be checked again.
+checks will be checked again. On Windows, click **恢复内置** and restart; the
+rebuilt databases keep working with the built-in Core. Windows 0.28.0 shows the
+supplemental-data banner again, which you can ignore. Updating there rebuilds
+the older content, so update once more after returning to 0.42.0.
 
 ## 0.41.0 - 2026-12-25
 

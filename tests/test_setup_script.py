@@ -34,7 +34,40 @@ case "$*" in
     printf 'device_name: %s\\n' "$dev_name"
     printf 'scopes: translate,meta\\n'
     printf 'created_at: 2026-01-01T00:00:00Z\\n' ;;
-  *"build-db"*) : > "$STUB_ROOT/data/terms.candidate.db" ;;
+  *"build-db"*)
+    if [ "${STUB_TERMS_BUILD_FAIL:-0}" = 1 ]; then
+      printf 'Error: simulated build-db failure\\n' >&2
+      exit 1
+    fi
+    if [ "${STUB_TERMS_BUILD_SYMLINK:-0}" = 1 ]; then
+      ln -sf /etc/passwd "$STUB_ROOT/data/terms.candidate.db"
+    else
+      printf '%s\\n' "${STUB_TERMS_BUILD_CONTENT:-built-terms}" > "$STUB_ROOT/data/terms.candidate.db"
+    fi
+    if [ "${STUB_TERMS_BUILD_WRITE_CANDIDATE_SIDECARS:-0}" = 1 ]; then
+      printf 'cand-wal\\n' > "$STUB_ROOT/data/terms.candidate.db-wal"
+      printf 'cand-shm\\n' > "$STUB_ROOT/data/terms.candidate.db-shm"
+      printf 'cand-journal\\n' > "$STUB_ROOT/data/terms.candidate.db-journal"
+    fi ;;
+  *"scripts/verify_db.py"*)
+    case "$*" in
+      *"wuwaterm-api"*)
+        api_terms_fail="${STUB_API_TERMS_VERIFY_FAIL:-${STUB_TERMS_EXISTING_VERIFY_FAIL:-0}}"
+        if [ "$api_terms_fail" = 1 ]; then
+          printf 'Error: simulated api verify_db failure\\n' >&2
+          exit 1
+        fi ;;
+      *"wuwaterm-builder"*)
+        if [ "${STUB_TERMS_EXISTING_VERIFY_FAIL:-0}" = 1 ]; then
+          printf 'Error: simulated builder verify_db failure\\n' >&2
+          exit 1
+        fi ;;
+    esac ;;
+  *"verify-db"*)
+    if [ "${STUB_TERMS_CANDIDATE_VERIFY_FAIL:-0}" = 1 ]; then
+      printf 'Error: simulated candidate verify-db failure\\n' >&2
+      exit 1
+    fi ;;
   *"build-kb"*)
     if [ "${STUB_KB_BUILD_FAIL:-0}" = 1 ]; then
       printf 'Error: simulated build-kb failure\\n' >&2
@@ -2380,3 +2413,80 @@ def test_configured_knowledge_orphan_destination_sidecar_blocks_initial_build(in
     assert "data/knowledge.db-wal" in result.stderr and "orphaned" in sl and "sqlite" in sl and "checkpoint" not in sl
     assert wal_path.exists() and not (data / "knowledge.db").exists()
     assert "wuwaterm-builder" not in docker_log(install_root) and "up -d" not in docker_log(install_root)
+
+
+# ------------------------------------------------------------ terms.db rebuild checks
+
+def test_existing_terms_db_with_matching_builder_is_not_rebuilt(install_root):
+    data = _seed_kb(install_root, terms_text="current-terms", kb_bytes=b"verified-kb")
+    terms_path = data / "terms.db"
+    orig_ino = terms_path.stat().st_ino
+
+    result = run_setup(install_root)
+
+    assert result.returncode == 0, result.stderr
+    log = docker_log(install_root)
+    assert "run --rm -T --no-deps --entrypoint python wuwaterm-api scripts/verify_db.py /app/data/terms.db --require-current-builder" in log
+    assert "wuwaterm-builder" not in log
+    assert "refresh-data" not in log and "build-db" not in log
+    assert terms_path.read_text(encoding="utf-8") == "current-terms"
+    assert terms_path.stat().st_ino == orig_ino
+
+
+def test_outdated_terms_db_rebuilds_atomically_via_candidate(install_root):
+    data = _seed_kb(install_root, terms_text="old-builder-terms", kb_bytes=b"stale-kb")
+    terms_path = data / "terms.db"
+    kb_path = data / "knowledge.db"
+
+    result = run_setup(
+        install_root,
+        env={
+            "STUB_TERMS_EXISTING_VERIFY_FAIL": "1",
+            "STUB_TERMS_BUILD_CONTENT": "rebuilt-terms-v3",
+            "STUB_KB_EXISTING_VERIFY_FAIL": "1",
+            "STUB_KB_BUILD_CONTENT": "rebuilt-kb-v2",
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    log = docker_log(install_root)
+    verify_cmd = "scripts/verify_db.py /app/data/terms.db --require-current-builder"
+    assert f"run --rm -T --no-deps --entrypoint python wuwaterm-api {verify_cmd}" in log
+    assert f"run --rm -T --no-deps --entrypoint python wuwaterm-builder {verify_cmd}" in log
+    assert log.count("wuwaterm-builder refresh-data") == 1
+    assert "-e WUWATERM_DB_PATH=/app/data/terms.candidate.db wuwaterm-builder build-db --atomic" in log
+    assert "-e WUWATERM_DB_PATH=/app/data/terms.candidate.db wuwaterm-builder verify-db --require-current-builder" in log
+    assert terms_path.read_text(encoding="utf-8").strip() == "rebuilt-terms-v3"
+    assert kb_path.read_text(encoding="utf-8").strip() == "rebuilt-kb-v2"
+    assert not (data / "terms.candidate.db").exists()
+
+
+@pytest.mark.parametrize(("failure_env", "expected_msg"), [
+    ({"STUB_TERMS_BUILD_FAIL": "1"}, "failed to rebuild data/terms.db"),
+    ({"STUB_TERMS_CANDIDATE_VERIFY_FAIL": "1"}, "failed verify-db"),
+    ({"STUB_TERMS_BUILD_SYMLINK": "1"}, "regular file"),
+])
+def test_terms_db_rebuild_failure_keeps_existing_database_untouched(install_root, failure_env, expected_msg):
+    data = _seed_kb(install_root, terms_text="previous-terms", kb_bytes=b"previous-kb")
+    terms_path = data / "terms.db"
+    orig_ino = terms_path.stat().st_ino
+
+    result = run_setup(
+        install_root,
+        env={
+            "STUB_TERMS_EXISTING_VERIFY_FAIL": "1",
+            "STUB_TERMS_BUILD_WRITE_CANDIDATE_SIDECARS": "1",
+            **failure_env,
+        },
+    )
+
+    assert result.returncode == 1
+    assert expected_msg in result.stderr
+    assert "kept untouched" in result.stderr
+    assert terms_path.read_text(encoding="utf-8") == "previous-terms"
+    assert terms_path.stat().st_ino == orig_ino
+    assert (data / "knowledge.db").read_text(encoding="utf-8") == "previous-kb"
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        cand = data / f"terms.candidate.db{suffix}"
+        assert not cand.exists() and not cand.is_symlink()
+    assert "up -d" not in docker_log(install_root)
