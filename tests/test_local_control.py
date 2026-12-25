@@ -1994,18 +1994,27 @@ def test_local_upgrade_from_old_manifest_fetches_only_missing_tables_and_complet
                         source_game_version=profile.expected_game_version, pinned_commit=profile.pinned_commit)
 
     fetched: list[str] = []
+    seed_dirs: list[object] = []
     fail_http = [True]
     real_fetch = ds_mod.fetch_pinned_source_http
 
     def _handler(request: httpx.Request) -> httpx.Response:
+        # New revision dir must not receive a copied terms.db before download finishes
+        # (otherwise a SIGKILL mid-download leaves a half-baked revision that beats old_rev in cleanup).
+        for entry in layout.revisions_dir.iterdir():
+            if entry.name != old_rev:
+                assert not (entry / "terms.db").exists()
         if fail_http[0]:
             return httpx.Response(503)
         rel = str(request.url).split(f"/{profile.pinned_commit}/", 1)[1]
         fetched.append(rel)
         return httpx.Response(200, content=payloads[rel])
 
-    monkeypatch.setattr(ds_mod, "fetch_pinned_source_http",
-                        lambda *a, **kw: real_fetch(*a, **kw, transport=httpx.MockTransport(_handler)))
+    def _wrapped_fetch(*args, **kwargs):
+        seed_dirs.append(kwargs.get("seed_dir"))
+        return real_fetch(*args, **kwargs, transport=httpx.MockTransport(_handler))
+
+    monkeypatch.setattr(ds_mod, "fetch_pinned_source_http", _wrapped_fetch)
     monkeypatch.setattr("wuwaterm.builder.build_database_atomic",
                         lambda *_a, **_kw: pytest.fail("current terms.db must be reused"))
     monkeypatch.setattr(kb_mod, "load_curated_aliases", lambda *_a, **_kw: ())
@@ -2016,6 +2025,7 @@ def test_local_upgrade_from_old_manifest_fetches_only_missing_tables_and_complet
         assert runtime.generation.terms_builder_current is True
         assert runtime.generation.knowledge_builder_current is True
         assert runtime.generation.source_manifest_current is False
+        assert runtime.status()["data_current"] is False
 
         # Failed incremental download keeps old revision live and usable.
         assert runtime.request_update(force=False) is True
@@ -2025,12 +2035,18 @@ def test_local_upgrade_from_old_manifest_fetches_only_missing_tables_and_complet
         assert runtime.generation.revision == old_rev
         assert runtime.generation.term_service.term_count() == len(RECORDS)
 
+        # force=True must not reuse the incomplete cache as seed_dir.
+        assert runtime.request_update(force=True) is True
+        runtime._update_thread.join(20.0)
+        assert seed_dirs[-1] is None
+
         # Retry fetches only the 15 missing files, reuses terms.db, publishes complete KB.
         fail_http[0] = False
         assert runtime.request_update(force=False) is True
         runtime._update_thread.join(30.0)
         status = runtime.status()
         assert status["state"] == "ready" and status["revision"] != old_rev
+        assert status["data_current"] is True
         assert set(fetched) == archive_only
         assert runtime.generation.source_manifest_current is True
 

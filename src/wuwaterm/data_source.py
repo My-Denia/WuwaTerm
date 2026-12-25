@@ -655,18 +655,19 @@ def refresh_data(
     return dest_path
 
 
-def _collect_reusable_seed_files(
+def _stage_reusable_seed_files(
     seed_dir: Path,
+    staging_dir: Path,
     profile: SourceProfile,
     target_commit: str,
     manifest: Sequence[str],
-) -> dict[str, tuple[Path, str]]:
-    """Return verified ``rel_path -> (path, sha256)`` entries from a prior HTTP cache.
+) -> dict[str, str]:
+    """Verify cached HTTP source files and stage them into ``staging_dir``.
 
-    Used when the manifest grows on the same pinned commit so an upgrade
-    fetches only the missing files instead of re-downloading the whole tree.
-    Any mismatch in metadata, commit, profile, repo URL, or file digest drops
-    that file (or the whole seed) so it is fetched fresh over HTTPS.
+    Returns ``rel_path -> sha256`` for every manifest file staged from
+    ``seed_dir``. Any mismatch in metadata, commit, profile, repo URL, or file
+    digest skips that file (or the whole seed) so it is fetched fresh over
+    HTTPS.
     """
     if seed_dir.is_symlink() or not seed_dir.is_dir():
         return {}
@@ -685,7 +686,7 @@ def _collect_reusable_seed_files(
         return {}
     files_obj: dict[str, str] = raw_meta["files"]
     root_resolved = seed_dir.resolve(strict=False)
-    reusable: dict[str, tuple[Path, str]] = {}
+    staged: dict[str, str] = {}
     for rel_path in manifest:
         expected_sha = files_obj.get(rel_path)
         if not expected_sha:
@@ -696,21 +697,18 @@ def _collect_reusable_seed_files(
         if not candidate.resolve(strict=False).is_relative_to(root_resolved):
             continue
         try:
-            actual_sha = _sha256_file(candidate)
+            if _sha256_file(candidate) != expected_sha:
+                continue
+            dst = staging_dir / rel_path
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.link(candidate, dst)
+            except OSError:
+                shutil.copyfile(candidate, dst)
         except OSError:
             continue
-        if actual_sha != expected_sha:
-            continue
-        reusable[rel_path] = (candidate, expected_sha)
-    return reusable
-
-
-def _stage_seeded_file(src: Path, dst: Path) -> None:
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        os.link(src, dst)
-    except OSError:
-        shutil.copyfile(src, dst)
+        staged[rel_path] = expected_sha
+    return staged
 
 
 def fetch_pinned_source_http(
@@ -986,21 +984,15 @@ def fetch_pinned_source_http(
             return rel_path, digest
 
     try:
-        file_hashes: dict[str, str] = {}
-        reusable_seed = (
-            _collect_reusable_seed_files(
-                Path(seed_dir), profile, target_commit, manifest
+        file_hashes = (
+            _stage_reusable_seed_files(
+                Path(seed_dir), staging_dir, profile, target_commit, manifest
             )
             if seed_dir is not None
             else {}
         )
-        for rel_path, (seed_file, digest) in reusable_seed.items():
-            _stage_seeded_file(seed_file, staging_dir / rel_path)
-            file_hashes[rel_path] = digest
-        completed_files = len(reusable_seed)
-        to_fetch = [
-            rel_path for rel_path in manifest if rel_path not in reusable_seed
-        ]
+        completed_files = len(file_hashes)
+        to_fetch = [rel_path for rel_path in manifest if rel_path not in file_hashes]
         _report_progress()
         if to_fetch:
             own_client = client is None

@@ -369,7 +369,7 @@ def test_fetch_pinned_source_http_writes_manifest_and_builds_non_git(
 
     prefix = "https://mirror.example.invalid/ww-data/"
     # Seeding from the previous cache fetches only the newly required files
-    # and falls back to copying when hard-linking is unavailable (e.g. NTFS/EXDEV).
+    # and falls back to copying when hard-linking is unavailable (e.g. EXDEV/FAT32).
     seeded_seen: list[str] = []
     seeded_dest = tmp_path / "http-source-seeded"
     with monkeypatch.context() as no_link:

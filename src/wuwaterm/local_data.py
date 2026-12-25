@@ -971,27 +971,16 @@ def update_revision(
             check_cancelled()
             source: Path | None = None
             seed_source: Path | None = None
-            reused_terms = False
             if pinned_active is not None:
                 candidate_source = layout.source_dir(pinned_active.revision)
                 try:
                     inspect_data_source(candidate_source, profile.name)
                 except Exception:  # noqa: BLE001 - incomplete cache seeds incremental fetch
-                    if candidate_source.is_dir():
+                    if not force and candidate_source.is_dir():
                         seed_source = candidate_source
                 else:
-                    source = candidate_source
-                if reuse_terms and reusable is not None:
-                    try:
-                        shutil.copyfile(
-                            layout.terms_db_path(reusable.revision), terms_db
-                        )
-                        validate_terms_database(terms_db)
-                    except (OSError, LocalDataError):
-                        with contextlib.suppress(OSError):
-                            terms_db.unlink()
-                    else:
-                        reused_terms = True
+                    if not force or not pinned_active.knowledge:
+                        source = candidate_source
             if source is None:
                 fetch_pinned_source_http(
                     source_dir,
@@ -1002,6 +991,18 @@ def update_revision(
                 )
                 source = source_dir
             check_cancelled()
+            reused_terms = False
+            if reuse_terms and reusable is not None:
+                try:
+                    shutil.copyfile(
+                        layout.terms_db_path(reusable.revision), terms_db
+                    )
+                    validate_terms_database(terms_db)
+                except (OSError, LocalDataError):
+                    with contextlib.suppress(OSError):
+                        terms_db.unlink()
+                else:
+                    reused_terms = True
             if not reused_terms:
                 report("building_terms")
                 build_database_atomic(
