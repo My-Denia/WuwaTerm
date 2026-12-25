@@ -257,7 +257,7 @@ The previous matcher was `wuwaterm-cjk-matcher-v17` (`9841e27d…`). Its matcher
 
 The previous matcher was `wuwaterm-cjk-matcher-v18` (`05217de3…`). It stopped English number inflection on proper-name categories (`resonator` and speaker-only entries), in translation and in `review-v2`.
 
-`wuwaterm-cjk-matcher-v19` (`0d430b11…`) is the current label. One-character names in Traditional text are judged by their Simplified folding, by the same helper in translation and in `review-v2`. The folding table in `name_boundary.json` is learned only from character pairs that share a pronunciation, so a rewording such as `很夯` for `很火` is not read as a spelling.
+`wuwaterm-cjk-matcher-v19` (`0d430b11…`) is the current label. A one-character name is judged from both the written text and its Simplified folding, so Traditional prose is read like its Simplified writing; translation and `review-v2` use the same helper. The folding table in `name_boundary.json` is learned only from character pairs that share a pronunciation, so a rewording such as `很夯` for `很火` is not read as a spelling.
 
 ## A short name inside a longer, unrecorded name
 
