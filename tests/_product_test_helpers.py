@@ -117,6 +117,16 @@ def exclusion_metadata_json(rows: Iterable[Sequence[object]], **overrides: Any) 
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
+def lowercase_pairs_json(rows: Iterable[Sequence[object]]) -> str:
+    value = {
+        "version": 1,
+        "min_occurrences": 10,
+        "max_capitalized_ratio": [1, 5],
+        "pairs": [list(row) for row in rows],
+    }
+    return json.dumps(value, ensure_ascii=False)
+
+
 def set_metadata_value(db_path: Path, key: str, value: str) -> None:
     with connect(db_path) as conn:
         conn.execute(

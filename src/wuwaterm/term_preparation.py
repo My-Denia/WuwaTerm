@@ -175,6 +175,16 @@ class TermReference:
 Reference = TermReference
 
 
+def with_official_casing(
+    references: Sequence[TermReference], lowercase_english: frozenset[tuple[str, str]]
+) -> tuple[TermReference, ...]:
+    """Spell each English form the way official sentences do (士兵 = soldier)."""
+    return tuple(
+        replace(ref, en=ref.en.lower()) if (ref.zh, ref.en) in lowercase_english else ref
+        for ref in references
+    )
+
+
 @dataclass(frozen=True)
 class PreparedTerms:
     locked_text: str

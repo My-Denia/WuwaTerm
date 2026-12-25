@@ -280,7 +280,7 @@ LOCALIZED_TERMS_REVISION_VERSION = "wuwaterm-localized-terms-v1"
 # CHECK: DDL admitting ``zh-Hant`` is current, the older ja/ko-only CHECK
 # needs one rebuild. The flag does not enter either dictionary revision.
 TERMS_BUILDER_VERSION_KEY = "terms_builder_version"
-TERMS_BUILDER_VERSION = "2"
+TERMS_BUILDER_VERSION = "3"
 
 # Official BinData tables imported strictly as contextual references
 # (term_classification.derived_reference_only_sources): never hard-locked on
@@ -363,3 +363,16 @@ FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY = "free_text_lock_exclusions_zh"
 FREE_TEXT_LOCK_ZH_EXCLUSIONS_VERSION = 1
 FREE_TEXT_LOCK_ZH_MIN_OCCURRENCES = 10
 FREE_TEXT_LOCK_ZH_MAX_ALIGNED_RATIO = (1, 5)
+
+# (zh, en) pairs whose English official sentences write in lower case. The
+# dictionary stores a speaker label or an item name in title case
+# (士兵 = Soldier) although official prose writes "a soldier"; a zh->en prompt
+# reference copies the prose spelling so the model does not capitalize it. A
+# pair is listed when at least MIN_OCCURRENCES mid-sentence uses exist and fewer
+# than MAX_CAPITALIZED_RATIO of them are capitalized. Below that count a name
+# official text rarely uses looks like an ordinary word, so the dictionary
+# spelling stays.
+LOWERCASE_ENGLISH_PAIRS_KEY = "lowercase_english_pairs"
+LOWERCASE_ENGLISH_PAIRS_VERSION = 1
+LOWERCASE_ENGLISH_MIN_OCCURRENCES = 10
+LOWERCASE_ENGLISH_MAX_CAPITALIZED_RATIO = (1, 5)

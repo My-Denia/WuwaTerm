@@ -175,7 +175,8 @@ system/interface subset `_GENERIC_SPEAKER_SYSTEM_LABELS` (`公告`, `终端`,
 word: offered as a reference `视界 = The Eye (speaker)` teaches the model
 `The Eye` that ordinary prose then copies (`异常视界` is not *The Eye*). A
 role label such as `主角` or `众人` can still name a person, is still a
-useful soft reference, and stays in the prompt. The union `_GENERIC_SPEAKER_LABELS` is the one fact
+useful soft reference, and stays in the prompt, spelled as the next section
+describes. The union `_GENERIC_SPEAKER_LABELS` is the one fact
 source for both subsets; `generic_speaker_label_sources` feeds
 `review._automatic_term_exclusions_for`, and
 `generic_speaker_system_label_sources` feeds
@@ -193,6 +194,39 @@ speaker-prefix rewrite is unaffected; the no-model path no longer
 substitutes the three system/interface labels locally, and an HTML label
 line such as `视界：` loses its hint. A role label keeps both its reference
 and its local substitution.
+
+## Ordinary words are spelled as official sentences spell them (`zh->en` only)
+
+The dictionary stores a speaker label or an item name in title case
+(`士兵 = Soldier`, `羽毛 = Feather`). Offered like that, the model copies the
+capital into prose ("a Soldier opened the gate"), and a reader takes the word for a
+name. Official sentences write "a soldier".
+
+`build-db` therefore counts, for every pair, how official English lines spell
+the word when their Chinese line selects it. A use at the start of a sentence,
+a line, a quotation or a bracket is skipped unless it is lowercase, because the
+position decides that capital; a line repeated under several keys counts once;
+a capitalized use inside a longer name counts as capitalized. A pair with at
+least ten uses, fewer than one in five of them capitalized, goes into the
+`lowercase_english_pairs` metadata key. On game data 4.0 that is 89 pairs, 85 of
+them among the 11,506 capitalized pairs that can reach a prompt. The rule is
+measured, so a new version's words need no hand-written list.
+
+- `zh->en` references spell a listed pair in lower case, in every reference
+  section. Which references a request gets, their order, `en->zh`, exact lookup
+  and local substitution do not change.
+- `review-v2` treats the Chinese word as an ordinary word. Demanding the
+  capitalized form had reported a correct "soldier" as `needs_review`.
+- Everything else keeps the dictionary spelling: words official text uses both
+  ways (`升级 = Upgrade`, 94 lowercase and 138 capitalized uses) and words with
+  fewer than ten uses. Most of the latter are names that official sentences
+  rarely or never quote, which the counts cannot tell from a word such as
+  `画外音 = Narrator`.
+
+This is not a rule about whether a reference is right. How often official
+translators chose the word for its Chinese is not measured here, and no
+reference is added or removed; removing them was tried and lost correct names
+([#715](https://github.com/My-Denia/WuwaTerm/pull/715)).
 
 ## A one-character name does not name every compound containing it
 
@@ -258,7 +292,9 @@ The previous matcher was `wuwaterm-cjk-matcher-v17` (`9841e27d…`). Its matcher
 
 The previous matcher was `wuwaterm-cjk-matcher-v18` (`05217de3…`). It stopped English number inflection on proper-name categories (`resonator` and speaker-only entries), in translation and in `review-v2`.
 
-`wuwaterm-cjk-matcher-v19` (`0d430b11…`) is the current label. A one-character name is judged from both the written text and its Simplified folding, so Traditional prose is read like its Simplified writing; translation and `review-v2` use the same helper. The folding table in `name_boundary.json` is learned only from character pairs that share a pronunciation, so a rewording such as `很夯` for `很火` is not read as a spelling.
+The previous matcher was `wuwaterm-cjk-matcher-v19` (`0d430b11…`). A one-character name is judged from both the written text and its Simplified folding, so Traditional prose is read like its Simplified writing; translation and `review-v2` use the same helper. The folding table in `name_boundary.json` is learned only from character pairs that share a pronunciation, so a rewording such as `很夯` for `很火` is not read as a spelling.
+
+`wuwaterm-cjk-matcher-v20` (`e615614b…`) is the current label. Its matcher inputs are the `v19` ones; it moved because `review-v2` no longer asserts a word official sentences write in lower case, so a database with `lowercase_english_pairs` yields a different report for the same request.
 
 ## A short name inside a longer, unrecorded name
 

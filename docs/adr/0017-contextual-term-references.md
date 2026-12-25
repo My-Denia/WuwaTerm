@@ -270,6 +270,9 @@ withhold three of them. The matcher label moves to
 admission merged from main, so stored v12 resolution contexts go stale by
 the existing freshness rule.
 
+Role labels that stay references are spelled as official sentences spell them
+since 2026-12-25; see the last amendment.
+
 ## Amendment: a short name inside a longer, unrecorded one (2026-12-23)
 
 A reference that names the wrong person is worse than none: the model copied
@@ -327,3 +330,20 @@ Three wider or simpler rules were scored on the same data and rejected:
 Player spellings were split in halves, the rule chosen on one and scored on the
 other. Several versions were scored, so the second half is not a blind test any
 more.
+
+## Amendment: ordinary words keep their official lowercase (2026-12-25)
+
+A reference used to hand the model the dictionary spelling, which is title case
+even for an ordinary word, and the model copied it: "a Soldier opened the
+gate". In a blind comparison on twelve articles this was about a quarter
+of all required corrections; the same model called directly, without Core's
+prompt, made none of them. A `zh->en` reference now spells such a word the way official sentences do;
+the rule and its limits are in
+[translation reference admission](../translation-reference-admission.md#ordinary-words-are-spelled-as-official-sentences-spell-them-zh-en-only).
+
+Withholding these references instead was rejected. They carry word choices the
+model does not reliably make (`军需官 = Quartermaster`, `日晷 = Sundial`), and
+two earlier attempts to withhold references lost correct names. The casing rule
+itself was part of one of them
+([#715](https://github.com/My-Denia/WuwaTerm/pull/715)) and was withdrawn there
+because four cases were too few to judge it, not because it failed.

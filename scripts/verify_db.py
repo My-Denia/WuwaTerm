@@ -15,6 +15,7 @@ from wuwaterm.constants import (  # noqa: E402
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
     LOCALIZED_TERM_LANGS,
     LOCALIZED_TERMS_REVISION_KEY,
+    LOWERCASE_ENGLISH_PAIRS_KEY,
     REQUIRED_LOCALIZED_TERM_LANGS,
     get_source_profile,
     source_profile_choices,
@@ -29,6 +30,7 @@ from wuwaterm.normalize import normalize_text  # noqa: E402
 from wuwaterm.exclusion_metadata import (  # noqa: E402
     parse_free_text_lock_exclusions,
     parse_free_text_zh_lock_exclusions,
+    parse_lowercase_english_pairs,
 )
 
 
@@ -475,6 +477,11 @@ def verify_database(
                 conn, metadata, required=require_free_text_zh_exclusions
             )
         )
+        if LOWERCASE_ENGLISH_PAIRS_KEY in metadata:
+            try:
+                parse_lowercase_english_pairs(metadata[LOWERCASE_ENGLISH_PAIRS_KEY])
+            except (TypeError, ValueError) as exc:
+                errors.append(f"metadata {LOWERCASE_ENGLISH_PAIRS_KEY} is invalid: {exc}")
         if allow_legacy_schema:
             errors.extend(_schema_version_consistency_errors(conn, metadata))
         errors.extend(
@@ -597,6 +604,12 @@ def main() -> int:
     else:
         zh_count = len(parse_free_text_zh_lock_exclusions(zh_exclusions))
         print(f"{FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY}\t{zh_count} surfaces")
+    lowercase = metadata.get(LOWERCASE_ENGLISH_PAIRS_KEY)
+    if lowercase is None:
+        print(f"{LOWERCASE_ENGLISH_PAIRS_KEY}\tabsent")
+    else:
+        lowercase_count = len(parse_lowercase_english_pairs(lowercase))
+        print(f"{LOWERCASE_ENGLISH_PAIRS_KEY}\t{lowercase_count} pairs")
     with closing(_connect_read_only(Path(args.db))) as conn:
         tables = {
             str(row["name"])

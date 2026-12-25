@@ -112,8 +112,15 @@ candidate without the respective key, so the image's default
 the next full build replaces it. A database built before
 these keys existed, or written by `create_database` alone, keeps every surface
 lockable. A promoted database is what changes runtime behaviour: the code
-alone does not. Generated candidates
-remain ignored and are not distributed.
+alone does not.
+
+The same pass over the Chinese lines records, in the `lowercase_english_pairs`
+metadata key, the pairs whose English official sentences write in lower case
+([rule](translation-reference-admission.md#ordinary-words-are-spelled-as-official-sentences-spell-them-zh-en-only)).
+A database without it keeps the dictionary spelling; the verifier prints the
+number of pairs and rejects a malformed value.
+
+Generated candidates remain ignored and are not distributed.
 
 Dialogue rows from `speaker.json` are not all names. The builder drops rows
 holding a runtime substitution slot (`{PlayerName}`, `{message}`), rows

@@ -1,15 +1,15 @@
 """Strict parsers for the builder's free-text lock exclusion metadata.
 
 This module is shared policy infrastructure (SHARED layer): it owns the
-validation contract for the two versioned metadata keys the builder writes
+validation contract for the versioned metadata keys the builder writes
 and the sentence translator and the review engine both read. It must stay
 importable by every layer that consumes exclusion metadata without dragging
 translator, provider, lookup, storage, Telegram or builder dependencies —
 standard-library modules plus ``constants`` only.
 
-The parse contract is frozen: signatures, return values, validation
-predicates and error messages are byte-stable. ``sentence`` re-exports both
-parsers for existing callers; the bodies live here once.
+The parse contract of the two exclusion parsers is frozen: signatures, return
+values, validation predicates and error messages are byte-stable. ``sentence``
+re-exports both for existing callers; the bodies live here once.
 """
 
 from __future__ import annotations
@@ -24,6 +24,9 @@ from .constants import (
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_VERSION,
     FREE_TEXT_LOCK_ZH_MAX_ALIGNED_RATIO,
     FREE_TEXT_LOCK_ZH_MIN_OCCURRENCES,
+    LOWERCASE_ENGLISH_MAX_CAPITALIZED_RATIO,
+    LOWERCASE_ENGLISH_MIN_OCCURRENCES,
+    LOWERCASE_ENGLISH_PAIRS_VERSION,
 )
 
 
@@ -163,4 +166,43 @@ def parse_free_text_zh_lock_exclusions(value: str) -> tuple[tuple[str, int, int]
         if rows and surface <= rows[-1][0]:
             raise ValueError("zh exclusion surfaces must be unique and sorted")
         rows.append((surface, occurrences, aligned))
+    return tuple(rows)
+
+
+def parse_lowercase_english_pairs(
+    value: str,
+) -> tuple[tuple[str, str, int, int], ...]:
+    """Parse the pairs whose English official sentences write in lower case.
+
+    Returns ``(zh, en, occurrences, capitalized)`` rows. Raises ValueError
+    unless the value has the current version and parameters and every row is a
+    capitalized dictionary spelling that meets the rule it was built with.
+    """
+    data = json.loads(value)
+    pairs = data.get("pairs") if isinstance(data, dict) else None
+    if not isinstance(pairs, list) or (
+        data.get("version"),
+        data.get("min_occurrences"),
+        data.get("max_capitalized_ratio"),
+    ) != (
+        LOWERCASE_ENGLISH_PAIRS_VERSION,
+        LOWERCASE_ENGLISH_MIN_OCCURRENCES,
+        list(LOWERCASE_ENGLISH_MAX_CAPITALIZED_RATIO),
+    ):
+        raise ValueError("unsupported lowercase pair object")
+    numerator, denominator = LOWERCASE_ENGLISH_MAX_CAPITALIZED_RATIO
+    rows: list[tuple[str, str, int, int]] = []
+    for zh, en, occurrences, capitalized in pairs:
+        if not (
+            type(zh) is str
+            and any(map(_is_cjk_character, zh))
+            and type(en) is str
+            and en != en.lower()
+            and _is_exact_int(occurrences)
+            and _is_exact_int(capitalized)
+            and occurrences >= LOWERCASE_ENGLISH_MIN_OCCURRENCES
+            and 0 <= capitalized * denominator < occurrences * numerator
+        ):
+            raise ValueError("lowercase pair row does not meet the rule")
+        rows.append((zh, en, occurrences, capitalized))
     return tuple(rows)

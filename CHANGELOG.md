@@ -49,6 +49,16 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   `en_zh_soft_reference_categories`, neither it nor `build_translator` accepts
   `en_zh_protocol`, and the `wuwaterm.evidence` module is gone. The
   `en_zh_protocol` option had stopped changing any request.
+- Chinese-to-English prompts no longer offer ordinary words such as `士兵`,
+  `众人` or `雕像` in title case, which the model copied into sentences as if
+  they were names ("a Soldier opened the gate"). A term is now offered in lower
+  case when the game's own English sentences write it so; 85 terms change on
+  game data 4.0. Names and terms that official text capitalizes, uses both ways
+  or rarely quotes keep their spelling. This needs a rebuilt `terms.db`; the
+  full data update above covers it.
+- Checking a translation no longer reports the correct lowercase form of these
+  words. The matching rules are now `wuwaterm-cjk-matcher-v20`, so saved term
+  checks are out of date and are checked again.
 
 ## 0.41.0 - 2026-12-25
 
