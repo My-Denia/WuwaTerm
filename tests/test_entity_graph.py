@@ -110,7 +110,6 @@ def _make_terms_and_kb(
     terms_path = _terms_db(tmp_path / "terms.db", [
         TermRecord("resonator", "fixture", "1", "1", "今汐", "Jinhsi"),
         TermRecord("location", "fixture", "2", "2", "黑海岸", "Black Shores"),
-        TermRecord("resonator", "fixture", "3", "3", "椿", "Camellya"),
     ])
 
     rev = compute_terms_db_revision(terms_path)
@@ -150,8 +149,8 @@ def test_entity_graph_one_hop_boosts_anchored_candidate_and_ignores_everyday_wor
         graph = reader.entity_graph
         assert graph.node_count == 3
         assert graph.edge_count == 2
-        # Positive 1-hop disambiguation: 黑海岸 + 执花 anchor boosts standalone 「椿」 (Camellya)
-        sentence = "黑海岸的「椿」施放了执花。"
+        # Positive 1-hop disambiguation: 黑海岸 + 执花 anchor boosts 椿 (Camellya)
+        sentence = "黑海岸的椿施放了执花。"
         no_graph, no_graph_out = reader.query_with_diagnostics(
             sentence,
             locked_surfaces=("黑海岸",),

@@ -456,10 +456,10 @@ def _strip_leading_article(name: str) -> str:
 
 
 def is_fragment_alias_candidate(candidate: DomainKnowledgeCandidate) -> bool:
-    """True when an alias candidate's surface is a strict fragment of its full official name."""
-    if candidate.entity_type in ("echo_skill", "official_phrase"):
+    """True when an alias surface is a strict fragment of its full official name."""
+    if candidate.entity_type == "official_phrase" or candidate.evidence_tier != "exact_alias":
         return False
-    if candidate.evidence_tier != "exact_alias" or is_canonical_official_surface(candidate):
+    if is_canonical_official_surface(candidate):
         return False
     surface = candidate.source_surface.strip()
     if not surface:
@@ -470,27 +470,17 @@ def is_fragment_alias_candidate(candidate: DomainKnowledgeCandidate) -> bool:
             return False
         if candidate.trust_tier != "community_curated":
             return True
-        return (
-            candidate.entity_type in ("resonator", "monster", "weapon")
-            and len(surf_norm) == 2
-            and zh_norm.startswith(surf_norm)
+        return len(surf_norm) == 2 and (
+            candidate.entity_type == "echo_skill"
+            or (candidate.entity_type in ("resonator", "monster", "weapon") and zh_norm.startswith(surf_norm))
         )
     if candidate.trust_tier == "community_curated":
         return False
     norm_surface = " ".join(unicodedata.normalize("NFKC", surface).split())
     norm_en = " ".join(unicodedata.normalize("NFKC", candidate.en).split())
-    if not norm_surface or not norm_en:
+    if not (norm_surface and norm_en) or _strip_leading_article(norm_surface) == _strip_leading_article(norm_en):
         return False
-    if _strip_leading_article(norm_surface) == _strip_leading_article(norm_en):
-        return False
-    return (
-        re.search(
-            rf"(?<![A-Za-z0-9]){re.escape(norm_surface)}(?![A-Za-z0-9])",
-            norm_en,
-            re.IGNORECASE,
-        )
-        is not None
-    )
+    return re.search(rf"(?<![A-Za-z0-9]){re.escape(norm_surface)}(?![A-Za-z0-9])", norm_en, re.IGNORECASE) is not None
 
 
 def _candidate_spans_lowercase_for_capitalized_official(

@@ -1,7 +1,7 @@
 """Pure span and probe extraction for the companion ``knowledge.db`` reader.
 
 Every probe ``knowledge_db`` hands to SQLite is derived here: the exact-substring
-alias probes, the bounded 2-gram probes, and the FTS5 trigram phrases, each
+alias probes, the bounded 1/2-gram probes, and the FTS5 trigram phrases, each
 paired with the exact ``(start, end)`` span it came from in the original text.
 
 This is a pure matching layer: it imports no ``sqlite3``, opens no file and holds
@@ -33,6 +33,7 @@ _WHITESPACE_ONLY_RE = re.compile(r"[ \t\r\n]+")
 FTS_HIGHLIGHT_OPEN = "\x02"
 FTS_HIGHLIGHT_CLOSE = "\x03"
 
+_MAX_SHORT_UNIGRAM_PROBES = 4096
 _MAX_SHORT_BIGRAM_PROBES = 4096
 _MAX_ALIAS_PROBES = 4096
 MAX_FTS_PHRASES = 240
@@ -110,23 +111,33 @@ def _is_whitespace_gap(text: str, left_end: int, right_start: int) -> bool:
     )
 
 
-def extract_short_ngram_probes(text: str) -> dict[str, set[tuple[int, int]]]:
-    """Extract deduplicated ``{ngram: exact_source_spans}`` for 2-char stems."""
+def extract_short_ngram_probes(
+    text: str,
+) -> tuple[dict[str, set[tuple[int, int]]], dict[str, set[tuple[int, int]]]]:
+    """Extract deduplicated ``{ngram: exact_source_spans}`` for bigrams and unigrams."""
     bigrams: dict[str, set[tuple[int, int]]] = {}
+    unigrams: dict[str, set[tuple[int, int]]] = {}
 
     def record(value: str, span: tuple[int, int]) -> None:
         if len(value) == 2:
             _add_bounded_span(bigrams, _MAX_SHORT_BIGRAM_PROBES, value, span)
+        elif len(value) == 1:
+            _add_bounded_span(unigrams, _MAX_SHORT_UNIGRAM_PROBES, value, span)
 
     if (trimmed := _trimmed_span(text)) is not None:
         record(normalize_text(trimmed[0]), trimmed[1])
+
     for match in _CJK_RUN_RE.finditer(text):
         run, base = match.group(0), match.start()
         for idx in range(len(run) - 1):
             record(normalize_text(run[idx : idx + 2]), (base + idx, base + idx + 2))
+        for idx, ch in enumerate(run):
+            record(normalize_text(ch), (base + idx, base + idx + 1))
+
     for match in _LATIN_TOKEN_RE.finditer(text):
         record(normalize_text(match.group(0)), (match.start(), match.end()))
-    return bigrams
+
+    return bigrams, unigrams
 
 
 def iter_latin_token_spans(text: str) -> list[tuple[str, int, int]]:

@@ -878,6 +878,66 @@ def test_reference_tiers_demote_without_dropping_and_block_fragment_aliases():
     kept_zh = prepare_prompt_domain_knowledge_candidates(src_zh, (frag, real_alias))
     assert [c.source_surface for c in kept_zh] == ["老无冠"]
 
+    # 1b. Unfamiliar longer names must not inherit an existing resonator/weapon/
+    #     monster/echo_skill via a 2-char curated prefix/substring alias in prompts,
+    #     while gameplay term prefixes stay eligible.
+    unfamiliar_zh = "新角色星岚诺手持雷鸣剑，测试光噪机制。"
+    prefix_res = DomainKnowledgeCandidate(
+        entity_id="resonator:9901",
+        source_surface="星岚",
+        zh="星岚塔",
+        en="Starveil",
+        entity_type="resonator",
+        trust_tier="community_curated",
+        retrieval_channel="lexical_alias",
+        score=0.9,
+        evidence_tier="exact_alias",
+        matched_source_spans=((3, 5),),
+    )
+    prefix_echo = DomainKnowledgeCandidate(
+        entity_id="echo_skill:9902",
+        source_surface="雷鸣",
+        zh="幻形为雷鸣之鳞，连续攻击敌人造成导电伤害",
+        en="Transform into Thunder Scale and strike repeatedly",
+        entity_type="echo_skill",
+        trust_tier="community_curated",
+        retrieval_channel="lexical_alias",
+        score=0.9,
+        evidence_tier="exact_alias",
+        matched_source_spans=((8, 10),),
+    )
+    term_prefix = DomainKnowledgeCandidate(
+        entity_id="term:9903",
+        source_surface="光噪",
+        zh="光噪效应",
+        en="Spectro Frazzle",
+        entity_type="term",
+        trust_tier="community_curated",
+        retrieval_channel="lexical_alias",
+        score=0.9,
+        evidence_tier="exact_alias",
+        matched_source_spans=((14, 16),),
+    )
+    kept_unfamiliar = prepare_prompt_domain_knowledge_candidates(
+        unfamiliar_zh, (prefix_res, prefix_echo, term_prefix)
+    )
+    assert [c.source_surface for c in kept_unfamiliar] == ["光噪"]
+    built_unfamiliar = build_translation_prompt(
+        TranslationPlan(
+            source_text=unfamiliar_zh,
+            prepared_text=unfamiliar_zh,
+            locked_text=unfamiliar_zh,
+            locks=(),
+            references=(),
+            to_chinese=False,
+            domain_knowledge_candidates=(prefix_res, prefix_echo, term_prefix),
+        )
+    )
+    sys_unfamiliar = built_unfamiliar.messages[0]["content"]
+    assert "Starveil" not in sys_unfamiliar
+    assert "Thunder Scale" not in sys_unfamiliar
+    assert "光噪=Spectro Frazzle" in sys_unfamiliar
+
     # 2. Multi-word lowercase English entity soft candidates require game
     #    context (blocked in non-game prose, kept in game prose).
     non_game = "A black and white sheet of paper lay on Turing's desk."

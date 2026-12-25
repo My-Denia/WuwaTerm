@@ -1794,21 +1794,22 @@ class KnowledgeBaseReader:
     def _query_short_ngrams(
         self, text: str
     ) -> list[tuple[str, str, tuple[tuple[int, int], ...]]]:
-        bigrams = extract_short_ngram_probes(text)
+        bigrams, unigrams = extract_short_ngram_probes(text)
         hits: list[tuple[str, str, tuple[tuple[int, int], ...]]] = []
         seen: set[tuple[str, str]] = set()
-        for chunk in _iter_chunks(list(bigrams), _SQL_IN_CHUNK):
-            placeholders = ",".join("?" for _ in chunk)
-            rows = self._conn.execute(
-                f"SELECT ngram, entity_id, surface FROM kb_short_ngrams "
-                f"WHERE ngram_len = 2 AND ngram IN ({placeholders}) ORDER BY entity_id, surface",
-                chunk,
-            ).fetchall()
-            for row in rows:
-                key = (str(row["entity_id"]), str(row["surface"]))
-                if key not in seen:
-                    seen.add(key)
-                    hits.append((key[0], key[1], tuple(sorted(bigrams.get(str(row["ngram"]), ())))))
+        for ngram_len, bucket in ((2, bigrams), (1, unigrams)):
+            for chunk in _iter_chunks(list(bucket), _SQL_IN_CHUNK):
+                placeholders = ",".join("?" for _ in chunk)
+                rows = self._conn.execute(
+                    f"SELECT ngram, entity_id, surface FROM kb_short_ngrams "
+                    f"WHERE ngram_len = ? AND ngram IN ({placeholders}) ORDER BY entity_id, surface",
+                    [ngram_len, *chunk],
+                ).fetchall()
+                for row in rows:
+                    key = (str(row["entity_id"]), str(row["surface"]))
+                    if key not in seen:
+                        seen.add(key)
+                        hits.append((key[0], key[1], tuple(sorted(bucket.get(str(row["ngram"]), ())))))
         return hits
 
     @staticmethod
