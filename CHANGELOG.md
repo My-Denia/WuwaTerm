@@ -17,15 +17,21 @@ Web workbench changes are listed in [Web release notes](web/releases/).
     official names can no longer reject it. The repair for missing official
     names and the check for a tag moved to another word were retired: neither
     had fixed a recorded translation.
-  - The second request for missing paragraphs always repeats the official names,
-    personal terms and context of the first. Before, an `en->zh` request could
-    go out without them, so a restored paragraph could miss a personal term.
+  - The second request always repeats the official names, personal terms and
+    context of the first. Before, an `en->zh` request could go out without them,
+    so a restored paragraph or tag could miss a personal term.
   - A translation that is still short of paragraphs is delivered but no longer
     cached, so translating the same text again asks the model again.
   - Operators: the per-request log no longer writes `paragraph_repair=` and
     `post_verify_retained=`, and the metrics snapshot no longer has
     `strategy.paragraph_repair` and `strategy.post_verify_repair.retained`. The
     `post_verify_repair` fields that remain cover both cases.
+- A translation of formatted text that came back with its markup but no words is
+  now an error, like an empty plain answer. It used to be delivered and cached
+  as finished.
+- Python callers: `SentenceTranslator` no longer accepts
+  `en_zh_soft_reference_categories`, and the `wuwaterm.evidence` module is gone.
+  Nothing shipped used either.
 
 ## 0.41.0 - 2026-12-25
 
