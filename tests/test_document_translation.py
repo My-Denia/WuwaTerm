@@ -420,6 +420,70 @@ def test_middle_done_gap_replays_in_one_offload_batch():
     asyncio.run(run())
     assert offload_calls == 2
     assert seen_before[0] is None
-    assert seen_before[1] is not None and seen_before[1].target.endswith(
-        "Paragraph 50."
+    assert seen_before[1] is not None
+    assert "Paragraph 49.\n\nParagraph 50." in seen_before[1].target
+
+
+def test_document_memory_off_strips_anchor_and_precedents_while_keeping_before():
+    from pydantic import ValidationError
+    from wuwaterm.application import TranslationOutcome
+    from wuwaterm.document_anchor import EntityProfile
+    from wuwaterm.document_selection import Example
+    from wuwaterm.document_translation import UnitResult, translate_document
+    from wuwaterm_api.schemas import DocumentTranslationRequest
+
+    p0, p1, p2 = "澜声在码头。", "雾气散开了。", "澜声穿过长廊。"
+    source = "\n\n".join((p0, p1, p2))
+    p2_start = len(p0) + 2 + len(p1) + 2
+    base = DocumentRequest(
+        source,
+        False,
+        scope=((p2_start, len(source)),),
+        done=(Done(0, len(p0), "Lanshen at dock.", "human"),),
+        choices=(Choice(0, 2, "user_rendering", "Lanshen"),),
+        profiles=(EntityProfile("澜声", "Lanshen", "she"),),
+        glossary=(UserGlossaryReference("g1", "长廊", "corridor", "en", "preferred_term"),),
+        examples=(Example(p2_start, len(source), p2, "Lanshen crosses the corridor.", "normalized"),),
     )
+
+    def capture(memory_on: bool):
+        contexts = []
+
+        async def translate(call):
+            contexts.append(call.context)
+            return UnitResult(TranslationOutcome("llm", "Lanshen crosses the corridor."))
+
+        async def run():
+            async for _ in translate_document(replace(base, document_memory=memory_on), translate):
+                pass
+
+        asyncio.run(run())
+        return contexts[0]
+
+    ctx_on = capture(True)
+    assert ctx_on.before is not None and ctx_on.before.source == p1 and ctx_on.before.target == ""
+    assert ctx_on.document_anchor is not None
+    assert ctx_on.document_anchor.entity_profiles == base.profiles
+    assert [(r.source, r.target) for r in ctx_on.document_anchor.established_renderings] == [("澜声", "Lanshen")]
+    assert [p.surface for p in ctx_on.precedents] == ["澜声"]
+
+    ctx_off = capture(False)
+    assert ctx_off.document_anchor is None
+    assert ctx_off.precedents == ()
+    assert ctx_off.before == ctx_on.before
+    assert [g.source for g in ctx_off.user_glossary_references] == ["长廊"]
+    assert [m.source for m in ctx_off.memory_references] == [p2]
+
+    DocumentTranslationRequest(
+        source=source,
+        document_memory=False,
+        done=[{"start": 0, "end": len(p0), "origin": "human", "target": "Lanshen at dock."}],
+    )
+    for extra in (
+        {"choices": [{"start": 0, "end": 2, "choice": "user_rendering", "rendering": "Lanshen"}]},
+        {"profiles": [{"name": "澜声", "rendering": "Lanshen"}]},
+        {"done": [{"start": 0, "end": len(p0), "origin": "human", "target": "Lanshen.", "baseline": "Lan."}]},
+        {"done": [{"start": 0, "end": len(p0), "origin": "machine", "target": "Lanshen.", "refs": [{"kind": "locked_term", "source": "澜声", "target": "Lanshen"}]}]},
+    ):
+        with pytest.raises(ValidationError, match="document history requires document_memory"):
+            DocumentTranslationRequest(source=source, document_memory=False, **extra)
