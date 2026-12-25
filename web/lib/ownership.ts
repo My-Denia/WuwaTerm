@@ -324,11 +324,13 @@ export class Document {
   readonly chance: boolean;
   /** The units paired in order all the same, until a press has said so. Never stored. */
   readonly counted: ReadonlySet<Unit>;
+  /** Another translation was written over all of the last one, and the source is the same since. Never stored. */
+  readonly renewed: boolean;
 
   constructor(
     source: string, target: string, src: Parts | readonly Piece[], tgt: Parts | readonly Piece[], uncertain = false,
     removedSrc: readonly Removed[] = [], removedTgt: readonly Removed[] = [], byLine = false, held = false, typed = false,
-    chance = false, counted: ReadonlySet<Unit> = NOBODY,
+    chance = false, counted: ReadonlySet<Unit> = NOBODY, renewed = false,
   ) {
     this.source = source;
     this.target = target;
@@ -342,15 +344,16 @@ export class Document {
     this.typed = typed;
     this.chance = chance;
     this.counted = counted;
+    this.renewed = renewed;
   }
 
   with(patch: Partial<Pick<Document,
     'source' | 'target' | 'src' | 'tgt' | 'uncertain' | 'by_line' | 'removed_src' | 'removed_tgt' | 'held' | 'typed' | 'chance'
-    | 'counted'>>): Document {
+    | 'counted' | 'renewed'>>): Document {
     const next = { ...this, ...patch };
     return new Document(
       next.source, next.target, next.src, next.tgt, next.uncertain, next.removed_src, next.removed_tgt, next.by_line,
-      next.held, next.typed, next.chance, next.counted);
+      next.held, next.typed, next.chance, next.counted, next.renewed);
   }
 
   /**
@@ -666,8 +669,11 @@ function _recover(doc: Document, side: Side): Document {
  * with every owner of the old, also one that stands on a neighbouring line too.
  */
 export type Rewrite = 'line' | 'run';
-/** `hand`: the keyboard or an input method wrote it; it was not pasted. */
-export type Splice = { side: Side; start: number; end: number; text: string; rewrite?: Rewrite; hand?: boolean };
+/**
+ * `hand`: the keyboard or an input method wrote it; it was not pasted. `whole`: it is what differs in a text written over
+ * all of that side.
+ */
+export type Splice = { side: Side; start: number; end: number; text: string; rewrite?: Rewrite; hand?: boolean; whole?: boolean };
 
 /**
  * One replacement of `start:end`; a list is one history step, each splice placed in what the one before it left.
@@ -692,6 +698,8 @@ export function spliced(doc: Document, splices: readonly Splice[]): Document {
   let now = needsSettle ? _settled(doc) : doc;
   const before = now;
   const gained: Record<Side, number> = { source: 0, target: 0 };
+  const one = splices.length === 1 ? splices[0]! : null;
+  let whole = splices.some(splice => splice.whole);
   for (let i = 0; i < splices.length;) {
     const name = splices[i]!.side;
     const cuts = new _Cuts(now, name);
@@ -707,26 +715,35 @@ export function spliced(doc: Document, splices: readonly Splice[]): Document {
       }
       if (!(0 <= splice.start && splice.start <= splice.end && splice.end <= good)) throw new RangeError('invalid edit');
       const [from, to] = [at.unit(splice.start), at.unit(splice.end)];
+      if (one) whole ||= _whole(now[name], from, to);
       gained[name] += _gain(now[name], from, to, splice.text);
       now = _splice(now, cuts, name, from, to, splice.text, splice.rewrite);
       good = splice.start;
     }
     now = now.with({ [cuts.name]: [...cuts.held.values()] });
   }
-  if (gained.source || gained.target) {
-    const chance = _loose(before.src) && _loose(before.tgt) && (before.chance || !_below(now, splices[0]!));
-    now = now.with({ held: gained.source <= 0 && gained.target <= 0, chance });
+  const grown = gained.source > 0 || gained.target > 0;
+  if (grown || gained.source < 0 || gained.target < 0) {
+    const chance = !grown || (!whole && _loose(before.src) && _loose(before.tgt) && (before.chance || !one || !_below(now, one)));
+    now = now.with({ held: !grown, chance });
   }
+  // A whole new translation is written for the source, or for one still to come; one older than a new source is not.
+  const translation = splices.every(splice => splice.side === 'target');
+  if (whole && (translation || doc.renewed)) now = now.with({ chance: false, counted: NOBODY });
+  const renewed = translation && (doc.renewed || (whole && hasInk(doc.target)));
+  if (renewed !== now.renewed) now = now.with({ renewed });
   if (splices.every(splice => splice.side === 'source')) return now;
   const typed = splices.length === 1 && _typed(now, splices[0]!, gained.target);
   return typed === now.typed ? now : now.with({ typed });
 }
 
-/** Whether the splice that left `doc` put its paragraphs below all others of that side, or in the place of them all. */
-function _below(doc: Document, { side, start, end, text }: Splice): boolean {
-  const at = offsets(doc[side]).unit(start);
-  return !hasInk(doc[side].slice(at + text.length)) && (start === end || !hasInk(doc[side].slice(0, at)));
-}
+/** Whether nothing of `text` is written outside `start:end`. */
+export const _whole = (text: string, start: number, end: number): boolean => (
+  !hasInk(text.slice(0, start)) && !hasInk(text.slice(end)));
+
+/** Whether the one splice that left `doc` only added, below all else on that side. */
+const _below = (doc: Document, { side, start, end, text }: Splice): boolean => (
+  start === end && !hasInk(doc[side].slice(offsets(doc[side]).unit(start) + text.length)));
 
 /** `typed` of `doc` after its one splice, which added `gained` paragraphs; it still says what it said before. */
 function _typed(doc: Document, { start, text, hand }: Splice, gained: number): boolean {
@@ -1820,7 +1837,7 @@ function _plan(given: Document, rule: Rule): InnerPlan {
         const [first, second] = _pair(s.slice(a + u, a + v), t.slice(x + l, x + r), null, [], typed, typed);
         patches.push([a + u, a + v, first]);
         translations.push([x + l, x + r, second]);
-        if ((doc.held || doc.chance) && written.length === source.length) for (const key of ownerLists(first).flat()) counted.add(key.unit);
+        if (doc.chance && written.length === source.length) for (const key of ownerLists(first).flat()) counted.add(key.unit);
         else taken.push([a + u, a + v, 'manual']);
       }
       if (written.length > source.length) taken.push([a, b, 'mismatch']);
