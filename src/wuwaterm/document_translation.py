@@ -6,7 +6,7 @@ import asyncio
 import logging
 import os
 from bisect import bisect_left, bisect_right
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -216,6 +216,7 @@ def segment_register(
 
 PROTECTED_MAX_STRUCTURES = 256
 PROTECTED_MAX_VISIBLE_CONTEXT_SCALARS = 32
+WHOLE_DOC_BATCH_CHAR_LIMIT = 11_000
 DocumentPlan = tuple[tuple[Segment, ...], set[int]]
 
 
@@ -263,6 +264,7 @@ class DocumentRequest:
 class Unit:
     segment: Segment
     index: int
+    starts_call: bool = True
 
 
 @dataclass(frozen=True)
@@ -273,6 +275,35 @@ class UnitCall:
     budget: OperationExecutionBudget
     on_draft: Callable[[str], None] | None
     collect_official: bool
+
+
+@dataclass(frozen=True)
+class BatchCall:
+    units: tuple[Unit, ...]
+    cores: tuple[str, ...]
+    source_text: str
+    context: TranslationContext
+    budget: OperationExecutionBudget
+    include_drafts: bool
+
+
+@dataclass(frozen=True)
+class BatchDraft:
+    group_index: int
+    text: str
+
+
+@dataclass(frozen=True)
+class BatchGroupResult:
+    group_index: int
+    result: UnitResult
+
+
+@dataclass(frozen=True)
+class BatchEnd:
+    committed_count: int
+    reason: Literal["done", "misaligned", "truncated", "upstream_error", "fallback_single"]
+    error: TranslationOutcome | None = None
 
 
 @dataclass(frozen=True)
@@ -299,11 +330,14 @@ class CompletedSegment:
 @dataclass(frozen=True)
 class Complete:
     model_calls: int
-    reason: Literal["unit_limit", "error"] | None = None
+    reason: Literal["unit_limit", "call_limit", "time_limit", "error"] | None = None
     error: TranslationOutcome | None = None
 
 
 TranslateUnit = Callable[[UnitCall], Coroutine[Any, Any, UnitResult]]
+TranslateBatch = Callable[
+    [BatchCall], AsyncGenerator[BatchDraft | BatchGroupResult | BatchEnd, None]
+]
 
 
 def _split(source: str, start: int, end: int, limit: int) -> list[Segment]:
@@ -575,17 +609,24 @@ class _History:
             return replace(base, established_renderings=pairs)
         return None if base.is_empty else base
 
-    def context(self, index: int) -> TranslationContext:
-        r, s = self.request, self.units[index]
-        core = r.source[s.core_start : s.core_end]
-        index = len(self.cores)
+    def _context_for(self, s: Segment, core: str) -> TranslationContext:
+        idx = len(self.cores)
         self.cores.append(core)
         self.segments.append(s)
         try:
-            return self._context(index, s, core)
+            return self._context(idx, s, core)
         finally:
             self.cores.pop()
             self.segments.pop()
+
+    def context(self, index: int) -> TranslationContext:
+        s = self.units[index]
+        return self._context_for(s, self.request.source[s.core_start : s.core_end])
+
+    def batch_context(self, batch_indices: Sequence[int]) -> TranslationContext:
+        first, last = self.units[batch_indices[0]], self.units[batch_indices[-1]]
+        seg = Segment(first.start, last.end, first.core_start, last.core_end, False)
+        return self._context_for(seg, self.request.source[first.core_start : last.core_end])
 
     def _context(self, index: int, s: Segment, core: str) -> TranslationContext:
         r = self.request
@@ -713,10 +754,56 @@ async def _execute(
         await asyncio.gather(task, return_exceptions=True)
 
 
+def _has_protected_structures(request: DocumentRequest, segment: Segment) -> bool:
+    return bool(request.structures) and len(document_parts(request, segment)) > 1
+
+
+def _select_batch(
+    request: DocumentRequest,
+    segments: tuple[Segment, ...],
+    pending: set[int],
+    start_index: int,
+    *,
+    remaining_unit_limit: int | None,
+) -> list[int]:
+    """Collect contiguous pending newline-separated groups up to WHOLE_DOC_BATCH_CHAR_LIMIT."""
+    first = segments[start_index]
+    if (
+        request.preset != "document"
+        or first.core_start >= first.core_end
+        or first.hard_cut
+        or _has_protected_structures(request, first)
+        or (remaining_unit_limit is not None and remaining_unit_limit <= 1)
+    ):
+        return [start_index]
+    batch = [start_index]
+    prev = first
+    j = start_index + 1
+    while j < len(segments):
+        if remaining_unit_limit is not None and len(batch) >= remaining_unit_limit:
+            break
+        cand = segments[j]
+        if (
+            cand.start not in pending
+            or cand.core_start >= cand.core_end
+            or cand.hard_cut
+            or prev.end != cand.start
+            or _has_protected_structures(request, cand)
+            or "\n" not in request.source[prev.core_end : cand.core_start]
+            or (cand.core_end - first.core_start) > WHOLE_DOC_BATCH_CHAR_LIMIT
+        ):
+            break
+        batch.append(j)
+        prev = cand
+        j += 1
+    return batch
+
+
 async def translate_document(
     request: DocumentRequest,
     translate: TranslateUnit,
     *,
+    translate_batch: TranslateBatch | None = None,
     execution_budget: OperationExecutionBudget | None = None,
     should_cancel: Callable[[], bool] | None = None,
     plan: DocumentPlan | None = None,
@@ -741,8 +828,36 @@ async def translate_document(
         for i in range(start, stop):
             history.feed(i, done.get(segments[i].start), ConfirmedOfficialTerms())
 
+    def _finish_unit(
+        unit_index: int, unit: Unit, core: str, result: UnitResult
+    ) -> CompletedSegment:
+        s = unit.segment
+        text = result.outcome.text.strip(_WS) if core else ""
+        prefix = _inline_space(request, segments, unit_index, done, text)
+        if prefix:
+            text = prefix + text
+            if result.parts:
+                head = replace(result.parts[0], text=prefix + result.parts[0].text)
+                result = replace(result, parts=(head, *result.parts[1:]))
+        refs: tuple[Reference, ...] = ()
+        if request.include_prompt_references and result.prompt_references:
+            refs = tuple(
+                (
+                    item["kind"],
+                    item["source"] or item["en" if request.to_chinese else "zh"],
+                    item["zh" if request.to_chinese else "en"],
+                )
+                for item in result.prompt_references["items"]
+            )
+        finished = Done(s.start, s.end, text, refs=refs)
+        done[s.start] = finished
+        history.feed(unit_index, finished, result.official)
+        return CompletedSegment(unit, finished, result)
+
     count = 0
     index = 0
+    force_single_at: int | None = None
+    announced_index: int | None = None
     while index < len(segments):
         if should_cancel is not None and should_cancel():
             raise asyncio.CancelledError()
@@ -757,9 +872,93 @@ async def translate_document(
                     replay(index, stop)
             index = stop
             continue
+
+        remaining_limit = (
+            request.max_units - count if request.max_units is not None else None
+        )
+        batch_indices = (
+            [index]
+            if translate_batch is None or force_single_at == index
+            else _select_batch(
+                request,
+                segments,
+                pending,
+                index,
+                remaining_unit_limit=remaining_limit,
+            )
+        )
+        if force_single_at == index:
+            force_single_at = None
+
+        if len(batch_indices) >= 2 and translate_batch is not None:
+            batch_units = tuple(Unit(segments[i], i, starts_call=(k == 0)) for k, i in enumerate(batch_indices))
+            batch_cores = tuple(request.source[segments[i].core_start : segments[i].core_end] for i in batch_indices)
+            batch_source = request.source[segments[batch_indices[0]].core_start : segments[batch_indices[-1]].core_end]
+            if announced_index != batch_indices[0]:
+                announced_index = batch_indices[0]
+                yield batch_units[0]
+            batch_call = BatchCall(
+                batch_units, batch_cores, batch_source, history.batch_context(batch_indices), budget, request.include_drafts
+            )
+            stop_event: BatchEnd | None = None
+            hit_limit = False
+            async with aclosing(translate_batch(batch_call)) as batch_events:
+                async for b_event in batch_events:
+                    if should_cancel is not None and should_cancel():
+                        raise asyncio.CancelledError()
+                    if isinstance(b_event, BatchDraft):
+                        u_idx, u = batch_indices[b_event.group_index], batch_units[b_event.group_index]
+                        if announced_index != u_idx:
+                            announced_index = u_idx
+                            yield u
+                        yield Draft(u, _inline_space(request, segments, u_idx, done, b_event.text) + b_event.text)
+                    elif isinstance(b_event, BatchGroupResult):
+                        g_idx = b_event.group_index
+                        u_idx, u = batch_indices[g_idx], batch_units[g_idx]
+                        if announced_index != u_idx:
+                            announced_index = u_idx
+                            yield u
+                        if b_event.result.outcome.failed:
+                            yield Complete(budget.calls_used, "error", b_event.result.outcome)
+                            return
+                        completed_seg = _finish_unit(u_idx, u, batch_cores[g_idx], b_event.result)
+                        announced_index = None
+                        count += 1
+                        yield completed_seg
+                        if count == len(pending):
+                            hit_limit = True
+                            break
+                        if request.max_units is not None and count >= request.max_units:
+                            yield Complete(budget.calls_used, "unit_limit")
+                            return
+                    elif isinstance(b_event, BatchEnd):
+                        stop_event = b_event
+                        break
+            if hit_limit:
+                break
+            if stop_event is None or stop_event.reason == "done":
+                index = batch_indices[-1] + 1
+                continue
+            if stop_event.reason == "fallback_single":
+                force_single_at = index
+                continue
+            advanced = stop_event.committed_count
+            if stop_event.reason == "upstream_error":
+                yield Complete(budget.calls_used, "error", stop_event.error)
+                return
+            index = batch_indices[0] + advanced
+            if stop_event.reason == "misaligned" or (stop_event.reason == "truncated" and advanced == 0):
+                force_single_at = index
+            if announced_index == index and budget.remaining_calls is not None and budget.remaining_calls < 2:
+                yield Complete(budget.calls_used, "call_limit")
+                return
+            continue
+
         s = segments[index]
-        unit = Unit(s, index)
-        yield unit
+        unit = Unit(s, index, starts_call=True)
+        if announced_index != index:
+            announced_index = index
+            yield unit
         call = UnitCall(
             unit,
             request.source[s.core_start : s.core_end],
@@ -780,28 +979,10 @@ async def translate_document(
         if result.outcome.failed:
             yield Complete(budget.calls_used, "error", result.outcome)
             return
-        text = result.outcome.text.strip(_WS) if call.core else ""
-        prefix = _inline_space(request, segments, index, done, text)
-        if prefix:
-            text = prefix + text
-            if result.parts:
-                head = replace(result.parts[0], text=prefix + result.parts[0].text)
-                result = replace(result, parts=(head, *result.parts[1:]))
-        refs: tuple[Reference, ...] = ()
-        if request.include_prompt_references and result.prompt_references:
-            refs = tuple(
-                (
-                    item["kind"],
-                    item["source"] or item["en" if request.to_chinese else "zh"],
-                    item["zh" if request.to_chinese else "en"],
-                )
-                for item in result.prompt_references["items"]
-            )
-        finished = Done(s.start, s.end, text, refs=refs)
-        done[s.start] = finished
-        history.feed(index, finished, result.official)
+        completed_seg = _finish_unit(index, unit, call.core, result)
+        announced_index = None
         count += 1
-        yield CompletedSegment(unit, finished, result)
+        yield completed_seg
         if count == len(pending):
             break
         if request.max_units is not None and count >= request.max_units:

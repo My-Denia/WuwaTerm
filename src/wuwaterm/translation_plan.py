@@ -43,6 +43,8 @@ from .entity_scope import (
     document_wuwa_anchors,
 )
 from .domain_knowledge import (
+    DEFAULT_MAX_CANDIDATES,
+    DEFAULT_MAX_SCALARS,
     DomainKnowledgeCandidate,
     StructuredEntityFact,
     archive_anchor_surfaces,
@@ -2163,6 +2165,8 @@ def assemble_request_evidence(
     single_newline_paragraphs: bool = False,
     templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
     max_chars: int | None = None,
+    max_candidates: int = DEFAULT_MAX_CANDIDATES,
+    max_scalars: int = DEFAULT_MAX_SCALARS,
     structured_facts: Sequence[StructuredEntityFact] = (),
     context: TranslationContextProtocol | None = None,
     official_names: Sequence[tuple[str, str]] = (),
@@ -2240,6 +2244,8 @@ def assemble_request_evidence(
             reference_surfaces=official_surfaces,
             confirmed_reference_spans=confirmed_reference_evidence,
             single_newline_paragraphs=single_newline_paragraphs,
+            max_candidates=max_candidates,
+            max_scalars=max_scalars,
         )
         if merged_kb
         else ()
@@ -3351,6 +3357,7 @@ def build_translation_request_spec(
     timeout_override: float | None = None,
     attempt_kind: AttemptKind = "initial",
     bounded_edit: bool = False,
+    max_tokens: int | None = None,
     llm_config: llm_transport.LlmRuntimeConfig | None = None,
 ) -> TranslationRequestSpec:
     """Construct the immutable ``TranslationRequestSpec`` from ``plan`` and ``policy``."""
@@ -3384,14 +3391,16 @@ def build_translation_request_spec(
         else thinking_mode_override
     )
     effort_resolution = provider_profile.resolve_effort(thinking_mode)
+    extra_body = dict(effort_resolution.extra_body)
+    if bounded_edit:
+        extra_body["max_tokens"] = 512
+    elif max_tokens is not None:
+        extra_body["max_tokens"] = max_tokens
     return TranslationRequestSpec(
         model=resolved_model,
         messages=messages,
         temperature=0,
-        extra_body=(
-            {**effort_resolution.extra_body, "max_tokens": 512}
-            if bounded_edit else effort_resolution.extra_body
-        ),
+        extra_body=extra_body,
         timeout_seconds=timeout_override,
         direction=plan.direction,
         thinking_mode=thinking_mode,

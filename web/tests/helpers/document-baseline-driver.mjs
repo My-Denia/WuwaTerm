@@ -284,7 +284,8 @@ export async function runScenario(stack, scenario, responses) {
       assert.equal(state.contextTrimmed, false, `step ${step.do}: the context was trimmed`);
       if (step.pauseAtRequest) assert.equal(state.run.phase, 'paused');
       else if (state.run.items.length) {
-        assert.deepEqual(state.run.items.filter(item => item.status !== 'done'), [], `step ${step.do} left work behind`);
+        assert.equal(state.run.stopCode, null, `step ${step.do} stopped (${state.run.phase}): ${state.run.stopCode}`);
+        assert.deepEqual(state.run.items.filter(item => item.status !== 'done'), [], `step ${step.do} left work behind (${state.run.phase})`);
       }
     }
     return await stack.control('record', { inputs });
