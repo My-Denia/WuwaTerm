@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -100,6 +101,33 @@ def test_a_revision_change_keeps_term_lookup_and_marks_the_result_uncacheable(
         runtime.close()
         service.close()
     assert reads == texts
+
+
+def test_a_replaced_knowledge_db_is_read_from_the_next_batch_on(tmp_path: Path) -> None:
+    db, kb, update = (tmp_path / name for name in ("terms.db", "knowledge.db", "update.db"))
+    # The dictionary stays the same, so only the replaced file can cause a reload.
+    revision = make_terms_db(db)
+    for path, name in ((kb, "Glacio"), (update, "Frost")):
+        make_knowledge_db(
+            path, terms_db_revision=revision,
+            entities=(EntitySpec("element:glacio", "element", "fixture", "2", "冷凝", name),),
+        )
+    service = TermService(db)
+    runtime = KnowledgeRuntime(kb)
+
+    def read() -> list[str]:
+        result = runtime.query_candidates_with_revision(service, "冷凝伤害", source_to_chinese=False)
+        return [candidate.en for candidate in result.candidates]
+
+    try:
+        with runtime.read_session(service):
+            assert read() == ["Glacio"]
+            os.replace(update, kb)
+            assert read() == ["Glacio"]
+        assert read() == ["Frost"]
+    finally:
+        runtime.close()
+        service.close()
 
 
 def test_read_session_reuses_fts_probes_and_clears_cache_on_exit(

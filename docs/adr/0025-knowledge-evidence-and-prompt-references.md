@@ -239,9 +239,9 @@ When `include_prompt_references` is `true`, the response includes:
 - Byte ceilings are measured and closed-loop verified against the final compact
   serialized UTF-8 JSON (accounting for multi-byte Unicode such as 4-byte emoji
   and JSON string escaping):
-  - Ordinary plain-text translation (`allow_long_text=false`, non-protected):
+  - Ordinary plain-text translation (`POST /v1/translations`, non-protected):
     complete HTTP JSON response `<= 60 KiB` (`61,440` UTF-8 bytes).
-  - Protected and long-text (`allow_long_text=true`) translations: attached
+  - Protected translations and each document segment: attached
     `prompt_references` JSON object `<= 32 KiB` (`32,768` UTF-8 bytes).
 - Whenever count ceilings or byte budgets are exceeded, trimming proceeds in
   this exact deterministic order and sets `truncated: true`, without ever

@@ -37,7 +37,6 @@ BASE_CAPABILITIES = [
     "document-translation-v1",
     "knowledge-inspect-v1",
     "long-doc-ledger-v1",
-    "long-text-translation-v1",
     "official-term-collisions-v1",
     "prompt-references-v1",
     "protected-translation-v1",
@@ -45,7 +44,6 @@ BASE_CAPABILITIES = [
     "targeted-repair-v1",
     "targeted-review-v1",
     "translation-context-v1",
-    "translation-stream-v1",
     "user-memory-context-v1",
 ]
 ALL_CAPABILITIES = sorted([*BASE_CAPABILITIES, "semantic-review-v1"])
@@ -60,7 +58,6 @@ MODEL_FREE_CAPABILITIES = [
     "structure-check-v1",
     "targeted-repair-v1",
     "targeted-review-v1",
-    "translation-stream-v1",
 ]
 
 

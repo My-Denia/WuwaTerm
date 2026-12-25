@@ -53,8 +53,7 @@ MAX_DOCUMENT_ANCHOR_ENTITY_PROFILE_SCALARS = 180
 MAX_DOCUMENT_ANCHOR_PROFILE_ADDRESS_SCALARS = 24
 # Who stands behind an established rendering, strongest first. ``auto`` is the
 # default because the value did not exist before: a bare pair has always been
-# earlier model output, never a human decision. The document preset retains
-# this distinction. Only legacy_long suppresses tentative renderings entirely.
+# earlier model output, never a human decision.
 RENDERING_AUTHORITIES: tuple[str, ...] = ("human", "auto")
 RENDERING_AUTHORITY_HUMAN = "human"
 RENDERING_AUTHORITY_AUTO = "auto"
@@ -94,8 +93,7 @@ class EstablishedRendering:
     this prompt group) from one an earlier segment's model output established
     (``auto``), because the two must reach the prompt with different weight.
     ``auto`` is the default for legacy wire compatibility: every pair
-    collected before this field existed was model output. The legacy_long
-    preset suppresses automatic harvests.
+    collected before this field existed was model output.
     """
 
     source: str
@@ -913,8 +911,7 @@ def extract_document_anchor(
     the window scan is skipped, which is what keeps a chapter name from
     disappearing eight segments into a long document.
 
-    The caller projects ``established_renderings`` under the active preset.
-    Only legacy_long restricts this projection to confirmed pairs (ADR 0030).
+    The caller projects ``established_renderings``.
 
     ``segments`` are the document's segments in order (segment cores are what a
     caller has). ``current_index`` is the segment being translated. Out-of-range

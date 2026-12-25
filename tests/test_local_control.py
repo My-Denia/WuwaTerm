@@ -332,7 +332,7 @@ def test_first_run_starts_unready_then_import_activates(tmp_path: Path, dictiona
     assert {
         "structure-check-v1",
         "dictionary-identity-v1",
-        "long-text-translation-v1",
+        "protected-translation-v1",
     } <= set(capabilities)
 
     readiness = get(app, "/readyz")
@@ -367,7 +367,7 @@ def test_llm_config_hot_update_is_visible_and_never_echoes_the_key(
 
     assert get(app, "/v1/meta", token=AUTH).json()["llm_configured"] is True
     capabilities = get(app, "/v1/capabilities", token=AUTH).json()["capabilities"]
-    assert "long-text-translation-v1" in capabilities
+    assert "protected-translation-v1" in capabilities
 
     # Omitted key keeps the old one; an explicit empty key clears it.
     kept = post(
@@ -475,9 +475,8 @@ def _asgi_request(
 ) -> tuple[asyncio.Task[None], list[str]]:
     """Start one POST as a server would, so the test owns the client's end.
 
-    ``client`` either reads everything, has ``left`` (the server reports the
-    disconnect and drops what is sent), or ``stalls``: it stops reading after
-    the first event, so the next ``send`` blocks.
+    ``client`` either reads everything or has ``left``: the server reports the
+    disconnect and drops what is sent.
     """
     body = json.dumps(payload).encode()
     incoming = [{"type": "http.request", "body": body, "more_body": False}]
@@ -491,8 +490,6 @@ def _asgi_request(
         return {"type": "http.disconnect"}
 
     async def send(message):
-        if client == "stalls" and len(received) == 1:
-            await asyncio.Event().wait()
         if message.get("body"):
             received.append(message["body"].decode())
 
@@ -519,7 +516,7 @@ def _asgi_request(
 
 @pytest.mark.parametrize(
     "ending",
-    ["stream-completes", "model-fails", "plain-client-left", "stalled-stream-cancelled"],
+    ["stream-completes", "model-fails", "plain-client-left", "stream-cancelled"],
 )
 def test_swaps_do_not_wait_for_a_translation_that_keeps_its_own_generation(
     tmp_path: Path,
@@ -550,6 +547,10 @@ def test_swaps_do_not_wait_for_a_translation_that_keeps_its_own_generation(
                 closed.put("model call")
             if ending == "model-fails":
                 return httpx.Response(400)
+            if len(calls) == 1:
+                # Retried, so the translation still has a model call to make
+                # after the swaps.
+                return httpx.Response(503, headers={"Retry-After": "0"})
             message = {"content": "Jinhsi greets everyone in the city."}
             return httpx.Response(
                 200, json={"choices": [{"message": message, "finish_reason": "stop"}]}
@@ -581,22 +582,13 @@ def test_swaps_do_not_wait_for_a_translation_that_keeps_its_own_generation(
         watch("knowledge", old.knowledge_runtime, "close")
         watch("translator", old.translator, "aclose")
 
-        # Two segments, so the stream still has a model call to make after the
-        # swaps.
-        monkeypatch.setenv("WUWATERM_TRANSLATION_SEGMENT_LIMIT", "1800")
-        paragraph = "今汐在城里向每一个人问好，然后慢慢走回家。" * 60
+        source = "今汐在城里向每一个人问好，然后慢慢走回家。"
         plain = ending == "plain-client-left"
         translation, received = _asgi_request(
             app,
-            "/v1/translations" if plain else "/v1/translations/stream",
-            {
-                "text": f"{paragraph}\n\n{paragraph}",
-                "to": "en",
-                "allow_long_text": True,
-            },
-            client={"plain-client-left": "left", "stalled-stream-cancelled": "stalls"}.get(
-                ending, "reads"
-            ),
+            "/v1/translations" if plain else "/v1/documents/translations",
+            {"text" if plain else "source": source, "to": "en"},
+            client="left" if plain else "reads",
         )
         await asyncio.wait_for(held.wait(), 20.0)
 
@@ -629,7 +621,7 @@ def test_swaps_do_not_wait_for_a_translation_that_keeps_its_own_generation(
         assert not translation.done()
         assert closed.empty()
 
-        if ending == "stalled-stream-cancelled":
+        if ending == "stream-cancelled":
             translation.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await translation
@@ -684,7 +676,7 @@ def test_a_swap_in_the_middle_of_a_request_does_not_change_its_answer(
         )
         assert response.status_code == 200, response.text
         body = response.json()
-        return body["llm_configured"], "long-text-translation-v1" in body["capabilities"]
+        return body["llm_configured"], "protected-translation-v1" in body["capabilities"]
 
     monkeypatch.setattr(dictionary, "service_metadata", read_then_swap)
     assert meta() == (False, False)
