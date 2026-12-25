@@ -293,7 +293,6 @@ export function sameProtection(before: Draft, after: Draft, envelope: FormatEnve
   const held = new Map(protectedLines(before, envelope).map(line => [line, line.stood?.kept ?? MANUAL]));
   const lines = target_lines(was);
   if (lines.length !== target_lines(doc).length) return;
-  // Not protected, but in a manuscript where what a person writes next is.
-  const free = needsProtection(was, envelope) ? false : null;
-  setDocument(after, stand(doc, ({ by }, i) => held.get(lines[i]!) ?? (by === 'machine' ? undefined : free)));
+  // `false`: not protected, but in a manuscript where what a person writes next is.
+  setDocument(after, stand(doc, ({ by }, i) => held.get(lines[i]!) ?? (by === 'machine' ? undefined : false)));
 }
