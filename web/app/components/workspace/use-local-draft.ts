@@ -8,6 +8,7 @@ import {
   clearAllDrafts,
   deleteDraft,
   deleteUnheldDrafts,
+  findDraft,
   isLocalDraftEnabled,
   localDraftSupported,
   makeDraftFile,
@@ -48,6 +49,7 @@ export type LocalDraftControls = LocalDraftView & {
   restoreDraft: (summary: LocalDraftSummary) => void;
   deleteRecoverableDraft: (id: string) => void;
   markConfirmedRestore: (summary: LocalDraftSummary) => void;
+  deleteOwnDraft: () => void;
 };
 
 type UseLocalDraftOptions = {
@@ -73,11 +75,11 @@ type DraftRuntime = {
   enabled: boolean;
   lastSaved: string | null;
   cleared: string | null;
-  restoring: boolean;
-  pendingRestore: { id: string; text: string } | null;
 };
 
 type SetView = Dispatch<SetStateAction<LocalDraftView>>;
+
+const newDraftId = () => crypto.randomUUID();
 
 function stopTimers(runtime: DraftRuntime): void {
   if (runtime.debounceTimer !== null) {
@@ -102,7 +104,6 @@ function resetToOff(
   runtime.activeId = '';
   runtime.lastSaved = null;
   runtime.cleared = null;
-  runtime.pendingRestore = null;
   setActiveId('');
   setView(prev => ({
     ...prev,
@@ -114,7 +115,7 @@ function resetToOff(
   runtime.options.onSavedCanonicalChange(null);
 }
 
-/** Single unified save path for timers, toggle-on, and visibilitychange. */
+/** Single unified save path: only marks "saved" after confirming disk has matching content. */
 async function saveCurrent(
   runtime: DraftRuntime,
   setActiveId: Dispatch<SetStateAction<string>>,
@@ -139,7 +140,12 @@ async function saveCurrent(
   if (text === runtime.lastSaved || text === runtime.cleared) return;
 
   setView(prev => ({ ...prev, status: 'saving' }));
-  const result = await writeDraft({ id: targetId, savedAt: Date.now(), text });
+  // Reusing an unchanged free/own record avoids duplicate rows across restore, undo, redo, or re-import.
+  const known = runtime.lastSaved === null ? await findDraft(text, targetId).catch(() => undefined) : undefined;
+  if (runtime.seq !== seq) return;
+  const result = known
+    ? { ok: true as const, savedAt: known.savedAt }
+    : await writeDraft({ id: targetId, savedAt: Date.now(), text });
   if (runtime.seq !== seq) {
     if (!runtime.options.holdsWork && targetId === runtime.activeId) {
       void deleteDraft(targetId);
@@ -147,6 +153,10 @@ async function saveCurrent(
     return;
   }
   if (result.ok) {
+    if (known && known.id !== targetId) {
+      runtime.activeId = known.id;
+      setActiveId(known.id);
+    }
     runtime.lastSaved = text;
     runtime.cleared = null;
     runtime.options.onSavedCanonicalChange(text);
@@ -182,15 +192,13 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
     enabled: false,
     lastSaved: null,
     cleared: null,
-    restoring: false,
-    pendingRestore: null,
   });
 
   useEffect(() => {
     runtimeRef.current.options = options;
   });
 
-  // Hold one Web Lock for the current document's draft id; releasing it on switch leaves the old draft recoverable.
+  // Hold one Web Lock for the current manuscript's draft id; releasing it on switch leaves the old draft recoverable.
   useEffect(() => {
     if (!view.enabled || !activeId) return;
     const runtime = runtimeRef.current;
@@ -205,11 +213,12 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
       }
       if (!acquired) {
         // Another live tab already owns this draft id; switch this page to a fresh record id.
-        const freshId = crypto.randomUUID();
+        const freshId = newDraftId();
         runtime.activeId = freshId;
         runtime.lastSaved = null;
         runtime.options.onSavedCanonicalChange(null);
         setActiveId(freshId);
+        setView(prev => ({ ...prev, status: 'idle', savedAt: null }));
         return;
       }
       release = acquired;
@@ -235,16 +244,20 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
     const runtime = runtimeRef.current;
     let cancelled = false;
 
+    const activateWithFreshId = () => {
+      const id = newDraftId();
+      runtime.enabled = true;
+      runtime.activeId = id;
+      setActiveId(id);
+      setView(prev => ({ ...prev, enabled: true, status: 'idle' }));
+    };
+
     void Promise.resolve().then(() => {
       if (cancelled) return;
       if (!localDraftSupported()) {
         setView(prev => ({ ...prev, supported: false }));
       } else if (isLocalDraftEnabled()) {
-        const id = crypto.randomUUID();
-        runtime.enabled = true;
-        runtime.activeId = id;
-        setActiveId(id);
-        setView(prev => ({ ...prev, enabled: true, status: 'idle' }));
+        activateWithFreshId();
       }
     });
 
@@ -258,11 +271,7 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
           }
         });
       } else if (!runtime.enabled) {
-        const id = crypto.randomUUID();
-        runtime.enabled = true;
-        runtime.activeId = id;
-        setActiveId(id);
-        setView(prev => ({ ...prev, enabled: true, status: 'idle' }));
+        activateWithFreshId();
       }
     };
 
@@ -290,8 +299,33 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
       return;
     }
 
-    if (!holdsWork) {
+    // Rule 1: handle manuscript replacement (or quick-mode edits/emptying) before checking emptiness;
+    // the old record stays recoverable, and only the explicit "clear" button deletes it.
+    const otherInQuick = quick && runtime.lastSaved !== null
+      && (!holdsWork || (canonical !== null && canonical !== runtime.lastSaved));
+    if (documentEpoch !== runtime.lastEpoch || otherInQuick) {
       runtime.lastEpoch = documentEpoch;
+      runtime.seq += 1;
+      stopTimers(runtime);
+      const nextId = newDraftId();
+      runtime.activeId = nextId;
+      runtime.lastSaved = null;
+      runtime.cleared = null;
+      runtime.options.onSavedCanonicalChange(null);
+      queueMicrotask(() => {
+        if (runtime.activeId === nextId && runtime.enabled) {
+          setActiveId(nextId);
+          setView(prev => ({ ...prev, status: 'idle', savedAt: null }));
+        }
+      });
+    }
+
+    if (quick) {
+      stopTimers(runtime);
+      return;
+    }
+
+    if (!holdsWork) {
       stopTimers(runtime);
       const seq = ++runtime.seq;
       if (runtime.lastSaved === null) return;
@@ -306,27 +340,7 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
       return;
     }
 
-    // Replacing the manuscript (import, undo across replace) releases the old draft record and starts a new id.
-    if (documentEpoch !== runtime.lastEpoch) {
-      runtime.lastEpoch = documentEpoch;
-      if (!runtime.restoring) {
-        runtime.seq += 1;
-        stopTimers(runtime);
-        const nextId = crypto.randomUUID();
-        runtime.activeId = nextId;
-        runtime.lastSaved = null;
-        runtime.cleared = null;
-        runtime.options.onSavedCanonicalChange(null);
-        queueMicrotask(() => {
-          if (runtime.activeId === nextId && runtime.enabled) {
-            setActiveId(nextId);
-            setView(prev => ({ ...prev, status: 'idle', savedAt: null }));
-          }
-        });
-      }
-    }
-
-    if (quick || saveView === 'not-serializable') {
+    if (saveView === 'not-serializable') {
       stopTimers(runtime);
       return;
     }
@@ -357,23 +371,22 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
     }
   }, [view.enabled, quick, documentEpoch, holdsWork, draft, canonical, saveView]);
 
-  const completeRestore = (summary: LocalDraftSummary, text?: string) => {
+  /** Rule 2: point the page at the restored record and let the normal save path verify or write it. */
+  const completeRestore = (summary: LocalDraftSummary) => {
     const runtime = runtimeRef.current;
-    const restoredText = text
-      ?? (runtime.pendingRestore?.id === summary.id ? runtime.pendingRestore.text : null);
-    runtime.pendingRestore = null;
+    if (!runtime.enabled) return;
     runtime.seq += 1;
     stopTimers(runtime);
     runtime.lastEpoch = runtime.options.doc.getSnapshot().documentEpoch;
     runtime.activeId = summary.id;
-    runtime.lastSaved = restoredText;
+    runtime.lastSaved = null;
     runtime.cleared = null;
-    runtime.options.onSavedCanonicalChange(restoredText);
+    runtime.options.onSavedCanonicalChange(null);
     setActiveId(summary.id);
     setView(prev => ({
       ...prev,
-      status: 'saved',
-      savedAt: summary.savedAt,
+      status: 'idle',
+      savedAt: null,
       recoverable: prev.recoverable.filter(item => item.id !== summary.id),
     }));
   };
@@ -395,7 +408,22 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
   return {
     ...view,
     status,
-    markConfirmedRestore: summary => completeRestore(summary),
+    markConfirmedRestore: completeRestore,
+    deleteOwnDraft() {
+      const runtime = runtimeRef.current;
+      if (!runtime.enabled || !runtime.activeId) return;
+      stopTimers(runtime);
+      const seq = ++runtime.seq;
+      const ownId = runtime.activeId;
+      runtime.lastEpoch = runtime.options.doc.getSnapshot().documentEpoch;
+      runtime.lastSaved = null;
+      runtime.cleared = null;
+      runtime.options.onSavedCanonicalChange(null);
+      void deleteDraft(ownId).then(ok => {
+        if (runtime.seq !== seq || !runtime.enabled) return;
+        setView(prev => ({ ...prev, savedAt: null, status: ok ? 'idle' : 'delete_failed' }));
+      });
+    },
     toggleEnabled(next) {
       const runtime = runtimeRef.current;
       if (!view.supported) return;
@@ -415,7 +443,7 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
         setView(prev => ({ ...prev, status: errorStatus }));
         return;
       }
-      const id = crypto.randomUUID();
+      const id = newDraftId();
       runtime.enabled = true;
       runtime.activeId = id;
       runtime.cleared = null;
@@ -431,8 +459,7 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
       stopTimers(runtime);
       const seq = ++runtime.seq;
       const ownId = runtime.activeId;
-      const otherIds = view.recoverable.map(item => item.id);
-      void Promise.all([deleteDraft(ownId), deleteUnheldDrafts(otherIds)]).then(([ownOk, others]) => {
+      void Promise.all([deleteDraft(ownId), deleteUnheldDrafts()]).then(([ownOk, others]) => {
         if (runtime.seq !== seq || !runtime.enabled) return;
         if (!ownOk || !others.ok) {
           setView(prev => ({ ...prev, status: 'delete_failed' }));
@@ -449,9 +476,10 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
       });
     },
     restoreDraft(summary) {
-      const runtime = runtimeRef.current;
+      const startEpoch = doc.getSnapshot().documentEpoch;
       void readDraftText(summary.id)
         .then(async text => {
+          if (!runtimeRef.current.enabled || doc.getSnapshot().documentEpoch !== startEpoch) return;
           if (text === null) {
             setView(prev => ({
               ...prev,
@@ -460,27 +488,24 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
             }));
             return;
           }
-          runtime.restoring = true;
-          try {
-            const outcome = await doc.importFile(makeDraftFile(text), { localDraft: true });
-            if (outcome.status === 'imported') {
-              completeRestore(summary, text);
-            } else if (outcome.status === 'needs_confirm_workfile') {
-              runtime.pendingRestore = { id: summary.id, text };
-              runtime.options.onNeedsConfirm(outcome.pendingWorkfile, summary);
-            } else if (outcome.status === 'error') {
-              setView(prev => ({ ...prev, status: 'restore_failed' }));
-            }
-          } finally {
-            runtime.restoring = false;
+          const outcome = await doc.importFile(makeDraftFile(text), { localDraft: true });
+          if (outcome.status === 'imported') {
+            completeRestore(summary);
+          } else if (outcome.status === 'needs_confirm_workfile') {
+            runtimeRef.current.options.onNeedsConfirm(outcome.pendingWorkfile, summary);
+          } else if (outcome.status === 'error') {
+            setView(prev => ({ ...prev, status: 'restore_failed' }));
           }
         })
         .catch(() => {
-          setView(prev => ({ ...prev, status: 'restore_failed' }));
+          if (runtimeRef.current.enabled) {
+            setView(prev => ({ ...prev, status: 'restore_failed' }));
+          }
         });
     },
     deleteRecoverableDraft(id) {
       const ownId = runtimeRef.current.activeId;
+      const retryQuotaSave = view.status === 'quota';
       void deleteUnheldDrafts([id]).then(({ ok, skippedLocked }) => {
         if (!ok) {
           setView(prev => ({ ...prev, status: 'delete_failed' }));
@@ -492,6 +517,9 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
           return;
         }
         setView(prev => ({ ...prev, recoverable: prev.recoverable.filter(item => item.id !== id) }));
+        if (retryQuotaSave && runtimeRef.current.enabled) {
+          void saveCurrent(runtimeRef.current, setActiveId, setView);
+        }
       });
     },
   };

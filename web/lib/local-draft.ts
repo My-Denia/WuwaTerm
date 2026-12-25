@@ -158,12 +158,10 @@ function withStore<T>(
           db.close();
           resolve(result);
         };
-        const fail = () => {
+        transaction.onabort = () => {
           db.close();
           reject(transaction.error ?? request?.error);
         };
-        transaction.onerror = fail;
-        transaction.onabort = fail;
       } catch (cause) {
         db.close();
         reject(cause);
@@ -172,20 +170,27 @@ function withStore<T>(
   });
 }
 
-export async function readRecoverableDrafts(ownId: string): Promise<LocalDraftSummary[]> {
-  if (!isLocalDraftEnabled()) return [];
+/** Stored drafts no open page is working on, plus `ownId`. */
+async function freeDrafts(ownId?: string): Promise<LocalDraftRecord[]> {
   const [rows, lockState] = await Promise.all([
     withStore<LocalDraftRecord[]>('readonly', store => store.getAll()),
     navigator.locks.query(),
   ]);
-  const heldIds = new Set<string>();
-  for (const item of lockState.held ?? []) {
-    if (item.name?.startsWith(LOCK_PREFIX)) {
-      heldIds.add(item.name.slice(LOCK_PREFIX.length));
-    }
-  }
-  return (rows ?? [])
-    .filter(row => row.id !== ownId && !heldIds.has(row.id))
+  const held = new Set((lockState.held ?? []).map(item => item.name));
+  return rows.filter(row => row.id === ownId || !held.has(`${LOCK_PREFIX}${row.id}`));
+}
+
+/** A free draft (or the page's own) that already holds exactly this text. */
+export async function findDraft(text: string, ownId: string): Promise<LocalDraftRecord | undefined> {
+  if (!isLocalDraftEnabled()) return undefined;
+  const same = (await freeDrafts(ownId)).filter(row => row.text === text);
+  return same.find(row => row.id === ownId) ?? same[0];
+}
+
+export async function readRecoverableDrafts(ownId: string): Promise<LocalDraftSummary[]> {
+  if (!isLocalDraftEnabled()) return [];
+  return (await freeDrafts())
+    .filter(row => row.id !== ownId)
     .sort((a, b) => b.savedAt - a.savedAt)
     .map(row => ({
       id: row.id,
@@ -232,13 +237,15 @@ export function deleteDraft(id: string): Promise<boolean> {
   });
 }
 
-/** Deletes non-own drafts only when their lock is free, so a stale list never deletes a live tab's draft. */
+/** Deletes these drafts (all on disk by default) only when their lock is free, so a live tab's draft is never deleted. */
 export async function deleteUnheldDrafts(
-  ids: readonly string[],
+  ids?: readonly string[],
 ): Promise<{ ok: boolean; skippedLocked: boolean }> {
   let ok = true;
   let skippedLocked = false;
-  for (const id of ids) {
+  const targets = ids ?? await withStore<IDBValidKey[]>('readonly', store => store.getAllKeys()).catch(() => null);
+  if (!targets) return { ok: false, skippedLocked };
+  for (const id of targets as readonly string[]) {
     const outcome = await navigator.locks
       .request(`${LOCK_PREFIX}${id}`, { ifAvailable: true }, async lock => {
         if (!lock) return 'locked' as const;

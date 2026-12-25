@@ -1193,7 +1193,7 @@ export function DocumentWorkspace() {
           }}
           onEditSide={editSide} onCopyTranslation={() => void copyTranslation()} onAddAlignment={addAlignment}
           onImportFile={file => void importFile(file)}
-          onClearDraft={() => { if (doc.clearDraft()) sourceEditor.current?.focus(); }}
+          onClearDraft={() => { if (!doc.clearDraft()) return; localDraft.deleteOwnDraft(); sourceEditor.current?.focus(); }}
           onSave={save} onSaveCompatible={target => { const out = doc.saveCompatibleCopy(target ? { target } : undefined); if (out) downloadFile(out.filename, out.content, out.mimeType); }} onResolveConflictsAndSave={resolveConflictsAndSave} onExportProseTxt={exportProseTxt}
           onExportTxt={() => { const out = doc.exportTxt(); downloadFile(out.filename, out.content, out.mimeType); }}
           onExportStructured={bilingual => {
