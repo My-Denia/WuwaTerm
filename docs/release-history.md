@@ -459,3 +459,9 @@ Windows 0.25.1（及历史 0.25.0–0.6.0）与 Web 0.21.0（及历史 0.20.0–
 | 英译中 输出 token（`completion_tokens`） | 1,434 | 1,426 |
 
 两篇长文在 0.39.0 与 0.40.0 上均返回 `done`、`4/4` 段零漏段；服务端日志不记录 `prompt_tokens`，输入 token 未统计。
+
+## 2026-12-25 · Windows 0.27.0 发布
+
+[Windows 0.27.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.27.0) 来源 `57df54fb`，[CI](https://github.com/My-Denia/WuwaTerm-Windows/actions/runs/51717254475) 和[发布流程](https://github.com/My-Denia/WuwaTerm-Windows/actions/runs/51717710845)通过，发布时间 `2026-12-25T03:37:43Z`。便携包未签名，内置 Core 0.39.0 和本地 Web 0.22.0。三项资产摘要见[产品清单](../contracts/products.json)。以未登录方式公开重新下载的三项资产与清单一致，包内 152 个 Core 文件与 [Core 0.39.0 Windows 包](https://github.com/My-Denia/WuwaTerm/releases/download/v0.39.0/wuwaterm-core-0.39.0-windows-x64.zip)逐字节一致，`WuwaTerm.exe` 版本信息为 `0.27.0`、无调试文件；tag `v0.27.0` 指向发布源，`/releases/latest` 指向本版。与真机复测过的候选包（`f3a071aa`，ZIP SHA-256 `11665666…`）解包对比，424 个文件中仅 `WuwaTerm.exe`（7 字节 PE 头与时间戳）与 `_internal/base_library.zip`（155 个字节码完全一致，仅 ZIP 条目时间戳不同）有差异。
+
+0.27.0 候选包真机 7 项复测通过 6 项，裁定照发：真实模型中译英（5,732 字，49 段）与英译中（5,823 字符，15 段）长文闭环 0 漏段 0 重译；译到一半强制关闭后崩溃恢复续译（多段 221/221 句、超长单行 170/170 句）0 漏 0 重 0 重发；多窗口独立草稿与锁保护、200 份旧草稿冷启与「下一份」、中文路径全部通过；网页 0.23.0 v8 与 Windows 0.26.0 v7 旧稿件改原文续译不覆盖原译文；只译一部分时左右两栏滚动对齐（偏差 ≤ 1 条）与短译转入稿件带入已译段通过；0.26.0 打开 v8 稿件提示与另存兼容副本通过。第 1 项（1 万段极长稿自动保存停顿）未达自定的「不超过 0.26.0 同测法 1.5 倍」门槛：大段改写写盘窗最长 28 ms、整篇粘贴全程最长 150 ms，但连续打字（中位 37.0 ms / p90 125 ms / 最长 221 ms）与插未译段（中位 33.5 ms / p90 127 ms / 最长 273 ms）在后台序列化约 2.1 MB `translation_state` JSON 时仍与主线程争抢 Python GIL，已写入发布说明已知限制，下一版优化。
