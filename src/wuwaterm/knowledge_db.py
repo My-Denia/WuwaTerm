@@ -430,9 +430,6 @@ CREATE TABLE IF NOT EXISTS kb_phrases (
 ) WITHOUT ROWID;
 """
 
-KB_SCHEMA = KB_CORE_SCHEMA + KB_STRUCTURED_SCHEMA + KB_PARALLEL_SCHEMA
-
-
 def parse_dossier_relations(
     raw_json: object, *, limit: int | None = None
 ) -> tuple[KnowledgeDossierRelation, ...]:

@@ -231,10 +231,6 @@ from .translation_policy import LLM_FAILURE_NOTICES, LLM_INPUT_CHAR_LIMIT
 
 LOGGER = logging.getLogger(__name__)
 
-_TRANSLATION_SWITCH_ON = frozenset({"1", "true", "yes", "on"})
-_TRANSLATION_SWITCH_OFF = frozenset({"0", "false", "no", "off"})
-
-
 # --------------------------------------------------------------------------
 # Stable application outcome vocabulary
 # --------------------------------------------------------------------------
@@ -1968,7 +1964,6 @@ SEMANTIC_MAX_PRECEDENTS = _semantic_contract.MAX_PRECEDENTS
 SEMANTIC_MAX_RATIONALE_SCALARS = _semantic_contract.MAX_RATIONALE_SCALARS
 SEMANTIC_MAX_REPLACEMENT_SCALARS = _semantic_contract.MAX_REPLACEMENT_SCALARS
 SEMANTIC_MAX_SIDE_SCALARS = _semantic_contract.MAX_SIDE_SCALARS
-SEMANTIC_MAX_SUGGESTION_SPAN_SCALARS = _semantic_contract.MAX_SUGGESTION_SPAN_SCALARS
 SEMANTIC_PRECEDENT_CHOICES = _semantic_contract.PRECEDENT_CHOICES
 SEMANTIC_PRECEDENT_SCOPES = _semantic_contract.PRECEDENT_SCOPES
 SEMANTIC_REVIEW_VERSION = _semantic_contract.REVIEW_VERSION

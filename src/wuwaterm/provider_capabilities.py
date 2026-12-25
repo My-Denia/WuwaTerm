@@ -501,10 +501,6 @@ class ProviderProfile:
         """Map a resolved concrete thinking mode onto provider-specific JSON fields."""
         return self.resolve_effort(mode).extra_body
 
-    def supports_effort(self, mode: ConcreteThinkingMode) -> bool:
-        """Return whether ``mode`` maps to a non-omitted wire representation."""
-        return not self.resolve_effort(mode).omitted
-
     def to_identity_dict(self) -> dict[str, Any]:
         """Stable identity dictionary for the translation cache key.
 
