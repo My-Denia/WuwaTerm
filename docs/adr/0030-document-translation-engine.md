@@ -1,6 +1,6 @@
 # ADR 0030: One Core engine for document translation
 
-- Status: Accepted
+- Status: Accepted (amended 2026-12-25 for whole-document streaming batches)
 - Date: 2026-12-24
 
 ## Problem
@@ -15,16 +15,40 @@ Sharing a boundary algorithm alone cannot keep these decisions consistent.
 
 Core owns the translation loop for Web, Windows and Telegram. A client
 chooses the source ranges to translate. Core divides those ranges into
-model requests, derives the title, heading path and previous paragraph,
-and selects and ranks earlier renderings for each unit.
+`segmentation-v1` units (~1,800 scalars), derives the title, heading path
+and previous paragraph, and selects and ranks earlier renderings for each
+request.
+
+For the `document` preset, contiguous pending newline-separated plain units
+(no `hard_cut`, no protected `structures` inside the unit) are grouped into
+a single streaming batch up to 11,000 scalars in both directions, bounded by
+`max_units`. Dictionary and scoped references are scanned once over the
+batch; Extra KB candidates are retrieved per group, deduplicated, and capped
+under an expanded character budget. As the single upstream stream emits
+lines, Core validates alignment incrementally (`StreamingGroupSplitter`),
+holds unanchored groups until a locally-unique post-boundary anchor or
+normal EOF confirms zero line shift, and emits the existing `unit` / `draft`
+/ `segment` events per ~1,800-scalar group. Alignment failure aborts and
+closes the upstream stream immediately, preserves every committed group,
+falls back to a single-group call for the misaligned group, and resumes
+batching from the next group. Internal placeholder multiset mismatches are
+likewise rejected before commit as misalignment. Content defects (missing
+numbers, missing official terms, or broken paired inline tags) without line
+shift are repaired for that group alone through the same post-processor as
+single-unit translation while the stream continues. When `llm_max_concurrency >= 2`, long
+streaming batches share a sub-pool of `max(1, llm_max_concurrency - 1)`
+slots so at least one LLM slot stays available for short requests and
+per-group repairs.
 
 On resume, the client resubmits the current manuscript with the same
 direction and scope, completed spans and the context permitted by the
 user's memory settings. Core reconstructs context in source order without
 rerunning retrieval or the model for completed units. Completion changes
 which units to skip, never where to cut. Core keeps no document session
-between requests. With unchanged inputs and resources, resuming after any
-unit must produce byte-identical subsequent model messages in engine tests.
+between requests. With `max_units=1` (and unchanged inputs and resources),
+resuming after any unit produces byte-identical subsequent model messages;
+multi-unit runs resume from the first uncommitted unit without re-sending
+committed groups.
 
 Clients must not cut translation units, loop over them or cache per-unit
 prompt projections. They retain editing and review boundaries, alignment,
@@ -44,9 +68,9 @@ client requests one unit at a time, Core chooses the next unit.
   [ADR 0029](0029-evidence-ledger-and-structured-domain-knowledge.md)
   decision 4, to the compatibility path. DocumentBrief remains retired.
 
-| Core preset | Segmentation | Earlier renderings | Genre |
+| Core preset | Segmentation and batching | Earlier renderings | Genre |
 |---|---|---|---|
-| `document` | 1,800 scalars. If the scope consists of a single range of at most 2,000 scalars, translate it whole. | Machine suggestions remain tentative, separate from human confirmations | Per unit |
+| `document` | 1,800-scalar units (`segmentation-v1`); contiguous pending plain units stream in one batch up to 11,000 scalars (bounded by `max_units`). A single scope of at most 2,000 scalars translates whole. | Machine suggestions remain tentative, separate from human confirmations (empty on a fresh single-batch run; carried across `max_units=1`, resume, >11,000-scalar batches, and fallback) | Per batch / unit |
 | `legacy_long` | Configurable, default 4,500 scalars | Confirmed official and user pairs only | Inherited from the document |
 
 ## Rollout
@@ -57,11 +81,13 @@ between the presets. Existing `allow_long_text` JSON and SSE requests use
 `legacy_long`, including their whole-document archive context. The initial engine change shipped without an HTTP route.
 
 The [document API](../api/document-translation-v1.md) exposes plain and
-protected translation together. Each pending unit holds one generation of
-the dictionary, knowledge base and model. Acquiring it after the unit event
-lets a settings change affect the next unit while protecting in-flight work.
-A completed unit releases that generation before delivery. Fixed-generation
-callers can use the same iterator through the library.
+protected translation together. Each pending call (batch or single unit)
+holds one generation of the dictionary, knowledge base and model. Acquiring
+it after the call's opening `unit` event lets a settings change affect the
+next call while protecting in-flight work. Call and time reservations apply
+before starting a new upstream call or single-group fallback, not between
+groups streaming out of an active batch. Fixed-generation callers can use
+the same iterator through the library.
 
 The client retains private formatting. It sends only visible text, insertion
 points and hints. Core validates placeholders and returns pieces indexed

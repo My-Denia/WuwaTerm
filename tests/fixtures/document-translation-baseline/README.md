@@ -44,10 +44,7 @@ All other lines, user messages and parameters are compared in full.
 | Scenario | Call and old line | New behavior |
 | --- | --- | --- |
 | manuscript-memory-1900 | Calls 1 and 2 | The identical source now uses the single frozen quick-whole-1900 request and response. |
-| memory-short-paragraphs | 1, line 22 | The example matches the editor paragraph exactly after normalization, replacing a similar whole-text match. |
-| retranslate-one | 4, before 13 and at 17, 19 | Both choices enter the precedents. Gunnar moves from tentative to confirmed. |
-| tail-fresh | 1, lines 11 and 14. 2, before 14 and at 15 | Previous context uses the merged prefix. The user typed the translation in this session, so its renderings are sent as confirmed. |
-| tail-after-edit | 2, lines 11, 16 and before 15. 3, before 11 and at 15 | Merged prefix context, confirmed rendering and both manual precedents replace the old tail projection. |
+| memory-short-paragraphs | 1, line 21 | The example matches the editor paragraph exactly after normalization, replacing a similar whole-text match. |
 | tail-1900 | 1, line 17 | The same range is resumed as before. The user typed the translation in this session, so its renderings are sent as confirmed. |
 | aligned-gaps | 1, line 16. 2, before 18 and at 19 | The user typed the translation in this session, so its renderings are sent as confirmed. |
 | pair-after-gap | 1, line 13 | The same. |

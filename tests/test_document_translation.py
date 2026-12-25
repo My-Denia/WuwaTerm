@@ -59,17 +59,29 @@ def test_resume_replays_every_message_after_any_unit(sample_db, monkeypatch):
                 await translator.aclose()
                 active = False
 
-        async for event in document_events(job, acquire):
-            assert not active
-            if isinstance(event, Unit):
-                assert leases == len(completed)
-                span = (event.segment.start, event.segment.end)
-                assert span not in requested
-                requested.add(span)
-            elif isinstance(event, CompletedSegment):
-                completed.append(event.done)
-        assert isinstance(event, Complete) and event.reason is None
-        assert leases == len(completed) == transport.calls == event.model_calls
+        current = job
+        while True:
+            step = replace(current, max_units=1)
+            step_done = []
+            async for event in document_events(step, acquire):
+                assert not active
+                if isinstance(event, Unit):
+                    assert leases == len(completed)
+                    span = (event.segment.start, event.segment.end)
+                    assert span not in requested
+                    requested.add(span)
+                elif isinstance(event, CompletedSegment):
+                    completed.append(event.done)
+                    step_done.append(event.done)
+            assert isinstance(event, Complete)
+            if event.reason is None:
+                break
+            assert event.reason == "unit_limit" and len(step_done) == 1
+            current = replace(
+                current,
+                done=tuple(sorted((*current.done, *step_done), key=lambda d: d.start)),
+            )
+        assert leases == len(completed) == transport.calls
         return completed, [
             json.dumps(b["messages"], ensure_ascii=False).encode()
             for b in transport.bodies

@@ -7,6 +7,20 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
+- Dictionary references whose only recorded categories are `speaker`/`skill`,
+  and `en->zh` references matched in all-lowercase English against a
+  capitalized official entry, are now demoted to the shared untrusted
+  `Extra game terms (reference only):` section with `optional` obligation
+  (never deleted, never counted as missing terms, never triggering repair, and
+  never consuming the KB 8-candidate / 400-scalar / 200-or-800-character
+  budget). Multi-word lowercase English entity soft candidates follow the same
+  casing check and require segment-level game context.
+- Retired low-value prompt additions: strict-fragment KB aliases (former
+  `part of:` lines), heuristic `active_entities` extraction and prompt
+  emission, non-pronoun character dossier fields (keeping only grammatical
+  gender/pronoun), and automatic `Text register: dialogue` detection (explicit
+  `register="dialogue"` remains supported). Narrowed the `en->zh` abbreviation
+  retention instruction to technical abbreviations only.
 - Official phrase candidates from `kb_phrases` (`dice >= 0.60`) now skip spans
   already covered by dictionary terms or canonical exact entities (fragment
   aliases no longer mask complete phrases) and rank ahead of entity soft
