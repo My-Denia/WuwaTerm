@@ -46,7 +46,7 @@ answers 404 is treated as listing nothing. `/api/semantic-reviews` sends one
 paired segment to the service's model only when the service lists
 `semantic-review-v1`. It is counted as one translation, and a valid result is
 charged the characters of the longer side, so it shares the translation switch and
-daily allowance. When
+daily allowance. Checking the same segment again is charged again. When
 the service does not list it, the Site answers 503 `semantic_review_unavailable`
 without charging anything. The public Site's Core does not list
 `semantic-review-v1` (the feature is experimental and off by default), so on the
@@ -538,15 +538,20 @@ Translation characters are charged with the result, so nothing is ever refunded:
   finished and before it is forwarded. Announcements and drafts are free, so a
   pause, a closed page, a lost connection, an upstream error or a reclaimed Worker
   before that point costs no characters.
-- A unit that no longer fits the day is stopped when Core announces it. Of
-  several streams that run into the limit together, each can waste at most one
-  unit of Core's work, and none is sent beyond the limit.
+- A unit that no longer fits the day is stopped when Core announces it. Several
+  streams can run into the limit together; none is sent beyond it.
 - A unit charged for lately goes out again without a new charge, up to three times
-  per charge: the client asks for the same text again when it lost the reply. The
-  Worker keeps the SHA-256 of the direction and text of the last 512 such units
-  with a count, in memory only and never in D1. After a restart, or on another
-  Worker instance, a repeat is charged again. One day therefore sends at most four
-  times its character limit.
+  per charge: the client asks for the same text again when it lost the reply, or
+  when the user changed a term choice. The Worker keeps the SHA-256 of the
+  direction and text of the last 512 such units with a count, in memory only and
+  never in D1. After a restart, or on another Worker instance, a repeat is charged
+  again. Admission does not know which text is paid for, so it still refuses a
+  repeat when the day has no room for it.
+- A caller that leaves before a unit is finished has seen at most the draft of that
+  one unit. Closing the stream stops the model call in progress, which reads at most
+  11,000 characters of source. On the public Site one UTC day therefore sends at
+  most 48,000 characters of source translated (12,000 charged, each sent up to four
+  times) and shows at most 60,000 more as unfinished drafts (30 requests).
 - A charge that fails or times out withholds the translation and ends the stream
   with a retryable error. The unit counts as charged, because the write may have
   landed.
