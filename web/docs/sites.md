@@ -143,14 +143,27 @@ in v4 and v5), their dictionary/rule/candidate basis, explicit scalar correspond
 the last two reports. Import is local and bounded to 1 MiB (44 MiB for v3, v4 and
 v5); it never sends a request.
 Undoing an import restores the prior manuscript and its historical reports; it still requires an explicit fresh check.
-There are no accounts, cloud manuscripts, automatic uploads or browser-storage
-history. The user must download and later import the file to resume. The page
-can show whether current work still matches the latest manuscript download or
-the file imported in this visit, but it cannot confirm that download reached
-disk. Link departures ask first when the work cannot be restored from that
-imported file. Cross-page links use full document navigation so browser Back,
-Forward and reload request the browser's own warning. Cancelling retains the
-manuscript, decisions and reports. A crash or forced quit can still discard the page.
+There are no accounts, cloud manuscripts or automatic uploads. By default,
+manuscripts stay in the current page and the user downloads and later imports a
+file to resume. Browser storage (`localStorage` / `IndexedDB`) holds at most
+three items (all cleared when you clear site data): the **Send personal
+references** opt-in flag (off by default, no user text), a random translation
+run number while a translation has not fully arrived (deleted once everything
+arrives, expires with the UTC day, no user text), and — when you opt in to
+**Auto-save draft in this browser** (off by default) — that toggle plus
+manuscript-mode `.wuwaterm` drafts in `IndexedDB` (saved about 1 second after
+pausing and every 5 seconds while typing, never uploaded, never standalone My
+terms or Translation memory, restored with one click on reload; replaced
+manuscripts remain as recoverable drafts; turning the switch off clears all
+stored drafts immediately). The page can show whether current work still
+matches the latest manuscript download, the file imported in this visit, or a
+browser-local draft, but it cannot confirm that download reached disk. Link
+departures ask first only when the current work matches neither the imported
+manuscript nor the latest browser draft. Cross-page links use full
+document navigation so browser Back, Forward and reload request the browser's
+own warning when unsaved work remains. Cancelling retains the manuscript,
+decisions and reports. An abrupt close or crash can still discard the page (or
+up to about 5 seconds of recent edits even with browser-local drafts enabled).
 
 **My terms.** A collapsible panel in the workspace (in manuscript review,
 the **Terms** tab of the review panel) holds a personal term
@@ -163,9 +176,9 @@ part of a `.wuwaterm` manuscript. Matches do not lock terms or affect review.
 **Send personal references** is off by default. With translation context and
 `user-memory-context-v1` available, enabling it lets the connected backend and
 model receive matching personal terms and notes and up to three similar
-confirmed translation pairs per segment. Only the opt-in flag is saved in
-local storage. You can turn it off during a translation to stop sharing from
-the next segment. [Privacy details](privacy-and-llm.md).
+confirmed translation pairs per segment. Its opt-in flag is stored in local
+storage without any user text. You can turn it off during a translation to stop
+sharing from the next segment. [Privacy details](privacy-and-llm.md).
 
 The 2,000-character review request limit does not restrict manuscript storage:
 long translations can be saved and reopened intact within the file size cap
@@ -476,8 +489,10 @@ Switching languages re-renders copy only: it never rewrites the manuscript,
 user input, terms, proper nouns, source evidence or the translation
 direction, keeps the active finding, expansions and report currency, and
 sends no translation, review or meta request. Browser tests check that the
-language choice is the only cookie and that exercised workbench state is not
-written to browser storage. The client-secret scan checks emitted artifacts.
+language choice is the only cookie and that by default (with opt-in switches
+off) workbench state is not written to browser storage; the client-secret scan
+also enforces a source-file allowlist for browser storage access alongside
+checking emitted artifacts.
 
 Downloads remain local: the manuscript JSON (`wuwaterm-manuscript-v1`, `-v2`, `-v3`, `-v4` or `-v5`,
 the lowest that holds the work), the result JSON (`wuwaterm-result-v2`), the translation TXT, and a readable
@@ -586,9 +601,8 @@ authoritative. The values shown by the live Site are a changing snapshot, not
 demonstrated sustainable throughput or an availability promise.
 
 The pool limits admitted upstream work and translation input. It does not
-guarantee a currency bill, fairness, availability, DDoS resistance, bounded
-inbound Worker/D1 requests, or a shared budget across the API and Telegram
-processes. A <=2,000-character client request uses the existing single model
+guarantee a currency bill, fairness, availability, DDoS resistance, or bounded
+inbound Worker/D1 requests. A <=2,000-character client request uses the existing single model
 attempt path, when dictionary-first processing requires it.
 
 ## Runtime configuration

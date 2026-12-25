@@ -24,20 +24,39 @@ const canaries = syntheticCanaries;
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const scanExtensions = new Set(['.html', '.js', '.css', '.map', '.json']);
+const sourceExtensions = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs']);
+const browserStoragePattern = /\b(?:localStorage|sessionStorage|indexedDB)\b/u;
+export const browserStorageAllowedFiles = new Set([
+  'lib/local-draft.ts',
+  'lib/translation-number.ts',
+  'lib/workbench-controller.ts',
+]);
 const requiredBuildArtifacts = [
   'dist/server/index.js',
   'dist/client/vinext-client-entry-manifest.json',
 ];
 
-function* walk(directory) {
+function* walk(directory, skipServer = true) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);
-    if (entry.isDirectory()) yield* walk(path);
-    else if (!path.split(sep).includes('server')) yield path;
+    if (entry.isDirectory()) yield* walk(path, skipServer);
+    else if (!skipServer || !path.split(sep).includes('server')) yield path;
+  }
+}
+
+function checkBrowserStorageAllowlist() {
+  for (const dir of ['app', 'lib', 'local'].filter((d) => existsSync(join(root, d)))) {
+    for (const file of walk(join(root, dir), false)) {
+      const rel = relative(root, file).split(sep).join('/');
+      if (!sourceExtensions.has(extname(file)) || browserStorageAllowedFiles.has(rel)) continue;
+      const match = browserStoragePattern.exec(readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, ''));
+      assert.equal(match, null, `${rel} uses browser storage (${match?.[0]}) outside browserStorageAllowedFiles`);
+    }
   }
 }
 
 function main() {
+  checkBrowserStorageAllowlist();
   const local = process.argv.includes('--local');
   for (const artifact of local
     ? ['dist-local/index.html', 'dist-local/workbench.json', 'dist-local/wasm/wuwaterm_text_kernel_wasm.wasm']

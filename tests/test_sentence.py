@@ -110,7 +110,7 @@ def _reference_payload(monkeypatch, sample_db, source, answer, *, to_chinese):
     "reason",
     [
         "budget", "rate_limit", "upstream", "timeout", "connect", "request", "http",
-        "invalid_api_response", "invalid_response", "html_integrity",
+        "invalid_api_response", "invalid_response",
         "stale_before_llm", "authorization_changed_before_llm",
         "translation_unavailable", "unknown",
     ],
@@ -288,72 +288,15 @@ def test_marker_regexes_never_eat_prose(sample_db):
         assert translator.prepare_text(text) == text
 
 
-def test_telegram_wrapper_cleanup_is_adapter_only_and_preserves_prose(sample_db):
-    from wuwaterm.normalize import strip_telegram_wrapper_noise
-
+def test_prepare_text_preserves_prose_and_wrapper_like_markers(sample_db):
     translator = SentenceTranslator(sample_db)
-    for source, expected in (
-        ("[spolier] (WW 3.4) 这是一个测试。", "这是一个测试。"),
-        ("剧透：今汐武器", "今汐武器"),
-        ("*spoilers*\n正文", "正文"),
-        ("#spoiler 今汐", "今汐"), ("#spoiler: 今汐", "今汐"), ("#剧透：今汐", "今汐"), ("#spoiler- 今汐", "今汐"),
-        ("第一行 #spoiler\n第二行", "第一行\n第二行"), ("line 1 #spoiler:\nline 2", "line 1\nline 2"),
-        ("【剧透】新版本", "新版本"), ("WW 2.4\n正文内容", "正文内容"), ("spoiler: hidden text", "hidden text"),
-        (">50% Energy Regen", ">50% Energy Regen"),
-        ("#spoilersafe Please do not reveal the ending.", "#spoilersafe Please do not reveal the ending."),
-        ("#spoiler-free guide for players", "#spoiler-free guide for players"),
-        ("#剧透警告 今汐", "#剧透警告 今汐"),
-    ):
-        assert strip_telegram_wrapper_noise(source) == expected
-
     wrapped = "(WW 3.4)\n[spoiler]\n> 洛瑟菈：声骸"
-    assert strip_telegram_wrapper_noise(wrapped) == "洛瑟菈:声骸"
-    assert translator.prepare_text(strip_telegram_wrapper_noise(wrapped)) == "Lucilla: 声骸"
-    assert strip_telegram_wrapper_noise("(WW 3.4)\n[spoiler]\n> 第一段\n\n> 第二段", keep_paragraphs=True) == "第一段\n\n第二段"
 
     assert translator.prepare_text(">50% Energy Regen") == ">50% Energy Regen"
     assert translator.prepare_text("#spoilersafe Please do not reveal the ending.") == "#spoilersafe Please do not reveal the ending."
     assert translator.prepare_text("[Wuthering Waves 3.7]\n\nBody text.") == "[Wuthering Waves 3.7]\n\nBody text."
     assert translator.prepare_text(wrapped) == "(WW 3.4)\n[spoiler]\n> 洛瑟菈:声骸"
     assert translator.prepare_text("洛瑟菈：声骸") == "Lucilla: 声骸"
-
-    # Fidelity path: only wrapper spans leave the source as written, so
-    # punctuation forms, spacing, indentation, paragraphs and combining
-    # sequences survive. The folded default above stays for released adapters.
-    for source, expected in (
-        ("今汐？", "今汐？"),
-        ("[spoiler] 今汐？", "今汐？"),
-        ("【剧透】今汐？", "今汐？"),
-        ("［ＷＷ ３.４］今汐？", "今汐？"),
-        ("(WW 3.4)\n[spoiler]\n> 洛瑟菈：声骸", "洛瑟菈：声骸"),
-        ("(WW 3.4)\n[spoiler]\n> 第一段\n\n> 第二段", "第一段\n\n第二段"),
-        ("第一行 #spoiler\n第二行", "第一行\n第二行"),
-        ("｜引用行", "引用行"),
-        # Each wrapper kind is recognized on what the previous round left.
-        ("(WW 3.4) spoiler: > 正文", "正文"),
-        ("[spoiler] > 正文", "正文"),
-        # Words on both sides of a removed marker keep one separator.
-        ("甲[spoiler] 乙", "甲 乙"),
-        # Adjacent markers merge into one run; one separator survives even
-        # when the whitespace sat only between them.
-        ("New [spoiler] [spoiler] York", "New York"),
-        ("New[spoiler] [spoiler]York", "New York"),
-        # Whitespace inside a marker belongs to the marker, never the body.
-        (">[WW 3.4]50%", ">50%"),
-        ("甲[ spoiler ]乙", "甲乙"),
-        # U+2028 is a line break, not absorbable horizontal whitespace.
-        ("甲[spoiler]\u2028乙", "甲\u2028乙"),
-        # Only the marker line goes; the unrelated blank line and the next
-        # line's indentation stay.
-        ("spoiler:\n\n  正文", "\n  正文"),
-        # End blank lines are source, not wrapper furniture.
-        ("\n\n甲[spoiler]乙\n\n", "\n\n甲乙\n\n"),
-        # NFKC expansions/contractions outside the wrapper keep their spelling.
-        ("㍿e\u0301［剧透］今汐？", "㍿e\u0301今汐？"),
-        ("\n\n  原文  保留\n\n", "\n\n  原文  保留\n\n"),
-    ):
-        assert strip_telegram_wrapper_noise(source, preserve_source=True) == expected
-    assert strip_telegram_wrapper_noise("今汐？") == "今汐?"
 
 
 def test_plain_translation_keeps_paragraph_blank_lines_in_user_message(monkeypatch, sample_db):

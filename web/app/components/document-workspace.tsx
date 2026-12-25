@@ -65,6 +65,7 @@ import type { QuickTermLookupPersisted, QuickTermLookupRequestManager } from './
 import { RuntimeStatus } from './runtime-status';
 import { useUiLanguage } from './ui-language-context';
 import { useCanonicalAndLeaveGuard } from './workspace/use-canonical-guard';
+import { useLocalDraft } from './workspace/use-local-draft';
 import { useRevisionDialog } from './workspace/use-revision-dialog';
 import { useTermbaseWorkspace } from './workspace/use-termbase-workspace';
 import { useTmWorkspace } from './workspace/use-tm-workspace';
@@ -596,10 +597,17 @@ export function DocumentWorkspace() {
     pendingReview: (lookupPersisted.pendingReview?.length ?? 0) > 0,
   }), [termbase.termbaseDirty, tm.tmDirty, lookupPersisted.pendingReview]);
 
-  const { saveView, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
+  const [localDraftSavedCanonical, setLocalDraftSavedCanonical] = useState<string | null>(null);
+  const { canonical, computeCanonicalAsync, saveView, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
     holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, paragraphProtection, entityProfiles,
-    importedCanonical, downloadedCanonical, resetSignal, checkInFlight, sidebarUnsaved,
+    importedCanonical, downloadedCanonical, localDraftSavedCanonical, resetSignal, checkInFlight, sidebarUnsaved,
   });
+  const localDraft = useLocalDraft({
+    doc, quick, documentEpoch, holdsWork, draft, canonical, computeCanonicalAsync, saveView,
+    onSavedCanonicalChange: setLocalDraftSavedCanonical,
+    onNeedsConfirm: (workfile, localDraftSummary) => setPendingImport({ kind: 'workfile', workfile, localDraftSummary }),
+  });
+  const manuscriptSavedLocally = localDraftSavedCanonical !== null && canonical !== null && localDraftSavedCanonical === canonical;
 
   const m = msg(lang);
   const w = m.workspace;
@@ -610,7 +618,7 @@ export function DocumentWorkspace() {
     : quick ? fill(m.translation.charCount, { n: sourceLength.toLocaleString(locale) })
     : fill(m.review.charCounts, { s: sourceLength.toLocaleString(locale), t: targetLength.toLocaleString(locale) });
   const { saveStateText, noticeText, errorTextValue, errorDetails } = formatWorkspaceStatus({
-    lang, saveView, notice, contextTrimmed, error, sourceLength,
+    lang, saveView, manuscriptSavedLocally, notice, contextTrimmed, error, sourceLength,
   });
 
   const verdictFilterRef = useRef(verdictFilter);
@@ -1106,7 +1114,7 @@ export function DocumentWorkspace() {
   return <section className="document-workspace" data-mode={workspaceMode} aria-labelledby="workspace-title">
     <WorkspaceDialogs
       lang={lang} direction={direction} target={target} phase={phase} translating={translating}
-      holdsWork={holdsWork} saveView={saveView} sidebarUnsaved={sidebarUnsaved} error={error} errorTextValue={errorTextValue}
+      holdsWork={holdsWork} saveView={saveView} manuscriptSavedLocally={manuscriptSavedLocally} sidebarUnsaved={sidebarUnsaved} error={error} errorTextValue={errorTextValue}
       revision={rev.revision} revisionDialog={rev.revisionDialog} fragmentBox={rev.fragmentBox}
       onUpdateRevision={rev.updateRevision} onCancelRevision={() => rev.cancelRevision()} onConfirmRevision={rev.confirmRevision}
       leaveDialog={leaveDialog} stayLeaveButton={stayLeaveButton} onDismissLeave={() => setPendingLeaveUrl(null)}
@@ -1118,7 +1126,10 @@ export function DocumentWorkspace() {
         else if (pending.kind === 'text') replaceWithText(pending.text);
         else if (pending.kind === 'query') { replaceWithText(pending.text, 'movedQuery'); sourceEditor.current?.focus(); }
         else if (pending.kind === 'structured' || pending.kind === 'structured_columns') replaceWithStructured(pending.structured);
-        else replaceWithWorkfile(pending.workfile);
+        else {
+          replaceWithWorkfile(pending.workfile);
+          if (pending.localDraftSummary) localDraft.markConfirmedRestore(pending.localDraftSummary);
+        }
       }}
     />
     <header className="workspace-head">
@@ -1139,6 +1150,7 @@ export function DocumentWorkspace() {
           validInput={validInput} reviewsClosed={reviewsClosed} translationClosed={translationClosed}
           semanticRunActive={semanticRunActive} holdsWork={holdsWork} basisChanged={basisChanged}
           waitedSeconds={waitedSeconds} copied={copy?.text === target ? copy.result : null} saveStateText={saveStateText}
+          localDraft={localDraft}
           noticeText={noticeText} errorTextValue={errorTextValue} errorDetails={errorDetails}
           termbaseFeedback={termbase.termbaseFeedback} editorLayout={editorLayout}
           onToggleEditorLayout={() => setEditorLayout(prev => (prev === 'split' ? 'stacked' : 'split'))}
@@ -1181,7 +1193,7 @@ export function DocumentWorkspace() {
           }}
           onEditSide={editSide} onCopyTranslation={() => void copyTranslation()} onAddAlignment={addAlignment}
           onImportFile={file => void importFile(file)}
-          onClearDraft={() => { if (doc.clearDraft()) sourceEditor.current?.focus(); }}
+          onClearDraft={() => { if (!doc.clearDraft()) return; localDraft.deleteOwnDraft(); sourceEditor.current?.focus(); }}
           onSave={save} onSaveCompatible={target => { const out = doc.saveCompatibleCopy(target ? { target } : undefined); if (out) downloadFile(out.filename, out.content, out.mimeType); }} onResolveConflictsAndSave={resolveConflictsAndSave} onExportProseTxt={exportProseTxt}
           onExportTxt={() => { const out = doc.exportTxt(); downloadFile(out.filename, out.content, out.mimeType); }}
           onExportStructured={bilingual => {

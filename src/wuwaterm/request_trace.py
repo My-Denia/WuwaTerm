@@ -58,8 +58,8 @@ whether a budget exists.
 
 Every helper here is a no-op when no trace is active: ``current()`` is ``None``,
 ``llm_slot`` behaves exactly like ``async with semaphore``, and the POST hooks
-return without touching anything. The bot, the channel adapter, the CLI and the
-builder therefore never pay for this beyond one ContextVar lookup, and cannot
+return without touching anything. The CLI, the builder, and library callers
+therefore never pay for this beyond one ContextVar lookup, and cannot
 break because of it.
 
 ## Clock
