@@ -127,7 +127,7 @@ def notify(profile: SourceProfile, pinned: str, *, dry_run: bool) -> int:
 
 Run:
 
-    python scripts/bump_game_data.py --commit {commit}
+    .venv/bin/python scripts/bump_game_data.py --commit {commit}
 
 Steps: {MANUAL}
 
@@ -332,9 +332,11 @@ def upgrade(profile: SourceProfile, commit: str, work: Path, report_dir: Path | 
     report = diff_terms_db.diff_databases(work / "old-terms.db", work / "terms.db")
     package = work / "new" / "src" / "wuwaterm"
     counts, unlinked = knowledge_facts(package / "curated_aliases.json", work / "knowledge.db")
+    # What the committed pin was built from, also under --rebuild.
+    previous = {key: report.old.metadata[f"source_{key}"] for key in VERSION_FIELDS}
     text = summarize(
         report,
-        f"Game data: {label(pinned_version(profile))} -> {label(version)}",
+        f"Game data: {label(previous)} -> {label(version)}",
         commit_url(profile, commit),
         unregistered_redirects(work / "data"),
         counts,

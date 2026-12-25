@@ -189,10 +189,15 @@ rebuild. Changed rules do:
 - Leave `KB_BUILDER_VERSION` alone. The Windows client refuses an in-app Core
   update that changes it.
 
+The name table is measured from the dictionary and the curated aliases, and
+`verify_db.py` compares only its commit. After changing builder rules or a
+two-character alias, run the command with `--commit <current pin> --rebuild`
+and commit what it writes.
+
 ### 3. Ship
 
 Add a `CHANGELOG.md` line with the old and new game version, open a pull
-request, wait for CI, merge, and release Core by the
+request, wait for CI, merge, close the reminder issue, and release Core by the
 [release checklist](release-checklist.md). Users then get the new names as
 follows:
 
