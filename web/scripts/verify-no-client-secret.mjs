@@ -26,7 +26,11 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const scanExtensions = new Set(['.html', '.js', '.css', '.map', '.json']);
 const sourceExtensions = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs']);
 const browserStoragePattern = /\b(?:localStorage|sessionStorage|indexedDB)\b/u;
-export const browserStorageAllowedFiles = new Set(['lib/local-draft.ts', 'lib/workbench-controller.ts']);
+export const browserStorageAllowedFiles = new Set([
+  'lib/local-draft.ts',
+  'lib/translation-number.ts',
+  'lib/workbench-controller.ts',
+]);
 const requiredBuildArtifacts = [
   'dist/server/index.js',
   'dist/client/vinext-client-entry-manifest.json',

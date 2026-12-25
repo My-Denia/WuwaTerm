@@ -353,17 +353,28 @@ memory entries in `tm.sqlite3` in the same directory as `WUWATERM_LOCAL_DB_PATH`
 (alongside the admission database), following the same `data/` persistence,
 mode-0600 permissions, and stop-before-copy backup/restore rules.
 
-Public Sites mode keeps translation memory in page memory. Only when you enable
-“Send personal references” does the browser save an opt-in flag in `localStorage`
-(containing no manuscript text, terms or translations). In both public and
-self-hosted modes, **Auto-save draft in this browser** is also off by default:
-only after you enable it does the browser store the opt-in flag and manuscripts
-from manuscript mode (the same `.wuwaterm` payload as “Save manuscript”, never
-standalone My terms or Translation memory) in IndexedDB on the user's device
-only, with one-click restore on reload. Turning the switch off clears all stored
-drafts immediately; “Clear local draft” deletes this tab's draft and unrecovered
-drafts without deleting drafts open in other tabs; clearing the manuscript
-deletes this tab's draft; clearing site data removes everything.
+Public Sites mode keeps translation memory in page memory. Across both public and
+self-hosted modes, browser `localStorage` and `IndexedDB` hold at most three items
+(all removed by clearing site data):
+
+- **Send personal references** opt-in flag (`localStorage`, off by default, contains no user text).
+- **Unfinished translation run number** (`localStorage`, a random number held while a translation has not fully arrived so retries are not counted twice; deleted once everything arrives, expires with the UTC day, contains no user text).
+- **Auto-save draft in this browser** (off by default): only after you enable it does the browser store the opt-in flag in `localStorage` and manuscripts from manuscript mode (the same `.wuwaterm` payload as “Save manuscript”, never standalone My terms or Translation memory) in `IndexedDB` on the user's device only, saving about 1 second after pausing and every 5 seconds while typing continuously (so an abrupt close or crash can still lose up to about 5 seconds of recent edits), with one-click restore on reload. Turning the switch off clears all stored drafts and the preference immediately; “Clear local draft” deletes this tab's draft and unrecovered drafts without deleting drafts open in other tabs; clearing the manuscript deletes this tab's draft.
+
+Versions after `0.26.0` add the columns `receipts` and `resends_used` to the
+admission database the first time they start. They remember which parts of a
+translation were counted that day, so that a part lost on the way is not counted
+twice; they hold digests, never text. `0.26.0` and earlier refuse to start with
+these columns. Before going back to one of them, stop the Web process and run:
+
+~~~sh
+sqlite3 /var/lib/wuwaterm-web/pool.sqlite3 \
+  'ALTER TABLE shared_pool DROP COLUMN receipts; ALTER TABLE shared_pool DROP COLUMN resends_used;'
+~~~
+
+Without the `sqlite3` tool, move that file away instead, with `pool.sqlite3-wal` and
+`pool.sqlite3-shm` if they are there: a new one is created, and the day's counts
+start again from zero.
 
 For a consistent quota backup, stop the Web process before
 copying its SQLite databases, and restore them only while the process is stopped;

@@ -22,37 +22,36 @@ send optional context when the service supports it.
 translation context and `user-memory-context-v1`, opting in allows each
 translation request to send up to 16 matching personal terms with their notes
 and up to three similar confirmed translation pairs to the connected backend
-and model. The browser stores only the opt-in flag for this feature in
-`localStorage`. Turning it off removes that flag and stops sharing on the next
-request, including during a long translation. Document anchors and text already
-inserted into the manuscript remain subject to the usual document controls.
+and model. Turning it off removes its `localStorage` flag and stops sharing on
+the next request, including during a long translation. Document anchors and text
+already inserted into the manuscript remain subject to the usual document controls.
 
 The WuwaTerm application does not create visitor profiles or history and does
 not read, parse, store or infer visitor IP addresses. Its shared-pool row stores
 aggregate time windows, admitted request counts and translation input-character
 totals — not input, output, request IDs, browser identifiers or per-person
 allowances. So that a part translated again after a lost connection is not
-charged twice, the Web server keeps the SHA-256 digest of the last 512 charged
-parts and how often each may still be sent without a charge, in process memory
-only: never the text, never in the database, cleared on restart. Results remain in the current page by default, and refreshing or closing clears
-them. **Auto-save draft in this browser** is off by default; only after you turn
-it on does the browser store the opt-in flag and keep manuscripts edited in
-manuscript mode as the same `.wuwaterm` payload as “Save manuscript” (including
-character profiles and adopted translations in the manuscript, never standalone
-My terms or Translation memory) in IndexedDB on this device only — never
-uploaded and never sent in requests — so you can restore them with one click
-after reloading or reopening. Turning the switch off immediately clears all
-stored drafts and the preference; clicking “Clear local draft” deletes this
-tab's draft and unrecovered drafts without deleting drafts open in other tabs;
-clearing the manuscript deletes this tab's draft; clearing site data removes
-everything. The review workbench asks before link navigation when
+charged twice, the row also holds a truncated SHA-256 digest of each part charged
+that day and how often it may still be sent without a charge. The digest covers
+the text and a random number the page gave the translation; neither is stored, and
+the digests are cleared by the first request of the next UTC day. Across `localStorage`
+and `IndexedDB`, the browser stores at most three items (all removed by clearing site
+data):
+
+1. **Send personal references** opt-in flag (`localStorage`, off by default, contains no user text).
+2. **Unfinished translation run number** (`localStorage`, a random number held only while a translation has not fully arrived so retries are not charged twice; deleted once everything arrives, expires with the UTC day, contains no user text).
+3. **Auto-save draft in this browser** (off by default): only after you turn it on does the browser store the opt-in flag in `localStorage` and keep manuscripts edited in manuscript mode as the same `.wuwaterm` payload as “Save manuscript” (including character profiles and adopted translations in the manuscript, never standalone My terms or Translation memory) in IndexedDB on this device only — never uploaded and never sent in requests — saving about 1 second after you pause and every 5 seconds while typing continuously, so you can restore them with one click after reloading or reopening. Turning the switch off immediately clears all stored drafts and the preference; clicking “Clear local draft” deletes this tab's draft and unrecovered drafts without deleting drafts open in other tabs; clearing the manuscript deletes this tab's draft.
+
+Results remain in the current page by default, and refreshing or closing clears
+them. The review workbench asks before link navigation when
 work cannot be restored from the imported manuscript (or has not yet been written
 to the browser draft, or when unexported My terms / Translation memory remain).
 Cross-page links load full documents, so Back, Forward and reload request the
 browser's own warning when unsaved work remains; cancelling keeps the current
-work. The site cannot confirm a manuscript download reached disk, and browser
-storage can still be cleared by private mode or site cleanup, so keep a
-downloaded manuscript file for long-term work.
+work. The site cannot confirm a manuscript download reached disk, an abrupt
+close or crash can still lose up to about 5 seconds of recent edits even with
+browser-local drafts enabled, and browser storage can still be cleared by
+private mode or site cleanup, so keep a downloaded manuscript file for long-term work.
 
 That application boundary is not a promise that every infrastructure layer has
 zero logs or retention. Hosting, network transport and the configured model

@@ -7,6 +7,8 @@ import { boundedText } from './wire-text.js';
 import { pickWire, wireShape } from './wire-pick.js';
 
 export const CAPABILITY_DOCUMENT_TRANSLATION = 'document-translation-v1';
+/** The page's number for one translation (lib/translation-number.ts). For the proxy only: Core never sees it. */
+export const TRANSLATION_RUN_HEADER = 'x-wuwaterm-translation-run';
 
 // The request fields this Web sends. It never sends protected structures, dictionary fallback or a call budget.
 export const DOCUMENT_TRANSLATION_WIRE_KEYS = Object.freeze({
@@ -109,13 +111,13 @@ export function validDocumentRequest(value) {
     && ['choices', 'profiles', 'glossary', 'examples'].every(key => value[key] === undefined || Array.isArray(value[key]));
 }
 
-/** Sorted, non-overlapping copy. @param {readonly {start: number, end: number}[]} list */
-function merged(list) {
+/** Sorted, non-overlapping copy; ranges that only touch stay apart. @param {readonly {start: number, end: number}[]} list */
+export function merged(list) {
   /** @type {{start: number, end: number}[]} */
   const out = [];
   for (const { start, end } of [...list].sort((a, b) => a.start - b.start)) {
     const last = out.at(-1);
-    if (last && start <= last.end) last.end = Math.max(last.end, end);
+    if (last && start < last.end) last.end = Math.max(last.end, end);
     else out.push({ start, end });
   }
   return out;

@@ -143,14 +143,26 @@ in v4 and v5), their dictionary/rule/candidate basis, explicit scalar correspond
 the last two reports. Import is local and bounded to 1 MiB (44 MiB for v3, v4 and
 v5); it never sends a request.
 Undoing an import restores the prior manuscript and its historical reports; it still requires an explicit fresh check.
-There are no accounts, cloud manuscripts, automatic uploads or browser-storage
-history. The user must download and later import the file to resume. The page
-can show whether current work still matches the latest manuscript download or
-the file imported in this visit, but it cannot confirm that download reached
-disk. Link departures ask first when the work cannot be restored from that
-imported file. Cross-page links use full document navigation so browser Back,
-Forward and reload request the browser's own warning. Cancelling retains the
-manuscript, decisions and reports. A crash or forced quit can still discard the page.
+There are no accounts, cloud manuscripts or automatic uploads. By default,
+manuscripts stay in the current page and the user downloads and later imports a
+file to resume. Browser storage (`localStorage` / `IndexedDB`) holds at most
+three items (all cleared when you clear site data): the **Send personal
+references** opt-in flag (off by default, no user text), a random translation
+run number while a translation has not fully arrived (deleted once everything
+arrives, expires with the UTC day, no user text), and — when you opt in to
+**Auto-save draft in this browser** (off by default) — that toggle plus
+manuscript-mode `.wuwaterm` drafts in `IndexedDB` (saved about 1 second after
+pausing and every 5 seconds while typing, never uploaded, never standalone My
+terms or Translation memory, restored with one click on reload, and cleared
+immediately when turned off). The page can show whether current work still
+matches the latest manuscript download, the file imported in this visit, or a
+browser-local draft, but it cannot confirm that download reached disk. Link
+departures ask first when the work cannot be restored from that imported file
+(or has not yet been written to a browser draft). Cross-page links use full
+document navigation so browser Back, Forward and reload request the browser's
+own warning when unsaved work remains. Cancelling retains the manuscript,
+decisions and reports. An abrupt close or crash can still discard the page (or
+up to about 5 seconds of recent edits even with browser-local drafts enabled).
 
 **My terms.** A collapsible panel in the workspace (in manuscript review,
 the **Terms** tab of the review panel) holds a personal term
@@ -163,9 +175,9 @@ part of a `.wuwaterm` manuscript. Matches do not lock terms or affect review.
 **Send personal references** is off by default. With translation context and
 `user-memory-context-v1` available, enabling it lets the connected backend and
 model receive matching personal terms and notes and up to three similar
-confirmed translation pairs per segment. Only the opt-in flag is saved in
-local storage. You can turn it off during a translation to stop sharing from
-the next segment. [Privacy details](privacy-and-llm.md).
+confirmed translation pairs per segment. Its opt-in flag is stored in local
+storage without any user text. You can turn it off during a translation to stop
+sharing from the next segment. [Privacy details](privacy-and-llm.md).
 
 The 2,000-character review request limit does not restrict manuscript storage:
 long translations can be saved and reopened intact within the file size cap
@@ -542,22 +554,38 @@ Translation characters are charged with the result, so nothing is ever refunded:
   before that point costs no characters.
 - A unit that no longer fits the day is stopped when Core announces it; this only
   reads the counters. Several streams can run into the limit together; none is sent
-  beyond it. A second stream with the same unit waits for the first one's charge.
-- A unit charged for lately goes out again without a new charge, up to three times
-  per charge: the client asks for the same text again when it lost the reply, or
-  when the user changed a term choice. The Worker keeps the SHA-256 of the
-  direction and text of the last 512 such units with a count, in memory only and
-  never in D1. After a restart, or on another Worker instance, a repeat is charged
-  again. Admission does not know which text is paid for, so it still refuses a
-  repeat when the day has no room for it.
+  beyond it.
+- The page gives each translation a random number, sends it as
+  `X-WuwaTerm-Translation-Run` and keeps it in `localStorage` until everything has
+  arrived. The statement that charges a unit also leaves a receipt in the same row:
+  a key made from the SHA-256 of the number and of number, direction and text, with
+  three free sends. The same unit under the same number takes one of those instead of
+  a new charge, on any Worker instance and after a restart. Other text, another number
+  or a request without one is charged.
+- What was charged can still be fetched when the day is used up. A translation with a
+  receipt the page does not have the text for is admitted without room for more
+  characters, and beyond the 30 requests as well: 30 more a day for the whole site
+  (`resends_used`), which send only units already charged for.
+- Receipts end with the UTC day. The row holds about 300; beyond that the oldest gives
+  way, and that unit would be charged again.
+- Asking for the whole text anew takes a new number and is charged, once a unit has
+  arrived under the old number, or when it replaces an existing translation and an
+  earlier page made the number. Going on with a translation keeps the number, and so
+  does pasting the source into a new page without its translation.
+- `localStorage` has one number, the latest in use. A page that starts while another
+  has not finished goes on with the number of that one; the same units are then charged
+  once for both, other text as usual. The page that finishes first removes the number,
+  and the other writes it back with its next unit or request. If that page is closed
+  before then, what it was charged for and did not get is charged again.
 - A caller that leaves before a unit is finished has seen at most the draft of that
   one unit. Closing the stream stops the model call in progress, which reads at most
   11,000 characters of source. On the public Site the 12,000 characters charged in
   one UTC day are therefore sent at most four times, 48,000 in all, and at most
-  60,000 more are shown as unfinished drafts (30 requests).
+  60,000 more are shown as unfinished drafts (30 requests; the 30 extra ones can
+  only show text already charged for).
 - A charge that fails or times out withholds the translation and ends the stream
-  with a retryable error. The unit counts as charged, because the write may have
-  landed.
+  with a retryable error. If the write landed late, its receipt is in the row and the
+  next try is free; otherwise the next try charges it once.
 
 An admission that answers "no" has already proved the database is live, so the
 read that only classifies that refusal cannot turn it into unavailability: when
@@ -596,7 +624,10 @@ secret. `db/schema.ts`, `drizzle.config.ts` and generated `drizzle/` migrations
 own schema changes. Runtime never creates/alters tables. Sites owns production
 resources and applies migrations. A failed deployment can leave migrations
 applied: inspect the applied boundary before retrying and never edit applied
-migration history.
+migration history. `0002` and `0003` add the columns `receipts` and `resends_used`
+to `shared_pool`; apply them before the code that uses them, which otherwise answers
+every request with `shared_pool_unavailable`. The previous code runs on the new
+table, so going back needs no change to the database.
 
 The current public origin publishes canonical, robots and sitemap metadata. The
 origin never derives from request or forwarded hosts. All API responses remain

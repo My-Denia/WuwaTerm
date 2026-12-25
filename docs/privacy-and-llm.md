@@ -36,12 +36,24 @@ not read, parse, store or infer visitor IP addresses. Its shared-pool row stores
 aggregate time windows, admitted request counts and translation input-character
 totals — not input, output, request IDs, browser identifiers or per-person
 allowances. So that a part translated again after a lost connection is not
-charged twice, the Web server keeps the SHA-256 digest of the last 512 charged
-parts and how often each may still be sent without a charge, in process memory
-only: never the text, never in the database, cleared on restart. Results remain in the current page unless the user turns on browser-local drafts (off by default). The review workbench asks before
+charged twice, the row also holds a truncated SHA-256 digest of each part charged
+that day and how often it may still be sent without a charge. The digest covers
+the text and a random number the page gave the translation; neither is stored, and
+the digests are cleared by the first request of the next UTC day. Across `localStorage`
+and `IndexedDB`, the browser stores at most three items (all removed by clearing site
+data): the **Send personal references** opt-in flag (off by default, no user text),
+the random translation run number while a translation has not fully arrived (deleted
+once everything has arrived, expires with the day, no user text), and — only when the
+user turns on **Auto-save draft in this browser** (off by default) — that toggle plus
+manuscript-mode `.wuwaterm` drafts in `IndexedDB` (saved about 1 second after pausing
+and every 5 seconds while typing, never uploaded, never standalone My terms or
+Translation memory; turning the switch off deletes them immediately). Results remain
+in the current page unless browser-local drafts are enabled. The review workbench asks before
 an ordinary leave or refresh when that page cannot restore the work from the
-manuscript imported in the visit. The site cannot confirm a manuscript
-download reached disk, and without browser-local drafts, a crash or forced quit can still discard the page.
+manuscript imported in the visit (or when the current manuscript is not yet saved to
+the browser draft). The site cannot confirm a manuscript download reached disk, and
+an abrupt close or crash can still discard the page (or up to about 5 seconds of
+recent edits even with browser-local drafts enabled).
 
 That application boundary is not a promise that every infrastructure layer has
 zero logs or retention. Hosting, network transport and the configured model

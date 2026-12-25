@@ -2,10 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { fixtureEnvironment } from './helpers/pool-fixture.mjs';
 import { WORKER_LIB_MODULES, runtimeWorkerModules } from './helpers/runtime-worker-modules.mjs';
+
+const migrate = async db => {
+  const files = new URL('../drizzle/', import.meta.url);
+  for (const name of readdirSync(files).filter(n => n.endsWith('.sql')).sort()) await db.prepare(readFileSync(new URL(name, files), 'utf8')).run();
+};
 
 test('0000-only D1 schema keeps the original 10 columns and is not exercised by review UPSERT', async () => {
   const bindings = fixtureEnvironment(null);
@@ -22,17 +27,16 @@ test('0000-only D1 schema keeps the original 10 columns and is not exercised by 
   } finally { await mf.dispose(); }
 });
 
-test('0000 then 0001 D1 admits mixed traffic, keeps review off the translation counter, and exhausts reviews independently', async () => {
+test('migrated D1 admits mixed traffic, keeps review off the translation counter, and exhausts reviews independently', async () => {
   const bindings = fixtureEnvironment(null);
   delete bindings.DB;
   const workerOptions = { modulesRoot: fileURLToPath(new URL('../', import.meta.url)), modules: runtimeWorkerModules(), compatibilityDate: '2026-08-27', compatibilityFlags: ['nodejs_compat'], d1Databases: { DB: 'shared-beta' }, bindings };
   const mf = new Miniflare(convertV4MiniflareOptions({ workers: [{ ...workerOptions, name: 'first' }, { ...workerOptions, name: 'second' }], cf: false }));
   try {
     const db = await mf.getD1Database('DB', 'first');
-    await db.prepare(readFileSync(new URL('../drizzle/0000_shared_pool.sql', import.meta.url), 'utf8')).run();
-    await db.prepare(readFileSync(new URL('../drizzle/0001_review_used.sql', import.meta.url), 'utf8')).run();
+    await migrate(db);
     const table = await db.prepare('PRAGMA table_info(shared_pool)').all();
-    assert.deepEqual(table.results.map(r => r.name), ['id','second_key','minute_key','day_key','upstream_used','translation_minute_used','terms_used','translation_used','character_used','meta_used','review_used']);
+    assert.deepEqual(table.results.map(r => r.name), ['id','second_key','minute_key','day_key','upstream_used','translation_minute_used','terms_used','translation_used','character_used','meta_used','review_used','receipts','resends_used']);
   const other = await mf.getWorker('second');
   // upstream_used is a minute-window counter that legitimately resets when
   // the burst crosses a minute boundary (and the day counters when it
@@ -131,12 +135,12 @@ export default {
     const parsed = await parseDocumentTranslationRequest(request);
     if (!parsed.ok) return parsed.response;
     const fetchImpl = (upstream, init) => fetch(new URL(new URL(upstream).pathname + search, environment.TEST_CORE_ORIGIN), init);
-    return proxyDocumentTranslationRequest({ environment, input: parsed.input, fetchImpl, signal: request.signal });
+    return proxyDocumentTranslationRequest({ environment, input: parsed.input, run: parsed.run, fetchImpl, signal: request.signal });
   },
 };
 `;
 
-test('workerd + D1 stop Core when the client leaves, charge only what was finished, and send that again for free', { timeout: 60_000 }, async () => {
+test('workerd + D1 stop Core when the client leaves, charge only what was finished, and another instance sends that again for free', { timeout: 60_000 }, async () => {
   const source = `${'潮'.repeat(978)}\n\n${'汐'.repeat(911)}\n\n${'灯'.repeat(908)}`;
   const units = [
     { start: 0, end: 980, core_start: 0, core_end: 978 },
@@ -171,8 +175,8 @@ test('workerd + D1 stop Core when the client leaves, charge only what was finish
   const bindings = { ...fixtureEnvironment(null), TEST_CORE_ORIGIN: `http://127.0.0.1:${server.address().port}` };
   delete bindings.DB;
   const mf = new Miniflare(convertV4MiniflareOptions({
-    workers: [{
-      name: 'documents',
+    workers: ['documents', 'restarted'].map(name => ({
+      name,
       modulesRoot: fileURLToPath(new URL('../', import.meta.url)),
       modules: [
         { type: 'ESModule', path: fileURLToPath(new URL('../__document-worker.mjs', import.meta.url)), contents: DOCUMENT_WORKER },
@@ -182,16 +186,17 @@ test('workerd + D1 stop Core when the client leaves, charge only what was finish
       compatibilityFlags: ['nodejs_compat'],
       d1Databases: { DB: 'shared-beta' },
       bindings,
-    }],
+    })),
     cf: false,
   }));
   try {
     const base = await mf.ready;
     const db = await mf.getD1Database('DB', 'documents');
-    for (const name of ['0000_shared_pool.sql', '0001_review_used.sql']) await db.prepare(readFileSync(new URL('../drizzle/' + name, import.meta.url), 'utf8')).run();
+    await migrate(db);
     const used = async () => db.prepare('SELECT character_used, translation_used FROM shared_pool').first();
-    const ask = (scenario, signal) => fetch(new URL(`/api/documents/translations?${scenario}`, base), {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source, to: 'en', max_units: 10, include_drafts: true }), signal,
+    const ask = (scenario, signal, send = fetch) => send(new URL(`/api/documents/translations?${scenario}`, base), {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-wuwaterm-translation-run': 'test-translation-1' },
+      body: JSON.stringify({ source, to: 'en', max_units: 10, include_drafts: true }), signal,
     });
 
     const page = new AbortController();
@@ -206,9 +211,10 @@ test('workerd + D1 stop Core when the client leaves, charge only what was finish
     await coreStopped;
     assert.deepEqual({ ...await used() }, { character_used: 978 + 911, translation_used: 1 });
 
-    // The whole document again, as after a closed page: only the third unit, which was never finished, is charged.
+    // The whole document again, from an instance that has not seen it: only the third unit, which was never finished, is charged.
     await db.prepare('UPDATE shared_pool SET second_key = 0, minute_key = 0').run();
-    assert.match(await (await ask('whole')).text(), /Tide-1[\s\S]*Tide-2[\s\S]*Tide-3[\s\S]*event: complete/u);
+    const restarted = await mf.getWorker('restarted');
+    assert.match(await (await ask('whole', undefined, restarted.fetch.bind(restarted))).text(), /Tide-1[\s\S]*Tide-2[\s\S]*Tide-3[\s\S]*event: complete/u);
     assert.deepEqual({ ...await used() }, { character_used: 978 + 911 + 908, translation_used: 2 });
   } finally {
     await mf.dispose();

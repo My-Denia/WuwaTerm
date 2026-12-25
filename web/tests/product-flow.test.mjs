@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { fixtureEnvironment } from './helpers/pool-fixture.mjs';
 import { runtimeWorkerModules } from './helpers/runtime-worker-modules.mjs';
@@ -26,8 +26,8 @@ async function boot() {
   const mf = new Miniflare(convertV4MiniflareOptions({ workers: [{ ...workerOptions, name: 'site' }], cf: false }));
   try {
     const db = await mf.getD1Database('DB', 'site');
-    await db.prepare(readFileSync(new URL('../drizzle/0000_shared_pool.sql', import.meta.url), 'utf8')).run();
-    await db.prepare(readFileSync(new URL('../drizzle/0001_review_used.sql', import.meta.url), 'utf8')).run();
+    const files = new URL('../drizzle/', import.meta.url);
+    for (const name of readdirSync(files).filter(n => n.endsWith('.sql')).sort()) await db.prepare(readFileSync(new URL(name, files), 'utf8')).run();
     return { mf, db };
   } catch (error) {
     await mf.dispose();

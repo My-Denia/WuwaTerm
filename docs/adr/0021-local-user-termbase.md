@@ -107,7 +107,7 @@ A minimal, portable UTF-8 JSON format shared across `WuwaTerm-Windows`,
   - Excluded from `.wuwaterm` manuscript exports by default unless explicitly bundled or referenced by user action.
   - Strictly isolated from device credentials/tokens.
 - **Public Web (`WuwaTerm-Web`)**:
-  - Maintains **zero automatic browser storage**: `localStorage` and `IndexedDB` remain empty by default, preserving [Privacy and LLM](../privacy-and-llm.md).
+  - Maintains **zero automatic browser storage**: `localStorage` and `IndexedDB` remain empty by default, preserving [Privacy and LLM](../privacy-and-llm.md). The one automatic entry holds no user content: the random number of a translation that has not fully arrived.
   - Supports explicit user **import and export** of `wuwaterm-termbase-v1` JSON held in current page memory only (any opt-in browser persistence would require separate authorization).
 - **No shared global dictionary mixing**:
   - Public site user inputs or imported termbases are **never** written to, aggregated into, or promoted into any shared server dictionary or `terms.db`.
@@ -200,10 +200,13 @@ the `user-memory-context-v1` capability (advertised when an LLM is configured):
 ## Implementation status (2026-12-25)
 
 WuwaTerm Web now provides opt-in browser-local manuscript drafts (off by
-default): while disabled, `localStorage`, `sessionStorage`, and `IndexedDB`
-remain untouched; when enabled by the user, the browser stores the opt-in flag
+default): while disabled, no user manuscript content is written to browser
+storage (browser storage holds only the opt-in personal-reference toggle if
+enabled and, while a translation has not fully arrived, its random run number);
+when enabled by the user, the browser stores the opt-in flag in `localStorage`
 and the canonical `.wuwaterm` manuscript payload in `IndexedDB` on that device
-only (restored with one click on reload), and turning the switch off clears the
-stored drafts immediately. The §4 storage boundary for `wuwaterm-termbase-v1`
-(My terms) and standalone `wuwaterm-tm-v1` (Translation memory) is unchanged:
+only (saving about 1 second after pausing and every 5 seconds while typing,
+restored with one click on reload), and turning the switch off clears all stored
+drafts immediately. The §4 storage boundary for `wuwaterm-termbase-v1` (My
+terms) and standalone `wuwaterm-tm-v1` (Translation memory) is unchanged:
 neither is written to browser storage or included in `.wuwaterm` manuscripts.
