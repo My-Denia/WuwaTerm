@@ -2140,7 +2140,6 @@ THINKING_DISABLED = {"thinking": {"type": "disabled"}}
 THINKING_LOW = {"thinking": {"type": "enabled"}, "reasoning_effort": "low"}
 SMALL_SOURCE = "The title line.\n\nFirst body line.\nSecond body line."
 MERGED_ANSWER = "第一行\n第二行"
-INSERT_TITLE = '["insert", "The title line.", "标题行"]'
 REPAIRED_ANSWER = "标题行\n\n第一行\n第二行"
 
 
@@ -2195,25 +2194,12 @@ def _run_with_deadline(translator, text, deadline, *, context=None, before_llm_c
     return asyncio.run(run())
 
 
-def test_single_gap_only_accepts_a_bounded_patch(monkeypatch, sample_db):
-    for reply, expected in (
-        (INSERT_TITLE, REPAIRED_ANSWER), ("[]", MERGED_ANSWER),
-        (REPAIRED_ANSWER, MERGED_ANSWER),
-    ):
-        translator, posts = _thinking_llm(monkeypatch, sample_db, [MERGED_ANSWER, reply])
-        assert _translate_opt(translator, SMALL_SOURCE, _empty_context(), to_chinese=True) == expected
-        assert len(posts) == 2
-        assert "Repair only the missing paragraph" in posts[1]["user"]
-        assert posts[1]["max_tokens"] == 512
-
-
-
 @pytest.mark.parametrize(
     ("source", "context", "script", "expected_out", "expected_posts"),
     [
         (SMALL_SOURCE, _empty_context(), [REPAIRED_ANSWER], REPAIRED_ANSWER, 1),
-        ("Ｔitle.\r\rFirst.\r\nSecond.", _empty_context(), [MERGED_ANSWER, '["insert","Ｔitle.","标题行"]'], REPAIRED_ANSWER, 2),
-        (SMALL_SOURCE, _empty_context(), [MERGED_ANSWER, INSERT_TITLE], REPAIRED_ANSWER, 2),
+        ("Ｔitle.\r\rFirst.\r\nSecond.", _empty_context(), [MERGED_ANSWER, REPAIRED_ANSWER], REPAIRED_ANSWER, 2),
+        (SMALL_SOURCE, _empty_context(), [MERGED_ANSWER, REPAIRED_ANSWER], REPAIRED_ANSWER, 2),
         (SMALL_SOURCE, None, [MERGED_ANSWER], MERGED_ANSWER, 2),
         ("One paragraph only.", _empty_context(), [MERGED_ANSWER], MERGED_ANSWER, 1),
         (SMALL_SOURCE, _empty_context(), [MERGED_ANSWER, "还是\n两行而已"], MERGED_ANSWER, 2),
@@ -2226,13 +2212,11 @@ def test_paragraph_repair_trigger_and_fallback_outcomes(monkeypatch, sample_db, 
     translator, posts = _thinking_llm(monkeypatch, sample_db, script)
     assert _translate_opt(translator, source, context, to_chinese=True) == expected_out
     assert len(posts) == expected_posts
-    assert posts[0]["user"] == source
-    if len(posts) == 2 and "\n" not in source and "\r" not in source:
-        assert posts[1]["user"] == source
+    assert all(post["user"] == source for post in posts)
 
 
 def test_the_admission_guard_runs_before_corrective_call(monkeypatch, sample_db):
-    translator, posts = _thinking_llm(monkeypatch, sample_db, [MERGED_ANSWER, INSERT_TITLE])
+    translator, posts = _thinking_llm(monkeypatch, sample_db, [MERGED_ANSWER, REPAIRED_ANSWER])
     calls: list[int] = []
 
     def guard():
@@ -2274,14 +2258,14 @@ def test_default_and_explicit_disabled_into_chinese_modes(monkeypatch, sample_db
         _translate_opt(t_to, "A short English line.", None, to_chinese=True)
     assert caught.value.reason == "timeout" and len(p_to) == 1 and p_to[0]["reasoning"] == THINKING_DISABLED
 
-    t_rep, p_rep = _thinking_llm(monkeypatch, sample_db, [MERGED_ANSWER, INSERT_TITLE])
+    t_rep, p_rep = _thinking_llm(monkeypatch, sample_db, [MERGED_ANSWER, REPAIRED_ANSWER])
     assert _translate_opt(t_rep, SMALL_SOURCE, _empty_context(), to_chinese=True) == REPAIRED_ANSWER
     assert len(p_rep) == 2 and p_rep[0]["reasoning"] == p_rep[1]["reasoning"] == THINKING_DISABLED
 
-    t_dis, p_dis = _thinking_llm(monkeypatch, sample_db, [MERGED_ANSWER, INSERT_TITLE], thinking_en_zh="disabled")
+    t_dis, p_dis = _thinking_llm(monkeypatch, sample_db, [MERGED_ANSWER, REPAIRED_ANSWER], thinking_en_zh="disabled")
     assert _translate_opt(t_dis, SMALL_SOURCE, _empty_context(), to_chinese=True) == REPAIRED_ANSWER
     assert len(p_dis) == 2 and p_dis[0]["reasoning"] == p_dis[1]["reasoning"] == THINKING_DISABLED
-    assert "Repair only the missing paragraph" in p_dis[1]["user"] and "paragraphs separated by blank lines" not in p_dis[0]["system"]
+    assert "paragraph_count_mismatch" in p_dis[1]["system"] and "paragraphs separated by blank lines" not in p_dis[0]["system"]
 
 
 def test_the_english_fidelity_clause_exists_only_into_english(monkeypatch, sample_db):
