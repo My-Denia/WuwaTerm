@@ -73,6 +73,7 @@ type DraftRuntime = {
   enabled: boolean;
   lastSaved: string | null;
   cleared: string | null;
+  restoring: boolean;
   pendingRestore: { id: string; text: string } | null;
 };
 
@@ -181,6 +182,7 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
     enabled: false,
     lastSaved: null,
     cleared: null,
+    restoring: false,
     pendingRestore: null,
   });
 
@@ -307,17 +309,21 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
     // Replacing the manuscript (import, undo across replace) releases the old draft record and starts a new id.
     if (documentEpoch !== runtime.lastEpoch) {
       runtime.lastEpoch = documentEpoch;
-      runtime.seq += 1;
-      stopTimers(runtime);
-      const nextId = crypto.randomUUID();
-      runtime.activeId = nextId;
-      runtime.lastSaved = null;
-      runtime.cleared = null;
-      runtime.options.onSavedCanonicalChange(null);
-      queueMicrotask(() => {
-        setActiveId(nextId);
-        setView(prev => ({ ...prev, status: 'idle', savedAt: null }));
-      });
+      if (!runtime.restoring) {
+        runtime.seq += 1;
+        stopTimers(runtime);
+        const nextId = crypto.randomUUID();
+        runtime.activeId = nextId;
+        runtime.lastSaved = null;
+        runtime.cleared = null;
+        runtime.options.onSavedCanonicalChange(null);
+        queueMicrotask(() => {
+          if (runtime.activeId === nextId && runtime.enabled) {
+            setActiveId(nextId);
+            setView(prev => ({ ...prev, status: 'idle', savedAt: null }));
+          }
+        });
+      }
     }
 
     if (quick || saveView === 'not-serializable') {
@@ -443,6 +449,7 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
       });
     },
     restoreDraft(summary) {
+      const runtime = runtimeRef.current;
       void readDraftText(summary.id)
         .then(async text => {
           if (text === null) {
@@ -453,14 +460,19 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
             }));
             return;
           }
-          const outcome = await doc.importFile(makeDraftFile(text), { localDraft: true });
-          if (outcome.status === 'imported') {
-            completeRestore(summary, text);
-          } else if (outcome.status === 'needs_confirm_workfile') {
-            runtimeRef.current.pendingRestore = { id: summary.id, text };
-            runtimeRef.current.options.onNeedsConfirm(outcome.pendingWorkfile, summary);
-          } else if (outcome.status === 'error') {
-            setView(prev => ({ ...prev, status: 'restore_failed' }));
+          runtime.restoring = true;
+          try {
+            const outcome = await doc.importFile(makeDraftFile(text), { localDraft: true });
+            if (outcome.status === 'imported') {
+              completeRestore(summary, text);
+            } else if (outcome.status === 'needs_confirm_workfile') {
+              runtime.pendingRestore = { id: summary.id, text };
+              runtime.options.onNeedsConfirm(outcome.pendingWorkfile, summary);
+            } else if (outcome.status === 'error') {
+              setView(prev => ({ ...prev, status: 'restore_failed' }));
+            }
+          } finally {
+            runtime.restoring = false;
           }
         })
         .catch(() => {
