@@ -5,13 +5,13 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
-## Unreleased
+## 0.43.0 - 2026-12-26
 
 ### Contract changes
 
 - Long text now has one implementation, `POST /v1/documents/translations`. The
-  earlier path is removed. The current releases, Web `0.26.0`, Windows `0.28.0`
-  and Telegram `0.19.1`, do not use it and need no change.
+  earlier path is removed. Current releases (Web `0.26.0` / `0.27.0`, Windows
+  `0.28.0`, and Telegram `0.19.1` / `0.20.0`) do not use it and need no change.
   - `POST /v1/translations/stream` is gone and answers HTTP `404`.
   - `POST /v1/translations` accepts at most 2,000 characters. `allow_long_text`
     and `include_drafts` are no longer part of the request; a client that still
@@ -32,8 +32,48 @@ Web workbench changes are listed in [Web release notes](web/releases/).
     `context`; `TranslationContext` loses `register`; `DocLedger` and the
     `TranslationStream*` models are removed.
 
+### Changes
+
+- **Long-manuscript consistency kernel (`wuwaterm-text-kernel` wheel `0.4.6`):**
+  raised the shared text kernel's consistency check and document-anchor segment
+  limits from `512` to `32,768` (`details` `4,096` → `65,536`, `raw_hits`
+  `65,536` → `4,194,304`) so long dialogue manuscripts no longer truncate at
+  512 segments, while keeping outputs within 512 segments byte-for-byte
+  identical. The Python native kernel wheel advances from `0.4.5` to `0.4.6`
+  for the updated binary; the shared kernel and WebAssembly version stays
+  `0.4.0`.
+- **Knowledge lookup prefilter:** `knowledge.db` readers now build an in-memory
+  Latin word-start and CJK trigram prefilter once at open time to skip
+  impossible Tier-0 SQLite FTS5 name probes without changing prompts or
+  retrieval results (verified across ~1.35M probes with zero false skips and 12
+  long-document cases). Measured on a local warm CPU process against a
+  12,223-row knowledge database, pre-request preparation time for two
+  English-to-Chinese long documents moved from `186 ms` to `89 ms` and
+  `255 ms` to `147 ms` (~2.83 MB extra resident memory, ~46–52 ms reader open
+  time); production latency will be measured and recorded after deployment.
+- **Installer and Telegram `0.20.0` default:** `./deploy/setup.sh --with-telegram`
+  now installs Telegram `v0.20.0` by default and no longer mounts `data/` into
+  the bot container. If legacy bot state files (`chat_settings.json`,
+  `channel_replies.json`, or `channel_queue.json`) remain in `data/` without
+  copies in `state-telegram/state/`, the installer stops before building
+  anything and names those files so operators can copy them (`0600`) or move
+  them aside.
+- **Bundled local Web workbench:** standalone `wuwaterm-core` archives bundle
+  **Web 0.27.0** (see [Web release notes](web/releases/)): single line breaks
+  inside blank-line-separated paragraphs stay in one paragraph, per-paragraph
+  quota charging avoids double-charging across disconnects and restarts, opt-in
+  browser-local draft saving protects work in progress, manual edits stay
+  protected across splits, joins, and reopens with no 512-paragraph save cap,
+  switching translation direction translates newly added source paragraphs, and
+  long-manuscript consistency checks scale past 512 segments.
+
 ### Removed
 
+- Legacy in-process Telegram bot helpers and unused Python exports
+  (`markup_translator`, `strip_telegram_wrapper_noise`, `safe_text_len`,
+  `safe_error_type`, the `html_integrity` failure reason, and unreferenced
+  `wuwaterm.application` exports). Telegram `0.20.0` connects to Core solely
+  over `/v1` HTTP without embedding the Core wheel or reading local databases.
 - The sealed delivery-bundle tools: `scripts/build-delivery.sh`,
   `scripts/component_artifact.py`, `scripts/_oci_archive.py`,
   `scripts/_docker_socket.py` and `scripts/install_probe.py`. Deployments use
@@ -45,24 +85,36 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ### Upgrade
 
-Update these older clients before or together with Core:
-
-- **Windows `0.26.0` and earlier:** quick translation of more than 2,000
-  characters fails with a message that the text is longer than the service
-  allows. `0.24.0` to `0.26.0` could translate such text until now; earlier
-  versions already had this limit. Manuscripts still translate, but `0.24.0` to
-  `0.26.0` lose the live preview. This also applies when the app installs this
-  Core for local use. `0.27.0` and later are unaffected.
-- **Web `0.19.0` to `0.22.0`:** translation falls back from the stream to
-  `POST /v1/translations`, without the live preview. For up to five minutes
-  after the Core upgrade, these versions still try the stream first. `0.19.0`
-  to `0.21.0` then fall back on their own, but the text counts twice against
-  the site quota. `0.22.0` shows an error instead, and each attempt counts
-  against the quota. Other versions are unaffected.
-- **Telegram `0.17.0` and earlier:** posts still translate, but as plain text
-  without their formatting. With no model configured they report that
-  translation is unavailable instead of returning a dictionary substitution.
-  `0.18.0` and later are unaffected.
+- **No database rebuild needed when upgrading from Core `0.42.0`:**
+  `TERMS_BUILDER_VERSION` (`3`), `KB_BUILDER_VERSION` (`6`),
+  `KB_CONTENT_VERSION` (`2`), and the pinned game data commit (`4.0.0`) are all
+  unchanged. Self-hosted instances on `0.42.0` can take a runtime-only upgrade
+  (`deploy/vps-update.sh --runtime-only`, or update the runtime image); back up
+  configuration before upgrading so rollback returns cleanly to `0.42.0`.
+  Upgrading from `0.41.0` or earlier still requires the `0.42.0` full rebuild of
+  `terms.db` and `knowledge.db`.
+- **Legacy Telegram bot state in `data/`:** if you previously ran the retired
+  inline bot without `WUWATERM_STATE_DIR`, move or copy (`0600`)
+  `chat_settings.json`, `channel_replies.json`, and `channel_queue.json` from
+  `data/` into `state-telegram/state/` before rerunning
+  `./deploy/setup.sh --with-telegram`.
+- **Update older clients before or together with Core:**
+  - **Windows `0.26.0` and earlier:** quick translation of more than 2,000
+    characters fails with a message that the text is longer than the service
+    allows. `0.24.0` to `0.26.0` could translate such text until now; earlier
+    versions already had this limit. Manuscripts still translate, but `0.24.0`
+    to `0.26.0` lose the live preview. This also applies when the app installs
+    this Core for local use. `0.27.0` and later are unaffected.
+  - **Web `0.19.0` to `0.22.0`:** translation falls back from the stream to
+    `POST /v1/translations`, without the live preview. For up to five minutes
+    after the Core upgrade, these versions still try the stream first. `0.19.0`
+    to `0.21.0` then fall back on their own, but the text counts twice against
+    the site quota. `0.22.0` shows an error instead, and each attempt counts
+    against the quota. Other versions are unaffected.
+  - **Telegram `0.17.0` and earlier:** posts still translate, but as plain text
+    without their formatting. With no model configured they report that
+    translation is unavailable instead of returning a dictionary substitution.
+    `0.18.0` and later are unaffected.
 
 ## 0.42.0 - 2026-12-25
 
