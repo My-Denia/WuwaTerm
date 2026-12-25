@@ -23,7 +23,6 @@ from wuwaterm.translation_plan import (
     RequestPolicy,
     TranslationPlan,
     _find_surface_span,
-    _format_selected_domain_knowledge_block,
     build_translation_prompt,
     build_translation_request_spec,
     render_compact_domain_knowledge,
@@ -763,9 +762,9 @@ def test_compact_knowledge_block_preserves_ambiguity() -> None:
             evidence_tier="exact_alias",
         ),
     )
-    rendered = _format_selected_domain_knowledge_block(
+    rendered = render_compact_domain_knowledge(
         ambiguous, to_chinese=True, source_text=source
-    )
+    ).block
     assert "Forte=共鸣能力 / 旋律 [skill/lore]" in rendered
     assert "共鸣能力" in rendered and "旋律" in rendered
     assert "[0]" not in rendered

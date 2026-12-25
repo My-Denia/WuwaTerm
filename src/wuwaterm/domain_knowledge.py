@@ -481,10 +481,6 @@ def _candidate_spans_lowercase_for_capitalized_official(
         return False
     if not any(ch.isupper() for ch in candidate.en):
         return False
-    if not text:
-        return is_lowercase_english_for_capitalized_official(
-            candidate.source_surface, candidate.en
-        )
     return _spans_are_all_lowercase_latin(text, spans)
 
 
@@ -505,11 +501,11 @@ def is_rejected_lowercase_single_latin_candidate(
     phrases.
     """
     surf = candidate.source_surface.strip()
-    en = candidate.en.strip()
-    surf_is_single_latin = is_single_latin_word(surf)
-    en_is_single_latin = is_single_latin_word(en)
-    if not surf_is_single_latin and not en_is_single_latin:
+    if not is_single_latin_word(surf):
+        # A Chinese surface or a multi-word alias, even for an entity whose
+        # English name happens to be one word.
         return False
+    en = candidate.en.strip()
 
     surf_cf = surf.casefold()
     en_cf = en.casefold()
@@ -520,21 +516,6 @@ def is_rejected_lowercase_single_latin_candidate(
     canonical_has_upper = any(ch.isupper() for ch in surf) or any(
         ch.isupper() for ch in en
     )
-    # Without source text (e.g. direct render_context_instruction call), reject
-    # any lowercase single Latin surface that is an ordinary-overlap word or
-    # differs in casing from a capitalized official name.
-    if not text:
-        return bool(
-            surf_is_single_latin
-            and surf.islower()
-            and (is_overlap_word or canonical_has_upper)
-        )
-
-    if not surf_is_single_latin:
-        # Candidate matched a non-single-Latin surface (e.g. Chinese surface or
-        # multi-word alias) for an entity whose English name happens to be one word.
-        return False
-
     if not (is_overlap_word or canonical_has_upper):
         return False
 
@@ -2587,72 +2568,15 @@ def prepare_prompt_domain_knowledge_candidates(
         for item in candidates
         if isinstance(item, DomainKnowledgeCandidate) and item.lock_eligible is False
     ]
-    if not valid or max_candidates <= 0 or max_scalars <= 0:
-        return ()
-
-    if text:
-        return evaluate_knowledge_admission(
-            text,
-            valid,
-            locked_surfaces=locked_surfaces,
-            reference_surfaces=reference_surfaces,
-            confirmed_reference_spans=confirmed_reference_spans,
-            single_newline_paragraphs=single_newline_paragraphs,
-            max_candidates=max_candidates,
-            max_scalars=max_scalars,
-            prose_translation=True,
-            prompt_injection=True,
-        ).candidates
-
-    # Fallback when rendered without segment text: still enforce lock/reference
-    # collision checks, deduplication, and strict scalar/count budgets.
-    blocked_norm = {
-        norm
-        for surface in (*locked_surfaces, *reference_surfaces)
-        if surface and (norm := normalize_text(surface))
-    }
-    selected: list[DomainKnowledgeCandidate] = []
-    seen_entities: set[str] = set()
-    seen_pairs: set[tuple[str, str]] = set()
-    used_scalars = 0
-    for candidate in sorted(
+    return evaluate_knowledge_admission(
+        text,
         valid,
-        key=lambda item: (item.entity_type == "exploration_tool", _candidate_sort_key(item)),
-    ):
-        if len(selected) >= max_candidates or used_scalars >= max_scalars:
-            break
-        if candidate.entity_id in seen_entities:
-            continue
-        if is_rejected_lowercase_single_latin_candidate("", candidate):
-            continue
-        # Same exact-only rule as the text path: a soft prompt candidate that is
-        # not an exact surface/alias hit (or is a strict-fragment alias) is noise
-        # even without segment text.
-        if (
-            candidate.evidence_tier not in ("exact_surface", "exact_alias")
-            or is_fragment_alias_candidate(candidate)
-        ):
-            continue
-        # Without source text there is no location to verify independent
-        # context; only context-free official complete pairs survive here.
-        if candidate_needs_domain_context(
-            candidate
-        ) or _candidate_spans_lowercase_for_capitalized_official("", candidate, ()):
-            continue
-        surface_norm = normalize_text(candidate.source_surface)
-        zh_norm = normalize_text(candidate.zh)
-        en_norm = normalize_text(candidate.en)
-        if any(n and n in blocked_norm for n in (surface_norm, zh_norm, en_norm)):
-            continue
-        pair_key = (zh_norm, en_norm)
-        if pair_key in seen_pairs:
-            continue
-        fitted = _fit_candidate_to_budget(candidate, max_scalars - used_scalars)
-        if fitted is None:
-            continue
-        candidate, full_cost = fitted
-        selected.append(candidate)
-        seen_entities.add(candidate.entity_id)
-        seen_pairs.add(pair_key)
-        used_scalars += full_cost
-    return tuple(selected)
+        locked_surfaces=locked_surfaces,
+        reference_surfaces=reference_surfaces,
+        confirmed_reference_spans=confirmed_reference_spans,
+        single_newline_paragraphs=single_newline_paragraphs,
+        max_candidates=max_candidates,
+        max_scalars=max_scalars,
+        prose_translation=True,
+        prompt_injection=True,
+    ).candidates

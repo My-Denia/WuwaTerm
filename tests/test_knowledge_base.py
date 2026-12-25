@@ -3893,14 +3893,6 @@ def test_prompt_injection_keeps_exact_evidence_only_while_query_path_keeps_all_t
     prompt_path = evaluate_knowledge_admission(text, candidates, prompt_injection=True)
     assert {c.entity_id for c in prompt_path.candidates} == {"resonator:1311"}
 
-    # The no-text fallback inside the render-time gate follows the same rule.
-    from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
-
-    assert prepare_prompt_domain_knowledge_candidates("", [partial_noise, graph_noise]) == ()
-    assert [
-        c.entity_id for c in prepare_prompt_domain_knowledge_candidates("", [exact])
-    ] == ["resonator:1311"]
-
 
 def _exploration_tool_kb(tmp_path: Path) -> tuple[Path, Path, str, Path]:
     """Synthetic KB whose TextMaps also carry ExploreTools_<n>_Name keys.
