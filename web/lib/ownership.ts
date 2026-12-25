@@ -63,6 +63,7 @@ const _LINE = `[${OTHER}]*[^${WHITE}][^\\r\\n]*`;
 const PARAGRAPH = new RegExp(`${_LINE}(?:(?:\\r\\n|\\r|\\n)${_LINE})*`, 'g');
 const _NEWLINE = /\r\n|\r|\n/g;
 const NONE: readonly Owner[] = [];
+const NOBODY: ReadonlySet<Unit> = new Set();
 
 const hasInk = (text: string) => INK.test(text);
 
@@ -319,10 +320,15 @@ export class Document {
    * paragraphs waiting there. Never stored either: a file holds the pairs.
    */
   readonly typed: boolean;
+  /** Paragraphs came or went while the two sides did not agree: that they agree since says nothing. Never stored. */
+  readonly chance: boolean;
+  /** The units paired in order all the same, until a press has said so. Never stored. */
+  readonly counted: ReadonlySet<Unit>;
 
   constructor(
     source: string, target: string, src: Parts | readonly Piece[], tgt: Parts | readonly Piece[], uncertain = false,
     removedSrc: readonly Removed[] = [], removedTgt: readonly Removed[] = [], byLine = false, held = false, typed = false,
+    chance = false, counted: ReadonlySet<Unit> = NOBODY,
   ) {
     this.source = source;
     this.target = target;
@@ -334,14 +340,17 @@ export class Document {
     this.removed_tgt = removedTgt;
     this.held = held;
     this.typed = typed;
+    this.chance = chance;
+    this.counted = counted;
   }
 
   with(patch: Partial<Pick<Document,
-    'source' | 'target' | 'src' | 'tgt' | 'uncertain' | 'by_line' | 'removed_src' | 'removed_tgt' | 'held' | 'typed'>>): Document {
+    'source' | 'target' | 'src' | 'tgt' | 'uncertain' | 'by_line' | 'removed_src' | 'removed_tgt' | 'held' | 'typed' | 'chance'
+    | 'counted'>>): Document {
     const next = { ...this, ...patch };
     return new Document(
       next.source, next.target, next.src, next.tgt, next.uncertain, next.removed_src, next.removed_tgt, next.by_line,
-      next.held, next.typed);
+      next.held, next.typed, next.chance, next.counted);
   }
 
   /**
@@ -675,6 +684,7 @@ export function edit(doc: Document, side: Side | readonly Splice[], start = 0, e
 /** The first half of a change that goes on to say whose the text is: `keeping` is for the whole of it. */
 export function spliced(doc: Document, splices: readonly Splice[]): Document {
   let now = splices.some(splice => splice.side === 'source' || _moves_lines(doc, splice)) ? _settled(doc) : doc;
+  const before = now;
   const gained: Record<Side, number> = { source: 0, target: 0 };
   for (let i = 0; i < splices.length;) {
     const name = splices[i]!.side;
@@ -695,11 +705,21 @@ export function spliced(doc: Document, splices: readonly Splice[]): Document {
     }
     now = now.with({ [cuts.name]: [...cuts.held.values()] });
   }
-  const grown = gained.source > 0 || gained.target > 0;
-  if (grown || gained.source < 0 || gained.target < 0) now = now.with({ held: !grown });
+  if (gained.source || gained.target) {
+    const chance = _loose(before.src) && _loose(before.tgt)
+      && (before.chance || splices.length > 1 || !_below(now, splices[0]!));
+    now = now.with({ held: gained.source <= 0 && gained.target <= 0, chance });
+  }
   if (splices.every(splice => splice.side === 'source')) return now;
   const typed = splices.length === 1 && _typed(now, splices[0]!, gained.target);
   return typed === now.typed ? now : now.with({ typed });
+}
+
+/** Whether the one splice `doc` is left by put its paragraphs below all others of that side, or all the translation there is. */
+function _below(doc: Document, { side, start, end, text }: Splice): boolean {
+  const at = offsets(doc[side]).unit(start);
+  return hasInk(text) && !hasInk(doc[side].slice(at + text.length))
+    && (start === end || (side === 'target' && !hasInk(doc.target.slice(0, at))));
 }
 
 /** `typed` of `doc` after its one splice, which added `gained` paragraphs; it still says what it said before. */
@@ -1640,7 +1660,7 @@ export function plan(doc: Document, rule: Rule = PRESS): Plan {
   const result = _checked(doc, missing ? { ...rule, missing: { ...missing, start: from.unit(missing.start) } } : rule);
   const to = offsets(result.document.target);
   return {
-    document: result.document,
+    document: result.document.counted.size ? result.document.with({ counted: NOBODY }) : result.document,
     pending: result.pending.map(slot => ({
       start: from.point(slot.start),
       end: from.point(slot.end),
@@ -1689,6 +1709,8 @@ function _plan(given: Document, rule: Rule): InnerPlan {
     if (doc.uncertain) {
       return { document: doc, pending: [], notices: [{ kind: 'align', first: 1, last: s.split('\n').length }], done: [], short: [] };
     }
+    // Edits brought the numbers here.
+    doc = doc.with({ chance: true, counted: new Set([..._keys(doc.src)].map(key => key.unit)) });
   }
   let notices: Notice[] = [];
   const pending: InnerSlot[] = [];
@@ -1696,6 +1718,7 @@ function _plan(given: Document, rule: Rule): InnerPlan {
   const short: Short[] = [];
   let lumped = false;
   const taken: Parameters<Warn>[] = []; // what is said of the translation paired here
+  const counted = new Set(doc.counted);
   const told = new Set<number>();
   let breaks: number[] | null = null;
   const warn: Warn = (a, b, kind) => {
@@ -1745,6 +1768,7 @@ function _plan(given: Document, rule: Rule): InnerPlan {
       if ([...block.keys.keys()].every(key => !used.has(key))) {
         done.push(_done(block, targets, s, t, warn, Math.max(done.at(-1)?.end ?? 0, pending.at(-1)?.end ?? 0)));
         for (const key of block.keys.keys()) used.add(key);
+        if (counted.size && [...block.keys.keys()].some(key => counted.has(key.unit))) warn(a, b, 'counted');
       } else done.push({ start: a, end: b, origin: 'machine' });
       continue;
     }
@@ -1764,8 +1788,6 @@ function _plan(given: Document, rule: Rule): InnerPlan {
         warn(a, b, 'ambiguous');
         continue;
       }
-      const counted = doc.held && written.length === source.length;
-      if (counted) taken.push([a, b, 'counted']);
       let rows: (readonly [Span, Span])[];
       if (written.length === source.length) rows = source.map((span, index) => [span, written[index]!]);
       else if (written.length > source.length) {
@@ -1792,7 +1814,8 @@ function _plan(given: Document, rule: Rule): InnerPlan {
         const [first, second] = _pair(s.slice(a + u, a + v), t.slice(x + l, x + r), null, [], typed, typed);
         patches.push([a + u, a + v, first]);
         translations.push([x + l, x + r, second]);
-        if (!counted) taken.push([a + u, a + v, 'manual']);
+        if ((doc.held || doc.chance) && written.length === source.length) for (const key of ownerLists(first).flat()) counted.add(key.unit);
+        else taken.push([a + u, a + v, 'manual']);
       }
       if (written.length > source.length) taken.push([a, b, 'mismatch']);
       continue;
@@ -1825,7 +1848,7 @@ function _plan(given: Document, rule: Rule): InnerPlan {
       warn(0, s.length, 'ambiguous');
       return { document: doc, pending: [], notices, done, short };
     }
-    const paired = doc.with({ src: _bind(doc.src, patches), tgt: _bind(doc.tgt, translations), typed: false });
+    const paired = doc.with({ src: _bind(doc.src, patches), tgt: _bind(doc.tgt, translations), typed: false, counted });
     notices = [];
     for (const said of taken) warn(...said);
     const result = _checked(paired, rule);
