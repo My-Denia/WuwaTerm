@@ -939,11 +939,10 @@ function _paragraphs(text: string, blank = BLANK_LINE.test(text)): Span[] {
   return Array.from(text.matchAll(PARAGRAPH), m => [m.index, m.index + m[0].length]);
 }
 
-/** Cut a gap of the source and its hand-written translation, a part of `whole`, the same way. */
-function _paired(gap: string, written: string, whole = written): [Span[], Span[]] {
+/** Cut a gap of the source and its hand-written translation the same way. `blank`: blank lines part that translation. */
+function _paired(gap: string, written: string, blank = BLANK_LINE.test(written)): [Span[], Span[]] {
   if (!BLANK_LINE.test(gap)) return [_rows(gap), _rows(written)];
   const source = _paragraphs(gap);
-  const blank = BLANK_LINE.test(whole);
   if (blank || source.every(([a, b]) => !/[\r\n]/.test(gap.slice(a, b)))) return [source, _paragraphs(written, blank)];
   // Paragraphs of several lines: a translation without a blank line is one of them.
   const rows = _rows(written);
@@ -1686,6 +1685,7 @@ function _plan(given: Document, rule: Rule): InnerPlan {
   const patches: Patch[] = [];
   const translations: Patch[] = [];
   const starts = manual.map(([x]) => x);
+  const blank = manual.length > 0 && BLANK_LINE.test(t);
   for (let i = 0; i < blocks.length; i += 1) {
     const block = blocks[i]!;
     const { start: a, end: b } = block;
@@ -1726,7 +1726,7 @@ function _plan(given: Document, rule: Rule): InnerPlan {
       for (const [l] of fills) told.add(l);
       const x = fills[0]![0];
       const y = fills.at(-1)![1];
-      const [source, written] = _paired(s.slice(a, b), t.slice(x, y), t);
+      const [source, written] = _paired(s.slice(a, b), t.slice(x, y), blank);
       if (fills.some(([l], index) => index > 0 && hasInk(t.slice(fills[index - 1]![1], l)))) {
         warn(a, b, 'ambiguous');
         continue;
