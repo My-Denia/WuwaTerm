@@ -778,6 +778,7 @@ export function recordConfirmedTargetProtection(
     const [slot, ...others] = reads(slots[index]) ? [slots[index]] : slots.filter(reads);
     return slot?.targetSpan && !others.length ? [{ ...slot.targetSpan, source: sourceText }] : [];
   });
+  if (!confirmed.length) return;
   confirmTranslation(draft, formatEnvelope, confirmed);
   host.setState({ confirmations: confirmations + 1 });
 }

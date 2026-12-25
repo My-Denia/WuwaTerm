@@ -80,7 +80,7 @@ type Props = {
   layers: ReactNode;
   /** The part filter and batch confirmation, shown with the part list. */
   segmentFilter: ReactNode;
-  /** Translate one segment, asking first where that would replace more than was meant. */
+  /** Translate one segment, asking first where that would replace what a person confirmed or changed. */
   onTranslateSegment: (view: PairView) => void;
   /** Set while the panel is closed: the review keys open it first. */
   onReveal?: () => void;

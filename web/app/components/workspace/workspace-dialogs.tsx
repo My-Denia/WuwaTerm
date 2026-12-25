@@ -40,8 +40,8 @@ export type PendingReplacement =
   | { kind: 'workfile'; workfile: PendingWorkfile; localDraftSummary?: LocalDraftSummary }
   | { kind: 'structured'; structured: PendingStructuredImport }
   | { kind: 'structured_columns'; structured: PendingStructuredImport }
-  /** `own`: how many paragraphs a person confirmed or changed go with it. `view`: only this segment. */
-  | { kind: 'retranslate'; own: number; view?: PairView };
+  /** `own`: how many paragraphs a person confirmed or changed go with it. `segment`: only this one, of the draft asked about. */
+  | { kind: 'retranslate'; own: number; segment?: { view: PairView; draft: Draft } };
 
 type Props = {
   lang: UiLanguage;

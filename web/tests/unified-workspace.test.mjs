@@ -308,9 +308,9 @@ test('translating again asks first, and says how many, where that replaces confi
     const { target } = doc.getSnapshot().draft;
     doc.editText('target', target.replace('Line 3.', 'Line three.'));
     assert.deepEqual([doc.retranslationNeedsConfirm(), doc.retranslationReplaces()], [true, 2]);
-    // One part of the review: asked for by itself it is replaced at once, with others in it not.
+    // One part of the review: the same question, for what stands in it.
     assert.deepEqual(views().map(view => [doc.retranslationNeedsConfirm(view), doc.retranslationReplaces(view)]),
-      blocks === 1 ? [[true, 2]] : [[false, 0], [false, 1], [false, 1]]);
+      blocks === 1 ? [[true, 2]] : [[false, 0], [true, 1], [true, 1]]);
 
     await doc.retranslate();
     await settled();
@@ -319,12 +319,38 @@ test('translating again asks first, and says how many, where that replaces confi
     doc.undo();
     assert.equal(doc.retranslationReplaces(), 2);
 
-    // The text moved between the question and the answer: what stands at the old place now is not replaced.
-    const asked = views().at(-1);
+    // Whatever changed between the question and the answer: nothing is sent, and no word of it is lost.
+    const asked = views()[0];
     const sent = calls.length;
-    doc.editText('source', `第0句。\n\n${doc.getSnapshot().draft.source}`);
-    await doc.translatePair(asked);
-    assert.deepEqual([calls.length, doc.getSnapshot().notice], [sent, 'sem:segmentChanged']);
+    const after = (side, text) => () => {
+      const at = Array.from(doc.getSnapshot().draft[side]);
+      doc.editText(side, [...at.slice(0, asked.pair[side].core_end), text, ...at.slice(asked.pair[side].core_end)].join(''));
+    };
+    for (const [what, change] of Object.entries({
+      'a source paragraph above': () => doc.editText('source', `第0句。\n\n${doc.getSnapshot().draft.source}`),
+      'more source at its end': after('source', '还有一句。'),
+      'more translation at its end': after('target', ' And more.'),
+      'another line of translation': after('target', '\nOne more line.'),
+      'another paragraph of translation': after('target', '\n\nOne more paragraph.'),
+      'the direction': () => doc.setDirection('zh'),
+      'an alignment by hand': () => {
+        const { draft } = doc.getSnapshot();
+        const first = side => { const text = draft[side].split('\n\n')[0]; return { start: 0, end: Array.from(text).length, text }; };
+        assert.ok(doc.recordAlignment(blocks === 1 ? first('source') : { ...first('source'), end: 4, text: '第1句，' }, first('target')));
+      },
+    })) {
+      const before = doc.getSnapshot().draft;
+      change();
+      const { draft } = doc.getSnapshot();
+      assert.notEqual(draft, before, what);
+      await doc.translatePair(asked, before);
+      assert.deepEqual([calls.length, doc.getSnapshot().notice], [sent, 'sem:segmentChanged'], what);
+      assert.equal(doc.getSnapshot().draft, draft, what);
+      doc.undo();
+      assert.deepEqual(doc.getSnapshot().draft, before, what);
+    }
+    await doc.translatePair(asked, doc.getSnapshot().draft);
+    assert.equal(calls.length, sent + 1, 'nothing changed');
     doc.dispose();
   }
 });

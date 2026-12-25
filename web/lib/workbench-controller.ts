@@ -26,7 +26,7 @@ import type { TmServiceBasis } from './tm-live-provenance.ts';
 import type { TmEntry } from './translation-memory.ts';
 import { translationNumber } from './translation-number.ts';
 import { isLocalCore } from './ui-runtime.ts';
-import { segmentParagraphs, type TmApplySegmentResult } from './tm-segment.ts';
+import type { TmApplySegmentResult } from './tm-segment.ts';
 import type { UiLanguage } from './ui-language.ts';
 import { protectedParagraphs } from './workbench-protection.ts';
 import {
@@ -1147,12 +1147,12 @@ export class WorkbenchController {
     return protectedParagraphs(draft, formatEnvelope, view && { start: view.pair.target.core_start, end: view.pair.target.core_end });
   }
   /**
-   * Translating again would replace what a person confirmed or changed, or a long translation that is not just the last
-   * result. A segment that is one paragraph is what the person asked for.
+   * Translating again, all or the segment of `view`, would replace what a person confirmed or changed; or, all of it, a long
+   * translation that is not just the last result.
    */
   retranslationNeedsConfirm(view?: PairView): boolean {
     const { draft, lastTranslation } = this.state;
-    if (view) return segmentParagraphs(view.tCore).length > 1 && this.retranslationReplaces(view) > 0;
+    if (view) return this.retranslationReplaces(view) > 0;
     return !!draft.target.trim() && (this.retranslationReplaces() > 0
       || (lastTranslation?.text !== draft.target && (chars(draft.source).length > 2000 || editedByHand(draft))));
   }
@@ -1164,7 +1164,7 @@ export class WorkbenchController {
   translationPending(segmentSource?: string): boolean {
     return segmentSource === undefined ? this.rt.translationNumber.pending() : this.rt.pairNumbers.has(segmentSource);
   }
-  translatePair(viewOrIndex: PairView | number): Promise<void> { return tmTranslatePair(this.host, viewOrIndex); }
+  translatePair(viewOrIndex: PairView | number, asked?: Draft): Promise<void> { return tmTranslatePair(this.host, viewOrIndex, asked); }
 }
 
 export function createWorkbenchController(options?: WorkbenchControllerOptions): WorkbenchController {

@@ -220,7 +220,7 @@ export function holding<T extends Range>(spans: readonly T[], ranges: readonly R
 /** How many paragraphs of the translation, or of `range` of it, hold a protected line. */
 export function protectedParagraphs(draft: Draft, envelope: FormatEnvelopeV6 | null, range?: Range): number {
   const lines = protectedLines(draft, envelope).filter(line => !range || (line.start < range.end && range.start < line.end));
-  return new Set(holding(segmentParagraphs(draft.target), lines)).size;
+  return new Set(holding(segmentParagraphs(draft.target), lines).filter(Boolean)).size;
 }
 
 /**

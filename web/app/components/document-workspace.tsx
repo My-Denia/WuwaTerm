@@ -1112,7 +1112,7 @@ export function DocumentWorkspace() {
     else void doc.translateInReview({ translationClosed });
   };
   const translateSegment = useCallback((view: PairView) => {
-    if (doc.retranslationNeedsConfirm(view)) setPendingImport({ kind: 'retranslate', own: doc.retranslationReplaces(view), view });
+    if (doc.retranslationNeedsConfirm(view)) setPendingImport({ kind: 'retranslate', own: doc.retranslationReplaces(view), segment: { view, draft: doc.getSnapshot().draft } });
     else void doc.translatePair(view);
   }, [doc]);
 
@@ -1127,7 +1127,7 @@ export function DocumentWorkspace() {
       pendingImport={pendingImport} importDialog={importDialog} keepImportButton={keepImportButton}
       onCancelImport={() => setPendingImport(null)}
       onConfirmImport={pending => {
-        if (pending.kind === 'retranslate') { importDialog.current?.close(); setPendingImport(null); void (pending.view ? doc.translatePair(pending.view) : doc.retranslate({ translationClosed })); }
+        if (pending.kind === 'retranslate') { importDialog.current?.close(); setPendingImport(null); void (pending.segment ? doc.translatePair(pending.segment.view, pending.segment.draft) : doc.retranslate({ translationClosed })); }
         else if (pending.kind === 'text') replaceWithText(pending.text);
         else if (pending.kind === 'query') { replaceWithText(pending.text, 'movedQuery'); sourceEditor.current?.focus(); }
         else if (pending.kind === 'structured' || pending.kind === 'structured_columns') replaceWithStructured(pending.structured);
