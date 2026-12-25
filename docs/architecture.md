@@ -545,30 +545,28 @@ clients use it, and it is the only long-text entry:
 builds the compact knowledge block exactly once: prompt
 admission runs once, then `render_compact_domain_knowledge` returns the
 immutable `CompactDomainKnowledgeRender` whose `selected_candidates`, `lines`,
-`body`, `block` and `references` describe the exact same entries. Rendered lines use a pure character ceiling (200 characters for short sources
-up to 120 characters; 800 characters otherwise), while upstream admission keeps
-its 8-candidate / 400-scalar bound. Lines fill that ceiling in strict priority
-order: anchored background dossiers (`surface — facts`), then KB base term
-pairs, then type tags, then pronoun hints; when the ceiling is hit,
-optional hints and tags drop before any base or dossier line, and a
-tag never renders without its base line. An entity's official description
+`body`, `block` and `references` describe the exact same entries. Admission
+bounds the KB term pairs at 8 candidates / 400 scalars per unit, growing with a
+batch of units to at most 32 / 1,600, and every admitted pair renders with its
+type tag and pronoun hint. Background lines (`surface — pronoun`) come first and
+have their own bound of eight names per unit. An entity's official description
 (`context_gloss`) and its `kb_senses` rows never render: `/v1/knowledge/query`
 returns the description and `/v1/knowledge/inspect` the senses. The
 description still counts toward the 400-scalar admission bound, because
 freeing that space let in lower-ranked entries, almost all of them everyday
 words. Prompt
 bytes, `prompt_references.items` and the call's `kb_revision` all consume that
-one result, so a line dropped for budget cannot leave a reference
+one result, so an entry that does not render cannot leave a reference
 or a revision behind. Already locked or referenced entities render only their grammatical gender/pronoun
 dossier slot (`pronoun_from_sex`) as read-only background lines (`surface — 性别: …` /
 `pronoun: …`): never non-pronoun lore/ability/outfit/ref fields and never a second
-`source=target`. A hint trimmed by the budget is absent from the reference gloss too.
+`source=target`.
 
 **Reference tiers and prompt subtractions.** Dictionary references whose only
 dictionary categories are `speaker`/`skill`, or whose English source is all-lowercase
 against a capitalized official entry (`en->zh`), are demoted to the shared untrusted
 `Extra game terms (reference only):` section (never deleted
-and never consuming the KB 8-candidate / 400-scalar / 200-or-800-char budget). The same lowercase-vs-capitalized
+and never consuming the KB 8-candidate / 400-scalar budget). The same lowercase-vs-capitalized
 check applies to multi-word English entity soft candidates (requiring segment-level
 game context so non-game prose stays clean). Strict-fragment alias candidates (former
 `part of:` lines), heuristic `active_entities` extraction/rendering, non-pronoun

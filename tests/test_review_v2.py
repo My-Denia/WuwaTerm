@@ -36,7 +36,7 @@ from wuwaterm.review import (
     _ReviewIndex,
     _review_sentence_ranges_v2,
     _sentence_ranges,
-    _sentence_ranges_v2,
+    sentence_ranges_v2,
 )
 from wuwaterm.sentence import SentenceTranslator, exact_lockable_sources, select_term_spans
 from wuwaterm.term_matching import uninflected_english_surfaces
@@ -131,7 +131,7 @@ def test_occurrence_allocator_and_decimal_segmentation(v2_service):
     assert len(taken) == 2 and (taken[0][1] <= taken[1][0] or taken[1][1] <= taken[0][0])
 
     text = FROZEN["decimal"]["target"]
-    assert len(_sentence_ranges(text)) == 2 and _sentence_ranges_v2(text) == [(0, len(text))]
+    assert len(_sentence_ranges(text)) == 2 and sentence_ranges_v2(text) == [(0, len(text))]
 
 
 def test_decimal_word_target_demonstrates_v2_coverage_gain(v2_service):

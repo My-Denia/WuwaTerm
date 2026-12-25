@@ -50,7 +50,6 @@ from .domain_knowledge import (
     StructuredEntityFact,
     archive_anchor_surfaces,
     candidate_needs_domain_context,
-    compact_domain_knowledge_char_cap,
     is_lowercase_english_for_capitalized_official,
     is_reliable_complete_official_candidate,
     prepare_prompt_domain_knowledge_candidates,
@@ -192,6 +191,9 @@ ZH_EN_ARTICLE_HINT = (
     "Write an official English term with the number and article the sentence "
     "needs: Resonators, the Echo.\n"
 )
+# Appended only when references need scope: an admitted one-character name
+# mention, one surface carrying competing official pairs, a soft-cased derived
+# spelling, or a bounded local skill stem.
 SCOPED_REFERENCE_INSTRUCTION = (
     "Several official pairs for one surface are alternatives: pick the sense "
     "this occurrence supports and never enforce all. Casing is only a hint. "
@@ -225,6 +227,9 @@ CONTEXT_RULES_INSTRUCTION = (
     "understanding: never translate or continue it, and return only the user "
     "message's translation.\n"
 )
+# Chinese into English only. A Chinese qualifier (以上, 超过, 至少, 约) or a line
+# that trails off is meaning the English has to carry: rendered as a bare number,
+# or completed into a sentence, the answer has silently changed the claim.
 ZH_EN_FIDELITY_INSTRUCTION = (
     "Preserve numeric qualifiers and bounds faithfully (e.g., more than, over, "
     "at least, about), and keep trailing ellipses and interrupted clauses "
@@ -1212,7 +1217,6 @@ def render_compact_domain_knowledge(
     to_chinese: bool,
     templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
     source_text: str = "",
-    max_chars: int | None = None,
     structured_facts: Sequence[StructuredEntityFact] = (),
 ) -> CompactDomainKnowledgeRender:
     """Render the immutable final compact KB block for one request.
@@ -1222,20 +1226,11 @@ def render_compact_domain_knowledge(
     contested surfaces keep every target plus a compact field tag. An entity's
     ``context_gloss`` never renders: only contested surfaces would show it, and
     there the source usually means the ordinary word, so it argued for the
-    wrong reading. Budget is a pure character ceiling (200 for short
-    sources <= 120 chars, 800 otherwise -- see ``compact_domain_knowledge_char_cap``),
-    filled in strict priority order: anchored dossier background lines, then
-    KB base lines, then type tags, then hints. When the ceiling is hit,
-    optional hints and tags drop before any base or dossier line,
-    and a tag never renders without its base line.
+    wrong reading. Anchored background lines come first. Admission already
+    bounds the number and length of candidates, so every selected one renders.
     """
     renderable = renderable_kb_candidates(selected, to_chinese=to_chinese)
     facts_by_entity = _facts_by_entity(structured_facts)
-    if not renderable and not any(fact.anchored for fact in structured_facts):
-        return CompactDomainKnowledgeRender()
-    char_cap = compact_domain_knowledge_char_cap(source_text, max_chars=max_chars)
-    if char_cap <= 0:
-        return CompactDomainKnowledgeRender()
 
     grouped: dict[str, list[DomainKnowledgeCandidate]] = {}
     for candidate in renderable:
@@ -1257,13 +1252,11 @@ def render_compact_domain_knowledge(
             source_text, surface_forms(surface, group_facts[0].entity_type)
         ):
             continue
-        line = f"{surface} — {hint}"
-        if len("\n".join((*rendered_lines, line))) <= char_cap:
-            rendered_lines.append(line)
-            background_facts.append(replace(group_facts[0], hint=hint))
+        rendered_lines.append(f"{surface} — {hint}")
+        background_facts.append(replace(group_facts[0], hint=hint))
 
-    background_lines = tuple(rendered_lines)
-    entries: list[tuple[str, str, str, str]] = []
+    rendered_hints: dict[str, str] = {}
+    selected_after: list[DomainKnowledgeCandidate] = []
     for source, group in grouped.items():
         base_line, targets = _kb_group_line(group, to_chinese=to_chinese)
         if not base_line:
@@ -1289,57 +1282,12 @@ def render_compact_domain_knowledge(
                     joined = candidate_tag
             if joined:
                 tags_text = f" [{joined}]"
-        entries.append(
-            (source, base_line, tags_text, _group_hint(group, facts_by_entity))
-        )
+        hint = _group_hint(group, facts_by_entity)
+        if hint:
+            rendered_hints[source] = hint
+        rendered_lines.append(base_line + tags_text + (f"; {hint}" if hint else ""))
+        selected_after.extend(group)
 
-    planned: list[str | None] = [None] * len(entries)
-    rendered_hints: dict[str, str] = {}
-
-    def _fits_planned(
-        *,
-        trial_index: int | None = None,
-        trial_line: str | None = None,
-    ) -> bool:
-        lines = [*background_lines]
-        for index, line in enumerate(planned):
-            if index == trial_index and trial_line is not None:
-                lines.append(trial_line)
-            elif line is not None:
-                lines.append(line)
-        return len("\n".join(lines)) <= char_cap
-
-    # Tier 2: KB base lines in candidate order.
-    for index, entry in enumerate(entries):
-        if _fits_planned(trial_index=index, trial_line=entry[1]):
-            planned[index] = entry[1]
-
-    # Tier 3: type tags for placed entries from leftover budget.
-    for index, entry in enumerate(entries):
-        if planned[index] is None or not entry[2]:
-            continue
-        tagged = entry[1] + entry[2]
-        if _fits_planned(trial_index=index, trial_line=tagged):
-            planned[index] = tagged
-
-    # Tier 4: hints for placed entries from leftover budget.
-    for index, (source, _base, _tags, hint_text) in enumerate(entries):
-        prefix = planned[index]
-        if prefix is None or not hint_text:
-            continue
-        hinted = f"{prefix}; {hint_text}"
-        if _fits_planned(trial_index=index, trial_line=hinted):
-            planned[index] = hinted
-            rendered_hints[source] = hint_text
-
-    kept_surface_order = [
-        entry[0] for index, entry in enumerate(entries) if planned[index] is not None
-    ]
-
-    rendered_lines = [
-        *background_lines,
-        *(line for line in planned if line is not None),
-    ]
     if not rendered_lines:
         return CompactDomainKnowledgeRender()
     lines = tuple(rendered_lines)
@@ -1349,11 +1297,6 @@ def render_compact_domain_knowledge(
         + templates.domain_knowledge_header
         + body
         + "\n"
-    )
-    selected_after = tuple(
-        candidate
-        for surface in kept_surface_order
-        for candidate in grouped[surface]
     )
     references: list[PromptReferenceRecord] = [
         PromptReferenceRecord(
@@ -1385,60 +1328,12 @@ def render_compact_domain_knowledge(
         for candidate in selected_after
     )
     return CompactDomainKnowledgeRender(
-        selected_candidates=selected_after,
+        selected_candidates=tuple(selected_after),
         lines=lines,
         body=body,
         block=block,
         references=tuple(references),
         background_facts=tuple(background_facts),
-    )
-
-
-def _format_selected_domain_knowledge_block(
-    selected: Sequence[DomainKnowledgeCandidate],
-    *,
-    to_chinese: bool,
-    templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
-    source_text: str = "",
-    max_chars: int | None = None,
-) -> str:
-    """Return the final compact KB block text (see render_compact_domain_knowledge)."""
-    return render_compact_domain_knowledge(
-        selected,
-        to_chinese=to_chinese,
-        templates=templates,
-        source_text=source_text,
-        max_chars=max_chars,
-    ).block
-
-def _render_domain_knowledge_block(
-    candidates: Sequence[object],
-    *,
-    source_text: str,
-    to_chinese: bool,
-    templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
-    locked_surfaces: Sequence[str] = (),
-    reference_surfaces: Sequence[str] = (),
-) -> str:
-    """Render soft read-only domain knowledge candidates as a compact section.
-
-    Always re-validates ``lock_eligible is False``, lock/reference isolation,
-    single-character ordinary-word gating, and scalar caps before rendering.
-    Returns ``""`` when empty or when no candidates survive the secondary gate.
-    """
-    if not candidates:
-        return ""
-    selected = prepare_prompt_domain_knowledge_candidates(
-        source_text,
-        candidates,
-        locked_surfaces=locked_surfaces,
-        reference_surfaces=reference_surfaces,
-    )
-    return _format_selected_domain_knowledge_block(
-        selected,
-        to_chinese=to_chinese,
-        templates=templates,
-        source_text=source_text,
     )
 
 
@@ -1821,7 +1716,6 @@ def assemble_domain_knowledge(
     segment_offsets: Sequence[int] = (0,),
     single_newline_paragraphs: bool = False,
     templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
-    max_chars: int | None = None,
     max_candidates: int = DEFAULT_MAX_CANDIDATES,
     max_scalars: int = DEFAULT_MAX_SCALARS,
     structured_facts: Sequence[StructuredEntityFact] = (),
@@ -1915,7 +1809,6 @@ def assemble_domain_knowledge(
         to_chinese=to_chinese,
         templates=templates,
         source_text=source_text,
-        max_chars=max_chars,
         structured_facts=structured_facts,
     )
     return replace(kb_render, admitted_references=refs)
@@ -1927,11 +1820,7 @@ def render_context_instruction(
     to_chinese: bool,
     templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
     official_surfaces: Sequence[str] = (),
-    source_text: str = "",
-    locked_surfaces: Sequence[str] = (),
-    extra_domain_knowledge_candidates: Sequence[object] = (),
-    preselected_domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] | None = None,
-    preselected_domain_knowledge_block: str | None = None,
+    domain_knowledge_block: str = "",
     preselected_user_glossary_references: Sequence[UserGlossaryReference] | None = None,
     preselected_memory_references: Sequence[MemoryReference] | None = None,
 ) -> str:
@@ -2063,28 +1952,7 @@ def render_context_instruction(
             )
             + "\n"
         )
-    if preselected_domain_knowledge_block is not None:
-        text += preselected_domain_knowledge_block
-    elif preselected_domain_knowledge_candidates is not None:
-        text += _format_selected_domain_knowledge_block(
-            preselected_domain_knowledge_candidates,
-            to_chinese=to_chinese,
-            templates=templates,
-            source_text=source_text,
-        )
-    else:
-        context_kb = tuple(getattr(context, "domain_knowledge_candidates", ()) or ())
-        if context_kb or extra_domain_knowledge_candidates:
-            merged_kb = (*context_kb, *extra_domain_knowledge_candidates)
-            text += _render_domain_knowledge_block(
-                merged_kb,
-                source_text=source_text,
-                to_chinese=to_chinese,
-                templates=templates,
-                locked_surfaces=locked_surfaces,
-                reference_surfaces=official_surfaces,
-            )
-    return text
+    return text + domain_knowledge_block
 
 
 def official_source_surfaces(
@@ -2493,11 +2361,6 @@ def build_translation_prompt(
     # The ``general`` register appends nothing.
     system_content += _REGISTER_INSTRUCTIONS.get(detect_register(plan.source_text), "")
     lock_source_index = 2 if plan.to_chinese else 1
-    locked_source_surfaces = tuple(
-        lock[lock_source_index]
-        for lock in plan.locks
-        if len(lock) > lock_source_index and lock[lock_source_index]
-    )
     official_surfaces = official_collision_surfaces(
         plan.locks, coerced_refs, to_chinese=plan.to_chinese
     )
@@ -2518,9 +2381,7 @@ def build_translation_prompt(
             to_chinese=plan.to_chinese,
             templates=templates,
             official_surfaces=official_surfaces,
-            source_text=plan.prepared_text,
-            locked_surfaces=locked_source_surfaces,
-            preselected_domain_knowledge_block=extra_block,
+            domain_knowledge_block=extra_block,
             preselected_user_glossary_references=selected_user_glossary,
             preselected_memory_references=selected_memory_refs,
         )

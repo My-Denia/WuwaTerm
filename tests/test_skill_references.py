@@ -13,13 +13,15 @@ from wuwaterm.models import TermRecord
 from wuwaterm.protected_text import ProtectedStructure, ProtectedText
 from wuwaterm.sentence import (
     SentenceTranslator,
-    _SCOPED_REFERENCE_HEADER,
     _call_llm_async_with_client,
 )
 from wuwaterm.term_preparation import (
     TermOccurrence,
     TermReference,
     validated_reference_ranges,
+)
+from wuwaterm.translation_plan import (
+    SCOPED_REFERENCE_HEADER,
 )
 
 
@@ -62,7 +64,7 @@ def _lock(translator, source, *, to_chinese: bool = False):
 def _scoped_section(body):
     system = body["messages"][0]["content"]
     user = body["messages"][1]["content"]
-    section = system.split(_SCOPED_REFERENCE_HEADER, 1)[1].split("\nContext rules:", 1)[0]
+    section = system.split(SCOPED_REFERENCE_HEADER, 1)[1].split("\nContext rules:", 1)[0]
     return user, section.splitlines()
 
 
@@ -316,7 +318,7 @@ def test_read_only_previous_context_is_not_skill_admission_evidence(tmp_path):
 
     asyncio.run(run())
     assert len(bodies) == 1
-    assert _SCOPED_REFERENCE_HEADER not in bodies[0]["messages"][0]["content"]
+    assert SCOPED_REFERENCE_HEADER not in bodies[0]["messages"][0]["content"]
     assert "变奏 = Intro Skill" not in bodies[0]["messages"][0]["content"]
 
 
