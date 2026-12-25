@@ -220,12 +220,12 @@ async def run_offloaded(
 
 @dataclass(frozen=True, slots=True)
 class _PreparedUnit:
-    """One prepared translation unit (locks, references, KB, and evidence)."""
+    """One prepared translation unit (locks, references, KB, and optional evidence)."""
 
     source: str
     locked: LockedSentence
     kb_result: DomainKnowledgeCandidatesResult
-    evidence: RequestEvidence
+    evidence: RequestEvidence | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2126,6 +2126,7 @@ class SentenceTranslator:
         single_newline_paragraphs: bool | None = None,
         placeholder_prefix: str | None = None,
         placeholder_offset: int = 0,
+        assemble_evidence: bool = True,
     ) -> _PreparedUnit:
         """Prepare one unit's locks, references, KB candidates, and evidence."""
         single_nl = (
@@ -2149,15 +2150,19 @@ class SentenceTranslator:
             context=context,
             retrieval_mode=retrieval_mode,
         )
-        evidence = self._assemble_request_evidence(
-            source_text=text,
-            prepared_text=text,
-            locked=locked,
-            to_chinese=to_chinese,
-            context=context,
-            kb_candidates=kb_result.candidates,
-            structured_facts=kb_result.structured_facts,
-            single_newline_paragraphs=single_nl,
+        evidence = (
+            self._assemble_request_evidence(
+                source_text=text,
+                prepared_text=text,
+                locked=locked,
+                to_chinese=to_chinese,
+                context=context,
+                kb_candidates=kb_result.candidates,
+                structured_facts=kb_result.structured_facts,
+                single_newline_paragraphs=single_nl,
+            )
+            if assemble_evidence
+            else None
         )
         return _PreparedUnit(text, locked, kb_result, evidence)
 
@@ -2181,6 +2186,7 @@ class SentenceTranslator:
         unit = self._prepare_unit(
             text, to_chinese=to_chinese, context=context, retrieval_mode=retrieval_mode
         )
+        assert unit.evidence is not None
         plan = TranslationPlan(
             source_text=text,
             prepared_text=text,
@@ -2733,12 +2739,28 @@ class SentenceTranslator:
         locked = unit.locked
         domain_knowledge_candidates = unit.kb_result.candidates
         knowledge_revision = unit.kb_result.knowledge_revision
-        evidence_ledger = unit.evidence.ledger
-        domain_knowledge_render = unit.evidence.domain_knowledge
+        unit_evidence = unit.evidence
+
+        def _ensure_evidence() -> RequestEvidence:
+            nonlocal unit_evidence
+            if unit_evidence is None:
+                unit_evidence = self._assemble_request_evidence(
+                    source_text=source_text,
+                    prepared_text=source_text,
+                    locked=locked,
+                    to_chinese=to_chinese,
+                    context=context,
+                    kb_candidates=domain_knowledge_candidates,
+                    structured_facts=unit.kb_result.structured_facts,
+                    single_newline_paragraphs=False,
+                )
+            return unit_evidence
+
         translated = _require_nonblank_llm_output(translated)
         try:
             restored = locked.restore(translated, to_en=not to_chinese)
         except LLMTranslationError as exc:
+            ev = _ensure_evidence()
             repaired = await self._retried_placeholder_translation(
                 exc,
                 locked,
@@ -2753,8 +2775,8 @@ class SentenceTranslator:
                 domain_knowledge_candidates=domain_knowledge_candidates,
                 kb_source_text=source_text,
                 knowledge_revision=knowledge_revision,
-                evidence_ledger=evidence_ledger,
-                domain_knowledge_render=domain_knowledge_render,
+                evidence_ledger=ev.ledger,
+                domain_knowledge_render=ev.domain_knowledge,
                 **request_cfg_kwargs,
             )
             if repaired is None:
@@ -2762,6 +2784,7 @@ class SentenceTranslator:
             restored = repaired
         regrouped = self._regroup_answer(source_text, restored)
         if context is not None and self._paired_tag_defect(source_text, regrouped) is not None:
+            ev = _ensure_evidence()
             repaired = await self._repaired_paragraph_translation(
                 locked,
                 source_text,
@@ -2775,12 +2798,13 @@ class SentenceTranslator:
                 execution_budget=execution_budget,
                 domain_knowledge_candidates=domain_knowledge_candidates,
                 knowledge_revision=knowledge_revision,
-                evidence_ledger=evidence_ledger,
-                domain_knowledge_render=domain_knowledge_render,
+                evidence_ledger=ev.ledger,
+                domain_knowledge_render=ev.domain_knowledge,
                 **request_cfg_kwargs,
             )
             if repaired is not None:
                 regrouped = repaired
+        ev_post = _ensure_evidence() if to_chinese else unit_evidence
         verified = await self._post_verified_translation(
             source_text,
             regrouped,
@@ -2792,12 +2816,12 @@ class SentenceTranslator:
             plain_unlocked=not locked.locks and locked.locked_text == source_text,
             offered_names=domain_knowledge_candidates,
             expected_terms=(
-                _offered_expected_terms(source_text, ledger=evidence_ledger)
-                if to_chinese
+                _offered_expected_terms(source_text, ledger=ev_post.ledger)
+                if to_chinese and ev_post is not None
                 else ()
             ),
-            evidence_ledger=evidence_ledger,
-            domain_knowledge_render=domain_knowledge_render,
+            evidence_ledger=ev_post.ledger if ev_post is not None else None,
+            domain_knowledge_render=ev_post.domain_knowledge if ev_post is not None else None,
             **request_cfg_kwargs,
         )
         final = regrouped if verified is None else verified
@@ -4161,22 +4185,29 @@ class SentenceTranslator:
         prefix = new_placeholder_prefix(source_text)
         units: list[_PreparedUnit] = []
         lock_offset = 0
-        for g_src in group_texts:
-            if cancel_event is not None and cancel_event.is_set():
-                raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled")
-            if op_budget is not None:
-                op_budget.check_can_continue()
-            unit = self._prepare_unit(
-                g_src,
-                to_chinese=to_chinese,
-                context=context,
-                retrieval_mode=retrieval_mode,
-                single_newline_paragraphs=False,
-                placeholder_prefix=prefix,
-                placeholder_offset=lock_offset,
-            )
-            lock_offset += len(unit.locked.locks)
-            units.append(unit)
+        kb_session = (
+            self._knowledge_runtime.read_session(self.service)
+            if self._knowledge_runtime is not None
+            else _nullcontext()
+        )
+        with kb_session:
+            for g_src in group_texts:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled")
+                if op_budget is not None:
+                    op_budget.check_can_continue()
+                unit = self._prepare_unit(
+                    g_src,
+                    to_chinese=to_chinese,
+                    context=context,
+                    retrieval_mode=retrieval_mode,
+                    single_newline_paragraphs=False,
+                    placeholder_prefix=prefix,
+                    placeholder_offset=lock_offset,
+                    assemble_evidence=False,
+                )
+                lock_offset += len(unit.locked.locks)
+                units.append(unit)
 
         parts: list[str] = []
         all_locks: list[tuple[str, str, str]] = []
@@ -4272,7 +4303,6 @@ class SentenceTranslator:
             kb_keys = {
                 *((c.entity_id, normalize_text(c.source_surface)) for c in unit.kb_result.candidates),
                 *((f.entity_id, normalize_text(f.surface)) for f in unit.kb_result.structured_facts),
-                *((r.entity_id, normalize_text(r.source)) for r in unit.evidence.domain_knowledge.references),
             }
             mem_keys = (
                 {(m.source, m.target, m.match_kind) for m in group_memory_references[g_idx]}

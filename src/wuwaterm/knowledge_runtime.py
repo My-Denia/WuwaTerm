@@ -814,6 +814,7 @@ class KnowledgeRuntime:
         self._failed_until: float = 0.0
         self._failed_streak: int = 0
         self._warned_key: tuple[object, ...] | None = None
+        self._thread_session = threading.local()
 
     @property
     def path(self) -> Path | None:
@@ -1099,6 +1100,22 @@ class KnowledgeRuntime:
             return kb_status
 
     @contextmanager
+    def read_session(self, service: TermService) -> Iterator[None]:
+        """Hold one validated reader session across a multi-unit batch on this thread."""
+        if self._path is None or getattr(self._thread_session, "active", None) is not None:
+            yield
+            return
+        try:
+            with self._query_session(service) as pair:
+                self._thread_session.active = (service, pair)
+                try:
+                    yield
+                finally:
+                    self._thread_session.active = None
+        except KnowledgeUnavailableError:
+            yield
+
+    @contextmanager
     def _query_session(
         self, service: TermService
     ) -> Iterator[tuple[KnowledgeBaseReader, str]]:
@@ -1110,6 +1127,10 @@ class KnowledgeRuntime:
         query's end instead of closing a handle underneath it. The lock covers
         that handover only, never the query itself.
         """
+        pinned = getattr(self._thread_session, "active", None)
+        if pinned is not None and pinned[0] is service:
+            yield pinned[1]
+            return
         with self._lock:
             reader, kb_status = self._resolve_reader_locked(service)
             if (

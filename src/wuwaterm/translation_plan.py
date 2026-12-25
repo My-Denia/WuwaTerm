@@ -1154,6 +1154,15 @@ class CompactDomainKnowledgeRender:
     # ``source=target`` line and never carry a term obligation.
     background_facts: tuple[StructuredEntityFact, ...] = ()
     admitted_references: tuple[TermReference, ...] | None = None
+    reference_selections: _PromptReferenceSelections | None = field(
+        default=None, repr=False, compare=False
+    )
+    official_surfaces: tuple[str, ...] | None = field(
+        default=None, repr=False, compare=False
+    )
+    selections_key: tuple[str, tuple[tuple[str, str, str], ...], bool] | None = field(
+        default=None, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True)
@@ -2264,7 +2273,13 @@ def assemble_request_evidence(
         max_chars=max_chars,
         structured_facts=structured_facts,
     )
-    kb_render = replace(kb_render, admitted_references=refs)
+    kb_render = replace(
+        kb_render,
+        admitted_references=refs,
+        reference_selections=selections,
+        official_surfaces=official_surfaces,
+        selections_key=(locked_source, tuple(locks), to_chinese),
+    )
     mentions: list[EvidenceMention] = []
 
     def _add_mention(
@@ -2958,10 +2973,21 @@ def build_translation_prompt(
             templates=plan.prompt_templates,
             source_text=plan.source_text,
         )
-    selections = _prompt_reference_selections(
-        plan.locked_text, plan.locks,
-        kb_render.admitted_references if kb_render.admitted_references is not None else plan.references,
-        to_chinese=plan.to_chinese,
+    reuse_selections = (
+        kb_render.reference_selections is not None
+        and kb_render.selections_key == (plan.locked_text, tuple(plan.locks), plan.to_chinese)
+    )
+    selections = (
+        kb_render.reference_selections
+        if reuse_selections and kb_render.reference_selections is not None
+        else _prompt_reference_selections(
+            plan.locked_text,
+            plan.locks,
+            kb_render.admitted_references
+            if kb_render.admitted_references is not None
+            else plan.references,
+            to_chinese=plan.to_chinese,
+        )
     )
     coerced_refs = selections.coerced_refs
     # Identity pairs are never rendered, so they must not pull the scope block
@@ -3095,8 +3121,12 @@ def build_translation_prompt(
         for lock in plan.locks
         if len(lock) > lock_source_index and lock[lock_source_index]
     )
-    official_surfaces = official_collision_surfaces(
-        plan.locks, coerced_refs, to_chinese=plan.to_chinese
+    official_surfaces = (
+        kb_render.official_surfaces
+        if reuse_selections and kb_render.official_surfaces is not None
+        else official_collision_surfaces(
+            plan.locks, coerced_refs, to_chinese=plan.to_chinese
+        )
     )
     renderable_kb = kb_render.selected_candidates
     if plan.context is not None:

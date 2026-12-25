@@ -96,3 +96,60 @@ def test_a_revision_change_keeps_term_lookup_and_marks_the_result_uncacheable(
         runtime.close()
         service.close()
     assert reads == texts
+
+
+def test_read_session_reuses_fts_probes_and_clears_cache_on_exit(
+    tmp_path: Path,
+) -> None:
+    db, kb = tmp_path / "terms.db", tmp_path / "knowledge.db"
+    revision = make_terms_db(db)
+    make_knowledge_db(
+        kb,
+        terms_db_revision=revision,
+        entities=(
+            EntitySpec(
+                "resonator:jinhsi",
+                "resonator",
+                "fixture",
+                "1",
+                "今汐",
+                "Jinhsi",
+                context_gloss="Magistrate of Jinzhou in Huanglong.",
+            ),
+        ),
+    )
+    service = TermService(db)
+    runtime = KnowledgeRuntime(kb)
+    traced: list[str] = []
+    try:
+        baseline = runtime.query_candidates_with_revision(
+            service, "Sentinel Jinhsi Magistrate.", source_to_chinese=True
+        )
+        with runtime.read_session(service):
+            with runtime._query_session(service) as (reader, _rev):
+                reader._conn.set_trace_callback(traced.append)
+                first = runtime.query_candidates_with_revision(
+                    service, "Sentinel Jinhsi Magistrate.", source_to_chinese=True
+                )
+                first_fts = [s for s in traced if "kb_fts_trigram" in s and "MATCH" in s]
+                traced.clear()
+                second = runtime.query_candidates_with_revision(
+                    service, "Sentinel Jinhsi Magistrate.", source_to_chinese=True
+                )
+                second_fts = [s for s in traced if "kb_fts_trigram" in s and "MATCH" in s]
+                assert first == baseline
+                assert second == baseline
+                assert first_fts
+                assert not second_fts
+                assert not any("context_gloss" in s for s in first_fts)
+                assert reader._fts_session_cache() is not None
+        assert reader._fts_session_cache() is None
+        traced.clear()
+        after = runtime.query_candidates_with_revision(
+            service, "Sentinel Jinhsi Magistrate.", source_to_chinese=True
+        )
+        assert after == baseline
+        assert any("kb_fts_trigram" in s and "MATCH" in s for s in traced)
+    finally:
+        runtime.close()
+        service.close()
