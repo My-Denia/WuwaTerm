@@ -208,7 +208,7 @@ export async function unitFits(environment, direction, text) {
 export async function chargeUnit(environment, direction, text) {
   const { paid, unit } = paidUnit(environment, direction, text);
   // While a charge is being written its promise stands in for the count, and a second stream with the same unit waits for the answer.
-  // None in time means that the runtime ended that request when its caller left. A write without an answer may have landed.
+  // There is none when the first caller left and the Worker ended that request: the write may have landed, so the unit counts as charged.
   const charging = paid.get(unit);
   if (charging instanceof Promise) await bounded(() => charging).catch(() => paid.set(unit, RESENDS_PER_CHARGE));
   const resends = paid.get(unit);
