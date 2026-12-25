@@ -20,6 +20,7 @@ import {
 } from '../lib/translation-memory.ts';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { scalarOffset, segmentIndex } from '../lib/workbench-model.ts';
+import { confirmTranslation } from '../lib/workbench-protection.ts';
 import {
   applyAutoPropagateToDraft,
   batchConfirmSegmentsToTm,
@@ -378,6 +379,17 @@ test('cross-session whitelist protects reopened targets and context safety gate 
   assert.equal(reopenedProp.applied, 0);
   assert.equal(reopenedProp.skippedProtected, 1);
   assert.equal(reopenedDoc.getSnapshot().draft.target, target);
+
+  // What a machine wrote is replaced, until it is confirmed.
+  for (const confirmed of [false, true]) {
+    const translated = makeMachineDoc(target);
+    translated.replaceWithText(source);
+    await translated.translateInReview();
+    const { draft } = translated.getSnapshot();
+    if (confirmed) confirmTranslation(draft, null, [{ ...buildSegmentStatusRows({ draft })[4].targetSpan, source: '领取奖励' }]);
+    const { applied, skippedProtected } = translated.autoPropagateConfirmedSegment({ segmentIndex: 1, sourceText: '领取奖励', targetText: 'Claim Rewards' });
+    assert.deepEqual({ applied, skippedProtected }, confirmed ? { applied: 0, skippedProtected: 1 } : { applied: 1, skippedProtected: 0 });
+  }
 
   // Different-context duplicate is skipped even when untouched machine-translated or empty
   const ctxSource = ['角色A：出发。', '知道了。', '角色B：小心。', '知道了。'].join('\n\n');

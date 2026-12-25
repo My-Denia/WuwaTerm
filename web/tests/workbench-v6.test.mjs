@@ -6,6 +6,7 @@ import {
   formatEnvelopeOf, languageDirectionOf, openProtection, paragraphProtectionOf, restoreFormatEnvelope, restoreParagraphProtection,
 } from '../lib/workbench-protection.ts';
 import { followDraft } from '../lib/draft-ownership.ts';
+import { makeDraftFile } from '../lib/local-draft.ts';
 import { segmentInputs } from '../lib/long-review.ts';
 import { setSharedTextKernelClientOverride } from '../lib/structure-worker-client.ts';
 import { parseCsv, parseSrt, parseStructuredJson } from '../lib/structured-formats.ts';
@@ -39,6 +40,14 @@ const typed = (draft, target) => {
   return next;
 };
 const protection = doc => paragraphProtectionOf(doc.getSnapshot().draft, doc.getSnapshot().formatEnvelope);
+/** A saved manuscript opened again: from its file, and from the draft the browser kept, over other work. */
+const openedAgain = async content => {
+  const [file, kept] = [createWorkbenchController({ onPoolRefresh() {} }), createWorkbenchController({ onPoolRefresh() {} })];
+  assert.equal((await file.importFile(fileOf('many.json', content))).status, 'imported');
+  kept.replaceWithText('别的内容。');
+  kept.replaceWithWorkfile((await kept.importFile(makeDraftFile(content), { localDraft: true })).pendingWorkfile);
+  return [file, kept];
+};
 
 test('a format envelope round-trips each structured kind and rejects a tampered digest or slot list', async () => {
   const srtRaw = '\uFEFF1\r\n00:00:01,000 --> 00:00:03,500\r\n今汐\r\n\r\n2\r\n00:00:04,000 --> 00:00:06,000\r\n声骸\r\n';
@@ -275,14 +284,12 @@ test('more hand edits than a file lists are saved, and all are protected when it
   const listed = JSON.parse(content).paragraph_protection;
   assert.equal(listed.length, 512);
   assert.equal(listed.at(-1).target_index, 520, 'only the file\'s list can tell that the own line is protected');
-  const reopened = createWorkbenchController({ onPoolRefresh() {} });
-  await reopened.importFile(fileOf('many.json', content));
-  assert.deepEqual(protection(reopened), protection(doc));
-  reopened.editText('target', [...edited, 'My own note, longer.', 'And one more.'].join('\n\n'));
-  assert.equal(protection(reopened).length, 521);
-  const again = createWorkbenchController({ onPoolRefresh() {} });
-  await again.importFile(fileOf('many.json', reopened.save().content));
-  assert.deepEqual(protection(again), protection(reopened));
+  for (const reopened of await openedAgain(content)) {
+    assert.deepEqual(protection(reopened), protection(doc));
+    reopened.editText('target', [...edited, 'My own note, longer.', 'And one more.'].join('\n\n'));
+    assert.equal(protection(reopened).length, 521);
+    for (const again of await openedAgain(reopened.save().content)) assert.deepEqual(protection(again), protection(reopened));
+  }
 });
 
 test('hundreds of own paragraphs beside one a machine wrote are saved and stay protected', async () => {
@@ -327,10 +334,10 @@ test('more confirmed paragraphs than a file lists are saved, and all are protect
   assert.ok(held.length > 512 && held.length < 700, `${held.length} confirmed`);
   const { content } = doc.save();
   assert.equal(JSON.parse(content).paragraph_protection.length, 512);
-  const reopened = createWorkbenchController({ onPoolRefresh() {} });
-  await reopened.importFile(fileOf('many.json', content));
-  assert.deepEqual(protection(reopened).map(entry => entry.target_index), held, 'and no other line is');
-  assert.equal(reopened.save().content, content);
+  for (const reopened of await openedAgain(content)) {
+    assert.deepEqual(protection(reopened).map(entry => entry.target_index), held, 'and no other line is');
+    assert.equal(reopened.save().content, content);
+  }
 });
 
 test('recording an alignment and taking it away again changes no protection', async () => {
@@ -351,6 +358,14 @@ test('recording an alignment and taking it away again changes no protection', as
   assert.deepEqual(protection(doc), held);
   doc.removeAlignment(1);
   assert.deepEqual(protection(doc), held);
+  // Opened again, each line is held as it was: the changed and the confirmed one now, a brought and a machine's once changed.
+  doc.recordConfirmedTargetProtection([{ index: 1, sourceText: '第2句。' }]);
+  held.push(entry(1, 'Brought 2.', 'confirmed', { source: '第2句。', direction: 'en' }));
+  for (const again of [doc, ...await openedAgain(doc.save().content)]) {
+    assert.deepEqual(protection(again), held);
+    again.editText('target', 'Mine 1.\n\nBrought 2.\n\nMine 3.\n\nMine 4.');
+    assert.deepEqual(protection(again), [...held, entry(2, 'Mine 3.'), entry(3, 'Mine 4.')]);
+  }
 });
 
 test('whole-document machine translation replaces the target and clears old protection', async () => {
