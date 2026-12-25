@@ -2138,6 +2138,37 @@ test('receipts follow edits: a rename translates nothing, a corrected machine pa
   doc.dispose();
 });
 
+test('a translation typed from the top is gone on with unasked, and the text is not called translated while another stretch is asked about', async () => {
+  const route = documentRoute(text => `[${text}]`);
+  const typing = createWorkbenchController();
+  const doc = createWorkbenchController({ streamPost: route.streamPost });
+  const finish = async missing => {
+    route.calls.length = 0;
+    doc.startTranslateRun(missing);
+    await waitUntil(() => doc.getSnapshot().run.phase === 'done');
+    return route.calls.map(call => plan(call.body).text).join('|');
+  };
+  typing.editText('source', '甲。\n\n乙。\n\n丙。\n\n丁。');
+  for (const word of 'A.\n\nB.') typing.editText('target', typing.getSnapshot().draft.target + word);
+  assert.equal(typing.resumableTranslate(), 'known');
+  // The file holds which paragraphs those are, not how they were written.
+  await doc.importFile(fileFromText('typed.json', typing.save().content));
+  assert.equal(doc.resumableTranslate(), 'known');
+  assert.equal(await finish(), '丙。\n\n丁。');
+  assert.equal(doc.getSnapshot().draft.target, 'A.\n\nB.\n\n[丙。\n\n丁。]');
+  assert.equal(doc.getSnapshot().notice, 'sem:translateRunDone');
+
+  load(doc, {
+    source: '甲。\n\n乙。\n\n丙。\n\n丁。\n\n戊。', target: 'A.\n\nC.\n\nE.', direction: 'en',
+    alignments: [{ source: { start: 8, end: 10, text: '丙。' }, target: { start: 4, end: 6, text: 'C.' } }],
+  });
+  assert.equal(await finish({ start: 4, count: 1 }), '乙。');
+  assert.equal(doc.resumableTranslate(), 'ask');
+  assert.notEqual(doc.getSnapshot().notice, 'sem:translateRunDone');
+  assert.equal(await finish({ start: 12, count: 1 }), '丁。');
+  assert.deepEqual([doc.resumableTranslate(), doc.getSnapshot().notice], [null, 'sem:translateRunDone']);
+});
+
 test('receipts follow edits: a paragraph typed inside a unit is translated alone, and a rename along one line keeps both units', async () => {
   const route = documentRoute(text => text.split('\n\n').map(line => `The ${line.slice(0, 1)} hall. Jinhsi returns.`).join('\n\n'));
   const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });

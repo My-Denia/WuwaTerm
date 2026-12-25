@@ -307,10 +307,15 @@ export class Document {
    * out, as between a cut and its paste. A page's own knowledge, never stored.
    */
   readonly held: boolean;
+  /**
+   * The translation nobody has given a source came a paragraph at a time, each after the last: it answers the first
+   * paragraphs waiting there. Never stored either: a file holds the pairs.
+   */
+  readonly typed: boolean;
 
   constructor(
     source: string, target: string, src: Parts | readonly Piece[], tgt: Parts | readonly Piece[], uncertain = false,
-    removedSrc: readonly Removed[] = [], removedTgt: readonly Removed[] = [], byLine = false, held = false,
+    removedSrc: readonly Removed[] = [], removedTgt: readonly Removed[] = [], byLine = false, held = false, typed = false,
   ) {
     this.source = source;
     this.target = target;
@@ -321,14 +326,15 @@ export class Document {
     this.removed_src = removedSrc;
     this.removed_tgt = removedTgt;
     this.held = held;
+    this.typed = typed;
   }
 
   with(patch: Partial<Pick<Document,
-    'source' | 'target' | 'src' | 'tgt' | 'uncertain' | 'by_line' | 'removed_src' | 'removed_tgt' | 'held'>>): Document {
+    'source' | 'target' | 'src' | 'tgt' | 'uncertain' | 'by_line' | 'removed_src' | 'removed_tgt' | 'held' | 'typed'>>): Document {
     const next = { ...this, ...patch };
     return new Document(
       next.source, next.target, next.src, next.tgt, next.uncertain, next.removed_src, next.removed_tgt, next.by_line,
-      next.held);
+      next.held, next.typed);
   }
 
   /**
@@ -660,7 +666,26 @@ export function edit(doc: Document, side: Side | readonly Splice[], start = 0, e
     now = now.with({ [cuts.name]: [...cuts.held.values()] });
   }
   const grown = gained.source > 0 || gained.target > 0;
-  return grown || gained.source < 0 || gained.target < 0 ? now.with({ held: !grown }) : now;
+  if (grown || gained.source < 0 || gained.target < 0) now = now.with({ held: !grown });
+  if (splices.every(splice => splice.side === 'source')) return now;
+  const typed = splices.length === 1 && _written_on(now, splices[0]!, gained.target);
+  return typed === now.typed ? now : now.with({ typed });
+}
+
+/** Whether a replacement says no more than one paragraph, cut as the source is. */
+const _single = (doc: Document, text: string): boolean => _rows(text).length < 2 || _paired(doc.source, text)[1].length < 2;
+
+/** `typed` of `doc` after its one splice, which added `gained` paragraphs; it still has the mark it had before. */
+function _written_on(doc: Document, { start, text, rewrite }: Splice, gained: number): boolean {
+  if (rewrite || gained < 0 || !_single(doc, text)) return false;
+  if (!hasInk(text)) return doc.typed;
+  const from = offsets(doc.target).unit(start);
+  const [a, b] = _line_at(doc.target, from + text.length - lstrip(text).length, from + rstrip(text).length);
+  const [above, rest] = _cut(doc.tgt, a);
+  const [line, below] = _cut(rest, b - a);
+  const after = _loose(below);
+  if (!after && !_loose(above) && _loose(line) && strip(doc.target.slice(a, b)) === strip(text)) return true;
+  return doc.typed && (!gained || !after);
 }
 
 /** The line `at` stands on, `[start, end)`. */
@@ -679,8 +704,9 @@ function _gain(text: string, start: number, end: number, inserted: string): numb
 }
 
 /**
- * Whether a splice takes whole lines of translation out, brings some, or cuts one in two. Joining lines and typing a new one
- * do not count: that is how translation is written, and the paragraphs of an unfinished one can agree by chance.
+ * Whether a splice takes whole lines of translation out, brings some, cuts one in two or starts one above others. Joining
+ * lines and typing on below do not count: that is how translation is written, and the paragraphs of an unfinished one can
+ * agree by chance.
  */
 function _moves_lines(doc: Document, { start, end, text }: Splice): boolean {
   const at = offsets(doc.target);
@@ -688,15 +714,17 @@ function _moves_lines(doc: Document, { start, end, text }: Splice): boolean {
   const [a, b] = [at.unit(start), at.unit(end)];
   const taken = doc.target.slice(a, b);
   if (hasInk(taken)) return !hasInk(text) && _rows(taken).some(([x, y]) => _alone(doc.target, a + x, a + y));
-  if (!_break(text)) return false;
   const [from, to] = _line_at(doc.target, a, b);
-  return hasInk(text) || (hasInk(doc.target.slice(from, a)) && hasInk(doc.target.slice(b, to)));
+  const below = _loose(_cut(doc.tgt, b)[1]);
+  if (!_break(text)) return below && hasInk(text) && !hasInk(doc.target.slice(from, to));
+  if (hasInk(text)) return below || !doc.typed || !_single(doc, text);
+  return hasInk(doc.target.slice(from, a)) && hasInk(doc.target.slice(b, to));
 }
 
 const _loose = (parts: Parts): boolean => parts.runs.some(run => run.loose);
 
 /** `doc` with translation nobody has given a source paired where its paragraphs answer the waiting ones one to one. */
-function _settled(doc: Document): Document {
+export function _settled(doc: Document): Document {
   if (doc.held || !_loose(doc.src) || !_loose(doc.tgt)) return doc;
   const { document } = _checked(doc, { exact: true });
   return document.with({ by_line: doc.by_line, held: _loose(document.src) && _loose(document.tgt) });
@@ -880,11 +908,11 @@ type InnerPlan = Plan & { pending: InnerSlot[]; lumped?: boolean };
 
 /**
  * How translation nobody has given a source is paired with the paragraphs waiting beside it. As many as those: in order.
- * More: all of it with all of them, or with `exact` not at all. Fewer: not at all, unless the person said which are
- * `missing` (`count` of them from the paragraph starting at `start`, in the stretch that has it), or the run `request` is
- * filling the stretch: what is typed there meanwhile answers its first paragraphs.
+ * More: all of it with all of them, or with `exact` not at all. Fewer: not at all, unless it was written a paragraph at a
+ * time (`Document.typed`) or the person said which are `missing`: `count` of them from the paragraph starting at `start`, in
+ * the stretch that has it.
  */
-export type Rule = { exact?: true; missing?: { start: number; count: number }; request?: unknown };
+export type Rule = { exact?: true; missing?: { start: number; count: number } };
 
 /**
  * What the paragraphs of a `Short` are called: `numbers` from 1 in the whole source, by paragraph, or by line where they are
@@ -1720,7 +1748,7 @@ function _plan(given: Document, rule: Rule): InnerPlan {
         rows = [[[0, b - a], [0, y - x]]];
       } else {
         const { missing } = rule;
-        const first = rule.request !== undefined && _asked(doc, a, b, rule.request) ? written.length
+        const first = doc.typed && !_skipped(doc, a, b, prev, x) ? written.length
           : source.findIndex(([u]) => a + u === missing?.start);
         const named = _named(source.length, written.length, first, missing?.count ?? 0);
         if (!named) {
@@ -1771,7 +1799,7 @@ function _plan(given: Document, rule: Rule): InnerPlan {
       warn(0, s.length, 'ambiguous');
       return { document: doc, pending: [], notices, done, short };
     }
-    const paired = doc.with({ src: _bind(doc.src, patches), tgt: _bind(doc.tgt, translations) });
+    const paired = doc.with({ src: _bind(doc.src, patches), tgt: _bind(doc.tgt, translations), typed: false });
     notices = [];
     for (const said of taken) warn(...said);
     const result = _checked(paired, rule);
@@ -1792,9 +1820,13 @@ function _plan(given: Document, rule: Rule): InnerPlan {
   return { document: doc, pending, notices, done, short };
 }
 
-/** Whether `request` was sent for some of the source `a:b`. */
-const _asked = (doc: Document, a: number, b: number, request: unknown): boolean => (
-  [..._cut(_cut(doc.src, a)[1], b - a)[0]].some(p => p.request === request));
+/**
+ * Whether translation written at `x` for the source `a:b` leaves lines above it empty whose translation was taken out: it
+ * may be for any of them.
+ */
+const _skipped = (doc: Document, a: number, b: number, prev: _Block | null, x: number): boolean => (
+  _newlines(doc.target.slice(prev?.right ?? 0, x)).length > _newlines(doc.source.slice(prev?.end ?? 0, a)).length
+  && [..._cut(_cut(doc.src, a)[1], b - a)[0]].some(p => p.owners.length > 0));
 
 /** One notice for each stretch of lines that stays as already translated. The ranges count as `source` is indexed. */
 function _kept(source: string, done: readonly Range_[], pending: readonly Range_[]): Notice[] {
@@ -1890,7 +1922,7 @@ export function land_over(
   if (!found) return null;
   const b = a + last - first;
   if (doc.source.slice(a, b) !== sent.slice(first, last) || !hasInk(doc.source.slice(a, b))) return null;
-  for (const slot of _checked(doc, { request }).pending) {
+  for (const slot of _checked(doc).pending) {
     if (!(slot.start <= a && a < b && b <= slot.end) || !hasInk(text)) continue;
     if (slot.replace) {
       const to = offsets(doc.target);

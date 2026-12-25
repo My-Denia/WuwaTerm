@@ -71,11 +71,11 @@ export function planOf(draft: Draft): Plan {
 /** Whether a notice is about translation of a person's just paired: planned again, the document no longer says it. */
 export const isTaken = ({ kind }: Notice): boolean => kind === 'manual' || kind === 'counted';
 
-/** `planOf` while `request` fills the draft: what is typed where its next unit goes answers the first paragraphs waiting there. */
-export function planDuring(draft: Draft, request: unknown): Plan {
-  const found = planOf(draft);
-  return request !== undefined && found.short.length ? plan(documentOf(draft), { request }) : found;
-}
+/** Whether nothing of the source is left to translate or to ask about. */
+export const isTranslated = (draft: Draft): boolean => {
+  const { pending, short } = planOf(draft);
+  return !pending.length && !short.length;
+};
 
 /**
  * The same texts with what the person said of the paragraphs a translation lacks, and what was paired for it. A state of its
