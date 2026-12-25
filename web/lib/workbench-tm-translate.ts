@@ -355,7 +355,17 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     targetChanged();
     return;
   }
+  /**
+   * Stops the run when translation was put there that has to be asked about first: nothing waits then, but not because all
+   * of it is translated, and what comes next could not be written.
+   */
+  const stoppedToAsk = (): boolean => {
+    if (plan.staged || !planOf(host.getState().draft).short.length) return false;
+    targetChanged();
+    return true;
+  };
   const finishDone = () => {
+    if (stoppedToAsk()) return;
     host.dispatchRun({ type: 'progress', done: plan.received, total: plan.received });
     host.dispatchRun({ type: 'done', key: item.key });
   };
@@ -630,7 +640,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         }
       },
       unit: unit => {
-        if (!live()) return false;
+        if (!live() || stoppedToAsk()) return false;
         if (deliveredCount > 0 && host.getState().run.phase === 'paused') return 'pause';
         const typed = host.getState().draft;
         if (sourceEdited(typed) && !land(documentOf(typed), request, sentDraft.source, unit.start, unit.end, 'x', [])) {
@@ -653,7 +663,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         liveDraft = null;
         if (!live()) return false;
         await composed(host, live);
-        if (!live()) return false;
+        if (!live() || stoppedToAsk()) return false;
         const curState = host.getState();
         const latest = curState.draft;
         if (host.rt.translateRun !== plan || !runCanWrite(plan, latest)) {

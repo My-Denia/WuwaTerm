@@ -1698,37 +1698,54 @@ test('a connection lost while paused leaves the unit on its way untranslated ins
   }
 });
 
-test('a paragraph pasted while a manuscript is translated stays, the run stops, and which it is is asked', async () => {
-  const requests = [];
-  const streamPost = async (path, body) => new Response(new ReadableStream({
-    start(controller) {
-      const events = frames(body, (text, unit, n) => `New ${n + 1}.`);
-      requests.push({ body, send: count => controller.enqueue(new TextEncoder().encode(events.splice(0, count).join(''))), left: () => events.length });
+test('a paragraph pasted while a manuscript is translated stops the run at once, and which it is is asked', async () => {
+  const below = { sent: 4, target: 'New 1.\n\nPasted.', edit: doc => doc.editText('target', 'New 1.\n\nPasted.') };
+  const pasted = {
+    'before the first unit is written': { sent: 3, target: 'Pasted.', edit: doc => doc.editText('target', 'Pasted.') },
+    'before the second unit is asked for': below,
+    'before the connection is lost': { ...below, lost: true },
+    'after the source changed too': {
+      sent: 3, target: 'Pasted.',
+      edit: doc => { doc.editText('source', `${LONG_PARAGRAPHS.join('\n\n')}完。`); doc.editText('target', 'Pasted.'); },
     },
-    cancel() { requests.at(-1).stopped = true; },
-  }), { headers: SSE_HEADERS });
-  const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost });
-  const settled = () => waitUntil(() => doc.getSnapshot().run.phase === 'done', 500);
-  doc.editText('source', LONG_PARAGRAPHS.join('\n\n'));
-  doc.startTranslateRun();
-  await waitUntil(() => requests.length, 500);
-  requests[0].send(2); // start, and the first unit
-  await waitUntil(() => doc.getSnapshot().run.progress?.total === 3, 500);
-  doc.editText('target', 'Pasted.');
-  requests[0].send(2); // its translation, and the second unit
-  await settled();
-  assert.equal(requests[0].stopped, true);
-  assert.equal(doc.getSnapshot().draft.target, 'Pasted.');
-  assert.notEqual(doc.getSnapshot().notice, 'sem:translateRunDone');
-  assert.equal(doc.resumableTranslate(), 'ask');
+  };
+  for (const [when, { sent, target, edit, lost }] of Object.entries(pasted)) {
+    const requests = [];
+    const streamPost = async (path, body) => new Response(new ReadableStream({
+      start(controller) {
+        const events = frames(body, (text, unit, n) => `New ${n + 1}.`, { drafts: ['PROVISIONAL.'] });
+        requests.push({
+          open: true,
+          send: count => controller.enqueue(new TextEncoder().encode(events.splice(0, count).join(''))),
+          left: () => events.length,
+          lose() { this.open = false; controller.close(); },
+        });
+      },
+      cancel() { requests.at(-1).open = false; },
+    }), { headers: SSE_HEADERS });
+    const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost });
+    const shown = () => doc.getSnapshot();
+    doc.editText('source', LONG_PARAGRAPHS.join('\n\n'));
+    doc.startTranslateRun();
+    await waitUntil(() => requests.length, 500);
+    requests[0].send(sent); // start, the first unit, its draft, and perhaps its translation
+    await waitUntil(() => (sent < 4 ? shown().segmentDraft : shown().draft.target), 500);
+    edit(doc);
+    if (lost) requests[0].lose();
+    else requests[0].send(1); // one event more, and the server does not end the stream
+    await waitUntil(() => shown().run.phase === 'stopped', 500);
+    assert.deepEqual([requests[0].open, shown().draft.target, shown().run.stopCode, shown().notice, doc.resumableTranslate()],
+      [false, target, 'translateTargetChanged', 'sem:translateTargetChanged', 'ask'], when);
 
-  doc.startTranslateRun({ start: 0, count: 1 });
-  await waitUntil(() => requests.length === 2, 500);
-  requests[1].send(requests[1].left());
-  await settled();
-  assert.equal(doc.getSnapshot().draft.target, 'New 1.\n\nPasted.\n\nNew 2.');
-  assert.equal(doc.getSnapshot().notice, 'sem:translateRunDone');
-  doc.dispose();
+    if (when === 'before the first unit is written') {
+      doc.startTranslateRun({ start: 0, count: 1 });
+      await waitUntil(() => requests.length === 2, 500);
+      requests[1].send(requests[1].left());
+      await waitUntil(() => shown().run.phase === 'done', 500);
+      assert.deepEqual([shown().draft.target, shown().notice], ['New 1.\n\nPasted.\n\nNew 2.', 'sem:translateRunDone']);
+    }
+    doc.dispose();
+  }
 });
 
 test('a retranslation can be undone at every stage and never mixes with the previous translation', async () => {
