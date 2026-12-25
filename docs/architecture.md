@@ -265,7 +265,7 @@ translation logic of its own.
 
 | Presentation | Responsibility | Module |
 |--------------|----------------|--------|
-| Routes | `/v1/translations`, `/v1/translations/stream`, `/v1/documents/translations`, `/v1/terms`, `/v1/terms/localized`, `/v1/terms/official-collisions`, `/v1/meta`, `/v1/dictionary`, `/v1/capabilities`, `/v1/knowledge/query`, `/v1/reviews`, `/v1/reviews/targets`, `/v1/reviews/repair-preview`, `/v1/semantic-reviews`, `/v1/structure-checks`, `/v1/auth/status`, `/healthz`, `/readyz`, the non-contract `GET /metrics` (off by default, loopback only, excluded from the published document), and the managed-only `/v1/local/*` control surface (never in the published document) | `src/wuwaterm_api/routes/` (`system`, `dictionary`, `translate`, `documents`, `review`, `local_control`) |
+| Routes | `/v1/translations`, `/v1/documents/translations`, `/v1/terms`, `/v1/terms/localized`, `/v1/terms/official-collisions`, `/v1/meta`, `/v1/dictionary`, `/v1/capabilities`, `/v1/knowledge/query`, `/v1/reviews`, `/v1/reviews/targets`, `/v1/reviews/repair-preview`, `/v1/semantic-reviews`, `/v1/structure-checks`, `/v1/auth/status`, `/healthz`, `/readyz`, the non-contract `GET /metrics` (off by default, loopback only, excluded from the published document), and the managed-only `/v1/local/*` control surface (never in the published document) | `src/wuwaterm_api/routes/` (`system`, `dictionary`, `translate`, `documents`, `review`, `local_control`) |
 | Request guards | Device verification and revocation windows, the three per-device rate-limit windows, the model-call budget guard, the bounded credential pool, request feature headers and the capability checks | `src/wuwaterm_api/dependencies.py` |
 | Request record | The server-minted correlation id and the one sanitized completion record per request | `src/wuwaterm_api/request_record.py` |
 | Wire models | Published request/response bodies, their validators and the pure wire projection helpers | `src/wuwaterm_api/schemas.py` |
@@ -434,8 +434,8 @@ paragraph are what make it one.
 The shared execution-budget boundary lives in `translation_plan.OperationExecutionBudget`:
 single-segment `translate_request_async` defaults to at most 2 upstream calls
 and 1 shared corrective slot across protected-text/HTML->plain fallback and
-paragraph repair (closing MY-483); multi-segment long-text
-operations size calls to non-empty segments plus at most one corrective call per
+paragraph repair (closing MY-483); document
+translations size calls to non-empty segments plus at most one corrective call per
 segment; external chat adapters (such as standalone `WuwaTerm-Telegram`) can
 align `OperationExecutionBudget` with their own admission guards; and
 `llm_transport.post_chat_completion` enforces active cancellation, deadline, and
@@ -555,18 +555,17 @@ store it in the translation cache, so translating the same text again asks the
 model again.
 
 **Document translation.** One Core iterator handles unit selection,
-streaming batching and context across a document. Existing `allow_long_text`
-JSON and SSE calls use the `legacy_long` preset with a confirmed-only ledger.
-The internal `document` preset plans 1,800-scalar `segmentation-v1` units,
+streaming batching and context across a document.
+It plans 1,800-scalar `segmentation-v1` units,
 batches contiguous pending newline-separated plain units into one streaming
 call up to 11,000 scalars (bounded by `max_units`), validates alignment
 incrementally before committing each group, and reserves at least one LLM
 concurrency slot for short requests when `llm_max_concurrency >= 2`.
-[ADR 0030](adr/0030-document-translation-engine.md) describes the two presets
+[ADR 0030](adr/0030-document-translation-engine.md) describes the policy
 and the migration boundary. The [document endpoint](api/document-translation-v1.md)
 exposes both plain and protected units. Released Web, Windows and Telegram
-clients use the document endpoint; the `legacy_long` compatibility path
-remains until retired separately.
+clients use it, and it is the only long-text entry:
+`POST /v1/translations` refuses text over 2,000 scalars.
 
 **One knowledge assembly per request.** `translation_plan.assemble_domain_knowledge`
 builds the compact knowledge block exactly once: prompt
@@ -599,7 +598,7 @@ and never consuming the KB 8-candidate / 400-scalar / 200-or-800-char budget). T
 check applies to multi-word English entity soft candidates (requiring segment-level
 game context so non-game prose stays clean). Strict-fragment alias candidates (former
 `part of:` lines), heuristic `active_entities` extraction/rendering, non-pronoun
-dossier fields, and automatic `Text register: dialogue` detection are retired; the
+dossier fields, and the `Text register: dialogue` prompt are retired; the
 `en->zh` abbreviation clause is narrowed to technical abbreviations only.
 
 Observed edges (static imports among shipped modules):
@@ -706,7 +705,7 @@ top of Core's protocol-neutral `application` and `ProtectedText` interfaces. See
 |------|-------------------------|-------|
 | `POST /v1/translations` (and standalone `WuwaTerm-Telegram` / CLI callers invoking Core's `translate_request_async`) | The source text (up to 2,000 characters per request) with official terms as contextual references | One shared pipeline, only after a dictionary miss. Passing top-level `include_prompt_references: true` (`prompt-references-v1`, [ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md)) returns bounded `prompt_references` without changing prompts or default responses |
 | `POST /v1/semantic-reviews` (`semantic-review-v1`) | Both the source segment **and** the translation, plus read-only context and human precedents | Experimental and off by default (`WUWATERM_SEMANTIC_REVIEW_ENABLED`). At most one model call per request (none for two blank sides), sharing the translation budget, concurrency limit and per-device limit. Listed in `GET /v1/capabilities` only when switched on and a model is configured. See [ADR 0018](adr/0018-semantic-review.md) |
-| `POST /v1/translations` with `context` (`translation-context-v1`) | The text, plus the previous segment and human precedents the request names | Opt-in per request; without `context` the request and prompt are unchanged. Core's own long-text path sends the previous segment the same way. See [ADR 0019](adr/0019-document-context-and-human-precedents.md) |
+| `POST /v1/translations` with `context` (`translation-context-v1`) | The text, plus the previous segment and human precedents the request names | Opt-in per request; without `context` the request and prompt are unchanged. Documents sent to `POST /v1/documents/translations` carry the previous segment the same way. See [ADR 0019](adr/0019-document-context-and-human-precedents.md) |
 | `POST /v1/translations` with a `document_anchor` or `user_glossary_references` in `context` | The bounded document anchor, and matched `wuwaterm-termbase-v1` entries | Opt-in per request: the two members exist on Core's `TranslationContext` for opt-in clients and offline evaluation, hold at most 720 scalars and 16 entries, and render only when set. Under `long-doc-ledger-v1` the anchor may also carry a heading breadcrumb, graded renderings and character profiles ([ADR 0026](adr/0026-long-document-ledger-anchor.md)). A user entry never becomes a placeholder lock and loses to an official surface in the same segment. See [ADR 0021](adr/0021-local-user-termbase.md) |
 
 `review-v1` and `review-v2` stay deterministic: `POST /v1/reviews` never calls

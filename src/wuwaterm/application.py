@@ -33,7 +33,6 @@ HTTP error envelopes) stays in the adapter; this layer returns a stable
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 import logging
 import os
@@ -43,9 +42,8 @@ import sys
 import time
 from collections import Counter, defaultdict, deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
-from contextlib import AbstractAsyncContextManager, aclosing, nullcontext
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, field, replace
-from functools import partial
 from pathlib import Path
 from typing import Any, Deque, Hashable, Literal, ParamSpec, Protocol, TypeVar, cast
 
@@ -126,11 +124,6 @@ from .document_anchor import (
     extract_document_anchor as extract_document_anchor,
     extract_established_renderings as extract_established_renderings,
 )
-from .doc_ledger import (
-    DocLedger as DocLedger,
-    DocLedgerEntry as DocLedgerEntry,
-    bounded_established_renderings as bounded_established_renderings,
-)
 from .document_selection import (
     Choice as Choice,
     Example as Example,
@@ -141,13 +134,7 @@ from .document_translation import (
     BatchDraft,
     BatchEnd,
     BatchGroupResult,
-    DEFAULT_TRANSLATION_SEGMENT_LIMIT as DEFAULT_TRANSLATION_SEGMENT_LIMIT,
-    MIN_TRANSLATION_SEGMENT_LIMIT as MIN_TRANSLATION_SEGMENT_LIMIT,
-    MAX_TRANSLATION_SEGMENT_LIMIT as MAX_TRANSLATION_SEGMENT_LIMIT,
-    TRANSLATION_SEGMENT_LIMIT_ENV as TRANSLATION_SEGMENT_LIMIT_ENV,
     WHOLE_DOC_BATCH_CHAR_LIMIT as WHOLE_DOC_BATCH_CHAR_LIMIT,
-    plan_translation_stream_segments as plan_translation_stream_segments,
-    resolve_translation_segment_limit as resolve_translation_segment_limit,
     KNOWLEDGE_RETRIEVAL_MODES as KNOWLEDGE_RETRIEVAL_MODES,
     KnowledgeRetrievalMode as KnowledgeRetrievalMode,
     TranslationContext as TranslationContext,
@@ -241,7 +228,6 @@ from .sentence import (
     ProviderProfile,
     SentenceTranslator,
     TRANSLATION_UNAVAILABLE_NOTICE as TRANSLATION_UNAVAILABLE_NOTICE,
-    ConfirmedOfficialTerms,
     await_shielded,
     llm_configured as _llm_configured,
     log_llm_failure,
@@ -302,7 +288,6 @@ ServiceCapability = Literal[
     "localized-terms-candidates-v1",
     "localized-terms-v1",
     "long-doc-ledger-v1",
-    "long-text-translation-v1",
     "official-term-collisions-v1",
     "prompt-references-v1",
     "protected-translation-v1",
@@ -311,7 +296,6 @@ ServiceCapability = Literal[
     "targeted-repair-v1",
     "targeted-review-v1",
     "translation-context-v1",
-    "translation-stream-v1",
     "unified-snapshot-v1",
     "user-memory-context-v1",
 ]
@@ -498,11 +482,6 @@ _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
 
-# The index of the segment being written and its finished sentences so far.
-# Called from inside the model read, so it must neither wait nor raise.
-DraftListener = Callable[[int, str], None]
-
-
 class Offload(Protocol):
     def __call__(
         self,
@@ -607,12 +586,7 @@ def _should_append_dict_miss(
 
 @dataclass(frozen=True)
 class TranslationPreparation:
-    """Everything the dictionary stage resolved before a model call.
-
-    One request runs the stage once in stream preflight and hands the same
-    object to delivery. It is request-scoped state: never cache or reuse it
-    for another request, since it embeds that request's prepared text.
-    """
+    """What the dictionary stage resolved for one request before a model call."""
 
     prepared: str
     to_chinese: bool
@@ -623,7 +597,6 @@ def _dictionary_stage(
     service: TermService,
     translator: SentenceTranslator,
     request: TranslationJob,
-    input_limit: int,
     model_configured: bool,
 ) -> TranslationPreparation:
     """Everything before the LLM: prepare, direction, dictionary, size gate."""
@@ -655,13 +628,13 @@ def _dictionary_stage(
             to_chinese,
             TranslationOutcome(kind=KIND_FUZZY, text=fuzzy_answer, to_chinese=to_chinese),
         )
-    if len(request.text if model_configured else prepared) > input_limit:
+    if len(request.text if model_configured else prepared) > LLM_INPUT_CHAR_LIMIT:
         return TranslationPreparation(
             prepared,
             to_chinese,
             TranslationOutcome(
                 kind=KIND_ERROR,
-                text=input_too_long_message(input_limit),
+                text=input_too_long_message(LLM_INPUT_CHAR_LIMIT),
                 to_chinese=to_chinese,
                 error_code=ERROR_INPUT_TOO_LONG,
             ),
@@ -890,7 +863,6 @@ def _finalize_plain_outcome(
     cache_key: str | None,
     collector: PromptReferenceCollector | None,
     llm_config: LlmRuntimeConfig | None = None,
-    deferred_stores: list[Callable[[], None]] | None = None,
 ) -> TranslationOutcome:
     if (
         allow_dictionary_fallback
@@ -899,8 +871,8 @@ def _finalize_plain_outcome(
     ):
         return _dictionary_fallback_outcome(outcome)
     if outcome.kind == KIND_LLM and cache_key is not None:
-        store = partial(
-            _cache_store, translation_cache,
+        _cache_store(
+            translation_cache,
             cache_key,
             collector,
             outcome.text,
@@ -908,10 +880,6 @@ def _finalize_plain_outcome(
             to_chinese=outcome.to_chinese,
             dictionary_miss=outcome.dictionary_miss,
         )
-        if deferred_stores is None:
-            store()
-        else:
-            deferred_stores.append(store)
     return outcome
 
 
@@ -938,34 +906,6 @@ def _store_protected_outcome(
     return outcome
 
 
-def _confirmed_official_terms(
-    translator: object, text: str, translated: str, *, to_chinese: bool
-) -> ConfirmedOfficialTerms:
-    """Official terms the segment confirmed, tolerating older translators.
-
-    ``confirmed_official_terms`` is the current interface; a translator that
-    only implements the earlier ``confirmed_official_renderings`` still
-    contributes its context-sensitive pairs.
-    """
-    confirmed = getattr(translator, "confirmed_official_terms", None)
-    if callable(confirmed):
-        try:
-            return confirmed(text, translated, to_chinese=to_chinese)
-        except Exception:
-            return ConfirmedOfficialTerms()
-    legacy = getattr(translator, "confirmed_official_renderings", None)
-    if callable(legacy):
-        try:
-            return ConfirmedOfficialTerms(
-                context_sensitive=tuple(
-                    legacy(text, translated, to_chinese=to_chinese)
-                )
-            )
-        except Exception:
-            return ConfirmedOfficialTerms()
-    return ConfirmedOfficialTerms()
-
-
 @dataclass(frozen=True)
 class DocumentRuntime:
     """Dictionary, translator (including KB), model and cache from one lease."""
@@ -974,43 +914,6 @@ class DocumentRuntime:
     translator: SentenceTranslator
     llm_config: LlmRuntimeConfig | None = None
     cache: TranslationCache | None = None
-
-
-async def _legacy_unit(
-    call: UnitCall, *, translator: SentenceTranslator, to_chinese: bool,
-    before_llm_call: LlmCallGuard | None, llm_config: LlmRuntimeConfig | None,
-    translation_cache: TranslationCache | None, offload: Offload | None,
-    deferred_stores: list[Callable[[], None]] | None = None,
-) -> UnitResult:
-    """The legacy request already passed its whole-input dictionary stage."""
-    if not call.core:
-        return UnitResult(TranslationOutcome(KIND_NOOP, "", to_chinese))
-    refusal = _deadline_refusal(call.budget)
-    if refusal is not None:
-        return UnitResult(_llm_failure_outcome(
-            LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason=refusal), to_chinese
-        ))
-    listener = call.on_draft
-    # Only this unit's references belong in its cache entry. Merge them
-    # once into the request collector on a hit as well as on a miss.
-    parent = current_prompt_reference_collector()
-    with collect_prompt_references() if parent is not None else nullcontext() as collector:
-        job = TranslationJob(call.core, forced_to_chinese=to_chinese, context=call.context)
-        outcome = await _translate_prepared(
-            translator, job, call.core, to_chinese, call.context.retrieval_mode,
-            before_llm_call=before_llm_call, execution_budget=call.budget,
-            llm_config=llm_config, translation_cache=translation_cache, offload=offload,
-            allow_dictionary_fallback=False, deferred_stores=deferred_stores,
-            on_draft=(lambda _, text: listener(text)) if listener else None,
-        )
-    if parent is not None and collector is not None:
-        parent.replay_snapshot(collector.snapshot())
-    official = ConfirmedOfficialTerms()
-    if call.collect_official and not outcome.failed:
-        official = _confirmed_official_terms(
-            translator, call.core, outcome.text.strip("".join(_SEGMENT_WHITESPACE)), to_chinese=to_chinese
-        )
-    return UnitResult(outcome, official)
 
 
 def document_events(
@@ -1027,7 +930,6 @@ def document_events(
         parts = document_parts(request, call.unit.segment) if request.structures else None
         if not call.core:
             return UnitResult(TranslationOutcome(KIND_NOOP, "", request.to_chinese), parts=parts)
-        listener = call.on_draft
         async with acquire() as runtime:
             with collect_prompt_references() if request.include_prompt_references else nullcontext() as collector:
                 if parts and len(parts) > 1:
@@ -1072,8 +974,7 @@ def document_events(
                 config = _effective_llm_config(runtime.translator, runtime.llm_config)
                 configured = _is_llm_configured(config)
                 stage = await _offloaded(
-                    offload, _dictionary_stage, runtime.service, runtime.translator, job,
-                    LLM_INPUT_CHAR_LIMIT, configured,
+                    offload, _dictionary_stage, runtime.service, runtime.translator, job, configured,
                 )
                 # Exact/fuzzy answers are ordinary dictionary hits. Substituting
                 # terms in unmatched prose requires explicit fallback consent.
@@ -1087,7 +988,7 @@ def document_events(
                     execution_budget=call.budget, llm_config=runtime.llm_config,
                     before_llm_call=before_llm_call, translation_cache=runtime.cache,
                     offload=offload, allow_dictionary_fallback=request.fallback_to_dictionary,
-                    on_draft=(lambda _, text: listener(text)) if listener else None,
+                    on_draft=call.on_draft,
                 )
                 references = project_prompt_references(collector.snapshot()) if collector else None
                 # A document can have structure elsewhere but none inside this unit.
@@ -1253,78 +1154,6 @@ def document_events(
     )
 
 
-async def _collect_legacy_translation(
-    translator: SentenceTranslator,
-    text: str,
-    *,
-    to_chinese: bool,
-    context: TranslationContext | None = None,
-    before_llm_call: LlmCallGuard | None = None,
-    on_segment: Callable[[object, str], None | Awaitable[None]] | None = None,
-    should_cancel: Callable[[], bool] | None = None,
-    execution_budget: OperationExecutionBudget | None = None,
-    retrieval_mode: KnowledgeRetrievalMode = "auto",
-    llm_config: LlmRuntimeConfig | None = None,
-    segment_limit: int | None = None,
-    on_draft: DraftListener | None = None,
-    translation_cache: TranslationCache | None = None,
-    offload: Offload | None = None,
-) -> TranslationOutcome:
-    """Adapt fixed-generation JSON and SSE to the same document events."""
-    request = DocumentRequest(
-        text, to_chinese, preset="legacy_long", context=context,
-        segment_limit=segment_limit, stream_first_window=on_segment is not None,
-        retrieval_mode=_effective_retrieval_mode(retrieval_mode, context),
-        include_drafts=on_draft is not None,
-    )
-
-    # A tag pair can span units. Do not cache an invalid preview that
-    # would keep breaking the reassembled document on every retry.
-    deferred_stores: list[Callable[[], None]] | None = [] if "<" in text else None
-    translate = partial(
-        _legacy_unit, translation_cache=translation_cache, offload=offload,
-        deferred_stores=deferred_stores, translator=translator, to_chinese=to_chinese,
-        before_llm_call=before_llm_call, llm_config=llm_config,
-    )
-
-    pieces: list[str] = []
-    async with aclosing(translate_document(
-        request, translate,
-        execution_budget=execution_budget, should_cancel=should_cancel,
-    )) as events:
-        async for event in events:
-            if isinstance(event, Complete) and event.error is not None:
-                return event.error
-            if isinstance(event, Draft) and on_draft is not None:
-                on_draft(event.unit.index, event.text)
-            if isinstance(event, CompletedSegment):
-                s = event.unit.segment
-                translated = event.done.target
-                raw = text[s.start:s.core_start] + translated + text[s.core_end:s.end]
-                pieces.append(raw)
-                if on_segment is not None:
-                    response = on_segment(s, translated if s.core_start < s.core_end else raw)
-                    if inspect.isawaitable(response):
-                        await response
-    result = "".join(pieces)
-    # The whole document is the unit a customer receives, so a tag pair that
-    # spans two segments is judged here, on the reassembled text, after every
-    # segment: a fragment could not judge it, and half a document is never
-    # delivered. This runs after any per-segment repair, and a failure counts
-    # as a failed operation, exactly like a segment failure.
-    if _structural_checks.paired_tag_integrity(text, result) is False:
-        return _llm_failure_outcome(
-            LLMTranslationError(
-                TRANSLATION_UNAVAILABLE_NOTICE, reason="invalid_response"
-            ),
-            to_chinese,
-        )
-    if deferred_stores:
-        for store in deferred_stores:
-            store()
-    return TranslationOutcome(kind=KIND_LLM, text=result, to_chinese=to_chinese)
-
-
 async def _translate_plain_async(
     translator: SentenceTranslator,
     prepared: str,
@@ -1336,17 +1165,16 @@ async def _translate_plain_async(
     execution_budget: OperationExecutionBudget | None = None,
     retrieval_mode: KnowledgeRetrievalMode = "auto",
     llm_config: LlmRuntimeConfig | None = None,
-    on_draft: DraftListener | None = None,
+    on_draft: Callable[[str], None] | None = None,
     offload: Offload | None = None,
 ) -> TranslationOutcome:
     effective_mode = _effective_retrieval_mode(retrieval_mode, context)
     extra_kwargs: dict[str, Any] = {}
     if on_draft is not None:
-        extra_kwargs["on_draft"] = partial(on_draft, 0)
+        extra_kwargs["on_draft"] = on_draft
     if offload is not None:
         extra_kwargs["offload"] = offload
-    legacy = context is not None and context.archive_document is not None
-    if effective_mode != "auto" and not legacy:
+    if effective_mode != "auto":
         extra_kwargs["retrieval_mode"] = effective_mode
     if llm_config is not None:
         extra_kwargs["llm_config"] = llm_config
@@ -1367,13 +1195,10 @@ async def _translate_plain_async(
         kind=KIND_LLM,
         text=translated,
         to_chinese=to_chinese,
-        dictionary_miss=not legacy and _should_append_dict_miss(
+        dictionary_miss=_should_append_dict_miss(
             prepared, translator, translated, to_chinese=to_chinese
         ),
     )
-
-
-TRANSLATION_STREAM_PROTOCOL_VERSION = 1
 
 
 def resolve_translation_direction(
@@ -1383,114 +1208,22 @@ def resolve_translation_direction(
     return "zh" if _resolve_to_chinese(normalize_prose_text(text), forced_to_chinese) else "en"
 
 
-@dataclass(frozen=True)
-class TranslationStreamPreflight:
-    """Pre-stream result deciding whether to reject with JSON or open SSE.
-
-    ``dictionary_preparation`` is the dictionary stage this preflight already
-    ran for the same request. Delivery may consume it once so the request does
-    not repeat the lookup; it is single-request state and must never be cached
-    or shared with another request.
-    """
-
-    to_chinese: bool
-    is_long_plain: bool
-    segments: tuple[object, ...]
-    outcome: TranslationOutcome | None = None
-    dictionary_preparation: TranslationPreparation | None = None
-
-
-async def preflight_translation_stream(
-    service: TermService,
-    translator: SentenceTranslator,
-    request: TranslationJob,
-    *,
-    input_limit: int = LLM_INPUT_CHAR_LIMIT,
-    offload: Offload | None = None,
-    retrieval_mode: KnowledgeRetrievalMode = "auto",
-    llm_config: LlmRuntimeConfig | None = None,
-) -> TranslationStreamPreflight:
-    """Run dictionary/size/mode checks before committing HTTP 200 SSE headers."""
-    effective_llm_config = _effective_llm_config(translator, llm_config)
-    effective_mode = _effective_retrieval_mode(retrieval_mode, request.context)
-    mode_error = await _retrieval_mode_failure(translator, effective_mode, offload)
-    if mode_error is not None:
-        return TranslationStreamPreflight(
-            to_chinese=bool(request.forced_to_chinese),
-            is_long_plain=False,
-            segments=(),
-            outcome=TranslationOutcome(
-                kind=KIND_ERROR,
-                text=mode_error,
-                to_chinese=bool(request.forced_to_chinese),
-                error_code=ERROR_INVALID_REQUEST,
-            ),
-        )
-    model_configured = _is_llm_configured(effective_llm_config)
-    stage: TranslationPreparation = await _offloaded(
-        offload,
-        _dictionary_stage,
-        service,
-        translator,
-        request,
-        input_limit,
-        model_configured,
-    )
-    if stage.outcome is not None:
-        return TranslationStreamPreflight(
-            to_chinese=stage.to_chinese,
-            is_long_plain=False,
-            segments=(),
-            outcome=stage.outcome,
-        )
-    is_long_plain = (
-        len(request.text if model_configured else stage.prepared) > LLM_INPUT_CHAR_LIMIT
-    )
-    segments = (
-        plan_translation_stream_segments(request.text) if is_long_plain else ()
-    )
-    return TranslationStreamPreflight(
-        to_chinese=stage.to_chinese,
-        is_long_plain=is_long_plain,
-        segments=segments,
-        outcome=None,
-        dictionary_preparation=stage,
-    )
-
-
 async def translate_request_async(
     service: TermService,
     translator: SentenceTranslator,
     request: TranslationJob,
     *,
-    input_limit: int = LLM_INPUT_CHAR_LIMIT,
     markup_translator: MarkupTranslator | None = None,
     before_llm_call: LlmCallGuard | None = None,
-    on_segment: Callable[[object, str], None | Awaitable[None]] | None = None,
-    should_cancel: Callable[[], bool] | None = None,
     offload: Offload | None = None,
     execution_budget: OperationExecutionBudget | None = None,
     allow_dictionary_fallback: bool = False,
     retrieval_mode: KnowledgeRetrievalMode = "auto",
     translation_cache: TranslationCache | None = None,
     llm_config: LlmRuntimeConfig | None = None,
-    dictionary_preparation: TranslationPreparation | None = None,
-    on_draft: DraftListener | None = None,
 ) -> TranslationOutcome:
-    """Run the shared dictionary-first pipeline for one job.
-
-    ``on_draft`` receives the unchecked, growing text of the segment the model
-    is writing. It changes neither the outcome nor the cache key.
-
-    ``dictionary_preparation`` is the dictionary stage from this same
-    request's :func:`preflight_translation_stream` result. Passing it skips one
-    redundant lookup; it is never cached across requests and must match this
-    job's text, ``input_limit`` and LLM configuration.
-    """
+    """Run the shared dictionary-first pipeline for one job."""
     effective_llm_config = _effective_llm_config(translator, llm_config)
-    cfg_kwargs: dict[str, Any] = (
-        {"llm_config": llm_config} if llm_config is not None else {}
-    )
     effective_mode = _effective_retrieval_mode(retrieval_mode, request.context)
     mode_error = await _retrieval_mode_failure(translator, effective_mode, offload)
     if mode_error is not None:
@@ -1501,50 +1234,17 @@ async def translate_request_async(
             error_code=ERROR_INVALID_REQUEST,
         )
     model_configured = _is_llm_configured(effective_llm_config)
-    stage = dictionary_preparation
-    if stage is None:
-        stage = await _offloaded(
-            offload, _dictionary_stage, service, translator, request, input_limit, model_configured
-        )
+    stage = await _offloaded(
+        offload, _dictionary_stage, service, translator, request, model_configured
+    )
     if stage.outcome is not None:
         return stage.outcome
-    prepared, to_chinese = stage.prepared, stage.to_chinese
-
-    is_long_plain = len(request.text if model_configured else prepared) > LLM_INPUT_CHAR_LIMIT
-    # Only trusted callers get an input_limit above LLM_INPUT_CHAR_LIMIT.
-    # Long text is split internally with resolve_translation_segment_limit()
-    # (default 4,500 scalars), so every LLM call keeps the public per-call bound.
-    if is_long_plain:
-        outcome = await _collect_legacy_translation(
-            translator,
-            request.text,
-            to_chinese=to_chinese,
-            context=request.context,
-            before_llm_call=before_llm_call,
-            on_segment=on_segment,
-            should_cancel=should_cancel,
-            translation_cache=translation_cache, offload=offload,
-            execution_budget=execution_budget,
-            retrieval_mode=effective_mode,
-            on_draft=on_draft,
-            **cfg_kwargs,
-        )
-        return _finalize_plain_outcome(
-            outcome,
-            source=request.text,
-            allow_dictionary_fallback=allow_dictionary_fallback,
-            translation_cache=None,
-            cache_key=None,
-            collector=None,
-            llm_config=effective_llm_config,
-        )
-
     return await _translate_prepared(
-        translator, request, prepared, to_chinese, effective_mode,
+        translator, request, stage.prepared, stage.to_chinese, effective_mode,
         execution_budget=execution_budget, llm_config=llm_config,
         before_llm_call=before_llm_call, translation_cache=translation_cache,
         offload=offload, allow_dictionary_fallback=allow_dictionary_fallback,
-        markup_translator=markup_translator, on_draft=on_draft,
+        markup_translator=markup_translator,
     )
 
 
@@ -1561,9 +1261,8 @@ async def _translate_prepared(
     translation_cache: TranslationCache | None,
     offload: Offload | None,
     allow_dictionary_fallback: bool,
-    on_draft: DraftListener | None,
+    on_draft: Callable[[str], None] | None = None,
     markup_translator: MarkupTranslator | None = None,
-    deferred_stores: list[Callable[[], None]] | None = None,
 ) -> TranslationOutcome:
     effective_llm_config = _effective_llm_config(translator, llm_config)
     model_configured = _is_llm_configured(effective_llm_config)
@@ -1652,7 +1351,6 @@ async def _translate_prepared(
             translation_cache=translation_cache,
             cache_key=cache_key if scope.cacheable else None,
             collector=collector,
-            deferred_stores=deferred_stores,
             llm_config=effective_llm_config,
         )
 
@@ -2412,7 +2110,6 @@ CAPABILITY_LOCALIZED_TERMS: Literal["localized-terms-v1"] = "localized-terms-v1"
 CAPABILITY_LOCALIZED_TERMS_CANDIDATES: Literal["localized-terms-candidates-v1"] = (
     "localized-terms-candidates-v1"
 )
-CAPABILITY_LONG_TEXT_TRANSLATION: Literal["long-text-translation-v1"] = "long-text-translation-v1"
 CAPABILITY_PROTECTED_TRANSLATION: Literal["protected-translation-v1"] = "protected-translation-v1"
 CAPABILITY_UNIFIED_SNAPSHOT: Literal["unified-snapshot-v1"] = "unified-snapshot-v1"
 CAPABILITY_KNOWLEDGE_INSPECT: Literal["knowledge-inspect-v1"] = "knowledge-inspect-v1"
@@ -2422,9 +2119,6 @@ CAPABILITY_USER_MEMORY_CONTEXT: Literal["user-memory-context-v1"] = "user-memory
 CAPABILITY_LONG_DOC_LEDGER: Literal["long-doc-ledger-v1"] = "long-doc-ledger-v1"
 CAPABILITY_OFFICIAL_TERM_COLLISIONS: Literal["official-term-collisions-v1"] = (
     "official-term-collisions-v1"
-)
-CAPABILITY_TRANSLATION_STREAM: Literal["translation-stream-v1"] = (
-    "translation-stream-v1"
 )
 
 
@@ -2491,8 +2185,7 @@ def service_capabilities(
     ``prompt-references-v1``, ``structure-check-v1``, ``targeted-repair-v1``
     and ``targeted-review-v1`` need no model and do not depend on KB
     availability, so they are always listed.
-    ``long-text-translation-v1``, ``protected-translation-v1`` and
-    ``translation-context-v1`` need a configured model; ``semantic-review-v1``
+    ``protected-translation-v1`` and ``translation-context-v1`` need a configured model; ``semantic-review-v1``
     also needs ``WUWATERM_SEMANTIC_REVIEW_ENABLED`` (or an explicit
     ``llm_config`` with ``semantic_review_enabled=True``).
     ``knowledge-retrieval-v1`` is listed only when a revision-matched
@@ -2523,7 +2216,6 @@ def service_capabilities(
         CAPABILITY_STRUCTURE_CHECK,
         CAPABILITY_TARGETED_REPAIR,
         CAPABILITY_TARGETED_REVIEW,
-        CAPABILITY_TRANSLATION_STREAM,
     ]
     if knowledge_retrieval_available:
         capabilities.append(CAPABILITY_KNOWLEDGE_RETRIEVAL)
@@ -2533,7 +2225,6 @@ def service_capabilities(
     if _is_llm_configured(llm_config):
         capabilities.extend(
             (
-                CAPABILITY_LONG_TEXT_TRANSLATION,
                 CAPABILITY_PROTECTED_TRANSLATION,
                 _semantic_contract.CAPABILITY_TRANSLATION_CONTEXT,
                 CAPABILITY_USER_MEMORY_CONTEXT,
