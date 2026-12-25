@@ -12,7 +12,7 @@ import {
   _changed, _keys, _pieces, _recover, Document, lstrip, offsets, Parts, strip, type Owner, type Piece, type Ref, type Unit,
 } from './ownership.ts';
 
-export const STATE_VERSION = 1;
+export const STATE_VERSION = 2;
 
 // The Core kernel's blank, not the module's own, which also counts U+001C–U+001F and U+0085.
 const INK = /[^\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
@@ -223,7 +223,11 @@ const tuple = (value: unknown, size: number): unknown[] => (list(value).length =
 export function decodeState(value: unknown, source: string, target: string): { document: Document; inferred: boolean } | null {
   try {
     const state = value as Partial<Record<keyof TranslationState, unknown>>;
-    if (count(state.version) !== STATE_VERSION || Object.keys(state).some(key => !KEYS.has(key))) return null;
+    const version = count(state.version);
+    if ((version !== 1 && version !== STATE_VERSION) || Object.keys(state).some(key => !KEYS.has(key))) return null;
+    // Version 1 wrote a non-null owner baseline even for translations of unknown origin; ignore v1 owner baselines so
+    // nothing from v1 is written over, while keeping unit.baseline for hand-edit diffs.
+    const trusted = version === STATE_VERSION;
     const flags = count(state.flags, 8);
 
     const reader = (body: string) => {
@@ -258,12 +262,15 @@ export function decodeState(value: unknown, source: string, target: string): { d
       if (!Array.isArray(entry)) {
         // An owner's texts are stripped; its unit keeps the indent.
         const unit = units[count(entry, units.length)]!;
-        return { unit, source: strip(unit.source), target: strip(unit.target), baseline: unit.baseline };
+        return { unit, source: strip(unit.source), target: strip(unit.target), baseline: trusted ? unit.baseline : null };
       }
       const [i, x, y, base] = tuple(entry, 4);
       const unit = units[count(i, units.length)]!;
       const [said, written, baseline] = [inSource(x) ?? '', inTarget(y) ?? '', inTarget(base)];
-      return { unit, source: said, target: written || (unit.human ? '' : strip(baseline ?? '')), baseline };
+      return {
+        unit, source: said, target: written || (unit.human ? '' : strip(baseline ?? '')),
+        baseline: trusted ? baseline : null,
+      };
     });
     const attrs = list(state.attrs).map(entry => {
       const [bits, ...ids] = list(entry);

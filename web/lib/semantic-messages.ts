@@ -191,6 +191,8 @@ const zh = {
   translateLong: '翻译全文',
   translateLongHint: '会分段翻译，可以随时暂停。',
   translateResumeHint: '还有部分没翻译，已翻译的保留。',
+  translateRetranslateChangedHint: '改过原文的段落会重译，其余已译部分保留。',
+  translateResumeAndChangedHint: '未译和改过原文的段落会翻译，其余已译部分保留。',
   translateNotices: {
     align: '第 {lines} 行：认不出哪段对哪段，没有自动翻译。请让译文段数不多于原文（用空行分段）或手工对齐后，再继续翻译。',
     mixed: '第 {lines} 行：改过的内容里混着没翻译的部分，没有自动翻译。删掉对应译文再继续翻译。',
@@ -568,6 +570,8 @@ const en: SemanticMessages = {
   translateLong: 'Translate all',
   translateLongHint: 'It is translated in parts, and you can pause at any time.',
   translateResumeHint: 'Some text is untranslated; the rest is kept.',
+  translateRetranslateChangedHint: 'Paragraphs with changed source will be retranslated; the rest is kept.',
+  translateResumeAndChangedHint: 'Untranslated and changed-source paragraphs will be translated; the rest is kept.',
   translateNotices: {
     align: 'Lines {lines}: it is unclear which paragraph goes with which, so nothing was translated. Give the translation no more paragraphs than the source (separated by blank lines), or align them by hand, then continue.',
     mixed: 'Lines {lines}: the edited text includes parts that were never translated, so nothing was translated. Delete that translation and continue.',

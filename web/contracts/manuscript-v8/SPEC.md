@@ -41,7 +41,7 @@ counts Unicode scalars.
 
 | Key | Type | Meaning |
 |---|---|---|
-| `version` | `1` | The version of this structure |
+| `version` | `1` or `2` | Writers write `2` (an owner's `baseline` is non-null only when a model is known to have written it). Readers accept `1` and `2` |
 | `flags` | `0`–`7` | `1`: the paragraphs do not say for certain what belongs to what. `2`: they were paired line by line when the text was opened. `4`: the pairing was read from the paragraphs and no translate press has said which of it is taken as done |
 | `source`, `target` | `[length, attr, …]` | Runs over the whole text of that side |
 | `attrs` | `[[bits, owner, …], …]` | Bit `1`: original, bit `2`: mixed; the owners keep their order; entry 0 is `[0]` |
@@ -110,7 +110,10 @@ would, and the client says the translation progress could not be read. A state n
 stops a manuscript from opening.
 
 A `null` source reads as empty text, which equals no line. A `null` baseline means none.
-A `null` translation of a unit that is not `human` and has a baseline reads as the
+In `version: 1` (written before clients separated unknown-origin pairs from model drafts),
+a reader keeps each unit's `baseline` and progress as above, but sets every owner's
+`baseline` to `null` so nothing from a version 1 state is treated as a replaceable model
+draft. A `null` translation of a unit that is not `human` and has a baseline reads as the
 baseline (for an owner, stripped with the ownership module's blanks); any other `null`
 translation reads as empty. Each run is given to the ownership module's splitter, and
 only the visible pieces carry owners and bits.
