@@ -9,6 +9,7 @@ import json
 import time
 
 import httpx
+import pytest
 
 from tests._product_test_helpers import enable_llm_env
 from wuwaterm.application import (
@@ -371,6 +372,49 @@ def test_long_streams_reserve_slot_for_short_requests(sample_db, monkeypatch):
         asyncio.run(scenario())
     finally:
         service.close()
+
+
+@pytest.mark.parametrize("repaired", [True, False])
+def test_a_batch_group_that_lost_a_tag_is_repaired_alone_or_refused(sample_db, monkeypatch, repaired):
+    enable_llm_env(monkeypatch)
+    g0 = ("## Section 1\n\n" + "First section text. " * 89).strip()
+    g1 = ("## Section 2\n\n<b>Night</b> falls. " + "Second section text. " * 80).strip()
+    doc = f"{g0}\n\n{g1}"
+    assert [doc[s.core_start : s.core_end] for s in segment_text(doc, limit=SEGMENT_LIMIT)] == [g0, g1]
+    t0, draft, fixed = "## 第一节\n\n正文。", "## 第二节\n\n夜幕降临。", "## 第二节\n\n<b>夜幕</b>降临。"
+    posts: list[str] = []
+
+    def handler(req):
+        body = json.loads(req.content)
+        posts.append(body["messages"][-1]["content"])
+        if body.get("stream"):
+            chunks = [_sse_chunk(f"{t0}\n\n{draft}"), _sse_chunk("", finish="stop"), b"data: [DONE]\n\n"]
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_Stream(chunks))
+        return httpx.Response(200, json={"choices": [{"message": {"content": fixed if repaired else draft}, "finish_reason": "stop"}]})
+
+    service = build_term_service(sample_db)
+
+    async def scenario():
+        tr = SentenceTranslator(sample_db, service=service, llm_transport=httpx.MockTransport(handler))
+
+        @asynccontextmanager
+        async def acquire():
+            yield DocumentRuntime(service, tr)
+
+        try:
+            async with aclosing(document_events(DocumentRequest(doc, to_chinese=True), acquire)) as events:
+                return [ev async for ev in events]
+        finally:
+            await tr.aclose()
+
+    try:
+        events = asyncio.run(scenario())
+    finally:
+        service.close()
+    landed = [ev.done.target for ev in events if isinstance(ev, CompletedSegment)]
+    assert landed == ([t0, fixed] if repaired else [t0])
+    assert events[-1].reason == (None if repaired else "error")
+    assert len(posts) == 2 and posts[1] == g1
 
 
 def test_timeout_during_group_repair_and_slow_client_slot_release(sample_db, monkeypatch):
