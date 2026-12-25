@@ -11,7 +11,8 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 - Long text now has one implementation, `POST /v1/documents/translations`. The
   earlier path is removed. Current releases (Web `0.26.0` / `0.27.0`, Windows
-  `0.28.0`, and Telegram `0.19.1` / `0.20.0`) do not use it and need no change.
+  `0.28.0` / `0.29.0`, and Telegram `0.19.1` / `0.20.0` / `0.20.1` / `0.20.2`)
+  do not use it and need no change.
   - `POST /v1/translations/stream` is gone and answers HTTP `404`.
   - `POST /v1/translations` accepts at most 2,000 characters. `allow_long_text`
     and `include_drafts` are no longer part of the request; a client that still
@@ -51,32 +52,43 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   English-to-Chinese long documents moved from `186 ms` to `89 ms` and
   `255 ms` to `147 ms` (~2.83 MB extra resident memory, ~46–52 ms reader open
   time); production latency will be measured and recorded after deployment.
-- **Installer and Telegram `0.20.0` default:** `./deploy/setup.sh --with-telegram`
-  now installs Telegram `v0.20.0` by default and no longer mounts `data/` into
-  the bot container. If legacy bot state files (`chat_settings.json`,
-  `channel_replies.json`, or `channel_queue.json`) remain in `data/` without
-  copies in `state-telegram/state/`, the installer stops before building
-  anything and names those files so operators can copy them (`0600`) or move
-  them aside.
+- **Installer defaults (`Telegram v0.20.2`, `Windows v0.29.0`, `Web web-v0.27.0`):**
+  the `v0.42.0` tag and `wuwaterm-selfhost-0.42.0.tar.gz` still defaulted to
+  Telegram `v0.19.1` and Windows `v0.28.0`; Core `0.43.0` (`v0.43.0` tag and
+  `wuwaterm-selfhost-0.43.0.tar.gz`) is the first release where self-hosted
+  `./deploy/setup.sh` installs pick up Telegram `v0.20.2`, Windows `v0.29.0`,
+  and Web `web-v0.27.0` by default. `./deploy/setup.sh --with-telegram` also
+  no longer mounts `data/` into the bot container: if legacy bot state files
+  (`chat_settings.json`, `channel_replies.json`, or `channel_queue.json`)
+  remain in `data/` without copies in `state-telegram/state/`, the installer
+  stops before building anything and names those files so operators can copy
+  them (`0600`) or move them aside.
 - **Bundled local Web workbench:** standalone `wuwaterm-core` archives bundle
-  **Web 0.27.0** (see
-  [Web 0.27.0 release notes](https://github.com/My-Denia/WuwaTerm/blob/main/web/releases/0.27.0.md)):
+  **Web 0.27.0** (see [Web 0.27.0 release notes](web/releases/0.27.0.md)):
   single line breaks inside blank-line-separated paragraphs stay in one
   paragraph, per-paragraph quota charging avoids double-charging across
-  disconnects, restarts, and save/reopen continuations, opt-in browser-local
+  disconnects, restarts, and save/reopen continuations within the same UTC day
+  and browser (when no other translation runs in between), opt-in browser-local
   draft saving protects work in progress, manual edits stay protected across
-  splits, joins, and reopens with no 512-paragraph save cap, switching
-  translation direction translates newly added source paragraphs, and
-  long-manuscript consistency checks adopt the 32,768-segment kernel with
-  faster batch scans and clear truncation guidance.
+  splits, joins, and reopens with no 512-paragraph save cap, confirming a
+  paragraph protects only that paragraph and re-translating over confirmed,
+  edited, written, pasted, or memory-filled paragraphs prompts first (aborting
+  single-segment retranslation if the manuscript changed while the dialog was
+  open), switching translation direction keeps untranslated paragraphs added
+  before the switch queued for translation, manuscripts with over 512 review
+  segments can now be saved (keeping up to 512 segment records and preserving
+  overflow choices in choice history), and long-manuscript consistency checks
+  adopt the 32,768-segment kernel with faster batch scans and clear truncation
+  guidance.
 
 ### Removed
 
 - Legacy in-process Telegram bot helpers and unused Python exports
   (`markup_translator`, `strip_telegram_wrapper_noise`, `safe_text_len`,
   `safe_error_type`, the `html_integrity` failure reason, and unreferenced
-  `wuwaterm.application` exports). Telegram `0.20.0` connects to Core solely
-  over `/v1` HTTP without embedding the Core wheel or reading local databases.
+  `wuwaterm.application` exports). Telegram `0.20.0` and later connect to Core
+  solely over `/v1` HTTP without embedding the Core wheel or reading local
+  databases.
 - The sealed delivery-bundle tools: `scripts/build-delivery.sh`,
   `scripts/component_artifact.py`, `scripts/_oci_archive.py`,
   `scripts/_docker_socket.py` and `scripts/install_probe.py`. Deployments use
