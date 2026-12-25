@@ -2,7 +2,7 @@
 // operations for WorkbenchController. Zero React imports.
 import type { ConsistencyScanResult } from './consistency-lqa.ts';
 import { readTranslationState } from './draft-ownership.ts';
-import { longFromWorkfile, recordView, segmentInputs } from './long-review.ts';
+import { longFromWorkfile, overfull, recordView, segmentInputs } from './long-review.ts';
 import {
   MAX_V3_WORKFILE_BYTES,
   MAX_WORKFILE_BYTES,
@@ -310,7 +310,7 @@ export function saveWorkfile(host: WorkbenchHost): ExportArtifact | null {
     const content = serializeWorkfile(manuscriptBody(draft, choices, reports, semantic, basis,
       workfileExtras(formatEnvelope, paragraphProtection, entityProfiles)));
     host.rt.activeTypingTx = null;
-    host.setState({ downloadedCanonical: content, error: null, notice: 'saved' });
+    host.setState({ downloadedCanonical: content, error: null, notice: overfull(semantic.long) ? 'savedSomeChecks' : 'saved' });
     return { filename: 'wuwaterm-manuscript.json', content, mimeType: 'application/json' };
   } catch (cause) {
     const parsed = errorFrom(cause, 'saveFailed');
@@ -357,7 +357,7 @@ export function resolveConflictingChoicesAndSave(host: WorkbenchHost): ExportArt
       semantic: nextSemantic,
       downloadedCanonical: content,
       error: null,
-      notice: 'resolvedConflictsSaved',
+      notice: overfull(nextSemantic.long) ? 'savedSomeChecks' : 'resolvedConflictsSaved',
     });
     return { filename: 'wuwaterm-manuscript.json', content, mimeType: 'application/json' };
   } catch (cause) {

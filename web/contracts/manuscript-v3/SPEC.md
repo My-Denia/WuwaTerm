@@ -524,11 +524,11 @@ fixtures `valid-v3-hash-not-current.json` and `valid-v3-inputs-not-current.json`
    trimming. Old clients keep opening these files.
 2. Otherwise, it writes v3. In v3, the oldest `semantic_history` snapshots are dropped
    only while the file exceeds 44 MiB. Records, choices, history choices and semantic
-   decisions are never dropped. If the file is still too large, the save fails with
+   decisions are never dropped for size. If the file is still too large, the save fails with
    `workfile_too_large`.
 
-In long mode, the writer stores a record for every segment. `segments` is therefore
-never empty, a long manuscript always saves as v3, and old clients cannot open it. A
+In long mode, the writer stores a record for every segment, up to 512 of them (see
+"Records"). A long manuscript therefore saves as v3, and old clients cannot open it. A
 reopened v3 file without segment state and without history choices is written back as
 v2 or v1 (fixture `valid-v3-from-v2.json`).
 
@@ -540,11 +540,14 @@ the current segmentation-v1 pairing, using the current `alignments`, in order:
   choices become unconfirmed; and its index leaves `progress.completed`.
 - If the direction changes, every record becomes pending.
 - If only the alignment input or the basis changed, the record becomes stale.
-- If the manuscript has more than 512 segments, the save fails with
-  `workfile_too_many_entries`, and the message tells the user to split the manuscript.
-  Saving without segment records is allowed only as the user's explicit choice; their
-  choices then move to `segment_choice_history`, and if that history would exceed its cap,
-  the user is told which choices will be dropped before the save.
+- If the manuscript has more than 512 segments, only records that say something are
+  written: a result, a choice, or `progress.current`. `index` is still the position in
+  `segments`, and `progress` counts by it. A reader finds each record's segment by its
+  ranges and hashes ("Runtime", step 2); every other segment is pending.
+- If more than 512 records say something, 512 are written: the current one and those with
+  choices first, then those the user marked as finished, then the other results. The
+  choices of the rest move to `segment_choice_history`, and the client says that some
+  results are not in the file. The number of segments never makes a save fail.
 
 **Leaving long mode.** When both sides drop to 2,000 scalars or fewer, the records go
 away. Their choices move to `segment_choice_history`, each with the hash of its
@@ -741,7 +744,7 @@ localize by code.
 | `workfile_not_json` | not UTF-8, or not JSON | 无法读取 JSON 稿件文件。 |
 | `workfile_too_large` | over 44 MiB, or a non-v3 input over 1 MiB | 稿件文件超过大小上限（v1/v2 为 1 MiB，v3 为 44 MiB）；请把稿件拆成较小的几份。 |
 | `workfile_too_deep` | depth over 16 | 稿件文件嵌套过深。 |
-| `workfile_too_many_entries` | an array over its cap, or a v3 count over its limit | 稿件文件条目过多；超过 512 段的稿件请拆成几份保存，选择历史过多时请先移除部分记录。 |
+| `workfile_too_many_entries` | an array over its cap, or a v3 count over its limit | 稿件文件条目过多；选择历史过多时请先移除部分记录。 |
 | `workfile_too_many_fields` | an object over 32 fields | 稿件文件字段过多。 |
 | `workfile_forbidden_field` | a `__proto__`, `constructor` or `prototype` key | 稿件文件含不支持的字段。 |
 | `workfile_unsupported_format` | an unknown `format`, or wrong top-level keys | 不支持此稿件格式或版本。请导入“保存稿件”生成的文件。 |
