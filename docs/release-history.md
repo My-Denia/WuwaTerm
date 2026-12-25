@@ -432,3 +432,11 @@ Windows 0.25.1（及历史 0.25.0–0.6.0）与 Web 0.21.0（及历史 0.20.0–
 2026-12-25 03:35（北京时间）[公开站](https://wuwaterm.denia-official.chatgpt.site)在同一 Sites 项目切至版本 57，回退时重新部署版本 56。部署使用 Web CI 的 `public-build-dist` 产物，保留上一版（0.22.0）的 13 个脚本块和 2 个 Worker，D1 绑定、环境变量、访问权限与域名未变。
 
 上线验收：切换前打开的旧页面未保存文字仍在（切换后在旧页面上继续操作：没做，验收脚本的按钮定位匹配到两个元素后停止；改为在新页面导入旧编辑器脚本块 `D4-nDXOg.js` 和 2 个旧 Worker，通过）；41 个静态文件（新版 26 个、保留旧版 15 个）摘要一致；长稿暂停、继续、手改不被覆盖、保存为 v8 后在新页面重开正常；19.8 万字稿只剩一行时只译这一行、只扣 31 字；390 像素宽度下无横向溢出。
+
+## 2026-12-25 · Web 0.24.0 发布与公开站上线
+
+[Web 0.24.0](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v0.24.0)（标签 `web-v0.24.0`）来源 `cf47394c`，[Web CI 51707207368](https://github.com/My-Denia/WuwaTerm/actions/runs/51707207368)、[候选 51707794061](https://github.com/My-Denia/WuwaTerm/actions/runs/51707794061) 与[发布 51708119993](https://github.com/My-Denia/WuwaTerm/actions/runs/51708119993) 均通过，9 项发布资产与候选一致，SHA-256 记录于[产品清单](../contracts/products.json)。GitHub Release Latest 仍为 Core 0.39.0。0.24.0 稿件翻译仍需 Core 0.39.0 或更高版本，稿件沿用 v8 格式（Windows 0.26.0 等不支持 v8 的客户端需用「另存兼容副本」）。
+
+2026-12-25 10:22:41（北京时间）[公开站](https://wuwaterm.denia-official.chatgpt.site)在同一 Sites 项目切至版本 58，回退点为版本 57。部署使用 Web CI 的 `public-build-dist` 产物，保留上一版（0.23.0）的 5 个脚本块和 1 个 Worker，域名、访问权限、D1 绑定与环境变量未变。
+
+上线验收：一次请求连续译出多段；暂停后续译只译剩下的；手改的译文未被覆盖；翻译途中修改未译到的段落按新文字译出；粘贴覆盖整份译文后只重译删掉的那段；保存为 v8 再打开一致；切换前已打开的旧页面照常可用；静态文件 32/32、保留的旧文件 6/6 摘要一致。已知问题：暂停时会多扣下一段的公共额度，正在修复。
