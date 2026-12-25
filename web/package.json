@@ -1,6 +1,6 @@
 {
   "name": "sites-project",
-  "version": "0.25.0",
+  "version": "0.26.0",
   "private": true,
   "packageManager": "npm@11.21.3",
   "engines": {
