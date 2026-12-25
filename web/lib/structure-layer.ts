@@ -44,7 +44,7 @@ type StructureUnit = {
   targetStart: ScalarOffset;
   targetEnd: ScalarOffset;
   checkable: boolean;
-  cutGroup?: number;
+  proportionalCut?: boolean;
 };
 
 const unitCache = new WeakMap<Draft, { rev: number; units: readonly StructureUnit[] }>();
@@ -72,7 +72,7 @@ function computeStructureUnits(draft: Draft): StructureUnit[] {
           targetStart: range.target_start,
           targetEnd: range.target_end,
           checkable: CHECKED.includes(pair.status) && !!sourceCore.trim(),
-          ...(labelled.cutGroups[index] !== undefined ? { cutGroup: labelled.cutGroups[index] } : {}),
+          ...(labelled.proportionalCuts[index] ? { proportionalCut: true } : {}),
         };
       });
     }
@@ -87,7 +87,7 @@ function computeStructureUnits(draft: Draft): StructureUnit[] {
     targetStart: item.range.target_start,
     targetEnd: item.range.target_end,
     checkable: CHECKED.includes(item.pair.status) && !!item.sourceCore.trim(),
-    ...(item.cutGroup !== undefined ? { cutGroup: item.cutGroup } : {}),
+    ...(item.proportionalCut ? { proportionalCut: true } : {}),
   }));
 }
 
@@ -131,55 +131,9 @@ export type StructureView = {
 const shift = (span: StructureSpan | null, by: number): Span | null =>
   (span === null ? null : { start: scalarOffset(span.start + by), end: scalarOffset(span.end + by), text: span.text });
 
-/** Cancel matched number_missing / number_unexpected pairs across sibling segments of the same proportional cutGroup. */
-function cancelAdjacentCutNumberFindings(views: StructureView[], units: readonly StructureUnit[]): StructureView[] {
-  const push = <K, V>(map: Map<K, V[]>, key: K, val: V) => { const l = map.get(key); if (l) l.push(val); else map.set(key, [val]); };
-  const groups = new Map<number, number[]>();
-  units.forEach((u, idx) => { if (u.cutGroup !== undefined && views[idx]?.result) push(groups, u.cutGroup, idx); });
-  let out: StructureView[] | null = null;
-  for (const indices of groups.values()) {
-    if (indices.length < 2) continue;
-    const missing = new Map<string, { vIdx: number; fIdx: number }[]>();
-    const unexpected = new Map<string, { vIdx: number; fIdx: number }[]>();
-    for (const vIdx of indices) {
-      views[vIdx]!.result!.findings.forEach((f, fIdx) => {
-        if (f.rule_id === 'number_missing' && f.source_span?.text.trim()) push(missing, f.source_span.text.trim(), { vIdx, fIdx });
-        else if (f.rule_id === 'number_unexpected' && f.target_span?.text.trim()) push(unexpected, f.target_span.text.trim(), { vIdx, fIdx });
-      });
-    }
-    const drop = new Map<number, Set<number>>();
-    for (const [num, mList] of missing) {
-      const uList = unexpected.get(num);
-      if (!uList?.length) continue;
-      const pairs = mList.flatMap((m, mi) => uList.flatMap((u, ui) => (m.vIdx !== u.vIdx ? [{ mi, ui, dist: Math.abs(m.vIdx - u.vIdx) }] : [])));
-      pairs.sort((a, b) => a.dist - b.dist);
-      const usedM = new Set<number>();
-      const usedU = new Set<number>();
-      for (const { mi, ui } of pairs) {
-        if (usedM.has(mi) || usedU.has(ui)) continue;
-        usedM.add(mi); usedU.add(ui);
-        for (const e of [mList[mi]!, uList[ui]!]) {
-          let set = drop.get(e.vIdx);
-          if (!set) drop.set(e.vIdx, set = new Set());
-          set.add(e.fIdx);
-        }
-      }
-    }
-    if (drop.size) {
-      out ??= [...views];
-      for (const [vIdx, set] of drop) {
-        const v = out[vIdx]!;
-        out[vIdx] = { ...v, result: { ...v.result!, findings: v.result!.findings.filter((_, i) => !set.has(i)) } };
-      }
-    }
-  }
-  return out ?? views;
-}
-
 /** The Layer 1 view of every segment of the draft under `structure`, in segment order. */
 export function structureViews(draft: Draft, structure: StructureState): StructureView[] {
-  const units = structureUnits(draft);
-  const views = units.map(unit => {
+  return structureUnits(draft).map(unit => {
     const stored = structure.results[unit.key];
     return {
       index: unit.index,
@@ -190,15 +144,17 @@ export function structureViews(draft: Draft, structure: StructureState): Structu
       targetEnd: unit.targetEnd,
       result: stored && unit.checkable ? {
         ...stored,
-        findings: stored.findings.map(f => ({
-          ...f,
-          source_span: shift(f.source_span, unit.sourceStart),
-          target_span: shift(f.target_span, unit.targetStart),
-        })),
+        // Proportional hard-cut fragments from ownership refinement do not align number positions across the cut; keep placeholder/tag/empty checks.
+        findings: stored.findings
+          .filter(f => !unit.proportionalCut || (f.rule_id !== 'number_missing' && f.rule_id !== 'number_unexpected'))
+          .map(f => ({
+            ...f,
+            source_span: shift(f.source_span, unit.sourceStart),
+            target_span: shift(f.target_span, unit.targetStart),
+          })),
       } : null,
     };
   });
-  return units.some(u => u.cutGroup !== undefined) ? cancelAdjacentCutNumberFindings(views, units) : views;
 }
 
 /** Counts for the Layer 1 summary: checked segments, segments with a finding, findings shown, findings Core left out, and unchecked ones. */

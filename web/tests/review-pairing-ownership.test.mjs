@@ -255,7 +255,7 @@ test('worker canonicalOf with translationState, v1-v7 retranslate save, and clea
   v1Doc.dispose();
 });
 
-test('oversized known blocks prefer matching line boundaries and cancel cross-cut false positives', async () => {
+test('oversized known blocks prefer matching line boundaries and hard_cut fragments skip number and missing-term alerts', async () => {
   // Matching 15-vs-15 lines with unequal sentence counts -> 0 hard_cut.
   const sLines = Array.from({ length: 15 }, (_, i) => `第${i + 1}条记录编号${100 + i}，内容保持完整。`).join('\n');
   const tLines = Array.from({ length: 15 }, (_, i) => `Entry #${100 + i} describes the patrol route in Jinzhou. Additional detail for line ${i + 1} adds a second sentence to keep sentence counts unequal across the paragraph.`).join('\n');
@@ -270,7 +270,7 @@ test('oversized known blocks prefer matching line boundaries and cancel cross-cu
   assert.ok(lineItems.length >= 2 && lineItems.every(it => it.pair.status === 'ready' && !it.pair.hard_cut));
   lineDoc.dispose();
 
-  // Single oversized unit (>1800 chars, unequal paragraph & sentence counts) splits via fallbackPairs into one cutGroup.
+  // Single oversized unit (>1800 chars, unequal paragraph & sentence counts) splits via fallbackPairs (hard_cut=true).
   const src = `${'漂泊者在今州城查看记录1.2并继续巡查。'.repeat(25)}\n\n${'共鸣者检查档案。'.repeat(20)}`;
   const tgt = `${'Rover inspects log 1.2 in Jinzhou and continues patrol. '.repeat(40)}Extra note.\n\n${'Resonator reviews archive. '.repeat(25)}\n\nExtra trailing paragraph.`;
   const doc = createWorkbenchController({
@@ -282,9 +282,9 @@ test('oversized known blocks prefer matching line boundaries and cancel cross-cu
   await doc.translateInReview();
   const draft = doc.getSnapshot().draft;
   const items = segmentInputs(draft).items;
-  assert.ok(items.length >= 2 && items.every(it => it.pair.status === 'ready' && it.cutGroup === 0));
+  assert.ok(items.length >= 2 && items.every(it => it.pair.status === 'ready' && it.pair.hard_cut));
 
-  // Simulated cross-cut number_missing in seg 0 + number_unexpected in seg 1 cancel; unmatched real missing '999' stays.
+  // Hard-cut fragments suppress number_missing/number_unexpected while keeping placeholder_missing.
   const plan = structurePlan(draft);
   const views = structureViews(draft, {
     phase: 'done',
@@ -292,7 +292,7 @@ test('oversized known blocks prefer matching line boundaries and cancel cross-cu
       [plan.items[0].key]: {
         findings: [
           { rule_id: 'number_missing', source_span: { start: 0, end: 3, text: '1.2' }, target_span: null },
-          { rule_id: 'number_missing', source_span: { start: 0, end: 3, text: '999' }, target_span: null },
+          { rule_id: 'placeholder_missing', source_span: { start: 0, end: 3, text: '{0}' }, target_span: null },
         ],
         omitted: 0,
         layout: { source_paragraphs: 1, target_paragraphs: 1, source_lines: 1, target_lines: 1 },
@@ -306,10 +306,10 @@ test('oversized known blocks prefer matching line boundaries and cancel cross-cu
       },
     },
     skipped: 0,
-    checks: ['numbers'],
+    checks: ['numbers', 'placeholders'],
     error: null,
   });
-  assert.deepEqual(views[0].result.findings.map(f => f.source_span?.text), ['999']);
+  assert.deepEqual(views[0].result.findings.map(f => f.rule_id), ['placeholder_missing']);
   assert.deepEqual(views[1].result.findings, []);
   doc.dispose();
 });

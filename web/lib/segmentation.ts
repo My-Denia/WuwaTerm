@@ -12,6 +12,9 @@ export type Segment = {
   hard_cut: boolean;
 };
 
+type Chars = string | readonly string[];
+const toChars = (text: string): Chars => (/[\uD800-\uDFFF]/.test(text) ? Array.from(text) : text);
+
 type RawPair = {
   status: PairStatus;
   hard: boolean;
@@ -20,7 +23,7 @@ type RawPair = {
   tStart: ScalarOffset;
   tEnd: ScalarOffset;
   reason?: ManualReason;
-  cutGroup?: number;
+  proportionalCut?: boolean;
 };
 
 export const SEGMENTATION_VERSION = 'segmentation-v1';
@@ -84,7 +87,7 @@ const ceilDiv = (a: number, b: number): number => Math.floor((a + b - 1) / b);
 
 // ---- review-v2 sentence ranges (review._sentence_ranges_v2) ----
 
-function isSentenceEndV2(t: readonly string[], i: number): boolean {
+function isSentenceEndV2(t: Chars, i: number): boolean {
   const ch = t[i];
   if (!SENTENCE_END.has(ch)) return false;
   if ((ch === '.' || ch === '．') && i > 0 && i + 1 < t.length && isDigit(t[i - 1]) && isDigit(t[i + 1])) {
@@ -93,7 +96,7 @@ function isSentenceEndV2(t: readonly string[], i: number): boolean {
   return true;
 }
 
-function separatorOnly(t: readonly string[], start: number, end: number): boolean {
+function separatorOnly(t: Chars, start: number, end: number): boolean {
   if (!(start < end)) return false;
   for (let i = start; i < end; i++) {
     if (!SENTENCE_END.has(t[i]) && !isPySpace(t[i])) return false;
@@ -101,7 +104,7 @@ function separatorOnly(t: readonly string[], start: number, end: number): boolea
   return true;
 }
 
-export function sentenceRangesV2(t: readonly string[]): [ScalarOffset, ScalarOffset][] {
+export function sentenceRangesV2(t: Chars): [ScalarOffset, ScalarOffset][] {
   const ranges: [ScalarOffset, ScalarOffset][] = [];
   const length = t.length;
   let start = 0;
@@ -124,7 +127,7 @@ export function sentenceRangesV2(t: readonly string[]): [ScalarOffset, ScalarOff
 
 // ---- building blocks ----
 
-export function core(t: readonly string[], start: number, end: number): [ScalarOffset, ScalarOffset] {
+export function core(t: Chars, start: number, end: number): [ScalarOffset, ScalarOffset] {
   let a = start;
   while (a < end && WS.has(t[a])) a++;
   if (a === end) return [scalarOffset(start), scalarOffset(start)];
@@ -133,7 +136,7 @@ export function core(t: readonly string[], start: number, end: number): [ScalarO
   return [scalarOffset(a), scalarOffset(b)];
 }
 
-function coreLen(t: readonly string[], start: number, end: number): number {
+function coreLen(t: Chars, start: number, end: number): number {
   const [a, b] = core(t, start, end);
   return b - a;
 }
@@ -144,7 +147,7 @@ function pairsOf(bounds: readonly number[]): [ScalarOffset, ScalarOffset][] {
   return out;
 }
 
-export function paragraphRanges(t: readonly string[], from = 0, to: number = t.length): [ScalarOffset, ScalarOffset][] {
+export function paragraphRanges(t: Chars, from = 0, to: number = t.length): [ScalarOffset, ScalarOffset][] {
   const cuts: number[] = [];
   let i = from;
   while (i < to) {
@@ -263,7 +266,7 @@ export function textParagraphs(text: string): TextParagraph[] {
   return paragraphs;
 }
 
-function sentencePieces(t: readonly string[], start: number, end: number): [ScalarOffset, ScalarOffset][] {
+function sentencePieces(t: Chars, start: number, end: number): [ScalarOffset, ScalarOffset][] {
   const [cs, ce] = core(t, start, end);
   if (cs === ce) return [[scalarOffset(start), scalarOffset(end)]];
   const cuts: number[] = [];
@@ -394,7 +397,7 @@ function coerceSpan(name: string, item: unknown, t: readonly string[]): [ScalarO
   return [scalarOffset(start), scalarOffset(end)];
 }
 
-function hasNonWs(t: readonly string[], start: number, end: number): boolean {
+function hasNonWs(t: Chars, start: number, end: number): boolean {
   for (let i = start; i < end; i++) if (!WS.has(t[i])) return true;
   return false;
 }
@@ -462,7 +465,7 @@ function dropEmptyPairs(s: readonly string[], t: readonly string[], regions: rea
   });
 }
 
-function fallbackCuts(t: readonly string[], a: number, b: number, k: number): ScalarOffset[] | null {
+function fallbackCuts(t: Chars, a: number, b: number, k: number): ScalarOffset[] | null {
   const cuts: ScalarOffset[] = [];
   let prev = a;
   const n = b - a;
@@ -495,8 +498,8 @@ const makePair = (
 ): RawPair => (reason ? { status, hard, sStart, sEnd, tStart, tEnd, reason } : { status, hard, sStart, sEnd, tStart, tEnd });
 
 function fallbackPairs(
-  s: readonly string[],
-  t: readonly string[],
+  s: Chars,
+  t: Chars,
   sRange: [ScalarOffset, ScalarOffset],
   tRange: [ScalarOffset, ScalarOffset],
   limit: number,
@@ -521,8 +524,8 @@ function fallbackPairs(
 }
 
 function classifyRegionPair(
-  s: readonly string[],
-  t: readonly string[],
+  s: Chars,
+  t: Chars,
   r: Bounds4,
   limit: number,
   aligned: boolean,
@@ -549,7 +552,7 @@ function classifyRegionPair(
   return pairs;
 }
 
-function validatePairs(s: readonly string[], t: readonly string[], pairs: readonly Pair[], limit: number): void {
+function validatePairs(s: Chars, t: Chars, pairs: readonly Pair[], limit: number): void {
   for (const pair of pairs) {
     if (pair.status !== STATUS_READY) continue;
     for (const r of [pair.source, pair.target]) {
@@ -610,12 +613,12 @@ export function pairSegments(
 
 // The common tail of both pairings: adjacent small ready pairs merge (unless `merge` is false), indexes are assigned, and the partition is checked.
 function finishPairsWithReasons(
-  s: readonly string[],
-  t: readonly string[],
+  s: Chars,
+  t: Chars,
   pairs: readonly RawPair[],
   limit: number,
   merge = true,
-): { pairs: Pair[]; reasons: (ManualReason | undefined)[]; cutGroups: (number | undefined)[] } {
+): { pairs: Pair[]; reasons: (ManualReason | undefined)[]; proportionalCuts: boolean[] } {
   const merged: RawPair[] = [];
   for (const pair of pairs) {
     const prev: RawPair | null = merged.length ? merged[merged.length - 1] : null;
@@ -640,7 +643,7 @@ function finishPairsWithReasons(
     target: region(p.tStart, p.tEnd, core(t, p.tStart, p.tEnd)),
   }));
   validatePairs(s, t, result, limit);
-  return { pairs: result, reasons: merged.map(p => p.reason), cutGroups: merged.map(p => p.cutGroup) };
+  return { pairs: result, reasons: merged.map(p => p.reason), proportionalCuts: merged.map(p => !!p.proportionalCut) };
 }
 
 function finishPairs(s: readonly string[], t: readonly string[], pairs: readonly RawPair[], limit: number): Pair[] {
@@ -693,7 +696,7 @@ export function alignmentsLeaveGaps(source: string, target: string, alignments: 
   return alignmentRegionPairs(s, t, alignments) === null;
 }
 
-const gapExtent = (t: readonly string[], a: number, b: number): Extent => (hasNonWs(t, a, b) ? core(t, a, b) : null);
+const gapExtent = (t: Chars, a: number, b: number): Extent => (hasNonWs(t, a, b) ? core(t, a, b) : null);
 
 /**
  * The items of a gapped alignment list, in text order. Between two alignments that have a target (anchors), the source gaps of
@@ -703,7 +706,7 @@ const gapExtent = (t: readonly string[], a: number, b: number): Extent => (hasNo
  * - with a target gap and no source gap and no null-target alignment in between, one target-only gap item (unpaired target);
  * - otherwise one gap item over everything between the two anchors, null-target alignments included: their pairing is unknown.
  */
-function gapItems(s: readonly string[], t: readonly string[], src: readonly [ScalarOffset, ScalarOffset][], tgt: readonly Extent[]): GapItem[] {
+function gapItems(s: Chars, t: Chars, src: readonly [ScalarOffset, ScalarOffset][], tgt: readonly Extent[]): GapItem[] {
   const n = src.length;
   const items: GapItem[] = [];
   const sourceGap = (k: number): Extent => gapExtent(s, k > 0 ? src[k - 1][1] : 0, k < n ? src[k][0] : s.length);
@@ -734,7 +737,7 @@ function gapItems(s: readonly string[], t: readonly string[], src: readonly [Sca
   return items;
 }
 
-function partitionGapItems(s: readonly string[], t: readonly string[], items: readonly GapItem[]): { kind: 'aligned' | 'gap'; rowIndex?: number; r: Bounds4 }[] {
+function partitionGapItems(s: Chars, t: Chars, items: readonly GapItem[]): { kind: 'aligned' | 'gap'; rowIndex?: number; r: Bounds4 }[] {
   const m = items.length;
   const bounds = (side: 's' | 't', length: number): number[] => {
     const out = new Array<number>(m + 1).fill(0);
@@ -762,12 +765,8 @@ function partitionGapItems(s: readonly string[], t: readonly string[], items: re
     });
 }
 
-function subParagraphRanges(t: readonly string[], start: ScalarOffset, end: ScalarOffset): [ScalarOffset, ScalarOffset][] {
-  return paragraphRanges(t, start, end);
-}
-
 /** Contiguous non-empty line ranges inside `t[from..to)` (splitting on single line breaks). */
-function lineRanges(t: readonly string[], from: ScalarOffset, to: ScalarOffset): [ScalarOffset, ScalarOffset][] {
+function lineRanges(t: Chars, from: ScalarOffset, to: ScalarOffset): [ScalarOffset, ScalarOffset][] {
   const [cs, ce] = core(t, from, to);
   if (cs === ce) return [];
   const cuts: number[] = [];
@@ -783,31 +782,27 @@ function lineRanges(t: readonly string[], from: ScalarOffset, to: ScalarOffset):
 }
 
 function classifyKnownRegionPair(
-  s: readonly string[],
-  t: readonly string[],
+  s: Chars,
+  t: Chars,
   r: Bounds4,
   limit: number,
-  splitParagraphs: boolean,
-  nextCutGroup: () => number,
 ): RawPair[] {
   const [sStart, sEnd, tStart, tEnd] = r;
   const sLen = coreLen(s, sStart, sEnd);
   const tLen = coreLen(t, tStart, tEnd);
   if (sLen && !tLen) return [makePair(STATUS_UNTRANSLATED, false, sStart, sEnd, tStart, tEnd)];
   if (tLen && !sLen) return [makePair(STATUS_UNPAIRED_TARGET, false, sStart, sEnd, tStart, tEnd)];
-
-  if (splitParagraphs || sLen > limit || tLen > limit) {
-    const sParas = subParagraphRanges(s, sStart, sEnd);
-    const tParas = subParagraphRanges(t, tStart, tEnd);
-    if (sParas.length > 1 && sParas.length === tParas.length) {
-      const out: RawPair[] = [];
-      for (let i = 0; i < sParas.length; i++) {
-        out.push(...classifyKnownRegionPair(s, t, [sParas[i]![0], sParas[i]![1], tParas[i]![0], tParas[i]![1]], limit, splitParagraphs, nextCutGroup));
-      }
-      return out;
-    }
-  }
   if (sLen <= limit && tLen <= limit) return [makePair(STATUS_READY, false, sStart, sEnd, tStart, tEnd)];
+
+  const sParas = paragraphRanges(s, sStart, sEnd);
+  const tParas = paragraphRanges(t, tStart, tEnd);
+  if (sParas.length > 1 && sParas.length === tParas.length) {
+    const out: RawPair[] = [];
+    for (let i = 0; i < sParas.length; i++) {
+      out.push(...classifyKnownRegionPair(s, t, [sParas[i]![0], sParas[i]![1], tParas[i]![0], tParas[i]![1]], limit));
+    }
+    return out;
+  }
 
   const sSents = sentencePieces(s, sStart, sEnd);
   const tSents = sentencePieces(t, tStart, tEnd);
@@ -819,21 +814,17 @@ function classifyKnownRegionPair(
   if (sLines.length > 1 && sLines.length === tLines.length) {
     const out: RawPair[] = [];
     for (let i = 0; i < sLines.length; i++) {
-      out.push(...classifyKnownRegionPair(s, t, [sLines[i]![0], sLines[i]![1], tLines[i]![0], tLines[i]![1]], limit, splitParagraphs, nextCutGroup));
+      out.push(...classifyKnownRegionPair(s, t, [sLines[i]![0], sLines[i]![1], tLines[i]![0], tLines[i]![1]], limit));
     }
     return out;
   }
-  const split = fallbackPairs(s, t, [sStart, sEnd], [tStart, tEnd], limit);
-  if (split.length > 1 && split.every(p => p.hard)) {
-    const group = nextCutGroup();
-    return split.map(p => ({ ...p, cutGroup: group }));
-  }
-  return split;
+  return fallbackPairs(s, t, [sStart, sEnd], [tStart, tEnd], limit)
+    .map(p => (p.hard ? { ...p, proportionalCut: true } : p));
 }
 
 /**
  * Pair a draft from its known ownership rows (sorted, non-overlapping scalar spans): fills uncovered gaps,
- * splits oversized known regions (paragraph -> sentence -> fallback hard cuts), marks crossed blocks
+ * splits oversized known regions (paragraph -> sentence -> matching lines -> fallback hard cuts), marks crossed blocks
  * with `order_crossed`, and optionally merges adjacent small ready pairs.
  */
 export function pairKnownRegions(
@@ -842,11 +833,11 @@ export function pairKnownRegions(
   rows: readonly KnownRow[],
   limit: number = SEGMENT_LIMIT,
   options: { merge?: boolean } = {},
-): { pairs: Pair[]; version: typeof SEGMENTATION_VERSION | typeof GAP_SEGMENTATION_VERSION; reasons: (ManualReason | undefined)[]; cutGroups: (number | undefined)[] } {
-  const s = Array.from(source);
-  const t = Array.from(target);
+): { pairs: Pair[]; version: typeof SEGMENTATION_VERSION | typeof GAP_SEGMENTATION_VERSION; reasons: (ManualReason | undefined)[]; proportionalCuts: boolean[] } {
+  const s = toChars(source);
+  const t = toChars(target);
   if (!hasNonWs(s, 0, s.length) && !hasNonWs(t, 0, t.length)) {
-    return { pairs: [], version: SEGMENTATION_VERSION, reasons: [], cutGroups: [] };
+    return { pairs: [], version: SEGMENTATION_VERSION, reasons: [], proportionalCuts: [] };
   }
   const src = rows.map(r => r.source);
   const tgt: Extent[] = rows.map(r => r.target);
@@ -854,8 +845,6 @@ export function pairKnownRegions(
   const hasGaps = items.some(item => item.kind === 'gap');
   const regions = partitionGapItems(s, t, items);
   const pairs: RawPair[] = [];
-  let cutGroupSeq = 0;
-  const nextCutGroup = () => cutGroupSeq++;
   for (const { kind, rowIndex, r } of regions) {
     if (kind === 'aligned') {
       const row = rowIndex !== undefined ? rows[rowIndex] : undefined;
@@ -864,7 +853,7 @@ export function pairKnownRegions(
       } else if (row?.trusted === false) {
         pairs.push(...classifyRegionPair(s, t, r, limit, true));
       } else {
-        pairs.push(...classifyKnownRegionPair(s, t, r, limit, options.merge !== false, nextCutGroup));
+        pairs.push(...classifyKnownRegionPair(s, t, r, limit));
       }
       continue;
     }
