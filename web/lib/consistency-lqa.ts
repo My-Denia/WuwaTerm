@@ -641,38 +641,64 @@ export async function scanConsistencySegments(
     signal: options.signal,
   });
   if (!scan.ok) {
+    if (scan.error.code === 'request_limit') {
+      return {
+        issues: [],
+        inconsistencies: [],
+        termbaseDrifts: [],
+        scannedSegments: segments.length,
+        truncated: true,
+      };
+    }
     throw new Error(`consistency_lqa_scan_failed:${scan.error.code}`);
   }
   const report = scan.data;
-  const anchorList: AnchorHarvest[] | null = anchors && anchors.ok ? anchors.data : null;
+  const anchorsIncomplete = anchors !== null && (!anchors.ok || anchors.data.length !== segments.length);
+  const anchorList: AnchorHarvest[] | null = anchors && anchors.ok && !anchorsIncomplete ? anchors.data : null;
 
   // (a) Same-source rendering inconsistencies (>= 2 substantively distinct variants).
-  const inconsistencies: SourceInconsistencyIssue[] = [];
-  for (const [sourceKey, variantMap] of Object.entries(report.variants)) {
-    const variantEntries = Object.entries(variantMap);
-    if (variantEntries.length < 2) continue;
+  const conflictingEntries = Object.entries(report.variants)
+    .map(([sourceKey, variantMap]) => [sourceKey, Object.entries(variantMap)] as const)
+    .filter(([, variantEntries]) => variantEntries.length >= 2);
 
+  // Index anchor renderings in a single O(N) pass across segments instead of rescanning all segments per conflict.
+  const anchorsBySourceKey = new Map<string, Array<{ snapIdx: number; rawSrc: string; rawTgt: string }>>();
+  if (anchorList && conflictingEntries.length > 0) {
+    const conflictingKeys = new Set(conflictingEntries.map(([sourceKey]) => sourceKey));
+    for (let snapIdx = 0; snapIdx < anchorList.length; snapIdx += 1) {
+      if (!segments[snapIdx]) continue;
+      for (const [rawSrc, rawTgt] of anchorList[snapIdx]!.renderings) {
+        const key = normalizeSourceKey(rawSrc);
+        if (!conflictingKeys.has(key)) continue;
+        let bucket = anchorsBySourceKey.get(key);
+        if (!bucket) {
+          bucket = [];
+          anchorsBySourceKey.set(key, bucket);
+        }
+        bucket.push({ snapIdx, rawSrc, rawTgt });
+      }
+    }
+  }
+
+  const inconsistencies: SourceInconsistencyIssue[] = [];
+  for (const [sourceKey, variantEntries] of conflictingEntries) {
     let sourceDisplay: string | null = null;
     const perVariantSegs = new Map<string, Map<number, { surfaces: string[]; count: number }>>();
     for (const [vKey] of variantEntries) perVariantSegs.set(vKey, new Map());
 
-    if (anchorList) {
-      for (let snapIdx = 0; snapIdx < anchorList.length; snapIdx += 1) {
-        const seg = segments[snapIdx];
-        if (!seg) continue;
-        for (const [rawSrc, rawTgt] of anchorList[snapIdx]!.renderings) {
-          if (normalizeSourceKey(rawSrc) !== sourceKey) continue;
-          if (!sourceDisplay) sourceDisplay = rawSrc;
-          const vKey = matchVariantKey(rawTgt, variantEntries);
-          if (!vKey) continue;
-          const segMap = perVariantSegs.get(vKey)!;
-          const prev = segMap.get(snapIdx);
-          if (prev) {
-            prev.count += 1;
-            if (!prev.surfaces.includes(rawTgt)) prev.surfaces.push(rawTgt);
-          } else {
-            segMap.set(snapIdx, { surfaces: [rawTgt], count: 1 });
-          }
+    const matchedAnchors = anchorsBySourceKey.get(sourceKey);
+    if (matchedAnchors) {
+      for (const { snapIdx, rawSrc, rawTgt } of matchedAnchors) {
+        if (!sourceDisplay) sourceDisplay = rawSrc;
+        const vKey = matchVariantKey(rawTgt, variantEntries);
+        if (!vKey) continue;
+        const segMap = perVariantSegs.get(vKey)!;
+        const prev = segMap.get(snapIdx);
+        if (prev) {
+          prev.count += 1;
+          if (!prev.surfaces.includes(rawTgt)) prev.surfaces.push(rawTgt);
+        } else {
+          segMap.set(snapIdx, { surfaces: [rawTgt], count: 1 });
         }
       }
     }
@@ -760,7 +786,7 @@ export async function scanConsistencySegments(
     inconsistencies,
     termbaseDrifts,
     scannedSegments: segments.length,
-    truncated: report.truncated,
+    truncated: report.truncated || anchorsIncomplete,
   };
 }
 
@@ -882,7 +908,16 @@ export async function planConsistencyPropagationFromExtraction(
     },
     options.signal,
   );
-  if (!res.ok) throw new Error(`consistency_lqa_plan_failed:${res.error.code}`);
+  if (!res.ok) {
+    if (res.error.code === 'request_limit') {
+      const skippedSegments: ConsistencySkippedSegment[] = [
+        ...missingSkipped,
+        ...selectedSnapIndices.map(i => ({ segmentIndex: segments[i]!.index, reason: 'truncated' as const })),
+      ].sort((a, b) => a.segmentIndex - b.segmentIndex);
+      return { patches: [], appliedSegments: [], skippedSegments, truncated: true };
+    }
+    throw new Error(`consistency_lqa_plan_failed:${res.error.code}`);
+  }
   const data = res.data;
   const patches: ConsistencySegmentPatch[] = [];
   const appliedSegments: number[] = [];
@@ -916,9 +951,14 @@ export async function planConsistencyPropagationFromExtraction(
   return { patches, appliedSegments, skippedSegments, truncated: data.truncated };
 }
 
+const ISOLATED_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
+const ANY_SURROGATE_RE = /[\uD800-\uDFFF]/;
+
 /**
- * Applies a set of non-overlapping document-level target patches from right to left so
- * earlier offsets remain exact, remapping any explicit alignments along the way.
+ * Applies a set of non-overlapping document-level target patches so earlier
+ * offsets remain exact, remapping any explicit alignments along the way.
+ * When no explicit alignments are present, resolves scalar offsets and splices
+ * the target in a single linear pass instead of copying the full string per patch.
  */
 export function applyConsistencyPatchesToDraft(
   draft: Draft,
@@ -931,6 +971,98 @@ export function applyConsistencyPatchesToDraft(
 } {
   if (patches.length === 0) {
     return { draft, singleSplice: null, appliedCount: 0, appliedSegments: [] };
+  }
+
+  if (!draft.alignments?.length) {
+    const target = draft.target;
+    const bmpOnly = !ANY_SURROGATE_RE.test(target);
+    const byStartAsc = [...patches].sort((a, b) => a.docSpan.start - b.docSpan.start);
+
+    type LocatedPatch = {
+      patch: ConsistencySegmentPatch;
+      startUtf16: number;
+      endUtf16: number;
+    };
+    const valid: LocatedPatch[] = [];
+    let cursorUtf16 = 0;
+    let cursorScalar = 0;
+
+    const advanceToScalar = (wanted: number): number | null => {
+      if (!Number.isSafeInteger(wanted) || wanted < 0) return null;
+      if (bmpOnly) return wanted <= target.length ? wanted : null;
+      if (wanted < cursorScalar) {
+        cursorUtf16 = 0;
+        cursorScalar = 0;
+      }
+      while (cursorScalar < wanted && cursorUtf16 < target.length) {
+        const code = target.charCodeAt(cursorUtf16);
+        cursorUtf16 += (code >= 0xd800 && code <= 0xdbff && cursorUtf16 + 1 < target.length
+          && target.charCodeAt(cursorUtf16 + 1) >= 0xdc00 && target.charCodeAt(cursorUtf16 + 1) <= 0xdfff) ? 2 : 1;
+        cursorScalar += 1;
+      }
+      return cursorScalar === wanted ? cursorUtf16 : null;
+    };
+
+    for (const patch of byStartAsc) {
+      if (
+        typeof patch.replacement !== 'string'
+        || !patch.replacement.trim()
+        || ISOLATED_SURROGATE_RE.test(patch.replacement)
+        || patch.docSpan.text === patch.replacement
+      ) {
+        continue;
+      }
+      const startUtf16 = advanceToScalar(patch.docSpan.start);
+      const endUtf16 = startUtf16 === null ? null : advanceToScalar(patch.docSpan.end);
+      if (
+        startUtf16 === null
+        || endUtf16 === null
+        || startUtf16 > endUtf16
+        || target.slice(startUtf16, endUtf16) !== patch.docSpan.text
+      ) {
+        continue;
+      }
+      valid.push({ patch, startUtf16, endUtf16 });
+    }
+
+    // Preserve right-to-left overlap precedence: the rightmost valid patch wins.
+    const acceptedReversed: LocatedPatch[] = [];
+    let prevStart = Number.MAX_SAFE_INTEGER;
+    for (let i = valid.length - 1; i >= 0; i -= 1) {
+      const item = valid[i]!;
+      if (item.patch.docSpan.end > prevStart) continue;
+      prevStart = item.patch.docSpan.start;
+      acceptedReversed.push(item);
+    }
+    if (acceptedReversed.length === 0) {
+      return { draft, singleSplice: null, appliedCount: 0, appliedSegments: [] };
+    }
+
+    acceptedReversed.reverse();
+    const parts: string[] = [];
+    const appliedSegments: number[] = [];
+    let lastUtf16 = 0;
+    for (const { patch, startUtf16, endUtf16 } of acceptedReversed) {
+      parts.push(target.slice(lastUtf16, startUtf16), patch.replacement);
+      lastUtf16 = endUtf16;
+      appliedSegments.push(patch.segmentIndex);
+    }
+    parts.push(target.slice(lastUtf16));
+    const nextTarget = parts.join('');
+    appliedSegments.sort((a, b) => a - b);
+    const singleSplice: Splice | null = acceptedReversed.length === 1
+      ? {
+          start: acceptedReversed[0]!.patch.docSpan.start,
+          oldEnd: acceptedReversed[0]!.patch.docSpan.end,
+          newEnd: scalarOffset(acceptedReversed[0]!.patch.docSpan.start + scalarCount(acceptedReversed[0]!.patch.replacement)),
+        }
+      : null;
+    return {
+      draft: { ...draft, target: nextTarget, alignments: draft.alignments },
+      singleSplice,
+      appliedCount: appliedSegments.length,
+      appliedSegments,
+    };
   }
 
   const ordered = [...patches].sort((a, b) => b.docSpan.start - a.docSpan.start);

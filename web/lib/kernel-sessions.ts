@@ -82,21 +82,39 @@ export function formatsEnvelopeKey(envelope: {
   });
 }
 
-function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, item]) => item !== undefined)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableStringify(item)}`).join(',')}}`;
+function canonicalLqaSnapshotJson(snapshot: LqaSnapshot): string {
+  const normalized: Record<string, unknown> = { direction: snapshot.direction };
+  if (snapshot.official_pairs !== undefined) {
+    normalized.official_pairs = snapshot.official_pairs;
+  }
+  normalized.segments = snapshot.segments.map(seg => {
+    const entry: Record<string, unknown> = {};
+    if (seg.ignored !== undefined) entry.ignored = seg.ignored;
+    if (seg.protected !== undefined) entry.protected = seg.protected;
+    entry.source = seg.source;
+    entry.target = seg.target;
+    return entry;
+  });
+  if (snapshot.terms !== undefined) {
+    normalized.terms = snapshot.terms.map(term => ({
+      direction: term.direction,
+      kind: term.kind,
+      source: term.source,
+      target: term.target,
+    }));
+  }
+  if (snapshot.truncated !== undefined) {
+    normalized.truncated = snapshot.truncated;
+  }
+  return JSON.stringify(normalized);
 }
 
 const lqaSnapshotKeys = new WeakMap<LqaSnapshot, Promise<string>>();
 
 /**
- * Content key of an LQA snapshot. The canonical JSON is order-independent, so
- * the same snapshot built twice hashes the same; the digest is what crosses the
- * Worker boundary instead of the 512-segment / 2,000-term snapshot itself.
+ * Content key of an LQA snapshot. Keys are emitted in canonical alphabetical
+ * order before hashing, so the same snapshot built twice hashes the same; the
+ * digest is what crosses the Worker boundary instead of the full snapshot.
  * Snapshots are immutable, so one object keeps its computed key across the
  * scan→plan and fallback calls instead of canonicalizing and hashing again.
  */
@@ -112,7 +130,7 @@ export function lqaSnapshotKey(snapshot: LqaSnapshot): Promise<string> {
 }
 
 async function computeLqaSnapshotKey(snapshot: LqaSnapshot): Promise<string> {
-  const text = stableStringify(snapshot);
+  const text = canonicalLqaSnapshotJson(snapshot);
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) {
     // No digest available: the exact canonical text is still a safe identity
