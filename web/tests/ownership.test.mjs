@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { decodeState, encodeState } from '../lib/ownership-state.ts';
 import { Document, numbered, plan, replace_pair, translation_of } from '../lib/ownership.ts';
 import { consistent, played } from './helpers/ownership-cases.mjs';
 
@@ -26,6 +27,9 @@ for (const item of fixture.cases) {
       notices: found.notices,
       done: found.done,
     }, expected);
+    // What is on screen is what a file keeps: opened again, the same is translated, waits and is asked about.
+    const opened = plan(decodeState(encodeState(doc, true, false), doc.source, doc.target).document);
+    for (const key of ['pending', 'short', 'done']) assert.deepEqual(opened[key], found[key], key);
   });
 }
 
