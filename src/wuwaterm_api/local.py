@@ -65,6 +65,7 @@ from wuwaterm.local_data import (
     pinned_source_commit,
     provider_profile_for_preset,
     source_failure_reason,
+    source_manifest_is_current,
     terms_database_is_current_build,
     update_revision,
 )
@@ -334,6 +335,10 @@ class CoreGeneration:
     # current builder contract. A drifted artifact stays readable
     # (``knowledge_ready``) but is not current.
     knowledge_builder_current: bool
+    # False when the revision's HTTP download record (.wuwaterm-source.json)
+    # lacks files required by the current manifest; True when complete or when
+    # no HTTP download record exists (imports, offline/cleaned sources).
+    source_manifest_current: bool
     source_game_version: str | None
     pinned_commit: str | None
     number: int
@@ -475,6 +480,7 @@ class LocalRuntime:
             # is only not current, so an explicit update rebuilds it
             # instead of reporting the cached readiness as up to date.
             knowledge_builder_current = False
+            source_manifest_current = True
             if terms_ready:
                 try:
                     kb_status = knowledge_runtime.status(term_service)
@@ -484,6 +490,10 @@ class LocalRuntime:
                     )
                 except Exception:  # noqa: BLE001 - unreadable companion degrades safely
                     knowledge_ready = False
+                if pointer is not None:
+                    source_manifest_current = source_manifest_is_current(
+                        self.layout, pointer.revision
+                    )
             translator = self._make_translator(
                 term_service,
                 knowledge_runtime,
@@ -508,6 +518,7 @@ class LocalRuntime:
             terms_builder_current=terms_builder_current,
             knowledge_ready=knowledge_ready,
             knowledge_builder_current=knowledge_builder_current,
+            source_manifest_current=source_manifest_current,
             source_game_version=game_version,
             pinned_commit=pinned_commit,
             number=number,
@@ -768,6 +779,7 @@ class LocalRuntime:
                         and generation.terms_builder_current
                         and generation.knowledge_ready
                         and generation.knowledge_builder_current
+                        and generation.source_manifest_current
                     ):
                         # Already complete on the pinned source with the
                         # current terms and knowledge builders: report ready
@@ -908,6 +920,7 @@ class LocalRuntime:
                     if (
                         adopted.terms_builder_current
                         and adopted.knowledge_builder_current
+                        and adopted.source_manifest_current
                     ):
                         return
                     # The adopted revision is readable but was built by an

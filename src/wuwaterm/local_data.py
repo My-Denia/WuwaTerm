@@ -50,6 +50,7 @@ from typing import Any
 
 from .constants import (
     ARIKATSU_REQUIRED_SOURCE_FILES,
+    HTTP_SOURCE_METADATA_FILENAME,
     LOCALIZED_TERMS_REVISION_KEY,
     TERMS_BUILDER_VERSION,
     TERMS_BUILDER_VERSION_KEY,
@@ -734,6 +735,43 @@ def provider_profile_for_preset(preset: str | None):
 
 def pinned_source_commit(profile_name: str | None = None) -> str:
     return get_source_profile(profile_name).pinned_commit
+
+
+def source_manifest_is_current(
+    layout: LocalDataLayout,
+    revision: str,
+    *,
+    profile_name: str | None = None,
+) -> bool:
+    """Whether a revision's recorded HTTP manifest covers all required files.
+
+    Reads only ``source/.wuwaterm-source.json`` (no file hashing). Returns
+    ``True`` when no HTTP download record exists (external imports, offline
+    builds, or user-deleted cached sources) so those installs never loop or
+    block translation; returns ``False`` only when a valid HTTP manifest for
+    this profile and pinned commit lacks one or more required files.
+    """
+    profile = get_source_profile(profile_name)
+    if profile.layout != "arikatsu_textmaps":
+        return True
+    metadata_path = layout.source_dir(revision) / HTTP_SOURCE_METADATA_FILENAME
+    if metadata_path.is_symlink() or not metadata_path.is_file():
+        return True
+    try:
+        raw = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True
+    if (
+        not isinstance(raw, dict)
+        or raw.get("fetch_method") != "http"
+        or raw.get("profile") != profile.name
+        or raw.get("commit") != profile.pinned_commit
+    ):
+        return True
+    files = raw.get("files")
+    if not isinstance(files, dict):
+        return True
+    return all(rel in files for rel in ARIKATSU_REQUIRED_SOURCE_FILES)
 
 
 def _active_pinned_source_revision(

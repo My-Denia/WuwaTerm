@@ -368,6 +368,16 @@ def test_archive_extraction_and_mining_roundtrip(tmp_path: Path) -> None:
         for r in mining.phrase_rows
     )
 
+    # 4. Missing required archive table fails closed instead of silently dropping cards
+    from wuwaterm.knowledge_builder import KnowledgeBuildError, extract_archive_and_mining
+
+    missing_rel = "BinData/favor/favorroleinfo.json"
+    (root / missing_rel).unlink()
+    with pytest.raises(FileNotFoundError, match=missing_rel):
+        extract_knowledge_archive(root)
+    with pytest.raises(KnowledgeBuildError, match=missing_rel):
+        extract_archive_and_mining(root)
+
 
 def test_classify_key_family_generic_rules() -> None:
     assert classify_key_family("FavorRoleInfo_1402_TalentName") == ("FavorRoleInfo_TalentName", "resonance_ability")
@@ -463,30 +473,3 @@ def test_plothandbook_preserves_step_alignment_when_translation_missing(tmp_path
     sem = next(s for s in plot_card.semantics if s["field_role"] == "plot_steps")
     assert sem["zh-Hans"].split(" | ") == ["第一步", "第二步", "第三步"]
     assert sem["en"].split(" | ") == ["Step One", "", "Step Three"]
-
-
-def test_missing_archive_table_fails_extraction_and_kb_build(tmp_path: Path) -> None:
-    from wuwaterm.data_source import SourceProvenance
-    from wuwaterm.knowledge_builder import KnowledgeBuildError, build_knowledge_database
-
-    root = _build_fixture_root(tmp_path)
-    missing_rel = "BinData/favor/favorroleinfo.json"
-    (root / missing_rel).unlink()
-
-    with pytest.raises(FileNotFoundError, match=missing_rel):
-        extract_knowledge_archive(root)
-
-    with pytest.raises(KnowledgeBuildError, match=missing_rel):
-        build_knowledge_database(
-            root,
-            tmp_path / "knowledge.db",
-            terms_db_revision="a" * 64,
-            source_provenance=SourceProvenance(
-                profile="arikatsu",
-                repo_url="https://example.invalid/ww",
-                commit="a" * 40,
-                game_version="9.9.9",
-                resource_version="9.9.9",
-                changelist="1",
-            ),
-        )

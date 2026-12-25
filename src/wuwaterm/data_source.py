@@ -19,6 +19,7 @@ from urllib.parse import urljoin, urlsplit
 
 from .constants import (
     ARIKATSU_REQUIRED_SOURCE_FILES as ARIKATSU_REQUIRED_SOURCE_FILES,
+    HTTP_SOURCE_METADATA_FILENAME as HTTP_SOURCE_METADATA_FILENAME,
     WUTHERINGDATA_REPO,
     SourceProfile,
     get_source_profile,
@@ -27,7 +28,6 @@ from .constants import (
 if TYPE_CHECKING:
     import httpx
 
-HTTP_SOURCE_METADATA_FILENAME = ".wuwaterm-source.json"
 HTTP_SOURCE_METADATA_FORMAT_VERSION = 1
 DEFAULT_RAW_BASE_URL_PREFIX = (
     "https://raw.githubusercontent.com/Arikatsu/WutheringWaves_Data"

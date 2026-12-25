@@ -93,6 +93,7 @@ TEXTMAP_REDIRECT_DIRS: dict[int, str] = {1: "multi_text_1sthalf", 2: "multi_text
 # Complete, single-source-of-truth file manifest read from Arikatsu
 # WutheringWaves_Data by data_source, builder, knowledge_builder, and
 # knowledge_archive.
+HTTP_SOURCE_METADATA_FILENAME = ".wuwaterm-source.json"
 FLOW_STATE_SOURCE = "BinData/flowState/flowstate.json"
 # Archive tables read by ``knowledge_archive.extract_knowledge_archive``.
 # Defined once here and folded straight into ``ARIKATSU_REQUIRED_SOURCE_FILES``
