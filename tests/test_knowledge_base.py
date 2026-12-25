@@ -4157,6 +4157,10 @@ def test_exploration_tool_exact_soft_path_and_generic_surface_gate(tmp_path: Pat
 
 def _write_structured_wutheringdata(root: Path) -> Path:
     """Write a small three-language source with archive tables and bilingual corpus."""
+    from wuwaterm.constants import KNOWLEDGE_ARCHIVE_TABLE_PATHS
+
+    for rel_path in KNOWLEDGE_ARCHIVE_TABLE_PATHS.values():
+        _write_json(root / rel_path, [])
     bin_root = root / "BinData"
     _write_json(
         bin_root / "role" / "roleinfo.json",

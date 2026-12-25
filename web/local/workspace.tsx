@@ -27,6 +27,7 @@ type StatusPayload = {
   generation: number;
   terms_ready: boolean;
   knowledge_ready: boolean;
+  data_current?: unknown;
   state: string;
   updating: boolean;
   progress: { completed_files?: number; total_files?: number } | null;
@@ -36,8 +37,9 @@ type StatusPayload = {
   error_reason?: unknown;
 };
 
-type Status = Omit<StatusPayload, 'workbench' | 'error_reason'> & {
+type Status = Omit<StatusPayload, 'workbench' | 'error_reason' | 'data_current'> & {
   error_reason: SourceFailureReason | null;
+  data_current: boolean | null;
 };
 
 function validLlm(llm: unknown): llm is Status['llm'] {
@@ -99,6 +101,7 @@ export function LocalWorkspace() {
         generation: next.generation,
         terms_ready: next.terms_ready,
         knowledge_ready: next.knowledge_ready,
+        data_current: typeof next.data_current === 'boolean' ? next.data_current : null,
         state: next.state,
         updating: next.updating,
         progress: next.progress,
@@ -267,6 +270,7 @@ export function LocalWorkspace() {
   const llm = status?.llm;
   const progress = status?.progress;
   const retry = status?.state === 'error' || status?.state === 'cancelled';
+  const dataUpdateAvailable = Boolean(status?.terms_ready && status.data_current === false);
   const cancelPending = cancel === 'sending' || cancel === 'accepted';
   const stage = status?.state === 'building_terms' ? t('正在构建词典', 'Building dictionary')
     : status?.state === 'building_knowledge' ? t('正在构建知识库', 'Building knowledge base')
@@ -314,11 +318,12 @@ export function LocalWorkspace() {
           {status.terms_ready ? t('词典已就绪', 'Dictionary ready') : t('先下载并构建词典', 'Build the dictionary to get started')}
           {status.source_game_version && ' · ' + status.source_game_version}
           {status.terms_ready && !status.knowledge_ready && t(' · 知识库未就绪', ' · Knowledge base unavailable')}
+          {dataUpdateAvailable && !retry && t(' · 官方词库有补充内容，更新期间仍可查词', ' · Official dictionary has supplemental data; lookup stays usable while updating')}
           {retry && (status.state === 'error' ? t(' · 更新失败', ' · Update failed') : t(' · 已取消', ' · Cancelled'))}
         </>}</span>
         {status.updating
           ? <button className="secondary-button" type="button" disabled={busy || cancelPending} onClick={() => submit('data/cancel')}>{t('取消更新', 'Cancel update')}</button>
-          : <button className={status.terms_ready ? 'secondary-button' : 'primary-button'} type="button" disabled={busy} onClick={() => submit('data/update', status.terms_ready && !status.knowledge_ready ? { force: true } : {})}>
+          : <button className={!status.terms_ready || dataUpdateAvailable ? 'primary-button' : 'secondary-button'} type="button" disabled={busy} onClick={() => submit('data/update', status.terms_ready && !status.knowledge_ready ? { force: true } : {})}>
             {retry ? t('重试', 'Retry') : status.terms_ready ? t('更新数据', 'Update data') : t('初始化词典', 'Initialize dictionary')}
           </button>}
       </div>}

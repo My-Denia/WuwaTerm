@@ -16,7 +16,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from .constants import TEXTMAP_REDIRECT_DIRS
+from .constants import KNOWLEDGE_ARCHIVE_TABLE_PATHS, TEXTMAP_REDIRECT_DIRS
 from .normalize import TAG_RE
 
 ENTITY_CARD_SCHEMA_VERSION = "wuwaterm.entity_card.v1"
@@ -418,7 +418,6 @@ class ArchiveExtractionResult:
     zh_hant_aliases: list[dict[str, str]]
     zh_hant_stats: ZhHantStats
     table_counts: dict[str, int]
-    missing_tables: list[str]
     source_meta: dict[str, str]
 
 
@@ -655,30 +654,6 @@ def _build_needed_keys(tables: Mapping[str, list[dict[str, Any]]]) -> tuple[set[
     return needed, plot_tidtips
 
 
-_TABLE_PATHS: dict[str, str] = {
-    "roleinfo": "BinData/role/roleinfo.json",
-    "favorroleinfo": "BinData/favor/favorroleinfo.json",
-    "favorstory": "BinData/favor/favorstory.json",
-    "favorgoods": "BinData/favor/favorgoods.json",
-    "roleskin": "BinData/role/roleskin.json",
-    "loadingtipstext": "BinData/loadingtips/loadingtipstext.json",
-    "geographyhandbook": "BinData/handbook/geographyhandbook.json",
-    "monsterhandbook": "BinData/handbook/monsterhandbook.json",
-    "phantomhandbook": "BinData/handbook/phantomhandbook.json",
-    "animalhandbook": "BinData/handbook/animalhandbook.json",
-    "itemhandbook": "BinData/handbook/itemhandbook.json",
-    "chiphandbook": "BinData/handbook/chiphandbook.json",
-    "nounhandbook": "BinData/handbook/nounhandbook.json",
-    "infodisplay": "BinData/infodisplay/infodisplay.json",
-    "playertitle": "BinData/PersonalTitle/playertitle.json",
-    "plothandbook": "BinData/PlotHandBook/plothandbookconfig.json",
-    "country": "BinData/influence/country.json",
-    "skill": "BinData/skill/skill.json",
-    "termconfig": "BinData/Term/termconfig.json",
-    "iteminfo": "BinData/item/iteminfo.json",
-}
-
-
 def extract_knowledge_archive(
     wutheringdata_root: Path,
     *,
@@ -687,21 +662,28 @@ def extract_knowledge_archive(
     """Extract structured three-layer entity cards and 1:1 zh-Hant alignment.
 
     Reads only the needed TextMap keys into memory in a single streaming pass
-    across ``zh-Hans``, ``zh-Hant``, and ``en``.
+    across ``zh-Hans``, ``zh-Hant``, and ``en``. Fails closed when any table
+    in :data:`KNOWLEDGE_ARCHIVE_TABLE_PATHS` is absent so a build never drops
+    character pronouns, CV negative shields, or archive cards silently.
     """
     root = Path(wutheringdata_root)
     tables: dict[str, list[dict[str, Any]]] = {}
     missing_tables: list[str] = []
     table_counts: dict[str, int] = {}
 
-    for name, rel_path in _TABLE_PATHS.items():
+    for name, rel_path in KNOWLEDGE_ARCHIVE_TABLE_PATHS.items():
         rows = _load_json_rows(root / rel_path)
         if rows is None:
             missing_tables.append(rel_path)
-            tables[name] = []
         else:
             tables[name] = rows
             table_counts[name] = len(rows)
+
+    if missing_tables:
+        missing_list = ", ".join(missing_tables)
+        raise FileNotFoundError(
+            f"missing required knowledge archive source table(s): {missing_list}"
+        )
 
     needed_keys, plot_tidtips = _build_needed_keys(tables)
 
@@ -1492,7 +1474,6 @@ def extract_knowledge_archive(
         zh_hant_aliases=zh_hant_aliases,
         zh_hant_stats=zh_hant_stats,
         table_counts=table_counts,
-        missing_tables=missing_tables,
         source_meta=_read_source_meta(root),
     )
 

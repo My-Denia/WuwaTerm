@@ -13,7 +13,11 @@ import httpx
 import pytest
 
 from tests._product_test_helpers import pin_readme
-from wuwaterm.constants import ARIKATSU_REQUIRED_SOURCE_FILES, SOURCE_PROFILES
+from wuwaterm.constants import (
+    ARIKATSU_REQUIRED_SOURCE_FILES,
+    KNOWLEDGE_ARCHIVE_TABLE_PATHS,
+    SOURCE_PROFILES,
+)
 from wuwaterm.builder import build_database
 from wuwaterm.data_source import (
     HTTP_SOURCE_METADATA_FILENAME,
@@ -322,6 +326,7 @@ def test_fetch_pinned_source_http_writes_manifest_and_builds_non_git(
                 kb_mod._SONATA_SPEC,
             )
         ),
+        *KNOWLEDGE_ARCHIVE_TABLE_PATHS.values(),
     }
 
     payloads = _http_payloads(ARIKATSU_REQUIRED_SOURCE_FILES)
@@ -363,6 +368,25 @@ def test_fetch_pinned_source_http_writes_manifest_and_builds_non_git(
         inspect_data_source(dest, "arikatsu")
 
     prefix = "https://mirror.example.invalid/ww-data/"
+    # Seeding from the previous cache fetches only the newly required files
+    # and falls back to copying when hard-linking is unavailable (e.g. EXDEV/FAT32).
+    seeded_seen: list[str] = []
+    seeded_dest = tmp_path / "http-source-seeded"
+    with monkeypatch.context() as no_link:
+        no_link.setattr(os, "link", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("EXDEV")))
+        seeded_provenance = fetch_pinned_source_http(
+            seeded_dest,
+            commit=_HTTP_COMMIT,
+            base_url_prefix=prefix,
+            seed_dir=dest,
+            transport=httpx.MockTransport(_http_handler(payloads, seen=seeded_seen)),
+        )
+    missing_from_previous = sorted(set(ARIKATSU_REQUIRED_SOURCE_FILES) - set(previous))
+    assert sorted(seeded_seen) == [
+        f"{prefix}{_HTTP_COMMIT}/{rel}" for rel in missing_from_previous
+    ]
+    assert inspect_data_source(seeded_dest, "arikatsu") == seeded_provenance
+
     provenance = fetch_pinned_source_http(
         dest,
         commit=_HTTP_COMMIT,

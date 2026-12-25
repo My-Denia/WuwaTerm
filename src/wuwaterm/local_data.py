@@ -50,6 +50,7 @@ from typing import Any
 
 from .constants import (
     ARIKATSU_REQUIRED_SOURCE_FILES,
+    HTTP_SOURCE_METADATA_FILENAME,
     LOCALIZED_TERMS_REVISION_KEY,
     TERMS_BUILDER_VERSION,
     TERMS_BUILDER_VERSION_KEY,
@@ -736,6 +737,43 @@ def pinned_source_commit(profile_name: str | None = None) -> str:
     return get_source_profile(profile_name).pinned_commit
 
 
+def source_manifest_is_current(
+    layout: LocalDataLayout,
+    revision: str,
+    *,
+    profile_name: str | None = None,
+) -> bool:
+    """Whether a revision's recorded HTTP manifest covers all required files.
+
+    Reads only ``source/.wuwaterm-source.json`` (no file hashing). Returns
+    ``True`` when no HTTP download record exists (external imports, offline
+    builds, or user-deleted cached sources) so those installs never loop or
+    block translation; returns ``False`` only when a valid HTTP manifest for
+    this profile and pinned commit lacks one or more required files.
+    """
+    profile = get_source_profile(profile_name)
+    if profile.layout != "arikatsu_textmaps":
+        return True
+    metadata_path = layout.source_dir(revision) / HTTP_SOURCE_METADATA_FILENAME
+    if metadata_path.is_symlink() or not metadata_path.is_file():
+        return True
+    try:
+        raw = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True
+    if (
+        not isinstance(raw, dict)
+        or raw.get("fetch_method") != "http"
+        or raw.get("profile") != profile.name
+        or raw.get("commit") != profile.pinned_commit
+    ):
+        return True
+    files = raw.get("files")
+    if not isinstance(files, dict):
+        return True
+    return all(rel in files for rel in ARIKATSU_REQUIRED_SOURCE_FILES)
+
+
 def _active_pinned_source_revision(
     layout: LocalDataLayout, pinned_commit: str, profile_name: str | None
 ) -> tuple[ActiveRevision, dict[str, str]] | None:
@@ -932,35 +970,39 @@ def update_revision(
             )
             check_cancelled()
             source: Path | None = None
-            reused_terms = False
+            seed_source: Path | None = None
             if pinned_active is not None:
                 candidate_source = layout.source_dir(pinned_active.revision)
                 try:
                     inspect_data_source(candidate_source, profile.name)
-                except Exception:  # noqa: BLE001 - an unusable source is fetched again
-                    pass
+                except Exception:  # noqa: BLE001 - incomplete cache seeds incremental fetch
+                    if not force and candidate_source.is_dir():
+                        seed_source = candidate_source
                 else:
-                    source = candidate_source
-                if reuse_terms and reusable is not None:
-                    try:
-                        shutil.copyfile(
-                            layout.terms_db_path(reusable.revision), terms_db
-                        )
-                        validate_terms_database(terms_db)
-                    except (OSError, LocalDataError):
-                        with contextlib.suppress(OSError):
-                            terms_db.unlink()
-                    else:
-                        reused_terms = True
+                    if not force or not pinned_active.knowledge:
+                        source = candidate_source
             if source is None:
                 fetch_pinned_source_http(
                     source_dir,
                     profile_name=profile.name,
                     base_url_prefix=base_url_prefix,
+                    seed_dir=seed_source,
                     on_progress=download_progress,
                 )
                 source = source_dir
             check_cancelled()
+            reused_terms = False
+            if reuse_terms and reusable is not None:
+                try:
+                    shutil.copyfile(
+                        layout.terms_db_path(reusable.revision), terms_db
+                    )
+                    validate_terms_database(terms_db)
+                except (OSError, LocalDataError):
+                    with contextlib.suppress(OSError):
+                        terms_db.unlink()
+                else:
+                    reused_terms = True
             if not reused_terms:
                 report("building_terms")
                 build_database_atomic(

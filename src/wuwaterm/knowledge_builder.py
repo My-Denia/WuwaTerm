@@ -1116,7 +1116,10 @@ def extract_archive_and_mining(
     if not _archive_textmaps_available(root):
         return ArchiveMiningBundle()
     observe_cancellation(check_cancelled)
-    archive = extract_knowledge_archive(root)
+    try:
+        archive = extract_knowledge_archive(root)
+    except FileNotFoundError as exc:
+        raise KnowledgeBuildError(str(exc)) from exc
     observe_cancellation(check_cancelled)
     if not archive.cards:
         return ArchiveMiningBundle(archive=archive, status="skipped_no_cards")
