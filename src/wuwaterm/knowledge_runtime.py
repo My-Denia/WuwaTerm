@@ -337,52 +337,12 @@ _EN_PHRASE_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:['\u2019-][A-Za-z0-9]+)*")
 _CJK_START = "\u3400"
 _CJK_END = "\u9fff"
 
-# ``(label for zh targets, label for en targets)`` per dossier field role.
-# Only roles whose name is a short, self-contained fact are listed: story and
-# lore roles stay out so a dossier can never inject plot text, and CV cards stay
-# out because they are negative shields, not prompt evidence.
-_DOSSIER_ROLE_LABELS: dict[str, tuple[str, str] | None] = {
-    "resonator": None,
-    "resonance_ability": ("共鸣能力", "ability"),
-    "combat_skill": ("技能", "skill"),
-    "outfit": ("衣装", "outfit"),
-    "country": ("地区", "region"),
-    "faction": ("阵营", "faction"),
-    "glossary_term": ("术语", "term"),
-    "geography": ("地点", "place"),
-    "echo": ("声骸", "echo"),
-    "monster": ("残象", "monster"),
-    "player_title": ("称号", "title"),
-}
-_DOSSIER_ROLE_PRIORITY: dict[str, int] = {
-    "resonance_ability": 1,
-    "outfit": 2,
-    "country": 4,
-    "faction": 5,
-    "combat_skill": 6,
-    "glossary_term": 8,
-    "geography": 8,
-    "echo": 8,
-    "monster": 8,
-}
-_DOSSIER_RELATION_LABELS: dict[str, tuple[str, str]] = {
-    "pronoun_from_sex": ("性别", "pronoun"),
-    "has_resonance_ability": ("共鸣能力", "ability"),
-    "has_outfit": ("衣装", "outfit"),
-    "belongs_to_country": ("国家", "country"),
-    "belongs_to_faction": ("阵营", "faction"),
-    "has_combat_skill": ("技能", "skill"),
-    "references_term": ("相关", "ref"),
-}
-_DOSSIER_FACT_PRIORITY: dict[str, int] = {
-    "pronoun_from_sex": 0,
-    "has_resonance_ability": 1,
-    "has_outfit": 2,
-    "belongs_to_country": 3,
-    "belongs_to_faction": 4,
-    "has_combat_skill": 5,
-    "references_term": 6,
-}
+# Character dossier hints are kept strictly to grammatical gender/pronoun:
+# offline audits on the development and OOS corpora showed 0/111 non-pronoun
+# dossier fields (ability, outfit, country, faction, skill, ref) appeared in
+# source text, while leaking cross-domain noise onto non-game prose.
+_PRONOUN_RELATION = "pronoun_from_sex"
+_PRONOUN_LABELS: tuple[str, str] = ("性别", "pronoun")
 
 
 def _is_cjk_char(char: str) -> bool:
@@ -412,84 +372,48 @@ def _dossier_facts(
     to_chinese: bool,
     surface: str,
     anchored: bool,
-    skip_names: frozenset[str] = frozenset(),
 ) -> tuple[StructuredEntityFact, ...]:
-    """One fact per high-leverage dossier slot, already in the target language.
-
-    Only names and short relation labels are read -- never ``summary`` or story
-    semantics -- so a dossier can add a role, an ability, an outfit or a
-    pronoun without pasting plot text into the prompt. For an anchored entity
-    the root card's own names are excluded: the locked/reference line already
-    states them, and ``风刃 — skill: Gale Edge`` would only spend budget on an
-    echo instead of a new fact.
-    """
+    """Emit grammatical gender/pronoun facts only, already in the target language."""
     root_zh = next((dossier.zh for dossier in dossiers if dossier.zh), "")
     root_en = next((dossier.en for dossier in dossiers if dossier.en), "")
     root_type = dossiers[0].entity_type if dossiers else "term"
-    blocked_names = set(skip_names)
-    if anchored:
-        blocked_names.add(surface)
-        blocked_names.update(name for name in (root_zh, root_en) if name)
-    ranked: list[tuple[int, str, str]] = []
-    for dossier in dossiers:
-        role_label = _DOSSIER_ROLE_LABELS.get(dossier.field_role)
-        if role_label is not None:
-            name = dossier.zh if to_chinese else dossier.en
-            if name and name not in blocked_names:
-                ranked.append(
-                    (
-                        _DOSSIER_ROLE_PRIORITY.get(dossier.field_role, 9),
-                        f"{role_label[0] if to_chinese else role_label[1]}: {name}",
-                        dossier.field_role,
-                    )
-                )
-        for relation in dossier.relations:
-            labels = _DOSSIER_RELATION_LABELS.get(relation.relation_type)
-            if labels is None:
-                continue
-            if relation.relation_type == "pronoun_from_sex":
-                value = (
-                    relation.label_zh
-                    if to_chinese
-                    else relation.target.split(":", 1)[-1]
-                )
-            else:
-                value = relation.label_zh if to_chinese else relation.label_en
-            if not value or value in blocked_names:
-                continue
-            ranked.append(
-                (
-                    _DOSSIER_FACT_PRIORITY.get(relation.relation_type, 7),
-                    f"{labels[0] if to_chinese else labels[1]}: {value}",
-                    dossier.field_role,
-                )
-            )
-    ranked.sort(key=lambda item: (item[0], item[1]))
     entity_id = next(
         (dossier.entity_id for dossier in dossiers if dossier.entity_id),
         f"surface:{surface}",
     )
+    label = _PRONOUN_LABELS[0] if to_chinese else _PRONOUN_LABELS[1]
     facts: list[StructuredEntityFact] = []
     seen: set[str] = set()
-    for priority, hint, field_role in ranked:
-        if hint in seen:
-            continue
-        seen.add(hint)
-        facts.append(
-            StructuredEntityFact(
-                entity_id=entity_id,
-                surface=surface,
-                hint=hint,
-                zh=root_zh,
-                en=root_en,
-                entity_type=root_type,
-                field_role=field_role,
-                anchored=anchored,
-                priority=priority,
+    for dossier in dossiers:
+        for relation in dossier.relations:
+            if relation.relation_type != _PRONOUN_RELATION:
+                continue
+            value = (
+                relation.label_zh
+                if to_chinese
+                else relation.target.split(":", 1)[-1]
             )
-        )
-        if len(facts) >= _MAX_DOSSIER_FACTS:
-            break
+            if not value:
+                continue
+            hint = f"{label}: {value}"
+            if hint in seen:
+                continue
+            seen.add(hint)
+            facts.append(
+                StructuredEntityFact(
+                    entity_id=entity_id,
+                    surface=surface,
+                    hint=hint,
+                    zh=root_zh,
+                    en=root_en,
+                    entity_type=root_type,
+                    field_role=dossier.field_role,
+                    anchored=anchored,
+                    priority=0,
+                )
+            )
+            if len(facts) >= _MAX_DOSSIER_FACTS:
+                return tuple(facts)
     return tuple(facts)
 
 
@@ -752,9 +676,6 @@ def _enrich_with_structured_evidence(
                     to_chinese=to_chinese,
                     surface=candidate.source_surface,
                     anchored=False,
-                    skip_names=frozenset(
-                        (candidate.zh, candidate.en, candidate.source_surface)
-                    ),
                 )
             )
             if to_chinese:

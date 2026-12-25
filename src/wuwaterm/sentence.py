@@ -150,6 +150,7 @@ from .translation_plan import (
     build_translation_request_spec as build_translation_request_spec,
     domain_knowledge_candidates_from_ledger as _ledger_kb_candidates,
     canonical_json,
+    demoted_reference_surfaces,
     reference_obligation,
     coerce_term_reference as _coerce_term_reference,
     normalize_soft_reference_categories,
@@ -758,7 +759,11 @@ def _offered_expected_terms(
         return _expected_terms_from_ledger(source, ledger)
     alternatives: dict[tuple[int, int], dict[str, str]] = {}
     span_obligation: dict[tuple[int, int], str] = {}
-    for reference in renderable_references(references, to_chinese=True):
+    renderable = renderable_references(references, to_chinese=True)
+    demoted = demoted_reference_surfaces(renderable, to_chinese=True)
+    for reference in renderable:
+        if reference.source in demoted:
+            continue
         obligation = reference_obligation(reference.reason)
         if obligation == "optional" or reference.reason in _OPTIONAL_REFERENCE_REASONS:
             continue

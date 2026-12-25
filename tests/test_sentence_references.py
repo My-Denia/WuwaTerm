@@ -27,6 +27,8 @@ from wuwaterm.application import (
 from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.models import TermEntry, TermRecord
 from wuwaterm.sentence import (
+    DOMAIN_KNOWLEDGE_HEADER,
+    DOMAIN_KNOWLEDGE_INSTRUCTION,
     SentenceTranslator,
     TRANSLATION_UNAVAILABLE_NOTICE,
     LLMTranslationError,
@@ -454,12 +456,13 @@ def test_paragraph_gated_derived_ref_with_unadmitted_occurrence_routes_to_scoped
         en_prompt = _prompt(plan, to_chinese=True)
         if "Dictionary term references:\n" in en_prompt:
             global_block = en_prompt.split("Dictionary term references:\n", 1)[1].split(
-                "\nScoped term references:", 1
+                "\nExtra game terms", 1
             )[0]
             assert "energy core = " not in global_block
-        assert "Scoped term references:\n" in en_prompt
-        assert "energy core = 能源核心 (item) — ONLY at:" in en_prompt
-        only, excluded = en_prompt.split("| NOT at:", 1)
+        assert "Extra game terms (reference only):\n" in en_prompt
+        extra_block = en_prompt.split("Extra game terms (reference only):\n", 1)[1]
+        assert "energy core = 能源核心 (item) — ONLY at:" in extra_block
+        only, excluded = extra_block.split("| NOT at:", 1)
         assert f"「{admitted}」" in only
         assert f"「{ordinary}」" in excluded
 
@@ -649,8 +652,8 @@ def test_competing_speaker_pair_gets_the_speaker_label_rule(tmp_path):
 
 
 def test_plain_references_keep_the_prompt_without_the_speaker_label_rule(tmp_path):
-    # No competing (speaker) pair: a single-meaning reference set must reach the
-    # model with the prompt bytes it carried before the rule existed.
+    # No competing (speaker) pair: speaker-only references demote to the
+    # reference-only section and never trigger the competing-pair speaker rule.
     translator = _service(
         tmp_path,
         (
@@ -672,7 +675,9 @@ def test_plain_references_keep_the_prompt_without_the_speaker_label_rule(tmp_pat
         + _ZH_EN_ARTICLE_HINT
         + "Dictionary term references:\n"
         "今汐 = Jinhsi\n"
-        "调音师 = Tuner"
+        + DOMAIN_KNOWLEDGE_INSTRUCTION
+        + DOMAIN_KNOWLEDGE_HEADER
+        + "调音师 = Tuner\n"
     )
 
 
