@@ -23,6 +23,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, TypeVar, cast, overload
 
+from .cjk_span import fold_hant
 from .dialogue_corpus import DIALOGUE_SCHEMA
 from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
@@ -57,7 +58,6 @@ from .knowledge_probes import (
     find_case_insensitive_spans,
     quote_fts5_phrase,
 )
-from .name_boundary import fold_hant
 from .normalize import has_cjk, normalize_text
 
 
@@ -78,6 +78,11 @@ KB_SCHEMA_VERSION = "1"
 # corpus, so a v5 artifact still opens and serves its existing evidence; the
 # builder identity below is what tells an operator to rebuild.
 KB_BUILDER_VERSION = "6"
+
+# Bump when the builder produces different rows from the same official data.
+# It only drifts ``kb_feature_fingerprint``: older artifacts stay readable, and
+# the Windows client, which compares ``KB_BUILDER_VERSION``, can still update.
+KB_CONTENT_VERSION = "1"
 
 # Native scripts a mined surface can be written in. ``Hans``/``Hant`` are the
 # simplified/traditional Chinese surfaces of one MultiText key and ``Latn`` is
@@ -137,6 +142,7 @@ def compute_kb_feature_fingerprint() -> str:
     payload = json.dumps(
         {
             "builder_version": KB_BUILDER_VERSION,
+            "content_version": KB_CONTENT_VERSION,
             "curated_aliases_sha256": aliases_digest,
             "schema_version": KB_SCHEMA_VERSION,
         },
@@ -155,12 +161,12 @@ def kb_builder_identity_mismatches(
 
     ``kb_builder_version`` and ``kb_feature_fingerprint`` together are the
     identity a reader binds an artifact to. The fingerprint hashes the builder
-    version, the schema version and the packaged curated-alias digest, so an
-    equal builder version alone does not prove the artifact was built by this
-    contract: a changed alias digest or schema drifts the fingerprint while
-    ``kb_builder_version`` still matches. Reporting every mismatched field, and
-    only those, keeps a diagnostic from claiming drift while printing equal
-    values.
+    version, the content version, the schema version and the packaged
+    curated-alias digest, so an equal builder version alone does not prove the
+    artifact was built by this contract: a changed content version, alias
+    digest or schema drifts the fingerprint while ``kb_builder_version`` still
+    matches. Reporting every mismatched field, and only those, keeps a
+    diagnostic from claiming drift while printing equal values.
     """
     mismatches: list[tuple[str, str, str]] = []
     actual_builder_version = metadata.get("kb_builder_version")
@@ -471,20 +477,6 @@ class SurfacePrior:
     linked_count: int
     total_count: int
     prior: float
-
-
-@dataclass(frozen=True)
-class KnowledgeSense:
-    """One competing translation of a surface, kept instead of picking ``[0]``."""
-
-    surface: str
-    en_norm: str
-    field_role: str
-    key_family: str
-    occurrence_count: int
-    is_multi_translation: bool
-    is_multi_role: bool
-    example_key: str
 
 
 @dataclass(frozen=True)
@@ -1466,35 +1458,6 @@ class KnowledgeBaseReader:
         surfaces are never shielded.
         """
         return decide_surface_shield(self.query_surface_prior(surface, script=script))
-
-    def query_senses(self, surface: str) -> tuple[KnowledgeSense, ...]:
-        """Return every competing sense of ``surface``, strongest first.
-
-        Multiple translations and multiple ``field_role`` meanings are kept
-        side by side instead of collapsing to a single default.
-        """
-        if not self._has_structured_tables or not surface or not surface.strip():
-            return ()
-        rows = self._conn.execute(
-            "SELECT surface_zh, en_norm, field_role, key_family, occurrence_count, "
-            "is_multi_translation, is_multi_role, example_key "
-            "FROM kb_senses WHERE surface_zh = ? "
-            "ORDER BY occurrence_count DESC, en_norm, field_role, key_family",
-            (surface.strip(),),
-        ).fetchall()
-        return tuple(
-            KnowledgeSense(
-                surface=str(row["surface_zh"]),
-                en_norm=str(row["en_norm"]),
-                field_role=str(row["field_role"]),
-                key_family=str(row["key_family"]),
-                occurrence_count=int(row["occurrence_count"]),
-                is_multi_translation=bool(row["is_multi_translation"]),
-                is_multi_role=bool(row["is_multi_role"]),
-                example_key=str(row["example_key"]),
-            )
-            for row in rows
-        )
 
     def _load_phrase_index(
         self,

@@ -99,3 +99,5 @@ def test_a_folded_character_never_folds_again():
     fold = load_name_boundary_table().fold
 
     assert not set(map(ord, fold.values())) & set(fold)
+    # So were 很夯 beside 很火 and 聯絡 beside 联系.
+    assert ord("夯") not in fold and fold[ord("絡")] == "络"

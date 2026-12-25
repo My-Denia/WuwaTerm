@@ -1095,7 +1095,7 @@ if you do not want to carry it on every command.
 
 ## Upgrade
 
-**Upgrading a companion database built before version 6.** A version 5
+**Upgrading a companion database built by an earlier release.** A version 5
 database still opens and serves the existing entity evidence read-only, but it
 lacks the version 6 structured tables (dossiers, senses, phrases and surface
 priors) and the native `official_zh_hant` aliases. The runtime can still read
@@ -1103,8 +1103,12 @@ entities from a version 3 `knowledge.db` that matches the active `terms.db`
 revision, and translation continues without entity knowledge if the companion
 database is disabled or unavailable. Deployment checks now require the current
 `kb_builder_version` (`6`) and `kb_feature_fingerprint`, even when the schema
-and terms revision match. Reusing an old database with `--runtime-only` fails
-with `knowledge_database_builder_drift`; run a full update to rebuild it.
+and terms revision match. The fingerprint covers the builder version, the
+content version (raised when a build writes different rows from the same
+official data), the schema version and the packaged curated aliases, so a
+version 6 database from an earlier release can be out of date too. It keeps
+serving until it is rebuilt, but reusing it with `--runtime-only` fails with
+`knowledge_database_builder_drift`; run a full update to rebuild it.
 
 On a managed VPS, run the full update (`sh deploy/vps-update.sh` from the
 current release) to rebuild and verify both databases together. For a manual
@@ -1115,7 +1119,9 @@ with `--with-corpus`; the default build leaves them out. Keep raw game text
 and generated databases out of public distributions. [Model translation](privacy-and-llm.md#dictionary-first-boundary)
 may send selected examples to the configured provider only when enabled.
 
-Move the source first, on either path:
+Read the release notes first. If they say to upgrade Web before Core, do
+[Upgrade WuwaTerm-Web](#upgrade-wuwaterm-web) now, before checking out the new
+tag. Then move the source, on either path:
 
 ```bash
 git fetch --tags
@@ -1177,8 +1183,10 @@ needs a one-time state migration; see the historical state-migration section of
 
 ### Upgrade WuwaTerm-Web
 
-`./deploy/setup.sh --with-web` also upgrades the installed Web workbench. Check
-out the new Core tag as above, then re-run the command with the origin and
+`./deploy/setup.sh --with-web` also upgrades the installed Web workbench. If the
+release notes say to upgrade Web before Core, stay on your current checkout and
+set `WUWATERM_WEB_VERSION` to the Web release they name. Otherwise, check out the
+new Core tag as above first. In both cases, run the command with the origin and
 prefix the installation already uses:
 
 ```bash

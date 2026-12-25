@@ -20,13 +20,13 @@ from .cjk_span import (
     SINGLE_CHAR_NAME_MENTION,
     SINGLE_CHAR_ORDINARY_WORD,
     classify_single_character_mention,
+    fold_hant,
     has_single_char_name_honorific,
     is_ordinary_cjk_word,
     span_inside_known_word,
 )
 from .knowledge_probes import iter_latin_token_spans
 from .english_plural import plural_forms, surface_forms
-from .name_boundary import fold_hant
 from .normalize import LINE_BREAK_RE, SPACE_RE, has_cjk, normalize_text
 from .text_spans import paragraph_spans
 
@@ -374,20 +374,6 @@ class DomainKnowledgeCandidate:
             if start < 0 or end <= start:
                 raise ValueError(f"invalid matched_source_span: {(start, end)!r}")
 
-    def as_prompt_dict(self, *, to_chinese: bool = False) -> dict[str, str]:
-        """Bounded JSON-serializable shape rendered as non-binding background context."""
-        payload: dict[str, str] = {
-            "source": self.source_surface,
-            "zh": self.zh,
-            "en": self.en,
-            "target": self.zh if to_chinese else self.en,
-            "entity_type": self.entity_type,
-            "trust_tier": self.trust_tier,
-        }
-        if self.context_gloss:
-            payload["gloss"] = self.context_gloss
-        return payload
-
 
 @dataclass(frozen=True)
 class StructuredEntityFact:
@@ -409,13 +395,10 @@ class StructuredEntityFact:
     entity_type: str = "term"
     field_role: str = "other"
     anchored: bool = False
-    priority: int = 0
 
     def __post_init__(self) -> None:
         if not self.entity_id or not self.surface or not self.hint:
             raise ValueError("entity_id, surface and hint must be non-empty")
-        if self.priority < 0:
-            raise ValueError("priority must be non-negative")
 
 
 @dataclass(frozen=True)
@@ -1597,6 +1580,8 @@ def _independent_name_span(
 def _fit_candidate_to_budget(
     candidate: DomainKnowledgeCandidate, remaining: int
 ) -> tuple[DomainKnowledgeCandidate, int] | None:
+    # Prompts no longer render the gloss but still charge it: uncharged, the
+    # space went to lower-ranked entries, almost all of them everyday words.
     base_cost = len(candidate.source_surface) + len(candidate.zh) + len(candidate.en)
     if base_cost > remaining:
         return None
