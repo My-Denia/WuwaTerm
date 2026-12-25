@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | Core / API | `3e63811c` | [v0.42.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.42.0) | 生产 API 已部署，使用 4.0.0 重建词库（`TERMS_BUILDER_VERSION = 3`，`lowercase_english_pairs = 89`）和知识库（`kb_builder_version = 6`，`KB_CONTENT_VERSION = 2`，`kb_phrases = 4,715`）。回退点为 0.41.0 及对应的升级前双库，镜像与双库须一起回退；只退 Core 不必动网页。 |
 | Web | `78f24335` | [web-v0.26.0](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v0.26.0) | 公共站运行 Sites 版本 60（2026-12-25 20:46:06 北京时间上线，20:51 完成验收，沿用 D1 与 v8 稿件格式），回退时在原项目重新部署版本 59（网页 0.25.0，可直接搭配 Core 0.41.0／0.42.0 运行，不可退回版本 58／网页 0.24.0）。翻译稿件需要 Core 0.39.0 或更高版本；v8 稿件需要 Windows 0.27.0 或更高版本才能直接打开，0.26.0 及更早版本需先用「另存兼容副本」。 |
-| Windows | `2b9d4db8` | [v0.28.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.28.0) | 未签名便携包内置 Core 0.41.0 和本地 Web 0.25.0。支持 `.wuwaterm` v1–v8；远程模式连接与查词要求 Core 0.32.0 或更高版本，翻译要求 Core 0.39.0 或更高版本。 |
+| Windows | `6055d993` | [v0.29.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.29.0) | 未签名便携包内置 Core 0.42.0 和本地 Web 0.26.0。支持 `.wuwaterm` v1–v8；远程模式连接与查词要求 Core 0.32.0 或更高版本，翻译要求 Core 0.39.0 或更高版本。 |
 | Telegram | `935aeca1` | [v0.20.0](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.20.0) | 生产机器人通过 HTTP 连接 Core。长帖和带格式的帖需要 Core 0.39.0 或更高版本。回退到 0.19.1 时保留配置和状态，只运行一个轮询进程。 |
 
 ## 安装与升级
@@ -17,7 +17,7 @@
 - **独立 Core**：下载对应系统的 `wuwaterm-core` 归档，按[本地工作台指南](standalone-core.md#start-the-local-workbench)启动并准备词库。查词和术语检查无需模型。整句翻译和 AI 检查需配置模型。
 - **自托管 API 和 Web**：在发布标签的检出目录运行 `./deploy/setup.sh`。加上 `--with-web --web-origin https://wuwaterm.example` 可安装网页，请换成自己的 HTTPS 地址并配置认证反向代理。根路径与路径前缀分别选用对应的发布包。详见[自托管指南](self-hosting.md)和[网页安装说明](../web/docs/self-hosting.md)。
 - **Telegram**：准备自己的 bot token，运行 `./deploy/setup.sh --with-telegram`。单独安装时按[机器人指南](https://github.com/My-Denia/WuwaTerm-Telegram#readme)设置可访问的 Core API 地址及具有 `meta` 和 `translate` 权限的设备令牌。
-- **已有词库**：从 3.8 升到 4.0 或升级 Core 到 0.42.0，本地网页状态栏出现提示时点击「更新数据」，Windows 0.28.0 首次启动或单独更新 Core 0.42.0 后按顶部提示点击「更新本地词库」；若没有提示且运行的是更旧的独立 Core，先在「设置 → 本地词库与 Core」点「恢复内置」并重启（0.27.0 单独安装 Core 0.42.0 并重启后到「设置 → 本地词库与 Core」点击「更新本地词库」），自托管按[升级步骤](self-hosting.md#upgrade)先备份再完整重建双库（旧 4.0 双库仍可启动，但 `deploy/vps-update.sh --runtime-only` 会拒绝旧 `knowledge.db`）。更换客户端前请先保存稿件，导出的 Markdown 报告不能用于续作。
+- **已有词库**：从 3.8 升到 4.0 或升级 Core 到 0.42.0，本地网页状态栏出现提示时点击「更新数据」，Windows 0.28.0／0.29.0 首次启动或单独更新 Core 0.42.0 后按顶部提示点击「更新本地词库」；若没有提示且运行的是更旧的独立 Core，先在「设置 → 本地词库与 Core」点「恢复内置」并重启（0.27.0 单独安装 Core 0.42.0 并重启后到「设置 → 本地词库与 Core」点击「更新本地词库」），自托管按[升级步骤](self-hosting.md#upgrade)先备份再完整重建双库（旧 4.0 双库仍可启动，但 `deploy/vps-update.sh --runtime-only` 会拒绝旧 `knowledge.db`）。更换客户端前请先保存稿件，导出的 Markdown 报告不能用于续作。
 
 ## 查找旧版本
 
