@@ -49,10 +49,14 @@ def uninflected_english_surfaces(entries: Iterable[TermEntry]) -> frozenset[str]
 
 
 @dataclass(frozen=True)
-class TermSpan:
+class SourceSpan:
     start: int
     end: int
     source: str
+
+
+@dataclass(frozen=True)
+class TermSpan(SourceSpan):
     official: tuple[str, str]
     order: int
 
@@ -62,7 +66,7 @@ def is_cjk_character(char: str) -> bool:
 
 
 def reference_span_admitted(
-    span: TermSpan, context_text: str, context_offset: int
+    span: SourceSpan, context_text: str, context_offset: int
 ) -> bool:
     """Apply review's one-character admission to an already selected span.
 

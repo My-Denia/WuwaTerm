@@ -23,6 +23,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
+from .cjk_span import fold_hant
 from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_MAX_SCALARS,
@@ -53,7 +54,6 @@ from .knowledge_db import (
     kb_builder_identity_mismatches,
 )
 from .lookup import TermService
-from .name_boundary import fold_hant
 from .term_preparation import without_cut_names
 
 
@@ -711,10 +711,15 @@ def _cap_domain_knowledge_candidates(
     if max_candidates <= 0 or max_scalars <= 0:
         return ()
     kept: list[DomainKnowledgeCandidate] = []
+    entity_ids: set[str] = set()
     used = 0
     for candidate in candidates:
-        if len(kept) >= max_candidates or used >= max_scalars:
-            break
+        # The other spelling (繁/简) of a kept row costs no slot: one is rendered.
+        if candidate.entity_id in entity_ids:
+            kept.append(candidate)
+            continue
+        if len(entity_ids) >= max_candidates or used >= max_scalars:
+            continue
         base = len(candidate.source_surface) + len(candidate.zh) + len(candidate.en)
         if base > max_scalars - used:
             continue
@@ -724,6 +729,7 @@ def _cap_domain_knowledge_candidates(
                 candidate, context_gloss=candidate.context_gloss[:allowed].rstrip()
             )
         kept.append(candidate)
+        entity_ids.add(candidate.entity_id)
         used += base + len(candidate.context_gloss)
     return tuple(kept)
 

@@ -29,6 +29,7 @@ from wuwaterm.cjk_span import (
     _SINGLE_NAME_PARTICLES,
     _load_words_text,
     classify_single_character_mention,
+    has_single_char_name_honorific,
     crosses_cjk_word_boundary,
     is_ordinary_cjk_word,
     native_lexicon_gate,
@@ -91,7 +92,7 @@ def test_lexicon_is_the_pinned_jieba_slice():
         assert is_ordinary_cjk_word(word) is True
     payload = json.dumps(
         [
-            "wuwaterm-cjk-matcher-v18",
+            "wuwaterm-cjk-matcher-v19",
             JIEBA_COMMIT,
             LEXICON_FILTER,
             sorted(words),
@@ -268,6 +269,7 @@ def test_honorific_and_boundary_rule_share_one_admission():
     # other reports. 心大人 is a name in both, while 心很重要 and 心情 are the
     # ordinary word in both.
     assert single_character_name_context_ok("心大人来了。", 0, 1) is True
+    assert has_single_char_name_honorific("歡迎心閣下。", 3) is True
     assert single_character_name_context_ok("心很重要。", 0, 1) is False
     assert (
         classify_single_character_mention("心情不错。", 0, 1)
@@ -300,6 +302,13 @@ def test_span_inside_known_word_guards_longer_ordinary_words():
         ("心情不错。", "心", SINGLE_CHAR_ORDINARY_WORD),
         ("红椿·蕾很强。", "椿", SINGLE_CHAR_ORDINARY_WORD),
         ("心·蕾", "心", SINGLE_CHAR_ORDINARY_WORD),
+        # Traditional prose is judged like its Simplified writing, and the
+        # written spelling still counts (著名 is a word, 着名 is not).
+        ("專家進行交流。", "家", SINGLE_CHAR_ORDINARY_WORD),
+        ("歡迎椿來到。", "椿", SINGLE_CHAR_NAME_MENTION),
+        ("這是椿著名作品。", "椿", SINGLE_CHAR_NAME_MENTION),
+        ("椿後退了一步。", "椿", SINGLE_CHAR_NAME_MENTION),
+        ("秋後不可大意。", "秋", SINGLE_CHAR_ORDINARY_WORD),
     ],
 )
 def test_classify_single_character_mention_three_way(text, target, expected):
@@ -331,7 +340,7 @@ def test_lexicon_is_loaded_lazily_on_first_use():
 import wuwaterm.cjk_span as cjk_span
 
 assert cjk_span._NATIVE_GATE is None
-assert cjk_span.MATCHER_REVISION == "05217de33354f67c3043bb02e61ac7aefec384cc4fe33592ce66360b0d03d25b"
+assert cjk_span.MATCHER_REVISION == "0d430b11626eaa558e0ad76ddbc6edb404a60d5a13792af2fa3173036f0b897d"
 assert cjk_span._NATIVE_GATE is None
 assert cjk_span.crosses_cjk_word_boundary("随遇而安可以，但别放弃。", 3, 5) is True
 assert cjk_span._NATIVE_GATE is not None

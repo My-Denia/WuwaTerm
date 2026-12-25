@@ -59,8 +59,10 @@ from .single_char_context import (
 from .structural_checks import regrouped_answer_paragraph_ranges
 from .term_classification import generic_speaker_label_sources
 from .term_matching import (
+    SourceSpan,
     admissible_nfkc_spellings,
     exact_lockable_source_records,
+    reference_span_admitted,
     spelling_candidates,
 )
 from .text_spans import (
@@ -186,10 +188,7 @@ class ReviewReport:
 
 
 @dataclass(frozen=True)
-class _TermSpan:
-    start: int
-    end: int
-    source: str
+class _TermSpan(SourceSpan):
     order: int
 
 
@@ -518,9 +517,9 @@ def _review_patterns(
     nfkc_spellings: frozenset[str],
 ) -> Iterator[tuple[str, int, int, str, int]]:
     for order, (surface, surface_entries) in enumerate(surfaces):
-        one_char_mode = 0
-        if len(surface) == 1:
-            one_char_mode = 1 if _single_char_resonator(surface, surface_entries) else 2
+        # 2 rejects. A resonator passes here and collect_mentions judges it.
+        rejected = len(surface) == 1 and not _single_char_resonator(surface, surface_entries)
+        one_char_mode = 2 if rejected else 0
         yield surface, _REVIEW_AC_EXACT, order, surface, one_char_mode
         for spelling in spelling_candidates(surface):
             if spelling in nfkc_spellings:
@@ -732,18 +731,20 @@ class _ReviewIndex:
             allow_nfkc_spelling,
             set(excluded_sources) if excluded_sources else None,
         )
-        return [
-            _TermSpan(
-                start=int(start),
-                end=int(end),
-                source=str(surface),
-                order=int(order),
-            )
+        spans = (
+            _TermSpan(start=int(start), end=int(end), source=str(surface), order=int(order))
             for start, end, order, surface in rows
-            # The translator is not given a name that only cuts a longer one,
-            # so review-v2 must not ask the target for it. v1 stays frozen.
+        )
+        # review-v2 asks the target for exactly the names translation gives the
+        # model. v1 stays frozen.
+        return [
+            span
+            for span in spans
             if not apply_v2_gates
-            or not self.name_boundary.cuts_longer_name(source, int(start), int(end))
+            or (
+                reference_span_admitted(span, source, 0)
+                and not self.name_boundary.cuts_longer_name(source, span.start, span.end)
+            )
         ]
 
 
