@@ -16,10 +16,11 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   moves past the pin.
 - [Data Refresh](docs/data-refresh.md#move-the-pinned-game-data) is the one-page
   procedure.
-- `name_boundary.json` is re-measured: it had been measured on a dictionary
-  built before the permanent-activity and system tables were added. Two
-  two-character pieces drop out, and `MATCHER_REVISION` moves with them, so
-  saved review results are reviewed again. No database rebuild is needed.
+- `name_boundary.json` is re-measured, and the measurement now keeps curated
+  two-character shorthand beside names: a character name after 朔雷, or before
+  玄枢 or 雷套, is matched, and 深塔 keeps doing the same. `MATCHER_REVISION`
+  moves with it, so saved review results are reviewed again and cached
+  translations are made anew. No database rebuild is needed.
 
 ### Contract changes
 

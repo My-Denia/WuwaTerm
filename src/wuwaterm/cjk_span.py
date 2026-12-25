@@ -449,4 +449,4 @@ def compute_matcher_revision() -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-MATCHER_REVISION = "518f9d5599212c7a5e9a380955009bc317ec882ff8cbbc88f9b526e15c00ba4e"
+MATCHER_REVISION = "896272df60696933f73d6d040a82e603b529a5594295647935f64c1bc930c9b1"
