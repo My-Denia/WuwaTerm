@@ -1,3 +1,5 @@
+import { sha256Hex } from './sha256.js';
+
 // Only aggregate admission windows belong here. No Request/headers/visitor keys.
 export const POOL_LIMITS = Object.freeze({
   upstreamPerMinute: 6,
@@ -29,10 +31,11 @@ function configured(environment) {
 }
 
 // A single SQLite statement owns all checks and increments. No read-before-write
-// or multi-counter partial reservation. unixepoch is evaluated by the database.
+// or multi-counter partial admission. unixepoch is evaluated by the database.
+// Characters (?3) are only checked here: they are charged with the result (CHARGE_SQL).
 const SQL = `INSERT INTO shared_pool
   (id, second_key, minute_key, day_key, upstream_used, translation_minute_used, terms_used, translation_used, character_used, meta_used, review_used)
-  SELECT 1, unixepoch(), unixepoch()/60, unixepoch()/86400, 1, ?1, ?2, ?1, ?3, ?4, ?11
+  SELECT 1, unixepoch(), unixepoch()/60, unixepoch()/86400, 1, ?1, ?2, ?1, 0, ?4, ?11
   WHERE ?1=0 OR ?3<=?9
   ON CONFLICT(id) DO UPDATE SET
     second_key=excluded.second_key, minute_key=excluded.minute_key, day_key=excluded.day_key,
@@ -40,7 +43,7 @@ const SQL = `INSERT INTO shared_pool
     translation_minute_used=(CASE WHEN minute_key=excluded.minute_key THEN translation_minute_used ELSE 0 END)+?1,
     terms_used=(CASE WHEN day_key=excluded.day_key THEN terms_used ELSE 0 END)+?2,
     translation_used=(CASE WHEN day_key=excluded.day_key THEN translation_used ELSE 0 END)+?1,
-    character_used=(CASE WHEN day_key=excluded.day_key THEN character_used ELSE 0 END)+?3,
+    character_used=(CASE WHEN day_key=excluded.day_key THEN character_used ELSE 0 END),
     meta_used=(CASE WHEN day_key=excluded.day_key THEN meta_used ELSE 0 END)+?4,
     review_used=(CASE WHEN day_key=excluded.day_key THEN review_used ELSE 0 END)+?11
   WHERE second_key < excluded.second_key
@@ -77,9 +80,8 @@ function validRow(row, environment) {
     && row.review_used <= POOL_LIMITS.reviewsPerDay));
 }
 
-// Gives back characters reserved at admission and not sent for translation: only on the day that was charged, never below zero.
-const REFUND_SQL = `UPDATE shared_pool SET character_used = MAX(0, character_used - ?1) WHERE id = 1 AND day_key = ?2 RETURNING id`;
-// Charges extra characters for subsequent units in an admitted multi-unit stream, rolling over UTC midnight atomically.
+// Adds the characters of one finished translation, or nothing when they do not fit. Rolls over UTC midnight by itself, because a
+// long stream can outlive the day it was admitted on.
 const CHARGE_SQL = `UPDATE shared_pool SET
   day_key = unixepoch()/86400,
   terms_used = CASE WHEN day_key = unixepoch()/86400 THEN terms_used ELSE 0 END,
@@ -89,11 +91,11 @@ const CHARGE_SQL = `UPDATE shared_pool SET
   character_used = (CASE WHEN day_key = unixepoch()/86400 THEN character_used ELSE 0 END) + ?1
   WHERE id = 1 AND day_key <= unixepoch()/86400
     AND (CASE WHEN day_key = unixepoch()/86400 THEN character_used ELSE 0 END) + ?1 <= ?2
-  RETURNING day_key`;
+  RETURNING character_used`;
 
 async function bounded(operation) {
-  // This deadline bounds dispatch, not D1 cancellation. A late reservation may
-  // still commit after rejection; it stays charged, with no refund or retry.
+  // This deadline bounds dispatch, not D1 cancellation. A late write may still
+  // commit after rejection; it stays counted, with no retry.
   let timer;
   const started = performance.now();
   try {
@@ -124,6 +126,7 @@ function snapshot(row, environment) {
   };
 }
 
+/** Counts one request against the pool. `characters` is what the day must still have room for, not a charge; `left` is that room. */
 export async function admitRequest(environment, kind, characters = 0) {
   if (!configured(environment)) return deny('shared_pool_unavailable');
   if (!['terms', 'translations', 'meta', 'review'].includes(kind) || !Number.isSafeInteger(characters) || characters < 0 || characters > 2000 || (kind === 'translations' && characters === 0) || (kind === 'review' && characters !== 0)) return deny('shared_pool_unavailable');
@@ -138,16 +141,16 @@ export async function admitRequest(environment, kind, characters = 0) {
       Number(kind === 'review'), limits.reviewsPerDay,
     ).first());
   } catch {
-    // The reservation itself never answered, so nothing is known about the pool:
-    // fail closed before any upstream call. A reservation that commits late stays
-    // charged, and the caller is told only that the pool is unavailable.
+    // The admission itself never answered, so nothing is known about the pool:
+    // fail closed before any upstream call. An admission that commits late stays
+    // counted, and the caller is told only that the pool is unavailable.
     return deny('shared_pool_unavailable');
   }
   if (row !== null) {
     if (!validRow(row, environment) || row.second_key !== row.clock || row.minute_key !== Math.floor(row.clock / 60) || row.day_key !== Math.floor(row.clock / 86400)) return deny('shared_pool_unavailable');
-    return { ok: true, day: row.day_key };
+    return { ok: true, left: limits.charactersPerDay - row.character_used };
   }
-  // The reservation answered and declined, so the database is demonstrably live;
+  // The admission answered and declined, so the database is demonstrably live;
   // this read only names the refusal and can never grant admission. Its own
   // failure is therefore not an outage: under contention the classification read
   // is the statement most likely to pass the 1s deadline, and answering 503 there
@@ -170,20 +173,55 @@ export async function admitRequest(environment, kind, characters = 0) {
   } catch { return deny('shared_pool_busy', 1); }
 }
 
+/** Charges the characters of a result that is ready to be sent. Not `ok` means it must not be sent; `response` says why. */
 export async function chargeCharacters(environment, characters) {
-  if (characters <= 0) return { ok: true };
-  if (!configured(environment) || !Number.isSafeInteger(characters)) return { ok: false, reason: 'unavailable' };
-  const limits = environment.WUWATERM_RUNTIME_MODE === 'selfhost' ? environment.WUWATERM_LOCAL_LIMITS : POOL_LIMITS;
+  const { charactersPerDay } = environment.WUWATERM_RUNTIME_MODE === 'selfhost' ? environment.WUWATERM_LOCAL_LIMITS : POOL_LIMITS;
   try {
-    const row = await bounded(() => environment.DB.prepare(CHARGE_SQL).bind(characters, limits.charactersPerDay).first());
-    return row === null ? { ok: false, reason: 'exhausted' } : { ok: true, day: row.day_key };
-  } catch { return { ok: false, reason: 'unavailable' }; }
+    const row = await bounded(() => environment.DB.prepare(CHARGE_SQL).bind(characters, charactersPerDay).first());
+    if (row === null) return { ...deny('translation_pool_exhausted', 86400 - Math.floor(Date.now() / 1000) % 86400), exhausted: true };
+    return { ok: true, left: charactersPerDay - row.character_used };
+  } catch { return { ...deny('shared_pool_unavailable'), exhausted: false }; }
 }
 
-export async function refundCharacters(environment, day, characters) {
-  if (characters <= 0) return;
-  // A refund that does not land only leaves the pool over-charged.
-  try { await bounded(() => environment.DB.prepare(REFUND_SQL).bind(characters, day).first()); } catch { /* keep the charge */ }
+// The units charged for lately and how often each may go out again for that charge: a pause, a closed page, a lost connection or a
+// second one asks for the same text again. Kept in memory like the proxy's other caches, as a digest and a count, never stored: when
+// the process goes, a repeat is charged again. The count bounds what one charge can make Core translate.
+const paidUnits = new WeakMap();
+const PAID_UNITS_LIMIT = 512;
+const RESENDS_PER_CHARGE = 3;
+function paidUnit(environment, direction, text) {
+  if (!paidUnits.has(environment)) paidUnits.set(environment, new Map());
+  return { paid: paidUnits.get(environment), unit: sha256Hex(`${direction}\n${text}`) };
+}
+
+/** Whether a unit Core has only announced can be charged once it is finished. Writes nothing; `chargeUnit` decides, so no answer is a yes. */
+export async function unitFits(environment, direction, text) {
+  const { paid, unit } = paidUnit(environment, direction, text);
+  if (paid.has(unit)) return true;
+  try {
+    const row = await bounded(() => environment.DB.prepare(SNAPSHOT_SQL).first());
+    return snapshot(row, environment).characters.remaining >= Array.from(text).length;
+  } catch { return true; }
+}
+
+/** Charges one document unit that is ready to be sent, unless the same text was charged for lately. */
+export async function chargeUnit(environment, direction, text) {
+  const { paid, unit } = paidUnit(environment, direction, text);
+  // While a charge is being written its promise stands in for the count, and a second stream with the same unit waits for the answer.
+  // There is none when the first caller left and the Worker ended that request: the write may have landed, so the unit counts as charged.
+  const charging = paid.get(unit);
+  if (charging instanceof Promise) await bounded(() => charging).catch(() => paid.set(unit, RESENDS_PER_CHARGE));
+  const resends = paid.get(unit);
+  if (resends > 0) {
+    if (resends > 1) paid.set(unit, resends - 1); else paid.delete(unit);
+    return { ok: true };
+  }
+  const charge = chargeCharacters(environment, Array.from(text).length);
+  paid.set(unit, charge);
+  const charged = await charge;
+  if (charged.exhausted) paid.delete(unit); else paid.set(unit, RESENDS_PER_CHARGE);
+  if (paid.size > PAID_UNITS_LIMIT) paid.delete(paid.keys().next().value);
+  return charged;
 }
 
 export async function poolStatus(environment) {

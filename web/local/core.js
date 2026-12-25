@@ -8,7 +8,8 @@ export function coreAuth() {
 }
 export function admitRequest() { return { ok: true }; }
 export function chargeCharacters() { return { ok: true }; }
-export function refundCharacters() {}
+export function chargeUnit() { return { ok: true }; }
+export function unitFits() { return true; }
 export function sensitiveToUpstream() { return false; }
 export function runtimeEnvironment() { return environment; }
 

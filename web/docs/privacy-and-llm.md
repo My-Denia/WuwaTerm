@@ -31,7 +31,10 @@ The WuwaTerm application does not create visitor profiles or history and does
 not read, parse, store or infer visitor IP addresses. Its shared-pool row stores
 aggregate time windows, admitted request counts and translation input-character
 totals — not input, output, request IDs, browser identifiers or per-person
-allowances. Results remain in the current page. The review workbench asks before
+allowances. So that a part translated again after a lost connection is not
+charged twice, the Web server keeps the SHA-256 digest of the last 512 charged
+parts and how often each may still be sent without a charge, in process memory
+only: never the text, never in the database, cleared on restart. Results remain in the current page. The review workbench asks before
 link navigation when that page cannot restore the work from the manuscript
 imported in the visit. Cross-page links load full documents, so Back, Forward
 and reload request the browser's own warning; cancelling keeps the current work.

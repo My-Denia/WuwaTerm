@@ -44,8 +44,9 @@ and there is no SLA.
 the shared pool and its result is cached for a few minutes. An old service that
 answers 404 is treated as listing nothing. `/api/semantic-reviews` sends one
 paired segment to the service's model only when the service lists
-`semantic-review-v1`. It is charged as one translation, with characters equal to
-the longer side, and so shares the translation switch and daily allowance. When
+`semantic-review-v1`. It is counted as one translation, and a valid result is
+charged the characters of the longer side, so it shares the translation switch and
+daily allowance. Checking the same segment again is charged again. When
 the service does not list it, the Site answers 503 `semantic_review_unavailable`
 without charging anything. The public Site's Core does not list
 `semantic-review-v1` (the feature is experimental and off by default), so on the
@@ -292,8 +293,8 @@ and `Enter` selects the issue in the text box. Every handling step can be undone
 
 Segments are sent one at a time. A run can be paused and continued; a failed
 segment can be retried on its own. Only `shared_pool_busy`, which the Site returns
-before admitting (and charging) a request, waits for the stated time and then
-continues by itself. Every failure after admission was already charged and is never
+before admitting (and counting) a request, waits for the stated time and then
+continues by itself. Every failure after admission was already counted and is never
 resent automatically: an upstream rate limit stops the run at that segment until the
 user continues, a timeout or server error marks the segment failed for a manual
 retry, and two consecutive identical failures stop the run. A used-up daily quota
@@ -311,7 +312,7 @@ translation that lost its blank lines looks the same, and individual `untranslat
 `ready` segments can also be translated/retranslated from the segment list with alignments
 preserved and localized target edits remapped cleanly. Every run keeps
 the direction it started with: a reply for another direction is not used.
-Edits during a run never abort a request that is already charged; a result whose segment
+Edits during a run never abort a request that is already counted; a result whose segment
 text changed meanwhile is not used.
 
 When the two sides cannot be paired (`needs_manual_split`), the segment list shows
@@ -499,10 +500,10 @@ HTML cannot be forged by manuscript content.
 There is no per-visitor, per-IP or personal fair-use allowance. A single caller
 can exhaust the entire pool. D1 stores one singleton row of aggregate counters:
 second/minute/day window numbers and admitted request/input counts. It never
-stores or derives visitor identifiers, IPs, hashes, input, output, request IDs,
-accounts or history. No cleanup scheduler is required: the row is overwritten
-as active windows advance; inactive old aggregate windows can remain until
-another admission. This is not a time-based deletion promise.
+stores or derives visitor identifiers or IPs, and never stores hashes, input,
+output, request IDs, accounts or history. No cleanup scheduler is required: the
+row is overwritten as active windows advance; inactive old aggregate windows can
+remain until another admission. This is not a time-based deletion promise.
 
 | Boundary | Public beta ceiling |
 | --- | --- |
@@ -512,7 +513,7 @@ another admission. This is not a time-based deletion promise.
 | Translation | 30 admissions and 12,000 raw Unicode characters / UTC day |
 | Optional meta | 60 admissions / UTC day |
 | Review | 60 admissions / UTC day; does not increment translation or character counters |
-| Inputs | query <=200 trimmed Unicode characters; a translation request carries the whole manuscript, at most 200,000 characters, and is charged at most 2,000 of them; review source and target each <=2,000 raw characters; streamed body <=32,768 bytes (65,536 for reviews and structure checks, 4 MiB for document translation) |
+| Inputs | query <=200 trimmed Unicode characters; a translation request carries the whole manuscript, at most 200,000 characters, and is charged for each part it gets back; review source and target each <=2,000 raw characters; streamed body <=32,768 bytes (65,536 for reviews and structure checks, 4 MiB for document translation) |
 
 Terms, translations and reviews have independent daily counters. Disabling translation,
 exhausting its count or character pool, or VPS model unavailability does not
@@ -522,21 +523,41 @@ that omits the key is not a complete quota snapshot. Terms can still be busy und
 daily cap or infrastructure failure.
 
 One atomic conditional SQLite UPSERT checks and increments all applicable
-counters. No read-then-write race or partial multi-counter reservation.
+counters. No read-then-write race or partial multi-counter admission.
 Database clock determines the windows. Admission precedes exactly one BFF
-fetch. There is no automatic retry, and no refund on error, cancellation,
-ambiguous DB response or upstream timeout, with one exception:
-`/api/documents/translations` sends the whole manuscript and lets Core pick one
-unit of it. Admission reserves what is still untranslated, at most 2,000
-characters. The announced unit hands back the difference; a request that ends
-before any unit hands back the whole reservation, though one the caller leaves
-before Core has answered may not be refunded. Only the characters come back,
-never the request count, and only on the day that was charged. A refund that
-fails leaves the pool over-charged. Missing/invalid settings, missing D1, a failed
-reservation query and acquisition exceeding 1s fail closed, with no upstream
-call. Rejected requests do not count as admitted requests.
+fetch. There is no automatic retry, and the request count is never given back.
+Missing/invalid settings, missing D1, a failed admission query and acquisition
+exceeding 1s fail closed, with no upstream call. Rejected requests do not count
+as admitted requests.
 
-A reservation that answers "no" has already proved the database is live, so the
+Translation characters are charged with the result, so nothing is ever refunded:
+
+- Admission only checks that the day has room for the first unit (at most 2,000
+  characters, or what is still untranslated).
+- `/api/documents/translations` charges a unit once, when its translation is
+  finished and before it is forwarded. Announcements and drafts are free, so a
+  pause, a closed page, a lost connection, an upstream error or a reclaimed Worker
+  before that point costs no characters.
+- A unit that no longer fits the day is stopped when Core announces it; this only
+  reads the counters. Several streams can run into the limit together; none is sent
+  beyond it. A second stream with the same unit waits for the first one's charge.
+- A unit charged for lately goes out again without a new charge, up to three times
+  per charge: the client asks for the same text again when it lost the reply, or
+  when the user changed a term choice. The Worker keeps the SHA-256 of the
+  direction and text of the last 512 such units with a count, in memory only and
+  never in D1. After a restart, or on another Worker instance, a repeat is charged
+  again. Admission does not know which text is paid for, so it still refuses a
+  repeat when the day has no room for it.
+- A caller that leaves before a unit is finished has seen at most the draft of that
+  one unit. Closing the stream stops the model call in progress, which reads at most
+  11,000 characters of source. On the public Site the 12,000 characters charged in
+  one UTC day are therefore sent at most four times, 48,000 in all, and at most
+  60,000 more are shown as unfinished drafts (30 requests).
+- A charge that fails or times out withholds the translation and ends the stream
+  with a retryable error. The unit counts as charged, because the write may have
+  landed.
+
+An admission that answers "no" has already proved the database is live, so the
 read that only classifies that refusal cannot turn it into unavailability: when
 that read itself fails, the refusal is `429 shared_pool_busy` with a one-second
 retry, never `503 shared_pool_unavailable`.

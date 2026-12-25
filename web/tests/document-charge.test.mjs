@@ -1,0 +1,166 @@
+// What a document translation is charged, by the same cases over the public site's D1 and a self-host SQLite file.
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+import { createNodeEnvironment } from '../lib/runtime/node.js';
+import { POOL_LIMITS } from '../lib/shared-pool.js';
+import { proxyDocumentTranslationRequest } from '../lib/wuwaterm-proxy.js';
+import { frame, frames, SSE_HEADERS, units } from './helpers/document-fake.mjs';
+import { fixtureEnvironment } from './helpers/pool-fixture.mjs';
+
+const LIMIT = POOL_LIMITS.charactersPerDay;
+const stores = {
+  async 'public D1'() {
+    const mf = new Miniflare(convertV4MiniflareOptions({ workers: [{ name: 'pool', modules: true, script: 'export default {}', compatibilityDate: '2026-08-27', d1Databases: { DB: 'charge' } }], cf: false }));
+    const db = await mf.getD1Database('DB', 'pool');
+    const migrations = new URL('../drizzle/', import.meta.url);
+    for (const name of readdirSync(migrations).filter(n => n.endsWith('.sql')).sort()) await db.prepare(readFileSync(new URL(name, migrations), 'utf8')).run();
+    return { environment: fixtureEnvironment(db), close: () => mf.dispose() };
+  },
+  async 'self-host SQLite'() {
+    const root = mkdtempSync(join(tmpdir(), 'wuwaterm-charge-'));
+    const environment = createNodeEnvironment({
+      WUWATERM_RUNTIME_MODE: 'selfhost', WUWATERM_LOCAL_DB_PATH: join(root, 'pool.sqlite'), WUWATERM_TRANSLATION_ENABLED: 'true',
+      WUWATERM_API_BASE_URL: 'http://127.0.0.1:9000/', WUWATERM_SITE_DEVICE_TOKEN: 'SYNTHETIC_NODE_TEST_TOKEN',
+      WUWATERM_LOCAL_LIMIT_CHARACTERS_PER_DAY: String(LIMIT),
+    });
+    return { environment, close() { environment.DB.close(); environment.TM_DB.close?.(); rmSync(root, { recursive: true, force: true }); } };
+  },
+};
+
+const text = (...sizes) => sizes.map(([char, size]) => char.repeat(size)).join('\n\n');
+const translated = (_, unit) => `EN ${unit.core_start}`;
+
+for (const [name, open] of Object.entries(stores)) {
+  test(`${name}: a unit is charged once, when its translation is sent`, async t => {
+    const store = await open();
+    t.after(() => store.close());
+    const { environment } = store;
+    const one = async sql => environment.DB.prepare(sql).first();
+    const used = async () => (await one('SELECT character_used FROM shared_pool')).character_used;
+    const fill = left => one(`UPDATE shared_pool SET character_used = ${LIMIT - left} RETURNING id`);
+    /** One request; `answer` makes Core's frames, one chunk each. The minute gate is opened first: pacing is not what is tested here. */
+    const ask = async (source, { done = [], answer = body => frames(body, translated, { drafts: ['EN draft'] }) } = {}) => {
+      await one('UPDATE shared_pool SET second_key = 0, minute_key = 0 RETURNING id');
+      const input = { source, to: 'en', max_units: 100, include_drafts: true, ...(done.length ? { done } : {}) };
+      return proxyDocumentTranslationRequest({ environment, input, fetchImpl: async url => (url.pathname.endsWith('/v1/capabilities')
+        ? Response.json({ api_version: 'v1', capabilities: ['document-translation-v1'], request_id: 'cap' })
+        : new Response(ReadableStream.from(answer(input)).pipeThrough(new TextEncoderStream()), { headers: SSE_HEADERS })) });
+    };
+    const read = async (source, options) => (await ask(source, options)).text();
+    const sent = reply => [...reply.matchAll(/^event: segment/gmu)].length;
+
+    const source = text(['北', 204], ['南', 1597], ['东', 218]);
+    const done = units({ source }).slice(0, 2).map(unit => ({ start: unit.start, end: unit.end, origin: 'machine', target: 'EN' }));
+    const failing = body => [...frames(body, translated, { drafts: ['EN draft'] }).slice(0, -2),
+      frame('error', { request_id: 'r', code: 'llm_unavailable', message: 'down', retryable: true, usage: { model_calls: 1 } })];
+
+    await t.test('drafts are free, however the unit ends', async () => {
+      const reader = (await ask(source, { answer: body => failing(body).slice(0, -1) })).body.getReader();
+      const decoder = new TextDecoder();
+      let seen = '';
+      while ((seen.match(/event: draft/gu) ?? []).length < 3) seen += decoder.decode((await reader.read()).value, { stream: true });
+      await reader.cancel();
+      assert.equal(await used(), 204 + 1597, 'left while unit 3 was on screen as a draft');
+      assert.match(await read(source, { done, answer: failing }), /llm_unavailable/u);
+      assert.equal(await used(), 204 + 1597, 'Core failed on unit 3 after a draft');
+    });
+
+    await t.test('a unit that was charged goes out again for nothing, up to three times', async () => {
+      assert.equal(sent(await read(source, { done })), 1);
+      assert.equal(await used(), 2019);
+      assert.equal(sent(await read(source, { done })), 1, 'its translation was lost on the way: resumed');
+      assert.equal(sent(await read(source)), 3, 'the page was closed: pasted again');
+      assert.equal(await used(), 2019);
+      assert.equal(sent(await read(source)), 3);
+      assert.equal(await used(), 2019);
+      assert.equal(sent(await read(source)), 3);
+      assert.equal(await used(), 2019 + 218, 'the fifth send of unit 3 is charged; units 1 and 2 are at their fourth');
+    });
+
+    await t.test('two connections with one request are charged once', async () => {
+      const before = await used();
+      const both = [await ask(text(['西', 300])), await ask(text(['西', 300]))];
+      for (const reply of await Promise.all(both.map(response => response.text()))) assert.equal(sent(reply), 1);
+      assert.equal(await used(), before + 300);
+    });
+
+    await t.test('a charge whose answer is lost withholds the translation, and the next try pays at most once', async () => {
+      const before = await used();
+      const { DB } = environment;
+      environment.DB = { prepare: sql => {
+        const statement = DB.prepare(sql);
+        if (!sql.includes('RETURNING character_used')) return statement;
+        return { bind: (...values) => ({ async first() { await statement.bind(...values).first(); throw Error('lost'); } }) };
+      } };
+      const refused = await read(text(['中', 300]));
+      environment.DB = DB;
+      assert.match(refused, /"code":"internal".*"retryable":true/u);
+      assert.equal(sent(refused), 0);
+      assert.equal(sent(await read(text(['中', 300]))), 1);
+      assert.equal(await used(), before + 300);
+    });
+
+    await t.test('the daily limit holds: a unit that does not fit is stopped before its first draft', async () => {
+      await fill(2000);
+      const reply = await read(text(['上', 1500], ['下', 1500]), { answer: body => frames(body, translated, { drafts: ['EN draft\n\nof the next unit'] }) });
+      assert.equal(sent(reply), 1);
+      assert.match(reply, /"code":"translation_pool_exhausted"/u);
+      assert.equal((reply.match(/event: draft/gu) ?? []).length, 1);
+      assert.equal(reply.includes('of the next unit'), false, 'a draft shows no more lines than its unit has');
+      assert.equal(await used(), LIMIT - 500);
+      const denied = await ask(text(['左', 600]));
+      assert.equal(denied.status, 429);
+      assert.equal((await denied.json()).reason, 'translation_pool_exhausted');
+
+      // Two requests admitted against the same room: the second to finish is refused, never sent beyond the limit.
+      await fill(2000);
+      const both = [await ask(text(['前', 1500])), await ask(text(['后', 1500]))];
+      const replies = await Promise.all(both.map(response => response.text()));
+      assert.deepEqual(replies.map(sent).sort(), [0, 1]);
+      assert.equal(await used(), LIMIT - 500);
+    });
+
+    await t.test('two streams with one unit are both refused when the day has no room left for it', async () => {
+      await fill(2000);
+      const both = [await ask(text(['内', 1500])), await ask(text(['内', 1500]))];
+      await fill(500);
+      assert.deepEqual((await Promise.all(both.map(response => response.text()))).map(sent), [0, 0]);
+      assert.equal(await used(), LIMIT - 500);
+    });
+
+    await t.test('a unit that is only announced costs nothing, also on a new day', async () => {
+      await fill(2000);
+      await read(text(['春', 1500], ['秋', 1500]), { answer: async function* (body) {
+        const [start, first, draft, segment, second, ...rest] = failing(body);
+        yield* [start, first, draft, segment];
+        await one('UPDATE shared_pool SET day_key = day_key - 1 RETURNING id');
+        yield* [second, ...rest];
+      } });
+      assert.equal((await one('SELECT character_used * (day_key = unixepoch() / 86400) AS today FROM shared_pool')).today, 0);
+      await one('UPDATE shared_pool SET day_key = unixepoch() / 86400 RETURNING id');
+    });
+
+    await t.test('a segment that arrives as the caller leaves is not charged', async () => {
+      await fill(LIMIT);
+      const early = (await ask(text(['夏', 1500]), { answer: body => [frames(body, translated).join('')] })).body.getReader();
+      for (const event of ['start', 'unit']) assert.match(new TextDecoder().decode((await early.read()).value), new RegExp(`event: ${event}`, 'u'));
+      await early.cancel();
+      const reader = (await ask(text(['夏', 1500]), { answer: async function* (body) {
+        const [start, unit, , segment] = frames(body, translated, { drafts: ['EN draft'] });
+        yield start + unit + segment.trimEnd();
+        await new Promise(() => {});
+      } })).body.getReader();
+      for (const event of ['start', 'unit']) assert.match(new TextDecoder().decode((await reader.read()).value), new RegExp(`event: ${event}`, 'u'));
+      const next = reader.read();
+      await new Promise(resolve => { setTimeout(resolve, 20); });
+      await reader.cancel();
+      assert.equal((await next).done, true);
+      await new Promise(resolve => { setTimeout(resolve, 50); });
+      assert.equal(await used(), 0);
+    });
+  });
+}

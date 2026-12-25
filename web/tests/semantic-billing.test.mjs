@@ -52,6 +52,7 @@ for (const [name, send] of [
       assert.equal(nextQueued(run), null);
       assert.equal(upstream.upstreamCalls(), 1);
       assert.equal(DB.row().translation_used, 1, 'one admission charged, no automatic resend');
+      assert.equal(DB.row().character_used, 0, 'no result, no characters');
     } finally { DB.close(); }
   });
 }

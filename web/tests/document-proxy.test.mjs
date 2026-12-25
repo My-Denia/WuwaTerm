@@ -1,7 +1,6 @@
 // The document route of the same-origin proxy: what the shared pool is charged, and what reaches the browser.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { POOL_LIMITS } from '../lib/shared-pool.js';
 import { parseDocumentTranslationRequest, proxyDocumentTranslationRequest } from '../lib/wuwaterm-proxy.js';
 import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
 
@@ -51,7 +50,7 @@ test('multiple units stream with explicit max_units, default omitted max_units t
   const response = await proxyDocumentTranslationRequest({ environment, input: { ...INPUT, max_units: 100 }, fetchImpl: upstream.fetchImpl });
   assert.equal(response.status, 200);
   assert.equal(upstream.sent[0].max_units, 100);
-  assert.equal(used(), 2000, 'admission reserves at most one unit (2,000 chars), not the whole document');
+  assert.equal(used(), 0, 'admission only checks that the day has room');
   upstream.stream().push(START, sse('unit', UNIT), SEGMENT, sse('unit', UNIT_TWO), SEGMENT_TWO, COMPLETE);
   const text = await response.text();
   assert.equal(used(), 3000);
@@ -68,97 +67,18 @@ test('multiple units stream with explicit max_units, default omitted max_units t
   await legacyRes.text();
 });
 
-test('two concurrent long streams share the pool without false exhaustion, and a stream stops cleanly at the daily boundary', async () => {
-  const { db, environment, used } = pool();
-  const upstreamA = core();
-  const resA = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: upstreamA.fetchImpl });
-  assert.equal(resA.status, 200);
-  assert.equal(used(), 2000);
-  db.advance(61);
-  const upstreamB = core();
-  const resB = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: upstreamB.fetchImpl });
-  assert.equal(resB.status, 200, 'second long-document user is admitted while first is still streaming');
-  assert.equal(used(), 4000);
-  upstreamA.stream().push(START, sse('unit', UNIT), SEGMENT, sse('unit', UNIT_TWO), SEGMENT_TWO, COMPLETE);
-  upstreamB.stream().push(START, sse('unit', UNIT), SEGMENT, sse('unit', UNIT_TWO), SEGMENT_TWO, COMPLETE);
-  await Promise.all([resA.text(), resB.text()]);
-  assert.equal(used(), 6000);
-
-  // Fill to 10,000 used (2,000 remaining), then stream a 3,000-char doc: unit 1 (1,500) lands and unit 2 (1,500) stops at the boundary.
-  for (let i = 0; i < 2; i += 1) {
-    db.advance(61);
-    const fillerUp = core();
-    const filler = await proxyDocumentTranslationRequest({ environment, input: { source: '潮'.repeat(2000), to: 'en' }, fetchImpl: fillerUp.fetchImpl });
-    const full = { start: 0, end: 2000, core_start: 0, core_end: 2000 };
-    fillerUp.stream().push(START, sse('unit', full), sse('segment', { ...full, text: 'ok', kind: 'llm', dictionary_miss: false }), COMPLETE);
-    await filler.text();
-  }
-  assert.equal(used(), POOL_LIMITS.charactersPerDay - 2000);
-  db.advance(61);
-  const tailUp = core();
-  const tail = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: tailUp.fetchImpl });
-  tailUp.stream().push(
-    START,
-    sse('unit', UNIT),
-    sse('draft', { start: UNIT.start, text: 'tide-draft\n\nunpaid-unit-two-draft' }),
-    SEGMENT,
-    sse('unit', UNIT_TWO),
-    sse('draft', { start: UNIT_TWO.start, text: 'secret-draft' }),
-    SEGMENT_TWO,
-  );
-  const text = await tail.text();
-  assert.equal([...text.matchAll(/event: segment/gu)].length, 1);
-  assert.match(text, /"code":"translation_pool_exhausted"/u);
-  assert.equal(text.includes('tide-draft'), true, 'paid unit 1 draft reaches client');
-  assert.equal(text.includes('unpaid-unit-two-draft'), false, 'metered unit 1 draft never leaks unit 2 text');
-  assert.equal(text.includes('secret-draft'), false, 'exhausted unit draft never reaches client');
-  assert.equal(text.includes('lamp'), false, 'exhausted unit segment never reaches client');
-  assert.equal(used(), POOL_LIMITS.charactersPerDay - 500);
-});
-
-test('a refund never lands on the next day, while subsequent units roll over UTC midnight and DB errors stay retryable', async () => {
-  const { db, environment, used } = pool();
+test('a stream that outlives its day charges the day on which each unit is finished', async () => {
+  const { db, environment } = pool();
   const upstream = core();
-  const late = await proxyDocumentTranslationRequest({ environment, input: { ...INPUT, max_units: 10 }, fetchImpl: upstream.fetchImpl });
-  const lateStream = upstream.stream();
+  const response = await proxyDocumentTranslationRequest({ environment, input: { ...INPUT, max_units: 10 }, fetchImpl: upstream.fetchImpl });
   db.advance(86400);
-  const next = await proxyDocumentTranslationRequest({ environment, input: { ...INPUT, max_units: 10 }, fetchImpl: upstream.fetchImpl });
-  upstream.stream().push(START, sse('unit', UNIT), SEGMENT, COMPLETE);
-  await next.text();
-  assert.equal(used(), 1500);
-  lateStream.push(START, sse('unit', { ...UNIT, core_end: 100 }), sse('segment', { ...UNIT, core_end: 100, text: 'x', kind: 'llm', dictionary_miss: false }), sse('unit', UNIT_TWO), SEGMENT_TWO, COMPLETE);
-  const rolledText = await late.text();
-  assert.doesNotMatch(rolledText, /translation_pool_exhausted/u);
-  assert.equal(used(), 3000, 'unit 0 refund ignored on new day; unit 2 charged cleanly on new day');
-
-  // A DB error on unit 2 reports retryable internal error, never translation_pool_exhausted.
-  db.advance(61);
-  const flakyEnv = {
-    ...environment,
-    DB: {
-      prepare(sql) {
-        const stmt = db.prepare(sql);
-        return {
-          bind(...args) { stmt.bind(...args); return this; },
-          async first() {
-            if (sql.includes('RETURNING day_key')) throw new Error('d1 unavailable');
-            return stmt.first();
-          },
-        };
-      },
-    },
-  };
-  const flakyUp = core();
-  const flakyRes = await proxyDocumentTranslationRequest({ environment: flakyEnv, input: { ...INPUT, max_units: 10 }, fetchImpl: flakyUp.fetchImpl });
-  flakyUp.stream().push(START, sse('unit', UNIT), SEGMENT, sse('unit', UNIT_TWO), SEGMENT_TWO);
-  const flakyText = await flakyRes.text();
-  assert.match(flakyText, /"code":"internal".*"retryable":true/u);
-  assert.doesNotMatch(flakyText, /translation_pool_exhausted/u);
-  assert.equal(flakyText.includes('lamp'), false);
-  assert.equal(used(), 4500);
+  upstream.stream().push(START, sse('unit', UNIT), SEGMENT, sse('unit', UNIT_TWO), SEGMENT_TWO, COMPLETE);
+  assert.match(await response.text(), /"status":"done"/u);
+  assert.equal(db.row().character_used, 3000);
+  assert.equal(db.row().translation_used, 0);
 });
 
-test('mid-unit complete(partial) preserves retry_after and refunds; mid-unit complete(done) is rejected; concurrent cancel never double-refunds', async () => {
+test('mid-unit complete(partial) keeps retry_after, mid-unit complete(done) is rejected, and neither is charged', async () => {
   const { db, environment, used } = pool();
   const up = core();
   const partialRes = await proxyDocumentTranslationRequest({ environment, input: { ...INPUT, max_units: 10 }, fetchImpl: up.fetchImpl });
@@ -173,50 +93,9 @@ test('mid-unit complete(partial) preserves retry_after and refunds; mid-unit com
   badDone.stream().push(START, sse('unit', UNIT), COMPLETE);
   assert.match(await badDoneRes.text(), /violated schema/u);
   assert.equal(used(), 0);
-
-  // Slow first-unit refund + concurrent cancel must never refund twice below the pre-request balance.
-  db.advance(61);
-  const preload = core();
-  const preRes = await proxyDocumentTranslationRequest({ environment, input: { source: '潮'.repeat(2000), to: 'en' }, fetchImpl: preload.fetchImpl });
-  const full = { start: 0, end: 2000, core_start: 0, core_end: 2000 };
-  preload.stream().push(START, sse('unit', full), sse('segment', { ...full, text: 'ok', kind: 'llm', dictionary_miss: false }), COMPLETE);
-  await preRes.text();
-  assert.equal(used(), 2000);
-
-  db.advance(61);
-  const slowEnv = {
-    ...environment,
-    DB: {
-      prepare(sql) {
-        const stmt = db.prepare(sql);
-        return {
-          bind(...args) { stmt.bind(...args); return this; },
-          async first() {
-            if (sql.includes('MAX(0')) await new Promise(r => setTimeout(r, 80));
-            return stmt.first();
-          },
-        };
-      },
-    },
-  };
-  const slowUp = core();
-  const smallUnit = { start: 0, end: 10, core_start: 0, core_end: 10 };
-  const slowRes = await proxyDocumentTranslationRequest({ environment: slowEnv, input: { ...INPUT, max_units: 10 }, fetchImpl: slowUp.fetchImpl });
-  const reader = slowRes.body.getReader();
-  const dec = new TextDecoder();
-  slowUp.stream().push(START, sse('unit', smallUnit), sse('draft', { start: 0, text: 'x' }));
-  // Read start, unit, and both liveness keepalive probes; the next read enters slow refundCharacters.
-  let seen = '';
-  while ((seen.match(/: keepalive/gu)?.length ?? 0) < 2) seen += dec.decode((await reader.read()).value, { stream: true });
-  const pendingRead = reader.read().catch(() => {});
-  await new Promise(r => setTimeout(r, 70));
-  await reader.cancel();
-  await pendingRead;
-  await new Promise(r => setTimeout(r, 120));
-  assert.equal(used(), 2000, 'balance never drops below pre-request usage');
 });
 
-test('a request that ends before any unit hands every character back, and invalid unit/segment order is rejected', async () => {
+test('a request that ends before a translation is finished charges no characters, and invalid unit/segment order is rejected', async () => {
   const { db, environment, used } = pool();
   const refusals = [
     () => { throw new Error('network'); },
@@ -250,55 +129,6 @@ test('a request that ends before any unit hands every character back, and invali
     assert.equal(used(), 0, frames.at(-1));
   }
   assert.equal(db.row().translation_used, refusals.length + endings.length);
-});
-
-test('a caller that leaves is settled once: untranslated units never charge, drafted or delivered units stay charged', async () => {
-  const { db, environment, used } = pool();
-  const cases = [
-    [[START], 0],
-    [[START, sse('unit', UNIT)], 0],
-    [[START, sse('unit', UNIT), sse('draft', { start: 0, text: 'partial' })], 1500],
-    [[START, sse('unit', UNIT), SEGMENT, sse('unit', UNIT_TWO)], 1500],
-  ];
-  for (const [frames, expected] of cases) {
-    db.advance(86400);
-    const upstream = core();
-    const abort = new AbortController();
-    const response = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: upstream.fetchImpl, signal: abort.signal });
-    const reader = response.body.getReader();
-    const dec = new TextDecoder();
-    upstream.stream().push(...frames);
-    let received = '';
-    let eventCount = 0;
-    while (eventCount < frames.length) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      received += dec.decode(value, { stream: true });
-      eventCount = [...received.matchAll(/^event: /gmu)].length;
-    }
-    abort.abort();
-    await reader.cancel();
-    assert.equal(used(), expected);
-  }
-
-  // Unit 2 announced and even drafted on Core, but client cancels right when the liveness probe is emitted: unit 2 never charges.
-  db.advance(86400);
-  const upstream = core();
-  const abort = new AbortController();
-  const response = await proxyDocumentTranslationRequest({ environment, input: { ...INPUT, max_units: 10 }, fetchImpl: upstream.fetchImpl, signal: abort.signal });
-  const reader = response.body.getReader();
-  const dec = new TextDecoder();
-  upstream.stream().push(START, sse('unit', UNIT), SEGMENT, sse('unit', UNIT_TWO));
-  let text = '';
-  while (!text.includes('"core_start":1502')) text += dec.decode((await reader.read()).value, { stream: true });
-  assert.equal(used(), 1500, 'announcing unit 2 never pre-charges D1');
-  upstream.stream().push(sse('draft', { start: UNIT_TWO.start, text: 'unseen-draft' }), SEGMENT_TWO);
-  const probeChunk = dec.decode((await reader.read()).value, { stream: true });
-  assert.equal(probeChunk, ': keepalive\n\n');
-  assert.equal(used(), 1500, 'probe precedes unit 2 charge');
-  abort.abort();
-  await reader.cancel();
-  assert.equal(used(), 1500, 'cancelling on probe prevents charging unseen unit 2');
 });
 
 test('the upstream token never reaches the browser, and a request with nothing left to translate is not charged', async () => {
@@ -342,7 +172,7 @@ test('idle timeout disconnects a silent stream while active frames keep a long s
   assert.match(silentText, /timed out/u);
   assert.equal(used(), 1500);
 
-  // Once a draft reaches the client, stalling past idle timeout keeps that unit charged.
+  // A draft on screen is not a translation: stalling after it charges nothing.
   db.advance(61);
   const drafted = core();
   const draftedRes = await proxyDocumentTranslationRequest({
@@ -351,7 +181,7 @@ test('idle timeout disconnects a silent stream while active frames keep a long s
   drafted.stream().push(START, sse('unit', UNIT), sse('draft', { start: 0, text: 'FULL' }));
   const draftedText = await draftedRes.text();
   assert.match(draftedText, /FULL/u);
-  assert.equal(used(), 3000);
+  assert.equal(used(), 1500);
 });
 
 test('only this route takes a body as large as a whole manuscript', async () => {
