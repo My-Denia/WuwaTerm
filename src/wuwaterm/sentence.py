@@ -38,7 +38,6 @@ from .document_anchor import bounded_anchor_fields
 from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_MAX_SCALARS,
-    DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS,
     DomainKnowledgeCandidate,
     StructuredEntityFact,
 )
@@ -814,7 +813,6 @@ class SentenceTranslator:
         structured_facts: Sequence[StructuredEntityFact] = (),
         segment_offsets: Sequence[int] = (0,),
         single_newline_paragraphs: bool = False,
-        max_chars: int | None = None,
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
     ) -> CompactDomainKnowledgeRender:
@@ -839,7 +837,6 @@ class SentenceTranslator:
             segment_offsets=segment_offsets,
             single_newline_paragraphs=single_newline_paragraphs,
             templates=current_prompt_templates(),
-            max_chars=max_chars,
             max_candidates=max_candidates,
             max_scalars=max_scalars,
         )
@@ -2282,7 +2279,6 @@ class SentenceTranslator:
             source_text=source_text, locked=merged_locked,
             to_chinese=to_chinese, context=context, kb_candidates=merged_kb,
             structured_facts=merged_facts, single_newline_paragraphs=False,
-            max_chars=min(DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS * m, 3200),
             max_candidates=min(DEFAULT_MAX_CANDIDATES * m, 32),
             max_scalars=min(DEFAULT_MAX_SCALARS * m, 1600),
         )

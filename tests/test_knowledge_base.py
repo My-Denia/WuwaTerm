@@ -827,9 +827,6 @@ def test_translation_recovers_only_standalone_names_without_displacing_evidence(
     assert render_compact_domain_knowledge(prompt, to_chinese=True).lines == (
         "Aster=紫菀", "Silver Comet=银彗星",
     )
-    tight = render_compact_domain_knowledge(prompt, to_chinese=True, max_chars=16)
-    assert tight.lines == ("Aster=紫菀",)
-    assert [ref.source for ref in tight.references] == ["Aster"]
 
     conflict = _cand("e", "Aster", zh="星辰", en="Aster", score=0.95)
     assert evaluate_knowledge_admission(

@@ -14,12 +14,10 @@ import pytest
 from wuwaterm.domain_knowledge import (
     DomainKnowledgeCandidate,
     StructuredEntityFact,
-    compact_domain_knowledge_char_cap,
     prepare_prompt_domain_knowledge_candidates,
 )
 from wuwaterm.term_preparation import TermOccurrence, TermReference
 from wuwaterm.translation_plan import (
-    DOMAIN_KNOWLEDGE_HEADER,
     RequestPolicy,
     TranslationPlan,
     _find_surface_span,
@@ -155,72 +153,6 @@ def test_single_knowledge_admission_and_prompt_references_one_to_one(
     assert built.domain_knowledge_render.references == (kb_record,)
     spec = build_translation_request_spec(with_render, policy=RequestPolicy(), model="m")
     assert spec.rendered_prompt_references == built.rendered_references
-
-
-def _english_source_with_terms(length: int = 1500) -> str:
-    prefix = "TermA TermB "
-    return prefix + "a" * (length - len(prefix))
-
-
-def test_budget_trimmed_kb_render_matches_prompt_and_references_one_to_one() -> None:
-    source = _english_source_with_terms(100)
-    char_cap = compact_domain_knowledge_char_cap(source)
-    assert char_cap == 200
-    candidate_a = _kb_candidate(
-        source, "TermA", "甲" * 120, "element", entity_id="element:a", gloss=""
-    )
-    candidate_b = _kb_candidate(
-        source, "TermB", "乙" * 120, "element", entity_id="element:b", gloss=""
-    )
-
-    partial_plan = TranslationPlan(
-        source_text=source,
-        prepared_text=source,
-        locked_text=source,
-        locks=(),
-        references=(),
-        to_chinese=True,
-        domain_knowledge_candidates=(candidate_a, candidate_b),
-        knowledge_revision="a" * 64,
-    )
-    partial_built = build_translation_prompt(partial_plan)
-    render = partial_built.domain_knowledge_render
-    assert render is not None
-    # The second row would exceed the 200-char short-source ceiling; only the
-    # first line, candidate and reference survive together.
-    assert len(render.lines) == 1
-    assert [c.entity_id for c in render.selected_candidates] == ["element:a"]
-    assert len(render.references) == 1
-    assert len(render.body) <= char_cap
-    kb_items = [i for i in partial_built.rendered_references.items if i.kind == "domain_knowledge"]
-    assert kb_items == list(render.references)
-    system = partial_built.messages[0]["content"]
-    assert DOMAIN_KNOWLEDGE_HEADER in system
-    assert "TermA=" in system and "TermB=" not in system
-    assert partial_built.rendered_references.knowledge_revision == "a" * 64
-
-    # Every KB row is too expensive for the same budget: prompt, references and
-    # kb_revision all drop the KB together.
-    candidate_a_big = _kb_candidate(
-        source, "TermA", "甲" * 200, "element", entity_id="element:a-big", gloss=""
-    )
-    candidate_b_big = _kb_candidate(
-        source, "TermB", "乙" * 200, "element", entity_id="element:b-big", gloss=""
-    )
-    dropped_plan = dataclasses.replace(
-        partial_plan, domain_knowledge_candidates=(candidate_a_big, candidate_b_big)
-    )
-    dropped_built = build_translation_prompt(dropped_plan)
-    dropped_render = dropped_built.domain_knowledge_render
-    assert dropped_render is not None
-    assert dropped_render.selected_candidates == ()
-    assert dropped_render.lines == () and dropped_render.references == ()
-    assert dropped_render.block == ""
-    assert DOMAIN_KNOWLEDGE_HEADER not in dropped_built.messages[0]["content"]
-    assert not any(
-        item.kind == "domain_knowledge" for item in dropped_built.rendered_references.items
-    )
-    assert dropped_built.rendered_references.knowledge_revision is None
 
 
 def _motorbike_candidates(
@@ -546,93 +478,6 @@ def test_prompt_context_gate_uses_weak_and_strong_reference_positions() -> None:
     assert "Heron=" not in ns18_built.domain_knowledge_render.body
 
 
-def test_render_cap_drops_tags_before_base_and_dossier_and_ranks_reliable_first() -> None:
-    # At the 800-char ceiling, tags drop first so anchored dossiers
-    # and all fitting base lines survive, and reliable candidates stay ahead of
-    # weaker aliases.
-    source = (
-        "Wuthering Waves Changli TermA TermB TermC TermD TermE WeakX "
-        + "a" * 300
-    )
-    assert compact_domain_knowledge_char_cap(source) == 800
-    dossier = StructuredEntityFact(
-        entity_id="resonator:1205",
-        surface="Changli",
-        hint="性别: 女; 共鸣能力: 丹煌离火; 衣装: 桂枝宁芙; " + "档" * 80,
-        anchored=True,
-    )
-    reliable_phrase = DomainKnowledgeCandidate(
-        entity_id="official_phrase:甲:TermA",
-        source_surface="TermA",
-        zh="甲" * 100,
-        en="TermA",
-        entity_type="official_phrase",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=2.0,
-        matched_source_spans=((source.index("TermA"), source.index("TermA") + 5),),
-        evidence_tier="exact_surface",
-        requires_domain_context=True,
-    )
-    reliable_entities = tuple(
-        DomainKnowledgeCandidate(
-            entity_id=f"term:{label}",
-            source_surface=label,
-            zh=f"译{label}" + "字" * 120,
-            en=label,
-            entity_type="term",
-            trust_tier="official_authoritative",
-            retrieval_channel="lexical_alias",
-            score=0.9 - idx * 0.05,
-            matched_source_spans=((source.index(label), source.index(label) + len(label)),),
-            evidence_tier="exact_surface",
-            requires_domain_context=True,
-        )
-        for idx, label in enumerate(("TermB", "TermC", "TermD", "TermE"))
-    )
-    weak = DomainKnowledgeCandidate(
-        entity_id="echo_skill:weak",
-        source_surface="WeakX",
-        zh="弱译" + "弱" * 30,
-        en="WeakX",
-        entity_type="echo_skill",
-        trust_tier="community_curated",
-        retrieval_channel="lexical_alias",
-        score=0.05,
-        matched_source_spans=((source.index("WeakX"), source.index("WeakX") + 5),),
-        evidence_tier="exact_alias",
-    )
-    # Pass weak first in the unsorted input to verify admission ranks reliable
-    # official entries ahead of weak aliases before rendering.
-    admitted = prepare_prompt_domain_knowledge_candidates(
-        source,
-        (weak, *reliable_entities, reliable_phrase),
-        max_scalars=1600,
-    )
-    render = render_compact_domain_knowledge(
-        admitted,
-        to_chinese=True,
-        source_text=source,
-        structured_facts=(dossier,),
-    )
-    assert len(render.body) <= 800
-    assert render.background_facts and render.lines[0].startswith("Changli — ")
-    ids = [c.entity_id for c in render.selected_candidates]
-    assert ids[:5] == [
-        "official_phrase:甲:TermA",
-        "term:TermB",
-        "term:TermC",
-        "term:TermD",
-        "term:TermE",
-    ]
-    if "echo_skill:weak" in ids:
-        assert ids.index("echo_skill:weak") > ids.index("term:TermE")
-    # The base lines leave too little room for every tag.
-    assert not render.lines[5].endswith("]")
-    # No tag may appear without its base line.
-    assert all("=" in line for line in render.lines[1:])
-
-
 def test_entity_gloss_never_reaches_prompt_or_reference() -> None:
     source = "鸣潮 Focus 在此。"
     start = source.index("Focus")
@@ -657,15 +502,7 @@ def test_entity_gloss_never_reaches_prompt_or_reference() -> None:
     assert [reference.gloss for reference in render.references] == [None]
 
 
-def test_long_source_scales_the_char_cap_and_shares_it_with_unlocked_kb_entities() -> None:
-    # Short sources (<= 120 chars) cap at 200 chars; longer sources use the
-    # uniform 800-char ceiling, and an explicit caller cap wins.
-    assert compact_domain_knowledge_char_cap("x" * 120) == 200
-    assert compact_domain_knowledge_char_cap("x" * 121) == 800
-    assert compact_domain_knowledge_char_cap("x" * 1500) == 800
-    assert compact_domain_knowledge_char_cap("x" * 4000) == 800
-    assert compact_domain_knowledge_char_cap("x" * 100, max_chars=500) == 500
-
+def test_background_facts_and_kb_entries_render_one_line_and_one_reference_each() -> None:
     names = ["漂泊者", "今汐", "椿", "守岸人", "长离", "珂莱塔"]
     filler = "鸣潮世界的旅途见闻与风土记录。" * 400
     source = ((" ".join(names) + " " + filler)[:3900] + " " + "科考摩托 " * 6)[:4000]
@@ -696,7 +533,6 @@ def test_long_source_scales_the_char_cap_and_shares_it_with_unlocked_kb_entities
     assert "科考摩托=Expedition Motorbike" in render.body
     assert [c.entity_id for c in render.selected_candidates] == ["loading_tip:201107"]
     assert render.background_facts
-    assert len(render.body) <= 800
     # Prompt lines, references, selected candidates and background facts stay 1:1.
     assert len(render.lines) == len(render.references)
     assert len(render.references) == len(render.background_facts) + len(
