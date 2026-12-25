@@ -74,7 +74,7 @@ const cases = [
   ['paired by hand with the translation of another among its own', [pasted, target('\n\nD. Dee.', ''), target('A2.', 'A2.\nD. Dee.'), align(0, 0)],
     ['A1.\nA2.\nD. Dee.\nA3.', APART, APART, APART]],
   ['another translation moved into a pair made by hand', [align(0, 0), target('\n\nD. Dee.', ''), target('A1.', 'A1.\n\nD. Dee.\n')], [APART, APART, APART, APART]],
-  ['joined with the next one after it was paired by hand', [align(0, 0), target('A3.\n\nB.', 'A3. B.')], ['A1.\nA2.\nA3.', APART, APART, APART]],
+  ['joined with the next one after it was paired by hand, and that one changed', [align(0, 0), target('A3.\n\nB.', 'A3. B.'), target('B.', 'Bee.')], ['A1.\nA2.\nA3.', APART, APART, APART]],
   ['… and the source of that one moved into the pair', [align(0, 0), target('A3.\n\nB.', 'A3. B.'), source('乙。\n\n', ''), source('甲二。', '甲二。\n乙。')],
     [APART, APART, APART]],
   ['a line moved out of a pair made by hand, then another pair made', [align(0, 0), target('A1.\n', ''), target('B.', 'B.\nA1.'), align(2, 2)],
