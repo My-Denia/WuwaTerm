@@ -66,9 +66,6 @@ fn unlist(line: &str) -> &str {
 }
 
 fn speaker(line: &str) -> Option<&str> {
-    if !line.contains([':', '：']) {
-        return None;
-    }
     let (label, body) = unlist(line).split_once([':', '：'])?;
     let label = label.trim();
     let label = heading(label)
@@ -264,9 +261,6 @@ fn proper(text: &str, minimum: usize) -> bool {
 }
 
 fn quoted(line: &str) -> Option<(&str, bool)> {
-    if !line.contains(['《', '“', '「', '『', '"']) {
-        return None;
-    }
     let mut spans = QUOTE.captures_iter(line);
     let m = spans.next()?;
     if spans.next().is_some() {
@@ -299,9 +293,6 @@ fn han(s: &str) -> bool {
 }
 
 fn whole(line: &str) -> Option<(&str, &str)> {
-    if !line.contains(['(', '（']) {
-        return None;
-    }
     let m = WHOLE.captures(unlist(line))?;
     let sides = (m.get(1)?.as_str().trim(), m.get(2)?.as_str().trim());
     [sides.0, sides.1]
@@ -311,9 +302,6 @@ fn whole(line: &str) -> Option<(&str, &str)> {
 }
 
 fn annotation(line: &str) -> Option<(&str, &str)> {
-    if !line.contains(['(', '（']) {
-        return None;
-    }
     let mut matches = ANNOTATION.captures_iter(line);
     let m = matches.next()?;
     if matches.next().is_some() {
@@ -330,9 +318,6 @@ fn annotation(line: &str) -> Option<(&str, &str)> {
 }
 
 fn brackets(a: &str, b: &str) -> Option<Pair> {
-    if !a.contains(['(', '（']) && !b.contains(['(', '（']) {
-        return None;
-    }
     let pair = match (whole(a), whole(b)) {
         (Some((x, y)), Some((u, v))) if x == u => (y, v),
         (Some((x, y)), Some((u, v))) if y == v || (x == v && y == u) => (x, u),
@@ -370,8 +355,8 @@ fn title(line: &str) -> Option<&str> {
 
 // Keep all local observations for review. Only the ledger applies first-wins.
 pub(crate) fn candidates(source: &str, target: &str) -> Vec<Pair> {
-    if !source.bytes().any(|b| b == b'\n' || b == b'\r')
-        && !target.bytes().any(|b| b == b'\n' || b == b'\r')
+    if memchr::memchr2(b'\n', b'\r', source.as_bytes()).is_none()
+        && memchr::memchr2(b'\n', b'\r', target.as_bytes()).is_none()
     {
         if source.is_empty() || target.is_empty() {
             return vec![];
@@ -420,7 +405,7 @@ pub(crate) fn candidates(source: &str, target: &str) -> Vec<Pair> {
 }
 
 fn strip_nul_and_cr(text: String) -> String {
-    if !text.bytes().any(|b| b == b'\0' || b == b'\r') {
+    if memchr::memchr2(b'\0', b'\r', text.as_bytes()).is_none() {
         return text;
     }
     text.replace('\0', "")
