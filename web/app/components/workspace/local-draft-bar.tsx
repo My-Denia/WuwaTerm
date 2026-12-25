@@ -3,7 +3,7 @@
 import { formatDraftTimestamp, type LocalDraftSummary } from '../../../lib/local-draft';
 import { fill, msg } from '../../../lib/messages';
 import type { UiLanguage } from '../../../lib/ui-language';
-import type { LocalDraftControls } from './use-local-draft';
+import type { LocalDraftControls, LocalDraftStatus } from './use-local-draft';
 
 const VISIBLE_RECOVERY_LIMIT = 3;
 
@@ -63,13 +63,15 @@ export function LocalDraftBar({
   const ld = msg(lang).localDraft;
   const { supported, enabled, status, savedAt, recoverable } = localDraft;
 
-  const errorLine = status === 'quota'
-    ? ld.errorQuota
-    : status === 'restore_failed'
-      ? ld.errorRestoreFailed
-      : status === 'failed'
-        ? ld.errorFailed
-        : '';
+  const errorLines: Partial<Record<LocalDraftStatus, string>> = {
+    quota: ld.errorQuota,
+    failed: ld.errorFailed,
+    not_serializable: ld.errorNotSerializable,
+    delete_failed: ld.errorDeleteFailed,
+    restore_failed: ld.errorRestoreFailed,
+    restore_missing: ld.errorRestoreMissing,
+  };
+  const errorLine = errorLines[status] ?? '';
 
   if (quick && recoverable.length === 0 && !errorLine) return null;
 
@@ -82,13 +84,7 @@ export function LocalDraftBar({
     statusLine = fill(ld.savedAt, { time: formatDraftTimestamp(savedAt, lang) });
   } else if (status === 'cleared') statusLine = ld.cleared;
 
-  const showClear = enabled && (
-    status === 'saved'
-    || recoverable.length > 0
-    || status === 'quota'
-    || status === 'failed'
-    || status === 'restore_failed'
-  );
+  const showClear = enabled && (status === 'saved' || recoverable.length > 0 || Boolean(errorLine));
   const primary = recoverable.slice(0, VISIBLE_RECOVERY_LIMIT);
   const folded = recoverable.slice(VISIBLE_RECOVERY_LIMIT);
 

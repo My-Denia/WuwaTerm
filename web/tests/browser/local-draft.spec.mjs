@@ -48,11 +48,11 @@ async function openTab(page) {
   await openManuscript(page, { review: false });
 }
 
-test('1. enabling with existing content saves immediately, and clicking Restore after reload adopts the same record', async ({ page }) => {
+test('1. enabling with existing content saves immediately, and restoring drafts keeps replaced drafts on disk (H)', async ({ context, page }) => {
   await openTab(page);
   // Enter manuscript content BEFORE turning the toggle on (catches lock deadlock on enable-with-content).
-  await fillEditor(page, '#review-source', '今汐在今州城巡视。');
-  await fillEditor(page, '#review-target', 'Jinhsi patrols Jinzhou City.');
+  await fillEditor(page, '#review-source', '稿件甲：今汐在今州城巡视。');
+  await fillEditor(page, '#review-target', 'Draft A: Jinhsi patrols Jinzhou City.');
   await page.waitForTimeout(300);
 
   await page.getByTestId('local-draft-toggle').check();
@@ -62,22 +62,42 @@ test('1. enabling with existing content saves immediately, and clicking Restore 
   expect(before.drafts).toHaveLength(1);
   const originalId = before.drafts[0].id;
 
+  // Create two more drafts (乙, 丙) in separate tabs and close them so all three sit in IndexedDB.
+  for (const [src, tgt] of [['稿件乙：长离在虹镇查看线索。', 'Draft B'], ['稿件丙：漂泊者前往黑海岸。', 'Draft C']]) {
+    const extra = await context.newPage();
+    await openTab(extra);
+    await fillEditor(extra, '#review-source', src);
+    await fillEditor(extra, '#review-target', tgt);
+    await expect(extra.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器', { timeout: 10_000 });
+    await extra.close();
+  }
+
   // Reload lands on quick mode where only the recovery bar is shown (toggle is manuscript-only).
   await page.reload();
   await expect(page.locator('.document-workspace')).toHaveAttribute('data-mode', 'quick');
   await expect(page.getByTestId('local-draft-toggle')).toHaveCount(0);
   await expect(page.getByTestId('local-draft-recovery')).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByTestId('local-draft-recovery')).toContainText('今汐在今州城巡视');
+  await expect(page.locator('.local-draft-recovery-item')).toHaveCount(3);
 
-  // Click Restore: recovers full manuscript into manuscript mode and takes over the original record id.
-  await page.getByTestId('local-draft-restore-btn').click();
-  await expectEditorValue(page, '#review-source', '今汐在今州城巡视。', { timeout: 15_000 });
-  await expectEditorValue(page, '#review-target', 'Jinhsi patrols Jinzhou City.');
-  await expect(page.getByTestId('local-draft-recovery')).toHaveCount(0);
-  await expect.poll(async () => {
-    const s = await readStorage(page);
-    return { count: s.drafts.length, id: s.drafts[0]?.id };
-  }, { timeout: 10_000 }).toEqual({ count: 1, id: originalId });
+  // Restore 甲 -> 乙 -> 丙 in turn (confirming replacement); all three drafts must stay on disk.
+  await page.locator('.local-draft-recovery-item', { hasText: '稿件甲' }).getByTestId('local-draft-restore-btn').click();
+  await expectEditorValue(page, '#review-source', '稿件甲：今汐在今州城巡视。', { timeout: 15_000 });
+  await expectEditorValue(page, '#review-target', 'Draft A: Jinhsi patrols Jinzhou City.');
+  await expect.poll(async () => (await readStorage(page)).drafts.length, { timeout: 10_000 }).toBe(3);
+
+  const confirmReplace = async (label, expectedSrc) => {
+    await page.locator('.local-draft-recovery-item', { hasText: label }).getByTestId('local-draft-restore-btn').click();
+    await page.locator('dialog[open]').getByRole('button', { name: msg('zh').review.importReplaceConfirm, exact: true }).click();
+    await expectEditorValue(page, '#review-source', expectedSrc, { timeout: 15_000 });
+  };
+  await confirmReplace('稿件乙', '稿件乙：长离在虹镇查看线索。');
+  await confirmReplace('稿件丙', '稿件丙：漂泊者前往黑海岸。');
+
+  const afterH = await readStorage(page);
+  expect(afterH.drafts).toHaveLength(3);
+  expect(afterH.drafts.some(d => d.id === originalId && d.text.includes('稿件甲'))).toBe(true);
+  expect(afterH.drafts.some(d => d.text.includes('稿件乙'))).toBe(true);
+  expect(afterH.drafts.some(d => d.text.includes('稿件丙'))).toBe(true);
 });
 
 test('2. continuous typing flushes to disk within the 5s max-wait without pausing', async ({ page }) => {
@@ -145,7 +165,7 @@ test('4. turning off clears the table and stops another open tab from writing', 
   await page2.close();
 });
 
-test('5. two tabs editing simultaneously never overwrite each other', async ({ context, page }) => {
+test('5. two tabs never overwrite or delete each other’s live draft even from a stale recovery list (J)', async ({ context, page }) => {
   await openTab(page);
   await page.getByTestId('local-draft-toggle').check();
   await fillEditor(page, '#review-source', '第一章原文。');
@@ -168,6 +188,35 @@ test('5. two tabs editing simultaneously never overwrite each other', async ({ c
       && texts.some(t => t.includes('Chapter 2 target.'));
   }, { timeout: 10_000 }).toBe(true);
   await page2.close();
+
+  // Scenario J: close page1’s draft so two fresh tabs both list it; tab A restores and edits it;
+  // tab B tries both item Delete and Clear local draft from its stale list — tab A’s live draft must survive.
+  await page.reload();
+  await openManuscript(page, { review: false });
+  const tabB = await context.newPage();
+  await openTab(tabB);
+  await expect(page.locator('.local-draft-recovery-item', { hasText: '第一章原文' })).toBeVisible({ timeout: 10_000 });
+  await expect(tabB.locator('.local-draft-recovery-item', { hasText: '第一章原文' })).toBeVisible({ timeout: 10_000 });
+
+  await page.locator('.local-draft-recovery-item', { hasText: '第一章原文' }).getByTestId('local-draft-restore-btn').click();
+  await expectEditorValue(page, '#review-source', '第一章原文。', { timeout: 15_000 });
+  await fillEditor(page, '#review-target', 'Chapter 1 edited live.');
+  await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器', { timeout: 10_000 });
+
+  // Stale item Delete on tabB must skip the locked live draft and refresh tabB’s list.
+  await tabB.locator('.local-draft-recovery-item', { hasText: '第一章原文' }).getByTestId('local-draft-delete-item-btn').click();
+  await expect(tabB.locator('.local-draft-recovery-item', { hasText: '第一章原文' })).toHaveCount(0, { timeout: 10_000 });
+  expect((await readStorage(page)).drafts.some(d => d.text.includes('Chapter 1 edited live.'))).toBe(true);
+
+  // Stale Clear local draft on tabB deletes only unheld drafts (Chapter 2), never tabA’s live draft.
+  await tabB.getByTestId('local-draft-clear').click();
+  await expect(tabB.getByTestId('local-draft-status')).toContainText('已清除本机草稿', { timeout: 10_000 });
+  await expect.poll(async () => {
+    const texts = (await readStorage(page)).drafts.map(d => d.text);
+    return texts.length === 1 && texts[0].includes('Chapter 1 edited live.');
+  }, { timeout: 10_000 }).toBe(true);
+  await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器');
+  await tabB.close();
 });
 
 test('6. default off writes zero storage; when enabled, saved draft excludes personal termbase and TM', async ({ page }) => {

@@ -153,12 +153,13 @@ arrives, expires with the UTC day, no user text), and — when you opt in to
 **Auto-save draft in this browser** (off by default) — that toggle plus
 manuscript-mode `.wuwaterm` drafts in `IndexedDB` (saved about 1 second after
 pausing and every 5 seconds while typing, never uploaded, never standalone My
-terms or Translation memory, restored with one click on reload, and cleared
-immediately when turned off). The page can show whether current work still
+terms or Translation memory, restored with one click on reload; replaced
+manuscripts remain as recoverable drafts; turning the switch off clears all
+stored drafts immediately). The page can show whether current work still
 matches the latest manuscript download, the file imported in this visit, or a
 browser-local draft, but it cannot confirm that download reached disk. Link
-departures ask first when the work cannot be restored from that imported file
-(or has not yet been written to a browser draft). Cross-page links use full
+departures ask first only when the current work matches neither the imported
+manuscript nor the latest browser draft. Cross-page links use full
 document navigation so browser Back, Forward and reload request the browser's
 own warning when unsaved work remains. Cancelling retains the manuscript,
 decisions and reports. An abrupt close or crash can still discard the page (or

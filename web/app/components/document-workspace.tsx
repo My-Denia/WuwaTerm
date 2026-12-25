@@ -603,7 +603,7 @@ export function DocumentWorkspace() {
     importedCanonical, downloadedCanonical, localDraftSavedCanonical, resetSignal, checkInFlight, sidebarUnsaved,
   });
   const localDraft = useLocalDraft({
-    doc, quick, holdsWork, draft, canonical, computeCanonicalAsync, saveView,
+    doc, quick, documentEpoch, holdsWork, draft, canonical, computeCanonicalAsync, saveView,
     onSavedCanonicalChange: setLocalDraftSavedCanonical,
     onNeedsConfirm: (workfile, localDraftSummary) => setPendingImport({ kind: 'workfile', workfile, localDraftSummary }),
   });

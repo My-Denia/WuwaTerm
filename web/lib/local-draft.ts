@@ -1,6 +1,5 @@
 // Opt-in browser-local manuscript draft persistence (IndexedDB + Web Locks + localStorage flag).
 // Default OFF: touches zero browser storage until enabled. Zero React imports.
-import { MAX_V3_WORKFILE_BYTES } from './manuscript.js';
 import { numberLocale, type UiLanguage } from './ui-language.ts';
 import type { ImportFileLike } from './workbench-model.ts';
 
@@ -30,13 +29,8 @@ export type DraftWriteResult =
   | { ok: false; reason: 'disabled' | 'quota' | 'failed' };
 
 function isQuotaError(cause: unknown): boolean {
-  const err = cause as { name?: unknown; code?: unknown } | null;
-  return (
-    err?.name === 'QuotaExceededError'
-    || err?.name === 'NS_ERROR_DOM_QUOTA_REACHED'
-    || err?.code === 22
-    || err?.code === 1014
-  );
+  const name = (cause as { name?: unknown } | null)?.name;
+  return name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED';
 }
 
 export function localDraftSupported(): boolean {
@@ -101,29 +95,11 @@ function extractSnippet(text: string, maxChars = 48): string {
   }
 }
 
-/** Same-day timestamps show time only; earlier days include date and time via locale formatting. */
-export function formatDraftTimestamp(
-  timestamp: number,
-  lang: UiLanguage,
-  now = Date.now(),
-): string {
+export function formatDraftTimestamp(timestamp: number, lang: UiLanguage): string {
   try {
     const date = new Date(timestamp);
-    const current = new Date(now);
-    const locale = numberLocale(lang);
-    const sameDay = date.getFullYear() === current.getFullYear()
-      && date.getMonth() === current.getMonth()
-      && date.getDate() === current.getDate();
-    if (sameDay) {
-      return date.toLocaleTimeString(locale, {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hour12: false,
-      });
-    }
-    return date.toLocaleString(locale, {
-      ...(date.getFullYear() === current.getFullYear() ? {} : { year: 'numeric' }),
+    return date.toLocaleString(numberLocale(lang), {
+      ...(date.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }),
       month: 'short',
       day: 'numeric',
       hour: '2-digit',
@@ -153,16 +129,6 @@ export function tryAcquireDraftLock(id: string): Promise<(() => void) | null> {
   });
 }
 
-function isLocalDraftRecord(row: unknown): row is LocalDraftRecord {
-  if (!row || typeof row !== 'object') return false;
-  const candidate = row as Record<string, unknown>;
-  return (
-    typeof candidate.id === 'string'
-    && typeof candidate.savedAt === 'number'
-    && typeof candidate.text === 'string'
-  );
-}
-
 function withStore<T>(
   mode: IDBTransactionMode,
   run: (store: IDBObjectStore) => IDBRequest<T> | void,
@@ -177,26 +143,31 @@ function withStore<T>(
     open.onerror = () => reject(open.error);
     open.onsuccess = () => {
       const db = open.result;
-      const transaction = mode === 'readwrite'
-        ? db.transaction(STORE_NAME, mode, { durability: 'strict' })
-        : db.transaction(STORE_NAME, mode);
-      const request = run(transaction.objectStore(STORE_NAME));
-      let result = undefined as T;
-      if (request) {
-        request.onsuccess = () => {
-          result = request.result;
+      try {
+        const transaction = mode === 'readwrite'
+          ? db.transaction(STORE_NAME, mode, { durability: 'strict' })
+          : db.transaction(STORE_NAME, mode);
+        const request = run(transaction.objectStore(STORE_NAME));
+        let result = undefined as T;
+        if (request) {
+          request.onsuccess = () => {
+            result = request.result;
+          };
+        }
+        transaction.oncomplete = () => {
+          db.close();
+          resolve(result);
         };
+        const fail = () => {
+          db.close();
+          reject(transaction.error ?? request?.error);
+        };
+        transaction.onerror = fail;
+        transaction.onabort = fail;
+      } catch (cause) {
+        db.close();
+        reject(cause);
       }
-      transaction.oncomplete = () => {
-        db.close();
-        resolve(result);
-      };
-      const fail = () => {
-        db.close();
-        reject(transaction.error ?? request?.error);
-      };
-      transaction.onerror = fail;
-      transaction.onabort = fail;
     };
   });
 }
@@ -204,7 +175,7 @@ function withStore<T>(
 export async function readRecoverableDrafts(ownId: string): Promise<LocalDraftSummary[]> {
   if (!isLocalDraftEnabled()) return [];
   const [rows, lockState] = await Promise.all([
-    withStore<unknown[]>('readonly', store => store.getAll()),
+    withStore<LocalDraftRecord[]>('readonly', store => store.getAll()),
     navigator.locks.query(),
   ]);
   const heldIds = new Set<string>();
@@ -214,7 +185,6 @@ export async function readRecoverableDrafts(ownId: string): Promise<LocalDraftSu
     }
   }
   return (rows ?? [])
-    .filter(isLocalDraftRecord)
     .filter(row => row.id !== ownId && !heldIds.has(row.id))
     .sort((a, b) => b.savedAt - a.savedAt)
     .map(row => ({
@@ -225,18 +195,12 @@ export async function readRecoverableDrafts(ownId: string): Promise<LocalDraftSu
 }
 
 export async function readDraftText(id: string): Promise<string | null> {
-  const row = await withStore<unknown>('readonly', store => store.get(id));
-  return isLocalDraftRecord(row) ? row.text : null;
+  const row = await withStore<LocalDraftRecord | undefined>('readonly', store => store.get(id));
+  return row ? row.text : null;
 }
 
 export async function writeDraft(record: LocalDraftRecord): Promise<DraftWriteResult> {
   if (!isLocalDraftEnabled()) return { ok: false, reason: 'disabled' };
-  if (
-    record.text.length * 3 > MAX_V3_WORKFILE_BYTES
-    && encoder.encode(record.text).length > MAX_V3_WORKFILE_BYTES
-  ) {
-    return { ok: false, reason: 'failed' };
-  }
   try {
     await withStore<void>('readwrite', store => {
       store.put(record);
@@ -261,13 +225,30 @@ async function runWrite(run: (store: IDBObjectStore) => void): Promise<boolean> 
   }
 }
 
-export function deleteDrafts(ids: readonly string[]): Promise<boolean> {
-  if (ids.length === 0) return Promise.resolve(true);
+export function deleteDraft(id: string): Promise<boolean> {
+  if (!id) return Promise.resolve(true);
   return runWrite(store => {
-    for (const id of ids) {
-      store.delete(id);
-    }
+    store.delete(id);
   });
+}
+
+/** Deletes non-own drafts only when their lock is free, so a stale list never deletes a live tab's draft. */
+export async function deleteUnheldDrafts(
+  ids: readonly string[],
+): Promise<{ ok: boolean; skippedLocked: boolean }> {
+  let ok = true;
+  let skippedLocked = false;
+  for (const id of ids) {
+    const outcome = await navigator.locks
+      .request(`${LOCK_PREFIX}${id}`, { ifAvailable: true }, async lock => {
+        if (!lock) return 'locked' as const;
+        return (await deleteDraft(id)) ? ('deleted' as const) : ('failed' as const);
+      })
+      .catch(() => 'failed' as const);
+    if (outcome === 'locked') skippedLocked = true;
+    else if (outcome === 'failed') ok = false;
+  }
+  return { ok, skippedLocked };
 }
 
 export function clearAllDrafts(): Promise<boolean> {

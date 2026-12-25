@@ -40,12 +40,12 @@ data):
 
 1. **Send personal references** opt-in flag (`localStorage`, off by default, contains no user text).
 2. **Unfinished translation run number** (`localStorage`, a random number held only while a translation has not fully arrived so retries are not charged twice; deleted once everything arrives, expires with the UTC day, contains no user text).
-3. **Auto-save draft in this browser** (off by default): only after you turn it on does the browser store the opt-in flag in `localStorage` and keep manuscripts edited in manuscript mode as the same `.wuwaterm` payload as “Save manuscript” (including character profiles and adopted translations in the manuscript, never standalone My terms or Translation memory) in IndexedDB on this device only — never uploaded and never sent in requests — saving about 1 second after you pause and every 5 seconds while typing continuously, so you can restore them with one click after reloading or reopening. Turning the switch off immediately clears all stored drafts and the preference; clicking “Clear local draft” deletes this tab's draft and unrecovered drafts without deleting drafts open in other tabs; clearing the manuscript deletes this tab's draft.
+3. **Auto-save draft in this browser** (off by default): only after you turn it on does the browser store the opt-in flag in `localStorage` and keep manuscripts edited in manuscript mode as the same `.wuwaterm` payload as “Save manuscript” (including character profiles and adopted translations in the manuscript, never standalone My terms or Translation memory) in IndexedDB on this device only — never uploaded and never sent in requests — saving about 1 second after you pause and every 5 seconds while typing continuously, so you can restore them with one click after reloading or reopening. Replaced manuscripts remain as recoverable drafts until you delete them. Turning the switch off immediately clears all stored drafts and the preference; clicking “Clear local draft” deletes this tab's draft and unrecovered drafts without deleting drafts open in other tabs; clearing the manuscript deletes this tab's draft.
 
 Results remain in the current page by default, and refreshing or closing clears
-them. The review workbench asks before link navigation when
-work cannot be restored from the imported manuscript (or has not yet been written
-to the browser draft, or when unexported My terms / Translation memory remain).
+them. The review workbench asks before link navigation only when the current work
+matches neither the imported manuscript nor the latest browser draft (or when a
+request is in flight or unexported My terms / Translation memory remain).
 Cross-page links load full documents, so Back, Forward and reload request the
 browser's own warning when unsaved work remains; cancelling keeps the current
 work. The site cannot confirm a manuscript download reached disk, an abrupt

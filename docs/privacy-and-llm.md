@@ -47,13 +47,13 @@ once everything has arrived, expires with the day, no user text), and — only w
 user turns on **Auto-save draft in this browser** (off by default) — that toggle plus
 manuscript-mode `.wuwaterm` drafts in `IndexedDB` (saved about 1 second after pausing
 and every 5 seconds while typing, never uploaded, never standalone My terms or
-Translation memory; turning the switch off deletes them immediately). Results remain
-in the current page unless browser-local drafts are enabled. The review workbench asks before
-an ordinary leave or refresh when that page cannot restore the work from the
-manuscript imported in the visit (or when the current manuscript is not yet saved to
-the browser draft). The site cannot confirm a manuscript download reached disk, and
-an abrupt close or crash can still discard the page (or up to about 5 seconds of
-recent edits even with browser-local drafts enabled).
+Translation memory; replaced manuscripts remain as recoverable drafts; turning
+the switch off deletes them immediately). Results remain
+in the current page unless browser-local drafts are enabled. The review workbench asks
+before an ordinary leave or refresh only when the current work matches neither the
+imported manuscript nor the latest browser draft. The site cannot confirm a manuscript
+download reached disk, and an abrupt close or crash can still discard the page (or
+up to about 5 seconds of recent edits even with browser-local drafts enabled).
 
 That application boundary is not a promise that every infrastructure layer has
 zero logs or retention. Hosting, network transport and the configured model
