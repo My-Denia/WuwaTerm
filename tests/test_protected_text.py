@@ -282,17 +282,21 @@ def test_empty_and_corrupt_term_responses_remain_content_failures(sample_db, mod
 def test_an_answer_with_structure_but_no_text_is_not_delivered(sample_db, model_server, to_chinese, text):
     model_server.mode = "structure only"
     translator = build_translator(sample_db)
-    source = ProtectedText(("", text, ""), (ProtectedStructure("<b>"), ProtectedStructure("</b>")))
 
-    async def run():
+    async def run(visible):
+        source = ProtectedText(("", visible, ""), (ProtectedStructure("<b>"), ProtectedStructure("</b>")))
         try:
-            await translator.translate_protected_async(source, to_chinese=to_chinese)
+            return await translator.translate_protected_async(source, to_chinese=to_chinese)
         finally:
             await translator.aclose()
 
     with pytest.raises(LLMTranslationError) as failure:
-        asyncio.run(run())
+        asyncio.run(run(text))
     assert failure.value.diagnostic.detail == "empty_output"
+    # Only `en->zh` asks once more for an empty answer.
+    assert len(model_server.requests) == (2 if to_chinese else 1)
+    # A source without text of its own has nothing to lose.
+    assert not "".join(asyncio.run(run(" ")).visible_segments).strip()
 
 
 def test_protected_input_is_immutable_and_rejects_invalid_shapes():

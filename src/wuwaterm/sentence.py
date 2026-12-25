@@ -132,7 +132,6 @@ from .translation_plan import (
     ZH_EN_ARTICLE_HINT,
     ZH_EN_FIDELITY_INSTRUCTION,
     AttemptKind,
-    ConcreteThinkingMode,
     EffortResolution as EffortResolution,
     MemoryReference,
     OperationExecutionBudget as OperationExecutionBudget,
@@ -586,6 +585,8 @@ class SentenceTranslator:
         llm_max_concurrency: int = DEFAULT_LLM_MAX_CONCURRENCY,
         llm_max_transient_retries: int = 0,
         llm_transport: httpx.AsyncBaseTransport | None = None,
+        # Ignored. The Web 0.24.0 contract test still passes it; delete it once
+        # contracts/web-ref.txt names a newer Web.
         en_zh_protocol: bool = False,
         provider_profile: ProviderProfile | None = None,
         knowledge_db_path: str | Path | None = None,
@@ -604,7 +605,6 @@ class SentenceTranslator:
         self.llm_max_concurrency = max(1, int(llm_max_concurrency))
         self.llm_max_transient_retries = max(0, int(llm_max_transient_retries))
         self._llm_transport = llm_transport
-        self._en_zh_protocol = en_zh_protocol
         self._provider_profile = (
             DEFAULT_PROVIDER_PROFILE
             if provider_profile is None
@@ -764,7 +764,6 @@ class SentenceTranslator:
         )
         return resolve_request_policy_from_env(
             timeout_seconds=self.effective_timeout_seconds(llm_config),
-            en_zh_protocol=self._en_zh_protocol,
             to_chinese=to_chinese,
             logger=LOGGER,
             **cfg_kwargs,
@@ -828,7 +827,6 @@ class SentenceTranslator:
         self,
         *,
         source_text: str,
-        prepared_text: str,
         locked: LockedSentence,
         to_chinese: bool,
         context: TranslationContextProtocol | None,
@@ -849,7 +847,7 @@ class SentenceTranslator:
         snapshot = self.service.snapshot()
         return assemble_domain_knowledge(
             source_text=source_text,
-            prepared_text=prepared_text,
+            prepared_text=source_text,
             locked_text=locked.locked_text,
             locks=locked.locks,
             references=locked.references,
@@ -902,7 +900,6 @@ class SentenceTranslator:
         )
         knowledge = self._assemble_domain_knowledge(
             source_text=text,
-            prepared_text=text,
             locked=locked,
             to_chinese=to_chinese,
             context=context,
@@ -954,7 +951,6 @@ class SentenceTranslator:
         *,
         policy: RequestPolicy | None = None,
         model: str | None = None,
-        thinking_mode_override: ConcreteThinkingMode | None = None,
         prompt_suffix: str = "",
         timeout_override: float | None = None,
         attempt_kind: AttemptKind = "initial",
@@ -978,7 +974,6 @@ class SentenceTranslator:
             policy=active_policy,
             provider_profile=self._provider_profile,
             model=model,
-            thinking_mode_override=thinking_mode_override,
             prompt_suffix=prompt_suffix,
             timeout_override=timeout_override,
             attempt_kind=attempt_kind,
@@ -1972,7 +1967,6 @@ class SentenceTranslator:
         )
         knowledge = self._assemble_domain_knowledge(
             source_text=visible_text,
-            prepared_text=visible_text,
             locked=locked,
             to_chinese=to_chinese,
             context=context,
@@ -2116,15 +2110,10 @@ class SentenceTranslator:
                 own_rem = op_budget.own_remaining_seconds()
                 if own_rem is not None:
                     attempt_timeout = min(attempt_timeout, max(0.05, own_rem))
-            resolved_thinking_mode: ConcreteThinkingMode | None = None
             if policy is not None:
-                resolved_thinking_mode = policy.configured_mode(to_chinese=to_chinese)
-                effort_resolution = self._provider_profile.resolve_effort(
-                    resolved_thinking_mode
-                )
-                request_trace.note_thinking(
-                    resolved_thinking_mode, resolved_thinking_mode
-                )
+                thinking_mode = policy.configured_mode(to_chinese=to_chinese)
+                effort_resolution = self._provider_profile.resolve_effort(thinking_mode)
+                request_trace.note_thinking(thinking_mode, thinking_mode)
                 request_trace.note_effort_resolution(
                     requested_effort=effort_resolution.requested_effort,
                     effective_effort=redact_effective_effort(
@@ -2160,10 +2149,9 @@ class SentenceTranslator:
                     to_chinese=to_chinese,
                     timeout_seconds=attempt_timeout,
                     client=client,
-                    en_zh_protocol=self._en_zh_protocol,
                     references=references,
                     context=context,
-                    thinking_mode=resolved_thinking_mode,
+                    policy=policy,
                     prompt_suffix=prompt_suffix,
                     provider_profile=self._provider_profile,
                     attempt_kind=attempt_kind,
@@ -2177,10 +2165,9 @@ class SentenceTranslator:
                     to_chinese=to_chinese,
                     timeout_seconds=attempt_timeout,
                     client=client,
-                    en_zh_protocol=self._en_zh_protocol,
                     references=references,
                     context=context,
-                    thinking_mode=resolved_thinking_mode,
+                    policy=policy,
                     prompt_suffix=prompt_suffix,
                     provider_profile=self._provider_profile,
                     attempt_kind=attempt_kind,
@@ -2392,7 +2379,7 @@ class SentenceTranslator:
         kb_revision = next(iter(revs)) if len(revs) == 1 else None
         m = max(1, len(units))
         knowledge = self._assemble_domain_knowledge(
-            source_text=source_text, prepared_text=source_text, locked=merged_locked,
+            source_text=source_text, locked=merged_locked,
             to_chinese=to_chinese, context=context, kb_candidates=merged_kb,
             structured_facts=merged_facts, single_newline_paragraphs=False,
             max_chars=min(DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS * m, 3200),
@@ -2811,10 +2798,9 @@ async def _call_llm_async(
     timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS,
     transport: httpx.AsyncBaseTransport | None = None,
     client: httpx.AsyncClient | None = None,
-    en_zh_protocol: bool = False,
     references: Sequence[TermReference] = (),
     context: TranslationContextProtocol | None = None,
-    thinking_mode: ConcreteThinkingMode | None = None,
+    policy: RequestPolicy | None = None,
     prompt_suffix: str = "",
     provider_profile: ProviderProfile = DEFAULT_PROVIDER_PROFILE,
     attempt_kind: AttemptKind = "initial",
@@ -2852,10 +2838,9 @@ async def _call_llm_async(
             html_mode=html_mode,
             to_chinese=to_chinese,
             references=references,
-            en_zh_protocol=en_zh_protocol,
             context=context,
             timeout_seconds=attempt_timeout,
-            thinking_mode=thinking_mode,
+            policy=policy,
             prompt_suffix=prompt_suffix,
             provider_profile=provider_profile,
             attempt_kind=attempt_kind,
@@ -2884,10 +2869,9 @@ async def _call_llm_async(
             html_mode=html_mode,
             to_chinese=to_chinese,
             references=references,
-            en_zh_protocol=en_zh_protocol,
             context=context,
             timeout_seconds=scoped_attempt_timeout,
-            thinking_mode=thinking_mode,
+            policy=policy,
             prompt_suffix=prompt_suffix,
             provider_profile=provider_profile,
             attempt_kind=attempt_kind,
@@ -2907,11 +2891,10 @@ async def _call_llm_async_with_client(
     locks: tuple[tuple[str, str, str], ...],
     html_mode: bool = False,
     to_chinese: bool = False,
-    en_zh_protocol: bool = False,
     references: Sequence[TermReference | tuple[str, str, str, str]] = (),
     context: TranslationContextProtocol | None = None,
     timeout_seconds: float | None = None,
-    thinking_mode: ConcreteThinkingMode | None = None,
+    policy: RequestPolicy | None = None,
     prompt_suffix: str = "",
     provider_profile: ProviderProfile = DEFAULT_PROVIDER_PROFILE,
     attempt_kind: AttemptKind = "initial",
@@ -2925,11 +2908,9 @@ async def _call_llm_async_with_client(
 ) -> str:
     """One translation POST, with the prompt this request's references need.
 
-    The three optional arguments belong to a corrective call and are all
-    ``None``/empty on the ordinary path, which is what keeps an ordinary request
-    byte-for-byte what it was: ``timeout_seconds`` bounds this attempt alone,
-    ``thinking_mode`` replaces the mode the environment would resolve, and
-    ``prompt_suffix`` is one instruction appended after the prompt.
+    ``timeout_seconds`` bounds this attempt alone, ``policy`` carries the
+    thinking mode the caller already resolved (without it the environment
+    decides), and ``prompt_suffix`` is one instruction appended after the prompt.
     """
     coerced_refs = tuple(_coerce_term_reference(item) for item in references)
     kb_tuple = tuple(domain_knowledge_candidates)
@@ -2975,25 +2956,14 @@ async def _call_llm_async_with_client(
     cfg_kwargs: dict[str, Any] = (
         {"llm_config": llm_config} if llm_config is not None else {}
     )
-    policy = (
-        resolve_request_policy_from_env(
-            timeout_seconds=effective_timeout,
-            en_zh_protocol=en_zh_protocol,
-            to_chinese=to_chinese,
-            logger=LOGGER,
-            **cfg_kwargs,
+    if policy is None:
+        policy = resolve_request_policy_from_env(
+            to_chinese=to_chinese, logger=LOGGER, **cfg_kwargs
         )
-        if thinking_mode is None
-        else RequestPolicy(
-            timeout_seconds=effective_timeout,
-            en_zh_protocol=en_zh_protocol,
-        )
-    )
     spec = build_translation_request_spec(
         plan,
         policy=policy,
         provider_profile=provider_profile,
-        thinking_mode_override=thinking_mode,
         prompt_suffix=prompt_suffix,
         timeout_override=timeout_seconds,
         attempt_kind=attempt_kind,

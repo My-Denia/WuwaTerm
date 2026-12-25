@@ -148,7 +148,6 @@ def test_translator_plan_and_spec_match_wire_transport(tmp_path: Path, monkeypat
     translator = SentenceTranslator(
         db_path,
         llm_transport=httpx.MockTransport(handler),
-        en_zh_protocol=True,
     )
     try:
         # Exact dictionary hit skips planning an LLM call.

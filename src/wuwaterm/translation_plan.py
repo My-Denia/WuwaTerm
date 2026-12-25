@@ -694,7 +694,6 @@ class RequestPolicy:
         TRANSLATION_THINKING_EN_ZH_DEFAULT
     )
     timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS
-    en_zh_protocol: bool = False
     max_corrective_calls: int = 1
     structural_retry_min_remaining_seconds: float = (
         STRUCTURAL_RETRY_MIN_REMAINING_SECONDS
@@ -738,13 +737,11 @@ class RequestPolicy:
             payload.update(
                 configured_thinking_zh_en=self.configured_mode(to_chinese=False),
                 configured_thinking_en_zh=self.configured_thinking_en_zh,
-                en_zh_protocol=self.en_zh_protocol,
             )
         elif to_chinese:
             payload.update(
                 direction="en->zh",
                 configured_thinking=self.configured_thinking_en_zh,
-                en_zh_protocol=self.en_zh_protocol,
             )
         else:
             payload.update(
@@ -757,7 +754,6 @@ class RequestPolicy:
 def resolve_request_policy_from_env(
     *,
     timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS,
-    en_zh_protocol: bool = False,
     to_chinese: bool | None = None,
     logger: logging.Logger | None = None,
     llm_config: llm_transport.LlmRuntimeConfig | None = None,
@@ -793,7 +789,6 @@ def resolve_request_policy_from_env(
         configured_thinking_zh_en=zh_en_mode,
         configured_thinking_en_zh=en_zh_mode,
         timeout_seconds=max(0.1, float(timeout_seconds)),
-        en_zh_protocol=en_zh_protocol,
     )
 
 
@@ -2397,7 +2392,6 @@ def _is_ano_tag(token: str) -> bool:
 def build_translation_prompt(
     plan: TranslationPlan,
     *,
-    en_zh_protocol: bool = False,
     prompt_suffix: str = "",
 ) -> BuiltTranslationPrompt:
     """Assemble the exact messages and structured rendered references for ``plan``."""
@@ -2466,23 +2460,15 @@ def build_translation_prompt(
         if extra_lines
         else ""
     )
-    # Locks are placeholders, but source markup (inline tags, ``{0}``-style
-    # templates) is a placeholder too even when nothing was locked.
-    has_placeholders = (
-        bool(plan.locks) or plan.html_mode or bool(extract_placeholders(plan.locked_text))
-    )
+    # Source markup (inline tags, ``{0}``-style templates) is a placeholder too,
+    # even when nothing was locked.
+    has_placeholders = plan.html_mode or bool(extract_placeholders(plan.locked_text))
     if plan.to_chinese:
-        placeholder_instruction = ""
-        if en_zh_protocol and plan.locks and not plan.html_mode:
-            placeholder_instruction = (
-                "Placeholder tokens (__WUWA_TERM_...__) are mandatory syntax: copy "
-                "each exactly once, byte-for-byte, even inside parentheses or "
-                "formulas; never replace one with the term listed below.\n"
-            )
-        elif plan.locks and plan.html_mode:
-            placeholder_instruction = HTML_LOCK_PLACEHOLDER_INSTRUCTION
-        elif has_placeholders:
-            placeholder_instruction = "Keep all placeholders exactly unchanged. "
+        # No lock instruction here: official names reach this direction as
+        # references, so a request into Chinese never carries a lock.
+        placeholder_instruction = (
+            "Keep all placeholders exactly unchanged. " if has_placeholders else ""
+        )
         system_content = (
             "Translate English into Simplified Chinese. "
             "Unknown names may be translated naturally or kept as written. "
@@ -2816,7 +2802,6 @@ def build_translation_request_spec(
     policy: RequestPolicy,
     provider_profile: ProviderProfile = DEFAULT_PROVIDER_PROFILE,
     model: str | None = None,
-    thinking_mode_override: ConcreteThinkingMode | None = None,
     prompt_suffix: str = "",
     timeout_override: float | None = None,
     attempt_kind: AttemptKind = "initial",
@@ -2830,17 +2815,9 @@ def build_translation_request_spec(
         resolved_model = llm_transport.resolve_llm_config(llm_config=llm_config)[2]
     else:
         resolved_model = llm_transport.resolve_llm_config()[2]
-    built_prompt = build_translation_prompt(
-        plan,
-        en_zh_protocol=policy.en_zh_protocol,
-        prompt_suffix=prompt_suffix,
-    )
+    built_prompt = build_translation_prompt(plan, prompt_suffix=prompt_suffix)
     messages = built_prompt.messages
-    thinking_mode: ConcreteThinkingMode = (
-        policy.configured_mode(to_chinese=plan.to_chinese)
-        if thinking_mode_override is None
-        else thinking_mode_override
-    )
+    thinking_mode = policy.configured_mode(to_chinese=plan.to_chinese)
     effort_resolution = provider_profile.resolve_effort(thinking_mode)
     extra_body = dict(effort_resolution.extra_body)
     if max_tokens is not None:

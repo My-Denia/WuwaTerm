@@ -897,7 +897,6 @@ def test_batch_keeps_lowercase_ordinary_word_demoted_when_other_group_is_capital
             locked = LockedSentence(text, (), refs)
             knowledge = tr._assemble_domain_knowledge(
                 source_text=text,
-                prepared_text=text,
                 locked=locked,
                 to_chinese=True,
                 context=None,
