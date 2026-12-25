@@ -428,8 +428,7 @@ words with their source positions.
 
 Preferred terms guide the first translation. Only required term omissions,
 missing paragraphs, empty translations, and markup or placeholder defects
-can trigger correction. A single missing paragraph in eligible plain text
-uses a local patch first. Line reflow, extra paragraphs and numeric spelling
+can trigger correction. Line reflow, extra paragraphs and numeric spelling
 differences remain visible to manual structure review without requesting
 a rewrite.
 
@@ -564,11 +563,9 @@ character's rendering can spend the segment's one correction on the flagged
 spans. Only original source spellings are accepted there. Unresolved
 substitution fails closed.
 
-For a single missing paragraph in unlocked plain text, the same correction
-budget permits one JSON insertion or split, capped at 512 output tokens.
-The validator checks the resulting text. An abstention or rejection keeps
-the draft. Broken paired tags retain the separate integrity repair and
-delivery check. No correction can claim a second slot.
+Missing paragraphs share the same post-verify correction budget and retry
+path as other deterministic defects. Broken paired tags retain the separate
+integrity repair and delivery check. No correction can claim a second slot.
 
 Long streaming requests can start at a natural paragraph boundary between
 600 and 1,800 Unicode scalars. The remaining text uses the configured window
