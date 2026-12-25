@@ -1,9 +1,9 @@
 # ADR 0024: Diagnose-then-repair layered review with targeted second-pass verification
 
-- Status: **Proposed (Layer 1 accepted under ADR 0022; candidate reader, the
-  opt-in hint gate and the deterministic Stage 2/4/5 endpoints
-  `targeted-review-v1` / `targeted-repair-v1` implemented;
-  `My-Denia/WuwaTerm-Windows` and `My-Denia/WuwaTerm-Web` now call them)**
+- Status: **Accepted for Stages 1, 2, 4 and 5 (Layer 1 under ADR 0022, the
+  candidate reader and the deterministic endpoints `targeted-review-v1` /
+  `targeted-repair-v1`, which Web and Windows call). Stage 3, the model step, was
+  retired on 2026-12-26; see [Revision 2026-12-26](#revision-2026-12-26)**
 - Date: 2026-11-26
 - Related: `MY-490`, `MY-228`, `MY-504`,
   [ADR 0018](0018-semantic-review.md),
@@ -50,24 +50,24 @@ reproducible and are shown as they are today.
 ### Stage 2 — risk candidates
 
 Deterministic readers that produce *candidates*, not findings: "look here",
-with the evidence that made them say so. `attribution_candidates` is the first
-of them: it names the stat slots both sides write, the values each side puts on
-them, and only when both sides name the same two or more slots with the same
-set of values does it report a slot whose value disagrees
+not a claim that something is wrong. `attribution_candidates` is the first
+of them: it reads the stat slots both sides write and the values each side puts
+on them, and only when both sides name the same two or more slots with the same
+set of values does it report that a slot's value disagrees
 ([measurement](../eval/structure-attribution-candidates.md)).
 
 Candidate properties, all enforced in code:
 
 - **No claim.** A candidate has no rule id, no span and no verdict. It cannot
   appear in a structure-check response or in a response body at all.
-- **Bounded.** Both sides are capped at 2,000 scalars
-  (`MAX_SIDE_SCALARS`), and the hint carries at most eight slots with four
-  values each (`MAX_SLOTS`, `MAX_VALUES_PER_SLOT`), so it can be put in a
-  prompt without growing with the input.
+- **Bounded.** Both sides are capped at 2,000 scalars (`MAX_SIDE_SCALARS`).
 - **Pure.** No model, no storage, no network
   (`src/wuwaterm/attribution_candidates.py`).
 
 ### Stage 3 — targeted L2 verification
+
+*Retired on 2026-12-26 ([revision](#revision-2026-12-26)); the design is kept as
+the record.*
 
 One model call, and only for a segment that has at least one candidate. The
 prompt carries the candidate as read-only evidence with fixed wording
@@ -153,11 +153,9 @@ operators who turn it on; it never replaces, hides, or alters that endpoint.
 
 ## Invariants
 
-1. **Default-off, byte-identical when off.** The hint is gated by
-   `WUWATERM_SEMANTIC_REVIEW_ATTRIBUTION_HINTS`; only `1`, `true` or `yes`
-   turn it on. With it off, `build_messages` produces exactly the messages it
-   produced before the gate existed — pinned by a SHA-256 test over both
-   messages.
+1. **No candidate reaches a prompt.** *(Revised 2026-12-26.)* `build_messages`
+   carries no hint and no category restriction. Until then the hint was gated
+   by a setting that was off by default.
 2. **No wire change on the shipped endpoints.** No request field, no response
    field, no new category and no new rule id on `/v1/reviews`,
    `/v1/structure-checks` or `/v1/semantic-reviews`. Stages 2, 4 and 5 live on
@@ -168,12 +166,8 @@ operators who turn it on; it never replaces, hides, or alters that endpoint.
 3. **Layer 1 keeps its answer.** The structure-check endpoint gains no
    attribution rule; a client that only calls it sees exactly what it sees
    today.
-4. **A hint is never a finding.** Nothing in the pipeline turns a candidate
-   into a finding without a model and a human; the hint cannot carry an
-   instruction because its values are numbers and its slot names come from a
-   fixed table.
-5. **Bounded cost.** One model call per candidate-bearing segment, no retry,
-   inside the existing semantic-review timeout and budget.
+4. **A candidate is never a finding.** Nothing in the pipeline turns a
+   candidate into a finding.
 
 ## Implemented today
 
@@ -182,14 +176,15 @@ operators who turn it on; it never replaces, hides, or alters that endpoint.
 | Candidate reader | `src/wuwaterm/attribution_candidates.py` | Implemented, pure, typed, bounded |
 | Benchmark | `scripts/eval_structure_checks.py attribution` *(retired; see [docs/eval/README.md](../eval/README.md) and git tag `v0.19.0`)*, `tests/fixtures/structure-attribution.json` | 21/21 swap recall, 0/33 negative-bucket candidates, slowest adversarial input 2.35 ms |
 | Official corpus | 27,385 zh-Hans/en pairs of `data/9218d61`, both directions | 54,770 runs, 2 candidates (one pair), 0.0037% |
-| Opt-in prompt hint | `WUWATERM_SEMANTIC_REVIEW_ATTRIBUTION_HINTS` in `src/wuwaterm/semantic_review.py` | Implemented, default off, byte-identical off, prompt-injection tests |
-| Opt-in targeted triggers | `WUWATERM_SEMANTIC_REVIEW_TARGETED_TRIGGERS` in `src/wuwaterm/semantic_review.py` | Implemented, default off, 0-call skip when no trigger fires, narrows categories + `term_sense` post-filter |
-| Tests | `tests/test_attribution_candidates.py` | 24 tests over the reader and the gate |
+| Prompt hint and trigger gating (Stage 3) | — | Retired 2026-12-26 |
+| Tests | `tests/test_attribution_candidates.py` | The reader's candidates, natural pairs and size limit |
 | Target selection | `select_review_targets` in `src/wuwaterm/application.py`, `POST /v1/reviews/targets` (`targeted-review-v1`) | Implemented, deterministic, 0 model calls |
 | Repair preview and incremental recheck | `preview_targeted_repair` in `src/wuwaterm/application.py`, `POST /v1/reviews/repair-preview` (`targeted-repair-v1`) | Implemented, deterministic, 0 model calls, nothing applied server-side |
 | Tests for both endpoints | `tests/test_targeted_review_api.py` | Wire key sets, 422 refusals, `term_effect`, `structure_delta`, `attribution_cleared`, `safe_to_apply` |
 
 ## Pre-registered acceptance metrics
+
+*Stage 3 was retired before any run; the table is the record of its gates.*
 
 Fixed before any run, measured per direction on frozen sets, each compared with
 the same model doing today's full review on the same segments. No live run has
@@ -234,5 +229,29 @@ measured is reported as unmeasured, not as passed.
   review stays off.
 - A wrong candidate costs one model call and one human look, not a wrong fix:
   the hint says it may be a false alarm, and the repair still needs a human.
-- The gates above are the acceptance test for turning the flag on anywhere; a
-  default-on change needs its own decision, not this ADR.
+- The gates above were the acceptance test for the retired Stage 3. A new model
+  step needs its own decision and must meet them first.
+
+## Revision 2026-12-26
+
+Stage 3 existed as two settings of the semantic review:
+`WUWATERM_SEMANTIC_REVIEW_ATTRIBUTION_HINTS` put the attribution candidate into
+the prompt, and `WUWATERM_SEMANTIC_REVIEW_TARGETED_TRIGGERS` skipped the model
+for a segment without a signal, restricted the categories it could report and
+dropped `term_sense` issues on verified names. Both are removed, with the code
+only they used.
+
+- **No evidence that they help.** The acceptance metrics above were never run,
+  so nothing shows fewer false positives. Both settings were off by default and
+  the project's own server does not set them.
+- **One signal they relied on is weak.** Over 3,798 pairs of public drafts the
+  negation count fired on 1,023 (27%). Of 44 of those read by hand (long ones
+  up to 420 characters), none was a reversed meaning. As a gate it would have
+  sent a quarter of all segments to the model, most of them to look only for
+  negation changes.
+- **What stays.** `POST /v1/semantic-reviews` sends the same messages as with
+  both settings off. `targeted-review-v1` still lists the segments worth a second
+  look with the same five reasons, and `targeted-repair-v1` still previews an
+  edit. The reader now answers yes or no; the slots and values it listed were
+  only for the prompt.
+- **To bring a model step back,** measure it against metrics 1, 2 and 6 first.

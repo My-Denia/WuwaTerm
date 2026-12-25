@@ -196,8 +196,19 @@ verified, not because a newer one exists. These stay:
   late supplements ranked above a gloss; they do not reproduce partial
   matching, and retiring the channels would lose recall the structured tables
   never had.
-- **`application._tail` and `ContextBefore`.** The bounded previous-segment
-  pair (`_tail`, `CONTEXT_BEFORE_SCALARS`) travels in the `/v1/translations`
+
+  *Measured 2026-12-26, translation only* (62 public drafts and 665 of their
+  paragraphs, 4.0 database). Partial and graph hits never reach a translation
+  prompt; only exact names do. Their scores still decide which exact names fit
+  the budget, so skipping the full-text and graph queries changes 5 drafts and 2
+  paragraphs: the correct `Basic Attack DMG` = `普攻伤害` is lost, a wrong
+  `Flight` = `翱翔` is added, and the rest is the order of names or a repeated
+  line. It saves about 4 ms per paragraph. Skipping the short n-grams as well
+  loses exact two-character names in drafts that use up the 4,096 alias probes.
+  Translation therefore keeps all three until the reference block itself is
+  redesigned.
+- **`ContextBefore`.** The bounded previous-segment pair (at most
+  `MAX_CONTEXT_SCALARS` per side) travels in the `/v1/translations`
   request context (`context.before`) and as read-only background in semantic
   review, where it is never reviewed. It is part of the published HTTP
   contract that clients already use; nothing in this wave replaces it, so it

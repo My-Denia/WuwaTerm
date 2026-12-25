@@ -13,6 +13,14 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   names, with their type labels and pronouns. A second length limit used to cut
   some of them.
 
+### Removed settings
+
+- `WUWATERM_SEMANTIC_REVIEW_ATTRIBUTION_HINTS` and
+  `WUWATERM_SEMANTIC_REVIEW_TARGETED_TRIGGERS` have no effect and can be deleted
+  from `.env`. Both were off by default and never measured. Semantic review
+  sends the same requests as with both off, and `targeted-review-v1` answers as
+  before.
+
 ## 0.43.0 - 2026-12-26
 
 ### Contract changes
