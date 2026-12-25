@@ -710,21 +710,29 @@ function homes(doc: Document, side: Side, ranges: readonly Range[]): Homes {
   const { point } = offsets(text);
   const found: Homes = new Map();
   let i = 0;
+  const places = (from: number, to: number): number[] => {
+    const [start, end] = [point(from), point(to)];
+    const at = [];
+    for (let k = i; k < ranges.length && ranges[k]!.start < end; k += 1) if (start < ranges[k]!.end) at.push(k);
+    // A line that a range ends within stands on both sides of its end.
+    if (at.length !== 1 || start < ranges[at[0]!]!.start || ranges[at[0]!]!.end < end) at.push(-1);
+    return at;
+  };
   for (const [from, to, { owners, mixed }] of _ranges(side === 'source' ? doc.src : doc.tgt)) {
     const words = strip(text.slice(from, to));
-    const start = point(text.indexOf(words, from));
-    const end = point(text.indexOf(words, from) + words.length);
-    while (i < ranges.length && ranges[i]!.end <= start) i += 1;
     // Text written over several lines at once may be of any of them.
     if (mixed || !words) continue;
-    const range = ranges[i];
-    const at = range && range.start < end ? [i] : [];
-    // A line that a range ends within stands on both sides of its end.
-    if (!range || start < range.start || range.end < end) at.push(-1);
+    const start = text.indexOf(words, from);
+    while (i < ranges.length && ranges[i]!.end <= point(start)) i += 1;
+    const line = places(start, start + words.length);
     for (const owner of owners) {
       let home = found.get(owner);
       if (!home) found.set(owner, home = { kept: new Set(), typed: new Set() });
-      for (const place of at) home[owner[side].includes(words) ? 'kept' : 'typed'].add(place);
+      // Joined with other text, its own words still tell where they are.
+      const own = strip(owner[side]);
+      const at = own && !own.includes(words) ? words.indexOf(own) : -1;
+      const joined = at >= 0 && words.indexOf(own, at + 1) < 0;
+      for (const place of joined ? places(start + at, start + at + own.length) : line) home[joined || own.includes(words) ? 'kept' : 'typed'].add(place);
     }
   }
   return found;

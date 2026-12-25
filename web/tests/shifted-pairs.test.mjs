@@ -40,7 +40,7 @@ const align = (i, j) => doc => {
   const { source: a, target: b } = draftOf(doc);
   assert.ok(doc.recordAlignment(span(segmentParagraphs(a)[i]), span(segmentParagraphs(b)[j])));
 };
-const pasted = doc => { doc.editText('target', ''); doc.editText('target', TARGET); };
+const pasted = doc => { for (const [side, text] of [['target', ''], ['source', ''], ['source', SOURCE], ['target', TARGET]]) doc.editText(side, text); };
 const reset = doc => doc.resetAlignments();
 const firstToEnd = [target('A1.\nA2.\nA3.\n\n', ''), target('Dee.', 'Dee.\n\nA1.\nA2.\nA3.')];
 
@@ -61,6 +61,7 @@ const cases = [
   ['a paragraph dropped from the source and one added', [source('甲一。\n甲二。\n甲三。\n\n', ''), source('丁。', '丁。\n\n戊。')], [APART, APART, APART, APART]],
   ['a line cut over two paragraphs, two others joined', [target('D. Dee.', 'D.\n\nDee.'), target('B.\n\nC.', 'B. C.')], ['A1.\nA2.\nA3.', APART, APART, APART]],
   ['a line deleted from the source only', [source('甲二。\n', '')], [APART, 'B.', 'C.', 'D. Dee.']],
+  ['… and its translation joined to the line before', [source('甲二。\n', ''), target('A1.\nA2.', 'A1. A2.')], [APART, 'B.', 'C.', 'D. Dee.']],
   ['one source paragraph left of four', [source('\n\n乙。\n\n丙。\n\n丁。', '')], [APART]],
   ['one source paragraph, and a paragraph that translates nothing', [source('\n\n乙。\n\n丙。\n\n丁。', ''), target('\n\nB.\n\nC.\n\nD. Dee.', ''), target('A3.', 'A3.\n\nA note.')], [APART]],
   ['a line of the translation in the next paragraph', [target('A3.\n\n', ''), target('B.', '\nA3.\nB.')], [APART, APART, 'C.', 'D. Dee.']],
@@ -74,6 +75,8 @@ const cases = [
     ['A1.\nA2.\nD. Dee.\nA3.', APART, APART, APART]],
   ['another translation moved into a pair made by hand', [align(0, 0), target('\n\nD. Dee.', ''), target('A1.', 'A1.\n\nD. Dee.\n')], [APART, APART, APART, APART]],
   ['joined with the next one after it was paired by hand', [align(0, 0), target('A3.\n\nB.', 'A3. B.')], ['A1.\nA2.\nA3.', APART, APART, APART]],
+  ['… and the source of that one moved into the pair', [align(0, 0), target('A3.\n\nB.', 'A3. B.'), source('乙。\n\n', ''), source('甲二。', '甲二。\n乙。')],
+    [APART, APART, APART]],
   ['a line moved out of a pair made by hand, then another pair made', [align(0, 0), target('A1.\n', ''), target('B.', 'B.\nA1.'), align(2, 2)],
     [APART, APART, 'C.', APART]],
 ];
