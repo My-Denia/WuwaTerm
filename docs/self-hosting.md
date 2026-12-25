@@ -1297,7 +1297,7 @@ instead of swapping by hand.
 
 ## Backup And Restore
 
-Six things are worth backing up, and one is not.
+Back up the first six. The two databases in the last row can be rebuilt from the pinned source, so they need a copy only in the cases listed there.
 
 | what | how |
 | --- | --- |
@@ -1307,7 +1307,7 @@ Six things are worth backing up, and one is not.
 | `state-api/` | The device credential store. **A SQLite database in write-ahead-log mode.** Stop the API first, or take an online backup through SQLite's own backup API. Copying the file while the process holds it open can silently lose the most recent commits. |
 | `state-web/` | The self-hosted Web workbench, installed by `--with-web`. `web.env` holds the runtime mode, the external origin, the URL prefix and the `X-WuwaTerm-Edge` secret; `device.token` is the Core API device credential the Web process presents; `web.port` is the port it was started on. Two `0600` files in a `0700` directory, so the copy needs the privileges they were written with. Carry them over or the new host loses its edge gate and has to recreate the Web device. |
 | `state-web/data/pool.sqlite3` | The Web workbench's shared quota pool — the only database under `state-web/`, also in write-ahead-log mode and written by the Web process. Same choice as the credential store: stop the Web container, or take an online backup. |
-| `data/terms.db` | Regenerable from the pinned upstream source, so a host move does not need it. Back it up before an upgrade so you can roll back without rebuilding, or if you built it from other game data: `setup.sh` replaces a database that does not match the release. |
+| `data/terms.db`, `data/knowledge.db` | Regenerable from the pinned upstream source, so a host move does not need them. Back up both before an upgrade so you can roll back without rebuilding, or if you built them from other game data: `setup.sh` replaces databases that do not match the release. |
 
 An online backup of the credential store, without stopping anything, using
 SQLite's own backup call — here through the `sqlite3` command-line shell, which
