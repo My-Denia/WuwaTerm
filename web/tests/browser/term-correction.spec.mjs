@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { expectEditorValue, fillEditor, openMenu, setEditorSelection, openInspectorTab } from '../helpers/editor.mjs';
 import { fillPair, openWorkbench } from '../helpers/semantic-routes.mjs';
 import { serializeWorkfile } from '../../lib/manuscript.js';
-import { addParagraphProtection } from '../../lib/workbench-protection.ts';
+import { textSha256 } from '../../lib/workbench-protection.ts';
 
 for (const [name, width, height] of [['desktop', 1440, 900], ['mobile', 390, 844]]) {
   test(`selection to term preview, selective apply and undo · ${name}`, async ({ page }) => {
@@ -101,7 +101,7 @@ test('official collision preview distinguishes a protected hit from no hit', asy
     semantic_decisions: [], semantic_texts: [], semantic_history: [],
     segments: [], segment_choice_history: [], progress: { current: null, completed: [] },
     review_features: [], format_envelope: null,
-    paragraph_protection: addParagraphProtection([], target, [0], 'manual'),
+    paragraph_protection: [{ target_index: 0, target_hash: textSha256(target.split('\n\n')[0]), origin: 'manual', source_hash: null, direction: null }],
   });
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'protected.json', mimeType: 'application/json', buffer: Buffer.from(workfile) });
   const dialog = page.getByRole('dialog', { name: '用导入的稿件替换当前稿件？' });

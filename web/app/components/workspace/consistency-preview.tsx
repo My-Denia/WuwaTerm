@@ -29,14 +29,14 @@ export function ConsistencyPreview({ doc, snapshot, lang, request, official, sca
 }) {
   const c = msg(lang).consistency;
   const title = useRef<HTMLHeadingElement>(null);
-  const [initial] = useState({ draft: snapshot.draft, protection: snapshot.paragraphProtection,
+  const [initial] = useState({ draft: snapshot.draft,
     epoch: snapshot.documentEpoch, format: snapshot.structuredFormat, official, entries });
   const [preview, setPreview] = useState<Preview | null>(null);
   const [failed, setFailed] = useState(false);
   const [excluded, setExcluded] = useState(new Set<number>());
   const [done, setDone] = useState<{ result: ConsistencyPropagationResult; live: WorkbenchSnapshot } | null>(null);
   const stale = initial.epoch !== snapshot.documentEpoch || initial.format !== snapshot.structuredFormat
-    || initial.draft !== snapshot.draft || initial.protection !== snapshot.paragraphProtection
+    || initial.draft !== snapshot.draft
     || initial.official !== official || initial.entries !== entries || (preview && !preview.current(official));
   useEffect(() => {
     title.current?.focus();

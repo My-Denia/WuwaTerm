@@ -10,7 +10,7 @@ import { draftSlot, StreamCutError, translateDocument } from './document-stream.
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { contentHash, reconcileLong, sameAlignments, segmentInputs } from './long-review.ts';
-import { MAX_ALIGNMENTS, remapForSplice, remapForTargetFill, validAlignments, type AlignmentRemap } from './manuscript.js';
+import { MAX_ALIGNMENTS, remapForSplice, remapForTargetFill, validAlignments } from './manuscript.js';
 import { asked, Document, SPACE, _rows, kept_notices, land, land_over, mark, offsets, spacing, strip, type DoneRow, type Notice, type Plan, type Rule } from './ownership.ts';
 import { SEGMENT_LIMIT, alignmentsLeaveGaps, core, paragraphRanges, segmentText } from './segmentation.ts';
 import { initialRun } from './semantic-run.js';
@@ -36,8 +36,7 @@ import type {
   Draft, DraftEditSplices, PairView, PromptReferenceRecord, RunItem, RunState, SemanticState, Span, Splice,
   TmRunReceipt,
 } from './workbench-model.ts';
-import { remapUntouchedMachineTargetParagraphs } from './workbench-segment-filter.ts';
-import { remapParagraphProtection } from './workbench-protection.ts';
+import { protectedLines, standing } from './workbench-protection.ts';
 import {
   alignmentNotice,
   chars,
@@ -219,19 +218,18 @@ function resolveFewShotTmBasis(host: WorkbenchHost, planBasis?: TmServiceBasis |
 
 const tmPairKey = (direction: 'en' | 'zh', source: string, target: string) => `${direction}\u0000${source.trim()}\u0000${target.trim()}`;
 
-/** A translation a person stands behind: in the memory as it is, in a reviewed segment, or in a protected paragraph. */
+/** A translation a person stands behind: in the memory as it is, in a reviewed segment, or with a protected line. */
 function confirmedBy(host: WorkbenchHost, draft: Draft, semantic: SemanticState) {
   const saved = new Set(host.currentTmEntries().map(e => tmPairKey(e.direction, e.source_text, e.target_text)));
   const finished = new Set<number>(semantic.long.progress.completed);
   const segments = finished.size ? segmentInputs(draft).items.filter(item => finished.has(item.pair.index)) : [];
-  const { paragraphProtection } = host.getState();
-  const paragraphs = paragraphProtection.length ? segmentParagraphs(draft.target) : [];
-  const lines = (text: string) => `\n${text.replace(/\r\n?/gu, '\n')}\n`;
-  const kept = paragraphProtection.flatMap(entry => (paragraphs[entry.target_index] ? [lines(paragraphs[entry.target_index]!.text.trim())] : []));
+  const at = offsets(draft.target);
+  const kept = new Set(protectedLines(draft, host.getState().formatEnvelope)
+    .map(line => draft.target.slice(at.unit(line.start), at.unit(line.end))));
   return (part: DoneRow, source: string) => {
     const target = part.target;
     return (target !== undefined && (saved.has(tmPairKey(directionOf(draft), source, target))
-      || kept.some(paragraph => lines(target).includes(paragraph))))
+      || target.split(/[\r\n]+/u).some(line => kept.has(strip(line)))))
       || segments.some(item => item.pair.source.core_start < part.end && part.start < item.pair.source.core_end);
   };
 }
@@ -429,7 +427,8 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const workingDraft = staged ? staged.draft : latest;
     const kind = translationKind(segKind);
     const references = promptReferencesOn(curState) ? resolvePromptReferences(segPromptRefs, kind) : null;
-    const before = documentOf(workingDraft);
+    // What memory filled in before a staged run's first reply stands like the rest.
+    const before = standing(documentOf(workingDraft), staged ? null : curState.formatEnvelope);
     const result = land_over(before, request, sentDraft.source, segStart, segEnd, segText,
       refsFrom(references?.items, plan.direction));
     if (!result) return false;
@@ -447,16 +446,17 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
       ? { start: scalarOffset(over[0]), oldEnd: scalarOffset(over[1]), newEnd: scalarOffset(over[0] + replaceLen) }
       : insertionOf(workingDraft.target, nextTarget, at);
     let nextAlignments = workingDraft.alignments;
-    let fillRemap: AlignmentRemap | null = null;
+    let lostAlignments: ReturnType<typeof alignmentNotice> = null;
     if (plan.kind === 'blank') nextAlignments = nextAlignments === null ? null : [];
     else if (nextAlignments?.length) {
-      fillRemap = over
-        ? remapForSplice(nextAlignments, 'target', workingDraft.source, nextTarget, over[0], over[1], replaceLen)
+      const rows = over ? nextAlignments : rowsAround(nextAlignments, source, unitCore);
+      nextAlignments = over
+        ? remapForSplice(rows, 'target', workingDraft.source, nextTarget, over[0], over[1], replaceLen)
         : remapForTargetFill(
-            rowsAround(nextAlignments, source, unitCore), workingDraft.source, nextTarget, unitCore.start, unitCore.end,
+            rows, workingDraft.source, nextTarget, unitCore.start, unitCore.end,
             machineSplice.start, at.start, at.end, machineSplice.newEnd - machineSplice.start,
           );
-      nextAlignments = fillRemap.alignments;
+      lostAlignments = alignmentNotice(rows, nextAlignments);
     }
     const splices: DraftEditSplices | undefined = staged || plan.kind === 'blank' ? undefined : { target: machineSplice };
     const nextDraft: Draft = { ...workingDraft, target: nextTarget, alignments: nextAlignments };
@@ -481,15 +481,6 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         host.recordTranslationBaseline(plan.direction, rec.sourceText, { targetText: rec.targetText, promptReferences: null, origin: 'human' });
       }
     }
-    // A machine write never creates protection, but existing entries must follow the paragraphs it shifts.
-    const nextProtection = remapParagraphProtection(workingDraft.target, nextTarget, curState.paragraphProtection,
-      { splice: machineSplice, protectTouched: false });
-    const nextUntouchedMachine = remapUntouchedMachineTargetParagraphs(
-      workingDraft.target,
-      nextTarget,
-      staged ? [] : curState.untouchedMachineTargetSegments,
-      { splice: machineSplice, markTouchedAsMachine: true },
-    );
     // What the user changed since the last write gets its own undo step, so undoing that edit keeps the later units.
     const editedSince = !staged && (latest.target !== plan.expectedTarget || latest.source !== plan.source);
     const countModelCall = plan.trackTmModelCalls && segKind === 'llm';
@@ -504,7 +495,6 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     handledCount += 1;
     // Text added or a translation removed while the stream was open still waits.
     const done = isTranslated(nextDraft);
-    const lostAlignments = fillRemap ? alignmentNotice(workingDraft.alignments, fillRemap) : null;
     const activeReceipt = staged ? staged.tmReceipt : curState.tmReceipt;
     const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(curState, nextDraft);
     const segmentRecord: PromptReferenceRecord | null = references ? {
@@ -522,7 +512,6 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const undoSerial = host.commit({
       draft: nextDraft,
       ...(splices ? { splices } : {}),
-      ...(fillRemap ? { invalidated: fillRemap.invalidated } : {}),
       remember: Boolean(staged) || editedSince,
       notice: lostAlignments ?? (done ? 'sem:translateRunDone' : null),
       extraPatch: () => {
@@ -559,16 +548,10 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
           return {
             ...(staged?.structure ? { structure: staged.structure } : {}),
             tmReceipt: nextReceipt,
-            untouchedMachineTargetSegments: nextUntouchedMachine,
-            paragraphProtection: nextProtection,
             ...segmentRefsPatch,
           };
         }
-        return {
-          untouchedMachineTargetSegments: nextUntouchedMachine,
-          paragraphProtection: nextProtection,
-          ...segmentRefsPatch,
-        };
+        return segmentRefsPatch;
       },
     });
     if (undoSerial !== null) plan.serials.push(undoSerial);
@@ -1404,7 +1387,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
       };
     };
     const note = (nextDraft: Draft, splice: Splice, at: Range) => {
-      setDocument(nextDraft, writePair(documentOf(latest), changeOf(splice, nextDraft.target), range, at,
+      setDocument(nextDraft, writePair(standing(documentOf(latest), curState.formatEnvelope), changeOf(splice, nextDraft.target), range, at,
         refsFrom(references?.items, directionOf(d))));
       host.recordTranslationBaseline(directionOf(d), view.sCore, {
         targetText: said,
@@ -1412,51 +1395,35 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
         origin: 'machine',
       });
     };
-    const commitPair = (nextDraft: Draft, splice: Splice, remap: AlignmentRemap, notice: string) => {
-      // A machine write never creates protection, and what it replaced is no longer the user's.
-      const paragraphs = segmentParagraphs(latest.target);
-      const kept = curState.paragraphProtection.filter(entry => {
-        const paragraph = paragraphs[entry.target_index];
-        return !paragraph || paragraph.coreStart < splice.start || paragraph.coreEnd > splice.oldEnd;
-      });
-      const nextProtection = remapParagraphProtection(latest.target, nextDraft.target, kept, { splice, protectTouched: false });
+    const commitPair = (nextDraft: Draft, splice: Splice, notice: string) => {
       const pairRecord = buildPairRecord(nextDraft);
-      const nextUntouchedMachine = remapUntouchedMachineTargetParagraphs(
-        latest.target,
-        nextDraft.target,
-        curState.untouchedMachineTargetSegments,
-        { splice, markTouchedAsMachine: true },
-      );
       host.commit({
         draft: nextDraft,
-        invalidated: remap.invalidated,
         splices: { target: splice },
-        notice: alignmentNotice(latest.alignments, remap) ?? notice,
-        extraPatch: () => ({
-          untouchedMachineTargetSegments: nextUntouchedMachine,
-          paragraphProtection: nextProtection,
-          ...(pairRecord ? {
+        notice: alignmentNotice(latest.alignments, nextDraft.alignments) ?? notice,
+        ...(pairRecord ? {
+          extraPatch: () => ({
             segmentPromptReferences: {
               ...host.getState().segmentPromptReferences,
               [view.pair.index]: pairRecord,
             },
-          } : {}),
-        }),
+          }),
+        } : {}),
       });
     };
     if (isRetranslate) {
       const [pad] = spacing(slice(tc, Math.max(region.core_start - 1, 0), region.core_start), segment.text);
       const nextTarget = slice(tc, 0, region.core_start) + pad + said + slice(tc, region.core_end, tc.length);
       const replacementLen = chars(pad + said).length;
-      const remap = remapForSplice(latest.alignments, 'target', latest.source, nextTarget, region.core_start, region.core_end, replacementLen);
-      const nextDraft: Draft = { ...latest, target: nextTarget, alignments: remap.alignments };
+      const alignments = remapForSplice(latest.alignments, 'target', latest.source, nextTarget, region.core_start, region.core_end, replacementLen);
+      const nextDraft: Draft = { ...latest, target: nextTarget, alignments };
       const splice: Splice = {
         start: region.core_start,
         oldEnd: region.core_end,
         newEnd: scalarOffset(region.core_start + replacementLen),
       };
       note(nextDraft, splice, { start: region.core_start + pad.length, end: region.core_start + replacementLen });
-      commitPair(nextDraft, splice, remap, 'sem:retranslated');
+      commitPair(nextDraft, splice, 'sem:retranslated');
       return;
     }
     const head = slice(tc, 0, region.start);
@@ -1470,14 +1437,14 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
     const coreStart = insertAt + chars(lead + pad).length;
     const coreEnd = coreStart + chars(said).length;
     const delta = chars(lead + pad + said + trail).length;
-    const remap = remapForTargetFill(
+    const alignments = remapForTargetFill(
       latest.alignments, latest.source, nextTarget, view.pair.source.start, view.pair.source.end,
       insertAt, coreStart, coreEnd, delta,
     );
-    const nextDraft: Draft = { ...latest, target: nextTarget, alignments: remap.alignments };
+    const nextDraft: Draft = { ...latest, target: nextTarget, alignments };
     const splice: Splice = { start: scalarOffset(insertAt), oldEnd: scalarOffset(insertAt), newEnd: scalarOffset(insertAt + delta) };
     note(nextDraft, splice, { start: coreStart, end: coreEnd });
-    commitPair(nextDraft, splice, remap, 'sem:translated');
+    commitPair(nextDraft, splice, 'sem:translated');
   } catch (cause) {
     if (!gone()) {
       host.commit({ semantic: x => x, notice: cause instanceof NetworkError ? 't:networkFailed' : 't:fallback', remember: false });

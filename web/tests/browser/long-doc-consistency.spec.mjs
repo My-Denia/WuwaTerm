@@ -154,7 +154,7 @@ test('repeated edit, segment switch, undo and redo keep segment order, review st
   await page.locator('.long-tools .long-terms button').click();
   await expect.poll(() => rec.reviews.length).toBe(4);
   await expect(page.locator('.run-phase')).toHaveAttribute('data-run-state', 'done');
-  expect(await states(page)).toEqual(STATE);
+  await expect.poll(() => states(page)).toEqual(STATE);
   await runStructure(page, 4);
   expect(rec.structure).toHaveLength(0);
   const baseMarks = await marks(page);

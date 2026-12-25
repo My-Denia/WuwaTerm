@@ -3,7 +3,7 @@
 // Reuses core's `paragraphRanges` and `core` from `lib/segmentation.ts` and alignment remap helpers from
 // `lib/manuscript.js` so TM paragraph boundaries and explicit alignments stay consistent across the workbench.
 // All offsets are Unicode scalar indices (`Array.from`).
-import { remapForSplice, remapForTargetFill, validAlignments, type InvalidatedAlignment } from './manuscript.js';
+import { remapForSplice, remapForTargetFill, validAlignments } from './manuscript.js';
 import { core, textParagraphs } from './segmentation.ts';
 import { scalarOffset, type Alignment, type ScalarOffset, type Span, type Splice } from './workbench-model.ts';
 
@@ -41,7 +41,6 @@ export type TmApplySegmentResult = {
   target: string;
   alignments: Alignment[] | null;
   splice: Splice | null;
-  invalidated: InvalidatedAlignment[];
   applied: boolean;
   reason:
     | 'replaced'
@@ -543,14 +542,13 @@ export function applySegmentSuggestionResult(
       target: suggestionText,
       alignments: emptyPreservedAlignments,
       splice: { start: scalarOffset(0), oldEnd: scalarOffset(tChars.length), newEnd: scalarOffset(repLen) },
-      invalidated: [],
       applied: true,
       reason: 'replaced',
     };
   }
 
   if (total === 0) {
-    return { target, alignments: alignments ? [...alignments] : emptyPreservedAlignments, splice: null, invalidated: [], applied: false, reason: 'unaligned_target' };
+    return { target, alignments: alignments ? [...alignments] : emptyPreservedAlignments, splice: null, applied: false, reason: 'unaligned_target' };
   }
 
   const index = clampIndex(activeIndex, total);
@@ -561,7 +559,6 @@ export function applySegmentSuggestionResult(
       target,
       alignments: emptyPreservedAlignments,
       splice: null,
-      invalidated: [],
       applied: false,
       reason: 'multi_paragraph_suggestion',
     };
@@ -573,7 +570,6 @@ export function applySegmentSuggestionResult(
         target,
         alignments: [...alignments],
         splice: null,
-        invalidated: [],
         applied: false,
         reason: 'unaligned_target',
       };
@@ -585,7 +581,6 @@ export function applySegmentSuggestionResult(
         target,
         alignments: [...alignments],
         splice: null,
-        invalidated: [],
         applied: false,
         reason: 'unaligned_target',
       };
@@ -598,23 +593,21 @@ export function applySegmentSuggestionResult(
           target,
           alignments: [...alignments],
           splice: null,
-          invalidated: [],
           applied: false,
           reason: 'whitespace_target_alignment',
         };
       }
       const repLen = Array.from(suggestionText).length;
       const nextTarget = `${tChars.slice(0, tCoreStart).join('')}${suggestionText}${tChars.slice(tCoreEnd).join('')}`;
-      const remap = remapForSplice([...alignments], 'target', source, nextTarget, tCoreStart, tCoreEnd, repLen);
+      const remapped = remapForSplice([...alignments], 'target', source, nextTarget, tCoreStart, tCoreEnd, repLen);
       return {
         target: nextTarget,
-        alignments: remap.alignments,
+        alignments: remapped,
         splice: {
           start: scalarOffset(tCoreStart),
           oldEnd: scalarOffset(tCoreEnd),
           newEnd: scalarOffset(tCoreStart + repLen),
         },
-        invalidated: remap.invalidated,
         applied: true,
         reason: 'replaced',
       };
@@ -626,7 +619,6 @@ export function applySegmentSuggestionResult(
         target,
         alignments: [...alignments],
         splice: null,
-        invalidated: [],
         applied: false,
         reason: 'target_gap_occupied',
       };
@@ -642,7 +634,7 @@ export function applySegmentSuggestionResult(
       suggestionText,
       eol,
     );
-    const remap = remapForTargetFill(
+    const remapped = remapForTargetFill(
       [...alignments],
       source,
       placed.nextTarget,
@@ -655,13 +647,12 @@ export function applySegmentSuggestionResult(
     );
     return {
       target: placed.nextTarget,
-      alignments: remap.alignments,
+      alignments: remapped,
       splice: {
         start: scalarOffset(placed.insertAt),
         oldEnd: scalarOffset(placed.insertAt),
         newEnd: scalarOffset(placed.insertAt + placed.delta),
       },
-      invalidated: remap.invalidated,
       applied: true,
       reason: 'inserted',
     };
@@ -675,7 +666,6 @@ export function applySegmentSuggestionResult(
       target,
       alignments: emptyPreservedAlignments,
       splice: null,
-      invalidated: [],
       applied: false,
       reason: 'unaligned_target',
     };
@@ -686,7 +676,6 @@ export function applySegmentSuggestionResult(
       target,
       alignments: [],
       splice: null,
-      invalidated: [],
       applied: false,
       reason: 'cleared_alignments_skip',
     };
@@ -700,7 +689,6 @@ export function applySegmentSuggestionResult(
       target,
       alignments: emptyPreservedAlignments,
       splice: null,
-      invalidated: [],
       applied: false,
       reason: 'target_fewer_paragraphs',
     };
@@ -714,7 +702,6 @@ export function applySegmentSuggestionResult(
       target: nextTarget,
       alignments: emptyPreservedAlignments,
       splice: { start: seg.coreStart, oldEnd: seg.coreEnd, newEnd: scalarOffset(seg.coreStart + repLen) },
-      invalidated: [],
       applied: true,
       reason: 'replaced',
     };
@@ -730,7 +717,6 @@ export function applySegmentSuggestionResult(
       target,
       alignments: emptyPreservedAlignments,
       splice: null,
-      invalidated: [],
       applied: false,
       reason: 'unaligned_target',
     };
@@ -759,7 +745,6 @@ export function applySegmentSuggestionResult(
       target: placed.nextTarget,
       alignments: emptyPreservedAlignments,
       splice,
-      invalidated: [],
       applied: true,
       reason: 'inserted',
     };
@@ -780,7 +765,6 @@ export function applySegmentSuggestionResult(
       target,
       alignments: emptyPreservedAlignments,
       splice: null,
-      invalidated: [],
       applied: false,
       reason: 'unaligned_target',
     };
@@ -790,7 +774,6 @@ export function applySegmentSuggestionResult(
     target: placed.nextTarget,
     alignments: nextAlignments,
     splice,
-    invalidated: [],
     applied: true,
     reason: 'inserted',
   };

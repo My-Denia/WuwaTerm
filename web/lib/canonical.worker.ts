@@ -13,7 +13,7 @@ type CanonicalWorkerRequest = {
   semantic: SemanticState;
   basis: SessionBasis;
   formatEnvelope?: FormatEnvelopeV6 | null;
-  paragraphProtection?: readonly ParagraphProtectionEntry[];
+  paragraphProtection: readonly ParagraphProtectionEntry[];
   entityProfiles?: readonly EntityProfile[];
   translationState: TranslationState;
 };
@@ -27,7 +27,7 @@ self.addEventListener('message', (event: MessageEvent<CanonicalWorkerRequest>) =
   const { id, draft, choices, reports, semantic, basis, formatEnvelope, paragraphProtection, entityProfiles, translationState } = event.data;
   const canonical = canonicalOf(draft, choices, reports, semantic, basis, {
     formatEnvelope: formatEnvelope ?? null,
-    paragraphProtection: paragraphProtection ?? [],
+    paragraphProtection,
     entityProfiles: entityProfiles ?? [],
     translationState,
   });

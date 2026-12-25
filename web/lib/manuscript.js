@@ -267,29 +267,6 @@ export function computeMinimalScalarSplice(before, after, range = null) {
   const newMid = scalarLengthRange(after, prefixU, after.length - suffixU);
   return { start, oldEnd: start + oldMid, newEnd: start + newMid, replacementLength: newMid };
 }
-/**
- * Why an edit transaction took an alignment out of the kept list (contracts/workbench-state/edit-transactions.json):
- * `crossed_boundary` the edit crosses one of the entry's span boundaries, or replaces the whole span together with text outside
- * it; `source_emptied` its source text was deleted; `fill_ambiguous` a target fill matched more than one untranslated entry; and
- * `span_too_long` an edit inside the span grew it past the span limit (R6: only that entry leaves the list).
- */
-export const INVALIDATION_REASONS = Object.freeze(/** @type {const} */ (['crossed_boundary', 'source_emptied', 'fill_ambiguous', 'span_too_long']));
-/**
- * @typedef {typeof INVALIDATION_REASONS[number]} InvalidationReason
- * @typedef {{ originalIndex: number, reason: InvalidationReason, entry: Alignment }} InvalidatedAlignment
- * @typedef {{ originalIndex: number, entry: Alignment }} EmptiedTarget
- * @typedef {{
- *   alignments: Alignment[] | null,
- *   invalidated: InvalidatedAlignment[],
- *   emptiedTargets: EmptiedTarget[],
- *   fallbackAll: boolean,
- * }} AlignmentRemap
- * @typedef {{ kind: 'edit', side: 'source' | 'target', text: string }
- *   | { kind: 'splice', side: 'source' | 'target', start: number, end: number, replacement: string }
- *   | { kind: 'fill', pairSource: { start: number, end: number }, at: number, insert: string, core: { start: number, end: number } }
- *   | { kind: 'direction', direction: Direction }} EditTransaction
- * @typedef {AlignmentRemap & { draft: Draft }} EditTransactionResult
- */
 /** @param {Span} span @returns {Span} */
 const copySpan = span => ({ start: span.start, end: span.end, text: span.text });
 /** @param {Alignment} entry @returns {Alignment} */
@@ -300,70 +277,36 @@ const sliceSpan = (list, start, end) => ({
   end: /** @type {ScalarOffset} */ (end),
   text: typeof list === 'string' ? list.slice(start, end) : list.slice(start, end).join(''),
 });
-/** @param {Alignment[] | null} alignments @returns {AlignmentRemap} */
-const unchanged = alignments => ({ alignments, invalidated: [], emptiedTargets: [], fallbackAll: false });
 /**
- * The safety net (R6): every alignment cleared. Only malformed input or a list that cannot be repaired entry by entry reaches it;
- * the contract cases prove that no edit does.
- * @param {InvalidatedAlignment[]} [invalidated]
- * @returns {AlignmentRemap}
- */
-const fallbackAll = (invalidated = []) => ({ alignments: [], invalidated, emptiedTargets: [], fallbackAll: true });
-/**
- * Where one non-empty span lands after the scalar splice `start..end` → `length` scalars: `kept` when it ends at or before the
- * splice (R1; an insertion at its end stays outside, R5), `shifted` when it starts at or after the splice end (R1, R5), `resized`
- * when the splice lies inside it and leaves text (R2), `emptied` when its text is deleted (an edit inside it that leaves nothing,
- * or a pure deletion that covers it) and `crossed` otherwise (R3).
+ * Where one non-empty span lands after the scalar splice `start..end` → `length` scalars: as it was when it ends at or before the
+ * splice (R1; an insertion at its end stays outside, R5), moved when it starts at or after the splice end (R1, R5), resized when the
+ * splice lies inside it and leaves text (R2). `emptied` when its text is deleted (an edit inside it that leaves nothing, or a pure
+ * deletion that covers it) and `crossed` otherwise (R3).
  * @param {Span} span
  * @param {string | readonly string[]} nextChars
  * @param {number} start
  * @param {number} end
  * @param {number} length
- * @returns {{ kind: 'kept' | 'shifted' | 'resized', span: Span } | { kind: 'emptied' | 'crossed' }}
+ * @returns {Span | 'emptied' | 'crossed'}
  */
 function placeSpan(span, nextChars, start, end, length) {
   const delta = length - (end - start);
   const a = span.start;
   const b = span.end;
-  if (b <= start) return { kind: 'kept', span: copySpan(span) };
-  if (a >= end) return { kind: 'shifted', span: sliceSpan(nextChars, a + delta, b + delta) };
-  if (a <= start && end <= b) {
-    return b + delta > a ? { kind: 'resized', span: sliceSpan(nextChars, a, b + delta) } : { kind: 'emptied' };
-  }
-  if (start <= a && b <= end && length === 0) return { kind: 'emptied' };
-  return { kind: 'crossed' };
+  if (b <= start) return copySpan(span);
+  if (a >= end) return sliceSpan(nextChars, a + delta, b + delta);
+  if (a <= start && end <= b) return b + delta > a ? sliceSpan(nextChars, a, b + delta) : 'emptied';
+  return start <= a && b <= end && length === 0 ? 'emptied' : 'crossed';
 }
 /** @param {Span | null} span @returns {boolean} */
 const overLimit = span => span !== null && scalarLength(span.text) > MAX_SPAN_SCALARS;
 /**
- * R6 on the entries an edit kept: one whose span grew past the span limit leaves the list alone (`span_too_long`); a list that
- * still fails `validAlignments` falls back to clearing every alignment.
- * @param {readonly Alignment[]} alignments
- * @param {Array<{ originalIndex: number, entry: Alignment }>} kept
- * @param {InvalidatedAlignment[]} invalidated
- * @param {EmptiedTarget[]} emptiedTargets
- * @param {string} nextSource
- * @param {string} nextTarget
- * @returns {AlignmentRemap}
- */
-function settle(alignments, kept, invalidated, emptiedTargets, nextSource, nextTarget) {
-  const all = [...invalidated];
-  const survivors = kept.filter(k => {
-    if (!overLimit(k.entry.source) && !overLimit(k.entry.target)) return true;
-    all.push({ originalIndex: k.originalIndex, reason: 'span_too_long', entry: copyEntry(alignments[k.originalIndex]) });
-    return false;
-  });
-  all.sort((x, y) => x.originalIndex - y.originalIndex);
-  const list = survivors.map(k => k.entry);
-  if (!validAlignments(list, nextSource, nextTarget)) return fallbackAll(all);
-  const live = new Set(survivors.map(k => k.originalIndex));
-  return { alignments: list, invalidated: all, emptiedTargets: emptiedTargets.filter(e => live.has(e.originalIndex)), fallbackAll: false };
-}
-/**
  * The edit-transaction rules for one localized scalar splice on `side` (`start..end` of the old side text replaced by `length`
- * scalars, giving `nextSource` and `nextTarget`). Entries outside it are kept or shifted, an entry holding it is resized, and only
- * the entries it crosses, or whose source it empties, are invalidated; an emptied target becomes null and keeps its source anchor
- * (R4). `fill` places the one untranslated entry a target fill matched; `ambiguous` lists the candidates of an ambiguous fill.
+ * scalars, giving `nextSource` and `nextTarget`): the alignments it keeps. Entries outside it are kept or shifted, an entry holding
+ * it is resized, and only the entries it crosses, whose source it empties, or whose span it grows past the span limit (R6) leave the
+ * list; an emptied target becomes null and keeps its source anchor (R4). `fill` places the one untranslated entry a target fill
+ * matched; `ambiguous` lists the candidates of an ambiguous fill, which leave the list too. Malformed input, or a list that still
+ * fails `validAlignments`, clears every alignment; the contract cases prove that no edit does.
  * @param {Alignment[] | null} alignments
  * @param {'source' | 'target'} side
  * @param {string} nextSource
@@ -373,70 +316,28 @@ function settle(alignments, kept, invalidated, emptiedTargets, nextSource, nextT
  * @param {number} length
  * @param {{ index: number, span: Span } | null} [fill]
  * @param {readonly number[]} [ambiguous]
- * @returns {AlignmentRemap}
+ * @returns {Alignment[] | null}
  */
-function remapSplice(alignments, side, nextSource, nextTarget, start, end, length, fill = null, ambiguous = []) {
-  if (alignments === null) return unchanged(null);
-  if (!alignments.length) return unchanged([]);
+export function remapForSplice(alignments, side, nextSource, nextTarget, start, end, length, fill = null, ambiguous = []) {
+  if (!alignments?.length) return alignments;
   const nextText = side === 'source' ? nextSource : nextTarget;
   // An array of a long text on every keystroke is dear; without surrogate pairs the string indexes alike.
   const nextChars = plainText(nextText) ? nextText : Array.from(nextText);
   if (![start, end, length].every(Number.isSafeInteger) || start < 0 || end < start || length < 0 || start + length > nextChars.length) {
-    return fallbackAll();
+    return [];
   }
-  /** @type {Array<{ originalIndex: number, entry: Alignment }>} */
-  const kept = [];
-  /** @type {InvalidatedAlignment[]} */
-  const invalidated = [];
-  /** @type {EmptiedTarget[]} */
-  const emptiedTargets = [];
-  alignments.forEach((entry, originalIndex) => {
-    /** @param {InvalidationReason} reason */
-    const invalidate = reason => { invalidated.push({ originalIndex, reason, entry: copyEntry(entry) }); };
-    if (fill && fill.index === originalIndex) {
-      kept.push({ originalIndex, entry: { source: copySpan(entry.source), target: fill.span } });
-      return;
-    }
-    if (ambiguous.includes(originalIndex)) {
-      invalidate('fill_ambiguous');
-      return;
-    }
-    const span = side === 'source' ? entry.source : entry.target;
-    if (span === null) {
-      kept.push({ originalIndex, entry: copyEntry(entry) });
-      return;
-    }
+  const kept = alignments.flatMap((entry, index) => {
+    const { source, target } = copyEntry(entry);
+    if (fill?.index === index) return [{ source, target: fill.span }];
+    if (ambiguous.includes(index)) return [];
+    const span = side === 'source' ? source : target;
+    if (span === null) return [{ source, target }];
     const placed = placeSpan(span, nextChars, start, end, length);
-    if (!('span' in placed)) {
-      if (placed.kind === 'crossed') invalidate('crossed_boundary');
-      else if (side === 'source') invalidate('source_emptied');
-      else {
-        emptiedTargets.push({ originalIndex, entry: copyEntry(entry) });
-        kept.push({ originalIndex, entry: { source: copySpan(entry.source), target: null } });
-      }
-    } else if (side === 'source') {
-      kept.push({ originalIndex, entry: { source: placed.span, target: entry.target === null ? null : copySpan(entry.target) } });
-    } else {
-      kept.push({ originalIndex, entry: { source: copySpan(entry.source), target: placed.span } });
-    }
-  });
-  return settle(alignments, kept, invalidated, emptiedTargets, nextSource, nextTarget);
-}
-/**
- * Alignments after a localized scalar splice on `side` (`start..end` replaced by `replacementLength` scalars), with the entries it
- * invalidated and the entries whose target it emptied.
- * @param {Alignment[] | null} alignments
- * @param {'source' | 'target'} side
- * @param {string} nextSource
- * @param {string} nextTarget
- * @param {number} start
- * @param {number} end
- * @param {number} replacementLength
- * @returns {AlignmentRemap}
- */
-export function remapForSplice(alignments, side, nextSource, nextTarget, start, end, replacementLength) {
-  if (side !== 'source' && side !== 'target') return alignments === null ? unchanged(null) : fallbackAll();
-  return remapSplice(alignments, side, nextSource, nextTarget, start, end, replacementLength);
+    if (placed === 'crossed' || (placed === 'emptied' && side === 'source')) return [];
+    if (placed === 'emptied') return [{ source, target: null }];
+    return [side === 'source' ? { source: placed, target } : { source, target: placed }];
+  }).filter(entry => !overLimit(entry.source) && !overLimit(entry.target));
+  return validAlignments(kept, nextSource, nextTarget) ? kept : [];
 }
 /**
  * Alignments after a free edit on `source` or `target`: the minimal Unicode-scalar splice between the old and the new side text
@@ -448,24 +349,17 @@ export function remapForSplice(alignments, side, nextSource, nextTarget, start, 
  * @param {string} nextSource
  * @param {string} nextTarget
  * @param {{ fromUtf16: number, oldToUtf16: number, newToUtf16: number } | null} [range]
- * @returns {AlignmentRemap}
+ * @returns {Alignment[] | null}
  */
 export function remapForFreeEdit(alignments, side, oldSource, oldTarget, nextSource, nextTarget, range = null) {
-  if (alignments === null) return unchanged(null);
-  if (!alignments.length) return unchanged([]);
-  if (side !== 'source' && side !== 'target') return fallbackAll();
+  if (!alignments?.length) return alignments;
   const splice = computeMinimalScalarSplice(side === 'source' ? oldSource : oldTarget, side === 'source' ? nextSource : nextTarget, range);
-  if (!splice) {
-    const kept = alignments.map((entry, originalIndex) => ({ originalIndex, entry: copyEntry(entry) }));
-    return settle(alignments, kept, [], [], nextSource, nextTarget);
-  }
-  return remapSplice(alignments, side, nextSource, nextTarget, splice.start, splice.oldEnd, splice.replacementLength);
+  return splice ? remapForSplice(alignments, side, nextSource, nextTarget, splice.start, splice.oldEnd, splice.replacementLength) : alignments;
 }
 /**
  * Alignments after a target fill: `delta` scalars inserted at `splicePos`, whose core `coreStart..coreEnd` is the translation of
  * the one untranslated (`target === null`) entry inside the pair source region `pairSourceStart..pairSourceEnd`. Two or more such
- * entries make the fill ambiguous: only they are invalidated (`fill_ambiguous`) and the others shift. With none, the fill is a plain
- * insertion.
+ * entries make the fill ambiguous: only they leave the list and the others shift. With none, the fill is a plain insertion.
  * @param {Alignment[] | null} alignments
  * @param {string} source
  * @param {string} nextTarget
@@ -475,115 +369,16 @@ export function remapForFreeEdit(alignments, side, oldSource, oldTarget, nextSou
  * @param {number} coreStart
  * @param {number} coreEnd
  * @param {number} delta
- * @returns {AlignmentRemap}
+ * @returns {Alignment[] | null}
  */
 export function remapForTargetFill(alignments, source, nextTarget, pairSourceStart, pairSourceEnd, splicePos, coreStart, coreEnd, delta) {
-  if (alignments === null) return unchanged(null);
-  if (!alignments.length) return unchanged([]);
+  if (!alignments?.length) return alignments;
   if (![splicePos, coreStart, coreEnd, delta].every(Number.isSafeInteger)
-    || splicePos < 0 || delta < 0 || coreStart < splicePos || coreEnd <= coreStart || coreEnd > splicePos + delta) return fallbackAll();
-  /** @type {number[]} */
-  const matching = [];
-  alignments.forEach((entry, i) => {
-    if (entry.target === null && entry.source.start >= pairSourceStart && entry.source.end <= pairSourceEnd) matching.push(i);
-  });
+    || splicePos < 0 || delta < 0 || coreStart < splicePos || coreEnd <= coreStart || coreEnd > splicePos + delta) return [];
+  const matching = alignments.flatMap((entry, i) => (
+    entry.target === null && entry.source.start >= pairSourceStart && entry.source.end <= pairSourceEnd ? [i] : []));
   const fill = matching.length === 1 ? { index: matching[0], span: sliceSpan(Array.from(nextTarget), coreStart, coreEnd) } : null;
-  return remapSplice(alignments, 'target', source, nextTarget, splicePos, splicePos, delta, fill, matching.length > 1 ? matching : []);
-}
-/**
- * One edit transaction on a draft (contracts/workbench-state/edit-transactions.json, schema wuwaterm-edit-transaction-cases-v1):
- * the next draft with the alignments it keeps, the entries it invalidated with their reasons, the entries whose target it emptied
- * (now `target: null`), and whether the safety net cleared every alignment. A direction change still clears every alignment to `[]`
- * (R7). All offsets are Unicode scalars.
- * @param {Draft} draft
- * @param {EditTransaction} tx
- * @returns {EditTransactionResult}
- */
-export function applyEditTransaction(draft, tx) {
-  if (tx.kind === 'direction') {
-    const remap = unchanged(draft.alignments === null ? null : []);
-    return { ...remap, draft: { ...draft, direction: tx.direction, alignments: remap.alignments } };
-  }
-  if (tx.kind === 'edit' || tx.kind === 'splice') {
-    if (tx.side !== 'source' && tx.side !== 'target') throw new TypeError('edit transaction side must be source or target');
-    let text = tx.kind === 'edit' ? tx.text : '';
-    if (tx.kind === 'splice') {
-      const list = Array.from(draft[tx.side]);
-      if (!Number.isSafeInteger(tx.start) || !Number.isSafeInteger(tx.end) || tx.start < 0 || tx.end < tx.start || tx.end > list.length) {
-        throw new RangeError('edit transaction splice is outside the text');
-      }
-      text = list.slice(0, tx.start).join('') + tx.replacement + list.slice(tx.end).join('');
-    }
-    const nextSource = tx.side === 'source' ? text : draft.source;
-    const nextTarget = tx.side === 'target' ? text : draft.target;
-    const remap = tx.kind === 'edit'
-      ? remapForFreeEdit(draft.alignments, tx.side, draft.source, draft.target, nextSource, nextTarget)
-      : remapSplice(draft.alignments, tx.side, nextSource, nextTarget, tx.start, tx.end, scalarLength(tx.replacement));
-    return { ...remap, draft: { ...draft, source: nextSource, target: nextTarget, alignments: remap.alignments } };
-  }
-  if (tx.kind === 'fill') {
-    const list = Array.from(draft.target);
-    if (!Number.isSafeInteger(tx.at) || tx.at < 0 || tx.at > list.length) throw new RangeError('edit transaction fill is outside the text');
-    const nextTarget = list.slice(0, tx.at).join('') + tx.insert + list.slice(tx.at).join('');
-    const remap = remapForTargetFill(draft.alignments, draft.source, nextTarget, tx.pairSource.start, tx.pairSource.end, tx.at,
-      tx.core.start, tx.core.end, scalarLength(tx.insert));
-    return { ...remap, draft: { ...draft, target: nextTarget, alignments: remap.alignments } };
-  }
-  throw new TypeError('unknown edit transaction kind');
-}
-/**
- * Explicit target alignment spans after a localized target splice (`spliceStart..spliceEnd` replaced by `replacementLength`
- * scalars): the kept alignments of `remapForSplice`. Only the entries the splice crosses leave the list.
- * @param {Alignment[] | null} alignments
- * @param {string} source
- * @param {string} nextTarget
- * @param {number} spliceStart
- * @param {number} spliceEnd
- * @param {number} replacementLength
- * @returns {Alignment[] | null}
- */
-export function remapAlignmentsForTargetSplice(alignments, source, nextTarget, spliceStart, spliceEnd, replacementLength) {
-  return remapSplice(alignments, 'target', source, nextTarget, spliceStart, spliceEnd, replacementLength).alignments;
-}
-/**
- * Explicit alignments after a free edit on either `source` or `target`: the kept alignments of `remapForFreeEdit`.
- * @param {Alignment[] | null} alignments
- * @param {'source' | 'target'} side
- * @param {string} oldSource
- * @param {string} oldTarget
- * @param {string} nextSource
- * @param {string} nextTarget
- * @returns {Alignment[] | null}
- */
-export function remapAlignmentsForFreeEdit(alignments, side, oldSource, oldTarget, nextSource, nextTarget) {
-  return remapForFreeEdit(alignments, side, oldSource, oldTarget, nextSource, nextTarget).alignments;
-}
-/**
- * Fill one explicitly untranslated (`target === null`) alignment entry after inserting its translation at `[splicePos, splicePos)`
- * and shift subsequent spans: the kept alignments of `remapForTargetFill`.
- * @param {Alignment[] | null} alignments
- * @param {string} source
- * @param {string} nextTarget
- * @param {number} pairSourceStart
- * @param {number} pairSourceEnd
- * @param {number} splicePos
- * @param {number} coreStart
- * @param {number} coreEnd
- * @param {number} delta
- * @returns {Alignment[] | null}
- */
-export function remapAlignmentsForTargetFill(
-  alignments,
-  source,
-  nextTarget,
-  pairSourceStart,
-  pairSourceEnd,
-  splicePos,
-  coreStart,
-  coreEnd,
-  delta,
-) {
-  return remapForTargetFill(alignments, source, nextTarget, pairSourceStart, pairSourceEnd, splicePos, coreStart, coreEnd, delta).alignments;
+  return remapForSplice(alignments, 'target', source, nextTarget, splicePos, splicePos, delta, fill, matching.length > 1 ? matching : []);
 }
 /** @param {unknown} x @param {string} version @returns {boolean} */
 function validDictionary(x, version) {

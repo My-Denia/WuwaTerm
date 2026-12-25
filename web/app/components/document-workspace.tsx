@@ -117,7 +117,7 @@ const selectWorkspaceReview = (s: WorkbenchSnapshot) => ({
   importedCanonical: s.importedCanonical,
   downloadedCanonical: s.downloadedCanonical,
   formatEnvelope: s.formatEnvelope,
-  paragraphProtection: s.paragraphProtection,
+  confirmations: s.confirmations,
   entityProfiles: s.entityProfiles,
   structuredFormat: s.structuredFormat,
   documentPromptReference: s.documentPromptReference,
@@ -156,7 +156,7 @@ export function DocumentWorkspace() {
   const {
     choices, imported, reports, semantic, basis, capabilities, structure,
     run, pairTranslating, importedCanonical, downloadedCanonical,
-    formatEnvelope, paragraphProtection, entityProfiles, structuredFormat,
+    formatEnvelope, confirmations, entityProfiles, structuredFormat,
     documentPromptReference, segmentPromptReferences, autoPropagateOnConfirm,
     subtitleQa, subtitleQaPresetChoice,
   } = review;
@@ -343,8 +343,8 @@ export function DocumentWorkspace() {
     [latest, choices],
   );
   const holdsWork = useMemo(
-    () => workPresent(draft, choices, reports, semantic, paragraphProtection, formatEnvelope, entityProfiles),
-    [draft, choices, reports, semantic, paragraphProtection, formatEnvelope, entityProfiles],
+    () => workPresent(draft, choices, reports, semantic, formatEnvelope, entityProfiles),
+    [draft, choices, reports, semantic, formatEnvelope, entityProfiles],
   );
   const semanticRunActive = isRunActive(run, pairTranslating);
   const checkInFlight = phase === 'loading' || translating || semanticRunActive;
@@ -439,7 +439,6 @@ export function DocumentWorkspace() {
         targetRevision: number;
         draft: Draft;
         scanRetry: number;
-        protection: typeof paragraphProtection;
         termbaseEntries: readonly TermbaseEntry[];
         officialTerms: OfficialTermIndex;
         result: ConsistencyScanResult;
@@ -451,7 +450,6 @@ export function DocumentWorkspace() {
         targetRevision: number;
         draft: Draft;
         scanRetry: number;
-        protection: typeof paragraphProtection;
         termbaseEntries: readonly TermbaseEntry[];
         officialTerms: OfficialTermIndex;
       }
@@ -494,12 +492,11 @@ export function DocumentWorkspace() {
       sourceRevision: effectiveReviewDraft.sourceRevision,
       targetRevision: effectiveReviewDraft.targetRevision,
       draft: effectiveReviewDraft.draft,
-      scanRetry, protection: paragraphProtection,
+      scanRetry,
       termbaseEntries: termbase.termbaseEntries,
       officialTerms: knownOfficialTerms,
     };
     void scanConsistencyLqa(scanKey.draft, {
-      paragraphProtection,
       termbaseEntries: scanKey.termbaseEntries,
       officialTerms: scanKey.officialTerms,
       signal: abort.signal,
@@ -515,7 +512,6 @@ export function DocumentWorkspace() {
     };
   }, [
     shouldScheduleConsistency,
-    paragraphProtection,
     scanRetry,
     effectiveReviewDraft.documentEpoch,
     effectiveReviewDraft.sourceRevision,
@@ -532,7 +528,6 @@ export function DocumentWorkspace() {
     && consistencyState.targetRevision === targetRevision
     && consistencyState.draft === draft
     && consistencyState.scanRetry === scanRetry
-    && consistencyState.protection === paragraphProtection
     && consistencyState.termbaseEntries === termbase.termbaseEntries
     && consistencyState.officialTerms === knownOfficialTerms;
   const consistencyScan = consistencyMatchesLive && consistencyState.status === 'ready'
@@ -599,7 +594,7 @@ export function DocumentWorkspace() {
 
   const [localDraftSavedCanonical, setLocalDraftSavedCanonical] = useState<string | null>(null);
   const { canonical, computeCanonicalAsync, saveView, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
-    holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, paragraphProtection, entityProfiles,
+    holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, confirmations, entityProfiles,
     importedCanonical, downloadedCanonical, localDraftSavedCanonical, resetSignal, checkInFlight, sidebarUnsaved,
   });
   const localDraft = useLocalDraft({

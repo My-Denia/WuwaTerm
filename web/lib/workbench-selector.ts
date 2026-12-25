@@ -51,7 +51,6 @@ export function selectInspectorState(s: WorkbenchSnapshot) {
     subtitleQa: s.subtitleQa,
     subtitleQaPresetChoice: s.subtitleQaPresetChoice,
     documentEpoch: s.documentEpoch,
-    paragraphProtection: s.paragraphProtection,
     segmentPromptReferences: s.segmentPromptReferences,
     direction: directionOf(s.draft),
     alignments: s.draft.alignments,

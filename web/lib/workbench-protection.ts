@@ -1,10 +1,14 @@
 // The v6 runtime side of the manuscript container (contracts/manuscript-v6/SPEC.md):
 // turning a live structured skeleton into a persisted format envelope, verifying
-// one when a file is reopened, and carrying paragraph protection across edits.
-// Pure functions over plain values; zero React imports.
-import { validFormatEnvelope } from './manuscript.js';
+// one when a file is reopened, and which lines of the translation are protected.
+// Zero React imports.
+import { directionOf } from './direction.js';
+import { documentOf, setDocument } from './draft-ownership.ts';
+import { MAX_PROTECTED_PARAGRAPHS, validFormatEnvelope } from './manuscript.js';
+import { decodeState, writtenByHand, type TranslationState } from './ownership-state.ts';
+import { guarded, MANUAL, stand, target_lines, type Document, type Line } from './ownership.ts';
 import { sha256Hex } from './sha256.js';
-import type { Direction, FormatEnvelopeV6, ParagraphProtectionEntry } from './workbench-model.ts';
+import type { Direction, Draft, FormatEnvelopeV6, ParagraphProtectionEntry } from './workbench-model.ts';
 import {
   StructuredFormatError,
   parseCsv,
@@ -14,7 +18,6 @@ import {
   type StructuredFormatEnvelope,
 } from './structured-formats.ts';
 import { TextKernelUnavailableError } from './structure-worker-client.ts';
-import { diffSplice } from './semantic-run.js';
 import { segmentParagraphs } from './tm-segment.ts';
 
 /** SHA-256, lowercase hex, of a string's UTF-8 bytes: the hash every v6 field carries. */
@@ -134,40 +137,6 @@ function uniqueParagraphMatch(hash: string, paragraphs: readonly ParagraphText[]
   return match;
 }
 
-/**
- * Index of every protected paragraph of `target`, resolved at use time:
- * - an entry whose index still holds its hash protects that index;
- * - an entry whose hash is found at exactly one other index protects that one (the text moved);
- * - an entry whose hash is nowhere still protects its original index while it exists (fail-safe: never silently
- *   re-enable automatic overwrite of a human translation);
- * - an entry past the current paragraph count is ignored.
- */
-export function protectedParagraphIndices(entries: readonly ParagraphProtectionEntry[] | null | undefined, target: string): Set<number> {
-  if (!entries || entries.length === 0) return new Set<number>();
-  return protectedParagraphIndicesOf(entries, segmentParagraphs(target));
-}
-
-/** `protectedParagraphIndices` over paragraphs already segmented from `target`. */
-export function protectedParagraphIndicesOf(
-  entries: readonly ParagraphProtectionEntry[] | null | undefined,
-  paragraphs: readonly ParagraphText[],
-): Set<number> {
-  const protectedIndices = new Set<number>();
-  if (!entries || entries.length === 0) return protectedIndices;
-  const hashAt = createParagraphHasher(paragraphs);
-  for (const entry of entries) {
-    const inRange = entry.target_index < paragraphs.length;
-    if (inRange && hashAt(entry.target_index) === entry.target_hash) {
-      protectedIndices.add(entry.target_index);
-      continue;
-    }
-    const match = uniqueParagraphMatch(entry.target_hash, paragraphs, hashAt);
-    if (match >= 0) protectedIndices.add(match);
-    else if (inRange) protectedIndices.add(entry.target_index);
-  }
-  return protectedIndices;
-}
-
 /** Keep the strongest origin and the lowest index for entries that resolve to the same paragraph. */
 function normalized(entries: Iterable<ParagraphProtectionEntry>): ParagraphProtectionEntry[] {
   const byIndex = new Map<number, ParagraphProtectionEntry>();
@@ -175,7 +144,6 @@ function normalized(entries: Iterable<ParagraphProtectionEntry>): ParagraphProte
     const previous = byIndex.get(entry.target_index);
     if (!previous || (previous.origin !== 'confirmed' && entry.origin === 'confirmed')) byIndex.set(entry.target_index, entry);
   }
-  // No truncation: over the contract's 512 entries the manuscript writer fails closed instead of dropping protection.
   return [...byIndex.values()].sort((a, b) => a.target_index - b.target_index);
 }
 
@@ -213,165 +181,129 @@ export function restoreParagraphProtection(
 }
 
 /**
- * The protection list as it is saved: each entry anchored to the paragraph now at its index (so the next session starts
- * from current content), entries past the end or on an empty paragraph dropped. Over the contract's 512 entries the
- * manuscript writer fails closed rather than dropping protection.
+ * Whether what a person writes into the translation is protected: the manuscript has a skeleton, a machine's translation or a
+ * line someone approved. In one that is all the person's own nothing needs to be.
  */
-export function paragraphProtectionForSave(
-  entries: readonly ParagraphProtectionEntry[] | null | undefined,
-  target: string,
-): ParagraphProtectionEntry[] {
-  if (!entries || entries.length === 0) return [];
-  const paragraphs = segmentParagraphs(target);
-  const hashAt = createParagraphHasher(paragraphs);
-  const kept: ParagraphProtectionEntry[] = [];
-  for (const entry of entries) {
-    const paragraph = paragraphs[entry.target_index];
-    if (!paragraph || paragraph.text.trim().length === 0) continue;
-    const hash = hashAt(entry.target_index)!;
-    kept.push(hash === entry.target_hash
-      ? entry
-      : { ...entry, target_hash: hash, origin: 'manual', source_hash: null, direction: null });
-  }
-  return normalized(kept);
+export function needsProtection(doc: Document, envelope: FormatEnvelopeV6 | null): boolean {
+  return envelope !== null || guarded(doc);
 }
-
-/** Adds protection for the given paragraph indices, keeping a `confirmed` origin only where it was one. */
-export function addParagraphProtection(
-  entries: readonly ParagraphProtectionEntry[],
-  target: string,
-  indices: readonly number[],
-  origin: 'manual' | 'confirmed',
-  pair?: { source: string; direction: Direction },
-): ParagraphProtectionEntry[] {
-  if (indices.length === 0) return [...entries];
-  const paragraphs = segmentParagraphs(target);
-  const hashAt = createParagraphHasher(paragraphs);
-  const byIndex = new Map(entries.map(entry => [entry.target_index, entry]));
-  for (const index of indices) {
-    const paragraph = paragraphs[index];
-    if (!paragraph || paragraph.text.trim().length === 0) continue;
-    byIndex.set(index, {
-      target_index: index,
-      target_hash: hashAt(index)!,
-      origin,
-      source_hash: origin === 'confirmed' && pair ? textSha256(pair.source) : null,
-      direction: origin === 'confirmed' && pair ? languageDirectionOf(pair.direction) : null,
-    });
-  }
-  return normalized(byIndex.values());
-}
-
-/** Whether a document needs paragraph protection at all: it has a skeleton, protection already, or a mixed session. */
-export function paragraphProtectionNeeded(state: {
-  formatEnvelope?: FormatEnvelopeV6 | null;
-  paragraphProtection?: readonly ParagraphProtectionEntry[];
-  untouchedMachineTargetSegments?: readonly number[];
-}): boolean {
-  return (state.formatEnvelope ?? null) !== null
-    || (state.paragraphProtection?.length ?? 0) > 0
-    || (state.untouchedMachineTargetSegments?.length ?? 0) > 0;
-}
-
-export type ParagraphProtectionRemapOptions = {
-  splice?: { start: number; oldEnd: number; newEnd: number } | null;
-  /** Protect the paragraphs the edit touched as manual edits (only when the document needs protection). */
-  protectTouched?: boolean;
-};
 
 /**
- * Carries paragraph protection across a target edit, the protection-side twin of
- * remapUntouchedMachineTargetParagraphs:
- * - paragraphs outside the splice keep their entry only through a 1-to-1 match of core coordinates and text, so an
- *   inserted, split or deleted paragraph above never re-anchors P1's entry onto P2;
- * - a paragraph the splice touched keeps its protection (downgraded to `manual` because its text changed) when a
- *   protected paragraph covered the edit;
- * - with `protectTouched`, each touched non-empty paragraph also becomes a manual protection (a person edited it);
- * - an entry whose paragraph no longer exists is dropped.
+ * The lines of the translation nothing automatic may change. One taken as it stood is, when a person approved it, and is not
+ * when it was only there; of the rest, all a person wrote or changed since the manuscript needed protection.
  */
-export function remapParagraphProtection(
-  beforeTarget: string,
-  afterTarget: string,
-  entries: readonly ParagraphProtectionEntry[],
-  options: ParagraphProtectionRemapOptions = {},
-): ParagraphProtectionEntry[] {
-  const protectTouched = options.protectTouched === true;
-  if (beforeTarget === afterTarget) return normalized(entries);
-  if (entries.length === 0 && !protectTouched) return entries as ParagraphProtectionEntry[];
-  const beforeParagraphs = segmentParagraphs(beforeTarget);
-  const afterParagraphs = segmentParagraphs(afterTarget);
-  const splice = options.splice !== undefined && options.splice !== null
-    ? options.splice
-    : diffSplice(beforeTarget, afterTarget);
-  if (!splice) {
-    // No minimal splice between different texts: keep only entries whose paragraph is unchanged at its index.
-    const afterHashAt = createParagraphHasher(afterParagraphs);
-    return normalized(entries.filter(entry => {
-      const before = beforeParagraphs[entry.target_index];
-      const after = afterParagraphs[entry.target_index];
-      return before !== undefined && after !== undefined && before.text === after.text && afterHashAt(entry.target_index) === entry.target_hash;
-    }));
-  }
-  // Only protected before-paragraphs matter: unchanged unprotected paragraphs are never
-  // looked up or hashed. Re-keying by core coordinates is the same as the full map for
-  // them, and later duplicate entries on one index win as in `byIndex`.
-  const protectedBeforeByCore = new Map<string, { entry: ParagraphProtectionEntry; text: string }>();
-  for (const entry of entries) {
-    const paragraph = beforeParagraphs[entry.target_index];
-    if (paragraph) {
-      protectedBeforeByCore.set(`${paragraph.coreStart}:${paragraph.coreEnd}`, { entry, text: paragraph.text });
+export function protectedLines(draft: Draft, envelope: FormatEnvelopeV6 | null): Line[] {
+  const doc = documentOf(draft);
+  const needed = needsProtection(doc, envelope);
+  return target_lines(doc).filter(({ by, stood }) => (stood ? !!stood.kept : needed && by !== 'machine'));
+}
+
+/** Before the first machine translation or approval: what stands there is the person's own, and nothing to protect. */
+export const standing = (doc: Document, envelope: FormatEnvelopeV6 | null): Document => (
+  needsProtection(doc, envelope) ? doc : stand(doc, () => null));
+
+type Range = { start: number; end: number };
+
+/** For each of `ranges`, the first of `spans` (in the order of the text, none over another) that holds part of it. */
+export function holding<T extends Range>(spans: readonly T[], ranges: readonly Range[]): (T | undefined)[] {
+  return ranges.map(({ start, end }) => {
+    let [low, high] = [0, spans.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (spans[middle]!.end <= start) low = middle + 1;
+      else high = middle;
     }
-  }
-  const delta = splice.newEnd - splice.oldEnd;
-  const pureInsert = splice.oldEnd === splice.start;
-  const protectedBefore = entries.flatMap(entry => {
-    const paragraph = beforeParagraphs[entry.target_index];
-    return paragraph ? [paragraph] : [];
+    return low < spans.length && spans[low]!.start < end ? spans[low] : undefined;
   });
-  const afterHashAt = createParagraphHasher(afterParagraphs);
-  const out: ParagraphProtectionEntry[] = [];
-  for (const paragraph of afterParagraphs) {
-    if (!paragraph.text.trim()) continue;
-    const strictlyBefore = pureInsert
-      ? paragraph.coreEnd <= splice.start && paragraph.coreStart < splice.start
-      : paragraph.coreEnd < splice.start;
-    const strictlyAfter = pureInsert
-      ? paragraph.coreStart >= splice.newEnd && paragraph.coreEnd > splice.newEnd
-      : paragraph.coreStart > splice.newEnd;
-    if (strictlyBefore || strictlyAfter) {
-      const shift = strictlyBefore ? 0 : delta;
-      const before = protectedBeforeByCore.get(`${paragraph.coreStart - shift}:${paragraph.coreEnd - shift}`);
-      if (before && before.text === paragraph.text) {
-        out.push({ ...before.entry, target_index: paragraph.index, target_hash: afterHashAt(paragraph.index)! });
-      }
-      continue;
-    }
-    // A paragraph that merely shifted may sit exactly on the splice boundary: try the exact mapping with both shifts first.
-    const shifts = paragraph.start >= splice.start ? [delta, 0] : [0, delta];
-    const exact = shifts
-      .map(shift => protectedBeforeByCore.get(`${paragraph.coreStart - shift}:${paragraph.coreEnd - shift}`))
-      .find(before => before && before.text === paragraph.text);
-    if (exact) {
-      out.push({ ...exact.entry, target_index: paragraph.index, target_hash: afterHashAt(paragraph.index)! });
-      continue;
-    }
-    // Touched by the splice: a covering protected paragraph keeps protection here, downgraded to manual.
-    const covered = protectedBefore.some(before => {
-      const mappedStart = (pureInsert ? before.start < splice.start : before.start <= splice.start)
-        ? before.start
-        : before.start + delta;
-      const mappedEnd = before.end <= splice.start ? before.end : before.end + delta;
-      return paragraph.end > mappedStart && paragraph.start < mappedEnd;
+}
+
+/**
+ * The protection entries of a manuscript: each paragraph with a protected line. One is `confirmed` while it reads as it was
+ * confirmed; a `manual` one that says of which source was confirmed and then changed in part.
+ */
+export function paragraphProtectionOf(draft: Draft, envelope: FormatEnvelopeV6 | null): ParagraphProtectionEntry[] {
+  const lines = protectedLines(draft, envelope);
+  if (!lines.length) return [];
+  const paragraphs = segmentParagraphs(draft.target);
+  const found = new Map<number, ParagraphProtectionEntry>();
+  holding(paragraphs, lines).forEach((paragraph, i) => {
+    const kept = lines[i]!.stood?.kept as ParagraphProtectionEntry | undefined;
+    if (!paragraph || (found.has(paragraph.index) && !kept?.source_hash)) return;
+    const target_hash = found.get(paragraph.index)?.target_hash ?? textSha256(paragraph.text);
+    found.set(paragraph.index, {
+      ...(kept?.source_hash ? kept : MANUAL), ...(kept?.target_hash === target_hash ? {} : { origin: 'manual' }),
+      target_index: paragraph.index, target_hash,
     });
-    if (covered || protectTouched) {
-      out.push({
-        target_index: paragraph.index,
-        target_hash: afterHashAt(paragraph.index)!,
-        origin: 'manual',
-        source_hash: null,
-        direction: null,
-      });
-    }
-  }
-  return normalized(out);
+  });
+  return [...found.values()];
+}
+
+/**
+ * The entry that protects each of `lines`: that of its paragraph, or, where a person edited one never confirmed and the file tells
+ * whose each line is, only for the lines that are not a machine's.
+ */
+function heldBy(entries: readonly ParagraphProtectionEntry[], target: string, lines: readonly Line[]) {
+  const byIndex = new Map(entries.map(entry => [entry.target_index, entry]));
+  const named = holding(segmentParagraphs(target), lines).map(paragraph => byIndex.get(paragraph?.index ?? -1));
+  const told = new Set(named.filter((entry, i) => entry && !entry.source_hash && lines[i]!.by !== 'machine'));
+  return named.map((entry, i) => (entry && told.has(entry) && lines[i]!.by === 'machine' ? undefined : entry));
+}
+
+/**
+ * What a file, which lists 512, says of `entries` with the translation `state` beside them. Of more, it leaves some out, `manual`
+ * ones first: the lines they protect are a person's in the state, and a full list protects all of those.
+ */
+export function listedProtection(
+  entries: readonly ParagraphProtectionEntry[], state: TranslationState | null, { source, target }: Pick<Draft, 'source' | 'target'>,
+): { entries: readonly ParagraphProtectionEntry[]; state: TranslationState | null } {
+  const over = entries.length - MAX_PROTECTED_PARAGRAPHS;
+  const read = over > 0 ? decodeState(state, source, target) : null;
+  if (!state || !read) return { entries, state };
+  const left = new Set([...entries].sort((a, b) => Number(a.origin === 'confirmed') - Number(b.origin === 'confirmed')).slice(0, over));
+  const lines = target_lines(read.document);
+  const held = heldBy([...left], target, lines);
+  return {
+    entries: entries.filter(entry => !left.has(entry)),
+    state: writtenByHand(state, lines.filter((line, i) => held[i] && line.by === 'machine')),
+  };
+}
+
+/**
+ * Take an opened manuscript's translation as it stands, the lines its `entries` name protected. A full list beside a translation
+ * state may have left others out: every line that is not a machine's is.
+ */
+export function openProtection(draft: Draft, entries: readonly ParagraphProtectionEntry[], stated = false): void {
+  const doc = documentOf(draft);
+  const held = heldBy(entries, draft.target, target_lines(doc));
+  const full = stated && entries.length === MAX_PROTECTED_PARAGRAPHS;
+  setDocument(draft, stand(doc, ({ by }, i) => held[i] ?? (full && by !== 'machine' ? MANUAL : null)));
+}
+
+/** A person confirmed the translation at each of `rows`, as that of its `source`. */
+export function confirmTranslation(
+  draft: Draft, envelope: FormatEnvelopeV6 | null, rows: readonly (Range & { source: string })[],
+): void {
+  const doc = standing(documentOf(draft), envelope);
+  const lines = target_lines(doc);
+  const paragraphs = holding(segmentParagraphs(draft.target), lines);
+  const confirmed = holding([...rows].sort((a, b) => a.start - b.start), lines);
+  setDocument(draft, stand(doc, (_, i) => {
+    const [row, paragraph] = [confirmed[i], paragraphs[i]];
+    return row && paragraph ? {
+      target_index: paragraph.index, target_hash: textSha256(paragraph.text), origin: 'confirmed',
+      source_hash: textSha256(row.source), direction: languageDirectionOf(directionOf(draft)),
+    } : undefined;
+  }));
+}
+
+/**
+ * A term put into many places, or an alignment, changes no line's protection. `after` has the lines of `before`.
+ */
+export function sameProtection(before: Draft, after: Draft, envelope: FormatEnvelopeV6 | null): void {
+  const [was, doc] = [documentOf(before), documentOf(after)];
+  const held = new Map(protectedLines(before, envelope).map(line => [line, line.stood?.kept ?? MANUAL]));
+  const lines = target_lines(was);
+  if (lines.length !== target_lines(doc).length) return;
+  // `false`: not protected, but in a manuscript where what a person writes next is.
+  setDocument(after, stand(doc, ({ by }, i) => held.get(lines[i]!) ?? (by === 'machine' ? undefined : false)));
 }

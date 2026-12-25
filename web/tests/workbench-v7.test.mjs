@@ -31,10 +31,9 @@ function saveViewOf(ctrl) {
   const s = ctrl.getSnapshot();
   const canonical = canonicalOf(s.draft, s.choices, s.reports, s.semantic, s.basis, {
     formatEnvelope: s.formatEnvelope,
-    paragraphProtection: s.paragraphProtection,
     entityProfiles: s.entityProfiles,
   });
-  const holdsWork = workPresent(s.draft, s.choices, s.reports, s.semantic, s.paragraphProtection, s.formatEnvelope, s.entityProfiles);
+  const holdsWork = workPresent(s.draft, s.choices, s.reports, s.semantic, s.formatEnvelope, s.entityProfiles);
   return manuscriptSaveView({
     holdsWork,
     canonical,
@@ -48,7 +47,7 @@ test('v7 round-trip preserves CSV skeleton, paragraph protection, semantic state
   const csv = 'id,zh,en\r\n1,今汐,Jinhsi\r\n2,声骸,Echo\r\n';
   assert.equal((await doc.importFile(fileOf('table.csv', csv))).status, 'imported');
   doc.editText('target', 'Jinhsi the Magistrate\n\nEcho the construct');
-  assert.equal(doc.recordConfirmedTargetProtection(0, '今汐'), true);
+  doc.recordConfirmedTargetProtection([{ index: 0, sourceText: '今汐' }]);
   assert.equal(
     doc.upsertEntityProfile({ name: ' \u0085今汐 ', rendering: ' Jinhsi\u001c', pronoun: 'she', address: ' 令尹 ' }).ok,
     true,
@@ -81,7 +80,6 @@ test('v7 round-trip preserves CSV skeleton, paragraph protection, semantic state
   const snap = reopened.getSnapshot();
   assert.deepEqual(snap.entityProfiles, v7.entity_profiles);
   assert.deepEqual(snap.formatEnvelope, v7.format_envelope);
-  assert.deepEqual(snap.paragraphProtection, v7.paragraph_protection);
   assert.equal(snap.structuredFormat?.kind, 'csv');
   assert.equal(saveViewOf(reopened), 'matches-import');
   assert.equal(reopened.replacementNeedsConfirm(), false);
@@ -170,7 +168,6 @@ test('editing only entityProfiles marks the manuscript dirty, participates in un
     semantic: snap.semantic,
     basis: snap.basis,
     formatEnvelope: snap.formatEnvelope,
-    paragraphProtection: snap.paragraphProtection,
     entityProfiles: snap.entityProfiles,
   };
   const fallbackCanonical = await computer.compute(input);
@@ -434,13 +431,13 @@ test('importing a corrupt/invalid v7 file leaves the open manuscript untouched, 
     assert.equal(outcome.status, 'error', fixture);
     const after = doc.getSnapshot();
     assert.equal(after.error?.code, expectedCode, fixture);
-    for (const key of ['draft', 'choices', 'reports', 'semantic', 'formatEnvelope', 'paragraphProtection', 'entityProfiles']) {
+    for (const key of ['draft', 'choices', 'reports', 'semantic', 'formatEnvelope', 'entityProfiles']) {
       assert.deepEqual(after[key], before[key], `${fixture}:${key}`);
     }
     assert.equal(doc.save().content, beforeSave, `${fixture}: saved bytes unchanged`);
   }
 
-  // Over 44 MiB save fails closed without dropping entityProfiles, formatEnvelope, or paragraphProtection.
+  // Over 44 MiB save fails closed without dropping entityProfiles or formatEnvelope.
   const huge = createWorkbenchController({ initialMode: 'manuscript' });
   huge.replaceWithWorkfile({
     draft: { source: 'a'.repeat(MAX_V7_WORKFILE_BYTES), target: 'b', direction: 'en', alignments: null },
@@ -450,7 +447,6 @@ test('importing a corrupt/invalid v7 file leaves the open manuscript untouched, 
     importedBody: null,
     structuredFormat: null,
     formatEnvelope: before.formatEnvelope,
-    paragraphProtection: before.paragraphProtection,
     entityProfiles: [{ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' }],
     notice: null,
   });
@@ -461,7 +457,6 @@ test('importing a corrupt/invalid v7 file leaves the open manuscript untouched, 
   assert.equal(afterHuge.downloadedCanonical, null);
   assert.equal(afterHuge.entityProfiles.length, 1);
   assert.equal(afterHuge.formatEnvelope?.kind, 'csv');
-  assert.equal(afterHuge.paragraphProtection.length, 2);
 
   doc.dispose();
   huge.dispose();
@@ -535,7 +530,6 @@ test('conflict-resolution save preserves entityProfiles in the saved v7 workfile
     importedBody: null,
     structuredFormat: null,
     formatEnvelope: null,
-    paragraphProtection: [],
     entityProfiles: [{ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' }],
     notice: null,
   });

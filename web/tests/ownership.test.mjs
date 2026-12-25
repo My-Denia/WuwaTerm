@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { decodeState, encodeState } from '../lib/ownership-state.ts';
 import { Document, numbered, plan, replace_pair, translation_of } from '../lib/ownership.ts';
-import { consistent, played } from './helpers/ownership-cases.mjs';
+import { consistent, played, playedLines } from './helpers/ownership-cases.mjs';
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/document-ownership.json', import.meta.url), 'utf8'));
 
@@ -31,6 +31,10 @@ for (const item of fixture.cases) {
     const opened = plan(decodeState(encodeState(doc, true, false), doc.source, doc.target).document);
     for (const key of ['pending', 'short', 'done']) assert.deepEqual(opened[key], found[key], key);
   });
+}
+
+for (const item of fixture.lines.cases) {
+  test(`who wrote each line: ${item.name}`, () => assert.deepEqual(playedLines(item), item.expected));
 }
 
 test('a segment translated again replaces only its own pair, counted in code points', () => {
