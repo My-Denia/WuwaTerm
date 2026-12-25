@@ -556,3 +556,7 @@ Windows 0.25.1（及历史 0.25.0–0.6.0）与 Web 0.21.0（及历史 0.20.0–
 2026-12-26 04:49（北京时间，UTC `2026-12-25 20:49`）[Telegram 0.20.2](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.20.2)（`dbb55677`，发布时间 `2026-12-25T20:48:06Z`）部署到生产，搭配 Core 0.42.0 运行；4 项发布资产 SHA-256 已登记至[产品清单](../contracts/products.json)。本版将频道帖发送或编辑时未连上 Telegram 的情况改入重试队列自动补发，并补齐 `/review` 静默无回应路径的网络出错提示；配置与状态文件格式无变化。0.20.2 上线后尚未有自然频道消息到达，频道投递效果：没验到。
 
 回退到 0.20.1 使用相同配置和当前状态目录，只运行一个轮询进程；0.20.2 修复的问题会随回退一起回到 0.20.1。
+
+## 2026-12-26 · Web 0.27.0 发布
+
+[Web 0.27.0](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v0.27.0)（标签 `web-v0.27.0`，发布时间 `2026-12-25T21:05:57Z`）来源 `f82e0623`，[Web CI 51846901473](https://github.com/My-Denia/WuwaTerm/actions/runs/51846901473)、[候选 51847455395](https://github.com/My-Denia/WuwaTerm/actions/runs/51847455395) 与[发布 51847819215](https://github.com/My-Denia/WuwaTerm/actions/runs/51847819215) 均通过。9 项发布资产重下载后与 `SHA256SUMS`、`SHA256SUMS-root`、`SHA256SUMS-prefix`、`web-release-manifest.json` 及 GitHub Release 摘要逐项一致，记录于[产品清单](../contracts/products.json)；GitHub Release Latest 仍为 Core 0.42.0。本次仅发布 GitHub 自托管包与本地工作台包，公开站尚未切换（仍运行 Sites 版本 60／Web 0.26.0）。
