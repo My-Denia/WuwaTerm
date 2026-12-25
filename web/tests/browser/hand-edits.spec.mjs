@@ -76,7 +76,7 @@ test('a paragraph written over by hand keeps its name after it is cut in two', a
 
 test('a paragraph confirmed in the memory panel or in the segment list keeps its name, and is not translated again unasked', async ({ page }) => {
   await openTranslated(page);
-  const { memory, review, segmentFilter, workspace } = msg('zh');
+  const { memory, review, segmentFilter, translation, workspace } = msg('zh');
   await setEditorSelection(page, '#review-source', 1, 1);
   await openInspectorTab(page, 'memory');
   await page.locator('.my-memory').getByRole('button', { name: memory.confirmSegmentButton, exact: true }).click();
@@ -104,6 +104,14 @@ test('a paragraph confirmed in the memory panel or in the segment list keeps its
   await expect(page.locator('#import-replace-description')).toHaveText(review.retranslateOwnBody.replace('{n}', '3'));
   await page.getByRole('button', { name: review.dialogKeep, exact: true }).click();
   await expectEditorValue(page, TARGET, kept);
+  // And so does translating the whole text, from the quick page too.
+  await page.getByRole('button', { name: workspace.modeQuick, exact: true }).click();
+  await page.getByRole('button', { name: translation.submitIdle, exact: true }).click();
+  await expect(page.locator('#import-replace-description')).toHaveText(review.retranslateOwnBody.replace('{n}', '3'));
+  await page.getByRole('button', { name: review.dialogKeep, exact: true }).click();
+  await expectEditorValue(page, TARGET, kept);
+  await page.getByRole('button', { name: workspace.modeManuscript, exact: true }).click();
+  await openParts(page);
   await again.click();
   await page.getByRole('button', { name: review.retranslateConfirm, exact: true }).click();
   await expectEditorValue(page, TARGET, [1, 2, 3, 4].map(line).join('\n\n'));

@@ -247,7 +247,8 @@ test('a confirmed segment is held as confirmed protection with its source hash a
   const doc = createWorkbenchController();
   await doc.importFile(fileOf('table.csv', 'id,zh,en\n1,今汐,Jinhsi\n'));
   const [row] = rowsOf(doc);
-  doc.recordConfirmedTargetProtection([row]);
+  // The memory panel gives the whole box when there is only one paragraph.
+  doc.recordConfirmedTargetProtection([{ ...row, targetText: `${row.targetText}\n` }]);
   const held = entry(0, 'Jinhsi', 'confirmed', { source: '今汐', direction: 'en' });
   assert.deepEqual(protection(doc), [held]);
   doc.recordConfirmedTargetProtection([row, { ...row, index: 9, targetText: 'Echo' }]);
