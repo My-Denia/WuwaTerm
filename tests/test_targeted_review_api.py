@@ -202,6 +202,12 @@ def test_review_targets_returns_only_the_segments_worth_a_look_most_urgent_first
                 "target": "ATK is increased by 10% and CRIT Rate by 20%.",
             },
             {"source": "守岸人在云陵谷。", "target": "Shorekeeper is in Mt. Firmament."},
+            {"segment_id": "negation", "source": "甲乙不会出发。", "target": "Jia and Yi will leave."},
+            {
+                "segment_id": "length",
+                "source": "当角色释放技能时，队伍中所有角色都会得到增益，并且持续时间大幅延长。",
+                "target": "When casting a skill, allies benefit.",
+            },
         ],
     }
     response = post(app, token, "/v1/reviews/targets", body)
@@ -210,7 +216,7 @@ def test_review_targets_returns_only_the_segments_worth_a_look_most_urgent_first
     assert list(payload) == TARGETS_KEYS
     assert payload["targets_version"] == "targeted-review-v1"
     assert payload["reasons"] == REASONS
-    assert payload["segments_checked"] == 4
+    assert payload["segments_checked"] == 6
     # The clean segment is absent; the rest are ordered by priority, then index.
     assert [
         (target["index"], target["segment_id"], target["priority"], target["reasons"])
@@ -218,7 +224,9 @@ def test_review_targets_returns_only_the_segments_worth_a_look_most_urgent_first
     ] == [
         (1, "structure", 1, ["structure"]),
         (2, "attribution", 2, ["numeric_attribution"]),
+        (4, "negation", 3, ["negation_polarity"]),
         (3, None, 4, ["term_ambiguity"]),
+        (5, "length", 5, ["extreme_length_ratio"]),
     ]
     assert post(app, token, "/v1/reviews/targets", body).json()["targets"] == payload["targets"]
 

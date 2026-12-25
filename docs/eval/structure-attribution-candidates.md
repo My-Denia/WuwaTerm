@@ -3,10 +3,10 @@
 > **Retired offline tool:** `scripts/eval_structure_checks.py` and `tests/test_eval_structure_checks.py` referenced below have been retired from Core; see [docs/eval/README.md](README.md) and git history at tag `v0.19.0` (and earlier). Historical measurements and criteria remain unchanged; the reproduce commands below no longer run on `main`.
 
 - Status: measured candidate signal. The reader is in the package
-  (`wuwaterm.attribution_candidates`) and the Layer 2 prompt hint exists behind a
-  default-off flag (`WUWATERM_SEMANTIC_REVIEW_ATTRIBUTION_HINTS`, ADR 0024). No
-  response body, wire contract or finding category changes; with the flag off
-  the prompt bytes equal today's.
+  (`wuwaterm.attribution_candidates`) and gives `targeted-review-v1` its
+  `numeric_attribution` reason. The Layer 2 prompt hint described below was
+  retired on 2026-12-26 without having been measured
+  ([ADR 0024 revision](../adr/0024-diagnose-then-repair-targeted-review.md#revision-2026-12-26)).
 - Date: 2026-11-26
 - Related: [ADR 0022](../adr/0022-deterministic-structure-checks.md),
   [ADR 0024](../adr/0024-diagnose-then-repair-targeted-review.md),
@@ -188,15 +188,15 @@ backtracking shape to exploit.
 
 ## Where it went in Layer 2
 
-Steps 1 and 2 below exist; steps 3 and 4 are the shape the change keeps.
+Step 1 exists. Step 2 was retired on 2026-12-26 and is kept as the record.
 
 1. **The reader lives in the package.** `src/wuwaterm/attribution_candidates.py`
    is a pure function beside `structural_checks.py` with the same no-model,
    no-storage, no-network properties, and `scripts/eval_structure_checks.py`
    imports it instead of carrying a copy. Both sides are capped at 2,000
-   scalars and the hint at eight slots with four values each.
+   scalars.
 2. **The prompt gains two optional payload keys.** `build_messages` in
-   `semantic_review.py` builds a JSON payload today (`term_facts`,
+   `semantic_review.py` builds a JSON payload (`term_facts`,
    `precedents`, `context_before`). When
    `WUWATERM_SEMANTIC_REVIEW_ATTRIBUTION_HINTS` is explicitly `1`, `true` or
    `yes` and the pair has a candidate, the payload gains

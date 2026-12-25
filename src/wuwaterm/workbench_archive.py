@@ -37,7 +37,6 @@ METADATA_NAME = "workbench.json"
 ENTRY_NAME = "index.html"
 WASM_NAME = "wasm/wuwaterm_text_kernel_wasm.wasm"
 REQUIRED_MEMBERS = (ENTRY_NAME, METADATA_NAME, WASM_NAME)
-STAMP_FIELDS = ("format", "version", "api_version", "local_control_version")
 
 MAX_MEMBERS = 4096
 MAX_UNPACKED_BYTES = 256 * 1024 * 1024

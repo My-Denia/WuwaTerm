@@ -32,7 +32,7 @@ from wuwaterm.review import (
     VERDICT_VERIFIED,
     _review_index_for,
     _review_sentence_ranges_v2,
-    _sentence_ranges_v2,
+    sentence_ranges_v2,
     review_pair,
 )
 from wuwaterm.semantic_review import term_facts
@@ -284,15 +284,15 @@ def test_an_occurrence_outside_its_own_numbered_item_is_not_credited(tmp_path):
 def test_the_list_label_rule_stays_inside_the_review(tmp_path):
     """Ignoring list labels is review-only, not a segmentation-v1 change.
 
-    ``_sentence_ranges_v2`` is the boundary segmentation imports and other
+    ``sentence_ranges_v2`` is the boundary segmentation imports and other
     repositories consume, so a numbering dot still ends a sentence there.
     review-v2 pairing keeps ignoring the label, which is what makes items
     with a marker on one side only still pair one to one.
     """
     target = "1. Jinhsi appears. 2. An Echo appears."
-    assert len(_sentence_ranges_v2(target)) == 4
+    assert len(sentence_ranges_v2(target)) == 4
     assert len(_review_sentence_ranges_v2(target)) == 2
-    assert len(_sentence_ranges_v2("I. Jinhsi appears. II. An Echo appears.")) == 4
+    assert len(sentence_ranges_v2("I. Jinhsi appears. II. An Echo appears.")) == 4
     assert len(_review_sentence_ranges_v2("I. Jinhsi appears. II. An Echo appears.")) == 2
 
     service = _service(tmp_path)

@@ -132,8 +132,6 @@ CATEGORY_SPECS = (
     CategorySpec("location", "Area.json", "AreaId", ("Title",)),
 )
 
-ARIKATSU_CORE_TEXT_IDS = frozenset(CORE_TERM_KEYS)
-
 # Which BinData tables are dictionary terms at all, and which are only sources of
 # ordinary English words. The four PhoneMsg cosmetic tables, the skill type
 # names, the gacha view types and the quest main types name a system the game

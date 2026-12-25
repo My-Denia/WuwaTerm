@@ -9,16 +9,14 @@ neighbouring words raises a false alarm on every sentence a translator reorders
 
 This module answers the narrower mechanical question that is left. When both
 sides name the same stat slots, both sides write the same set of values, and
-one slot carries a different value than its counterpart, it returns a
-*candidate* carrying the pairing evidence: ``atk`` reads 20 here and 10 there.
-A candidate is not a finding. It has no rule id, no span and no verdict, it
-never appears in a structure-check response, and by itself it claims nothing
-about the translation; only review of the meaning can decide that (ADR 0024).
+one slot carries a different value than its counterpart, the pair is a
+*candidate*: a reason to look at it again (``numeric_attribution`` in
+``targeted-review-v1``). A candidate is not a finding. It never appears in a
+structure-check response, and by itself it claims nothing about the
+translation; only review of the meaning can decide that (ADR 0024).
 
-Pure: no model, no storage, no network. Both sides are bounded (a side longer
-than :data:`MAX_SIDE_SCALARS` yields no candidate) and so is the output (at most
-:data:`MAX_SLOTS` differing slots with :data:`MAX_VALUES_PER_SLOT` values each),
-because the hint is meant to be small enough to put in a prompt.
+Pure: no model, no storage, no network. A side longer than
+:data:`MAX_SIDE_SCALARS` yields no candidate.
 
 The slot table and the pairing rule were fixed by the offline measurement in
 ``docs/eval/structure-attribution-candidates.md`` (produced by the retired
@@ -30,38 +28,16 @@ from __future__ import annotations
 
 import re
 from decimal import Decimal
-from typing import TypedDict
 
 from .structural_checks import BUILD_RE, CUS_TEMPLATE_RE, SAP_TAG_RE, extract_placeholders
 from .text_spans import CLAUSE_END_RE
 
-CANDIDATE_VERSION = "attribution-candidates-v1"
 # One number per stat name is the shape being read; a single named slot has no
 # counterpart to disagree with.
 MIN_SHARED_SLOTS = 2
 # The semantic-review side limit. A longer side is out of scope for every rule
 # this package runs, and returning early keeps the reader's cost bounded.
 MAX_SIDE_SCALARS = 2000
-# Output caps: the hint goes into a prompt, so it must not grow with the input.
-MAX_SLOTS = 8
-MAX_VALUES_PER_SLOT = 4
-
-
-class AttributionSlot(TypedDict):
-    """One slot whose value differs, with the values each side writes on it."""
-
-    slot: str
-    source: list[str]
-    target: list[str]
-
-
-class AttributionCandidate(TypedDict):
-    """The whole hint: version, how many slots both sides name, the differing ones."""
-
-    version: str
-    shared_slots: int
-    slots: list[AttributionSlot]
-
 
 # One language-neutral slot per quantity a game sentence attributes a number
 # to: ``(slot, zh pattern, en pattern)``. Order is precedence, longest form
@@ -220,38 +196,24 @@ def _pairing(text: str) -> dict[str, set[str]]:
     return pairing
 
 
-def detect_attribution_candidates(source: str, target: str) -> AttributionCandidate | None:
-    """A Layer 2 hint when both sides write the same values on different slots.
+def has_attribution_candidate(source: str, target: str) -> bool:
+    """Whether both sides write the same values on different slots.
 
-    ``None`` unless all of: neither side is longer than
-    :data:`MAX_SIDE_SCALARS`, at least two stat slots are named on both sides,
-    the values written on those slots are the same set, and at least one slot
-    carries a different value than its counterpart. A number the other side
-    does not account for at all is Layer 1's ``number_missing`` rule's, so it
-    is not a candidate here.
+    False unless all of: neither side is longer than :data:`MAX_SIDE_SCALARS`,
+    at least two stat slots are named on both sides, the values written on
+    those slots are the same set, and at least one slot carries a different
+    value than its counterpart. A number the other side does not account for at
+    all is Layer 1's ``number_missing`` rule's, so it is not a candidate here.
     """
     if len(source) > MAX_SIDE_SCALARS or len(target) > MAX_SIDE_SCALARS:
-        return None
+        return False
     source_slots = _pairing(source)
     target_slots = _pairing(target)
-    shared = sorted(set(source_slots) & set(target_slots))
+    shared = set(source_slots) & set(target_slots)
     if len(shared) < MIN_SHARED_SLOTS:
-        return None
+        return False
     source_values = sorted(value for slot in shared for value in source_slots[slot])
     target_values = sorted(value for slot in shared for value in target_slots[slot])
-    if source_values != target_values:
-        return None
-    differing = [slot for slot in shared if source_slots[slot] != target_slots[slot]]
-    if not differing:
-        return None
-    slots: list[AttributionSlot] = [
-        AttributionSlot(
-            slot=slot,
-            source=sorted(source_slots[slot])[:MAX_VALUES_PER_SLOT],
-            target=sorted(target_slots[slot])[:MAX_VALUES_PER_SLOT],
-        )
-        for slot in differing[:MAX_SLOTS]
-    ]
-    return AttributionCandidate(
-        version=CANDIDATE_VERSION, shared_slots=len(shared), slots=slots
+    return source_values == target_values and any(
+        source_slots[slot] != target_slots[slot] for slot in shared
     )

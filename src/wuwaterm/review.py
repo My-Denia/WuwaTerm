@@ -1061,10 +1061,6 @@ def _candidates_for(
     return tuple(candidates)
 
 
-_sentence_ranges_v2 = sentence_ranges_v2
-_core = segment_core
-
-
 def _coerce_alignment_span(name: str, item: object, text: str) -> ReviewSpan:
     if not isinstance(item, dict) or set(item) != {"start", "end", "text"}:
         raise ReviewRequestError("invalid_request", f"{name} span is not valid")

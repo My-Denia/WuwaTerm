@@ -297,7 +297,7 @@ def test_provider_profile_propagates_across_sync_async_and_protected_paths(
         asyncio.run(default_translator.aclose())
 
 
-def test_paragraph_repair_passes_its_attempt_kind_and_current_template(
+def test_paragraph_repair_passes_its_attempt_kind_and_instruction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     db_path = _make_db(tmp_path)
@@ -315,11 +315,6 @@ def test_paragraph_repair_passes_its_attempt_kind_and_current_template(
     monkeypatch.setattr(sentence, "build_translation_request_spec", spy_build_spec)
 
     repair_calls: list[dict] = []
-    monkeypatch.setattr(
-        sentence,
-        "_PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE",
-        PromptTemplates().paragraph_repair_template + " Do not merge them.",
-    )
 
     def repair_handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
@@ -340,7 +335,9 @@ def test_paragraph_repair_passes_its_attempt_kind_and_current_template(
         )
         assert out == "<te href=1>第一段。</te>\n\n第二段。"
         assert [kind for kind, _ in recorded_specs] == ["initial", "paragraph_repair"]
-        assert "Do not merge them." in repair_calls[1]["messages"][0]["content"]
+        instruction = PromptTemplates().format_paragraph_repair_instruction(2)
+        first, second = (call["messages"][0]["content"] for call in repair_calls)
+        assert instruction not in first and instruction in second
     finally:
         asyncio.run(t_repair.aclose())
 

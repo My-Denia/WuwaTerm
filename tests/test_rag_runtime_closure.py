@@ -1137,6 +1137,11 @@ def test_knowledge_query_evidence_spans_channels_gloss_and_direct_graph_anchors(
         EntitySpec("element:glacio", "element", "BinData/element.json", "1", "冷凝", "Glacio", "official_authoritative", "Crystalline frost resonance attribute."),
         EntitySpec("lore:starlight_archive", "lore", "BinData/lore.json", "901", "星辉秘录", "Starlight Archive", "official_derived", "Ancient celestial observatory chronicle about nebula resonance."),
     ]
+    # BM25 only separates a real gloss match once the index has some size.
+    entities += [
+        EntitySpec(f"lore:ledger_{i}", "lore", "BinData/lore.json", str(2000 + i), f"账目{i}", f"Ledger {i}", "official_derived", f"Routine supply entry {i}.")
+        for i in range(120)
+    ]
     aliases = [
         AliasSpec("faction:midnight_rangers", "夜归", "zh", "canonical", "official_authoritative"),
         AliasSpec("location:black_shores", "黑海岸", "zh", "canonical", "official_authoritative"),

@@ -73,7 +73,6 @@ LOCALIZED_SOURCE_LANGS: tuple[LocalizedSourceLang, ...] = ("zh", "en", "ja", "ko
 # How GET /v1/terms/localized answers: only exact normalized equality (the
 # original contract), or the ordered exact/prefix/contains candidate tiers.
 LocalizedMatchMode = Literal["exact", "candidates"]
-LOCALIZED_MATCH_MODES: tuple[LocalizedMatchMode, ...] = ("exact", "candidates")
 # Answer-size ceiling shared by /v1/terms and /v1/terms/localized.
 TERM_MATCH_LIMIT = 5
 

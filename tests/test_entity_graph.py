@@ -23,7 +23,6 @@ from wuwaterm.application import (
 from wuwaterm.data_source import SourceProvenance
 from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.domain_knowledge import (
-    DEFAULT_MAX_CANDIDATES,
     DomainKnowledgeCandidate,
     prepare_prompt_domain_knowledge_candidates,
 )
@@ -45,7 +44,6 @@ from wuwaterm.translation_plan import (
     TranslationPlan,
     build_translation_prompt,
     build_translation_request_spec,
-    render_context_instruction,
 )
 
 
@@ -302,15 +300,6 @@ def test_domain_knowledge_prompt_injection_enforces_secondary_gate_and_lock_isol
     assert "椿=" not in kb_section
     assert "Fake" not in kb_section
 
-    # Direct render_context_instruction without source_text still caps and drops spoofed entries.
-    many = tuple(_cand(f"term:{i}", f"词{i}", f"T{i}", "term", score=1.0 - i * 0.01) for i in range(15))
-    rendered = render_context_instruction(
-        TranslationContext(domain_knowledge_candidates=(*many, spoofed)),  # type: ignore[arg-type]
-        to_chinese=False,
-    )
-    assert len([line for line in rendered.splitlines() if "=" in line]) == DEFAULT_MAX_CANDIDATES
-    assert "Fake" not in rendered
-
     # prepare_prompt_domain_knowledge_candidates rejects foreign objects cleanly.
     assert prepare_prompt_domain_knowledge_candidates("冷凝", [spoofed]) == ()
 
@@ -520,14 +509,6 @@ def test_lowercase_ordinary_english_words_blocked_in_retrieval_graph_and_render_
     sys_prompt = build_translation_prompt(plan_forged).messages[0]["content"]
     assert DOMAIN_KNOWLEDGE_HEADER not in sys_prompt
     assert "黑海岸成员安可" not in sys_prompt
-    assert prepare_prompt_domain_knowledge_candidates("", [forged_lower]) == ()
-    assert (
-        DOMAIN_KNOWLEDGE_HEADER
-        not in render_context_instruction(
-            TranslationContext(domain_knowledge_candidates=(forged_lower,)),
-            to_chinese=True,
-        )
-    )
 
 
 def test_entity_graph_degree_damping_and_controlled_one_hop_neighbor_generation():

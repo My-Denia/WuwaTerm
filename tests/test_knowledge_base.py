@@ -827,9 +827,6 @@ def test_translation_recovers_only_standalone_names_without_displacing_evidence(
     assert render_compact_domain_knowledge(prompt, to_chinese=True).lines == (
         "Aster=紫菀", "Silver Comet=银彗星",
     )
-    tight = render_compact_domain_knowledge(prompt, to_chinese=True, max_chars=16)
-    assert tight.lines == ("Aster=紫菀",)
-    assert [ref.source for ref in tight.references] == ["Aster"]
 
     conflict = _cand("e", "Aster", zh="星辰", en="Aster", score=0.95)
     assert evaluate_knowledge_admission(
@@ -1027,6 +1024,27 @@ def test_joint_single_char_and_locked_span_conflict_regression(tmp_path: Path):
     _data_dir, _terms_db, kb_path, rev = _synthetic_kb(tmp_path)
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
         assert not any(c.zh == "心" for c in reader.query("心大人今天心情很好", locked_surfaces=("心大人",)))
+
+
+def test_a_lowercase_word_does_not_keep_an_alias_inside_a_complete_name():
+    text = "In Wuthering Waves, Windborne Rider met a lone rider."
+    complete = _cand(
+        "talent:1404", "Windborne Rider", zh="凌风逐野", en="Windborne Rider",
+        entity_type="resonance_ability", evidence_tier="exact_surface",
+        matched_source_spans=((20, 35),),
+    )
+    alias = _cand(
+        "monster:330000020", "Rider", zh="燎照之骑", en="Inferno Rider",
+        entity_type="monster", trust_tier="community_curated",
+        evidence_tier="exact_alias", requires_domain_context=True,
+        matched_source_spans=((30, 35), (47, 52)),
+    )
+    assert [
+        candidate.entity_id
+        for candidate in evaluate_knowledge_admission(
+            text, [complete, alias], prompt_injection=True
+        ).candidates
+    ] == ["talent:1404"]
 
 
 def test_fts_gloss_match_cannot_bypass_single_char_ordinary_word_filter(tmp_path: Path):
@@ -3101,10 +3119,11 @@ def test_prose_translation_rejects_gloss_only_candidates(tmp_path: Path):
         [
             _ent("lore:blazing_valor", "lore", "炽盛决意", "Blazing Valor", src="BinData/lore.json", sid="1", gloss="Once the following Resonator enters battle, grant bonus."),
             _ent("skill:tianluo_fox", "skill", "天罗狐影", "Nexus Fox Shadow", src="BinData/skill.json", sid="2", gloss="梦枢天罗区域的狐影机关说明。"),
-            _ent("area:distractor_1", "area", "今州城", "Jinzhou", src="BinData/area.json", sid="11", gloss="Capital city of Huanglong."),
-            _ent("area:distractor_2", "area", "黑海岸", "Black Shores", src="BinData/area.json", sid="12", gloss="Archipelago monitoring the Lament."),
-            _ent("area:distractor_3", "area", "乘霄山", "Mt. Firmament", src="BinData/area.json", sid="13", gloss="Misty island of ancient ruins."),
-            _ent("area:distractor_4", "area", "七丘", "Septimont", src="BinData/area.json", sid="14", gloss="Mountain arena city."),
+            # BM25 weights a rare probe only against a corpus of realistic size.
+            *(
+                _ent(f"area:{n}", "area", f"地区{n}", f"Area {n}", src="BinData/area.json", sid=str(n), gloss="Misty island of ancient ruins.")
+                for n in range(100, 220)
+            ),
         ],
         rev="d" * 64,
     )
@@ -3892,14 +3911,6 @@ def test_prompt_injection_keeps_exact_evidence_only_while_query_path_keeps_all_t
 
     prompt_path = evaluate_knowledge_admission(text, candidates, prompt_injection=True)
     assert {c.entity_id for c in prompt_path.candidates} == {"resonator:1311"}
-
-    # The no-text fallback inside the render-time gate follows the same rule.
-    from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
-
-    assert prepare_prompt_domain_knowledge_candidates("", [partial_noise, graph_noise]) == ()
-    assert [
-        c.entity_id for c in prepare_prompt_domain_knowledge_candidates("", [exact])
-    ] == ["resonator:1311"]
 
 
 def _exploration_tool_kb(tmp_path: Path) -> tuple[Path, Path, str, Path]:

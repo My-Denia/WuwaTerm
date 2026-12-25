@@ -356,24 +356,6 @@ class EntityCard:
             "metadata": self.metadata,
         }
 
-    @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> EntityCard:
-        if data.get("schema_version") != ENTITY_CARD_SCHEMA_VERSION:
-            raise ValueError(f"Unsupported entity card schema: {data.get('schema_version')!r}")
-        return cls(
-            card_id=str(data["card_id"]),
-            entity_type=str(data["entity_type"]),
-            field_role=str(data["field_role"]),
-            source_table=str(data["source_table"]),
-            source_id=data["source_id"],
-            names={str(k): str(v) for k, v in dict(data.get("names", {})).items()},
-            aliases=[dict(a) for a in data.get("aliases", ())],
-            semantics=[dict(s) for s in data.get("semantics", ())],
-            relations=[dict(r) for r in data.get("relations", ())],
-            textmap_keys={str(k): str(v) for k, v in dict(data.get("textmap_keys", {})).items()},
-            metadata=dict(data.get("metadata", {})),
-        )
-
 
 @dataclass(slots=True)
 class ZhHantStats:
@@ -1476,42 +1458,6 @@ def extract_knowledge_archive(
         table_counts=table_counts,
         source_meta=_read_source_meta(root),
     )
-
-
-def write_entity_cards_jsonl(cards: Iterable[EntityCard], path: Path) -> int:
-    """Write EntityCard records as UTF-8 JSONL and return record count."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    count = 0
-    with path.open("w", encoding="utf-8") as fh:
-        for card in cards:
-            fh.write(json.dumps(card.to_dict(), ensure_ascii=False, separators=(",", ":")))
-            fh.write("\n")
-            count += 1
-    return count
-
-
-def read_entity_cards_jsonl(path: Path) -> list[EntityCard]:
-    """Read EntityCard records back from UTF-8 JSONL."""
-    cards: list[EntityCard] = []
-    with path.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            cards.append(EntityCard.from_dict(json.loads(line)))
-    return cards
-
-
-def write_jsonl(rows: Iterable[Mapping[str, Any]], path: Path) -> int:
-    """Write generic JSONL records and return record count."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    count = 0
-    with path.open("w", encoding="utf-8") as fh:
-        for row in rows:
-            fh.write(json.dumps(dict(row), ensure_ascii=False, separators=(",", ":")))
-            fh.write("\n")
-            count += 1
-    return count
 
 
 def render_compact_card(

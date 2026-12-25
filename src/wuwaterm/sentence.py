@@ -38,7 +38,6 @@ from .document_anchor import bounded_anchor_fields
 from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_MAX_SCALARS,
-    DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS,
     DomainKnowledgeCandidate,
     StructuredEntityFact,
 )
@@ -65,7 +64,6 @@ from .llm_transport import (  # noqa: F401  (re-exported; same objects as llm_tr
 from .lookup import (
     LockableSnapshot,
     TermService,
-    build_lockable_snapshot,
     preferred_exact_entry,
 )
 from .models import TermEntry
@@ -74,7 +72,6 @@ from .protected_text import (
     ProtectedText,
     ProtectedTextIntegrityError,
 )
-from .semantic_review_contract import PRECEDENT_WORDING
 from .structural_checks import (
     StreamingGroupSplitter,
     StructureFinding,
@@ -98,40 +95,21 @@ from .term_preparation import (
     new_placeholder_prefix,
     prepare_protected_terms,
     prepare_term_segment,
-    split_lowercase_reference,
     with_official_casing,
 )
 from .provider_capabilities import redact_effective_effort, redact_provider_profile_name
 from .text_spans import missing_paragraph_count, paragraph_ranges, segment_core
 from .translation_draft import DraftFeed
 from .translation_plan import (
-    ANO_READING_INSTRUCTION,
-    CONTEXT_RULES_INSTRUCTION,
-    CONTEXTUAL_REFERENCE_INSTRUCTION,
     DEFAULT_LLM_TIMEOUT_SECONDS as DEFAULT_LLM_TIMEOUT_SECONDS,
+    DEFAULT_PROMPT_TEMPLATES,
     DEFAULT_PROVIDER_PROFILE as DEFAULT_PROVIDER_PROFILE,
-    DOCUMENT_ANCHOR_INSTRUCTION,
-    DOMAIN_KNOWLEDGE_HEADER,
-    DOMAIN_KNOWLEDGE_INSTRUCTION,
-    EN_ZH_NATURALNESS_INSTRUCTION,
-    HTML_MODE_INSTRUCTION,
-    HTML_MODE_INSTRUCTION_ZH,
-    INLINE_TAG_INSTRUCTION,
-    PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE,
-    PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE,
     RETRY_BUDGET_HEADROOM_SECONDS as RETRY_BUDGET_HEADROOM_SECONDS,
-    SCOPED_REFERENCE_HEADER,
-    SCOPED_REFERENCE_INSTRUCTION,
     STRUCTURAL_RETRY_MIN_REMAINING_SECONDS as STRUCTURAL_RETRY_MIN_REMAINING_SECONDS,
     TRANSLATION_THINKING_EN_ZH_DEFAULT as TRANSLATION_THINKING_EN_ZH_DEFAULT,
     TRANSLATION_THINKING_EN_ZH_ENV as TRANSLATION_THINKING_EN_ZH_ENV,
     TRANSLATION_THINKING_ZH_EN_DEFAULT as TRANSLATION_THINKING_ZH_EN_DEFAULT,
     TRANSLATION_THINKING_ZH_EN_ENV as TRANSLATION_THINKING_ZH_EN_ENV,
-    UNTRUSTED_SOURCE_INSTRUCTION,
-    USER_GLOSSARY_HEADER,
-    USER_GLOSSARY_INSTRUCTION,
-    ZH_EN_ARTICLE_HINT,
-    ZH_EN_FIDELITY_INSTRUCTION,
     AttemptKind,
     EffortResolution as EffortResolution,
     MemoryReference,
@@ -617,8 +595,6 @@ class SentenceTranslator:
         self._llm_client: httpx.AsyncClient | None = None
         self._llm_client_loop: asyncio.AbstractEventLoop | None = None
         self._roster: tuple[object, tuple[tuple[str, str], ...]] | None = None
-        self._patched_lockable_cache_key: tuple[object, ...] | None = None
-        self._patched_lockable_cache: LockableSnapshot | None = None
 
     @property
     def knowledge_db_path(self) -> Path | None:
@@ -814,7 +790,6 @@ class SentenceTranslator:
         structured_facts: Sequence[StructuredEntityFact] = (),
         segment_offsets: Sequence[int] = (0,),
         single_newline_paragraphs: bool = False,
-        max_chars: int | None = None,
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
     ) -> CompactDomainKnowledgeRender:
@@ -838,8 +813,6 @@ class SentenceTranslator:
             structured_facts=structured_facts,
             segment_offsets=segment_offsets,
             single_newline_paragraphs=single_newline_paragraphs,
-            templates=current_prompt_templates(),
-            max_chars=max_chars,
             max_candidates=max_candidates,
             max_scalars=max_scalars,
         )
@@ -917,7 +890,6 @@ class SentenceTranslator:
             to_chinese=to_chinese,
             html_mode=False,
             context=context,
-            prompt_templates=current_prompt_templates(),
             domain_knowledge_candidates=unit.kb_result.candidates,
             domain_knowledge_render=unit.knowledge,
             knowledge_revision=unit.kb_result.knowledge_revision,
@@ -1523,7 +1495,7 @@ class SentenceTranslator:
         if not layout_text(target).strip():
             return "\nThe draft is empty; translate the whole source."
         count = len(paragraph_ranges(layout_text(source)))
-        return current_prompt_templates().format_paragraph_repair_instruction(count)
+        return DEFAULT_PROMPT_TEMPLATES.format_paragraph_repair_instruction(count)
 
     def _require_paired_tag_integrity(self, source: str, target: str) -> None:
         """Fail closed when a deliverable answer broke the source's paired tags.
@@ -1815,7 +1787,7 @@ class SentenceTranslator:
         budget.consume_corrective_call()
         try:
             restored = await request.retry(
-                current_prompt_templates().format_placeholder_repair_instruction(offending),
+                DEFAULT_PROMPT_TEMPLATES.format_placeholder_repair_instruction(offending),
                 attempt_kind="placeholder_repair",
                 timeout_seconds=timeout_seconds,
             )
@@ -2241,19 +2213,12 @@ class SentenceTranslator:
                     )
                     for occ in ref.occurrences
                 )
-                for b_ref in split_lowercase_reference(
-                    ref, occs, to_chinese=to_chinese
-                ):
-                    rkey = (b_ref.dedupe_key(), b_ref.origin, b_ref.reason)
-                    prev = ref_map.get(rkey)
-                    ref_map[rkey] = (
-                        b_ref
-                        if prev is None
-                        else replace(
-                            prev, occurrences=prev.occurrences + b_ref.occurrences
-                        )
-                    )
-                    u_rkeys.add(b_ref.dedupe_key())
+                rkey = (ref.dedupe_key(), ref.origin, ref.reason)
+                prev = ref_map.get(rkey)
+                ref_map[rkey] = replace(
+                    ref, occurrences=(prev.occurrences if prev else ()) + occs
+                )
+                u_rkeys.add(ref.dedupe_key())
             unit_ref_keys.append(u_rkeys)
             for cand in unit.kb_result.candidates:
                 shifted_spans = tuple((s + g_start, e + g_start) for s, e in cand.matched_source_spans)
@@ -2282,7 +2247,6 @@ class SentenceTranslator:
             source_text=source_text, locked=merged_locked,
             to_chinese=to_chinese, context=context, kb_candidates=merged_kb,
             structured_facts=merged_facts, single_newline_paragraphs=False,
-            max_chars=min(DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS * m, 3200),
             max_candidates=min(DEFAULT_MAX_CANDIDATES * m, 32),
             max_scalars=min(DEFAULT_MAX_SCALARS * m, 1600),
         )
@@ -2290,7 +2254,7 @@ class SentenceTranslator:
         plan = TranslationPlan(
             source_text=source_text, prepared_text=source_text, locked_text=merged_locked.locked_text,
             locks=merged_locked.locks, references=merged_locked.references, to_chinese=to_chinese,
-            html_mode=False, context=context, prompt_templates=current_prompt_templates(),
+            html_mode=False, context=context,
             domain_knowledge_candidates=merged_kb, domain_knowledge_render=knowledge,
             knowledge_revision=kb_revision,
         )
@@ -2573,10 +2537,6 @@ class SentenceTranslator:
             self.service if service is None else service, query
         )
 
-    def _lockable_sources_identity(self) -> tuple[object, ...]:
-        provenance = tuple(sorted(self.service.metadata().items()))
-        return (self.service._identity(), provenance)
-
     def _nfkc_spellings(self) -> frozenset[str]:
         """Admissible spellings the prepared-text paths may also match."""
         return self._lockable_bundle().nfkc_spellings
@@ -2590,104 +2550,14 @@ class SentenceTranslator:
         return self._lockable_bundle().reference_candidates
 
     def _lockable_bundle(self) -> LockableSnapshot:
-        # In normal execution, share the unified immutable DictionarySnapshot
-        # owned by TermService (which tracks SQLite WAL data_version and atomic
-        # file replacement). When tests monkeypatch service.entries/metadata on
-        # the instance, honor those overrides via an identity-keyed bundle cache.
-        service_dict = getattr(self.service, "__dict__", {})
-        if "entries" not in service_dict and "metadata" not in service_dict:
-            return self.service.snapshot().lockable_snapshot(logger=LOGGER)
-        for _attempt in range(2):
-            identity_before = self._lockable_sources_identity()
-            if (
-                self._patched_lockable_cache is not None
-                and identity_before == self._patched_lockable_cache_key
-            ):
-                return self._patched_lockable_cache
-            bundle = build_lockable_snapshot(
-                self.service.metadata(), self.service.entries(), logger=LOGGER
-            )
-            identity_after = self._lockable_sources_identity()
-            if identity_before == identity_after:
-                self._patched_lockable_cache_key = identity_after
-                self._patched_lockable_cache = bundle
-                return bundle
-        return build_lockable_snapshot(
-            self.service.metadata(), self.service.entries(), logger=LOGGER
-        )
+        """The snapshot ``TermService`` owns; it tracks WAL writes and file replacement."""
+        return self.service.snapshot().lockable_snapshot(logger=LOGGER)
 
 
 def llm_configured(*, llm_config: LlmRuntimeConfig | None = None) -> bool:
     if llm_config is not None:
         return llm_transport.llm_configured(llm_config=llm_config)
     return llm_transport.llm_configured()
-
-
-_llm_configured = llm_configured
-
-
-_HTML_MODE_INSTRUCTION = HTML_MODE_INSTRUCTION
-_HTML_MODE_INSTRUCTION_ZH = HTML_MODE_INSTRUCTION_ZH
-_UNTRUSTED_SOURCE_INSTRUCTION = UNTRUSTED_SOURCE_INSTRUCTION
-_CONTEXTUAL_REFERENCE_INSTRUCTION = CONTEXTUAL_REFERENCE_INSTRUCTION
-# Appended only when references need scope: an admitted one-character name
-# mention, one surface carrying competing official pairs, a soft-cased derived
-# spelling, or a bounded local skill stem. Plain single-meaning requests keep
-# the exact prompt bytes they carried before this mechanism existed.
-_SCOPED_REFERENCE_INSTRUCTION = SCOPED_REFERENCE_INSTRUCTION
-_SCOPED_REFERENCE_HEADER = SCOPED_REFERENCE_HEADER
-# translation-context-v1 (ADR 0019): added only when a request opts in, so a
-# request without context keeps the original prompt byte for byte.
-_CONTEXT_RULES_INSTRUCTION = CONTEXT_RULES_INSTRUCTION
-
-# Chinese into English only, appended after the rules above. A Chinese qualifier
-# (以上, 超过, 至少, 约) or a line that trails off is meaning the English has to
-# carry: rendered as a bare number, or completed into a sentence, the answer has
-# silently changed the claim. Into Chinese the prompt stays byte-for-byte what it
-# was — the Chinese side of that pair (3+1, S0R1, a bare bound) is already the
-# numerics rule above, and nothing measured there asks for more.
-_ZH_EN_FIDELITY_INSTRUCTION = ZH_EN_FIDELITY_INSTRUCTION
-_ZH_EN_ARTICLE_HINT = ZH_EN_ARTICLE_HINT
-_EN_ZH_NATURALNESS_INSTRUCTION = EN_ZH_NATURALNESS_INSTRUCTION
-_PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE = PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE
-_PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE = PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE
-_INLINE_TAG_INSTRUCTION = INLINE_TAG_INSTRUCTION
-_ANO_READING_INSTRUCTION = ANO_READING_INSTRUCTION
-
-# ADR 0021 opt-in context blocks: a bounded document anchor and bounded
-# `user_glossary` preference references. Both render only when the request
-# carries them, so a context with neither keeps the bytes it had before they
-# existed.
-_DOCUMENT_ANCHOR_INSTRUCTION = DOCUMENT_ANCHOR_INSTRUCTION
-_USER_GLOSSARY_INSTRUCTION = USER_GLOSSARY_INSTRUCTION
-_USER_GLOSSARY_HEADER = USER_GLOSSARY_HEADER
-_DOMAIN_KNOWLEDGE_INSTRUCTION = DOMAIN_KNOWLEDGE_INSTRUCTION
-_DOMAIN_KNOWLEDGE_HEADER = DOMAIN_KNOWLEDGE_HEADER
-
-
-def current_prompt_templates() -> PromptTemplates:
-    """Return active prompt templates, honoring monkeypatched module constants."""
-    return PromptTemplates(
-        html_mode_en=_HTML_MODE_INSTRUCTION,
-        html_mode_zh=_HTML_MODE_INSTRUCTION_ZH,
-        untrusted_source=_UNTRUSTED_SOURCE_INSTRUCTION,
-        contextual_reference=_CONTEXTUAL_REFERENCE_INSTRUCTION,
-        scoped_reference=_SCOPED_REFERENCE_INSTRUCTION,
-        scoped_reference_header=_SCOPED_REFERENCE_HEADER,
-        context_rules=_CONTEXT_RULES_INSTRUCTION,
-        zh_en_fidelity=_ZH_EN_FIDELITY_INSTRUCTION,
-        en_zh_naturalness=_EN_ZH_NATURALNESS_INSTRUCTION,
-        precedent_wording=PRECEDENT_WORDING,
-        paragraph_repair_template=_PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE,
-        placeholder_repair_template=_PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE,
-        inline_tag=_INLINE_TAG_INSTRUCTION,
-        ano_reading=_ANO_READING_INSTRUCTION,
-        document_background=_DOCUMENT_ANCHOR_INSTRUCTION,
-        user_glossary=_USER_GLOSSARY_INSTRUCTION,
-        user_glossary_header=_USER_GLOSSARY_HEADER,
-        domain_knowledge=_DOMAIN_KNOWLEDGE_INSTRUCTION,
-        domain_knowledge_header=_DOMAIN_KNOWLEDGE_HEADER,
-    )
 
 
 async def _call_llm_async(
@@ -2837,7 +2707,6 @@ async def _call_llm_async_with_client(
         to_chinese=to_chinese,
         html_mode=html_mode,
         context=context,
-        prompt_templates=current_prompt_templates(),
         domain_knowledge_candidates=kb_tuple,
         domain_knowledge_render=domain_knowledge_render,
         knowledge_revision=knowledge_revision,

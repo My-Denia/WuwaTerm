@@ -68,8 +68,8 @@ that were coupled, not independent:
    tokens, with a 120-character floor for a short source, a 400-character
    ceiling up to 1,500 source scalars that scales smoothly to 800 beyond, and
    the token ratio as the hard limit *(historical decision: superseded by the
-   200/800-character ceiling and dossier → base → tag → gloss priority order
-   in PR #751)*.
+   200/800-character ceiling in PR #751, which was removed on 2026-12-26;
+   `docs/architecture.md` states the current bounds)*.
 
    *Revised 2026-12-25:* official descriptions and `senses:` hints no longer
    render. A description only appeared on a contested surface, where game
@@ -196,8 +196,19 @@ verified, not because a newer one exists. These stay:
   late supplements ranked above a gloss; they do not reproduce partial
   matching, and retiring the channels would lose recall the structured tables
   never had.
-- **`application._tail` and `ContextBefore`.** The bounded previous-segment
-  pair (`_tail`, `CONTEXT_BEFORE_SCALARS`) travels in the `/v1/translations`
+
+  *Measured 2026-12-26, translation only* (62 public drafts and 665 of their
+  paragraphs, 4.0 database). Partial and graph hits never reach a translation
+  prompt; only exact names do. Their scores still decide which exact names fit
+  the budget, so skipping the full-text and graph queries changes 5 drafts and 2
+  paragraphs: the correct `Basic Attack DMG` = `普攻伤害` is lost, a wrong
+  `Flight` = `翱翔` is added, and the rest is the order of names or a repeated
+  line. It saves about 4 ms per paragraph. Skipping the short n-grams as well
+  loses exact two-character names in drafts that use up the 4,096 alias probes.
+  Translation therefore keeps all three until the reference block itself is
+  redesigned.
+- **`ContextBefore`.** The bounded previous-segment pair (at most
+  `MAX_CONTEXT_SCALARS` per side) travels in the `/v1/translations`
   request context (`context.before`) and as read-only background in semantic
   review, where it is never reviewed. It is part of the published HTTP
   contract that clients already use; nothing in this wave replaces it, so it
@@ -285,8 +296,8 @@ ledger, obligations and post-verify is history.
 - `src/wuwaterm/translation_plan.py` - `assemble_domain_knowledge`,
   `CompactDomainKnowledgeRender`, `build_translation_prompt` single render.
 - `src/wuwaterm/domain_knowledge.py` - mixed-script token estimate, 15%
-  ratio, 400/800 character cap *(historical: replaced by 200/800 character cap
-  in PR #751)*, homograph gate.
+  ratio, 400/800 character cap *(historical: removed;
+  see `docs/architecture.md` for the current bounds)*, homograph gate.
 - `src/wuwaterm/knowledge_db.py` - `KB_BUILDER_VERSION`,
   `KB_CONTENT_VERSION`, structured schema, `decide_surface_shield`,
   `kb_builder_identity_mismatches`,
