@@ -16,7 +16,7 @@ import re
 import httpx
 import pytest
 
-from tests._product_test_helpers import lowercase_pairs_json
+from tests._product_test_helpers import enable_llm_env, lowercase_pairs_json
 from wuwaterm.application import (
     KIND_EXACT,
     ProtectedStructure,
@@ -1281,3 +1281,28 @@ def test_repeated_uncertain_positions_render_one_snippet(tmp_path):
     )
     assert line.count("POSSIBLY at:") == 1
     assert len(line) < 250
+
+
+def test_a_batch_keeps_the_official_name_and_its_lowercase_mention_as_separate_references(
+    tmp_path, monkeypatch
+):
+    enable_llm_env(monkeypatch)
+    translator = _service(
+        tmp_path, (_record("共鸣者", "Resonator", category="core_term"), ENERGY_CORE)
+    )
+    groups = (
+        "The Resonator found the Energy Core.",
+        "The Resonator saw an energy core.",
+        "The committee met on a rainy morning.",
+    )
+    prepared = translator.prepare_batch_request(
+        groups, "\n\n".join(groups), to_chinese=True
+    )
+    energy = [
+        {item.source for item in group.items if "nergy" in item.source}
+        for group in prepared.group_prompt_references
+    ]
+    assert energy == [{"Energy Core"}, {"energy core"}, set()]
+    prompt = prepared.spec.messages[0]["content"]
+    assert "\nEnergy Core = 能源核心" in prompt
+    assert "\nenergy core = 能源核心" in prompt

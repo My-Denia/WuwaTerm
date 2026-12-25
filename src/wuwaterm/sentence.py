@@ -98,7 +98,6 @@ from .term_preparation import (
     new_placeholder_prefix,
     prepare_protected_terms,
     prepare_term_segment,
-    split_lowercase_reference,
     with_official_casing,
 )
 from .provider_capabilities import redact_effective_effort, redact_provider_profile_name
@@ -2241,19 +2240,12 @@ class SentenceTranslator:
                     )
                     for occ in ref.occurrences
                 )
-                for b_ref in split_lowercase_reference(
-                    ref, occs, to_chinese=to_chinese
-                ):
-                    rkey = (b_ref.dedupe_key(), b_ref.origin, b_ref.reason)
-                    prev = ref_map.get(rkey)
-                    ref_map[rkey] = (
-                        b_ref
-                        if prev is None
-                        else replace(
-                            prev, occurrences=prev.occurrences + b_ref.occurrences
-                        )
-                    )
-                    u_rkeys.add(b_ref.dedupe_key())
+                rkey = (ref.dedupe_key(), ref.origin, ref.reason)
+                prev = ref_map.get(rkey)
+                ref_map[rkey] = replace(
+                    ref, occurrences=(prev.occurrences if prev else ()) + occs
+                )
+                u_rkeys.add(ref.dedupe_key())
             unit_ref_keys.append(u_rkeys)
             for cand in unit.kb_result.candidates:
                 shifted_spans = tuple((s + g_start, e + g_start) for s, e in cand.matched_source_spans)
