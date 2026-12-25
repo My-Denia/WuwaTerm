@@ -768,9 +768,6 @@ _CHANNEL_WEIGHTS: dict[RetrievalChannel, float] = {
 _SQL_IN_CHUNK = 200
 _EVIDENCE_UNION_CHUNK = 50
 _EN_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
-_PHRASE_DASH_TABLE = str.maketrans(
-    {ch: "-" for ch in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\uff0d"}
-)
 
 # Deterministic lightweight context-disambiguation cues & moderate score nudges.
 # All adjustments are additive ranking signals and never hard-filter candidates.
@@ -1565,14 +1562,15 @@ class KnowledgeBaseReader:
         self._phrase_index = index
         return index
 
-    def query_phrases(self, text: str) -> tuple[KnowledgePhrase, ...]:
+    def query_phrases(
+        self, text: str, *, folded_text: str | None = None
+    ) -> tuple[KnowledgePhrase, ...]:
         """Return verified official compound phrases that occur in ``text``.
 
         Folds Traditional Chinese characters 1-to-1 to Simplified via the
         shared ``name_boundary`` table so Traditional input finds simplified
-        ``kb_phrases`` rows without shifting offsets, normalizes dash variants
-        on the English side, and orders hits longest first so a maximal
-        compound wins over its fragments.
+        ``kb_phrases`` rows without shifting offsets, then orders hits longest
+        first so a maximal compound wins over its fragments.
         """
         if not self._has_structured_tables or not text:
             return ()
@@ -1580,13 +1578,12 @@ class KnowledgeBaseReader:
         if not rows:
             return ()
         matched: set[int] = set()
-        folded_text = fold_hant(text)
-        for start in range(len(folded_text) - 1):
-            for idx in zh_buckets.get(folded_text[start : start + 2], ()):
-                if folded_text.startswith(folded_zh_rows[idx], start):
+        folded = fold_hant(text) if folded_text is None else folded_text
+        for start in range(len(folded) - 1):
+            for idx in zh_buckets.get(folded[start : start + 2], ()):
+                if folded.startswith(folded_zh_rows[idx], start):
                     matched.add(idx)
-        en_text = text if text.isascii() else text.translate(_PHRASE_DASH_TABLE)
-        tokens = [_tok.casefold() for _tok in _EN_TOKEN_RE.findall(en_text)]
+        tokens = [_tok.casefold() for _tok in _EN_TOKEN_RE.findall(text)]
         if tokens:
             for start in range(len(tokens)):
                 for width in range(1, min(max_en_words, len(tokens) - start) + 1):

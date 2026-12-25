@@ -840,10 +840,15 @@ def _text_has_wuwa_domain_marker(
 ) -> bool:
     if not text:
         return False
-    folded_text = fold_hant(text)
     for marker in _WUWA_DOMAIN_CJK_TERMS:
-        if marker in text or marker in folded_text:
+        if marker in text:
             return True
+    if not text.isascii():
+        folded_text = fold_hant(text)
+        if folded_text != text:
+            for marker in _WUWA_DOMAIN_CJK_TERMS:
+                if marker in folded_text:
+                    return True
     phrase_re = (
         _PROMPT_WUWA_DOMAIN_LATIN_PHRASE_RE
         if prompt_only

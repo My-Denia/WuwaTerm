@@ -18,7 +18,6 @@ from typing import Any
 from .cjk_span import (
     SINGLE_CHAR_NAME_MENTION,
     classify_single_character_mention,
-    is_ordinary_cjk_word,
     native_lexicon_gate,
 )
 from .constants import CATEGORY_ORDER
@@ -28,7 +27,7 @@ from .english_plural import (
     plural_suffix_candidates as _plural_suffix_candidates,
 )
 from .models import TermEntry
-from .name_boundary import NameBoundary, fold_hant
+from .name_boundary import NameBoundary
 from .native_kernel import build_gated_matcher
 from .term_classification import is_derived_name_entry
 
@@ -106,13 +105,6 @@ def is_eligible_lockable(source: str, official: tuple[str, str, str]) -> bool:
 
 _MIDDLE_DOTS = ("\u00b7", "\u30fb", "\uff65")
 _ANY_MIDDLE_DOT = frozenset(_MIDDLE_DOTS)
-_DASH_SOURCES = frozenset("-\u2010\u2011\u2012\u2013\u2014\u2015\u2212\uff0d")
-_DASH_TARGETS = ("-", "\u2013", "\u2014", "\uff0d")
-_DASH_TABLES = tuple(
-    str.maketrans({char: target for char in _DASH_SOURCES})
-    for target in _DASH_TARGETS
-)
-_SPECIAL_SURFACE_RE = re.compile(r"[\u00b7\u30fb\uff65\-\u2010-\u2015\u2212\uff0d]")
 
 
 def _nfkc_spelling(source: str) -> str:
@@ -124,8 +116,6 @@ def _nfkc_spelling(source: str) -> str:
     punctuation, compatibility ideographs and other ``NFKC`` folds are the
     original channel this spelling has always carried.
     """
-    if source.isascii() or unicodedata.is_normalized("NFKC", source):
-        return source
     return unicodedata.normalize("NFKC", source)
 
 
@@ -136,79 +126,32 @@ def _written_with_dot(spelling: str, dot: str) -> str:
     return spelling
 
 
-def _stripped_canonical_forms(source: str) -> tuple[str, ...]:
-    """Unwrap non-speaker ``【...】`` wrappers and leading ``The `` on multi-word names."""
-    if source[0] == "【" and source[-1] == "】" and len(source) >= 5:
-        inner = source[1:-1]
-        if (
-            "【" not in inner
-            and "】" not in inner
-            and not is_ordinary_cjk_word(inner)
-            and not is_ordinary_cjk_word(fold_hant(inner))
-        ):
-            return (inner,)
-    if source.startswith("The "):
-        rest = source[4:]
-        words = rest.split()
-        if len(words) >= 2 and words[0][0].isupper():
-            return (rest,)
-    return ()
+def spelling_candidates(source: str) -> tuple[str, ...]:
+    """Return the spellings beside the exact surface that the channel locates.
 
-
-def spelling_candidates(
-    source: str, *, category: str | None = None
-) -> tuple[str, ...]:
-    """Return admissible alternate spellings beside an exact dictionary surface.
-
-    Covers NFKC folds, middle-dot/dash character variants (plus tight dashes
-    for `` - ``), and for non-speaker surfaces unwrapped ``【...】`` terms and
-    leading-``The ``-stripped multi-word capitalized names.
+    The pure NFKC spelling is always a candidate of its own: fullwidth
+    punctuation, compatibility ideographs and other NFKC folds keep their
+    original channel, including a name whose dots are not all the same
+    character. A base string that contains a middle dot also yields the same
+    string written with each dot as ``·``, ``・`` or halfwidth ``･``, once for
+    the raw surface and once for its NFKC spelling; prepared text folds ``･``
+    into ``・`` while protected and reviewed text stay raw. The rewritings are
+    uniform and never combined.
     """
-    if not source:
-        return ()
-    allow_strip = category != "speaker"
     if source.isascii():
-        if "-" not in source and not (allow_strip and source.startswith("The ")):
-            return ()
-        prepared = source
-    else:
-        nfkc_clean = unicodedata.is_normalized("NFKC", source)
-        if (
-            nfkc_clean
-            and not (allow_strip and (source[0] == "【" or source.startswith("The ")))
-            and _SPECIAL_SURFACE_RE.search(source) is None
-        ):
-            return ()
-        prepared = source if nfkc_clean else unicodedata.normalize("NFKC", source)
-
-    candidates: list[str] = []
-    bases: list[str] = [source]
-
-    def _add(form: str, *, as_base: bool = False) -> None:
-        if form != source and form not in candidates:
-            candidates.append(form)
-        if as_base and form not in bases:
-            bases.append(form)
-
-    if prepared != source:
-        _add(prepared, as_base=True)
-    if allow_strip:
-        for stripped in _stripped_canonical_forms(source):
-            _add(stripped, as_base=True)
-            _add(_nfkc_spelling(stripped), as_base=True)
-
+        return ()
+    prepared = _nfkc_spelling(source)
+    if prepared == source and _ANY_MIDDLE_DOT.isdisjoint(source):
+        return ()
+    candidates: list[str] = [] if prepared == source else [prepared]
+    bases = (source,) if prepared == source else (source, prepared)
     for base in bases:
-        if _SPECIAL_SURFACE_RE.search(base) is None:
+        if _ANY_MIDDLE_DOT.isdisjoint(base):
             continue
-        if not _ANY_MIDDLE_DOT.isdisjoint(base):
-            for dot in _MIDDLE_DOTS:
-                _add(_written_with_dot(base, dot))
-        if not _DASH_SOURCES.isdisjoint(base):
-            for table in _DASH_TABLES:
-                _add(base.translate(table))
-            if " - " in base:
-                for compact in ("\u2013", "\u2014", "\uff0d"):
-                    _add(base.replace(" - ", compact))
+        for dot in _MIDDLE_DOTS:
+            spelling = _written_with_dot(base, dot)
+            if spelling != source and spelling not in candidates:
+                candidates.append(spelling)
     return tuple(candidates)
 
 
@@ -222,10 +165,8 @@ def admissible_nfkc_spellings(
     Prepared text is NFKC while dictionary surfaces are stored raw, so a
     surface such as ``镜锁妄世，心照红尘`` never occurs in prepared text, and a
     surface stored with ``·`` never occurs where the text writes ``・`` or
-    ``･``. ``spelling_candidates`` closes both gaps along with dash variants,
-    non-speaker ``【...】`` wrappers and leading ``The `` on multi-word
-    capitalized names. Each candidate is admitted on its own spelling, never
-    through the surface that produced it:
+    ``･``. ``spelling_candidates`` closes both gaps. Each candidate is
+    admitted on its own spelling, never through the surface that produced it:
 
     - neither the surface nor the spelling is excluded, so a spelling change
       cannot bypass either exclusion metadata key;
@@ -246,19 +187,10 @@ def admissible_nfkc_spellings(
     owners: dict[str, set[tuple[str, str]]] = {}
     offered: set[str] = set()
     for source, official in sources.items():
-        all_spellings = spelling_candidates(source)
-        if not all_spellings:
-            continue
-        pair = (official[0], official[1])
-        for spelling in all_spellings:
-            owners.setdefault(spelling, set()).add(pair)
-        if source not in excluded:
-            if official[2] == "speaker" and (
-                source[0] == "【" or source.startswith("The ")
-            ):
-                offered.update(spelling_candidates(source, category="speaker"))
-            else:
-                offered.update(all_spellings)
+        for spelling in spelling_candidates(source):
+            owners.setdefault(spelling, set()).add((official[0], official[1]))
+            if source not in excluded:
+                offered.add(spelling)
     for surface, official in variants:
         owners.setdefault(surface, set()).add((official[0], official[1]))
     admitted: set[str] = set()
@@ -876,47 +808,6 @@ def model_reference_candidates(
                             candidates.get(spelling, ()), official
                         )
     return candidates
-
-
-_OUTER_QUOTE_CLOSE: Mapping[str, str] = {"「": "」", "『": "』", "“": "”", '"': '"'}
-
-
-def _strip_outer_quotes(surface: str) -> str | None:
-    right = _OUTER_QUOTE_CLOSE.get(surface[0]) if len(surface) > 2 else None
-    if right is None or surface[-1] != right:
-        return None
-    inner = surface[1:-1]
-    return None if (surface[0] in inner or right in inner) else inner
-
-
-def merge_quoted_inner_candidates(
-    candidates: ReferenceCandidates,
-    sources: Mapping[str, tuple[str, str, str]],
-    excluded: frozenset[str],
-) -> frozenset[str]:
-    """Attach competing inner official pairs onto quoted surfaces that shadow them."""
-    shadowed: set[str] = set()
-    for surface, owner in sources.items():
-        if surface in excluded or not is_eligible_lockable(surface, owner):
-            continue
-        inner = _strip_outer_quotes(surface)
-        inner_owner = None if (inner is None or inner in excluded) else sources.get(inner)
-        if inner is None or inner_owner is None or not is_eligible_lockable(inner, inner_owner):
-            continue
-        quoted = candidates.get(surface) or (owner,)
-        seen = {
-            (_strip_outer_quotes(z) or z, _strip_outer_quotes(e) or e)
-            for z, e, _c in quoted
-        }
-        merged = quoted
-        for choice in candidates.get(inner) or (inner_owner,):
-            key = (_strip_outer_quotes(choice[0]) or choice[0], _strip_outer_quotes(choice[1]) or choice[1])
-            if key not in seen:
-                merged = with_meaning(merged, choice)
-        if merged is not quoted:
-            candidates[surface] = merged
-            shadowed.add(surface)
-    return frozenset(shadowed)
 
 
 # A case-relaxed spelling is looked up per word sequence, never per character,

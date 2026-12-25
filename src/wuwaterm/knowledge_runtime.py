@@ -462,9 +462,12 @@ def _latin_phrase_spans(text: str, phrase: str) -> tuple[tuple[int, int], ...]:
     return tuple(match.span() for match in pattern.finditer(text))
 
 
-def _phrase_source_spans(text: str, surface: str) -> tuple[tuple[int, int], ...]:
+def _phrase_source_spans(
+    text: str, surface: str, *, folded_text: str | None = None
+) -> tuple[tuple[int, int], ...]:
     if any(_is_cjk_char(char) for char in surface):
-        return _literal_spans(fold_hant(text), fold_hant(surface))
+        folded = fold_hant(text) if folded_text is None else folded_text
+        return _literal_spans(folded, fold_hant(surface))
     return _latin_phrase_spans(text, surface)
 
 
@@ -499,7 +502,8 @@ def _official_phrase_candidates(
     """
     if to_chinese is None:
         return ()
-    phrases = reader.query_phrases(text)
+    folded_text = None if to_chinese else fold_hant(text)
+    phrases = reader.query_phrases(text, folded_text=folded_text)
     if not phrases:
         return ()
 
@@ -545,7 +549,7 @@ def _official_phrase_candidates(
         )
         if not source or not target or source == target:
             continue
-        spans = _phrase_source_spans(text, source)
+        spans = _phrase_source_spans(text, source, folded_text=folded_text)
         uncovered = tuple(
             span for span in spans if not _span_covered(span, covered_spans)
         )
