@@ -7,6 +7,22 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
+- Many more game terms now reach the translation prompt with their official
+  names, in both directions: `集谐` / `Tune Strain`, `偏谐值` /
+  `Off-Tune Level`, `失谐` / `Mistune`, `变奏` / `Intro`, `爆裂模式` /
+  `Annihilation Mode`, `数据坞` / `Data Bank`, `厄里斯` / `Eris`, and names of
+  characters, places and quests that the dictionary does not list. English
+  names keep their official capitals. Wrong pairs such as `Intro` / `放变奏技`
+  and `Crit DMG` / `暴击伤害提升` are gone. The official phrases in `knowledge.db`
+  now come from names the official text marks itself instead of from pieces cut
+  out of sentences. On 18,163 official lines new in game version 4.0, a 3.8
+  database supplies a correct name the other sources miss in 669 lines, up from
+  431. This needs a rebuilt `knowledge.db`, so run a full data update after
+  upgrading; the old database keeps working until then.
+- In guides that mention many terms, a term that does not fit the context no
+  longer pushes a fitting one out of the prompt.
+- A guide titled in Traditional Chinese (`鳴潮攻略`) now keeps official terms in
+  its later paragraphs, as one titled `鸣潮攻略` already did.
 - After a translation comes back, Core now asks the model again only when the
   answer is incomplete: empty, missing paragraphs, or missing a placeholder or
   tag. The following changes come with it:

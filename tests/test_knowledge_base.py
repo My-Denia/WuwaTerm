@@ -2202,6 +2202,30 @@ def test_prompt_context_gate_checks_independent_evidence_at_location():
         evidence_tier="exact_surface",
     )
     assert prepare_prompt_domain_knowledge_candidates(zh_guide, (zh_tc_lower,)) == ()
+    zh_possessive = "鸣潮攻略。\n\n先看朝圣船。"
+    zh_name = cand(
+        zh_possessive,
+        "朝圣船",
+        "朝圣船",
+        "official_phrase:朝圣船:Pilgrim's Sail",
+        entity_type="official_phrase",
+        en="Pilgrim's Sail",
+        score=2.0,
+        evidence_tier="exact_surface",
+    )
+    assert prepare_prompt_domain_knowledge_candidates(zh_possessive, (zh_name,)) == (zh_name,)
+    zh_other = "鸣潮攻略。\n\n部分角色无法参加。"
+    zh_mixed_case = cand(
+        zh_other,
+        "部分角色",
+        "部分角色",
+        "official_phrase:部分角色:certain Resonators",
+        entity_type="official_phrase",
+        en="certain Resonators",
+        score=2.0,
+        evidence_tier="exact_surface",
+    )
+    assert prepare_prompt_domain_knowledge_candidates(zh_other, (zh_mixed_case,)) == ()
 
     # Cross-game or generic English markers do not authorize prompt candidates,
     # while the standalone query API keeps its original marker behavior.
@@ -4257,9 +4281,9 @@ def _write_structured_wutheringdata(root: Path) -> Path:
         ("FavorRoleInfo_1001_TalentName", "风刃", "風刃", "Gale Edge"),
         (
             "FavorRoleInfo_1001_TalentDoc",
-            "记录风卫队巡查官的事迹。",
-            "記錄風衛隊巡查官的事跡。",
-            "Records of the Wind Guard Inspector.",
+            "记录「风卫队巡查官」的事迹。",
+            "記錄「風衛隊巡查官」的事跡。",
+            'Records of the "Wind Guard Inspector".',
         ),
         (
             "FavorRoleInfo_1001_TalentCertification",
@@ -4304,12 +4328,6 @@ def _write_structured_wutheringdata(root: Path) -> Path:
             "The wind slash and the Wind Guard Inspector.",
         ),
     ]
-    # Enough aligned filler rows for the corpus-level PMI of a real compound to
-    # clear its production threshold on this tiny fixture.
-    rows.extend(
-        (f"Filler_{i}", f"无关文本{i}。", f"無關文本{i}。", f"Unrelated text {i}.")
-        for i in range(1, 161)
-    )
     for idx, lang in enumerate(("zh-Hans", "zh-Hant", "en")):
         _write_json(
             root / "Textmaps" / lang / "multi_text" / "MultiText.json",
