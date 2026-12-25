@@ -560,3 +560,9 @@ Windows 0.25.1（及历史 0.25.0–0.6.0）与 Web 0.21.0（及历史 0.20.0–
 ## 2026-12-26 · Web 0.27.0 发布
 
 [Web 0.27.0](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v0.27.0)（标签 `web-v0.27.0`，发布时间 `2026-12-25T21:05:57Z`）来源 `f82e0623`，[Web CI 51846901473](https://github.com/My-Denia/WuwaTerm/actions/runs/51846901473)、[候选 51847455395](https://github.com/My-Denia/WuwaTerm/actions/runs/51847455395) 与[发布 51847819215](https://github.com/My-Denia/WuwaTerm/actions/runs/51847819215) 均通过。9 项发布资产重下载后与 `SHA256SUMS`、`SHA256SUMS-root`、`SHA256SUMS-prefix`、`web-release-manifest.json` 及 GitHub Release 摘要逐项一致，记录于[产品清单](../contracts/products.json)；GitHub Release Latest 仍为 Core 0.42.0。本次仅发布 GitHub 自托管包与本地工作台包，公开站尚未切换（仍运行 Sites 版本 60／Web 0.26.0）。
+
+## 2026-12-26 · Core 0.43.0 发布与生产部署
+
+[Core 0.43.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.43.0)（来源 `35a2e381`，原生内核 wheel `0.4.6`）经[正式构建 51854039090](https://github.com/My-Denia/WuwaTerm/actions/runs/51854039090) 与[镜像打标 51855077212](https://github.com/My-Denia/WuwaTerm/actions/runs/51855077212) 发布，10 项资产 SHA-256 逐项核对一致并登记至[产品清单](../contracts/products.json)；GHCR 运行时镜像 `sha256:2db60d50…` 与构建器镜像 `sha256:dd1017e6…` 均打标 `v0.43.0`、`0.43` 与 `sha-35a2e38`。
+
+生产 API 沿用 0.42.0 的 4.0.0 双库完成运行时切换，停服到 `/readyz` 返回 200 耗时 7.62 秒；回退点为 Core 0.42.0（沿用同一份双库）。上线后在生产容器内实测知识库预筛热态准备耗时：`d10` 由 `737.05 ms` 降至 `364.26 ms`、`d08` 由 `546.66 ms` 降至 `246.90 ms`、`d03` 由 `350.54 ms` 降至 `273.09 ms`，三篇负载 SHA-256 与切换前逐字节一致；`POST /v1/documents/translations` 续译冒烟通过。

@@ -6,7 +6,7 @@
 
 | 产品 | 发布提交 | 下载与校验 | 当前使用情况 |
 | --- | --- | --- | --- |
-| Core / API | `3e63811c` | [v0.42.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.42.0) | 生产 API 已部署，使用 4.0.0 重建词库（`TERMS_BUILDER_VERSION = 3`，`lowercase_english_pairs = 89`）和知识库（`kb_builder_version = 6`，`KB_CONTENT_VERSION = 2`，`kb_phrases = 4,715`）。回退点为 0.41.0 及对应的升级前双库，镜像与双库须一起回退；只退 Core 不必动网页。 |
+| Core / API | `35a2e381` | [v0.43.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.43.0) | 生产 API 已部署，沿用 0.42.0 的 4.0.0 双库（`TERMS_BUILDER_VERSION = 3`，`kb_builder_version = 6`，`KB_CONTENT_VERSION = 2`），原生内核 wheel 升级为 `0.4.6`（32,768 段一致性检查）并启用知识库预筛。回退点为 0.42.0，沿用同一份 4.0.0 双库；只退 Core 不必动网页。 |
 | Web | `f82e0623` | [web-v0.27.0](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v0.27.0) | GitHub 发布包已更新至 0.27.0；公共站当前仍运行 Sites 版本 60（网页 0.26.0，2026-12-25 20:46:06 北京时间上线，20:51 完成验收，沿用 D1 与 v8 稿件格式），回退点为版本 59（网页 0.25.0，可直接搭配 Core 0.41.0／0.42.0 运行，不可退回版本 58／网页 0.24.0）。自托管升级 0.27.0 前请先把 Core 升到 0.43.0；翻译稿件最低需要 Core 0.39.0；v8 稿件需要 Windows 0.27.0 或更高版本才能直接打开，0.26.0 及更早版本需先用「另存兼容副本」。 |
 | Windows | `6055d993` | [v0.29.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.29.0) | 未签名便携包内置 Core 0.42.0 和本地 Web 0.26.0。支持 `.wuwaterm` v1–v8；远程模式连接与查词要求 Core 0.32.0 或更高版本，翻译要求 Core 0.39.0 或更高版本。在 Windows 0.29.0 或网页 0.26.0 及更高版本保存、且还有未回答缺段提问的 v8 稿件，互通前请先把两端升到这两个版本或更高版本；用网页 0.25.0 或 Windows 0.27.0／0.28.0 打开可能配错段。 |
 | Telegram | `dbb55677` | [v0.20.2](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.20.2) | 生产机器人通过 HTTP 连接 Core。长帖和带格式的帖需要 Core 0.39.0 或更高版本。回退到 0.20.1 时保留配置和状态，只运行一个轮询进程。 |
@@ -17,7 +17,7 @@
 - **独立 Core**：下载对应系统的 `wuwaterm-core` 归档，按[本地工作台指南](standalone-core.md#start-the-local-workbench)启动并准备词库。查词和术语检查无需模型。整句翻译和 AI 检查需配置模型。
 - **自托管 API 和 Web**：在发布标签的检出目录运行 `./deploy/setup.sh`。加上 `--with-web --web-origin https://wuwaterm.example` 可安装网页，请换成自己的 HTTPS 地址并配置认证反向代理。根路径与路径前缀分别选用对应的发布包。详见[自托管指南](self-hosting.md)和[网页安装说明](../web/docs/self-hosting.md)。
 - **Telegram**：准备自己的 bot token，运行 `./deploy/setup.sh --with-telegram`。单独安装时按[机器人指南](https://github.com/My-Denia/WuwaTerm-Telegram#readme)设置可访问的 Core API 地址及具有 `meta` 和 `translate` 权限的设备令牌。
-- **已有词库**：从 3.8 升到 4.0 或升级 Core 到 0.42.0，本地网页状态栏出现提示时点击「更新数据」，Windows 0.28.0／0.29.0 首次启动或单独更新 Core 0.42.0 后按顶部提示点击「更新本地词库」；若没有提示且运行的是更旧的独立 Core，先在「设置 → 本地词库与 Core」点「恢复内置」并重启（0.27.0 单独安装 Core 0.42.0 并重启后到「设置 → 本地词库与 Core」点击「更新本地词库」），自托管按[升级步骤](self-hosting.md#upgrade)先备份再完整重建双库（旧 4.0 双库仍可启动，但 `deploy/vps-update.sh --runtime-only` 会拒绝旧 `knowledge.db`）。更换客户端前请先保存稿件，导出的 Markdown 报告不能用于续作。
+- **已有词库**：从 3.8 升到 4.0 或从 0.41.0 及更早版本升级 Core 到 0.42.0 或更高版本，本地网页状态栏出现提示时点击「更新数据」，Windows 0.28.0／0.29.0 首次启动或单独更新 Core 0.42.0 或更高版本后按顶部提示点击「更新本地词库」；若没有提示且运行的是更旧的独立 Core，先在「设置 → 本地词库与 Core」点「恢复内置」并重启（0.27.0 单独安装 Core 0.42.0 或更高版本并重启后到「设置 → 本地词库与 Core」点击「更新本地词库」），自托管按[升级步骤](self-hosting.md#upgrade)先备份再完整重建双库（旧 4.0 双库仍可启动，但 `deploy/vps-update.sh --runtime-only` 会拒绝旧 `knowledge.db`）；已是 0.42.0／0.43.0 建好的 4.0 双库升级到后续版本无需重建。更换客户端前请先保存稿件，导出的 Markdown 报告不能用于续作。
 
 ## 查找旧版本
 

@@ -341,8 +341,8 @@ underscores or hyphens, and the same value belongs in the proxy's
 `proxy_set_header X-WuwaTerm-Edge "..."` directive.
 
 The legacy in-process owner-private web layer has been retired from Core after
-`v0.16.0` and is replaced by standalone [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web)
-via `--with-web`.
+`v0.16.0` and is replaced by the standalone Web workbench in [`web/`](../web)
+(see [Web self-hosting](../web/docs/self-hosting.md)) via `--with-web`.
 
 The script does not do TLS, reverse-proxy authentication, the Telegram token,
 or the model key for you. Those are the inputs described in
@@ -1183,7 +1183,7 @@ needs a one-time state migration; see the historical state-migration section of
 
 `./deploy/setup.sh --with-web` also upgrades the installed Web workbench. Move
 the installation's source to the new Core tag first, as above (for example
-`git checkout v0.43.0`), then run the command below there with the origin and
+`git checkout v1.0.0`), then run the command below there with the origin and
 prefix the installation already uses; the same run brings up that Core before
 it restarts Web. Do not run it from an older checkout: setup starts the Core
 image that matches the checkout, which would put Core back on that version
