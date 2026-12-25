@@ -214,14 +214,13 @@ class _SegmentRequest:
     """One segment's complete model request, so that a retry can repeat it.
 
     ``send`` carries everything the first attempt sends: the locked source, the
-    references, the context and the knowledge base. A retry that has to
-    translate text again needs all of them, or the new text loses the official
+    references, the context and the knowledge base. A retry writes the
+    translation again and needs all of them, or the new text loses the official
     names and personal terms the first attempt was given.
     """
 
     locked: LockedSentence
     to_chinese: bool
-    thinking_mode: ConcreteThinkingMode
     send: Callable[..., Awaitable[str]]
 
     async def retry(
@@ -229,7 +228,6 @@ class _SegmentRequest:
     ) -> str:
         """Ask again with ``instruction`` added and restore the locked names."""
         answer = await self.send(
-            thinking_mode=self.thinking_mode,
             prompt_suffix=instruction,
             timeout_seconds=timeout_seconds,
             attempt_kind=attempt_kind,
@@ -358,10 +356,8 @@ def _protected_visible_query_text(protected: ProtectedText) -> str:
     return "".join(parts)
 
 
-# Post-verify repair: one corrective call, only for high-confidence defects. A
-# draft with all its paragraphs is the whole context the model gets back; the
-# large prompt, the locks and the knowledge base are deliberately not resent.
-# A draft short of paragraphs is repaired with the segment's full request.
+# Post-verify repair: one corrective call, only for high-confidence defects. It
+# repeats the segment's full request with the draft and its defects added.
 POST_VERIFY_REPAIR_INSTRUCTION = (
     "\nA deterministic checker flagged these defects in the draft:\n{defects}\n"
     "Draft: {draft}\n"
@@ -1439,11 +1435,9 @@ class SentenceTranslator:
                 request,
                 text,
                 translated,
-                before_llm_call=before_llm_call,
                 policy=policy,
                 budget=budget,
                 execution_budget=op_budget,
-                llm_config=llm_config,
             )
         except LLMTranslationError as exc:
             if propagate_errors:
@@ -1469,7 +1463,6 @@ class SentenceTranslator:
         return _SegmentRequest(
             locked=unit.locked,
             to_chinese=to_chinese,
-            thinking_mode=policy.configured_mode(to_chinese=to_chinese),
             send=partial(
                 self._call_llm_async_limited,
                 unit.locked.locked_text,
@@ -1495,11 +1488,9 @@ class SentenceTranslator:
         source_text: str,
         translated: str,
         *,
-        before_llm_call: LlmCallGuard | None,
         policy: RequestPolicy,
         budget: SegmentExecutionBudget,
         execution_budget: OperationExecutionBudget | None,
-        llm_config: LlmRuntimeConfig | None = None,
     ) -> str:
         """Shared post-processing for both single-unit and streamed batch groups."""
         translated = _require_nonblank_llm_output(translated)
@@ -1512,11 +1503,9 @@ class SentenceTranslator:
             regrouped,
             request=request,
             answer=translated,
-            before_llm_call=before_llm_call,
             policy=policy,
             budget=budget,
             execution_budget=execution_budget,
-            llm_config=llm_config,
         )
         final = regrouped if verified is None else verified
         # The delivery decision, after every repair and independent of it:
@@ -1722,46 +1711,36 @@ class SentenceTranslator:
 
     async def _post_verified_translation(
         self,
-        prepared: str,
-        regrouped: str,
+        source: str,
+        draft: str,
         *,
         request: _SegmentRequest,
         answer: str,
-        before_llm_call: LlmCallGuard | None,
         policy: RequestPolicy,
         budget: SegmentExecutionBudget | None = None,
         execution_budget: OperationExecutionBudget | None = None,
-        llm_config: LlmRuntimeConfig | None = None,
-        defect_source: str | None = None,
-        defect_target: str | None = None,
-        html_mode: bool = False,
         render: Callable[[str], str | None] | None = None,
     ) -> str | None:
         """One corrective call for an answer that is not complete.
 
         ``en->zh`` repairs missing paragraphs, lost ordinary placeholders and
-        broken tags; ``zh->en`` repairs broken paired tags only. A draft that
-        has all its paragraphs is corrected from the source, the draft and the
-        defect list alone. A draft short of paragraphs needs text translated
-        again, so its retry repeats ``request`` in full -- locks, references,
-        context and knowledge base -- and shows the model its own ``answer``,
-        lock placeholders included. The retry replaces the draft only when
-        :meth:`_repair_is_better` says so. With a deadline, a draft that only
-        lacks paragraphs is still delivered when the repair runs out of time or
-        calls; every other defect fails the segment.
+        broken tags; ``zh->en`` repairs broken paired tags only. The retry
+        repeats ``request`` in full -- locks, references, context and knowledge
+        base -- and shows the model its own ``answer``, lock placeholders
+        included. It replaces the draft only when it keeps every lock
+        placeholder and :meth:`_repair_is_better` says so. With a deadline, a
+        draft that only lacks paragraphs is still delivered when the repair
+        runs out of time or calls; every other defect fails the segment.
 
-        The protected path passes its own visible text for the defect check
-        (``defect_source`` / ``defect_target``), ``html_mode``, and ``render``:
-        the answer reader that turns the model retry, locked names already
-        restored, back into validated visible text, or ``None`` when the retry
-        broke the structure. The returned string is that retry before
-        ``render``; the caller renders the accepted answer again.
+        ``source`` and ``draft`` are the visible texts the check compares. The
+        protected path also passes ``render``: the answer reader that turns the
+        model retry, locked names already restored, back into validated visible
+        text, or ``None`` when the retry broke the structure. The returned
+        string is that retry before ``render``.
         """
         to_chinese = request.to_chinese
-        review_source = prepared if defect_source is None else defect_source
-        review_target = regrouped if defect_target is None else defect_target
         baseline = self._deterministic_translation_defects(
-            review_source, review_target, to_chinese=to_chinese
+            source, draft, to_chinese=to_chinese
         )
         op_budget = _resolve_operation_budget(execution_budget)
         if op_budget is not None and op_budget.is_cancelled:
@@ -1789,7 +1768,6 @@ class SentenceTranslator:
             if structural and remaining is not None:
                 raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="operation_budget")
             return None
-        short = missing_paragraph_count(review_source, review_target) > 0
         # Two identical defects read as one line; the acceptance check below
         # still counts every entry, so a partial fix is visible there.
         unique_messages = tuple(dict.fromkeys(item.message for item in baseline))
@@ -1798,34 +1776,16 @@ class SentenceTranslator:
         )
         suffix = repair_template.format(
             defects="\n".join(f"- {message}" for message in unique_messages),
-            draft=answer if short else regrouped,
+            draft=answer,
         )
-        if short:
-            suffix += self._layout_repair_note(review_source, review_target)
+        if missing_paragraph_count(source, draft) > 0:
+            suffix += self._layout_repair_note(source, draft)
         if budget is not None:
             budget.consume_corrective_call()
         try:
-            if short:
-                retried = await request.retry(
-                    suffix, attempt_kind="paragraph_repair", timeout_seconds=timeout_seconds
-                )
-            else:
-                retried = _require_nonblank_llm_output(
-                    await self._call_llm_async_limited(
-                        prepared,
-                        (),
-                        html_mode=html_mode,
-                        to_chinese=to_chinese,
-                        before_llm_call=before_llm_call,
-                        thinking_mode="disabled",
-                        prompt_suffix=suffix,
-                        timeout_seconds=timeout_seconds,
-                        attempt_kind="paragraph_repair",
-                        execution_budget=execution_budget,
-                        policy=policy,
-                        llm_config=llm_config,
-                    )
-                )
+            retried = await request.retry(
+                suffix, attempt_kind="paragraph_repair", timeout_seconds=timeout_seconds
+            )
         except LLMTranslationError as exc:
             if exc.reason == "cancelled":
                 raise
@@ -1846,11 +1806,11 @@ class SentenceTranslator:
             # lines back into the source's paragraphs before judging it, exactly
             # as the first answer was regrouped. The protected path keeps its
             # own restore order: render already regrouped and validated it.
-            retried = self._regroup_answer(prepared, rendered)
+            retried = self._regroup_answer(source, rendered)
             rendered = retried
         if not self._repair_is_better(
-            review_source,
-            review_target,
+            source,
+            draft,
             rendered,
             baseline=baseline,
             to_chinese=to_chinese,
@@ -1867,13 +1827,10 @@ class SentenceTranslator:
         request: _SegmentRequest,
         answer: str,
         draft: ProtectedText,
-        draft_model_text: str,
         source_visible: str,
-        before_llm_call: LlmCallGuard | None,
         policy: RequestPolicy,
         budget: SegmentExecutionBudget,
         execution_budget: OperationExecutionBudget | None,
-        llm_config: LlmRuntimeConfig | None,
     ) -> ProtectedText | None:
         """The post-verify repair for the protected (HTML) path.
 
@@ -1902,18 +1859,13 @@ class SentenceTranslator:
             return _protected_visible_query_text(restored)
 
         raw = await self._post_verified_translation(
-            protected.for_model(),
-            draft_model_text,
+            source_visible,
+            _protected_visible_query_text(draft),
             request=request,
             answer=answer,
-            before_llm_call=before_llm_call,
             policy=policy,
             budget=budget,
             execution_budget=execution_budget,
-            llm_config=llm_config,
-            defect_source=source_visible,
-            defect_target=_protected_visible_query_text(draft),
-            html_mode=True,
             render=render,
         )
         return accepted[-1] if raw is not None and accepted else None
@@ -2068,13 +2020,10 @@ class SentenceTranslator:
             request=request,
             answer=translated,
             draft=final,
-            draft_model_text=regrouped,
             source_visible=visible_text,
-            before_llm_call=before_llm_call,
             policy=policy,
             budget=budget,
             execution_budget=op_budget,
-            llm_config=llm_config,
         )
         if verified is not None:
             final = verified
@@ -2094,7 +2043,6 @@ class SentenceTranslator:
         references: Sequence[TermReference] = (),
         before_llm_call: LlmCallGuard | None = None,
         context: TranslationContextProtocol | None = None,
-        thinking_mode: ConcreteThinkingMode | None = None,
         prompt_suffix: str = "",
         timeout_seconds: float | None = None,
         attempt_kind: AttemptKind = "initial",
@@ -2109,10 +2057,9 @@ class SentenceTranslator:
     ) -> str:
         """One model call under the shared slot and the caller's guard.
 
-        ``thinking_mode`` and ``timeout_seconds`` are the two knobs a corrective
-        call needs: the post-verify repair that turns thinking off, and the retry that
-        has to fit inside what is left of the request's budget. Corrective calls with a
-        document deadline include the queue and admission guard in that window.
+        ``timeout_seconds`` lets a corrective call fit inside what is left of the
+        request's budget. Corrective calls with a document deadline include the
+        queue and admission guard in that window.
         """
         op_budget = _resolve_operation_budget(execution_budget)
         if op_budget is not None:
@@ -2166,8 +2113,8 @@ class SentenceTranslator:
                 own_rem = op_budget.own_remaining_seconds()
                 if own_rem is not None:
                     attempt_timeout = min(attempt_timeout, max(0.05, own_rem))
-            resolved_thinking_mode = thinking_mode
-            if resolved_thinking_mode is None and policy is not None:
+            resolved_thinking_mode: ConcreteThinkingMode | None = None
+            if policy is not None:
                 resolved_thinking_mode = policy.configured_mode(to_chinese=to_chinese)
                 effort_resolution = self._provider_profile.resolve_effort(
                     resolved_thinking_mode
@@ -2533,11 +2480,9 @@ class SentenceTranslator:
             ),
             unit.source,
             raw_target,
-            before_llm_call=before_llm_call,
             policy=prepared.policy,
             budget=seg_budget,
             execution_budget=op_budget,
-            llm_config=llm_config,
         )
 
     async def run_batch_stream(

@@ -229,10 +229,9 @@ days of production logs showed what the post-translation repairs actually did.
 
 - **Term-driven repair.** Production logged no term-driven retry. Every
   reference a request can carry is graded `preferred` or `optional`. Locked
-  names, which only `zh->en` requests carry by default, are graded `required`
-  but do not need the repair: the placeholder restore puts them back, a retry
-  for missing paragraphs repeats the locks, and a tag-only `zh->en` retry must
-  keep the draft's words. None of the recorded retries was term-driven. The
+  names, which only `zh->en` requests carry, are graded `required`
+  but do not need the repair: the placeholder restore puts them back and every
+  retry repeats the locks. None of the recorded retries was term-driven. The
   repair, its position analysis and the guards that protected
   drafts from its retries were removed. One of those guards had also rejected a
   retry that restored two lost paragraphs.
@@ -245,14 +244,15 @@ days of production logs showed what the post-translation repairs actually did.
   knowledge-card answers. The misplaced tag it found was real, and no retry
   fixed it. The paired-tag delivery check is unchanged and still rejects lost,
   mismatched or re-parented pairs.
-- **What stays.** One corrective call for an empty answer, missing paragraphs,
-  a lost ordinary placeholder or broken tags; the lock placeholder retry; and
-  rejection of an answer whose paired tags are still broken.
-
 - **Evidence ledger.** With the term-driven repair gone, nothing read
   `EvidenceLedger`, its mentions or their grades, so `evidence.py` and the code
   that filled the ledger were removed. The requests built from 469 recorded
   source texts are byte for byte the same without it.
+- **What stays.** One corrective call for an empty answer, missing paragraphs,
+  a lost ordinary placeholder or broken tags; the lock placeholder retry; and
+  rejection of an answer whose paired tags are still broken. Both retries
+  repeat the whole first request, so a restored passage keeps its official
+  names and personal terms.
 
 Of decision 1, the single admission pass and the single
 `CompactDomainKnowledgeRender` stay, now built by

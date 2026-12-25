@@ -542,12 +542,10 @@ repairs broken paired tags. A lock placeholder that did not survive has its own
 bounded retry, which draws on the same corrective slot. Wording never starts a
 call: official names, numbers and extra paragraphs are left as the model wrote
 them, and so is a gender switch such as `{Male=his;Female=her}`, whose values
-are text to translate. A draft that has all its paragraphs is corrected from the
-source, the draft and the defect list, without thinking. A draft short of
-paragraphs needs text translated again, so its retry repeats the segment's whole
-first request (locks, references, context, knowledge base, thinking mode), adds
-the defects and the paragraph count, and restores the locks before the answer is
-judged. The corrective answer replaces the draft only when no
+are text to translate. The retry repeats the segment's whole first request
+(locks, references, context, knowledge base, thinking mode), adds the draft and
+its defects, and restores the locks before the answer is judged; an answer that
+lost a lock placeholder is rejected. The corrective answer replaces the draft only when no
 paired tag is broken, no structure damage was added and fewer defects remain
 (or the layout defect became a smaller one). A draft that is still short of
 paragraphs is delivered, because it is readable, but `application` does not
