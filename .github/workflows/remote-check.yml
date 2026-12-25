@@ -1,0 +1,110 @@
+name: Remote check
+run-name: Remote check (${{ inputs.setup }}) ${{ inputs.ref }}
+
+# Manual runner for checks that are too heavy for a development machine: a
+# selection of tests, a mutation check, a browser spec, a main-versus-branch
+# benchmark. It gates nothing. Commands and logs are public. AGENTS.md
+# "Validation" has the example call.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or full commit SHA to check out
+        required: true
+        type: string
+      setup:
+        description: What to install before the command
+        required: true
+        type: choice
+        options: [python, web, browser]
+      commands:
+        description: JSON array of shell commands; each gets its own runner and starts at the repository root
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# A dispatch runs in main's cache scope while executing any ref, so it may
+# restore the caches Web CI saves on main but never write one.
+cache-mode: read
+
+jobs:
+  run:
+    name: command ${{ strategy.job-index }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        command: ${{ fromJSON(inputs.commands) }}
+    steps:
+      # Full history, so a command can put main next to the ref under test:
+      # git worktree add ../main origin/main
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The locked 3.11 environment and native kernel wheel of ci.yml.
+      - uses: actions/setup-python@v7
+        if: inputs.setup == 'python'
+        with:
+          python-version: "3.11"
+      - name: Install locked dependencies and the native text kernel
+        if: inputs.setup == 'python'
+        run: |
+          set -euo pipefail
+          python -m pip install -U pip uv==0.11.3 "maturin==1.16.0"
+          uv sync --locked --python 3.11 --extra api --extra dev
+          WUWATERM_KERNEL_SOURCE_COMMIT=$(git rev-parse HEAD) maturin build --locked --release \
+            --manifest-path crates/wuwaterm-text-kernel-py/Cargo.toml \
+            --interpreter python --out "$RUNNER_TEMP/native-wheel"
+          uv pip install --python .venv/bin/python "$RUNNER_TEMP"/native-wheel/*.whl
+          .venv/bin/python -c "from wuwaterm.native_kernel import native_kernel_available as loaded; assert loaded()"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - uses: ./.github/actions/setup-node-env
+        if: inputs.setup != 'python'
+
+      # The browser cache and install of web.yml.
+      - name: Read Playwright version for the browser cache key
+        id: playwright-version
+        if: inputs.setup == 'browser'
+        working-directory: web
+        run: echo "version=$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")" >> "$GITHUB_OUTPUT"
+      - name: Restore Playwright browsers
+        id: playwright-cache
+        if: inputs.setup == 'browser'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+      - name: Install Playwright chromium
+        if: inputs.setup == 'browser'
+        working-directory: web
+        env:
+          PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/install-playwright-chromium.sh"
+
+      # The command's own time limit leaves room to write the summary.
+      - name: Run command
+        env:
+          COMMAND: ${{ matrix.command }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          log="$RUNNER_TEMP/command.log"
+          echo "commit $commit"
+          code=0
+          SECONDS=0
+          timeout --kill-after=30s 15m bash -eo pipefail -c "$COMMAND" 2>&1 | tee "$log" || code=$?
+          echo "exit $code after ${SECONDS}s"
+          {
+            printf '### exit %s after %ss\n\nCommit %s; last 200 lines, the job log has all of them.\n\n' "$code" "$SECONDS" "$commit"
+            printf '~~~~~~text\n$ %s\n' "$COMMAND"
+            tail -n 200 "$log"
+            printf '\n~~~~~~\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"

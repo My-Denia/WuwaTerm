@@ -76,6 +76,22 @@ Full validation runs on CI.
   `pyproject.toml` deselects `cross_component` tests by default; one of those
   also needs `-m cross_component` and the pinned checkout from
   [CONTRIBUTING.md](CONTRIBUTING.md), so leave it to CI.
+- Everything heavier (a longer test selection, a mutation check, browser specs,
+  a main-versus-branch performance comparison) runs on GitHub through the manual
+  `Remote check` workflow, one runner per command:
+
+  ```bash
+  gh workflow run remote-check.yml -f ref=<pushed-branch-or-full-sha> -f setup=python \
+    -f 'commands=["python -m pytest tests/test_segmentation.py", "sed -i s/OLD/NEW/ src/wuwaterm/segmentation.py && git diff && python -m pytest tests/test_segmentation.py"]'
+  ```
+
+  `setup` is `python`, `web` or `browser`; none of them builds `web/`. Commands
+  start at the repository root with full history, so one command can measure both
+  versions on the same machine (`git worktree add ../main origin/main`).
+  `gh run view <run-id>` lists each command's result and exit code, and
+  `gh run view <run-id> --log` prints the output. Commands and logs are public:
+  use only repository content and public data, never a local corpus, log or
+  translation.
 - A docs-only change needs no local run. Push the branch and open a pull
   request (a draft is enough): `CI` starts on `pull_request` and on pushes to
   `main`, so a push to another branch alone starts nothing. Wait for the PR
