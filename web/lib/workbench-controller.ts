@@ -111,7 +111,6 @@ import {
   MAX_UNDO,
   PRECEDENTS_DEFAULT_ON,
   TYPING_COALESCE_MS,
-  appendInvalidations,
   canonicalOf,
   cleanSnapshot,
   currentSubtitleQaView,
@@ -143,12 +142,8 @@ import {
   type WorkbenchStreamPost,
   type WorkspaceMode,
 } from './workbench-store.ts';
-import {
-  remapUntouchedMachineTargetParagraphs,
-  type SegmentRowSnapshotStamp,
-} from './workbench-segment-filter.ts';
+import type { SegmentRowSnapshotStamp } from './workbench-segment-filter.ts';
 import { shallowEqual } from './workbench-selector.ts';
-import { paragraphProtectionNeeded, remapParagraphProtection } from './workbench-protection.ts';
 import {
   canResumeTranslateRun as tmCanResumeTranslateRun,
   translateRunMatches as tmTranslateRunMatches,
@@ -304,7 +299,6 @@ export class WorkbenchController {
       reports: [],
       history: [],
       documentCheckpoint: null,
-      alignmentInvalidations: [],
       semantic: emptySemantic() as SemanticState,
       basis: null,
       capabilities: options.initialCapabilities ?? null,
@@ -346,8 +340,7 @@ export class WorkbenchController {
       subtitleQa: emptySubtitleQa(),
       subtitleQaPresetChoice: null,
       formatEnvelope: null,
-      paragraphProtection: [],
-      untouchedMachineTargetSegments: [],
+      confirmations: 0,
       autoPropagateOnConfirm: true,
       lastAutoPropagate: null,
       entityProfiles: [],
@@ -610,16 +603,13 @@ export class WorkbenchController {
     }
     const opened = nextPatch.draft && isUnsaid(nextPatch.draft) ? nextPatch.draft : null;
     this.setState({
-      alignmentInvalidations: [],
       structuredFormat: null,
       subtitleQa: emptySubtitleQa(),
       subtitleQaPresetChoice: null,
       formatEnvelope: null,
-      paragraphProtection: [],
       entityProfiles: [],
       importedCanonical: null,
       downloadedCanonical: null,
-      untouchedMachineTargetSegments: [],
       ...nextPatch,
       // Paired by lines, one paragraph's translation can be taken for the next one's. With nothing left to translate
       // there is no press to say it at, so it is said on opening.
@@ -674,7 +664,7 @@ export class WorkbenchController {
     this.rt.composition = null;
     this.rt.future = [];
     const serial = ++this.rt.historySerial;
-    const { draft, choices, imported, semantic, history, alignmentInvalidations: invalidations, formatEnvelope, paragraphProtection, entityProfiles, untouchedMachineTargetSegments, sourceDirtyForTranslation } = this.state;
+    const { draft, choices, imported, semantic, history, formatEnvelope, entityProfiles, sourceDirtyForTranslation } = this.state;
     return {
       serial,
       history: [...history.slice(-(MAX_UNDO - 1)), {
@@ -683,11 +673,8 @@ export class WorkbenchController {
         imported,
         semantic,
         serial,
-        invalidations,
         formatEnvelope: formatEnvelope ?? null,
-        paragraphProtection: paragraphProtection ? [...paragraphProtection] : [],
         entityProfiles: entityProfiles.map(profile => ({ ...profile })),
-        untouchedMachineTargetSegments: [...untouchedMachineTargetSegments],
         sourceDirtyForTranslation,
       }],
     };
@@ -698,7 +685,7 @@ export class WorkbenchController {
     this.rt.composition = null;
     this.rt.future = [];
     const serial = ++this.rt.historySerial;
-    const { draft, choices, imported, reports, semantic, history, documentCheckpoint, alignmentInvalidations: invalidations, structuredFormat, formatEnvelope, paragraphProtection, entityProfiles, untouchedMachineTargetSegments, sourceDirtyForTranslation, importedCanonical, downloadedCanonical } = this.state;
+    const { draft, choices, imported, reports, semantic, history, documentCheckpoint, structuredFormat, formatEnvelope, entityProfiles, sourceDirtyForTranslation, importedCanonical, downloadedCanonical } = this.state;
     const saved: UndoEntry = {
       draft,
       choices,
@@ -707,18 +694,15 @@ export class WorkbenchController {
       semantic,
       serial,
       replacedDocument: true,
-      invalidations,
       structuredFormat,
       formatEnvelope: formatEnvelope ?? null,
-      paragraphProtection: paragraphProtection ? [...paragraphProtection] : [],
       entityProfiles: entityProfiles.map(profile => ({ ...profile })),
-      untouchedMachineTargetSegments: [...untouchedMachineTargetSegments],
       sourceDirtyForTranslation,
       importedCanonical,
       downloadedCanonical,
     };
     const nextHistory = [...history.slice(-(MAX_UNDO - 1)), saved];
-    const checkpoint = kind && workPresent(draft, choices, reports, semantic, paragraphProtection, formatEnvelope, entityProfiles)
+    const checkpoint = kind && workPresent(draft, choices, reports, semantic, formatEnvelope, entityProfiles)
       ? { entry: saved, kind, createdAt: this.clock.now() }
       : documentCheckpoint;
     return { history: nextHistory, checkpoint };
@@ -734,7 +718,6 @@ export class WorkbenchController {
     semantic: update,
     notice: code,
     remember: push = true,
-    invalidated,
     extraPatch,
   }: CommitInput): number | null {
     const before = this.state;
@@ -782,40 +765,10 @@ export class WorkbenchController {
       nextSemantic = update(nextSemantic);
     }
     const extra = extraPatch ? extraPatch(nextSemantic, serial) : {};
-    const remappedMachine = next && next !== before.draft && next.target !== before.draft.target && extra.untouchedMachineTargetSegments === undefined
-      ? remapUntouchedMachineTargetParagraphs(
-          before.draft.target,
-          next.target,
-          before.untouchedMachineTargetSegments,
-          {
-            splice: splices?.target ?? null,
-            markTouchedAsMachine: false,
-          },
-        )
-      : null;
-    const autoRemappedMachine = remappedMachine !== null
-      && (remappedMachine.length > 0 || before.untouchedMachineTargetSegments.length > 0)
-      ? { untouchedMachineTargetSegments: remappedMachine }
-      : {};
-    const remappedProtection = next && next !== before.draft && next.target !== before.draft.target && extra.paragraphProtection === undefined
-      ? remapParagraphProtection(
-          before.draft.target,
-          next.target,
-          before.paragraphProtection,
-          { splice: splices?.target ?? null, protectTouched: paragraphProtectionNeeded(before) },
-        )
-      : null;
-    const autoRemappedProtection = remappedProtection !== null
-      && (remappedProtection.length > 0 || before.paragraphProtection.length > 0)
-      ? { paragraphProtection: remappedProtection }
-      : {};
     this.setState({
       history,
       draft: nextDraft,
       semantic: nextSemantic,
-      ...autoRemappedMachine,
-      ...autoRemappedProtection,
-      ...(invalidated && invalidated.length ? { alignmentInvalidations: appendInvalidations(before.alignmentInvalidations, invalidated) } : {}),
       sourceDirtyForTranslation,
       contextTrimmed,
       phase,
@@ -1142,8 +1095,8 @@ export class WorkbenchController {
   importFile(file?: ImportFileLike, options?: { localDraft?: boolean }): Promise<ImportOutcome> { return ioImportFile(this.host, file, options); }
   save(): ExportArtifact | null { return ioSaveWorkfile(this.host); }
   saveCompatibleCopy(options?: { target?: CompatibleCopyTarget }): ExportArtifact | null { return ioSaveCompatibleCopy(this.host, options); }
-  recordConfirmedTargetProtection(segmentIndex: number, sourceText: string): boolean {
-    return longRecordConfirmedTargetProtection(this.host, segmentIndex, sourceText);
+  recordConfirmedTargetProtection(segments: readonly { index: number; sourceText: string }[]): void {
+    longRecordConfirmedTargetProtection(this.host, segments);
   }
   resolveConflictingChoicesAndSave(): ExportArtifact | null { return ioResolveConflictsAndSave(this.host); }
   exportProseTxt(): ExportArtifact { return ioExportProseTxt(this.host); }
