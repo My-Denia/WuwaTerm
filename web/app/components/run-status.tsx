@@ -3,7 +3,7 @@
 // One run's progress bar, status line and pause / continue / retry buttons. The translation run shows them beside the
 // translate button; term and semantic runs show them with the segment list.
 import type { ReactNode, Ref } from 'react';
-import { failureCause, failureDetails, fill, msg } from '../../lib/messages';
+import { failureCause, failureDetails, fill, llmFailureDetailMessage, msg } from '../../lib/messages';
 import { classifyFailure, isQuotaPause, runDisplayState, runProgress } from '../../lib/semantic-run.js';
 import { semanticMsg } from '../../lib/semantic-messages';
 import type { UiLanguage } from '../../lib/ui-language';
@@ -26,6 +26,10 @@ function statusLine(lang: UiLanguage, run: RunState, now: number, needsRecheck: 
     : failureDetails(lang, { kind: 'review', reason: run.stopCode, requestId: run.stopRequestId }));
   /** What happened to a translation run, in one sentence. */
   const translateCause = (code: string) => {
+    if (code === 'llm_unavailable') {
+      const specific = llmFailureDetailMessage(lang, run.stopDetail);
+      if (specific) return specific;
+    }
     const cause = failureCause(code);
     if (cause === 'timeout') return s.translateTimedOut;
     if (cause === 'unavailable') return s.translateUnavailable;

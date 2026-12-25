@@ -588,8 +588,37 @@ def test_interactive_wizard_deepseek_preset_writes_key_hidden(install_root):
     assert values["WUWATERM_OPENAI_BASE_URL"] == "https://api.deepseek.com/v1"
     assert values["WUWATERM_OPENAI_API_KEY"] == secret
     assert values["WUWATERM_OPENAI_MODEL"] == "deepseek-chat"
+    assert "WUWATERM_PROVIDER_PROFILE" not in values
     assert mode_of(install_root / ".env") == 0o600
     assert (install_root / "data" / "terms.db").exists()
+
+
+def test_interactive_wizard_non_deepseek_raises_reasoning_timeouts(install_root):
+    (install_root / ".env").write_text(
+        "WUWATERM_OPENAI_BASE_URL=\nWUWATERM_OPENAI_API_KEY=\nWUWATERM_OPENAI_MODEL=\n"
+        "WUWATERM_API_LLM_TIMEOUT_SECONDS=45\nWUWATERM_API_REQUEST_TIMEOUT_SECONDS=90\n"
+        "WUWATERM_API_PORT=8788\nWUWATERM_API_KNOWLEDGE_DB_PATH=off\n",
+        encoding="utf-8",
+    )
+    secret = "wizard-openai-secret-789"
+    returncode, text = _drive_wizard(
+        install_root,
+        [
+            (b"choice [1]:", b"2\n"),
+            (b"OpenAI model [gpt-4o-mini]:", b"gpt-5\n"),
+            (b"(input hidden)", f"{secret}\n".encode()),
+        ],
+    )
+
+    assert returncode == 0, text[-2000:]
+    assert secret not in text
+    assert "WUWATERM_API_LLM_TIMEOUT_SECONDS" in text
+    values = env_values(install_root / ".env")
+    assert values["WUWATERM_OPENAI_BASE_URL"] == "https://api.openai.com/v1"
+    assert values["WUWATERM_OPENAI_MODEL"] == "gpt-5"
+    assert "WUWATERM_PROVIDER_PROFILE" not in values
+    assert values["WUWATERM_API_LLM_TIMEOUT_SECONDS"] == "120"
+    assert values["WUWATERM_API_REQUEST_TIMEOUT_SECONDS"] == "180"
 
 
 def test_interactive_wizard_dictionary_only_choice_skips_model(install_root):

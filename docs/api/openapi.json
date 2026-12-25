@@ -460,6 +460,31 @@
             "title": "Code",
             "type": "string"
           },
+          "detail": {
+            "anyOf": [
+              {
+                "enum": [
+                  "not_configured",
+                  "auth_failed",
+                  "insufficient_balance",
+                  "model_not_found",
+                  "invalid_parameters",
+                  "timeout",
+                  "truncated_output",
+                  "upstream_error",
+                  "invalid_response",
+                  "connection_failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional safe classification of why a model call failed when `code` is `llm_unavailable`; never includes credentials, URLs, or raw upstream response text.",
+            "title": "Detail"
+          },
           "message": {
             "title": "Message",
             "type": "string"
@@ -4852,6 +4877,78 @@
         "title": "TranslationContextBody",
         "type": "object"
       },
+      "TranslationErrorDetailBody": {
+        "properties": {
+          "code": {
+            "description": "Enumerated, stable failure classification.",
+            "enum": [
+              "unauthorized",
+              "forbidden",
+              "rate_limited",
+              "payload_too_large",
+              "invalid_request",
+              "input_too_long",
+              "llm_unavailable",
+              "llm_budget_exhausted",
+              "internal"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "enum": [
+                  "not_configured",
+                  "auth_failed",
+                  "insufficient_balance",
+                  "model_not_found",
+                  "invalid_parameters",
+                  "timeout",
+                  "truncated_output",
+                  "upstream_error",
+                  "invalid_response",
+                  "connection_failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional safe classification of why a model call failed when `code` is `llm_unavailable`; omitted for other errors.",
+            "title": "Detail"
+          },
+          "message": {
+            "description": "Short operator-facing text.",
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "TranslationErrorDetailBody",
+        "type": "object"
+      },
+      "TranslationErrorResponseBody": {
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/TranslationErrorDetailBody"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "request_id"
+        ],
+        "title": "TranslationErrorResponseBody",
+        "type": "object"
+      },
       "TranslationRequestBody": {
         "properties": {
           "context": {
@@ -6626,11 +6723,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponseBody"
+                  "$ref": "#/components/schemas/TranslationErrorResponseBody"
                 }
               }
             },
-            "description": "A dependency this request needs is temporarily unavailable: the translation model, the credential store, or the post-admission device re-check. Classified as `llm_unavailable` or `internal`; the 503 status is what distinguishes it from a genuine 500. Retryable."
+            "description": "A dependency this request needs is temporarily unavailable: the translation model (`llm_unavailable`, optionally carrying a safe `detail` code), the credential store, or the post-admission device re-check (`internal`). Retryable."
           },
           "504": {
             "content": {
@@ -7324,11 +7421,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponseBody"
+                  "$ref": "#/components/schemas/TranslationErrorResponseBody"
                 }
               }
             },
-            "description": "A dependency this request needs is temporarily unavailable: the translation model, the credential store, or the post-admission device re-check. Classified as `llm_unavailable` or `internal`; the 503 status is what distinguishes it from a genuine 500. Retryable."
+            "description": "A dependency this request needs is temporarily unavailable: the translation model (`llm_unavailable`, optionally carrying a safe `detail` code), the credential store, or the post-admission device re-check (`internal`). Retryable."
           },
           "504": {
             "content": {

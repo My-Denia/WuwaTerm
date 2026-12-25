@@ -263,3 +263,54 @@ test('the frame size limit counts the UTF-8 bytes of one event, not the whole ch
   assert.match(endless.text, oversized);
   assert.equal(endless.cancelled, true);
 });
+
+test('document error detail is forwarded only to self-hosted/local runtimes and stripped on the public site', async () => {
+  const { environment: publicEnv } = pool();
+  const pubUp = core();
+  const pubRes = await proxyDocumentTranslationRequest({ environment: publicEnv, input: INPUT, fetchImpl: pubUp.fetchImpl });
+  pubUp.stream().push(
+    START,
+    sse('error', { request_id: 'r-pub', code: 'llm_unavailable', message: 'down', detail: 'auth_failed', retryable: true, usage: { model_calls: 0 } }),
+  );
+  pubUp.stream().end();
+  const pubText = await pubRes.text();
+  assert.match(pubText, /"code":"llm_unavailable"/u);
+  assert.equal(pubText.includes('auth_failed'), false);
+
+  const { db: selfDb, environment: selfBase } = pool();
+  const selfhostEnv = {
+    ...selfBase,
+    WUWATERM_RUNTIME_MODE: 'selfhost',
+    WUWATERM_LOCAL_LIMITS: {
+      upstreamPerMinute: 120,
+      translationsPerMinute: 60,
+      termsPerDay: 10_000,
+      translationsPerDay: 10_000,
+      charactersPerDay: 10_000_000,
+      metaPerDay: 10_000,
+      reviewsPerDay: 10_000,
+    },
+  };
+  const selfUp = core();
+  const selfRes = await proxyDocumentTranslationRequest({ environment: selfhostEnv, input: INPUT, fetchImpl: selfUp.fetchImpl });
+  selfUp.stream().push(
+    START,
+    sse('error', { request_id: 'r-self', code: 'llm_unavailable', message: 'down', detail: 'auth_failed', retryable: true, usage: { model_calls: 0 } }),
+  );
+  selfUp.stream().end();
+  const selfText = await selfRes.text();
+  assert.match(selfText, /"detail":"auth_failed"/u);
+
+  // Unknown future Core detail code must not break error forwarding (filtered out instead of schema error).
+  selfDb.advance(61);
+  const futureUp = core();
+  const futureRes = await proxyDocumentTranslationRequest({ environment: selfhostEnv, input: INPUT, fetchImpl: futureUp.fetchImpl });
+  futureUp.stream().push(
+    START,
+    sse('error', { request_id: 'r-fut', code: 'llm_unavailable', message: 'down', detail: 'future_core_code', retryable: true, usage: { model_calls: 0 } }),
+  );
+  futureUp.stream().end();
+  const futureText = await futureRes.text();
+  assert.match(futureText, /"code":"llm_unavailable"/u);
+  assert.equal(futureText.includes('future_core_code'), false);
+});

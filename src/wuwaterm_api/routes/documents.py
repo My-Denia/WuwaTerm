@@ -30,6 +30,7 @@ from wuwaterm.application import (
     STRUCTURAL_RETRY_MIN_REMAINING_SECONDS,
     Unit,
     document_events,
+    llm_failure_detail_for_wire,
     plan_document,
 )
 from wuwaterm.request_trace import remaining_budget_seconds
@@ -180,7 +181,7 @@ async def translate_document_stream(
             **({"retry_after": retry_after} if retry_after > 0 else {}),
         )
 
-    def error(code: str) -> str:
+    def error(code: str, *, detail: str | None = None) -> str:
         if code == ERROR_LLM_BUDGET_EXHAUSTED:
             return complete(
                 "rate_limited",
@@ -196,6 +197,7 @@ async def translate_document_stream(
             request_id=req_id,
             code=code,
             message=MESSAGE_BY_CODE[code],
+            **({"detail": detail} if detail is not None else {}),
             retryable=code in (ERROR_INTERNAL, ERROR_LLM_UNAVAILABLE),
             usage={"model_calls": budget.calls_used},
         )
@@ -233,7 +235,13 @@ async def translate_document_stream(
                             if failure and failure.reason == "rate_limit":
                                 yield complete("rate_limited")
                             else:
-                                yield error(event.error.error_code or ERROR_INTERNAL)
+                                err_code = event.error.error_code or ERROR_INTERNAL
+                                err_detail = (
+                                    llm_failure_detail_for_wire(failure)
+                                    if err_code == ERROR_LLM_UNAVAILABLE
+                                    else None
+                                )
+                                yield error(err_code, detail=err_detail)
                         return
                     if isinstance(event, Unit):
                         # Reserve capacity and time only before starting a new
@@ -301,7 +309,7 @@ async def translate_document_stream(
         except TimeoutError:
             yield complete("time_limit")
         except ApiError as exc:
-            yield error(exc.code)
+            yield error(exc.code, detail=exc.detail)
         except Exception as exc:
             LOGGER.error(
                 "document translation failed request_id=%s error_type=%s",

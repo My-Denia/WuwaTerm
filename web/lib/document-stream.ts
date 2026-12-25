@@ -32,14 +32,22 @@ export class StreamCutError extends Error {}
 type StreamPost = (path: string, body: object, options?: { signal?: AbortSignal; run?: string }) => Promise<Response>;
 
 /** A failure named as the plain translation route named it, so one table of messages and retry rules serves both. */
-function refused(code: string, retryAfter: number | undefined, requestId: string): DocumentOutcome {
+function refused(code: string, retryAfter: number | undefined, requestId: string, detail?: string | null): DocumentOutcome {
   const limited = code === 'rate_limited';
   const response = new Response(null, {
     status: limited ? 429 : 502,
     headers: limited && retryAfter !== undefined ? { 'retry-after': String(Math.ceil(retryAfter)) } : {},
   });
   const reason = limited ? 'upstream_rate_limited' : code === 'internal' ? 'upstream_unavailable' : code;
-  return { ok: false, response, body: { reason, ...(requestId && requestId !== 'proxy' ? { request_id: requestId } : {}) } };
+  return {
+    ok: false,
+    response,
+    body: {
+      reason,
+      ...(requestId && requestId !== 'proxy' ? { request_id: requestId } : {}),
+      ...(typeof detail === 'string' && detail ? { detail } : {}),
+    },
+  };
 }
 
 export async function translateDocument(
@@ -77,7 +85,12 @@ export async function translateDocument(
     } else if (eventName === 'error') {
       outcome = !on.segment && segment
         ? { ok: true, start: start!, segment }
-        : refused(value.code as string, value.retry_after as number | undefined, value.request_id as string);
+        : refused(
+          value.code as string,
+          value.retry_after as number | undefined,
+          value.request_id as string,
+          value.detail as string | null | undefined,
+        );
     } else if (!start) {
       if (eventName) throw new Error('document stream began without start');
     } else if (eventName === 'unit') {

@@ -51,7 +51,7 @@ from ..dependencies import (
 from ..errors import ApiError
 from ..request_record import request_id
 from ..schemas import (
-    ERROR_RESPONSES,
+    TRANSLATION_ERROR_RESPONSES,
     TranslationRequestBody,
     TranslationResponseBody,
     _translation_context,
@@ -67,7 +67,7 @@ router = APIRouter(prefix=f"/{API_VERSION}")
     "/translations",
     response_model=TranslationResponseBody,
     tags=["translation"],
-    responses=ERROR_RESPONSES,
+    responses=TRANSLATION_ERROR_RESPONSES,
 )
 async def create_translation(
     request: Request,
@@ -138,7 +138,11 @@ async def create_translation(
                 "translation refused: no model configured request_id=%s",
                 request_id(request),
             )
-            raise ApiError(ERROR_LLM_UNAVAILABLE, "no translation model is configured")
+            raise ApiError(
+                ERROR_LLM_UNAVAILABLE,
+                "no translation model is configured",
+                detail="not_configured",
+            )
 
     payload: dict[str, Any] = {
         "kind": outcome.kind,

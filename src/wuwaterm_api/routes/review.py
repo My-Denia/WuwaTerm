@@ -81,6 +81,7 @@ from ..schemas import (
     StructureFindingBody,
     StructureLayoutBody,
     StructureSegmentResultBody,
+    TRANSLATION_ERROR_RESPONSES,
     TargetedRepairPreviewRequestBody,
     TargetedRepairPreviewResponseBody,
     TargetedRepairStructureDeltaBody,
@@ -196,7 +197,7 @@ async def create_review(
     "/semantic-reviews",
     response_model=SemanticReviewResponseBody,
     tags=["review"],
-    responses=ERROR_RESPONSES,
+    responses=TRANSLATION_ERROR_RESPONSES,
 )
 async def create_semantic_review(
     request: Request,

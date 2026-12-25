@@ -94,7 +94,7 @@ export type AutoPropagateFeedback = {
 };
 export type DocumentCheckpoint = { entry: Undo; kind: 'import' | 'replace' | 'clear'; createdAt: number };
 export type NoticeState = string | null;
-export type ErrorState = { reason?: string; code?: string; text?: string; kind?: 'translation' | 'review'; requestId?: string; retryAfter?: number; waitedSeconds?: number; saveConflict?: boolean } | null;
+export type ErrorState = { reason?: string; detail?: string; code?: string; text?: string; kind?: 'translation' | 'review'; requestId?: string; retryAfter?: number; waitedSeconds?: number; saveConflict?: boolean } | null;
 export type DocumentPhase = 'idle' | 'loading' | 'success' | 'error' | 'cancelled';
 
 type Suggestion = { target_span: Span; replacement: string; term_effect: TermEffect };
@@ -147,7 +147,7 @@ export type PairView = {
 export type RunKind = 'term' | 'semantic' | 'translate';
 export type RunItem = { key: string; index: SegmentIndex; status: RunItemStatus; code: string | null; attempt?: number; waited?: number | null; requestId?: string | null };
 export type RunState = {
-  kind: RunKind | null; phase: RunPhase; items: RunItem[]; waitUntil: number | null; stopCode: string | null; stopRequestId?: string | null; stopRetryAfter?: number | null;
+  kind: RunKind | null; phase: RunPhase; items: RunItem[]; waitUntil: number | null; stopCode: string | null; stopDetail?: string | null; stopRequestId?: string | null; stopRetryAfter?: number | null;
   streak?: { code: string | null; count: number }; progress?: { done: number; total: number } | null;
 };
 /** Non-text incremental TM reuse receipt (ADR 0023): counts and provenance only, never segment text. */

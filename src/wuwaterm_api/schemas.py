@@ -100,6 +100,7 @@ from wuwaterm.application import (
     KnowledgeInspectResult,
     KnowledgeInspectStatus,
     KnowledgeProvenance,
+    LlmFailureDetail,
     LocalizedMatchKind,
     LocalizedSourceLang,
     MemoryReference,
@@ -2446,6 +2447,14 @@ class DocumentErrorEventBody(_DocumentBody):
     request_id: str
     code: ErrorCode
     message: str
+    detail: LlmFailureDetail | None = Field(
+        default=None,
+        description=(
+            "Optional safe classification of why a model call failed when "
+            "`code` is `llm_unavailable`; never includes credentials, URLs, "
+            "or raw upstream response text."
+        ),
+    )
     retryable: bool
     retry_after: float | None = Field(default=None, ge=0)
     usage: DocumentUsageBody
@@ -2478,6 +2487,23 @@ class ErrorDetailBody(BaseModel):
 
 class ErrorResponseBody(BaseModel):
     error: ErrorDetailBody
+    request_id: str
+
+
+class TranslationErrorDetailBody(BaseModel):
+    code: ErrorCode = Field(description="Enumerated, stable failure classification.")
+    message: str = Field(description="Short operator-facing text.")
+    detail: LlmFailureDetail | None = Field(
+        default=None,
+        description=(
+            "Optional safe classification of why a model call failed when "
+            "`code` is `llm_unavailable`; omitted for other errors."
+        ),
+    )
+
+
+class TranslationErrorResponseBody(BaseModel):
+    error: TranslationErrorDetailBody
     request_id: str
 
 
@@ -2557,6 +2583,19 @@ ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
             "Request exceeded the server time budget. Classified as `internal`:"
             " the enumerated code set is closed, so the HTTP status is what"
             " distinguishes a timeout from a genuine 500."
+        ),
+    },
+}
+
+TRANSLATION_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
+    **ERROR_RESPONSES,
+    503: {
+        "model": TranslationErrorResponseBody,
+        "description": (
+            "A dependency this request needs is temporarily unavailable: the"
+            " translation model (`llm_unavailable`, optionally carrying a safe"
+            " `detail` code), the credential store, or the post-admission"
+            " device re-check (`internal`). Retryable."
         ),
     },
 }

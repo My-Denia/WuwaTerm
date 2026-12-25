@@ -910,6 +910,7 @@ def test_declared_truncation_is_refused_not_returned_as_a_translation(
     assert response.json()["error"] == {
         "code": "llm_unavailable",
         "message": MESSAGE_BY_CODE["llm_unavailable"],
+        "detail": "truncated_output",
     }
     # No translation shape, and no half sentence on the wire.
     assert "kind" not in response.json()

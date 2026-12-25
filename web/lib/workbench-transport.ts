@@ -74,10 +74,12 @@ export function runFailure(response: Response, body: Record<string, unknown> | n
   const header = Number(rawHeader);
   const retry = typeof body?.retry_after_seconds === 'number' ? body.retry_after_seconds : Number.isFinite(header) && header > 0 ? header : undefined;
   const requestId = typeof body?.request_id === 'string' && body.request_id ? body.request_id : undefined;
+  const detail = typeof body?.detail === 'string' && body.detail ? body.detail : undefined;
   // An admitted refusal is advisory only. Never schedule it as a pool retry.
   const retryAfter = response.status === 429 && reason === 'upstream_rate_limited' ? retryAfterSeconds(rawHeader) : undefined;
   return {
     code: reason,
+    ...(detail ? { detail } : {}),
     ...(requestId ? { requestId } : {}),
     ...(retryAfter !== undefined ? { retryAfter } : {}),
     classification: classifyFailure({ status: response.status, reason, retryAfterSeconds: retry }),

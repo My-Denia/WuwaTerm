@@ -472,7 +472,7 @@ written by `--with-telegram` — not in Core's `.env`.
 | `WUWATERM_API_KNOWLEDGE_DB_PATH` | Companion read-only entity knowledge database bound to `terms.db`'s revision (enables `knowledge-retrieval-v1` and `POST /v1/knowledge/query`). Enabled by default: unset resolves to a `knowledge.db` beside `terms.db` (the env templates set the relative `data/knowledge.db`, which under Compose resolves from the `/app` working directory into the read-only `/app/data` mount). Set it to `off` (or leave it explicitly empty) to run dictionary-only mode. Missing or revision-mismatched files degrade safely without blocking API startup. `deploy/setup.sh` verifies an existing file or builds, verifies and promotes it against `data/terms.db`. |
 | `WUWATERM_API_PORT` | The loopback port. Default `8788`. Under Compose the bind address itself is fixed in the Compose file and is deliberately not an environment knob. |
 | `WUWATERM_API_STATE_DIR` | Where the device credential store (`devices.db`) lives. Default `state-api`, kept separate from any legacy or standalone Telegram `state/` directory. |
-| `WUWATERM_API_RATE_LIMIT_PER_MINUTE`, `WUWATERM_API_LLM_CALLS_PER_MINUTE`, `WUWATERM_API_MAX_BODY_BYTES`, `WUWATERM_API_REQUEST_TIMEOUT_SECONDS` | Per-process admission and spending bounds (`WUWATERM_API_REQUEST_TIMEOUT_SECONDS` defaults to `90` s, leaving headroom above Core's `45` s LLM and `75` s semantic timeouts while Web BFF and Windows clients default to `100` s; see [timeout ladder](privacy-and-llm.md#llm-configuration)). |
+| `WUWATERM_API_RATE_LIMIT_PER_MINUTE`, `WUWATERM_API_LLM_CALLS_PER_MINUTE`, `WUWATERM_API_MAX_BODY_BYTES`, `WUWATERM_API_LLM_TIMEOUT_SECONDS`, `WUWATERM_API_REQUEST_TIMEOUT_SECONDS` | Per-process admission, spending, and timeout bounds. `WUWATERM_API_LLM_TIMEOUT_SECONDS` defaults to `45` s (range `0.1`–`300` s): on streamed calls it bounds the gap between received chunks (while document streams have a total cap of `min(max(request_timeout * 4, 300), 600)` s), and on non-streamed calls it bounds total response time. `WUWATERM_API_REQUEST_TIMEOUT_SECONDS` defaults to `90` s (range `1`–`600` s). For slower reasoning models that think silently before emitting text, raise `WUWATERM_API_LLM_TIMEOUT_SECONDS` (e.g. `120`–`180`) and keep `WUWATERM_API_REQUEST_TIMEOUT_SECONDS` above it (see [timeout ladder](privacy-and-llm.md#llm-configuration)). |
 | `WUWATERM_API_LLM_MAX_TRANSIENT_RETRIES` | How many times one model call is retried after a bounded transient failure: `502`/`503`/`504`, a `429` that is not a quota decision, or a connection or protocol drop. Range `0`–`3`, unset means `0` in the Core library and `2` in the HTTP API. A `429` that carries a quota signal is not retried; it keeps the budget notice. |
 | `WUWATERM_API_TRANSLATION_CACHE_MAX_ENTRIES`, `WUWATERM_API_TRANSLATION_CACHE_TTL_SECONDS` | Bounded in-memory reuse of identical successful translations, held per process and never on disk. Entries default to `256` and range `0`–`2048` (`0` disables the cache); the TTL defaults to `1800` s and ranges `1`–`86400`. The cache also caps itself at `4 MiB` in total and `256 KiB` per entry, and a result that would exceed either cap is not cached at all. Neither is a translation with fewer paragraphs than its source, so asking again can still return a complete one. Restarting the process empties it. |
 | `WUWATERM_API_METRICS_ENABLED` | Turns on the Prometheus exposition at `GET /metrics`, off by default. When on, the endpoint answers only a loopback scraper (`127.0.0.0/8` or `::1`) that carries no proxy forwarding header, and needs no device credential; the route stays out of the published contract document. Accepted values are `1`/`true`/`yes`/`on` and `0`/`false`/`no`/`off`; any other word refuses to serve rather than staying silently off. Metric vocabulary is in [deployment](deployment.md#the-metrics-endpoint). |
@@ -504,18 +504,23 @@ unless it runs with `--with-corpus` (the builder entrypoint forwards it:
 `wuwaterm-builder build-kb --atomic --with-corpus`). Translation does not read
 it; `POST /v1/knowledge/inspect` uses it for official bilingual lines.
 
-An OpenAI-compatible endpoint may reject provider-specific reasoning fields.
-An HTTP 400 with `error.code=unsupported_parameter` and `error.param` equal to
-`thinking` or `reasoning_effort` produces a safe compatibility warning. For
-translation, explicitly set `WUWATERM_TRANSLATION_THINKING_ZH_EN=omit` for
-Chinese into English, or `WUWATERM_TRANSLATION_THINKING_EN_ZH=omit` for English
-into Chinese, for the affected direction. Alternatively choose a provider
-supporting the requested fields. `omit` sends neither field and hands control
-to the provider default; it does not disable thinking. WuwaTerm fails that
-request after one POST, without retrying or silently removing fields. Providers
-supporting the existing `disabled` default keep receiving it. See
-[provider compatibility](privacy-and-llm.md#provider-compatibility) for the
-diagnostic and API behavior.
+An OpenAI-compatible endpoint may reject optional parameters (`thinking`,
+`reasoning_effort`, `temperature`, or `max_tokens`). Both translation and
+semantic review send their configured fields by default; when an endpoint
+rejects an optional parameter with HTTP 400/422 (excluding quota, auth,
+unknown-model, and context-length errors), WuwaTerm adapts that parameter
+(dropping it, or swapping `max_tokens` to `max_completion_tokens` when
+requested), retries once per rejected parameter, and remembers the conclusion
+in-process per `(endpoint, model, parameter, value)` once a retry succeeds.
+A generic 400/422 that does not name a parameter drops `thinking` for that
+request only and is never remembered; once a `("thinking", value)` pair has
+succeeded on an endpoint, a later generic 400/422 does not drop it either unless
+the error names that parameter. Non-parameter
+failures (401/402/403/404, quota, context length, timeouts, truncation,
+malformed 200 responses, stream errors) are never retried by this path and
+carry an optional safe `detail` code on `llm_unavailable` errors so self-hosted
+clients can report what to check. See
+[provider compatibility](privacy-and-llm.md#provider-compatibility) for details.
 
 **For semantic review (experimental, off by default):**
 `WUWATERM_SEMANTIC_REVIEW_ENABLED=1` turns on `POST /v1/semantic-reviews` and
@@ -1616,7 +1621,7 @@ with the source.
 | `401` with `unauthorized` from `/v1` | No token, a malformed token, or a revoked device | The header is `Authorization: Bearer wtd1.<device id>.<secret>`. Run `device list` to see whether that device is still active. |
 | `403` with `forbidden` from `/v1` | The device has the wrong scopes | `translate` admits `POST /v1/translations`, `POST /v1/reviews`, `POST /v1/reviews/targets`, `POST /v1/reviews/repair-preview`, `POST /v1/semantic-reviews` and `POST /v1/structure-checks`; `meta` admits `GET /v1/terms` and `GET /v1/meta`. Issue a device with both. |
 | `429` with `rate_limited` | Two different bounds answer with this code. One is the per-device request limiter. The other is credential-verification admission: verification is deliberately expensive, so a bounded number of them may run at once and a request that finds every slot taken is refused **before** it is authenticated | If the completion record for that request carries no device principal, it was refused at verification admission and raising `WUWATERM_API_RATE_LIMIT_PER_MINUTE` will not help — raise `WUWATERM_API_AUTH_MAX_CONCURRENCY`, or reduce how many unauthenticated requests arrive at once. If it does name a device, it is the per-device limiter. |
-| `503` with `llm_unavailable` | No model configured, or the model call failed or timed out | If you configured none, this is the documented behaviour. If you did, check the endpoint, the key and `WUWATERM_API_LLM_TIMEOUT_SECONDS`. |
+| `503` with `llm_unavailable` | No model configured, or the model call failed or timed out | The optional `error.detail` (and SSE `detail`) classifies the cause (`not_configured`, `auth_failed`, `insufficient_balance`, `model_not_found`, `invalid_parameters`, `timeout`, `truncated_output`, `upstream_error`, `invalid_response`, `connection_failed`) without exposing keys, URLs, or upstream error text. Self-hosted Web displays it directly; check the matching setting (key, balance, model name, endpoint/profile, or `WUWATERM_API_LLM_TIMEOUT_SECONDS`). |
 | `503` with `llm_budget_exhausted` | The per-minute model call budget for `wuwaterm-api` | Raise `WUWATERM_API_LLM_CALLS_PER_MINUTE`, or wait. |
 | `503` with `knowledge_unavailable` | The companion `knowledge.db` is disabled (`off` or explicitly empty), no file exists at the resolved path (an unset variable resolves beside `terms.db`), or `knowledge.db`'s `terms_db_revision` does not match the active `terms.db` | Verify the companion database with `python scripts/verify_knowledge_db.py data/knowledge.db --terms-db data/terms.db` (which checks both `terms_db_revision` and `source_commit`) and rebuild both `terms.db` and `knowledge.db` together when upstream commits diverge, or rebuild `knowledge.db` against `terms.db` when they share the same upstream commit. |
 | The API will not start: bind error | `WUWATERM_API_BIND` set to something that is not a numeric loopback address | It is refused on purpose. Bind loopback and publish through a TLS terminator. |
