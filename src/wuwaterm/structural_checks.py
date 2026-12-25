@@ -1207,17 +1207,37 @@ def _strong_anchor_confirms(
     return False
 
 
+_HTML_PLACEHOLDER_RE = re.compile(r"__WUWA_HTML_[0-9a-f]{16}_[0-9]{4,}__")
+
+
+def _html_placeholders(text: str) -> list[str]:
+    return _HTML_PLACEHOLDER_RE.findall(text)
+
+
+def _is_html_ph_only(line: str) -> bool:
+    return bool(_HTML_PLACEHOLDER_RE.search(line)) and not has_text(_HTML_PLACEHOLDER_RE.sub("", line))
+
+
 def _stream_token_shifted(
-    src_sigs: Sequence[LineSignature], tgt_sigs: Sequence[LineSignature], k: int
+    src_sigs: Sequence[LineSignature],
+    tgt_sigs: Sequence[LineSignature],
+    k: int,
+    line_group: Sequence[int] | None = None,
 ) -> bool:
-    """True only when a locally-unique token moved to an adjacent line (a shift)."""
+    """True only when a locally-unique token moved to an adjacent line (intra-group HTML moves allowed)."""
     missing = src_sigs[k].tokens - tgt_sigs[k].tokens
     return any(
-        (k > 0 and tok in tgt_sigs[k - 1].tokens and tok not in src_sigs[k - 1].tokens)
+        (
+            k > 0
+            and tok in tgt_sigs[k - 1].tokens
+            and tok not in src_sigs[k - 1].tokens
+            and not (tok.startswith("ph:__WUWA_HTML_") and line_group and line_group[k - 1] == line_group[k])
+        )
         or (
             k + 1 < len(tgt_sigs)
             and tok in tgt_sigs[k + 1].tokens
             and (k + 1 >= len(src_sigs) or tok not in src_sigs[k + 1].tokens)
+            and not (tok.startswith("ph:__WUWA_HTML_") and line_group and line_group[k + 1] == line_group[k])
         )
         for tok in missing
     )
@@ -1243,18 +1263,26 @@ class StreamingGroupSplitter:
     def __init__(self, group_sources: Sequence[str]) -> None:
         self.group_sources = tuple(group_sources)
         self.group_bounds: list[tuple[int, int]] = []
-        self._group_ph_counts: list[Counter[str]] = []
+        self._group_term_ph_counts: list[Counter[str]] = []
+        self._html_ph_owner: dict[str, int] = {}
+        self._line_group: list[int] = []
+        self._src_html_only: list[bool] = []
         self._src_sigs: list[LineSignature] = []
         offset = 0
-        for src in self.group_sources:
+        for g_idx, src in enumerate(self.group_sources):
             lines = [line for line in src.split("\n") if has_text(line)]
             self.group_bounds.append((offset, offset + len(lines)))
-            self._group_ph_counts.append(internal_placeholder_counts(src))
+            self._group_term_ph_counts.append(internal_placeholder_counts(src, term_only=True))
+            for tok in _html_placeholders(src):
+                self._html_ph_owner[tok] = g_idx
+            self._line_group.extend([g_idx] * len(lines))
+            self._src_html_only.extend(_is_html_ph_only(line) for line in lines)
             self._src_sigs.extend(line_signature(line) for line in lines)
             offset += len(lines)
         self.total_expected = offset
         self._raw_lines: list[str] = []
         self._tgt_raw_indices: list[int] = []
+        self._group_extra_raw: dict[int, list[int]] = {}
         self._tgt_sigs: list[LineSignature] = []
         self._pending_tail = ""
         self.committed_count = 0
@@ -1265,7 +1293,12 @@ class StreamingGroupSplitter:
         lo, hi = self.group_bounds[g_idx]
         if lo >= hi:
             return ""
-        return "\n".join(self._raw_lines[self._tgt_raw_indices[lo] : self._tgt_raw_indices[hi - 1] + 1])
+        raw_lo = self._tgt_raw_indices[lo]
+        raw_hi = self._tgt_raw_indices[hi - 1]
+        if extra := self._group_extra_raw.get(g_idx):
+            raw_lo = min(raw_lo, extra[0])
+            raw_hi = max(raw_hi, extra[-1])
+        return "\n".join(self._raw_lines[raw_lo : raw_hi + 1])
 
     def _commit_up_to(self, max_group_exclusive: int, cutoff: int | None) -> list[tuple[int, str]]:
         ready: list[tuple[int, str]] = []
@@ -1274,7 +1307,7 @@ class StreamingGroupSplitter:
             if cutoff is not None and self.group_bounds[g_idx][1] > cutoff:
                 break
             sliced = self._slice_group(g_idx)
-            if internal_placeholder_counts(sliced) != self._group_ph_counts[g_idx]:
+            if internal_placeholder_counts(sliced, term_only=True) != self._group_term_ph_counts[g_idx]:
                 self.aborted = True
                 self.abort_reason = f"placeholder_mismatch@{g_idx}"
                 break
@@ -1302,17 +1335,36 @@ class StreamingGroupSplitter:
         if not has_text(line):
             return None
         k = len(self._tgt_sigs)
+        html_phs = _html_placeholders(line)
+        if html_phs and _is_html_ph_only(line) and not (k < self.total_expected and self._src_html_only[k]):
+            owners = {self._html_ph_owner.get(tok) for tok in html_phs}
+            known = {o for o in owners if o is not None}
+            if len(known) > 1:
+                return f"html_cross_group@{k}"
+            if len(owners) == 1 and known:
+                owner = next(iter(known))
+                cur_g = self._line_group[k] if k < self.total_expected else len(self.group_bounds) - 1
+                valid = (owner == cur_g and owner >= self.committed_count) or (
+                    k < self.total_expected and k == self.group_bounds[cur_g][0]
+                    and owner == cur_g - 1 >= self.committed_count and cur_g not in self._group_extra_raw
+                )
+                if not valid:
+                    return f"html_cross_group@{k}"
+                self._group_extra_raw.setdefault(owner, []).append(raw_idx)
+                return None
         if k >= self.total_expected:
             return "line_count_exceeded"
+        if any((o := self._html_ph_owner.get(t)) is not None and o != self._line_group[k] for t in html_phs):
+            return f"html_cross_group@{k}"
         sig = line_signature(line)
         self._tgt_raw_indices.append(raw_idx)
         self._tgt_sigs.append(sig)
         neighbors = tuple(self._src_sigs[j] for j in (k - 1, k + 1) if 0 <= j < self.total_expected)
         if not _stream_struct_compatible(self._src_sigs[k], sig, neighbors):
             return f"struct_mismatch@{k}"
-        if _stream_token_shifted(self._src_sigs, self._tgt_sigs, k):
+        if _stream_token_shifted(self._src_sigs, self._tgt_sigs, k, self._line_group):
             return f"token_shift@{k}"
-        if k > 0 and _stream_token_shifted(self._src_sigs, self._tgt_sigs, k - 1):
+        if k > 0 and _stream_token_shifted(self._src_sigs, self._tgt_sigs, k - 1, self._line_group):
             return f"token_shift@{k - 1}"
         return None
 

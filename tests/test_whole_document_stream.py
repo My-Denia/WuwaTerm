@@ -952,3 +952,170 @@ def test_zh_en_batch_finalize_repairs_official_name_moved_outside_paired_tag(
     finally:
         asyncio.run(tr.aclose())
         service.close()
+
+
+def test_structured_batch_streams_mixed_groups_no_draft_leak_and_isolates_group_retry(
+    sample_db, monkeypatch
+) -> None:
+    """Structured long documents batch in one stream, never leak internal placeholders
+    in Draft events, tolerate intra-group tag newlines/moves, restore cross-group tags,
+    and retry/fallback only a group whose structure broke."""
+    import json as _json
+    import re as _re
+    from wuwaterm.document_translation import (
+        DocumentStructure,
+        WHOLE_DOC_BATCH_MAX_STRUCTURES,
+        _select_batch,
+        plan_document,
+    )
+
+    enable_llm_env(monkeypatch)
+    service = build_term_service(sample_db)
+    # 3 groups (~1850 chars each):
+    # G0: opening <b> + two lines with inline <i>...</i> (2+ structures)
+    # G1: plain text (0 structures, inside cross-group <b>...</b>)
+    # G2: inline <a>...</a> + closing </b> (3 structures)
+    g0_a, g0_b = "第一章说明。" + "潮水拍打石阶。" * 100, "斜体提示。" + "微风拂过海岸。" * 100
+    g1 = "# 第二章\n中间纯文本段落。" + "远处的灯塔持续闪耀。" * 140
+    g2 = "# 第三章\n详情见公告链接。" + "群山在夜幕中静立。" * 140
+    source = f"{g0_a}\n{g0_b}\n\n{g1}\n\n{g2}"
+    g0_end = len(g0_a) + 1 + len(g0_b)
+    g2_start = g0_end + 2 + len(g1) + 2 + len("# 第三章\n")
+    # Structures: <b> at 0, <i> at len(g0_a)+1, </i> at len(g0_a)+6, <a> at g2_start, </a> at g2_start+4, </b> at end
+    tags = ("<b>", "<i>", "</i>", '<a href="https://example.invalid">', "</a>", "</b>")
+    structs = (
+        DocumentStructure(0),
+        DocumentStructure(len(g0_a) + 1),
+        DocumentStructure(len(g0_a) + 6),
+        DocumentStructure(g2_start),
+        DocumentStructure(g2_start + 4),
+        DocumentStructure(len(source)),
+    )
+    ph_re = _re.compile(r"__WUWA_HTML_[0-9a-f]{16}_[0-9]{4,}__")
+
+    class _YieldStream(httpx.AsyncByteStream):
+        def __init__(self, chunks: list[bytes]) -> None:
+            self._chunks = chunks
+
+        async def __aiter__(self):
+            for chunk in self._chunks:
+                yield chunk
+                await asyncio.sleep(0)
+
+    def _run_case(corrupt_g2_mode: str, *, fallback_to_plain: bool = False):
+        calls: list[dict[str, object]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = _json.loads(request.content.decode("utf-8"))
+            calls.append(body)
+            user_msg = body["messages"][-1]["content"]
+            if len(calls) == 1:
+                phs = ph_re.findall(user_msg)
+                assert len(phs) == 6 and len(set(phs)) == 6
+                # G0: tag on its own newline + inline tag moved to adjacent line inside G0
+                t_g0 = f"{phs[0]}\nChapter 1 {phs[1]}note.\nItalic{phs[2]} tip."
+                t_g1 = "# Chapter 2\nMiddle plain paragraph streaming visible preview text cleanly."
+                if corrupt_g2_mode == "ok":
+                    t_g2 = f"# Chapter 3\n{phs[3]}Notice{phs[4]} link.{phs[5]}"
+                elif corrupt_g2_mode == "swap":
+                    # Intra-group order swap in G2 only
+                    t_g2 = f"# Chapter 3\n{phs[4]}Notice{phs[3]} link.{phs[5]}"
+                else:
+                    # Missing one placeholder in G2 only
+                    t_g2 = f"# Chapter 3\n{phs[3]}Notice link.{phs[5]}"
+                full_out = f"{t_g0}\n\n{t_g1}\n\n{t_g2}"
+                chunks = [_sse_chunk(full_out[i : i + 19]) for i in range(0, len(full_out), 19)]
+                chunks.extend([_sse_chunk("", finish="stop"), b"data: [DONE]\n\n"])
+                return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_YieldStream(chunks))
+            # Single-unit retry for G2
+            phs = ph_re.findall(user_msg)
+            if corrupt_g2_mode == "plain_fallback" and phs:
+                out = "# Chapter 3\nBroken retry missing placeholders."
+            elif phs:
+                out = f"# Chapter 3\n{phs[0]}Notice{phs[1]} link.{phs[2]}"
+            else:
+                out = "# Chapter 3\nNotice link plain."
+            return httpx.Response(200, json={"choices": [{"message": {"content": out}}]})
+
+        async def drive():
+            tr = SentenceTranslator(
+                sample_db, service=service, llm_transport=httpx.MockTransport(handler), llm_max_concurrency=2
+            )
+
+            @asynccontextmanager
+            async def acquire():
+                yield DocumentRuntime(service, tr)
+
+            evs: list[object] = []
+            req = DocumentRequest(
+                source, False, structures=structs, include_drafts=True, fallback_to_plain=fallback_to_plain
+            )
+            try:
+                async with aclosing(document_events(req, acquire)) as stream:
+                    async for ev in stream:
+                        evs.append(ev)
+            finally:
+                await tr.aclose()
+            return evs
+
+        return calls, asyncio.run(drive())
+
+    try:
+        # 1. Mixed batch happy path + tag newline + intra-group move + no draft leak + exact cross-group restore
+        calls_ok, evs_ok = _run_case("ok")
+        assert len(calls_ok) == 1
+        drafts = [e for e in evs_ok if isinstance(e, Draft)]
+        segs = [e for e in evs_ok if isinstance(e, CompletedSegment)]
+        assert isinstance(evs_ok[-1], Complete) and evs_ok[-1].reason is None
+        assert len(segs) == 3
+        assert drafts and all("__WUWA_" not in d.text for d in drafts)
+        assert all(d.unit.index == 1 for d in drafts)
+        visible = [""] * (len(tags) + 1)
+        for seg in segs:
+            assert seg.result.parts is not None
+            for part in seg.result.parts:
+                visible[part.index] = part.text
+        rebuilt = visible[0] + "".join(t + v for t, v in zip(tags, visible[1:], strict=True))
+        assert rebuilt.startswith("<b>") and rebuilt.endswith("</b>")
+        assert "<i>" in rebuilt and "</i>" in rebuilt
+        assert '<a href="https://example.invalid">Notice</a>' in rebuilt
+
+        # 2. Intra-group order swap in G2 -> G0 & G1 stay from batch, ONLY G2 retries (2 calls total)
+        calls_sw, evs_sw = _run_case("swap")
+        assert len(calls_sw) == 2
+        segs_sw = [e for e in evs_sw if isinstance(e, CompletedSegment)]
+        assert isinstance(evs_sw[-1], Complete) and evs_sw[-1].reason is None
+        assert len(segs_sw) == 3 and all(s.result.parts is not None for s in segs_sw)
+
+        # 3. Missing tag in G2 + retry still broken + fallback_to_plain=True -> G0/G1 keep parts, G2 degrades to plain
+        calls_fb, evs_fb = _run_case("plain_fallback", fallback_to_plain=True)
+        assert len(calls_fb) == 3  # 1 batch + 1 protected retry + 1 plain fallback for G2 only
+        segs_fb = [e for e in evs_fb if isinstance(e, CompletedSegment)]
+        assert isinstance(evs_fb[-1], Complete) and evs_fb[-1].reason is None
+        assert segs_fb[0].result.parts is not None and segs_fb[1].result.parts is not None
+        assert segs_fb[2].result.parts is None and segs_fb[2].done.target == "# Chapter 3\nNotice link plain."
+
+        # 4. Cross-group HTML leak aborts immediately; term-lock shift still aborts
+        h0 = "__WUWA_HTML_0123456789abcdef_0000__"
+        h1 = "__WUWA_HTML_0123456789abcdef_0001__"
+        sp_leak = StreamingGroupSplitter([f"{h0}甲", f"{h1}乙"])
+        assert sp_leak.feed(f"A\n{h0}{h1}B\n") == [] and sp_leak.aborted
+        t0 = "__WUWA_TERM_0123456789abcdef_0000__"
+        sp_term = StreamingGroupSplitter([f"{t0}甲\n乙", "丙"])
+        assert sp_term.feed(f"A\n{t0}B\n\nC\n") == [] and sp_term.aborted
+
+        # 5. Batch cumulative structure cap (128) splits dense structured groups
+        p1, p2 = "甲" * 1600, "乙" * 1600
+        dense_req = DocumentRequest(
+            f"{p1}\n\n{p2}",
+            False,
+            structures=(
+                *(DocumentStructure(i + 1) for i in range(70)),
+                *(DocumentStructure(len(p1) + 2 + i + 1) for i in range(70)),
+            ),
+        )
+        d_segs, d_pending = plan_document(dense_req)
+        assert WHOLE_DOC_BATCH_MAX_STRUCTURES == 128
+        assert _select_batch(dense_req, d_segs, d_pending, 0, remaining_unit_limit=None) == [0]
+    finally:
+        service.close()

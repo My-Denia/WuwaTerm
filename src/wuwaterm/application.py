@@ -1100,6 +1100,13 @@ def document_events(
             if request.examples
             else None
         )
+        group_parts_all = tuple(document_parts(request, u.segment) for u in call.units) if request.structures else None
+        group_protected = tuple(
+            (tuple(p.text for p in parts), tuple(ProtectedStructure("", request.structures[p.index].hint) for p in parts[:-1]))
+            if len(parts) > 1 else None
+            for parts in group_parts_all
+        ) if group_parts_all is not None else None
+        group_core_offsets = tuple(u.segment.core_start - call.units[0].segment.core_start for u in call.units)
 
         def _push_group(g_idx: int, raw_slice: str) -> None:
             nonlocal latest_draft, max_pushed_group
@@ -1146,6 +1153,8 @@ def document_events(
                         cancel_event=prepare_cancelled,
                         execution_budget=call.budget,
                         group_memory_references=group_mems,
+                        group_protected=group_protected,
+                        group_core_offsets=group_core_offsets,
                     )
                 except LLMTranslationError as exc:
                     end_event = BatchEnd(
@@ -1179,7 +1188,10 @@ def document_events(
                     if latest_draft is not None and latest_draft[0] <= g_idx:
                         latest_draft = None
                     assert prepared_ref is not None
+                    g_parts = group_parts_all[g_idx] if group_parts_all is not None else None
+                    g_ctx = replace(call.context, memory_references=group_mems[g_idx]) if group_mems is not None else call.context
                     failed_result: UnitResult | None = None
+                    retry_exc: LLMTranslationError | None = None
                     async with acquire() as runtime:
                         with collect_prompt_references() if request.include_prompt_references else nullcontext() as group_collector:
                             if group_collector is not None:
@@ -1189,23 +1201,19 @@ def document_events(
                                 )
                                 initial_handle.mark_response_received()
                             try:
-                                finalized = await runtime.translator.finalize_batch_group(
+                                finalized, restored_pt = await runtime.translator.finalize_batch_group_result(
                                     prepared_ref, g_idx, raw_slice,
-                                    to_chinese=request.to_chinese,
-                                    context=(
-                                        replace(call.context, memory_references=group_mems[g_idx])
-                                        if group_mems is not None
-                                        else call.context
-                                    ),
+                                    to_chinese=request.to_chinese, context=g_ctx,
                                     execution_budget=call.budget, before_llm_call=before_llm_call,
                                     llm_config=runtime.llm_config,
                                 )
                             except LLMTranslationError as exc:
-                                outcome = _llm_failure_outcome(exc, request.to_chinese)
-                                references = project_prompt_references(group_collector.snapshot()) if group_collector is not None else None
-                                failed_result = UnitResult(outcome, prompt_references=references)
+                                if g_parts and len(g_parts) > 1 and _safe_business_reason(getattr(exc, "reason", None)) in _PROTECTED_FALLBACK_REASONS:
+                                    retry_exc = exc
+                                else:
+                                    references = project_prompt_references(group_collector.snapshot()) if group_collector is not None else None
+                                    failed_result = UnitResult(_llm_failure_outcome(exc, request.to_chinese), prompt_references=references)
                             else:
-                                g_parts = document_parts(request, call.units[g_idx].segment) if request.structures else None
                                 outcome = TranslationOutcome(
                                     kind=KIND_LLM, text=finalized, to_chinese=request.to_chinese,
                                     dictionary_miss=_should_append_dict_miss(
@@ -1213,8 +1221,19 @@ def document_events(
                                     ),
                                 )
                                 references = project_prompt_references(group_collector.snapshot()) if group_collector is not None else None
-                                if g_parts:
+                                if restored_pt is not None and g_parts and len(g_parts) > 1:
+                                    g_parts = tuple(replace(p, text=t) for p, t in zip(g_parts, restored_pt.visible_segments, strict=True))
+                                elif g_parts:
                                     g_parts = (replace(g_parts[0], text=outcome.text.strip("".join(_SEGMENT_WHITESPACE))),)
+                    if retry_exc is not None:
+                        log_llm_failure(safe_llm_failure_diagnostic(retry_exc))
+                        retry_res = await translate(UnitCall(call.units[g_idx], call.cores[g_idx], g_ctx, call.budget, None, False))
+                        if retry_res.outcome.failed:
+                            await _stop_producer()
+                            yield BatchGroupResult(g_idx, retry_res)
+                            return
+                        yield BatchGroupResult(g_idx, retry_res)
+                        continue
                     if failed_result is not None:
                         await _stop_producer()
                         yield BatchGroupResult(g_idx, failed_result)

@@ -316,10 +316,11 @@ class RequestIdMiddleware:
             try:
                 if get_route_path(scope) == DOCUMENT_TRANSLATION_PATH:
                     LOGGER.info(
-                        "document request_id=%s length=%d units=%d result=%s",
+                        "document request_id=%s length=%d units=%d structures=%d result=%s",
                         correlation_id,
                         getattr(request.state, "document_length", 0),
                         getattr(request.state, "document_units", 0),
+                        getattr(request.state, "document_structures", 0),
                         getattr(request.state, "document_result", status_code),
                     )
                 log_request_completed(

@@ -77,8 +77,10 @@ from .models import TermEntry
 from .normalize import layout_text, normalize_prose_text, normalize_text
 from .protected_text import (
     PLACEHOLDER_PREFIX,
+    ProtectedStructure,
     ProtectedText,
     ProtectedTextIntegrityError,
+    new_structure_placeholder_prefix,
 )
 from .semantic_review_contract import PRECEDENT_WORDING
 from .structural_checks import (
@@ -220,12 +222,13 @@ async def run_offloaded(
 
 @dataclass(frozen=True, slots=True)
 class _PreparedUnit:
-    """One prepared translation unit (locks, references, KB, and evidence)."""
+    """One prepared translation unit (locks, references, KB, evidence, and optional structure)."""
 
     source: str
     locked: LockedSentence
     kb_result: DomainKnowledgeCandidatesResult
     evidence: RequestEvidence
+    protected: ProtectedText | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2126,40 +2129,45 @@ class SentenceTranslator:
         single_newline_paragraphs: bool | None = None,
         placeholder_prefix: str | None = None,
         placeholder_offset: int = 0,
+        protected: ProtectedText | None = None,
+        include_kb: bool = True,
     ) -> _PreparedUnit:
-        """Prepare one unit's locks, references, KB candidates, and evidence."""
-        single_nl = (
-            (context is None)
-            if single_newline_paragraphs is None
-            else single_newline_paragraphs
-        )
-        locked = self._lock_terms_with_references(
-            text,
-            to_chinese=to_chinese,
-            allow_plural_inflection=to_chinese,
-            allow_nfkc_spelling=True,
-            placeholder_prefix=placeholder_prefix,
-            placeholder_offset=placeholder_offset,
-            single_newline_paragraphs=single_nl,
-        )
-        kb_result = self.retrieve_domain_knowledge_with_revision(
-            text,
-            locked=locked,
-            to_chinese=to_chinese,
-            context=context,
-            retrieval_mode=retrieval_mode,
+        """Prepare one plain or protected unit's locks, references, KB, and evidence."""
+        if protected is not None:
+            visible, single_nl = _protected_visible_query_text(protected), False
+            locked = self._lock_protected_selected(
+                protected, to_chinese=to_chinese, allow_plural_inflection=to_chinese,
+                placeholder_prefix=placeholder_prefix, placeholder_offset=placeholder_offset,
+            )
+            seg_offsets: tuple[int, ...] = _protected_segment_offsets(protected)
+        else:
+            visible = text
+            single_nl = (context is None) if single_newline_paragraphs is None else single_newline_paragraphs
+            locked = self._lock_terms_with_references(
+                text, to_chinese=to_chinese, allow_plural_inflection=to_chinese,
+                allow_nfkc_spelling=True, placeholder_prefix=placeholder_prefix,
+                placeholder_offset=placeholder_offset, single_newline_paragraphs=single_nl,
+            )
+            seg_offsets = ()
+        kb_result = (
+            self.retrieve_domain_knowledge_with_revision(
+                visible, locked=locked, to_chinese=to_chinese,
+                context=context, retrieval_mode=retrieval_mode,
+            )
+            if include_kb else DomainKnowledgeCandidatesResult()
         )
         evidence = self._assemble_request_evidence(
-            source_text=text,
-            prepared_text=text,
+            source_text=visible,
+            prepared_text=visible,
             locked=locked,
             to_chinese=to_chinese,
             context=context,
             kb_candidates=kb_result.candidates,
             structured_facts=kb_result.structured_facts,
             single_newline_paragraphs=single_nl,
+            segment_offsets=seg_offsets,
         )
-        return _PreparedUnit(text, locked, kb_result, evidence)
+        return _PreparedUnit(visible, locked, kb_result, evidence, protected)
 
     def plan_translation(
         self,
@@ -2487,6 +2495,8 @@ class SentenceTranslator:
         *,
         to_chinese: bool | None,
         allow_plural_inflection: bool,
+        placeholder_prefix: str | None = None,
+        placeholder_offset: int = 0,
     ) -> LockedSentence:
         bundle = self._lockable_bundle()
         prepared = prepare_protected_terms(
@@ -2496,7 +2506,12 @@ class SentenceTranslator:
             reference_only=bundle.reference_only_sources,
             to_chinese=to_chinese,
             allow_plural_inflection=allow_plural_inflection,
-            placeholder_prefix=new_placeholder_prefix(protected.for_model()),
+            placeholder_prefix=(
+                new_placeholder_prefix(protected.for_model())
+                if placeholder_prefix is None
+                else placeholder_prefix
+            ),
+            placeholder_offset=placeholder_offset,
             en_zh_soft_categories=self._en_zh_soft_reference_categories,
             reference_candidates=(
                 bundle.reference_candidates if to_chinese is not None else None
@@ -2637,72 +2652,17 @@ class SentenceTranslator:
                 allow_nfkc_spelling=True,
             )
             return locked.restore(locked.locked_text, to_en=not to_chinese)
-        # Preserve request-level vs bound llm_config distinction downstream so
-        # constructor explicit timeout is never overridden by self._llm_config.
-        request_cfg_kwargs: dict[str, Any] = (
-            {"llm_config": llm_config} if llm_config is not None else {}
-        )
-        effective_timeout = self.effective_timeout_seconds(llm_config)
         op_budget = _resolve_operation_budget(execution_budget)
         unit = await run_offloaded(
-            offload,
-            self._prepare_unit,
-            text,
-            to_chinese=to_chinese,
-            context=context,
-            retrieval_mode=retrieval_mode,
-        )
-        policy = self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
-        thinking_mode = policy.configured_mode(to_chinese=to_chinese)
-        budget = (
-            op_budget.segment_budget(
-                policy_max_corrective_calls=policy.max_corrective_calls
-            )
-            if op_budget is not None
-            else SegmentExecutionBudget(
-                max_corrective_calls=policy.max_corrective_calls
-            )
-        )
-        # An answer with lock placeholders is not readable before it is restored.
-        draft_kwargs: dict[str, Any] = (
-            {"on_content": DraftFeed(on_draft)}
-            if on_draft is not None and not unit.locked.locks
-            else {}
+            offload, self._prepare_unit, text,
+            to_chinese=to_chinese, context=context, retrieval_mode=retrieval_mode,
         )
         try:
-            # One segment gets at most one corrective call on top of its first
-            # attempt, whichever kind it is.
-            translated = await self._call_llm_async_limited(
-                unit.locked.locked_text,
-                unit.locked.locks,
-                to_chinese=to_chinese,
-                references=unit.locked.references,
-                before_llm_call=before_llm_call,
-                context=context,
-                thinking_mode=None,
-                timeout_seconds=effective_timeout,
-                execution_budget=op_budget,
-                policy=policy,
-                domain_knowledge_candidates=unit.kb_result.candidates,
-                kb_source_text=text,
-                knowledge_revision=unit.kb_result.knowledge_revision,
-                evidence_ledger=unit.evidence.ledger,
-                domain_knowledge_render=unit.evidence.domain_knowledge,
-                **draft_kwargs,
-                **request_cfg_kwargs,
+            final_text, _ = await self._run_unit_translation(
+                unit, to_chinese=to_chinese, context=context, before_llm_call=before_llm_call,
+                execution_budget=op_budget, llm_config=llm_config, on_draft=on_draft,
             )
-            return await self._finalize_translated_text(
-                unit,
-                translated,
-                to_chinese=to_chinese,
-                context=context,
-                before_llm_call=before_llm_call,
-                thinking_mode=thinking_mode,
-                policy=policy,
-                budget=budget,
-                execution_budget=op_budget,
-                llm_config=llm_config,
-            )
+            return final_text
         except LLMTranslationError as exc:
             if propagate_errors:
                 raise
@@ -2710,6 +2670,51 @@ class SentenceTranslator:
             # this is the only place the failure reason can reach the logs.
             log_llm_failure(safe_llm_failure_diagnostic(exc))
             return exc.user_message
+
+    async def _run_unit_translation(
+        self,
+        unit: _PreparedUnit,
+        *,
+        to_chinese: bool,
+        context: TranslationContextProtocol | None,
+        before_llm_call: LlmCallGuard | None,
+        execution_budget: OperationExecutionBudget | None,
+        llm_config: LlmRuntimeConfig | None = None,
+        on_draft: Callable[[str], None] | None = None,
+    ) -> tuple[str, ProtectedText | None]:
+        """Run one prepared plain or protected unit through LLM call + finalization."""
+        request_cfg_kwargs: dict[str, Any] = {"llm_config": llm_config} if llm_config is not None else {}
+        policy = self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
+        budget = (
+            execution_budget.segment_budget(policy_max_corrective_calls=policy.max_corrective_calls)
+            if execution_budget is not None
+            else SegmentExecutionBudget(max_corrective_calls=policy.max_corrective_calls)
+        )
+        html_mode = unit.protected is not None
+        draft_kwargs: dict[str, Any] = (
+            {"on_content": DraftFeed(on_draft)}
+            if on_draft is not None and not html_mode and not unit.locked.locks
+            else {}
+        )
+        translated = await self._call_llm_async_limited(
+            unit.locked.locked_text, unit.locked.locks, html_mode=html_mode,
+            to_chinese=to_chinese, references=unit.locked.references,
+            before_llm_call=before_llm_call, context=context, thinking_mode=None,
+            timeout_seconds=self.effective_timeout_seconds(llm_config),
+            execution_budget=execution_budget, policy=policy,
+            domain_knowledge_candidates=unit.kb_result.candidates,
+            kb_source_text=unit.source, knowledge_revision=unit.kb_result.knowledge_revision,
+            evidence_ledger=unit.evidence.ledger,
+            domain_knowledge_render=unit.evidence.domain_knowledge,
+            **draft_kwargs, **request_cfg_kwargs,
+        )
+        return await self._finalize_translated_text(
+            unit, translated, to_chinese=to_chinese, context=context,
+            before_llm_call=before_llm_call,
+            thinking_mode=policy.configured_mode(to_chinese=to_chinese),
+            policy=policy, budget=budget, execution_budget=execution_budget,
+            llm_config=llm_config,
+        )
 
     async def _finalize_translated_text(
         self,
@@ -2724,13 +2729,15 @@ class SentenceTranslator:
         budget: SegmentExecutionBudget,
         execution_budget: OperationExecutionBudget | None,
         llm_config: LlmRuntimeConfig | None = None,
-    ) -> str:
-        """Shared post-processing for both single-unit and streamed batch groups."""
+    ) -> tuple[str, ProtectedText | None]:
+        """Shared post-processing for plain/protected single-unit and batch groups."""
         request_cfg_kwargs: dict[str, Any] = (
             {"llm_config": llm_config} if llm_config is not None else {}
         )
         source_text = unit.source
         locked = unit.locked
+        protected = unit.protected
+        html_mode = protected is not None
         domain_knowledge_candidates = unit.kb_result.candidates
         knowledge_revision = unit.kb_result.knowledge_revision
         evidence_ledger = unit.evidence.ledger
@@ -2755,24 +2762,18 @@ class SentenceTranslator:
                 knowledge_revision=knowledge_revision,
                 evidence_ledger=evidence_ledger,
                 domain_knowledge_render=domain_knowledge_render,
+                html_mode=html_mode,
                 **request_cfg_kwargs,
             )
             if repaired is None:
                 raise
             restored = repaired
-        regrouped = self._regroup_answer(source_text, restored)
-        if context is not None and self._paired_tag_defect(source_text, regrouped) is not None:
+        regrouped = self._regroup_answer(protected.for_model() if protected is not None else source_text, restored)
+        if protected is None and context is not None and self._paired_tag_defect(source_text, regrouped) is not None:
             repaired = await self._repaired_paragraph_translation(
-                locked,
-                source_text,
-                regrouped,
-                to_chinese=to_chinese,
-                context=context,
-                before_llm_call=before_llm_call,
-                thinking_mode=thinking_mode,
-                policy=policy,
-                budget=budget,
-                execution_budget=execution_budget,
+                locked, source_text, regrouped, to_chinese=to_chinese, context=context,
+                before_llm_call=before_llm_call, thinking_mode=thinking_mode, policy=policy,
+                budget=budget, execution_budget=execution_budget,
                 domain_knowledge_candidates=domain_knowledge_candidates,
                 knowledge_revision=knowledge_revision,
                 evidence_ledger=evidence_ledger,
@@ -2781,30 +2782,31 @@ class SentenceTranslator:
             )
             if repaired is not None:
                 regrouped = repaired
+        expected_terms = _offered_expected_terms(source_text, ledger=evidence_ledger) if to_chinese else ()
+        if protected is not None:
+            final_pt = self._restore_protected_structure(protected, regrouped, to_english=not to_chinese)
+            verified_pt = await self._post_verified_protected(
+                protected, to_chinese=to_chinese, draft=final_pt, draft_model_text=regrouped,
+                source_visible=source_text, before_llm_call=before_llm_call, policy=policy,
+                budget=budget, execution_budget=execution_budget, llm_config=llm_config,
+                offered_names=domain_knowledge_candidates, expected_terms=expected_terms,
+                evidence_ledger=evidence_ledger, domain_knowledge_render=domain_knowledge_render,
+            )
+            if verified_pt is not None:
+                final_pt = verified_pt
+            self._require_paired_tag_integrity(source_text, _protected_visible_query_text(final_pt))
+            return "".join(final_pt.visible_segments), final_pt
         verified = await self._post_verified_translation(
-            source_text,
-            regrouped,
-            to_chinese=to_chinese,
-            before_llm_call=before_llm_call,
-            policy=policy,
-            budget=budget,
-            execution_budget=execution_budget,
+            source_text, regrouped, to_chinese=to_chinese, before_llm_call=before_llm_call,
+            policy=policy, budget=budget, execution_budget=execution_budget,
             plain_unlocked=not locked.locks and locked.locked_text == source_text,
-            offered_names=domain_knowledge_candidates,
-            expected_terms=(
-                _offered_expected_terms(source_text, ledger=evidence_ledger)
-                if to_chinese
-                else ()
-            ),
-            evidence_ledger=evidence_ledger,
-            domain_knowledge_render=domain_knowledge_render,
+            offered_names=domain_knowledge_candidates, expected_terms=expected_terms,
+            evidence_ledger=evidence_ledger, domain_knowledge_render=domain_knowledge_render,
             **request_cfg_kwargs,
         )
         final = regrouped if verified is None else verified
-        # The delivery decision, after every repair and independent of it:
-        # a broken paired tag is never delivered as a success.
         self._require_paired_tag_integrity(source_text, final)
-        return final
+        return final, None
 
     @staticmethod
     def _tag_integrity_detail(source: str, target: str) -> str:
@@ -3750,141 +3752,19 @@ class SentenceTranslator:
         retrieval_mode: str | None = None,
         llm_config: LlmRuntimeConfig | None = None,
     ) -> ProtectedText:
-        """Async protected translation, with the guard inside the shared slot."""
+        """Async protected translation, sharing preparation and finalization with plain units."""
         effective_config = self._resolve_llm_config(llm_config)
-        request_cfg_kwargs: dict[str, Any] = (
-            {"llm_config": llm_config} if llm_config is not None else {}
+        is_configured = effective_config.is_configured() if effective_config is not None else llm_configured()
+        unit = self._prepare_unit(
+            "", to_chinese=to_chinese, context=context, retrieval_mode=retrieval_mode,
+            protected=protected, include_kb=is_configured,
         )
-        effective_timeout = self.effective_timeout_seconds(llm_config)
-        is_configured = (
-            effective_config.is_configured()
-            if effective_config is not None
-            else llm_configured()
+        _, final_pt = await self._run_unit_translation(
+            unit, to_chinese=to_chinese, context=context, before_llm_call=before_llm_call,
+            execution_budget=_resolve_operation_budget(execution_budget), llm_config=llm_config,
         )
-        op_budget = _resolve_operation_budget(execution_budget)
-        locked = self._lock_protected_terms_with_references(
-            protected, to_chinese=to_chinese, allow_plural_inflection=to_chinese
-        )
-        visible_text = _protected_visible_query_text(protected)
-        kb_result = (
-            self.retrieve_domain_knowledge_with_revision(
-                visible_text,
-                locked=locked,
-                to_chinese=to_chinese,
-                context=context,
-                retrieval_mode=retrieval_mode,
-            )
-            if is_configured
-            else DomainKnowledgeCandidatesResult()
-        )
-        kb_candidates = kb_result.candidates
-        evidence = self._assemble_request_evidence(
-            source_text=visible_text,
-            prepared_text=visible_text,
-            locked=locked,
-            to_chinese=to_chinese,
-            context=context,
-            kb_candidates=kb_candidates,
-            structured_facts=kb_result.structured_facts,
-            segment_offsets=_protected_segment_offsets(protected),
-        )
-        ledger = evidence.ledger
-        kb_render = evidence.domain_knowledge
-        policy = self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
-        budget = (
-            op_budget.segment_budget(
-                policy_max_corrective_calls=policy.max_corrective_calls
-            )
-            if op_budget is not None
-            else SegmentExecutionBudget(
-                max_corrective_calls=policy.max_corrective_calls
-            )
-        )
-        thinking_mode = policy.configured_mode(to_chinese=to_chinese)
-        translated = await self._call_llm_async_limited(
-            locked.locked_text,
-            locked.locks,
-            html_mode=True,
-            to_chinese=to_chinese,
-            references=locked.references,
-            context=context,
-            before_llm_call=before_llm_call,
-            timeout_seconds=effective_timeout,
-            execution_budget=op_budget,
-            policy=policy,
-            domain_knowledge_candidates=kb_candidates,
-            kb_source_text=visible_text,
-            knowledge_revision=kb_result.knowledge_revision,
-            evidence_ledger=ledger,
-            domain_knowledge_render=kb_render,
-            **request_cfg_kwargs,
-        )
-        translated = _require_nonblank_llm_output(translated)
-        try:
-            restored = locked.restore(translated, to_en=not to_chinese)
-        except LLMTranslationError as exc:
-            repaired = await self._retried_placeholder_translation(
-                exc,
-                locked,
-                translated=translated,
-                to_chinese=to_chinese,
-                context=context,
-                before_llm_call=before_llm_call,
-                thinking_mode=thinking_mode,
-                policy=policy,
-                budget=budget,
-                execution_budget=op_budget,
-                domain_knowledge_candidates=kb_candidates,
-                kb_source_text=visible_text,
-                knowledge_revision=kb_result.knowledge_revision,
-                evidence_ledger=ledger,
-                domain_knowledge_render=kb_render,
-                html_mode=True,
-                **request_cfg_kwargs,
-            )
-            if repaired is None:
-                raise
-            restored = repaired
-        # Regroup the term-restored answer against the visible source, as
-        # the plain path does against its prepared text. Structural
-        # placeholders still ride along on both sides for the restore below,
-        # but `line_scalar_counts` weighs each as one scalar, so neither
-        # placeholder spelling enters the regroup decision.
-        regrouped = self._regroup_answer(protected.for_model(), restored)
-        final = self._restore_protected_structure(
-            protected, regrouped, to_english=not to_chinese
-        )
-        # The en->zh call also repairs required terms; the zh->en call can
-        # only be a tag repair, because the defect set in that direction holds
-        # nothing else (#506 keeps the term trigger en->zh).
-        verified = await self._post_verified_protected(
-            protected,
-            to_chinese=to_chinese,
-            draft=final,
-            draft_model_text=regrouped,
-            source_visible=visible_text,
-            before_llm_call=before_llm_call,
-            policy=policy,
-            budget=budget,
-            execution_budget=op_budget,
-            llm_config=llm_config,
-            offered_names=kb_candidates,
-            expected_terms=(
-                _offered_expected_terms(visible_text, ledger=ledger)
-                if to_chinese
-                else ()
-            ),
-            evidence_ledger=ledger,
-            domain_knowledge_render=kb_render,
-        )
-        if verified is not None:
-            final = verified
-        # Delivery decision, after any repair: visible body tags must survive
-        # even though the opaque structures were restored and validated already.
-        self._require_paired_tag_integrity(
-            visible_text, _protected_visible_query_text(final)
-        )
-        return final
+        assert final_pt is not None
+        return final_pt
 
     async def _call_llm_async_limited(
         self,
@@ -4154,58 +4034,74 @@ class SentenceTranslator:
         cancel_event: threading.Event | None = None,
         execution_budget: OperationExecutionBudget | None = None,
         group_memory_references: Sequence[Sequence[MemoryReference]] | None = None,
+        group_protected: Sequence[tuple[tuple[str, ...], tuple[ProtectedStructure, ...]] | None] | None = None,
+        group_core_offsets: Sequence[int] | None = None,
     ) -> PreparedBatchRequest:
         """Prepare each unit once, then merge into one streaming batch request."""
         cfg_kwargs: dict[str, Any] = {"llm_config": llm_config} if llm_config is not None else {}
         op_budget = _resolve_operation_budget(execution_budget)
-        prefix = new_placeholder_prefix(source_text)
+        has_protected = bool(group_protected and any(p is not None for p in group_protected))
+        prefix_seed = source_text + ("".join(s.visible_context for p in (group_protected or ()) if p for s in p[1]) if has_protected else "")
+        html_prefix = new_structure_placeholder_prefix(prefix_seed) if has_protected else None
+        prefix = new_placeholder_prefix(prefix_seed)
         units: list[_PreparedUnit] = []
-        lock_offset = 0
-        kb_session = (
-            self._knowledge_runtime.read_session(self.service)
-            if self._knowledge_runtime is not None
-            else _nullcontext()
-        )
+        lock_offset = html_offset = 0
+        kb_session = self._knowledge_runtime.read_session(self.service) if self._knowledge_runtime is not None else _nullcontext()
         with kb_session:
-            for g_src in group_texts:
+            for g_idx, g_src in enumerate(group_texts):
                 if cancel_event is not None and cancel_event.is_set():
                     raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled")
                 if op_budget is not None:
                     op_budget.check_can_continue()
+                prot_spec = group_protected[g_idx] if group_protected is not None else None
+                prot_obj = (
+                    ProtectedText(prot_spec[0], prot_spec[1], placeholder_prefix=html_prefix, placeholder_offset=html_offset)
+                    if prot_spec is not None else None
+                )
+                if prot_spec is not None:
+                    html_offset += len(prot_spec[1])
                 unit = self._prepare_unit(
-                    g_src,
-                    to_chinese=to_chinese,
-                    context=context,
-                    retrieval_mode=retrieval_mode,
-                    single_newline_paragraphs=False,
-                    placeholder_prefix=prefix,
-                    placeholder_offset=lock_offset,
+                    g_src, to_chinese=to_chinese, context=context, retrieval_mode=retrieval_mode,
+                    single_newline_paragraphs=False, placeholder_prefix=prefix,
+                    placeholder_offset=lock_offset, protected=prot_obj,
                 )
                 lock_offset += len(unit.locked.locks)
                 units.append(unit)
 
         parts: list[str] = []
+        visible_parts: list[str] = []
+        seg_offsets_list: list[int] = []
         all_locks: list[tuple[str, str, str]] = []
         ref_map: dict[tuple[tuple[str, str, str, str], str, str], TermReference] = {}
         unit_ref_keys: list[set[tuple[str, str, str, str]]] = []
         kb_map: dict[tuple[str, str], DomainKnowledgeCandidate] = {}
         fact_map: dict[tuple[str, str, str], StructuredEntityFact] = {}
-        src_pos = model_pos = 0
-        for unit in units:
-            g_start = source_text.index(unit.source, src_pos)
+        src_pos = vis_pos = model_pos = 0
+        for g_idx, unit in enumerate(units):
+            g_core = group_texts[g_idx]
+            g_start = (
+                group_core_offsets[g_idx]
+                if group_core_offsets is not None
+                else source_text.index(g_core, src_pos)
+            )
             sep = source_text[src_pos:g_start]
             if sep:
                 parts.append(sep)
+                visible_parts.append(sep)
+                vis_pos += len(sep)
                 model_pos += len(sep)
             parts.append(unit.locked.locked_text)
+            visible_parts.append(unit.source)
+            if unit.protected is not None:
+                seg_offsets_list.extend(o + vis_pos for o in _protected_segment_offsets(unit.protected))
             all_locks.extend(unit.locked.locks)
             u_rkeys: set[tuple[str, str, str, str]] = set()
             for ref in unit.locked.references:
                 occs = tuple(
                     replace(
                         occ,
-                        start=occ.start + g_start,
-                        end=occ.end + g_start,
+                        start=occ.start + vis_pos,
+                        end=occ.end + vis_pos,
                         model_start=(occ.model_start + model_pos if occ.model_start is not None else None),
                         model_end=(occ.model_end + model_pos if occ.model_end is not None else None),
                     )
@@ -4226,7 +4122,7 @@ class SentenceTranslator:
                     u_rkeys.add(b_ref.dedupe_key())
             unit_ref_keys.append(u_rkeys)
             for cand in unit.kb_result.candidates:
-                shifted_spans = tuple((s + g_start, e + g_start) for s, e in cand.matched_source_spans)
+                shifted_spans = tuple((s + vis_pos, e + vis_pos) for s, e in cand.matched_source_spans)
                 kkey = (cand.entity_id, normalize_text(cand.source_surface))
                 prev_kb = kb_map.get(kkey)
                 if prev_kb is None:
@@ -4238,10 +4134,14 @@ class SentenceTranslator:
             for fact in unit.kb_result.structured_facts:
                 fact_map.setdefault((fact.entity_id, fact.surface, fact.hint), fact)
             model_pos += len(unit.locked.locked_text)
-            src_pos = g_start + len(unit.source)
+            vis_pos += len(unit.source)
+            src_pos = g_start + len(g_core)
         if src_pos < len(source_text):
-            parts.append(source_text[src_pos:])
+            tail_sep = source_text[src_pos:]
+            parts.append(tail_sep)
+            visible_parts.append(tail_sep)
 
+        batch_visible = "".join(visible_parts) if has_protected else source_text
         merged_locked = LockedSentence("".join(parts), tuple(all_locks), tuple(ref_map.values()))
         merged_kb = tuple(kb_map.values())
         merged_facts = tuple(fact_map.values())
@@ -4249,24 +4149,26 @@ class SentenceTranslator:
         kb_revision = next(iter(revs)) if len(revs) == 1 else None
         m = max(1, len(units))
         evidence = self._assemble_request_evidence(
-            source_text=source_text, prepared_text=source_text, locked=merged_locked,
+            source_text=batch_visible, prepared_text=batch_visible, locked=merged_locked,
             to_chinese=to_chinese, context=context, kb_candidates=merged_kb,
             structured_facts=merged_facts, single_newline_paragraphs=False,
+            segment_offsets=tuple(seg_offsets_list),
             max_chars=min(DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS * m, 3200),
             max_candidates=min(DEFAULT_MAX_CANDIDATES * m, 32),
             max_scalars=min(DEFAULT_MAX_SCALARS * m, 1600),
         )
         policy = self.request_policy(to_chinese=to_chinese, **cfg_kwargs)
         plan = TranslationPlan(
-            source_text=source_text, prepared_text=source_text, locked_text=merged_locked.locked_text,
+            source_text=batch_visible, prepared_text=batch_visible, locked_text=merged_locked.locked_text,
             locks=merged_locked.locks, references=merged_locked.references, to_chinese=to_chinese,
-            html_mode=False, context=context, prompt_templates=current_prompt_templates(),
+            html_mode=has_protected, context=context, prompt_templates=current_prompt_templates(),
             domain_knowledge_candidates=merged_kb, evidence_ledger=evidence.ledger,
             domain_knowledge_render=evidence.domain_knowledge, knowledge_revision=kb_revision,
         )
+        token_basis = len(merged_locked.locked_text) if has_protected else len(source_text)
         spec = build_translation_request_spec(
             plan, policy=policy, provider_profile=self._provider_profile,
-            max_tokens=min(32768, max(4096, len(source_text) * (1 if to_chinese else 2))),
+            max_tokens=min(32768, max(4096, token_basis * (1 if to_chinese else 2))),
             **cfg_kwargs,
         )
         lock_idx = 2 if to_chinese else 1
@@ -4317,6 +4219,27 @@ class SentenceTranslator:
         llm_config: LlmRuntimeConfig | None,
     ) -> str:
         """Finalize one streamed group through the shared single-unit post-processor."""
+        text, _ = await self.finalize_batch_group_result(
+            prepared, group_index, raw_target,
+            to_chinese=to_chinese, context=context,
+            execution_budget=execution_budget, before_llm_call=before_llm_call,
+            llm_config=llm_config,
+        )
+        return text
+
+    async def finalize_batch_group_result(
+        self,
+        prepared: PreparedBatchRequest,
+        group_index: int,
+        raw_target: str,
+        *,
+        to_chinese: bool,
+        context: TranslationContextProtocol | None,
+        execution_budget: OperationExecutionBudget | None,
+        before_llm_call: LlmCallGuard | None,
+        llm_config: LlmRuntimeConfig | None,
+    ) -> tuple[str, ProtectedText | None]:
+        """Finalize one streamed plain or protected group, returning restored structure if any."""
         op_budget = _resolve_operation_budget(execution_budget)
         seg_budget = (
             op_budget.segment_budget(
@@ -4380,7 +4303,8 @@ class SentenceTranslator:
                 return
             if on_draft is not None and splitter.committed_count < len(prepared.units):
                 cur_g, cur_raw = splitter.current_group_draft()
-                if not prepared.units[cur_g].locked.locks:
+                cur_u = prepared.units[cur_g]
+                if not cur_u.locked.locks and cur_u.protected is None and PLACEHOLDER_PREFIX not in cur_raw:
                     if cur_g != active_draft_group or draft_feed is None:
                         active_draft_group = cur_g
                         draft_feed = DraftFeed(partial(on_draft, cur_g))

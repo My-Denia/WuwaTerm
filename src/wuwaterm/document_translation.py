@@ -754,8 +754,12 @@ async def _execute(
         await asyncio.gather(task, return_exceptions=True)
 
 
-def _has_protected_structures(request: DocumentRequest, segment: Segment) -> bool:
-    return bool(request.structures) and len(document_parts(request, segment)) > 1
+def _group_structure_count(request: DocumentRequest, segment: Segment) -> int:
+    return max(0, len(document_parts(request, segment)) - 1) if request.structures else 0
+
+
+# Initial batch structure cap; to be calibrated from real-model evaluation.
+WHOLE_DOC_BATCH_MAX_STRUCTURES = 128
 
 
 def _select_batch(
@@ -766,13 +770,14 @@ def _select_batch(
     *,
     remaining_unit_limit: int | None,
 ) -> list[int]:
-    """Collect contiguous pending newline-separated groups up to WHOLE_DOC_BATCH_CHAR_LIMIT."""
+    """Collect contiguous pending newline-separated groups up to batch char/structure caps."""
     first = segments[start_index]
+    struct_total = _group_structure_count(request, first)
     if (
         request.preset != "document"
         or first.core_start >= first.core_end
         or first.hard_cut
-        or _has_protected_structures(request, first)
+        or struct_total > WHOLE_DOC_BATCH_MAX_STRUCTURES
         or (remaining_unit_limit is not None and remaining_unit_limit <= 1)
     ):
         return [start_index]
@@ -783,17 +788,19 @@ def _select_batch(
         if remaining_unit_limit is not None and len(batch) >= remaining_unit_limit:
             break
         cand = segments[j]
+        cand_structs = _group_structure_count(request, cand)
         if (
             cand.start not in pending
             or cand.core_start >= cand.core_end
             or cand.hard_cut
             or prev.end != cand.start
-            or _has_protected_structures(request, cand)
+            or struct_total + cand_structs > WHOLE_DOC_BATCH_MAX_STRUCTURES
             or "\n" not in request.source[prev.core_end : cand.core_start]
             or (cand.core_end - first.core_start) > WHOLE_DOC_BATCH_CHAR_LIMIT
         ):
             break
         batch.append(j)
+        struct_total += cand_structs
         prev = cand
         j += 1
     return batch
