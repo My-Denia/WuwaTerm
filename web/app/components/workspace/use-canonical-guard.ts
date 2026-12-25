@@ -34,13 +34,14 @@ export function useCanonicalAndLeaveGuard(options: {
   entityProfiles: readonly EntityProfile[];
   importedCanonical: string | null;
   downloadedCanonical: string | null;
+  localDraftSavedCanonical?: string | null;
   resetSignal: number;
   checkInFlight: boolean;
   sidebarUnsaved?: SidebarUnsavedState;
 }) {
   const {
     holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, paragraphProtection, entityProfiles,
-    importedCanonical, downloadedCanonical, resetSignal, checkInFlight, sidebarUnsaved,
+    importedCanonical, downloadedCanonical, localDraftSavedCanonical = null, resetSignal, checkInFlight, sidebarUnsaved,
   } = options;
   const hasSidebarUnsaved = Boolean(
     sidebarUnsaved?.termbase || sidebarUnsaved?.memory || sidebarUnsaved?.pendingReview,
@@ -161,16 +162,32 @@ export function useCanonicalAndLeaveGuard(options: {
     : !canonicalMatchesCurrent
       ? (importedCanonical !== null || downloadedCanonical !== null ? 'diverged' : 'page-only')
       : manuscriptSaveView({ holdsWork, canonical, importedCanonical, downloadedCanonical });
-  const manuscriptGuard = leaveGuardActive({ view: saveView, checkInFlight });
+  const savedLocallyCurrent = localDraftSavedCanonical !== null && canonical !== null && canonical === localDraftSavedCanonical;
+  const manuscriptGuard = savedLocallyCurrent ? checkInFlight : leaveGuardActive({ view: saveView, checkInFlight });
   const guard = manuscriptGuard || hasSidebarUnsaved;
   const liveLeaveGuardRef = useRef(() => guard);
+  const liveComputeCanonicalSyncRef = useRef<() => string | null>(() => null);
+  const liveComputeCanonicalAsyncRef = useRef<() => Promise<string | null>>(async () => null);
   useEffect(() => {
+    const inputSnap = { draft, choices, reports, semantic, basis, formatEnvelope, paragraphProtection, entityProfiles };
+    liveComputeCanonicalSyncRef.current = () => {
+      if (!trackSaveState) return null;
+      return !canonicalMatchesCurrent || canonicalPendingRef.current
+        ? (canonicalComputerRef.current ?? createCanonicalComputer({ disableWorker: true })).computeSync(inputSnap)
+        : canonicalState.value;
+    };
+    liveComputeCanonicalAsyncRef.current = () => {
+      if (!trackSaveState) return Promise.resolve(null);
+      if (canonicalMatchesCurrent && !canonicalPendingRef.current) return Promise.resolve(canonicalState.value);
+      return (canonicalComputerRef.current ?? createCanonicalComputer({ disableWorker: true })).compute(inputSnap);
+    };
     liveLeaveGuardRef.current = () => {
       if (hasSidebarUnsaved) return true;
       if (!trackSaveState) return checkInFlight;
-      const latestCanonical = !canonicalMatchesCurrent || canonicalPendingRef.current
-        ? (canonicalComputerRef.current ?? createCanonicalComputer({ disableWorker: true })).computeSync({ draft, choices, reports, semantic, basis, formatEnvelope, paragraphProtection, entityProfiles })
-        : canonicalState.value;
+      const latestCanonical = liveComputeCanonicalSyncRef.current();
+      if (localDraftSavedCanonical !== null && latestCanonical !== null && latestCanonical === localDraftSavedCanonical) {
+        return checkInFlight;
+      }
       const liveView = manuscriptSaveView({ holdsWork, canonical: latestCanonical, importedCanonical, downloadedCanonical });
       return leaveGuardActive({ view: liveView, checkInFlight });
     };
@@ -226,11 +243,8 @@ export function useCanonicalAndLeaveGuard(options: {
 
   return {
     canonical,
+    computeCanonicalAsync: () => liveComputeCanonicalAsyncRef.current(),
     saveView,
-    pendingLeaveUrl,
-    setPendingLeaveUrl,
-    leaveDialog,
-    stayLeaveButton,
-    leaveAnyway,
+    pendingLeaveUrl, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway,
   };
 }

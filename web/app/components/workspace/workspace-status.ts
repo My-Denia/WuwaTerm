@@ -6,23 +6,26 @@ import type { ErrorState, NoticeState } from '../../../lib/workbench-model';
 export function formatWorkspaceStatus(options: {
   lang: UiLanguage;
   saveView: string;
+  manuscriptSavedLocally?: boolean;
   notice: NoticeState;
   contextTrimmed?: boolean;
   error: ErrorState | null;
   sourceLength: number;
 }) {
-  const { lang, saveView, notice, contextTrimmed = false, error, sourceLength } = options;
+  const { lang, saveView, manuscriptSavedLocally = false, notice, contextTrimmed = false, error, sourceLength } = options;
   const m = msg(lang);
   const sm = semanticMsg(lang);
 
-  const saveStateText = {
-    empty: m.review.saveStateEmpty,
-    'page-only': m.review.saveStatePageOnly,
-    'matches-import': m.review.saveStateMatchesImport,
-    'matches-download': m.review.saveStateMatchesDownload,
-    diverged: m.review.saveStateDiverged,
-    'not-serializable': m.review.saveStateNotSerializable,
-  }[saveView] ?? '';
+  const saveStateText = manuscriptSavedLocally && (saveView === 'page-only' || saveView === 'diverged')
+    ? m.review.saveStateBrowserDraft
+    : ({
+        empty: m.review.saveStateEmpty,
+        'page-only': m.review.saveStatePageOnly,
+        'matches-import': m.review.saveStateMatchesImport,
+        'matches-download': m.review.saveStateMatchesDownload,
+        diverged: m.review.saveStateDiverged,
+        'not-serializable': m.review.saveStateNotSerializable,
+      }[saveView] ?? '');
 
   const translationNotice = (value: string) => {
     const at = value.indexOf('#');

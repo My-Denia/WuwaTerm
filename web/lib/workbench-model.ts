@@ -215,6 +215,7 @@ export type PendingWorkfile = {
   paragraphProtection: ParagraphProtectionEntry[];
   entityProfiles: EntityProfile[];
   notice: string | null;
+  fromLocalDraft?: boolean;
 };
 export type PendingStructuredImport = {
   envelope: StructuredFormatEnvelope;

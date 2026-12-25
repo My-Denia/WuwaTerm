@@ -1,0 +1,146 @@
+'use client';
+
+import { formatDraftTimestamp, type LocalDraftSummary } from '../../../lib/local-draft';
+import { fill, msg } from '../../../lib/messages';
+import type { UiLanguage } from '../../../lib/ui-language';
+import type { LocalDraftControls, LocalDraftStatus } from './use-local-draft';
+
+const VISIBLE_RECOVERY_LIMIT = 3;
+
+function RecoveryList({
+  items,
+  lang,
+  localDraft,
+}: {
+  items: readonly LocalDraftSummary[];
+  lang: UiLanguage;
+  localDraft: LocalDraftControls;
+}) {
+  const ld = msg(lang).localDraft;
+  return (
+    <ul className="local-draft-recovery-list">
+      {items.map(item => {
+        const meta = [formatDraftTimestamp(item.savedAt, lang), item.snippet]
+          .filter(Boolean)
+          .join(' · ');
+        return (
+          <li key={item.id} className="local-draft-recovery-item">
+            <span className="local-draft-recovery-meta">{meta}</span>
+            <span className="local-draft-recovery-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                data-testid="local-draft-restore-btn"
+                onClick={() => localDraft.restoreDraft(item)}
+              >
+                {ld.restoreButton}
+              </button>
+              <button
+                type="button"
+                className="text-button"
+                data-testid="local-draft-delete-item-btn"
+                onClick={() => localDraft.deleteRecoverableDraft(item.id)}
+              >
+                {ld.deleteItemButton}
+              </button>
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+export function LocalDraftBar({
+  lang,
+  quick = false,
+  localDraft,
+}: {
+  lang: UiLanguage;
+  quick?: boolean;
+  localDraft: LocalDraftControls;
+}) {
+  const ld = msg(lang).localDraft;
+  const { supported, enabled, status, savedAt, recoverable } = localDraft;
+
+  const errorLines: Partial<Record<LocalDraftStatus, string>> = {
+    quota: ld.errorQuota,
+    failed: ld.errorFailed,
+    not_serializable: ld.errorNotSerializable,
+    delete_failed: ld.errorDeleteFailed,
+    restore_failed: ld.errorRestoreFailed,
+    restore_missing: ld.errorRestoreMissing,
+  };
+  const errorLine = errorLines[status] ?? '';
+
+  if (quick && recoverable.length === 0 && !errorLine) return null;
+
+  let statusLine = '';
+  if (!supported) statusLine = ld.unsupported;
+  else if (status === 'off') statusLine = ld.offHint;
+  else if (status === 'idle') statusLine = ld.idleHint;
+  else if (status === 'saving') statusLine = ld.saving;
+  else if (status === 'saved' && savedAt !== null) {
+    statusLine = fill(ld.savedAt, { time: formatDraftTimestamp(savedAt, lang) });
+  } else if (status === 'cleared') statusLine = ld.cleared;
+
+  const showClear = enabled && (status === 'saved' || recoverable.length > 0 || Boolean(errorLine));
+  const primary = recoverable.slice(0, VISIBLE_RECOVERY_LIMIT);
+  const folded = recoverable.slice(VISIBLE_RECOVERY_LIMIT);
+
+  return (
+    <div className="local-draft-area" data-testid="local-draft-area">
+      {!quick && (
+        <div className="local-draft-bar">
+          <label className="inline-check local-draft-toggle">
+            <input
+              type="checkbox"
+              data-testid="local-draft-toggle"
+              disabled={!supported}
+              checked={enabled}
+              onChange={event => localDraft.toggleEnabled(event.target.checked)}
+            />
+            <span>{ld.toggleLabel}</span>
+          </label>
+          {statusLine && (
+            <span className="local-draft-status" role="status" data-testid="local-draft-status">
+              {statusLine}
+            </span>
+          )}
+          {showClear && (
+            <button
+              type="button"
+              className="text-button local-draft-clear"
+              data-testid="local-draft-clear"
+              onClick={localDraft.clearStoredDraft}
+            >
+              {ld.clearButton}
+            </button>
+          )}
+        </div>
+      )}
+      {errorLine && (
+        <p className="local-draft-error" role="alert" data-testid="local-draft-error">
+          {errorLine}
+        </p>
+      )}
+      {recoverable.length > 0 && (
+        <div
+          className="local-draft-recovery"
+          role="region"
+          aria-label={ld.recoveryAria}
+          data-testid="local-draft-recovery"
+        >
+          <p className="local-draft-recovery-title">{ld.recoveryTitle}</p>
+          <RecoveryList items={primary} lang={lang} localDraft={localDraft} />
+          {folded.length > 0 && (
+            <details className="local-draft-more">
+              <summary>{fill(ld.recoveryMore, { n: folded.length })}</summary>
+              <RecoveryList items={folded} lang={lang} localDraft={localDraft} />
+            </details>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
