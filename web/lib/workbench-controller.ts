@@ -764,11 +764,11 @@ export class WorkbenchController {
         generation = this.rt.docGeneration;
         inFlight = false;
       }
-      nextSemantic = mapSemanticEdit(nextSemantic, before.draft, next, splices) as SemanticState;
       followDraft(before.draft, next, () => ({
         source: splices?.source ? [changeOf(splices.source, next.source)] : undefined,
         target: splices?.target ? [changeOf(splices.target, next.target)] : undefined,
       }));
+      nextSemantic = mapSemanticEdit(nextSemantic, before.draft, next, splices) as SemanticState;
       nextDraft = next;
       sourceDirtyForTranslation = false;
       contextTrimmed = false;

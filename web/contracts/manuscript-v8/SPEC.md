@@ -24,7 +24,10 @@ saying so. v8 keeps that knowledge as it stands, in `translation_state`.
 
 Everything else is exactly v7: the 44 MiB cap (`46,137,344` bytes), the limits, the
 record, result, choice, history, envelope, protection and profile shapes, canonical
-bytes (minified UTF-8 JSON, no trailing newline), and the runtime rules.
+bytes (minified UTF-8 JSON, no trailing newline), and the runtime rules. A client may
+use a non-inferred `translation_state` (flag `4` clear) to pair review segments while
+keeping the v5 `segmentation-v1` / `segmentation-v1-gaps` labels on segment records;
+clients that pair differently still match reopened records by hash as in v3/v5.
 
 A v8 file always has all 18 keys: `format_envelope` may be `null`, and
 `paragraph_protection` and `entity_profiles` may be `[]`. `alignments` keeps its v1
