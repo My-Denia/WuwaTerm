@@ -61,15 +61,16 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   (anchored dossiers, KB base lines, type tags, then hints/glosses) without the
   15% token-ratio heuristic or internal `[official_phrase]` tag.
 - Dictionary builds now ingest three additional official WutheringData BinData
-  tables: `BinData/map/mapperiodicactivity.json` (permanent endgame modes such
-  as Tower of Adversity, Whimpering Wastes, Fantasies of the Thousand Gateways,
-  and Matrix of Emptiness), `BinData/adventure_detect/secondaryguidedata.json`,
+  tables: `BinData/map/mapperiodicactivity.json` (permanent endgame modes:
+  Tower of Adversity, Whimpering Wastes, Fantasies of the Thousand Gateways,
+  and Endstate Matrix), `BinData/adventure_detect/secondaryguidedata.json`,
   and `BinData/function/functioncondition.json` (the latter two as
   reference-only with ordinary CJK filtering, retired/disabled row and exact
   placeholder filtering such as `Obsolete`/`Deprecated`/`TBA`/`TBD`/`TODO`, and
   game-context gating for single-word English labels including plural forms so
   non-game text stays unaffected). On the pinned 4.0.0 data, the dictionary
-  grows by +61 builder rows (`12,714` to `12,775`) while preserving multi-sense
+  grows by +62 rows (`13,926` to `13,988`; +57 distinct
+  `(source_file, zh, en, category)` entries) while preserving multi-sense
   entries such as `Tower of Adversity` (`core_term` and `location`) and
   `Sonoro Sphere`. `TERMS_BUILDER_VERSION` increased from `"1"` to `"2"`.
 - Stopped English singular/plural inflection (`+s`/`+es`) on personal-name
@@ -79,7 +80,10 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   plural collisions (such as `Eri -> Eris` and `Axi -> Axis`) and 104 confirmed
   personal-name false positives across the 289,763-line official EN TextMap
   while retaining 89.5% (`13,475 / 15,057`) of countable plural hits.
-  `MATCHER_REVISION` is now `wuwaterm-cjk-matcher-v18`.
+  The matcher label is now `wuwaterm-cjk-matcher-v18` (`MATCHER_REVISION =
+  05217de33354f67c3043bb02e61ac7aefec384cc4fe33592ce66360b0d03d25b`), so stored
+  `review-v2` resolution contexts and saved manuscript review results are
+  checked again.
 - Document-translation engine fixes:
   - For English output (`zh->en`), inline continuation units produced when a
     single paragraph exceeds 1,800 scalars without intervening whitespace now
@@ -137,9 +141,13 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   6, and the text kernels are unchanged: PyO3 0.4.5, Rust and WebAssembly
   crates 0.4.0.
 - To roll back to 0.39.0, restore both the 0.39.0 runtime image and the
-  pre-upgrade `terms.db` and `knowledge.db` backups together (keeping a 0.40.0
-  `terms.db` under 0.39.0 changes locking behavior for the newly added
-  `mapperiodicactivity.json` entries).
+  pre-upgrade `terms.db` and `knowledge.db` backups together (0.39.0 does not
+  classify `secondaryguidedata.json` or `functioncondition.json` as
+  reference-only or game-context-gated, so running 0.39.0 against a 0.40.0
+  `terms.db` leaks single-word English labels such as `Gallery`, `Utilities`,
+  `Guidebook`, and `Crafting` into non-game `en->zh` prompts and changes
+  locking for all three newly added tables). Saved `review-v2` results are
+  checked again because `MATCHER_REVISION` moves back to v17.
 
 ## 0.39.0 - 2026-12-24
 
