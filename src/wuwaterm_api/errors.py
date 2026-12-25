@@ -9,10 +9,9 @@ A refusal may carry response HEADERS beside that body — `Retry-After` and the
 rate-limit cause on a `429` — because the envelope is a published contract and
 the header is the additive channel for what a client can act on.
 
-Codes come from :mod:`wuwaterm.application` so the Telegram adapter and the
-HTTP adapter classify failures identically. Messages are short, English and
-operator-facing; they never repeat the bot's Telegram-worded notices and never
-contain paths, credentials or upstream response text.
+Codes come from :mod:`wuwaterm.application`. Messages are short, English and
+operator-facing; they never contain paths, credentials or upstream response
+text.
 """
 
 from __future__ import annotations

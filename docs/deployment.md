@@ -857,19 +857,12 @@ count rather than a query against the file.
 
 ### Cost Topology
 
-The API's budgets are per process and are NOT shared with any standalone
-`WuwaTerm-Telegram` or other external process:
+The API's budgets are per process, and every client draws on them; see
+[cost topology](architecture.md#cost-topology-budgets-are-per-process).
 
 | Process | Model concurrency | Model calls per minute |
 |---|---|---|
 | `wuwaterm-api` | `WUWATERM_API_LLM_MAX_CONCURRENCY` (default 2) | `WUWATERM_API_LLM_CALLS_PER_MINUTE` (default 30) |
-| Standalone `WuwaTerm-Telegram` (if deployed separately) | configured in its own container (`WUWATERM_LLM_MAX_CONCURRENCY`) | independent per-process limits in that product |
-
-When standalone `WuwaTerm-Telegram` runs alongside `wuwaterm-api` against the
-same upstream model account, the worst case for the host is the SUM of the
-processes, never one shared ceiling. Nothing in `wuwaterm-api` coordinates with
-an external process; if a single global budget is ever needed, that is a new
-mechanism, not a configuration change.
 
 ## Runtime-only updates
 

@@ -169,10 +169,9 @@ Check the following application contracts:
   `contracts/telegram-ref.txt`) this release carries.
 - Telegram requires the Core HTTP API for lookup and translation.
   A missing `WUWATERM_CORE_API_URL` or `WUWATERM_CORE_MODE=local` stops the
-  bot before polling. The bot does not open a dictionary. Its pinned Core
-  wheel handles text processing and segmentation in the bot. Updating the
-  HTTP service leaves that wheel unchanged until Telegram updates
-  `core-lock.json` and releases again.
+  bot before polling. The bot opens no dictionary and carries no Core
+  package: what it looks up and translates comes from the HTTP service, so a
+  Core update reaches it without a Telegram release.
 
 The installer and Web checks from 0.7.x still apply to this release:
 
